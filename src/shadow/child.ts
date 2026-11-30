@@ -551,8 +551,8 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
     // started or when it was compared, or that the serving process had not yet sent (`behind`).
     const capturedAt = event.at || now();
     let lagged = event.behind === true || follow.pendingBefore(capturedAt);
-    // A relation dirty when the read starts, any invalidation while it runs (even one a pass repairs before the answer returns), or coverage lost since the session started and not restored by a full pass (a failed apply, a sequence gap) makes the read no recall sample.
-    const dirtyAtStart = follow.dirtyNow(); const marksAtStart = follow.invalidations();
+    // A relation dirty when the read starts, any invalidation while it runs (even one a pass repairs before the answer returns), or coverage lost since the session started and not restored by a full pass (a failed apply, a sequence gap) when the read starts or when it is compared makes the read no recall sample.
+    const dirtyAtStart = follow.dirtyNow(); const marksAtStart = follow.invalidations(); const soundAtStart = follow.coverageSound(coverageAtStart);
     try {
       const args = decodeValue(event.args) as unknown[]; // inside the try: one malformed event is recorded, never a wedged loop
       let call!: Promise<unknown>;
@@ -568,7 +568,7 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
       // A relation dirty when the answers are compared: the store differs on it until a pass repairs it, so a mismatch is stale and never compared (a rerun could not settle it: its barrier refuses while the watermark is invalid). It wins over lag: a lagged stale row counts as compared.
       const first = { open: false }; const dirty = follow.dirtyNow();
       const c = await judge(event.op, event.args, event.result, encoded, event.sid, 'sample', capturedAt, dirty ? 'relation_dirty' : lagged, first);
-      if (!lagged && !dirty && !dirtyAtStart && !follow.dirtyNow() && follow.invalidations() === marksAtStart && follow.coverageSound(coverageAtStart)) scoreRecallLater(event, args, encoded); // a lagged or dirty read is no recall sample: the stores differed
+      if (!lagged && !dirty && !dirtyAtStart && !follow.dirtyNow() && follow.invalidations() === marksAtStart && soundAtStart && follow.coverageSound(coverageAtStart)) scoreRecallLater(event, args, encoded); // a lagged or dirty read is no recall sample: the stores differed
       const task: RerunTask = { event, args, c, rustMs, rows: rowCount(encoded), first: { open: first.open, rust: encoded, at: capturedAt } };
       if (c.outcome !== 'inconclusive') record(event, c, rustMs, task.rows);
       else if (!epochOf(event)) record(event, c, rustMs, task.rows, 'skipped:no_epoch');

@@ -107,6 +107,16 @@ describe('recall scoring of stale vector reads', () => {
     }
   });
 
+  test('a read that starts while coverage is lost is no recall sample, also when a full pass restores coverage before its answer returns', async () => {
+    const pass = JSON.stringify({ t: 'rpc', id: 7, method: 'watermark', args: { valid: true, since: Date.now() + 1_000 } }) + '\n';
+    const r = await run([JSON.stringify({ t: 'watermark', valid: false, reason: 'apply_failed:busy' }) + '\n', vectorRead()], hits(['a', 'b', 'c']), async (send) => {
+      send(pass); // the reconcile pass lands while the Rust search runs
+      for (let i = 0; i < 20; i++) await tick();
+    });
+    expect(r.rows).toHaveLength(1);
+    expect(r.recallAsks).toBe(0); // before the fix: 1, coverage read sound again by the time the answers were compared
+  });
+
   test('control: after a full pass restores coverage, a fresh vector read asks again', async () => {
     const pass = JSON.stringify({ t: 'rpc', id: 7, method: 'watermark', args: { valid: true, since: Date.now() + 1_000 } }) + '\n';
     const r = await run([JSON.stringify({ t: 'watermark', valid: false, reason: 'apply_failed:busy' }) + '\n', pass, vectorRead()], hits(['a', 'b', 'c']));
