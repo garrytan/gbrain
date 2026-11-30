@@ -184,9 +184,13 @@ gbrain skills diff weekly-report --skills-dir ~/.claude/skills      # what activ
 gbrain skills activate weekly-report --skills-dir ~/.claude/skills  # replaces the live skill
 gbrain skills undo weekly-report --skills-dir ~/.claude/skills      # puts the previous version back
 gbrain skills versions weekly-report --skills-dir ~/.claude/skills --json
+
+gbrain skills candidates --skills-dir ~/.claude/skills --json      # skills worth retiring
+gbrain skills retire weekly-report --skills-dir ~/.claude/skills    # keeps it as a version, then removes it
+gbrain skills undo weekly-report --skills-dir ~/.claude/skills      # brings a retired skill back
 ```
 
-Without `--skills-dir`, activate, evolve, diff, undo and versions use the folder
+Without `--skills-dir`, activate, evolve, diff, undo, versions, retire and candidates use the folder
 `gbrain skills save-dir` prints (see [Where agent-saved skills go](#where-agent-saved-skills-go));
 for an OpenClaw agent, pass `--harness openclaw --agent <id>` as you would to save-dir.
 A live skill's version leaves out its `skillopt/` folder, which activate and undo
@@ -260,6 +264,27 @@ activating its draft reuses that draft and its example requests; a draft that
 differs from the live skill refuses with `skill_draft_exists`. A draft made with
 `gbrain skills draft` can be edited and activated again by name, like an evolve
 draft.
+
+**Retire.** `gbrain skills retire <name>` keeps the live skill as a version (event
+`retired` in `gbrain skills versions`), then removes its folder, and logs one
+save line (event `deleted`, saver `gbrain-retire`). `gbrain skills undo <name>`
+puts it back byte for byte. Retire refuses a folder that is a symlink, and a
+folder holding files a version leaves out (dot files, a `skillopt/` optimizer
+history), naming them, because undo could not put those back: move them out
+first. It never runs by itself.
+
+**Candidates.** `gbrain skills candidates --json` lists what the skill loop
+offers to change, from local records only. This release checks one kind,
+`retire`: a live skill in the folder that per-message skill loading
+(`gbrain setup claude-code --skill-loading resolve`, or codex) has not surfaced
+for 30 days, counted from the later of its last surface, the day gbrain started
+recording and its SKILL.md's last change. The loading lane records only skill
+names and the day, in `GBRAIN_HOME/.gbrain/skill-surfaced.json`, never what you
+typed. Without that record the retire kind reads `unavailable`, and with under
+30 days of it `partial`, so an empty list there is not "nothing to retire". The
+other kinds (`repeat_task`, `repasted_context`, `correction`, `cue`, `evolve`)
+read `not_checked` until a later release. `--dismiss <id>` never offers that
+candidate again.
 
 ### Errors
 

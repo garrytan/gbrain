@@ -64,7 +64,8 @@ function nearestRealAncestor(p: string): string {
   return join(realpathSync(cur), ...rest);
 }
 
-function assertWritableSkillsDir(skillsDir: string): string {
+/** The real skills folder, after refusing one a plugin, marketplace, package or managed brain checkout owns, or one you cannot write. */
+export function assertWritableSkillsDir(skillsDir: string): string {
   if (!isAbsolute(skillsDir)) throw new TypeError('skillsDir must be an absolute path: ' + skillsDir);
   const managed = (p: string) => MANAGED_SEGMENTS.some(s => (p + sep).toLowerCase().includes(s));
   if (managed(resolvePath(skillsDir)) || managed(nearestRealAncestor(skillsDir))) throw new SkillCheckError('skill_managed_readonly', resolvePath(skillsDir) + ' is managed by a plugin, marketplace or package; gbrain never writes there.', 'Save into your own skills folder instead (--skills-dir).');

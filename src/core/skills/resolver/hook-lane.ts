@@ -126,6 +126,7 @@ import { WARM_DEADLINE_MS, warmDeadlineMs } from './limits.ts';
 import { routerTimeoutMs } from './router.ts';
 import { VECTOR_WAIT_MS } from './vectors.ts';
 import { appendDailyLog, appendDailyLogSync, LANE_LOG } from './daily-log.ts';
+import { noteSurfaced } from '../surfaced.ts';
 import { HOOK_FIELD_CAP, readHookFields } from './hook-input.ts';
 import { assertCatalogName, catalogFile, CLAUDE_PLUGINS_CATALOG, logsDir, resolverHome } from './paths.ts';
 import { type CommitHold, commitSessionAsync, historyShrank, LANE_GC_FILES, sessionGcSettled, sessionKey, type TurnDelta } from './session.ts';
@@ -467,6 +468,7 @@ async function laneTurn(event: 'user-prompt' | 'session-start', harness: LaneHar
     const payload = LANE_IO[harness].render(out.block);
     if (payload.length > settings.payloadChars) return { outcome: 'payload_dropped', catalogs, dropped_chars: payload.length, router: routerLog, vectors };
     await (io.write ?? writeStdout)(`${payload}\n`);
+    await noteSurfaced(home, out.suggestions.map(s => s.name)).catch(() => { /* the surfaced record never fails a turn */ });
   }
   const stall = env.GBRAIN_TEST_SKILL_LANE_STALL;
   if (stall === 'commit-held' || stall === 'commit-written') ctl.commit.at = (stage) => (`commit-${stage}` === stall ? new Promise(() => {}) : Promise.resolve());

@@ -457,7 +457,7 @@ test/skill-resolver-contract.test.ts	build input (the --from-json catalog)	2	rea
 test/skill-resolver-contract.test.ts	turn input	1	readFileSync
 test/skill-resolver-hook-lane.test.ts	skill-resolver lane: codex project catalog	2	readFileSync
 test/skill-resolver-hook-lane.test.ts	skill-resolver lane: compiled binaries	1	readFileSync
-test/skill-resolver-hook-lane.test.ts	skill-resolver lane: delivery per harness	4	readFileSync
+test/skill-resolver-hook-lane.test.ts	skill-resolver lane: delivery per harness	5	readFileSync
 test/skill-resolver-hook-lane.test.ts	skill-resolver lane: fail open	6	readFileSync
 test/skill-resolver-hook-lane.test.ts	skill-resolver lane: session GC before the process exits	1	readFileSync
 test/skill-resolver-hook-lane.test.ts	skill-resolver lane: skill vectors	2	readFileSync
@@ -486,6 +486,8 @@ test/skillpack-scaffold.test.ts	runScaffold — IRON-RULE regressions (R1, R2)	3
 test/skillpack-scaffold.test.ts	runScaffold — happy path	3	readFileSync
 test/skillpack-scrub-legacy.test.ts	runScrubLegacy	8	readFileSync
 test/skillpack-writer-guard.test.ts	(file-level)	6	readFileSync
+test/skills-loop-retire.test.ts	retire	4	readFileSync
+test/skills-loop-retire.test.ts	review follow-ups	3	readFileSync
 test/skills-loop.test.ts	activate	22	readFileSync
 test/skills-loop.test.ts	skill loop review notes: per-folder history, diff, modes, the lock, file and folder swaps, the base record	23	readFileSync
 test/skills-refusal-honesty.test.ts	agent-loaded text reports refusals and asks for narrow access	3	readFileSync
