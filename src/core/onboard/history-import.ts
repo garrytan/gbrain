@@ -175,6 +175,8 @@ export interface ImportOutcome {
   /** Readers or days the archive itself reported failing (links failures excluded). */
   archive_errors: number; deferred_sessions: number; receipts: string[]; links: LinksEffect; stopped_at_deadline: boolean; lock_retries: number;
   projects: Record<string, string>;
+  /** Conversation pages (every part) this import wrote or found unchanged, so a recall check can tell this import's sessions from older ones. */
+  slugs: string[];
 }
 
 /**
@@ -225,13 +227,15 @@ export async function importFiles(engine: BrainEngine, opts: ImportFilesOpts): P
     const accepted = new Set(run.days.filter(d => d.status === 'accepted').map(d => d.harness + SEP + d.conversation_key_hash + SEP + d.day));
     receipts = [...new Set([...ledger.values()].filter(e => e.pending && accepted.has(e.harness + SEP + e.conversation_key_hash + SEP + e.day)).flatMap(e => e.pending!.requests))];
   }
+  const slugs = [...new Set(run.days.filter(d => d.harness !== 'index' && d.slug && (d.status === 'written' || d.status === 'unchanged' || d.status === 'kept'))
+    .flatMap(d => [d.slug!, ...Array.from({ length: Math.max(0, (d.parts ?? 1) - 1) }, (_, i) => d.slug + '-p' + (i + 2))]))];
   const links = await linksEffect(engine, run, opts, errors);
   const projects: Record<string, string> = {};
   for (const [k, project] of seen.sessions) if (project) projects[conversationKey(k).replace(SEP, ':')] = project;
   return {
     write_mode: run.write_mode, sessions_imported: imported.size, days_written: run.written, days_unchanged: run.unchanged, days_accepted: run.accepted,
     held, errors, archive_errors: run.errors.length, deferred_sessions: deferred, receipts, links, stopped_at_deadline: run.stopped_at_deadline === true || seen.stopped,
-    lock_retries: lockRetries, projects,
+    lock_retries: lockRetries, projects, slugs,
   };
 }
 
@@ -271,7 +275,7 @@ export interface OnboardPreview {
   found: { sessions: number; oversized: number; capped: number }; harnesses: Discovery['per']; files: HistoryFileRef[]; model_calls: 0;
 }
 export type OnboardImportStatus = 'imported' | 'partial' | 'accepted' | 'nothing_found' | 'consumed' | 'running';
-export interface OnboardImportResult extends Omit<ImportOutcome, 'projects' | 'links' | 'write_mode'> {
+export interface OnboardImportResult extends Omit<ImportOutcome, 'projects' | 'links' | 'write_mode' | 'slugs'> {
   status: OnboardImportStatus; exit: 0 | 10; source_id: string; from: string; to: string; decision_id?: string; links: LinksEffect | null; write_mode?: ArchiveRunResult['write_mode'];
 }
 
@@ -407,7 +411,7 @@ export async function runOnboardImport(engine: BrainEngine, opts: {
       archiveOff: () => ineligible('archive_off'),
       failure: { code: 'onboard_import_failed', subject: 'The session import', suggestion: 'Run gbrain transcripts archive status for each reader\'s error, then run gbrain onboard --propose --import-history again.' },
     });
-    const { projects: _projects, ...outcome } = r;
+    const { projects: _projects, slugs: _slugs, ...outcome } = r;
     const status: OnboardImportStatus = r.days_accepted ? 'accepted' : r.stopped_at_deadline || r.deferred_sessions > 0 || r.archive_errors ? 'partial' : r.sessions_imported ? 'imported' : 'nothing_found';
     return finish({ ...outcome, ...base, status, exit: r.days_accepted ? 10 : 0 });
   } catch (err) {

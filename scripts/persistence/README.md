@@ -580,6 +580,14 @@ The chaos modes, each named in failures and selectable with
 A skipped mode stays written; naming it in `GBRAIN_TEST_CONVERGENCE_MODES` runs it
 anyway, which is how the PR that fixes it turns it on.
 
+In CI the gate runs as three parallel `persistence-validation.yml` cells, each
+naming its modes in `GBRAIN_TEST_CONVERGENCE_MODES`: `a,b,c`, then
+`lease,systemic,e,c-db`, then `knock-on,f,g,d`. Run as one job it took about
+16 minutes, the longest Linux job in Test; the slowest cell's test step now takes about 6.
+Each cell uploads its own evidence artifact, and
+`test/scripts/convergence-split.test.ts` fails when a mode is in no cell or in
+two.
+
 After the chaos every scenario gets a fresh serve (what a supervisor restarts)
 and at most two plain `gbrain sync --no-pull` runs, with no operator step; only
 exit 0 with outcome `synced` counts, and a synced run that HEAD

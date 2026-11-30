@@ -89,8 +89,11 @@ jobs:
         run: |
           set -euo pipefail
           extraheader="http.https://github.com/.extraheader=AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
-          git -c "$extraheader" clone -q --filter=blob:none https://github.com/garrytan/harness-evals "$RUNNER_TEMP/harness-evals"
-          git -c "$extraheader" -C "$RUNNER_TEMP/harness-evals" checkout -q --detach "$PIN"
+          # Only the pinned commit, one level deep: a full partial clone took about 115 s of this job (GST-4289).
+          git init -q "$RUNNER_TEMP/harness-evals"
+          git -C "$RUNNER_TEMP/harness-evals" remote add origin https://github.com/garrytan/harness-evals
+          git -c "$extraheader" -C "$RUNNER_TEMP/harness-evals" fetch -q --depth 1 origin "$PIN"
+          git -C "$RUNNER_TEMP/harness-evals" checkout -q --detach FETCH_HEAD
           echo "harness-evals at $(git -C "$RUNNER_TEMP/harness-evals" rev-parse HEAD) (VERSION $(cat "$RUNNER_TEMP/harness-evals/VERSION"))"
       - if: steps.gate.outputs.run == 'true'
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2

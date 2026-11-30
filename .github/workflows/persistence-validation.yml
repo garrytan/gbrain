@@ -589,7 +589,7 @@ jobs:
   # run it.
   # Gated by dynamic-ci (docs/ci-event-parity.md#trunk-dynamic-ci): runs unless Trunk's verdict is 'false'.
   convergence:
-    name: Managed-sync convergence / Bun ${{ matrix.bun }}
+    name: Managed-sync convergence (${{ matrix.modes }}) / Bun ${{ matrix.bun }}
     needs: [dynamic-ci]
     if: ${{ !cancelled() && needs.dynamic-ci.outputs.convergence != 'false' && (inputs.convergence != 'skip') }}
     runs-on: ubicloud-standard-4-ubuntu-2404
@@ -600,6 +600,11 @@ jobs:
         bun: ['1.4.4']
         # Event parity: every event, pull requests and merge-queue runs
         # included, runs every supported Bun version (docs/TESTING.md#event-parity).
+        # The chaos modes (test/sync-convergence.serial.test.ts MODES), three cells balanced by measured time
+        # (Test run 46324787264, one 970 s cell: a,b,c 348 s; lease, systemic, e, c-db 326 s; knock-on, f, g, d
+        # 296 s). Every event runs all three; test/scripts/convergence-split.test.ts fails when a mode is in no
+        # cell or in two.
+        modes: ['a,b,c', 'lease,systemic,e,c-db', 'knock-on,f,g,d']
     services:
       postgres:
         image: pgvector/pgvector:pg16
@@ -650,6 +655,7 @@ jobs:
           GBRAIN_TEST_CONVERGENCE_LATENCY_MS: '10'
           GBRAIN_TEST_CONVERGENCE_KILLS: '6'
           GBRAIN_TEST_CONVERGENCE_SEED: '6650'
+          GBRAIN_TEST_CONVERGENCE_MODES: ${{ matrix.modes }}
           GBRAIN_TEST_CONVERGENCE_SYNC_TIMEOUT_MS: '900000'
           GBRAIN_TEST_CONVERGENCE_SCENARIO_TIMEOUT_MS: '1620000'
           GBRAIN_TEST_CONVERGENCE_LOG_DIR: ${{ runner.temp }}/convergence
@@ -661,6 +667,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: convergence-bun-${{ matrix.bun }}
+          name: convergence-bun-${{ matrix.bun }}-${{ matrix.modes }}
           path: ${{ runner.temp }}/convergence
           if-no-files-found: warn

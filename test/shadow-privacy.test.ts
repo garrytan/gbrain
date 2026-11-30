@@ -21,6 +21,9 @@ import { withCallerAccess } from '../src/core/search/private-visibility.ts';
 import { createAsker, extraRows, missingPages, policyApplies, privacyVerdict, safeCode } from '../src/shadow/child-checks.ts';
 import { ALICE, defineCheckScenarios, privacyFixture } from './helpers/shadow-checks-scenarios.ts';
 import { sleep, startRig } from './helpers/shadow-stable-harness.ts';
+import { manifestIsRunningBuild } from './helpers/shadow-epoch-running.ts';
+
+manifestIsRunningBuild();
 
 let engine: PGLiteEngine;
 let dataDir: string;
@@ -81,6 +84,19 @@ describe('page candidates', () => {
     expect(extraRows([own], [{ ...own, chunk_id: 11, chunk_text: 'another chunk' }]).rows).toMatchObject([{ id: 1, chunk: { id: 11 } }]);
     expect(missingPages([own], [{ ...own, chunk_id: 11, chunk_text: 'x' }])).toEqual({ ids: [1], keys: [], chunks: [11] });
     expect(extraRows([own], [{ chunk_text: 'no page identity' }]).unidentified).toBe(1);
+  });
+
+  test('a row with no page identity (a link) that the primary served byte for byte is held; any other such row stays unidentified', () => {
+    // A follower that lags returns a subset of the primary's links: every row it returns is one the primary served this caller, so the check is complete.
+    const link = { from_slug: 'a', to_slug: 'b', link_type: 'mention' };
+    expect(extraRows([link, { ...link, to_slug: 'c' }], [link])).toEqual({ rows: [], unidentified: 0 });
+    expect(extraRows([link], [{ ...link, to_slug: 'secret' }])).toEqual({ rows: [], unidentified: 1 });
+    expect(extraRows([link], [{ ...link, rank: 'secret' }])).toEqual({ rows: [], unidentified: 1 }); // every field counts on such a row, a ranking name included
+    expect(extraRows([link], [link, link])).toEqual({ rows: [], unidentified: 1 }); // one primary row holds one Rust row: a second copy is not held
+    const page = { page_id: 1, source_id: 's', slug: 'a', title: 'T' };
+    expect(extraRows([page], [{ ...page, rank: 'secret' }]).unidentified).toBe(1); // text under a ranking name is a field of a page row too
+    expect(extraRows([{ ...page, rank: 1 }], [{ ...page, rank: 2 }])).toEqual({ rows: [], unidentified: 0 }); // a number there is a score
+    expect(extraRows([{ page_id: 1, source_id: 's', slug: 'a', title: 'T' }], [{ title: 'T' }]).unidentified).toBe(1); // a page row's fields without its identity are not that row
   });
 
   test('a row that differs from the primary\'s row of that page and chunk in any field but a score, or names no valid chunk, is unidentified, never cleared', () => {
