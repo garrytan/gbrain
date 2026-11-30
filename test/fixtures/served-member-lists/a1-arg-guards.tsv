@@ -91,6 +91,7 @@ listFactsKeyset	keyset pages through facts across sources
 listFactsSince	facts since time for any source; no privacy filter
 listFilesForPage	client picks page id; storage paths exposed
 listIdentityDecisions	decisions and evidence for all members
+listKnownNames	client picks the sources and passes the read policy as an argument (none reads every person page)
 listLinkSources	per-source link counts with no privacy filter
 listLivePageTitles	returns the title of any live slug the client names, with no page-policy check
 listNameVariantCandidates	no privacy argument at all; the caller-scoped variant is a separate member, and the all-pages path is reachable on a relaxed brain with no members
