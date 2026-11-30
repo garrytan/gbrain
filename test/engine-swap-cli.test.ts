@@ -102,11 +102,11 @@ describe('engine swap --plan', () => {
     expect(r.stdout).not.toContain('VALUECANARY');
   });
 
-  test('the human plan prints the minimum in force under criterion 1: the 5-day override until the end of Dec 8 PST, then 14 days', async () => {
-    const before = await run(['--to', 'rust', '--dry-run'], { now: new Date('2026-12-09T07:59:59Z') });
+  test('the human plan prints the minimum in force under criterion 1: the 2-day override until the end of Dec 13 PST, then 14 days', async () => {
+    const before = await run(['--to', 'rust', '--dry-run'], { now: new Date('2026-12-14T07:59:59Z') });
     expect(before.stdout).toContain(' 1. [missing] shadow duration, follower lag and clean reconciles: ');
-    expect(before.stdout).toContain('\n       minimum in force: 5 days, from override c1-dec1-swap until 2026-12-09T08:00:00.000Z\n');
-    const after = await run(['--to', 'rust', '--dry-run'], { now: new Date('2026-12-09T08:00:00Z') });
+    expect(before.stdout).toContain('\n       minimum in force: 2 days, from override c1-dec1-swap until 2026-12-14T08:00:00.000Z\n');
+    const after = await run(['--to', 'rust', '--dry-run'], { now: new Date('2026-12-14T08:00:00Z') });
     expect(after.stdout).toContain('\n       minimum in force: 14 days, the default (override c1-dec1-swap does not apply: it has expired)\n');
   });
 
@@ -120,8 +120,8 @@ describe('engine swap --plan', () => {
 
   test('the plan hash moves when the minimum in force changes, even when every criterion state stays the same', async () => {
     const plan = async (now: string) => JSON.parse((await run(['--to', 'rust', '--plan', '--json'], { now: new Date(now) })).stdout);
-    const before = await plan('2026-12-09T07:59:59Z');
-    const after = await plan('2026-12-09T08:00:00Z');
+    const before = await plan('2026-12-14T07:59:59Z');
+    const after = await plan('2026-12-14T08:00:00Z');
     expect(after.criteria.map((c: { n: number; state: string }) => [c.n, c.state])).toEqual(before.criteria.map((c: { n: number; state: string }) => [c.n, c.state]));
     expect(after.plan_hash).not.toBe(before.plan_hash);
   });
