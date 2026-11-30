@@ -29,8 +29,8 @@ import { withEnv } from './helpers/with-env.ts';
 const TARGET = detectAddonTarget();
 const BUILT = process.env.GBRAIN_RUST_ENGINE_ADDON ?? join(import.meta.dir, '..', 'rust', 'target', 'addon', `gbrain_engine.${TARGET ?? 'unsupported'}.node`);
 const HAVE_ADDON = TARGET !== null && existsSync(BUILT);
-if (!HAVE_ADDON && process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1') {
-  throw new Error(`GBRAIN_TEST_RUST_ADDON_REQUIRED=1 but ${BUILT} does not exist; run bun run rust:build`);
+if (!HAVE_ADDON && (process.env.GBRAIN_TEST_REQUIRE_RUST_ADDON === '1' || process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1')) {
+  throw new Error(`a Rust addon is required here but ${BUILT} does not exist; run bun run rust:build`);
 }
 const real = HAVE_ADDON ? describe : describe.skip;
 
@@ -197,6 +197,76 @@ describe('the shadow child opens the store only through admission', () => {
     const deadline = Date.now() + 2000;
     while (disconnected === 0 && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 10));
     expect(disconnected).toBe(1);
+    input.end();
+    await done;
+  });
+
+  test('a seed that changes while the first open runs: no heartbeat after the refusal, input still open', async () => {
+    const dir = tmp();
+    mkdirSync(join(dir, 'store'));
+    writeSeedRecord(dir, seedRecord('old'));
+    let heartbeats = 0; let refused = false;
+    const input = new PassThrough(); // left open: this is a child that is still running
+    const done = runShadowChild(dir, {
+      input, writeControl: () => { heartbeats++; }, ...BASE, heartbeatMs: 20,
+      openEngine: (_addon, _path, admit) => ({
+        async connect() { const release = await admit(); writeSeedRecord(dir, seedRecord('new')); release(); refused = true; },
+        async disconnect() {},
+      }) as never,
+    });
+    await waitUntil(() => refused);
+    const atRefusal = heartbeats;
+    await new Promise(resolve => setTimeout(resolve, 200)); // gstack-timing-ok: the contract is silence for several heartbeat periods, input still open
+    expect(heartbeats).toBe(atRefusal);
+    input.end();
+    await done;
+  });
+
+  // Fails on the old code: a first open refused because a reseed had moved the store or its seed.json away left the child
+  // heartbeating with no engine, so its watchdog never restarted it and it never opened the new seed.
+  test.each([
+    ['store_absent', (dir: string) => { writeSeedRecord(dir, seedRecord('old')); }],
+    ['seed_absent', (dir: string) => { mkdirSync(join(dir, 'store')); }],
+  ] as const)('a first open refused with %s: no heartbeat, input still open', async (code, setup) => {
+    const dir = tmp();
+    setup(dir);
+    let heartbeats = 0; let refusal: unknown = null;
+    const input = new PassThrough(); // left open: this is a child that is still running
+    const done = runShadowChild(dir, {
+      input, writeControl: () => { heartbeats++; }, ...BASE, heartbeatMs: 20,
+      openEngine: (_addon, _path, admit) => ({
+        async connect() { try { (await admit())(); } catch (e) { refusal = (e as { code?: string }).code; throw e; } },
+        async disconnect() {},
+      }) as never,
+    });
+    await waitUntil(() => refusal !== null);
+    expect(refusal).toBe(code);
+    await new Promise(resolve => setTimeout(resolve, 200)); // gstack-timing-ok: the contract is silence for several heartbeat periods, input still open
+    expect(heartbeats).toBe(0);
+    input.end();
+    await done;
+  });
+
+  test('a takeover refused with seed_changed: the child stops its heartbeat, and a restarted child opens under the new seed', async () => {
+    const dir = tmp();
+    mkdirSync(join(dir, 'store'));
+    writeSeedRecord(dir, seedRecord('old'));
+    let heartbeats = 0;
+    let takeover: (() => Promise<() => void>) | null = null;
+    const input = new PassThrough();
+    const done = runShadowChild(dir, {
+      input, writeControl: () => { heartbeats++; }, ...BASE, heartbeatMs: 20,
+      openEngine: (_addon, _path, admit) => ({ async connect() { (await admit())(); takeover = admit; }, async disconnect() {} }) as never,
+    });
+    await waitUntil(() => takeover !== null && heartbeats > 1);
+    expect(heartbeats).toBeGreaterThan(1); // a client child with an engine: it heartbeats
+    writeSeedRecord(dir, seedRecord('new'));
+    const code = await takeover!().then(() => 'none', (e: { code?: string }) => e.code ?? 'unknown');
+    expect(code).toBe('seed_changed');
+    const atRefusal = heartbeats;
+    await new Promise(resolve => setTimeout(resolve, 200)); // gstack-timing-ok: the contract is silence for several heartbeat periods, input still open
+    expect(heartbeats).toBeLessThanOrEqual(atRefusal + 1); // at most one heartbeat already in flight
+    expect((await openOnce(dir)).opened).toBe(1); // the restart the supervisor makes once it stops hearing the first child
     input.end();
     await done;
   });

@@ -26,9 +26,9 @@ import { rowDigest, sortKey, sortKeyUnsupported } from './follow-digest.ts';
 import type { ManagedStorageRecord } from './managed-gate.ts';
 import { outsideQuery } from './read-pool.ts';
 import { checkMarksInSnapshot, lockTables, MARKS_TABLE, probeOwnerOnlyMarks, retryOnce, type MarksState } from './marks-probe.ts';
-import { countSeedGaps, primaryTables, type SeedQuery } from './seed-gaps.ts';
+import { countSeedGaps, primaryTables, type SeedCount, type SeedQuery } from './seed-gaps.ts';
 import {
-  checkTablesInSnapshot, DEFAULT_SEED_LOCK_TIMEOUT_MS, discoverSeedTables, lockNames, refuseLimitedReads, SeedReadsLimitedError, unselectable,
+  checkTablesInSnapshot, DEFAULT_SEED_LOCK_TIMEOUT_MS, discoverSeedTables, lockNames, readsCompleteExpr, readsLimitedError, refuseLimitedReads, SeedReadsLimitedError, unselectable,
   type SeedTables,
 } from './seed-reads.ts';
 
@@ -189,6 +189,25 @@ async function refuseUnreadableMarks(query: SeedQuery): Promise<void> {
   throw marksUnreadableError();
 }
 
+/**
+ * One keyset batch of the owner-only marks, read in the same statement as the test `ownerOnlyMarksUnreadable` runs, or
+ * null when that test finds them unreadable. Postgres checks role membership against the live catalog: a membership
+ * revoked after a check in a statement of its own filters the read beside it, and the marks it hides would read as
+ * deleted. A primary with no marks table reads the batch unguarded.
+ */
+export async function readMarksGuarded(tx: BrainEngine, query: SeedQuery, read: DigestPlan, after: readonly string[] | null, limit: number): Promise<KeysetRow[] | null> {
+  const guard = await marksReadableExpr(query);
+  if (guard === null) return readKeysetRows(tx, read, after, limit);
+  const batch = await readKeysetRowsGuarded(tx, read, after, limit, guard);
+  return batch.guard ? batch.rows : null;
+}
+
+/** The SQL test that is true when this login reads every owner-only mark, for a read to run in its own statement. Null on a primary with no marks table. */
+export async function marksReadableExpr(query: SeedQuery): Promise<string | null> {
+  const denied = await marksDeniedExpr(query);
+  return denied === null ? null : `NOT (${denied})`;
+}
+
 /** One keyset batch of the marks, refused with `owner_only_marks_unreadable` when the same statement finds them unreadable. */
 async function readMarksBatch(tx: BrainEngine, read: DigestPlan, after: readonly string[] | null, limit: number, denied: string): Promise<KeysetRow[]> {
   const batch = await readKeysetRowsGuarded(tx, read, after, limit, `NOT (${denied})`);
@@ -234,6 +253,19 @@ export async function relationRead(tx: BrainEngine, relation: string, keyNames: 
 async function countRows(query: SeedQuery, sql: string, params: unknown[] = []): Promise<number> {
   const [row] = await query(sql, params);
   return Number(row?.n ?? 0);
+}
+
+/**
+ * A count that carries `guard` (the complete-read test, `readsCompleteExpr`) in its own statement; `refused` makes the
+ * error thrown when the guard is false there. With no guard (no selectable table) the count runs as it is.
+ */
+function guardedCount(query: SeedQuery, guard: string | null, refused: (table: string) => Promise<Error>): SeedCount {
+  if (guard === null) return (_table, sql, params) => countRows(query, sql, params);
+  return async (table, sql, params = []) => {
+    const [row] = await query(`SELECT coalesce((${guard}), false)::text AS read_guard, r.n FROM (SELECT 1) AS g LEFT JOIN LATERAL (${sql}) AS r ON true`, params);
+    if (row?.read_guard !== 'true') throw await refused(table);
+    return Number(row?.n ?? 0);
+  };
 }
 
 /**
@@ -284,6 +316,16 @@ interface SeedAttempt {
   touched: () => boolean;
 }
 
+/** The tables one relation's read touches, as a refusal names them (`relationRead` joins two more into pages). */
+const relationTables = (relation: string): string[] => (relation === 'pages' ? ['page_projection_jobs', 'pages', 'sources'] : [relation]);
+
+/** One keyset batch read in the same statement as `guard`; `refused` makes the error thrown when the guard is false there. */
+async function readGuardedBatch(tx: BrainEngine, read: DigestPlan, after: readonly string[] | null, limit: number, guard: string, refused: () => Promise<Error>): Promise<KeysetRow[]> {
+  const batch = await readKeysetRowsGuarded(tx, read, after, limit, guard);
+  if (!batch.guard) throw await refused();
+  return batch.rows;
+}
+
 async function seedAttempt(primary: BrainEngine, target: SeedTarget, opts: SeedOptions, a: SeedAttempt): Promise<SeedRecord> {
   const { plan, seedId, started, now, batchRows, budgetMs, marks, found } = a;
   return primary.transaction(async tx => {
@@ -308,6 +350,10 @@ async function seedAttempt(primary: BrainEngine, target: SeedTarget, opts: SeedO
     // while it copies is seen too. The marks are checked by `refuseUnreadableMarks`, under their own code.
     await refuseLimitedReads(query, found, a.touched() ? 'partial' : 'none');
     await refuseUnreadableMarks(query);
+    // The check above is a statement of its own, and role membership is checked against the live catalog: every batch
+    // and count below carries the same test in its own statement, so a membership revoked after it never reads as fewer rows.
+    const complete = readsCompleteExpr(found);
+    const limited = (read: readonly string[]) => (): Promise<Error> => readsLimitedError(query, found, read, a.touched() ? 'partial' : 'none');
     // The held flag is a catalog comment no row shows: a mark or owner-only source that set it may be gone. Copied before
     // any row, so an addon that cannot hold refuses before the store is half seeded.
     if (await primaryOwnerOnlyHeld(query)) await target.holdOwnerOnly(seedId);
@@ -328,7 +374,9 @@ async function seedAttempt(primary: BrainEngine, target: SeedTarget, opts: SeedO
       let after: readonly string[] | null = null;
       for (;;) {
         if (budgetMs !== null && now().getTime() - started.getTime() > budgetMs) throw new SeedBudgetError(relation, budgetMs);
-        const rows: KeysetRow[] = denied === null ? await readKeysetRows(tx, read, after, batchRows) : await readMarksBatch(tx, read, after, batchRows, denied);
+        const rows: KeysetRow[] = denied !== null ? await readMarksBatch(tx, read, after, batchRows, denied)
+          : complete === null ? await readKeysetRows(tx, read, after, batchRows)
+          : await readGuardedBatch(tx, read, after, batchRows, complete, limited(relationTables(relation)));
         if (!rows.length) break;
         const result = await target.importRelation(seedId, relation, rows.map(r => r.values), digested
           ? rows.map((r): SeedDigest => ({ sort: sortKey(read.key, r.key).toString('hex'), digest: rowDigest(r.values).toString('hex') }))
@@ -348,18 +396,19 @@ async function seedAttempt(primary: BrainEngine, target: SeedTarget, opts: SeedO
 
     await refuseLimitedReads(query, found, a.touched() ? 'partial' : 'none');
     await refuseUnreadableMarks(query);
-    const gaps = await countSeedGaps(plan, query);
+    const count = guardedCount(query, complete, table => limited([table])());
+    const gaps = await countSeedGaps(plan, query, count);
     const notCopied: SeedRecord['losses']['not_copied'] = [];
     for (const n of plan.not_copied) {
-      const rows = tables.has(n.table) ? await countRows(query, `SELECT count(*)::bigint::text AS n FROM ${quoteIdent(n.table)}`) : 0;
+      const rows = tables.has(n.table) ? await count(n.table, `SELECT count(*)::bigint::text AS n FROM ${quoteIdent(n.table)}`) : 0;
       notCopied.push({ table: n.table, kind: n.kind, read: n.read, rows });
     }
     const nonTerminalJobs = tables.has('minion_jobs')
-      ? await countRows(query, `SELECT count(*)::bigint::text AS n FROM minion_jobs WHERE status <> ALL($1::text[])`, [TERMINAL_JOB_STATUSES])
+      ? await count('minion_jobs', `SELECT count(*)::bigint::text AS n FROM minion_jobs WHERE status <> ALL($1::text[])`, [TERMINAL_JOB_STATUSES])
       : 0;
     const segmentedPages = tables.has('pages')
       && (await query(`SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'pages' AND column_name = 'body_storage'`)).length
-      ? await countRows(query, `SELECT count(*)::bigint::text AS n FROM pages WHERE body_storage = 'segmented'`)
+      ? await count('pages', `SELECT count(*)::bigint::text AS n FROM pages WHERE body_storage = 'segmented'`)
       : 0;
 
     return {

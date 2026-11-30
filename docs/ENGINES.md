@@ -2400,7 +2400,7 @@ steps (`stop --delete`, `seed`, `start --plan`, `start --yes --expect`), and it 
   with the error code `shadow_reseed_refused` and a `reason`: `authoritative_store` (the configured engine is `rust`: its Rust store is the real
   brain, so the command never deletes or replaces it, and asks you to confirm which brain is the authoritative primary), `plan_changed`,
   `no_seed`, `partial_store` (run `seed --restart` first), `store_held` (another process, or another reseed, seed, drill or delete, holds the
-  Rust store or the shadow directory lock; the shadow child that shadow mode itself holds does not count), `store_symlink`, `disk_space`, `brain_unopenable`, `addon_unavailable` and `state_unwritable`.
+  Rust store or the shadow directory lock; the shadow child that shadow mode itself holds does not count), `store_symlink`, `disk_space`, `brain_unopenable`, `addon_unavailable`, `store_unreadable` (this build cannot open the old store, so it cannot hold its lock while it moves it: a store a newer gbrain wrote, which may still have it open, or a damaged one) and `state_unwritable`.
 - **Disk floor.** The volume holding the shadow directory must have free space of at least twice the old store's size on disk, so
   the old store is kept and a new one built. When PR 10700's reseed path lands, this command calls it and uses its floor instead
   (the estimate times 1.25, plus 1 GiB).
@@ -2408,7 +2408,8 @@ steps (`stop --delete`, `seed`, `start --plan`, `start --yes --expect`), and it 
   lock `stop --delete` and the restore drill take; every `seed` run takes it too, so `seed`, `seed --restart` and `seed --reseed` cannot run
   beside a reseed). It reads the plan again under the lock: a plan that changed since is `plan_changed`, and a lock held by another
   reseed, seed, drill or delete is `store_held` (nothing is written). The Rust store is opened and held (its own lock) while the old
-  `store/` and `seed.json` move, so nothing can open the store between the check and the move. A lock left by a dead process is taken over.
+  `store/` and `seed.json` move, so nothing can open the store between the check and the move; a store it cannot open is never moved
+  (`store_unreadable`). A lock left by a dead process is taken over.
 - **The store path is closed between the renames.** The store's own lock lives inside `store/` and moves with it, so it cannot guard the
   vacant path between the two renames. A second lock does: `store-admission.lock` in the shadow directory. The reseed holds it from its
   last look at the store to the end of the `seed.json` move (it waits a few seconds for it; a shadow child holds it only for one open, and
@@ -2448,7 +2449,7 @@ steps (`stop --delete`, `seed`, `start --plan`, `start --yes --expect`), and it 
   `settings`) and `notes`. A run that stops after its first change prints ONE failure document instead (never the seed's own document as a
   second one): `reseeded: false`, the seed's typed failure kept whole when it has one (`code` such as `seed_reads_limited`, with its `tables`, `role`,
   `schema`, `outcome`, `requirement`, `doc` and the next step in `fix`), or `code: seed_stopped` with its `message`; the other stops
-  (`stop_failed`, `store_held`, `retire_blocked`, `partial_store_kept`, `shadow_start_failed`) carry `code` and `message` the same way; and always
+  (`stop_failed`, `store_held`, `store_unreadable`, `retire_blocked`, `partial_store_kept`, `shadow_start_failed`) carry `code` and `message` the same way; and always
   `plan_hash`, `old_seed_id`, `retired_to`, `retry` (the command to run again) and `notes`. Paths are written `$GBRAIN_HOME/.gbrain/shadow/<brain>/...`.
 
 [Shadow capture](guides/shadow-capture.md) records engine calls for a later replay.

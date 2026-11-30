@@ -7,11 +7,12 @@
  * one finishes, the other is refused (exit 1 for a lock or a busy brain, exit 3 once the plan changed), the old store is
  * retired once, and the progress file is finalized into the retirement directory.
  * Regression it catches: a reseed that releases the store before it moves it, so a second reseed or a seed runs inside the
- * window, and two reseeds overwriting one journal.
- * Needs the addon `bun run rust:build` writes; skips without it (GBRAIN_TEST_RUST_ADDON_REQUIRED=1 makes it an error).
+ * window, two reseeds overwriting one journal, and a reseed that moves a store it could not open (and so could not lock).
+ * Needs the addon `bun run rust:build` writes; skips without it (GBRAIN_TEST_REQUIRE_RUST_ADDON=1 or
+ * GBRAIN_TEST_RUST_ADDON_REQUIRED=1 makes it an error; the Rust engine workflow's shadow-follow job runs it so).
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { constructEngine } from '../src/core/engine-construct.ts';
@@ -25,8 +26,8 @@ import { withEnv } from './helpers/with-env.ts';
 const TARGET = detectAddonTarget();
 const BUILT = process.env.GBRAIN_RUST_ENGINE_ADDON ?? join(import.meta.dir, '..', 'rust', 'target', 'addon', `gbrain_engine.${TARGET ?? 'unsupported'}.node`);
 const HAVE_ADDON = TARGET !== null && existsSync(BUILT);
-if (!HAVE_ADDON && process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1') {
-  throw new Error(`GBRAIN_TEST_RUST_ADDON_REQUIRED=1 but ${BUILT} does not exist; run bun run rust:build`);
+if (!HAVE_ADDON && (process.env.GBRAIN_TEST_REQUIRE_RUST_ADDON === '1' || process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1')) {
+  throw new Error(`a Rust addon is required here but ${BUILT} does not exist; run bun run rust:build`);
 }
 const d = HAVE_ADDON ? describe : describe.skip;
 
@@ -102,5 +103,22 @@ d('gbrain engine shadow reseed across processes', () => {
     expect(existsSync(join(dir, 'reseed.json'))).toBe(false);
     expect(existsSync(join(dir, 'retired', retired().at(-1)!, 'reseed.json'))).toBe(true);
     expect(readSeedRecord(dir)).not.toBeNull();
+  }, 240_000);
+
+  test('a store in a format this build does not read (a newer gbrain may hold it) is refused with store_unreadable and never moved', async () => {
+    const format = join(dir, 'store', 'FORMAT');
+    const original = readFileSync(format, 'utf8');
+    const hash = await planHash();
+    const oldSeed = readSeedRecord(dir)!.seed_id;
+    const before = retired();
+    writeFileSync(format, JSON.stringify({ ...JSON.parse(original), format_version: 999_999 }));
+    let refused: Run;
+    try { refused = await gbrain(['engine', 'shadow', 'reseed', '--yes', '--expect', hash]); } finally { writeFileSync(format, original); }
+    expect(refused.code, refused.out).toBe(1);
+    expect(refused.err).toContain('store_unreadable');
+    expect(retired()).toEqual(before);
+    expect(readSeedRecord(dir)?.seed_id).toBe(oldSeed);
+    expect(existsSync(join(dir, 'store', 'FORMAT'))).toBe(true);
+    expect(existsSync(join(dir, 'reseed.json'))).toBe(false);
   }, 240_000);
 });

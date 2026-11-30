@@ -213,15 +213,20 @@ export async function scoreWithReruns(env: RecallEnv, event: ReadEvent, args: un
 }
 
 /** The result of opening the Rust store: the engine, or why there is none (`unavailable`), and whether the open gave up waiting. */
-interface OpenedStore { engine: ShadowEngine | null; unavailable: Classification | null; openTimedOut: boolean }
+interface OpenedStore {
+  engine: ShadowEngine | null; unavailable: Classification | null; openTimedOut: boolean;
+  /** True once a takeover was refused because the seed changed since the first open: no later open can succeed in this child. */
+  seedChanged: () => boolean;
+}
 
 /** Opens the Rust store for the child; a failure leaves no engine and names the reason, it never throws. */
 async function openRustStore(
   shadowDir: string, deps: ShadowChildDeps, load: Awaited<ReturnType<RustEngineAddonLoaderFn>>,
   deleted: () => boolean, recordRustError: (where: string, error: unknown) => void,
 ): Promise<OpenedStore> {
-  if (!load.ok) return { engine: null, unavailable: { outcome: 'addon_unavailable', reason: `${load.code}:${load.reason}` }, openTimedOut: false };
-  if (deleted()) return { engine: null, unavailable: { outcome: 'error', reason: 'shadow_dir_deleted' }, openTimedOut: false };
+  const never = (): boolean => false;
+  if (!load.ok) return { engine: null, unavailable: { outcome: 'addon_unavailable', reason: `${load.code}:${load.reason}` }, openTimedOut: false, seedChanged: never };
+  if (deleted()) return { engine: null, unavailable: { outcome: 'error', reason: 'shadow_dir_deleted' }, openTimedOut: false, seedChanged: never };
   let engine: ShadowEngine | null = null;
   let openTimedOut = false;
   // Every open that can take ownership, this first one and a takeover later, runs under the store admission lock and the seed check.
@@ -249,12 +254,16 @@ async function openRustStore(
       rmSync(shadowDir, { recursive: true, force: true });
       throw Object.assign(new Error('shadow directory deleted while opening'), { code: 'shadow_dir_deleted' });
     }
-    return { engine, unavailable: null, openTimedOut };
+    return { engine, unavailable: null, openTimedOut, seedChanged: guard.changed };
   } catch (error) {
     recordRustError('open', error);
-    // A lock that stayed held is not a verdict on the store: the child goes quiet (no heartbeat) so its watchdog restarts it, rather than serving with no engine for good.
-    if ((error as { code?: unknown } | null)?.code === 'store_admission_busy') openTimedOut = true;
-    return { engine: null, unavailable: { outcome: 'error', reason: `open_failed:${classifyError(error).reason ?? 'unknown'}` }, openTimedOut };
+    // A lock that stayed held is not a verdict on the store, a seed that changed while the store opened is one a new child
+    // opens under, and a store or seed.json that is missing (a reseed between its stop and its new seed) may be back for
+    // the next child: the child goes quiet (no heartbeat) so its watchdog restarts it, with the supervisor's backoff,
+    // rather than serving with no engine for good.
+    const code = (error as { code?: unknown } | null)?.code;
+    if (code === 'store_admission_busy' || code === 'seed_changed' || code === 'store_absent' || code === 'seed_absent') openTimedOut = true;
+    return { engine: null, unavailable: { outcome: 'error', reason: `open_failed:${classifyError(error).reason ?? 'unknown'}` }, openTimedOut, seedChanged: guard.changed };
   }
 }
 
@@ -354,6 +363,7 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
   const wedged = createWedgeWatch(() => follow.pending(), (chain) => trackStall(chain));
   const heartbeat = setInterval(() => {
     if (openTimedOut || stalled.size >= SHADOW_CHILD_STALL_LIMIT) return; // wedged in native work: go quiet so the watchdog restarts this child
+    if (opened.seedChanged()) return; // a takeover found a new seed this child can never open: go quiet so a new child opens it
     follow.tick();
     if (wedged.open()) return; // the follow chain is stuck: no heartbeat until it recovers
     try { deps.writeControl('{"t":"hb"}\n'); } catch { /* parent gone */ }

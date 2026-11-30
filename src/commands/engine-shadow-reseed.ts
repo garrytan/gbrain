@@ -41,7 +41,7 @@ export const RESEED_DOCS = 'docs/ENGINES.md#shadow-reseed';
 const COMMAND = RESEED_COMMAND;
 
 export type RefusalReason =
-  | 'authoritative_store' | 'plan_changed' | 'no_seed' | 'partial_store' | 'store_held' | 'store_symlink' | 'disk_space' | 'brain_unopenable' | 'addon_unavailable' | 'state_unwritable';
+  | 'authoritative_store' | 'plan_changed' | 'no_seed' | 'partial_store' | 'store_held' | 'store_symlink' | 'disk_space' | 'brain_unopenable' | 'addon_unavailable' | 'store_unreadable' | 'state_unwritable';
 
 export type StoreProbe = { kind: 'free' | 'held' | 'absent' | 'unreadable' } | { kind: 'no_addon'; detail: string };
 
@@ -252,6 +252,12 @@ async function precheck(r: Run): Promise<number | null> {
     return refuse(refusal('addon_unavailable', `The reseed is refused: the Rust engine addon cannot be loaded (${probe.detail}), so a new seed could not be written. Nothing was changed.`,
       'Run gbrain doctor to check the installed addon, then run the reseed again.', { argv: ['gbrain', 'doctor', '--json'], consent: [], actor: 'agent', requires_exclusive: false, why: 'Read-only: reports the addon state.' }, true), r.opts.json, r.top);
   }
+  // The move is safe only under the store's own lock. A store this build cannot open (a newer format, which a newer gbrain
+  // may still have open, or a damaged one) gives no lock to hold, so it is never moved.
+  if (probe.kind === 'unreadable') {
+    return refuse(refusal('store_unreadable', `The reseed is refused: this build cannot open the Rust store (${store(brain.key)}), so it cannot hold the store's lock while it moves it. Nothing was changed.`,
+      'Stop any other gbrain that uses this store, and upgrade gbrain if a newer version wrote it, then run the same command again.', planFix('Prints the current plan; writes nothing.')), r.opts.json, r.top);
+  }
   // The shadow child holds the store while shadow mode is on: that holder is the one the reseed stops itself.
   if (probe.kind === 'held' && !stopNeeded(r)) {
     return refuse(refusal('store_held', `The reseed is refused: another process holds the Rust store (${store(brain.key)}). Nothing was changed.`,
@@ -299,6 +305,10 @@ async function retire(r: Run, waited: boolean): Promise<number | null> {
     try {
       if (hold.probe.kind === 'held') {
         return stopped(r, 'store_held', waited ? 'shadow mode is off, but its child still holds the Rust store, so the old store was not moved (it lets go within 30 seconds).' : 'another process holds the Rust store, so the old store was not moved.');
+      }
+      // Only a store this build holds (or no store at all) is moved: an unopenable one may be live under another build.
+      if (hold.probe.kind === 'unreadable' || hold.probe.kind === 'no_addon') {
+        return stopped(r, 'store_unreadable', `this build could not open the Rust store (${hold.probe.kind === 'no_addon' ? `addon: ${hold.probe.detail}` : 'a format it does not read, or a damaged store'}), so it could not hold the store's lock and the old store was not moved.`);
       }
       mkdirSync(aside, { recursive: true, mode: 0o700 });
       for (const [name, done] of [['store', 'store_moved'], ['seed.json', 'seed_json_moved']] as const) {

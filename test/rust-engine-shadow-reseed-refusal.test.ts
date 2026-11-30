@@ -10,8 +10,9 @@
  * Not covered elsewhere: rust/crates/gbrain-store/src/owner_only/tests.rs proves the refusal in Rust only; the napi
  * error path is the part this file adds.
  *
- * Needs the addon `bun run rust:build` writes and skips without it (GBRAIN_TEST_RUST_ADDON_REQUIRED=1 makes a missing
- * addon an error).
+ * Needs the addon `bun run rust:build` writes and skips without it (GBRAIN_TEST_REQUIRE_RUST_ADDON=1 or
+ * GBRAIN_TEST_RUST_ADDON_REQUIRED=1 makes a missing addon an error; the Rust engine workflow's shadow-follow job runs
+ * it so).
  */
 import { afterEach, describe, expect, test } from 'bun:test';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
@@ -24,8 +25,8 @@ import { openRustStore } from '../src/core/rust-engine/store.ts';
 const TARGET = detectAddonTarget();
 const BUILT = join(import.meta.dir, '..', 'rust', 'target', 'addon', `gbrain_engine.${TARGET ?? 'unsupported'}.node`);
 const HAVE_ADDON = TARGET !== null && existsSync(BUILT);
-if (!HAVE_ADDON && process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1') {
-  throw new Error(`GBRAIN_TEST_RUST_ADDON_REQUIRED=1 but ${BUILT} does not exist; run bun run rust:build`);
+if (!HAVE_ADDON && (process.env.GBRAIN_TEST_REQUIRE_RUST_ADDON === '1' || process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1')) {
+  throw new Error(`a Rust addon is required here but ${BUILT} does not exist; run bun run rust:build`);
 }
 const withAddon = test.skipIf(!HAVE_ADDON);
 

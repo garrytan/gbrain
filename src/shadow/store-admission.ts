@@ -16,7 +16,8 @@
  * with no check, so `storeGuard` is handed to the engine as its admission hook, which runs before each election.
  * A lock held by anyone else is waited for briefly (`storeGuard`); still held, the open is refused (`store_admission_busy`).
  * The first open then makes the child go quiet, so the parent's watchdog restarts it; a later takeover fails that call, and
- * the next call asks again. The reseed waits a few seconds for the lock the same way.
+ * the next call asks again. A takeover that finds another seed (`seed_changed`) can never succeed in that child, whose seed
+ * is fixed at its first open: the child goes quiet for good, and the restart opens the store under the new seed. The reseed waits a few seconds for the lock the same way.
  * The lock is held for the length of one open, never for a drill; a drill does not take it.
  */
 import { existsSync } from 'node:fs';
@@ -68,6 +69,8 @@ export interface StoreGuard {
   admit(): Promise<() => void>;
   /** True while `seed.json` names the seed this guard first admitted (and before any admission). */
   same(): boolean;
+  /** True once an admission was refused with `seed_changed`: every later one is refused too, so only a new child can open the store. */
+  changed(): boolean;
 }
 
 /**
@@ -78,6 +81,7 @@ export interface StoreGuard {
 export function storeGuard(dir: string, o: { waitMs?: number; pollMs?: number; now?: () => number } = {}): StoreGuard {
   const now = o.now ?? Date.now;
   let seedId: string | null = null;
+  let changed = false;
   /** One try: the admission, or null while the lock is held by someone else. Any other refusal is thrown. */
   const attempt = (): StoreAdmission | null => {
     try { return admitStoreOpen(dir, now()); } catch (e) {
@@ -93,6 +97,7 @@ export function storeGuard(dir: string, o: { waitMs?: number; pollMs?: number; n
         if (admitted) {
           if (seedId !== null && admitted.seedId !== seedId) {
             admitted.release();
+            changed = true;
             throw refused('seed_changed', 'the seed changed since this child opened its store');
           }
           seedId = admitted.seedId;
@@ -103,5 +108,6 @@ export function storeGuard(dir: string, o: { waitMs?: number; pollMs?: number; n
       }
     },
     same: () => seedId === null || readSeedRecord(dir)?.seed_id === seedId,
+    changed: () => changed,
   };
 }

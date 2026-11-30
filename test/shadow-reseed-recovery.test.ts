@@ -48,6 +48,8 @@ interface Rig {
   /** The next run throws from `afterStep(step)`, like a crash right after it. */
   crashAfter: ReseedStep | null;
   held: boolean;
+  /** From this holdStore call on (1 is the precheck's), the store opens as `unreadable`: a format this build does not read. */
+  unreadableFrom: number | null;
   seedFails: { out: string[]; err: string[]; code: number } | null;
   startFails: boolean;
   free: number;
@@ -75,14 +77,16 @@ async function inRig(fn: (r: Rig) => Promise<void>, o: { on?: boolean } = {}): P
       queue_bound: 64, plan_hash: 'old', brain: 'b', primary_engine: 'pglite',
     });
     const r: Rig = {
-      dir, home, out: [], err: [], events: [], crashAfter: null, held: false, seedFails: null, startFails: false, free: 10_000_000 * 4096, now: new Date('2026-11-29T10:20:30.000Z'), between: null, rename: null,
+      dir, home, out: [], err: [], events: [], crashAfter: null, held: false, unreadableFrom: null, seedFails: null, startFails: false, free: 10_000_000 * 4096, now: new Date('2026-11-29T10:20:30.000Z'), between: null, rename: null,
       async run(args) {
         const brain = { key: shadowBrainKey({ engine: 'pglite', database_path: join(home, 'brain.pglite') })!, dir, engine: 'pglite' };
+        let holds = 0;
         const steps: ReseedSteps = {
           lock: () => { const done = takeDrillLockForDelete(dir); r.events.push(done ? 'lock' : 'lock_refused'); return done ? () => { done(false); r.events.push('unlock'); } : null; },
           holdStore: async () => {
             if (!existsSync(join(dir, 'store'))) return { probe: { kind: 'absent' }, release: async () => undefined };
             if (r.held) return { probe: { kind: 'held' }, release: async () => undefined };
+            if (r.unreadableFrom !== null && ++holds >= r.unreadableFrom) return { probe: { kind: 'unreadable' }, release: async () => undefined };
             r.events.push('hold');
             return { probe: { kind: 'free' }, release: async () => { r.events.push('release'); } };
           },
@@ -131,6 +135,20 @@ const retired = (r: Rig): string[] => names(join(r.dir, 'retired'));
 const journalOf = (r: Rig): { retired: string; phase: string; old_store_bytes: number } => JSON.parse(readFileSync(join(r.dir, 'reseed.json'), 'utf8'));
 
 describe('reseed exclusion: the lock and the held store (finding 2)', () => {
+  test('a store this build cannot open when the move begins (another build may hold it) is not moved: store_unreadable', async () => {
+    await inRig(async r => {
+      const hash = await r.hash();
+      r.unreadableFrom = 2; // the precheck opens it; the hold for the move finds a format this build does not read
+      r.err.length = 0;
+      expect(await r.run(['--yes', '--expect', hash])).toBe(1);
+      expect(r.err.join('\n')).toContain('store_unreadable');
+      expect(existsSync(join(r.dir, 'store', 'records.redb'))).toBe(true);
+      expect(existsSync(join(r.dir, 'seed.json'))).toBe(true);
+      for (const d of retired(r)) expect(names(join(r.dir, 'retired', d))).toEqual([]);
+      expect(r.events).not.toContain('seed');
+    });
+  });
+
   test('the store handle is open at both renames, taken after the drill lock, and the lock is let go at the end', async () => {
     await inRig(async r => {
       const hash = await r.hash();

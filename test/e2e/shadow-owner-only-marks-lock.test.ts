@@ -39,9 +39,11 @@ const DATABASE_URL = process.env.DATABASE_URL;
 const TARGET = detectAddonTarget();
 const BUILT = join(import.meta.dir, '..', '..', 'rust', 'target', 'addon', `gbrain_engine.${TARGET ?? 'unsupported'}.node`);
 const HAVE_ADDON = TARGET !== null && existsSync(BUILT);
-if (DATABASE_URL && !HAVE_ADDON && process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1') {
-  throw new Error(`GBRAIN_TEST_RUST_ADDON_REQUIRED=1 but ${BUILT} does not exist; run bun run rust:build`);
+if (DATABASE_URL && !HAVE_ADDON && (process.env.GBRAIN_TEST_REQUIRE_RUST_ADDON === '1' || process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1')) {
+  throw new Error(`a Rust addon is required here but ${BUILT} does not exist; run bun run rust:build`);
 }
+/** The cases that read through a Rust store. They skip without the addon; the Rust engine workflow runs them with it. */
+const withAddon = HAVE_ADDON ? test : test.skip;
 
 const READER = `gbrain_shadow_reader_${randomUUID().replaceAll('-', '').slice(0, 10)}`;
 const POLICY = `${READER}_marks`;
@@ -143,7 +145,7 @@ const RACE_MS = 500;
     expect((await reader.executeRaw<{ denied: boolean }>(`SELECT gbrain_owner_only_marks_denied('r') AS denied`))[0]!.denied).toBe(true);
   }, 120_000);
 
-  (HAVE_ADDON ? test : test.skip)('a reconcile pass keeps a stored mark when the policy is tightened after an interval\'s snapshot', async () => {
+  withAddon('a reconcile pass keeps a stored mark when the policy is tightened after an interval\'s snapshot', async () => {
     const addon: RustAddon = await loadRustAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: BUILT } });
     const dir = mkdtempSync(join(tmpdir(), 'gbrain-shadow-marks-lock-'));
     dirs.push(dir);
@@ -178,7 +180,7 @@ const RACE_MS = 500;
   }, 120_000);
 
   /** Runs a reconcile pass over the marks as the limited login, on a Rust store seeded while the marks held one global mark. */
-  async function marksPassAsReader(arm?: () => Promise<void>, between?: () => Promise<void>, inside?: () => Promise<void>): Promise<{ error: string | undefined; repaired: number; closed: () => Promise<boolean>; watermark: () => unknown; close: () => Promise<void> }> {
+  async function marksPassAsReader(arm?: () => Promise<void>, between?: () => Promise<void>, inside?: () => Promise<void>, onCheck?: (n: number) => Promise<void>): Promise<{ error: string | undefined; repaired: number; closed: () => Promise<boolean>; watermark: () => unknown; close: () => Promise<void> }> {
     const addon: RustAddon = await loadRustAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: BUILT } });
     const dir = mkdtempSync(join(tmpdir(), 'gbrain-shadow-marks-read-'));
     dirs.push(dir);
@@ -186,18 +188,23 @@ const RACE_MS = 500;
     const base = openReadSource(reader, { pauseMs: 0 });
     // `between` runs once, in the gap after the pass has checked the marks and before the read of their first interval.
     // `inside` runs once, in the read that follows it, after that read's snapshot is fixed and before its callback.
+    // `onCheck` runs after each check of the marks the pass makes, with its count, inside the read that made it.
     let checked = false;
+    let checks = 0;
     let insideNext = false;
     let fired = false;
-    const reads: ReadSource = !between ? base : {
+    const reads: ReadSource = !between && !onCheck ? base : {
       pauseMs: 0, close: () => base.close(),
       read: async <T>(fn: Parameters<typeof base.read<T>>[0]) => {
-        if (checked && !fired) { checked = false; fired = true; await between(); insideNext = !!inside; }
+        if (between && checked && !fired) { checked = false; fired = true; await between(); insideNext = !!inside; }
         return base.read(async (tx, query, marks) => {
           if (insideNext) { insideNext = false; await inside!(); }
           return fn(tx, (async (sql: string, params?: unknown[]) => {
-          if (/gbrain_owner_only_marks_denied\('r'\)/.test(sql)) checked = true;
-          return query(sql, params);
+          const check = /gbrain_owner_only_marks_denied\('r'\)/.test(sql);
+          if (check) checked = true;
+          const rows = await query(sql, params);
+          if (check) await onCheck?.(++checks);
+          return rows;
         }) as typeof query, marks);
         });
       },
@@ -219,7 +226,7 @@ const RACE_MS = 500;
 
   // Fails on the old code: a v322 schema counts any permissive policy as a complete read of the marks, so the pass
   // reads the marks through USING (row_table <> '*'), sees the global mark as gone and erases it from the store.
-  test('a filtered marks policy on a v322 schema leaves the marks unreadable', async () => {
+  withAddon('a filtered marks policy on a v322 schema leaves the marks unreadable', async () => {
     const [{ def }] = await admin.executeRaw<{ def: string }>("SELECT pg_get_functiondef('gbrain_owner_only_marks_denied(text)'::regprocedure) AS def");
     const v322Body = /CREATE OR REPLACE FUNCTION gbrain_owner_only_marks_denied\(p_cmd TEXT\)[\s\S]*?\$fn\$;/.exec(v322.sql)?.[0];
     expect(v322Body).toBeDefined();
@@ -377,7 +384,7 @@ const RACE_MS = 500;
 
   // Fails on the old code: the same check let a reconcile pass read the filtered marks, take the global mark for deleted
   // and erase it from the store.
-  test('a reconcile pass records a partly readable marks table unreadable when the denied function is not installed', async () => {
+  withAddon('a reconcile pass records a partly readable marks table unreadable when the denied function is not installed', async () => {
     await withoutMarksHelper(async () => {
       const run = await marksPassAsReader();
       try {
@@ -391,7 +398,7 @@ const RACE_MS = 500;
 
   // Fails on the old code: LOCK TABLE needs a privilege the login lost, so every read died with 42501 and the pass
   // never recorded the marks as unreadable; the watermark stayed valid over marks nobody read.
-  test('a revoked SELECT on the marks records them unreadable', async () => {
+  withAddon('a revoked SELECT on the marks records them unreadable', async () => {
     let run: Awaited<ReturnType<typeof marksPassAsReader>> | undefined;
     try {
       run = await marksPassAsReader(async () => { await admin.executeRaw(`REVOKE SELECT ON owner_only_marks FROM ${READER}`); });
@@ -407,7 +414,7 @@ const RACE_MS = 500;
   // The revoke lands between two reads of one pass, after the pass has checked the marks: the read of the first interval
   // meets a table it cannot select. The pass must end without a verified result, the marks must count as unreadable and
   // the coverage watermark must not stay current over them.
-  test('a SELECT revoked on the marks in the middle of a pass leaves the watermark invalid', async () => {
+  withAddon('a SELECT revoked on the marks in the middle of a pass leaves the watermark invalid', async () => {
     let run: Awaited<ReturnType<typeof marksPassAsReader>> | undefined;
     try {
       run = await marksPassAsReader(
@@ -426,7 +433,7 @@ const RACE_MS = 500;
   // Row-level security is planned from the current catalog, while the completeness check reads the policies in the
   // snapshot and sees only the old permissive one: the check passes and the rows come back filtered, so a mark the primary
   // keeps would read as deleted. The read must treat the unreadable state it saw as final: no mark read, none replaced.
-  test('a SELECT granted and a restrictive policy added after an unreadable probe never read the marks as deleted', async () => {
+  withAddon('a SELECT granted and a restrictive policy added after an unreadable probe never read the marks as deleted', async () => {
     const restrictive = `${POLICY}_restrict`;
     let run: Awaited<ReturnType<typeof marksPassAsReader>> | undefined;
     try {
@@ -447,10 +454,40 @@ const RACE_MS = 500;
     }
   }, 120_000);
 
+  // Fails on the old code: the lock an interval's read takes does not hold role membership, and Postgres checks
+  // membership against the live catalog. A membership revoked after the interval's check and before its rows are read
+  // filters every mark the policy granted through it, so the pass read the global mark as deleted and erased it from the
+  // store. The rows are read in the same statement as the check again, and the marks stay unreadable instead.
+  withAddon('a role membership revoked between an interval\'s marks check and its marks read leaves the marks unreadable', async () => {
+    const grantor = `${READER}_all`;
+    let run: Awaited<ReturnType<typeof marksPassAsReader>> | undefined;
+    let revoked = false;
+    await admin.executeRaw(`CREATE ROLE ${grantor} NOLOGIN`);
+    try {
+      await admin.executeRaw(`GRANT ${grantor} TO ${READER}`);
+      await admin.executeRaw(`ALTER POLICY ${POLICY} ON owner_only_marks TO ${grantor}`);
+      expect((await reader.executeRaw<{ n: string }>(`SELECT count(*)::text AS n FROM owner_only_marks WHERE row_table = '*'`))[0]!.n).toBe('1');
+      // The first check is the pass's own; the second is the one the interval's read makes before its rows.
+      run = await marksPassAsReader(undefined, undefined, undefined, async (n) => {
+        if (n !== 2) return;
+        await admin.executeRaw(`REVOKE ${grantor} FROM ${READER}`);
+        revoked = true;
+      });
+      expect(revoked).toBe(true);
+      expect({ error: run.error, repaired: run.repaired, closed: await run.closed() })
+        .toEqual({ error: 'owner_only_marks_unreadable', repaired: 0, closed: true });
+    } finally {
+      await run?.close();
+      await admin.executeRaw(`ALTER POLICY ${POLICY} ON owner_only_marks TO ${READER}`);
+      await admin.executeRaw(`REVOKE ${grantor} FROM ${READER}`).catch(() => undefined);
+      await admin.executeRaw(`DROP ROLE IF EXISTS ${grantor}`);
+    }
+  }, 120_000);
+
   // The follower reads a changed mark by key with the follower's own login. A login that row-level security filters reads
   // no row for a mark the primary keeps, which looks like a delete: the apply would remove the mark from the store and
   // open the pages it hides. The follower must send no apply for the marks, and leave the watermark invalid for them.
-  test('a mark the follower login cannot see is never removed from the store by a follow batch', async () => {
+  withAddon('a mark the follower login cannot see is never removed from the store by a follow batch', async () => {
     const addon: RustAddon = await loadRustAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: BUILT } });
     const dir = mkdtempSync(join(tmpdir(), 'gbrain-shadow-marks-follow-'));
     dirs.push(dir);
@@ -480,11 +517,59 @@ const RACE_MS = 500;
     }
   }, 120_000);
 
+  // Fails on the old code: the follower checked the marks in a statement of its own, then read them by key. Postgres checks
+  // role membership against the live catalog, so a membership revoked between the two filtered the read, the global mark
+  // read as deleted and the apply removed it from the store. The rows are read in the same statement as the check again.
+  withAddon('a role membership revoked between the follower\'s marks check and its marks read never removes a mark', async () => {
+    const grantor = `${READER}_all`;
+    const addon: RustAddon = await loadRustAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: BUILT } });
+    const dir = mkdtempSync(join(tmpdir(), 'gbrain-shadow-marks-follow-revoke-'));
+    dirs.push(dir);
+    const r = await openFollowRig(admin, addon, dir, 'postgres');
+    const base = openReadSource(reader, { pauseMs: 0 });
+    let revoked = false;
+    // After the follower's own check of the marks, and before its read of them, the membership the policy reads through goes.
+    const reads: ReadSource = {
+      pauseMs: 0, close: () => base.close(),
+      read: async <T>(fn: Parameters<typeof base.read<T>>[0]) => base.read(async (tx, query, marks) => fn(tx, (async (sql: string, params?: unknown[]) => {
+        const rows = await query(sql, params);
+        if (!revoked && /gbrain_owner_only_marks_denied\('r'\)/.test(sql)) { await admin.executeRaw(`REVOKE ${grantor} FROM ${READER}`); revoked = true; }
+        return rows;
+      }) as typeof query, marks)),
+    };
+    const asReader = new ShadowFollower({ reads, rpc: r.rpc, send: (line) => { r.child.handle(JSON.parse(line)); return true; } });
+    const closed = async () => (await (r.store as unknown as RustStore).brain.ownerOnlyMarkState()).closed;
+    const watermark = () => buildFollowStatus(dir, { enabled: true, sample_rate: 0.1 } as unknown as ShadowState).follower.coverage_watermark;
+    await admin.executeRaw(`CREATE ROLE ${grantor} NOLOGIN`);
+    try {
+      expect(await closed()).toBe(true);
+      const owner = openReadSource(admin, { pauseMs: 0 });
+      try { expect((await new Reconciler({ dir, reads: owner, rpc: r.rpc, follower: r.follower }).run('full')).error).toBeUndefined(); } finally { await owner.close(); }
+      r.child.tick();
+      expect(watermark()).toMatchObject({ valid: true });
+      await admin.executeRaw(`GRANT ${grantor} TO ${READER}`);
+      await admin.executeRaw(`ALTER POLICY ${POLICY} ON owner_only_marks TO ${grantor}`);
+      expect((await reader.executeRaw<{ n: string }>(`SELECT count(*)::text AS n FROM owner_only_marks WHERE row_table = '*'`))[0]!.n).toBe('1');
+      asReader.publish({ seq: 1, committed_at: Date.now(), items: [{ kind: 'rows', relation: 'owner_only_marks', selector: { row_table: '*', row_id: 'unguarded' }, before_keys: [['*', 'unguarded']] }] });
+      await asReader.settle();
+      await r.rpc('state');
+      r.child.tick();
+      expect(revoked).toBe(true);
+      expect({ closed: await closed(), watermark: watermark() }).toMatchObject({ closed: true, watermark: { valid: false, invalidated_reason: 'owner_only_marks_unreadable' } });
+    } finally {
+      await admin.executeRaw(`ALTER POLICY ${POLICY} ON owner_only_marks TO ${READER}`);
+      await admin.executeRaw(`REVOKE ${grantor} FROM ${READER}`).catch(() => undefined);
+      await admin.executeRaw(`DROP ROLE IF EXISTS ${grantor}`);
+      await reads.close();
+      await r.close();
+    }
+  }, 120_000);
+
   // The primary becomes owner-only held after an unheld seed, and the mark that does it is one the follower login cannot read.
   // The held flag is a catalog comment the login reads whatever its policy says, so the follow must copy it even though it
   // cannot copy the mark, and the row the mark hides must stop showing in the copy until a pass reads the marks in full.
   // The second case names no whole mark: the copy is held and the marks dirty, and only the pass hides the row.
-  test.each([
+  withAddon.each([
     ['a batch that names the mark', (id: number) => ({ row_table: 'facts', row_id: String(id) }), []],
     ['a batch that names only the table', () => ({ row_table: 'facts' }), ['Held example fact']],
   ] as const)('a primary held after an unheld seed holds the copy, and %s hides what it can of a mark the follower cannot read', async (_name, selector, hiddenByBatch) => {
@@ -588,6 +673,54 @@ const RACE_MS = 500;
     const error = await runSeed(reader as unknown as BrainEngine, target, { primaryEngine: 'postgres', seedId: 'seed-filtered' } as never).then(() => 'the seed finished', (e) => e);
     expect(error).toMatchObject({ code: 'seed_reads_limited', tables: ['public.derivation_inputs'], role: READER, schema: 'public', outcome: 'none' });
     expect(target.calls).toEqual([]);
+  }, 120_000);
+
+  /**
+   * The derivation_inputs policy granted through a role the login is a member of, and that membership revoked once the
+   * seed has made its last check, before its gap count (`restore`: granted again right after that count). Postgres checks
+   * role membership against the live catalog, so the count would read the hidden rows as no gap at all.
+   */
+  async function seedAcrossInputsRevoke(restore: boolean): Promise<unknown> {
+    const grantor = `${READER}_inputs`;
+    await addInput();
+    await admin.executeRaw(`CREATE ROLE ${grantor} NOLOGIN`);
+    try {
+      await admin.executeRaw(`GRANT ${grantor} TO ${READER}`);
+      await admin.executeRaw(`ALTER POLICY ${READER}_read ON derivation_inputs TO ${grantor}`);
+      expect((await reader.executeRaw<{ n: string }>(`SELECT count(*)::text AS n FROM derivation_inputs`))[0]!.n).toBe('1');
+      let checks = 0;
+      let revoked = false;
+      let restored = false;
+      const login = hooked(async (sql) => {
+        // The marks check runs once before the copy and once after the last complete-read check.
+        if (!revoked && /::text AS denied$/.test(sql) && ++checks === 2) {
+          await admin.executeRaw(`REVOKE ${grantor} FROM ${READER}`);
+          revoked = true;
+        } else if (restore && revoked && !restored && /count\(\*\)/.test(sql) && sql.includes('derivation_inputs')) {
+          await admin.executeRaw(`GRANT ${grantor} TO ${READER}`);
+          restored = true;
+        }
+      });
+      const outcome = await runSeed(login, recordingTarget(), { primaryEngine: 'postgres', seedId: `seed-inputs-${restore ? 'restored' : 'revoked'}` } as never)
+        .then((record: { unseeded_gap_rows: Record<string, number> }) => `the seed finished with ${record.unseeded_gap_rows.derivation_inputs} derivation_inputs gap row(s) of 1`, (e) => e);
+      expect(revoked).toBe(true);
+      expect(restored).toBe(restore);
+      return outcome;
+    } finally {
+      await admin.executeRaw(`ALTER POLICY ${READER}_read ON derivation_inputs TO ${READER}`);
+      await admin.executeRaw(`REVOKE ${grantor} FROM ${READER}`).catch(() => undefined);
+      await admin.executeRaw(`DROP ROLE IF EXISTS ${grantor}`);
+    }
+  }
+
+  // Fails on the old code: the complete-read check ran in a statement of its own, so a membership revoked after it hid
+  // derivation_inputs from the gap count, and the seed recorded no gap where the primary still had one.
+  test('a role membership revoked between the complete-read check and the gap count refuses the seed', async () => {
+    expect(await seedAcrossInputsRevoke(false)).toEqual(expect.objectContaining({ code: 'seed_reads_limited', tables: ['public.derivation_inputs'], outcome: 'partial' }));
+  }, 120_000);
+
+  test('a role membership revoked before the gap count and granted again after it refuses the seed', async () => {
+    expect(await seedAcrossInputsRevoke(true)).toEqual(expect.objectContaining({ code: 'seed_reads_limited', outcome: 'partial' }));
   }, 120_000);
 
   // Fails on the old code: no SELECT on a table the seed counts ended in a raw 42501 from the middle of the gap count.

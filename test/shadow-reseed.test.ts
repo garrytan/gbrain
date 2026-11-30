@@ -202,6 +202,20 @@ describe('gbrain engine shadow reseed: refusals change nothing', () => {
     });
   });
 
+  test('a store this build cannot open (a newer format another gbrain may hold) refuses with store_unreadable, before anything moves', async () => {
+    await inCase(async c => {
+      const before = snapshot(c.dir);
+      const newer = { openStore: async () => { throw Object.assign(new Error('format 9 is not read by this build'), { code: 'format_unknown' }); } };
+      expect(await c.run(['reseed', '--plan'], newer)).toBe(0);
+      const hash = planHashOf(c);
+      c.err.length = 0;
+      expect(await c.run(['reseed', '--yes', '--expect', hash], newer)).toBe(1);
+      expect(c.err.join('\n')).toContain('store_unreadable');
+      expect(existsSync(join(c.dir, 'retired'))).toBe(false);
+      expect(snapshot(c.dir)).toEqual(before);
+    });
+  });
+
   test('a brain that cannot be opened refuses with brain_unopenable before the old store moves', async () => {
     await inCase(async c => {
       const before = snapshot(c.dir);

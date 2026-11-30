@@ -7,7 +7,8 @@
  * `reseed --yes --expect <plan_hash>` again, and the plan hash is still the one the operator confirmed.
  * Regression it catches: a reseed that loses the old store, forgets that shadow mode was on, resets the recorded sample
  * rates, or needs a second plan after a stopped seed.
- * Needs DATABASE_URL and the addon (GBRAIN_TEST_RUST_ADDON_REQUIRED=1 makes a missing addon an error). The refusals
+ * Needs DATABASE_URL and the addon (GBRAIN_TEST_REQUIRE_RUST_ADDON=1 or GBRAIN_TEST_RUST_ADDON_REQUIRED=1 makes a
+ * missing addon an error; the Rust engine workflow's shadow-follow job runs it so). The refusals
  * (authoritative store, disk floor, wrong hash) run without either: test/shadow-reseed.test.ts.
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
@@ -31,8 +32,8 @@ import { fillSeedFixture } from '../helpers/shadow-seed-fixture.ts';
 const TARGET = detectAddonTarget();
 const BUILT = join(import.meta.dir, '..', '..', 'rust', 'target', 'addon', `gbrain_engine.${TARGET ?? 'unsupported'}.node`);
 const HAVE_ADDON = TARGET !== null && existsSync(BUILT);
-if (!HAVE_ADDON && process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1') {
-  throw new Error(`GBRAIN_TEST_RUST_ADDON_REQUIRED=1 but ${BUILT} does not exist; run bun run rust:build`);
+if (!HAVE_ADDON && (process.env.GBRAIN_TEST_REQUIRE_RUST_ADDON === '1' || process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1')) {
+  throw new Error(`a Rust addon is required here but ${BUILT} does not exist; run bun run rust:build`);
 }
 const d = hasDatabase() ? describe : describe.skip;
 const withAddon = test.skipIf(!HAVE_ADDON);

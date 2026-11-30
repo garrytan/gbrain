@@ -43,7 +43,7 @@ import { nextGeneration, type ShadowFollower } from './follower.ts';
 import { primaryTables } from './seed-gaps.ts';
 import { ACTIVE_REFRESH_STATES_SQL } from '../core/persistence/worktree-refresh-schema.ts';
 import type { ReadSource } from './read-pool.ts';
-import { marksUnreadableInSnapshot, primaryOwnerOnlyHeld, readSeedRecord, relationRead } from './seed.ts';
+import { marksUnreadableInSnapshot, primaryOwnerOnlyHeld, readMarksGuarded, readSeedRecord, relationRead } from './seed.ts';
 import { readEpochRaw } from './evidence-epoch.ts';
 
 export const RECONCILE_INTERVAL_ROWS = 500;
@@ -553,10 +553,10 @@ export class Reconciler {
 
   /**
    * Walks one relation interval by interval; returns how many rows the store displaced while rewriting, or null when the
-   * owner-only marks turned unreadable: each interval of the marks checks that in its own read, after its rows, so a
-   * policy that takes effect after the pass's check replaces nothing. Each read locks the marks before its snapshot
-   * (`lockOwnerOnlyMarks`), so a policy change waits for the read, and the policy the check reads is the one the rows
-   * were read under.
+   * owner-only marks turned unreadable: each interval of the marks checks that in its own read, before its rows and again
+   * in the statement that reads them, so a policy or a role membership that changes after the pass's check replaces
+   * nothing. Each read locks the marks before its snapshot (`lockOwnerOnlyMarks`), so a policy change waits for the read,
+   * and the policy the check reads is the one the rows were read under.
    */
   private async relation(
     rp: SeedRelationPlan, read: DigestPlan, validAtStart: boolean, rec: PassRecord,
@@ -575,9 +575,12 @@ export class Reconciler {
       const rows: KeysetRow[] | null = await this.read(async (tx, query, state) => {
         // The marks are checked before their rows: a login whose SELECT was revoked since the pass's own check has no rows to
         // read (a read of them would fail with 42501 and leave the watermark as it was), and the read holds the lock that
-        // keeps the policy the check sees the one the rows are read under.
-        if (marks && await marksUnreadableInSnapshot(query, state)) return null;
-        return readKeysetRows(tx, read, from, size);
+        // keeps the policy the check sees the one the rows are read under. The lock does not hold role membership: the rows
+        // are read in the same statement as the check again (`readMarksGuarded`), so a membership revoked after the check
+        // above leaves the marks unreadable instead of reading the ones it hides as deleted.
+        if (!marks) return readKeysetRows(tx, read, from, size);
+        if (await marksUnreadableInSnapshot(query, state)) return null;
+        return readMarksGuarded(tx, query, read, from, size);
       });
       if (rows === null) return null;
       // A full interval ends just past its last key (the next possible sort key); a short one is the end of the relation.

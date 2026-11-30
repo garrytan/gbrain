@@ -106,6 +106,30 @@ export async function incompleteTables(query: MarksQuery, names: readonly string
   return rows.map(r => String(r.name));
 }
 
+/**
+ * The v328 reads-complete test of every selectable table in `found` as one SQL expression: true only when this login reads
+ * every row of each. Each read the seed copies or counts carries it in its own statement. Postgres checks role membership
+ * against the live catalog, not the snapshot, and a membership change takes no lock on the table: a membership revoked
+ * after a check in a statement of its own filters the read beside it with the check passing (and one granted again
+ * before the next check leaves no trace). Null when no table is selectable.
+ */
+export function readsCompleteExpr(found: SeedTables): string | null {
+  const names = found.tables.filter(t => t.selectable).map(t => `'${t.name.replace(/'/g, "''")}'`);
+  if (!names.length) return null;
+  return `NOT EXISTS (SELECT 1 FROM pg_catalog.unnest(ARRAY[${names.join(', ')}]::text[]) AS rc(name)
+    WHERE NOT (${ownerOnlyReadsCompleteExpr('rc.name::pg_catalog.regclass', "'r'")}))`;
+}
+
+/**
+ * The refusal for a read whose own statement found the reads incomplete. The tables are asked again; a membership granted
+ * back since leaves none, so `read` (the tables that statement read) is named instead.
+ */
+export async function readsLimitedError(query: MarksQuery, found: SeedTables, read: readonly string[], outcome: 'none' | 'partial'): Promise<SeedReadsLimitedError> {
+  const selectable = found.tables.filter(t => t.selectable).map(t => t.name);
+  const limited = [...unselectable(found), ...await incompleteTables(query, selectable)].sort();
+  return new SeedReadsLimitedError(limited.length ? limited : [...read].sort(), found.role, found.schema, outcome);
+}
+
 /** Throws `SeedReadsLimitedError` when any table in `found` is incomplete for this login: unselectable, or limited by row-level security. */
 export async function refuseLimitedReads(query: MarksQuery, found: SeedTables, outcome: 'none' | 'partial'): Promise<void> {
   const selectable = found.tables.filter(t => t.selectable).map(t => t.name);
