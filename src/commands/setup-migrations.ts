@@ -31,11 +31,12 @@ export interface SetupMigrationsOutcome { pending: string[]; applied: string[]; 
 /**
  * The child runs on the brain the saved config names. The database URLs are set
  * empty, not removed, so neither an exported one nor one in GBRAIN_HOME's .env
- * (the env-file loader fills only unset names) can point it at another database.
+ * (the env-file loader fills only unset names) can point it at another database;
+ * a source or brain pin and a worker's child-CLI override are dropped for the same reason.
  */
 function runApply(cli: readonly string[], version?: string): { applied: string[]; failed: string | null } {
   const env: Record<string, string | undefined> = { ...process.env, GBRAIN_NO_AUTOPILOT_INSTALL: '1', DATABASE_URL: '', GBRAIN_DATABASE_URL: '' };
-  delete env.GBRAIN_SOURCE;
+  for (const k of ['GBRAIN_SOURCE', 'GBRAIN_BRAIN_ID', 'GBRAIN_JOB_CHILD_CLI']) delete env[k];
   const child = bunSpawnSync(setupMigrationsArgv(cli, version), { stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', timeout: CHILD_TIMEOUT_MS, env });
   let doc: { results?: Array<{ version: string; status: string }>; code?: string; error?: { code?: string } } = {};
   try { doc = JSON.parse(child.stdout?.toString() ?? ''); } catch { /* reported below */ }

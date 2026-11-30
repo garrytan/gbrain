@@ -136,6 +136,13 @@ describe('gbrain init on a new brain: setup migrations and the first-run memory 
     expect(existsSync(join(b.home, '.gbrain', 'my-brain.pglite'))).toBe(false);
   }, 300_000);
 
+  test('a worker child-CLI override or an inherited brain pin redirects neither the memory check nor the migrations', async () => {
+    const b = box();
+    const r = await runCli(['init', '--pglite', '--no-embedding', '--json'], { home: b.home, cwd: b.home, env: { ...envFor(b), GBRAIN_JOB_CHILD_CLI: join(b.root, 'not-gbrain'), GBRAIN_BRAIN_ID: 'not-this-brain' }, timeoutMs: 180_000 });
+    expect(r.exitCode, r.stderr).toBe(0);
+    expect(JSON.parse(r.stdout).first_value).toMatchObject({ setup_migrations: { pending: [] }, memory_check: { status: 'passed', check_brain_deleted: true } });
+  }, 300_000);
+
   test('GBRAIN_INIT_SKIP_FIRST_RUN=1 keeps the output from before: pending with the finishing command, no check, no first_value', async () => {
     const b = box();
     const r = await runCli(['init', '--pglite', '--no-embedding', '--json'], { home: b.home, cwd: b.home, env: { ...envFor(b), GBRAIN_INIT_SKIP_FIRST_RUN: '1' }, timeoutMs: 180_000 });

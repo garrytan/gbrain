@@ -53,7 +53,7 @@ export function deferQuickstart(opts: QuickstartOpts): void {
 
 /** The check brain's environment: its own HOME and GBRAIN_HOME, no database URL, no brain pin, no provider key. */
 function checkEnv(home: string): Record<string, string> {
-  const drop = new Set(['DATABASE_URL', 'GBRAIN_DATABASE_URL', 'GBRAIN_SOURCE', 'GBRAIN_SURFACE', 'GBRAIN_IN_AGENT_SETUP', 'GBRAIN_REMOTE_CLIENT_SECRET',
+  const drop = new Set(['DATABASE_URL', 'GBRAIN_DATABASE_URL', 'GBRAIN_SOURCE', 'GBRAIN_BRAIN_ID', 'GBRAIN_JOB_CHILD_CLI', 'GBRAIN_SURFACE', 'GBRAIN_IN_AGENT_SETUP', 'GBRAIN_REMOTE_CLIENT_SECRET',
     ...listRecipes().flatMap(r => [...(r.auth_env?.required ?? []), ...(r.auth_env?.optional ?? [])])]);
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(process.env)) if (v !== undefined && !drop.has(k)) env[k] = v;
@@ -125,7 +125,8 @@ export async function finishFirstRun(json: boolean): Promise<void> {
     return;
   }
   const skip = process.env[SKIP_FIRST_RUN_ENV] === '1';
-  const invocation = skip ? null : resolveChildCliInvocation(process.env, process.execPath, process.argv[1], () => null);
+  const { GBRAIN_JOB_CHILD_CLI: _workerCli, ...ownEnv } = process.env;
+  const invocation = skip ? null : resolveChildCliInvocation(ownEnv, process.execPath, process.argv[1], () => null);
   const cli = invocation ? [invocation.cmd, ...invocation.argsPrefix] : null;
   let o: SetupMigrationsOutcome | null = null;
   try { o = cli ? applyFreshSetupMigrations(cli) : null; } catch { /* the brain exists; the pending line below names the finishing command */ }

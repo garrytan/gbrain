@@ -327,10 +327,26 @@ describe('the history readout claims recall only after an imported session comes
     expect(o.lines.some(l => l.startsWith('Recall check'))).toBe(false);
   });
 
+  test('a card question with no query: no recall check, so no question is offered in text or JSON', async () => {
+    const card = JSON.parse(CARD);
+    card.questions = card.questions.map(({ query: _q, ...q }: Record<string, unknown>) => q);
+    const o = (await run({ RUN: imported('imported'), CARD: JSON.stringify(card), QUERY: '[]' }))!;
+    expect(o.recall).toBeUndefined();
+    expect(o.lines).toEqual(['Your brain now knows: 2 conversations [measured].']);
+    expect((o.card as { questions: unknown[] }).questions).toEqual([]);
+  });
+
+  test('a failed or empty recall check leaves no question in the JSON card either', async () => {
+    const o = (await run({ RUN: imported('imported'), CARD, QUERY: JSON.stringify([{ slug: 'notes/other' }]) }))!;
+    expect(o.recall).toMatchObject({ status: 'not_found' });
+    expect((o.card as { questions: unknown[] }).questions).toEqual([]);
+  });
+
   test('an accepted import is reported as pending and recall is not checked', async () => {
     const o = (await run({ RUN: imported('accepted', 10), CARD, QUERY: '[]' }))!;
     expect(o).toMatchObject({ status: 'accepted', exit: 10 });
     expect(o.recall).toBeUndefined();
+    expect(o.lines.some(l => l.startsWith('Try asking'))).toBe(false);
     expect(o.lines).toContain('History import accepted and pending: the brain publishes it shortly (receipts: r-1); it is not recallable until then.');
   });
 });
