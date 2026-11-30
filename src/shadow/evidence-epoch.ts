@@ -221,9 +221,10 @@ export function epochWatch(dir: string, now: () => number = Date.now, ttlMs = 1_
  * 56: the value the merged line carries, above the 53 of the write-sampling rules. 57: getPage and listPages pass
  * readPolicyOpts' unread keys, and the shadow-compared page reads refuse what the seed leaves behind only on a seeded
  * store (rust-engine/seeded-store.ts), so samples an adapter-56 child judged by the old refusals start a new epoch. 57 also
- * carries master's 54 member (listKnownNames, in members/pages.ts).
+ * carries master's 54 member (listKnownNames, in members/pages.ts). 66: the same adapter as 57, moved above the values
+ * other branches claim (58 to 65), so no two builds with different adapters share a number.
  */
-export const SHADOW_ADAPTER_VERSION = 57;
+export const SHADOW_ADAPTER_VERSION = 66;
 
 /** The adapter identity an epoch records: the adapter version, the engine ABI and the addon's catalog version. */
 export function adapterIdentity(abi: number, catalog: string, adapterVersion: number = SHADOW_ADAPTER_VERSION): string {
