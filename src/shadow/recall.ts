@@ -14,7 +14,7 @@
  */
 import { appendFileSync, existsSync, mkdirSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { readEpoch } from './evidence-epoch.ts';
+import { readEpochRaw } from './evidence-epoch.ts';
 import { readJsonlStrict } from './ledger.ts';
 
 export const RECALL_TOP = 10;
@@ -105,7 +105,7 @@ const recallDir = (dir: string): string => join(dir, 'recall');
  */
 export function appendRecall(dir: string, line: RecallLine, opts: { currentEpochOnly?: boolean } = {}): void {
   if (!existsSync(dir)) return;
-  if (opts.currentEpochOnly && readEpoch(dir)?.epoch_id !== line.epoch_id) return;
+  if (opts.currentEpochOnly && readEpochRaw(dir)?.epoch_id !== line.epoch_id) return;
   mkdirSync(recallDir(dir), { recursive: true, mode: 0o700 });
   appendFileSync(join(recallDir(dir), `${line.ts.slice(0, 10)}.jsonl`), JSON.stringify(line) + '\n', { mode: 0o600 });
 }

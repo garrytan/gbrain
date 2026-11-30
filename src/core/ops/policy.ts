@@ -27,7 +27,7 @@ function amountParam(ctx: OperationContext, p: Record<string, unknown>): PolicyL
 
 const policy_check: Operation = {
   name: 'policy_check',
-  description: 'Before you send, spend, delete, sign up, call or publish on the user\'s behalf outside this brain, ask whether the user\'s agent policy allows it. Advisory: allow, ask, deny or none (no policy), with requires_approval and any day, week or month budget left. To hold budget for a spend, call policy_reserve instead.',
+  description: 'Before an outside action for the user (send, spend, delete, sign up, call, publish), ask if their agent policy allows it: allow, ask, deny or none. Ask the user first when requires_approval is true. To hold a spend, call policy_reserve.',
   params: {
     verb: { type: 'string', required: true, enum: [...AGENT_VERBS], description: 'The outside action.' },
     amount: { type: 'number', description: 'Money involved, with currency.' },
@@ -41,7 +41,7 @@ const policy_check: Operation = {
   idempotent: true,
   outputRedaction: { exempt: 'derived decision fields (rule id, revision, state) from the owner-approved policy; no page text' },
   cliHints: { name: 'policy-check', hidden: true },
-  annotations: { title: 'policy_check (advisory)', readOnlyHint: true },
+  annotations: { title: 'policy_check', readOnlyHint: true },
   handler: async (ctx: OperationContext, p) => {
     if (!isAgentVerb(p.verb)) throw invalidParam(ctx, 'policy_check', 'verb', `verb must be one of ${AGENT_VERBS.join(', ')}.`, { choices: AGENT_VERBS });
     if (p.to !== undefined && !isRecipientClass(p.to)) throw invalidParam(ctx, 'policy_check', 'to', 'to must be self, household, known or new.', { choices: RECIPIENT_CLASSES });
@@ -53,14 +53,14 @@ const policy_check: Operation = {
 
 const agent_policy: Operation = {
   name: 'agent_policy',
-  description: 'The user\'s agent policy rules that apply to you, as rows, with its state and revision. Advisory; call policy_check for one action.',
+  description: 'The user\'s agent policy rules that apply to you, as rows, with its state, revision and enforcement mode; call policy_check for one action.',
   params: {},
   scope: 'read',
   mutating: false,
   idempotent: true,
   outputRedaction: { exempt: 'the owner-approved rules written for agents to read, as rows; never the page' },
   cliHints: { name: 'agent-policy', hidden: true },
-  annotations: { title: 'agent_policy (advisory)', readOnlyHint: true },
+  annotations: { title: 'agent_policy', readOnlyHint: true },
   handler: async (ctx: OperationContext) => describePolicy(ctx.engine, callerScopes(ctx.remote !== false)),
 };
 

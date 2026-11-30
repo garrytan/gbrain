@@ -90,7 +90,7 @@ jobs:
             --json assets --jq '[.assets[].name] | sort | join(",")' 2>/dev/null || true)"
           # A subset check: later jobs may attach more assets (gbrain-eval-gates.pin.json,
           # .github/workflows/eval-gates-pin.yml), and an extra asset must not read as incomplete.
-          expected="gbrain-darwin-arm64,gbrain-engine-rust-darwin-arm64.node,gbrain-engine-rust-linux-x64-glibc.node,gbrain-engine-rust.sha256.json,gbrain-linux-x64,gbrain-skill-resolver.mjs,gbrain-skill-resolver.mjs.sha256"
+          expected="gbrain-darwin-arm64,gbrain-darwin-arm64.tar.xz,gbrain-engine-rust-darwin-arm64.node,gbrain-engine-rust-linux-x64-glibc.node,gbrain-engine-rust.sha256.json,gbrain-linux-x64,gbrain-linux-x64.tar.xz,gbrain-skill-resolver.mjs,gbrain-skill-resolver.mjs.sha256"
           complete=true
           IFS=, read -ra names <<< "$expected"
           for name in "${names[@]}"; do
@@ -213,11 +213,37 @@ jobs:
           echo "binary reports: $out"
           v="$(tr -d '[:space:]' < VERSION)"
           case "$out" in *"$v"*) echo "version matches VERSION file" ;; *) echo "binary version '$out' does not contain '$v'" >&2; exit 1 ;; esac
+      # The one-line installer and the self-updater download this archive first: one entry, gbrain, byte-identical
+      # to the raw binary, owned by uid 0, xz at the default level (about a quarter of the raw size).
+      - name: Pack the compressed install archive
+        env:
+          ARTIFACT: ${{ matrix.artifact }}
+        run: |
+          d="$(mktemp -d)"
+          cp "bin/$ARTIFACT" "$d/gbrain"
+          chmod 755 "$d/gbrain"
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            COPYFILE_DISABLE=1 tar --uid 0 --gid 0 --no-xattrs --no-mac-metadata -cJf "bin/$ARTIFACT.tar.xz" -C "$d" gbrain
+          else
+            tar --owner=0 --group=0 --numeric-owner -cJf "bin/$ARTIFACT.tar.xz" -C "$d" gbrain
+          fi
+          entries="$(tar -tJf "bin/$ARTIFACT.tar.xz")"
+          [ "$entries" = "gbrain" ] || { echo "archive entries: $entries" >&2; exit 1; }
+          x="$(mktemp -d)"
+          tar -xJf "bin/$ARTIFACT.tar.xz" -C "$x" gbrain
+          cmp "$x/gbrain" "bin/$ARTIFACT"
+          ls -l "bin/$ARTIFACT" "bin/$ARTIFACT.tar.xz"
       - name: Attest build provenance
         if: ${{ !inputs.addon_dry_run }}
         uses: actions/attest-build-provenance@0f67c3f4856b2e3261c31976d6725780e5e4c373  # v4.1.1
         with:
           subject-path: bin/${{ matrix.artifact }}
+      # Its own attestation, so the installer and the self-updater verify the archive before unpacking it.
+      - name: Attest build provenance for the compressed archive
+        if: ${{ !inputs.addon_dry_run }}
+        uses: actions/attest-build-provenance@0f67c3f4856b2e3261c31976d6725780e5e4c373  # v4.1.1
+        with:
+          subject-path: bin/${{ matrix.artifact }}.tar.xz
       # Dry run only: the binary runs from an empty directory with a fresh home, as a downloaded install does.
       - name: Run the binary as an install from an empty directory (dry run)
         if: ${{ inputs.addon_dry_run }}
@@ -233,7 +259,9 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
         with:
           name: ${{ matrix.artifact }}
-          path: bin/${{ matrix.artifact }}
+          path: |
+            bin/${{ matrix.artifact }}
+            bin/${{ matrix.artifact }}.tar.xz
 
   # The optional Rust engine addon (docs/designs/RUST_ENGINE.md, decision D4), built from the gated
   # SHA on a native runner for each target a release publishes (RELEASE_ADDON_TARGETS in
@@ -495,7 +523,9 @@ jobs:
           fail_on_unmatched_files: true
           files: |
             artifacts/gbrain-darwin-arm64/gbrain-darwin-arm64
+            artifacts/gbrain-darwin-arm64/gbrain-darwin-arm64.tar.xz
             artifacts/gbrain-linux-x64/gbrain-linux-x64
+            artifacts/gbrain-linux-x64/gbrain-linux-x64.tar.xz
             artifacts/gbrain-engine-rust/gbrain-engine-rust-linux-x64-glibc.node
             artifacts/gbrain-engine-rust/gbrain-engine-rust-darwin-arm64.node
             artifacts/gbrain-engine-rust/gbrain-engine-rust.sha256.json

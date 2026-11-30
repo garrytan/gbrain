@@ -421,43 +421,24 @@ function withoutPath(doc: Record<string, unknown>, path: string[]): Record<strin
   return copy;
 }
 
-/**
- * Append `[path]` with `value` at EOF (after an optional comment line). Refuses
- * when the table already exists anywhere in the file (a duplicate table is a
- * hard parse error that bricks codex) or when the result would not parse to
- * the old document plus exactly this table.
- */
-export function appendCodexTomlTable(configPath: string, path: string[], value: Record<string, CodexTomlValue>, comment?: string): void {
-  const raw = existsSync(configPath) ? readFileSync(configPath, 'utf8') : '';
-  const crlf = raw.includes('\r\n');
-  const text = raw.replace(/\r\n/g, '\n');
+const tableAt = (doc: unknown, path: string[]): unknown => path.reduce<unknown>((node, seg) => node && typeof node === 'object' && !Array.isArray(node) ? (node as Record<string, unknown>)[seg] : undefined, doc);
+
+function appendTableText(text: string, configPath: string, path: string[], value: Record<string, CodexTomlValue>, comment?: string): string {
   const before = parseToml(text);
-  if (readCodexTomlTable(configPath, path) !== undefined) throw new Error(`${configPath} already defines ${codexTomlHeader(path)}; setup never defines a table twice.`);
+  if (tableAt(before, path) !== undefined) throw new Error(`${configPath} already defines ${codexTomlHeader(path)}; setup never defines a table twice.`);
   const block = [...(comment ? [`# ${comment}`] : []), codexTomlHeader(path), ...Object.entries(value).map(([k, v]) => `${tomlKey(k)} = ${renderTomlValue(v)}`)];
   const body = text.replace(/\n*$/, '');
   const next = `${body ? `${body}\n\n` : ''}${block.join('\n')}\n`;
   const after = parseToml(next);
   if (canonicalJson(withoutPath(after, path)) !== canonicalJson(before)) throw new Error(`appending ${codexTomlHeader(path)} to ${configPath} would change other settings; the file is left as it was.`);
-  let node: unknown = after;
-  for (const seg of path) node = (node as Record<string, unknown> | undefined)?.[seg];
-  if (canonicalJson(node) !== canonicalJson(value)) throw new Error(`${codexTomlHeader(path)} in ${configPath} did not parse back to what setup wrote; the file is left as it was.`);
-  atomicWriteTextFile(configPath, crlf ? next.replace(/\n/g, '\r\n') : next, { freshMode: 0o600 });
+  if (canonicalJson(tableAt(after, path)) !== canonicalJson(value)) throw new Error(`${codexTomlHeader(path)} in ${configPath} did not parse back to what setup wrote; the file is left as it was.`);
+  return next;
 }
 
-/**
- * Remove `[path]`: its header line through the line before the next header
- * (plus a directly preceding `# gbrain setup` comment and one separating blank
- * line). `unlocatable` when no such header line exists or the edit would change
- * anything but this table (it was split, re-rendered or extended); the file is
- * then left as it was. The caller checks the table's fingerprint first.
- */
-export function removeCodexTomlTable(configPath: string, path: string[], opts: { dryRun?: boolean } = {}): 'removed' | 'absent' | 'unlocatable' {
-  if (!existsSync(configPath)) return 'absent';
-  const raw = readFileSync(configPath, 'utf8');
-  const crlf = raw.includes('\r\n');
-  const lines = raw.replace(/\r\n/g, '\n').split('\n');
-  const before = parseToml(lines.join('\n'));
-  if (readCodexTomlTable(configPath, path) === undefined) return 'absent';
+function removeTableText(text: string, path: string[]): string | 'absent' | 'unlocatable' {
+  const lines = text.split('\n');
+  const before = parseToml(text);
+  if (tableAt(before, path) === undefined) return 'absent';
   const header = codexTomlHeader(path);
   const quoted = `[${path.map((seg) => tomlString(seg)).join('.')}]`;
   const start = lines.findIndex((l) => l.trim() === header || l.trim() === quoted);
@@ -474,8 +455,52 @@ export function removeCodexTomlTable(configPath: string, path: string[], opts: {
   let after: Record<string, unknown>;
   try { after = parseToml(next); } catch { return 'unlocatable'; }
   if (canonicalJson(after) !== canonicalJson(withoutPath(before, path))) return 'unlocatable';
-  if (!opts.dryRun) atomicWriteTextFile(configPath, crlf ? next.replace(/\n/g, '\r\n') : next, { freshMode: 0o600 });
+  return next;
+}
+
+function readTomlText(configPath: string): { text: string; write: (next: string) => void } {
+  const raw = existsSync(configPath) ? readFileSync(configPath, 'utf8') : '';
+  const crlf = raw.includes('\r\n');
+  return { text: raw.replace(/\r\n/g, '\n'), write: (next) => atomicWriteTextFile(configPath, crlf ? next.replace(/\n/g, '\r\n') : next, { freshMode: 0o600 }) };
+}
+
+/**
+ * Append `[path]` with `value` at EOF (after an optional comment line). Refuses
+ * when the table already exists anywhere in the file (a duplicate table is a
+ * hard parse error that bricks codex) or when the result would not parse to
+ * the old document plus exactly this table.
+ */
+export function appendCodexTomlTable(configPath: string, path: string[], value: Record<string, CodexTomlValue>, comment?: string): void {
+  const file = readTomlText(configPath);
+  file.write(appendTableText(file.text, configPath, path, value, comment));
+}
+
+/**
+ * Remove `[path]`: its header line through the line before the next header
+ * (plus a directly preceding `# gbrain setup` comment and one separating blank
+ * line). `unlocatable` when no such header line exists or the edit would change
+ * anything but this table (it was split, re-rendered or extended); the file is
+ * then left as it was. The caller checks the table's fingerprint first.
+ */
+export function removeCodexTomlTable(configPath: string, path: string[], opts: { dryRun?: boolean } = {}): 'removed' | 'absent' | 'unlocatable' {
+  if (!existsSync(configPath)) return 'absent';
+  const file = readTomlText(configPath);
+  const next = removeTableText(file.text, path);
+  if (next === 'absent' || next === 'unlocatable') return next;
+  if (!opts.dryRun) file.write(next);
   return 'removed';
+}
+
+/**
+ * Replace `[path]` with `value` in one atomic write: the removal and the append above, applied to the text in memory,
+ * so an interrupted setup leaves either the old table or the new one, never neither. `unlocatable` leaves the file as it was.
+ */
+export function replaceCodexTomlTable(configPath: string, path: string[], value: Record<string, CodexTomlValue>, comment?: string): 'replaced' | 'unlocatable' {
+  const file = readTomlText(configPath);
+  const removed = removeTableText(file.text, path);
+  if (removed === 'unlocatable') return 'unlocatable';
+  file.write(appendTableText(removed === 'absent' ? file.text : removed, configPath, path, value, comment));
+  return 'replaced';
 }
 
 /**

@@ -165,23 +165,28 @@ esac
   // of the persistence lanes only the crash robot and convergence; the rest run
   // in the full-ci dispatch, on every push, in the merge queue and nightly.
   test('security and persistence matrices run every supported Bun version on every event that runs them; pull requests run only the crash robot and convergence', () => {
+    // The changes job's macos output: never 'run' on a pull request; 'run' on every full event whose changes select macOS.
+    const on = (event_name: string, macos = event_name === 'pull_request' ? 'skip' : 'run') =>
+      ({ github: { event_name }, inputs: {}, needs: { 'dynamic-ci': { outputs: {} }, changes: { result: 'success', outputs: { macos } } } });
     const security = load('test.yml').jobs['security-regressions'];
     const persistence = load('persistence-validation.yml').jobs;
     const cheap = [security, persistence['crash-robot']!, persistence.convergence!];
     const fullOnly = ['read-performance', 'deployment-matrix', 'unit-postgres-arms', 'invariants', 'reconciliation'].map(name => persistence[name]!);
     for (const job of [...cheap, ...fullOnly]) {
       if (job !== security) expect(job.strategy!.matrix.exclude).toBeUndefined();
-      const push = cells(job, { github: { event_name: 'push' }, inputs: {} });
+      const push = cells(job, on('push'));
       expect(push.length).toBeGreaterThan(0);
       for (const event_name of ['merge_group', 'schedule', 'workflow_dispatch']) {
-        expect(cells(job, { github: { event_name }, inputs: {} })).toEqual(push);
+        expect(cells(job, on(event_name))).toEqual(push);
       }
       const prCells = job === security ? push.filter(cell => !cell.startsWith('macos-26/')) : push;
-      expect(cells(job, { github: { event_name: 'pull_request' }, inputs: {} })).toEqual(cheap.includes(job) ? prCells : []);
+      expect(cells(job, on('pull_request'))).toEqual(cheap.includes(job) ? prCells : []);
+      expect(cells(job, on('pull_request', 'run'))).toEqual(cheap.includes(job) ? prCells : []);
+      expect(cells(job, on('workflow_dispatch', 'skip'))).toEqual(prCells);
       for (const bun of SUPPORTED_BUN) expect(push.filter(cell => cell.split('/').includes(bun)).length).toBe(push.length / SUPPORTED_BUN.length);
     }
-    expect(cells(security, { github: { event_name: 'push' }, inputs: {} })).toHaveLength(3 * SUPPORTED_BUN.length);
-    expect(cells(security, { github: { event_name: 'pull_request' }, inputs: {} })).toHaveLength(2 * SUPPORTED_BUN.length);
+    expect(cells(security, on('push'))).toHaveLength(3 * SUPPORTED_BUN.length);
+    expect(cells(security, on('pull_request'))).toHaveLength(2 * SUPPORTED_BUN.length);
   });
 
   // Every event-conditional behavior in a test workflow is classified beside

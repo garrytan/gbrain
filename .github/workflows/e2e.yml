@@ -232,8 +232,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.prepare-e2e.outputs.matrix) }}
-    # 2 vCPUs, up to 14 shards (C1; 14 since GBRA-135 L2): run-e2e.sh runs one bun process at a time,
-    # and a 25-file sample took 442s on 2 cores vs 455s on 4.
+    # 2 vCPUs, up to 20 shards (C1; 14 since GBRA-135 L2, 20 since GST-4289: fourteen shards ran 10.6 to 18.3
+    # minutes on full run 46329013433, the longest job of a full CI run): run-e2e.sh runs one bun process at a
+    # time, and a 25-file sample took 442s on 2 cores vs 455s on 4. Weights re-mined from the newest three
+    # master runs (scripts/mine-shard-weights.ts --lane e2e --latest 3).
     if: ${{ needs.prepare-e2e.outputs.reuse != 'true' }}
     runs-on: ubicloud-standard-2-ubuntu-2404
     timeout-minutes: 60

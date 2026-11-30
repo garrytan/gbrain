@@ -143,6 +143,7 @@ const SWEEP: Record<string, Row> = {
   query: { args: { query: 'PLANTMARK note body', limit: 20 } },
   search_exact: { args: { phrase: 'PLANTMARK' } },
   whois: { args: { query: planted('person') } },
+  known_names: { args: {} },
   assemble_evidence: { args: { hits: [{ source_id: SRC, slug: 'notes/n1', chunk_id: 0 }], return_unit: 'page' } },
   search_by_image: { skip: 'needs image-embedding infra; cross-modal suites own it. Wrapper coverage is the registration test below.' },
   get_links: { args: { slug: 'notes/n1' } },
@@ -187,6 +188,7 @@ const SWEEP: Record<string, Row> = {
   open_loops: { args: {}, content: false },
   check_claims: { args: { text: 'PLANTMARK has 3 widgets.' }, content: false },
   household_due: { args: {}, content: false },
+  at_risk: { args: {}, content: false },
   // retrieval — write/admin/agent (add_timeline_entry echoes the stored entry in its receipt)
   add_timeline_entry: { args: { slug: 'notes/n1', date: TODAY, summary: planted('new timeline'), request_id: randomUUID() } },
   ontology_propose: { skip: 'write op; returns the merged ontology row, covered by the wrapper registration test' },

@@ -30,6 +30,7 @@ const load_image = () => import('./ops/image.ts') as Promise<Record<string, unkn
 const load_ingest_log = () => import('./ops/ingest-log.ts') as Promise<Record<string, unknown>>;
 const load_insights = () => import('./ops/insights.ts') as Promise<Record<string, unknown>>;
 const load_jobs = () => import('./ops/jobs.ts') as Promise<Record<string, unknown>>;
+const load_known_names = () => import('./ops/known-names.ts') as Promise<Record<string, unknown>>;
 const load_learned = () => import('./ops/learned.ts') as Promise<Record<string, unknown>>;
 const load_ledger = () => import('./ops/ledger.ts') as Promise<Record<string, unknown>>;
 const load_links = () => import('./ops/links.ts') as Promise<Record<string, unknown>>;
@@ -153,6 +154,7 @@ export const OPERATION_LOADERS: Record<string, readonly [() => Promise<Record<st
   "resolve_slugs": [load_chunks, "chunksOperations"],
   "get_chunks": [load_chunks, "chunksOperations"],
   "whois": [load_whois, "whoisOperations"],
+  "known_names": [load_known_names, "knownNamesOperations"],
   "log_ingest": [load_ingest_log, "ingestLogOperations"],
   "get_ingest_log": [load_ingest_log, "ingestLogOperations"],
   "get_usage": [load_usage, "usageOperations"],
@@ -174,6 +176,8 @@ export const OPERATION_LOADERS: Record<string, readonly [() => Promise<Record<st
   "capabilities": [load_policy, "policyOperations"],
   "log_action": [load_ledger, "ledgerOperations"],
   "ledger": [load_ledger, "ledgerOperations"],
+  "get_action": [load_ledger, "ledgerOperations"],
+  "ledger_entries": [load_ledger, "ledgerOperations"],
   "policy_reserve": [load_ledger, "ledgerOperations"],
   "submit_job": [load_jobs, "jobsOperations"],
   "get_job": [load_jobs, "jobsOperations"],
@@ -283,6 +287,7 @@ export const OPERATION_LOADERS: Record<string, readonly [() => Promise<Record<st
   "household_add": [load_household, "householdOperations"],
   "household_mark": [load_household, "householdOperations"],
   "household_replace": [load_household, "householdOperations"],
+  "at_risk": [load_household, "householdOperations"],
   "questions_pin": [load_questions, "questionsOperations"],
   "questions_list": [load_questions, "questionsOperations"],
   "questions_status": [load_questions, "questionsOperations"],

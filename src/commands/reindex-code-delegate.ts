@@ -45,6 +45,7 @@ export async function maybeDelegateReindexCode(hostConfig: GBrainConfig | null, 
   if (!config || !(await persistenceResidentOwner(config))) return false;
   try {
     const options = parseReindexCodeDelegateArgs(args);
+    if (config.embedding_disabled === true) options.noEmbed = true;
     if (!options.noEmbed && !options.dryRun) {
       // A4: paid. The owner holds the brain, so no estimate is available here: the cap is
       // --max-cost when given, else the printed default cap. The owner re-checks `yes`.

@@ -24,6 +24,9 @@ import { ensureEpoch } from '../src/shadow/evidence-epoch.ts';
 import { SHADOW_STATE_VERSION, shadowBrainKey, shadowDirFor, writeShadowState, type ShadowState } from '../src/shadow/state.ts';
 import { shadowStatusDocument } from '../src/shadow/status-document.ts';
 import { withEnv } from './helpers/with-env.ts';
+import { manifestIsRunningBuild } from './helpers/shadow-epoch-running.ts';
+
+manifestIsRunningBuild();
 
 const CONFIG = { engine: 'pglite' as const, database_path: '/brains/example.pglite' };
 const PG_CONFIG = { engine: 'postgres' as const, database_url: 'postgres://db.example:5432/brain' };

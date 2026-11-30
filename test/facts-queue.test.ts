@@ -6,7 +6,9 @@
  *
  * Every case waits on the queue's own counters (waitFor), never on a fixed
  * sleep: a shard-process stall used to push the last job past the sleep and
- * fail on timing instead of on ordering.
+ * fail on timing instead of on ordering. The shutdown cases hold their
+ * in-flight job on a gate the test opens, so a stall between arming timers
+ * cannot finish the job before waitFor sees it in flight.
  */
 
 import { describe, test, expect, beforeEach } from 'bun:test';
@@ -91,24 +93,29 @@ describe('FactsQueue.enqueue', () => {
 describe('FactsQueue.shutdown', () => {
   test('drains in-flight within grace window', async () => {
     const q = new FactsQueue({ cap: 10, perSessionInflightCap: 5, shutdownGraceMs: 200 });
+    const gate = Promise.withResolvers<void>();
     let aFinished = false;
     q.enqueue(async () => {
-      await sleep(30);
+      await gate.promise;
       aFinished = true;
     }, 'sess');
     await waitFor(() => q.inflightCount() === 1, { label: 'job in flight before shutdown' });
-    await q.shutdown();
+    const shutdown = q.shutdown();
+    gate.resolve();
+    await shutdown;
     expect(aFinished).toBe(true);
     expect(q.getCounters().completed).toBe(1);
   });
 
   test('drops pending entries with dropped_shutdown counter', async () => {
     const q = new FactsQueue({ cap: 10, perSessionInflightCap: 1, shutdownGraceMs: 30 });
-    q.enqueue(async () => { await sleep(20); }, 'sess');
+    const gate = Promise.withResolvers<void>();
+    q.enqueue(async () => { await gate.promise; }, 'sess');
     q.enqueue(async () => { /* never runs */ }, 'sess');
     q.enqueue(async () => { /* never runs */ }, 'sess');
     await waitFor(() => q.inflightCount() === 1, { label: 'first job in flight before shutdown' });
     await q.shutdown();
+    gate.resolve();
     expect(q.getCounters().dropped_shutdown).toBeGreaterThanOrEqual(2);
   });
 

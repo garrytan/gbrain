@@ -30,6 +30,7 @@ import { CLI_COMMANDS } from '../src/cli/command-table.ts';
 import { KNOWN_CONFIG_KEYS } from '../src/core/config.ts';
 import { CODES, exitCodeForCode } from '../src/core/error-catalogue.ts';
 import { SKILLS_RESOLVER_CLI } from '../src/commands/skill-resolver.ts';
+import { SKILLS_LOOP_CLI } from '../src/commands/skills-loop.ts';
 import { SKILLPACK_SUBCOMMANDS } from '../src/commands/skillpack.ts';
 import { VALUE_FLAGS as SETUP_VALUE_FLAGS } from '../src/commands/setup.ts';
 import { SKILL_RESOLVER_CONFIG_LEAVES } from '../src/core/setup/skill-resolver-config.ts';
@@ -59,6 +60,10 @@ function skillResolverSurface() {
     const command = `gbrain skills ${name}`;
     commands.push(command, ...spec.subcommands.map(s => `${command} ${s}`));
     for (const f of [...spec.valued, ...spec.booleans]) flags.push(`${command} ${f}`);
+  }
+  for (const [name, spec] of Object.entries(SKILLS_LOOP_CLI)) {
+    commands.push(`gbrain skills ${name}`);
+    for (const f of [...spec.valued, ...spec.booleans]) flags.push(`gbrain skills ${name} ${f}`);
   }
   for (const s of ['health', 'doctor']) if ((SKILLPACK_SUBCOMMANDS as readonly string[]).includes(s)) commands.push(`gbrain skillpack ${s}`);
   if (SETUP_VALUE_FLAGS.has('--skill-loading')) flags.push('gbrain setup --skill-loading');

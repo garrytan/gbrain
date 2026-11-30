@@ -785,9 +785,9 @@ src/core/ops/household.ts	household_mark	field	SEGW	household record writer (GST
 src/core/people/promote.ts	publishPage	call:putPage	SEGW	#9906: merging aliases into an existing page rewrites it whole; assertInlineBody refuses a segmented page first (a created page is empty)
 src/core/people/promote.ts	publishPage	call:serializeMarkdown	SEGW	#9906: merging aliases into an existing page rewrites it whole; assertInlineBody refuses a segmented page first (a created page is empty)
 src/core/people/promote.ts	publishPage	field	SEGW	#9906: merging aliases into an existing page rewrites it whole; assertInlineBody refuses a segmented page first (a created page is empty)
-src/core/people/promote.ts	undoLeased	call:putPage	SEGW	#9906: merging aliases into an existing page rewrites it whole; assertInlineBody refuses a segmented page first (a created page is empty)
 src/core/people/promote.ts	undoLeased	call:serializeMarkdown	SEGW	#9906: merging aliases into an existing page rewrites it whole; assertInlineBody refuses a segmented page first (a created page is empty)
 src/core/people/promote.ts	undoLeased	field	SEGW	#9906: merging aliases into an existing page rewrites it whole; assertInlineBody refuses a segmented page first (a created page is empty)
 src/core/people/plan.ts	UNDONE_TOMBSTONE_SQL	sql	META	#9906: emptiness only (is the page still as promote created it); a segmented page has body_bytes > 0 so it never reads as empty
 src/core/people/promote.ts	asCreated	field	META	#9906: emptiness only (is the page still as promote created it); a segmented page has body_bytes > 0 so it never reads as empty
 src/core/policy/store.ts	readPolicyPage	field	INLINE	the policy page is a small fence written inline by gbrain policy; a segmented one reads as empty, so it is malformed and every verb asks
+src/shadow/seed-pieces.ts	PieceRunner.record	field	NONE	not the page body: the primary's Postgres timeline id in the seed binding (restore detection)
