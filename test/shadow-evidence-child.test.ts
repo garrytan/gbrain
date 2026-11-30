@@ -292,6 +292,15 @@ describe('stale and inconclusive mismatches', () => {
     expect(rows.map((r) => [r.op, r.outcome, r.reason, r.mismatch])).toEqual([['listPages', 'inconclusive', 'privacy_check_incomplete', 'diff']]);
   });
 
+  test('a privacy-filtered ranked read whose rows only moved, with a row the check cannot judge, is never booked order_diff: criterion 6 stays open', async () => {
+    // A ranked row with no page or chunk identity whose rank changed: the same membership without scores, but not the primary's row. The lag leaves a vector order difference as it is.
+    const primary = [{ slug: 'x' }, { title: 't', rank: 1 }];
+    const { rows, evidence, criterion6 } = await laggedPrivate(privateRead('searchVector', [[1], { excludePrivate: true }], primary), { searchVector: [{ title: 't', rank: 2 }, { slug: 'x' }] }, { verdict: 'clean', complete: true });
+    expect(criterion6.state).not.toBe('pass'); // before the fix: pass, as order_diff
+    expect(evidence.privacy_diverged).toBeUndefined();
+    expect(rows.map((r) => [r.op, r.outcome, r.reason, r.mismatch])).toEqual([['searchVector', 'inconclusive', 'privacy_check_incomplete', 'order_diff']]);
+  });
+
   test('a lagged privacy-filtered read whose privacy check completed clean is still stale and settles the question', async () => {
     const page = { page_id: 1, source_id: 's', slug: 'a' };
     const { rows, evidence, criterion6 } = await laggedPrivate(privateRead('listPages', [{ excludePrivate: true }], [page]), { listPages: [page, { page_id: 2, source_id: 's', slug: 'extra' }] }, { verdict: 'clean', complete: true });

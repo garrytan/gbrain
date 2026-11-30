@@ -89,6 +89,10 @@ describe('page candidates', () => {
     expect(extraRows([link, { ...link, to_slug: 'c' }], [link])).toEqual({ rows: [], unidentified: 0 });
     expect(extraRows([link], [{ ...link, to_slug: 'secret' }])).toEqual({ rows: [], unidentified: 1 });
     expect(extraRows([link], [{ ...link, rank: 'secret' }])).toEqual({ rows: [], unidentified: 1 }); // every field counts on such a row, a ranking name included
+    expect(extraRows([link], [link, link])).toEqual({ rows: [], unidentified: 1 }); // one primary row holds one Rust row: a second copy is not held
+    const page = { page_id: 1, source_id: 's', slug: 'a', title: 'T' };
+    expect(extraRows([page], [{ ...page, rank: 'secret' }]).unidentified).toBe(1); // text under a ranking name is a field of a page row too
+    expect(extraRows([{ ...page, rank: 1 }], [{ ...page, rank: 2 }])).toEqual({ rows: [], unidentified: 0 }); // a number there is a score
     expect(extraRows([{ page_id: 1, source_id: 's', slug: 'a', title: 'T' }], [{ title: 'T' }]).unidentified).toBe(1); // a page row's fields without its identity are not that row
   });
 

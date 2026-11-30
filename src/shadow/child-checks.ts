@@ -68,11 +68,13 @@ export interface ExtraRow { id?: number; key?: string; chunk?: { id: number; sum
 
 export function rowIdentities(encoded: unknown): RowIdentity[] {
   return rowsOf(encoded).map((r) => {
-    const page = pageOf(r), chunk = chunkOf(r); // a row with neither (a link) is held by payload alone, so its payload is every field: a ranking name on it is no ranking
-    return { ...page, ...(chunk === undefined ? {} : { chunk }), payload: sha(canonicalJson(pageSigs(page).length === 0 && chunk === undefined ? r : stripScores(r))) };
+    const page = pageOf(r), chunk = chunkOf(r); // a row with neither (a link) is held by payload alone, so its payload is every field; on any other row a ranking name drops only a number (a score)
+    return { ...page, ...(chunk === undefined ? {} : { chunk }), payload: sha(canonicalJson(pageSigs(page).length === 0 && chunk === undefined ? r : numericScoresStripped(r))) };
   });
 }
 
+/** The row without its scores: a field with a ranking name (classify.ts `stripScores`) is dropped only when it holds a number or null, so text under such a name is still a field of the row. */
+const numericScoresStripped = (r: Row): Row => Object.fromEntries(Object.entries(r).filter(([k, v]) => (typeof v !== 'number' && v !== null) || k in (stripScores({ [k]: v }) as Row)));
 const pageSigs = (r: { id?: number; key?: string }): string[] => [...(r.id === undefined ? [] : [`i${r.id}`]), ...(r.key === undefined ? [] : [`k${r.key}`])];
 const chunkSig = (c: ChunkIdentity | undefined): string => (c === undefined ? '-' : c === 'invalid' ? '!' : `${c.id}:${c.sum}`);
 
@@ -87,12 +89,13 @@ export function extraIds(primary: RowIdentity[], rust: RowIdentity[]): { rows: E
   const chunky = primary.some((r) => typeof r.chunk === 'object');
   const full = new Set(primary.flatMap((r) => pageSigs(r).map((p) => `${p}|${chunkSig(r.chunk)}|${r.payload}`)));
   const ident = new Set(primary.flatMap((r) => pageSigs(r).map((p) => `${p}|${chunkSig(r.chunk)}`)));
-  const bare = new Set(primary.filter((r) => pageSigs(r).length === 0 && r.chunk === undefined).map((r) => r.payload)); // rows with no page identity (a link), held by the digest of every field
+  const bare = new Map<string, number>(); // rows with no page identity (a link), held by the digest of every field, each primary row holding one Rust row
+  for (const r of primary) if (pageSigs(r).length === 0 && r.chunk === undefined) bare.set(r.payload, (bare.get(r.payload) ?? 0) + 1);
   const out: { rows: ExtraRow[]; unidentified: number } = { rows: [], unidentified: 0 };
   for (const r of rust) {
     const pages = pageSigs(r);
     if (pages.some((p) => full.has(`${p}|${chunkSig(r.chunk)}|${r.payload}`))) continue;
-    if (pages.length === 0 && r.chunk === undefined && bare.has(r.payload)) continue; // the primary served this caller that very row
+    if (pages.length === 0 && r.chunk === undefined && (bare.get(r.payload) ?? 0) > 0) { bare.set(r.payload, bare.get(r.payload)! - 1); continue; } // the primary served this caller that very row
     if (pages.length === 0 || r.chunk === 'invalid' || (chunky && r.chunk === undefined) || pages.some((p) => ident.has(`${p}|${chunkSig(r.chunk)}`))) { out.unidentified++; continue; }
     out.rows.push({ ...(r.id === undefined ? {} : { id: r.id }), ...(r.key === undefined ? {} : { key: r.key }), ...(r.chunk ? { chunk: r.chunk as { id: number; sum: string | null } } : {}), payload: r.payload });
   }

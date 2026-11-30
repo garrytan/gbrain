@@ -128,7 +128,7 @@ export function swapReadinessMinimum(now: Date, recordedManaged?: boolean | null
   };
 }
 
-/** The outcomes that settle the privacy question of a private read: a completed comparison with an outcome (`stale` is the lagged mismatch and `diff` the plain one, each booked for a private read only when its privacy check judged every extra Rust row: child.ts `judge` turns an incomplete one into `inconclusive`, reason `privacy_check_incomplete`, and a rerun that still differs with an incomplete check closes `skipped:privacy_check_incomplete`, never `differed`). `order_diff` settles only because the child's judge (child.ts) turns any non-clean privacy verdict into `inconclusive` or `privacy_diverged` before it can be written. Not `inconclusive`, `capability_missing`, `error`, `timeout`, `addon_unavailable`. */
+/** The outcomes that settle the privacy question of a private read: a completed comparison with an outcome (`stale` is the lagged mismatch, `diff` the plain one and `order_diff` the reordered one, each booked for a private read only when its privacy check judged every extra Rust row: child.ts `judge` turns an incomplete one into `inconclusive`, reason `privacy_check_incomplete`, and a rerun that still differs with an incomplete check closes `skipped:privacy_check_incomplete`, never `differed`). Any non-clean privacy verdict is `inconclusive` or `privacy_diverged` before it can be written. Not `inconclusive`, `capability_missing`, `error`, `timeout`, `addon_unavailable`. */
 export const PRIVACY_SETTLING_OUTCOMES = ['match', 'order_diff', 'collation_order', 'diff', 'privacy_diverged', 'stale'] as const satisfies readonly ShadowOutcome[];
 
 const COMPARED = new Set(['match', 'order_diff', 'diff', 'stale', 'inconclusive', 'collation_order']);
