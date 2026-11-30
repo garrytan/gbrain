@@ -491,7 +491,7 @@ export function withOpenclawStateLock<T>(path: string, fn: () => T): T | null {
 }
 
 /** The plugin code version the gateway ran on the newest turn it logged in the last 24 hours (0: code from before turns recorded it), null with none logged. */
-export function openclawRunningVersion(home: string, now = Date.now()): number | null {
+export function openclawRunningVersion(home: string, now = Date.now(), sinceMs = 0): number | null {
   const dir = logsDir(home);
   let files: string[] = [];
   try { files = readdirSync(dir).filter((f) => /^openclaw-\d{4}-\d{2}-\d{2}\.jsonl$/.test(f)).sort().slice(-2); } catch { return null; } // silent-read-ok: no log folder means no logged turn, so the running code is unknown (null), never assumed current
@@ -504,7 +504,7 @@ export function openclawRunningVersion(home: string, now = Date.now()): number |
     for (const line of text.split('\n')) {
       let j: { at?: unknown; agent?: unknown; plugin?: unknown; outcome?: unknown };
       try { j = JSON.parse(line); } catch { continue; } // silent-read-ok: a torn or blank log line is not a turn
-      if (typeof j.outcome !== 'string' || typeof j.at !== 'string' || now - Date.parse(j.at) > OPENCLAW_LOG_WINDOW_MS) continue;
+      if (typeof j.outcome !== 'string' || typeof j.at !== 'string' || now - Date.parse(j.at) > OPENCLAW_LOG_WINDOW_MS || Date.parse(j.at) < sinceMs) continue;
       if (typeof j.agent === 'string') running = Number(j.plugin) || 0;
     }
   }
@@ -733,8 +733,8 @@ export async function syncOpenclawSkillPlugin(opts: OpenclawSkillSyncOptions): P
     const merged = mergeLatestSettings(built, prior, latest, explicit, tune);
     const stateText = `${JSON.stringify({ v: 1, gbrain_version: VERSION, library_sha256: lib.sha256, gbrain_home: home, agents: merged } satisfies OpenclawSkillState, null, 2)}\n`;
     const changedNow = (() => { try { return readFileSync(openclawSkillStatePath(home), 'utf8') !== stateText; } catch { return true; } })();
-    if (changedNow) { atomicWriteTextFile(openclawSkillStatePath(home), stateText, { freshMode: 0o600 }); chmodSync(openclawSkillStatePath(home), 0o600); }
     recordSendGuardOptin(home, merged);
+    if (changedNow) { atomicWriteTextFile(openclawSkillStatePath(home), stateText, { freshMode: 0o600 }); chmodSync(openclawSkillStatePath(home), 0o600); }
     return { written: merged, stateChanged: changedNow };
   });
   if (saved === null) return fail({ code: 'skill_resolver_setup_incomplete', message: `Another gbrain setup openclaw run held ${openclawSkillStatePath(home)}.lock for more than 10 seconds, so this run wrote no state.`, recovery: 'partial: the library and catalogs were written; run setup again once the other run finishes' });
@@ -830,7 +830,7 @@ function renderOpenclawPins(home: string): string[] {
  * unlink, so a setup that turns another agent on meanwhile either lands
  * first and keeps the plugin, or waits and installs it again.
  */
-export function removeOpenclawSkillPlugin(opts: { home: string; agents: string[] | null; dryRun: boolean; remove?: boolean; deps?: OpenclawSkillDeps }): OpenclawSkillResult | null {
+export function removeOpenclawSkillPlugin(opts: { home: string; agents: string[] | null; dryRun: boolean; remove?: boolean; dropGuard?: boolean; deps?: OpenclawSkillDeps }): OpenclawSkillResult | null {
   const dir = openclawSkillPluginDir();
   const prior = readOpenclawSkillState(opts.home);
   if (!prior && !existsSync(dir)) return null;
@@ -840,18 +840,20 @@ export function removeOpenclawSkillPlugin(opts: { home: string; agents: string[]
     ?? { mode: 'off', steps: [], agents: [], notes: [], error: { code: 'skill_resolver_setup_incomplete', message: `Another gbrain setup openclaw run held ${statePath}.lock for more than 10 seconds, so the state was not changed.`, recovery: 'partial: nothing was written; run the same command again once the other run finishes' } };
 }
 
-function turnOpenclawSkillOff(opts: { home: string; agents: string[] | null; dryRun: boolean; remove?: boolean; deps?: OpenclawSkillDeps }, state: OpenclawSkillState | null, dir: string): OpenclawSkillResult {
+function turnOpenclawSkillOff(opts: { home: string; agents: string[] | null; dryRun: boolean; remove?: boolean; dropGuard?: boolean; deps?: OpenclawSkillDeps }, state: OpenclawSkillState | null, dir: string): OpenclawSkillResult {
   const out: OpenclawSkillResult = { mode: 'off', steps: [], agents: [], notes: [] };
   const agents = { ...(state?.agents ?? {}) };
   for (const id of opts.agents ?? Object.keys(agents)) {
-    if (agents[id]) { agents[id] = { ...agents[id]!, mode: 'off' }; out.agents.push({ id, mode: 'off', catalog: agents[id]!.catalog, skills: 0, pins: 0, unknown_pins: [] }); }
+    if (agents[id]) { agents[id] = { ...agents[id]!, mode: 'off', ...(opts.dropGuard ? { send_guard: 'off' as const } : {}) }; out.agents.push({ id, mode: 'off', catalog: agents[id]!.catalog, skills: 0, pins: 0, unknown_pins: [] }); }
   }
   const writeOff = () => atomicWriteTextFile(openclawSkillStatePath(opts.home), `${JSON.stringify({ ...state!, agents }, null, 2)}\n`, { freshMode: 0o600 });
   const anyOn = Object.values(agents).some((a) => a.mode !== 'off');
-  const optin = opts.remove || anyOn ? null : readSendGuardOptin(opts.home);
-  const guarded = opts.remove || anyOn ? [] : Object.entries(agents).filter(([id, a]) => effectiveSendGuard(a.send_guard, optin === 'unreadable' || !!optin?.has(id)).mode !== 'off').map(([id]) => id);
-  if (state && guarded.length) {
-    return { mode: 'off', steps: [], agents: [], notes: [], error: { code: 'skill_resolver_send_guard_set', message: `Turning the resolver off here leaves no agent with it on, which would uninstall the plugin and with it the send guard set for ${guarded.join(', ')}, so nothing was written.`, commands: guarded.map((id) => sendGuardFix(id, 'off')), recovery: `nothing changed: turn the guard off first (${guarded.map((id) => sendGuardFix(id, 'off')).join('; ')}), then run this command again, or use --remove to take everything out` } };
+  const optin = opts.remove || opts.dropGuard || anyOn ? null : readSendGuardOptin(opts.home);
+  const guarded = opts.remove || opts.dropGuard || anyOn ? [] : optin === 'unreadable' ? ['every agent (the opt-in record is unreadable)']
+    : [...new Set([...Object.keys(agents), ...(optin ?? [])])].filter((id) => effectiveSendGuard(agents[id]?.send_guard, !!optin?.has(id)).mode !== 'off');
+  if (guarded.length) {
+    const dropCmd = `gbrain setup openclaw --skill-loading off${(opts.agents ?? []).map((id) => ` --agent ${id}`).join('')} --send-guard off`;
+    return { mode: 'off', steps: [], agents: [], notes: [], error: { code: 'skill_resolver_send_guard_set', message: `Turning the resolver off here leaves no agent with it on, which would uninstall the plugin and with it the send guard set for ${guarded.join(', ')}, so nothing was written.`, commands: [dropCmd], recovery: `nothing changed: add --send-guard off to this command to drop the guard with the plugin (${dropCmd}), or use --remove to take everything out` } };
   }
   if (state && anyOn) {
     if (!opts.dryRun) writeOff();

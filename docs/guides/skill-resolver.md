@@ -434,6 +434,10 @@ gbrain setup openclaw --status --json                                           
 ```
 
 - `--send-guard off` (the default) changes nothing.
+- `--status` only reads. Each agent's `enforced` is true (`summary: locked (<mode>)`)
+  only when OpenClaw's config loads the plugin (`plugin.registered`) and both the
+  installed code and a turn logged since the plugin files were written run
+  version 12 or newer; otherwise it reads `reminder only`.
 - `--send-guard ask`: every call of a listed tool pauses the run and asks
   through OpenClaw's plugin approvals (`requireApproval`): allow once or
   deny, for 2 minutes. A deny, a timeout, a cancelled run, no approval route
@@ -484,6 +488,7 @@ gbrain setup openclaw --status --json                                           
   `allowed-scheduled`, `allowed-same-conversation`, then `allowed-once`,
   `denied`, `timeout`, `cancelled` or `no-route` once the card resolves)
   and `owner_sender` (true or false), never a sender id, recipient or body.
+  A message action the list does not name is logged as `unknown`.
 - The guard runs in the same `before_tool_call` as the
   [agent policy](agent-policy.md): a policy block wins, and when both ask,
   OpenClaw shows one card with the stricter severity, decisions and timeout.
@@ -1445,10 +1450,12 @@ the gateway runs the new code.
 `gbrain setup openclaw --skill-loading off` (or `spring`) would leave no agent
 with the resolver on, which uninstalls the plugin, but an agent still has
 `--send-guard ask` or `owner-direct` set. The guard runs inside the plugin, so
-the run refuses and writes nothing rather than drop it. Turn the guard off
-first with `gbrain setup openclaw --skills-index-only --agent <id> --send-guard off`
-(the message names each agent), then turn the resolver off again. `--remove`
-takes the plugin, the state and the guard out in one step.
+the run refuses and writes nothing rather than drop it. It counts the agents
+the opt-in record names too, so a missing or damaged state file refuses the
+same way. Add `--send-guard off` to the same command
+(`gbrain setup openclaw --skill-loading off --send-guard off`) to drop the
+guard with the plugin, or use `--remove` to take the plugin, the state and the
+guard out in one step.
 
 ### skill_resolver_owner_unverified
 

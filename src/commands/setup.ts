@@ -333,8 +333,10 @@ function parseFlags(args: string[]): SetupFlags | string {
     ...(ownerSkillsAdd.length ? { owner_skills_add: [...new Set(ownerSkillsAdd)] } : {}), ...(ownerSkillsRemove.length ? { owner_skills_remove: [...new Set(ownerSkillsRemove)] } : {}), ...guard };
   const chosenLoading = flagLoading ?? (envLoading || undefined);
   const tuningFlags = '--live-fraction, --pins-route, --owner-sender, --owner-skill, --no-owner-skill, --suggest-in, --operator-rule, --conversation-operator-rule, --require-owner-sender, --send-guard and --send-guard-allow';
-  if (tuningGiven && (chosenLoading === 'off' || chosenLoading === 'spring' || args.includes('--remove'))) return `${tuningFlags} cannot be set while turning the OpenClaw skill resolver off; nothing was written`;
-  if (tuningGiven && chosenLoading !== 'resolve' && chosenLoading !== 'shadow') {
+  const dropGuard = (chosenLoading === 'off' || chosenLoading === 'spring') && !args.includes('--remove') && guard.send_guard === 'off' && !guard.send_guard_allow && Object.keys(openclawTuning).length === 1;
+  if (openclaw && args.includes('--status') && (tuningGiven || chosenLoading !== undefined || args.includes('--skills-index-only') || args.includes('--remove'))) return '--status only reads the send guard state, so it takes no --skill-loading, --skills-index-only, --remove or setting flags; nothing was written';
+  if (tuningGiven && !dropGuard && (chosenLoading === 'off' || chosenLoading === 'spring' || args.includes('--remove'))) return `${tuningFlags} cannot be set while turning the OpenClaw skill resolver off (only --send-guard off, which drops the guard with it); nothing was written`;
+  if (tuningGiven && !dropGuard && chosenLoading !== 'resolve' && chosenLoading !== 'shadow') {
     const stateAgents = readOpenclawSkillState(configDir())?.agents ?? {};
     const off = agentFlags.filter((id) => (stateAgents[id]?.mode ?? 'off') === 'off');
     if (args.includes('--all-agents')) return `${tuningFlags} with --all-agents can switch the resolver on for agents that have it off: pass --skill-loading resolve (or shadow) to choose that, or name the agents with --agent; nothing was written`;
@@ -1155,7 +1157,7 @@ async function openclawSkillFor(flags: SetupFlags, refreshOnly = false): Promise
   const home = configDir();
   const agents = flags.agents ?? null;
   if (flags.skillResolver === 'off' || (flags.remove && flags.skillResolver === undefined)) {
-    return removeOpenclawSkillPlugin({ home, agents: Array.isArray(agents) ? agents : null, dryRun: flags.dryRun, remove: flags.skillResolver !== 'off' });
+    return removeOpenclawSkillPlugin({ home, agents: Array.isArray(agents) ? agents : null, dryRun: flags.dryRun, remove: flags.skillResolver !== 'off', dropGuard: flags.openclawTuning?.send_guard === 'off' });
   }
   if (flags.skillResolver === undefined && !readOpenclawSkillState(home)) return null;
   return syncOpenclawSkillPlugin({ mode: flags.skillResolver === 'on' ? 'live' : flags.skillResolver === 'shadow' ? 'shadow' : null, agents, home,

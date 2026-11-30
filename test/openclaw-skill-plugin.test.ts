@@ -2312,7 +2312,7 @@ describe.skipIf(!NODE)('GST-4377: gbrain setup openclaw --send-guard', () => {
     const off = await setup(b, ['--skill-loading', 'off']);
     expectExit(off, 3);
     expect(off.stdout + off.stderr).toContain('skill_resolver_send_guard_set');
-    expect(off.stdout + off.stderr).toContain('gbrain setup openclaw --skills-index-only --agent main --send-guard off');
+    expect(off.stdout + off.stderr).toContain('gbrain setup openclaw --skill-loading off --send-guard off');
     expect(readFileSync(statePath(b), 'utf8')).toBe(before);
     expect(existsSync(optin)).toBe(true);
     expect(existsSync(index)).toBe(true);
@@ -2326,7 +2326,15 @@ describe.skipIf(!NODE)('GST-4377: gbrain setup openclaw --send-guard', () => {
     writeFileSync(statePath(b), JSON.stringify(unset));
     expectExit(await setup(b, ['--skill-loading', 'off']), 3);
     expect(existsSync(index)).toBe(true);
+    rmSync(statePath(b));
+    expectExit(await setup(b, ['--skill-loading', 'off']), 3);
+    expect(existsSync(optin)).toBe(true);
+    expect(existsSync(index)).toBe(true);
     writeFileSync(statePath(b), before);
+    const mixed = await runCli(['setup', 'openclaw', '--status', '--skills-index-only', '--send-guard', 'off'], { env: b.env });
+    expectExit(mixed, 2);
+    expect(mixed.stderr).toContain('--status only reads the send guard state');
+    expect(readFileSync(statePath(b), 'utf8')).toBe(before);
 
     rmSync(statePath(b));
     expect((await status()).agents).toEqual([expect.objectContaining({ id: 'main', send_guard: null, effective: 'ask', effective_reason: 'send_guard_state_missing' })]);
@@ -2334,5 +2342,10 @@ describe.skipIf(!NODE)('GST-4377: gbrain setup openclaw --send-guard', () => {
     expectExit(await setup(b, ['--remove']), 0);
     expect(existsSync(statePath(b))).toBe(false);
     expect(existsSync(optin)).toBe(false);
+    expectExit(await setup(b, ['--skill-loading', 'resolve', '--send-guard', 'ask']), 0);
+    expectExit(await setup(b, ['--skill-loading', 'off', '--send-guard', 'off']), 0);
+    expect(existsSync(statePath(b))).toBe(false);
+    expect(existsSync(optin)).toBe(false);
+    expect(existsSync(index)).toBe(false);
   });
 });

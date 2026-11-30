@@ -131,22 +131,23 @@ describe('the pinned action list', () => {
     expect(recordSendGuardOptin(b.home, { main: { send_guard: 'off' } })).toEqual([]);
     expect([...(readSendGuardOptin(b.home) as Set<string>)]).toEqual(['main']);
     writeFileSync(b.statePath, agentState({ send_guard: 'ask', send_guard_allow: ['send_email'], send_guard_list: { version: 1, digest: SEND_GUARD_LIST_DIGEST } }));
-    const live = sendGuardStatus({ statePath: b.statePath, home: b.home, loader: 12, running: 12, codeVersion: 12 });
+    const live = sendGuardStatus({ statePath: b.statePath, home: b.home, loader: 12, running: 12, registered: true, codeVersion: 12 });
     expect(live.agents).toEqual([expect.objectContaining({ id: 'main', send_guard: 'ask', effective: 'ask', send_guard_allow: ['send_email'], send_guard_list: { version: 1, digest: SEND_GUARD_LIST_DIGEST }, enforced: true, summary: 'locked (ask)', plugin_code_version: 12 })]);
     expect(live.send_guard_list).toMatchObject({ version: 1, digest: SEND_GUARD_LIST_DIGEST });
-    expect(sendGuardStatus({ statePath: b.statePath, home: b.home, loader: 11, running: 11, codeVersion: 12 }).agents[0]).toMatchObject({ enforced: false, summary: 'reminder only' });
-    expect(sendGuardStatus({ statePath: b.statePath, home: b.home, loader: 12, running: null, codeVersion: 12 }).agents[0]!.enforced).toBe(false);
+    expect(sendGuardStatus({ statePath: b.statePath, home: b.home, loader: 11, running: 11, registered: true, codeVersion: 12 }).agents[0]).toMatchObject({ enforced: false, summary: 'reminder only' });
+    expect(sendGuardStatus({ statePath: b.statePath, home: b.home, loader: 12, running: null, registered: true, codeVersion: 12 }).agents[0]!.enforced).toBe(false);
+    expect(sendGuardStatus({ statePath: b.statePath, home: b.home, loader: 12, running: 12, registered: false, codeVersion: 12 }).agents[0]).toMatchObject({ enforced: false, summary: 'reminder only' });
     rmSync(b.statePath);
-    const cold = sendGuardStatus({ statePath: b.statePath, home: b.home, loader: 12, running: 12, codeVersion: 12 });
+    const cold = sendGuardStatus({ statePath: b.statePath, home: b.home, loader: 12, running: 12, registered: true, codeVersion: 12 });
     expect(cold.state).toBe('missing');
     expect(cold.agents).toEqual([expect.objectContaining({ id: 'main', send_guard: null, effective: 'ask', effective_reason: 'send_guard_state_missing', summary: 'locked (ask)' })]);
     writeFileSync(b.optinPath, 'not json');
     expect(recordSendGuardOptin(b.home, { other: { send_guard: 'ask' } })).toEqual([]);
     expect(readFileSync(b.optinPath, 'utf8')).toBe('not json');
     writeFileSync(b.statePath, agentState({}));
-    expect(sendGuardStatus({ statePath: b.statePath, home: b.home, loader: 12, running: 12, codeVersion: 12 }).agents[0]).toMatchObject({ effective: 'ask', opted_in: true });
+    expect(sendGuardStatus({ statePath: b.statePath, home: b.home, loader: 12, running: 12, registered: true, codeVersion: 12 }).agents[0]).toMatchObject({ effective: 'ask', opted_in: true });
     rmSync(b.optinPath);
-    expect(sendGuardStatus({ statePath: b.statePath, home: b.home, loader: 12, running: 12, codeVersion: 12 }).agents[0]).toMatchObject({ effective: 'off', summary: 'reminder only' });
+    expect(sendGuardStatus({ statePath: b.statePath, home: b.home, loader: 12, running: 12, registered: true, codeVersion: 12 }).agents[0]).toMatchObject({ effective: 'off', summary: 'reminder only' });
   });
 });
 
@@ -169,6 +170,10 @@ describe.skipIf(!NODE)('the send guard under Node', () => {
     expect(bare.logs).toEqual([expect.objectContaining({ tool: 'message', class: 'send', decision: 'asked' }), expect.objectContaining({ tool: 'message', class: 'send', decision: 'asked' })]);
     expect(bare.logs[0]).not.toHaveProperty('action');
     expect(JSON.stringify(bare.out.map((o) => [o.requireApproval.title, o.requireApproval.description]))).not.toContain('null');
+    const odd = 'token sk_live_' + 'B'.repeat(30);
+    const strange = drive(b, [{ event: msg({ action: odd, message: 'hi' }), ctx: user(STRANGER) }]);
+    expect(strange.logs).toEqual([expect.objectContaining({ action: 'unknown', class: 'send', decision: 'asked' })]);
+    expect(JSON.stringify(strange)).not.toContain('sk_live_');
   });
 
   test('ask: a listed call returns requireApproval within the gateway\'s bounds, with no secret or whole body, and logs metadata only', () => {
@@ -265,6 +270,7 @@ describe.skipIf(!NODE)('the send guard under Node', () => {
     expect(passes({ action: 'reply', message: 'done', target: STRANGER, channel: 'telegram', replyTo: '55' })).toBe(true);
     expect(passes({ action: 'send', message: 'done', target: 'telegram:' + STRANGER, accountId: 'default' })).toBe(true);
     expect(passes({ action: 'send', message: 'done', target: '999' })).toBe(false);
+    expect(passes({ action: 'send', message: 'done' }, { ...dm, inputProvenance: { kind: 'inter_session' } })).toBe(false);
     expect(passes({ action: 'send', message: 'done', targets: [STRANGER, '999'] })).toBe(false);
     expect(passes({ action: 'send', message: 'done', channel: 'discord' })).toBe(false);
     expect(passes({ action: 'send', message: 'done', accountId: 'work' })).toBe(false);
@@ -285,7 +291,7 @@ describe.skipIf(!NODE)('the send guard under Node', () => {
       { event: msg({ action: 'kick', userId: '2' }), ctx: dm },
       { event: msg({ action: 'send', message: 'done' }), ctx: dm },
     ]);
-    expect(classes.logs.map((l) => [l.action, l.class, l.decision])).toEqual([['delete', 'delete', 'asked'], ['kick', 'send', 'asked'], ['send', 'send', 'allowed-same-conversation']]);
+    expect(classes.logs.map((l) => [l.action, l.class, l.decision])).toEqual([['delete', 'delete', 'asked'], ['unknown', 'send', 'asked'], ['send', 'send', 'allowed-same-conversation']]);
     expect(classes.out[0].requireApproval.title).toStartWith('Delete: message delete');
   });
 
