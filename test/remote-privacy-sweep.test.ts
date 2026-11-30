@@ -256,6 +256,8 @@ const EXPECTED_BY_SHAPE: Record<string, Partial<Record<Shape, Outcome>>> = {
   list_jobs: { scalar: 'error', federated: 'ok' },
   // The switch needs a connection that can call remember: the read-only federated grant cannot.
   memory_conversation_mode: { scalar: 'ok', federated: 'error' },
+  // known_names_unavailable/source_bound: the scalar default read cannot reach every source that holds pages.
+  known_names: { scalar: 'error', federated: 'data' },
 };
 
 // ── Expected outcome per op ──────────────────────────────────────────────
