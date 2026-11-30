@@ -1,0 +1,115 @@
+/**
+ * GST-4183: an agent's CLI call that a resident `gbrain serve` runs is checked against the agent policy as the agent's.
+ *
+ * 1. Protects: the CLI names its agent marker on a delegated operation, so the owner runs the call under that marker
+ *    (interaction.ts withDelegatedAgentMarker) and the enforced policy guard refuses what it refuses on the cold path.
+ * 2. Fails when: the delegated request leaves the marker out, and the guard reads only the serve's own environment, so
+ *    an agent's `gbrain delete --purge` hard-deletes a page the owner's policy denies.
+ * 3. Real seams: maybeDelegateLocalOperation against a real persistence IPC socket (its request validator) and a serve
+ *    lock holder. The older-serve case puts a proxy in front of that socket that drops `agent_marker` from the
+ *    capabilities answer, as a serve from before this release answers.
+ */
+import { describe, expect, test } from 'bun:test';
+import { once } from 'node:events';
+import net from 'node:net';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { acquireLock, releaseLock } from '../src/core/pglite-lock.ts';
+import { maybeDelegateLocalOperation } from '../src/core/persistence/local-client.ts';
+import { startPersistenceIpcServer, persistenceSocketPathForConfig, type PersistenceIpcRequest } from '../src/core/persistence/ipc.ts';
+import { ownerWriteAgentMarker } from '../src/core/interaction.ts';
+import { withEnv } from './helpers/with-env.ts';
+
+const BRAIN = '10000000-0000-4000-8000-000000004183';
+
+async function servePolicyFixture(olderServe: boolean) {
+  const dir = mkdtempSync(join(tmpdir(), 'gbrain-delegated-marker-'));
+  const config = { engine: 'pglite' as const, database_path: join(dir, 'db') };
+  mkdirSync(join(dir, '.gbrain', 'persistence'), { recursive: true });
+  mkdirSync(config.database_path, { recursive: true });
+  const lock = await acquireLock(config.database_path);
+  const metadataPath = lock.lockPath ?? join(config.database_path, '.gbrain-lock', 'lock');
+  writeFileSync(metadataPath, JSON.stringify({ ...JSON.parse(readFileSync(metadataPath, 'utf8')), subcommand: 'serve' }));
+  writeFileSync(join(dir, '.gbrain', 'config.json'), JSON.stringify(config));
+  writeFileSync(join(dir, '.gbrain', 'persistence', `${BRAIN}.cli.json`), JSON.stringify({ id: BRAIN, credential: 'b'.repeat(64), lane: 'cli' }), { mode: 0o600 });
+  const calls: PersistenceIpcRequest[] = [];
+  const discovery = persistenceSocketPathForConfig(config)!;
+  const ownerPath = olderServe ? join(dir, 'owner.sock') : discovery;
+  const binding = await startPersistenceIpcServer(ownerPath, {
+    brainId: BRAIN,
+    dispatch: async request => {
+      calls.push(request);
+      return { slug: request.params.slug, status: 'deleted', write_request: { request_id: request.params.request_id, state: 'committed', retry_after_ms: null } };
+    },
+  });
+  const proxy = olderServe ? net.createServer(client => {
+    let head = '';
+    client.on('data', chunk => {
+      head += chunk.toString('utf8');
+      if (!head.includes('\n')) return;
+      client.removeAllListeners('data');
+      const upstream = net.connect(ownerPath);
+      if (JSON.parse(head).kind !== 'capabilities') { upstream.write(head); client.pipe(upstream); upstream.pipe(client); return; }
+      let answer = '';
+      upstream.on('data', part => { answer += part.toString('utf8'); });
+      upstream.on('end', () => {
+        const frame = JSON.parse(answer);
+        delete frame.result.agent_marker;
+        client.end(JSON.stringify(frame) + '\n');
+      });
+      upstream.write(head);
+    });
+  }) : undefined;
+  if (proxy) { proxy.listen(discovery); await once(proxy, 'listening'); }
+  const base = { GBRAIN_HOME: dir, GBRAIN_BRAIN_ID: 'host', GBRAIN_SOURCE: undefined, GBRAIN_DATABASE_URL: undefined, DATABASE_URL: undefined };
+  return {
+    dir, config, calls, base,
+    async close() {
+      if (proxy) { const closed = once(proxy, 'close'); proxy.close(); await closed; }
+      if (binding) { const closed = once(binding.server, 'close'); binding.close(); await closed; }
+      await releaseLock(lock);
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
+}
+
+describe('an agent call delegated to a resident serve carries its agent marker (GST-4183)', () => {
+  test('an agent session names its marker on the delegated delete; the owner\'s own terminal names none', async () => {
+    const fx = await servePolicyFixture(false);
+    try {
+      await withEnv({ ...fx.base, CLAUDECODE: '1' }, async () => {
+        const del = await maybeDelegateLocalOperation('delete_page', { slug: 'notes/board-prep', purge: true }, fx.config, { brain: 'host', cwd: fx.dir });
+        expect(del.handled).toBe(true);
+        expect(fx.calls.at(-1)!.agent_marker).toBe('CLAUDECODE');
+      });
+      const cleared: Record<string, string | undefined> = {};
+      const env = { ...process.env } as NodeJS.ProcessEnv;
+      for (let m = ownerWriteAgentMarker(env); m; m = ownerWriteAgentMarker(env)) { cleared[m] = undefined; delete env[m]; }
+      await withEnv({ ...fx.base, ...cleared }, async () => {
+        expect((await maybeDelegateLocalOperation('delete_page', { slug: 'notes/board-prep', purge: true }, fx.config, { brain: 'host', cwd: fx.dir })).handled).toBe(true);
+        expect(fx.calls.at(-1)!.agent_marker).toBeUndefined();
+      });
+    } finally {
+      await fx.close();
+    }
+  }, 60_000);
+
+  test('a serve that predates the marker still runs an agent\'s soft delete and refuses only the guarded purge', async () => {
+    const fx = await servePolicyFixture(true);
+    try {
+      await withEnv({ ...fx.base, CLAUDECODE: '1' }, async () => {
+        const soft = await maybeDelegateLocalOperation('delete_page', { slug: 'notes/board-prep' }, fx.config, { brain: 'host', cwd: fx.dir });
+        expect(soft.handled).toBe(true);
+        expect(fx.calls.at(-1)!.params.slug).toBe('notes/board-prep');
+        expect(fx.calls.at(-1)!.agent_marker).toBeUndefined();
+        const before = fx.calls.length;
+        await expect(maybeDelegateLocalOperation('delete_page', { slug: 'notes/board-prep', purge: true }, fx.config, { brain: 'host', cwd: fx.dir }))
+          .rejects.toMatchObject({ code: 'owner_unavailable' });
+        expect(fx.calls.length).toBe(before);
+      });
+    } finally {
+      await fx.close();
+    }
+  }, 60_000);
+});

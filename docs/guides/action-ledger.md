@@ -52,7 +52,19 @@ Statuses move forward only: proposed, then approved, then done, failed or cancel
 
 ## Who reads what
 
-The owner, local commands and the owner's own agents read every action. A member's actions are labelled readable by that member and the owner, so a member reads its own actions and their totals. A guest, a group or an audience of several people reads none. No caller sees a count of actions it cannot read. Remote callers record actions only through `log_action` and `policy_reserve`; a direct page write to an action page is refused (`ledger_log_action_only`). The ledger lives in the `default` source, so a connection whose write grant is another source records nothing and gets `permission_denied`, and a connection that cannot read `default` reads no actions.
+The owner, local commands and the owner's own agents read every action. A member's actions are labelled readable by that member and the owner, so a member reads its own actions and their totals. A member with a private-page grant on the `default` source also reads the owner's actions that carry no readers label, as far as the folder rules on `actions/` (`gbrain access rule add`) allow, the same way it reads any other private page. On the Rust engine, which cannot run that read yet, a member reads only the actions labelled readable by it. A guest, a group or an audience of several people reads none. No caller sees a count of actions it cannot read. Remote callers record actions only through `log_action` and `policy_reserve`, and cannot set `minutes_confirmed` or `claim_basis: user_confirmed` (only `gbrain ledger confirm` in your own terminal does); a direct page write to an action page is refused (`ledger_log_action_only`). The ledger lives in the `default` source, so a connection whose write grant is another source records nothing and gets `permission_denied`, and a connection that cannot read `default` reads no actions.
+
+### Keeping the owner's actions to the owner
+
+By default an action the owner or a local command logs has no readers label, so a member key with private-page grants on `default` can read it. To keep such an action to the owner only, pass `owner_only: true` to `log_action` or `policy_reserve`, or turn it on for every owner action:
+
+```bash
+gbrain config set ledger.owner_only true
+```
+
+Either way the action is labelled readable by the owner's member, which needs one configured (`gbrain access owner set <member>`); without one the call is refused with `ledger_owner_member_missing` and nothing is recorded. The setting is off by default and changes no action logged before it.
+
+A labelled action is read through its label. A token or OAuth client that is not bound to a member (`gbrain auth rescope --token <name> --member <id>`) then no longer reads it at the page layer, even if it read the owner's unlabelled actions before; bind the owner's own tokens to the owner's member before turning this on.
 
 ## Reading actions back
 
@@ -68,11 +80,11 @@ When a `log_action` or `policy_reserve` response is lost, do not act again. Read
 
 ## Budget holds
 
-`policy_reserve` checks the [agent policy](agent-policy.md#budgets), including its day, week and month budgets, and holds the amount for 24 hours in one step, so two agents cannot both be allowed the last of a budget. It returns the `policy_check` answer and a reservation. After acting, the agent calls `log_action` with the reservation's `action_id`, `status: "done"` and the amount it spent, which settles the hold; a settle with no amount records the held amount as an estimate. A live hold counts toward every budget window until it is settled, even one that started after the hold was made, and a settled hold's spend counts in the window it was settled in. A hold that expires without a result counts toward nothing, cannot be settled (log the spend as a new action), and is listed in the weekly digest as unconfirmed. A deny holds nothing. A retry with the same `request_id` returns the same reservation and the answer it first got; a retry that changed the call is refused (`idempotency_conflict`).
+`policy_reserve` checks the [agent policy](agent-policy.md#budgets), including its day, week and month budgets, and holds the amount for 24 hours in one step, so two agents cannot both be allowed the last of a budget. It returns the `policy_check` answer and a reservation. After acting, the agent calls `log_action` with the reservation's `action_id`, `status: "done"` and the amount it spent, which settles the hold; a settle with no amount records the held amount as an estimate. A live hold counts toward every budget window until it is settled, even one that started after the hold was made, and a settled hold's spend counts in the window it was settled in. A hold that expires without a result counts toward nothing, cannot be settled (log the spend as a new action), and is listed in the weekly digest as unconfirmed. A hold placed with `dispatch: true` means the action ran right after the answer (a harness hook passes it), so its outcome may be unknown: it never expires, counts until `log_action` settles it as done, failed or cancelled, and a done settle keeps the time it was dispatched, so the spend stays in that window. A deny holds nothing. A retry with the same `request_id` returns the same reservation and the answer it first got; a retry that changed the call is refused (`idempotency_conflict`).
 
 A budget counts the actions its caller can read: a member's own, or every action for the owner. A caller that reads no actions, such as a guest, gets `ask` on every budget.
 
-Budgets are advice. The harness, for example gskills' guard, stays the place that enforces a money cap.
+In the policy's `advisory` and `host` [enforcement modes](agent-policy.md#enforcement-modes), budgets are advice and your harness enforces any money cap. In `enforced` mode, `policy_reserve` refuses a spend the budget has no room for (`policy_budget_exhausted`) and holds nothing. `policy_reserve` is the only tool that places holds.
 
 ## Commands
 
@@ -122,6 +134,10 @@ The window holds more actions you can read than one read totals (5,000), or more
 ### ledger_busy
 
 Another reservation was being checked, or an earlier action was still being written. Retry `policy_reserve` in a few seconds with the same `request_id`. A running write whose writer stopped (its claim expired) is left to recovery and never holds up a reservation; a queued write still does, since it may commit. A `log_action` or `policy_reserve` call that answers `write_pending` names the `request_id` to retry with, including one gbrain generated.
+
+### ledger_owner_member_missing
+
+`owner_only: true` was passed, or `ledger.owner_only` is on, but no owner member is configured, so gbrain cannot label the action and recorded nothing. Set one with `gbrain access owner set <member>`, or call again without `owner_only`.
 
 ### ledger_confirm_required
 

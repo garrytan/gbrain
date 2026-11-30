@@ -186,12 +186,7 @@ async function runContentSanity(ctx: DoctorContext): Promise<Check[]> {
       }, segmentedScanned));
     }
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    checks.push({
-      name: 'scraper_junk_pages',
-      status: 'ok',
-      message: `Skipped (${msg})`,
-    });
+    checks.push(checkError('scraper_junk_pages', 'scan pages for scraper junk', err, { details: { health: 'unknown' } }));
   }
 
   progress.heartbeat('content_sanity_audit_recent');

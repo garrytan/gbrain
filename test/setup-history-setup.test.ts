@@ -97,6 +97,8 @@ describe('gbrain setup offers the history import on a new install', () => {
     expect(r.doc.history.lines).toBeUndefined();
     expect(r.doc.history.card.rows.find((x: any) => x.key === 'conversations')).toMatchObject({ value: 10, status: 'measured', by_harness: { 'claude-code': 5, codex: 5 } });
     expect(r.doc.history.card.questions).toHaveLength(3);
+    expect(r.doc.history.proposals).toEqual({ jobs: expect.any(Number), top: expect.any(String) });
+    expect(r.doc.history.proposals.jobs).toBeGreaterThan(0);
     expect(r.doc.history.recall).toMatchObject({ status: 'passed', query: r.doc.history.card.questions.find((q: any) => q.query).query, slug: expect.stringMatching(/^conversations\//) });
 
     const skip = box();

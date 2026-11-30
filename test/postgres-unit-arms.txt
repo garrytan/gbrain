@@ -173,6 +173,7 @@ test/engine-parity/import-command.test.ts
 test/engine-parity/import-path.test.ts
 test/engine-parity/import-writes.test.ts
 test/engine-parity/jobs-health.test.ts
+test/engine-parity/known-names.test.ts
 test/engine-parity/large-page.test.ts
 test/engine-parity/ledger-reads.test.ts
 test/engine-parity/lifecycle.test.ts
@@ -708,6 +709,8 @@ test/physical-root-birth-tolerance-6501.test.ts
 test/physical-root-container-copy.test.ts
 test/physical-root-copied-brain-fix-7671.test.ts
 test/physical-root-moved-8625.test.ts
+test/policy-carried-notes.test.ts
+test/policy-enforcement.test.ts
 test/privacy-label-ignored.test.ts
 test/projection-rebuild-progress-9192.test.ts
 test/provenance-drift-7891.test.ts

@@ -186,8 +186,12 @@ const extraction_pending: Operation = {
 const PENDING_LISTS = ['pending', 'unattributed', 'possible_duplicates'] as const;
 
 function parseInclude(raw: unknown): Set<string> {
-  const given = Array.isArray(raw) ? raw : typeof raw === 'string' ? raw.split(',') : null;
-  if (!given) return new Set(['pending', 'unattributed']);
+  if (raw === undefined || raw === null) return new Set(['pending', 'unattributed']);
+  if (!Array.isArray(raw) && typeof raw !== 'string') {
+    throw opError('invalid_params', 'extraction_pending: include must be a string or an array of strings.',
+      `Nothing was read. Pass include as any of ${PENDING_LISTS.join(', ')}, or omit it for the defaults.`);
+  }
+  const given = Array.isArray(raw) ? raw : raw.split(',');
   const wanted = new Set(given.map(v => String(v).trim()).filter(Boolean));
   const unknown = [...wanted].filter(v => !(PENDING_LISTS as readonly string[]).includes(v));
   if (unknown.length) {
