@@ -29,8 +29,9 @@ const DEADLINE_MS = 60;
 const SETTLE_MS = 1_000;
 /**
  * The existence check answers this late, past the deadline it would have had if the deadline were armed before it.
- * The deadline is armed when that answer arrives, so a slow first statement on a loaded machine (the CI flake: only
- * the existence check recorded) never spends the suggestion read's budget.
+ * The deadline is armed when the suggestion read starts (the first deadline check after that answer), so neither a slow
+ * first statement nor a loaded machine between the answer and the suggestion read (the CI flakes: only the existence
+ * check recorded) spends the suggestion read's budget.
  */
 const EXISTENCE_ANSWER_MS = DEADLINE_MS * 2;
 /** Upper bound for the whole call, only so a hang fails the test instead of the runner. */
@@ -39,14 +40,23 @@ const HANG_MS = 5_000;
 test('a stalled suggestion read for an unknown --source ends by the doctor deadline and gives back its connection', async () => {
   const counts = { discards: 0, releases: 0 };
   const statements: string[] = [];
-  const scope: StatementDeadline = { startedAt: Date.now(), deadlineAt: Date.now() + HANG_MS, expired: false };
+  let answered = false;
   let armedAt: number | null = null;
+  let deadlineAt = Date.now() + HANG_MS;
+  const scope: StatementDeadline = {
+    startedAt: Date.now(),
+    get deadlineAt() {
+      if (answered && armedAt === null) { armedAt = Date.now(); deadlineAt = armedAt + DEADLINE_MS; }
+      return deadlineAt;
+    },
+    expired: false,
+  };
   const fake = makeFakeSql((stmt) => {
     if (!/FROM sources/i.test(stmt.text)) return undefined;
     statements.push(stmt.text);
-    // The existence check for the named source: no such source. The doctor deadline starts once it has answered.
+    // The existence check for the named source: no such source. The doctor deadline starts with the read after it.
     if (/WHERE id\s*=\s*\$1/i.test(stmt.text)) {
-      return Bun.sleep(EXISTENCE_ANSWER_MS).then(() => { armedAt = Date.now(); scope.deadlineAt = armedAt + DEADLINE_MS; return []; });
+      return Bun.sleep(EXISTENCE_ANSWER_MS).then(() => { answered = true; return []; });
     }
     return never();
   });
