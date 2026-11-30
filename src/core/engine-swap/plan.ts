@@ -92,6 +92,8 @@ export interface SwapPlanInputs {
   remoteMcpConfigured?: boolean;
   /** The capabilities the Rust engine serves (default: this build's member table); tests pass another. */
   rustServes?: EngineCapabilities;
+  /** The value of `GBRAIN_SWAP_MANAGED` (the caller reads the environment, by name only); unset falls back to config. */
+  managedSwapEnv?: string;
   /** Seams for tests only: the wait below is a constant, never a setting. */
   clock?: () => number;
   sleep?: (ms: number) => Promise<void>;
@@ -145,13 +147,31 @@ export function rustHoldsManagedStorage(): boolean {
   return servedCapabilities().has('managed_persistence');
 }
 
-/** Throws `engine_swap_refused` / `managed_storage` when the brain uses managed storage and this build's Rust engine cannot
- * hold it (rustHoldsManagedStorage). A persistence state that is missing or malformed refuses `storage_error`
- * (readManagedMode), never reads as unmanaged. */
-export async function assertNotManaged(engine: BrainEngine): Promise<boolean> {
+/** The managed-swap switch: config key and environment variable. Off by default. */
+export const MANAGED_SWAP_CONFIG_KEY = 'engine.swap.managed';
+export const MANAGED_SWAP_ENV = 'GBRAIN_SWAP_MANAGED';
+const SWITCH_ON = new Set(['1', 'true', 'on', 'yes']);
+
+/**
+ * Whether a managed brain may be swapped to Rust: `GBRAIN_SWAP_MANAGED` when it is set (non-empty), else config
+ * `engine.swap.managed`. Off unless the value is 1, true, on or yes. The swap does not yet carry the managed-mode tables to
+ * the Rust store (persistence_brain and the rest stay behind), so serving managed mode on Rust is not enough: the switch
+ * stays off by default until the cutover carries that state.
+ */
+export async function managedSwapSwitchOn(engine: BrainEngine, envValue: string | undefined): Promise<boolean> {
+  const raw = envValue !== undefined && envValue !== '' ? envValue : await engine.getConfig(MANAGED_SWAP_CONFIG_KEY);
+  return raw !== null && raw !== undefined && SWITCH_ON.has(raw.trim().toLowerCase());
+}
+
+/** Throws `engine_swap_refused` / `managed_storage` when the brain uses managed storage and either this build's Rust engine
+ * cannot hold it (rustHoldsManagedStorage) or the managed-swap switch is off (managedSwapSwitchOn). A persistence state
+ * that is missing or malformed refuses `storage_error` (readManagedMode), never reads as unmanaged. */
+export async function assertNotManaged(engine: BrainEngine, managedSwapEnv?: string): Promise<boolean> {
   const managed = await readManagedMode(engine, { refusal: { subject: 'The engine swap plan', consequence: 'the swap refuses rather than guess whether the brain uses managed storage' } });
-  if (managed && !rustHoldsManagedStorage()) throw managedStorageError();
-  return managed;
+  if (!managed) return false;
+  if (!rustHoldsManagedStorage()) throw managedStorageError('unserved');
+  if (!(await managedSwapSwitchOn(engine, managedSwapEnv))) throw managedStorageError('switch_off');
+  return true;
 }
 
 /**
@@ -176,9 +196,9 @@ function planHash(p: Omit<SwapPlan, 'plan_hash'>): string {
   return createHash('sha256').update(JSON.stringify(bound)).digest('hex').slice(0, 16);
 }
 
-/** Builds the read-only plan. Throws `engine_swap_refused` (`managed_storage` when this build's Rust engine cannot hold a managed brain, `refresh_unsettled`) before reading any criterion. */
+/** Builds the read-only plan. Throws `engine_swap_refused` (`managed_storage` when this build's Rust engine cannot hold a managed brain or the managed-swap switch is off, `refresh_unsettled`) before reading any criterion. */
 export async function planEngineSwap(engine: BrainEngine, deps: SwapPlanInputs = {}): Promise<SwapPlan> {
-  const managed = await assertNotManaged(engine);
+  const managed = await assertNotManaged(engine, deps.managedSwapEnv);
   await assertRefreshesSettled(engine);
   const now = deps.now ?? new Date();
   const inForce = policyInForce(deps.policy ?? READINESS_POLICY, await engine.readPersistenceBrainId(), now);

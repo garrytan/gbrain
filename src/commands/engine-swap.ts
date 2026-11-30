@@ -35,7 +35,7 @@ import { runSwapStates, startRecord, type RustSide, type SwapRunDeps } from '../
 import { readConfiguredShadowStatus } from '../shadow/status-document.ts';
 import type { ShadowStatus } from '../core/engine-swap/readiness.ts';
 import { shadowBrainKey, shadowDirFor } from '../shadow/state.ts';
-import { ENGINE_SELECTING_ENV, planEngineSwap, type ServiceDefinition, type SwapPlan, type SwapPlanInputs } from '../core/engine-swap/plan.ts';
+import { ENGINE_SELECTING_ENV, MANAGED_SWAP_ENV, planEngineSwap, type ServiceDefinition, type SwapPlan, type SwapPlanInputs } from '../core/engine-swap/plan.ts';
 import { mountedBrainError, swapRefusal, SWAP_RECOVERY } from '../core/engine-swap/refusals.ts';
 import { HOST_BRAIN_ID } from '../core/brain-registry.ts';
 import { failbackRecordPath, runEngineFailback, type FailbackCliDeps } from './engine-swap-failback.ts';
@@ -319,6 +319,7 @@ export async function runEngineSwap(args: readonly string[], deps: EngineSwapCli
       envNames, services,
       disk: { path: dataDir, free_bytes: dataDir ? freeBytes(dataDir) : null },
       remoteMcpConfigured: !!configured?.remote_mcp,
+      managedSwapEnv: env[MANAGED_SWAP_ENV],
     });
     if (!running && parsed.plan) {
       out(parsed.json ? JSON.stringify(plan, null, 2) : renderPlanText(plan));

@@ -25,10 +25,12 @@ resolves which brain was selected (`--brain`, `GBRAIN_BRAIN_ID` and a `.gbrain-m
 brain is refused with `engine_swap_refused` (reason `team_brain`); only your own brain can be previewed. It then needs
 a store that already exists: a PGLite store with no `PG_VERSION` file is refused with `no_brain` before any connection,
 because connecting would otherwise initialize a new, empty brain. With a store in place, it opens the brain without
-migrating it and reads whether the brain uses managed storage. The Rust engine holds managed storage on one host; a
-managed brain is refused with `engine_swap_refused` (reason `managed_storage`) only when the build's Rust engine does
-not serve managed mode. Managed mode on a multi-user Rust store waits for the multi-user branch. A managed brain gets
-its plan with a `managed_known_losses` list (one "known loss" line per entry in the text plan). It names two losses
+migrating it and reads whether the brain uses managed storage. A managed brain is refused with `engine_swap_refused`
+(reason `managed_storage`) unless the build's Rust engine serves managed mode and the managed-swap switch is on (config
+`engine.swap.managed`, or `GBRAIN_SWAP_MANAGED=1`, which wins when set; off by default). The switch stays off because the
+swap does not yet carry the managed-mode tables to the Rust store, so a managed brain would come up unmanaged on Rust.
+Turn it on only to test a build that carries managed mode across the swap. Managed mode on a multi-user Rust store waits
+for the multi-user branch. With the switch on, a managed brain gets its plan with a `managed_known_losses` list (one "known loss" line per entry in the text plan). It names two losses
 today ([RUST_ENGINE.md](../designs/RUST_ENGINE.md) conflict rows 61a and 64): removing a page in managed mode can stop
 before it commits (a raw read in `findLiveFileClaimants`), and a managed write on a rooted source no writer has claimed
 can stop after it claims the source, which then stays claimed with no write (a raw read in `isMirrorOnlyPage`). PGLite
@@ -374,10 +376,13 @@ Every refusal leaves the current engine in charge and writes nothing. The `reaso
 <a id="managed_storage"></a>
 ### `managed_storage`
 
-The brain uses managed storage (`persistence_brain.enabled` is true) and the build's Rust engine does not serve managed
-mode (a single-host Rust engine does; managed mode on a multi-user Rust store waits for the multi-user branch). The
-cutover could not carry it and would fail after writes are fenced. This is checked before the refresh journal and before
-any readiness criterion. Needs the user's decision: keep the brain on its current engine, or turn managed storage off for it first. There is no override. A persistence state that is missing or malformed refuses with
+The brain uses managed storage (`persistence_brain.enabled` is true), and either the build's Rust engine does not serve
+managed mode or the managed-swap switch (config `engine.swap.managed`, or `GBRAIN_SWAP_MANAGED=1`) is off. The switch is
+off by default: the swap does not yet copy the managed-mode tables (`persistence_brain` and the rest) to the Rust store,
+so the brain would come up on Rust with its writer coordinator off. This is checked before the refresh journal and before
+any readiness criterion. Needs the user's decision: keep the brain on its current engine (recommended; it keeps managed
+storage on), or turn managed storage off for it first. Turn the switch on only to test a build that carries managed mode
+across the swap. A persistence state that is missing or malformed refuses with
 `storage_error` instead; it never reads as unmanaged.
 
 <a id="refresh_unsettled"></a>
