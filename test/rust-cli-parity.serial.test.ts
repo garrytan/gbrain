@@ -700,7 +700,8 @@ async function seedRust(db: string, seed: SharedSeed): Promise<void> {
 
 /**
  * `whoami --json` on a Rust brain prints the same bytes as on a PGLite brain holding the same members, tokens and
- * sign-in apps, for `shared` false and true. Each brain's own temp path is the only text replaced.
+ * sign-in apps, for `shared` false and true. Each brain's own temp path is replaced, and the embeddings readiness
+ * fix's one intended difference is mapped (withEnableFixCompared); every other value must match.
  */
 describe.skipIf(!HAVE_ADDON)('whoami on a Rust brain reports shared exactly as PGLite does', () => {
   let sharedRoot = '';
@@ -723,7 +724,10 @@ describe.skipIf(!HAVE_ADDON)('whoami on a Rust brain reports shared exactly as P
         expect(pgRun.exitCode).toBe(0);
         expect((parseJson(pgRun.stdout) as { shared?: unknown }).shared).toBe(c.shared);
         const bytes = (run: Run, brain: Brain) => pathsOf(brain).reduce((text, [path, mark]) => text.split(path).join(mark), run.stdout);
-        expect({ exitCode: rustRun.exitCode, stdout: bytes(rustRun, rust) }).toEqual({ exitCode: pgRun.exitCode, stdout: bytes(pgRun, pg) });
+        // The embeddings readiness fix's one intended difference (the Rust form of the fix) is mapped first.
+        const pgJson = parseJson(bytes(pgRun, pg));
+        const rustJson = withEnableFixCompared(pgJson, parseJson(bytes(rustRun, rust)));
+        expect({ exitCode: rustRun.exitCode, stdout: rustJson }).toEqual({ exitCode: pgRun.exitCode, stdout: pgJson });
       } finally {
         root = prev;
       }
