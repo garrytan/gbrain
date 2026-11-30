@@ -32,7 +32,7 @@ import { mapStoreError } from './rust-engine/store-errors.ts';
 import { STORE_MEMBERS } from './rust-engine/store-members/index.ts';
 import { brainWithCallDeadline, endOptimisticTransactions, runOptimisticTransaction, type OptimisticTransactions, type TransactionScopes } from './rust-engine/optimistic-transaction.ts';
 import { servedCapabilities, storeCapabilities } from './rust-engine/store-capabilities.ts';
-import { rustMultiuserFromEnv, rustMultiuserOfOwner, rustMultiuserSubSwitch } from './rust-engine/multiuser-switch.ts';
+import { ownerStoreMultiuserOf, rustMultiuserFromEnv, rustMultiuserOfOwner, rustMultiuserSubSwitch } from './rust-engine/multiuser-switch.ts';
 import { refuseUnfencedLeaseCall } from './rust-engine/fence-dispatch.ts';
 import { existingHostIdFor, hostIdFor } from './persistence/identity.ts';
 import { noteRustEngine } from './persistence/managed-operations.ts';
@@ -290,6 +290,12 @@ export class RustEngine implements BrainEngine {
     const owner = this._owner;
     if (!this._claiming && owner?.role === 'client') return rustMultiuserOfOwner(owner.connection.hello.capabilities);
     return this.multiuser;
+  }
+
+  /** For a client of its owner, the owner's store mode from its hello alone (the client's environment does not count); else false. */
+  get ownerStoreMultiuser(): boolean {
+    const owner = this._owner;
+    return !this._claiming && owner?.role === 'client' && ownerStoreMultiuserOf(owner.connection.hello.capabilities);
   }
 
   /** What this engine's own store serves: the served set, plus `multi_writer` in multi-user mode. */

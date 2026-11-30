@@ -31,11 +31,16 @@ export interface OwnerView {
 /** The owner member id, or null when unset or ill-formed (fail closed). */
 export async function ownerMemberId(engine: Pick<BrainEngine, 'getConfig'>): Promise<string | null> {
   try {
-    const raw = (await engine.getConfig(OWNER_MEMBER_KEY))?.trim();
-    return raw && ACCESS_ID_RE.test(raw) ? raw : null;
+    return await readOwnerMemberId(engine);
   } catch {
     return null;
   }
+}
+
+/** ownerMemberId, but a fault reading the config row is thrown to the caller instead of read as no owner. */
+export async function readOwnerMemberId(engine: Pick<BrainEngine, 'getConfig'>): Promise<string | null> {
+  const raw = (await engine.getConfig(OWNER_MEMBER_KEY))?.trim();
+  return raw && ACCESS_ID_RE.test(raw) ? raw : null;
 }
 
 /**

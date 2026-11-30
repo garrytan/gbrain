@@ -6,8 +6,7 @@
  * cause: the call site runs today's path and records the reason.
  */
 import type { BrainEngine } from '../engine.ts';
-import { loadConfigSnapshot } from '../config-snapshot.ts';
-import { readDecideConfig, type DecideConfig } from '../ai/decide/config.ts';
+import { loadDecideSnapshot, readDecideConfig, type DecideConfig } from '../ai/decide/config.ts';
 import { hasTypesafeKey } from '../ai/decide/index.ts';
 import { packShape } from '../ai/decide/pack.ts';
 import { resolveSlotPolicy, type SlotPolicy } from '../ai/decide/policy.ts';
@@ -26,7 +25,7 @@ export function cycleSlotPackShape(slot: 'triage' | 'grounding'): string {
 }
 
 export async function resolveCycleDecideSlot(engine: BrainEngine, slot: 'triage' | 'grounding', callSite = 'dream'): Promise<CycleDecideSlot | undefined> {
-  const cfg = readDecideConfig(await loadConfigSnapshot(engine), { typesafeKey: hasTypesafeKey() });
+  const cfg = readDecideConfig(await loadDecideSnapshot(engine), { typesafeKey: hasTypesafeKey() });
   if (cfg.slots[slot as DecideSlot].mode === 'off') return undefined;
   const [calibrations, recent] = await Promise.all([
     listCalibrations(engine, { slot }).catch(() => []),
