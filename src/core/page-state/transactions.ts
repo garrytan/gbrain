@@ -417,7 +417,12 @@ function scopedPglite(handle: Transaction, scope: Scope): PGlite {
         }
       });
       // Checked when called, not when read: a rollback captured while nothing was open may be called later, with work held.
-      if (key === 'rollback') return () => scope.parent || !scope.quiet ? Promise.reject(scope.parent ? nestedRollbackError() : rollbackWithOpenWorkError()) : target.rollback();
+      // Once the rollback starts the transaction has ended: a statement made after it is refused, not sent after the ROLLBACK and committed.
+      if (key === 'rollback') return () => {
+        if (scope.parent || !scope.quiet) return Promise.reject(scope.parent ? nestedRollbackError() : rollbackWithOpenWorkError());
+        scope.close();
+        return target.rollback();
+      };
       const value = Reflect.get(target, key, target);
       if (typeof value !== 'function') return value;
       if (!PGLITE_STATEMENTS.has(key)) return value.bind(target);

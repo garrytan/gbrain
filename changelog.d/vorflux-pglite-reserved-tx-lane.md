@@ -1,0 +1,10 @@
+---
+important: data-loss
+---
+**On a PGLite brain, a backfill batch no longer loses its own writes or another command's writes when other work runs while the batch is open.**
+
+### Fixed
+- A PGLite brain has one database connection. A backfill writes each batch inside one transaction on a reserved connection, but other commands could run their statements on the same connection while the batch was open. Three things could then go wrong. A statement that must start the transaction failed, so the batch rolled back while gbrain still reported it as saved; a read from another command ended the batch transaction early; and a rolled-back batch also undid another command's write. A reserved connection on PGLite now keeps the connection until its work finishes, so other commands wait and then run.
+- Other commands can wait longer while a backfill batch runs. With the default batch of 1,000 rows, a read that arrives during a batch can wait about as long as one batch takes (about 0.7 seconds in our test). The backfill itself runs at the same speed or faster.
+- Code that uses a reserved PGLite connection now fails loudly instead of silently corrupting data. A statement sent on the connection after the work finished is refused with `pglite_reservation_closed`, and work that leaves its own transaction open is rolled back and reported with `pglite_reservation_open_transaction`. A transaction that was already open before the work started is left alone, so its COMMIT keeps its writes. If that rollback fails, gbrain reports `pglite_reservation_cleanup_failed` and refuses every later statement until the engine reconnects. Code that nests reservations on two PGLite engines must reserve the engine created first; the other order fails at once with `pglite_reservation_order` instead of hanging.
+- A backfill batch whose COMMIT fails (for example a deferred constraint that rejects a row) is now reported as failed. Before, gbrain could send the COMMIT again on the idle connection and report the batch as saved although PostgreSQL had rolled it back.

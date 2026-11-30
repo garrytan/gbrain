@@ -11,7 +11,7 @@ import { spendSubmitSummary, type SpendAuthorization } from '../../core/minions/
 export async function runJobsSubmit({ args, engine, queue }: JobsCommandContext): Promise<void> {
   // Lazy: jobs.ts imports this module statically, so a static import back would be a cycle.
   const { registerBuiltinHandlers } = await import('../jobs.ts');
-  const name = args[1]?.trim();
+  let name = args[1]?.trim();
   if (!name) {
     console.error('Error: job name required. Usage: gbrain jobs submit <name>');
     process.exit(1);
@@ -93,6 +93,9 @@ export async function runJobsSubmit({ args, engine, queue }: JobsCommandContext)
     console.log(`  Data: ${JSON.stringify(data)}`);
     return;
   }
+
+  const { APPROVED_PURGE_JOB } = await import('../../core/minions/handlers/purge.ts');
+  if (name === 'purge' || name === APPROVED_PURGE_JOB) ({ name, data } = await (await import('../../core/persistence/purge-deleted.ts')).guardPurgeJob(engine, data));
 
   // A4 + T8: queued paid work needs the user's authorization; it is stored on the row and the worker enforces its cap.
   let spendAuthorization: SpendAuthorization | undefined;
