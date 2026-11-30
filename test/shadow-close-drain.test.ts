@@ -167,7 +167,7 @@ describe('a raw write just before close reaches the shadow store (PGLite, in-pro
     await sleep(300);
     hold.open();
     await closing;
-    expect((await full).error).toBeUndefined();
+    expect((await full).error).toBe('restore_invalid'); // master's rule (#10730): a full pass whose restore leaves the watermark invalid (these relations were dirtied during it) says so
     expect(s.held('timeline_entries', 'raw-timeline-write')).toBe(true);
     expect(s.held('wanted_links', 'people/raw-wanted-write')).toBe(true);
     expect(readPasses(s.dir).filter((p) => p.kind === 'dirty')).toHaveLength(1); // coalesced: one pass for both relations

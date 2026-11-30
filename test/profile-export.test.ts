@@ -170,7 +170,7 @@ describe('renderers', () => {
   });
 
   test('flags', () => {
-    expect(parseExportArgs([])).toEqual({ error: 'Pass --format memory-text|muse-memory|markdown.' });
+    expect(parseExportArgs([])).toEqual({ error: 'Pass --for chatgpt|grok|claude|muse or --format memory-text|muse-memory|markdown|custom-instructions.' });
     expect(parseExportArgs(['--format', 'markdown', '--into', 'x.md'])).toMatchObject({ error: expect.stringContaining('only with --format muse-memory') });
     expect(parseExportArgs(['--format', 'muse-memory', '--into', 'x.md', '--include-private'])).toEqual({ format: 'muse-memory', into: 'x.md', includePrivate: true, json: false });
   });

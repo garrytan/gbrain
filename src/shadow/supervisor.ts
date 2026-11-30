@@ -23,7 +23,7 @@ import { flushDirectory } from '../core/fs-durable.ts';
 import { withoutReadDeadline } from '../core/read-deadline.ts';
 import { withRequestSignal } from '../core/request-signal.ts';
 import { spawn as defaultSpawn } from '../core/spawn.ts';
-import { readEpoch } from './evidence-epoch.ts';
+import { readEpochRaw } from './evidence-epoch.ts';
 import { appendFault, type ShadowFault } from './ledger.ts';
 import type { MirrorTransport } from './mirror.ts';
 import { readShadowState } from './state.ts';
@@ -495,7 +495,7 @@ export class ShadowSupervisor implements MirrorTransport {
 
   private fault(kind: ShadowFault['kind'], detail: string): void {
     // The epoch current when the fault happened (evidence-epoch.ts), so the status counts child exits per epoch.
-    const epoch_id = readEpoch(this.o.dir)?.epoch_id;
+    const epoch_id = readEpochRaw(this.o.dir)?.epoch_id;
     const fault: ShadowFault = { ts: new Date(this.o.now()).toISOString(), kind, detail, ...(epoch_id ? { epoch_id } : {}) };
     try { (this.o.recordFault ?? ((f: ShadowFault) => appendFault(this.o.dir, f)))(fault); } catch { /* disk */ }
   }
