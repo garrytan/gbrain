@@ -32,12 +32,18 @@
  *  - `a1 row`: the member is a row of the A1 pin file, which keeps the lock on.
  * The remote list must stay exactly the hand list and the typed additions (a new remote-reachable list fails here until
  * it is classified too).
+ *
+ * Pending rows (coordinator ruling EMBER-L3-g1-split:1727-PST): a row whose hazard starts `pending (owner <lane>, due
+ * <date>): ` names a typed read whose server guard is owed. A pending row is an open hazard: it keeps the lock on, its
+ * member has no server guard (no ARG_SCOPES entry in served/remote-arg-scope.ts, no page-id guard), and while any
+ * pending row exists the multi-user switch stays default-off (served multi-user is opt-in only).
  */
 import { describe, expect, test } from 'bun:test';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { authenticateToken } from '../src/core/rust-engine/served/auth.ts';
 import { OWNER_IPC_REMOTE_DENY, OWNER_IPC_REMOTE_HAND_READS, OWNER_IPC_REMOTE_READS } from '../src/core/rust-engine/owner-ipc/routes.ts';
+import { rustMultiuserConfigOn, rustMultiuserFromEnv, rustMultiuserOfBrain } from '../src/core/rust-engine/multiuser-switch.ts';
 
 const ROOT = join(import.meta.dir, '..');
 const PIN_FILE = 'test/fixtures/served-member-lists/a1-arg-guards.tsv';
@@ -78,6 +84,41 @@ describe('the A1 pin file', () => {
     expect(bad).toEqual([]);
     const names = rows.map(r => r.member);
     expect(names).toEqual([...new Set(names)].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)));
+  });
+});
+
+/** The members the server's argument-scope table (ARG_SCOPES of served/remote-arg-scope.ts) guards (read from its source). */
+function argScoped(): Set<string> {
+  const src = read('src/core/rust-engine/served/remote-arg-scope.ts');
+  const start = src.indexOf('const ARG_SCOPES');
+  const end = src.indexOf('\n};', start);
+  if (start < 0 || end < 0) throw new Error('the ARG_SCOPES table was not found in served/remote-arg-scope.ts');
+  return new Set([...src.slice(start, end).matchAll(/^\s+(\w+):/gm)].map(m => m[1]!));
+}
+
+const PENDING = /^pending \(owner L\d+[a-z]?, due (\d{4}-\d{2}-\d{2})\): \S/;
+const pendingRows = rows.filter(r => r.hazard.startsWith('pending'));
+
+describe('pending rows of the A1 pin file', () => {
+  test('each names its owner and due date, and its member has no server guard yet', () => {
+    const scoped = argScoped();
+    const guarded = pageIdGuarded();
+    const bad = pendingRows.flatMap(r => [
+      ...(PENDING.test(r.hazard) && !Number.isNaN(Date.parse(PENDING.exec(r.hazard)![1]!)) ? [] : [`${r.member}: not "pending (owner L<n>, due YYYY-MM-DD): <hazard>"`]),
+      ...(scoped.has(r.member) || guarded.has(r.member) ? [`${r.member}: pending, but a server guard names it (drop "pending" with the proof)`] : []),
+    ]);
+    expect(bad).toEqual([]);
+  });
+
+  test('a pending row is open: it keeps the lock on', () => {
+    if (pendingRows.length === 0) return;
+    expect(locked).toBe(true);
+  });
+
+  test('multi-user stays default-off while any pending row exists', async () => {
+    if (pendingRows.length === 0) return;
+    expect({ env: rustMultiuserFromEnv({}), config: rustMultiuserConfigOn(null), brain: await rustMultiuserOfBrain({ getConfig: async () => null }, {}) })
+      .toEqual({ env: false, config: false, brain: false });
   });
 });
 
