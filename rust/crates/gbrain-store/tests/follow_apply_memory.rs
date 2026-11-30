@@ -250,7 +250,9 @@ fn a_unique_key_collision_scans_the_relation_without_collecting_it() {
     );
 }
 
-/// Peak heap growth and time of one page delete over `GBRAIN_FOLLOW_BENCH_LINKS` link entries.
+/// Peak heap growth and time of one page delete over `GBRAIN_FOLLOW_BENCH_LINKS` link entries, in the
+/// process that built the store. Its read cache is already warm, so this shows what the scan itself
+/// holds; the fresh-process bench below shows the peak memory with the cache filling as well.
 #[test]
 #[ignore = "a bench: builds a store of GBRAIN_FOLLOW_BENCH_LINKS link entries"]
 fn bench_one_page_delete() {
@@ -280,6 +282,79 @@ fn resident_kb() -> u64 {
         .and_then(|s| {
             s.lines()
                 .find_map(|l| l.strip_prefix("VmRSS:"))
+                .and_then(|l| l.split_whitespace().next()?.parse().ok())
+        })
+        .unwrap_or(0)
+}
+
+/// One step of the fresh-process bench, so a step's peak memory is its own and not the import's.
+/// `GBRAIN_FOLLOW_BENCH_DIR` is a directory that holds the store (`brain`), and
+/// `GBRAIN_FOLLOW_BENCH_STEP` is one of:
+///
+/// - `build`: imports `GBRAIN_FOLLOW_BENCH_LINKS` link entries into it and stops;
+/// - `open`: opens the store and does nothing else, the baseline;
+/// - `delete`: opens the store and applies one page delete;
+/// - `clash`: opens the store and applies one unique-key collision.
+///
+/// A `delete` or `clash` changes the store, so run each on a copy. Every step prints its seconds and
+/// its peak resident memory (`VmHWM`), which counts the store's page cache as well as the heap.
+#[test]
+#[ignore = "a bench: one step per process, see the doc comment"]
+fn bench_step_in_a_fresh_process() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let var = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("set {name}"));
+    let dir = TempDir(var("GBRAIN_FOLLOW_BENCH_DIR").into());
+    // The directory is the caller's: it must outlive this process.
+    let dir = std::mem::ManuallyDrop::new(dir);
+    let step = var("GBRAIN_FOLLOW_BENCH_STEP");
+    if step == "build" {
+        let links: u32 = var("GBRAIN_FOLLOW_BENCH_LINKS").parse().unwrap();
+        let started = std::time::Instant::now();
+        drop(store_with_links(&dir, links));
+        println!(
+            "step=build links={links} seconds={:.2} peak_rss_kb={}",
+            started.elapsed().as_secs_f64(),
+            peak_resident_kb()
+        );
+        return;
+    }
+    let s = open(&dir);
+    let opened_kb = peak_resident_kb();
+    let started = std::time::Instant::now();
+    let (growth, changed) = heap_growth(|| match step.as_str() {
+        "open" => 0,
+        "delete" => delete_page_7(&s).deleted,
+        "clash" => {
+            s.replace_relation_rows(
+                SEED,
+                "links",
+                1,
+                &[KeyInput {
+                    sort: sort_of(WORKS_AT_SORT),
+                    key: [("id".to_owned(), "31".to_owned())].into(),
+                }],
+                &[link_row("31", "7", "9", "founded")],
+                &[digest(WORKS_AT_SORT)],
+            )
+            .unwrap()
+            .displaced
+        }
+        other => panic!("GBRAIN_FOLLOW_BENCH_STEP {other:?} is not build, open, delete or clash"),
+    });
+    println!(
+        "step={step} changed={changed} seconds={:.2} peak_heap_growth_bytes={growth} peak_rss_kb_after_open={opened_kb} peak_rss_kb={}",
+        started.elapsed().as_secs_f64(),
+        peak_resident_kb()
+    );
+}
+
+/// The process's peak resident memory in KiB (`VmHWM`), 0 where there is no `/proc`.
+fn peak_resident_kb() -> u64 {
+    std::fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|s| {
+            s.lines()
+                .find_map(|l| l.strip_prefix("VmHWM:"))
                 .and_then(|l| l.split_whitespace().next()?.parse().ok())
         })
         .unwrap_or(0)
