@@ -10,6 +10,7 @@
 import { DEFAULT_SHADOW_MIN_DAYS, effectiveShadowMin, READINESS_POLICY, type ReadinessPolicy } from './policy.ts';
 import type { SwapRefusalReason } from './refusals.ts';
 import { describeShortfall, describeWriteBar, writeBar, type QualifyingWrites } from '../../shadow/write-bar.ts';
+import { OBSERVATION_REFRESH_MS } from '../../shadow/writer-observations.ts';
 
 /** The fields S5a reads; S3 owns the document. Counts are epoch-scoped totals unless the name says otherwise. */
 export interface ShadowStatus {
@@ -372,11 +373,12 @@ function writeComparisons(r: Reader, now: Date, policy: ReadinessPolicy): Check 
     }
     // A process of that earlier build that writes only in the warm transaction leaves no line at all, but the writer evidence still sees it write.
     const oldWriter = r.peek<string | null>('eligibility.old_counter_last_seen');
-    const oldAt = typeof oldWriter === 'string' ? Date.parse(oldWriter) : Number.NaN;
+    // last_seen refreshes at most once per OBSERVATION_REFRESH_MS, so that writer may have written until that long after it.
+    const oldAt = typeof oldWriter === 'string' ? Date.parse(oldWriter) + OBSERVATION_REFRESH_MS : Number.NaN;
     const firstAt = history.first_seen ? Date.parse(history.first_seen) : Number.NaN;
     const windowStart = Date.parse(new Date(now.getTime() - (bar.window_days - 1) * 86_400_000).toISOString().slice(0, 10));
     if (Number.isFinite(oldAt) && oldAt >= windowStart && !(oldAt < firstAt)) {
-      return untrusted(`no evidence: a gbrain process of an earlier build, whose write counter could undercount, was seen writing to this brain at ${oldWriter}${history.first_seen ? `, after this version's first write count (${history.first_seen})` : ', and no process of this version has counted a write yet'}, so the write bar cannot be trusted yet; restart every gbrain process on this brain onto this version, and the check opens once that time is older than the ${bar.window_days}-day window`);
+      return untrusted(`no evidence: a gbrain process of an earlier build, whose write counter could undercount, was seen writing to this brain at ${oldWriter}${history.first_seen ? `, after or less than 10 minutes before this version's first write count (${history.first_seen})` : ', and no process of this version has counted a write yet'}, so the write bar cannot be trusted yet; restart every gbrain process on this brain onto this version, and the check opens once that time is older than the ${bar.window_days}-day window`);
     }
     const how = describeWriteBar(bar);
     const fails: string[] = [];
