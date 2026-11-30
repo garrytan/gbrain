@@ -118,6 +118,24 @@ describe('gbrain init on a new brain: setup migrations and the first-run memory 
     expect(r.stderr).toMatch(SETUP_LINE);
   }, 300_000);
 
+  test('a database URL in the brain home .env does not redirect the migrations either', async () => {
+    const b = box();
+    mkdirSync(join(b.home, '.gbrain'), { recursive: true });
+    writeFileSync(join(b.home, '.gbrain', '.env'), 'GBRAIN_DATABASE_URL=postgresql://gbrain:gbrain@127.0.0.1:1/not_this_brain\n');
+    const r = await init(b, ['--json']);
+    expect(r.exitCode, r.stderr).toBe(0);
+    expect(JSON.parse(r.stdout).first_value.setup_migrations).toMatchObject({ pending: [] });
+  }, 300_000);
+
+  test('a relative --path: the migrations run on the brain init created at that path', async () => {
+    const b = box();
+    const r = await init(b, ['--path', 'my-brain.pglite', '--json']);
+    expect(r.exitCode, r.stderr).toBe(0);
+    expect(JSON.parse(r.stdout).first_value.setup_migrations).toMatchObject({ pending: [] });
+    expect(r.stderr).toMatch(SETUP_LINE);
+    expect(existsSync(join(b.home, '.gbrain', 'my-brain.pglite'))).toBe(false);
+  }, 300_000);
+
   test('GBRAIN_INIT_SKIP_FIRST_RUN=1 keeps the output from before: pending with the finishing command, no check, no first_value', async () => {
     const b = box();
     const r = await runCli(['init', '--pglite', '--no-embedding', '--json'], { home: b.home, cwd: b.home, env: { ...envFor(b), GBRAIN_INIT_SKIP_FIRST_RUN: '1' }, timeoutMs: 180_000 });

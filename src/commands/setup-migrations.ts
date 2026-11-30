@@ -15,8 +15,6 @@
  * existing OpenClaw cron manifests: files neither command owns, so when any
  * exists, v0.11.0 is left to the explicit command and the line says so.
  */
-import { dirname } from 'node:path';
-import { configPath } from '../core/config.ts';
 import { migrationLedgerSummary } from '../core/migration-ledger.ts';
 import { bunSpawnSync } from '../core/spawn.ts';
 import { VERSION } from '../version.ts';
@@ -30,11 +28,15 @@ export const INIT_MIGRATIONS_LINE = /^\[init\] Migrations: .*$/m;
 
 export interface SetupMigrationsOutcome { pending: string[]; applied: string[]; failed: string | null; left: string[]; hostFiles: string[] }
 
-/** The child runs on the brain the saved config names: an exported database URL, source pin or project directory would point it elsewhere. */
+/**
+ * The child runs on the brain the saved config names. The database URLs are set
+ * empty, not removed, so neither an exported one nor one in GBRAIN_HOME's .env
+ * (the env-file loader fills only unset names) can point it at another database.
+ */
 function runApply(cli: readonly string[], version?: string): { applied: string[]; failed: string | null } {
-  const env: Record<string, string | undefined> = { ...process.env, GBRAIN_NO_AUTOPILOT_INSTALL: '1' };
-  for (const k of ['DATABASE_URL', 'GBRAIN_DATABASE_URL', 'GBRAIN_SOURCE']) delete env[k];
-  const child = bunSpawnSync(setupMigrationsArgv(cli, version), { stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', timeout: CHILD_TIMEOUT_MS, cwd: dirname(configPath()), env });
+  const env: Record<string, string | undefined> = { ...process.env, GBRAIN_NO_AUTOPILOT_INSTALL: '1', DATABASE_URL: '', GBRAIN_DATABASE_URL: '' };
+  delete env.GBRAIN_SOURCE;
+  const child = bunSpawnSync(setupMigrationsArgv(cli, version), { stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', timeout: CHILD_TIMEOUT_MS, env });
   let doc: { results?: Array<{ version: string; status: string }>; code?: string; error?: { code?: string } } = {};
   try { doc = JSON.parse(child.stdout?.toString() ?? ''); } catch { /* reported below */ }
   const applied = (doc.results ?? []).filter(r => r.status === 'complete').map(r => r.version);
