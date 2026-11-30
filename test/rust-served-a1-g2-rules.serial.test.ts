@@ -27,8 +27,9 @@
  *      cancelled, or past its deadline, while the server still resolves its store never runs; a call that reuses the id
  *      of a running held-transaction call (a held-transaction call, an ordinary call, a replay of a stored request, or a
  *      transaction frame) is refused (`duplicate_id`), and the running call still stops on a cancel frame or a closed
- *      connection; a call in a held transaction that reuses the id of a running ordinary call, and a transaction frame
- *      that reuses the id of a held-transaction call sent before it in the same write, are refused the same way;
+ *      connection; a call in a held transaction or a transaction frame that reuses the id of a running ordinary call,
+ *      and a transaction frame that reuses the id of a held-transaction call sent before it in the same write, are
+ *      refused the same way;
  *    - the backlinks target check refuses a slug of more than 4096 bytes, reads a repeated source once, and reads its
  *      pages at most 1024 refs and 1 MiB of slugs at a time, stopping when the call is cancelled;
  *    - the page policy is the brain's remote read policy for the caller, or stricter when the client asks: on a brain
@@ -527,7 +528,7 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g2 rules of t
     }
   });
 
-  test('a call in a held transaction that reuses the id of a running ordinary call is refused', async () => {
+  test('a call in a held transaction or a transaction frame that reuses the id of a running ordinary call is refused', async () => {
     const long = Array.from({ length: 64 }, (_, i) => `notes/${String(i).padStart(3, '0')}-`.padEnd(4096, 'x'));
     let calls = 0;
     let release!: () => void;
@@ -551,10 +552,15 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g2 rules of t
         remote: true, access: encodeValue(WORLD), claim: BULK_CLAIM };
       p.send(frame);
       await first;
-      p.send({ ...frame, txn: ref });
-      const got = await withTimeout(p.next(), 2000);
-      const error: { code?: string; reason?: string } = typeof got === 'string' ? { code: got } : got.ok === false ? errorOf(got) : { code: 'ok' };
-      expect(`${error.code}:${error.reason}`).toBe('owner_ipc_protocol:duplicate_id');
+      const answerTo = async (sent: object) => {
+        p.send(sent);
+        const got = await withTimeout(p.next(), 2000);
+        const error: { code?: string; reason?: string } = typeof got === 'string' ? { code: got } : got.ok === false ? errorOf(got) : { code: 'ok' };
+        return `${error.code}:${error.reason}`;
+      };
+      const dup = 'owner_ipc_protocol:duplicate_id';
+      expect({ call: await answerTo({ ...frame, txn: ref }), control: await answerTo({ t: 'txn', id: 9, op: 'begin', txn: ref }) })
+        .toEqual({ call: dup, control: dup });
     } finally {
       release();
       spy.mockRestore();
