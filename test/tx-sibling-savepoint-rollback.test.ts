@@ -8,7 +8,7 @@ import type { PGlite, Transaction } from '@electric-sql/pglite';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { NestedTransactionUnsafeError, composablePgliteTransaction, runTransaction, setHeldStatementWarningForTest } from '../src/core/page-state/transactions.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
-import { capturedOuterHandleInsideChildSkipsOuterWaiter, deleteAfterSiblingFinishedIsKept, heldStatementsKeepTheirOrderBelowTheTop, heldDeleteSurvivesQueuedSecondSibling, heldStatementsKeepTheirOrder, heldWriteDoesNotOutliveItsTransaction, outerHandleInsideChildWaitsForGrandchild, nestedDeleteSurvivesGrandchildRollback, outerHandleInsideNestedRunsInIt, outerConfigDeleteSurvivesSiblingRollback, outerPageDeleteSurvivesSiblingRollback, cachedNestedDeleteSurvivesGrandchildRollback, failedChildLateWriteThroughOuterIsRefused, unfinishedGrandchildDoesNotUndoOuterWrite, transactionReturningWithNestedOpenCommitsAllItsWork, queuedNestedCallbackKeepsItsCallersContext, writeStartedBeforeNestedIsVisibleInIt, endedNestedHandleIsRefused, nestedThroughOuterInsideNestedIsRefused, pageLockThroughOuterInsideNestedIsRefused, abortedHeldStatementIsNotSent } from './helpers/tx-sibling-savepoint.ts';
+import { capturedOuterHandleInsideChildSkipsOuterWaiter, deleteAfterSiblingFinishedIsKept, heldStatementsKeepTheirOrderBelowTheTop, heldDeleteSurvivesQueuedSecondSibling, heldStatementsKeepTheirOrder, heldWriteDoesNotOutliveItsTransaction, outerHandleInsideChildWaitsForGrandchild, nestedDeleteSurvivesGrandchildRollback, outerHandleInsideNestedRunsInIt, outerConfigDeleteSurvivesSiblingRollback, outerPageDeleteSurvivesSiblingRollback, cachedNestedDeleteSurvivesGrandchildRollback, failedChildLateWriteThroughOuterIsRefused, unfinishedGrandchildDoesNotUndoOuterWrite, transactionReturningWithNestedOpenCommitsAllItsWork, queuedNestedCallbackKeepsItsCallersContext, writeStartedBeforeNestedIsVisibleInIt, endedNestedHandleIsRefused, nestedThroughOuterInsideNestedIsRefused, pageLockThroughOuterInsideNestedIsRefused, abortedHeldStatementIsNotSent, rootRollbackWithHeldStatementIsRefused } from './helpers/tx-sibling-savepoint.ts';
 
 let engine: PGLiteEngine;
 describe('a delete beside a nested transaction that rolls back (PGLite)', () => {
@@ -50,6 +50,12 @@ describe('a delete beside a nested transaction that rolls back (PGLite)', () => 
     expect(outcomes[0]).toBeInstanceOf(NestedTransactionUnsafeError);
     expect(outcomes[1]).toBeInstanceOf(NestedTransactionUnsafeError);
     expect(await engine.getConfig('outer.k')).toBe('kept'); // without the fix: the nested handle's rollback() undoes the whole transaction, which still reports success
+  }, 30_000);
+  test('round 5: a rollback() on the top-level handle with a nested transaction open and a statement held is refused, not followed by the held write', async () => {
+    const result = await rootRollbackWithHeldStatementIsRefused(engine);
+    expect(result.rollback).toBeInstanceOf(NestedTransactionUnsafeError);
+    // without the fix: rollback() resolved, the transaction reported success, and the held insert still committed
+    expect(result.rollback === 'rolled back' && result.value !== null).toBe(false);
   }, 30_000);
   test('round 5 control: a write made right after a nested transaction is opened waits for it (PGLite sends at once)', async () => {
     await engine.setConfig('race.k', 'start');

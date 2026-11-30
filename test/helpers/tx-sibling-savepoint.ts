@@ -7,6 +7,7 @@
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { expect } from 'bun:test';
+import type { PGlite } from '@electric-sql/pglite';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { NestedTransactionUnsafeError } from '../../src/core/page-state/transactions.ts';
 
@@ -353,4 +354,24 @@ export async function abortedHeldStatementIsNotSent(engine: BrainEngine): Promis
   expect(outcome).toBe('refused');
   expect(await engine.getConfig('outer.k')).toBe('before'); // without the fix (PGLite): the delete is sent when the sibling ends, and commits
   return ended;
+}
+
+/** An explicit rollback() on the top-level handle while a nested transaction is open and a statement is held for it. */
+export async function rootRollbackWithHeldStatementIsRefused(engine: BrainEngine): Promise<{ rollback: unknown; held: string; value: string | null }> {
+  let rollback: unknown; let held = '';
+  await engine.transaction(async (tx) => {
+    const db = (tx as unknown as { db: PGlite }).db;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const nested = db.transaction(async () => { await gate; });
+    nested.catch(() => undefined);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const heldInsert = db.sql`INSERT INTO config(key, value) VALUES ('held.k', 'x')`.then(() => 'sent', () => 'refused');
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    rollback = await (db as unknown as { rollback(): Promise<void> }).rollback().then(() => 'rolled back', (error: unknown) => error);
+    release();
+    await nested;
+    held = await heldInsert;
+  });
+  return { rollback, held, value: await engine.getConfig('held.k') };
 }

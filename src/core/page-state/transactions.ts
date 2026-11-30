@@ -116,6 +116,7 @@ export class NestedTransactionUnsafeError extends Error {
 }
 const endedNestedHandleError = () => new NestedTransactionUnsafeError('This nested transaction has ended, so its handle sends nothing more. Send the statement through the enclosing transaction\'s handle.');
 const nestedRollbackError = () => new NestedTransactionUnsafeError('rollback() on a nested transaction\'s handle would roll back its whole top-level transaction. Throw from the nested transaction\'s callback to roll back only that nested transaction.');
+const rollbackWithOpenWorkError = () => new NestedTransactionUnsafeError('rollback() while a nested transaction is open, or a statement is held for one, would send that held work after the rollback. Let the nested transaction end first, or throw from the transaction\'s callback to roll back.');
 const abortedHeldError = () => new NestedTransactionUnsafeError('The statement was aborted while it waited for a nested transaction to end, so it was not sent.');
 const throughEnclosingError = (what: string) => new NestedTransactionUnsafeError(`${what} through an enclosing transaction's handle from inside a nested transaction's callback would run inside that nested transaction but count for the enclosing one. Use the nested transaction's own handle.`);
 const rolledBackError = () => new Error('The nested transaction this statement was sent from rolled back.');
@@ -387,7 +388,7 @@ function scopedPglite(handle: Transaction, scope: Scope): PGlite {
           throw error;
         }
       });
-      if (key === 'rollback' && scope.parent) return () => Promise.reject(nestedRollbackError());
+      if (key === 'rollback' && (scope.parent || !scope.quiet)) return () => Promise.reject(scope.parent ? nestedRollbackError() : rollbackWithOpenWorkError());
       const value = Reflect.get(target, key, target);
       if (typeof value !== 'function') return value;
       if (!PGLITE_STATEMENTS.has(key)) return value.bind(target);
