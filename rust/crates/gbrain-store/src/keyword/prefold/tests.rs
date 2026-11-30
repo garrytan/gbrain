@@ -721,6 +721,79 @@ fn edits_that_keep_every_word_do_not_hold_back_the_walk() {
     }
 }
 
+/// Edits that replace every word of a pending document hold the walk back no longer: each edit
+/// drops the word the cursor record names, and the walk goes on at the next posting key, so a
+/// document whose keys sort after the edited one retires within a stated number of saves, on a
+/// store kept open and on one reopened per save.
+#[test]
+fn edits_that_replace_every_word_do_not_hold_back_the_walk() {
+    let letter = |v: usize| char::from(b'a' + (v % 26) as u8);
+    // Words of one length, so every key of `a` sorts before every key of `b` in each kind.
+    let words_of = |first: char, second: char| -> String {
+        (0..300)
+            .map(|m| format!("w{first}{second}{}{}b", letter(m), letter(m / 26)))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let (v1, v2, b) = (words_of('a', 'a'), words_of('a', 'b'), words_of('z', 'z'));
+    // The saves `b` may wait: two passes of the walk's slices.
+    let saves = 2 * PREFOLD_SLICES as u64;
+    for reopen in [false, true] {
+        let kv = mem_kv();
+        let kept = indexed(open(&kv, 0));
+        let folded = indexed(open(&mem_kv(), 0));
+        for (slug, body) in [("notes/a", &v1), ("notes/b", &b)] {
+            page(&kept, slug, body);
+            with_fold_at(1, || page(&folded, slug, body));
+        }
+        let b_id = crate::pages::read_page(&*kept.read().unwrap(), "default", "notes/b")
+            .unwrap()
+            .unwrap()
+            .id as u64;
+        let b_pending = |store: &Store| {
+            let read = store.read().unwrap();
+            let mut n = 0;
+            for kind in [keys::KW_CHUNK_PENDING, keys::KW_PAGE_PENDING] {
+                scan_prefix(&*read, &[keys::TRIGRAM, kind], false, &mut |k, _| {
+                    let (_, doc) = super::doc_keys(k).unwrap();
+                    n += usize::from(doc[..8] == b_id.to_be_bytes());
+                    true
+                })
+                .unwrap();
+            }
+            n
+        };
+        assert!(b_pending(&kept) > 0, "setup: b is pending");
+        let mut store = kept;
+        let mut took = None;
+        for j in 0..saves {
+            if reopen {
+                drop(store);
+                store = open(&kv, (j + 1) << 32);
+            }
+            let body = if j % 2 == 0 { &v2 } else { &v1 };
+            page(&store, "notes/a", body);
+            with_fold_at(1, || page(&folded, "notes/a", body));
+            if b_pending(&store) == 0 {
+                took = Some(j + 1);
+                break;
+            }
+        }
+        eprintln!("reopen {reopen}: b retired after {took:?} edits of a (limit {saves})");
+        assert_eq!(
+            b_pending(&store),
+            0,
+            "reopen {reopen}: after {saves} edits of a that replace every word, b still has \
+             pending records ({} entries pending)",
+            pending_entries(&store)
+        );
+        assert_eq!(answers(&store, true), answers(&folded, false));
+        assert_eq!(stale_keys(&store), 0);
+        assert_verified(&store);
+        assert_fresh(&store);
+    }
+}
+
 /// The cursor wraps: a step that starts in the middle of the entries takes the rest, then the
 /// entries before the cursor, and the answers stay the same.
 #[test]
