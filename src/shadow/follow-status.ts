@@ -83,8 +83,9 @@ export const PGLITE_NO_DB_CONTINUITY = 'pglite_no_db_continuity';
 export const CONFIG_DIFFERS = 'config_differs';
 
 /**
- * The copy could not say which settings its store holds (follow-child.ts `configHeld`: no listing, or a listing that
- * moved while it was read): equality with the database's cannot be shown, so it is treated like `CONFIG_DIFFERS`, never
+ * The copy could not say which settings its store holds (follow-child.ts `configHeld`: no listing, a settings read the
+ * store rejected, or a listing that moved while it was read; seal.ts `copyConfigDigest`: a config digest the store
+ * rejected): equality with the database's cannot be shown, so it is treated like `CONFIG_DIFFERS`, never
  * as a failed read: no seal, and a close refused for it leaves the watermark invalid.
  */
 export const CONFIG_UNREADABLE = 'config_unreadable';

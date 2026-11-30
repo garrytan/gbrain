@@ -313,12 +313,12 @@ never applied refuses too, and a setting named `__proto__` counts like any other
 compared there, and `trust.backfill_completed_at` and `write_gate.scan_baseline`, which every new store writes itself,
 are excused only when the brain lacks them. It fails closed: a settings write the copy has not applied yet refuses a carried seal and costs one full pass (the
 confirmation first waits up to 2 s for the follower and reads again before it refuses a config difference), and a child that does not answer refuses as `read_failed`. The copy lists its settings, reads them, and lists them again; a
-store that cannot list them, a settings read the store rejects, or a list that moved in between, refuses as `config_unreadable` (not `read_failed`). The seal's commit carries the settings digest its last check
+store that cannot list them, a settings read or config digest the store rejects, or a list that moved in between, refuses as `config_unreadable` (not `read_failed`). The seal's commit carries the settings digest its last check
 compared, and the copy reads its settings once more before it takes the commit: a setting that moved in between
 refuses the commit (`config_changed`; so does a copy that cannot read them then), and the seal is dropped with the
 session's own full obligation kept. After a commit the copy took, the serving process compares every brain setting
 with the copy's settings once more, in a new snapshot: a setting written in the database after the last check and
-before the commit is caught there, and any difference or failed read withdraws the seal (`config_differs`), so the
+before the commit is caught there, and any difference (`config_differs`) or failed read withdraws the seal, so the
 watermark goes invalid with a full obligation. A setting written after that last read is not caught, the same as a
 write to any other table after a check.
 

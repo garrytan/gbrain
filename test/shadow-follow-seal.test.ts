@@ -1259,6 +1259,34 @@ describe('the settings check compares the settings the store holds', () => {
     expect(await sealQuietSince(at as never, mark)).toEqual({ ok: false, reason: 'read_failed' });
   });
 
+  // The close asks for the config digest before the held settings, so a store that cannot read its records fails there
+  // first. That rejection refuses as config_unreadable, which invalidates the watermark at close, never as read_failed,
+  // which keeps it. A child that does not answer, or refuses for another reason, is still read_failed.
+  const digestRejecting = (code: string | undefined) => (async (method: string) => {
+    if (method === 'relationDigest') throw Object.assign(new Error(code ?? 'timeout'), code === undefined ? {} : { code });
+    return heldConfig([]);
+  }) as never;
+  test.each(['store_corrupt', 'store_io', 'format_unknown', 'internal_error'])('the store rejecting the config digest (%s) refuses as config_unreadable', async (code) => {
+    const at = { dir: hooked(), reads: fakeReads(), postgres: true, rpc: digestRejecting(code) };
+    expect(await sealMarkWith(at as never, mark)).toEqual({ refused: 'config_unreadable' });
+    expect(await sealQuietSince(at as never, mark)).toEqual({ ok: false, reason: 'config_unreadable' });
+  });
+  test.each([undefined, 'child_unavailable', 'not_owner', 'rpc_failed'])('control: a config digest that fails with %s (no answer, or another refusal) is still read_failed', async (code) => {
+    const at = { dir: hooked(), reads: fakeReads(), postgres: true, rpc: digestRejecting(code) };
+    expect(await sealMarkWith(at as never, mark)).toEqual({ refused: 'read_failed' });
+    expect(await sealQuietSince(at as never, mark)).toEqual({ ok: false, reason: 'read_failed' });
+  });
+  test('a Rust internal_error in the child\'s config digest reaches the Rust error recorder once, under its own code', async () => {
+    const { dir } = await sealed();
+    const seen: string[] = [];
+    const rejecting = { ...store(), relationDigest: async () => { throw Object.assign(new Error('panic'), { code: 'internal_error' }); } };
+    const s = session(dir, { store: rejecting as never, onRustError: (_b, e) => seen.push(String((e as { code?: unknown }).code)) });
+    s.child.handle(rpc(98, 'relationDigest', { relation: 'config', lo: null, hi: null }));
+    await s.child.close();
+    expect(s.lines.find((l) => l.id === 98)).toMatchObject({ ok: false, error: { code: 'internal_error' } });
+    expect(seen).toEqual(['internal_error']);
+  });
+
   describe('a store transaction between listing the settings and reading them', () => {
     /** A store whose settings change once, right after the first listing: `then` is what every later call sees. */
     function moving(first: Record<string, string>, then: Record<string, string>) {

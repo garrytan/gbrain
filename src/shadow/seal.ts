@@ -60,7 +60,8 @@
  * `relationDigest`), and the rows the store actually holds (`configHeld`, config-held.ts: the store's own `version` aside,
  * and the rows its open wrote excused only when the database lacks them, which the told digest makes safe: a row the
  * store imported and the database later deleted is still in what it was told). Any key added or deleted on either side,
- * or any value changed, refuses as `config_differs`; a child that does not answer refuses as `read_failed`. A setting this process wrote that the copy has not yet applied refuses too (the cost: a full pass).
+ * or any value changed, refuses as `config_differs`; a child that does not answer refuses as `read_failed`, and a store that
+ * rejects either read, or cannot list or read its settings, as `config_unreadable`. A setting this process wrote that the copy has not yet applied refuses too (the cost: a full pass).
  * Row security is switched off inside these reads, so a policy that would hide a row makes the read fail (no seal)
  * instead of returning fewer rows. Any error, a timeout, or hooks that are not installed: no seal, or no confirmation.
  * PGLite never seals and never confirms (`pglite_no_db_continuity`): nothing on a PGLite primary proves no other process
@@ -165,7 +166,10 @@ interface Mark { v: typeof TOKEN_VERSION; app: string; stats_reset: string; post
 
 const READ_FAILED = 'read_failed';
 
-/** A failed check's reason: the store's own `config_unreadable` (its settings could not be listed) keeps its name; anything else is `read_failed`. */
+/**
+ * A failed check's reason: the store's own `config_unreadable` (its settings could not be listed or read, or its config
+ * digest was rejected, `copyConfigDigest`) keeps its name; anything else is `read_failed`.
+ */
 const failedReason = (error: unknown): string => ((error as { code?: unknown } | null)?.code === CONFIG_UNREADABLE ? CONFIG_UNREADABLE : READ_FAILED);
 const bounded = <T>(work: Promise<T>, onTimeout: T): Promise<T> => Promise.race([
   work,
@@ -360,11 +364,24 @@ interface CopyConfig { told: SeedIntervalDigest | null | undefined; held: HeldCo
  * (`relationDigest`), then the digest of the settings the store actually holds (`configHeld`, config-held.ts). Asked
  * before the read transaction opens, because that transaction's snapshot is fixed by its first statement: a setting
  * written while the child answers is then in the rows the comparison reads, and refuses. A child that does not answer
- * throws, which the caller turns into a refusal (`read_failed`; a store that cannot list its settings, `config_unreadable`).
+ * throws, which the caller turns into a refusal (`read_failed`). A store that rejects either read (`STORE_REJECTIONS`), or
+ * cannot list or read its settings, refuses as `config_unreadable`, which leaves the watermark invalid at a close: the
+ * copy's settings cannot be shown equal. The child already reported the store's error (follow-child.ts `rpc`).
  */
 const copyConfigDigest = async (d: Pick<SealDeps, 'rpc'>): Promise<CopyConfig> => ({
-  told: await d.rpc<SeedIntervalDigest>('relationDigest', { relation: CONFIG_RELATION, lo: null, hi: null }, SEAL_READ_MS),
-  held: await d.rpc<HeldConfig>('configHeld', {}, SEAL_READ_MS),
+  told: await storeRead(d.rpc<SeedIntervalDigest>('relationDigest', { relation: CONFIG_RELATION, lo: null, hi: null }, SEAL_READ_MS)),
+  held: await storeRead(d.rpc<HeldConfig>('configHeld', {}, SEAL_READ_MS)),
+});
+
+/**
+ * The codes a Rust store rejects a read with when it cannot read its own records (rust/README.md "Error codes";
+ * store-errors.ts) or panics in it. A child that does not answer (`timeout`, `child_unavailable`) or refuses for another
+ * reason (`not_owner`, `not_seeded`) is not one: that stays `read_failed`.
+ */
+const STORE_REJECTIONS: ReadonlySet<string> = new Set(['format_unknown', 'store_corrupt', 'store_io', 'internal_error']);
+const storeRead = <T>(read: Promise<T>): Promise<T> => read.catch((error: unknown) => {
+  const code = (error as { code?: unknown } | null)?.code;
+  throw typeof code === 'string' && STORE_REJECTIONS.has(code) ? Object.assign(new Error('the store rejected its config read'), { code: CONFIG_UNREADABLE }) : error;
 });
 
 /**
