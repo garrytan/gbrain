@@ -1193,6 +1193,19 @@ describe('supervisor sample accounting (a sample is owed in a durable record bef
       function epoch(): string { return ensureEpoch(h.dir, INPUTS_S2D, NOW_S2D.getTime()).epoch_id; }
     });
 
+    test('a refused sample is on disk the moment oweRefused returns: a hard exit before the keeper\'s timer leaves a record or a pending marker, never nothing (p4 outside-voice#14)', async () => {
+      const h = flakyHarness();
+      try {
+        h.sup.send(sample(0)); await turn(); const s0 = h.sessions[0]!; h.settle({ [s0]: 1 });
+        await h.respawn(0); h.clockBack();
+        expect(h.sup.oweRefused(1)).toBe(true);
+        // No await: a process killed right here has run no timer. What it leaves must make the next reader see the sample as owed.
+        const left = readdirSync(h.dir).filter((n) => /^write-(owed|pending)\.r/.test(n));
+        expect(left.length).toBeGreaterThan(0);
+        expect(h.status()).not.toMatchObject({ state: 'measured' });
+      } finally { h.done(); }
+    });
+
     test('bi: a sample selected as its send finds shadow mode off, before any epoch exists, is owed durably (a kept record the next owner books as receipt_orphaned), never left only in memory', async () => {
       let enabled = true;
       const h = harness({ stillEnabled: () => enabled, stateCheckMs: 0 });
