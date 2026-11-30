@@ -6,7 +6,7 @@ use super::{
     Column::{Kept, Unmapped},
     Losses, Outcome, Relation, raise_counter, require_source,
 };
-use crate::error::{Result, StoreError};
+use crate::error::Result;
 use crate::kv::KvWrite;
 
 /// In import order.
@@ -41,8 +41,8 @@ static OWNER_ONLY_MARKS: Relation = Relation {
 
 /// The store keeps the mark of a page (`M owner_only_mark/pages/<id>`), the mark of a fact, a take or a timeline entry
 /// (`M owner_only_mark/<table>/<id>`) and every global mark (`M owner_only_mark/global/<row_id>`, `('*', row_id)`); its
-/// time is not kept. A mark of any other table is dropped as `owner_only_mark_not_a_page`. A copied mark never holds the
-/// brain: the held record comes only from the primary's flag (`Store::seed_owner_only_held`). Reads that cannot honour a
+/// time is not kept. A mark of any other table is dropped as `owner_only_mark_not_a_page`, and a mark whose `row_id` is no
+/// database id as `owner_only_mark_not_a_row_id`. A copied mark never holds the brain: the held record comes only from the primary's flag (`Store::seed_owner_only_held`). Reads that cannot honour a
 /// mark the store lacks refuse instead of serving an answer the primary would hide.
 fn import_owner_only_mark(tx: &mut dyn KvWrite, row: &Row, _: &mut Losses) -> Result<Outcome> {
     let table = row.req("row_table")?;
@@ -59,14 +59,18 @@ fn import_owner_only_mark(tx: &mut dyn KvWrite, row: &Row, _: &mut Losses) -> Re
         "timeline_entries" => crate::timeline::NEXT_TIMELINE_ID,
         _ => return Ok(Outcome::Dropped("owner_only_mark_not_a_page")),
     };
-    let id = row.req_id("row_id")?;
-    // The id is a database id: one past a bigint can name no row, and would push the counter out of range.
-    if i64::try_from(id).is_err() {
-        return Err(StoreError::invalid(format!(
-            "seed owner_only_marks.row_id: {id} is beyond the database id range (at most {})",
-            i64::MAX
-        )));
-    }
+    // `row_id` is text on the primary and matches a row only as `id::text`. Text that is no database id (not a number, zero,
+    // negative, or past a bigint) protects no row there, so the store drops it: it hides nothing, moves no counter and
+    // never stops the import. A number spelled other than its plain decimal (`'007'`) is kept as the mark of the row it
+    // spells (`owner_only_marks::mark_row_id`).
+    let Some(id) = row
+        .req("row_id")?
+        .parse::<u64>()
+        .ok()
+        .filter(|id| *id > 0 && i64::try_from(*id).is_ok())
+    else {
+        return Ok(Outcome::Dropped("owner_only_mark_not_a_row_id"));
+    };
     // A mark outlives its row, so its id can exceed every surviving row: the store must never hand that id to a new row.
     raise_counter(tx, counter, id)?;
     if table == "pages" {

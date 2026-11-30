@@ -289,20 +289,6 @@ fn a_mark_whose_page_is_gone_reserves_its_page_id() {
 }
 
 #[test]
-fn an_owner_only_mark_needs_a_page_id() {
-    let s = crate::test_support::store();
-    let err = s
-        .import_relation(
-            SEED,
-            "owner_only_marks",
-            vec![row(&[("row_table", "pages"), ("row_id", "seven")])],
-        )
-        .unwrap_err();
-    assert_eq!(err.code, INVALID_ARGUMENT);
-    assert!(err.message.contains("owner_only_marks.row_id"));
-}
-
-#[test]
 fn slug_rename_history_keeps_every_old_to_new_pair() {
     let s = crate::test_support::store();
     let rows = || {
@@ -1105,7 +1091,7 @@ fn counter(s: &Store, name: &str) -> Option<Vec<u8>> {
 }
 
 #[test]
-fn a_mark_with_an_id_beyond_the_database_range_is_refused_and_moves_no_counter() {
+fn a_mark_with_an_id_beyond_the_database_range_is_dropped_and_moves_no_counter() {
     let s = crate::test_support::store();
     import(&s, "owner_only_marks", vec![]);
     let counters = [
@@ -1115,18 +1101,13 @@ fn a_mark_with_an_id_beyond_the_database_range_is_refused_and_moves_no_counter()
         ("timeline_entries", crate::timeline::NEXT_TIMELINE_ID),
     ];
     let before: Vec<_> = counters.iter().map(|(_, c)| counter(&s, c)).collect();
-    // One past a bigint, and the largest unsigned number: the second one made the counter's `id + 1` overflow.
+    // One past a bigint, and the largest unsigned number: the second one made the counter's `id + 1` overflow. No row of
+    // the primary has such an id, so the mark protects none and the import goes on.
     for id in ["9223372036854775808", "18446744073709551615"] {
         for (table, _) in counters {
-            let err = s
-                .import_relation(SEED, "owner_only_marks", vec![mark(table, id)])
-                .unwrap_err();
-            assert_eq!(err.code, INVALID_ARGUMENT, "{table} {id}");
-            assert!(
-                err.message.contains("owner_only_marks.row_id"),
-                "{table} {id}: {}",
-                err.message
-            );
+            let r = import(&s, "owner_only_marks", vec![mark(table, id)]);
+            assert_eq!((r.imported, r.dropped), (0, 1), "{table} {id}");
+            assert_eq!(r.losses["owner_only_mark_not_a_row_id"], 1, "{table} {id}");
         }
     }
     let after: Vec<_> = counters.iter().map(|(_, c)| counter(&s, c)).collect();
@@ -1143,4 +1124,89 @@ fn a_mark_with_an_id_beyond_the_database_range_is_refused_and_moves_no_counter()
     );
     assert_eq!((r.imported, r.dropped), (1, 0));
     assert_eq!(next(crate::takes::NEXT_TAKE_ID), 9223372036854775807);
+}
+
+// ---- a mark whose text names no row ----------------------------------------------------------------
+
+/// `owner_only_marks.row_id` is text on the primary and matches a row only as `id::text`, so text that is no id there
+/// protects no row.
+const NO_ROW_TEXTS: [&str; 7] = ["abc", "", "0", "-5", " 7", "7.0", "9223372036854775808"];
+
+const MARKED_TABLES: [&str; 4] = ["pages", "facts", "takes", "timeline_entries"];
+
+#[test]
+fn a_mark_whose_row_id_is_not_a_number_is_dropped_hides_nothing_and_the_import_goes_on() {
+    for table in MARKED_TABLES {
+        for text in NO_ROW_TEXTS {
+            let rows = rows_store(true);
+            let counters = [
+                counter(&rows.s, crate::pages::NEXT_PAGE_ID),
+                counter(&rows.s, crate::facts::COUNTER),
+                counter(&rows.s, crate::takes::NEXT_TAKE_ID),
+                counter(&rows.s, crate::timeline::NEXT_TIMELINE_ID),
+            ];
+            let r = import(
+                &rows.s,
+                "owner_only_marks",
+                vec![mark(table, text), mark("facts", &rows.facts[0].to_string())],
+            );
+            let what = format!("{table} {text:?}");
+            assert_eq!((r.imported, r.dropped), (1, 1), "{what}");
+            assert_eq!(r.losses["owner_only_mark_not_a_row_id"], 1, "{what}");
+            // Only the mark after it took effect: the dropped one hides no row and moves no counter.
+            assert_eq!(visible(&rows), (1, 2, 2), "{what}");
+            let read = rows.s.read().unwrap();
+            assert!(
+                !crate::owner_only_marks::is_marked(&*read, 1).unwrap(),
+                "{what}"
+            );
+            drop(read);
+            let after = [
+                counter(&rows.s, crate::pages::NEXT_PAGE_ID),
+                counter(&rows.s, crate::facts::COUNTER),
+                counter(&rows.s, crate::takes::NEXT_TAKE_ID),
+                counter(&rows.s, crate::timeline::NEXT_TIMELINE_ID),
+            ];
+            assert_eq!(counters, after, "{what}");
+        }
+    }
+}
+
+#[test]
+fn a_followed_mark_whose_row_id_is_not_a_number_is_dropped_and_its_removal_changes_nothing() {
+    for table in MARKED_TABLES {
+        let rows = rows_store(true);
+        let key = KeyInput {
+            sort: "01".to_owned(),
+            key: [
+                ("row_table".to_owned(), table.to_owned()),
+                ("row_id".to_owned(), "abc".to_owned()),
+            ]
+            .into_iter()
+            .collect(),
+        };
+        let digest = crate::seed::DigestInput {
+            sort: "01".to_owned(),
+            digest: format!("{:064x}", 1),
+        };
+        let r = rows
+            .s
+            .replace_relation_rows(
+                SEED,
+                "owner_only_marks",
+                1,
+                std::slice::from_ref(&key),
+                &[mark(table, "abc")],
+                &[digest],
+            )
+            .unwrap();
+        assert_eq!((r.upserted, r.dropped), (0, 1), "{table}");
+        assert_eq!(visible(&rows), (2, 2, 2), "{table}");
+        let r = rows
+            .s
+            .replace_relation_rows(SEED, "owner_only_marks", 1, &[key], &[], &[])
+            .unwrap();
+        assert_eq!(r.deleted, 1, "{table}");
+        assert_eq!(visible(&rows), (2, 2, 2), "{table}");
+    }
 }
