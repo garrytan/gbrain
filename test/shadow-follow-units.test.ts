@@ -372,6 +372,72 @@ describe('reconciler schedule', () => {
   });
 });
 
+describe('reconciler exit step (drainDirty)', () => {
+  const noReads = { pauseMs: 0, read: async () => { throw new Error('no reads'); }, close: async () => undefined };
+  const passesOf = (dir: string): Array<Record<string, unknown>> => {
+    try { return readFileSync(join(dir, 'reconcile', 'passes.jsonl'), 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; }
+  };
+
+  test('with nothing dirty it calls nothing, writes nothing and returns at once', async () => {
+    const calls: string[] = [];
+    const dir = tmp();
+    const reconciler = new Reconciler({ dir, rpc: (async (m: string) => { calls.push(m); return {}; }) as never, reads: noReads });
+    const t0 = Date.now();
+    expect(await reconciler.drainDirty(5_000)).toEqual({ relations: [], capped: false });
+    expect(Date.now() - t0).toBeLessThan(100);
+    expect(calls).toEqual([]);
+    expect(passesOf(dir)).toEqual([]);
+    reconciler.stop();
+  });
+
+  test('a relation marked dirty is passed for now, not after the debounce, and the debounce does not run it again', async () => {
+    jest.useFakeTimers();
+    try {
+      const calls: Array<[string, unknown]> = [];
+      const rpc = (async (method: string, args: unknown) => {
+        calls.push([method, args]);
+        if (method === 'state') return { valid: false, through: null, invalidated_reason: 'follower_session_start' };
+        throw Object.assign(new Error('stop here'), { code: 'stopped' });
+      }) as never;
+      const reconciler = new Reconciler({ dir: tmp(), rpc, reads: noReads });
+      reconciler.markDirty('links');
+      expect(await reconciler.drainDirty(5_000)).toEqual({ relations: ['links'], capped: false });
+      expect(calls.map(([m]) => m)).toEqual(['state', 'seedPlan']);
+      jest.advanceTimersByTime(10_000);
+      for (let i = 0; i < 20; i++) await Promise.resolve();
+      expect(calls.map(([m]) => m)).toEqual(['state', 'seedPlan']); // the cleared debounce never fires a second pass
+      expect(calls.some(([m]) => m === 'watermark')).toBe(false); // a failed pass restores nothing
+      reconciler.stop();
+    } finally { jest.useRealTimers(); }
+  });
+
+  test('at the cap the relations stay dirty: no coverage restore, an exit_cap record names them, the reconciler is stopped', async () => {
+    const calls: string[] = [];
+    const dir = tmp();
+    const rpc = ((method: string) => {
+      calls.push(method);
+      if (method === 'state') return Promise.resolve({ valid: false, through: null, invalidated_reason: 'follower_session_start' });
+      return new Promise(() => undefined); // seedPlan never answers: the pass outlives the cap
+    }) as never;
+    const reconciler = new Reconciler({ dir, rpc, reads: noReads });
+    reconciler.markDirty('pages');
+    reconciler.markDirty('tags');
+    const t0 = Date.now();
+    expect(await reconciler.drainDirty(50)).toEqual({ relations: ['pages', 'tags'], capped: true });
+    const took = Date.now() - t0;
+    expect(took).toBeGreaterThanOrEqual(45);
+    expect(took).toBeLessThan(1_000);
+    expect(calls).not.toContain('watermark');
+    const [rec, ...rest] = passesOf(dir);
+    expect(rest).toEqual([]);
+    expect(rec).toMatchObject({ kind: 'dirty', error: 'exit_cap', unreconciled: ['pages', 'tags'], repaired_rows: 0 });
+    // Stopped: a later exit step or mark runs nothing.
+    reconciler.markDirty('links');
+    expect(await reconciler.drainDirty(5_000)).toEqual({ relations: ['links'], capped: false });
+    expect(calls).toEqual(['state', 'seedPlan']);
+  });
+});
+
 describe('probe record', () => {
   test('passes when both sides agree and fails with the mismatch count', () => {
     const sql = PROBE_CORPUS.map((): [string, string] => ['a', 'b']);
@@ -677,6 +743,34 @@ describe('the follower\'s two write counts', () => {
     f.publish(batch(7, [{ kind: 'invalid', reason: 'unmapped_write:somethingNew' }])); // a write nothing can describe may have changed them: it counts
     expect([f.published, f.pageLinkWrites]).toEqual([7, 5]);
     await f.settle();
+  });
+
+  test('`inFlight` is true from a publish until everything published was read and sent, so a read sampled meanwhile is marked behind', async () => {
+    const f = follower();
+    expect(f.inFlight()).toBe(false);
+    f.publish(batch(1, [rows('pages')]));
+    expect(f.inFlight()).toBe(true);
+    await f.settle();
+    expect(f.inFlight()).toBe(false);
+  });
+
+  test('`inFlight` ignores a batch naming only relations outside the seed plan, so a read sampled across a lock or lease write is not marked behind (outside-voice p14 finding 4, fix-check p13 finding 11)', async () => {
+    const planned = new ShadowFollower({ reads: { pauseMs: 0, read: async () => { throw new Error('no reads'); }, close: async () => {} } as never, send: () => true,
+      rpc: async () => ({ relations: [{ relation: 'pages' }], carried: [], not_copied: [], gap_columns: [] }) as never });
+    planned.publish(batch(1, [{ kind: 'relation', relation: 'gbrain_cycle_locks', reason: 'raw_sql' }]));
+    expect(planned.inFlight()).toBe(true); // the plan is not read yet: every batch counts
+    await planned.settle();
+    planned.publish(batch(2, [{ kind: 'relation', relation: 'gbrain_cycle_locks', reason: 'raw_sql' }, rows('minion_jobs')]));
+    expect(planned.inFlight()).toBe(false); // master: true, so a real mismatch read now was booked stale
+    await planned.settle();
+    planned.publish(batch(3, [rows('minion_jobs')]));
+    planned.publish(batch(4, [{ kind: 'relation', relation: 'pages', reason: 'raw_sql' }]));
+    expect(planned.inFlight()).toBe(true); // a followed relation behind an unfollowed one still counts
+    await planned.settle();
+    planned.publish(batch(5, [{ kind: 'invalid', reason: 'unmapped_write:somethingNew' }]));
+    expect(planned.inFlight()).toBe(true);
+    await planned.settle();
+    expect(planned.inFlight()).toBe(false);
   });
 
   test('a batch whose only unmapped writes are journal members that write nothing a comparison reads (the protocol declaration, the counter lock, an effect\'s locks and completion) does not move `pageLinkWrites`; any other unmapped write, or a page or link row beside them, still does', async () => {

@@ -38,7 +38,7 @@ import { buildVectorSearchStatement } from '../core/search/vector-statement.ts';
 import type { SearchOpts } from '../core/types.ts';
 import { decodeValue, encodeValue } from './codec.ts';
 import { candidatesOf, extraIds, matchesStored, membersDigest, resultDigest, rowIdentities, storedPayloads, type ExtraRow, type RowIdentity } from './child-checks.ts';
-import { readEpoch } from './evidence-epoch.ts';
+import { readEpochRaw } from './evidence-epoch.ts';
 import type { ShadowFollower } from './follower.ts';
 import type { ReadSource } from './read-pool.ts';
 import { firstTenKeys, IntervalGate, rankedKeys, RECALL_INTERVAL_MS, RECALL_REFERENCE_LIMIT, type RankedKey } from './recall.ts';
@@ -315,7 +315,7 @@ async function stableRerun(d: AskDeps, watch: LsnWatch, sid: string, sample: Sam
   const deadline = now() + (d.deadlineMs ?? RERUN_DEADLINE_MS);
   const left = (): number => Math.max(1, deadline - now());
   const f = d.follower;
-  const epoch = readEpoch(d.dir)?.epoch_id;
+  const epoch = readEpochRaw(d.dir)?.epoch_id;
   if (!epoch || epoch !== ask.epoch_id) throw coded('epoch_changed');
   if (!f) throw coded('no_follower');
   if (!isShadowReadMember(sample.op)) throw coded('not_a_read');
