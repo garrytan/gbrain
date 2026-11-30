@@ -148,6 +148,34 @@ describe('writes while the seed copies', () => {
     });
   });
 
+  withAddon('a code edge of a chunk created after the chunks piece defers as missing_parent_chunk and the seed still finishes', async () => {
+    await fillNotes(primary, 4);
+    await primary.upsertChunks('notes/note-001', [{ chunk_index: 0, chunk_text: 'chunk of an old page', chunk_source: 'compiled_truth' }]);
+    const chunkOf = async (slug: string) => Number((await sql(
+      `SELECT c.id FROM content_chunks c JOIN pages p ON p.id = c.page_id WHERE p.slug = $1`, [slug]) as Array<{ id: number }>)[0]!.id);
+    const old = await chunkOf('notes/note-001');
+    await sql(`INSERT INTO code_edges_chunk (from_chunk_id, to_chunk_id, from_symbol_qualified, to_symbol_qualified, edge_type, source_id)
+      VALUES ($1, $1, 'a.old', 'a.old', 'calls', 'default')`, [old]);
+    // A code import after content_chunks is done and before the code edges start: its new chunk is missing in the
+    // store, so its edges name a chunk the store has never seen.
+    await seeded(after('links', 1, async () => {
+      await primary.upsertChunks('notes/note-002', [{ chunk_index: 0, chunk_text: 'chunk of a code import', chunk_source: 'compiled_truth' }]);
+      const fresh = await chunkOf('notes/note-002');
+      await sql(`INSERT INTO code_edges_chunk (from_chunk_id, to_chunk_id, from_symbol_qualified, to_symbol_qualified, edge_type, source_id)
+        VALUES ($1, $2, 'a.old', 'b.new', 'calls', 'default')`, [old, fresh]);
+      await sql(`INSERT INTO code_edges_symbol (from_chunk_id, from_symbol_qualified, to_symbol_qualified, edge_type, source_id)
+        VALUES ($1, 'b.new', 'c.other', 'calls', 'default')`, [fresh]);
+    }), async ({ res, dir }) => {
+      expect(res.record.deferred).toEqual({ code_edges_chunk: { missing_parent_chunk: 1 }, code_edges_symbol: { missing_parent_chunk: 1 } });
+      // The edge between two copied chunks is stored; only the deferred edges are left to catch-up.
+      expect(res.record.relations.code_edges_chunk!.rows_read - res.record.relations.code_edges_chunk!.imported).toBe(1);
+      const deferredRows = res.record.convergence.not_caught_up.filter(n => n.kind === 'deferred');
+      expect(deferredRows.map(n => `${n.relation}:${n.rows}`).sort()).toEqual(['code_edges_chunk:1', 'code_edges_symbol:1']);
+      expect(deferredRows.every(n => n.reason.includes('missing_parent_chunk') && n.reason.includes('full reconcile'))).toBe(true);
+      expect(existsSync(join(dir, 'seed.json'))).toBe(true);
+    });
+  });
+
   withAddon('swapping two pages\' slugs across the cursor defers the colliding page, and its children follow it', async () => {
     await fillNotes(primary, 6);
     const early = await pageId(primary, 'notes/note-000');

@@ -84,8 +84,20 @@ const ROW_BY_ROW_MAX = 64;
 const SEED_IDLE_TIMEOUT_MS = 5_000;
 const CONNECTION_RETRIES = 3;
 const TERMINAL_JOB_STATUSES = ['completed', 'failed', 'dead', 'cancelled'];
-/** Store errors a live brain can cause for single rows: the seed splits the call and defers those rows to catch-up. */
-const RACE_CODES = new Set(['page_not_found', 'constraint_violation']);
+/** A code edge naming a chunk the store never received (rust/crates/gbrain-store/src/seed/history.rs `require_chunk`). */
+const MISSING_CHUNK = /violates foreign key constraint "code_edges_(chunk|symbol)_(from|to)_chunk_id_fkey"/;
+
+/**
+ * The deferral reason of a store error a live brain can cause for single rows (the seed splits the call and defers those
+ * rows to catch-up), or null for any other error: a child of a page created after the pages piece, a natural-key
+ * collision, a code edge of a chunk created after the chunks piece.
+ */
+function raceReason(code: string, message: string): string | null {
+  if (code === 'page_not_found') return 'missing_parent_page';
+  if (code !== 'constraint_violation') return null;
+  if (/duplicate key/.test(message)) return 'natural_key_collision';
+  return MISSING_CHUNK.test(message) ? 'missing_parent_chunk' : null;
+}
 /**
  * Relations a new store already holds rows of (its default source and config): an import call there skips the rows equal
  * to those defaults. A committed crashed call in one of them is recounted on a new scratch store, which holds the same
@@ -1099,7 +1111,8 @@ class PieceRunner {
 
   /**
    * One import call with its receipt (intent, import, checkpoint). A positively identified live-brain race (a missing
-   * parent page: `page_not_found`; a natural-key collision: `constraint_violation` with "duplicate key") splits the call
+   * parent page: `page_not_found`; a natural-key collision: `constraint_violation` with "duplicate key"; a code edge of a
+   * chunk created after the chunks piece: a code-edge chunk foreign key, `raceReason`) splits the call
    * in halves, left to right, with a durable checkpoint after each committed child; rows that still fail alone are
    * deferred to catch-up. Each deferred row gives back the halvings it cost to find (h = 2·⌈log2 n⌉ for a call of n rows;
    * the effort starts at h + 8). Only halvings that find no single failing row use up the effort; then a small failing
@@ -1122,9 +1135,8 @@ class PieceRunner {
       this.progress.intent = null;
       this.checkpoint();
       const code = errCode(e);
-      const race = RACE_CODES.has(code) && (code !== 'constraint_violation' || /duplicate key/.test(String((e as Error)?.message)));
-      if (!race) throw this.importFailure(relation, e, 'copy');
-      const reason = code === 'page_not_found' ? 'missing_parent_page' : 'natural_key_collision';
+      const reason = raceReason(code, String((e as Error)?.message));
+      if (!reason) throw this.importFailure(relation, e, 'copy');
       if (rows.length === 1) {
         this.deferRows(relation, rel, rows, reason);
         effort.left += effort.refill;
