@@ -297,8 +297,13 @@ function newReader(primary: BrainEngine): CaptureReader {
       // The running job ends as late, the waiting ones are booked capture_unbounded, and the wait is bounded: the disconnect then ends a tick or job stuck on the one connection.
       cancel?.();
       await Promise.race([chain.catch(() => undefined), sleep(STATEMENT_MS * 2)]);
+      // A connection still being opened is waited for one statement's bound at most; one that opens later is closed when it does.
       const own = engine; engine = null;
-      if (own) await (await own.catch(() => null))?.disconnect().catch(() => undefined);
+      if (own) {
+        const e = await Promise.race([own.catch(() => null), sleep(STATEMENT_MS).then(() => undefined)]);
+        if (e === undefined) void own.then((x) => x.disconnect()).catch(() => undefined);
+        else await e?.disconnect().catch(() => undefined);
+      }
     },
   };
 }
