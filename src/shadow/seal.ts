@@ -52,10 +52,10 @@
  * confirmation it holds drops the seal (`seal_commit_mismatch`).
  * The `config` counter is not counted (`SEAL_BOOKKEEPING_RELATIONS`: every session writes its own notes there), but `config`
  * also holds real settings (the access settings, for one). So the last check at close and at the next start compares every
- * `config` row of the database, read in the check's own snapshot, with the copy's: the row count and the interval digest of
- * the rows the copy was told (the reconciler's byte contract, follow-digest.ts), asked of the child (`relationDigest`). Any
- * key added or deleted on either side, or any value changed, refuses as `config_differs`; a child that does not answer
- * refuses as `read_failed`. A setting this process wrote that the copy has not yet applied refuses too (the cost: a full pass).
+ * `config` row of the database, read in the check's own snapshot, with the rows the store actually holds, asked of the
+ * child (`configHeld`, config-held.ts: the store's own `version` aside, and the rows its open wrote excused only when the
+ * database lacks them). Any key added or deleted on either side, or any value changed, refuses as `config_differs`; a
+ * child that does not answer refuses as `read_failed`. A setting this process wrote that the copy has not yet applied refuses too (the cost: a full pass).
  * Row security is switched off inside these reads, so a policy that would hide a row makes the read fail (no seal)
  * instead of returning fewer rows. Any error, a timeout, or hooks that are not installed: no seal, or no confirmation.
  * PGLite never seals and never confirms (`pglite_no_db_continuity`): nothing on a PGLite primary proves no other process
@@ -65,8 +65,7 @@
 import type { BrainEngine } from '../core/engine.ts';
 import type { ReadQuery, ReadSource } from './read-pool.ts';
 import { readKeysetRows } from '../core/persistence/graduation-digest.ts';
-import type { SeedIntervalDigest } from '../core/rust-engine/store.ts';
-import { intervalDigest, rowDigest, sortKey } from './follow-digest.ts';
+import { heldConfig, heldConfigDiffers, type HeldConfig } from './config-held.ts';
 import { readSeedRecord, relationRead } from './seed.ts';
 import { hooksIntact, readWriterHooksManifest, WRITER_EVIDENCE_TABLES, WRITER_HOOK_TRIGGER } from './writer-hooks.ts';
 import { readWriterEvidence } from './writer-observations.ts';
@@ -343,27 +342,28 @@ async function uncoveredWriterRoles(tx: BrainEngine): Promise<boolean> {
 const WRITES_SINCE_SEAL = 'writes_since_seal';
 
 /**
- * The digest the child answers for its whole `config` relation. Asked before the read transaction opens, because that
- * transaction's snapshot is fixed by its first statement: a setting written while the child answers is then in the rows
- * the comparison reads, and refuses. A child that does not answer throws, which the caller turns into a refusal (`read_failed`).
+ * The digest of the settings the store actually holds (config-held.ts), asked of the child. Asked before the read
+ * transaction opens, because that transaction's snapshot is fixed by its first statement: a setting written while the
+ * child answers is then in the rows the comparison reads, and refuses. A child that does not answer throws, which the
+ * caller turns into a refusal (`read_failed`).
  */
-const copyConfigDigest = (d: Pick<SealDeps, 'rpc'>): Promise<SeedIntervalDigest | null | undefined> =>
-  d.rpc<SeedIntervalDigest>('relationDigest', { relation: CONFIG_RELATION, lo: null, hi: null }, SEAL_READ_MS);
+const copyConfigDigest = (d: Pick<SealDeps, 'rpc'>): Promise<HeldConfig | null | undefined> =>
+  d.rpc<HeldConfig>('configHeld', {}, SEAL_READ_MS);
 
 /**
- * Whether the copy's `config` rows (`copy`, its digest) differ from the database's, read in the caller's snapshot (`tx`): every
- * row, paged in key order, digested as the reconciler digests an interval.
+ * Whether the store's `config` rows (`copy`, as the child digested them) differ from the database's, read in the caller's
+ * snapshot (`tx`): every row, paged in key order, digested the same way.
  */
-async function configDiffers(copy: SeedIntervalDigest | null | undefined, tx: BrainEngine): Promise<boolean> {
+async function configDiffers(copy: HeldConfig | null | undefined, tx: BrainEngine): Promise<boolean> {
   const plan = await relationRead(tx, CONFIG_RELATION, ['key']);
-  const rows: Array<{ sort: Buffer; digest: Buffer }> = [];
+  const values: Record<string, string> = {};
   for (let after: readonly string[] | null = null; ;) {
     const page = await readKeysetRows(tx, plan, after, CONFIG_PAGE_ROWS);
-    for (const r of page) rows.push({ sort: sortKey(plan.key, r.key), digest: rowDigest(r.values) });
+    for (const r of page) values[r.key[0]!] = r.values.value ?? '';
     if (page.length < CONFIG_PAGE_ROWS) break;
     after = page[page.length - 1]!.key;
   }
-  return copy?.rows !== rows.length || copy.digest !== intervalDigest(rows).toString('hex');
+  return heldConfigDiffers(copy, heldConfig(values));
 }
 
 /** What differs between the token's relations and these, as a reason: a statistics epoch or server restart first, then identity, then the counters. */

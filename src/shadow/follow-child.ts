@@ -29,13 +29,15 @@ import { randomUUID } from 'node:crypto';
 import { appendFileSync, closeSync, openSync, readSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { RustStore } from '../core/rust-engine/store.ts';
+import { heldConfig } from './config-held.ts';
 import { countFingerprintMismatches, PROBE_CORPUS, probeRecord, type FingerprintPair, type ProbeMeta } from './fingerprints.ts';
 import { lagBucket, NOT_RUN_PROBE, PGLITE_NO_DB_CONTINUITY, readFollowerFile, writeFollowerFile, type FollowerFile, type FollowerSeal, type SealOutcome, type Watermark } from './follow-status.ts';
 import { readSeedRecord } from './seed.ts';
 import { readShadowState } from './state.ts';
 
 /** The store calls the follower makes; RustStore has them all. */
-export type FollowStore = Pick<RustStore, 'replaceRelationRows' | 'replaceInterval' | 'relationDigest' | 'relationEntries' | 'allocatorCheck' | 'factFingerprints' | 'seedPlan'>;
+// `brain` answers the seal's settings check (`configHeld`); a store without it refuses that check, never the follow.
+export type FollowStore = Pick<RustStore, 'replaceRelationRows' | 'replaceInterval' | 'relationDigest' | 'relationEntries' | 'allocatorCheck' | 'factFingerprints' | 'seedPlan'> & Partial<Pick<RustStore, 'brain'>>;
 
 export const FOLLOW_CHILD_QUEUE_BOUND = 1024;
 const WRITE_EVERY_MS = 1_000;
@@ -650,6 +652,12 @@ export class FollowChild {
       case 'seedPlan': return store.seedPlan();
       case 'relationDigest': return store.relationDigest(id, a.relation as string, lo, hi);
       case 'relationEntries': return store.relationEntries(id, a.relation as string, lo, hi, a.limit as number);
+      // The settings the store holds, as digests (config-held.ts): the seal compares them with the database's.
+      case 'configHeld': {
+        const all: unknown = typeof store.brain?.getAllConfig === 'function' ? await store.brain.getAllConfig() : null;
+        if (!all || typeof all !== 'object') throw Object.assign(new Error('the store cannot list its settings'), { code: 'config_unreadable' });
+        return heldConfig(all as Record<string, string>);
+      }
       case 'replaceInterval': {
         this.changes++;
         const result = await store.replaceInterval(id, a.relation as string, a.generation as number, lo, hi, a.rows as ApplyEvent['rows'], a.digests as ApplyEvent['digests']);
