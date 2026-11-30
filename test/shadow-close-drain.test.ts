@@ -43,8 +43,8 @@ const engines: PGLiteEngine[] = [];
 let nextEngine = 0;
 beforeAll(() => { for (let i = 0; i < ENGINES_NEEDED; i++) engines.push(new PGLiteEngine()); });
 afterAll(async () => { for (const engine of engines) await engine.disconnect(); });
-// One more engine for the close test added after the pool above was sized (drain_capped refusal).
-beforeAll(() => { for (let i = 0; i < 1; i++) engines.push(new PGLiteEngine()); });
+// Two more engines for the close tests added after the pool above was sized (drain_capped refusal, shadow-off plain stop).
+beforeAll(() => { for (let i = 0; i < 2; i++) engines.push(new PGLiteEngine()); });
 
 /** A fake follow store that remembers the rows of the last interval it was handed for each relation. */
 function recordingStore(digest: () => Promise<void> = async () => undefined) {
@@ -373,6 +373,29 @@ describe('a raw write just before close reaches the shadow store (PGLite, in-pro
     expect(confirmAsked).toHaveLength(askedBefore);
     expect(marks).toHaveLength(marksBefore);
     expect(readPasses(s.dir).filter((p) => p.error === 'exit_cap')).toHaveLength(1);
+  }, 60_000);
+
+  // Shadow mode turned off while the process was open: the close is a plain stop. No repair pass, no wait for the stuck store,
+  // no exit_cap record, and no refusal named for a drain (none ran).
+  test('with shadow off at close there is no drain: a plain stop, no dirty pass, no exit_cap record, no wait', async () => {
+    const never = gate();
+    const s = await open(() => never.wait);
+    cleanups.push(() => never.open());
+    await rawTimeline(s);
+    await until(() => s.dirtied.includes('timeline_entries'));
+    writeShadowState(s.dir, { ...STATE, enabled: false });
+    const supervisor = s.rig.attached.supervisor;
+    const send = supervisor.send.bind(supervisor);
+    const sent: string[] = [];
+    supervisor.send = (line: string) => { sent.push(line); return send(line); };
+    const started = Date.now();
+    await s.primary.disconnect();
+    expect(Date.now() - started).toBeLessThan(DRAIN_AT_CLOSE_MS - 500); // the held store was never waited on
+    expect(readPasses(s.dir).filter((p) => p.kind === 'dirty')).toHaveLength(0);
+    expect(readPasses(s.dir).filter((p) => p.error === 'exit_cap')).toHaveLength(0);
+    expect(s.held('timeline_entries', 'raw-timeline-write')).toBe(false); // nothing was repaired at close
+    const seals = sent.map((l) => JSON.parse(l) as Record<string, unknown>).filter((l) => l.t === 'seal');
+    expect(seals.filter((l) => l.refused === 'drain_capped')).toHaveLength(0);
   }, 60_000);
 });
 
