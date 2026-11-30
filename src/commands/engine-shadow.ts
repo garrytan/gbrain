@@ -134,7 +134,7 @@ prints one object with the code, reason, progress and fix.
 reseed seeds a brain again: --plan prints the steps and a plan_hash and writes nothing; --yes --expect <plan_hash> stops shadow
 mode when it is on, moves the old store and seed.json under <gbrain home>/shadow/<brain>/retired/<date-time>/ (nothing is
 deleted; the ledger, reports and drills stay), runs the same seed, and starts shadow mode again with the recorded rates. It
-refuses an authoritative Rust brain, a brain with no finished seed, free disk under twice the old store, and a store another
+refuses an authoritative Rust brain, a brain with no finished seed, free disk under the new seed's own floor or twice the old store, and a store another
 process holds, all before any change. A seed that stops (its time budget) is run again with the same command and hash.
 
 A seeded brain is followed: each committed write is read back from the brain and applied to the Rust store. reconcile
@@ -348,7 +348,12 @@ async function seed(
   brain: ResolvedBrain, parsed: import('./engine-shadow-seed.ts').SeedArgs, deps: EngineShadowDeps, out: (l: string) => void, err: (l: string) => void, now: () => Date,
 ): Promise<number> {
   const { runSeedCommand } = await import('./engine-shadow-seed.ts');
-  return runSeedCommand(brain, parsed, {
+  return runSeedCommand(brain, parsed, seedDeps(deps, out, err, now));
+}
+
+/** The seed's dependencies: the reseed's disk floor sizes the brain through the same ones the seed runs with. */
+function seedDeps(deps: EngineShadowDeps, out: (l: string) => void, err: (l: string) => void, now: () => Date): import('./engine-shadow-seed.ts').SeedCommandDeps {
+  return {
     openPrimary: deps.openPrimary ?? openConfiguredPrimary,
     loadAddon: deps.loadAddon ?? (async () => {
       const { loadRustEngineAddon } = await import('../core/rust-engine/addon-loader.ts');
@@ -359,7 +364,7 @@ async function seed(
       return openRustStore(addon, path) as unknown as SeedStore;
     }),
     out, err, now, ...deps.seed,
-  });
+  };
 }
 
 /** `start`'s refusal of a seed that did not finish: printed, exit 1, nothing changed. */
@@ -716,6 +721,8 @@ function reseedSteps(
       },
             // hookDeps: the seed's reads run in the schema the plan approved. The drill lock is already held, so this is `seed`, not `seedWithLock`.
       seed: (o, io) => seed(brain, { json: o.json, reseed: false, yes: false, restart: false, skipDiskCheck: false, budgetMs: o.budgetMs, budgetSource: 'default', batchRows: o.batchRows }, hookDeps, io.out, io.err, now),
+      // The same estimate the seed's admission check reads, through the same schema-bound opens: the floor --plan and --yes check.
+      seedSize: async () => (await import('./engine-shadow-seed.ts')).sizeFreshSeed(brain, seedDeps(hookDeps, () => undefined, () => undefined, now)),
       start: (s, io) => {
         const o = { plan: false, yes: true, sampleRate: s.sample_rate, writeSampleRate: s.write_sample_rate, queueBound: s.queue_bound };
         return start(brain, { ...o, expect: shadowPlan(brain.key, brain.engine, brain.dir, o).hash }, hookDeps, io.out, io.err, now);

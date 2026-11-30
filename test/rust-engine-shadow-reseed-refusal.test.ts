@@ -153,14 +153,20 @@ describe('a reseed refused before it changes anything (second-model review)', ()
       const before = listing();
       const out: string[] = [];
       const err: string[] = [];
+      let busy = false;
       const deps: EngineShadowDeps = {
         config: () => config, loadAddon: async () => ({ ok: true as const, addon: real as never }), openStore: (a, p) => openRustStore(a as RustAddon, p) as never,
-        openPrimary: async () => { throw Object.assign(new Error('busy'), { code: 'pglite_busy' }); },
+        // The plan opens the brain to size the new seed (its disk floor); the brain is busy only once --yes runs.
+        openPrimary: async () => {
+          if (busy) throw Object.assign(new Error('busy'), { code: 'pglite_busy' });
+          return { capabilities: new Set(), disconnect: async () => undefined, executeRaw: async () => [] } as never;
+        },
         out: l => out.push(l), err: l => err.push(l), now: () => new Date('2026-11-29T10:20:30.000Z'), statfs: () => ({ bavail: 10_000_000, bsize: 4096 }),
       };
       expect(await runEngineShadow(['reseed', '--plan', '--json'], deps), err.join('\n')).toBe(0);
       const hash = (JSON.parse(out.join('\n')) as { plan_hash: string }).plan_hash;
       err.length = 0;
+      busy = true;
       expect(await runEngineShadow(['reseed', '--yes', '--expect', hash], deps)).toBe(1);
       expect(err.join('\n')).toContain('brain_unopenable');
       expect(err.join('\n')).toContain('Nothing was changed');

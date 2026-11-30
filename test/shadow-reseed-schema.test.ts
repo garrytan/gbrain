@@ -76,10 +76,16 @@ async function inCase(fn: (c: Case) => Promise<void>): Promise<void> {
       run: (args, extra = {}) => runEngineShadow(args, {
         config: () => config, loadAddon: ADDON_OK, openStore: fakeStore as never, out: l => out.push(l), err: l => err.push(l),
         now: () => new Date('2026-11-29T10:20:30.000Z'), statfs: () => ({ bavail: 10_000_000, bsize: 4096 }),
-        openPrimary: async () => ({
-          disconnect: async () => undefined,
-          executeRaw: async () => { c.queries++; return [{ ...c.resolved, schemas: JSON.stringify(c.resolved.schemas) }]; },
-        }) as unknown as BrainEngine,
+        // Only the schema query is counted and answered: the seed's sizing (the reseed's disk floor) also reads pg_class and
+        // config, and finds no table to copy here.
+        openPrimary: async () => {
+          const e = {
+            capabilities: new Set(), disconnect: async () => undefined,
+            executeRaw: async (sql: string) => { if (!/current_setting\('search_path'\)/.test(sql)) return []; c.queries++; return [{ ...c.resolved, schemas: JSON.stringify(c.resolved.schemas) }]; },
+            transaction: async (fn: (tx: unknown) => Promise<unknown>) => fn(e),
+          };
+          return e as unknown as BrainEngine;
+        },
         ...extra,
       }),
       async hash() {

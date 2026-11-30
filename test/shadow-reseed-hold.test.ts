@@ -60,15 +60,15 @@ async function inHome(fn: (run: (args: string[], extra: Partial<EngineShadowDeps
     const run = (args: string[], extra: Partial<EngineShadowDeps>): Promise<number> => runEngineShadow(args, {
       config: () => config, loadAddon: async () => ({ ok: true as const, addon: {} as never }), out: l => out.push(l), err: l => err.push(l),
       now: () => new Date('2026-11-29T10:20:30.000Z'), statfs: () => ({ bavail: 10_000_000, bsize: 4096 }),
-      openPrimary: async () => ({ disconnect: async () => undefined }) as unknown as BrainEngine,
+      openPrimary: async () => ({ capabilities: new Set(), disconnect: async () => undefined, executeRaw: async () => [] }) as unknown as BrainEngine, // the seed's sizing finds no table: 0 bytes
       ...extra,
     });
     await fn(run, err, out, dir);
   });
 }
 
-/** A store handle that opens freely: the run's first steps (the plan, the move) never read the seed id. */
-const freeStore: NonNullable<EngineShadowDeps['openStore']> = async () => ({ close: async () => undefined }) as never;
+/** A store handle that opens freely: the run's first steps (the plan, the move) never read the seed id. The seed's sizing lists no table on it. */
+const freeStore: NonNullable<EngineShadowDeps['openStore']> = async () => ({ close: async () => undefined, seedPlan: async () => ({ relations: [], not_copied: [], gaps: [] }) }) as never;
 
 class Crash extends Error {}
 

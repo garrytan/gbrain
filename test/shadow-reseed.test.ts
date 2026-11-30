@@ -3,7 +3,7 @@
  * reseed steps (stop --delete, seed, start --plan, start --yes --expect).
  *
  * Protects: the command refuses before it changes anything when the brain's Rust store is authoritative, when free disk is
- * under twice the old store, when the plan hash is wrong or missing, when there is no finished seed, when the store is a
+ * under twice the old store or under the seed's own disk floor, when the plan hash is wrong or missing, when there is no finished seed, when the store is a
  * partial one or another process holds it; `--plan` writes nothing and its hash binds the brain, the old seed id, the
  * recorded start settings and the steps; a stopped reseed is run again with the same command and the same hash.
  * Regression it catches: a reseed that deletes an authoritative Rust brain's store, that moves the old store without room
@@ -18,6 +18,7 @@ import { join, relative } from 'node:path';
 import { runEngineShadow, type EngineShadowDeps } from '../src/commands/engine-shadow.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { writeJournal } from '../src/shadow/reseed-state.ts';
+import { requiredBytes } from '../src/shadow/seed-disk.ts';
 import { SEED_RECORD_VERSION, writeSeedRecord, type SeedRecord } from '../src/shadow/seed.ts';
 import { SHADOW_STATE_VERSION, shadowBrainKey, shadowDirFor, writeShadowState, type ShadowState } from '../src/shadow/state.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -33,8 +34,18 @@ const fakeStore = async () => ({
   holdOwnerOnly: async () => false,
   close: async () => undefined,
 });
-/** A PostgreSQL primary answers the schema query the reseed's first open runs; any other brain never gets it. */
-const fakePrimary = (): BrainEngine => ({ disconnect: async () => undefined, executeRaw: async () => [{ schema: 'public', search_path: '"$user", public' }] }) as unknown as BrainEngine;
+/**
+ * A PostgreSQL primary answers the schema query the reseed's first open runs; any other brain never gets it. The seed's sizing
+ * (the reseed's disk floor) finds none of the tables it would copy, so the new seed's estimate is 0 bytes.
+ */
+const fakePrimary = (): BrainEngine => {
+  const e = {
+    capabilities: new Set(), disconnect: async () => undefined,
+    executeRaw: async (sql: string) => (/pg_class/.test(sql) ? [] : [{ schema: 'public', search_path: '"$user", public' }]),
+    transaction: async (fn: (tx: unknown) => Promise<unknown>) => fn(e),
+  };
+  return e as unknown as BrainEngine;
+};
 
 function seedRecord(id: string): SeedRecord {
   return {
@@ -154,10 +165,43 @@ describe('gbrain engine shadow reseed: refusals change nothing', () => {
       expect(existsSync(join(c.dir, 'retired'))).toBe(false);
       expect(snapshot(c.dir)).toEqual(before);
       expect(`${planText}${c.err.join('\n')}`).not.toContain(c.home);
-      // Exactly twice is enough.
-      c.out.length = 0; c.err.length = 0;
-      expect(await c.run(['reseed', '--plan'], { statfs: () => ({ bavail: required / 4096, bsize: 4096 }) }), c.err.join('\n')).toBe(0);
     });
+  });
+
+  test('free disk over twice the old store but under the seed\'s own floor refuses --plan and --yes before shadow mode stops or anything moves', async () => {
+    await inCase(async c => {
+      // The fake store plans no relation, so the seed's estimate is 0 bytes and its floor is ceil(0 x 1.25) + 1 GiB.
+      const seedFloor = requiredBytes(0);
+      const twiceOld = 2 * statSync(join(c.dir, 'store', 'records.redb')).blocks * 512;
+      expect(twiceOld).toBeLessThan(512 * MIB);
+      expect(await c.run(['reseed', '--plan'])).toBe(0);
+      const hash = planHashOf(c);
+      const before = snapshot(c.dir);
+      for (const free of [512 * MIB, seedFloor - 4096]) {
+        const short = { statfs: () => ({ bavail: free / 4096, bsize: 4096 }) };
+        c.out.length = 0; c.err.length = 0;
+        const plan = await c.run(['reseed', '--plan'], short);
+        const planText = c.err.join('\n');
+        expect(plan, planText).toBe(1);
+        expect(planText).toContain('disk_space');
+        expect(planText).toContain(`${free} bytes free`);
+        expect(planText).toContain(`${seedFloor} bytes`);
+        expect(c.out.join('\n')).not.toContain('plan_hash');
+        c.out.length = 0; c.err.length = 0;
+        expect(await c.run(['reseed', '--yes', '--expect', hash], short)).toBe(1);
+        expect(c.err.join('\n')).toContain('disk_space');
+        // Shadow mode stays on and the old store stays where it was: the seed never starts on a disk it would refuse.
+        expect(existsSync(join(c.dir, 'retired'))).toBe(false);
+        expect(snapshot(c.dir)).toEqual(before);
+      }
+      // Exactly the seed's floor is enough, and --plan --json names it.
+      c.out.length = 0; c.err.length = 0;
+      expect(await c.run(['reseed', '--plan', '--json'], { statfs: () => ({ bavail: seedFloor / 4096, bsize: 4096 }) }), c.err.join('\n')).toBe(0);
+      const doc = JSON.parse(c.out.join('\n')) as { required_bytes: number; seed_required_bytes: number; plan_hash: string };
+      expect(doc.required_bytes).toBe(seedFloor);
+      expect(doc.seed_required_bytes).toBe(seedFloor);
+      expect(doc.plan_hash).toBe(hash);
+    }, { on: true });
   });
 
   test('a wrong or missing --expect refuses with exit 3 and changes nothing, shadow mode on included', async () => {
@@ -245,9 +289,10 @@ describe('gbrain engine shadow reseed: refusals change nothing', () => {
   test('a store another process holds refuses with store_held when shadow mode is off, before anything moves', async () => {
     await inCase(async c => {
       const before = snapshot(c.dir);
-      const locked = { openStore: async () => { throw Object.assign(new Error('held'), { code: 'rust_store_locked' }); } };
+      // Only the old store is held: the seed's sizing opens a scratch store of its own (removed again) to list the tables it copies.
+      const locked = { openStore: async (_addon: object, path: string) => { if (path === join(c.dir, 'store')) throw Object.assign(new Error('held'), { code: 'rust_store_locked' }); return fakeStore() as never; } };
       const plan = await c.run(['reseed', '--plan'], locked);
-      expect(plan, c.err.join('\n')).toBe(0); // the plan opens no store: it writes nothing
+      expect(plan, c.err.join('\n')).toBe(0); // the plan opens no old store: it writes nothing
       const hash = planHashOf(c);
       c.err.length = 0;
       expect(await c.run(['reseed', '--yes', '--expect', hash], locked)).toBe(1);
@@ -260,7 +305,7 @@ describe('gbrain engine shadow reseed: refusals change nothing', () => {
   test('a store this build cannot open (a newer format another gbrain may hold) refuses with store_unreadable, before anything moves', async () => {
     await inCase(async c => {
       const before = snapshot(c.dir);
-      const newer = { openStore: async () => { throw Object.assign(new Error('format 9 is not read by this build'), { code: 'format_unknown' }); } };
+      const newer = { openStore: async (_addon: object, path: string) => { if (path === join(c.dir, 'store')) throw Object.assign(new Error('format 9 is not read by this build'), { code: 'format_unknown' }); return fakeStore() as never; } };
       expect(await c.run(['reseed', '--plan'], newer)).toBe(0);
       const hash = planHashOf(c);
       c.err.length = 0;

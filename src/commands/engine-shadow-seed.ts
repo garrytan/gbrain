@@ -21,7 +21,7 @@ import { LIFECYCLE_BUSY_FIX, lifecycleBusyMessage, takeLifecycleLock } from '../
 import { readManagedStorage, storageLine } from '../shadow/managed-gate.ts';
 import {
   checkRuntimeFloor, checkSeedDisk, diskFailureObject, diskRefusalLines, estimateLine, estimateSeedBytes, freeBytesFor, sqlstateOf,
-  SKIP_DISK_CHECK_FLAG, type FreeBytesResult, type SeedCountFailure, type SeedEstimate, type SeedRelationSizing,
+  SKIP_DISK_CHECK_FLAG, type FreeBytesResult, type SeedCountFailure, type SeedEstimate, type SeedRelationSizing, type SeedSizing,
 } from '../shadow/seed-disk.ts';
 import {
   partialSeedStatus, PGLITE_NO_CAP_WARNING, PGLITE_WARN_ROWS, runPieceSeed, SEED_IMPORT_CALL_ROWS, SEED_PIECE_DEADLINE_MS, SEED_PIECE_MAX_BYTES,
@@ -537,6 +537,25 @@ class SeedRun {
     return { estimate, rows: estimate.relations.reduce((a, r) => a + r.remaining_rows, 0) };
   }
 
+  /** The estimate of a fresh copy, for `reseed`'s disk floor; the seed itself runs the same `estimate`. */
+  async sizeFresh(): Promise<SeedSizing> {
+    let primary: BrainEngine;
+    try {
+      primary = await this.deps.openPrimary();
+    } catch (e) {
+      return { ok: false, kind: 'brain', code: shortCode(e, 'open_failed') };
+    }
+    try {
+      const load = await this.deps.loadAddon();
+      if (!load.ok) return { ok: false, kind: 'addon', code: `${load.code}: ${load.reason}` };
+      return { ok: true, estimate: (await this.estimate(primary, load.addon)).estimate };
+    } catch (e) {
+      return { ok: false, kind: 'sizing', code: shortCode(e, 'sizing_failed') };
+    } finally {
+      await primary.disconnect().catch(() => undefined);
+    }
+  }
+
   /** The `retired/` directory an interrupted `--reseed --yes` was filling, read from its generation marker; null when there is none. */
   private interruptedRetirement(): string | null {
     const marker = readSeedIncomplete(this.brain.dir);
@@ -668,6 +687,20 @@ export function renderPieceSeed(r: PieceSeedRecord, path: string, resumed: boole
     : '  unseeded gap rows: 0');
   const behind = r.convergence.not_caught_up;
   out(`  convergence: the pieces are not one snapshot; shadow mode's follower and its first full reconcile catch up${behind.length ? `, except ${behind.length} famil${behind.length === 1 ? 'y' : 'ies'} of change (seed.json convergence.not_caught_up)` : ''}`);
+}
+
+/** An error's own short code, or `fallback`: never driver text. */
+function shortCode(e: unknown, fallback: string): string {
+  const code = (e as { code?: unknown } | null)?.code;
+  return typeof code === 'string' && /^[a-z0-9_]{1,64}$/i.test(code) ? code : fallback;
+}
+
+/**
+ * The estimate the seed's disk check reads, for a fresh copy of the brain (nothing resumed). `reseed` checks its floor with it
+ * before it stops shadow mode or moves the old store, so the seed it starts is never refused for disk after the store has moved.
+ */
+export async function sizeFreshSeed(brain: Brain, deps: SeedCommandDeps): Promise<SeedSizing> {
+  return await new SeedRun(brain, { json: true, reseed: true, yes: true, restart: false, skipDiskCheck: false, budgetMs: null, budgetSource: 'default', batchRows: null }, deps).sizeFresh();
 }
 
 export async function runSeedCommand(brain: Brain, a: SeedArgs, deps: SeedCommandDeps): Promise<number> {

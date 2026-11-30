@@ -23,6 +23,7 @@ import { takeDrillLockForDelete } from '../src/shadow/drill.ts';
 import { admitStoreOpen, storeAdmissionPath, takeStoreAdmission } from '../src/shadow/store-admission.ts';
 import { SEED_RECORD_VERSION, readSeedRecord, writeSeedRecord, type SeedRecord } from '../src/shadow/seed.ts';
 import { seedIncompletePath, seedProgressPath } from '../src/shadow/seed-progress.ts';
+import { estimateSeedBytes, requiredBytes } from '../src/shadow/seed-disk.ts';
 import { SHADOW_STATE_VERSION, readShadowState, shadowBrainKey, shadowDirFor, writeShadowState } from '../src/shadow/state.ts';
 import { withEnv } from './helpers/with-env.ts';
 
@@ -101,6 +102,7 @@ async function inRig(fn: (r: Rig) => Promise<void>, o: { on?: boolean } = {}): P
           schema: async () => ({ ok: true, schema: null }),
           stop: async () => { const s = readShadowState(dir)!; writeShadowState(dir, { ...s, enabled: false }); r.events.push('stop'); return 0; },
           clearPartialStore: async () => { rmSync(join(dir, 'store'), { recursive: true, force: true }); r.events.push('clear'); return true; },
+          seedSize: async () => ({ ok: true, estimate: estimateSeedBytes({ relations: [], embeddingDimensions: 0 }) }),
           seed: async (_o, io) => {
             r.events.push('seed');
             // As engine-shadow.ts `seed` does: a shadow mode that is on refuses the seed, and nothing is written.
@@ -303,17 +305,20 @@ describe('reseed recovery after each rename (finding 3)', () => {
     });
   }
 
-  test('after the store moved, the disk floor is still twice the OLD store, not zero', async () => {
+  test('after the store moved, the disk floor still counts twice the OLD store, not zero', async () => {
     await inRig(async r => {
       const hash = await r.hash();
       r.crashAfter = 'seed_json_moved';
       await expect(r.run(['--yes', '--expect', hash])).rejects.toBeInstanceOf(Crash);
-      const need = journalOf(r).old_store_bytes * 2;
-      expect(need).toBeGreaterThanOrEqual(2 * MIB);
+      const old = journalOf(r).old_store_bytes;
+      expect(old).toBeGreaterThanOrEqual(MIB);
+      // The floor is the larger of the seed's own floor (the rig's seed is sized at 0 bytes: 1 GiB) and twice the old store.
+      const need = Math.max(2 * old, requiredBytes(0));
       r.free = need - 4096;
       r.err.length = 0;
       expect(await r.run(['--yes', '--expect', hash])).toBe(1);
       expect(r.err.join('\n')).toContain('disk_space');
+      expect(r.err.join('\n')).toContain(`twice the old store's ${old} bytes`); // read from the journal: the moved store is not taken as 0 bytes
       expect(r.events.filter(e => e === 'seed')).toHaveLength(0);
       r.free = need;
       expect(await r.run(['--yes', '--expect', hash]), r.err.join('\n')).toBe(0);
@@ -840,7 +845,7 @@ describe('reseed retries and failures after the first change (second-model revie
       mkdirSync(join(r.dir, 'store'), { recursive: true });
       writeFileSync(join(r.dir, 'store', 'records.redb'), Buffer.alloc(MIB + MIB / 2, 3));
       const partial = statSync(join(r.dir, 'store', 'records.redb')).blocks * 512;
-      const need = journalOf(r).old_store_bytes * 2;
+      const need = Math.max(journalOf(r).old_store_bytes * 2, requiredBytes(0)); // the rig's seed is sized at 0 bytes
       r.free = need - partial + 4096; // under the floor now, over it once the partial store is cleared
       expect(r.free).toBeLessThan(need);
       r.seedFails = null;

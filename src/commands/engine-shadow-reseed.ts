@@ -13,8 +13,9 @@
  *
  * The steps run through the steps this module is given (engine-shadow.ts passes its own `stop`, `seed`, `start` and
  * `clearPartialStore`), so nothing here copies them. Until PR 10700 lands the seed is one read-only snapshot that restarts
- * from the start; after it lands this command calls 10700's reseed path and uses its disk floor
- * (ceil(estimate x 1.25) + 1 GiB) in place of the 2x floor below.
+ * from the start. The disk floor is the larger of the seed's own floor (ceil(estimate x 1.25) + 1 GiB, from the same estimate
+ * its admission check reads) and twice the old store, checked before anything changes: the seed never refuses for disk after
+ * the store has moved.
  *
  * A run that stops anywhere after the first change (the seed's time budget, a crash, a failed restart) is run again with the
  * same command and the same hash: `reseed.json` (src/shadow/reseed-state.ts) keeps the one retirement directory, the old seed
@@ -34,6 +35,7 @@ import {
   allocatedBytes, gather, journalPath, oldStoreBytes, readJournal, reseedPlan, RESEED_COMMAND, retiredDir, retiredEntry, sameSchema, shown, storeMismatchRefusal, writeJournal,
   type Facts, type Journal, type RefusalFound, type ReseedPlan, type ReseedSettings, type SchemaIdentity,
 } from '../shadow/reseed-state.ts';
+import { checkSeedDisk, type SeedSizing } from '../shadow/seed-disk.ts';
 import { readShadowState, writeSampleRate } from '../shadow/state.ts';
 
 export { allocatedBytes, reseedPlan };
@@ -72,6 +74,8 @@ export interface ReseedSteps {
   schema(): Promise<{ ok: true; schema: SchemaIdentity | null } | { ok: false; code: string }>;
   stop(io: ReseedIo): Promise<number>;
   clearPartialStore(io: ReseedIo): Promise<boolean>;
+  /** The seed's estimate of a fresh copy, which its admission check reads: the reseed's disk floor is checked with it first. */
+  seedSize(): Promise<SeedSizing>;
   seed(o: { json: boolean; budgetMs: number | null; batchRows: number | null }, io: ReseedIo): Promise<number>;
   start(settings: ReseedSettings, io: ReseedIo): Promise<number>;
 }
@@ -138,8 +142,8 @@ export function authoritativeError(): OperationError {
     userFix(message, 'This brain runs on the Rust engine, so its Rust store is the real brain, not a shadow copy. A reseed never deletes or replaces it. Can you confirm which brain is the authoritative primary before anything is reseeded? Nothing was changed.'));
 }
 
-function diskError(free: number, required: number, old: number, key: string): OperationError {
-  const message = `the volume holding ${shown(key)} has ${free} bytes free, and the reseed needs ${required} bytes (twice the old store's ${old} bytes on disk) so the old store can be kept and a new one built`;
+function diskError(free: number, required: number, old: number, seedNeed: number, key: string): OperationError {
+  const message = `the volume holding ${shown(key)} has ${free} bytes free, and the reseed needs ${required} bytes, the larger of the new seed's own floor (${seedNeed} bytes: its estimate times 1.25, plus 1 GiB) and twice the old store's ${old} bytes on disk (${2 * old} bytes), so the old store can be kept and a new one built`;
   return refusal('disk_space', `The reseed is refused: ${message}. Nothing was changed.`, `Free at least ${Math.max(0, required - free)} more bytes on that volume, then run ${COMMAND} --plan again.`,
     userFix(message, `There is not enough free disk space to keep the old shadow store and build a new one (${free} bytes free, ${required} needed). Can you free at least ${Math.max(0, required - free)} bytes on that volume? Nothing was changed.`), true);
 }
@@ -148,6 +152,20 @@ function planChangedError(hash: string, expect: string | null): OperationError {
   const message = `the plan hash is ${hash}, not ${expect ?? '(none)'}`;
   return refusal('plan_changed', `The reseed is refused: ${message}. Nothing was changed.`, `Run ${COMMAND} --plan and confirm again with the hash it prints.`,
     planFix('Prints the current plan and its hash; writes nothing.'));
+}
+
+/** The seed's size could not be estimated: the floor is unknown, so nothing is moved (a seed would refuse it after the move). */
+function sizingError(s: Extract<SeedSizing, { ok: false }>): OperationError {
+  if (s.kind === 'brain') return unopenableError(s.code);
+  if (s.kind === 'addon') return addonError(s.code);
+  const message = `the new seed's size could not be estimated (${s.code}), so it is not known whether the volume holding the shadow directory has room for a new store beside the old one`;
+  return refusal('disk_space', `The reseed is refused: ${message}. Nothing was changed.`, `Check that the brain opens and its tables can be counted (gbrain doctor), then run ${COMMAND} --plan again.`,
+    { argv: ['gbrain', 'doctor', '--json'], consent: [], actor: 'agent', requires_exclusive: false, why: 'Read-only: reports the brain and addon state.' }, true);
+}
+
+function addonError(detail: string): OperationError {
+  return refusal('addon_unavailable', `The reseed is refused: the Rust engine addon cannot be loaded (${detail}), so a new seed could not be written. Nothing was changed.`,
+    'Run gbrain doctor to check the installed addon, then run the reseed again.', { argv: ['gbrain', 'doctor', '--json'], consent: [], actor: 'agent', requires_exclusive: false, why: 'Read-only: reports the addon state.' }, true);
 }
 
 /** The brain, or the PostgreSQL schema it resolves to, is not the one the plan (or the progress file of a stopped run) was made for. */
@@ -181,10 +199,13 @@ function refuse(e: OperationError, json: boolean, io: ReseedIo): number {
 const foundRefusal = (f: RefusalFound): OperationError =>
   refusal(f.reason, `The reseed is refused: ${f.message}. Nothing was changed.`, f.suggestion, f.fix);
 
-interface Assessed { facts: Facts; plan: ReseedPlan; hash: string; required: number; free: number }
+interface Assessed { facts: Facts; plan: ReseedPlan; hash: string; required: number; seedRequired: number; free: number }
 
-/** The plan and its checks that need no lock and change nothing: the facts, the hash, and the disk floor. */
-function assess(brain: BrainRef, ctx: Pick<ReseedContext, 'statfs'>, schema: SchemaIdentity | null): ({ ok: true } & Assessed) | { ok: false; error: OperationError } {
+/**
+ * The plan and its checks that change nothing: the facts, the hash, and the disk floor. `size` is the seed's estimate of a
+ * fresh copy (read once per run); the hash does not include it, so a count that moves between --plan and --yes changes no hash.
+ */
+async function assess(brain: BrainRef, ctx: Pick<ReseedContext, 'statfs'>, schema: SchemaIdentity | null, size: () => Promise<SeedSizing>): Promise<({ ok: true } & Assessed) | { ok: false; error: OperationError }> {
   const found = gather(brain);
   if (!found.ok) return { ok: false, error: foundRefusal(found) };
   // A stopped run finishes only for the schema it began with (its journal); a plan not yet begun is made for the schema read now.
@@ -195,13 +216,24 @@ function assess(brain: BrainRef, ctx: Pick<ReseedContext, 'statfs'>, schema: Sch
   const { plan, hash } = reseedPlan(brain, found.facts);
   // Once the new seed is finished nothing more is written but state.json: no floor then.
   const old = found.facts.phase === 'seeded' ? 0 : oldStoreBytes(brain.dir, found.facts);
-  const required = 2 * old;
   const stats = (ctx.statfs ?? ((p: string) => statfsSync(p)))(brain.dir);
   const free = Number(stats.bavail) * Number(stats.bsize);
   // After the moves, `store` is only a stopped seed's partial store, which the run clears before it seeds: its space comes back.
   const reclaimed = found.facts.phase === 'moved' ? allocatedBytes(join(brain.dir, 'store')) : 0;
-  if (free + reclaimed < required) return { ok: false, error: diskError(free, required, old, brain.key) };
-  return { ok: true, facts: found.facts, plan, hash, required, free };
+  // A seed is still to run: its own admission floor counts too, or the seed would refuse for disk after shadow mode stopped and the store moved.
+  let seedRequired = 0;
+  if (found.facts.phase !== 'seeded') {
+    const sized = await size();
+    if (!sized.ok) return { ok: false, error: sizingError(sized) };
+    const check = checkSeedDisk({ estimate: sized.estimate, free: { ok: true, bytes: free + reclaimed, usedAncestor: false } });
+    if (check.status === 'unknown' || check.required === null) {
+      return { ok: false, error: sizingError({ ok: false, kind: 'sizing', code: check.status === 'unknown' ? `${check.cause}: ${check.missing}` : 'unknown' }) };
+    }
+    seedRequired = check.required;
+  }
+  const required = Math.max(2 * old, seedRequired);
+  if (free + reclaimed < required) return { ok: false, error: diskError(free, required, old, seedRequired, brain.key) };
+  return { ok: true, facts: found.facts, plan, hash, required, seedRequired, free };
 }
 
 const RESUME_NOTE: Record<Facts['phase'], string | null> = {
@@ -214,14 +246,14 @@ const RESUME_NOTE: Record<Facts['phase'], string | null> = {
 function printPlan(brain: BrainRef, a: Assessed, opts: ReseedOpts, ctx: Pick<ReseedContext, 'out'>): number {
   const { facts, plan, hash } = a;
   const retired = facts.journal ? shown(brain.key, 'retired', facts.journal.retired) : shown(brain.key, 'retired', '<date-time>');
-  if (opts.json) ctx.out(JSON.stringify({ plan_hash: hash, plan, phase: facts.phase, resuming: facts.phase !== 'fresh', free_bytes: a.free, required_bytes: a.required, retired_to: retired }, null, 2));
+  if (opts.json) ctx.out(JSON.stringify({ plan_hash: hash, plan, phase: facts.phase, resuming: facts.phase !== 'fresh', free_bytes: a.free, required_bytes: a.required, seed_required_bytes: a.seedRequired, retired_to: retired }, null, 2));
   else {
     ctx.out(`Reseed plan for brain ${plan.brain} (${plan.primary_engine}): the old seed ${plan.old_seed_id} is replaced by a new one.`);
     const note = RESUME_NOTE[facts.phase];
     if (note) ctx.out(`  ${note} (${retired})`);
     plan.steps.forEach((s, i) => ctx.out(`  ${i + 1}. ${s}`));
     if (plan.schema) ctx.out(`  PostgreSQL schema ${plan.schema.schema} (search_path ${plan.schema.search_path}): the run refuses if the brain resolves to another schema`);
-    ctx.out(`  free disk ${a.free} bytes; the floor is ${a.required} bytes (twice the old store on disk)`);
+    ctx.out(`  free disk ${a.free} bytes; the floor is ${a.required} bytes (the larger of the new seed's own floor, ${a.seedRequired} bytes, and twice the old store on disk)`);
     ctx.out(`plan_hash: ${hash}`);
     ctx.out(`To run it: ${COMMAND} --yes --expect ${hash} [--budget-minutes <n|none>] [--batch-rows <n>]`);
   }
@@ -302,10 +334,7 @@ async function holdAndRelease(r: Run, expectSeedId?: string): Promise<StoreProbe
 /** The refusal a store probe calls for, or null when the store is usable. `heldIsOk`: a holder is expected (the shadow child, which the reseed stops or has started). */
 function probeRefusal(r: Run, probe: StoreProbe, heldIsOk: boolean): number | null {
   const { brain } = r;
-  if (probe.kind === 'no_addon') {
-    return refuse(refusal('addon_unavailable', `The reseed is refused: the Rust engine addon cannot be loaded (${probe.detail}), so a new seed could not be written. Nothing was changed.`,
-      'Run gbrain doctor to check the installed addon, then run the reseed again.', { argv: ['gbrain', 'doctor', '--json'], consent: [], actor: 'agent', requires_exclusive: false, why: 'Read-only: reports the addon state.' }, true), r.opts.json, r.top);
-  }
+  if (probe.kind === 'no_addon') return refuse(addonError(probe.detail), r.opts.json, r.top);
   // The move is safe only under the store's own lock. A store this build cannot open (a newer format, which a newer gbrain
   // may still have open, or a damaged one) gives no lock to hold, so it is never moved.
   if (probe.kind === 'unreadable') {
@@ -605,7 +634,10 @@ export async function runShadowReseedCommand<B extends BrainRef>(args: string[],
   // The first open of the run reads the schema (PostgreSQL only) and pins it: the plan, the progress file and every later open are bound to it.
   const read = await steps.schema();
   if (!read.ok) return refuse(unopenableError(read.code), opts.json, top);
-  const first = assess(brain, ctx, read.schema);
+  // The seed's estimate is read once: --yes checks the floor again under the lock with the free space read then.
+  let sizing: Promise<SeedSizing> | null = null;
+  const size = (): Promise<SeedSizing> => (sizing ??= steps.seedSize());
+  const first = await assess(brain, ctx, read.schema, size);
   if (!first.ok) return refuse(first.error, opts.json, top);
   if (opts.plan || !opts.yes) return printPlan(brain, first, opts, ctx);
   if (opts.expect !== first.hash) return refuse(planChangedError(first.hash, opts.expect), opts.json, top);
@@ -619,7 +651,7 @@ export async function runShadowReseedCommand<B extends BrainRef>(args: string[],
   if (!release) return refuse(lockHeldError(), opts.json, top);
   try {
     // What was confirmed is read again under the lock: another reseed or seed may have changed it since.
-    const again = assess(brain, ctx, read.schema);
+    const again = await assess(brain, ctx, read.schema, size);
     if (!again.ok) return refuse(again.error, opts.json, top);
     if (again.hash !== opts.expect) return refuse(planChangedError(again.hash, opts.expect), opts.json, top);
     run.facts = again.facts;
