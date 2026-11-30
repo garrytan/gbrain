@@ -569,6 +569,16 @@ impl KvRead for CountWrite {
         reverse: bool,
         f: &mut dyn FnMut(&[u8], &[u8]) -> bool,
     ) -> gbrain_store::Result<()> {
+        if LINK_FINDS.iter().any(|prefix| start.starts_with(prefix)) {
+            // The read that finds the links to delete begins: measure the heap from here.
+            let live = LIVE.load(Ordering::SeqCst);
+            if FIND_BASE
+                .compare_exchange(usize::MAX, live, Ordering::SeqCst, Ordering::SeqCst)
+                .is_ok()
+            {
+                PEAK.store(live, Ordering::SeqCst);
+            }
+        }
         self.0.scan(start, end, reverse, &mut |k, v| {
             READS.fetch_add(1, Ordering::Relaxed);
             f(k, v)
@@ -581,6 +591,17 @@ impl KvWrite for CountWrite {
         self.0.put(key, value)
     }
     fn delete(&mut self, key: &[u8]) -> gbrain_store::Result<()> {
+        if key.starts_with(LINK_ENTRY_PREFIX) {
+            // The first link entry to go: the read that found the doomed ones is over, and the
+            // deletes have not yet grown the transaction.
+            let peak = PEAK.load(Ordering::SeqCst);
+            let _ = FIRST_LINK_DELETE_PEAK.compare_exchange(
+                usize::MAX,
+                peak,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            );
+        }
         self.0.delete(key)
     }
     fn commit(self: Box<Self>) -> gbrain_store::Result<u64> {
@@ -728,5 +749,166 @@ fn a_delete_and_a_clash_on_a_million_entries_read_only_their_own() {
     assert!(
         delete_seconds < SECONDS_BUDGET && clash_seconds < SECONDS_BUDGET,
         "a delete took {delete_seconds:.3} s and a clash {clash_seconds:.3} s over {MILLION} entries"
+    );
+}
+
+/// Links from the one page a hub-delete test deletes: dependents the page names itself.
+const HUB: u32 = 20_000;
+/// Each of the hub's links has a link type this long, so the decoded identity of one is about as
+/// big. A delete that keeps each doomed link's identity until the read ends holds 40 MB of them.
+const HUB_TYPE_BYTES: usize = 2_000;
+/// What the read that finds a hub's links may grow the heap by, indexed or scanning: their sort
+/// keys, a couple of megabytes.
+const HUB_BUDGET: usize = 8 * 1024 * 1024;
+
+/// The digest entries of the links.
+const LINK_ENTRY_PREFIX: &[u8] = b"Mshadow_digest/links/";
+/// What the delete first reads of the links' entries: the key index records of the page's links, or
+/// all the entries when there is no index.
+const LINK_FINDS: [&[u8]; 2] = [b"Mshadow_ref/links/", LINK_ENTRY_PREFIX];
+/// The live heap when that read began; `usize::MAX` before it.
+static FIND_BASE: AtomicUsize = AtomicUsize::new(usize::MAX);
+/// The most the heap had grown when the first link entry was deleted; `usize::MAX` before that.
+static FIRST_LINK_DELETE_PEAK: AtomicUsize = AtomicUsize::new(usize::MAX);
+
+/// Page 7 with `HUB` links of its own (and pages 9, 100 and 101), then page 7 deleted: how far the
+/// heap grew while the delete found its links, from its first read of their entries to its first
+/// delete of one. With `indexed`
+/// false the key index marker is removed first, so the delete reads the relation.
+fn hub_delete_growth(indexed: bool) -> usize {
+    let dir = TempDir::new("follow-apply-hub");
+    let (s, raw) = open_counting(&dir);
+    let s = fill_with_links(s, 0);
+    let mut next = 0;
+    while next < HUB {
+        let end = (next + 5_000).min(HUB);
+        let rows = (next..end)
+            .map(|i| {
+                let kind = format!("{i:0>width$}", width = HUB_TYPE_BYTES);
+                link_row(&(2_000 + i).to_string(), "7", "9", &kind)
+            })
+            .collect();
+        s.import_relation_with_digests(
+            SEED,
+            "links",
+            rows,
+            &(next..end).map(digest).collect::<Vec<_>>(),
+        )
+        .unwrap();
+        next = end;
+    }
+    if !indexed {
+        let mut tx = raw.begin_write().unwrap();
+        tx.delete(b"Mshadow_index").unwrap();
+        tx.commit().unwrap();
+    }
+    FIRST_LINK_DELETE_PEAK.store(usize::MAX, Ordering::SeqCst);
+    FIND_BASE.store(usize::MAX, Ordering::SeqCst);
+    let (_growth, result) = heap_growth(|| delete_page_7(&s));
+    assert_eq!(result.deleted, 1);
+    // Every link of the page went with its entry, the two real ones and the hub's.
+    let links = s.relation_digest(SEED, "links", None, None).unwrap();
+    assert_eq!(links.rows, 0);
+    let at_first = FIRST_LINK_DELETE_PEAK.load(Ordering::SeqCst);
+    let base = FIND_BASE.load(Ordering::SeqCst);
+    assert_ne!(at_first, usize::MAX, "no link entry was deleted");
+    assert_ne!(base, usize::MAX, "the links' entries were never read");
+    at_first.saturating_sub(base)
+}
+
+#[test]
+fn deleting_a_hub_page_keeps_no_decoded_entry_per_dependent_with_the_index() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let growth = hub_delete_growth(true);
+    assert!(
+        growth < HUB_BUDGET,
+        "finding the {HUB} links of a page grew the heap by {growth} bytes"
+    );
+}
+
+#[test]
+fn deleting_a_hub_page_keeps_no_decoded_entry_per_dependent_without_the_index() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let growth = hub_delete_growth(false);
+    assert!(
+        growth < HUB_BUDGET,
+        "finding the {HUB} links of a page grew the heap by {growth} bytes with no index"
+    );
+}
+
+/// Takes of one page, each cited once, and one take of another page with its citation.
+const TAKES: u32 = 60;
+/// What one delete of all the takes of a page may read: a few records per take. Reading the
+/// citations of the page once per take would read `TAKES * TAKES` (about 4,000).
+const TAKES_READ_BUDGET: u64 = 16 * TAKES as u64;
+
+fn take_row(id: u32, page: &str, row_num: u32) -> SeedRow {
+    row(&[
+        ("id", &id.to_string()),
+        ("page_id", page),
+        ("row_num", &row_num.to_string()),
+        ("claim", "Widgets win"),
+        ("kind", "bet"),
+        ("holder", "people/alice-example"),
+        ("weight", "0.8"),
+        ("since_date", "2026-01"),
+        ("active", "t"),
+        ("created_at", "2026-01-05 00:00:00+00"),
+        ("updated_at", "2026-01-06 00:00:00+00"),
+    ])
+}
+
+fn citation_row(page: &str, row_num: u32) -> SeedRow {
+    row(&[
+        ("synthesis_page_id", "9"),
+        ("take_page_id", page),
+        ("take_row_num", &row_num.to_string()),
+        ("citation_index", "1"),
+        ("created_at", "2026-05-06 07:08:09.5+00"),
+    ])
+}
+
+#[test]
+fn deleting_many_takes_of_one_page_reads_the_citations_of_the_page_once() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = TempDir::new("follow-apply-takes");
+    let (s, _raw) = open_counting(&dir);
+    let s = fill_with_links(s, 0);
+    // Takes 1 to TAKES of page 7, and take 1 of page 9, each with one citation.
+    let mut takes: Vec<SeedRow> = (1..=TAKES).map(|n| take_row(5_000 + n, "7", n)).collect();
+    let mut cites: Vec<SeedRow> = (1..=TAKES).map(|n| citation_row("7", n)).collect();
+    takes.push(take_row(6_000, "9", 1));
+    cites.push(citation_row("9", 1));
+    let take_sorts: Vec<DigestInput> = (0..=TAKES).map(digest).collect();
+    let cite_sorts: Vec<DigestInput> = (0..=TAKES).map(|n| digest(10_000 + n)).collect();
+    s.import_relation_with_digests(SEED, "takes", takes, &take_sorts)
+        .unwrap();
+    s.import_relation_with_digests(SEED, "synthesis_evidence", cites, &cite_sorts)
+        .unwrap();
+    let keys: Vec<KeyInput> = (1..=TAKES)
+        .map(|n| KeyInput {
+            sort: sort_of(n - 1),
+            key: [("id".to_owned(), (5_000 + n).to_string())].into(),
+        })
+        .collect();
+    let (reads, _seconds, result) = reads_and_seconds(|| {
+        s.replace_relation_rows(SEED, "takes", 1, &keys, &[], &[])
+            .unwrap()
+    });
+    assert_eq!(result.deleted, u64::from(TAKES));
+    // The take of page 9 and its citation stayed; every citation of the deleted takes went.
+    assert_eq!(
+        s.relation_digest(SEED, "takes", None, None).unwrap().rows,
+        1
+    );
+    assert_eq!(
+        s.relation_digest(SEED, "synthesis_evidence", None, None)
+            .unwrap()
+            .rows,
+        1
+    );
+    assert!(
+        reads < TAKES_READ_BUDGET,
+        "deleting {TAKES} takes of one page read {reads} records"
     );
 }

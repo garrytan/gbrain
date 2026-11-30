@@ -1420,6 +1420,9 @@ fn drop_entries_of(
         // `takes` names its parent by two columns together; the others by any one of them.
         let together = *dependent == "synthesis_evidence" && parent == "takes";
         let names = ParentNames::of(links, rows, together);
+        // Only the sort keys of the matches are kept, as before the index: a page that many rows name
+        // must not hold a decoded identity for each of them while the read is going on. Each entry is
+        // read again for its identity at the moment it goes.
         let mut doomed = Vec::new();
         if indexed {
             let mut sorts = BTreeSet::new();
@@ -1427,22 +1430,22 @@ fn drop_entries_of(
                 sorts.extend(sorts_under(&*tx, &ref_prefix(dependent, col, value))?);
             }
             for sort in sorts {
-                if let Some(entry) = read_entry(&*tx, dependent, &sort)?
-                    && names.name(&entry.identity)
-                {
-                    doomed.push((sort, entry.identity));
+                if read_entry(&*tx, dependent, &sort)?.is_some_and(|e| names.name(&e.identity)) {
+                    doomed.push(sort);
                 }
             }
         } else {
             for_each_entry(&*tx, dependent, &mut |sort, entry| {
                 if names.name(&entry.identity) {
-                    doomed.push((sort.to_vec(), entry.identity));
+                    doomed.push(sort.to_vec());
                 }
                 true
             })?;
         }
-        for (sort, identity) in doomed {
-            drop_entry(tx, dependent, &sort, &identity)?;
+        for sort in doomed {
+            if let Some(entry) = read_entry(&*tx, dependent, &sort)? {
+                drop_entry(tx, dependent, &sort, &entry.identity)?;
+            }
         }
     }
     Ok(())
@@ -1479,12 +1482,16 @@ impl<'a> ParentNames<'a> {
     }
 
     /// The `(dependent column, value)` pairs whose entries may name a deleted row: every value of
-    /// every pair, or for the pairs that must all match, the values of the first.
+    /// every pair, or for the pairs that must all match, the values of the first. Each pair once:
+    /// several rows of one parent (the takes of one page) share the first value, and a pair read
+    /// twice would scan the same prefix again.
     fn lookups(&self) -> Vec<(&'a str, &'a str)> {
         match &self.together {
             Some(rows) => rows
                 .iter()
                 .filter_map(|key| Some((self.links.first()?.0, *key.first()?)))
+                .collect::<BTreeSet<_>>()
+                .into_iter()
                 .collect(),
             None => self
                 .links
