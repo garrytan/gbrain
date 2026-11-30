@@ -238,3 +238,27 @@ describe('a gap marker: counts a process could not append hold the history missi
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });
+
+describe('compared writes the call history cannot hold: a deleted history is missing evidence, never a bar of 100', () => {
+  const now = new Date('2026-12-04T12:00:00Z');
+  test('a missing or recreated history folder with more compared writes than it counts makes criterion 5 missing, never a pass', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gbrain-write-missing-'));
+    try {
+      // No folder and nothing compared: a quiet brain, zero writes (the floor applies).
+      expect(readQualifyingWrites(dir, now, 0)).toEqual({ by_day: {}, first_seen: null });
+      // No folder but 150 writes compared: every compared write was counted before its sample was sent, so the history is gone.
+      expect(readQualifyingWrites(dir, now, 150)).toBeNull();
+      expect(criterion5(doc(150, readQualifyingWrites(dir, now, 150)), now).state).toBe('missing');
+      // The folder was deleted and a later write made it again: 1 call counted, 150 compared. Still missing, never bar 100.
+      appendWriteUsage(dir, { ts: now.toISOString(), epoch_id: 'e1', ops: { putPage: { offered: 1 } } as never });
+      expect(readQualifyingWrites(dir, now, 150)).toBeNull();
+      expect(criterion5(doc(150, readQualifyingWrites(dir, now, 150)), now).state).toBe('missing');
+      // Calls older than the window still count toward what the history holds: a long epoch is not held missing.
+      appendWriteUsage(dir, { ts: '2026-11-01T12:00:00.000Z', epoch_id: 'e1', ops: { addLink: { offered: 149 } } as never });
+      expect(readQualifyingWrites(dir, now, 150)).toEqual({ by_day: { '2026-12-04': 1 }, first_seen: '2026-11-01T12:00:00.000Z' });
+      // Non-qualifying calls never make up for missing qualifying ones.
+      appendWriteUsage(dir, { ts: now.toISOString(), epoch_id: 'e1', ops: { addTag: { offered: 500 } } as never });
+      expect(readQualifyingWrites(dir, now, 151)).toBeNull();
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+});

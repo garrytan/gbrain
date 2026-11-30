@@ -430,6 +430,72 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
       expect(sum()).toBe(0); // null: nothing is summed
     }, 180_000);
 
+    test('a sampled-out write\'s count is flushed to stable storage before the call returns; a flush that fails holds criterion 5 missing until it succeeds', async () => {
+      if (ctx.kind !== 'postgres') return; // PGLite samples no write
+      const home = ctx.tempDir();
+      await ctx.reset();
+      await fillSeedFixture(primary());
+      const { record } = await seedInto(primary(), addonOf(), home, ctx.kind);
+      writeSeedRecord(home, record);
+      const state = { version: 1, enabled: true, started_at: 'x', sample_rate: 1, write_sample_rate: 0.05, queue_bound: 64, plan_hash: 'h', brain: 'b', primary_engine: ctx.kind };
+      const history = writeUsageDir(home);
+      const sum = (): number => Object.values(readQualifyingWrites(home)?.by_day ?? {}).reduce((a, b) => a + b, 0);
+      const gapMarkers = (): string[] => (existsSync(writeUsageGapDir(home)) ? readdirSync(writeUsageGapDir(home)) : []);
+      const durable = await import('../../src/core/fs-durable.ts');
+      const original = durable.flushFile;
+      const flushed: string[] = []; let failHistory = false;
+      // Records each history file flushed; while failHistory is set, a history flush fails (as on EIO), every other flush runs.
+      const spy = spyOn(durable, 'flushFile').mockImplementation((path: string) => {
+        if (path.startsWith(history + '/')) { if (failHistory) throw Object.assign(new Error('EIO'), { code: 'EIO' }); flushed.push(path); }
+        return original(path);
+      });
+      const opts = { gbrainArgv: [process.execPath, join(import.meta.dir, '..', '..', 'src', 'cli.ts')], recordsWriteComparisons: true, random: () => 0.9 }; // 0.9 > 0.05: nothing is sampled
+      try {
+        await withEnv({ GBRAIN_HOME: ctx.tempDir(), GBRAIN_RUST_ENGINE_ADDON: ctx.addonPath! }, async () => {
+          const attached = attachShadowParts(primary(), home, state as never, opts);
+          try {
+            await attached.engine.addLink('people/alice-example', 'companies/acme-example', 'one', 'invests_in');
+            // Its count reached the history and was flushed, though no sample was sent: a host crash now cannot lower the bar.
+            expect(sum()).toBe(1);
+            expect(flushed.some((p) => p.endsWith('.jsonl'))).toBe(true);
+            failHistory = true; flushed.length = 0;
+            await attached.engine.addLink('people/alice-example', 'companies/acme-example', 'two', 'invests_in');
+            // Appended but not flushed: a gap marker holds the history missing until a flush succeeds.
+            expect(gapMarkers()).toHaveLength(1);
+            expect(readQualifyingWrites(home)).toBeNull();
+            failHistory = false;
+            await attached.engine.addLink('people/alice-example', 'companies/acme-example', 'three', 'invests_in');
+            expect(flushed.some((p) => p.endsWith('.jsonl'))).toBe(true);
+            expect(gapMarkers()).toEqual([]);
+            expect(sum()).toBe(3);
+          } finally { attached.supervisor.stop(); attached.reconciler?.stop(); }
+        });
+      } finally { spy.mockRestore(); }
+    }, 180_000);
+
+    test('compared writes whose call history was deleted hold criterion 5 missing, never at the 100 floor', async () => {
+      if (ctx.kind !== 'postgres') return; // PGLite samples no write
+      const home = ctx.tempDir();
+      await ctx.reset();
+      await fillSeedFixture(primary());
+      const { record } = await seedInto(primary(), addonOf(), home, ctx.kind);
+      writeSeedRecord(home, record);
+      const state = { version: 1, enabled: true, started_at: 'x', sample_rate: 1, write_sample_rate: 1, queue_bound: 64, plan_hash: 'h', brain: 'b', primary_engine: ctx.kind };
+      const opts = { gbrainArgv: [process.execPath, join(import.meta.dir, '..', '..', 'src', 'cli.ts')], recordsWriteComparisons: true, random: () => 0 };
+      await withEnv({ GBRAIN_HOME: ctx.tempDir(), GBRAIN_RUST_ENGINE_ADDON: ctx.addonPath! }, async () => {
+        const attached = attachShadowParts(primary(), home, state as never, opts);
+        try {
+          await attached.engine.addLink('people/alice-example', 'companies/acme-example', 'one', 'invests_in');
+          await until(() => { const w = buildFollowStatus(home, state as never, new Date()).write_comparisons; return w.comparable + w.unexplained_difference > 0; }, 90_000);
+        } finally { attached.supervisor.stop(); attached.reconciler?.stop(); }
+      });
+      expect(buildFollowStatus(home, state as never, new Date()).write_comparisons.qualifying_writes).not.toBeNull();
+      rmSync(writeUsageDir(home), { recursive: true, force: true }); // the call history is deleted; the comparisons stay
+      const status = buildFollowStatus(home, state as never, new Date());
+      expect(status.write_comparisons.comparable + status.write_comparisons.unexplained_difference).toBeGreaterThan(0);
+      expect(status.write_comparisons.qualifying_writes).toBeNull(); // missing evidence, never zero calls (which would set the bar at 100)
+    }, 180_000);
+
     test('every write the sampler selects ends in the tally, also the one in flight when mirroring stops (it is never lost uncounted)', async () => {
       if (ctx.kind !== 'postgres') return; // PGLite samples no write
       const home = ctx.tempDir();

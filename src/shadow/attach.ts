@@ -101,10 +101,11 @@ export function attachShadowParts<E extends BrainEngine>(engine: E, dir: string,
     offer: (capture: Parameters<MirrorQueue['offer']>[0], op?: string) => queue.offer(capture, op),
     token: () => queue.token(),
     use: (op: string, field: Parameters<MirrorQueue['meter']['note']>[1]) => queue.meter.note(op, field),
-    // Each qualifying call reaches disk at once, sampled or not: criterion 5's bar is read by another process (status,
-    // the swap plan), and a count held for the flush timer would lower it, or be lost with the process. An append that
-    // fails keeps the count in memory for the timer to retry, writes a gap marker that holds criterion 5 missing until
-    // the count is on disk (persistWrites), and refuses every sample send meanwhile (below).
+    // Each qualifying call reaches stable storage at once, sampled or not: criterion 5's bar is read by another process
+    // (status, the swap plan), and a count held for the flush timer, or appended but not flushed, would lower it if the
+    // process or the host died. An append or flush that fails keeps the count for the timer to retry, writes a gap
+    // marker that holds criterion 5 missing until the count is flushed (persistWrites), and refuses every sample send
+    // meanwhile (below). Cost: one fsync of the day file and two of its directories per qualifying write call.
     noteWrite: (op: string) => { writeMeter.note(op, 'offered'); persistWrites(); },
     active: () => supervisor.active(),
   };
@@ -116,32 +117,32 @@ export function attachShadowParts<E extends BrainEngine>(engine: E, dir: string,
     epoch: epochWatch(dir),
     register: (epoch_id, op) => appendUsage(dir, { ts: new Date().toISOString(), epoch_id, ops: { [op]: zeroUsage() } }),
   });
-  /** True when every noted count is on disk (or none was waiting); false when an append failed and the rest went back to the meter. */
-  const flushMeter = (meter: UsageMeter, append: typeof appendUsage): boolean => {
+  /** 'appended' when every noted count is on disk, 'none' when none was waiting, 'failed' when an append failed and the rest went back to the meter. */
+  const flushMeter = (meter: UsageMeter, append: typeof appendUsage): 'appended' | 'none' | 'failed' => {
     const taken = meter.take();
-    if (!taken) return true;
+    if (!taken) return 'none';
     const ts = new Date().toISOString();
     for (const [i, bucket] of taken.entries()) {
-      try { append(dir, { ts, epoch_id: bucket.epoch_id, ops: bucket.ops }); } catch { meter.restore(taken.slice(i)); return false; }
+      try { append(dir, { ts, epoch_id: bucket.epoch_id, ops: bucket.ops }); } catch { meter.restore(taken.slice(i)); return 'failed'; }
     }
-    return true;
+    return 'appended';
   };
   /** True when the call history on disk is flushed to stable storage (write-bar.ts `syncWriteUsage`). */
   const syncedWriteUsage = (): boolean => { try { syncWriteUsage(dir); return true; } catch { return false; } };
-  // This process's gap marker (write-bar.ts markWriteUsageGap): written when a qualifying-write append fails, removed only
-  // after every kept count is appended and flushed. If the process ends first, the marker stays: those counts are lost,
-  // and the history reads as missing evidence until the marker is older than the window.
+  // This process's gap marker (write-bar.ts markWriteUsageGap): written when a qualifying-write append or its flush
+  // fails, removed only after every kept count is appended and flushed. If the process ends first, the marker stays:
+  // those counts are lost, and the history reads as missing evidence until the marker is older than the window.
   const gapOwner = `${process.pid}-${randomUUID()}`;
   let gapOpen = false;
-  /** True when every noted qualifying-write count is appended; false when one is kept in memory behind a gap marker. */
+  /** True when every noted qualifying-write count is appended and flushed; false when one is held behind a gap marker. */
   const persistWrites = (): boolean => {
-    if (!flushMeter(writeMeter, appendWriteUsage)) {
+    const appended = flushMeter(writeMeter, appendWriteUsage);
+    if (appended === 'failed' || ((appended === 'appended' || gapOpen) && !syncedWriteUsage())) {
       gapOpen = true;
       try { markWriteUsageGap(dir, gapOwner); } catch { /* the marker could not be written either: sends stay refused */ }
       return false;
     }
     if (!gapOpen) return true;
-    if (!syncedWriteUsage()) return false;
     try { clearWriteUsageGap(dir, gapOwner); gapOpen = false; } catch { /* the marker stays: missing evidence, never too low */ }
     return true;
   };
@@ -251,11 +252,11 @@ export function attachShadowParts<E extends BrainEngine>(engine: E, dir: string,
   // writes the tally, whose lock could stall a write; see recordLost). With no epoch yet there is nothing to count under: the count then rides on the next line the child accepts, as it always did.
   const sampling = reads && deps.recordsWriteComparisons && hasCapability(engine, 'postgres_admin');
   // Each sample goes out only after the qualifying-write counts noted before it are on disk: a compared write is never ahead of the call
-  // history that sets criterion 5's bar (write-bar.ts). Every count is appended when it is noted (noteWrite above); this flush retries any a
-  // failed append kept, and the history is flushed to stable storage before the send (the tally is). The write's own count is noted
+  // history that sets criterion 5's bar (write-bar.ts). Every count is appended and flushed to stable storage when it is noted (noteWrite
+  // above), before the send (the tally is); this call retries any count a failed append or flush kept. The write's own count is noted
   // before it runs (wrapper.ts countWrite). When the counts cannot be written or flushed,
   // the sample is not sent: the sampler treats it as a refused send (counted uncomparable, never comparable), so the bar fails closed.
-  const writes = sampling ? createWriteSampler({ rate: writeSampleRate(state), random: deps.random, send: (line) => persistWrites() && syncedWriteUsage() && supervisor.send(line), generation: writeGeneration(follower), active: () => supervisor.active(), owe: (n) => supervisor.owe(n), refuse: (n) => !!readEpoch(dir) && supervisor.oweRefused(n), lost: (reason) => { const epoch = readEpoch(dir)?.epoch_id; return epoch !== undefined && recordLost(dir, epoch, reason); } }) : undefined;
+  const writes = sampling ? createWriteSampler({ rate: writeSampleRate(state), random: deps.random, send: (line) => persistWrites() && supervisor.send(line), generation: writeGeneration(follower), active: () => supervisor.active(), owe: (n) => supervisor.owe(n), refuse: (n) => !!readEpoch(dir) && supervisor.oweRefused(n), lost: (reason) => { const epoch = readEpoch(dir)?.epoch_id; return epoch !== undefined && recordLost(dir, epoch, reason); } }) : undefined;
   return { engine: wrapShadowEngine(engine, sink, { sampleRate: state.sample_rate, random: deps.random, follow, onCommittedWrite, writes }), queue, supervisor, follower, reconciler, observer, lsnWatch: watch };
 }
 

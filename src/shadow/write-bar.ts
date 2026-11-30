@@ -118,15 +118,18 @@ export interface QualifyingWrites {
 
 /**
  * The last WRITE_HISTORY_DAYS days of qualifying write calls; null when the history directory or one of its files
- * cannot be read whole, or a gap marker (markWriteUsageGap) falls inside those days (the bar is then missing evidence,
- * never zero or too low).
+ * cannot be read whole, a gap marker (markWriteUsageGap) falls inside those days, or the whole history (every day, the
+ * window or not) counts fewer qualifying calls than `compared`, the writes the shadow has compared. Each compared write
+ * was counted and flushed before its sample was sent (attach.ts), so a history that holds fewer was deleted or lost in
+ * part: the bar is then missing evidence, never zero or too low.
  */
-export function readQualifyingWrites(shadowDir: string, now: Date = new Date()): QualifyingWrites | null {
+export function readQualifyingWrites(shadowDir: string, now: Date = new Date(), compared = 0): QualifyingWrites | null {
   const dir = writeUsageDir(shadowDir);
   const out: QualifyingWrites = { by_day: {}, first_seen: null };
   const oldest = new Date(now.getTime() - (WRITE_HISTORY_DAYS - 1) * DAY_MS).toISOString().slice(0, 10);
   if (gapInWindow(shadowDir, oldest)) return null;
-  if (!existsSync(dir)) return out;
+  if (!existsSync(dir)) return compared > 0 ? null : out;
+  let total = 0;
   let names: string[];
   // silent-read-ok: null is this function's documented unreadable marker; callers report the bar as missing evidence, never zero.
   try { names = readdirSync(dir); } catch { return null; }
@@ -138,14 +141,15 @@ export function readQualifyingWrites(shadowDir: string, now: Date = new Date()):
       if (!l || typeof l.ts !== 'string' || !l.ops || typeof l.ops !== 'object') continue;
       if (out.first_seen === null || l.ts < out.first_seen) out.first_seen = l.ts;
       const day = l.ts.slice(0, 10);
-      if (day < oldest) continue;
       for (const [op, u] of Object.entries(l.ops)) {
         if (!QUALIFYING_WRITE_OPS.has(op)) continue;
-        out.by_day[day] = (out.by_day[day] ?? 0) + (Number(u?.offered) || 0);
+        const n = Number(u?.offered) || 0;
+        total += n;
+        if (day >= oldest) out.by_day[day] = (out.by_day[day] ?? 0) + n;
       }
     }
   }
-  return out;
+  return total < compared ? null : out;
 }
 
 export interface WriteBar {

@@ -168,10 +168,12 @@ never a pass. With no shadow running, every criterion is `missing`.
    override applies, until the end of Tue 2026-12-08 PST; 14 days after). W is the brain's qualifying writes a day
    (`putPage`, `deletePage`, `addLink`, `addLinksBatch`, `removeLink`), from the shadow's own call counts with
    sampled-out calls included, over the window (a shorter call history is scaled to a per-day rate). Each call is
-   counted on disk as it happens, and the counts are flushed to disk before a comparison is sent, so a crash cannot keep
-   a comparison and lose the calls that set its bar. If a count cannot be written, the shadow leaves a marker on disk
-   and criterion 5 has no evidence until the count is written; if the process ends first, the count is lost and the
-   marker keeps criterion 5 without evidence until the marker's day leaves the window. The plan names
+   counted and flushed to stable storage as it happens (one fsync per qualifying write, about 3 ms on a cloud disk), so
+   a crash, even a host crash, cannot keep a comparison and lose the calls that set its bar. If a count cannot be
+   written or flushed, the shadow leaves a marker on disk and criterion 5 has no evidence until the count is flushed;
+   if the process ends first, the count is lost and the marker keeps criterion 5 without evidence until the marker's
+   day leaves the window. A call history that counts fewer writes than were compared (deleted, or lost in part) is no
+   evidence either, never a bar of 100. The plan names
    the bar, the window, how W was computed and the compared count. Below the floor of 100 the check stays closed. A
    shadow that cannot compare writes (`capability_missing`) has no evidence. A brain that can opt in (one without
    managed storage) shadows with every write compared (rate 1.0), so the bar is reachable in 5 days; each save is
