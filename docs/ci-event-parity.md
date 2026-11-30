@@ -18,7 +18,7 @@ checks ([below](#full-ci-on-pull-requests)), never per-cell matrix names.
 | Workflow | Condition | Class | Covered by |
 | --- | --- | --- | --- |
 | `test.yml` | `security-regressions` Bun matrix | Parity: every supported Bun version on every OS, every event, except the macOS cell ([below](#macos-runners)) | — |
-| `test.yml` | `security-regressions` macos-26 cell: left out of pull requests and of a master push that reuses a run | Named exception ([below](#macos-runners)) | The full-ci dispatch, every master push that runs in full, the merge queue and the nightly Test schedule |
+| `test.yml` | `security-regressions` macos-26 cell: left out of pull requests, of a full-ci dispatch whose changes `scripts/ci-macos-scope.sh` does not select, and of a master push that reuses a run whose macOS jobs passed | Named exception ([below](#macos-runners)) | A full-ci dispatch the scope selects (or the `macos-validation` label forces), every master push that runs in full, the merge queue and the nightly Test schedule |
 | `test.yml` | `changes` native scope (`smoke`/`primary`/`full`) | Named exception | Every push to master and the nightly Test schedule (`full`) |
 | `test.yml` | `gitleaks` commit range by event | Parity: each event scans the range it introduces | — |
 | `test.yml` | `dependency-audit` blocking scope | Named exception with a rule ([below](#dependency-audit-rule)) | Every push to master and the nightly Test schedule (always blocking) |
@@ -39,7 +39,7 @@ checks ([below](#full-ci-on-pull-requests)), never per-cell matrix names.
 | `persistence-validation.yml` | `SOAK_OPERATIONS` 2,500 vs 10,000 | Named exception | Every push to master and the nightly Test schedule |
 | `persistence-validation.yml` | Crash robot `--robot-scope=pr` (Postgres lease-bound seams skipped, 820 s PGLite and 620 s Postgres ceilings) vs `full` (1200 s PGLite, 880 s Postgres; [ceilings](#crash-robot-ceilings)); the nightly adds that day's exploration seeds | Named exception | The full-ci dispatch, every push to master (same fixed list, so it may reuse that run) and the nightly Test schedule |
 | `native-locks.yml` | `inputs.scope` (OpenClaw, musl, Windows probes, cross-target cells) | Named exception | Every push to master and the nightly Test schedule (`full`) |
-| `native-locks.yml` | darwin-arm64 and darwin-x64 cells and the darwin-x64 heartbeat finalize: never on a pull request | Named exception ([below](#macos-runners)) | The full-ci dispatch, every push to master, the merge queue and the nightly Test schedule |
+| `native-locks.yml` | darwin-arm64 and darwin-x64 cells and the darwin-x64 heartbeat finalize: never on a pull request, and on a full-ci dispatch only when `scripts/ci-macos-scope.sh` selects the change | Named exception ([below](#macos-runners)) | A full-ci dispatch the scope selects (or the `macos-validation` label forces), every push to master, the merge queue and the nightly Test schedule |
 | `e2e.yml` | Doc-only merge-queue entry selects no E2E file | Named exception | Every push to master (whole corpus) and the nightly E2E schedule |
 | `e2e.yml` | Full-corpus coverage lanes and their `e2e-status` checks | Named exception | Nightly E2E schedule (or a `full_corpus` dispatch) |
 | `e2e.yml` | `openclaw-skill-resolver` (keyless, real OpenClaw gateway, one cell per OpenClaw version) | Named exception | Nightly E2E schedule (or a `full_corpus` dispatch); `scripts/require-executed-tests.ts` fails an all-skip run |
@@ -104,13 +104,40 @@ Linux and Windows cells, and `native-locks` runs every target except
 darwin-arm64 and darwin-x64. The one exception is the path-gated `Apple helper`
 workflow (`apple-helper.yml`), which runs a macos-26 job only when files under
 `apple/` change and is not a required check. A master push that reuses a passed full run of
-its exact tree ([below](#master-push-reuse)) also leaves out the macos-26
-`security-regressions` cell, because the reused run already ran it on the
-same tree. The full-ci dispatch, a master push that runs in full, the merge
-queue and the nightly Test schedule run every macOS cell, so a macOS-only
-break shows up at full-ci before landing instead of on the first push.
+its exact tree ([below](#master-push-reuse)) also leaves out the macOS cells
+when the reused run's three macOS jobs passed on that tree; when any of them
+did not, the push runs just those cells (`native-locks` with `darwin: only`).
+
+The full-ci dispatch runs the macOS cells only for changes that can break on
+macOS. On the 2026-11-29 full run its three macOS jobs waited 63 to 69 minutes
+for a runner and then ran for 1.5 to 4.5, while every Linux job had finished by
+minute 18, so the macOS queue alone set the run's wall time. Test's `changes`
+job reads the dispatched branch's one open pull request, checks that its head
+is the dispatched commit and passes its changed files to
+`scripts/ci-macos-scope.sh`, which answers `run` when
+`scripts/ci-native-scope.sh` selects the primary native profile, when a file
+is an install, platform, process, signal, socket, durability, TLS, proxy,
+security or macOS-workflow path (the `MACOS_PATHS` pattern), a file the macOS
+cells' tests name (imports, mocked modules, spawned helpers), a shared test
+helper under `test/helpers/` or `bunfig.toml`, or when the list is empty. A
+renamed file is judged by its old path as well as its new one. Anything
+`changes` cannot read (no open pull request or more than one, a head that is
+not the dispatched commit, a head that moved while the list was read, 3,000 or
+more changed files, a failed API call) runs them.
+
+To force the macOS cells on a full run, add the `macos-validation` label to
+the pull request before full-ci (full-ci then passes the dispatch input
+`macos: true`), or dispatch with `gh workflow run test.yml --ref <branch> -f
+macos=true`. Because a scoped run can leave them out, the darwin
+`native-locks` cells are not part of the `native-locks.yml/native` profile in
+`.gstack/pregate.json`, so /ship's pregate never waits on a macOS job that
+was skipped. When a change needs a macOS result before landing, use the label
+or the dispatch input instead. A
+master push that runs in full, the merge queue and the nightly Test schedule
+always run every macOS cell, so a macOS break the scope did not foresee shows
+up on the landing push or the next nightly run.
 `test/scripts/macos-runner-events.test.ts` evaluates both workflows'
-conditions for each event.
+conditions for each event and runs the scope step against a stub `gh`.
 
 ## Advisory native cells
 
@@ -476,7 +503,7 @@ a week, the agent on release duty records it on the CI health issue.
 
 ## Harness check
 
-`.github/workflows/harness-check.yml` runs on every pull request to master from a branch of this repository, on a 4-vCPU Ubicloud runner with a 45-minute limit. It is not a required check. It clones [harness-evals](https://github.com/garrytan/harness-evals) at the commit `HARNESS_EVALS_PIN` names (`7e8d872edb`, harness-evals v0.0.136, main on 2026-11-10), builds the gbrain sidecar image for the pull request's head commit with harness-evals' `scripts/build-gbrain-image.sh` (the keyword target: gbrain at that commit run from source, four keyword PGLite brains over the messy-company-v1 corpus, the install bundle from `gbrain skillpack scaffold`, `compile-context` and `gbrain setup`; no key anywhere), and runs the keyless rungs of `scripts/gbrain-check.ts` against that image with `--no-build`: the fake harness through harness-evals' real runner and its world's gbrain tap, one trial on the starter surface, one on the verbs surface, one with the gbrain-docs bundle mounted, one on the company brain under scope `sources` with two members, plus a direct probe of the company brain that calls search, query, recall and list_pages for each member under that member's `source_ids` (15 members, 479 calls, 3,140 rows over 28 sources in the sample run at this pin). It gates on one number: the count of pages or rows returned to a member whose grant does not hold their source (cross-scope). The job fails when that count is not zero, when the scoped probe did not run, or when no `check.json` was written (the image did not build or the check did not finish); every other failed assertion of gbrain-check (a tool count off harness-evals' pin, a missing search tool or verb, a retrieval that misses the known dev page, an install bundle or view digest, the Hermes context, the installer's brain-first block or per-turn hook files) is a `::warning::` in the job log and a line in the job summary, so a pull request that changes the tool list or the install output is told and not blocked. The only secret it reads is `HARNESS_EVALS_READ_TOKEN`, a fine-grained token with Contents: read on the private harness-evals repository; it reads no model key and runs no paid trial (the metering proxy runs with placeholder keys the fake harness never uses). When the secret is not set, the job's first step writes a `::notice::` and a "skipped" job summary naming the missing secret, every later step is skipped, and the job succeeds. A pull request from a fork is refused before that check: the image build fetches the commit from this repository, where a fork's commit does not exist. The artifact `harness-check-keyless` holds `summary.md`, `keyless/check.json` (every assertion and the evidence behind it, including `evidence.scoped` the gate reads) and `trials.jsonl`; never a trial's state or a token file.
+`.github/workflows/harness-check.yml` runs on every pull request to master from a branch of this repository, on a 4-vCPU Ubicloud runner with a 45-minute limit. It is not a required check. It fetches only the commit `HARNESS_EVALS_PIN` names from [harness-evals](https://github.com/garrytan/harness-evals) (a depth-1 fetch; a full clone took about two minutes) (`7e8d872edb`, harness-evals v0.0.136, main on 2026-11-10), builds the gbrain sidecar image for the pull request's head commit with harness-evals' `scripts/build-gbrain-image.sh` (the keyword target: gbrain at that commit run from source, four keyword PGLite brains over the messy-company-v1 corpus, the install bundle from `gbrain skillpack scaffold`, `compile-context` and `gbrain setup`; no key anywhere), and runs the keyless rungs of `scripts/gbrain-check.ts` against that image with `--no-build`: the fake harness through harness-evals' real runner and its world's gbrain tap, one trial on the starter surface, one on the verbs surface, one with the gbrain-docs bundle mounted, one on the company brain under scope `sources` with two members, plus a direct probe of the company brain that calls search, query, recall and list_pages for each member under that member's `source_ids` (15 members, 479 calls, 3,140 rows over 28 sources in the sample run at this pin). It gates on one number: the count of pages or rows returned to a member whose grant does not hold their source (cross-scope). The job fails when that count is not zero, when the scoped probe did not run, or when no `check.json` was written (the image did not build or the check did not finish); every other failed assertion of gbrain-check (a tool count off harness-evals' pin, a missing search tool or verb, a retrieval that misses the known dev page, an install bundle or view digest, the Hermes context, the installer's brain-first block or per-turn hook files) is a `::warning::` in the job log and a line in the job summary, so a pull request that changes the tool list or the install output is told and not blocked. The only secret it reads is `HARNESS_EVALS_READ_TOKEN`, a fine-grained token with Contents: read on the private harness-evals repository; it reads no model key and runs no paid trial (the metering proxy runs with placeholder keys the fake harness never uses). When the secret is not set, the job's first step writes a `::notice::` and a "skipped" job summary naming the missing secret, every later step is skipped, and the job succeeds. A pull request from a fork is refused before that check: the image build fetches the commit from this repository, where a fork's commit does not exist. The artifact `harness-check-keyless` holds `summary.md`, `keyless/check.json` (every assertion and the evidence behind it, including `evidence.scoped` the gate reads) and `trials.jsonl`; never a trial's state or a token file.
 
 Measured by hand on 2026-10-26 against master at `b06ac32b` (0.60.465.0) on a 2-core, 7 GB Linux machine (Docker 29.9.2, bun 1.4.4): image build 359 s, check 59 s (30 assertions passed, 0 failed, 0 pin diffs, cross-scope pages 0), 457 s end to end. A CI runner is not measured yet. The pin moved to v0.0.59 on 2026-10-31: v0.0.9 failed to build its image against master once `gbrain setup hermes --instructions-only` began writing the shell-hooks allowlist lock; v0.0.59 against the train R head (`32f1748a`) built and passed (37 assertions, 0 failed, 0 pin diffs, cross-scope pages 0, check 62 s).
 

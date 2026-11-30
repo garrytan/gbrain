@@ -60,17 +60,17 @@ export const READINESS_POLICY: ReadinessPolicy = {
   shadow_min: { kind: 'days', days: DEFAULT_SHADOW_MIN_DAYS },
   approved_by: 'D14 (docs/designs/RUST_ENGINE.md "Swap readiness")',
   overrides: [{
-    // C1 of the Dec 1 swap ask (the maintainer's dated ruling, "Do it", 2026-11-21 at 1:17 PM PST) kept the Dec 1
-    // opt-in swap with a dated 5-day override of
-    // criterion 1. A1 (below) applies it to every opt-in brain until the end of Dec 8 PST: `brain_ref` null means every
-    // brain without managed storage, and the expiry is 2026-12-09 at 12:00 AM PST.
+    // C1 of the Dec 1 swap ask (the maintainer's dated ruling, "Do it", 2026-11-21 at 1:17 PM PST) kept the opt-in
+    // swap with a dated override of criterion 1. B1 (below, 2026-11-29) sets it to 2 days until the end of Dec 13 PST,
+    // replacing A1's 5 days until the end of Dec 8 PST: `brain_ref` null means every brain without managed storage,
+    // and the expiry is 2026-12-14 at 12:00 AM PST. Neither value is a `policyHash()` input, so no epoch restarts.
     id: 'c1-dec1-swap',
     brain_ref: null,
-    shadow_min: { kind: 'days', days: 5 },
-    expires: '2026-12-09T08:00:00.000Z',
+    shadow_min: { kind: 'days', days: 2 },
+    expires: '2026-12-14T08:00:00.000Z',
     ruling: {
-      words: 'Do it', by: 'the maintainer', at: '2026-11-25 at 3:20 PM PST',
-      place: 'maintainer ruling (2026-11-25, A1)',
+      words: 'Do it', by: 'the maintainer', at: '2026-11-29 at 4:07 PM PST',
+      place: 'maintainer ruling (2026-11-29, B1)',
     },
   }],
 };

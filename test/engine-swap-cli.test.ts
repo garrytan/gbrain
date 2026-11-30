@@ -102,11 +102,11 @@ describe('engine swap --plan', () => {
     expect(r.stdout).not.toContain('VALUECANARY');
   });
 
-  test('the human plan prints the minimum in force under criterion 1: the 5-day override until the end of Dec 8 PST, then 14 days', async () => {
-    const before = await run(['--to', 'rust', '--dry-run'], { now: new Date('2026-12-09T07:59:59Z') });
+  test('the human plan prints the minimum in force under criterion 1: the 2-day override until the end of Dec 13 PST, then 14 days', async () => {
+    const before = await run(['--to', 'rust', '--dry-run'], { now: new Date('2026-12-14T07:59:59Z') });
     expect(before.stdout).toContain(' 1. [missing] shadow duration, follower lag and clean reconciles: ');
-    expect(before.stdout).toContain('\n       minimum in force: 5 days, from override c1-dec1-swap until 2026-12-09T08:00:00.000Z\n');
-    const after = await run(['--to', 'rust', '--dry-run'], { now: new Date('2026-12-09T08:00:00Z') });
+    expect(before.stdout).toContain('\n       minimum in force: 2 days, from override c1-dec1-swap until 2026-12-14T08:00:00.000Z\n');
+    const after = await run(['--to', 'rust', '--dry-run'], { now: new Date('2026-12-14T08:00:00Z') });
     expect(after.stdout).toContain('\n       minimum in force: 14 days, the default (override c1-dec1-swap does not apply: it has expired)\n');
   });
 
@@ -120,8 +120,8 @@ describe('engine swap --plan', () => {
 
   test('the plan hash moves when the minimum in force changes, even when every criterion state stays the same', async () => {
     const plan = async (now: string) => JSON.parse((await run(['--to', 'rust', '--plan', '--json'], { now: new Date(now) })).stdout);
-    const before = await plan('2026-12-09T07:59:59Z');
-    const after = await plan('2026-12-09T08:00:00Z');
+    const before = await plan('2026-12-14T07:59:59Z');
+    const after = await plan('2026-12-14T08:00:00Z');
     expect(after.criteria.map((c: { n: number; state: string }) => [c.n, c.state])).toEqual(before.criteria.map((c: { n: number; state: string }) => [c.n, c.state]));
     expect(after.plan_hash).not.toBe(before.plan_hash);
   });
@@ -222,7 +222,7 @@ describe('engine_swap_refused recovery table', () => {
 });
 
 describe('the swap report names each write type criterion 5 does not compare', () => {
-  const NAMED_LOSS = 'Named loss: only putPage, deletePage, addLink, addLinksBatch and removeLink are compared, so these other page and link writes are counted capability_missing and are not compared: pages:deletePages, pages:softDeletePage, pages:softDeletePages, pages:restorePage, pages:purgeDeletedPages, pages:updateSlug, pages:refreshPageBody, pages:refreshPageOrigin, pages:updatePageContextualRetrievalState, pages:stripStaleFrontmatterKeys, pages:markPagesExtractedBatch, pages:markPagesAttendanceBlocked, pages:setPageEmbeddingSignature, pages:setChunkerVersion, pages:writeTextProjectionSeal, pages:sealImportedPage, pages:revertToVersion, pages:setEmotionalWeightBatch, pages:invalidateWithdrawnPages, pages:createSegmentedPageShell, pages:sealSegmentedPage, pages:flipBodyGeneration, links:removeLinksByPagesAndSource, links:replaceDerivedLinks, links:replaceDerivedLinksBatch. A write that touches several tables is counted under its first table only, so the side effects of deletePages, purgeDeletedPages and updateSlug (aliases, open loops, owner-only marks, fact withdrawals) land under pages:* keys, and a type\'s line above reads only the writes whose first table it is.';
+  const NAMED_LOSS = 'Named loss: only putPage, deletePage, addLink, addLinksBatch, removeLink, refreshPageBody, setEmotionalWeightBatch, removeLinksByPagesAndSource, markPagesExtractedBatch, markPagesAttendanceBlocked and setPageEmbeddingSignature are compared, so these other page and link writes are counted capability_missing and are not compared: pages:deletePages, pages:softDeletePage, pages:softDeletePages, pages:restorePage, pages:purgeDeletedPages, pages:updateSlug, pages:refreshPageOrigin, pages:updatePageContextualRetrievalState, pages:stripStaleFrontmatterKeys, pages:setChunkerVersion, pages:writeTextProjectionSeal, pages:sealImportedPage, pages:revertToVersion, pages:invalidateWithdrawnPages, pages:createSegmentedPageShell, pages:sealSegmentedPage, pages:flipBodyGeneration, links:replaceDerivedLinks, links:replaceDerivedLinksBatch. A write that touches several tables is counted under its first table only, so the side effects of deletePages, purgeDeletedPages and updateSlug (aliases, open loops, owner-only marks, fact withdrawals) land under pages:* keys, and a type\'s line above reads only the writes whose first table it is.';
   const NOT_VERIFIED = 'named, not verified: each count on these lines is a sampled write that was not compared; none counts toward the comparable count or the write bar';
   const TABLE_LOSS = 'Named loss: raw SQL statements and typed members outside the write map are counted under the first table they write, named, not verified: timeline_entries, takes, fact_withdrawals and sources (their lines above); the side tables wanted_links, link_transitions, page_retrievals, mention_index_status, page_mention_state and memory_proposals; the process bookkeeping tables persistence_effects, persistence_requests, persistence_counters, persistence_consumers, op_checkpoints, op_checkpoint_paths, sync_notifier_leases, sync_notifier_sources, sync_wanted_markers, session_context_state and write_gate_receipts; and a typed member that only sets transaction settings or takes locks, under no_row: and its name (no_row:declarePersistence); a raw statement that writes no row is not sampled. A raw statement the parser cannot read stays raw_sql, and a typed member with no known statements is counted under unmapped: and its name.';
   const sampled = (byFamily: Record<string, unknown>) => ({
@@ -295,7 +295,7 @@ describe('the swap report names each write type criterion 5 does not compare', (
   });
 
   test('the sentence, the guide and the named loss are pinned', () => {
-    expect(WRITE_COVERAGE_NAMED).toBe('Criterion 5 covers the pilot page and link writes (putPage, deletePage, addLink, addLinksBatch, removeLink) only (#10350, #10360, #10382, #10390). These write types are not compared and get named lines in the swap report: chunks, tags, aliases, timeline entries, takes, facts, fact withdrawals, open loops, sources, owner-only marks and the decide store.');
+    expect(WRITE_COVERAGE_NAMED).toBe('Criterion 5 covers the pilot page and link writes (putPage, deletePage, addLink, addLinksBatch, removeLink, refreshPageBody, setEmotionalWeightBatch, removeLinksByPagesAndSource, markPagesExtractedBatch, markPagesAttendanceBlocked, setPageEmbeddingSignature) only (#10350, #10360, #10382, #10390). These write types are not compared and get named lines in the swap report: chunks, tags, aliases, timeline entries, takes, facts, fact withdrawals, open loops, sources, owner-only marks and the decide store.');
     const guide = readFileSync(join(import.meta.dir, '..', 'docs', 'guides', 'engine-swap.md'), 'utf8');
     expect(guide).toContain(WRITE_COVERAGE_NAMED);
     expect(guide).toContain(NAMED_LOSS);
@@ -337,7 +337,7 @@ describe('the swap report names each write type criterion 5 does not compare', (
     const fromCode = Object.keys(WRITE_MAP).filter(op => !PILOT_WRITES.has(op)).map(op => writeFamily(op)).filter(f => /^(pages|links):/.test(f));
     // A typed member outside the map whose statements write pages is named the same way (sealImportedPage).
     fromCode.push(writeFamily('sealImportedPage', sampledStatements('sealImportedPage', [])));
-    expect(fromCode.length).toBe(25);
+    expect(fromCode.length).toBe(19); // the 25 non-pilot members on master, less the six now compared
     const guide = readFileSync(join(import.meta.dir, '..', 'docs', 'guides', 'engine-swap.md'), 'utf8');
     // WRITE_COVERAGE_LOSS is the evaluated string, so the guide holds the same text with no source escape.
     // The guide mentions pages:updateSlug elsewhere (the fact withdrawals key), so read only its named-loss paragraph.
