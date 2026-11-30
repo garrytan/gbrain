@@ -52,6 +52,14 @@ describe('correct without a rule on the starter surface', () => {
     expect(live.map(f => f.fact)).toEqual(['Alice Example is VP Engineering.']);
   });
 
+  test('a batch item may pass replaces too, through the same target checks', async () => {
+    const seeded = await handleToolCall(engine, 'remember', { fact: 'Bob Example lives in Lisbon.', entity: 'people/bob-example', provenance: 'test seed', request_id: 'seed-starter-batch' }) as { id: string | number };
+    const batch = await starter('remember', { items: [{ fact: 'Bob Example lives in Porto.', entity: 'people/bob-example', provenance: 'the user\'s correction', replaces: String(seeded.id) }] });
+    expect({ isError: batch.isError, code: batch.json.code }).toEqual({ isError: false, code: undefined });
+    const live = await engine.executeRaw<{ fact: string }>('SELECT fact FROM facts WHERE entity_slug = $1 AND expired_at IS NULL ORDER BY id', ['people/bob-example']);
+    expect(live.map(f => f.fact)).toEqual(['Bob Example lives in Porto.']);
+  });
+
   test('replaces stays off the starter schema, so the starter tool list does not grow', () => {
     expect(filterOpsForSurface(operations.filter(op => op.name === 'remember'), 'starter')[0]!.params).not.toHaveProperty('replaces');
   });
