@@ -3030,7 +3030,7 @@ const PINS: Pin[] = [
   },
   {
     from: 'src/core/search/safe-chunks.ts:192 provenanceDistrusted (the stored chunker version; at f9592f7a7e)',
-    case: { method: 'readPageChunkerVersion', variant: 'default', run: e => e.readPageChunkerVersion(7) },
+    case: { method: 'readPageChunkerVersion', variant: 'default', run: e => e.readPageChunkerVersion(7, 'default') },
     texts: ['SELECT chunker_version FROM pages WHERE id = $1'],
   },
   {

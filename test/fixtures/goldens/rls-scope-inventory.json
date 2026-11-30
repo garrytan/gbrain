@@ -6569,6 +6569,19 @@
         ],
         "flagOnScopes": []
       },
+      "readImageSealProbe#default": {
+        "flagOffLanes": [
+          "pool"
+        ],
+        "flagOffOpensTransaction": false,
+        "flagOn": "scoped",
+        "flagOnLanes": [
+          "tx"
+        ],
+        "flagOnScopes": [
+          "src-a"
+        ]
+      },
       "readJobPrincipal#legacy-token": {
         "flagOffLanes": [
           "pool"
@@ -7096,6 +7109,19 @@
           "pool"
         ],
         "flagOnScopes": []
+      },
+      "readPageChunkerVersion#default": {
+        "flagOffLanes": [
+          "pool"
+        ],
+        "flagOffOpensTransaction": false,
+        "flagOn": "scoped",
+        "flagOnLanes": [
+          "tx"
+        ],
+        "flagOnScopes": [
+          "src-a"
+        ]
       },
       "readPageDateFieldsByIds#default": {
         "flagOffLanes": [
@@ -9611,7 +9637,7 @@
       }
     },
     "static": {
-      "callSites": 37,
+      "callSites": 39,
       "directMethods": {
         "_searchKeywordCJK": 1,
         "countChunklessPagesWithContent": 1,
@@ -9641,6 +9667,8 @@
         "listStaleFrontmatterKeyPages": 1,
         "listStalePagesForExtraction": 1,
         "readEmbeddingStateCounts": 1,
+        "readImageSealProbe": 1,
+        "readPageChunkerVersion": 1,
         "readPageSnapshot": 1,
         "readPageSnapshotsBatch": 1,
         "runVectorAttempt": 1,
@@ -11508,7 +11536,7 @@
         "readIgnoredPrivacyLabelPages": "none",
         "readImagePageCoverage": "none",
         "readImageSealPages": "none",
-        "readImageSealProbe": "none",
+        "readImageSealProbe": "direct",
         "readIncompleteSyncReceipt": "none",
         "readIncompleteSyncReceiptRows": "none",
         "readInlinePageRegions": "none",
@@ -11647,7 +11675,7 @@
         "readPageAccessAllowed": "none",
         "readPageAliasRows": "none",
         "readPageBodySizes": "none",
-        "readPageChunkerVersion": "none",
+        "readPageChunkerVersion": "direct",
         "readPageCompiledTruths": "none",
         "readPageDatabaseOnlyReason": "none",
         "readPageDateFieldsByIds": "none",

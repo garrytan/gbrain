@@ -703,11 +703,6 @@ export class PostgresEngine implements BrainEngine {
     // Flag off + no pre-existing transaction need: call through on the
     // shared pool exactly as master does. No tx round-trip, no pool slot
     // held for the duration of the read.
-    // Under a read deadline a read wanting its own transaction takes the deadline's, its settings inside (search-settings.ts).
-    if (deadlineAt !== undefined && !this.rlsScopeBindingEnabled) return await runDeadlineRead(this.sql, deadlineAt, tx => withSearchSettings(tx, false, deadlineReadSettings(opts, deadlineAt), () => callback(tx)), this.checkoutGauge, cancelSettleMs(), readDeadlineSignal());
-    if (!this.rlsScopeBindingEnabled && !opts?.alwaysTransaction) {
-      return await callback(this.sql);
-    }
     // Precedence matches sourceScopeOpts: federated array > scalar > '*'
     // (unscoped — relies on the recommended `ALTER ROLE ... SET
     // app.scopes = '*'` default, or on no policy being installed).
@@ -716,6 +711,14 @@ export class PostgresEngine implements BrainEngine {
       scopesValue = sourceIds.join(',');
     } else if (sourceId) {
       scopesValue = sourceId;
+    }
+    // Under a read deadline a read wanting its own transaction takes the deadline's, its settings (and the scope binding) inside (search-settings.ts):
+    // with RLS on the claim's signal and deadline hold too, next to the request's cancel readTransaction inherited; RLS off keeps the claim's signal alone.
+    const request = this.rlsScopeBindingEnabled ? requestSignal() : undefined, claim = readDeadlineSignal();
+    const signal = request && claim && request !== claim ? AbortSignal.any([request, claim]) : request ?? claim;
+    if (deadlineAt !== undefined) return await runDeadlineRead(this.sql, deadlineAt, tx => withSearchSettings(tx, false, { ...(this.rlsScopeBindingEnabled ? { 'app.scopes': scopesValue } : {}), ...deadlineReadSettings(opts, deadlineAt) }, () => callback(tx)), this.checkoutGauge, cancelSettleMs(), signal);
+    if (!this.rlsScopeBindingEnabled && !opts?.alwaysTransaction) {
+      return await callback(this.sql);
     }
     return this.readTransaction(tx => {
       // One settings statement for the scope binding, JIT off and the
@@ -727,7 +730,6 @@ export class PostgresEngine implements BrainEngine {
       const settings = {
         ...(this.rlsScopeBindingEnabled ? { 'app.scopes': scopesValue } : {}),
         ...(opts?.jitOff ? SEARCH_JIT_OFF : {}),
-        ...(deadlineAt === undefined ? {} : { statement_timeout: String(Math.max(1, Math.ceil(deadlineAt - Date.now()))) }),
         ...(typeof opts?.settings === 'function' ? opts.settings() : opts?.settings),
       };
       return withSearchSettings(tx, this._pageTransaction, settings, () => callback(tx), VECTOR_SETTING_DEFAULTS);
@@ -2750,8 +2752,10 @@ export class PostgresEngine implements BrainEngine {
   readExtractionLagCounts(q: entityReadsImpl.ExtractionLagQuery) { return entityReadsImpl.readExtractionLagCounts(this, q); }
   readEntityAnchoredPages(sourceId: string, entitySlug: string) { return entityReadsImpl.readEntityAnchoredPages(this, sourceId, entitySlug); }
   readPageTitlesById(ids: readonly number[]) { return entityReadsImpl.readPageTitlesById(this, ids); }
-  readImageSealProbe(sourceId: string, slug: string) { return this.ownRawRead(exec => entityReadsImpl.readImageSealProbe(exec, sourceId, slug)); }
-  readPageChunkerVersion(pageId: number) { return this.ownRawRead(exec => entityReadsImpl.readPageChunkerVersion(exec, pageId)); }
+  // The image import's reads. With RLS scope binding on each runs scoped to the page's source (as readPageSnapshot and getChunks do), and a chunker
+  // version the bound read cannot see fails closed; with it off each is the one unscoped raw read it was. Both are TYPED_PREPARATION_READS.
+  readImageSealProbe(sourceId: string, slug: string) { return this.rlsScopeBindingEnabled ? whenNotAborted(() => this.withScopedReadTransaction(undefined, sourceId, tx => entityReadsImpl.readImageSealProbe(scopedRead(refuseAborted(this.engineSqlOn(tx))), sourceId, slug))) : this.ownRawRead(exec => entityReadsImpl.readImageSealProbe(exec, sourceId, slug)); }
+  readPageChunkerVersion(pageId: number, sourceId: string) { return this.rlsScopeBindingEnabled ? whenNotAborted(() => this.withScopedReadTransaction(undefined, sourceId, tx => entityReadsImpl.readPageChunkerVersion(scopedRead(refuseAborted(this.engineSqlOn(tx))), pageId)).then(entityReadsImpl.verifiedChunkerVersion(pageId))) : this.ownRawRead(exec => entityReadsImpl.readPageChunkerVersion(exec, pageId)); }
   readPrefixAnchoredPages(sourceId: string, prefix: string) { return this.ownRawRead(exec => entityReadsImpl.readPrefixAnchoredPages(exec, sourceId, prefix)); }
   readPrivateOnlySlugs(slugs: readonly string[], scope?: pageVisibilityImpl.PrivateOnlySlugScope, opts?: { includeDeleted?: boolean }) { return this.ownRawRead(exec => pageVisibilityImpl.readPrivateOnlySlugs(exec, slugs, scope, opts)); }
   readTextMentionPages(sourceIds: readonly string[], slugs: readonly string[]) { return entityReadsImpl.readTextMentionPages(this, sourceIds, slugs); }

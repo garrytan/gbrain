@@ -85,11 +85,24 @@ describe('engine parity: search-caller reads that stopped a user command on Rust
     const distrusted = await write('images/distrusted-example.png', true);
     const clean = await write('images/clean-example.png', false);
     const answer = {
-      distrusted: await provenanceDistrusted(engine, distrusted), clean: await provenanceDistrusted(engine, clean),
-      missing: await provenanceDistrusted(engine, 2_000_000_000), sign: Math.sign((await engine.readPageChunkerVersion(distrusted))!.chunker_version!),
-      none: await engine.readPageChunkerVersion(2_000_000_000),
+      distrusted: await provenanceDistrusted(engine, distrusted, 'default'), clean: await provenanceDistrusted(engine, clean, 'default'),
+      missing: await provenanceDistrusted(engine, 2_000_000_000, 'default'), sign: Math.sign((await engine.readPageChunkerVersion(distrusted, 'default'))!.chunker_version!),
+      none: await engine.readPageChunkerVersion(2_000_000_000, 'default'),
     };
     expect(answer).toEqual({ distrusted: true, clean: false, missing: false, sign: -1, none: null });
+    return answer;
+  });
+
+  parityTest('the seal probe answers null for a page that is absent or not chunked by the sealing chunker', {
+    methods: ['putPage', 'readImageSealProbe'],
+    timeout: 60_000,
+  }, async (engine) => {
+    await engine.putPage('images/probe-direct', note('Probe direct'));
+    const answer = {
+      absent: await engine.readImageSealProbe('default', 'images/no-such-page'),
+      unsealed: await engine.readImageSealProbe('default', 'images/probe-direct'),
+    };
+    expect(answer).toEqual({ absent: null, unsealed: null });
     return answer;
   });
 

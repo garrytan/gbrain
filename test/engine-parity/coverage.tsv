@@ -151,7 +151,7 @@ getPage	pages	yes	320	yes	yes	yes	serves
 readPageSnapshot	pages	yes	139	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	9	no	yes	yes	serves
 lockPageKeys	pages	yes	17	no	yes	yes	serves
-putPage	pages	yes	1506	yes	yes	yes	serves
+putPage	pages	yes	1507	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	54	yes	yes	yes	serves
@@ -1255,7 +1255,7 @@ countDistinctInboundLinkers	entity_reads	yes	2	no	yes	yes	serves
 readExtractionLagCounts	entity_reads	yes	2	no	yes	yes	serves
 readEntityAnchoredPages	entity_reads	yes	2	no	yes	yes	serves
 readPageTitlesById	entity_reads	yes	2	no	yes	yes	serves
-readImageSealProbe	entity_reads	yes	1	no	yes	yes	serves
+readImageSealProbe	entity_reads	yes	2	no	yes	yes	serves
 readPageChunkerVersion	entity_reads	yes	2	no	yes	yes	serves
 readPrefixAnchoredPages	entity_reads	yes	4	no	yes	yes	serves
 readTextMentionPages	entity_reads	yes	2	no	yes	yes	serves

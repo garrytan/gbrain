@@ -249,8 +249,8 @@ export interface ReadStatementMembers {
   readPageTitlesById(ids: readonly number[]): Promise<Array<{ id: number; title: string }>>;
   /** `{ has_visual }` of the image page row at `slug` when it is sealed past the safe-chunk fence, else null (importImageFile). */
   readImageSealProbe(sourceId: string, slug: string): Promise<{ has_visual: boolean } | null>;
-  /** The stored chunker version of the page row with the id (live, deleted or segmented), or null when no row has it. */
-  readPageChunkerVersion(pageId: number): Promise<{ chunker_version: number | null } | null>;
+  /** The stored chunker version of the page row with the id (live, deleted or segmented), or null when no row has it; with Postgres RLS scope binding on, read bound to `sourceId`, and a row the bound read cannot see throws `provenance_unverified`. */
+  readPageChunkerVersion(pageId: number, sourceId: string): Promise<{ chunker_version: number | null } | null>;
   /** Up to 10 newest live pages of the source under a literal slug prefix, no question, synthesis or pinned-question page. */
   readPrefixAnchoredPages(sourceId: string, prefix: string): Promise<Array<{ id: number; slug: string }>>;
   /** The slugs whose every in-scope page row (live unless `includeDeleted`) the caller's page policy hides, in no set order. */

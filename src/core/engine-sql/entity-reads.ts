@@ -22,6 +22,11 @@ export interface TimedRawRead {
   executeRaw<R = Record<string, unknown>>(sql: string, params?: unknown[], opts?: { timeoutMs?: number }): Promise<R[]>;
 }
 
+/** An executor reduced to the raw path with no options: a scoped transaction's executor and an engine's own `executeRaw` both fit. */
+export interface PlainRawRead {
+  executeRaw<R = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<R[]>;
+}
+
 /** The newest mention pass time (ISO, UTC, whole seconds) over every source or one source; null when no pass ran. */
 export async function readMentionLastPass(exec: LegacyUnscopedRead, sourceId?: string | null): Promise<string | null> {
   const source = sourceId ?? null;
@@ -530,9 +535,23 @@ export async function readPageTitlesById(exec: TimedRawRead, ids: readonly numbe
  * `{ chunker_version }`; null when no row has the id (search/safe-chunks.ts provenanceDistrusted: a negative version
  * is a body write that removed a protected fence).
  */
-export async function readPageChunkerVersion(exec: TimedRawRead, pageId: number): Promise<{ chunker_version: number | null } | null> {
+export async function readPageChunkerVersion(exec: PlainRawRead, pageId: number): Promise<{ chunker_version: number | null } | null> {
   const [row] = await exec.executeRaw<{ chunker_version: number | null }>('SELECT chunker_version FROM pages WHERE id = $1', [pageId]);
   return row ? { chunker_version: row.chunker_version === null ? null : Number(row.chunker_version) } : null;
+}
+
+/** A page whose chunker version the source-bound read (RLS scope binding) could not see: its OCR provenance cannot be verified, so the importer fails closed. */
+export class ProvenanceUnverifiedError extends Error {
+  readonly code = 'provenance_unverified';
+  constructor(pageId: number) {
+    super(`The stored chunker version of page ${pageId} was not visible under its source binding, so its OCR provenance cannot be verified.`);
+    this.name = 'ProvenanceUnverifiedError';
+  }
+}
+
+/** The Postgres engine's source-bound read (RLS on): a page the importer observed but the bound read cannot see fails closed. */
+export function verifiedChunkerVersion(pageId: number): (row: { chunker_version: number | null } | null) => { chunker_version: number | null } {
+  return row => { if (row === null) throw new ProvenanceUnverifiedError(pageId); return row; };
 }
 
 /**
@@ -541,7 +560,7 @@ export async function readPageChunkerVersion(exec: TimedRawRead, pageId: number)
  * (import-file.ts importImageFile: an unchanged image whose index is complete is skipped). The fence test is written
  * out (`safeChunksFilter('p')`, SAFE_FENCE_CHUNKER_VERSION 4); the caller raw-SQL pins rebuild it from the builder.
  */
-export async function readImageSealProbe(exec: TimedRawRead, sourceId: string, slug: string): Promise<{ has_visual: boolean } | null> {
+export async function readImageSealProbe(exec: PlainRawRead, sourceId: string, slug: string): Promise<{ has_visual: boolean } | null> {
   const [row] = await exec.executeRaw<{ has_visual: boolean }>(
     `SELECT EXISTS (SELECT 1 FROM content_chunks c WHERE c.page_id = p.id AND c.embedding_image IS NOT NULL) AS has_visual
          FROM pages p WHERE p.source_id = $1 AND p.slug = $2 AND p.chunker_version >= 4`,

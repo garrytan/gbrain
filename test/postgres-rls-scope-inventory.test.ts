@@ -181,8 +181,10 @@ describe('EO4 RLS scope inventory (master)', () => {
     const scoping = astScoping(capture.ast);
 
     const callSites = Object.values(capture.ast).reduce((a, m) => a + m.directCallSites, 0);
-    expect(callSites).toBe(37);
-    expect(Object.values(capture.ast).filter((m) => m.directCallSites > 0).length).toBe(36);
+    // The image import adds readImageSealProbe (a page by source and slug, and its chunks) and readPageChunkerVersion, each scoped to
+    // the page's source with the flag on (a chunker-version read the binding hides fails closed): 39 call sites in 38 methods.
+    expect(callSites).toBe(39);
+    expect(Object.values(capture.ast).filter((m) => m.directCallSites > 0).length).toBe(38);
 
     const byMethod = new Map<string, RuntimeObservation[]>();
     for (const [key, obs] of Object.entries(capture.runtime)) {

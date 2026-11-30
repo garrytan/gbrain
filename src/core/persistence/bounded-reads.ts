@@ -125,7 +125,9 @@ export const TYPED_PREPARATION_READS: ReadonlySet<string> = new Set(['getSource'
   // The fence overlay, stored-body and purge-ledger reads a page preparation makes (page-prepare.ts): raw statements before they became typed members.
   'readFenceOverlayRows', 'readLiveStoredBody', 'readSourcePurgeFlags', 'listPurgedTakeRows',
   // Part A: the import's company-brain receipt, guest-source and source-list reads, each a statement master's engine bounded through `executeRaw`.
-  'hasCompanyBrainReceipt', 'readGuestSourceRow', 'listAllSources']);
+  'hasCompanyBrainReceipt', 'readGuestSourceRow', 'listAllSources',
+  // The image import's seal probe and chunker-version read (import-file.ts importImageFile, search/safe-chunks.ts provenanceDistrusted): raw statements before they became typed members.
+  'readImageSealProbe', 'readPageChunkerVersion']);
 
 /**
  * Engine members that return a store over the engine. The view binds them to itself, so the store's raw statements go
