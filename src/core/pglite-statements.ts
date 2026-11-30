@@ -55,6 +55,38 @@ export class PgliteReservationClosedError extends Error {
   }
 }
 
+/** Raised when a withReservedConnection callback settles with a transaction still open on `conn`: the next caller would run inside it, so it is rolled back. */
+export class PgliteReservationOpenTransactionError extends Error {
+  readonly code = 'pglite_reservation_open_transaction';
+  constructor() {
+    super('PGLite withReservedConnection: the callback finished with a transaction still open on `conn`; it was rolled back. '
+      + 'End every BEGIN with COMMIT or ROLLBACK before the callback returns.');
+    this.name = 'PgliteReservationOpenTransactionError';
+  }
+}
+
+type Execute = <R>(sql: string, params?: unknown[]) => Promise<R[]>;
+
+/**
+ * Runs `fn` with a `conn` that lives only while `fn` runs: a statement sent
+ * after `fn` settles is refused with PgliteReservationClosedError, and one
+ * sent before is awaited here, so none runs after the caller moves on.
+ */
+export async function untilSettled<T>(lifetime: { held: boolean }, execute: Execute, fn: (conn: ReservedConnection) => Promise<T>): Promise<T> {
+  const inflight = new Set<Promise<unknown>>();
+  const executeRaw = async <R,>(sql: string, params?: unknown[]) => {
+    if (!lifetime.held) throw new PgliteReservationClosedError();
+    const statement = execute<R>(sql, params);
+    inflight.add(statement);
+    try { return await statement; } finally { inflight.delete(statement); }
+  };
+  try { return await fn({ executeRaw }); }
+  finally {
+    lifetime.held = false;
+    while (inflight.size > 0) await Promise.allSettled([...inflight]);
+  }
+}
+
 type Reservation = { cache: PgliteStatementCache; held: boolean };
 /** Every reservation whose callback encloses this async context, outermost first; `held` ends with each callback. */
 const reservations = new AsyncLocalStorage<readonly Reservation[]>();
@@ -179,23 +211,38 @@ export class PgliteStatementCache {
    * call into the engine from `fn` (or from another engine's reservation
    * nested in it) would wait for `fn` itself, so it is refused with
    * PgliteReservedReentryError (refuseReentry, attach); `conn` used after
-   * `fn` settles is refused with PgliteReservationClosedError.
+   * `fn` settles is refused (untilSettled), and a transaction `fn` leaves open
+   * is rolled back before release (PgliteReservationOpenTransactionError).
    */
   async reserve<T>(fn: (conn: ReservedConnection) => Promise<T>): Promise<T> {
     const db = this.db as ExclusiveDatabase;
     await db._checkReady();
     const reservation: Reservation = { cache: this, held: true };
-    const executeRaw = async <R,>(sql: string, params?: unknown[]) => {
-      if (!reservation.held) throw new PgliteReservationClosedError();
-      return db._runExclusiveQuery(async () => {
-        const result = await this.reservedStatement(sql, params ?? []);
-        await db.syncToFs();
-        return result.rows as R[];
-      });
-    };
-    const enclosing = reservations.getStore() ?? [];
-    try { return await db._runExclusiveTransaction(() => reservations.run([...enclosing, reservation], () => fn({ executeRaw }))); }
-    finally { reservation.held = false; }
+    const execute = <R,>(sql: string, params?: unknown[]) => db._runExclusiveQuery(async () => {
+      const result = await this.reservedStatement(sql, params ?? []);
+      await db.syncToFs();
+      return result.rows as R[];
+    });
+    // Finished ancestors refuse nothing; dropping them keeps a recurring worker from accumulating every past reservation.
+    const enclosing = (reservations.getStore() ?? []).filter(ancestor => ancestor.held);
+    try {
+      return await db._runExclusiveTransaction(() => reservations.run([...enclosing, reservation], async () => {
+        const result = await untilSettled(reservation, execute, fn).catch(async (error: unknown) => {
+          await this.rollbackLeftOpen().catch(() => {});
+          throw error;
+        });
+        if (await this.rollbackLeftOpen()) throw new PgliteReservationOpenTransactionError();
+        return result;
+      }));
+    } finally { reservation.held = false; }
+  }
+
+  /** Under a held reservation: rolls back a transaction its callback left open; true when there was one. */
+  private async rollbackLeftOpen(): Promise<boolean> {
+    const db = this.db as ExclusiveDatabase;
+    if (!db.isInTransaction()) return false;
+    await db._runExclusiveQuery(async () => { await this.executeUnnamed('ROLLBACK', []); await db.syncToFs(); });
+    return true;
   }
 
   /** Throws PgliteReservedReentryError when called from a running reservation's callback (callers that queue before reaching the handle). */

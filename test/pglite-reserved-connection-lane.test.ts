@@ -15,12 +15,17 @@
  *    a callback that calls the engine instead of `conn` hangs or succeeds
  *    instead of getting PgliteReservedReentryError (also when another engine's
  *    reservation is nested inside it), when a `conn` used after its callback
- *    returned still runs (inside another caller's transaction), or when a
- *    checkpoint requested during a batch runs inside it, deadlocks, or loses
+ *    returned still runs (inside another caller's transaction, also inside a
+ *    page transaction), when a callback returns with a transaction still open
+ *    on `conn` (it reports success and the next caller runs inside it), when a
+ *    statement sent as the callback settles runs after the caller moved on,
+ *    when a reservation started from a finished one keeps it reachable, or when
+ *    a checkpoint requested during a batch runs inside it, deadlocks, or loses
  *    its writes.
  * 3. Existing coverage (engine-parity lifecycle, backfill-base) runs one caller
  *    at a time, so it never interleaves a second caller into an open batch.
- * 4. No production seam: plain PGLiteEngine on a file-backed brain.
+ * 4. No production seam: plain PGLiteEngine on a file-backed brain; the
+ *    retention case uses PgliteStatementCache on a stub database.
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -28,6 +33,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { PgliteCheckpointGuard } from '../src/core/pglite-engine/checkpoint-guard.ts';
+import { PgliteStatementCache } from '../src/core/pglite-statements.ts';
 
 const dataDir = mkdtempSync(join(tmpdir(), 'gbrain-pglite-reserved-lane-'));
 let engine: PGLiteEngine;
@@ -43,8 +49,9 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
-  await other.disconnect();
-  await engine.disconnect();
+  // Each cleanup runs even when setup stopped part way or an earlier cleanup failed.
+  await other?.disconnect().catch(() => {});
+  await engine?.disconnect().catch(() => {});
   rmSync(dataDir, { recursive: true, force: true });
 });
 
@@ -185,6 +192,78 @@ describe('PGLite withReservedConnection holds the single connection for the whol
     expect(await bounded(writer, 10_000)).toBe('resolved');
     expect(late).toBe('pglite_reservation_closed');
     expect(await title('lane-other')).toBe('Other Title');
+  });
+
+  test('a conn kept from a reservation inside a page transaction is refused after its callback, so it cannot roll back the transaction', async () => {
+    let escaped: { executeRaw(sql: string): Promise<unknown> } | undefined;
+    let late = '';
+    const writer = engine.transaction(async tx => {
+      await tx.executeRaw('UPDATE pages SET title = $2 WHERE slug = $1', ['lane-other', 'Tx Title']);
+      await tx.withReservedConnection(async conn => { escaped = conn; });
+      late = await bounded(escaped!.executeRaw('ROLLBACK'));
+    });
+    expect(await bounded(writer, 10_000)).toBe('resolved');
+    expect(late).toBe('pglite_reservation_closed');
+    expect(await title('lane-other')).toBe('Tx Title');
+  });
+
+  test('a callback that returns with a transaction open on conn fails loudly, and the open transaction is rolled back', async () => {
+    const outcome = await bounded(engine.withReservedConnection(async conn => {
+      await conn.executeRaw('BEGIN');
+      await conn.executeRaw('UPDATE pages SET title = $2 WHERE slug = $1', ['lane-batch', 'Open Title']);
+    }), 10_000);
+    expect(outcome).toBe('pglite_reservation_open_transaction');
+    expect(await title('lane-batch')).toBe('Old Title');
+    // The next caller runs in a transaction of its own, not inside the one the callback left.
+    await engine.executeRaw('UPDATE pages SET title = $2 WHERE slug = $1', ['lane-other', 'Other Title']);
+    await expect(engine.executeRaw('ROLLBACK')).resolves.toBeDefined();
+    expect(await title('lane-other')).toBe('Other Title');
+  });
+
+  test('a statement sent as the callback settles never runs after the caller moved on', async () => {
+    for (let hops = 0; hops < 12; hops++) {
+      let late: Promise<unknown> | undefined;
+      const outcome = await bounded(engine.withReservedConnection(async conn => {
+        let chain: Promise<unknown> = Promise.resolve();
+        for (let i = 0; i < hops; i++) chain = chain.then(() => undefined);
+        late = chain.then(() => conn.executeRaw('BEGIN READ ONLY'));
+      }), 10_000);
+      const lateOutcome = await bounded(late!);
+      // Refused once the callback settled, or run inside the reservation and rolled back with a loud error.
+      expect([
+        ['resolved', 'pglite_reservation_closed'],
+        ['pglite_reservation_open_transaction', 'resolved'],
+      ]).toContainEqual([outcome, lateOutcome]);
+      const [mode] = await engine.executeRaw<{ transaction_read_only: string }>('SHOW transaction_read_only');
+      expect({ hops, readOnly: mode?.transaction_read_only }).toEqual({ hops, readOnly: 'off' });
+    }
+  });
+
+  test('a reservation started from a timer inside a finished reservation does not keep the finished one reachable', async () => {
+    const stub = {
+      _checkReady: async () => {},
+      _runExclusiveTransaction: <T,>(fn: () => Promise<T>) => fn(),
+      _runExclusiveQuery: <T,>(fn: () => Promise<T>) => fn(),
+      syncToFs: async () => {},
+      isInTransaction: () => false,
+    };
+    const caches: WeakRef<PgliteStatementCache>[] = [];
+    // A recurring worker: each run starts the next from a timer, so the next run inherits the async context of the one before.
+    const reachable = await new Promise<number>((resolve, reject) => {
+      const step = (left: number) => {
+        if (left === 0) {
+          Bun.gc(true);
+          resolve(caches.filter(ref => ref.deref() !== undefined).length);
+          return;
+        }
+        const cache = new PgliteStatementCache(stub as never);
+        caches.push(new WeakRef(cache));
+        cache.reserve(async () => { setTimeout(() => step(left - 1), 0); }).catch(reject);
+      };
+      step(40);
+    });
+    // Measured from inside the still-running worker: only runs that have not finished may stay reachable.
+    expect(reachable).toBeLessThan(5);
   });
 
   test('a checkpoint requested while a batch holds the reservation waits for it, both finish, and the batch writes survive a reopen', async () => {
