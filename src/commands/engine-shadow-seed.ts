@@ -27,6 +27,7 @@ import {
   partialSeedStatus, PGLITE_NO_CAP_WARNING, PGLITE_WARN_ROWS, runPieceSeed, SEED_IMPORT_CALL_ROWS, SEED_PIECE_DEADLINE_MS, SEED_PIECE_MAX_BYTES,
   SeedStop, type PieceSeedRecord, type PieceTarget,
 } from '../shadow/seed-pieces.ts';
+import { SeedReadsLimitedError } from '../shadow/seed-reads.ts';
 import { readSeedIncomplete, readSeedProgress, removeSeedIncomplete, removeSeedProgress, seedIncompletePath, seedPartialView, seedProgressPath, writeSeedIncomplete } from '../shadow/seed-progress.ts';
 import { DEFAULT_SEED_BUDGET_MS, MAX_SEED_BATCH_ROWS, parseSeedBudgetMs, readSeedRecord, SEED_BUDGET_ENV, seedRecordEntryExists, seedRecordPath } from '../shadow/seed.ts';
 import { finishedSeedState } from '../shadow/status-document.ts';
@@ -129,6 +130,11 @@ interface Failure {
   effects: { confirmed: string[]; unknown: string[] };
 }
 
+/** A refusal of the primary's checks (`checkedStop`) is the command's answer, never an unknown size or an unreadable count. */
+function rethrowCheckedStop(e: unknown): void {
+  if (e instanceof SeedReadsLimitedError || (e as { code?: unknown } | null)?.code === 'brain_changed') throw e;
+}
+
 class SeedRun {
   readonly warnings: string[] = [];
   serverVersion: string | null = null;
@@ -218,6 +224,27 @@ class SeedRun {
     });
   }
 
+  /**
+   * The two refusals the checks of the primary raise with a document of their own (so `reseed --json` carries them whole):
+   * a login whose reads of a table are limited (`seed_reads_limited`, seed-reads.ts), and a run held to the schema its plan
+   * approved that no longer resolves to it (`brain_changed`, schema-bound.ts). Null for any other error.
+   */
+  checkedStop(e: unknown): number | null {
+    if (e instanceof SeedReadsLimitedError) {
+      // One line per err() call, so the last line stderr carries is the way out. No URL or credential is in the error.
+      if (this.a.json) this.deps.out(JSON.stringify(e.toJSON(), null, 2));
+      for (const line of e.message.split('\n')) this.deps.err(line);
+      return 1;
+    }
+    if ((e as { code?: unknown } | null)?.code === 'brain_changed') {
+      const message = 'the PostgreSQL schema the brain resolves to is not the one this reseed was planned for, so no row was copied';
+      if (this.a.json) this.deps.out(JSON.stringify({ code: 'brain_changed', message }, null, 2));
+      this.deps.err(`engine shadow: brain_changed: ${message}. Put the connection back as it was when the plan was made (the same database_url, and the same search_path and schema privileges for its database and role), then run the same command again.`);
+      return 1;
+    }
+    return null;
+  }
+
   /** An unexpected error: its raw text goes to a private trace file, never to a terminal or --json. */
   unexpected(e: unknown): number {
     const trace = randomBytes(6).toString('hex');
@@ -245,7 +272,7 @@ class SeedRun {
       return await this.locked();
     } catch (e) {
       // estimate, retire, restart and store-open errors land here: same typed or traced exit as the copy.
-      return e instanceof SeedStop ? this.stopFailure(e) : this.unexpected(e);
+      return e instanceof SeedStop ? this.stopFailure(e) : this.checkedStop(e) ?? this.unexpected(e);
     } finally {
       lock.release();
     }
@@ -329,6 +356,7 @@ class SeedRun {
         this.serverVersion = row?.v ?? null;
       } catch (e) { // silent-read-ok: the version only shapes the start line; the preflight reads it again and stops on a failure
         rethrowCapabilityRefusal(e);
+        rethrowCheckedStop(e);
       }
     }
     // The disk check runs before anything is opened or deleted.
@@ -415,7 +443,7 @@ class SeedRun {
       return 0;
     } catch (e) {
       if (e instanceof SeedStop) return this.stopFailure(e);
-      return this.unexpected(e);
+      return this.checkedStop(e) ?? this.unexpected(e);
     } finally {
       unsubscribe();
       if (grace) clearTimeout(grace);
@@ -469,6 +497,7 @@ class SeedRun {
       for (const r of rows) present.set(r.relname, Number(r.n));
     } catch (e) {
       rethrowCapabilityRefusal(e);
+      rethrowCheckedStop(e);
       countFailure = { cause: 'count_sqlstate', detail: sqlstateOf(e) ?? undefined };
     }
     for (const relation of tables) {
@@ -488,6 +517,7 @@ class SeedRun {
         relations.push({ relation, cappedCount: n, ...(left !== undefined ? { remainingRows: left } : {}) });
       } catch (e) {
         rethrowCapabilityRefusal(e);
+        rethrowCheckedStop(e);
         this.budgetDue(relation); // a count cut short by the budget is the budget's stop, not an unknown size
         const state = sqlstateOf(e);
         countFailure = state === '57014' ? { cause: 'count_timeout', relation } : { cause: 'count_sqlstate', relation, detail: state ?? undefined };
@@ -500,6 +530,7 @@ class SeedRun {
       dims = Number.isInteger(n) && n >= 0 ? n : null;
     } catch (e) { // silent-read-ok: unknown dimensions mark the estimate unresolved (embedding_dimensions), never a smaller size
       rethrowCapabilityRefusal(e);
+      rethrowCheckedStop(e);
       dims = null;
     }
     const estimate = estimateSeedBytes({ relations, embeddingDimensions: dims, countFailure });

@@ -138,7 +138,12 @@ function still refuses a login that reads only some of the marks. Only a primary
 
 The check runs before the first row and again after the last. Every table the login can select is locked `ACCESS SHARE` (in
 sorted order, with a bounded `lock_timeout`) before the snapshot, so a policy change on it waits for the seed instead of landing
-between the check and the reads; a table without `SELECT` is refused without a lock attempt. The refusal carries:
+between the check and the reads; a table without `SELECT` is refused without a lock attempt. The seed copies in short pieces, each its own read-only
+transaction, and every piece does the same: it finds the tables outside the transaction, locks them first, finds them again in
+its snapshot, and refuses before it reads. Each read and each count of a piece also carries the reads-complete test in its own
+statement (role membership is checked against the live catalog, so a membership revoked after a check in a statement of its own
+would hide rows from the read beside it). A refusal after earlier pieces copied rows has `outcome` `partial`; the progress file
+is kept, and once the login reads every row the same command resumes. The refusal carries:
 
 | Field | Value |
 | --- | --- |

@@ -27,7 +27,7 @@ import type { ReseedStep } from '../../src/commands/engine-shadow-reseed.ts';
 import { SeedReadsLimitedError } from '../../src/shadow/seed-reads.ts';
 import { readSeedRecord } from '../../src/shadow/seed.ts';
 import { readShadowState } from '../../src/shadow/state.ts';
-import { expectFinishedSeed, inSeedHome, runSeedCommand, steppingClock, type SeedBudgetCase } from '../helpers/shadow-seed-budget.ts';
+import { expectFinishedSeed, inSeedHome, runSeedCommand, steppingBudget, type SeedBudgetCase } from '../helpers/shadow-seed-budget.ts';
 import { fillSeedFixture } from '../helpers/shadow-seed-fixture.ts';
 
 const TARGET = detectAddonTarget();
@@ -135,7 +135,7 @@ d('gbrain engine shadow reseed on Postgres', () => {
       const plan = await runSeedCommand(c, ['reseed', '--plan']);
       const run = await runSeedCommand(c, ['reseed', '--yes', '--expect', hashOf(plan.out), '--batch-rows', '1']);
       expect(run.code, run.err).toBe(0);
-      expect(run.err).toContain('  seeding pages: 2 rows'); // --batch-rows reached the seed
+      expect(run.err).toContain('each read capped under 60 s'); // the piece seed's start line: --batch-rows reached it
       expect(retiredEntries(dir).length).toBe(1);
       expect(readSeedRecord(dir)?.seed_id).not.toBe(oldSeed);
       expect(readShadowState(dir)?.enabled ?? false).toBe(false);
@@ -148,9 +148,9 @@ d('gbrain engine shadow reseed on Postgres', () => {
       const oldSeed = await seededAndOn(c, dir);
       const plan = await runSeedCommand(c, ['reseed', '--plan']);
       const hash = hashOf(plan.out);
-      const stopped = await runSeedCommand(c, ['reseed', '--yes', '--expect', hash], { now: steppingClock() });
+      const stopped = await runSeedCommand(c, ['reseed', '--yes', '--expect', hash], steppingBudget());
       expect(stopped.code).toBe(1);
-      expect(stopped.err).toContain('ran past its 30-minute budget');
+      expect(stopped.err).toContain('reached its 30-minute budget');
       expect(stopped.err).toContain(`gbrain engine shadow reseed --yes --expect ${hash}`);
       // The old store is already under retired/; shadow mode is off; the new store is partial.
       expect(retiredEntries(dir).length).toBe(1);
