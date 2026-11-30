@@ -2,7 +2,7 @@
 
 Checked 2026-11-30. The [live recall phase 2 results](2026-11-09-live-recall-phase2.md) count an answer as correct when a GPT-6 Astra judge finds every required fact in it. Three models outside the judge's family (Gemini 4 Neon, Gemini 4 Carbon and Claude Opus 5.5) labelled 100 of those judged answers, 50 by Opus 5.5 and 50 by particle-1, blind to the judge, to each other and to which model wrote the answer. The plan, its bar and what each outcome would change were committed before any label came back: [preregistration](2026-11-30-r131-live-recall-panel-check-preregistration.md). Data: [summary.json](2026-11-30-r131-live-recall-panel-check/summary.json).
 
-- **We learned that the judge behind the live recall correctness numbers agrees with a blind three-model panel on 94 of the 96 answers the panel decided (kappa 0.958, 95% interval 0.901 to 1.016).** That is far above the 0.6 bar, for both answering models. You should take it as strong evidence that the judge grades like outside labellers, checked by a model panel, not people (model-labelled).
+- **We learned that the judge behind the live recall correctness numbers agrees with a blind three-model panel on 94 of the 96 answers the panel decided (kappa 0.958, 95% interval 0.901 to 1.016).** That is far above the 0.6 bar, for both answering models. You should take it as strong evidence that the judge grades like outside labellers, but not as a check that counts: these labels come from models, and the check below did not settle.
 - **We learned that the check still can't settle, because the panel couldn't decide 4 of the 100 answers.** No two of the three voters gave the same `correct` or `not_correct` label on those 4, so they count as `cant_tell`, which leaves 96 counted answers. The preregistered bar needs 100 counted answers, and the plan says that fewer can't settle. You should keep reading the phase 2 correctness numbers as the plan says for this outcome: checked only against labels the judge helped make, with this panel's agreement as supporting evidence, not a passed check.
 - **What this check can't show:** labels from people; answers the judge didn't score; and anything about the 4 undecided answers, which may be the hard cases. The plan's prewritten lesson for "can't settle" says the judge disagrees with the panel; that wording doesn't fit what happened, so this page states what was found instead.
 
@@ -42,6 +42,8 @@ Files in [2026-11-30-r131-live-recall-panel-check/](2026-11-30-r131-live-recall-
 
 - `summary.json`: the full run's report: the check, the agreement table, kappa per answering model, failed votes and token usage per voter.
 - `pilot-summary.json`: the pilot's report, which read no judge verdicts.
+
+Both are the reports the runner wrote on that machine, with three things removed before publishing: the paid window's spending limit, the ledger's spend totals, and the check's `disclosure` line, which the runner writes on every report and which states a passed check's wording. Nothing else changed.
 
 ## Disclosures
 

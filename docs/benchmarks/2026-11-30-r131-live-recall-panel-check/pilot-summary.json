@@ -9,8 +9,7 @@
   "attested_at": "2026-11-30T05:45:08.635Z"
  },
  "window": {
-  "unit": "GST-4259-live-recall",
-  "cap_usd": 15
+  "unit": "GST-4259-live-recall"
  },
  "keyless": false,
  "judge": "openai:gpt-6-astra",
@@ -51,9 +50,5 @@
    "prompt_tokens": 4957,
    "total_tokens": 7722
   }
- },
- "ledger": {
-  "run_committed_usd": 0.13280599999999992,
-  "ledger_committed_usd": 0.132806
  }
 }

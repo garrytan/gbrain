@@ -230,7 +230,7 @@ behaviour, such as `forget` leaving nothing behind or a sync catching up, where 
 
 1. Paired on the tasks both setups completed (98 for Opus, 97 for particle-1); one run on one brain, with tasks written
    by one agent from pages a remote agent may open. A blind model panel agreed with the GPT-6 Astra judge on 94 of the
-   96 answers it decided (kappa 0.958, model-labelled), but that [judge check](docs/benchmarks/2026-11-30-r131-live-recall-panel-check.md) can't settle: it
+   96 answers it decided (kappa 0.958), but that [judge check](docs/benchmarks/2026-11-30-r131-live-recall-panel-check.md) can't settle: it
    needed 100 decided answers and 4 of its 100 were undecided.
 2. particle-1 with gbrain's tools answers 68.0% (95% interval 58.5 to 77.5) against Opus's 86.7% (78.8 to 93.8), 18.7
    points lower, at $0.0515 of answer cost per correct answer against Opus's $0.1284.
@@ -770,8 +770,8 @@ Garry Tan runs Y Combinator.
 ### 2026-11-30: Live recall judge check can't settle
 
 The live recall rows' first note links the judge check: a blind panel of Gemini 4 Neon, Gemini 4 Carbon and Claude
-Opus 5.5 agreed with the GPT-6 Astra judge on 94 of 96 answers it decided (kappa 0.958, model-labelled), but the check
-can't settle because it needed 100 decided answers. No number in the rows changed.
+Opus 5.5 agreed with the GPT-6 Astra judge on 94 of 96 answers it decided (kappa 0.958), but the check can't settle
+because it needed 100 decided answers. No number in the rows changed.
 
 ### 2026-11-30: Memory trust judge checked by a model panel
 
