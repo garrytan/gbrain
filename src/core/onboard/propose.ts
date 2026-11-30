@@ -7,6 +7,11 @@
  *   - meeting_prep     calendar series seen at least twice in the window with no prep page (meeting pages)
  *   - bulk_senders     senders of several threads, or of promotions, social or forum mail, the user never wrote to
  *   - repeat_question  the same question the user asked in two harnesses (the conversation archive)
+ *   - repeat_task      the same opening request in three or more archived conversations
+ *   - repasted_context the same pasted block of context in two or more archived conversations
+ *
+ * The three conversation signals share one bounded read of the archive (transcriptSignals) and count conversations,
+ * not day pages.
  *
  * Nothing here calls a model or any provider. The sentences carry counts only, never page text, names or subjects.
  * Each job carries an estimate (propose-estimate.ts): units counted here times a stated minutes-per-unit assumption,
@@ -21,6 +26,10 @@ import { createHash } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
 import { BULK_CATEGORY_LABELS } from '../google/gmail-categories.ts';
 import { boundedBodyPrefixSql } from '../page-window/bounded-lead.ts';
+import { BOUNDED_PREFIX_BYTES } from '../page-window/document.ts';
+import { MESSAGE_ANCHOR_RE } from '../outside-content.ts';
+import { pasteContinuationEnd, splitPastedContent } from '../transcripts/pasted-content.ts';
+import { readSpeakerOwners } from '../identity/speaker-owner.ts';
 import { privatePagesFilterForCaller } from '../search/private-visibility.ts';
 import { estimateFor, nextWeekMinutes, readEstimateSettings, type Estimate, type EstimateSettings } from './propose-estimate.ts';
 import { quoteTitle, decideProposal, firstSessionStatus, proposalDecisions, readProposalCache, writeProposalCache, type ProposalDecision, type ProposalState, type StoppedBy } from './first-session.ts';
@@ -35,6 +44,11 @@ export const PROPOSE_MAX_JOBS = 5;
 export const PROPOSE_MAX_EXAMPLES = 3;
 const ROW_CAP = 2000;
 const CONVERSATION_CAP = 400;
+/** The most archived body text one proposal run reads, across every conversation page. */
+const TRANSCRIPT_BYTES_CAP = 8 * 1024 * 1024;
+export const REPEAT_TASK_MIN_CONVERSATIONS = 3;
+export const REPASTE_MIN_CONVERSATIONS = 2;
+export const REPASTE_MIN_CHARS = 200;
 const MEETING_SERIES_CAP = 20;
 const BULK_MIN_THREADS = 3;
 const BULK_CANDIDATE_CAP = 200;
@@ -48,6 +62,8 @@ export const SIGNAL_LABEL: Record<ProposeSignal, string> = {
   meeting_prep: 'prepare a brief before a recurring meeting',
   repeat_question: 'save an answer once so every agent can recall it',
   bulk_senders: 'unsubscribe or filter bulk email senders',
+  repeat_task: 'turn a task I keep starting the same way into a reusable skill',
+  repasted_context: 'save context I keep pasting so every agent can recall it',
 };
 
 /** The core command that does each job when no installed skill matches. */
@@ -57,16 +73,20 @@ export const CORE_COMMAND: Record<ProposeSignal, string> = {
   meeting_prep: 'gbrain query "what do I need before <meeting title>"',
   repeat_question: 'gbrain remember "<the answer>" --provenance "<where it was answered>"',
   bulk_senders: 'gbrain loops mute sender <email> --dry-run',
+  repeat_task: 'gbrain skillify scaffold <name> --description "<what the task does>" --dry-run',
+  repasted_context: 'gbrain get <a page from the brief>',
 };
 
 const plural = (n: number, one: string, many: string) => (n === 1 ? one : many);
-function sentenceFor(signal: ProposeSignal, n: number, days: number): string {
+function sentenceFor(signal: ProposeSignal, n: number, days: number, read = 0): string {
   switch (signal) {
     case 'waiting_on_you': return `${n} ${plural(n, 'person is', 'people are')} waiting on you for something you promised or a decision you owe.`;
     case 'owe_reply': return `You owe a reply on ${n} email ${plural(n, 'thread', 'threads')}.`;
     case 'meeting_prep': return `${n} recurring ${plural(n, 'meeting has', 'meetings have')} no prep page.`;
     case 'repeat_question': return `You asked ${n} ${plural(n, 'question', 'questions')} in more than one agent; saving the answer once lets every agent recall it.`;
     case 'bulk_senders': return `${n} bulk ${plural(n, 'sender', 'senders')} mailed you in the last ${days} ${plural(days, 'day', 'days')}, and you have never written to ${plural(n, 'it', 'them')}.`;
+    case 'repeat_task': return `You started ${n} ${plural(n, 'task', 'tasks')} the same way in ${REPEAT_TASK_MIN_CONVERSATIONS} or more of the ${read} conversations read; a saved skill could do ${plural(n, 'it', 'them')} for you.`;
+    case 'repasted_context': return `You pasted ${n} ${plural(n, 'block', 'blocks')} of context into more than one of the ${read} conversations read; saving ${plural(n, 'it', 'them')} once lets every agent recall ${plural(n, 'it', 'them')}.`;
   }
 }
 
@@ -110,7 +130,7 @@ export interface ProposeResult {
   empty?: { code: 'propose_nothing_found'; fix: { next: 'run'; argv: string[] } | { next: 'tell_user_to_run'; command: string; where: string } };
 }
 
-interface Found { count: number; cites: Cite[]; units: number; capped: boolean; items?: Cite[]; threads?: Set<string>; keyThreads?: Array<string | null>; citeThreads?: Array<{ cite: Cite; thread: string | null }> }
+interface Found { count: number; cites: Cite[]; units: number; capped: boolean; read?: number; items?: Cite[]; threads?: Set<string>; keyThreads?: Array<string | null>; citeThreads?: Array<{ cite: Cite; thread: string | null }> }
 type Scope = string[] | null;
 /** The page read filter: everything for the owner's local lanes, the caller's own read policy for a remote call. */
 type Vis = ((alias: string) => string) | null;
@@ -238,46 +258,183 @@ async function bulkSenders(engine: BrainEngine, scope: Scope, vis: Vis, since: D
 }
 
 const STOP = new Set(['the', 'and', 'for', 'you', 'can', 'how', 'what', 'where', 'when', 'why', 'who', 'does', 'did', 'this', 'that', 'with', 'are', 'was', 'our', 'your', 'one', 'quick', 'please', 'there', 'have', 'has', 'should', 'would', 'could', 'which', 'any', 'into', 'from', 'about', 'tell']);
-const ANCHOR = /^\*\*([^*\n]{1,80})\*\* \([^)\n]{0,40}\): (.*)$/;
 
-/** The owner's questions in one archived conversation, each as a normalized word key (order-free, stop words out). */
-export function questionKeys(body: string, ownerLabel: string | null): string[] {
-  const keys = new Set<string>();
+/** Harness bookkeeping inside a user turn (slash-command records, hook and reminder blocks): never the owner's words. */
+const INJECTED = /<(system-reminder|user-prompt-submit-hook|local-command-stdout|local-command-stderr|command-name|command-message|command-args)>[\s\S]*?<\/\1>/g;
+const SLASH_COMMAND = /^\/[a-z][\w:-]*(?:\s|$)/i;
+
+export interface OwnerMessage { text: string; pastes: string[] }
+/** Where a page's last message stopped: its anchor, and whether it stopped inside a paste the renderer split across pages. */
+export interface PasteCarry { anchor: string; inPaste: boolean }
+
+/**
+ * The owner's messages in one archived conversation page, in order, read with the archive's own message anchor
+ * (MESSAGE_ANCHOR_RE on the line as written, so a quoted or indented anchor-like line is message text). The renderer
+ * splits a long message into blocks that repeat its anchor; a block that ends inside a paste and the next block with
+ * the same anchor are one message again.
+ * Harness bookkeeping is removed, and what the owner typed (`text`) is kept apart from the closed blocks they pasted
+ * (`pastes`): a paste cut off at the end of the text is never a whole block, and text that continues a paste begun on
+ * an earlier page (`carry`) or before an orphan closing tag is paste, not the owner's words. A slash command, or a
+ * message with nothing left, is skipped.
+ */
+export function ownerMessagesWithCarry(body: string, ownerLabel: string, carry: PasteCarry | null = null): { messages: OwnerMessage[]; carry: PasteCarry | null } {
+  const blocks: Array<{ anchor: string; owner: boolean; lines: string[] }> = [];
   for (const line of body.split('\n')) {
-    const m = ANCHOR.exec(line.trim());
-    if (!m || m[1]!.trim() !== (ownerLabel ?? 'User')) continue;
-    for (const sentence of m[2]!.split(/(?<=[.!?])\s+/)) {
-      if (!sentence.endsWith('?') || sentence.length < 12 || sentence.length > 300) continue;
-      const words = [...new Set(sentence.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').split(' ').filter(w => w.length >= 3 && !STOP.has(w)))].sort();
-      if (words.length >= 3) keys.add(words.join(' '));
-    }
+    const m = MESSAGE_ANCHOR_RE.exec(line);
+    if (!m) { blocks[blocks.length - 1]?.lines.push(line); continue; }
+    const text = m[6] ?? '';
+    blocks.push({ anchor: line.slice(0, line.length - text.length).trimEnd(), owner: m[1]!.trim() === ownerLabel, lines: [text] });
   }
-  return [...keys];
+  // A block that ends inside a paste and is followed by a block with the same anchor is one message the renderer split.
+  const messages: Array<{ anchor: string; owner: boolean; raw: string; first: boolean }> = [];
+  blocks.forEach((b, i) => {
+    const raw = b.lines.join('\n').replace(/\n+$/, '').replace(INJECTED, ' ');
+    const last = messages[messages.length - 1];
+    if (last && last.anchor === b.anchor && splitPastedContent(last.raw).tail !== null) last.raw += `\n${raw}`;
+    else messages.push({ anchor: b.anchor, owner: b.owner, raw, first: i === 0 });
+  });
+  const out: OwnerMessage[] = [];
+  let inPaste = false;
+  for (const msg of messages) {
+    let raw = msg.raw;
+    const continues = msg.first && carry?.inPaste === true && carry.anchor === msg.anchor;
+    const end = pasteContinuationEnd(raw);
+    if (continues && end < 0) { inPaste = true; continue; }
+    if (end >= 0) raw = raw.slice(end);
+    const split = splitPastedContent(raw);
+    inPaste = split.tail !== null;
+    if (!msg.owner) continue;
+    const text = split.text.trim();
+    if ((text || split.blocks.length) && !SLASH_COMMAND.test(text)) out.push({ text, pastes: split.blocks });
+  }
+  const last = messages[messages.length - 1];
+  return { messages: out, carry: last ? { anchor: last.anchor, inPaste } : carry };
 }
 
-async function repeatQuestions(engine: BrainEngine, scope: Scope, vis: Vis, since: Date, days: number): Promise<Found> {
-  const rows = await engine.executeRaw<{ source_id: string; slug: string; harness: string | null; owner_label: string | null; body: string }>(
-    `SELECT p.source_id, p.slug, p.frontmatter->'transcript_archive'->>'harness' AS harness,
-            p.frontmatter->'speaker_owner'->>'label' AS owner_label, ${boundedBodyPrefixSql('p')} AS body
-       FROM pages p
-      WHERE p.type = 'conversation' AND p.deleted_at IS NULL AND ${srcSql('p', 1)} AND ${visSql(vis, 'p')}
-        AND p.frontmatter->'transcript_archive'->>'day' >= $2
-      ORDER BY p.frontmatter->'transcript_archive'->>'day' DESC, p.slug LIMIT ${CONVERSATION_CAP}`, [srcParam(scope), since.toISOString().slice(0, 10)]);
-  const asked = new Map<string, { harnesses: Set<string>; pages: Cite[] }>();
+/** The owner's messages in one page read on its own (see ownerMessagesWithCarry). */
+export function ownerMessages(body: string, ownerLabel: string): OwnerMessage[] {
+  return ownerMessagesWithCarry(body, ownerLabel).messages;
+}
+
+const wordKey = (s: string) => [...new Set(s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').split(' ').filter(w => w.length >= 3 && !STOP.has(w)))].sort();
+const sentences = (text: string) => text.replace(/\s+/g, ' ').trim().split(/(?<=[.!?])\s+/);
+
+/** The questions in one owner message, each as a normalized word key (order-free, stop words out). */
+function messageQuestionKeys(text: string): string[] {
+  const keys: string[] = [];
+  for (const sentence of sentences(text)) {
+    if (!sentence.endsWith('?') || sentence.length < 12 || sentence.length > 300) continue;
+    const words = wordKey(sentence);
+    if (words.length >= 3) keys.push(words.join(' '));
+  }
+  return keys;
+}
+
+/** The owner's questions in one archived conversation page, each as a normalized word key. */
+export function questionKeys(body: string, ownerLabel: string): string[] {
+  return [...new Set(ownerMessages(body, ownerLabel).flatMap(m => messageQuestionKeys(m.text)))];
+}
+
+/** An opening request as a normalized word key: the first sentence of the whole message, not a question (that is repeat_question's), 4 to 16 words. */
+export function taskKey(text: string): string | null {
+  const first = sentences(text)[0] ?? '';
+  if (first.endsWith('?') || first.length < 12 || first.length > 300) return null;
+  const words = wordKey(first);
+  return words.length >= 4 && words.length <= 16 ? words.join(' ') : null;
+}
+
+/** A pasted block as a key: whitespace folded and case ignored, REPASTE_MIN_CHARS or longer. */
+export function pasteKey(block: string): string | null {
+  const norm = block.replace(/\s+/g, ' ').trim();
+  return norm.length >= REPASTE_MIN_CHARS ? createHash('sha256').update(norm.toLowerCase()).digest('hex').slice(0, 16) : null;
+}
+
+export interface ConversationRow { source_id: string; slug: string; harness: string | null; conversation: string | null; day: string | null; owner_label: string | null; body: string | null }
+/** One repeated thing: the conversations it appeared in and, per conversation, the first page it was seen on. */
+export interface TranscriptHit { conversations: Map<string, Cite>; harnesses: Set<string> }
+export interface TranscriptSignals { conversations: number; repeat_question: TranscriptHit[]; repeat_task: TranscriptHit[]; repasted_context: TranscriptHit[] }
+
+/**
+ * The three conversation signals in one pass over archived day pages whose owner label the caller verified
+ * (`owner_label` null: speaker-unknown, so the page is not read). A conversation is its harness and conversation key
+ * across every source (the same history archived into two sources is one conversation; a page without a key is its
+ * own); its opening request is the first owner message with text on its earliest page read, so a conversation that
+ * began before the window opens with its first message inside it.
+ */
+export function transcriptSignals(rows: readonly ConversationRow[]): TranscriptSignals {
+  const convs = new Map<string, { harness: string; rows: ConversationRow[] }>();
   for (const r of rows) {
-    if (!r.harness) continue;
-    for (const k of questionKeys(r.body ?? '', r.owner_label)) {
-      const a = asked.get(k) ?? { harnesses: new Set<string>(), pages: [] };
-      a.harnesses.add(r.harness);
-      a.pages.push({ source_id: r.source_id, slug: r.slug });
-      asked.set(k, a);
+    if (!r.harness || !r.owner_label) continue;
+    const key = r.conversation ? `${r.harness}/${r.conversation}` : `${r.source_id}/${r.harness}/${r.slug}`;
+    const c = convs.get(key) ?? { harness: r.harness, rows: [] };
+    if (!c.rows.some(x => x.slug === r.slug && x.day === r.day)) c.rows.push(r);
+    convs.set(key, c);
+  }
+  const maps = { repeat_question: new Map<string, TranscriptHit>(), repeat_task: new Map<string, TranscriptHit>(), repasted_context: new Map<string, TranscriptHit>() };
+  const add = (m: Map<string, TranscriptHit>, k: string, conv: string, harness: string, cite: Cite) => {
+    const h = m.get(k) ?? { conversations: new Map<string, Cite>(), harnesses: new Set<string>() };
+    if (!h.conversations.has(conv)) h.conversations.set(conv, cite);
+    h.harnesses.add(harness);
+    m.set(k, h);
+  };
+  for (const [conv, c] of convs) {
+    const ordered = [...c.rows].sort((a, b) => (a.day ?? '').localeCompare(b.day ?? '') || a.slug.localeCompare(b.slug));
+    let opened = false;
+    let carry: PasteCarry | null = null;
+    for (const r of ordered) {
+      const cite = { source_id: r.source_id, slug: r.slug };
+      const read = ownerMessagesWithCarry(r.body ?? '', r.owner_label!, carry);
+      carry = read.carry;
+      for (const m of read.messages) {
+        if (!opened && m.text) {
+          opened = true;
+          const k = taskKey(m.text);
+          if (k) add(maps.repeat_task, k, conv, c.harness, cite);
+        }
+        for (const k of messageQuestionKeys(m.text)) add(maps.repeat_question, k, conv, c.harness, cite);
+        for (const b of m.pastes) { const k = pasteKey(b); if (k) add(maps.repasted_context, k, conv, c.harness, cite); }
+      }
     }
   }
-  const hits = [...asked.values()].filter(a => a.harnesses.size >= 2);
+  return {
+    conversations: convs.size,
+    repeat_question: [...maps.repeat_question.values()].filter(h => h.harnesses.size >= 2),
+    repeat_task: [...maps.repeat_task.values()].filter(h => h.conversations.size >= REPEAT_TASK_MIN_CONVERSATIONS),
+    repasted_context: [...maps.repasted_context.values()].filter(h => h.conversations.size >= REPASTE_MIN_CONVERSATIONS),
+  };
+}
+
+/**
+ * The archived conversation pages in the window, newest day first, within the row ceiling and, in SQL, the byte
+ * ceiling (rows past it never leave the database); `capped` when either cut the read or a body was clipped. Only a
+ * page whose speaker_owner marker is trusted (written by a trusted importer for the source's member) is read as the
+ * owner's; every other page is speaker-unknown and skipped.
+ */
+async function readTranscripts(engine: BrainEngine, scope: Scope, vis: Vis, since: Date): Promise<{ signals: TranscriptSignals; capped: boolean }> {
+  const rows = await engine.executeRaw<Omit<ConversationRow, 'owner_label'> & { total: number | string; clipped: boolean }>(
+    `SELECT source_id, slug, harness, conversation, day, body, total, clipped FROM (
+       SELECT q.*, sum(octet_length(q.body)) OVER (ORDER BY q.day DESC, q.slug, q.source_id ROWS UNBOUNDED PRECEDING) AS running,
+              count(*) OVER () AS total, char_length(q.body) >= ${BOUNDED_PREFIX_BYTES} AS clipped
+         FROM (SELECT p.source_id, p.slug, p.frontmatter->'transcript_archive'->>'harness' AS harness,
+                      p.frontmatter->'transcript_archive'->>'conversation_key_hash' AS conversation, p.frontmatter->'transcript_archive'->>'day' AS day,
+                      coalesce(${boundedBodyPrefixSql('p')}, '') AS body
+                 FROM pages p
+                WHERE p.type = 'conversation' AND p.deleted_at IS NULL AND ${srcSql('p', 1)} AND ${visSql(vis, 'p')}
+                  AND p.frontmatter->'transcript_archive'->>'day' >= $2
+                ORDER BY p.frontmatter->'transcript_archive'->>'day' DESC, p.slug, p.source_id LIMIT ${CONVERSATION_CAP}) q) w
+      WHERE running <= $3 ORDER BY day DESC, slug, source_id`, [srcParam(scope), since.toISOString().slice(0, 10), TRANSCRIPT_BYTES_CAP]);
+  const total = Number(rows[0]?.total ?? 0);
+  const capped = total >= CONVERSATION_CAP || rows.length < total || rows.some(r => r.clipped);
+  const owners = new Map((await readSpeakerOwners(engine, rows)).filter(o => o.status === 'trusted').map(o => [`${o.source_id}\u0000${o.slug}`, o.marker!.label]));
+  const kept = rows.map(r => ({ source_id: r.source_id, slug: r.slug, harness: r.harness, conversation: r.conversation, day: r.day, body: r.body, owner_label: owners.get(`${r.source_id}\u0000${r.slug}`) ?? null }));
+  return { signals: transcriptSignals(kept), capped };
+}
+
+function transcriptFound(hits: TranscriptHit[], read: number, capped: boolean, days: number): Found {
   const cites: Cite[] = [];
-  for (const h of hits) for (const p of h.pages) addCite(cites, p);
-  const repeats = hits.reduce((n, h) => n + h.pages.length - 1, 0);
-  return { count: hits.length, cites, units: perWeek(repeats, days), capped: rows.length >= CONVERSATION_CAP };
+  for (const h of hits) for (const c of h.conversations.values()) addCite(cites, c);
+  const repeats = hits.reduce((n, h) => n + h.conversations.size - 1, 0);
+  return { count: hits.length, cites, units: perWeek(repeats, days), capped, read };
 }
 
 /** The open-loop types behind each loop signal. */
@@ -313,15 +470,26 @@ export async function firstUnitItems(engine: BrainEngine, signal: ProposeSignal,
   return out;
 }
 
-/** One detector, by signal. `scope` null reads every source (the owner's own lanes); else the caller's sources. */
-async function detect(engine: BrainEngine, signal: ProposeSignal, scope: Scope, now: Date, days: number, vis: Vis = null): Promise<Found> {
+type Transcripts = () => Promise<{ signals: TranscriptSignals; capped: boolean }>;
+
+/**
+ * One detector, by signal. `scope` null reads every source (the owner's own lanes); else the caller's sources.
+ * The conversation signals share `transcripts`, one read of the archive per proposal run.
+ */
+async function detect(engine: BrainEngine, signal: ProposeSignal, scope: Scope, now: Date, days: number, vis: Vis, transcripts: Transcripts): Promise<Found> {
   const since = new Date(now.getTime() - days * 86_400_000);
+  const fromTranscripts = async (s: 'repeat_question' | 'repeat_task' | 'repasted_context') => {
+    const t = await transcripts();
+    return transcriptFound(t.signals[s], t.signals.conversations, t.capped, days);
+  };
   switch (signal) {
     case 'waiting_on_you': return loopSignal(engine, scope, vis, since, LOOP_TYPES.waiting_on_you!, r => r.counterparty_email ?? r.counterparty_slug ?? `loop:${r.id}`);
     case 'owe_reply': return loopSignal(engine, scope, vis, since, LOOP_TYPES.owe_reply!, r => r.thread_id ?? r.page_slug ?? `loop:${r.id}`);
     case 'meeting_prep': return meetingPrep(engine, scope, vis, now, days);
-    case 'repeat_question': return repeatQuestions(engine, scope, vis, since, days);
+    case 'repeat_question': return fromTranscripts('repeat_question');
     case 'bulk_senders': return bulkSenders(engine, scope, vis, since, days);
+    case 'repeat_task': return fromTranscripts('repeat_task');
+    case 'repasted_context': return fromTranscripts('repasted_context');
   }
 }
 
@@ -353,7 +521,9 @@ export async function proposeJobs(engine: BrainEngine, opts: { days?: number; no
   const vis: Vis = opts.forCaller ? privatePagesFilterForCaller : null;
   const active = PROPOSE_SIGNALS.filter(s => !settings.signalsOff.includes(s));
   const found = new Map<ProposeSignal, Found>();
-  await Promise.all(active.map(async s => { found.set(s, await detect(engine, s, scope, now, days, vis)); }));
+  let read: ReturnType<Transcripts> | undefined;
+  const transcripts: Transcripts = () => (read ??= readTranscripts(engine, scope, vis, new Date(now.getTime() - days * 86_400_000)));
+  await Promise.all(active.map(async s => { found.set(s, await detect(engine, s, scope, now, days, vis, transcripts)); }));
   // A thread both owed a reply and holding a promise counts once, toward the job with more minutes per unit.
   const owe = found.get('owe_reply');
   const waiting = found.get('waiting_on_you');
@@ -371,7 +541,7 @@ export async function proposeJobs(engine: BrainEngine, opts: { days?: number; no
     const named = await skillFor(signal, opts.resolver ?? {});
     resolverError ??= named.error;
     ranked.push({
-      signal, count: f.count, sentence: sentenceFor(signal, f.count, days), cites: f.cites,
+      signal, count: f.count, sentence: sentenceFor(signal, f.count, days, f.read), cites: f.cites,
       handled_by: named.skill ?? { kind: 'command', command: CORE_COMMAND[signal] }, fallback_command: CORE_COMMAND[signal],
       decision: decisions[signal]?.decision ?? null,
       estimate: estimateFor(signal, f.units, settings, f.capped),
@@ -438,12 +608,13 @@ export const PROPOSAL_CACHE_MAX_AGE_MS = 3 * 86_400_000;
  * while the suggestion is armed, off the session-start path: after a Google sync, and on `gbrain propose`, which
  * passes the jobs it already found. Only the signal and its count-only sentence are stored.
  */
-export async function refreshProposalCache(engine: BrainEngine, opts: { now?: Date; jobs?: ProposedJob[] } = {}): Promise<{ signal: ProposeSignal; sentence: string } | null | 'not_armed'> {
+export async function refreshProposalCache(engine: BrainEngine, opts: { now?: Date; result?: Pick<ProposeResult, 'jobs' | 'more'> } = {}): Promise<{ signal: ProposeSignal; sentence: string } | null | 'not_armed'> {
   const now = opts.now ?? new Date();
   if ((await firstSessionStatus(engine, { now })).state !== 'armed') return 'not_armed';
   const decisions = await proposalDecisions(engine);
-  // The same ranking as gbrain propose; undecided jobs are picked before any cap.
-  const ranked = opts.jobs ?? (await proposeJobs(engine, { now, maxJobs: PROPOSE_SIGNALS.length })).jobs;
+  // The same ranking as gbrain propose; undecided jobs are picked before any cap, so a listing cut by the display cap
+  // (jobs past it in `more`) is found again whole.
+  const ranked = opts.result && !opts.result.more.length ? opts.result.jobs : (await proposeJobs(engine, { now, maxJobs: PROPOSE_SIGNALS.length })).jobs;
   const jobs = ranked.filter(j => !decisions[j.signal]).map(j => ({ signal: j.signal, sentence: j.sentence }));
   await writeProposalCache(engine, jobs, now);
   return jobs[0] ?? null;
