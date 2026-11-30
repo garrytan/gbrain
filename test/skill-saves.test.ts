@@ -432,6 +432,22 @@ describe('skillify scaffold in a harness folder', () => {
     expect(existsSync(join(b.home, '.claude', 'skills', 'webhook-verify', 'SKILL.md'))).toBe(true);
   });
 
+  test('a dry run with no skills folder lists the files under a placeholder, says how to name one, and writes nothing', () => {
+    const b = box();
+    const r = cli(b.env, b.cwd, [...args, '--dry-run']);
+    expect(r.code).toBe(0);
+    expect(r.out).toContain('[new] <skills folder>/webhook-verify/SKILL.md');
+    expect(r.out).toContain('No folder to save a skill in (no harness detected)');
+    expect(r.out).toContain('or add --skills-dir <folder>');
+    const j = cli(b.env, b.cwd, [...args, '--dry-run', '--json']);
+    expect(j.code).toBe(0);
+    expect(JSON.parse(j.out)).toMatchObject({ ok: true, dryRun: true, skillsDir: null, scope: null, skipped: [], folder_unresolved: { code: 'skill_save_dir_unresolved' } });
+    expect(cli(b.env, b.cwd, args).code).toBe(2);
+    expect(existsSync(join(b.home, '.claude'))).toBe(false);
+    expect(existsSync(join(b.home, '.agents'))).toBe(false);
+    expect(existsSync(join(b.gh, '.gbrain', 'skill-saves'))).toBe(false);
+  });
+
   test('an explicit --skills-dir with no index file that no harness loads fails with no_resolver', () => {
     const b = box();
     const bare = join(b.root, 'bare'); mkdirSync(bare);

@@ -45,7 +45,8 @@ from one page to the next only between consecutive parts of one day; a paste spl
 the same paste read whole. A paste cut off before its closing tag never counts as a repeat, and
 nothing is saved. When the read stopped at its size limit and a conversation signal found nothing, the listing says
 so (`quiet_capped` in `--json`). `repeat_task` suggests `gbrain skillify scaffold <name> --description "<what the task does>"
---dry-run`, a preview that writes nothing. Accepting
+--dry-run`, a preview that writes nothing; outside an agent, where no skills folder is known, it lists the files under
+`<skills folder>` and says how to name one. Accepting
 `repasted_context` returns pages to read, not a command that saves the paste. A page saved from it must have readers no
 broader than those of every conversation the brief cites, up to three (`readable_by` is set per page, so the same source
 is not enough); when that cannot be shown, leave it as a draft. A conversation that began before
@@ -100,8 +101,9 @@ The field is optional. A skill that declares a job, and whose `requires` this br
 reads mail or calendar, or one of your archived conversations), does that job ahead of the word match below; when several
 qualify, the first in catalog order wins. Its job line shows beside the skill, and its `est_minutes_per_unit` as "the
 skill's own figure: about N minutes each, estimated" under gbrain's own estimate. gbrain never ranks on that figure and
-never shows `install`. gbrain reads only skills already in a built skill index (rebuild it with
-`gbrain skills index build` after adding the field), never a deprecated, ineligible or hidden skill, and never one from a
+never shows `install`. gbrain reads only skills already in a built skill index: rebuild the
+index after adding the field, for Claude Code with `gbrain skills index build --catalog claude-user --dir ~/.claude/skills
+--harness claude-code` (each harness's command is in the [skill resolver guide](skill-resolver.md#build-a-catalog-per-harness)). It never reads a deprecated, ineligible or hidden skill, and never one from a
 catalog that shows names only (a cloned repository's skills), whose author it does not trust to claim one of your jobs. An entry naming a signal this gbrain does not know is ignored with a `propose_skill_jobs_ignored` notice;
 `gbrain skills check <skill folder>` lists it, and any entry it had to leave out, as a row.
 
@@ -138,18 +140,20 @@ with `propose_list_changed` and nothing is recorded, so the stored estimate and 
 
 Accepting keeps the estimate you were shown (your rate included) and the job's pages (for `meeting_prep`, every meeting
 in the series in the next 7 days that the estimate counted, up to 100; the brief names the earliest), and repeating the accept
-changes neither; declining and accepting again starts a new record. Accept then prints a first unit of work, a preview
-that sends, writes and changes nothing:
+changes neither; declining and accepting again starts a new record. Accept then prints a first unit of work, a preview:
+only the acceptance is saved and no work has started. When the listing named an installed skill for the job, the
+brief names it too (`brief.skill` in `--json` and `propose_decide`):
 
 ```text
 $ gbrain propose accept 1 --expect owe_reply@1a2b3c4d
 owe_reply (rank 1): accepted (verified in the stored state).
 Estimate kept: about 25 min, one-time (9 threads × 3 min; estimate).
-First unit (a preview: accepting sent, wrote and changed nothing):
+First unit (a preview: only your acceptance was saved; no work has started):
   Draft a reply to each of these threads, oldest first, for the owner to review. Send nothing.
   - email/offsite-dates (source mail)
   - email/hiring-loop (source mail)
   - email/intro-acme-example (source mail)
+  Do it with: skill reply-drafter (claude-code-user)
   Command: gbrain loops list --type unanswered_inbound
 Track it: gbrain propose status
 ```
