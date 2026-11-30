@@ -32,6 +32,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, linkSync, mkdirSync, readFileSync, unlinkSync } from 'node:fs';
 import { dirname, relative, resolve, sep } from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { EVAL_ENGINES, engineModesProblem, requireEngineModes, type EngineMode } from '../eval-engine.ts';
 import { writeScrubbedJson } from '../receipt.ts';
 import { PAIRED_OPS } from './perf.ts';
 
@@ -273,6 +274,12 @@ export function buildEvalGates(inputs: EvalGatesInput[], o: { provisional: boole
   if (tags.length > 1) throw new Error(`stage receipts name more than one gbrain release tag: ${tags.join(', ')}`);
   const tag = tags[0] ?? null;
   if (!o.provisional && !tag) throw new Error(`no stage receipt ran a gbrain release tag (vX.Y.Z, no -rc; saw ${[...new Set(ids.map(x => x.ref))].join(', ')}); a release candidate or branch build is --provisional`);
+  const moded = inputs.filter(i => i.role !== 'receipt');
+  const unrecorded = moded.flatMap(i => { const p = engineModesProblem(i.json); return p ? [`${i.path} (${p})`] : []; });
+  if (unrecorded.length) throw new Error(`every stage receipt and gate-suite file must record its engines and whether Rust ran in multi-user mode; not in ${unrecorded.join(', ')}`);
+  const recorded = moded.flatMap(i => (i.json.engine_modes as EngineMode[]).map(m => ({ path: i.path, m })));
+  const rust = recorded.filter(x => x.m.engine === 'rust') as Array<{ path: string; m: Extract<EngineMode, { engine: 'rust' }> }>;
+  if (new Set(rust.map(x => x.m.multi_user)).size > 1) throw new Error(`stage receipts disagree on the Rust engine's multi-user mode: ${rust.map(x => `${x.path}=${x.m.multi_user ? 'on' : 'off'}`).join(', ')}`);
   if (!o.provisional) {
     if (!o.peelTag) throw new Error('a FINAL file checks its release tag against garrytan/gbrain; no tag check was given');
     const peeled = o.peelTag(tag!);
@@ -288,6 +295,7 @@ export function buildEvalGates(inputs: EvalGatesInput[], o: { provisional: boole
     ...(o.provisional ? {} : { gbrain_tag: tag }),
     target: TARGET,
     rust_addon_sha256: addon,
+    engine_modes: EVAL_ENGINES.flatMap(k => recorded.find(x => x.m.engine === k)?.m ?? []),
     engine_format_version: o.engineFormatVersion,
     evals_commit: o.evalsCommit,
     generated_at: o.generatedAt,
@@ -340,8 +348,8 @@ export function main(argv: string[] = process.argv.slice(2)): number {
   const evalsCommit = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: REPO_ROOT, encoding: 'utf8' }).stdout.trim();
   const file = buildEvalGates(inputs, { provisional: argv.includes('--provisional'), evalsCommit, engineFormatVersion: values('--engine-format-version')[0] ?? null, generatedAt: new Date().toISOString(), ops: PAIRED_OPS, peelTag: peelReleaseTag });
   const path = outputPath(file, out);
-  if (file.status === 'FINAL') writeFinal(path, file);
-  else writeScrubbedJson(path, file);
+  if (file.status === 'FINAL') writeFinal(path, requireEngineModes(file));
+  else writeScrubbedJson(path, requireEngineModes(file));
   process.stdout.write(`E1 ${file.gates.E1.verdict}, E2 ${file.gates.E2.verdict}, E3 ${file.gates.E3.verdict}; criterion 8 ${file.swap_readiness_criterion_8.verdict}\n`);
   return 0;
 }

@@ -54,7 +54,7 @@ import { SQL } from 'bun';
 import { embedMany as aiSdkEmbedMany } from 'ai';
 import type { BrainEngine } from 'gbrain/engine';
 import type { SearchResult } from 'gbrain/types';
-import { EvalEngineUnavailable, EVAL_ENGINES, openEvalEngine, rustAddonIdentity, type EvalEngineKind, type RustAddonIdentity } from '../eval-engine.ts';
+import { EvalEngineUnavailable, EVAL_ENGINES, engineMode, engineModes, openEvalEngine, requireEngineModes, rustAddonIdentity, rustMultiUser as rustMultiUserOn, type EngineMode, type EvalEngineKind, type RustAddonIdentity } from '../eval-engine.ts';
 import { gbrainSpecFrom, importGbrain, overlaySummary, resolveGbrainUnderTest, type GbrainUnderTest } from '../gbrain-under-test.ts';
 import { PINNED_SEARCH_CONFIG, canonicalJson, isAbsQuestion, normalizeSessions, stratifiedSample, sutPages, type Question } from '../longmemeval.ts';
 import { EmbeddingCache, makeCachingTransport } from '../longmemeval-cache.ts';
@@ -312,6 +312,8 @@ export interface QuestionRow {
   error?: string;
   /** lmeRunConfigHash of the configuration that produced this row. */
   run_config_hash?: string;
+  /** Rust rows only: whether the Rust engine ran in multi-user mode. */
+  multi_user?: boolean;
 }
 
 function sessionIdFromSlug(slug: string): string {
@@ -549,6 +551,7 @@ export interface LmeRecallReceipt extends RowsSummary {
   counted: boolean;
   preregistration_attestation: Attestation | null;
   gbrain: { version: string; overlay: Record<string, unknown> | null; rust_addon: RustAddonIdentity | null };
+  engine_modes: EngineMode[];
   dataset: {
     file: string; sha256: string; matches_published_sha256: boolean; total_questions: number; selected: number; abstention_selected: number;
     stratify: number | null; limit: number | null; seed: number; question_ids: string[];
@@ -626,7 +629,7 @@ function configureEmbedding(mods: GbrainModules, embedding: { model: string; dim
 
 /** Two rows with the same hash came from the same pipeline: gbrain build, dataset bytes, arms, search pins, embedder and engine. */
 export function lmeRunConfigHash(o: {
-  gbrain: { version: string; commit: string | null; rust_addon?: string | null }; datasetSha256: string; arms: readonly LmeArm[];
+  gbrain: { version: string; commit: string | null; rust_addon?: string | null; rust_multi_user?: true }; datasetSha256: string; arms: readonly LmeArm[];
   embedder: { mode: EmbedderMode; model: string | null; dimensions: number | null }; engine: EvalEngineKind;
   preregistration?: { path: string; commit: string };
 }): string {
@@ -709,6 +712,7 @@ export async function runLmeRecall(o: RunLmeRecallOptions): Promise<LmeRecallRec
     if (load > 2) throw new Error('load average ' + load.toFixed(2) + ' is above 2 at launch; a counted run needs the machine to itself');
   }
   const build = { version: o.gut.version, overlay: overlaySummary(o.gut), rust_addon: o.engines.includes('rust') ? rustAddonIdentity(o.gut) : null };
+  const rustMultiUser = rustMultiUserOn();
   const seed = o.seed ?? 42;
   const ds = loadDataset(o.datasetPath ?? defaultDatasetPath(), { limit: o.limit, stratify: o.stratify, seed });
   const mine = ds.questions.filter((_, i) => i % totalWorkers === workerId);
@@ -718,11 +722,12 @@ export async function runLmeRecall(o: RunLmeRecallOptions): Promise<LmeRecallRec
   const mode: EmbedderMode = needsVectors ? o.embedder ?? 'cache' : 'none';
   const embedderId = { mode, model: needsVectors ? embedding.model : null, dimensions: needsVectors ? embedding.dimensions : null };
   const hashes: Partial<Record<EvalEngineKind, string>> = Object.fromEntries(o.engines.map(engine => [engine, lmeRunConfigHash({
-    gbrain: { version: o.gut.version, commit: o.gut.overlay?.build.commit ?? null, ...(engine === 'rust' ? { rust_addon: build.rust_addon?.sha256 ?? null } : {}) }, datasetSha256: ds.sha256, arms, embedder: embedderId, engine,
+    gbrain: { version: o.gut.version, commit: o.gut.overlay?.build.commit ?? null, ...(engine === 'rust' ? { rust_addon: build.rust_addon?.sha256 ?? null, ...(rustMultiUser ? { rust_multi_user: true as const } : {}) } : {}) }, datasetSha256: ds.sha256, arms, embedder: embedderId, engine,
     preregistration: attestation ? { path: attestation.preregistration, commit: attestation.preregistration_commit } : undefined,
   })]));
   const prior = o.ndjsonPath ? readLmeRows(o.ndjsonPath) : [];
-  const stale = prior.filter(r => r.error === undefined && r.engine in hashes && r.run_config_hash !== hashes[r.engine]);
+  const sameConfig = (r: QuestionRow) => r.run_config_hash === hashes[r.engine] && (r.engine !== 'rust' || r.multi_user === rustMultiUser);
+  const stale = prior.filter(r => (r.error === undefined || stickyError(r)) && r.engine in hashes && !sameConfig(r));
   if (stale.length > 0) {
     throw new Error('NDJSON ' + o.ndjsonPath + ' already holds ' + stale.length + ' clean row(s) for ' + [...new Set(stale.map(r => r.engine))].join(', ')
       + ' from a different run configuration; resuming would mix configurations. Use a fresh --ndjson path.');
@@ -730,7 +735,7 @@ export async function runLmeRecall(o: RunLmeRecallOptions): Promise<LmeRecallRec
   const mineIds = new Set(mine.map(q => q.question_id));
   const done = new Map<string, QuestionRow>();
   for (const r of prior) {
-    if ((r.error === undefined || stickyError(r)) && r.run_config_hash === hashes[r.engine] && mineIds.has(r.question_id) && !stickyError(done.get(rowKey(r)))) done.set(rowKey(r), r);
+    if ((r.error === undefined || stickyError(r)) && sameConfig(r) && mineIds.has(r.question_id) && !stickyError(done.get(rowKey(r)))) done.set(rowKey(r), r);
   }
   if (o.ndjsonPath) {
     mkdirSync(dirname(o.ndjsonPath), { recursive: true });
@@ -784,6 +789,7 @@ export async function runLmeRecall(o: RunLmeRecallOptions): Promise<LmeRecallRec
           };
         }
         row.run_config_hash = hashes[f.kind];
+        if (f.kind === 'rust') row.multi_user = rustMultiUser;
         rows.push(row);
         if (o.ndjsonPath) appendFileSync(o.ndjsonPath, JSON.stringify(row) + '\n');
       }
@@ -808,6 +814,7 @@ export async function runLmeRecall(o: RunLmeRecallOptions): Promise<LmeRecallRec
     started_at, finished_at: new Date().toISOString(),
     counted: attestation !== null, preregistration_attestation: attestation,
     gbrain: build,
+    engine_modes: engineModes(o.engines),
     dataset: {
       file: basename(ds.path), sha256: ds.sha256, matches_published_sha256: ds.sha256 === PUBLISHED_LME_S_SHA256, total_questions: ds.totalQuestions,
       selected: ds.questions.length, abstention_selected: ds.questions.filter(q => isAbsQuestion(q.question_id)).length,
@@ -839,9 +846,10 @@ export async function runLmeRecall(o: RunLmeRecallOptions): Promise<LmeRecallRec
 export function aggregateLmeRows(paths: readonly string[]): RowsSummary & {
   ndjson: string[]; counted: boolean; preregistration_attestation: Array<Attestation & { ndjson: string }> | null;
   gbrain?: LmeRecallReceipt['gbrain']; dataset?: { sha256: string; matches_published_sha256: boolean };
-  run_config_hashes: Partial<Record<EvalEngineKind, string>>; arms: LmeArm[]; rows: QuestionRow[];
+  run_config_hashes: Partial<Record<EvalEngineKind, string>>; engine_modes: Array<EngineMode | { engine: 'rust' }>; arms: LmeArm[]; rows: QuestionRow[];
 } {
   const byKey = new Map<string, QuestionRow>();
+  const rustModeSet = new Set<boolean | undefined>();
   const attestations: Array<Attestation & { ndjson: string }> = [];
   const unattested: string[] = [];
   const builds = new Map<string, ReturnType<typeof readLmeStream>['builds'][number]>();
@@ -851,6 +859,7 @@ export function aggregateLmeRows(paths: readonly string[]): RowsSummary & {
     for (const b of stream.builds) builds.set(JSON.stringify(b.gbrain && b.dataset ? { commit: b.gbrain.overlay?.commit ?? null, dirty: b.gbrain.overlay?.checkout_dirty ?? null, addon: b.gbrain.rust_addon?.sha256 ?? null, target: b.gbrain.rust_addon?.target ?? null, dataset: b.dataset.sha256 } : null), b);
     attestations.push(...stream.attestations.map(a => ({ ndjson: path, ...a })));
     for (const r of stream.rows) {
+      if (r.engine === 'rust') rustModeSet.add(r.multi_user);
       const prev = byKey.get(rowKey(r));
       if (!prev || (!stickyError(prev) && (r.error === undefined || prev.error !== undefined || stickyError(r)))) byKey.set(rowKey(r), r);
     }
@@ -864,11 +873,13 @@ export function aggregateLmeRows(paths: readonly string[]): RowsSummary & {
   }
   if (attestations.length > 0 && unattested.length > 0) throw new Error('counted and dev shards are mixed: ' + unattested.join(', ') + ' carries no preregistration attestation.');
   const ran = EVAL_ENGINES.filter(k => k in hashes);
+  const rustModes = [...rustModeSet];
+  const engine_modes = ran.map(k => k !== 'rust' ? engineMode(k) : rustModes.length === 1 && typeof rustModes[0] === 'boolean' ? { engine: 'rust' as const, multi_user: rustModes[0] } : { engine: 'rust' as const });
   const arms = LME_ARMS.filter(a => rows.some(r => r.arms[a]));
   const counted = attestations.length > 0;
   if (counted && (builds.size !== 1 || builds.has('null'))) throw new Error('counted shards must all record one gbrain build, Rust addon and dataset (a shard started before builds were recorded needs a fresh --ndjson); saw ' + [...builds.keys()].join(', '));
   const build = counted ? [...builds.values()][0]! : undefined;
-  return { ndjson: [...paths], counted, preregistration_attestation: counted ? attestations : null, ...(build ? { gbrain: build.gbrain!, dataset: build.dataset! } : {}), run_config_hashes: hashes, arms, ...summarizeRows(rows, ran, arms), rows };
+  return { ndjson: [...paths], counted, preregistration_attestation: counted ? attestations : null, ...(build ? { gbrain: build.gbrain!, dataset: build.dataset! } : {}), run_config_hashes: hashes, engine_modes, arms, ...summarizeRows(rows, ran, arms), rows };
 }
 
 // ─── count and fill-cache ──────────────────────────────────────────
@@ -1115,7 +1126,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     if (paths.length === 0) { process.stderr.write(USAGE + '\n'); return 2; }
     const summary = aggregateLmeRows(paths);
     const out = flag(argv, '--out') ?? join(reports, 'lme-recall-aggregate-' + new Date().toISOString().replace(/[:.]/g, '-') + '.json');
-    writeScrubbedJson(out, { schema: LME_RECALL_SCHEMA, bootstrap: BOOTSTRAP, ...summary });
+    writeScrubbedJson(out, requireEngineModes({ schema: LME_RECALL_SCHEMA, bootstrap: BOOTSTRAP, ...summary }));
     process.stdout.write(JSON.stringify(headline(summary as never), null, 2) + '\n');
     process.stderr.write('[lme-recall] aggregate: ' + out + '\n');
     return 0;
@@ -1149,7 +1160,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     prereg,
   });
   const out = flag(argv, '--out') ?? join(reports, 'lme-recall-' + receipt.started_at.replace(/[:.]/g, '-') + '.json');
-  writeScrubbedJson(out, receipt);
+  writeScrubbedJson(out, requireEngineModes(receipt));
   process.stdout.write(JSON.stringify(headline(receipt as never), null, 2) + '\n');
   process.stderr.write('[lme-recall] receipt: ' + out + '\n');
   return 0;

@@ -39,7 +39,7 @@ import { dirname, join, relative, resolve } from 'node:path';
 import { SQL } from 'bun';
 import {
   EVAL_ENGINES, EvalEngineUnavailable, RUST_ENGINE_DIR, cliEngineConfig, evalEngineKind, evalEngineRequested, openEvalEngine,
-  rustAddonEnv, rustAddonIdentity, rustEngineInBuild, type EvalEngineKind, type RustAddonIdentity,
+  engineModes, requireEngineModes, rustAddonIdentity, rustEngineEnv, rustEngineInBuild, type EngineMode, type EvalEngineKind, type RustAddonIdentity,
 } from '../eval-engine.ts';
 import { gbrainSpecFrom, overlaySummary, productIdentityFor, resolveGbrainUnderTest, type GbrainUnderTest } from '../gbrain-under-test.ts';
 import { strippedKeysIn } from '../hermetic-env.ts';
@@ -482,7 +482,7 @@ export function compareCaptures(engines: EngineCapture[]): Comparison {
 export function childEnv(home: string, userHome: string): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {
     PATH: process.env.PATH, HOME: userHome, GBRAIN_HOME: home, GBRAIN_SKIP_STARTUP_HOOKS: '1', TZ: 'UTC', LANG: 'C.UTF-8', NO_COLOR: '1',
-    ...rustAddonEnv(),
+    ...rustEngineEnv(),
   };
   const keys = strippedKeysIn(env);
   if (keys.length) throw new Error(`child environment carries provider keys: ${keys.join(', ')}`);
@@ -821,6 +821,7 @@ export interface SurfaceParityReceipt {
   runner: typeof SURFACE_PARITY_RUNNER;
   generated_at: string;
   gbrain: { version: string; product: ReturnType<typeof productIdentityFor>; overlay: Record<string, unknown> | null; rust_engine_in_build: boolean; rust_addon: RustAddonIdentity | null };
+  engine_modes: EngineMode[];
   input_fingerprint: ReturnType<typeof inputFingerprint>;
   keyless: { config: { embedding_disabled: true }; import_flags: string[]; child_env: string[]; mcp_session_env: typeof MCP_SESSION_ENV; mcp_session_env_why: string; provider_calls: 0 };
   engines: Record<string, { status: EngineCapture['status']; reason?: string; refusal_reason?: string; setup: EngineCapture['setup']; settles: EngineCapture['settles']; postgres_version?: string; captures: number }>;
@@ -931,6 +932,7 @@ export function buildReceipt(gut: GbrainUnderTest, captures: EngineCapture[], co
     runner: SURFACE_PARITY_RUNNER,
     generated_at: new Date().toISOString(),
     gbrain: { version: gut.version, product: productIdentityFor(gut), overlay: overlaySummary(gut), rust_engine_in_build: rustEngineInBuild(gut), rust_addon: captures.some(c => c.kind === 'rust') ? rustAddonIdentity(gut) : null },
+    engine_modes: engineModes(captures.map(c => c.kind)),
     input_fingerprint: inputFingerprint(corpus, script),
     keyless: {
       config: { embedding_disabled: true }, import_flags: ['--no-embed'],
@@ -999,7 +1001,7 @@ async function main(argv: string[]): Promise<number> {
     const capturesDir = flag(argv, '--captures');
     const receipt = await runSurfaceParity({ gut, engines, postgresUrl, keepWork: argv.includes('--keep-work'), workDir: flag(argv, '--work-dir'), capturesDir: capturesDir && resolve(capturesDir), environment });
     const file = join(outDir, `surface-parity-${receipt.generated_at.replace(/[:.]/g, '-')}.json`);
-    writeScrubbedJson(file, { ...receipt, ...run });
+    writeScrubbedJson(file, requireEngineModes({ ...receipt, ...run }));
     for (const l of summaryLines(receipt)) console.log(l);
     console.log(`receipt: ${relative(process.cwd(), file)}`);
     return receipt.summary.verdict === 'byte_exact' ? 0 : receipt.summary.verdict === 'differs' ? 1 : 2;

@@ -19,6 +19,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { SQL } from 'bun';
+import { CString, dlopen, FFIType } from 'bun:ffi';
 import type { BrainEngine } from 'gbrain/engine';
 import type { EngineConfig } from 'gbrain/types';
 import { gbrainSpecFrom, importGbrain, overlaySummary, resolveGbrainUnderTest, type GbrainUnderTest } from './gbrain-under-test.ts';
@@ -64,6 +65,81 @@ export const RUST_ENGINE_DIR = 'src/core/rust-engine';
 export function rustAddonEnv(env: Record<string, string | undefined> = process.env): { GBRAIN_RUST_ENGINE_ADDON?: string } {
   const path = env.GBRAIN_RUST_ENGINE_ADDON?.trim();
   return path ? { GBRAIN_RUST_ENGINE_ADDON: resolve(path) } : {};
+}
+
+/**
+ * The switch for the Rust engine's multi-user mode. gbrain's addon opens a store with concurrent writes (many write
+ * transactions at once, the optimistic commit pipeline) only when this is exactly "1", and single-writer otherwise
+ * (gbrain rust/crates/gbrain-napi/src/store_binding.rs).
+ */
+export const RUST_MULTI_USER_ENV = 'GBRAIN_RUST_CONCURRENT_WRITES';
+
+export function rustMultiUser(env: Record<string, string | undefined> = process.env): boolean {
+  return env[RUST_MULTI_USER_ENV] === '1';
+}
+
+const libc = () => dlopen(process.platform === 'darwin' ? 'libSystem.B.dylib' : 'libc.so.6', {
+  getenv: { args: [FFIType.cstring], returns: FFIType.ptr },
+  setenv: { args: [FFIType.cstring, FFIType.cstring, FFIType.i32], returns: FFIType.i32 },
+}).symbols;
+const cstr = (s: string) => Buffer.from(`${s}\0`);
+
+/** The multi-user switch as this process's native environment holds it: what gbrain's addon reads. Bun's .env values never reach it. */
+export function nativeRustMultiUser(): boolean {
+  const p = libc().getenv(cstr(RUST_MULTI_USER_ENV));
+  return p !== null && new CString(p).toString() === '1';
+}
+
+/** Writes the switch the result records into the native environment, so an in-process Rust open runs in that mode. */
+export function syncNativeRustMultiUser(env: Record<string, string | undefined> = process.env): void {
+  libc().setenv(cstr(RUST_MULTI_USER_ENV), cstr(rustMultiUser(env) ? '1' : '0'), 1);
+  if (nativeRustMultiUser() !== rustMultiUser(env)) throw new Error(`could not set ${RUST_MULTI_USER_ENV} in the native environment, so the Rust engine's mode would not match the recorded one`);
+}
+
+/** The multi-user switch spelled out for a child, "0" when off, so a .env file the child's Bun loads cannot turn it on behind the recorded mode. */
+export function rustMultiUserEnv(env: Record<string, string | undefined> = process.env): { GBRAIN_RUST_CONCURRENT_WRITES: '1' | '0' } {
+  return { [RUST_MULTI_USER_ENV]: rustMultiUser(env) ? '1' : '0' };
+}
+
+/** What a gbrain child built from nothing needs to open the same Rust engine as this process: the addon and the multi-user switch. */
+export function rustEngineEnv(env: Record<string, string | undefined> = process.env): { GBRAIN_RUST_ENGINE_ADDON?: string; GBRAIN_RUST_CONCURRENT_WRITES: '1' | '0' } {
+  return { ...rustAddonEnv(env), ...rustMultiUserEnv(env) };
+}
+
+/** One engine a result ran, and for Rust whether multi-user mode was on. Every engine-bench result JSON lists these as engine_modes. */
+export type EngineMode = { engine: 'pglite' | 'postgres' } | { engine: 'rust'; multi_user: boolean };
+
+export function engineMode(kind: EvalEngineKind, env: Record<string, string | undefined> = process.env): EngineMode {
+  return kind === 'rust' ? { engine: 'rust', multi_user: rustMultiUser(env) } : { engine: kind };
+}
+
+export function engineModes(kinds: readonly EvalEngineKind[], env: Record<string, string | undefined> = process.env): EngineMode[] {
+  return [...new Set(kinds)].map(k => engineMode(k, env));
+}
+
+/** Why a result's engine_modes is missing or malformed, or null when it lists each engine once and says, for Rust, whether multi-user mode was on. */
+export function engineModesProblem(result: unknown): string | null {
+  const modes = (result as { engine_modes?: unknown } | null)?.engine_modes;
+  if (!Array.isArray(modes)) return 'engine_modes is missing';
+  const seen = new Set<string>();
+  for (const m of modes) {
+    const engine = (m as { engine?: unknown } | null)?.engine;
+    if (typeof engine !== 'string' || !(EVAL_ENGINES as readonly string[]).includes(engine)) return `engine_modes names an unknown engine: ${JSON.stringify(m)}`;
+    if (seen.has(engine)) return `engine_modes lists ${engine} twice`;
+    seen.add(engine);
+    const keys = Object.keys(m as object).sort().join(',');
+    if (engine === 'rust' ? keys !== 'engine,multi_user' || typeof (m as { multi_user?: unknown }).multi_user !== 'boolean' : keys !== 'engine') {
+      return engine === 'rust' ? `engine_modes must say whether Rust ran in multi-user mode: ${JSON.stringify(m)}` : `engine_modes gives ${engine} a field only Rust has: ${JSON.stringify(m)}`;
+    }
+  }
+  return null;
+}
+
+/** The result unchanged, or a throw when its engine_modes is missing or malformed, so no engine-bench result is written without one. */
+export function requireEngineModes<T>(result: T): T {
+  const problem = engineModesProblem(result);
+  if (problem) throw new Error(`refusing to write an engine-bench result: ${problem}`);
+  return result;
 }
 
 /** The Rust addon a run loaded: its file digest (engine_build hashes the Rust sources, not the file) and its exports. */
@@ -165,6 +241,7 @@ export async function openEvalEngine(o: OpenEvalEngineOptions): Promise<EvalEngi
     throw new EvalEngineUnavailable(kind, 'rust_engine_not_in_build', `gbrain ${o.gut.version} has no Rust engine (${RUST_ENGINE_DIR} is missing), so the rust arm cannot run. Point --gbrain at a build that carries it.`);
   }
   const config = engineConfigFor(o, kind);
+  if (kind === 'rust') syncNativeRustMultiUser();
   const { constructEngine } = await importGbrain<{ constructEngine: (c: EngineConfig) => Promise<BrainEngine> }>(o.gut, 'src/core/engine-construct.ts');
   let engine: BrainEngine;
   try {
@@ -299,7 +376,7 @@ export function initRustBrain(gut: Pick<GbrainUnderTest, 'root' | 'version'>, da
     const embed = embedding ? { embedding_model: embedding.model, embedding_dimensions: embedding.dimensions } : { embedding_disabled: true };
     const config = { ...cliEngineConfig('rust', { databasePath }), ...embed, schema_pack: 'gbrain-base-v2' };
     writeFileSync(join(home, '.gbrain', 'config.json'), `${JSON.stringify(config, null, 2)}\n`);
-    const env = { PATH: process.env.PATH, HOME: home, GBRAIN_HOME: home, GBRAIN_SKIP_STARTUP_HOOKS: '1', TZ: 'UTC', NO_COLOR: '1', ...rustAddonEnv() };
+    const env = { PATH: process.env.PATH, HOME: home, GBRAIN_HOME: home, GBRAIN_SKIP_STARTUP_HOOKS: '1', TZ: 'UTC', NO_COLOR: '1', ...rustEngineEnv() };
     const r = spawnSync(process.execPath, [join(gut.root, 'src/cli.ts'), 'init', '--migrate-only', '--non-interactive'], { env, cwd: home, encoding: 'utf8', timeout: 300_000 });
     if (r.status === 0) return;
     const out = `${r.stderr ?? ''}\n${r.stdout ?? ''}`.trim();

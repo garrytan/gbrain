@@ -137,7 +137,7 @@ describe('rustStageVerdict', () => {
 describe('runnerEnv', () => {
   test('drops provider keys and sets the engine and the shared Postgres URL', () => {
     const env = runnerEnv('rust', 'postgres://u@h:1/postgres', { PATH: '/bin', ZZ_FAKE_API_KEY: 'not-a-key', GBRAIN_EVAL_ENGINE: 'pglite' });
-    expect(env).toEqual({ PATH: '/bin', GBRAIN_EVAL_ENGINE: 'rust', LIFECYCLE_PG_URL: 'postgres://u@h:1/postgres', N14_PG_ADMIN_URL: 'postgres://u@h:1/postgres' });
+    expect(env).toEqual({ PATH: '/bin', GBRAIN_EVAL_ENGINE: 'rust', GBRAIN_RUST_CONCURRENT_WRITES: '0', LIFECYCLE_PG_URL: 'postgres://u@h:1/postgres', N14_PG_ADMIN_URL: 'postgres://u@h:1/postgres' });
   });
 });
 
@@ -185,6 +185,19 @@ process.exit(plan.exit);
     });
     expect(receipt.checks[0]!.engines.pglite!.status).toBe('error');
     expect(receipt.summary.errored).toEqual(['fake:pglite']);
+  });
+
+  test('the stage receipt records each engine and whether Rust ran in multi-user mode', async () => {
+    const saved = process.env.GBRAIN_RUST_CONCURRENT_WRITES;
+    process.env.GBRAIN_RUST_CONCURRENT_WRITES = '1';
+    try {
+      const ok = pass({ leaks: 0, sealed: 0 });
+      const { receipt, file } = await stage({ pglite: ok, postgres: ok, rust: ok }, ['pglite', 'postgres', 'rust']);
+      expect(receipt.engine_modes).toEqual([{ engine: 'pglite' }, { engine: 'postgres' }, { engine: 'rust', multi_user: true }]);
+      expect(JSON.parse(readFileSync(file!, 'utf8')).engine_modes).toEqual(receipt.engine_modes);
+    } finally {
+      if (saved === undefined) delete process.env.GBRAIN_RUST_CONCURRENT_WRITES; else process.env.GBRAIN_RUST_CONCURRENT_WRITES = saved;
+    }
   });
 
   test('rust refusal, not_applicable carry-through and the stage receipt', async () => {
