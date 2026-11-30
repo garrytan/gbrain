@@ -7,7 +7,7 @@
 import { isAbsolute, resolve as resolvePath, sep } from 'node:path';
 import { exitCliError, usageError } from '../cli/cli-error.ts';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
-import { opError } from '../core/ops/contract.ts';
+import { OperationError, opError } from '../core/ops/contract.ts';
 import type { RegistryCode } from '../core/error-registry.ts';
 import { checkSkill, writeCheckReceipt, SkillCheckError, type CheckHarness, type CheckTarget } from '../core/skills/check.ts';
 import { activateDraft, createDraft, draftsRoot, resolveDraft } from '../core/skills/drafts.ts';
@@ -34,6 +34,7 @@ const HELP = 'Usage: gbrain skills <check|draft|activate> [options]\n\n' +
 
 function fail(e: unknown, json: boolean): never {
   if (e instanceof SkillCheckError) exitCliError(opError(e.code as RegistryCode, e.message, e.fix ?? 'See gbrain skills --help.', { docs: 'docs/guides/skill-development.md#' + e.code }), CMD, { json });
+  if (e instanceof OperationError) exitCliError(e, CMD, { json });
   throw e;
 }
 

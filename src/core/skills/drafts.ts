@@ -14,6 +14,7 @@
 import { randomBytes } from 'node:crypto';
 import { accessSync, chmodSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, resolve as resolvePath, sep } from 'node:path';
+import { assertManagedFilesystemWrite } from '../persistence/filesystem-guard.ts';
 import { resolverHome } from './resolver/paths.ts';
 import { checkSkillBytes, inventoryHash, skillInventory, SkillCheckError, EXAMPLES_FILE, type CheckHarness, type CheckResult } from './check.ts';
 
@@ -68,8 +69,10 @@ function assertWritableSkillsDir(skillsDir: string): string {
   if (!isAbsolute(skillsDir)) throw new TypeError('skillsDir must be an absolute path: ' + skillsDir);
   const managed = (p: string) => MANAGED_SEGMENTS.some(s => (p + sep).toLowerCase().includes(s));
   if (managed(resolvePath(skillsDir)) || managed(nearestRealAncestor(skillsDir))) throw new SkillCheckError('skill_managed_readonly', resolvePath(skillsDir) + ' is managed by a plugin, marketplace or package; gbrain never writes there.', 'Save into your own skills folder instead (--skills-dir).');
+  assertManagedFilesystemWrite(resolvePath(skillsDir));
   mkdirSync(skillsDir, { recursive: true });
   const real = realpathSync(skillsDir);
+  assertManagedFilesystemWrite(real);
   if (managed(real)) throw new SkillCheckError('skill_managed_readonly', real + ' is managed by a plugin, marketplace or package; gbrain never writes there.', 'Save into your own skills folder instead (--skills-dir).');
   try { accessSync(real, constants.W_OK); } catch { throw new SkillCheckError('skill_managed_readonly', real + ' is not writable by you.', 'Save into a skills folder you own (--skills-dir).'); }
   return real;

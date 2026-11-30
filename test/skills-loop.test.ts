@@ -322,6 +322,20 @@ describe('activate', () => {
     expect(readFileSync(join(root, 'elsewhere.md'), 'utf8')).toContain('v1');
   });
 
+  test('refuses a skills folder inside a managed brain checkout without the writer lock, creating nothing there', async () => {
+    const { root, env } = sandbox();
+    const checkout = join(root, 'brain');
+    mkdirSync(checkout, { recursive: true });
+    writeFileSync(join(checkout, '.gbrain-managed'), '{}');
+    const draft = skill(join(root, 'drafts'), 'm-skill', 'Does m', ['do m'], 'ok', ['a', 'b', 'c']);
+    await expect(activateDraft(draft, { skillsDir: join(checkout, 'skills'), env })).rejects.toMatchObject({ code: 'writer_coordinator_required' });
+    expect(existsSync(join(checkout, 'skills'))).toBe(false);
+    const r = cli(env, ['skills', 'activate', draft, '--skills-dir', join(checkout, 'skills'), '--json']);
+    expect(r.code).not.toBe(0);
+    expect(r.out + r.err).toContain('writer_coordinator_required');
+    expect(existsSync(join(checkout, 'skills'))).toBe(false);
+  });
+
   test('the CLI refuses activate without an absolute folder (usage error, exit 2)', () => {
     const { root, env } = sandbox();
     skill(join(root, 'drafts'), 'z-skill', 'Does z', ['do z']);
