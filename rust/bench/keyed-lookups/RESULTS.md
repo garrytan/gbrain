@@ -66,12 +66,12 @@ A format-9 brain of 10,000 pages (14,500 chunks, 33,250 links) made by the 3e149
 on its first writable open in 285 ms; the next open takes 3 ms. The 3e149c4d29ec addon then refuses the brain:
 "store format 12, newer than the formats this build opens".
 
-## Known loss: long repeated-prefix title queries
+## Long repeated-prefix title queries
 
-The substring title lookup (`listPagesTitledIn`, `keyed_index::pages_titled_within`) reads one key range for each
-starting character of the query. When the query repeats one character many times, those ranges overlap, so the same
-title entries are read again for each character. On 10,000 pages all titled `aaa`, a 512-character query
-of `a` took about 454 ms, and a 513-character query, which takes the full-scan path instead, took about 20 ms (one
-measurement, from the /ship review of PR 10354). Both returned the same rows. Ordinary titles are not affected. The
-keyed-lookups lane owns the follow-up: skip ranges already read, or cap the total work per query.
-
+The substring title lookup (`listPagesTitledIn`, `keyed_index::pages_titled_within`) has one key range for each
+starting character of the query. When the query repeats one character many times, those ranges overlap. They used to
+be read one by one, so the same title entries were read again for each character. The lookup now merges the ranges
+and reads each entry once. On 10,000 pages all titled `aaa`, a 512-character query of `a` took 508 ms before and
+26 ms after; a 513-character query, which takes the full-scan path, took 18 ms. All three returned the same 50 rows.
+These are medians of 7 calls in a release-build store test on one machine, not a bench run. Ordinary titles are not
+affected.
