@@ -33,6 +33,8 @@ import {
 } from '../shadow/seed.ts';
 import { SeedReadsLimitedError } from '../shadow/seed-reads.ts';
 import type { SchemaIdentity } from '../shadow/reseed-state.ts';
+import { outsideQuery } from '../shadow/read-pool.ts';
+import { hasSchemaIdentity, readSchemaIdentity } from '../shadow/schema-bound.ts';
 import { seedStatus, shadowStatusDocument } from '../shadow/status-document.ts';
 import { installWriterHooks, primaryTakesWriterHooks, removeWriterHooks } from '../shadow/writer-hooks.ts';
 import { buildProvisionalReport, renderProvisionalMarkdown, writeProvisionalReport } from '../shadow/report.ts';
@@ -616,9 +618,9 @@ function bindPrimary(brain: ResolvedBrain, deps: EngineShadowDeps): { deps: Engi
       openPrimary: async () => {
         if (!same((deps.config ?? (() => loadConfig()))())) throw brainChanged();
         const engine = await open();
-        if (brain.engine !== 'postgres') return engine;
+        if (!hasSchemaIdentity(brain.engine)) return engine;
         try {
-          const read = await readSchemaIdentity(engine);
+          const read = await readSchemaIdentity(outsideQuery(engine));
           schema ??= read;
           if (schema.schema !== read.schema || schema.search_path !== read.search_path) throw brainChanged('the PostgreSQL schema the brain resolves to changed after the reseed began; this run opens only the schema its plan was made for');
         } catch (e) {
@@ -629,13 +631,6 @@ function bindPrimary(brain: ResolvedBrain, deps: EngineShadowDeps): { deps: Engi
       },
     },
   };
-}
-
-/** The schema a Postgres connection resolves to (read-only; a role or database `search_path` setting shows up here, not in the URL). */
-async function readSchemaIdentity(engine: BrainEngine): Promise<SchemaIdentity> {
-  const [row] = await engine.executeRaw<{ schema: string | null; search_path: string | null }>(`SELECT current_schema()::text AS schema, current_setting('search_path') AS search_path`);
-  if (!row) throw Object.assign(new Error('the brain did not report its PostgreSQL schema'), { code: 'schema_unreadable' });
-  return { schema: row.schema ?? '', search_path: row.search_path ?? '' };
 }
 
 const brainChanged = (message = 'the configured brain changed after the reseed began; this run opens only the brain its plan was made for'): Error => Object.assign(new Error(message), { code: 'brain_changed' });
@@ -674,7 +669,7 @@ function reseedSteps(
       },
       openBrain,
       async schema() {
-        if (brain.engine !== 'postgres') return { ok: true as const, schema: null };
+        if (!hasSchemaIdentity(brain.engine)) return { ok: true as const, schema: null };
         const code = await openBrain();
         return code === null ? { ok: true as const, schema: pinnedSchema() } : { ok: false as const, code };
       },
