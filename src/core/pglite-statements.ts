@@ -141,7 +141,7 @@ function recheckBrokenUnderMutex(db: GuardedDatabase): void {
 function skipTrivia(sql: string, from: number): number {
   let i = from;
   for (;;) {
-    while (i < sql.length && (/\s/.test(sql[i]) || sql[i] === ';')) i++;
+    while (i < sql.length && /[ \t\n\r\f\v;]/.test(sql[i])) i++;
     if (sql.startsWith('--', i)) {
       // PostgreSQL ends a line comment at either newline character.
       const end = sql.slice(i).search(/[\n\r]/);
@@ -155,11 +155,15 @@ function skipTrivia(sql: string, from: number): number {
   }
 }
 
-/** The whole word (a PostgreSQL identifier or keyword) at `from` after any trivia, upper-cased, and the index after it. */
+/**
+ * The whole word (a PostgreSQL identifier or keyword) at `from` after any trivia, upper-cased, and the index after it.
+ * PostgreSQL's lexer continues a name with any non-ASCII character, so `transaction` followed by an accent is a name,
+ * and it matches keywords after folding ASCII letters only, so `tranſaction` (a long s) is not TRANSACTION.
+ */
 function keywordAt(sql: string, from: number): [string, number] {
   const start = skipTrivia(sql, from);
-  const word = /^[\p{L}_][\p{L}\p{N}_$]*/u.exec(sql.slice(start))?.[0] ?? '';
-  return [word.toUpperCase(), start + word.length];
+  const word = /^[A-Za-z_\u0080-\u{10FFFF}][A-Za-z0-9_$\u0080-\u{10FFFF}]*/u.exec(sql.slice(start))?.[0] ?? '';
+  return [word.replace(/[a-z]+/g, (letters) => letters.toUpperCase()), start + word.length];
 }
 
 const TRANSACTION_CONTROL_KEYWORDS = new Set(['BEGIN', 'START', 'COMMIT', 'END', 'ROLLBACK', 'ABORT', 'SAVEPOINT', 'RELEASE']);

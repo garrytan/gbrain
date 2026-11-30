@@ -337,16 +337,20 @@ describe('PGLite withReservedConnection holds the single connection for the whol
     await engine.executeRaw('CREATE TABLE IF NOT EXISTS lane_caller_tx (id int)');
     await engine.executeRaw('DELETE FROM lane_caller_tx');
     const refused: string[] = [];
-    let prepared: unknown;
+    const prepared: unknown[] = [];
     await engine.executeRaw('BEGIN');
     try {
       await engine.executeRaw('INSERT INTO lane_caller_tx VALUES (1)');
       await engine.withReservedConnection(async conn => {
         await conn.executeRaw('INSERT INTO lane_caller_tx VALUES (2)');
-        // A word that only starts with a transaction keyword is not transaction control.
-        await conn.executeRaw('PREPARE transaction1 AS SELECT 1 AS n');
-        prepared = await conn.executeRaw('EXECUTE transaction1');
-        await conn.executeRaw('DEALLOCATE transaction1');
+        // A name that only starts with a transaction keyword is not transaction control. PostgreSQL
+        // continues a name with any non-ASCII character, such as a combining accent or a currency sign,
+        // and matches keywords after folding ASCII letters only (a long s is not an s).
+        for (const name of ['transaction1', 'transaction\u0301', 'transaction\u20ac', 'tran\u017faction']) {
+          await conn.executeRaw(`PREPARE ${name} AS SELECT 1 AS n`);
+          prepared.push(await conn.executeRaw(`EXECUTE ${name}`));
+          await conn.executeRaw(`DEALLOCATE ${name}`);
+        }
         for (const sql of ['ROLLBACK', '  -- note\n/* c */ commit', '/* outer /* inner */ tail */ COMMIT', '; COMMIT', '-- note\rCOMMIT', 'END', 'ABORT', 'BEGIN',
           'START /* x */ TRANSACTION', "PREPARE /* x */ TRANSACTION 'lane_p1'", 'SAVEPOINT s1', 'RELEASE SAVEPOINT s1', 'ROLLBACK TO SAVEPOINT s1']) {
           refused.push(await bounded(conn.executeRaw(sql)));
@@ -356,7 +360,7 @@ describe('PGLite withReservedConnection holds the single connection for the whol
       await engine.executeRaw('COMMIT');
     }
     expect(refused).toEqual(Array(13).fill('pglite_reservation_caller_transaction'));
-    expect(prepared).toEqual([{ n: 1 }]);
+    expect(prepared).toEqual(Array(4).fill([{ n: 1 }]));
     expect(await engine.executeRaw('SELECT id FROM lane_caller_tx ORDER BY id')).toEqual([{ id: 1 }, { id: 2 }]);
   });
 
