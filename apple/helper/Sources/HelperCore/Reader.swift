@@ -25,6 +25,7 @@ public struct ThreadSummary: Encodable {
     public let service: String?
     public let lastMessageAt: String?
     public let lastMessage: Message?
+    public let firstActiveRowid: Int64?
 }
 
 public struct ThreadPage: Encodable {
@@ -88,15 +89,15 @@ public final class Reader {
 
     /// With `activeSince`, every thread with a non-reaction message at or after it, by message time, without previews or a limit.
     public func listThreads(limit: Int, includeLastMessage: Bool, activeSince: Date? = nil) throws -> Envelope<[ThreadSummary], ListMeta> {
-        var rows: [(String, Int64)] = []
+        var rows: [(String, Int64, Int64?)] = []
         let raw = activeSince.map(AppleTime.raw(from:))
         let binds: [SQLValue] = raw.map { dateRangeBinds($0) + [.int($0)] } ?? [.int(Int64(limit))]
         try db.query(raw == nil ? listSQL() : activeSQL(), binds) { row in
-            if let identifier = row.text(0) { rows.append((identifier, row.int(1))) }
+            if let identifier = row.text(0) { rows.append((identifier, row.int(1), raw == nil ? nil : row.int(2))) }
         }
         var threads: [ThreadSummary] = []
         var undecodable = 0
-        for (identifier, lastRaw) in rows {
+        for (identifier, lastRaw, firstActiveRowid) in rows {
             let chats = try chats(for: .identifier(identifier))
             guard !chats.isEmpty else { continue }
             let participants = try participants(of: chats)
@@ -107,7 +108,8 @@ public final class Reader {
             }
             let lastMessageAt = raw != nil ? AppleTime.iso(AppleTime.date(fromNanoseconds: lastRaw))
                 : last?.timestamp ?? (lastRaw != 0 ? AppleTime.iso(fromRaw: lastRaw) : nil)
-            threads.append(summary(identifier: identifier, chats: chats, participants: participants, last: last, lastMessageAt: lastMessageAt))
+            threads.append(summary(identifier: identifier, chats: chats, participants: participants, last: last,
+                                   lastMessageAt: lastMessageAt, firstActiveRowid: firstActiveRowid))
         }
         return Envelope(data: threads, meta: ListMeta(count: threads.count, undecodable: undecodable, activeSince: activeSince.map(AppleTime.iso)))
     }
@@ -208,7 +210,8 @@ public final class Reader {
         text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
-    func summary(identifier: String, chats: [ChatInfo], participants: [String], last: Message?, lastMessageAt: String?) -> ThreadSummary {
+    func summary(identifier: String, chats: [ChatInfo], participants: [String], last: Message?,
+                 lastMessageAt: String?, firstActiveRowid: Int64?) -> ThreadSummary {
         let named = chats.compactMap { $0.displayName }.first { !$0.isEmpty }
         let services = chats.compactMap { $0.service }.reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
         return ThreadSummary(
@@ -221,7 +224,8 @@ public final class Reader {
             isGroup: isGroup(chats, participants),
             service: services.isEmpty ? nil : services.joined(separator: ","),
             lastMessageAt: lastMessageAt,
-            lastMessage: last
+            lastMessage: last,
+            firstActiveRowid: firstActiveRowid
         )
     }
 
@@ -254,17 +258,13 @@ public final class Reader {
     func messages(in chats: [ChatInfo], sinceRowid: Int64?, since: Date?, limit: Int, includeReactions: Bool) throws -> (messages: [Message], hasMore: Bool) {
         let cursor = sinceRowid != nil || since != nil
         let rawSince = since.map(AppleTime.raw(from:))
-        let indexedSince = rawSince != nil && sinceRowid == nil ? try hasMessageDateIndex() : false
         var binds: [SQLValue] = chats.map { .int($0.rowid) }
         if let sinceRowid { binds.append(.int(sinceRowid)) }
-        if let rawSince {
-            if indexedSince { binds += dateRangeBinds(rawSince) }
-            binds.append(.int(rawSince))
-        }
+        if let rawSince { binds.append(.int(rawSince)) }
         binds.append(.int(Int64(limit + 1)))
         var messages: [Message] = []
         let sql = messageSQL(chatCount: chats.count, sinceRowid: sinceRowid != nil, sinceDate: since != nil,
-                             includeReactions: includeReactions, indexedSince: indexedSince)
+                             includeReactions: includeReactions)
         try db.query(sql, binds) { row in
             messages.append(Self.message(from: row))
         }
@@ -317,7 +317,7 @@ public final class Reader {
         let date = AppleTime.normalizedSQL("m.date")
         return """
         WITH recent AS (
-            SELECT cmj.chat_id, MAX(\(date)) AS last
+            SELECT cmj.chat_id, MAX(\(date)) AS last, MIN(m.ROWID) AS first_rowid
             FROM message m CROSS JOIN chat_message_join cmj ON cmj.message_id = m.ROWID
             WHERE (\(dateRanges("m.date").joined(separator: " OR "))) AND \(date) >= ?\(reactionFilter())
             GROUP BY cmj.chat_id
@@ -325,7 +325,7 @@ public final class Reader {
             SELECT lower(\(ident)) AS key, MIN(\(ident)) AS ident FROM chat c
             WHERE EXISTS (SELECT 1 FROM chat_message_join j WHERE j.chat_id = c.ROWID) GROUP BY lower(\(ident))
         )
-        SELECT names.ident, MAX(recent.last) AS last
+        SELECT names.ident, MAX(recent.last) AS last, MIN(recent.first_rowid)
         FROM recent JOIN chat c ON c.ROWID = recent.chat_id JOIN names ON names.key = lower(\(ident))
         GROUP BY names.key ORDER BY last DESC
         """
@@ -362,25 +362,10 @@ public final class Reader {
         """
     }
 
-    private func hasMessageDateIndex() throws -> Bool {
-        var exists = false
-        try db.query("""
-            SELECT 1 FROM pragma_index_list('message') i JOIN pragma_index_info(i.name) c
-            WHERE i.partial = 0 AND c.seqno = 0 AND c.name = 'date' LIMIT 1
-            """, []) { _ in exists = true }
-        return exists
-    }
-
-    func messageSQL(chatCount: Int, sinceRowid: Bool, sinceDate: Bool, includeReactions: Bool, indexedSince: Bool = false) -> String {
+    func messageSQL(chatCount: Int, sinceRowid: Bool, sinceDate: Bool, includeReactions: Bool) -> String {
         let date = AppleTime.normalizedSQL("m.date")
         var joinFilter = "cmj.chat_id IN (\(placeholders(chatCount)))"
         if sinceRowid { joinFilter += " AND cmj.message_id > ?" }
-        // Find a safe rowid floor from covering date ranges, without trusting join dates or rowid order.
-        // Keep the ranges separate: MIN(rowid) over an OR can make SQLite scan in rowid order.
-        if indexedSince {
-            let candidates = dateRanges("date").map { "SELECT ROWID AS candidate FROM message WHERE \($0)" }
-            joinFilter += " AND cmj.message_id >= (SELECT MIN(candidate) FROM (\(candidates.joined(separator: " UNION ALL "))))"
-        }
         var sql = """
         SELECT m.ROWID, m.guid, m.text, \(column("message", "attributedBody", "m", fallback: "NULL")), m.date, m.is_from_me, h.id,
                \(column("message", "cache_has_attachments", "m", fallback: "0")), \(column("message", "date_edited", "m", fallback: "0")),

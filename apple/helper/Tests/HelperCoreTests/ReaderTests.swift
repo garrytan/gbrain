@@ -135,6 +135,57 @@ import Testing
         #expect(active == listed)
     }
 
+    @Test func activeSinceReturnsTheMinimumRowidAcrossCaseVariants() throws {
+        let fixture = Fixture()
+        fixture.chat(1, guid: "upper", identifier: "Pat@Example.invalid", handles: [])
+        fixture.chat(2, guid: "lower", identifier: "pat@example.invalid", handles: [])
+        fixture.message(1, chat: 1, text: "Loved", date: minutes(12), association: 2000)
+        fixture.message(2, chat: 2, text: "new date in seconds at a low rowid", date: minutes(11) / 1_000_000_000)
+        fixture.message(3, chat: 1, text: "earlier but active", date: minutes(9))
+        fixture.message(4, chat: 1, text: "old date at the highest rowid", date: minutes(1))
+        fixture.exec("UPDATE chat_message_join SET message_date = 0 WHERE message_id = 2")
+        let r = try reader(fixture)
+        let since = AppleTime.date(fromRaw: minutes(5))
+        let list = try r.listThreads(limit: 1, includeLastMessage: false, activeSince: since)
+        #expect(list.data.map(\.threadId) == ["Pat@Example.invalid"])
+        let chat = try #require(list.data.first)
+        let floor = try encodedFloor(chat)
+        #expect(floor == 2)
+        let page = try #require(try r.getThread(.identifier(chat.threadId), sinceRowid: floor.map { $0 - 1 }, since: since,
+                                            limit: 50, includeReactions: false))
+        #expect(page.data.messages.map(\.rowid) == [2, 3])
+    }
+
+    @Test func recentHeavyDetailSeeksWithoutScanningOtherChats() throws {
+        let fixture = Fixture()
+        fixture.exec("""
+            WITH RECURSIVE ids(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM ids WHERE n < 1000)
+            INSERT INTO chat(ROWID, guid, chat_identifier) SELECT n, 'guid-' || n, 'chat-' || n FROM ids;
+            WITH RECURSIVE ids(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM ids WHERE n < 120000)
+            INSERT INTO message(ROWID, guid, text, date)
+            SELECT n, 'message-' || n, 'hello', CASE WHEN n <= 20000 THEN \(minutes(0)) ELSE \(minutes(20)) END FROM ids;
+            INSERT INTO chat_message_join(chat_id, message_id, message_date) SELECT (ROWID-1)%1000+1, ROWID, date FROM message;
+            CREATE INDEX fixture_message_date ON message(date);
+            CREATE INDEX fixture_join_message ON chat_message_join(message_id);
+            ANALYZE;
+            """)
+        let r = try reader(fixture)
+        let since = AppleTime.date(fromRaw: minutes(10))
+        let list = try r.listThreads(limit: 200, includeLastMessage: false, activeSince: since)
+        #expect(list.data.count == 1000)
+        let chat = try #require(list.data.first { $0.threadId == "chat-1" })
+        let floor = try encodedFloor(chat)
+        let steps = try detailSteps(r) {
+            let page = try #require(try r.getThread(.identifier(chat.threadId), sinceRowid: floor.map { $0 - 1 }, since: since,
+                                                limit: 500, includeReactions: false))
+            #expect(page.data.messages.map(\.rowid) == Array(stride(from: Int64(20_001), through: 119_001, by: 1_000)))
+            #expect(!page.meta.hasMore)
+        }
+        print("Recent-heavy first detail: \(steps) VM steps")
+        #expect(steps > 0 && steps < 5_000)
+        #expect(floor == 20_001)
+    }
+
     @Test func indexedTimeAndRowidCursorsSeekPastLongHistory() throws {
         let fixture = Fixture()
         fixture.chat(1, guid: "work", identifier: "work", handles: [])
@@ -149,17 +200,11 @@ import Testing
         fixture.message(5003, chat: 1, text: "earlier date in seconds", date: minutes(11) / 1_000_000_000)
         let r = try reader(fixture)
         let since = AppleTime.date(fromRaw: minutes(10))
-        var maxSteps: Int32 = 0
-        try withUnsafeMutablePointer(to: &maxSteps) { counter in
-            sqlite3_trace_v2(r.db.handle, UInt32(SQLITE_TRACE_PROFILE), { _, context, statement, _ in
-                guard let context, let statement else { return 0 }
-                let count = sqlite3_stmt_status(OpaquePointer(statement), SQLITE_STMTSTATUS_VM_STEP, 0)
-                let observed = context.assumingMemoryBound(to: Int32.self)
-                observed.pointee = max(observed.pointee, count)
-                return 0
-            }, counter)
-            defer { sqlite3_trace_v2(r.db.handle, 0, nil, nil) }
-            let first = try #require(try r.getThread(.identifier("work"), sinceRowid: nil, since: since, limit: 1, includeReactions: false))
+        let list = try r.listThreads(limit: 1, includeLastMessage: false, activeSince: since)
+        let floor = try encodedFloor(try #require(list.data.first))
+        let maxSteps = try detailSteps(r) {
+            let first = try #require(try r.getThread(.identifier("work"), sinceRowid: floor.map { $0 - 1 }, since: since,
+                                                 limit: 1, includeReactions: false))
             #expect(first.data.messages.map(\.rowid) == [5001])
             #expect(first.meta.hasMore)
             let second = try #require(try r.getThread(.identifier("work"), sinceRowid: first.meta.nextSinceRowid, since: since, limit: 1, includeReactions: false))
@@ -167,7 +212,31 @@ import Testing
             #expect(!second.meta.hasMore)
         }
         // Assert query work, not host timing: scanning this chat's history must cost at least one step per row.
-        #expect(maxSteps < 5_000)
+        print("Long-history detail: \(maxSteps) max VM steps")
+        #expect(maxSteps > 0 && maxSteps < 5_000)
+        #expect(floor == 5001)
+    }
+
+    private func encodedFloor(_ chat: ThreadSummary) throws -> Int64? {
+        let json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(chat)) as? [String: Any]
+        return json?["firstActiveRowid"] as? Int64
+    }
+
+    private func detailSteps(_ reader: Reader, _ work: () throws -> Void) rethrows -> Int32 {
+        var maxSteps: Int32 = 0
+        try withUnsafeMutablePointer(to: &maxSteps) { counter in
+            sqlite3_trace_v2(reader.db.handle, UInt32(SQLITE_TRACE_PROFILE), { _, context, statement, _ in
+                guard let context, let statement, let sql = sqlite3_sql(OpaquePointer(statement)),
+                      String(cString: sql).hasPrefix("SELECT m.ROWID") else { return 0 }
+                let count = sqlite3_stmt_status(OpaquePointer(statement), SQLITE_STMTSTATUS_VM_STEP, 0)
+                let observed = context.assumingMemoryBound(to: Int32.self)
+                observed.pointee = max(observed.pointee, count)
+                return 0
+            }, counter)
+            defer { sqlite3_trace_v2(reader.db.handle, 0, nil, nil) }
+            try work()
+        }
+        return maxSteps
     }
 
     @Test func messageInTwoMergedChatsTakesOneSlot() throws {

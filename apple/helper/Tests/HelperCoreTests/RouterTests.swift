@@ -165,9 +165,11 @@ func sources(_ routed: Routed) -> [[String: Any]] {
         #expect(routed.response.status == 200)
         #expect(data.count > 1)
         #expect(data.allSatisfy { $0["last_message"] == nil })
+        #expect(data.compactMap { $0["first_active_rowid"] as? Int64 } == [10, 6, 5])
         #expect((body["meta"] as? [String: Any])?["active_since"] as? String == "2026-01-01T00:04:00.000Z")
         let plain = json(send(router(dbPath: fixture.path), request("/v1/imessage/threads?limit=1")))
         #expect((plain["meta"] as? [String: Any])?["active_since"] == nil)
+        #expect((plain["data"] as? [[String: Any]])?.first?["first_active_rowid"] == nil)
     }
 
     @Test func plusInHandlesSurvivesRawAndEncoded() {

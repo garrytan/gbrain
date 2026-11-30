@@ -31,6 +31,7 @@ import { parseSourceLifecycleArgs } from '../src/commands/sources-lifecycle-args
 import { slugifyPath } from '../src/core/sync.ts';
 import { CONNECTOR_DB_CURSOR_OP, connectorDbCursorKey } from '../src/core/connectors/db-cursor.ts';
 import { connectorIdentity } from '../src/core/persistence/connector-identity.ts';
+import { readAllSourceHolds, readHoldRetryKeys, requestHoldRetry } from '../src/core/connectors/item-holds-store.ts';
 import { frontmatterTrustCaps } from '../src/core/trust/channel.ts';
 import { isOwnerOnlySourceConfig } from '../src/core/access/owner-only.ts';
 
@@ -160,10 +161,11 @@ for (const kind of testBackends()) describe(`repo-less brain (${kind})`, () => {
   }, 30_000);
 
   test('an older helper imports its top 200 and leaves the unlisted 30 alone', async () => {
-    const fake: FakeHelper = { token: HELPER_TEST_TOKEN, calls: [], chats: catalogChats(), legacy: true };
+    const fake: FakeHelper = { token: HELPER_TEST_TOKEN, calls: [], chats: catalogChats(), legacy: true, detailQueries: [] };
     const { id, cfg } = await imessageSource({ i_history_days: 1 });
     expect((await run(id, cfg, fake)).added).toBe(200);
     expect(detailReads(fake)).toHaveLength(200);
+    expect(fake.detailQueries!.every(q => q.has('since_iso') && !q.has('since_rowid'))).toBe(true);
     expect((await pages(id)).map(p => p.slug)).toEqual(fake.chats.slice(30).map(c => daySlug(c.threadId, 0)).sort());
     expect(Object.keys(await chatStates(id)).sort()).toEqual(fake.chats.slice(30).map(c => imessageChatKey(c.threadId)).sort());
   }, 30_000);
@@ -237,6 +239,74 @@ for (const kind of testBackends()) describe(`repo-less brain (${kind})`, () => {
 
     await run(id, cfg, fake, { now: now + DAY, full: true });
     expect(fake.listQueries!.at(-1)!.get('active_since')).toBe('2026-06-26T00:00:00.000Z');
+  });
+
+  for (const retry of ['--full', 'retry-held', 'deleted upstream'] as const) test(`an old held day is resolved with ${retry}`, async () => {
+    const { id, cfg } = await imessageSource({ i_history_days: 4, i_lookback_days: 1, i_timezone: 'America/Los_Angeles' });
+    const message = { rowid: 41, at: at(3, 9), text: 'Original text' };
+    const archived = { threadId: 'held', displayName: 'Held', participants: [], messages: [message] };
+    const control = { threadId: 'keep', displayName: 'Keep', participants: [], messages: [{ rowid: 44, at: at(3, 10), text: 'Keep this page' }] };
+    const fake: FakeHelper = { token: HELPER_TEST_TOKEN, calls: [], chats: [archived, control], listQueries: [], detailQueries: [] };
+    const removed = retry === 'deleted upstream';
+    if (removed) expect((await run(id, cfg, fake)).added).toBe(2);
+    message.text = 'x'.repeat(2_200_000);
+    for (let i = 0; i < 3; i++) expect((await run(id, cfg, fake, { full: true })).failedFiles).toBe(1);
+    const key = `${imessageChatKey(archived.threadId)}/${dayOf(3)}`;
+    const storedHolds = async () => (await readAllSourceHolds(engine, { sourceIds: [id] })).flatMap(s => s.held.map(h => h.key));
+    expect(await storedHolds()).toEqual([key]);
+    const oldSlug = daySlug(archived.threadId, 3);
+    const keepSlug = daySlug(control.threadId, 3);
+    expect((await pages(id)).map(p => p.slug).sort()).toEqual((removed ? [oldSlug, keepSlug] : [keepSlug]).sort());
+    expect((await chatStates(id))[imessageChatKey(archived.threadId)]).toMatchObject({ window: null, days: {} });
+
+    message.text = 'Recovered text';
+    if (removed) fake.chats = [control];
+    const now = NOW + 15 * DAY;
+    const [source] = await engine.executeRaw<{ incarnation: string }>('SELECT incarnation::text FROM sources WHERE id=$1', [id]);
+    const incarnation = source!.incarnation;
+    if (retry !== '--full') await requestHoldRetry(engine, id, incarnation, [key]);
+    fake.detailQueries!.length = 0;
+    const result = await run(id, cfg, fake, { now, full: retry === '--full' });
+    expect(result.deleted).toBe(removed ? 1 : 0);
+    expect(result.added).toBe(removed ? 0 : 1);
+    expect(await storedHolds()).toEqual([]);
+    expect(await readHoldRetryKeys(engine, id, incarnation)).toEqual([]);
+    const after = await pages(id);
+    expect(after.map(p => p.slug).sort()).toEqual((removed ? [keepSlug] : [oldSlug, keepSlug]).sort());
+    if (!removed) expect(after.find(p => p.slug === oldSlug)?.body).toContain('Recovered text');
+    const since = `${dayOf(3)}T07:00:00.000Z`;
+    expect(fake.listQueries!.at(-1)!.get('active_since')).toBe(since);
+    expect(fake.detailQueries!.map(q => Object.fromEntries(q))).toEqual(removed ? [] : [
+      { thread_id: archived.threadId, limit: '500', since_iso: since, since_rowid: '40' },
+    ]);
+  });
+
+  test('a catalog floor goes on the first detail page only; invalid floors are ignored', async () => {
+    const fake = mac();
+    fake.chats = fake.chats.slice(0, 1);
+    fake.chats[0]!.messages = [
+      { rowid: 1, at: at(10, 9), text: 'Outside the window' },
+      { rowid: 6, at: at(0, 10), text: 'Later date at the floor' },
+      { rowid: 9, at: at(0, 9), text: 'Earlier date at a greater rowid' },
+    ];
+    fake.pageSize = 1;
+    const queries: URLSearchParams[] = fake.detailQueries = [];
+    const { id, cfg } = await imessageSource({ i_history_days: 1 });
+    expect((await run(id, cfg, fake)).added).toBe(1);
+    expect(queries.map(q => Object.fromEntries(q))).toEqual([
+      { thread_id: ALICE, limit: '500', since_iso: '2026-06-14T00:00:00.000Z', since_rowid: '5' },
+      { thread_id: ALICE, limit: '500', since_rowid: '6' },
+    ]);
+    const [page] = await pages(id);
+    expect(page!.body).toContain('Earlier date at a greater rowid');
+    expect(page!.body).toContain('Later date at the floor');
+    for (const floor of [null, 0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1, '6']) {
+      fake.threadRow = row => ({ ...row, first_active_rowid: floor });
+      queries.length = 0;
+      expect((await run(id, cfg, fake, { full: true })).modified).toBe(0);
+      expect(queries[0]!.has('since_iso')).toBe(true);
+      expect(queries[0]!.has('since_rowid')).toBe(false);
+    }
   });
 
   test('the helper cursor pages through a long chat', async () => {

@@ -33,6 +33,7 @@ export interface FakeHelper {
   legacy?: boolean;
   /** List requests, for assertions on the wire contract. */
   listQueries?: URLSearchParams[];
+  detailQueries?: URLSearchParams[];
   /** Detail reads answered before the transport fails as if the helper stopped mid-run. */
   downAfterReads?: number;
 }
@@ -75,10 +76,12 @@ export function helperFetch(fake: FakeHelper) {
       const listed = activeSince === null ? recent.slice(0, limit) : recent;
       const data = listed.map(c => ({
         thread_id: c.threadId, chat_rowids: [1], chat_guids: [`chat-${c.threadId}`], display_name: c.displayName, participant_count: c.participants.length,
-        participants: c.participants, is_group: !!c.isGroup, service: 'iMessage', ...(c.messages.length ? { last_message_at: iso(last(c)) } : {}) })).map(row => fake.threadRow?.(row) ?? row);
+        participants: c.participants, is_group: !!c.isGroup, service: 'iMessage', ...(c.messages.length ? { last_message_at: iso(last(c)) } : {}),
+        ...(activeSince === null ? {} : { first_active_rowid: c.messages.reduce((min, m) => m.at >= activeSince ? Math.min(min, m.rowid) : min, Infinity) }) })).map(row => fake.threadRow?.(row) ?? row);
       return json({ data, meta: { count: data.length, undecodable: 0, ...(activeSince === null ? {} : { active_since: iso(activeSince) }) } });
     }
     if (u.pathname === '/v1/imessage/thread') {
+      fake.detailQueries?.push(p);
       if (fake.downAfterReads !== undefined && fake.downAfterReads-- <= 0) throw new TypeError('fetch failed: connect ECONNREFUSED 127.0.0.1');
       const chat = fake.chats.find(c => c.threadId === p.get('thread_id'));
       if (!chat) return problem('not_found');
