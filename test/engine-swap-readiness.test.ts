@@ -154,7 +154,7 @@ describe('swap readiness', () => {
     expect(row(v, 5).state).toBe('missing');
   });
 
-  test('criterion 5 names the pilot write samples that were not compared, by reason (hold_overtaken, temporal_state), and they never move the verdict', () => {
+  test('criterion 5 names the write samples that were not compared, by reason (hold_overtaken, temporal_state), and they never move the verdict', () => {
     const v = evaluateReadiness(edit(d => { Object.assign(d.write_comparisons!, { uncomparable: 10, uncomparable_by_reason: { hold_overtaken: 7, temporal_state: 3 } }); }), NOW);
     expect(v.verdict).toBe('READY');
     expect(row(v, 5).state).toBe('pass');
@@ -169,13 +169,13 @@ describe('swap readiness', () => {
     }
   });
 
-  test('a PGLite brain (every pilot write sample booked pglite_sampling_off) cannot pass criterion 5, and the report names the loss and the count', () => {
-    const v = evaluateReadiness(edit(d => { Object.assign(d.write_comparisons!, { comparable: 0, uncomparable: 8, uncomparable_by_reason: { pglite_sampling_off: 8 } }); }), NOW);
+  test('a PGLite brain as shipped (no write sampler, so write_comparisons stays capability_missing with zero counts) reads missing on criterion 5, never pass', () => {
+    const v = evaluateReadiness(edit(d => { Object.assign(d.write_comparisons!, { state: 'capability_missing', comparable: 0, unexplained_difference: 0, uncomparable: 0 }); }), NOW);
     expect(v.verdict).not.toBe('READY');
-    expect(row(v, 5).state).not.toBe('pass');
-    expect(row(v, 5).detail).toContain(WRITE_PGLITE_LIMIT);
+    expect(row(v, 5).state).toBe('missing');
+    expect(row(v, 5).detail).toContain('no evidence');
+    expect(row(v, 5).detail).toContain(WRITE_PGLITE_LIMIT); // the named loss rides on the missing row
     expect(WRITE_PGLITE_LIMIT).toBe('PGLite write compares are 0; PGLite brains cannot pass the write check (criterion 5) until order-safe capture lands');
-    expect(row(v, 5).lines?.[0]).toBe('pilot write samples not compared, by reason: pglite_sampling_off 8');
   });
 
   test('a fingerprint probe that was not run is missing evidence', () => {

@@ -362,7 +362,7 @@ async function start(
     out(`Shadow mode plan for brain ${plan.brain} (${plan.primary_engine}):`);
     out(`  mirrors: ${plan.mirrors}`);
     out(`  sample rate ${plan.sample_rate}, serving-process queue bound ${plan.queue_bound}`);
-    out(`  write sample rate ${plan.write_sample_rate}: that share of page and link writes is checked on a throwaway Rust store (a write inside a transaction is not checked, and no Postgres or PGLite write is checked yet: each is counted uncomparable until order-safe capture lands)`);
+    out(`  write sample rate ${plan.write_sample_rate}: that share of page and link writes is checked on a throwaway Rust store (a write inside a transaction is not checked, and no write is checked yet until order-safe capture lands: a Postgres write is counted uncomparable, and a PGLite brain samples no writes)`);
     for (const w of plan.writes) out(`  writes: ${w}`);
     out(`  never writes: ${plan.never_writes.join(', ')}`);
     const line = storageLine(await readStorage(brain, deps, now));

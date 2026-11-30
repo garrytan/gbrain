@@ -437,15 +437,18 @@ const samplingOff = (engine: unknown): boolean => {
  * Write sampling is off on PGLite too (owner ruling of 2026-11-29). Holding a sampled PGLite write until its preimage is read can reorder writes (a
  * later write of the same page lands first when the hold's timing shifts: idle, cold or checkpointing), lose one (the preimage's read-only snapshot transaction
  * on PGLite's single connection inside another caller's open BEGIN rolls that caller's work back), or wedge the engine (a held write and a link batch waiting on
- * the same checkpoint turn). A sampled pilot write on PGLite runs when it is called, exactly as with sampling off, and is counted uncomparable
- * (`pglite_sampling_off`): nothing is held, deferred or read before it, and the wrapper builds no hold facade. PGLite write compares are 0; PGLite brains cannot
- * pass the write check (criterion 5) until order-safe capture lands. Tests turn PGLite sampling back on (samplePgliteWritesForTests) to keep the comparison
- * itself tested; nothing in src/ does (test/shadow-write-order-switch.test.ts).
+ * the same checkpoint turn). So a shipped PGLite brain builds no write sampler at all (attach.ts, buildsWriteSampler): its writes cost nothing extra, as before
+ * the sampler existed. A sampler built over a PGLite engine anyway (tests) runs a sampled pilot write when it is called, exactly as with sampling off, and counts
+ * it uncomparable (`pglite_sampling_off`): nothing is held, deferred or read before it, and the wrapper builds no hold facade. PGLite write compares are 0;
+ * PGLite brains cannot pass the write check (criterion 5) until order-safe capture lands. Tests turn PGLite sampling back on (samplePgliteWritesForTests) to
+ * keep the comparison itself tested; nothing in src/ does, and no environment variable or config key reaches the switch (test/shadow-write-order-switch.test.ts).
  */
 export const PGLITE_SAMPLING_OFF = 'pglite_sampling_off';
 let pgliteWritesSampled = false;
 /** Tests only: samples PGLite writes again, with the hold that can reorder or lose them (PGLITE_SAMPLING_OFF). */
 export function samplePgliteWritesForTests(on: boolean): void { pgliteWritesSampled = on; }
+/** Whether attach builds a write sampler for this engine: always on Postgres (its own switch, POSTGRES_SAMPLING_OFF, decides per write), on PGLite only with the test switch on. */
+export function buildsWriteSampler(engine: BrainEngine): boolean { return hasCapability(engine, 'postgres_admin') || pgliteWritesSampled; }
 /** Whether a sampled write on this engine, a PGLite one, runs unsampled (PGLITE_SAMPLING_OFF); in a transaction, the engine that opened it decides. Postgres is samplingOff's. */
 const pgliteOff = (engine: unknown): boolean => {
   if (pgliteWritesSampled) return false;

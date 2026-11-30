@@ -85,4 +85,12 @@ describe('the Postgres and PGLite sampling switches are for tests only', () => {
       expect(own.match(new RegExp(`${name}\\(`, 'g'))).toHaveLength(1); // its definition only
     });
   }
+
+  test('only the test switch sets the PGLite sampling flag: it starts false, and no environment variable or config key reaches it', () => {
+    // test-reads-source-ok[structural]: the claim is that no production input can turn the flag on; no runtime probe can show an assignment is absent.
+    const own = readFileSync(join(import.meta.dir, '..', 'src/shadow/write-capture.ts'), 'utf8');
+    expect(own.match(/\bpgliteWritesSampled\s*=(?!=)/g)).toEqual(['pgliteWritesSampled =', 'pgliteWritesSampled =']); // the declaration and the switch
+    expect(own).toContain('let pgliteWritesSampled = false;');
+    expect(own).toContain('export function samplePgliteWritesForTests(on: boolean): void { pgliteWritesSampled = on; }');
+  });
 });

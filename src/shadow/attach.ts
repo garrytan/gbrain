@@ -17,7 +17,6 @@ import { LOST_WRITE_UNRECORDED, lostWriteRecorder } from './follow-child.ts';
 import { confirmSeal, readBasis, sealMark, type SealConfirmOutcome, type SealDeps } from './seal.ts';
 import { createLsnWatch, makeAskHandler, type LsnWatch } from './checks.ts';
 import { epochWatch, readEpochRaw } from './evidence-epoch.ts';
-import { hasCapability } from '../core/engine-capabilities.ts';
 import { readSeedRecord } from './seed.ts';
 import { MirrorQueue, zeroUsage } from './mirror.ts';
 import { SampleRegistry } from './samples.ts';
@@ -25,7 +24,7 @@ import { readShadowState, writeSampleRate, type ShadowState } from './state.ts';
 import { ShadowSupervisor, type ShadowSupervisorOptions } from './supervisor.ts';
 import { appendUsage } from './usage.ts';
 import { wrapShadowEngine } from './wrapper.ts';
-import { createWriteSampler } from './write-capture.ts';
+import { buildsWriteSampler, createWriteSampler } from './write-capture.ts';
 import { recordLost } from './write-compare.ts';
 import { WRITE_PROTOCOL, WriterObserver, type WriterIdentity } from './writer-observations.ts';
 import { ensureWriterHooks, primaryTakesWriterHooks } from './writer-hooks.ts';
@@ -220,12 +219,12 @@ export function attachShadowParts<E extends BrainEngine>(engine: E, dir: string,
   const follow = follower ? { sink: follower, active: () => closing || supervisor.active() } : deps.follow;
   const onCommittedWrite = () => observer.note();
   // Write comparisons need the seeded store's epoch to count under (a brain that was never seeded samples no writes) and a recorder for their outcomes (the child's locked tally).
-  // Both engines get the sampler, and on both a sampled pilot write runs unsampled and is counted uncomparable (write-capture.ts POSTGRES_SAMPLING_OFF, PGLITE_SAMPLING_OFF):
-  // nothing is held or read before it, so writes end as with sampling off. Other writes are still counted by family. PGLite write compares are 0; PGLite brains cannot
-  // pass the write check (criterion 5) until order-safe capture lands.
+  // A Postgres brain gets the sampler; a sampled pilot write there runs unsampled and is counted uncomparable (write-capture.ts POSTGRES_SAMPLING_OFF). A PGLite brain builds
+  // none (buildsWriteSampler; only a test switch builds one), so shadow write comparison adds no work and no durable write to a PGLite save. PGLite write compares are 0; PGLite
+  // brains cannot pass the write check (criterion 5) until order-safe capture lands.
   // A sample the pipe refuses, or a read-back left running at disconnect, is recorded for the owner child to count `uncomparable`: one line appended without a lock to this process's own file (this process never
   // writes the tally, whose lock could stall a write; see recordLost). With no epoch yet there is nothing to count under: the count then rides on the next line the child accepts, as it always did.
-  const sampling = reads && deps.recordsWriteComparisons;
+  const sampling = reads && deps.recordsWriteComparisons && buildsWriteSampler(engine);
   const writes = sampling ? createWriteSampler({ rate: writeSampleRate(state), random: deps.random, send: (line) => supervisor.send(line), generation: writeGeneration(follower), active: () => supervisor.active(), owe: (n) => supervisor.owe(n), refuse: (n) => !!readEpochRaw(dir) && supervisor.oweRefused(n), lost: (reason) => { const epoch = readEpochRaw(dir)?.epoch_id; return epoch !== undefined && recordLost(dir, epoch, reason); } }) : undefined;
   return { engine: wrapShadowEngine(engine, sink, { sampleRate: state.sample_rate, random: deps.random, follow, onCommittedWrite, writes }), queue, supervisor, follower, reconciler, observer, lsnWatch: watch };
 }

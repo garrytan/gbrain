@@ -6,7 +6,7 @@
  * 1. Protects: with the shipped switch off, (a) a page save and an overlapping 101-row link batch with a dated (`works_at`) row both settle and the brain
  *    still disconnects (finding OV2: with the hold on they could wait on each other forever); (b) a link save another caller makes while a backfill
  *    batch's BEGIN is open on PGLite's one connection leaves that batch's update in place (finding OV1: the sampler's preimage transaction on the same
- *    connection failed and its ROLLBACK discarded the batch's update). Each sampled write is still counted, uncomparable, as `pglite_sampling_off`.
+ *    connection failed and its ROLLBACK discarded the batch's update). Each write a sampler built over PGLite draws is still counted, uncomparable, as `pglite_sampling_off` (a shipped PGLite brain builds none).
  * 2. Regression it catches: the hold switched back on for PGLite (the wrapper's hold facade, or a preimage read before a pilot write), or a sampled
  *    PGLite write that still opens a transaction of its own.
  * 3. Existing coverage: test/shadow-write-order-switch.test.ts checks the booking and the absence of a preimage read on an engine stub; no other test runs

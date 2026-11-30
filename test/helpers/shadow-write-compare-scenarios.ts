@@ -31,7 +31,7 @@ import { sqlWrites } from '../../src/shadow/sql-writes.ts';
 import { sealImportedPage } from '../../src/core/engine-sql/write-guards.ts';
 import { renderFragment } from '../../src/core/engine-sql/fragment.ts';
 import { pageSearchVectorSql } from '../../src/core/fts-language.ts';
-import { bookkeepingStatements, createWriteSampler, JOURNAL_MEMBER_STATEMENTS, PGLITE_SAMPLING_OFF, PUT_PAGE_OPTIONS, readPreimage, samplePgliteWritesForTests } from '../../src/shadow/write-capture.ts';
+import { bookkeepingStatements, createWriteSampler, JOURNAL_MEMBER_STATEMENTS, PUT_PAGE_OPTIONS, readPreimage, samplePgliteWritesForTests } from '../../src/shadow/write-capture.ts';
 import { completeEffectRow, lockEffectGuard } from '../../src/core/engine-sql/persistence-effect-worker.ts';
 import { setEffectTransactionLimits } from '../../src/core/engine-sql/remote-links.ts';
 import { declarePersistence } from '../../src/core/engine-sql/persistence-declaration.ts';
@@ -673,9 +673,9 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
       expect(row.detail).toContain(`${PILOT.length} of 1000 comparable`);
     }, 300_000);
 
-    // As shipped (owner ruling of 2026-11-29): a sampled PGLite pilot write runs when it is called, unheld and unread, and is counted uncomparable
-    // (pglite_sampling_off), which never counts toward the comparable count or the bar. Calls made behind it end exactly as with the shadow off.
-    (ctx.addon && ctx.kind === 'pglite' ? test : test.skip)('as shipped, a PGLite shadow brain at write rate 1 compares no write: every pilot write is counted pglite_sampling_off, nothing is read before it, calls behind a save end as with the shadow off, and the swap row names the loss', async () => {
+    // As shipped (owner ruling of 2026-11-29): a PGLite brain builds no write sampler (attach.ts buildsWriteSampler), so nothing is sampled, held or read
+    // before a write, and calls made behind a save end exactly as with the shadow off. Criterion 5 reads missing (no evidence), never pass.
+    (ctx.addon && ctx.kind === 'pglite' ? test : test.skip)('as shipped, a PGLite shadow brain at write rate 1 samples no write: nothing is counted or read before it, calls behind a save end as with the shadow off, and criterion 5 reads missing', async () => {
       // The same calls, none awaited, on the unwrapped primary and on the shadowed one: shadow-off parity is the order a write must keep.
       const race = async (e: BrainEngine, slug: string) => {
         const saved = e.putPage(slug, page('Order One'));
@@ -687,24 +687,21 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
         await Promise.all([saved, raised, raisedAgain, second, secondAgain]);
         return { read: (await read)?.title ?? null, inTx: (await inTx)?.title ?? null, saved: (await primary().getPage(slug))?.title ?? null, second: (await primary().getPage(`${slug}-2`))?.title ?? null };
       };
-      const RACED_PILOT_WRITES = 3; // the three putPage calls; the raw updates are another family (capability_missing)
       let off: unknown; let on: unknown;
       samplePgliteWritesForTests(false);
       const watch = watchPreimage(primary());
       try {
-        const { status, row } = await attachedAsProduction(async (engine, counted) => {
+        const { status, row } = await attachedAsProduction(async (engine) => {
           for (const write of PILOT) await write(engine);
           off = await race(primary(), 'people/order-off');
           on = await race(engine, 'people/order-on');
-          await until(() => counted() >= PILOT.length + RACED_PILOT_WRITES, 90_000);
         });
         expect(on).toEqual(off);
         expect(watch.count()).toBe(0); // no preimage read, so nothing is held or read before a write
-        expect(status.write_comparisons).toMatchObject({ comparable: 0, unexplained_difference: 0, uncomparable: PILOT.length + RACED_PILOT_WRITES });
-        expect(status.write_comparisons.uncomparable_by_reason).toEqual({ [PGLITE_SAMPLING_OFF]: PILOT.length + RACED_PILOT_WRITES });
-        expect(row.state).not.toBe('pass');
-        expect(row.detail).toContain(WRITE_PGLITE_LIMIT);
-        expect(row.lines?.[0]).toBe(`pilot write samples not compared, by reason: ${PGLITE_SAMPLING_OFF} ${PILOT.length + RACED_PILOT_WRITES}`);
+        expect(status.write_comparisons).toMatchObject({ state: 'capability_missing', comparable: 0, unexplained_difference: 0, uncomparable: 0 });
+        expect(row.state).toBe('missing');
+        expect(row.detail).toContain('no evidence');
+        expect(row.detail).toContain(WRITE_PGLITE_LIMIT); // the named loss rides on the missing row
       } finally { watch.restore(); samplePgliteWritesForTests(true); } // the PGLite arm runs with the test switch on (test/shadow-write-compare.test.ts)
     }, 300_000);
 

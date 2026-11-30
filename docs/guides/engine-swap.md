@@ -91,20 +91,19 @@ never a pass: a count below zero or not a whole number, a read minimum of 0, a n
    them, as the comparison does, so a copied page's link to a page the copy never held cannot fail it), and a `putPage` must
    read back the revision it returned; otherwise the sample is `uncomparable` (`moved`). The serving process's own count of writes to pages
    or links (a write nothing can describe counts too; bookkeeping writes, such as journal, effect and lease rows, do not, and neither does a journal statement the follower cannot map whose writes touch only those rows: the protocol declaration, the counter lock, the request completion, the publication's effects insert, the effect completion, the effect's transaction settings and its guard and claim-row locks; a page or link row in the same batch, or any other unmapped write, still counts) also marks a sample moved.
-   A PGLite brain compares no
+   A PGLite brain samples no
    writes (below), so the fence never runs there. Open gaps: another process editing the very rows the
    write changes is not seen, and would show as an unexplained difference (it can fail criterion 5, never pass it); and a
    link write that names no type, or no source, treats a link another process adds between the same two pages with any
    type or source as its own.
 
    **Write comparison is off on a PGLite brain.** PGLite write compares are 0; PGLite brains cannot pass the write check (criterion 5) until order-safe capture lands.
-   A PGLite brain with a shadow that compares writes builds the write sampler, but a page or link write it draws runs exactly as with
-   sampling off and is counted `uncomparable` (`pglite_sampling_off`): the shadow reads nothing before it and holds nothing. Holding a
+   A PGLite brain builds no write sampler, so shadow write comparison adds no work and no durable write to a PGLite save. Holding a
    sampled write until the rows it touches are read was measured to break PGLite's single connection three ways: a later save of the same
    page could land first and be overwritten, the read's own transaction could roll back another caller's open transaction, and a held save
-   and a dated link batch could wait on each other. So `write_comparisons` counts each sample as uncomparable, criterion 5 reads
-   `0 of 1000 comparable write comparisons` with the PGLite loss above, and its first line lists the samples not compared, by reason
-   (`pglite_sampling_off <count>`). Postgres write sampling is off the same way (below).
+   and a dated link batch could wait on each other. So `write_comparisons` stays `capability_missing` with zero counts, and criterion 5
+   reads `missing` (no evidence) with the PGLite loss above; it never passes, so a PGLite brain stays closed to a swap. Postgres write
+   sampling is off too, in a different way (below).
 
    **Only the owner child records.** Shadow mode runs one child per gbrain process, and only the child that owns the Rust store has a
    fixed evidence epoch; a client of another process's store has none. A client child records no write comparison at all: it adds no
