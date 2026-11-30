@@ -477,7 +477,10 @@ may not read. A call that names no granted source, or no ref or id that is left,
 an error) and reads nothing: that answer is the value the store gives for a scope that reads no page, so a member never
 runs with an empty source list, which some members read as every source. The core-page read (`listCorePageRows`)
 also adds the `default` source when the claim names no source allowlist (a caller bound to one source), as
-`sessionCoreSources` does in process; private core pages stay out. A core-page read with no claim, or with an empty
+`sessionCoreSources` does in process; private core pages stay out. A core page that a withdrawal (forget) covers
+crosses with no stored text, as its stored body is the text before the withdrawal and only the caller's snapshot read
+applies it (core-memory.ts `listCorePages`; `test/rust-served-arg-scope.serial.test.ts`). That snapshot read
+(`readPageSnapshot`) keeps its row in `a1-arg-guards.tsv`. A core-page read with no claim, or with an empty
 source list, reads nothing. Residual, fail-closed: a claim whose allowlist comes from federation or a connection binding
 looks like a token grant, so a list without `default` leaves the default core block out, where in process it is in. The one exception is the link-target list of a
 record read (`referrerSources`): both stores read an empty list as no source, so its readable pages still answer their
