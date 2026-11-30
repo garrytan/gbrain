@@ -22,6 +22,7 @@ import { runEngineShadow, type EngineShadowDeps } from '../src/commands/engine-s
 import { takeDrillLockForDelete } from '../src/shadow/drill.ts';
 import { admitStoreOpen, storeAdmissionPath, takeStoreAdmission } from '../src/shadow/store-admission.ts';
 import { SEED_RECORD_VERSION, readSeedRecord, writeSeedRecord, type SeedRecord } from '../src/shadow/seed.ts';
+import { seedIncompletePath, seedProgressPath } from '../src/shadow/seed-progress.ts';
 import { SHADOW_STATE_VERSION, readShadowState, shadowBrainKey, shadowDirFor, writeShadowState } from '../src/shadow/state.ts';
 import { withEnv } from './helpers/with-env.ts';
 
@@ -106,6 +107,9 @@ async function inRig(fn: (r: Rig) => Promise<void>, o: { on?: boolean } = {}): P
             if (readShadowState(dir)?.enabled) { io.err('engine shadow: stop shadow mode first (gbrain engine shadow stop): its child holds the Rust store. Nothing was written.'); return 1; }
             if (r.seedThrows) throw r.seedThrows;
             if (r.seedFails) { r.seedFails.out.forEach(io.out); r.seedFails.err.forEach(io.err); return r.seedFails.code; }
+            // As the real seed does: a progress file or marker left by another generation is read as this seed's own, and refused.
+            if (existsSync(seedProgressPath(dir))) { io.err('engine shadow: seed_progress_mismatch: seed-progress.json names another store.'); return 1; }
+            if (existsSync(seedIncompletePath(dir))) { io.err('engine shadow: seed_progress_orphan: seed-incomplete.json has no progress file.'); return 1; }
             mkdirSync(join(dir, 'store'), { recursive: true });
             writeFileSync(join(dir, 'store', 'records.redb'), Buffer.alloc(1024, 1));
             writeSeedRecord(dir, seedRecord('new-seed'));
@@ -1143,6 +1147,63 @@ describe('reseed and a plain `stop` never run at the same time', () => {
       expect(stopped.code, stopped.err).toBe(0);
       expect(stopped.out).toContain('already off');
       expect(existsSync(r.dir)).toBe(false);
+    });
+  });
+});
+
+describe('reseed: the finished generation takes its leftover progress file and marker with it', () => {
+  // A crash after seed.json became durable, before the seed removed them, leaves seed-progress.json and seed-incomplete.json
+  // beside a finished seed. They belong to the generation being retired; left behind, the new seed reads them as its own.
+  const leave = (r: Rig): void => {
+    writeFileSync(seedProgressPath(r.dir), '{"version":1,"seed_id":"old-seed"}\n');
+    writeFileSync(seedIncompletePath(r.dir), '{"seed_id":"old-seed"}\n');
+  };
+
+  test('a finished seed with a leftover progress file and marker reseeds on the first run, and both move with the old store', async () => {
+    await inRig(async r => {
+      leave(r);
+      const hash = await r.hash();
+      expect(await r.run(['--yes', '--expect', hash]), r.err.join('\n')).toBe(0);
+      expect(readSeedRecord(r.dir)?.seed_id).toBe('new-seed');
+      const aside = join(r.dir, 'retired', retired(r)[0]!);
+      expect(names(aside)).toEqual(['reseed.json', 'seed-incomplete.json', 'seed-progress.json', 'seed.json', 'store']);
+      expect(readFileSync(join(aside, 'seed-progress.json'), 'utf8')).toContain('old-seed');
+      expect(existsSync(seedProgressPath(r.dir))).toBe(false);
+      expect(existsSync(seedIncompletePath(r.dir))).toBe(false);
+    });
+  });
+
+  test('a run that stops right after the store moved takes the leftovers on the rerun, into the same directory', async () => {
+    await inRig(async r => {
+      leave(r);
+      const hash = await r.hash();
+      r.crashAfter = 'store_moved';
+      await expect(r.run(['--yes', '--expect', hash])).rejects.toBeInstanceOf(Crash);
+      r.crashAfter = null;
+      r.err.length = 0;
+      expect(await r.run(['--yes', '--expect', hash]), r.err.join('\n')).toBe(0);
+      expect(retired(r)).toHaveLength(1);
+      expect(names(join(r.dir, 'retired', retired(r)[0]!))).toContain('seed-progress.json');
+      expect(readSeedRecord(r.dir)?.seed_id).toBe('new-seed');
+    });
+  });
+
+  test('a leftover that already exists in the retirement directory is never overwritten: the run refuses with retire_blocked', async () => {
+    await inRig(async r => {
+      leave(r);
+      const hash = await r.hash();
+      r.crashAfter = 'store_moved';
+      await expect(r.run(['--yes', '--expect', hash])).rejects.toBeInstanceOf(Crash);
+      const aside = join(r.dir, 'retired', journalOf(r).retired);
+      writeFileSync(join(aside, 'seed-progress.json'), 'kept\n');
+      r.crashAfter = null;
+      r.err.length = 0;
+      r.events.length = 0;
+      expect(await r.run(['--yes', '--expect', hash])).toBe(1);
+      expect(r.err.join('\n')).toContain('seed-progress.json exists both in');
+      expect(r.events).not.toContain('seed'); // refused before any new seed began
+      expect(readFileSync(join(aside, 'seed-progress.json'), 'utf8')).toBe('kept\n');
+      expect(existsSync(seedProgressPath(r.dir))).toBe(true);
     });
   });
 });

@@ -2519,7 +2519,9 @@ steps (`stop --delete`, `seed`, `start --plan`, `start --yes --expect`), and it 
   handle on the store) is asked again on a later beat the same way. The restore drill does not take this lock (the shadow keeps following while a drill runs).
   A `store/` that appears beside the retired `store` while `seed.json` still names the old seed, and was created after the progress
   file, is moved into the retirement directory as `stray-store-<n>` (kept, never deleted) and the run goes on; any other store on both
-  sides still stops the run (`retire_blocked`).
+  sides still stops the run (`retire_blocked`). A `seed-progress.json` or `seed-incomplete.json` the finished seed left beside it (a crash
+  after `seed.json` became durable) moves into the same directory before `seed.json`, so the new seed never reads it as its own; a
+  name already there stops the run (`retire_blocked`).
 - **The first seed is locked too.** `seed` creates the shadow directory and `drills/` before it takes the drill lock, so two first seeds
   (no shadow directory yet) exclude each other, and `stop --delete` takes the same lock when the shadow directory does not exist
   yet, so it cannot delete a first seed's store while it runs. A seed that stops before it writes leaves no directory behind.

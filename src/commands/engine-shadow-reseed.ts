@@ -28,6 +28,7 @@ import { flushDirectory } from '../core/fs-durable.ts';
 import type { Action } from '../core/agent-output.ts';
 import { opError, type OperationError } from '../core/ops/contract.ts';
 import { readSeedRecord } from '../shadow/seed.ts';
+import { SEED_INCOMPLETE_FILE, SEED_PROGRESS_FILE } from '../shadow/seed-progress.ts';
 import { takeStoreAdmission } from '../shadow/store-admission.ts';
 import {
   allocatedBytes, gather, journalPath, oldStoreBytes, readJournal, reseedPlan, RESEED_COMMAND, retiredDir, retiredEntry, sameSchema, shown, storeMismatchRefusal, writeJournal,
@@ -338,8 +339,8 @@ async function holdFree(r: Run, wait: boolean): Promise<StoreHold> {
 }
 
 /**
- * Moves the old store and seed.json into the retirement directory, store first and seed.json last, while the store's own lock
- * is held (the lock moves with the store). A move that is already done is skipped, so a rerun finishes the rest into the same
+ * Moves the old store, any leftover seed-progress.json and seed-incomplete.json, and seed.json into the retirement directory, in
+ * that order (seed.json last), while the store's own lock is held (the lock moves with the store). A move that is already done is skipped, so a rerun finishes the rest into the same
  * directory; nothing is ever overwritten. Returns an exit code when the run has to stop.
  */
 async function retire(r: Run, waited: boolean): Promise<number | null> {
@@ -363,7 +364,10 @@ async function retire(r: Run, waited: boolean): Promise<number | null> {
       }
       mkdirSync(aside, { recursive: true, mode: 0o700 });
       flushDirectory(join(dir, 'retired'));
-      for (const [name, done] of [['store', 'store_moved'], ['seed.json', 'seed_json_moved']] as const) {
+      // The finished generation's leftover progress file and marker (a crash after seed.json became durable, before the seed
+      // removed them) go with it: left here, the new seed reads them as its own and refuses. They move before seed.json, because
+      // seed.json naming the old seed is what makes a rerun finish this move (reseed-state.ts, phase `retiring`).
+      for (const [name, done] of [['store', 'store_moved'], [SEED_PROGRESS_FILE, null], [SEED_INCOMPLETE_FILE, null], ['seed.json', 'seed_json_moved']] as const) {
         if (!existsSync(join(dir, name))) continue;
         if (existsSync(join(aside, name))) {
           const kept = name === 'store' ? setStrayAside(r, aside) : null;
@@ -377,7 +381,7 @@ async function retire(r: Run, waited: boolean): Promise<number | null> {
           flushDirectory(aside);
           flushDirectory(dir);
         }
-        await step(r, done);
+        if (done !== null) await step(r, done);
       }
     } finally {
       await hold.release();
@@ -385,7 +389,7 @@ async function retire(r: Run, waited: boolean): Promise<number | null> {
   } finally {
     admitted();
   }
-  r.io.out(`engine shadow reseed: moved the old Rust store and seed.json to ${shown(key, 'retired', retired)}/; nothing was deleted.`);
+  r.io.out(`engine shadow reseed: moved the old Rust store, seed.json and any progress file or marker left beside them to ${shown(key, 'retired', retired)}/; nothing was deleted.`);
   return null;
 }
 
