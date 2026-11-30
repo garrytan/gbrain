@@ -42,7 +42,7 @@
 //!
 //! Keys: none. The context is per open store, in memory, never written.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Mutex, MutexGuard};
 
 use serde_json::Value;
@@ -123,7 +123,8 @@ impl WriteAttribution {
 #[derive(Debug, Default)]
 pub(crate) struct WriteContextSlot {
     settings: Mutex<HashMap<&'static str, String>>,
-    fences: Mutex<BTreeSet<(String, String)>>,
+    /// Each fence with the savepoint depth it was passed at (0: outside every savepoint).
+    fences: Mutex<BTreeMap<(String, String), u32>>,
 }
 
 impl WriteContextSlot {
@@ -131,19 +132,38 @@ impl WriteContextSlot {
         self.settings.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn fences(&self) -> MutexGuard<'_, BTreeSet<(String, String)>> {
+    fn fences(&self) -> MutexGuard<'_, BTreeMap<(String, String), u32>> {
         self.fences.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Records a drain lease fence the transaction passed: the lock id and its token.
-    pub(crate) fn record_fence(&self, lock: &str, token: &str) {
-        self.fences()
-            .insert((lock.to_string(), token.to_ascii_lowercase()));
+    /// Records a drain lease fence the transaction passed: the lock id, its token and the depth of
+    /// the innermost open savepoint. A fence already passed further out keeps its outer depth.
+    pub(crate) fn record_fence(&self, lock: &str, token: &str, depth: u32) {
+        let mut fences = self.fences();
+        let at = fences
+            .entry((lock.to_string(), token.to_ascii_lowercase()))
+            .or_insert(depth);
+        *at = (*at).min(depth);
+    }
+
+    /// Savepoint `depth` was released: its fences now belong to its parent.
+    pub(crate) fn release_fences(&self, depth: u32) {
+        for at in self.fences().values_mut() {
+            if *at >= depth {
+                *at = depth - 1;
+            }
+        }
+    }
+
+    /// Savepoint `depth` was rolled back: the fences passed inside it are gone, as Postgres drops
+    /// the `FOR KEY SHARE` row lock a rolled-back subtransaction took.
+    pub(crate) fn roll_back_fences(&self, depth: u32) {
+        self.fences().retain(|_, at| *at < depth);
     }
 
     /// What a write run reads when it starts: the scope settings and the recorded fences.
     pub(crate) fn scope(&self, now: impl FnOnce() -> i64) -> write_scope::WriteScope {
-        let fences: Vec<_> = self.fences().iter().cloned().collect();
+        let fences: Vec<_> = self.fences().keys().cloned().collect();
         // The clock is read only when a fence must be read again: a run with none takes no tick.
         let now = if fences.is_empty() { 0 } else { now() };
         let slot = self.lock();

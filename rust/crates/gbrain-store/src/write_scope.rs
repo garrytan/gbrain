@@ -13,7 +13,8 @@
 //!    `gbrain.topology_change = on`. The settings live in the write context with the trust settings
 //!    (`write_trust.rs`); the run takes a [`WriteScope`] of them when it starts.
 //! 2. Lease. Each drain lease fence the transaction passed (`syncStoreRows('lease_fence')` with a
-//!    row) is recorded in its write context. Every guarded write then reads the lock again through
+//!    row) is recorded in its write context; a savepoint rollback drops the fences passed inside
+//!    it, as Postgres drops that subtransaction's row lock. Every guarded write then reads the lock again through
 //!    the run's own write handle at the run's clock, so a lock the transaction itself acquired or
 //!    renewed counts, as on Postgres: a lock that expired, was released or was taken by another
 //!    holder refuses `lease_lost` and the run writes nothing. The read joins the run's read set, so
@@ -235,6 +236,23 @@ fn stripped(row: &Option<Value>, names: &[&str]) -> Option<Value> {
     Some(row)
 }
 
+/// The old and new row as the store decodes them, written back: a field a record stored before the
+/// field existed lacks reads as its storage default, as it does on the Postgres column. When either
+/// row does not decode, both are compared as stored.
+fn decoded<T: serde::de::DeserializeOwned + serde::Serialize>(
+    old: &Option<Value>,
+    new: &Option<Value>,
+) -> (Option<Value>, Option<Value>) {
+    let decode = |row: &Option<Value>| -> Option<Value> {
+        let record = serde_json::from_value::<T>(row.clone()?).ok()?;
+        serde_json::to_value(record).ok()
+    };
+    match (decode(old), decode(new)) {
+        (Some(old), Some(new)) => (Some(old), Some(new)),
+        _ => (old.clone(), new.clone()),
+    }
+}
+
 /// The page fields the trigger compares on a pages `UPDATE`.
 const PAGE_FIELDS: [&str; 11] = [
     "source_id",
@@ -430,8 +448,11 @@ impl<'a> ScopeGuardWriter<'a> {
                 old_source = source;
             }
             Row::Fact => {
+                type Fact = crate::facts::FactRecord;
+                let (old_record, new_record) = decoded::<Fact>(&old_row, &new_row);
                 if op == "UPDATE"
-                    && stripped(&old_row, &FACT_PROJECTION) == stripped(&new_row, &FACT_PROJECTION)
+                    && stripped(&old_record, &FACT_PROJECTION)
+                        == stripped(&new_record, &FACT_PROJECTION)
                 {
                     return Ok(());
                 }
@@ -443,8 +464,11 @@ impl<'a> ScopeGuardWriter<'a> {
                 };
             }
             Row::Take => {
+                type Take = crate::takes::TakeRecord;
+                let (old_record, new_record) = decoded::<Take>(&old_row, &new_row);
                 if op == "UPDATE"
-                    && stripped(&old_row, &TAKE_PROJECTION) == stripped(&new_row, &TAKE_PROJECTION)
+                    && stripped(&old_record, &TAKE_PROJECTION)
+                        == stripped(&new_record, &TAKE_PROJECTION)
                 {
                     return Ok(());
                 }

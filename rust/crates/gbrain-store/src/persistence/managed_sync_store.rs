@@ -258,14 +258,18 @@ impl Store {
             return Ok(rows);
         }
         let found = run_read(&*read, &*self.env, name, params)?;
-        // A fence a transaction passed holds for the rest of it: its write runs read the lock again
-        // (`write_scope.rs`, "Lease"). Postgres keeps it with the fence's `FOR KEY SHARE` row lock.
+        // A fence a transaction passed holds for the rest of it, or until the savepoint it was passed
+        // in rolls back: its write runs read the lock again (`write_scope.rs`, "Lease"). Postgres
+        // keeps it with the fence's `FOR KEY SHARE` row lock.
         if name == "lease_fence"
             && self.bound.is_some()
             && found.as_array().is_some_and(|r| !r.is_empty())
         {
-            self.write_context
-                .record_fence(&text(params, 0)?, &text(params, 1)?);
+            self.write_context.record_fence(
+                &text(params, 0)?,
+                &text(params, 1)?,
+                self.savepoint_depth(),
+            );
         }
         Ok(found)
     }

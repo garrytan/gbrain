@@ -423,7 +423,7 @@ fn a_stale_fence_is_refused_lease_lost_and_nothing_is_written() {
     let s = managed(store());
     set(&s, &[(WRITE_SOURCES, r#"["default"]"#)]);
     acquire(&s);
-    s.write_context.record_fence(LOCK, &TOKEN.to_uppercase());
+    s.write_context.record_fence(LOCK, &TOKEN.to_uppercase(), 0);
     put(&s, "a", "default", "A").unwrap();
     release(&s);
     let err = put(&s, "b", "default", "B").unwrap_err();
@@ -450,7 +450,7 @@ fn a_stale_fence_is_refused_lease_lost_and_nothing_is_written() {
 fn a_classic_brain_still_checks_the_lease() {
     let s = store();
     acquire(&s);
-    s.write_context.record_fence(LOCK, TOKEN);
+    s.write_context.record_fence(LOCK, TOKEN, 0);
     release(&s);
     assert_eq!(put(&s, "a", "default", "A").unwrap_err().code, LEASE_LOST);
 }
@@ -477,7 +477,7 @@ fn a_retried_run_reads_the_lease_again() {
     let s = managed(occ_store());
     set(&s, &[(WRITE_SOURCES, r#"["default"]"#)]);
     acquire(&s);
-    s.write_context.record_fence(LOCK, TOKEN);
+    s.write_context.record_fence(LOCK, TOKEN, 0);
     let (out, attempts) = retried_put(&s, &crate::jobs::lock_key(LOCK), || release(&s));
     assert_eq!(attempts, 2);
     assert_eq!(out.unwrap_err().code, LEASE_LOST);
@@ -593,7 +593,7 @@ fn a_lock_released_while_the_run_is_open_fails_its_commit_and_the_retry_refuses(
     let s = managed(occ_store());
     set(&s, &[(WRITE_SOURCES, r#"["default"]"#)]);
     acquire(&s);
-    s.write_context.record_fence(LOCK, TOKEN);
+    s.write_context.record_fence(LOCK, TOKEN, 0);
     // The run reads no key the release writes, except the fence's own read of the lock.
     let untouched = keys::text(keys::CONFIG, &["untouched"]);
     let (out, attempts) = retried_put(&s, &untouched, || release(&s));
@@ -657,4 +657,59 @@ fn a_manifest_is_checked_by_its_own_source() {
     set(&s, &[(WRITE_SOURCES, r#"["default", "other"]"#)]);
     s.write(|tx| tx.put(&key, row("default").as_bytes()))
         .unwrap();
+}
+
+#[test]
+fn a_projection_update_of_a_fact_stored_before_a_field_existed_passes() {
+    let s = managed(store());
+    let fact = crate::facts::fact_key(1);
+    // A record from before `trust_tier`: the store writes it back with the field's default.
+    set(&s, &[(WRITE_SOURCES, r#"["default"]"#)]);
+    s.write(|tx| {
+        crate::put_json(
+            tx,
+            &fact,
+            &json!({"source_id": "default", "fact": "x", "embedding": null}),
+        )
+    })
+    .unwrap();
+    set(&s, &[(WRITE_SOURCES, "")]);
+    let rewritten = |f: fn(&mut Value)| {
+        rewrite(&s, &fact, |row| {
+            let record: crate::facts::FactRecord = serde_json::from_value(row.clone()).unwrap();
+            *row = serde_json::to_value(record).unwrap();
+            f(row);
+        })
+    };
+    rewritten(|row| row["embedded_at_us"] = json!(5)).unwrap();
+    let f = refused(rewritten(|row| row["trust_tier"] = json!("user")).unwrap_err());
+    assert_eq!(f["table"], json!("facts"));
+}
+
+#[test]
+fn a_fence_passed_in_a_rolled_back_savepoint_is_dropped_and_a_released_one_holds() {
+    let s = managed(store());
+    let tx = s.begin_transaction(false).unwrap();
+    set(&tx, &[(WRITE_SOURCES, r#"["default"]"#)]);
+    let fence = |tx: &Store| {
+        let rows = tx
+            .sync_store_rows("lease_fence", &[json!(LOCK), json!(TOKEN)])
+            .unwrap();
+        assert_eq!(rows, json!([{ "?column?": 1 }]));
+    };
+    let depth = tx.savepoint().unwrap();
+    acquire(&tx);
+    fence(&tx);
+    tx.rollback_savepoint(depth).unwrap();
+    // The lock and its fence went with the savepoint, as on Postgres.
+    put(&tx, "a", "default", "A").unwrap();
+    let depth = tx.savepoint().unwrap();
+    acquire(&tx);
+    fence(&tx);
+    tx.release_savepoint(depth).unwrap();
+    release(&tx);
+    assert_eq!(put(&tx, "b", "default", "B").unwrap_err().code, LEASE_LOST);
+    tx.clear_write_trust();
+    tx.commit_transaction().unwrap();
+    assert!(page_record(&s, "default", "a").is_some());
 }
