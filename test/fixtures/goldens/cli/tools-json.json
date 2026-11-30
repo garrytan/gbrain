@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 345583,
-    "stdoutSha256": "ba87e9a55929a7d1c728b0760dca149e4990b07b748d11f04730b21ad9b50806",
+    "stdoutBytes": 345848,
+    "stdoutSha256": "ebd99280502d30f844f62d7dcb9c8e55eaabcf6f8150929a828f598f98120034",
     "toolNames": [
       "remember",
       "entity",
@@ -10704,7 +10704,7 @@
         "scope": "write"
       },
       {
-        "description": "Up to five jobs your agent could take on, found in data already in the brain with no model call and ranked by estimated minutes saved in the next 7 days: people waiting on the user, threads they owe a reply, recurring meetings with no prep page, bulk senders they never wrote to, and the same question asked in two agents. Each job has a rank, a count, the pages it rests on, a sentence, an estimate with its arithmetic (an assumption, never summed across jobs; dollars only from the owner's own rate) and the installed skill or gbrain command that does it. The owner only. Offer one job at a time; propose_decide records the user's yes or no, given the job's offer id so it binds to the job as offered. An empty result carries empty.fix: what to run or tell the user.",
+        "description": "Up to five jobs your agent could take on, found in data already in the brain with no model call and ranked by estimated minutes saved in the next 7 days: people waiting on the user, threads they owe a reply, recurring meetings with no prep page, bulk senders they never wrote to, the same question asked in two agents, a task started the same way in three conversations, and context pasted into two. Each job has a rank, a count, the pages it rests on, a sentence, an estimate with its arithmetic (an assumption, never summed across jobs; dollars only from the owner's own rate) and the installed skill or gbrain command that does it; a skill that declares the job (gbrain_jobs) carries its own job line and minutes, which are its estimate and never rank the job. The owner only. Offer one job at a time; propose_decide records the user's yes or no, given the job's offer id so it binds to the job as offered. An empty result carries empty.fix: what to run or tell the user.",
         "idempotent": true,
         "local_only": false,
         "mutating": false,
@@ -10763,7 +10763,9 @@
                 "owe_reply",
                 "meeting_prep",
                 "repeat_question",
-                "bulk_senders"
+                "bulk_senders",
+                "repeat_task",
+                "repasted_context"
               ],
               "type": "string"
             }

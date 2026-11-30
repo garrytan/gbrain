@@ -351,3 +351,69 @@ fn a_member_insert_that_names_a_token_binds_only_the_member_in_the_same_write() 
         json!([])
     );
 }
+
+/// whoami's `shared` (hasNonOwnerAccessHolder): an enabled member other than the owner counts, and so does a live token
+/// or client bound to a member other than the owner, even a disabled or removed one; a disabled or removed member, a
+/// revoked token, a deleted client, an unbound credential and the owner's own credentials do not. An empty owner
+/// counts every enabled member.
+#[test]
+fn a_non_owner_access_holder_is_an_enabled_member_or_a_live_bound_credential() {
+    let b = brain("non-owner-holder");
+    assert!(
+        !b.has_non_owner_access_holder("").unwrap(),
+        "an empty brain"
+    );
+    assert!(!b.has_non_owner_access_holder("owner-a").unwrap());
+
+    member(&b, "owner-a", None);
+    token(&b, "own", json!({ "member_id": "owner-a" }));
+    client(&b, "own-app", json!({ "member_id": "owner-a" }));
+    token(&b, "free", json!({}));
+    client(&b, "free-app", json!({}));
+    assert!(
+        !b.has_non_owner_access_holder("owner-a").unwrap(),
+        "only the owner and unbound credentials"
+    );
+    assert!(
+        b.has_non_owner_access_holder("").unwrap(),
+        "no owner named: the enabled owner member counts"
+    );
+    assert!(b.has_non_owner_access_holder("someone-else").unwrap());
+
+    member(&b, "bob-example", None);
+    assert!(
+        b.has_non_owner_access_holder("owner-a").unwrap(),
+        "an enabled member besides the owner"
+    );
+    b.set_access_member_disabled("bob-example", true).unwrap();
+    member(&b, "carol-example", None);
+    b.tombstone_access_member("carol-example").unwrap();
+    token(
+        &b,
+        "bob-old",
+        json!({ "member_id": "bob-example", "revoked_at": "2026-02-01T00:00:00Z" }),
+    );
+    client(
+        &b,
+        "carol-old",
+        json!({ "member_id": "carol-example", "deleted_at": "2026-02-01T00:00:00Z" }),
+    );
+    assert!(
+        !b.has_non_owner_access_holder("owner-a").unwrap(),
+        "disabled, removed, revoked and deleted holders"
+    );
+
+    token(&b, "bob-live", json!({ "member_id": "bob-example" }));
+    assert!(
+        b.has_non_owner_access_holder("owner-a").unwrap(),
+        "a live token bound to a disabled member"
+    );
+
+    let c = brain("non-owner-holder-client");
+    member(&c, "owner-a", None);
+    client(&c, "carol-app", json!({ "member_id": "carol-example" }));
+    assert!(
+        c.has_non_owner_access_holder("owner-a").unwrap(),
+        "a live client bound to a member with no record"
+    );
+}

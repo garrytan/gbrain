@@ -1965,6 +1965,7 @@ export const DOMAIN_OF: Record<string, string> = {
   'countPageChunks': OOS.callerRawSql,
   'listActiveAccessMembers': OOS.writeMisc,
   'hasLabelledOnlyMember': OOS.writeMisc,
+  'hasNonOwnerAccessHolder': OOS.writeMisc,
   'hasLabelledOnlyMemberAmong': OOS.surfacedReads,
   'expireMemoryProposals': OOS.writeMisc,
   'attachSourcePath': OOS.writeMisc,

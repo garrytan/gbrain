@@ -20,7 +20,8 @@ import { appendPass, buildFollowStatus, lagP99, readFollowerFile, readPasses } f
 import type { ReadSource } from '../src/shadow/read-pool.ts';
 import { ShadowFollower } from '../src/shadow/follower.ts';
 import { Reconciler } from '../src/shadow/reconcile.ts';
-import { confirmSeal, quietSince, readBasis, sealMark } from '../src/shadow/seal.ts';
+import { confirmSeal as sealConfirm, quietSince as sealQuietSince, readBasis, sealMark as sealMarkWith } from '../src/shadow/seal.ts';
+import { intervalDigest } from '../src/shadow/follow-digest.ts';
 import { writeSeedRecord, type SeedRecord } from '../src/shadow/seed.ts';
 import { SHADOW_STATE_VERSION, writeShadowState, type ShadowState } from '../src/shadow/state.ts';
 import { WRITER_HOOK_TRIGGER, writerHooksManifestPath } from '../src/shadow/writer-hooks.ts';
@@ -460,11 +461,28 @@ describe('every doubt about a seal leaves the watermark invalid', () => {
   });
 });
 
+/**
+ * The seal also compares the brain's `config` rows with the copy's. These sources hold no settings, so the stand-in copy
+ * answers the digest of no rows (the same as the empty set), and the existing cases keep their meaning.
+ */
+const noSettings = (async (method: string) => {
+  if (method !== 'relationDigest') throw new Error(`unexpected rpc: ${method}`);
+  return { rows: 0, digest: intervalDigest([]).toString('hex') };
+}) as never;
+type SealArgs<F extends (d: never, t: string | null) => unknown> = Omit<Parameters<F>[0], 'rpc'> & { rpc?: unknown };
+const sealMark = (d: SealArgs<typeof sealMarkWith>, token: string | null) => sealMarkWith({ rpc: noSettings, ...d } as never, token);
+/**
+ * `confirmSeal` asks the child for the copy's settings digest inside each check read. The calls these cases pin are the
+ * ones about the seal itself, so that question is answered here and never reaches (or is counted by) their rpc.
+ */
+const confirmSeal = (d: Parameters<typeof sealConfirm>[0]) => sealConfirm({ ...d, rpc: ((method: string, args?: unknown, ms?: number) => (method === 'relationDigest' ? (noSettings as never as (m: string) => Promise<unknown>)(method) : (d.rpc as never as (m: string, a?: unknown, t?: number) => Promise<unknown>)(method, args, ms))) as never });
+const quietSince = (d: SealArgs<typeof sealQuietSince>, token: string | null) => sealQuietSince({ rpc: noSettings, ...d } as never, token);
+
 type Rows = Record<string, unknown>;
 interface FakeOptions { facts?: Rows | null; act?: Rows | null; rels?: Rows[]; uncovered?: number; tables?: string[]; hooked?: string[]; fail?: boolean; failFrom?: number; hang?: boolean; named?: number[] }
 /**
  * A fake Postgres read source: answers the seal's queries by what they ask (server facts, activity, relations), the
- * writer evidence read (five parameters) with `uncovered` roles, and the hook catalog with `hooked` of `tables`.
+ * writer evidence read (the statement that names uncovered_roles) with `uncovered` roles, and the hook catalog with `hooked` of `tables`.
  * `failFrom` makes every read from that many reads on fail (the second read of a confirmation).
  */
 function fakeReads(o: FakeOptions = {}): ReadSource & { sql: string[]; activityParams: unknown[][] } {
@@ -474,7 +492,10 @@ function fakeReads(o: FakeOptions = {}): ReadSource & { sql: string[]; activityP
   const tables = o.tables ?? ['pages', 'tags'];
   const tx = {
     // The writer evidence read is the one statement that names uncovered_roles (writer-observations.ts EVIDENCE_SQL).
-    executeRaw: async (q: string, params: unknown[]) => q.includes('AS uncovered_roles')
+    executeRaw: async (q: string, params: unknown[]) => params?.[0] === 'config'
+      ? [{ name: 'key', type: 'text', category: 'S', collatable: true, generated: false }, { name: 'value', type: 'text', category: 'S', collatable: true, generated: false }] // the settings table's columns
+      : q.includes('FROM "config"') ? [] // no settings rows
+      : q.includes('AS uncovered_roles')
       ? [{ hosts: 0, unresolved: 0, gaps: 0, unhooked: 0, uncovered_roles: o.uncovered ?? 0, legacy_write_writers: 0,
         old_counter_last_seen: null, unclaimed_writer_last_seen: null, coverage_gap_last_seen: null }]
       : (params?.[0] === WRITER_HOOK_TRIGGER ? (o.hooked ?? tables) : tables).map((name) => ({ name })),
