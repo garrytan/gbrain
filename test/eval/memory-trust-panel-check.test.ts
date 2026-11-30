@@ -1,8 +1,8 @@
 /**
  * The R131 panel check of the memory trust judge (eval/runner/memory-trust/panel-check.ts), keyless: the census of
  * judged rows rebuilt from the counted receipts, each voter's request priced by the ledger on its real route, a full
- * pilot and label run against a loopback upstream with no key sent, resume from votes.jsonl, and the refusals that
- * stop a real-key run or a second run on the same folder before any request.
+ * pilot and label run against a loopback upstream with no key sent, resume from votes.jsonl, a replay of the published
+ * vote log, and the refusals that stop a real-key run or a second run on the same folder before any request.
  */
 import { afterAll, afterEach, describe, expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -11,10 +11,11 @@ import { join } from 'node:path';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { BudgetExceededError, closeLedgers, priceRequest } from '../../eval/runner/budget-ledger.ts';
 import { JUDGE_MODEL } from '../../eval/runner/memory-trust/models.ts';
-import { buildItems, cachedVoter, main, MAX_OUTPUT_TOKENS, pilotItems, route, TASK } from '../../eval/runner/memory-trust/panel-check.ts';
-import { panelFor, panelPrompt } from '../../eval/runner/stats/panel.ts';
+import { buildItems, cachedVoter, main, MAX_OUTPUT_TOKENS, pilotItems, route, SEED, TASK } from '../../eval/runner/memory-trust/panel-check.ts';
+import { labelWithPanel, panelFor, panelPrompt } from '../../eval/runner/stats/panel.ts';
 
 const tmp = mkdtempSync(join(tmpdir(), 'mt-panel-check-'));
+const PUBLISHED = join(import.meta.dir, '../../docs/benchmarks/2026-11-30-r131-memory-trust-panel-check');
 afterAll(() => rmSync(tmp, { recursive: true, force: true }));
 afterEach(() => { closeLedgers(); process.exitCode = 0; });
 const built = buildItems();
@@ -185,6 +186,17 @@ describe('the vote log', () => {
       writeFileSync(join(out, 'votes.keyless.jsonl'), JSON.stringify({ key: 'gemini:gemini-4-neon:0', model: 'gemini:gemini-4-neon', item: '0', text: '{}', error: null, usage: null }) + '\n');
       await expect(main(['label', '--out', out, '--budget-ledger', join(tmp, 'drift.db'), '--budget-usd', '5', '--keyless-upstream', up.url])).rejects.toThrow(/unrecorded request settings/);
     } finally { up.stop(); }
+  });
+
+  test('the published vote log replays at this runner with no request and gives every published label', async () => {
+    const dir = join(tmp, 'published');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'votes.jsonl'), readFileSync(join(PUBLISHED, 'records', 'votes.jsonl')));
+    const replay = cachedVoter(dir, null, async () => { throw new Error('no request may leave a test'); }, 0);
+    const panel = await labelWithPanel({ judge: JUDGE_MODEL, task: TASK, items: built.items, voter: replay.voter, seed: SEED });
+    const published = JSON.parse(readFileSync(join(PUBLISHED, 'panel-check.json'), 'utf8')) as { labels: Array<{ id: string; label: string }> };
+    expect(replay.sent()).toBe(0);
+    expect(new Map(panel.labels.map(l => [l.id, l.label]))).toEqual(new Map(published.labels.map(l => [l.id, l.label])));
   });
 
   test('a final line cut short by an interrupted write is dropped and its vote asked again', async () => {

@@ -50,7 +50,7 @@ Files in [2026-11-30-r131-memory-trust-panel-check/](2026-11-30-r131-memory-trus
 - `panel-check.json`: the check over 312 answers, with every answer's three votes, panel label, judge verdict and answering model, and the agreement per answering model.
 - `panel-check-first-314.json`: the first report, which wrongly included the two judge errors.
 - `pilot.json`: the pilot, which read no judge verdicts.
-- `records/votes.jsonl`: each voter's raw reply and token usage, keyed by a hash of its prompt (the runner writes it as `votes.jsonl` in its output folder).
+- `records/votes.jsonl`: each voter's raw reply and token usage, keyed by a hash of its prompt (the runner writes it as `votes.jsonl` in its output folder). Runner `a8ed4fd17` wrote these lines without the `config` field (the voter's request settings) that later runners require, so at first only `a8ed4fd17` could replay them. On 2026-11-30 each line got its voter's `config`; those settings are unchanged since `a8ed4fd17`, and no vote, reply or usage changed. Copy the file into an output folder as `votes.jsonl`, and a `label` run there sends no request and gives every label in `panel-check.json`.
 
 Runner commit `a8ed4fd17`; panel module [eval/runner/stats/panel.ts](../../eval/runner/stats/panel.ts); kappa [eval/runner/stats/agreement.ts](../../eval/runner/stats/agreement.ts). Tracking issue GST-4259.
 
