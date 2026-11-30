@@ -673,7 +673,7 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
       expect(row.detail).toContain(`${PILOT.length} of 1000 comparable`);
     }, 300_000);
 
-    // As shipped (ruling EMBER-W1-sampler-r2:2252-PST): a sampled PGLite pilot write runs when it is called, unheld and unread, and is counted uncomparable
+    // As shipped (owner ruling of 2026-11-29): a sampled PGLite pilot write runs when it is called, unheld and unread, and is counted uncomparable
     // (pglite_sampling_off), which never counts toward the comparable count or the bar. Calls made behind it end exactly as with the shadow off.
     (ctx.addon && ctx.kind === 'pglite' ? test : test.skip)('as shipped, a PGLite shadow brain at write rate 1 compares no write: every pilot write is counted pglite_sampling_off, nothing is read before it, calls behind a save end as with the shadow off, and the swap row names the loss', async () => {
       // The same calls, none awaited, on the unwrapped primary and on the shadowed one: shadow-off parity is the order a write must keep.

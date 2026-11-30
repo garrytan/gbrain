@@ -84,7 +84,7 @@ describe('a sampled putPage and a later raw update of the same page end as with 
     expect(offEndings).toEqual(new Set(['Earlier', 'Later']));
   }, 180_000);
 
-  // Known limit, pinned (ruling EMBER-W1-sampler-r2:2252-PST): with the sampler's hold on, the order depends on PGLite's state (idle, cold, checkpointing
+  // Known limit, pinned (owner ruling of 2026-11-29): with the sampler's hold on, the order depends on PGLite's state (idle, cold, checkpointing
   // or warm) and some gaps lose the later title. Skipped because the losing gaps move with machine load, so it neither passes nor fails reliably.
   test.skip('OV3: with PGLite write sampling on, a later write of the same page can be overwritten at some gaps (fixed by order-safe capture (pgcapture))', async () => {
     samplePgliteWritesForTests(true);

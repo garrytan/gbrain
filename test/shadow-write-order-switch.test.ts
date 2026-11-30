@@ -7,7 +7,7 @@
  * 3. Existing coverage: test/e2e/shadow-write-order.test.ts on real Postgres; the comparison itself keeps its suites with the switch on.
  * 4. No production seam: the real wrapShadowEngine + createWriteSampler around an engine stub that reports `postgres_admin` and records each statement.
  *
- * Write sampling ships off on PGLite too (PGLITE_SAMPLING_OFF, ruling EMBER-W1-sampler-r2:2252-PST), checked the same way: the same stub without
+ * Write sampling ships off on PGLite too (PGLITE_SAMPLING_OFF, owner ruling of 2026-11-29), checked the same way: the same stub without
  * `postgres_admin` books `pglite_sampling_off`, reads nothing first and gets no hold facade; the PGLite switch is for tests only. Regression it catches: a
  * sampled PGLite write held for its preimage, which can reorder, lose or wedge writes on PGLite's one connection (test/shadow-pglite-sampling-off.test.ts
  * runs those schedules on a real PGLite brain).

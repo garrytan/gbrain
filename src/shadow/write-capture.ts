@@ -434,7 +434,7 @@ const samplingOff = (engine: unknown): boolean => {
 };
 
 /**
- * Write sampling is off on PGLite too (ruling EMBER-W1-sampler-r2:2252-PST). Holding a sampled PGLite write until its preimage is read can reorder writes (a
+ * Write sampling is off on PGLite too (owner ruling of 2026-11-29). Holding a sampled PGLite write until its preimage is read can reorder writes (a
  * later write of the same page lands first when the hold's timing shifts: idle, cold or checkpointing), lose one (the preimage's read-only snapshot transaction
  * on PGLite's single connection inside another caller's open BEGIN rolls that caller's work back), or wedge the engine (a held write and a link batch waiting on
  * the same checkpoint turn). A sampled pilot write on PGLite runs when it is called, exactly as with sampling off, and is counted uncomparable

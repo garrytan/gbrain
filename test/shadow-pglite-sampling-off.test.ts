@@ -1,5 +1,5 @@
 /**
- * PGLite write sampling ships off (PGLITE_SAMPLING_OFF in src/shadow/write-capture.ts, ruling EMBER-W1-sampler-r2:2252-PST): the schedules that broke
+ * PGLite write sampling ships off (PGLITE_SAMPLING_OFF in src/shadow/write-capture.ts, owner ruling of 2026-11-29): the schedules that broke
  * PGLite with the sampler's hold on, run on a real file-backed PGLite brain behind the shipped wrapper at write rate 1.
  *
  * Authoring gate (docs/TESTING.md):
