@@ -545,7 +545,11 @@ Slice g1 also fixed these (coordinator rulings EMBER-L3:0912-PST and EMBER-L3-g1
   `sourceIsOwnerOnly` reads the refusal as owner-only, so it fails closed) and answers only the owner-only mark for a
   granted source. `readAccessTokenWriteGrant`, `readOAuthClientWriteGrant`, `readWriterSlugFence` and
   `readWriteRequestsByRequestIds` refuse any principal but the caller's own remote credential (`principal_not_caller`).
-  A call with no claim reads nothing (`test/rust-served-a1-hazards.serial.test.ts`, both routes). `readSourcesNotReadable`
+  One exception holds on the owner socket only: a stdio MCP process, whose claim names no credential (client id
+  `local`), reads its own write receipts as a `local_stdio` principal whose id is a live stdio registration of the
+  brain, so `put_pages` batch reads and receipt polls keep working there
+  (`test/rust-owner-socket-write-receipts.serial.test.ts`). The served wire refuses every local principal, and the
+  other three reads refuse one on both routes. A call with no claim reads nothing (`test/rust-served-a1-hazards.serial.test.ts`, both routes). `readSourcesNotReadable`
   was already pinned to the grant (`test/rust-served-arg-scope.serial.test.ts`). Each of the ten keeps its
   a1-arg-guards.tsv row by ruling.
 - `readJournalLimitRows` needs no row: it takes no argument, and its one brain-wide number (the largest segmented page)

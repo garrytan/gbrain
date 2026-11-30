@@ -13,6 +13,7 @@
 - A remote core-memory read on a served Rust brain no longer returns the stored text of a page that a forget covers.
 - A remote caller on a served Rust brain can no longer read the host paths, membership or full config of a source outside its grant, or the shared skill pack roots of such a source.
 - A remote caller on a served Rust brain can no longer read another credential's write grant, slug fence or write requests. It reads only its own.
+- A stdio MCP server that joins a multi-user Rust brain through its owner process still reads its own batch progress and write receipts under this guard. Every other local writer stays refused.
 - A remote caller on a served Rust brain lists only the pinned questions of its own sources, even when it names another source.
 - On a served Rust brain that hides private pages, a credential bound to the brain owner can list its pinned questions again, as it can in process.
 
