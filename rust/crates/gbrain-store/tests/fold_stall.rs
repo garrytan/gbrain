@@ -81,13 +81,22 @@ fn save(store: &Store, slug: &str, i: u64) {
 #[ignore]
 fn single_writer_saves_never_stall_on_the_keyword_fold() {
     let tmp = TempDir::new("fold-stall");
-    let dir = match std::env::var_os("FOLD_STALL_DIR") {
-        Some(base) => {
-            std::path::PathBuf::from(base).join(format!("fold-stall-{}", std::process::id()))
-        }
+    // Under FOLD_STALL_DIR (a tmpfs, say) a directory of this run's own, made new: a run never
+    // opens or deletes another's brain.
+    let own = std::env::var_os("FOLD_STALL_DIR").map(|base| {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::path::PathBuf::from(base)
+            .join(format!("fold-stall-{}-{nanos}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        dir
+    });
+    let dir = match &own {
+        Some(own) => own.join("brain"),
         None => tmp.path().join("brain"),
     };
-    let _ = std::fs::remove_dir_all(&dir);
     let store = Store::open_dir(&dir, OpenOptions::default()).unwrap();
     assert!(
         store.occ_stats().is_none(),
@@ -119,7 +128,9 @@ fn single_writer_saves_never_stall_on_the_keyword_fold() {
     let (p50, p99, max) = (at(0.5), at(0.99), sorted[sorted.len() - 1]);
     eprintln!("saves: p50 {p50:.1} ms, p99 {p99:.1} ms, max {max:.1} ms, mean {mean:.1} ms");
     drop(store);
-    let _ = std::fs::remove_dir_all(&dir);
+    if let Some(own) = &own {
+        let _ = std::fs::remove_dir_all(own);
+    }
     assert!(
         p99 < P99_LIMIT_MS,
         "save p99 {p99:.1} ms is not under {P99_LIMIT_MS} ms (p50 {p50:.1}, max {max:.1}, mean {mean:.1})"
