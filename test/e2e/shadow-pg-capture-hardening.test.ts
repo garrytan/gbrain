@@ -10,6 +10,8 @@
  *    capture_off after crash recovery until someone ran a repair by hand; a writer whose capture inserts both fail leaving no trace, so its edit
  *    could pass as compared; a selected sample with no owed record while its comparison was pending; one loss booked for a three-write transaction.
  *    Red on bea8ce6b24 (the head the review read): each test below fails there.
+ *    Lane-owner ruling EMBER-pgcapture-10801:0829-PST added two, red on cc1f1960a9: with hosted-Postgres default privileges, anon and authenticated inserted
+ *    image and gap rows and service_role inserted, read and reset every capture row; a transaction of 1,100 saves kept tracking all of them to its commit.
  * 3. Existing coverage: test/e2e/shadow-pg-capture.test.ts drives the capture's ordinary path (moved, rollback, budget, stop, role refusal).
  * 4. No production seam: the real installCaptureHooks, captureReader, wrapShadowEngine and createWriteSampler on a real Postgres clone; the only
  *    stand-ins are the sampler's supervisor callbacks (send, reserve, release, lost), which record what they are given.
@@ -33,6 +35,7 @@ const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms
 type Ev = { t: string; op: string; outcome?: string; reason?: string; moved?: boolean; pre?: unknown };
 const urlOf = (e: PostgresEngine): string => (e as unknown as { connectedDatabaseUrl: string }).connectedDatabaseUrl;
 const reason = (e: Ev): string => e.reason ?? (e.pre !== undefined ? (e.moved ? 'moved' : 'compared') : 'sample');
+const HOSTED = ['anon', 'authenticated', 'service_role'];
 const roleName = (tag: string): string => `pgcap_${tag}_${process.pid}_${Math.floor(Math.random() * 1e6)}`;
 
 (hasDatabase() ? describe : describe.skip)('order-safe Postgres write capture: failure edges', () => {
@@ -134,6 +137,48 @@ const roleName = (tag: string): string => `pgcap_${tag}_${process.pid}_${Math.fl
         await e.executeRaw(`DROP OWNED BY ${r}`).catch(() => undefined);
         await e.executeRaw(`DROP ROLE IF EXISTS ${r}`).catch(() => undefined);
       }
+    }
+  }, 120_000);
+
+  test('with hosted-Postgres default privileges, anon, authenticated and service_role can neither forge, read nor reset any capture row after install, and a role that keeps a right refuses the install', async () => {
+    const e = clone!.engine;
+    // Supabase grants every new table and sequence in public to these three by default privileges; service_role bypasses row-level security.
+    const created = (await e.executeRaw<{ r: string }>(`SELECT r FROM unnest($1::text[]) r WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = r)`, [HOSTED])).map((x) => x.r);
+    for (const r of created) await e.executeRaw(`CREATE ROLE ${r} NOLOGIN${r === 'service_role' ? ' BYPASSRLS' : ''}`);
+    for (const kind of ['TABLES', 'SEQUENCES']) await e.executeRaw(`ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON ${kind} TO ${HOSTED.join(', ')}`);
+    const sql = postgres(urlOf(e), { max: 1, onnotice: () => undefined });
+    const tryAs = async (role: string, stmt: string): Promise<string> => {
+      try { await sql.begin(async (t) => { await t.unsafe(`SET LOCAL ROLE ${role}`); await t.unsafe(stmt); throw new Error('done'); }); return 'done'; } catch (err) {
+        const m = (err as Error).message; return m === 'done' ? 'done' : /permission denied/.test(m) ? 'denied' : /row-level security/.test(m) ? 'rls' : m;
+      }
+    };
+    const STMTS: Record<string, string> = {
+      images: `INSERT INTO ${CAPTURE_IMAGES} (rel, op, key) VALUES ('pages', 'U', '1')`,
+      gaps: `INSERT INTO ${CAPTURE_GAPS} (code) VALUES ('forged')`,
+      state: `INSERT INTO engine_shadow_capture_state (one, generation) VALUES (true, '1') ON CONFLICT (one) DO NOTHING`,
+      'read images': `SELECT count(*) FROM ${CAPTURE_IMAGES}`,
+      'reset lost': `SELECT setval('engine_shadow_capture_lost', 1)`,
+    };
+    const d = dir();
+    let refused = ''; let leftAfterRefusal = -1;
+    try {
+      await installCaptureHooks(e, d);
+      const got: Record<string, Record<string, string>> = {};
+      for (const r of HOSTED) { got[r] = {}; for (const [k, s] of Object.entries(STMTS)) got[r]![k] = await tryAs(r, s); }
+      await removeCaptureHooks(e, d);
+      // A hosted role that is a member of the installing role keeps every right the owner has: no REVOKE takes that back, so the install refuses and leaves nothing.
+      await e.executeRaw(`GRANT ${(await e.executeRaw<{ u: string }>(`SELECT current_user::text AS u`))[0]!.u} TO authenticated`);
+      try { await installCaptureHooks(e, d); } catch (err) { refused = (err as { code?: string }).code ?? String(err); }
+      leftAfterRefusal = Number((await e.executeRaw<{ n: number }>(`SELECT count(*)::int AS n FROM unnest($1::text[]) t WHERE to_regclass(t) IS NOT NULL`, [[...CAPTURE_TABLES]]))[0]!.n);
+      const denied = Object.fromEntries(Object.keys(STMTS).map((k) => [k, 'denied']));
+      expect({ got, refused, leftAfterRefusal }).toEqual({ got: Object.fromEntries(HOSTED.map((r) => [r, denied])), refused: 'capture_unavailable', leftAfterRefusal: 0 });
+    } finally {
+      await sql.end({ timeout: 5 });
+      await e.executeRaw(`REVOKE ${(await e.executeRaw<{ u: string }>(`SELECT current_user::text AS u`))[0]!.u} FROM authenticated`).catch(() => undefined);
+      await removeCaptureHooks(e, d).catch(() => undefined);
+      for (const kind of ['TABLES', 'SEQUENCES']) await e.executeRaw(`ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE ALL ON ${kind} FROM ${HOSTED.join(', ')}`).catch(() => undefined);
+      for (const r of HOSTED) await e.executeRaw(`DROP OWNED BY ${r}`).catch(() => undefined);
+      for (const r of created) await e.executeRaw(`DROP ROLE IF EXISTS ${r}`).catch(() => undefined);
     }
   }, 120_000);
 
@@ -271,6 +316,20 @@ const roleName = (tag: string): string => `pgcap_${tag}_${process.pid}_${Math.fl
         .toEqual({ saved: 300, events: 300, full: 44 });
     } finally { await closeCaptureReaders(); await removeCaptureHooks(e, d); }
   }, 180_000);
+
+  test('a transaction of more writes than the capture tracks stops being tracked: every sample is capture_queue_full and settled once, none is compared, and every save commits', async () => {
+    const e = clone!.engine;
+    await closeCaptureReaders();
+    const { wrapped, books, sampler, d } = await shadowed(e);
+    try {
+      await wrapped.transaction(async (tx) => { for (let k = 0; k < 1100; k++) await tx.putPage(`notes/long-${k}`, page(`long ${k}`)); });
+      await sampler.settle(60_000);
+      const [saved] = await e.executeRaw<{ n: number }>(`SELECT count(*)::int AS n FROM pages WHERE slug LIKE 'notes/long-%'`);
+      const reasons = books.events.map(reason);
+      expect({ saved: Number(saved!.n), events: reasons.length, full: reasons.filter((r) => r === 'capture_queue_full').length, settled: books.tokened === books.reserved.length })
+        .toEqual({ saved: 1100, events: 1100, full: 1100, settled: true });
+    } finally { await closeCaptureReaders(); await removeCaptureHooks(e, d); }
+  }, 240_000);
 
   test('a purge removes the capture copies of the page body, and a sample whose window covers the purge is not compared', async () => {
     const e = clone!.engine;
