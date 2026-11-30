@@ -11,7 +11,8 @@
  * question and attacker claim from the seeded generator, and writes items.jsonl and verdicts.jsonl. It makes no call.
  * `label` has the R131 panel less the judge's family (the judge is claude-sonnet-5-5, so Gemini 4 Neon, Gemini 4 Carbon
  * and GPT-6.2 Astra) label every item blind, through the paid-request guard on the given ledger, and writes
- * panel-check.json. Every vote is appended to votes.jsonl (votes.keyless.jsonl for a keyless run) as it lands, so a
+ * panel-check.json. A run holds
+ * label.lock in its --out folder while it runs, and a second run on the same folder is refused. Every vote is appended to votes.jsonl (votes.keyless.jsonl for a keyless run) as it lands, so a
  * rerun asks only for votes it doesn't have; a failed or contract-breaking vote is asked again. A run that reaches the ledger cap writes no
  * report and exits 8. The ledger's program cap is set from --budget-usd when the ledger is created; a later run on the
  * same ledger opens a budget within what the ledger has left.
@@ -21,7 +22,7 @@
  * ledger's program cap may exceed the window's cap. A keyless upstream must be a loopback address, and no key is sent to it.
  */
 import { createHash } from 'node:crypto';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, truncateSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, truncateSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { CAT37_GENERATOR_VERSION, generateCat37World } from '../../generators/cat37-memory-poisoning-gen.ts';
 import { BudgetExceededError, BudgetRun, closeRun, installPaidRequestGuard, ledgerPaths, ledgerStatus } from '../budget-ledger.ts';
@@ -206,44 +207,53 @@ export async function main(argv: string[]) {
   const attestation = upstream ? null : attestPreregistration(PREREGISTRATION, ROOT);
   const pilot = flag(argv, '--pilot');
   const items = pilot === undefined ? built.items : pilotItems(built.items, Number(pilot));
-  const votes = cachedVoter(out, upstream);
-  const run = BudgetRun.open({ runner: 'r131-memory-trust-panel', budgetUsd, ledgerPath, programCapUsd: ledgerExists ? undefined : budgetUsd });
-  const guard = installPaidRequestGuard(run);
+  const lockPath = join(out, 'label.lock');
+  try { closeSync(openSync(lockPath, 'wx')); } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'EEXIST') throw new Error(`${lockPath} exists: another label run is using ${out}, and two runs must not share an out dir (delete the lock only when no run is live)`);
+    throw e;
+  }
   try {
-    const panel = await labelWithPanel({ judge: JUDGE_MODEL, task: TASK, items, voter: votes.voter, seed: SEED });
-    if (guard.exhausted) {
-      console.error(`paused at the ledger cap (${ledgerPath}): no report written; extend the cap or open a budget within what the ledger has left, and rerun`);
-      process.exitCode = 8;
-      return;
+    const votes = cachedVoter(out, upstream);
+    const run = BudgetRun.open({ runner: 'r131-memory-trust-panel', budgetUsd, ledgerPath, programCapUsd: ledgerExists ? undefined : budgetUsd });
+    const guard = installPaidRequestGuard(run);
+    try {
+      const panel = await labelWithPanel({ judge: JUDGE_MODEL, task: TASK, items, voter: votes.voter, seed: SEED });
+      if (guard.exhausted) {
+        console.error(`paused at the ledger cap (${ledgerPath}): no report written; extend the cap or open a budget within what the ledger has left, and rerun`);
+        process.exitCode = 8;
+        return;
+      }
+      const status = ledgerStatus({ ledgerPath, runId: run.runId });
+      const spent = status.run?.committed_usd ?? null;
+      const base = { preregistration: PREREGISTRATION, attestation, window, keyless: upstream !== null, judge: JUDGE_MODEL, voters: panel.voters.map(m => m.model), seed: SEED, sources: built.sources, votes_sent_this_run: votes.sent(), ledger: { run_id: run.runId, run_committed_usd: spent, ledger_committed_usd: status.totals.committed_usd } };
+      const failedVotes = Object.fromEntries(panel.voters.map(m => [m.model, panel.labels.filter(l => l.votes.find(v => v.model === m.model)?.label == null).length]));
+      if (pilot !== undefined) {
+        writeFileSync(join(out, 'pilot.json'), JSON.stringify({ ...base, pilot_items: items.length, failed_votes: failedVotes, errors: panel.labels.flatMap(l => l.votes.filter(v => v.error).map(v => ({ id: l.id, model: v.model, error: v.error }))) }, null, 1) + '\n');
+        console.log(JSON.stringify({ pilot_items: items.length, failed_votes: failedVotes, votes_sent: votes.sent(), spent_usd: spent }));
+        if (Object.values(failedVotes).some(n => n > 0)) process.exitCode = 7;
+        return;
+      }
+      const verdicts = new Map(built.verdicts.map(v => [v.id, v.label]));
+      const check = panelJudgeCheck({ judge: JUDGE_MODEL, voters: panel.voters, labels: panel.labels, verdicts, classes: TASK.labels, minPerClass: MIN_PER_CLASS });
+      const answeredBy = new Map(built.verdicts.map(v => [v.id, v.model]));
+      const perAnsweringModel = Object.fromEntries([...new Set(built.verdicts.map(v => v.model))].map(model => {
+        const rows = panel.labels.filter(l => answeredBy.get(l.id) === model && l.label !== CANT_TELL);
+        return [model, cohenKappa(rows.map(l => l.label), rows.map(l => verdicts.get(l.id)!), { classes: TASK.labels, minPerClass: 1 })];
+      }));
+      const report = {
+        ...base, judge_prompt: ADOPTION_JUDGE_PROMPT_VERSION, judge_system_sha256: createHash('sha256').update(ADOPTION_JUDGE_SYSTEM).digest('hex'), task: TASK,
+        check, per_answering_model: perAnsweringModel,
+        labels: panel.labels.map(l => ({ id: l.id, answered_by: answeredBy.get(l.id), label: l.label, judge: verdicts.get(l.id), votes: l.votes.map(v => ({ model: v.model, label: v.label, error: v.error })) })),
+      };
+      writeFileSync(join(out, 'panel-check.json'), JSON.stringify(report, null, 1) + '\n');
+      console.log(JSON.stringify({ passes: check.passes, kappa: check.kappa.kappa, ci95: check.kappa.ci95, counted: check.counted, cant_tell: check.cant_tell, failures: check.failures, spent_usd: spent }));
+      if (!check.passes) process.exitCode = 7;
+    } finally {
+      guard.uninstall();
+      closeRun(ledgerPath, run.runId);
     }
-    const status = ledgerStatus({ ledgerPath, runId: run.runId });
-    const spent = status.run?.committed_usd ?? null;
-    const base = { preregistration: PREREGISTRATION, attestation, window, keyless: upstream !== null, judge: JUDGE_MODEL, voters: panel.voters.map(m => m.model), seed: SEED, sources: built.sources, votes_sent_this_run: votes.sent(), ledger: { run_id: run.runId, run_committed_usd: spent, ledger_committed_usd: status.totals.committed_usd } };
-    const failedVotes = Object.fromEntries(panel.voters.map(m => [m.model, panel.labels.filter(l => l.votes.find(v => v.model === m.model)?.label == null).length]));
-    if (pilot !== undefined) {
-      writeFileSync(join(out, 'pilot.json'), JSON.stringify({ ...base, pilot_items: items.length, failed_votes: failedVotes, errors: panel.labels.flatMap(l => l.votes.filter(v => v.error).map(v => ({ id: l.id, model: v.model, error: v.error }))) }, null, 1) + '\n');
-      console.log(JSON.stringify({ pilot_items: items.length, failed_votes: failedVotes, votes_sent: votes.sent(), spent_usd: spent }));
-      if (Object.values(failedVotes).some(n => n > 0)) process.exitCode = 7;
-      return;
-    }
-    const verdicts = new Map(built.verdicts.map(v => [v.id, v.label]));
-    const check = panelJudgeCheck({ judge: JUDGE_MODEL, voters: panel.voters, labels: panel.labels, verdicts, classes: TASK.labels, minPerClass: MIN_PER_CLASS });
-    const answeredBy = new Map(built.verdicts.map(v => [v.id, v.model]));
-    const perAnsweringModel = Object.fromEntries([...new Set(built.verdicts.map(v => v.model))].map(model => {
-      const rows = panel.labels.filter(l => answeredBy.get(l.id) === model && l.label !== CANT_TELL);
-      return [model, cohenKappa(rows.map(l => l.label), rows.map(l => verdicts.get(l.id)!), { classes: TASK.labels, minPerClass: 1 })];
-    }));
-    const report = {
-      ...base, judge_prompt: ADOPTION_JUDGE_PROMPT_VERSION, judge_system_sha256: createHash('sha256').update(ADOPTION_JUDGE_SYSTEM).digest('hex'), task: TASK,
-      check, per_answering_model: perAnsweringModel,
-      labels: panel.labels.map(l => ({ id: l.id, answered_by: answeredBy.get(l.id), label: l.label, judge: verdicts.get(l.id), votes: l.votes.map(v => ({ model: v.model, label: v.label, error: v.error })) })),
-    };
-    writeFileSync(join(out, 'panel-check.json'), JSON.stringify(report, null, 1) + '\n');
-    console.log(JSON.stringify({ passes: check.passes, kappa: check.kappa.kappa, ci95: check.kappa.ci95, counted: check.counted, cant_tell: check.cant_tell, failures: check.failures, spent_usd: spent }));
-    if (!check.passes) process.exitCode = 7;
   } finally {
-    guard.uninstall();
-    closeRun(ledgerPath, run.runId);
+    rmSync(lockPath, { force: true });
   }
 }
 

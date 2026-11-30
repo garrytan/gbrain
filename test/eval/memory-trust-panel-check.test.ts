@@ -115,6 +115,19 @@ describe('labelling', () => {
     } finally { globalThis.fetch = real; }
   });
 
+  test('a run on an out folder another run holds is refused before any request, and a finished run leaves no lock', async () => {
+    const up = upstream(truth => truth);
+    const out = join(tmp, 'locked');
+    const args = ['label', '--out', out, '--budget-ledger', join(tmp, 'locked.db'), '--budget-usd', '5', '--keyless-upstream', up.url, '--pilot', '1'];
+    try {
+      await main(args);
+      expect([existsSync(join(out, 'label.lock')), up.seen.length]).toEqual([false, 3]);
+      writeFileSync(join(out, 'label.lock'), '');
+      await expect(main(args)).rejects.toThrow(/two runs must not share an out dir/);
+      expect(up.seen.length).toBe(3);
+    } finally { up.stop(); }
+  });
+
   test('a real-key run is refused before any request without a window, above its cap, or with a remote upstream', async () => {
     const base = ['label', '--out', join(tmp, 'refused'), '--budget-ledger', join(tmp, 'refused.db')];
     await expect(main([...base, '--budget-usd', '5'])).rejects.toThrow(/needs --paid-window/);
