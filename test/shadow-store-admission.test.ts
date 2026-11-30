@@ -22,8 +22,9 @@ import { takeDrillLockForDelete, takeDrillLockForSeed } from '../src/shadow/dril
 import * as fileLock from '../src/shadow/file-lock.ts';
 import { runShadowChild, type ShadowChildDeps } from '../src/shadow/child.ts';
 import { SEED_RECORD_VERSION, writeSeedRecord, type SeedRecord } from '../src/shadow/seed.ts';
+import { journalPath } from '../src/shadow/reseed-state.ts';
 import { admitStoreOpen, storeAdmissionPath, takeStoreAdmission } from '../src/shadow/store-admission.ts';
-import { shadowBrainKey, shadowDirFor } from '../src/shadow/state.ts';
+import { shadowBrainKey, shadowDirFor, SHADOW_STATE_VERSION, writeShadowState, type ShadowState } from '../src/shadow/state.ts';
 import { detectAddonTarget } from '../src/core/rust-engine/addon-target.ts';
 import { withEnv } from './helpers/with-env.ts';
 
@@ -214,6 +215,46 @@ describe('the shadow child opens the store only through admission', () => {
     await done;
   });
 
+  // `start` succeeds on a brain that was never seeded. Its children have no store to open and nothing is moving it, so they must
+  // keep heartbeating: a child that went quiet would be killed again and again until the supervisor gave up on mirroring.
+  describe('a store or seed that is missing', () => {
+    const STATE = { version: SHADOW_STATE_VERSION, enabled: true, started_at: 's1', sample_rate: 0.1, queue_bound: 1, plan_hash: 'h', brain: 'b', primary_engine: 'pglite' } as ShadowState;
+    async function heartbeatsOf(dir: string, extra: Partial<ShadowChildDeps> = {}): Promise<number> {
+      let heartbeats = 0;
+      const input = new PassThrough(); // left open: this is a child that is still running
+      const done = runShadowChild(dir, {
+        input, writeControl: () => { heartbeats++; }, ...BASE, heartbeatMs: 20,
+        openEngine: (_addon, _path, admit) => ({ async connect() { (await admit())(); }, async disconnect() {} }) as never,
+        ...extra,
+      });
+      await new Promise(resolve => setTimeout(resolve, 300)); // gstack-timing-ok: the contract is a steady heartbeat (or silence) over several heartbeat periods, input still open
+      input.end();
+      await done;
+      return heartbeats;
+    }
+
+    test('an unseeded brain with no reseed in progress keeps its child heartbeating', async () => {
+      const dir = tmp();
+      writeShadowState(dir, STATE);
+      expect(await heartbeatsOf(dir)).toBeGreaterThan(2);
+      expect(existsSync(join(dir, 'store'))).toBe(false); // it still opened nothing
+    });
+
+    test('a seed.json that is missing beside a store directory, with no reseed in progress, keeps its child heartbeating', async () => {
+      const dir = tmp();
+      writeShadowState(dir, STATE);
+      mkdirSync(join(dir, 'store'));
+      expect(await heartbeatsOf(dir)).toBeGreaterThan(2);
+    });
+
+    test('while a reseed is in progress the child goes quiet so its watchdog restarts it', async () => {
+      const dir = tmp();
+      writeShadowState(dir, STATE);
+      writeFileSync(journalPath(dir), '{}\n');
+      expect(await heartbeatsOf(dir)).toBe(0);
+    });
+  });
+
   test('a seed that changes while the store opens closes what was opened, before any input ends', async () => {
     const dir = tmp();
     mkdirSync(join(dir, 'store'));
@@ -282,12 +323,12 @@ describe('the shadow child opens the store only through admission', () => {
     await done;
   });
 
-  // Fails on the old code: a first open refused because a reseed had moved the store or its seed.json away left the child
-  // heartbeating with no engine, so its watchdog never restarted it and it never opened the new seed.
+  // A first open refused because a reseed moved the store or its seed.json away leaves the child quiet, so its watchdog restarts
+  // it and the restart opens the new seed. The reseed's progress file is what tells this apart from a brain that was never seeded.
   test.each([
-    ['store_absent', (dir: string) => { writeSeedRecord(dir, seedRecord('old')); }],
-    ['seed_absent', (dir: string) => { mkdirSync(join(dir, 'store')); }],
-  ] as const)('a first open refused with %s: no heartbeat, input still open', async (code, setup) => {
+    ['store_absent', (dir: string) => { writeSeedRecord(dir, seedRecord('old')); writeFileSync(journalPath(dir), '{}\n'); }],
+    ['seed_absent', (dir: string) => { mkdirSync(join(dir, 'store')); writeFileSync(journalPath(dir), '{}\n'); }],
+  ] as const)('a first open refused with %s during a reseed: no heartbeat, input still open', async (code, setup) => {
     const dir = tmp();
     setup(dir);
     let heartbeats = 0; let refusal: unknown = null;

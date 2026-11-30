@@ -35,6 +35,7 @@ import { createWriteComparer } from './write-compare-child.ts';
 import { droppedWeight, readOwed, sampleQualifyingWeight, sampleWeight, WriteTally, type OwedRecord } from './write-compare.ts';
 import { appendRecall, IntervalGate, recallEligible, RECALL_INTERVAL_MS, scoreRecall, type RankedKey } from './recall.ts';
 import { isShadowReadMember, SHADOW_READ_MEMBERS, type ShadowReadMember } from './reads.ts';
+import { journalPath } from './reseed-state.ts';
 import { readSeedRecord, type SeedRecord } from './seed.ts';
 import { shadowStatePath } from './state.ts';
 
@@ -258,12 +259,14 @@ async function openRustStore(
     return { engine, unavailable: null, openTimedOut, seedChanged: guard.changed };
   } catch (error) {
     recordRustError('open', error);
-    // A lock that stayed held is not a verdict on the store, a seed that changed while the store opened is one a new child
-    // opens under, and a store or seed.json that is missing (a reseed between its stop and its new seed) may be back for
-    // the next child: the child goes quiet (no heartbeat) so its watchdog restarts it, with the supervisor's backoff,
-    // rather than serving with no engine for good.
+    // A lock that stayed held is not a verdict on the store, and a seed that changed while the store opened is one a new child
+    // opens under: the child goes quiet (no heartbeat) so its watchdog restarts it, with the supervisor's backoff, rather than
+    // serving with no engine for good. A store or seed.json that is missing means the same only while a reseed is in progress
+    // (its progress file exists): the new seed may be back for the next child. With no reseed the brain was never seeded, so
+    // the child stays up with no engine, keeps heartbeating and answers `unavailable`.
     const code = (error as { code?: unknown } | null)?.code;
-    if (code === 'store_admission_busy' || code === 'seed_changed' || code === 'store_absent' || code === 'seed_absent') openTimedOut = true;
+    if (code === 'store_admission_busy' || code === 'seed_changed') openTimedOut = true;
+    else if ((code === 'store_absent' || code === 'seed_absent') && existsSync(journalPath(shadowDir))) openTimedOut = true;
     return { engine: null, unavailable: { outcome: 'error', reason: `open_failed:${classifyError(error).reason ?? 'unknown'}` }, openTimedOut, seedChanged: guard.changed };
   }
 }
