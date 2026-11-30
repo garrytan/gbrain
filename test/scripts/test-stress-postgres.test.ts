@@ -73,11 +73,12 @@ describe.skipIf(!DB)('test:stress with a database', () => {
     expect(arm.iterations).toHaveLength(1);
   }, 150_000);
 
-  test('a database file that skips every test with no known reason still fails as zero executed', () => {
-    const root = tree({ 'test/gated.test.ts': "import { test } from 'bun:test';\ntest.skipIf(!!process.env.DATABASE_URL)('runs only without a database', () => {});\n" });
+  test('a platform skip rule does not excuse a database arm that never connected', () => {
+    const root = tree({ 'test/gated.test.ts': "import { test } from 'bun:test';\nconst unix = process.platform !== 'win32';\ntest.skipIf(!unix || !!process.env.DATABASE_URL)('runs only without a database', () => {});\n" });
     const r = spawnSync(process.execPath, [RUNNER, 'test/gated.test.ts', '--postgres', '--iterations', '1', '--out', join(root, 'out')], { encoding: 'utf8', env: runnerEnv(root), timeout: 120_000 });
     expect(r.status, `${r.stdout}\n${r.stderr}`).toBe(1);
-    expect(r.stdout).toContain('zero tests executed');
+    expect(r.stdout).toContain('the PostgreSQL arm never connected');
+    expect(r.stdout).not.toContain('platform-only tests');
   }, 150_000);
 
   test('Ctrl-C stops the running file and drops every database the run created', async () => {
