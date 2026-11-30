@@ -12,6 +12,7 @@
 - A remote open-loops read on a served Rust brain no longer returns a loop's verbatim quote or message id, which only a local caller sees.
 - A remote caller on a served Rust brain can no longer read the host paths, membership or full config of a source outside its grant, or the shared skill pack roots of such a source.
 - A remote caller on a served Rust brain can no longer read another credential's write grant, slug fence or write requests. It reads only its own.
+- A remote caller on a served Rust brain lists only the pinned questions of its own sources, even when it names another source.
 
 ### Changed
 - Four reads are now refused for remote callers: `getPageTimestamps`, `getTakeEmbeddings`, `resolveSlugWithAliasDetailed` and `searchKeywordChunks`. Local callers keep the read treatment they had for these reads.

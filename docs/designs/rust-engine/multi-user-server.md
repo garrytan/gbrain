@@ -497,7 +497,9 @@ the reflex reads narrow their sources; a reflex read's page policy is `caller` u
 `readNotifierBlock` shows a remote caller), so a remote freshness check still sees a live owner.
 `readScopeSourceConfigs` answers only a source's scope mark (`{ qm_scope: true }` or `{}`) and refuses its locked forms
 `permission_denied` (`scope_source_lock_refused`): a remote caller takes no row lock on the brain. `listPinnedQuestions`
-is refused (`question_owner_only`) while the brain hides private pages from remote callers, as in process.
+is refused (`question_owner_only`) while the brain hides private pages from remote callers, as in process; on a brain
+that shows them, it lists only the pins of granted sources, whatever sources the filter names
+(`test/rust-served-pinned-sources.serial.test.ts`, both routes).
 `readBeliefCoverageEvents` answers a granted source's coverage marks, as in process (a remote delta places its window
 with them), and nothing for a source outside the grant. `readFactCacheWatermark` answers the empty watermark for a
 source outside the grant. Residuals: the server cannot see a slug fence or a delegation, which also refuse pinned
