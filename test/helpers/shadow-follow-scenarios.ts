@@ -1262,7 +1262,9 @@ export function defineFollowScenarios(ctx: FollowScenarioContext): void {
         // Both phases applied in the child (the confirmation is held invalid until the commit); the commit's answer is what was lost.
         expect(await nextRpc('confirmSeal', { db_at: 'mark-1', ok: true })).toMatchObject({ valid: false, invalidated_reason: 'seal_confirm_pending', confirmed: true });
         expect(await nextRpc('state')).toMatchObject({ valid: false, continuity: null });
-        expect(await nextRpc('commitSeal', { db_at: 'mark-1' })).toMatchObject({ valid: true, confirmed: true });
+        // The commit carries the settings digest the serving process's check read; the store has not changed since.
+        const held = await nextRpc('configHeld');
+        expect(await nextRpc('commitSeal', { db_at: 'mark-1', held })).toMatchObject({ valid: true, confirmed: true });
         expect(await nextRpc('state')).toMatchObject({ valid: true, continuity: progress.continuity });
         await ctx.primary().executeRaw(`UPDATE pages SET title = 'Changed While The Confirmation Was In Doubt' WHERE id = (SELECT min(id) FROM pages)`);
         const before = readPasses(r.dir).length;

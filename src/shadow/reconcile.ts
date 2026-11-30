@@ -54,6 +54,8 @@ const INVALID_RETRY_MS = 3_600_000;
 const DEBOUNCE_MS = 2_000;
 /** How long a close waits for the dirty repairs it still owes (`drainThenStop`); a store that is slower leaves them owed to the next session. */
 export const DRAIN_AT_CLOSE_MS = 2_000;
+/** A PGLite close's drain starts a primary read only when the slowest read of that drain so far, plus this, fits before its bound. */
+export const READ_FIT_MARGIN_MS = 100;
 /** The retry of a dirty pass whose fact check failed: first after the debounce, then doubling, at most every 15 minutes. */
 const FACT_RETRY_MS = { first: DEBOUNCE_MS, max: 15 * 60_000 };
 const TICK_MS = 15 * 60_000;
@@ -210,6 +212,9 @@ const permissionDenied = (error: unknown): boolean => (error as { code?: unknown
 
 const unref = (timer: unknown): void => { (timer as { unref?: () => void }).unref?.(); };
 const pause = (ms: number): Promise<void> => (ms > 0 ? new Promise((resolve) => setTimeout(resolve, ms)) : Promise.resolve());
+
+/** A PGLite close drain's read budget: the bound, the slowest read so far, and whether a read was skipped for not fitting. */
+type ReadFit = { deadline: number; slowest: number; skipped: boolean };
 
 export class Reconciler {
   private chain: Promise<unknown> = Promise.resolve();
@@ -390,8 +395,13 @@ export class Reconciler {
    * the child (its obligation is kept until a pass starting after it settles it), so the next session repairs it. A drain that
    * ends on its deadline with relations coalesced also appends an `exit_cap` pass record naming them (`recordExitCap`). Returns whether it ended on the deadline: the pass is then
    * blocked on a store call, and the caller must not wait for it again (only `stop()` ends it), or the close takes the bound twice.
+   * `fitReads` (a PGLite close): PGLite cannot cut short a primary read it has admitted, and the close waits for that read
+   * before it lets go of the database. So a read starts only when the slowest read of this drain so far, plus
+   * READ_FIT_MARGIN_MS, fits before the bound; one that does not fit stops the drain there, as the bound would (the rest
+   * stays owed, `exit_cap` names the relations this close took, and it returns true, so no seal is written). Known limit:
+   * a read slower than every read before it in the drain (the first read has none before it) can still run past the bound.
    */
-  async drainThenStop(ms: number): Promise<boolean> {
+  async drainThenStop(ms: number, o: { fitReads?: boolean } = {}): Promise<boolean> {
     let timer: ReturnType<typeof setTimeout> | undefined;
     let capped = false;
     try {
@@ -401,9 +411,15 @@ export class Reconciler {
       const relations = [...this.dirty];
       this.dirty.clear();
       if (relations.length === 0 && this.dirtyPasses === 0) return false;
+      // No budget left: start no pass (its first primary read cannot be cut short). What it took stays owed, as on the deadline.
+      if (ms <= 0) {
+        if (relations.length > 0) this.recordExitCap(relations);
+        return true;
+      }
+      const fit: ReadFit | null = o.fitReads === true ? (this.readFit = { deadline: Date.now() + ms, slowest: 0, skipped: false }) : null;
       const owed = relations.length > 0 ? this.run('dirty', relations) : this.chain;
       const outcome = await Promise.race([owed, new Promise<'cap'>((resolve) => { timer = setTimeout(() => resolve('cap'), ms); unref(timer); })]);
-      capped = outcome === 'cap';
+      capped = outcome === 'cap' || fit?.skipped === true;
       if (capped && relations.length > 0) this.recordExitCap(relations);
       return capped;
     } finally {
@@ -416,11 +432,12 @@ export class Reconciler {
    * The line the close leaves when its drain hit the bound: a dirty pass with `error: 'exit_cap'` that names the relations
    * still owed (`unreconciled`). The same record PR 10623's `drainDirty` writes: same fields, same order, same values.
    * Only the relations this close took from the dirty set are named; a dirty pass already running (its set empty) is not.
+   * Its id is new, so the pass log is not read to check it (`fresh`): that read grows with the log and the close has no time for it.
    */
   private recordExitCap(relations: string[]): void {
     const at = new Date().toISOString();
     const rec: PassRecord = { id: `pass-${at.replace(/[-:.]/g, '')}-${randomUUID().slice(0, 4)}`, kind: 'dirty', started_at: at, finished_at: at, repaired_rows: 0, repaired_by_relation: {}, follower_misses: 0, error: 'exit_cap', unreconciled: relations };
-    try { appendPass(this.o.dir, rec); } catch { /* a full disk loses the record; the next session's full obligation repairs the relation anyway */ } // silent-read-ok: the record only names the relations; the obligation the child keeps is what makes the next session repair them
+    try { appendPass(this.o.dir, rec, { fresh: true }); } catch { /* a full disk loses the record; the next session's full obligation repairs the relation anyway */ } // silent-read-ok: the record only names the relations; the obligation the child keeps is what makes the next session repair them
   }
 
   /**
@@ -490,7 +507,18 @@ export class Reconciler {
     unref(this.fullRetry);
   }
 
-  private readonly read: ReadSource['read'] = (fn, opts) => (this.stopped ? Promise.reject(new Error('reconciler stopped')) : this.o.reads.read(fn, opts));
+  /** Set by a drain with `fitReads`: its bound, the slowest read it has timed, and whether it skipped a read that did not fit. */
+  private readFit: ReadFit | null = null;
+
+  private readonly read: ReadSource['read'] = (fn, opts) => {
+    if (this.stopped) return Promise.reject(new Error('reconciler stopped'));
+    const fit = this.readFit;
+    if (!fit) return this.o.reads.read(fn, opts);
+    // A read that would not end before the drain's bound is not started: the drain stops here, keeping its progress.
+    if (Date.now() + fit.slowest + READ_FIT_MARGIN_MS > fit.deadline) { fit.skipped = true; this.stop(); return Promise.reject(new Error('reconciler stopped')); }
+    const started = Date.now();
+    return this.o.reads.read(fn, opts).finally(() => { fit.slowest = Math.max(fit.slowest, Date.now() - started); });
+  };
 
   private async tick(): Promise<void> {
     try {
