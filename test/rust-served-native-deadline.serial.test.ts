@@ -293,7 +293,7 @@ describeAddon('a multi-user owner runs the store work under the caller\'s deadli
     const holder = await holdPublicationFlag('b');
     const brain = servedBrainFor(client) as { writeSharedSkillPack(w: unknown): Promise<unknown> };
     const deadlineAt = Date.now() + 500;
-    let err: { code?: unknown; reason?: unknown } | null = null;
+    let err = null as { code?: unknown; reason?: unknown } | null;
     const write = statement(deadlineAt, () => brain.writeSharedSkillPack(pack)).catch((e: unknown) => { err = e as never; });
     await new Promise((resolve) => setTimeout(resolve, deadlineAt + HOLD_PAST_DEADLINE_MS - Date.now()));
     holder.release();
@@ -312,7 +312,7 @@ describeAddon('a multi-user owner runs the store work under the caller\'s deadli
     const holder = await holdPublicationFlag('c');
     const deadlineAt = Date.now() + 500;
     let answeredAt = 0;
-    let err: { code?: unknown; reason?: unknown } | null = null;
+    let err = null as { code?: unknown; reason?: unknown } | null;
     const write = withNativeCallDeadline(deadlineAt, () => statement(deadlineAt, () => rustWritePack(owner, pack)))
       .catch((e: unknown) => { err = e as never; }).finally(() => { answeredAt = Date.now(); });
     await new Promise((resolve) => setTimeout(resolve, deadlineAt + HOLD_PAST_DEADLINE_MS - Date.now()));
