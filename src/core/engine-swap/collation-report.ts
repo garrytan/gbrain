@@ -33,7 +33,7 @@ export const REPAIR_PREVIEW_LINE = 'repair previews made before the swap must be
 
 /** Text sorts an agent or user reads that are not pinned to byte order. */
 export const COLLATION_SITES: readonly CollationSite[] = [
-  { command: 'gbrain dedupe confirm --json (pending list)', site: 'src/core/engine-sql/identity-decisions.ts:108', key: 'decision_id, then source_id and slug', class: 'reordered',
+  { command: 'gbrain dedupe confirm --json (pending list)', site: 'src/core/engine-sql/identity-decisions.ts:110', key: 'decision_id, then source_id and slug', class: 'reordered',
     note: 'rows that tie on decision_id and differ only in case or punctuation of the source id or slug change order' },
   { command: 'gbrain extract mentions --explain --json (aliases)', site: 'src/core/engine-sql/mention-reads.ts:111', key: 'alias_norm', class: 'reordered',
     note: 'aliases with case, accents or punctuation change order' },

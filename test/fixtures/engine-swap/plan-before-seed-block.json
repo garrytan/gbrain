@@ -189,6 +189,7 @@
           "executeRaw",
           "executeRawDirect",
           "keywordBoundedRead",
+          "listKnownNames",
           "runMigration",
           "withReservedConnection"
         ]
