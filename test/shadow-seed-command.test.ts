@@ -22,6 +22,7 @@ import { loadRustAddon, type RustAddon } from '../src/core/rust-engine/addon-loa
 import { detectAddonTarget } from '../src/core/rust-engine/addon-target.ts';
 import { openRustStore } from '../src/core/rust-engine/store.ts';
 import { runEngineShadow, type EngineShadowDeps } from '../src/commands/engine-shadow.ts';
+import { clearPartialStore } from '../src/commands/engine-shadow-seed.ts';
 import { takeLifecycleLock } from '../src/shadow/lifecycle-lock.ts';
 import { PGLITE_NO_CAP_WARNING } from '../src/shadow/seed-pieces.ts';
 import { readSeedRecord, seedRecordPath } from '../src/shadow/seed.ts';
@@ -433,6 +434,44 @@ describe('--restart while marks access changes', () => {
       const again = await run(['seed', '--restart']);
       expect(again.code).toBe(0);
     }, () => flipping(() => denied));
+  });
+});
+
+describe('clearPartialStore when the marks guard fails after the rename', () => {
+  /** A shadow directory with a partial store and its progress, and a fake store handle that records its close. */
+  function partial(): { dir: string; closed: () => boolean; open: () => Promise<{ close(): Promise<void> }> } {
+    const dir = mkdtempSync(join(tmpdir(), 'gbrain-seed-clear-'));
+    dirs.push(dir);
+    mkdirSync(join(dir, 'store'));
+    writeFileSync(join(dir, 'store', 'data'), 'hours of copied rows');
+    writeFileSync(join(dir, 'seed-progress.json'), '{}');
+    let closed = false;
+    return { dir, closed: () => closed, open: async () => ({ close: async () => { closed = true; } }) };
+  }
+
+  test('a guard that fails after it renamed the store finishes the deletion, closes the store and says nothing is left to resume', async () => {
+    const { dir, closed, open } = partial();
+    const lines: string[] = [];
+    const commitLost = async (commit: () => void): Promise<void> => { commit(); throw Object.assign(new Error('connection terminated'), { code: 'CONNECTION_CLOSED' }); };
+    expect(await clearPartialStore(dir, {}, open, l => lines.push(l), commitLost)).toBe(false);
+    expect(closed()).toBe(true);
+    expect(readdirSync(dir).filter(f => f.includes('.deleting-'))).toEqual([]); // no stranded store
+    expect(existsSync(join(dir, 'store'))).toBe(false);
+    expect(existsSync(join(dir, 'seed-progress.json'))).toBe(false);
+    const text = lines.join('\n');
+    expect(text).toContain('CONNECTION_CLOSED');
+    expect(text).toContain('nothing is left to resume');
+    expect(text).toContain('starts from the beginning');
+    expect(text).not.toMatch(/resumes from the last checkpoint/);
+  });
+
+  test('a guard that refuses before it renames keeps the store and progress, and the refusal comes through', async () => {
+    const { dir, closed, open } = partial();
+    const refusing = async (): Promise<void> => { throw new Error('refused'); };
+    await expect(clearPartialStore(dir, {}, open, () => undefined, refusing)).rejects.toThrow('refused');
+    expect(closed()).toBe(true);
+    expect(existsSync(join(dir, 'store', 'data'))).toBe(true);
+    expect(existsSync(join(dir, 'seed-progress.json'))).toBe(true);
   });
 });
 

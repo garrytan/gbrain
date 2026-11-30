@@ -9,7 +9,7 @@
 - An interrupted `gbrain engine shadow seed` resumes when the brain changed under its last import call: a replay the store refuses on a known race defers that piece to catch-up (listed under `deferred`) instead of stopping with `seed_import_failed` on every run. Any other refusal still stops.
 - A slow replay read on resume now shrinks and retries like a copy read, then stops with `seed_piece_timeout` and keeps its place.
 - The seed refuses a row over the per-row size cap wherever it sits in a read, not only when it is first.
-- `gbrain engine shadow seed --restart` checks that the login reads every owner-only mark before it deletes the partial store. A login that cannot stops with `seed_marks_unreadable` and the store is kept, including when access changes while the store is still opening.
+- `gbrain engine shadow seed --restart` checks that the login reads every owner-only mark before it deletes the partial store. A login that cannot stops with `seed_marks_unreadable` and the store is kept, including when access changes while the store is still opening. If that check's transaction fails after the store was renamed away, the deletion is finished and reported, and the next seed starts from the beginning.
 - When `status` says a brain needs a reseed, the steps are now `gbrain engine shadow stop`, then `gbrain engine shadow seed --reseed --yes` (which keeps the old store under `retired/`), instead of deleting the whole shadow directory.
 - The shadow seed benchmarks no longer overwrite a trace or write one for a refused run, refuse a used run directory or a busy run with a typed record that says nothing changed, and on `--resume-home` refuse a home outside the work directory or one a seed child still uses, even through a symlinked or relative path.
 

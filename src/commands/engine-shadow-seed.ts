@@ -696,8 +696,18 @@ export async function clearPartialStore(
       return false;
     }
     const gone = `${storePath}.deleting-${process.pid}-${Date.now()}`;
-    await guarded(() => { renameSync(storePath, gone); removeSeedProgress(dir); removeSeedIncomplete(dir); });
-    removed = gone;
+    try {
+      await guarded(() => { renameSync(storePath, gone); removed = gone; removeSeedProgress(dir); removeSeedIncomplete(dir); });
+    } catch (e) {
+      if (!removed) throw e; // refused before the rename: the store and its progress are untouched
+      // The marks were re-checked under the lock before the rename, so the deletion stands; only what came after the
+      // callback (the commit) failed. Finish it: leaving the store renamed would strand it where nothing looks.
+      await probe.close().catch(() => undefined);
+      rmSync(removed, { recursive: true, force: true });
+      const code = (e as { code?: unknown } | null)?.code;
+      err(`engine shadow: --restart removed the partial Rust store and its progress, then failed (${typeof code === 'string' && /^[a-z0-9_]{1,64}$/i.test(code) ? code : 'restart_failed'}); nothing is left to resume. The next seed starts from the beginning: run gbrain engine shadow seed again.`);
+      return false;
+    }
   } finally {
     await probe.close().catch(() => undefined);
   }

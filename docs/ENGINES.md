@@ -2177,7 +2177,7 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
   anything it checks that the login reads every owner-only mark; a login that cannot stops with
   `seed_marks_unreadable` and the partial store is kept. It checks again after the store is open, holding a lock on the
   marks table until the old store is renamed away, so an access change during a slow open still keeps the store. It deletes the
-  store by renaming it away while it holds the store's lock. `seed --reseed` previews replacing a finished seed;
+  store by renaming it away while it holds the store's lock. If the lock's transaction fails after the rename, `--restart` finishes the deletion, reports it, and the next seed starts from the beginning; it never leaves a half-deleted store. `seed --reseed` previews replacing a finished seed;
   `seed --reseed --yes` needs shadow mode stopped, moves `seed.json` (first), the store, and any progress file or marker a
   crash left beside them to `retired/<timestamp>/` (nothing is deleted; the ledger, reconcile records, reports and drills
   stay where they are) and seeds a fresh generation.
