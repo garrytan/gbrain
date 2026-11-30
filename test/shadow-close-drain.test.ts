@@ -43,6 +43,8 @@ const engines: PGLiteEngine[] = [];
 let nextEngine = 0;
 beforeAll(() => { for (let i = 0; i < ENGINES_NEEDED; i++) engines.push(new PGLiteEngine()); });
 afterAll(async () => { for (const engine of engines) await engine.disconnect(); });
+// One more engine for the close test added after the pool above was sized (drain_capped refusal).
+beforeAll(() => { for (let i = 0; i < 1; i++) engines.push(new PGLiteEngine()); });
 
 /** A fake follow store that remembers the rows of the last interval it was handed for each relation. */
 function recordingStore(digest: () => Promise<void> = async () => undefined) {
@@ -345,6 +347,32 @@ describe('a raw write just before close reaches the shadow store (PGLite, in-pro
     const quiet = await open();
     await quiet.primary.disconnect();
     expect(readPasses(quiet.dir).filter((p) => p.error === 'exit_cap')).toHaveLength(0);
+  }, 60_000);
+
+  // The close runs one drain. A drain that ends on its bound with shadow on tells the child the seal is refused, by name: the
+  // close does not ask for a confirmation and sends no mark. (With two drains, as git's own merge of master and this branch
+  // leaves it, the first one stops the reconciler, the second finds it stopped and reports no cap, and the close goes on to
+  // ask the stuck child.)
+  test('a capped drain with shadow on refuses the seal as drain_capped, sends no mark and asks for no confirmation', async () => {
+    const never = gate();
+    const confirmAsked: number[] = [];
+    const marks: number[] = [];
+    const s = await open(() => never.wait, undefined, { mark: async () => { marks.push(Date.now()); return { token: 'mark-1' }; }, confirm: () => { confirmAsked.push(Date.now()); return never.wait.then(() => ({ doubt: null })); } });
+    cleanups.push(() => never.open());
+    await rawTimeline(s);
+    await until(() => s.dirtied.includes('timeline_entries'));
+    const supervisor = s.rig.attached.supervisor;
+    const send = supervisor.send.bind(supervisor);
+    const sent: string[] = [];
+    supervisor.send = (line: string) => { sent.push(line); return send(line); };
+    const askedBefore = confirmAsked.length; // the child's own start may have asked once already
+    const marksBefore = marks.length;
+    await s.primary.disconnect();
+    const seals = sent.map((l) => JSON.parse(l) as Record<string, unknown>).filter((l) => l.t === 'seal');
+    expect(seals).toEqual([{ t: 'seal', db_at: null, refused: 'drain_capped' }]);
+    expect(confirmAsked).toHaveLength(askedBefore);
+    expect(marks).toHaveLength(marksBefore);
+    expect(readPasses(s.dir).filter((p) => p.error === 'exit_cap')).toHaveLength(1);
   }, 60_000);
 });
 
