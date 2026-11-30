@@ -510,6 +510,9 @@ for (const kind of testBackends()) describe('policy enforcement (' + kind + ', r
   test('an engine without raw SQL (the Rust engine): whoami shared is null and a member reads only actions labelled for it, never a raw SQL error', async () => {
     const noRawSql = new Proxy(engine, { get(target, prop, receiver) {
       if (prop === 'executeRaw' || prop === 'executeRawDirect') return async () => { throw capabilityMissing('raw_sql', String(prop)); };
+      // The reader check is a typed read on the multi-user trunk; the Rust store refuses its member-access part for a
+      // caller whose member pages, grants or lineage widen it, and the ledger falls back to the labelled rule.
+      if (prop === 'readCallerPageAccess') return async () => { throw capabilityMissing('pages', 'readCallerPageAccess'); };
       const value = Reflect.get(target, prop, receiver);
       return typeof value === 'function' ? value.bind(target) : value;
     } }) as BrainEngine;

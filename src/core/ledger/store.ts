@@ -27,7 +27,7 @@ import { tryAcquireDbLock } from '../db-lock.ts';
 import { normalizeReaders, readersAllow } from '../access/principals.ts';
 import { callerAccessRecord, callerIdentities, currentCallerAccess, isPrivatePageForCaller, OWNER_MEMBER_KEY, withoutCallerAccess } from '../search/private-visibility.ts';
 import { currentReadMode } from '../access/scope-read.ts';
-import { remotePageAccess } from '../persistence/page-visibility.ts';
+import { remotePageAccessWithMemberAccess } from '../persistence/page-visibility.ts';
 import { isEngineCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { budgetExhausted, callerScopes, checkPolicy, type PolicyCheckAnswer } from '../policy/check.ts';
 import type { PolicyLimit, PolicyRule } from '../policy/fence.ts';
@@ -85,7 +85,7 @@ function labelledFor(reader: LedgerReader, frontmatter: unknown): boolean {
 async function readableSlugs(engine: BrainEngine, reader: LedgerReader, pages: readonly { slug: string; frontmatter: unknown }[]): Promise<Set<string>> {
   if (reader.kind === 'brain') return new Set(pages.map(p => p.slug));
   if (reader.kind === 'none' || !pages.length) return new Set();
-  const access = await remotePageAccess(engine, pages.map(p => ({ source_id: ACTION_SOURCE, slug: p.slug }))).catch((error: unknown) => {
+  const access = await remotePageAccessWithMemberAccess(engine, pages.map(p => ({ source_id: ACTION_SOURCE, slug: p.slug }))).catch((error: unknown) => {
     if (!isEngineCapabilityRefusal(error)) throw error;
     return null;
   });

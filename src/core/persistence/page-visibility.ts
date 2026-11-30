@@ -228,18 +228,34 @@ export async function remoteTargetHidden(engine: BrainEngine, remote: boolean | 
  * GBRA-431: for the (source_id, slug) pairs among `pages`, keyed `${source_id}\u0000${slug}`, which name any page row
  * (`known`, soft-deleted rows included) and which name a live page the current remote caller can read (`readable`).
  * A slug with no live page row (never written, deleted, purged or renamed) is not readable, so a caller that must
- * fail closed keeps only `readable`. `accessible` is the live pages whose member-access part alone (readers and folder
- * rules, no privacy) admits the caller, for a reader that applies its own privacy rule (the action ledger). Call for
- * remote callers only.
+ * fail closed keeps only `readable`. Call for remote callers only.
  */
-export async function remotePageAccess(engine: BrainEngine, pages: readonly { source_id: string; slug: string }[]): Promise<{ known: Set<string>; readable: Set<string>; accessible: Set<string> }> {
-  if (pages.length === 0) return { known: new Set(), readable: new Set(), accessible: new Set() };
+export async function remotePageAccess(engine: BrainEngine, pages: readonly { source_id: string; slug: string }[]): Promise<{ known: Set<string>; readable: Set<string> }> {
+  const { known, readable } = await remotePageAccessRows(engine, pages);
+  return { known, readable };
+}
+
+/**
+ * {@link remotePageAccess} plus `accessible`: the live pages whose member-access part alone (readers and folder rules,
+ * no privacy) admits the caller, for a reader that applies its own privacy rule (the action ledger). It is a second
+ * typed read of the `access` part when the read policy is the full one, so only a reader that uses it asks for it: the
+ * Rust store can refuse that part for a caller whose member pages, grants or lineage widen it.
+ */
+export async function remotePageAccessWithMemberAccess(engine: BrainEngine, pages: readonly { source_id: string; slug: string }[]): Promise<{ known: Set<string>; readable: Set<string>; accessible: Set<string> }> {
+  const { known, readable, part, rows } = await remotePageAccessRows(engine, pages);
+  if (pages.length === 0) return { known, readable, accessible: new Set() };
+  // When the read policy is the member-access part already, its `readable` is `accessible`.
+  const accessRows = part === 'access' ? rows : await engine.readCallerPageAccess(pages, { policy: 'access' });
+  return { known, readable, accessible: new Set(accessRows.filter(r => r.readable).map(pageAccessKey)) };
+}
+
+const pageAccessKey = (r: { source_id: string; slug: string }) => `${r.source_id}\u0000${r.slug}`;
+
+async function remotePageAccessRows(engine: BrainEngine, pages: readonly { source_id: string; slug: string }[]) {
+  if (pages.length === 0) return { known: new Set<string>(), readable: new Set<string>(), part: 'read' as PagePolicyPart, rows: [] };
   const part = await remoteReadPolicyPart(engine);
   const rows = await engine.readCallerPageAccess(pages, { policy: part });
-  // `accessible` is the member-access part alone: when the read policy is that part already, its `readable` is it; else a second typed read of the 'access' part.
-  const accessRows = part === 'access' ? rows : await engine.readCallerPageAccess(pages, { policy: 'access' });
-  const key = (r: { source_id: string; slug: string }) => `${r.source_id}\u0000${r.slug}`;
-  return { known: new Set(rows.map(key)), readable: new Set(rows.filter(r => r.readable).map(key)), accessible: new Set(accessRows.filter(r => r.readable).map(key)) };
+  return { known: new Set(rows.map(pageAccessKey)), readable: new Set(rows.filter(r => r.readable).map(pageAccessKey)), part, rows };
 }
 
 /**
