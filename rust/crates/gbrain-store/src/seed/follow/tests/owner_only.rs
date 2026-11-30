@@ -404,3 +404,45 @@ fn a_reconcile_interval_over_an_unflagged_owner_only_source_holds_nothing() {
     .unwrap();
     assert_eq!(flags(&s), (true, false, false));
 }
+
+/// The commit a source's last git sync reached survives a follow replace (the primary advanced it) and a reconcile pass
+/// that rewrites the row, and a source with none keeps none.
+#[test]
+fn a_followed_source_keeps_the_commit_of_its_last_sync() {
+    let s = store();
+    let with_commit = |commit: &str| {
+        let mut r = source(false);
+        r.insert("last_commit".to_owned(), Some(commit.to_owned()));
+        r
+    };
+    s.import_relation_with_digests(SEED, "sources", vec![with_commit("aaaa111")], &[dig(1)])
+        .unwrap();
+    assert_eq!(
+        s.read_source_last_commit("vault").unwrap().as_deref(),
+        Some("aaaa111")
+    );
+    s.replace_relation_rows(
+        SEED,
+        "sources",
+        2,
+        &[key(1, &[("id", "vault")])],
+        &[with_commit("bbbb222")],
+        &[digv(1, 2)],
+    )
+    .unwrap();
+    assert_eq!(
+        s.read_source_last_commit("vault").unwrap().as_deref(),
+        Some("bbbb222")
+    );
+    // A row with no commit (the primary has none) stores none.
+    s.replace_relation_rows(
+        SEED,
+        "sources",
+        3,
+        &[key(1, &[("id", "vault")])],
+        &[source(false)],
+        &[digv(1, 3)],
+    )
+    .unwrap();
+    assert_eq!(s.read_source_last_commit("vault").unwrap(), None);
+}
