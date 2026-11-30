@@ -361,6 +361,37 @@ describe('crash recovery receipts', () => {
     expect(res.replays.length).toBeGreaterThan(1);
     expect(Math.max(...res.replays)).toBe(1);
   });
+
+  withAddon('a resume whose runtime disk floor fails stops before the crashed call is replayed, and keeps the intent', async () => {
+    await fillMany();
+    const dir = tempDir();
+    await crashAtPagesCall(dir, 'seed-df1', 3);
+    const floor = () => { throw new SeedStop('seed_disk_short', 'the free space fell below the 1 GiB floor', 'Free space.'); };
+    const got = await seedCounting(dir, { seedId: 'seed-df1', diskFloor: floor }).then(r => `resolved:${r.replays.length}`, e => e);
+    expect(got).toBeInstanceOf(SeedStop);
+    expect((got as SeedStop).code).toBe('seed_disk_short');
+    const read = readSeedProgress(dir, null, { keep: true });
+    expect(read.kind === 'ok' && read.progress.intent !== null).toBe(true);
+    const res = await seedCounting(dir, { seedId: 'seed-df1' });
+    const one = await seedOnce(tempDir(), { seedId: 'seed-df1' });
+    expect(res.digests).toEqual(one.digests);
+  });
+
+  withAddon('a replay that displaced an earlier page, crashed, then emptied its interval and crashed again still settles', async () => {
+    await fillMany();
+    const dir = tempDir();
+    const { ids } = await crashAtPagesCall(dir, 'seed-rr5', 3);
+    const earlier = await primary.executeRaw<{ id: number; slug: string }>(`SELECT id, slug FROM pages WHERE id < $1 ORDER BY id DESC LIMIT 1`, [ids[0]!]);
+    await primary.executeRaw(`DELETE FROM pages WHERE id = $1`, [earlier[0]!.id]);
+    await primary.executeRaw(`UPDATE pages SET slug = $1 WHERE id = $2`, [earlier[0]!.slug, ids[ids.length - 1]!]);
+    await expect(seedOnce(dir, { seedId: 'seed-rr5', faults: { afterReplay: () => { throw new Crash('second kill'); } } })).rejects.toBeInstanceOf(Crash);
+    await primary.executeRaw(`DELETE FROM pages WHERE id = ANY($1::int[])`, [ids]);
+    await expect(seedOnce(dir, { seedId: 'seed-rr5', faults: { afterReplay: () => { throw new Crash('third kill'); } } })).rejects.toBeInstanceOf(Crash);
+    const res = await seedOnce(dir, { seedId: 'seed-rr5' });
+    const one = await seedOnce(tempDir(), { seedId: 'seed-rr5' });
+    expect(res.digests).toEqual(one.digests);
+    expect(res.record.copy.uncertain.some(u => u.relation === 'pages' && u.outcome === 'replayed')).toBe(true);
+  });
 });
 
 describe('counts', () => {

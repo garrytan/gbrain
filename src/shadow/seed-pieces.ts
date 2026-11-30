@@ -799,7 +799,9 @@ class PieceRunner {
       const entries = intent.first_sort === null ? []
         : info ? await this.target.relationEntries(this.progress.seed_id, intent.relation, lo, hi, 1)
           : await this.target.relationEntries(this.progress.seed_id, intent.relation, intent.first_sort, null, 1);
-      committed = info ? entries.length > 0 : entries[0]?.sort === intent.first_sort;
+      // A saved replay baseline also proves it: a replay starts only on a committed call, and a later replay may have
+      // emptied the interval (the primary deleted its rows) after it displaced entries the baseline still accounts for.
+      committed = info ? entries.length > 0 || intent.replay != null : entries[0]?.sort === intent.first_sort;
     } catch (e) {
       throw this.checkpointFailure('receipt_read', e);
     }
@@ -901,6 +903,8 @@ class PieceRunner {
     const { read } = info;
     let after: readonly string[] | null = intent.cursor_before;
     for (;;) {
+      // The runtime disk floor holds here too: a replay or recount writes, and it runs before the copy's own check.
+      this.opts.diskFloor?.();
       const limit = Math.max(SEED_PIECE_MIN_ROWS, this.batchRows);
       const from = after;
       const res = await this.piece(intent.relation, 'replaying an interrupted import of', tx => readPiece(tx, read, from, intent.last_key, limit, this.pieceMaxBytes, this.rowCapBytes));
