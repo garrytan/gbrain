@@ -9,10 +9,12 @@
  * 3. Real seams: two Postgres connections, a NOBYPASSRLS login with a permissive USING (true) policy (v322's supported
  *    shape), the owner's ALTER POLICY ... USING (false) started inside the read, `runSeed`, and a reconcile pass over a
  *    Rust store (the addon `bun run rust:build` writes).
+ * 4. Also protects: `--restart` never deletes the partial store for a login whose marks access is revoked (an inherited role) after the
+ *    check and before the rename; the store and its progress are put back and the restart is refused.
  * Run: DATABASE_URL=... bun test test/e2e/shadow-owner-only-marks-lock.test.ts
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -21,6 +23,7 @@ import { PostgresEngine } from '../../src/core/postgres-engine.ts';
 import { loadRustAddon, type RustAddon } from '../../src/core/rust-engine/addon-loader.ts';
 import { detectAddonTarget } from '../../src/core/rust-engine/addon-target.ts';
 import type { RustStore, SeedPlan, SeedRow } from '../../src/core/rust-engine/store.ts';
+import { clearPartialStore, restartMarksGuard } from '../../src/commands/engine-shadow-seed.ts';
 import { openReadSource, type ReadSource } from '../../src/shadow/read-pool.ts';
 import { Reconciler } from '../../src/shadow/reconcile.ts';
 import { runSeed, type SeedTarget } from '../../src/shadow/seed.ts';
@@ -161,6 +164,52 @@ const RACE_MS = 500;
     } finally {
       await base.close();
       await r.close();
+    }
+  }, 120_000);
+
+  test('--restart: an inherited role revoked after the check and before the rename keeps the partial store and its progress', async () => {
+    const id = randomUUID().replaceAll('-', '').slice(0, 10);
+    const GROUP = `gbrain_shadow_group_${id}`;
+    const LOGIN = `gbrain_shadow_login_${id}`;
+    await admin.executeRaw(`CREATE ROLE ${GROUP} NOLOGIN`);
+    await admin.executeRaw(`CREATE ROLE ${LOGIN} LOGIN PASSWORD 'shadow-example' NOSUPERUSER NOBYPASSRLS INHERIT`);
+    for (const grant of ['USAGE ON SCHEMA public', 'SELECT ON ALL TABLES IN SCHEMA public', 'EXECUTE ON ALL FUNCTIONS IN SCHEMA public']) await admin.executeRaw(`GRANT ${grant} TO ${GROUP}`);
+    const tables = (await admin.executeRaw<{ t: string }>(`SELECT relname AS t FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind = 'r' AND relrowsecurity`)).map((r) => r.t);
+    for (const table of tables) await admin.executeRaw(`CREATE POLICY ${GROUP}_${table} ON ${table} FOR SELECT TO ${GROUP} USING (true)`);
+    await admin.executeRaw(`GRANT ${GROUP} TO ${LOGIN}`);
+    const url = new URL(databaseUrl); url.username = LOGIN; url.password = 'shadow-example';
+    const login = new PostgresEngine();
+    await login.connect({ engine: 'postgres', database_url: url.toString(), poolSize: 2 } as never);
+    const partial = (): string => {
+      const dir = mkdtempSync(join(tmpdir(), 'gbrain-restart-marks-'));
+      dirs.push(dir);
+      mkdirSync(join(dir, 'store'));
+      writeFileSync(join(dir, 'store', 'data'), 'hours of copied rows');
+      writeFileSync(join(dir, 'seed-progress.json'), '{"progress":"kept"}');
+      return dir;
+    };
+    const open = async () => ({ close: async () => undefined });
+    try {
+      expect((await login.executeRaw<{ denied: boolean }>(`SELECT gbrain_owner_only_marks_denied('r') AS denied`))[0]!.denied).toBe(false);
+      // The check inside the transaction passes; the revoke commits before the store is renamed (a lock on the marks does not stop it).
+      const dir = partial();
+      const revoking = restartMarksGuard(login, { afterMarksCheck: async () => { await admin.executeRaw(`REVOKE ${GROUP} FROM ${LOGIN}`); } });
+      await expect(clearPartialStore(dir, {}, open, () => undefined, revoking.guarded, revoking.verify)).rejects.toMatchObject({ code: 'seed_marks_unreadable' });
+      expect(readFileSync(join(dir, 'store', 'data'), 'utf8')).toBe('hours of copied rows');
+      expect(readFileSync(join(dir, 'seed-progress.json'), 'utf8')).toBe('{"progress":"kept"}');
+      expect(readdirSync(dir).filter((f) => f.includes('.deleting-'))).toEqual([]);
+      // Control: with the role in place, the same restart deletes the old generation.
+      await admin.executeRaw(`GRANT ${GROUP} TO ${LOGIN}`);
+      const plain = restartMarksGuard(login);
+      expect(await clearPartialStore(dir, {}, open, () => undefined, plain.guarded, plain.verify)).toBe('cleared');
+      expect(existsSync(join(dir, 'store'))).toBe(false);
+      expect(existsSync(join(dir, 'seed-progress.json'))).toBe(false);
+      expect(readdirSync(dir)).toEqual([]);
+    } finally {
+      await login.disconnect().catch(() => undefined);
+      await admin.executeRaw(`DROP OWNED BY ${GROUP}, ${LOGIN}`).catch(() => undefined);
+      await admin.executeRaw(`DROP ROLE IF EXISTS ${LOGIN}`).catch(() => undefined);
+      await admin.executeRaw(`DROP ROLE IF EXISTS ${GROUP}`).catch(() => undefined);
     }
   }, 120_000);
 });

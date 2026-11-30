@@ -14,6 +14,7 @@
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { SeedStop } from '../src/shadow/seed-stop.ts';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -22,7 +23,7 @@ import { loadRustAddon, type RustAddon } from '../src/core/rust-engine/addon-loa
 import { detectAddonTarget } from '../src/core/rust-engine/addon-target.ts';
 import { openRustStore } from '../src/core/rust-engine/store.ts';
 import { runEngineShadow, type EngineShadowDeps } from '../src/commands/engine-shadow.ts';
-import { clearPartialStore } from '../src/commands/engine-shadow-seed.ts';
+import { clearPartialStore, restartOutcome, type ClearReport } from '../src/commands/engine-shadow-seed.ts';
 import { takeLifecycleLock } from '../src/shadow/lifecycle-lock.ts';
 import { PGLITE_NO_CAP_WARNING } from '../src/shadow/seed-pieces.ts';
 import { readSeedRecord, seedRecordPath } from '../src/shadow/seed.ts';
@@ -592,5 +593,183 @@ describe('redaction', () => {
       }
       if (existsSync(join(dir, 'seed-error-traces.jsonl'))) expect(statSync(join(dir, 'seed-error-traces.jsonl')).mode & 0o777).toBe(0o600);
     }, () => view(primary, sql => (/FROM "?pages"?/.test(sql) && /ORDER BY/i.test(sql) ? boom() : undefined)));
+  });
+});
+
+describe('--restart reports each removal from its real result', () => {
+  const asideNames = (dir: string) => readdirSync(dir).filter(f => f.includes('.deleting-'));
+  /** A progress path that unlink cannot remove: a directory with a file in it. */
+  const stuckProgress = (dir: string) => {
+    rmSync(join(dir, 'seed-progress.json'), { force: true });
+    mkdirSync(join(dir, 'seed-progress.json'));
+    writeFileSync(join(dir, 'seed-progress.json', 'keep'), 'x');
+  };
+  async function stopped(run: (args: string[], extra?: Partial<EngineShadowDeps>) => Promise<Run>): Promise<void> {
+    let fire: (() => void) | null = null;
+    const r = await run(['seed'], { seed: { onSignal: h => { fire = h; return () => { fire = null; }; }, exit: () => undefined, pieceOptions: { faults: { afterImport: () => { fire?.(); } } } } });
+    expect(r.code).toBe(130);
+  }
+  const commitLost = (storePath: string): BrainEngine => Object.create(view(primary), {
+    transaction: { value: async (fn: (tx: BrainEngine) => Promise<unknown>, opts?: unknown) => {
+      const had = existsSync(storePath);
+      const result = await primary.transaction(fn, opts as never);
+      if (!had || existsSync(storePath)) return result;
+      throw Object.assign(new Error('connection terminated'), { code: 'CONNECTION_CLOSED' });
+    } },
+  }) as BrainEngine;
+
+  function partial(): { dir: string; open: () => Promise<{ close(): Promise<void> }> } {
+    const dir = mkdtempSync(join(tmpdir(), 'gbrain-seed-clear-'));
+    dirs.push(dir);
+    mkdirSync(join(dir, 'store'));
+    writeFileSync(join(dir, 'store', 'data'), 'hours of copied rows');
+    writeFileSync(join(dir, 'seed-progress.json'), '{}');
+    return { dir, open: async () => ({ close: async () => undefined }) };
+  }
+  const commitThenLose = async (commit: () => void): Promise<void> => { commit(); throw Object.assign(new Error('connection terminated'), { code: 'CONNECTION_CLOSED' }); };
+
+  test('a progress file that cannot be deleted is not reported as removed', async () => {
+    const { dir, open } = partial();
+    stuckProgress(dir);
+    const lines: string[] = [];
+    const report: ClearReport = { store: 'kept', progress: 'kept', left: [] };
+    expect(await clearPartialStore(dir, {}, open, l => lines.push(l), commitThenLose, undefined, report)).toBe('removed_then_failed');
+    const text = lines.join('\n');
+    expect(report.store).toBe('removed');
+    // Whatever the progress path holds now, the report and the text agree with the disk.
+    if (existsSync(join(dir, 'seed-progress.json'))) {
+      expect(report.progress).not.toBe('removed');
+      expect(text).not.toMatch(/and its progress/);
+    }
+    expect(report.left.length).toBeGreaterThan(0);
+    for (const kept of report.left) { expect(existsSync(kept)).toBe(true); expect(text).toContain(kept); }
+    expect(text).toMatch(/could not delete/);
+  });
+
+  test('a marks check that fails after the rename puts the store and its progress back and refuses', async () => {
+    const { dir, open } = partial();
+    const denied = new SeedStop('seed_marks_unreadable', 'denied', 'fix', {}, 'owner_only_marks_unreadable');
+    const verify = async (): Promise<void> => { throw denied; };
+    await expect(clearPartialStore(dir, {}, open, () => undefined, async commit => commit(), verify)).rejects.toBe(denied);
+    expect(readFileSync(join(dir, 'store', 'data'), 'utf8')).toBe('hours of copied rows');
+    expect(readFileSync(join(dir, 'seed-progress.json'), 'utf8')).toBe('{}');
+    expect(asideNames(dir)).toEqual([]);
+  });
+
+  test('a marks check that cannot tell also puts everything back', async () => {
+    const { dir, open } = partial();
+    const boom = Object.assign(new Error('connection terminated'), { code: 'CONNECTION_CLOSED' });
+    await expect(clearPartialStore(dir, {}, open, () => undefined, async commit => commit(), async () => { throw boom; })).rejects.toBe(boom);
+    expect(existsSync(join(dir, 'store', 'data'))).toBe(true);
+    expect(existsSync(join(dir, 'seed-progress.json'))).toBe(true);
+    expect(asideNames(dir)).toEqual([]);
+  });
+
+  test('a marks check that passes after the rename deletes the old generation', async () => {
+    const { dir, open } = partial();
+    const report: ClearReport = { store: 'kept', progress: 'kept', left: [] };
+    expect(await clearPartialStore(dir, {}, open, () => undefined, async commit => commit(), async () => undefined, report)).toBe('cleared');
+    expect(existsSync(join(dir, 'store'))).toBe(false);
+    expect(existsSync(join(dir, 'seed-progress.json'))).toBe(false);
+    expect(asideNames(dir)).toEqual([]);
+    expect(report).toEqual({ store: 'removed', progress: 'removed', left: [] });
+  });
+
+  test('a store that cannot be put back is reported where it is, not deleted', async () => {
+    const { dir, open } = partial();
+    const lines: string[] = [];
+    const report: ClearReport = { store: 'kept', progress: 'kept', left: [] };
+    // Something takes the store's old place while the check runs, so the rename back would overwrite it.
+    const verify = async (): Promise<void> => { mkdirSync(join(dir, 'store')); throw new Error('denied'); };
+    expect(await clearPartialStore(dir, {}, open, l => lines.push(l), async commit => commit(), verify, report)).toBe('stranded');
+    expect(report.left.length).toBeGreaterThan(0);
+    for (const kept of report.left) expect(readdirSync(dir)).toContain(kept.slice(dir.length + 1));
+    expect(lines.join('\n')).toContain(report.left[0]!);
+  });
+
+  test('restartOutcome names a progress file that is still in the way, and the command that works after it is deleted', () => {
+    const path = '/home/x/.gbrain/shadow/b/seed-progress.json';
+    const stuck = restartOutcome({ store: 'removed', progress: 'kept', left: [] }, path);
+    expect(stuck.confirmed).toEqual(['the partial Rust store was removed']);
+    expect(stuck.unknown.join(' ')).toContain(path);
+    expect(stuck.fix).toContain(`Delete ${path}`);
+    expect(stuck.fix).toContain('gbrain engine shadow seed');
+    const clean = restartOutcome({ store: 'removed', progress: 'removed', left: [] }, path);
+    expect(clean.confirmed).toEqual(['the partial Rust store was removed', 'the seed progress file was removed']);
+    expect(clean.unknown).toEqual([]);
+    expect(clean.fix).toBe('Run gbrain engine shadow seed to start the seed again from the beginning.');
+  });
+
+  withAddon('--json after a lost connection: a progress path that stays blocked is named, and the plain seed still works', async () => {
+    let storePath: string | null = null;
+    await inHome(async (dir, run) => {
+      await stopped(run);
+      stuckProgress(dir);
+      storePath = join(dir, 'store');
+      const r = await run(['seed', '--restart', '--json']);
+      expect(r.code).toBe(1);
+      const doc = JSON.parse(r.out) as { error: { reason: string; suggestion: string }; seed: { fix: string; effects: { confirmed: string[]; unknown: string[] } } };
+      expect(doc.error.reason).toBe('restart_refused');
+      const { confirmed, unknown } = doc.seed.effects;
+      if (existsSync(join(dir, 'seed-progress.json'))) expect(confirmed.join('\n')).not.toContain('progress file was removed');
+      expect(unknown.join('\n')).toMatch(/could not be deleted/);
+      expect(existsSync(join(dir, 'store'))).toBe(false);
+      storePath = null;
+      const again = await run(['seed']);
+      expect(again.err).not.toContain('seed_progress');
+      expect(again.code).toBe(0);
+    }, () => (storePath ? commitLost(storePath) : view(primary)));
+  });
+
+  withAddon('--restart with no store and a progress file that cannot be removed refuses and names the file', async () => {
+    await inHome(async (dir, run) => {
+      mkdirSync(dir, { recursive: true });
+      stuckProgress(dir);
+      const r = await run(['seed', '--restart', '--json']);
+      expect(r.code).toBe(1);
+      const doc = JSON.parse(r.out) as { error: { reason: string }; seed: { fix: string; effects: { confirmed: string[]; unknown: string[] } } };
+      expect(doc.error.reason).toBe('restart_refused');
+      expect(doc.seed.effects.confirmed.join('\n')).not.toContain('removed');
+      expect(doc.seed.effects.unknown.join('\n')).toContain(join(dir, 'seed-progress.json'));
+      expect(doc.seed.fix).toContain(join(dir, 'seed-progress.json'));
+      expect(doc.seed.fix).toContain('--restart');
+      expect(existsSync(join(dir, 'store'))).toBe(false);
+    });
+  });
+});
+
+describe('--restart when marks access is revoked between the check and the rename', () => {
+  const flipping = (denied: () => boolean): BrainEngine => {
+    const answer = (sql: string): unknown[] | undefined => {
+      if (!denied()) return undefined;
+      if (/to_regprocedure\('public\.gbrain_owner_only_marks_denied/.test(sql)) return [{ present: 'true' }];
+      if (/gbrain_owner_only_marks_denied\('r'\)/.test(sql)) return [{ denied: 'true' }];
+      return undefined;
+    };
+    return Object.create(view(primary, answer), {
+      executeRaw: { value: async (sql: string, params?: unknown[]) => answer(sql) ?? primary.executeRaw(sql, params as never) },
+    }) as BrainEngine;
+  };
+
+  withAddon('the partial store and progress come back untouched and the refusal is seed_marks_unreadable', async () => {
+    let denied = false;
+    await inHome(async (dir, run) => {
+      let fire: (() => void) | null = null;
+      const first = await run(['seed'], { seed: { onSignal: h => { fire = h; return () => { fire = null; }; }, exit: () => undefined, pieceOptions: { faults: { afterImport: () => { fire?.(); } } } } });
+      expect(first.code).toBe(130);
+      const progress = readFileSync(join(dir, 'seed-progress.json'), 'utf8');
+      // The login passes the check inside the transaction; the revoke commits before the rename. (engine-shadow.ts types its seed deps
+      // without this seam, and spreads them as they are.)
+      const r = await run(['seed', '--restart'], { seed: { restartFaults: { afterMarksCheck: () => { denied = true; } } } as unknown as EngineShadowDeps['seed'] });
+      expect(r.code).toBe(1);
+      expect(r.err).toContain('seed_marks_unreadable');
+      expect(r.err).not.toContain('--restart deleted the partial');
+      expect(existsSync(join(dir, 'store'))).toBe(true);
+      expect(readFileSync(join(dir, 'seed-progress.json'), 'utf8')).toBe(progress);
+      expect(readdirSync(dir).filter(f => f.includes('.deleting-'))).toEqual([]);
+      denied = false;
+      const again = await run(['seed', '--restart']);
+      expect(again.code).toBe(0);
+    }, () => flipping(() => denied));
   });
 });

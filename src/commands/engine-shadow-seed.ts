@@ -5,7 +5,7 @@
  * deleted), Ctrl-C, and the rendering of a finished seed or a typed stop (stderr ends with the fix; `--json` prints one
  * value). Nothing here writes to the brain database.
  */
-import { appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, renameSync, rmSync } from 'node:fs';
+import { appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, renameSync, rmSync, unlinkSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { shellQuote } from '../core/agent-output.ts';
@@ -49,6 +49,8 @@ export interface SeedCommandDeps {
   /** Ends the process at once (default `process.exit`): the second Ctrl-C, or the 30-second grace. */
   exit?: (code: number) => void;
   /** Test seam: the piece deadline, the faults and the default import call size of the piece seed. */
+  /** Test seam: `afterMarksCheck` runs inside `--restart`'s marks transaction, after the check passed and before the store is renamed away. */
+  restartFaults?: RestartFaults;
   pieceOptions?: Partial<Pick<Parameters<typeof runPieceSeed>[2], 'pieceDeadlineMs' | 'faults' | 'clock' | 'importCallRows'>>;
 }
 
@@ -152,10 +154,10 @@ class SeedRun {
    * A refusal that already printed its one stderr line: in `--json` it also writes the same envelope a typed stop does, so
    * automation reads the reason and the next step instead of an empty stdout. Exit code 1.
    */
-  private refuse(reason: SeedRefusalReason, fix: string, detail: Record<string, unknown> = {}, confirmed: string[] = ['nothing was changed']): number {
+  private refuse(reason: SeedRefusalReason, fix: string, detail: Record<string, unknown> = {}, confirmed: string[] = ['nothing was changed'], unknown: string[] = []): number {
     if (this.a.json) {
       const message = this.lastErr.replace(/^engine shadow: /, '').replace(/ Nothing was written\.$/, '');
-      this.deps.out(JSON.stringify({ ok: false, error: { code: 'seed_refused', reason, message, suggestion: fix }, seed: this.envelope({ code: 'seed_refused', reason, message, fix, detail, effects: { confirmed, unknown: [] } }) }, null, 2));
+      this.deps.out(JSON.stringify({ ok: false, error: { code: 'seed_refused', reason, message, suggestion: fix }, seed: this.envelope({ code: 'seed_refused', reason, message, fix, detail, effects: { confirmed, unknown } }) }, null, 2));
     }
     return 1;
   }
@@ -339,22 +341,24 @@ class SeedRun {
       // preflight, after the progress that took hours was deleted.
       if (await ownerOnlyMarksUnreadable(q => primary.executeRaw(q, []))) throw restartMarksUnreadable();
       // The check above can go stale while the store opens, so clearPartialStore runs it again, under the marks lock, in
-      // the transaction that holds through the rename.
-      const underMarksLock = async (commit: () => void): Promise<void> => {
-        const marks = await ownerOnlyMarksPresent(primary); // before the transaction's snapshot, as every marks read does
-        await primary.transaction(async tx => {
-          if (marks) await lockOwnerOnlyMarks(digestQuery(tx));
-          if (await ownerOnlyMarksUnreadable(digestQuery(tx))) throw restartMarksUnreadable();
-          commit();
-        }, { readOnly: true });
-      };
-      const cleared = await clearPartialStore(this.brain.dir, load.addon, this.deps.openStore, l => this.err(l), underMarksLock);
+      // the transaction that holds through the rename. Then it checks once more in a fresh transaction before it deletes
+      // what it moved aside: a role revoked in between is not blocked by the lock.
+      const guard = restartMarksGuard(primary, this.deps.restartFaults);
+      const report: ClearReport = { store: 'kept', progress: 'kept', left: [] };
+      const cleared = await clearPartialStore(this.brain.dir, load.addon, this.deps.openStore, l => this.err(l), guard.guarded, guard.verify, report);
       // The deletion stood but a later step failed: say what was really removed, and send the caller to the plain seed (a
       // second --restart would find no store to restart).
-      if (cleared === 'removed_then_failed') return this.refuse('restart_refused', 'Run gbrain engine shadow seed to start the seed again from the beginning.', { store_removed: true }, ['the partial Rust store was removed', 'the seed progress file was removed']);
+      if (cleared === 'removed_then_failed') {
+        const o = restartOutcome(report, seedProgressPath(this.brain.dir));
+        return this.refuse('restart_refused', o.fix, { store_removed: report.store === 'removed' }, o.confirmed, o.unknown);
+      }
+      if (cleared === 'stranded') return this.refuse('restart_refused', `Move ${report.left.join(' and ')} back to where it came from (see the message above), then run gbrain engine shadow seed --restart again.`, { store_removed: false }, ['nothing was deleted'], report.left.map(p => `moved aside and not put back: ${p}`));
       if (cleared === 'refused') return this.refuse('restart_refused', 'Read the message, fix what it names, then run gbrain engine shadow seed --restart again.');
-      removeSeedProgress(this.brain.dir);
-      removeSeedIncomplete(this.brain.dir);
+      const stuck = removeStaleProgress(this.brain.dir);
+      if (stuck.length) {
+        this.err(`engine shadow: --restart could not remove ${stuck.join(' and ')}, and a seed would stop on it. Delete it yourself, then run gbrain engine shadow seed --restart again.`);
+        return this.refuse('restart_refused', `Delete ${stuck.join(' and ')} yourself, then run gbrain engine shadow seed --restart again.`, { store_removed: false }, ['nothing else was changed'], stuck.map(p => `${p} could not be removed`));
+      }
     }
     let store: SeedStore;
     try {
@@ -662,23 +666,88 @@ function restartMarksUnreadable(): SeedStop {
     { phase: 'restart', relation: 'owner_only_marks' }, 'owner_only_marks_unreadable');
 }
 
-/** What `clearPartialStore` did to the partial store. */
-export type ClearPartialResult = 'cleared' | 'refused' | 'removed_then_failed';
+/** What `clearPartialStore` did to the partial store. `stranded` means a check failed after the rename and the store could not be put back. */
+export type ClearPartialResult = 'cleared' | 'refused' | 'removed_then_failed' | 'stranded';
+
+/** What `clearPartialStore` found at each path afterwards (from the disk, never assumed). */
+export interface ClearReport {
+  /** `removed`: nothing is at the store path any more. */
+  store: 'removed' | 'kept';
+  /** `removed`: nothing is at the progress path any more (or there was none). `kept`: the progress file is still where the seed looks. */
+  progress: 'removed' | 'kept';
+  /** Paths of moved-aside copies that could not be deleted or put back; they are no longer where the seed looks, except after a `stranded` result. */
+  left: string[];
+}
+
+/** The marks guard of `--restart`: `guarded` runs its commit inside the marks transaction, `verify` is the same check in a fresh short transaction. */
+export interface RestartFaults { afterMarksCheck?: () => void | Promise<void> }
+export function restartMarksGuard(primary: BrainEngine, faults?: RestartFaults): { guarded: (commit: () => void) => Promise<void>; verify: () => Promise<void> } {
+  const check = async (commit: (() => void) | null): Promise<void> => {
+    const marks = await ownerOnlyMarksPresent(primary); // before the transaction's snapshot, as every marks read does
+    await primary.transaction(async tx => {
+      try {
+        if (marks) await lockOwnerOnlyMarks(digestQuery(tx));
+        if (await ownerOnlyMarksUnreadable(digestQuery(tx))) throw restartMarksUnreadable();
+      } catch (e) {
+        // A login that lost its table privilege with a role cannot even lock or read the marks: that is the unreadable case, not an unknown one.
+        if ((e as { code?: unknown } | null)?.code === '42501') throw restartMarksUnreadable();
+        throw e;
+      }
+      if (commit) { await faults?.afterMarksCheck?.(); commit(); }
+    }, { readOnly: true });
+  };
+  return { guarded: commit => check(commit), verify: () => check(null) };
+}
+
+const pathHolds = (path: string): boolean => {
+  try { lstatSync(path); return true; } catch (e) { return (e as NodeJS.ErrnoException).code !== 'ENOENT'; } // a path that cannot be read is treated as still there
+};
+
+/** Removes the progress and incomplete-marker files and returns the paths that are still there afterwards (`removeSeedProgress` ignores every unlink error). */
+export function removeStaleProgress(dir: string): string[] {
+  removeSeedProgress(dir);
+  removeSeedIncomplete(dir);
+  return [seedProgressPath(dir), seedIncompletePath(dir)].filter(pathHolds);
+}
+
+/** What the `removed_then_failed` outcome of `--restart` confirmed, what is unknown, and the command that works next, from `report`. */
+export function restartOutcome(report: ClearReport, progressPath: string): { confirmed: string[]; unknown: string[]; fix: string } {
+  const confirmed: string[] = [];
+  const unknown: string[] = [];
+  if (report.store === 'removed') confirmed.push('the partial Rust store was removed');
+  else unknown.push('the partial Rust store is still where it was');
+  if (report.progress === 'removed') confirmed.push('the seed progress file was removed');
+  else unknown.push(`the seed progress file is still at ${progressPath}`);
+  for (const p of report.left) unknown.push(`${p} could not be deleted (it no longer blocks a seed; delete it to free the space)`);
+  return {
+    confirmed, unknown,
+    fix: report.progress === 'removed'
+      ? 'Run gbrain engine shadow seed to start the seed again from the beginning.'
+      : `Delete ${progressPath} yourself (a seed stops on it), then run gbrain engine shadow seed to start the seed again from the beginning.`,
+  };
+}
 
 /**
  * Deletes the partial Rust store a stopped seed left (`--restart`). It opens the store first, so it holds the store's
  * lock: a store another process holds, or one this build cannot read, is refused and left alone. Holding the lock it
- * checks again that no seed.json exists and that shadow mode is off, then renames the store away (the lock moves with it)
- * and deletes the renamed copy. Returns 'cleared' when the partial store is gone (or there was none). Returns 'refused'
- * after printing a refusal when nothing was deleted. Returns 'removed_then_failed' when the store was already renamed
- * away and removed before a later step failed, so the caller does not report that nothing changed.
+ * checks again that no seed.json exists and that shadow mode is off, then, inside `guarded`, moves the store (the lock
+ * moves with it) and its progress files aside. Nothing is deleted until `verify` (a fresh marks check) passes after the
+ * move: if it fails or cannot tell, everything is moved back and the failure is thrown, so a login whose marks access
+ * went away in between loses nothing. Returns 'cleared' when the partial store is gone (or there was none). Returns
+ * 'refused' after printing a refusal when nothing was deleted. Returns 'removed_then_failed' when the move stood and
+ * `guarded` failed afterwards but `verify` passed. Returns 'stranded' when the store could not be moved back. `report`
+ * is filled from the disk after the deletion.
  */
 export async function clearPartialStore(
   dir: string, addon: object, openStore: (addon: object, storePath: string) => Promise<{ close(): Promise<void> }>, err: (l: string) => void,
-  /** Runs `commit` (the rename and the progress removal) while it holds what keeps the primary's marks policy still; it may refuse by throwing. */
+  /** Runs `commit` (the move aside) while it holds what keeps the primary's marks policy still; it may refuse by throwing. */
   guarded: (commit: () => void) => Promise<void> = async commit => commit(),
+  /** Checks again, in a fresh short transaction, after the move; throws when the marks cannot be read. */
+  verify: () => Promise<void> = async () => undefined,
+  report: ClearReport = { store: 'kept', progress: 'kept', left: [] },
 ): Promise<ClearPartialResult> {
   const storePath = join(dir, 'store');
+  const progressPath = seedProgressPath(dir);
   if (!existsSync(storePath)) return 'cleared';
   if (lstatSync(storePath).isSymbolicLink()) {
     err('engine shadow: --restart deleted nothing: the Rust store path is a symbolic link, and a restart would leave the data it points to. Move the link aside yourself, then run --restart again.');
@@ -694,7 +763,11 @@ export async function clearPartialStore(
       : `engine shadow: --restart deleted nothing: the Rust store did not open (${typeof code === 'string' && /^[a-z0-9_]{1,64}$/i.test(code) ? code : 'open_failed'}). To delete every shadow file instead, run gbrain engine shadow stop --delete.`);
     return 'refused';
   }
-  let removed: string | null = null;
+  const moved: Array<{ from: string; to: string }> = [];
+  let probeClosed = false;
+  const closeProbe = async (): Promise<void> => { if (probeClosed) return; probeClosed = true; await probe.close().catch(() => undefined); }; // once: the store is closed after the move and before anything is deleted
+  let committed = false;
+  let failure: unknown;
   try {
     if (existsSync(seedRecordPath(dir))) {
       err('engine shadow: --restart deleted nothing: a seed finished while it waited (seed.json exists). To replace it, run gbrain engine shadow seed --reseed (a preview).');
@@ -704,24 +777,85 @@ export async function clearPartialStore(
       err('engine shadow: --restart deleted nothing: shadow mode was turned on while it waited. Stop it first (gbrain engine shadow stop).');
       return 'refused';
     }
-    const gone = `${storePath}.deleting-${process.pid}-${Date.now()}`;
+    const stamp = `${process.pid}-${Date.now()}`;
+    const moveAside = (from: string, optional: boolean): void => {
+      if (optional && !pathHolds(from)) return;
+      const to = `${from}.deleting-${stamp}`;
+      renameSync(from, to);
+      moved.push({ from, to });
+    };
+    /** Puts back what was moved, newest first; returns the moved-aside paths that could not go back (the old place is taken or the rename failed). */
+    const putBack = (): string[] => {
+      const stuck: string[] = [];
+      for (const m of [...moved].reverse()) {
+        try {
+          if (pathHolds(m.from)) throw new Error('taken');
+          renameSync(m.to, m.from);
+        } catch { stuck.push(m.to); } // silent-read-ok: a path that cannot go back is reported to the caller
+      }
+      return stuck;
+    };
+    const strand = (stuck: string[], cause: unknown): ClearPartialResult => {
+      report.left.push(...stuck);
+      const code = (cause as { code?: unknown } | null)?.code;
+      err(`engine shadow: --restart moved the partial seed aside, then could not put it back (${typeof code === 'string' && /^[a-z0-9_]{1,64}$/i.test(code) ? code : 'restart_failed'}). Nothing was deleted. It is at ${stuck.join(' and ')}: move each back to the name without the .deleting- suffix, then run gbrain engine shadow seed --restart again.`);
+      return 'stranded';
+    };
     try {
-      await guarded(() => { renameSync(storePath, gone); removed = gone; removeSeedProgress(dir); removeSeedIncomplete(dir); });
+      await guarded(() => {
+        try {
+          moveAside(storePath, false);
+          moveAside(progressPath, true);
+          moveAside(seedIncompletePath(dir), true);
+        } catch (e) {
+          const stuck = putBack();
+          if (stuck.length) throw Object.assign(new Error('restart could not move the seed aside or put it back'), { strandedPaths: stuck, cause: e });
+          throw e; // the move failed and was undone: the store and its progress are untouched
+        }
+        committed = true;
+      });
     } catch (e) {
-      if (!removed) throw e; // refused before the rename: the store and its progress are untouched
-      // The marks were re-checked under the lock before the rename, so the deletion stands; only what came after the
-      // callback (the commit) failed. Finish it: leaving the store renamed would strand it where nothing looks.
-      await probe.close().catch(() => undefined);
-      rmSync(removed, { recursive: true, force: true });
-      const code = (e as { code?: unknown } | null)?.code;
-      err(`engine shadow: --restart removed the partial Rust store and its progress, then failed (${typeof code === 'string' && /^[a-z0-9_]{1,64}$/i.test(code) ? code : 'restart_failed'}); nothing is left to resume. The next seed starts from the beginning: run gbrain engine shadow seed again.`);
+      const stuck = (e as { strandedPaths?: string[] } | null)?.strandedPaths;
+      if (stuck) return strand(stuck, (e as { cause?: unknown }).cause);
+      if (!committed) throw e; // refused before the move, or the move was undone
+      failure = e; // the move stood and the transaction failed after it
+    }
+    // The marks check runs again in a fresh transaction now that the store is aside. A role revoked after the first check is
+    // not blocked by the marks lock, and a seed that fails its preflight after the store was deleted loses hours of copying.
+    try {
+      await verify();
+    } catch (e) {
+      const stuck = putBack();
+      if (stuck.length) return strand(stuck, e);
+      throw e;
+    }
+    await closeProbe();
+    const gone = (path: string): boolean => {
+      try { rmSync(path, { recursive: true, force: true }); } catch { /* checked below */ } // silent-read-ok: the result is read back from the disk
+      return !pathHolds(path);
+    };
+    for (const m of moved) {
+      // The store goes with rmSync; a progress file only with unlink, so a path that is not a file is never emptied recursively.
+      let removed: boolean;
+      if (m.from === storePath) removed = gone(m.to);
+      else {
+        try { unlinkSync(m.to); } catch { /* checked below */ } // silent-read-ok: the result is read back from the disk
+        removed = !pathHolds(m.to);
+      }
+      if (!removed) report.left.push(m.to);
+    }
+    report.store = pathHolds(storePath) ? 'kept' : 'removed';
+    report.progress = pathHolds(progressPath) ? 'kept' : 'removed';
+    if (failure !== undefined) {
+      const code = (failure as { code?: unknown } | null)?.code;
+      const done = [report.store === 'removed' ? 'the partial Rust store' : '', report.progress === 'removed' ? 'its progress' : ''].filter(Boolean).join(' and ');
+      err(`engine shadow: --restart removed ${done || 'nothing'}, then failed (${typeof code === 'string' && /^[a-z0-9_]{1,64}$/i.test(code) ? code : 'restart_failed'}); ${report.progress === 'removed' ? 'nothing is left to resume' : `${progressPath} is still there`}.${report.left.length ? ` It could not delete ${report.left.join(' and ')}.` : ''} ${report.progress === 'removed' ? 'The next seed starts from the beginning: run gbrain engine shadow seed again.' : `Delete ${progressPath} yourself, then run gbrain engine shadow seed.`}`);
       return 'removed_then_failed';
     }
   } finally {
-    await probe.close().catch(() => undefined);
+    await closeProbe();
   }
-  if (removed) rmSync(removed, { recursive: true, force: true });
-  err('engine shadow: --restart deleted the partial Rust store that a stopped seed left; the seed starts again from the beginning.');
+  err(`engine shadow: --restart deleted the partial Rust store that a stopped seed left; the seed starts again from the beginning.${report.left.length ? ` It could not delete ${report.left.join(' and ')}; delete it to free the space.` : ''}`);
   return 'cleared';
 }
 
