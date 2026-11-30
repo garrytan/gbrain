@@ -6296,7 +6296,9 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
   deletes the purged pages' images (old bodies included) in its own transaction and writes a `purged` gap; a role that
   neither owns the image table nor bypasses row-level security deletes none (those copies go with the 10-minute trim
   or at `stop`), a role refused SELECT or DELETE on the images or INSERT on the gaps skips the sweep, a fact purge that rewrites
-  page bodies deletes those pages' images the same way, and a `stop` that drops the
+  page bodies deletes those pages' images the same way, deleting a source and a managed source purge delete the images of
+  every page of that source (the purge's last transaction sweeps the whole source, so a page deleted before the purge,
+  by a plain `DELETE` or an earlier batch, loses its images too), and a `stop` that drops the
   tables while a purge waits on them fails that purge once (run it again). Every page purge, shadow mode on or off, costs
   one catalog read to look for the capture.
   The trim runs only while some gbrain process with shadow mode on and a write sample rate above 0 is attached (it
@@ -6489,7 +6491,7 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
   write, that read could name a page that took the slug afterwards, so the target is relation-level (`page_renamed`) instead. A
   reserved connection's transaction counts as a rename from its first call that may rename until it settles; a rename sent as SQL on a
   reserved connection counts until the connection is released, because that SQL may have opened a transaction of its own (`BEGIN`).
-  The reserved transaction's handle keeps its members (the driver's `sql.unsafe`). So does a rename sent
+  The reserved transaction's handle keeps its members (the driver's `sql.unsafe`), and a rename sent through one of them counts the same way. So does a rename sent
   on a transaction that already ended, until that call settles. Until such a write has published, the follower does not report itself
   idle or settled, and a reconcile interval read while one waits counts none of its repairs as follower misses. A relation marked for
   a recheck while a dirty pass is queued joins that pass. Inside a transaction nothing is read: such a write is described relation-level
