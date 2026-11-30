@@ -40,7 +40,7 @@ import { stdioServeArgv } from '../mcp-registration.ts';
 import { withStdioMember } from '../stdio-member-flag.ts';
 import { isTurnRuleEntry } from './turn-hook.ts';
 import { isSkillResolverEntry } from './skill-resolver-lane.ts';
-import { ensureHookLauncher, hookLauncherPath } from './hook-launcher.ts';
+import { ensureHookLauncher, hookLauncherPath, hookShellPath, launcherStdioCommand } from './hook-launcher.ts';
 import type { McpSurface } from '../../mcp/surface.ts';
 
 export type WiringScope = 'user' | 'project';
@@ -207,19 +207,20 @@ function hookEnv(plan: ClaudeSetupPlan) {
   return { ...(plan.sourceId ? { GBRAIN_SOURCE: plan.sourceId } : {}), ...(plan.gbrainHomeEnv ? { GBRAIN_HOME: plan.gbrainHomeEnv } : {}), GBRAIN_SEAT: '' };
 }
 
-export function desiredMcpEntry(plan: ClaudeSetupPlan): Record<string, unknown> {
+export function desiredMcpEntry(plan: ClaudeSetupPlan, platform: NodeJS.Platform = process.platform, bash?: () => string | null): Record<string, unknown> {
   const env: Record<string, string> = {};
   if (plan.gbrainHomeEnv) env.GBRAIN_HOME = plan.gbrainHomeEnv;
   if (plan.sourceId) env.GBRAIN_SOURCE = plan.sourceId;
   if (plan.brainId) env.GBRAIN_BRAIN_ID = plan.brainId;
   // The harness starts stdio servers in the session's directory, so serve starts through the launcher too (#8426).
-  return { type: 'stdio', command: hookLauncherPath(plan.brainHome), args: stdioServeArgv(plan.launcher, plan.surface, plan.advertise, plan.stdioMember), env };
+  const start = launcherStdioCommand(hookLauncherPath(plan.brainHome), platform, bash);
+  return { type: 'stdio', command: start.command, args: [...start.args, ...stdioServeArgv(plan.launcher, plan.surface, plan.advertise, plan.stdioMember)], env };
 }
 
 export function desiredHookHashes(plan: ClaudeSetupPlan): HookHashes {
   const out: HookHashes = {};
   for (const event of plan.events) {
-    out[event] = hookEntryHash({ type: 'command', command: buildClaudeHookCommand(plan.launcher, event, hookEnv(plan), hookLauncherPath(plan.brainHome)), timeout: CLAUDE_HOOK_DEFAULT_TIMEOUT_SECS[event] })!;
+    out[event] = hookEntryHash({ type: 'command', command: buildClaudeHookCommand(hookShellPath(plan.launcher), event, hookEnv(plan), hookShellPath(hookLauncherPath(plan.brainHome))), timeout: CLAUDE_HOOK_DEFAULT_TIMEOUT_SECS[event] })!;
   }
   return out;
 }
@@ -375,7 +376,7 @@ export async function applyClaudeSetup(
     } else {
       const ownedHashes = new Set([...values(prior?.hooks.owned), ...values(prior?.hooks.pending), ...values(receipt.hooks.pending)]);
       writeClaudeHooksAt(paths.settingsPath, {
-        gbrainBin: plan.launcher, hookLauncher: hookLauncherPath(plan.brainHome), env: hookEnv(plan), events: writeEvents, marker: GBRAIN_SETUP_MARKER_VALUE,
+        gbrainBin: hookShellPath(plan.launcher), hookLauncher: hookShellPath(hookLauncherPath(plan.brainHome)), env: hookEnv(plan), events: writeEvents, marker: GBRAIN_SETUP_MARKER_VALUE,
         ownedEntryHashes: ownedHashes, freshMode: 0o600,
       });
       steps.push({ step: 'hooks', action: 'write', detail: writeEvents.length ? `${writeEvents.join(', ')} in ${paths.settingsPath}` : `removed setup's hooks from ${paths.settingsPath}` });

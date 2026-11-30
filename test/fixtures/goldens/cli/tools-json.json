@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 343726,
-    "stdoutSha256": "ad0f2c8e327c6c8a404ae7c52a1c88a51501dcd4cebc05a898d57b0f25875cdf",
+    "stdoutBytes": 345652,
+    "stdoutSha256": "cb89a5d8319c513814e2107fc030a92687332b64628e76285b45f88ce2632199",
     "toolNames": [
       "remember",
       "entity",
@@ -86,6 +86,7 @@
       "resolve_slugs",
       "get_chunks",
       "whois",
+      "known_names",
       "log_ingest",
       "get_ingest_log",
       "get_usage",
@@ -3271,7 +3272,7 @@
         "scope": "write"
       },
       {
-        "description": "Brain identity + counters for thin-client banner — remote callers see counters confined to their source grant. Returns version, engine kind, page/chunk counts and capabilities (large_pages_v1: windowed get_page). Read-scope.",
+        "description": "Brain identity + counters for thin-client banner — remote callers see counters confined to their source grant. Returns version, engine kind, page/chunk counts and capabilities (large_pages_v1: windowed get_page; known_names_v1: the known_names op). Read-scope.",
         "idempotent": true,
         "local_only": false,
         "mutating": false,
@@ -4357,6 +4358,51 @@
         "scope": "read"
       },
       {
+        "description": "Every name the brain knows a person by (title, aliases, X handles) on the pages this caller may read, with a digest for caching, so a skill or document can be checked for private names on the caller's own machine before it is shared. Pass if_digest and brain_scope from the last complete read to get unchanged instead of the list. An error means the names could not be checked.",
+        "idempotent": true,
+        "local_only": false,
+        "mutating": false,
+        "name": "known_names",
+        "parameters": {
+          "brain_scope": "string?",
+          "cursor": "string?",
+          "if_digest": "string?",
+          "source_id": "string?",
+          "types": "array?"
+        },
+        "required_scopes": [],
+        "schema": {
+          "properties": {
+            "brain_scope": {
+              "description": "brain_scope of the last complete read.",
+              "type": "string"
+            },
+            "cursor": {
+              "description": "next_cursor of the previous page.",
+              "type": "string"
+            },
+            "if_digest": {
+              "description": "digest of the last complete read; with a matching brain_scope the reply is unchanged.",
+              "type": "string"
+            },
+            "source_id": {
+              "description": "One source; default every source this caller may read ('__all__').",
+              "type": "string"
+            },
+            "types": {
+              "description": "Page types; default the schema pack's person-like types, e.g. ['person','company'].",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [],
+          "type": "object"
+        },
+        "scope": "read"
+      },
+      {
         "description": "Record one ingestion event (source type, reference, pages updated, summary) in the brain's ingest log. Use after importing or enriching content. Needs write scope.",
         "idempotent": false,
         "local_only": false,
@@ -5408,6 +5454,7 @@
         "parameters": {
           "amount": "number",
           "currency": "string",
+          "dispatch": "boolean?",
           "harness": "string?",
           "merchant": "string?",
           "owner_only": "boolean?",
@@ -5427,6 +5474,10 @@
             "currency": {
               "description": "Three-letter currency code, like USD.",
               "type": "string"
+            },
+            "dispatch": {
+              "description": "You act right after this answer: the hold counts until log_action settles it, never expiring, so a lost result never leaves the budget.",
+              "type": "boolean"
             },
             "harness": {
               "description": "The agent or harness that will act.",

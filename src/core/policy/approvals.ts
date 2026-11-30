@@ -7,7 +7,8 @@
  * for APPROVAL_VALID_MS and single-use: dispatch claims it under the ledger's reservation lock before the action runs,
  * and a claim whose binding differs in anything but the request_id (the CLI gives each run a fresh one), or that comes
  * after expiry or after another claim, is refused. A retry carrying the claim's request_id after a lost response finds
- * its own claim and runs again, so the operation's own request_id replay answers it without a second effect. No caller flag is an approval: only a record the owner proved.
+ * its own claim and runs again, so the operation's own request_id replay answers it without a second effect; that
+ * replay is bounded too, to APPROVAL_VALID_MS after the claim, so a claim never stands for a call made much later. No caller flag is an approval: only a record the owner proved.
  *
  * Records live in reserved config (`policy.approval.<id>`), so they work on every engine and on repo-less brains, and
  * no plain config writer can create, approve or reset one.
@@ -120,8 +121,9 @@ export async function claimApproval(engine: BrainEngine, id: string, binding: Ap
   const targets = record.targets ? { targets: record.targets } : {};
   if (record.state === 'claimed') {
     const ranAs = record.claimed_request_id === undefined ? record.request_id : record.claimed_request_id;
-    if (ranAs !== null && ranAs === binding.request_id) return { outcome: 'replay', ...targets };
-    throw approvalInvalid(id, 'used');
+    if (ranAs === null || ranAs !== binding.request_id) throw approvalInvalid(id, 'used');
+    if (!record.claimed_at || Date.parse(record.claimed_at) + APPROVAL_VALID_MS <= now.getTime()) throw approvalInvalid(id, 'expired');
+    return { outcome: 'replay', ...targets };
   }
   if (record.state !== 'approved' || !record.proof || (record.proof.method !== 'terminal' && record.proof.method !== 'owner_session') || record.proof.digest !== bindingDigest(record)) {
     if (Date.parse(record.expires_at) <= now.getTime()) throw approvalInvalid(id, 'expired');

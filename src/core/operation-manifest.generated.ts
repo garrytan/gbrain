@@ -2823,7 +2823,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "mutating": false,
     "idempotent": true,
     "outputRedaction": "no_stored_text",
-    "description": "Brain identity + counters for thin-client banner — remote callers see counters confined to their source grant. Returns version, engine kind, page/chunk counts and capabilities (large_pages_v1: windowed get_page). Read-scope.",
+    "description": "Brain identity + counters for thin-client banner — remote callers see counters confined to their source grant. Returns version, engine kind, page/chunk counts and capabilities (large_pages_v1: windowed get_page; known_names_v1: the known_names op). Read-scope.",
     "params": {},
     "scope": "read",
     "area": "identity",
@@ -3809,6 +3809,45 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "positional": [
         "query"
       ]
+    },
+    "area": "pages",
+    "effect": "read"
+  },
+  {
+    "name": "known_names",
+    "mutating": false,
+    "idempotent": true,
+    "outputRedaction": "retrieval",
+    "scope": "read",
+    "description": "Every name the brain knows a person by (title, aliases, X handles) on the pages this caller may read, with a digest for caching, so a skill or document can be checked for private names on the caller's own machine before it is shared. Pass if_digest and brain_scope from the last complete read to get unchanged instead of the list. An error means the names could not be checked.",
+    "params": {
+      "source_id": {
+        "type": "string",
+        "description": "One source; default every source this caller may read ('__all__')."
+      },
+      "types": {
+        "type": "array",
+        "minItems": 1,
+        "items": {
+          "type": "string"
+        },
+        "description": "Page types; default the schema pack's person-like types, e.g. ['person','company']."
+      },
+      "if_digest": {
+        "type": "string",
+        "description": "digest of the last complete read; with a matching brain_scope the reply is unchanged."
+      },
+      "brain_scope": {
+        "type": "string",
+        "description": "brain_scope of the last complete read."
+      },
+      "cursor": {
+        "type": "string",
+        "description": "next_cursor of the previous page."
+      }
+    },
+    "cliHints": {
+      "name": "known-names"
     },
     "area": "pages",
     "effect": "read"
@@ -4874,6 +4913,10 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "owner_only": {
         "type": "boolean",
         "description": "Label the hold readable by the owner member only."
+      },
+      "dispatch": {
+        "type": "boolean",
+        "description": "You act right after this answer: the hold counts until log_action settles it, never expiring, so a lost result never leaves the budget."
       }
     },
     "callShape": "{\"verb\":\"spend\",\"amount\":40,\"currency\":\"USD\",\"merchant\":\"acme-example\",\"summary\":\"Reorder printer ink\",\"request_id\":\"<uuid>\"}",

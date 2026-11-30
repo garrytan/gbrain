@@ -483,6 +483,7 @@ describe('the committed manifest', () => {
       const [command, sub, ...more] = name.split(' ');
       if (sub === undefined) return cliOps.has(command!) || cliAliases.has(command!) || CLI_COMMANDS.some(r => r.name === command);
       if (routeCommand(command!, [sub]).command === 'skill-resolver') return more.length <= 1;
+      if (routeCommand(command!, [sub]).command === 'skills-loop') return !more.length;
       return command === 'skillpack' && !more.length && (SKILLPACK_SUBCOMMANDS as readonly string[]).includes(sub);
     };
     const m = await buildSurface();

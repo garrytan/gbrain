@@ -652,6 +652,13 @@ canonical agent contract — no transport can weaken the contract. Restart
 `gbrain serve` after setting it (the response is built once per process);
 `GBRAIN_MCP_INSTRUCTIONS` in the serve process's environment overrides the
 configured value for that process, and a blank variable falls back to it.
+Because the identity comes last, a client that caps server instructions can
+cut it off: Claude Code shows the first 4,096 characters by default (2,048
+before v2.1.296), and the contract alone can be longer than that. Where the
+identity matters, raise the client's limit with
+`CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH` (for example `8192`; Claude Code
+uses the same number for tool descriptions it loads through tool search,
+16,384 by default).
 **Say to your agent:** *"Tell connected agents which brain this is"* — your
 agent runs `gbrain config set mcp.instructions "<identity>"`.
 
