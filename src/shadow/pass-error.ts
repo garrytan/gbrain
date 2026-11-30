@@ -33,10 +33,11 @@ const OWN_MESSAGES: Readonly<Record<string, string>> = { 'reconciler stopped': '
 /**
  * Whole pass errors gbrain's own code writes with no phase, which other code compares as they are: `stopped` marks a
  * full pass the process closing stopped (reconcile.ts `fullPassDue`, the status's `next_full_pass_due`), and
- * `owner_only_marks_unreadable` marks a pass whose login could not read every owner-only mark (reconcile.ts). They hold
- * no row value, so they stay unchanged.
+ * `owner_only_marks_unreadable` marks a pass whose login could not read every owner-only mark (reconcile.ts), and
+ * `exit_cap` marks an exit step that reached its cap and left relations dirty (reconcile.ts `drainDirty`). They hold no
+ * row value, so they stay unchanged.
  */
-const BARE_MARKERS: ReadonlySet<string> = new Set(['stopped', 'owner_only_marks_unreadable']);
+const BARE_MARKERS: ReadonlySet<string> = new Set(['stopped', 'owner_only_marks_unreadable', 'exit_cap']);
 /** The raw text kept per trace, so one huge message cannot fill the disk. */
 const TRACE_RAW_MAX = 2000;
 
