@@ -565,9 +565,10 @@ Slice g1 also fixed these (coordinator rulings EMBER-L3:0912-PST and EMBER-L3-g1
   `listVersionReasonWriters` answers no writer, because no member maps a version id to its page: the caller then quotes
   every remote `replaced_because`, which is stricter than in process. `readPrivateOnlySlugs` answers nothing with no
   granted source, and adds each slug that has no page row the caller may read in a granted source, so get_page
-  suggests no such slug. It refuses a list of more than 64 slugs (`too_many_slugs`; in process the list is get_page's
-  few fuzzy candidates) and checks the (source, slug) pairs at most 1024 at a time, so a wide grant never makes the
-  owner build every pair at once.
+  suggests no such slug. Before any read it refuses a list of more than 64 slugs (`too_many_slugs`; in process the
+  list is get_page's few fuzzy candidates) and a slug of more than 4096 bytes (`slug_too_long`). It checks the (source,
+  slug) pairs at most 1024 pairs and 1 MiB of slugs at a time, so a wide grant never makes the owner build every pair
+  at once or copy one long slug across a whole batch.
   `readWriteVisibilityProbe` refuses a source outside the grant (`source_not_granted`) and answers its two brain-wide
   bits (`any_labelled`, `owner_only_any`) as true, so the write path runs its full page check. Residuals: the identity
   candidates still tell a write whether a hidden page holds the identity, as a write refusal does in process; and the
@@ -586,9 +587,11 @@ Slice g1 also fixed these (coordinator rulings EMBER-L3:0912-PST and EMBER-L3-g1
     `open_loops` op never sends one, and a served caller that does reads no loop.
   - Page ids in the grant. `PAGE_ID_GUARDS` also refuse a page outside the claim's source grant
     (served/remote-arg-scope.ts `pageIdRefsInGrant`), even when the page policy lets the caller read it. A claim with
-    no allowlist also reads the default core pages (`always_load`, the core block `listCorePageRows` lists for it, as
-    core-memory.ts sessionCoreSources does in process), and no other page of the default source. A call with no claim
-    reads no page id.
+    no allowlist also reads the default core pages (`always_load`, the pages its core block lists, as core-memory.ts
+    sessionCoreSources does in process), and no other page of the default source. The check reads only the named pages
+    (`filterPageIdsByFrontmatter`), never the core list, so its cost follows the call and a readable core page after
+    many private ones still reads; the caller's page check then applies. A frontmatter `always_load: [true]` list
+    counts too, which the core list does not. A call with no claim reads no page id.
   - The brain's remote read policy. A member's page privacy flag is true when the client sent true, else
     `resolveExcludePrivatePages(engine, true)` for the caller, resolved once per call. A call is never looser than the
     brain's policy or the client's own flag. On a brain whose operator relaxed privacy for remote reads (and that holds
