@@ -246,7 +246,7 @@ export function inspectCodexSetup(plan: CodexSetupPlan): CodexInspection {
     : entryFp === desired ? withStdioMember({ state: 'current' }, entry)
       : typeof (entry as Record<string, unknown>)?.url === 'string' ? { state: 'remote', url: (entry as Record<string, string>).url }
         : prior && [prior.entry_hash, prior.pending_entry_hash].includes(entryFp) ? withStdioMember({ state: 'owned' }, entry)
-          : !prior && isPlainServeEntryOf(entry, { launcher: plan.launcher, gbrainHomeEnv: plan.gbrainHomeEnv }) ? { state: 'adoptable' } : { state: 'unowned' };
+          : !prior?.entry_hash && isPlainServeEntryOf(entry, { launcher: plan.launcher, gbrainHomeEnv: plan.gbrainHomeEnv }) ? { state: 'adoptable' } : { state: 'unowned' };
 
   const census = codexHookCensus(paths.hooksPath);
   const groups = desiredGroups(plan);
@@ -356,7 +356,7 @@ export async function applyCodexSetup(
       ...(plan.advertise ? { advertise: plan.advertise } : {}),
       config_path: paths.configPath, hooks_path: paths.hooksPath,
       entry_hash: prior?.entry_hash ?? null, pending_entry_hash: opts.pluginOwner ? null : desiredHash,
-      ...(prior?.mcp_adopted ? { mcp_adopted: true } : {}),
+      ...(prior?.mcp_adopted || found.mcp.state === 'adoptable' ? { mcp_adopted: true } : {}),
       ...(opts.pluginOwner ? { mcp_plugin: opts.pluginOwner } : {}),
       hooks: { owned: prior?.hooks.owned ?? {}, pending: want, edited: found.edited },
       trust: { owned: prior?.trust.owned ?? {}, pending: prior?.trust.pending ?? {}, edited: prior?.trust.edited ?? {} },
@@ -514,7 +514,7 @@ export async function removeCodexSetup(receipt: CodexSetupReceipt, receiptPath: 
       steps.push({ step: 'mcp', action: 'skip', detail: `the '${receipt.mcp_plugin}' plugin serves '${receipt.name}'; setup wrote no table` });
     } else if (entry === undefined) {
       steps.push({ step: 'mcp', action: 'skip', detail: `no [mcp_servers.${receipt.name}] in ${receipt.config_path}` });
-    } else if (receipt.mcp_adopted && entryFp === receipt.entry_hash) {
+    } else if (receipt.mcp_adopted && [receipt.entry_hash, receipt.pending_entry_hash].includes(entryFp)) {
       preserved.push({ kind: 'mcp', reason: 'adopted' });
       steps.push({ step: 'mcp', action: 'preserve', detail: `[mcp_servers.${receipt.name}] existed before setup ran; kept` });
     } else if ([receipt.entry_hash, receipt.pending_entry_hash].includes(entryFp)) {

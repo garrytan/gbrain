@@ -5564,7 +5564,8 @@ The message names the guide for the harness you asked for (OpenClaw:
   `claude mcp add gbrain -- <gbrain> serve` (or `codex mcp add`) entry that
   starts this install's own gbrain binary with `serve` alone and no env but
   this install's `GBRAIN_HOME` is not refused: setup adopts it, rewrites it to
-  start through its launcher and keeps it on `--remove`. Any other bare
+  start through its launcher with the surface it served (`mcp_surface`, else
+  `full`, unless you pass `--surface`) and keeps it on `--remove`. Any other bare
   `claude mcp add` or `codex mcp add` registration is the usual cause: keep
   it and run `gbrain setup <claude-code|codex> --instructions-only`, which
   adds the brain-first block and the per-turn hook and leaves the entry alone.

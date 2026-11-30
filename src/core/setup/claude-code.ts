@@ -267,7 +267,7 @@ export function inspectClaudeSetup(plan: ClaudeSetupPlan): ClaudeInspection {
     : entryHash(entry) === desired ? withStdioMember({ state: 'current' }, entry)
       : typeof (entry as Record<string, unknown>)?.url === 'string' ? { state: 'remote', url: (entry as Record<string, string>).url }
         : prior && [prior.entry_hash, prior.pending_entry_hash].includes(entryHash(entry)) ? withStdioMember({ state: 'owned' }, entry)
-          : !prior && isPlainServeEntryOf(entry, plan) ? { state: 'adoptable' } : { state: 'unowned' };
+          : !prior?.entry_hash && isPlainServeEntryOf(entry, plan) ? { state: 'adoptable' } : { state: 'unowned' };
 
   const census = hookCensus(paths.settingsPath);
   const want = desiredHookHashes(plan);
@@ -338,7 +338,7 @@ export async function applyClaudeSetup(
       ...(plan.projectDir ? { project_dir: plan.projectDir } : {}),
       source_id: plan.sourceId, ...(plan.brainId && !opts.pluginOwner ? { brain_id: plan.brainId } : {}), surface: plan.surface, ...(plan.advertise ? { advertise: plan.advertise } : {}), config_path: paths.configPath,
       entry_hash: prior?.entry_hash ?? null, pending_entry_hash: opts.pluginOwner ? null : desiredHash,
-      ...(prior?.mcp_adopted ? { mcp_adopted: true } : {}),
+      ...(prior?.mcp_adopted || found.mcp.state === 'adoptable' ? { mcp_adopted: true } : {}),
       ...(opts.pluginOwner ? { mcp_plugin: opts.pluginOwner } : {}),
       hooks: { settings_path: paths.settingsPath, owned: prior?.hooks.owned ?? {}, pending: Object.fromEntries(writeEvents.map((e) => [e, want[e]])), edited: found.edited },
       consent: { ...consent, recorded_at: now },
@@ -411,7 +411,7 @@ export async function removeClaudeSetup(receipt: ClaudeSetupReceipt, receiptPath
       steps.push({ step: 'mcp', action: 'skip', detail: `the '${receipt.mcp_plugin}' plugin serves '${receipt.name}'; setup wrote no entry` });
     } else if (entry === undefined) {
       steps.push({ step: 'mcp', action: 'skip', detail: `no '${receipt.name}' entry in ${receipt.config_path}` });
-    } else if (receipt.mcp_adopted && entryHash(entry) === receipt.entry_hash) {
+    } else if (receipt.mcp_adopted && [receipt.entry_hash, receipt.pending_entry_hash].includes(entryHash(entry))) {
       steps.push({ step: 'mcp', action: 'preserve', detail: `'${receipt.name}' existed before setup ran; kept` });
       preserved.push({ kind: 'mcp', reason: 'adopted' });
     } else if ([receipt.entry_hash, receipt.pending_entry_hash].includes(entryHash(entry))) {

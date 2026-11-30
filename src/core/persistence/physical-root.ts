@@ -217,8 +217,8 @@ function hostIdentityMintedHere(hostId: string): boolean {
  * provably the same checkout: the stamp and the outside-root reservation agree on token, brain, worktree, root and
  * host (the checks the relocated-root self-transfer makes); this host's identity file was minted on this machine (same
  * hostname, and same machine id where either side has one), so a brain copied into another container or machine keeps
- * the refusal; the directory is the top of a Git checkout whose HEAD contains the commit every source bound to the
- * worktree last synced; and, in one transaction, this host owns the active worktree
+ * the refusal; the directory is the top of a Git checkout whose HEAD contains every commit a source bound to the
+ * worktree last synced (its last_commit and its managed-sync converged target); and, in one transaction, this host owns the active worktree
  * with no transfer or topology recovery under way, the brain is the stamp's and the host binding names this root.
  * Anything else (no Git history to check, as on a repo-less brain, a different repository, a missing reservation)
  * returns null and keeps the refusal with its deliberate self-transfer exit.
@@ -237,7 +237,7 @@ export async function restampRestoredPhysicalRoot(engine: BrainEngine, binding: 
   const sources = await engine.executeRaw<{ source_id: string; last_commit: string | null }>(
     'SELECT s.id AS source_id, s.last_commit FROM persistence_source_bindings b JOIN sources s ON s.id=b.source_id WHERE b.worktree_id=$1::uuid', [binding.worktree_id]);
   const passes = sources.length ? await readLivePassRows(engine, sources.map(row => row.source_id)) : new Map();
-  const commits = [...new Set(sources.map(row => row.last_commit ?? passes.get(row.source_id)?.value.obligations.converged?.target).filter((c): c is string => !!c))];
+  const commits = [...new Set(sources.flatMap(row => [row.last_commit, passes.get(row.source_id)?.value.obligations.converged?.target]).filter((c): c is string => !!c))];
   if (!commits.length || commits.some(commit => !/^[0-9a-f]{40,64}$/.test(commit))) return null;
   const git = (args: string[]) => hardenedGitSync(root, args, { timeoutMs: 10_000, maxBytes: 4096 });
   const top = git(['rev-parse', '--show-toplevel']);

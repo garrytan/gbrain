@@ -25,7 +25,7 @@ describe('gbrain setup adopts a plain gbrain serve entry of this install', () =>
     const servers = readJson(claudeJson(b)).mcpServers;
     expect(servers.other).toEqual(other);
     expect(servers.gbrain.command).toBe(launcher(b));
-    expect(servers.gbrain.args.slice(0, 2)).toEqual([b.bin, 'serve']);
+    expect(servers.gbrain.args.slice(0, 4)).toEqual([b.bin, 'serve', '--surface', 'full']);
     expect(readJson(receipt(b)).mcp_adopted).toBe(true);
     expect(r.doc.consent.capture).toMatchObject({ value: 'accepted', source: 'flag' });
     expect(entries(b, 'Stop').length + entries(b, 'SessionEnd').length).toBeGreaterThan(0);
@@ -35,6 +35,18 @@ describe('gbrain setup adopts a plain gbrain serve entry of this install', () =>
     expect(removed.doc.preserved).toContainEqual({ kind: 'mcp', reason: 'adopted' });
     expect(readJson(claudeJson(b)).mcpServers.gbrain.command).toBe(launcher(b));
     expect(readJson(claudeJson(b)).mcpServers.other).toEqual(other);
+  });
+
+  test('a setup stopped before it rewrote the entry adopts it on the next run', async () => {
+    const b = box();
+    writeFileSync(claudeJson(b), JSON.stringify({ mcpServers: { gbrain: { type: 'stdio', command: b.bin, args: ['serve'], env: {} } } }));
+    const stopped = await setup(b, ['claude-code', '--json'], { ...DEFAULT_HOME, GBRAIN_SETUP_ABORT_AFTER: 'receipt' });
+    expect(stopped.exitCode).not.toBe(0);
+    expect(readJson(receipt(b)).mcp_adopted).toBe(true);
+    const r = await setup(b, ['claude-code', '--json'], DEFAULT_HOME);
+    expect(r.exitCode).toBe(0);
+    expect(readJson(claudeJson(b)).mcpServers.gbrain.command).toBe(launcher(b));
+    expect(readJson(receipt(b)).mcp_adopted).toBe(true);
   });
 
   const refusedEntries: Array<[string, (bin: string) => Record<string, unknown>]> = [
@@ -75,6 +87,7 @@ describe('gbrain setup adopts a plain gbrain serve entry of this install', () =>
     const r = await setup(b, ['codex', '--json'], DEFAULT_HOME);
     expect(r.exitCode).toBe(0);
     expect(toml(b).mcp_servers.gbrain.command).toBe(launcher(b));
+    expect(toml(b).mcp_servers.gbrain.args.slice(0, 4)).toEqual([b.bin, 'serve', '--surface', 'full']);
     expect(toml(b).mcp_servers.other).toEqual({ command: '/opt/example/other-server', args: [] });
     expect(readJson(codexReceipt(b)).mcp_adopted).toBe(true);
     const removed = await setup(b, ['codex', '--remove', '--json'], DEFAULT_HOME);
