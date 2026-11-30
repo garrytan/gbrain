@@ -12,11 +12,13 @@
 mod common;
 
 use common::{TempDir, open};
-use gbrain_store::Store;
+use gbrain_store::redb_kv::RedbKv;
 use gbrain_store::seed::{DigestInput, KeyInput, SeedRow};
+use gbrain_store::{Kv, KvRead, KvWrite, OpenOptions, Store, SystemEnv};
 use std::alloc::{GlobalAlloc, Layout, System};
+use std::sync::Arc;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 struct Counting;
 static LIVE: AtomicUsize = AtomicUsize::new(0);
@@ -134,7 +136,11 @@ const FILLER_TO_SORT: u32 = 0xFFFF_0101;
 /// A store holding pages 7 and 9, links 31 (`works_at`) and 32 (`founded`) from 7 to 9, and
 /// `filler` more links from page 100 to page 101, one link type each. Every row has a digest entry.
 fn store_with_links(dir: &TempDir, filler: u32) -> Store {
-    let s = open(dir);
+    fill_with_links(open(dir), filler)
+}
+
+/// [`store_with_links`] over a store the caller opened.
+fn fill_with_links(s: Store, filler: u32) -> Store {
     let import = |relation: &str, rows: Vec<SeedRow>, digests: Vec<DigestInput>| {
         s.import_relation_with_digests(SEED, relation, rows, &digests)
             .unwrap();
@@ -514,4 +520,211 @@ fn peak_resident_kb() -> u64 {
                 .and_then(|l| l.split_whitespace().next()?.parse().ok())
         })
         .unwrap_or(0)
+}
+
+// ---- the cost of one delete does not grow with the relation --------------------------------
+
+/// Records the store read, whole process: one for each `get` and one for each entry a scan hands
+/// over, however it ends. A scan of a relation reads every entry of it; a keyed lookup reads the
+/// few it finds.
+static READS: AtomicU64 = AtomicU64::new(0);
+
+/// A reader that counts what it reads into [`READS`].
+struct CountRead<R: KvRead + ?Sized>(Box<R>);
+
+impl<R: KvRead + ?Sized> KvRead for CountRead<R> {
+    fn get(&self, key: &[u8]) -> gbrain_store::Result<Option<Vec<u8>>> {
+        READS.fetch_add(1, Ordering::Relaxed);
+        self.0.get(key)
+    }
+
+    fn scan(
+        &self,
+        start: &[u8],
+        end: &[u8],
+        reverse: bool,
+        f: &mut dyn FnMut(&[u8], &[u8]) -> bool,
+    ) -> gbrain_store::Result<()> {
+        self.0.scan(start, end, reverse, &mut |k, v| {
+            READS.fetch_add(1, Ordering::Relaxed);
+            f(k, v)
+        })
+    }
+}
+
+struct CountWrite(Box<dyn KvWrite>);
+
+impl KvRead for CountWrite {
+    fn get(&self, key: &[u8]) -> gbrain_store::Result<Option<Vec<u8>>> {
+        READS.fetch_add(1, Ordering::Relaxed);
+        self.0.get(key)
+    }
+
+    fn scan(
+        &self,
+        start: &[u8],
+        end: &[u8],
+        reverse: bool,
+        f: &mut dyn FnMut(&[u8], &[u8]) -> bool,
+    ) -> gbrain_store::Result<()> {
+        self.0.scan(start, end, reverse, &mut |k, v| {
+            READS.fetch_add(1, Ordering::Relaxed);
+            f(k, v)
+        })
+    }
+}
+
+impl KvWrite for CountWrite {
+    fn put(&mut self, key: &[u8], value: &[u8]) -> gbrain_store::Result<()> {
+        self.0.put(key, value)
+    }
+    fn delete(&mut self, key: &[u8]) -> gbrain_store::Result<()> {
+        self.0.delete(key)
+    }
+    fn commit(self: Box<Self>) -> gbrain_store::Result<u64> {
+        self.0.commit()
+    }
+    fn allocate(&mut self, key: &[u8], count: u64) -> gbrain_store::Result<u64> {
+        self.0.allocate(key, count)
+    }
+    fn raise_counter(&mut self, key: &[u8], value: u64) -> gbrain_store::Result<()> {
+        self.0.raise_counter(key, value)
+    }
+    fn add_i64(&mut self, key: &[u8], delta: i64) -> gbrain_store::Result<()> {
+        self.0.add_i64(key, delta)
+    }
+    fn counter_below(&mut self, key: &[u8], cap: i64) -> gbrain_store::Result<Option<i64>> {
+        self.0.counter_below(key, cap)
+    }
+}
+
+/// The record file with every read counted.
+struct CountingKv(Arc<RedbKv>);
+
+impl Kv for CountingKv {
+    fn snapshot(&self) -> gbrain_store::Result<Box<dyn KvRead>> {
+        Ok(Box::new(CountRead(self.0.snapshot()?)))
+    }
+    fn versioned_snapshot(&self) -> gbrain_store::Result<(Box<dyn KvRead + Send>, u64)> {
+        let (read, version) = self.0.versioned_snapshot()?;
+        Ok((Box::new(CountRead(read)), version))
+    }
+    fn begin_write(&self) -> gbrain_store::Result<Box<dyn KvWrite>> {
+        Ok(Box::new(CountWrite(self.0.begin_write()?)))
+    }
+    fn begin_write_exclusive(&self) -> gbrain_store::Result<Box<dyn KvWrite>> {
+        Ok(Box::new(CountWrite(self.0.begin_write_exclusive()?)))
+    }
+    fn version(&self) -> gbrain_store::Result<u64> {
+        self.0.version()
+    }
+}
+
+/// The store on a record file whose reads are counted, and the record file itself.
+fn open_counting(dir: &TempDir) -> (Store, Arc<RedbKv>) {
+    let raw = Arc::new(RedbKv::open_path(&dir.path().join("records.redb")).unwrap());
+    let options = OpenOptions {
+        keyword_index_builder: false,
+        ..OpenOptions::default()
+    };
+    let kv = CountingKv(Arc::clone(&raw));
+    (
+        Store::open_kv(Arc::new(kv), Arc::new(SystemEnv), options).unwrap(),
+        raw,
+    )
+}
+
+/// Writes `count` filler link entries straight into the record file, in the layout the follower
+/// keeps them in, about as fast as the file takes them: importing a million rows through the
+/// store takes minutes in a debug build. The entries sit below every real sort key and name page
+/// 100, so no call of the test has any reason to read one.
+fn put_filler_entries(raw: &RedbKv, count: u32) {
+    let mut n = 0;
+    while n < count {
+        let end = (n + 100_000).min(count);
+        let mut tx = raw.begin_write().unwrap();
+        for i in n..end {
+            let mut key = b"Mshadow_digest/links/".to_vec();
+            key.extend_from_slice(&i.to_be_bytes());
+            let mut value = vec![(i % 251) as u8; 32];
+            value.extend_from_slice(&0u64.to_be_bytes());
+            value.extend_from_slice(
+                format!(
+                    r#"{{"from_page_id":"100","id":"{}","link_type":"filler_{i}","to_page_id":"101"}}"#,
+                    1_000 + i
+                )
+                .as_bytes(),
+            );
+            tx.put(&key, &value).unwrap();
+        }
+        tx.commit().unwrap();
+        n = end;
+    }
+}
+
+/// The records read while `call` ran, the seconds it took, and what it returned.
+fn reads_and_seconds<T>(call: impl FnOnce() -> T) -> (u64, f64, T) {
+    let before = READS.load(Ordering::SeqCst);
+    let started = std::time::Instant::now();
+    let out = call();
+    (
+        READS.load(Ordering::SeqCst) - before,
+        started.elapsed().as_secs_f64(),
+        out,
+    )
+}
+
+/// Link entries of the store the cost tests build: a million dependents of the pages.
+const MILLION: u32 = 1_000_000;
+/// What one delete or one clash may read. Its own entries are a handful; a scan reads a million.
+const READ_BUDGET: u64 = 1_000;
+/// The seconds one delete or clash may take on the million-entry store, warm. A keyed delete takes
+/// milliseconds; the scan takes seconds even in a release build.
+const SECONDS_BUDGET: f64 = 1.0;
+
+/// One page delete, and one unique-key clash, over a million dependent entries touch only their
+/// own entries. The reads are counted at the record file, so a scan of the relation cannot hide.
+#[test]
+fn a_delete_and_a_clash_on_a_million_entries_read_only_their_own() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = TempDir::new("follow-apply-million");
+    let (s, raw) = open_counting(&dir);
+    let s = fill_with_links(s, 0);
+    put_filler_entries(&raw, MILLION);
+    // Link 31 becomes a `founded` link, the type link 32 already holds: 32 is displaced.
+    let (clash_reads, clash_seconds, clash) = reads_and_seconds(|| {
+        s.replace_relation_rows(
+            SEED,
+            "links",
+            1,
+            &[KeyInput {
+                sort: sort_of(WORKS_AT_SORT),
+                key: [("id".to_owned(), "31".to_owned())].into(),
+            }],
+            &[link_row("31", "7", "9", "founded")],
+            &[digest(WORKS_AT_SORT)],
+        )
+        .unwrap()
+    });
+    assert_eq!((clash.upserted, clash.displaced), (1, 1));
+    // Page 7 goes with link 31, the one link of it left.
+    let (delete_reads, delete_seconds, delete) = reads_and_seconds(|| delete_page_7(&s));
+    assert_eq!(delete.deleted, 1);
+    let links = s.relation_digest(SEED, "links", None, None).unwrap();
+    assert_eq!(links.rows, u64::from(MILLION));
+    println!(
+        "entries={MILLION} clash_reads={clash_reads} clash_seconds={clash_seconds:.3} delete_reads={delete_reads} delete_seconds={delete_seconds:.3}"
+    );
+    assert!(
+        delete_reads < READ_BUDGET,
+        "one page delete read {delete_reads} records over {MILLION} dependent entries"
+    );
+    assert!(
+        clash_reads < READ_BUDGET,
+        "one unique-key clash read {clash_reads} records over {MILLION} entries"
+    );
+    assert!(
+        delete_seconds < SECONDS_BUDGET && clash_seconds < SECONDS_BUDGET,
+        "a delete took {delete_seconds:.3} s and a clash {clash_seconds:.3} s over {MILLION} entries"
+    );
 }
