@@ -324,7 +324,12 @@ function privateRead(args: unknown): boolean {
  * count twice toward the read minimum. Every other row of a failed append is lost, as before.
  */
 function appendHoldingPrivateDirty(shadowDir: string, rows: readonly ShadowLedgerRow[]): ShadowLedgerRow[] {
-  try { appendLedgerRows(shadowDir, rows); return []; } catch { return rows.filter((r) => r.private_read === true && r.reason === 'relation_dirty').slice(-SHADOW_PRIVATE_DIRTY_HOLD_ROWS); }
+  const held: ShadowLedgerRow[] = [];
+  for (const day of new Set(rows.map((r) => r.ts.slice(0, 10)))) { // one day file at a time: a day that takes no write never costs another day its rows, nor writes a written day twice
+    const dayRows = rows.filter((r) => r.ts.slice(0, 10) === day);
+    try { appendLedgerRows(shadowDir, dayRows); } catch { held.push(...dayRows.filter((r) => r.private_read === true && r.reason === 'relation_dirty')); }
+  }
+  return held.slice(-SHADOW_PRIVATE_DIRTY_HOLD_ROWS);
 }
 
 /** Runs the child loop until stdin closes. Resolves with the number of events handled. */
@@ -394,7 +399,7 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
   };
 
   // Finished comparisons reach disk within a couple of seconds even when no more reads arrive (a kill loses at most that window).
-  const flusher = setInterval(() => { if (rows.length) flush(true); }, deps.flushMs ?? 2_000);
+  const flusher = setInterval(() => { if (rows.length || held.length) flush(true); }, deps.flushMs ?? 2_000);
   (flusher as { unref?: () => void }).unref?.();
 
   const record = (event: ReadEvent, c: Classification, rustMs: number | null, rustRows: number | null, rerun?: string): void => {

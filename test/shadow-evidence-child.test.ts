@@ -437,6 +437,46 @@ describe('stale and inconclusive mismatches', () => {
     expect(evidence.privacy_diverged).toBeUndefined();
   });
 
+  test('a kept privacy-filtered relation_dirty row is written by the flush timer once the disk recovers, while the child stays open and idle', async () => {
+    const dir = seeded();
+    const blocked = join(dir, 'ledger', '2026-11-23.jsonl');
+    mkdirSync(blocked, { recursive: true });
+    const dirty = JSON.stringify({ t: 'watermark', valid: false, reason: 'relation_dirty', relation: 'pages' }) + '\n';
+    const input = new PassThrough();
+    let recorded!: () => void;
+    const seen = new Promise<void>((r) => { recorded = r; });
+    const done = runShadowChild(dir, { input, writeControl: () => {}, ...BASE, flushMs: 10, onRow: () => { recorded(); }, openEngine: () => engineOf({ getTags: async () => ['a', 'x'] }) as never });
+    try {
+      input.write(dirty);
+      for (const l of privateRead('getTags', ['p', { excludePrivate: true }], ['a'])(Date.parse('2026-11-23T00:00:20Z'))) input.write(l);
+      await seen;
+      await tick(); // the immediate flush ran and failed
+      rmSync(blocked, { recursive: true }); // the disk recovers; no read arrives and stdin stays open
+      const until = Date.now() + 2_000;
+      while (Date.now() < until && !existsSync(blocked)) await new Promise((r) => setTimeout(r, 10));
+      expect(existsSync(blocked) ? ledgerRows(dir).map((r) => [r.outcome, r.reason, r.private_read]) : []).toEqual([['stale', 'relation_dirty', true]]);
+    } finally { input.end(); await done; }
+  });
+
+  test('a kept row whose day file stays unwritable does not cost a later day its rows', async () => {
+    const dir = seeded();
+    mkdirSync(join(dir, 'ledger', '2026-11-23.jsonl'), { recursive: true }); // stays a directory: that day never takes a write
+    const dirty = JSON.stringify({ t: 'watermark', valid: false, reason: 'relation_dirty', relation: 'pages' }) + '\n';
+    const input = new PassThrough();
+    let recorded!: () => void;
+    const seen = new Promise<void>((r) => { recorded = r; });
+    const done = runShadowChild(dir, { input, writeControl: () => {}, ...BASE, flushMs: 600_000, onRow: () => { recorded(); }, openEngine: () => engineOf({ getTags: async () => ['a', 'x'], getPage: async () => ({ slug: 'm' }) }) as never });
+    input.write(dirty);
+    for (const l of privateRead('getTags', ['p', { excludePrivate: true }], ['a'])(Date.parse('2026-11-23T23:59:50Z'))) input.write(l);
+    await seen;
+    await tick(); // the immediate flush failed and kept the row
+    input.write(read('getPage', ['m'], { slug: 'm' }, Date.parse('2026-11-24T00:00:10Z')));
+    input.end();
+    await done; // the closing flush tries the kept row's day, then the next day
+    const next = join(dir, 'ledger', '2026-11-24.jsonl');
+    expect(existsSync(next) ? readFileSync(next, 'utf8').trim().split('\n').map((l) => [JSON.parse(l).op, JSON.parse(l).outcome]) : []).toEqual([['getPage', 'match']]);
+  });
+
   test('a privacy-filtered read set aside as relation_dirty is on disk at once, not after the flush window: a crash cannot lose the only row that holds criterion 6 open', async () => {
     const dir = seeded();
     const dirty = JSON.stringify({ t: 'watermark', valid: false, reason: 'relation_dirty', relation: 'pages' }) + '\n';
