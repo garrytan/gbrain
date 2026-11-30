@@ -292,6 +292,34 @@ fn check_seed(read: &dyn KvRead, seed_id: &str) -> Result<SeedManifest> {
     Ok(manifest)
 }
 
+/// Whether the store holds the digest entry of a mark of a fact, a take or a timeline entry with no mark for it: the
+/// trace a follow of v0.60.789.0 or older leaves on a store this build seeded. Such a build keeps no mark of those rows,
+/// so it stores the entry of a new one and drops the mark, and the entry then tells every later pass that the store
+/// matches the primary. This build stores every such mark it is given an entry for, and removes a mark with its entry,
+/// so on a store only it wrote every entry has its mark. A row id spelled other than its number (`'007'`) is skipped: its
+/// removal leaves the mark of the row it spells to the plain spelling (`owner_only_marks::mark_row_id`). Reads every entry
+/// of the marks, so it runs once per open (`owner_only_marks::check_mirror_at_open`), never per read.
+pub(crate) fn row_mark_dropped(read: &dyn KvRead) -> Result<bool> {
+    for (_, entry) in entries_in(read, "owner_only_marks", None, None, None)? {
+        let (Some(table), Some(row_id)) = (
+            entry.identity.get("row_table"),
+            entry.identity.get("row_id"),
+        ) else {
+            continue;
+        };
+        if !matches!(table.as_str(), "facts" | "takes" | "timeline_entries") {
+            continue;
+        }
+        let Some(id) = crate::owner_only_marks::mark_row_id(row_id) else {
+            continue;
+        };
+        if !crate::owner_only_marks::is_row_marked(read, table, id)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 fn check_seed_id(seed_id: &str) -> Result<()> {
     if seed_id.is_empty() || seed_id.contains('\0') {
         return Err(invalid("shadow_seed: the seed id must be non-empty text"));

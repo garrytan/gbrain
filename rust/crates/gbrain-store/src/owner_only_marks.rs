@@ -98,6 +98,16 @@ pub(crate) fn remove_row_mark(tx: &mut dyn KvWrite, table: &str, id: u64) -> Res
     Ok(true)
 }
 
+/// The row id a removed mark of `pages`, `facts`, `takes` or `timeline_entries` names, read from `owner_only_marks.row_id`.
+/// SQL keeps that column as text and matches it against `id::text`, so only the canonical decimal of an id names a row:
+/// `'007'` or `'+7'` is a mark of its own that protects no row there. The seed and the follow still store such a mark as
+/// the mark of row 7 (it fails closed: the store hides row 7 where SQL shows it), but its removal must not unmark row 7,
+/// which `'7'` may still mark. `None` for a spelling other than the canonical one.
+pub(crate) fn mark_row_id(text: &str) -> Option<u64> {
+    let id = text.parse::<u64>().ok().filter(|id| *id > 0)?;
+    (id.to_string() == text).then_some(id)
+}
+
 const HELD: &str = "owner_only_mark/held";
 const GLOBAL: &str = "owner_only_mark/global/";
 const ROW_SECURITY: &str = "row_security";
@@ -126,6 +136,82 @@ pub(crate) fn mirror_gap(read: &dyn KvRead) -> Result<Option<String>> {
         Some(v) if v == MIRROR_VERSION => None,
         Some(v) => Some(format!("{:?}", String::from_utf8_lossy(&v))),
     })
+}
+
+/// The marker value this build's open writes over [`MIRROR_VERSION`] on a store a follow of v0.60.789.0 or older changed
+/// after this build seeded it ([`check_mirror_at_open`]). Those builds trust any marker and never rewrite it, so the `2`
+/// survives their follow while the marks of rows it dropped do not. Any value but `2` is a [`mirror_gap`]: the store
+/// reads closed and held and a function-form read refuses with `shadow_reseed_required` until a reseed. Never removed.
+pub(crate) const MIRROR_DROPPED: &[u8] = b"2-dropped-by-older-build";
+
+/// A store this build seeded (its marker reads `2`) on which an older build's follow dropped the mark of a row
+/// (`seed::row_mark_dropped`).
+fn mirror_dropped(read: &dyn KvRead) -> Result<bool> {
+    if read.get(&keys::meta(crate::seed::MANIFEST))?.is_none()
+        || read.get(&keys::meta(MIRROR_MARKER))?.as_deref() != Some(MIRROR_VERSION)
+    {
+        return Ok(false);
+    }
+    crate::seed::row_mark_dropped(read)
+}
+
+/// Every open of an existing store: a store an older build followed after this build seeded it ([`mirror_dropped`])
+/// gets [`MIRROR_DROPPED`] as its marker, so it refuses as a store an older seed wrote does. A writable open records it
+/// (exclusive, as [`mark_native_at_open`]), and the next open finds the marker instead of scanning again. A read-only
+/// open writes nothing and returns `true`: this handle must read the marker as [`MIRROR_DROPPED`]
+/// ([`DroppedMirrorRead`], applied by `Store::read`). The cost is one scan of the marks' digest entries per open of a
+/// seeded store whose marker reads `2`. What it cannot see: an older build's follow that dropped no mark (it changed
+/// nothing this build reads differently), and one that only failed to remove a mark (the store hides more, never less).
+pub(crate) fn check_mirror_at_open(kv: &dyn crate::kv::Kv) -> Result<bool> {
+    let snapshot = kv.snapshot()?;
+    if !mirror_dropped(&*snapshot)? {
+        return Ok(false);
+    }
+    if kv.is_read_only() {
+        return Ok(true);
+    }
+    drop(snapshot);
+    let mut tx = kv.begin_write_exclusive()?;
+    if mirror_dropped(&*tx)? {
+        tx.put(&keys::meta(MIRROR_MARKER), MIRROR_DROPPED)?;
+        tx.commit()?;
+    }
+    Ok(false)
+}
+
+/// A store read handle on which the mirror marker reads as [`MIRROR_DROPPED`]: every read of a store whose read-only
+/// open found an older build's follow and could not record it (`Store::mirror_dropped_assumed`).
+pub(crate) struct DroppedMirrorRead {
+    inner: Box<dyn KvRead>,
+    marker: Vec<u8>,
+}
+
+impl DroppedMirrorRead {
+    pub(crate) fn wrap(inner: Box<dyn KvRead>) -> Box<dyn KvRead> {
+        Box::new(DroppedMirrorRead {
+            inner,
+            marker: keys::meta(MIRROR_MARKER),
+        })
+    }
+}
+
+impl KvRead for DroppedMirrorRead {
+    fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>> {
+        if key == self.marker.as_slice() {
+            return Ok(Some(MIRROR_DROPPED.to_vec()));
+        }
+        self.inner.get(key)
+    }
+
+    fn scan(
+        &self,
+        start: &[u8],
+        end: &[u8],
+        reverse: bool,
+        f: &mut dyn FnMut(&[u8], &[u8]) -> bool,
+    ) -> Result<()> {
+        self.inner.scan(start, end, reverse, f)
+    }
 }
 
 /// A seeded store whose mirror marker is not this build's ([`mirror_gap`]).

@@ -219,6 +219,9 @@ pub struct Store {
     /// A read-only open met an older native store it could not mark: every read of this handle sees the brain as held
     /// (`owner_only_marks::mark_native_at_open`, `AssumedHeldRead`).
     pub(crate) held_assumed: bool,
+    /// A read-only open met a store an older build followed after this build seeded it and could not record that: every
+    /// read of this handle sees the mirror marker as `owner_only_marks::MIRROR_DROPPED` (`DroppedMirrorRead`).
+    pub(crate) mirror_dropped_assumed: bool,
     /// The brain directory, when the store was opened on one (`open_dir`, `open_dir_read_only`):
     /// the snapshot copies its `FORMAT` (`snapshot.rs`). `None` over `open_kv`.
     pub(crate) dir: Option<PathBuf>,
@@ -357,6 +360,7 @@ impl Store {
         let stored: Option<StoredFormat> = get_json(&*snapshot, &keys::meta("format"))?;
         drop(snapshot);
         let mut held_assumed = false;
+        let mut mirror_dropped_assumed = false;
         let (stored, created) = match stored {
             Some(stored) => {
                 format::check_version_in(stored.format_version, known)?;
@@ -366,6 +370,7 @@ impl Store {
                     stored
                 };
                 held_assumed = owner_only_marks::mark_native_at_open(&*kv)?;
+                mirror_dropped_assumed = owner_only_marks::check_mirror_at_open(&*kv)?;
                 (stored, false)
             }
             None => {
@@ -414,6 +419,7 @@ impl Store {
             runs_builder: options.keyword_index_builder,
             flag_assumed,
             held_assumed,
+            mirror_dropped_assumed,
             dir: None,
         })
         .inspect(|store| {
@@ -436,6 +442,7 @@ impl Store {
             runs_builder: false,
             flag_assumed: self.flag_assumed,
             held_assumed: self.held_assumed,
+            mirror_dropped_assumed: self.mirror_dropped_assumed,
             dir: self.dir.clone(),
         }
     }
@@ -512,6 +519,7 @@ impl Store {
             runs_builder: false,
             flag_assumed: self.flag_assumed,
             held_assumed: self.held_assumed,
+            mirror_dropped_assumed: self.mirror_dropped_assumed,
             dir: self.dir.clone(),
         }
     }
@@ -560,8 +568,15 @@ impl Store {
         };
         // A read-only open of an older native store could not record the owner-only hold: this handle reads it as held
         // (`owner_only_marks::mark_native_at_open`).
-        Ok(if self.held_assumed {
+        let read = if self.held_assumed {
             owner_only_marks::AssumedHeldRead::wrap(read)
+        } else {
+            read
+        };
+        // A read-only open of a store an older build followed could not record it: this handle reads the marker it
+        // would have written (`owner_only_marks::check_mirror_at_open`).
+        Ok(if self.mirror_dropped_assumed {
+            owner_only_marks::DroppedMirrorRead::wrap(read)
         } else {
             read
         })

@@ -39,6 +39,7 @@ pub(crate) use format_5::carry_over as carry_over_format_5;
 /// `RESEED_STEPS`).
 pub const RESEED_STEPS: &str = "gbrain engine shadow stop --delete (deletes the store, ledger and reports), then gbrain engine shadow seed, then gbrain engine shadow start --plan, then gbrain engine shadow start --yes --expect <plan_hash> to turn shadow mode on again";
 pub(crate) use follow::relation_digest_stream_until;
+pub(crate) use follow::row_mark_dropped;
 pub use follow::{
     AllocatorCheck, DigestInput, EntryInfo, FactFingerprints, FollowResult, IntervalDigest,
     KeyInput, MAX_ENTRIES, UNSUPPORTED, fact_fingerprints, relation_digest_stream,
