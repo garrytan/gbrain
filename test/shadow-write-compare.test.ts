@@ -501,7 +501,7 @@ describe('write comparison rules (review findings)', () => {
     const mine = { producer_adapter_version: SHADOW_ADAPTER_VERSION } as Partial<WriteEvent>;
     const bare = sample(mine); delete (bare as { producer_adapter_version?: number }).producer_adapter_version;
     await settle(comparer, [sample(mine), sample({ producer_adapter_version: 27 } as Partial<WriteEvent>), /* pregate-literal: SHADOW_ADAPTER_VERSION=27 an older producer's adapter version, named on purpose */ sample({ producer_adapter_version: SHADOW_ADAPTER_VERSION + 1 } as Partial<WriteEvent>), bare]);
-    expect(SHADOW_ADAPTER_VERSION).toBe(55);
+    expect(SHADOW_ADAPTER_VERSION).toBe(65);
     expect(comparer.counts()).toMatchObject({ comparable: 1, unexplained_difference: 0, uncomparable: 3, uncomparable_by_reason: { producer_version: 3 } });
   });
 

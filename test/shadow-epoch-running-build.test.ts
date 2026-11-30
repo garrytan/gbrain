@@ -72,8 +72,8 @@ describe('an evidence epoch an older build opened is no evidence for this build'
     expect(writeBar(doc).state).toBe('pass');
   });
 
-  test('a version-27 manifest with 1,000 comparable write samples does not pass criterion 5 at version 55', async () => {
-    expect(SHADOW_ADAPTER_VERSION).toBe(55);
+  test('a version-27 manifest with 1,000 comparable write samples does not pass criterion 5 at version 65', async () => {
+    expect(SHADOW_ADAPTER_VERSION).toBe(65);
     const { dir } = shadowWith({ ...RUNNING, adapter_version: V27 }, MIN_WRITE_COMPARISONS);
     const doc = await statusOf(dir);
     expect(writeBar(doc).state).not.toBe('pass');
@@ -91,7 +91,7 @@ describe('an evidence epoch an older build opened is no evidence for this build'
     expect(shadowDays(doc).state).toBe('missing');
   });
 
-  test('a version-27 manifest gives no shadow-day count and no epoch at version 55', async () => {
+  test('a version-27 manifest gives no shadow-day count and no epoch at version 65', async () => {
     const { dir } = shadowWith({ ...RUNNING, adapter_version: V27 }, 0);
     const doc = await statusOf(dir);
     expect(doc.epoch_id ?? null).toBeNull();
