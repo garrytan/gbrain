@@ -238,8 +238,9 @@ function changesTransactionMode(sql: string): boolean {
     return name === '' || READ_ONLY_SETTINGS.has(name) || (first === 'RESET' && name === 'ALL');
   }
   // Any ASCII-folded spelling of either name contains this; PostgreSQL folds only ASCII letters. A current_setting read
-  // of a constant name never changes the mode, so set_config of another setting beside it still runs.
-  if (!/transaction_read_only/i.test(sql.replace(/current_setting\s*\(\s*'[^']*'/gi, ''))) return false;
+  // of a constant name (comments allowed around its parenthesis) never changes the mode, so set_config of another
+  // setting beside it still runs.
+  if (!/transaction_read_only/i.test(sql.replace(/current_setting(?:\s|\/\*[\s\S]*?\*\/|--[^\n]*\n)*\((?:\s|\/\*[\s\S]*?\*\/|--[^\n]*\n)*'[^']*'/gi, ''))) return false;
   return first === 'DO' || /set_config/i.test(sql);
 }
 
@@ -392,20 +393,20 @@ export class PgliteStatementCache {
   /**
    * One statement for the checkpoint guard (a WAL probe or CHECKPOINT), run only once this caller holds the connection.
    * With no transaction open it runs on its own. With the caller's own transaction open it resolves undefined (the
-   * guard then skips), unless `afterWrite` says it follows a write that ran in that transaction: it then runs there,
-   * under a savepoint, so a failed probe or CHECKPOINT is undone without aborting the caller's transaction. Deciding
-   * here, under the connection, matters: a caller's own BEGIN can be open or just ended by the time the guard's turn
-   * comes. The probe before a transaction (`afterWrite` false) must skip, since inside the caller's BEGIN it would
-   * fail a later SET TRANSACTION ISOLATION LEVEL with 25001; after a write that SET fails anyway. Refused like any
-   * call into the engine.
+   * guard then skips), unless `inTransaction` (a flag, or a check called here) says it follows a write that ran in
+   * that same transaction: it then runs there, under a savepoint, so a failed probe or CHECKPOINT is undone without
+   * aborting the caller's transaction. Deciding here, under the connection, matters: a caller's own BEGIN can be open,
+   * just ended, or a newer one by the time the guard's turn comes. A probe outside a written transaction must skip,
+   * since inside the caller's BEGIN it would fail a later SET TRANSACTION ISOLATION LEVEL with 25001; after a write
+   * that SET fails anyway. Refused like any call into the engine.
    */
-  readonly idleQuery = (sql: string, afterWrite = false): Promise<{ rows: Array<Record<string, unknown>> } | undefined> => {
+  readonly idleQuery = (sql: string, inTransaction: boolean | (() => boolean) = false): Promise<{ rows: Array<Record<string, unknown>> } | undefined> => {
     const refusal = this.refusal();
     if (refusal) return Promise.reject(refusal);
     const db = this.db as ExclusiveDatabase;
     return db._checkReady().then(() => db._runExclusiveTransaction(async () => {
       const open = db.isInTransaction();
-      if (open && !afterWrite) return undefined;
+      if (open && !(typeof inTransaction === 'function' ? inTransaction() : inTransaction)) return undefined;
       return db._runExclusiveQuery(async () => {
         try { return open ? await this.underSavepoint(sql) : await this.executeUnnamed(sql, []); } finally { await db.syncToFs(); }
       });

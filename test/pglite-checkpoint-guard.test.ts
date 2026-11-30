@@ -8,7 +8,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
-import { CHECKPOINT_GUARD_MAX_BYTES, CHECKPOINT_PROBE_REUSE_MS, PGLITE_WAL_BYTES_PER_SECOND_BOUND, PgliteCheckpointGuard, checkpointGuardThreshold, writesWal } from '../src/core/pglite-engine/checkpoint-guard.ts';
+import { CHECKPOINT_GUARD_MAX_BYTES, CHECKPOINT_PROBE_REUSE_MS, PGLITE_WAL_BYTES_PER_SECOND_BOUND, PgliteCheckpointGuard, callerTransactionChange, checkpointGuardThreshold, writesWal } from '../src/core/pglite-engine/checkpoint-guard.ts';
 import { GBrainError } from '../src/core/types.ts';
 import { configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
@@ -270,6 +270,13 @@ describe('autocommit write statements take the guard', () => {
       'BEGIN', 'COMMIT', 'ROLLBACK', 'SAVEPOINT s', 'SET search_path = public', 'CHECKPOINT']) expect(writesWal(sql)).toBe(false);
   });
 
+  test('the caller-transaction view opens on BEGIN and closes on COMMIT, ROLLBACK and PREPARE, but not on AND CHAIN or ROLLBACK TO', () => {
+    for (const sql of ['BEGIN', ' begin isolation level serializable', 'START TRANSACTION', '/* x */ BEGIN', '-- note\nBEGIN']) expect(callerTransactionChange(sql)).toBe('open');
+    for (const sql of ['COMMIT', 'END', 'ROLLBACK', 'ABORT', 'rollback work', "PREPARE TRANSACTION 'p'", '/* x */ COMMIT']) expect(callerTransactionChange(sql)).toBe('closed');
+    for (const sql of ['COMMIT AND CHAIN', 'ROLLBACK AND CHAIN', 'ROLLBACK TO SAVEPOINT s', 'ROLLBACK TO s', 'rollback transaction to s',
+      'SAVEPOINT s', 'INSERT INTO t VALUES (1)', 'SELECT 1', 'PREPARE q AS SELECT 1']) expect(callerTransactionChange(sql)).toBeUndefined();
+  });
+
   test('an autocommit write past the threshold checkpoints before the next statement; a read never does', async () => {
     const spy = install(engine, { threshold: 0 });
     await engine.executeRaw("INSERT INTO autocommit_probe VALUES (1, 'guarded')");
@@ -359,6 +366,35 @@ describe('autocommit write statements take the guard', () => {
       expect(warnings).toEqual([]);
     });
 
+    test('a run of reservations inside one BEGIN checkpoints after each, inside the transaction, and keeps every row', async () => {
+      const before = await arm();
+      await engine.executeRaw('BEGIN');
+      for (const id of [251, 252, 253]) await engine.withReservedConnection(conn => conn.executeRaw("INSERT INTO autocommit_probe VALUES ($1, 'reserved')", [id]));
+      const inside = await redo();
+      await engine.executeRaw('COMMIT');
+      expect(inside).not.toBe(before);
+      expect(await count('reserved')).toBe(3);
+    });
+
+    test('the probe after an unawaited autocommit write never runs inside a BEGIN issued after it', async () => {
+      await arm();
+      const write = engine.executeRaw("INSERT INTO autocommit_probe VALUES (261, 'next')");
+      const begin = engine.executeRaw('BEGIN');
+      await Promise.all([write, begin]);
+      await engine.executeRaw('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
+      await engine.executeRaw('COMMIT');
+      expect(await count('next')).toBe(1);
+    });
+
+    test('the probe after a write in one manual transaction never runs inside the next one sent before the COMMIT settled', async () => {
+      await arm();
+      const sent = [engine.executeRaw('BEGIN'), engine.executeRaw("INSERT INTO autocommit_probe VALUES (271, 'pipe')"), engine.executeRaw('COMMIT'), engine.executeRaw('BEGIN')];
+      await Promise.all(sent);
+      await engine.executeRaw('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
+      await engine.executeRaw('COMMIT');
+      expect(await count('pipe')).toBe(1);
+    });
+
     test('SET TRANSACTION ISOLATION LEVEL right after BEGIN still works with the guard armed', async () => {
       await arm();
       await engine.executeRaw('BEGIN');
@@ -382,7 +418,7 @@ describe('autocommit write statements take the guard', () => {
     } finally { rmSync(dir, { recursive: true, force: true }); }
   }, 120_000);
 
-  for (const mode of ['rollback', 'chain', 'pipelined']) {
+  for (const mode of ['rollback', 'chain', 'pipelined', 'reserved']) {
     test(`a run of manual transactions (${mode}) writing about 120 MB of WAL past a 64 MB max_wal_size completes instead of wedging`, async () => {
       const dir = mkdtempSync(join(tmpdir(), `gbrain-manual-wal-${mode}-`));
       try {
