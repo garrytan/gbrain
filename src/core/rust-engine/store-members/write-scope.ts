@@ -9,7 +9,7 @@
 
 /** `gbrain.write_sources`: the JSON list (or object) of sources this transaction may write on a managed brain. */
 export const WRITE_SOURCES = 'gbrain.write_sources';
-/** `gbrain.git_protocol`: `on` when the writer follows the git protocol a git-canonical source needs. */
+/** `gbrain.git_protocol`: `1` when the writer follows the git protocol a git-canonical source needs. */
 export const GIT_PROTOCOL = 'gbrain.git_protocol';
 /** `gbrain.topology_change`: `on` when writer administration changes the source topology in this transaction. */
 export const TOPOLOGY_CHANGE = 'gbrain.topology_change';

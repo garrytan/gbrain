@@ -2023,9 +2023,10 @@ and write provenance on content rows, and the trust records.
   transaction's store. `gbrain.persistence_protocol` and `gbrain.writer_quiesced` stay on the transaction in
   TypeScript. `markTopologyChange` (`store-members/topology-store.ts`) sets `gbrain.topology_change` to `on` there.
   The transaction calls `clearWriteTrust()` when it ends, at commit and at rollback; a savepoint rollback
-  restores both halves. Any other name refuses with `engine_capability_missing` (`setting=<name>` in the detail).
-  Contract: [`rust/docs/store/transactions.md`](../../rust/docs/store/transactions.md), item 12. The trust half of
-  `setWriteContext` will call the same store methods.
+  restores both halves. Any other custom `gbrain.*` name that no schema SQL reads, and `plan_cache_mode`, stay on the transaction; the
+  other names refuse with `engine_capability_missing` (`setting=<name>` in the detail).
+  Contract: [`rust/docs/store/transactions.md`](../../rust/docs/store/transactions.md), item 12. `setWriteContext`
+  (`store-members/write-context.ts`) sets the scope, attribution and trust settings through the same hook.
 - **One writer rule:** the store admits one write transaction at a time (`kv.begin_write()` holds the writer), and
   each transaction's handle has its own context, which starts empty. Two transactions opened together run one after
   the other and never read each other's settings; the shared store never reads a transaction's settings. Pinned by
