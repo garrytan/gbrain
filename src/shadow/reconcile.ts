@@ -546,8 +546,11 @@ export class Reconciler {
       const generation = nextGeneration();
       const from: readonly string[] | null = after;
       const rows: KeysetRow[] | null = await this.read(async (tx, query) => {
-        const got = await readKeysetRows(tx, read, from, size);
-        return marks && await ownerOnlyMarksUnreadable(query) ? null : got;
+        // The marks are checked before their rows: a login whose SELECT was revoked since the pass's own check has no rows to
+        // read (a read of them would fail with 42501 and leave the watermark as it was), and the read holds the lock that
+        // keeps the policy the check sees the one the rows are read under.
+        if (marks && await ownerOnlyMarksUnreadable(query)) return null;
+        return readKeysetRows(tx, read, from, size);
       });
       if (rows === null) return null;
       // A full interval ends just past its last key (the next possible sort key); a short one is the end of the relation.

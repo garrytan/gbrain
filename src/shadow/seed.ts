@@ -153,15 +153,17 @@ export async function primaryOwnerOnlyHeld(query: SeedQuery): Promise<boolean> {
 
 /**
  * Whether this login's reads of `owner_only_marks` are incomplete (row-level security limits them, or it cannot select
- * them), so a mark missing from what it reads may still exist. False on a primary that has no such check. A primary
- * whose `gbrain_owner_only_marks_denied('r')` is the v322 one counts any permissive policy as complete, so the v328 test
- * runs here too, in the same statement, whatever version the primary's function is at.
+ * them), so a mark missing from what it reads may still exist. False only on a primary that has no such table. The v328
+ * test runs here, in the same statement, whatever version the primary's `gbrain_owner_only_marks_denied` is at: a
+ * function from v322 counts any permissive policy as complete. A primary without that function (a schema before v322)
+ * is judged by the v328 test alone, so a marks table it does have is never read as complete for want of the function.
  */
 export async function ownerOnlyMarksUnreadable(query: SeedQuery): Promise<boolean> {
-  const [check] = await query("SELECT (pg_catalog.to_regprocedure('public.gbrain_owner_only_marks_denied(text)') IS NOT NULL)::text AS present");
-  if (check?.present !== 'true') return false;
+  const [check] = await query(`SELECT (pg_catalog.to_regclass('${MARKS_TABLE}') IS NOT NULL)::text AS marks, (pg_catalog.to_regprocedure('public.gbrain_owner_only_marks_denied(text)') IS NOT NULL)::text AS helper`);
+  if (check?.marks !== 'true') return false;
   const rel = `'${MARKS_TABLE}'::pg_catalog.regclass`;
-  return (await query(`SELECT (public.gbrain_owner_only_marks_denied('r') OR NOT (${ownerOnlyReadsCompleteExpr(rel, "'r'")}))::text AS denied`))[0]?.denied === 'true';
+  const helper = check.helper === 'true' ? "public.gbrain_owner_only_marks_denied('r') OR " : '';
+  return (await query(`SELECT (${helper}NOT (${ownerOnlyReadsCompleteExpr(rel, "'r'")}))::text AS denied`))[0]?.denied === 'true';
 }
 
 /** Throws `owner_only_marks_unreadable` when this login cannot read every owner-only mark (`ownerOnlyMarksUnreadable`). */

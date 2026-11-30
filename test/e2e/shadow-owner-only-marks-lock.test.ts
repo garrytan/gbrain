@@ -177,12 +177,24 @@ const RACE_MS = 500;
   }, 120_000);
 
   /** Runs a reconcile pass over the marks as the limited login, on a Rust store seeded while the marks held one global mark. */
-  async function marksPassAsReader(arm?: () => Promise<void>): Promise<{ error: string | undefined; closed: () => Promise<boolean>; watermark: () => unknown; close: () => Promise<void> }> {
+  async function marksPassAsReader(arm?: () => Promise<void>, between?: () => Promise<void>): Promise<{ error: string | undefined; closed: () => Promise<boolean>; watermark: () => unknown; close: () => Promise<void> }> {
     const addon: RustAddon = await loadRustAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: BUILT } });
     const dir = mkdtempSync(join(tmpdir(), 'gbrain-shadow-marks-read-'));
     dirs.push(dir);
     const r = await openFollowRig(admin, addon, dir, 'postgres');
-    const reads = openReadSource(reader, { pauseMs: 0 });
+    const base = openReadSource(reader, { pauseMs: 0 });
+    // `between` runs once, in the gap after the pass has checked the marks and before the read of their first interval.
+    let checked = false;
+    const reads: ReadSource = !between ? base : {
+      pauseMs: 0, close: () => base.close(),
+      read: async <T>(fn: Parameters<typeof base.read<T>>[0]) => {
+        if (checked) { checked = false; await between(); }
+        return base.read(async (tx, query) => fn(tx, (async (sql: string, params?: unknown[]) => {
+          if (/gbrain_owner_only_marks_denied\('r'\)/.test(sql)) checked = true;
+          return query(sql, params);
+        }) as typeof query));
+      },
+    };
     const closed = async () => (await (r.store as unknown as RustStore).brain.ownerOnlyMarkState()).closed;
     expect(await closed()).toBe(true);
     if (arm) {
@@ -220,6 +232,54 @@ const RACE_MS = 500;
     }
   }, 120_000);
 
+  /**
+   * A primary whose `gbrain_owner_only_marks_denied` is not installed (a schema before v322), with the marks filtered by
+   * row-level security for the login. Runs `body`, then puts the function and the policy back.
+   */
+  async function withoutMarksHelper(body: () => Promise<void>): Promise<void> {
+    const [{ def }] = await admin.executeRaw<{ def: string }>("SELECT pg_get_functiondef('gbrain_owner_only_marks_denied(text)'::regprocedure) AS def");
+    try {
+      await admin.executeRaw(`DROP FUNCTION gbrain_owner_only_marks_denied(text)`);
+      await admin.executeRaw(`ALTER POLICY ${POLICY} ON owner_only_marks USING (row_table <> '*')`);
+      expect((await reader.executeRaw<{ n: string }>(`SELECT count(*)::text AS n FROM owner_only_marks WHERE row_table = '*'`))[0]!.n).toBe('0');
+      await body();
+    } finally {
+      await admin.executeRaw(def);
+      await admin.executeRaw(`ALTER POLICY ${POLICY} ON owner_only_marks USING (true)`);
+    }
+  }
+
+  // Fails on the old code: with no `gbrain_owner_only_marks_denied` the check answered "readable" whatever the table
+  // said, so a login that row-level security filters read a partial set of marks and the seed copied it in silence.
+  test('a marks table the login reads only in part refuses the seed when the denied function is not installed', async () => {
+    await admin.executeRaw(`INSERT INTO owner_only_marks (row_table, row_id) VALUES ('pages', '-1') ON CONFLICT DO NOTHING`);
+    try {
+      await withoutMarksHelper(async () => {
+        const target = recordingTarget();
+        const outcome = await runSeed(reader as unknown as BrainEngine, target, { primaryEngine: 'postgres', seedId: 'seed-no-helper' } as never)
+          .then(() => `the seed finished with ${target.sent.owner_only_marks?.length ?? 0} mark(s) of 2`, (e: { code?: string }) => e.code);
+        expect(outcome).toBe('owner_only_marks_unreadable');
+        expect(target.calls).toEqual([]);
+      });
+    } finally {
+      await admin.executeRaw(`DELETE FROM owner_only_marks WHERE row_table = 'pages' AND row_id = '-1'`);
+    }
+  }, 120_000);
+
+  // Fails on the old code: the same check let a reconcile pass read the filtered marks, take the global mark for deleted
+  // and erase it from the store.
+  test('a reconcile pass records a partly readable marks table unreadable when the denied function is not installed', async () => {
+    await withoutMarksHelper(async () => {
+      const run = await marksPassAsReader();
+      try {
+        expect(run.error).toBe('owner_only_marks_unreadable');
+        expect(await run.closed()).toBe(true);
+      } finally {
+        await run.close();
+      }
+    });
+  }, 120_000);
+
   // Fails on the old code: LOCK TABLE needs a privilege the login lost, so every read died with 42501 and the pass
   // never recorded the marks as unreadable; the watermark stayed valid over marks nobody read.
   test('a revoked SELECT on the marks records them unreadable', async () => {
@@ -229,6 +289,23 @@ const RACE_MS = 500;
       expect(run.error).toBe('owner_only_marks_unreadable');
       expect(run.watermark()).toMatchObject({ valid: false, invalidated_reason: 'owner_only_marks_unreadable' });
       expect(await run.closed()).toBe(true);
+    } finally {
+      await run?.close();
+      await admin.executeRaw(`GRANT SELECT ON owner_only_marks TO ${READER}`);
+    }
+  }, 120_000);
+
+  // The revoke lands between two reads of one pass, after the pass has checked the marks: the read of the first interval
+  // meets a table it cannot select. The pass must end without a verified result, the marks must count as unreadable and
+  // the coverage watermark must not stay current over them.
+  test('a SELECT revoked on the marks in the middle of a pass leaves the watermark invalid', async () => {
+    let run: Awaited<ReturnType<typeof marksPassAsReader>> | undefined;
+    try {
+      run = await marksPassAsReader(
+        async () => undefined,
+        async () => { await admin.executeRaw(`REVOKE SELECT ON owner_only_marks FROM ${READER}`); },
+      );
+      expect({ error: run.error, watermark: run.watermark(), closed: await run.closed() }).toMatchObject({ error: 'owner_only_marks_unreadable', watermark: { valid: false, invalidated_reason: 'owner_only_marks_unreadable' }, closed: true });
     } finally {
       await run?.close();
       await admin.executeRaw(`GRANT SELECT ON owner_only_marks TO ${READER}`);
