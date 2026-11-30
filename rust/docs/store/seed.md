@@ -326,6 +326,21 @@ in the interval digest. A retried batch rewrites its generation 0 entries and ne
 imported without digests has no entry: it is neither counted in `relationDigest` nor found by a delete that names only
 a sort key, and a remover that lacks the columns it finds the row by removes nothing.
 
+From store format 20 every digest entry has key index records beside it, written and removed in the same write
+transaction as the entry (`seed/follow.rs`). Both are empty-valued, so the key holds the whole record:
+
+- `M shadow_ref/<dependent>/<column>/<value> 00 <sort>`: the entry of a dependent row whose parent column holds the
+  value. A page delete reads the records under the deleted page's values and checks each entry they name, not every
+  entry of every dependent.
+- `M shadow_uniq/<relation>/<set>/<16 bytes of SHA-256 over the key's values> <sort>`: the entry that holds a unique
+  natural key. A key clash reads the records under the hash of the key it takes, and checks each entry they name, so a
+  hash clash costs a read and never a wrong answer.
+
+`M shadow_index` says the records cover every entry. A store created at format 20, or upgraded with no digest entry,
+has it. A store upgraded with entries in it has no marker: its deletes and clashes read the relation as before, with the
+same result, until it is seeded again. The family that names its holders by access token (`access_tokens`, the `held`
+path) still reads the relation.
+
 ### The byte contract
 
 The sort key and the row digest are defined by `src/shadow/follow-digest.ts` (the vectors in its tests pin them). The
