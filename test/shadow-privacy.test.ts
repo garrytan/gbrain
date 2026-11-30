@@ -86,6 +86,19 @@ describe('page candidates', () => {
     expect(extraRows([own], [{ chunk_text: 'no page identity' }]).unidentified).toBe(1);
   });
 
+  test('a row with no page identity (a link) that the primary served byte for byte is held; any other such row stays unidentified', () => {
+    // A follower that lags returns a subset of the primary's links: every row it returns is one the primary served this caller, so the check is complete.
+    const link = { from_slug: 'a', to_slug: 'b', link_type: 'mention' };
+    expect(extraRows([link, { ...link, to_slug: 'c' }], [link])).toEqual({ rows: [], unidentified: 0 });
+    expect(extraRows([link], [{ ...link, to_slug: 'secret' }])).toEqual({ rows: [], unidentified: 1 });
+    expect(extraRows([link], [{ ...link, rank: 'secret' }])).toEqual({ rows: [], unidentified: 1 }); // every field counts on such a row, a ranking name included
+    expect(extraRows([link], [link, link])).toEqual({ rows: [], unidentified: 1 }); // one primary row holds one Rust row: a second copy is not held
+    const page = { page_id: 1, source_id: 's', slug: 'a', title: 'T' };
+    expect(extraRows([page], [{ ...page, rank: 'secret' }]).unidentified).toBe(1); // text under a ranking name is a field of a page row too
+    expect(extraRows([{ ...page, rank: 1 }], [{ ...page, rank: 2 }])).toEqual({ rows: [], unidentified: 0 }); // a number there is a score
+    expect(extraRows([{ page_id: 1, source_id: 's', slug: 'a', title: 'T' }], [{ title: 'T' }]).unidentified).toBe(1); // a page row's fields without its identity are not that row
+  });
+
   test('a row that differs from the primary\'s row of that page and chunk in any field but a score, or names no valid chunk, is unidentified, never cleared', () => {
     const own = { page_id: 1, source_id: 's', slug: 'a', title: 'T', chunk_id: 10, chunk_text: 'the primary text', score: 0.9 };
     expect(extraRows([own], [{ ...own, score: 0.1 }])).toEqual({ rows: [], unidentified: 0 });

@@ -35,9 +35,9 @@ import { SHADOW_READ_MEMBERS } from './reads.ts';
 /**
  * Bump when classify.ts or this table changes what counts as a match: it starts a new evidence epoch. 3: the shadow
  * privacy, rerun and recall rules (row-identity clearance, the proof that nothing moved, tie-aware recall) replace the
- * ones an epoch of version 2 collected its records under, and those records must not count. 4: the write comparisons keep a per-session obligation of samples (write-compare.ts), so an epoch of version 3 cannot be shown to have recorded every lost sample; a new epoch also lets criterion 11 name writers of an older build. 5: a mismatch while a relation is dirty is `stale` with reason `relation_dirty` (qualifyMismatch) and evidence.ts counts it as neither compared nor privacy-settling, where version 4 made it `inconclusive` and counted it, so a version 4 record can count a read this version would not. Version 5 also books such a mismatch `relation_dirty` before it is tried as `collation_order` (a successful read under version 4), and a stale row no longer counts toward a search arm.
+ * ones an epoch of version 2 collected its records under, and those records must not count. 4: the write comparisons keep a per-session obligation of samples (write-compare.ts), so an epoch of version 3 cannot be shown to have recorded every lost sample; a new epoch also lets criterion 11 name writers of an older build. 5: a mismatch while a relation is dirty is `stale` with reason `relation_dirty` (qualifyMismatch) and evidence.ts counts it as neither compared nor privacy-settling, where version 4 made it `inconclusive` and counted it, so a version 4 record can count a read this version would not. Version 5 also books such a mismatch `relation_dirty` before it is tried as `collation_order` (a successful read under version 4), and a stale row no longer counts toward a search arm. 6: a read under the read policy whose privacy check did not judge every extra Rust row is never `stale`, `diff` or `order_diff` (child.ts `judge`; a `relation_dirty` mismatch stays `stale` and settles nothing), where an older version booked it so and settled its privacy question, so an older record can count a private read as settled that this version keeps open.
  */
-export const SHADOW_COMPARATOR_VERSION = 5;
+export const SHADOW_COMPARATOR_VERSION = 6;
 /** The only keyword ranker Rust has (D5); the status names it so a better default ranker is a visible change. */
 export const SHADOW_KEYWORD_RANKER = 'ts_rank' as const;
 
@@ -62,7 +62,9 @@ export function exactnessArm(op: string): ExactnessArm | null {
 /**
  * A mismatch on an exactness comparison is `stale` only when the child's follower held committed work older than the
  * read that it had not applied yet (`lagged`), or held a dirty relation when it compared (`relation_dirty`: the store is
- * known to differ until a pass repairs it; reason `relation_dirty`, never counted as compared); otherwise it is `inconclusive`. The original mismatch stays in
+ * known to differ until a pass repairs it; reason `relation_dirty`, never counted as compared); otherwise it is `inconclusive`.
+ * Outside a dirty relation, a read under the read policy whose privacy check did not judge every extra Rust row is never
+ * `stale` (child.ts `judge`): it stays `inconclusive`. The original mismatch stays in
  * `mismatch`. Neither is successful coverage. An inconclusive sample gets one stable rerun (child.ts, checks.ts): a rerun
  * that still differs is `diff`, one that matches closes it as unsuccessful, and one that could not run stays unexplained
  * (evidence.ts). Matches, errors and comparisons outside the table pass through unchanged.

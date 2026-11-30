@@ -3,7 +3,7 @@
  *
  * Authoring gate (docs/TESTING.md): (1) protects the shadow evidence epoch: the shadow's evidence manifest includes
  * `policyHash()`, so any change to the policy version, criterion 1's minimum duration or the list of checks no policy
- * can waive starts a new epoch and restarts the owner's 5-day shadow clock. (2) Fails when that hash changes, when
+ * can waive starts a new epoch and restarts the owner's shadow clock. (2) Fails when that hash changes, when
  * `brain_ref` (or anything else in an override) becomes an input to it, or when the shipped override or the
  * unwaivable list changes. (3) Nothing else pins the hash. (4) No seam: the shipped module, real hashing.
  *
@@ -48,14 +48,17 @@ describe('the frozen readiness policy', () => {
     expect(policyHash({ ...READINESS_POLICY, shadow_min: { kind: 'days', days: 13 } })).not.toBe(FROZEN_POLICY_HASH);
   });
 
-  test('the shipped override is the A1 ruling: five days for every brain without managed storage, until the end of Dec 8 PST', () => {
-    // The expiry moved from 2026-12-08T08:00Z to the end of Dec 8 PST by the requester's approval (A1); it is not a
-    // policyHash input, so the evidence epoch stays the same.
+  test('the shipped override is the B1 ruling: two days for every brain without managed storage, until the end of Dec 13 PST', () => {
+    // B1 (2026-11-29) replaced A1's 5 days until the end of Dec 8 PST with 2 days until the end of Dec 13 PST. Neither
+    // the duration nor the expiry of an override is a policyHash input, so the evidence epoch stays the same.
     const o = READINESS_POLICY.overrides![0]!;
     expect(o.id).toBe('c1-dec1-swap');
     expect(o.brain_ref).toBeNull();
-    expect(o.shadow_min).toEqual({ kind: 'days', days: 5 });
-    expect(o.expires).toBe('2026-12-09T08:00:00.000Z');
-    expect(o.ruling.words).toBe('Do it');
+    expect(o.shadow_min).toEqual({ kind: 'days', days: 2 });
+    expect(o.expires).toBe('2026-12-14T08:00:00.000Z');
+    expect(o.ruling).toEqual({
+      words: 'Do it', by: 'the maintainer', at: '2026-11-29 at 4:07 PM PST', place: 'maintainer ruling (2026-11-29, B1)',
+    });
+    expect(policyHash(READINESS_POLICY)).toBe(FROZEN_POLICY_HASH);
   });
 });
