@@ -87,17 +87,35 @@ export const INVALIDATION_UNREAD = 'invalidation_unread';
 /**
  * The watermark status and readiness show. A valid watermark is shown only when follower.json has read every line of the
  * invalidation file: a line it has not read (a settings refusal whose seal line or follower.json write was lost, a
- * write by a process whose owner never read it) shows it invalid. An unreadable file shows it invalid too.
+ * write by a process whose owner never read it) shows it invalid. An unreadable file shows it invalid too. The two files
+ * are read one after the other, so a valid answer also needs follower.json unchanged after the invalidation file was
+ * read: an owner start that writes an invalid follower.json and then empties the file must not leave this read with the
+ * old valid file and the emptied one. A changed file is checked again (a bounded number of times), else shown invalid.
  */
-function shownWatermark(dir: string, live: FollowerFile): Watermark {
-  if (!live.watermark?.valid) return live.watermark;
+function shownWatermark(dir: string, first: FollowerFile): Watermark {
+  const unread: Watermark = { valid: false, through: null, invalidated_reason: INVALIDATION_UNREAD };
+  let live = first;
+  for (let attempt = 0; attempt < SHOWN_WATERMARK_TRIES; attempt++) {
+    if (!live.watermark?.valid) return live.watermark;
+    if (unreadLines(dir, live)) return unread;
+    const again = readFollowerFile(dir);
+    if (!again || again.seed_id !== first.seed_id) return unread;
+    if (JSON.stringify(again) === JSON.stringify(live)) return live.watermark;
+    live = again;
+  }
+  return unread;
+}
+const SHOWN_WATERMARK_TRIES = 3;
+
+/** True when the invalidation file holds bytes past the read point `live` records, or exists and cannot be read. */
+function unreadLines(dir: string, live: FollowerFile): boolean {
   let size: number;
   try {
     // Opened for reading, not only stat'ed: a file that exists but cannot be read is unread lines, whatever its size.
     const fd = openSync(join(dir, FOREIGN_FILE), 'r');
     try { size = fstatSync(fd).size; } finally { closeSync(fd); }
-  } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return live.watermark; size = Infinity; } // silent-read-ok: an unreadable file is shown as unread lines
-  return size > (typeof live.foreign_offset === 'number' ? live.foreign_offset : 0) ? { valid: false, through: null, invalidated_reason: INVALIDATION_UNREAD } : live.watermark;
+  } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false; size = Infinity; } // silent-read-ok: an unreadable file is shown as unread lines
+  return size > (typeof live.foreign_offset === 'number' ? live.foreign_offset : 0);
 }
 
 /** The reason PGLite never takes a seal over: it has no proof of database continuity between sessions (seal.ts). */

@@ -2302,7 +2302,9 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
   `follower.json` write was lost never leaves a valid watermark (a file without the field counts any line as unread,
   and a file that exists but cannot be read counts as unread lines). The read point never runs ahead of the watermark:
   the child records a line as read only after taking it in, removes a seal only after the watermark is invalid, and the
-  next owner session clears the file only after its own invalid `follower.json` is on disk. Each decision is named in `follower.json` `seal_outcome` and in
+  next owner session clears the file only after its own invalid `follower.json` is on disk. Status reads the two files
+  one after the other, so it shows the watermark valid only when `follower.json` is unchanged after the invalidation
+  file was read (a changed file is checked again, at most three times, then shown invalid). Each decision is named in `follower.json` `seal_outcome` and in
   `engine shadow status` (`seal: <outcome> (<reason>)`). The named persistence-journal members (`JOURNAL_BOOKKEEPING_MEMBERS` in `src/shadow/follow.ts`)
   publish the tables their statements write instead of invalidating the watermark; every other member the write map
   does not cover still invalidates it. A relation marked dirty

@@ -12,6 +12,7 @@
  */
 import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import * as fsm from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { FollowChild, lostWriteRecorder, noteLostWrite, type FollowStore } from '../src/shadow/follow-child.ts';
@@ -590,6 +591,46 @@ describe('a settings refusal that does not reach follower.json', () => {
     expect(calls).toBeGreaterThan(0);
     expect(readFollowerFile(dir)!.seal).toBeUndefined();
     expect(status(dir)).toMatchObject({ valid: false, through: null });
+  });
+
+  /** Runs `between` once, when status opens the invalidation file: what another process does between status's two reads. */
+  function betweenReads(dir: string, between: () => void): { mockRestore: () => void } {
+    const real = fsm.openSync;
+    let armed = true;
+    return spyOn(fsm, 'openSync').mockImplementation(((path: unknown, ...rest: unknown[]) => {
+      if (armed && String(path) === join(dir, FOREIGN)) { armed = false; between(); }
+      return (real as (...a: unknown[]) => unknown)(path, ...rest);
+    }) as never);
+  }
+
+  test('a status read that saw the old valid follower.json does not pair it with the file a next owner just emptied', async () => {
+    const failing = () => spyOn(followStatus, 'writeFollowerFile').mockImplementation(() => { throw Object.assign(new Error('no space'), { code: 'ENOSPC' }); });
+    let spy: { mockRestore: () => void } | null = null;
+    const { dir } = await sealed({ refused: 'config_differs', beforeSeal: () => { spy = failing(); } });
+    (spy as { mockRestore: () => void } | null)?.mockRestore();
+    expect(readFollowerFile(dir)!.watermark).toMatchObject({ valid: true });
+    // Between status's read of follower.json and its read of the invalidation file, a next owner starts: it writes
+    // its invalid follower.json and then empties the file.
+    const race = betweenReads(dir, () => {
+      const old = readFollowerFile(dir)!;
+      followStatus.writeFollowerFile(dir, { ...old, updated_at: new Date(5_000).toISOString(), watermark: { valid: false, through: null, invalidated_reason: 'follower_session_start' }, foreign_offset: 0 });
+      writeFileSync(join(dir, FOREIGN), '');
+    });
+    try {
+      expect(status(dir)).toMatchObject({ valid: false, through: null });
+    } finally { race.mockRestore(); }
+  });
+
+  test('control: a rewrite of follower.json that keeps it valid between the two reads still shows it valid', async () => {
+    const { dir } = await sealed({ refused: 'writes_since_verified' });
+    expect(status(dir)).toMatchObject({ valid: true });
+    const race = betweenReads(dir, () => {
+      const old = readFollowerFile(dir)!;
+      followStatus.writeFollowerFile(dir, { ...old, updated_at: new Date(4_000).toISOString() });
+    });
+    try {
+      expect(status(dir)).toMatchObject({ valid: true });
+    } finally { race.mockRestore(); }
   });
 
   test('an invalidation file that exists but cannot be read shows the watermark invalid, whatever its size', async () => {
