@@ -92,6 +92,49 @@ import Testing
         #expect(second.meta.hasMore == false)
     }
 
+    @Test func activeSinceTimesByMessageDateAndReturnsEveryActiveThread() throws {
+        let fixture = Fixture()
+        fixture.exec("CREATE INDEX fixture_message_date ON message(date)")
+        for (rowid, id) in [(1, "lag"), (2, "secs"), (3, "bound"), (4, "old"), (5, "react")] as [(Int64, String)] {
+            fixture.chat(rowid, guid: id, identifier: id, handles: [])
+        }
+        fixture.message(1, chat: 1, text: "join date lags", date: minutes(10))
+        fixture.exec("UPDATE chat_message_join SET message_date = 0 WHERE message_id = 1")
+        fixture.message(2, chat: 2, text: "legacy seconds", date: minutes(7) / 1_000_000_000)
+        fixture.message(3, chat: 3, text: "exactly at the bound", date: minutes(4))
+        fixture.message(4, chat: 4, text: "old, join date leads", date: minutes(1))
+        fixture.exec("UPDATE chat_message_join SET message_date = \(minutes(20)) WHERE message_id = 4")
+        fixture.message(5, chat: 5, text: "old", date: minutes(1))
+        fixture.message(6, chat: 5, text: "Loved", date: minutes(9), association: 2000)
+        let result = try reader(fixture).listThreads(limit: 1, includeLastMessage: true, activeSince: AppleTime.date(fromRaw: minutes(4)))
+        #expect(result.data.map(\.threadId) == ["lag", "secs", "bound"])
+        #expect(result.data.map(\.lastMessageAt) == ["2026-01-01T00:10:00.000Z", "2026-01-01T00:07:00.000Z", "2026-01-01T00:04:00.000Z"])
+        #expect(result.data.allSatisfy { $0.lastMessage == nil })
+        #expect(result.meta.activeSince == "2026-01-01T00:04:00.000Z")
+    }
+
+    @Test func activeSinceDoesNotRenormalizeLegacySecondsNearTheReferenceEpoch() throws {
+        let fixture = Fixture()
+        fixture.chat(1, guid: "legacy", identifier: "legacy", handles: [])
+        fixture.message(1, chat: 1, text: "legacy seconds", date: 35)
+        let bound = try #require(AppleTime.parseISO("2001-01-01T00:00:30Z"))
+        let result = try reader(fixture).listThreads(limit: 1, includeLastMessage: false, activeSince: bound)
+        #expect(result.data.map(\.lastMessageAt) == ["2001-01-01T00:00:35.000Z"])
+    }
+
+    @Test func activeSinceKeepsTheListIdentifierAcrossCaseVariants() throws {
+        let fixture = Fixture()
+        fixture.chat(1, guid: "iMessage;-;Pat@Example.invalid", identifier: "Pat@Example.invalid", handles: [])
+        fixture.chat(2, guid: "SMS;-;pat@example.invalid", identifier: "pat@example.invalid", handles: [])
+        fixture.message(1, chat: 1, text: "old", date: minutes(1))
+        fixture.message(2, chat: 2, text: "new", date: minutes(10))
+        let r = try reader(fixture)
+        let listed = try r.listThreads(limit: 30, includeLastMessage: false).data.map(\.threadId)
+        let active = try r.listThreads(limit: 30, includeLastMessage: false, activeSince: AppleTime.date(fromRaw: minutes(5))).data.map(\.threadId)
+        #expect(listed == ["Pat@Example.invalid"])
+        #expect(active == listed)
+    }
+
     @Test func messageInTwoMergedChatsTakesOneSlot() throws {
         let fixture = Fixture.standard()
         fixture.exec("INSERT INTO chat_message_join (chat_id, message_id) VALUES (2, 2)")

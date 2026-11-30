@@ -44,6 +44,7 @@ public struct PageMeta: Encodable {
 public struct ListMeta: Encodable {
     public let count: Int
     public let undecodable: Int
+    public let activeSince: String?
 }
 
 public struct Envelope<Data: Encodable, Meta: Encodable>: Encodable {
@@ -85,9 +86,12 @@ public final class Reader {
         self.db = db
     }
 
-    public func listThreads(limit: Int, includeLastMessage: Bool) throws -> Envelope<[ThreadSummary], ListMeta> {
+    /// With `activeSince`, every thread with a non-reaction message at or after it, by message time, without previews or a limit.
+    public func listThreads(limit: Int, includeLastMessage: Bool, activeSince: Date? = nil) throws -> Envelope<[ThreadSummary], ListMeta> {
         var rows: [(String, Int64)] = []
-        try db.query(listSQL(), [.int(Int64(limit))]) { row in
+        let raw = activeSince.map(AppleTime.raw(from:))
+        let binds: [SQLValue] = raw.map { dateRangeBinds($0) + [.int($0)] } ?? [.int(Int64(limit))]
+        try db.query(raw == nil ? listSQL() : activeSQL(), binds) { row in
             if let identifier = row.text(0) { rows.append((identifier, row.int(1))) }
         }
         var threads: [ThreadSummary] = []
@@ -97,13 +101,15 @@ public final class Reader {
             guard !chats.isEmpty else { continue }
             let participants = try participants(of: chats)
             var last: Message?
-            if includeLastMessage {
+            if includeLastMessage && activeSince == nil {
                 last = try messages(in: chats, sinceRowid: nil, since: nil, limit: 1, includeReactions: false).messages.last
                 if last?.textStatus == "undecodable" { undecodable += 1 }
             }
-            threads.append(summary(identifier: identifier, chats: chats, participants: participants, last: last, lastRaw: lastRaw))
+            let lastMessageAt = raw != nil ? AppleTime.iso(AppleTime.date(fromNanoseconds: lastRaw))
+                : last?.timestamp ?? (lastRaw != 0 ? AppleTime.iso(fromRaw: lastRaw) : nil)
+            threads.append(summary(identifier: identifier, chats: chats, participants: participants, last: last, lastMessageAt: lastMessageAt))
         }
-        return Envelope(data: threads, meta: ListMeta(count: threads.count, undecodable: undecodable))
+        return Envelope(data: threads, meta: ListMeta(count: threads.count, undecodable: undecodable, activeSince: activeSince.map(AppleTime.iso)))
     }
 
     public func getThread(_ selector: ThreadSelector, sinceRowid: Int64?, since: Date?, limit: Int, includeReactions: Bool) throws -> Envelope<ThreadPage, PageMeta>? {
@@ -150,6 +156,7 @@ public final class Reader {
     public func healthCheck() throws {
         try db.validateSchema()
         try db.check(listSQL())
+        try db.check(activeSQL())
         try db.check(chatSQL(.identifier("")))
         try db.check(chatSQL(.chatRowid(0)))
         try db.check(chatSQL(.chatGuid("")))
@@ -201,7 +208,7 @@ public final class Reader {
         text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
-    func summary(identifier: String, chats: [ChatInfo], participants: [String], last: Message?, lastRaw: Int64) -> ThreadSummary {
+    func summary(identifier: String, chats: [ChatInfo], participants: [String], last: Message?, lastMessageAt: String?) -> ThreadSummary {
         let named = chats.compactMap { $0.displayName }.first { !$0.isEmpty }
         let services = chats.compactMap { $0.service }.reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
         return ThreadSummary(
@@ -213,7 +220,7 @@ public final class Reader {
             participants: participants,
             isGroup: isGroup(chats, participants),
             service: services.isEmpty ? nil : services.joined(separator: ","),
-            lastMessageAt: last?.timestamp ?? (lastRaw != 0 ? AppleTime.iso(fromRaw: lastRaw) : nil),
+            lastMessageAt: lastMessageAt,
             lastMessage: last
         )
     }
@@ -295,6 +302,37 @@ public final class Reader {
         ORDER BY last DESC
         LIMIT ?
         """
+    }
+
+    // One pass over the message(date) index in both storage units, timed by the message row, never the join's copy of
+    // the date. The identifier is the one listSQL gives the same lower-cased group: MIN over its chats with a join row.
+    func activeSQL() -> String {
+        let ident = "COALESCE(c.chat_identifier, c.guid)"
+        let date = AppleTime.normalizedSQL("m.date")
+        return """
+        WITH recent AS (
+            SELECT cmj.chat_id, MAX(\(date)) AS last
+            FROM message m CROSS JOIN chat_message_join cmj ON cmj.message_id = m.ROWID
+            WHERE (\(dateRanges("m.date").joined(separator: " OR "))) AND \(date) >= ?\(reactionFilter())
+            GROUP BY cmj.chat_id
+        ), names AS (
+            SELECT lower(\(ident)) AS key, MIN(\(ident)) AS ident FROM chat c
+            WHERE EXISTS (SELECT 1 FROM chat_message_join j WHERE j.chat_id = c.ROWID) GROUP BY lower(\(ident))
+        )
+        SELECT names.ident, MAX(recent.last) AS last
+        FROM recent JOIN chat c ON c.ROWID = recent.chat_id JOIN names ON names.key = lower(\(ident))
+        GROUP BY names.key ORDER BY last DESC
+        """
+    }
+
+    /// Index-friendly ranges that hold every raw date at or after a bound: nanoseconds, seconds, and negative nanoseconds.
+    private func dateRanges(_ column: String) -> [String] {
+        let threshold = AppleTime.secondsThreshold
+        return ["\(column) >= ?", "\(column) BETWEEN ? AND \(threshold - 1)", "\(column) BETWEEN ? AND -\(threshold)"]
+    }
+
+    private func dateRangeBinds(_ raw: Int64) -> [SQLValue] {
+        [.int(max(raw, AppleTime.secondsThreshold)), .int(raw / 1_000_000_000), .int(raw)]
     }
 
     func chatSQL(_ selector: ThreadSelector) -> String {

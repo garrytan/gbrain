@@ -1,0 +1,1 @@
+- Fix iMessage sync on large histories: updated helpers list all active chats by message time and skip old history when reading a chat. Older helpers still sync through their capped recent list. (#10780)

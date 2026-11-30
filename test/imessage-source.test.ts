@@ -21,7 +21,7 @@ import { HELPER_TEST_TOKEN, helperFetch, type FakeHelper } from './helpers/imess
 import { withEnv } from './helpers/with-env.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
-import { runIMessageSync } from '../src/core/imessage/imessage-source.ts';
+import { runIMessageSync, type IMessageChatState } from '../src/core/imessage/imessage-source.ts';
 import { parseIMessageSourceConfig } from '../src/core/imessage/source-config.ts';
 import { imessageHelper } from '../src/core/apple/helper-client.ts';
 import { imessageChatKey, imessagePagePath } from '../src/core/imessage/render.ts';
@@ -29,7 +29,8 @@ import { connectorFactsSession } from '../src/core/facts/retire.ts';
 import { addSource } from '../src/core/sources-ops.ts';
 import { parseSourceLifecycleArgs } from '../src/commands/sources-lifecycle-args.ts';
 import { slugifyPath } from '../src/core/sync.ts';
-import { CONNECTOR_DB_CURSOR_OP } from '../src/core/connectors/db-cursor.ts';
+import { CONNECTOR_DB_CURSOR_OP, connectorDbCursorKey } from '../src/core/connectors/db-cursor.ts';
+import { connectorIdentity } from '../src/core/persistence/connector-identity.ts';
 import { frontmatterTrustCaps } from '../src/core/trust/channel.ts';
 import { isOwnerOnlySourceConfig } from '../src/core/access/owner-only.ts';
 
@@ -75,6 +76,20 @@ async function imessageSource(extra: Record<string, unknown> = {}) {
 const pages = (sourceId: string) => engine.executeRaw<{ slug: string; visibility: string | null; title: string; body: string; type: string; trust_tier: string; fm: Record<string, unknown> }>(
   `SELECT slug, frontmatter->>'visibility' AS visibility, title, type, compiled_truth AS body, trust_tier, frontmatter AS fm FROM pages WHERE source_id=$1 AND deleted_at IS NULL ORDER BY slug`, [sourceId]);
 const daySlug = (threadId: string, daysAgo: number) => slugifyPath(imessagePagePath(imessageChatKey(threadId), dayOf(daysAgo)));
+const catalogChats = () => Array.from({ length: 230 }, (_, i) => ({
+  threadId: `chat-fixture-${i}`, displayName: `Fixture ${i}`, participants: [],
+  messages: [{ rowid: i + 1, at: at(0, 8) + i * 1000, text: `Synthetic message ${i}` }],
+}));
+const detailReads = (fake: FakeHelper) => fake.calls.filter(c => c.startsWith('/v1/imessage/thread:'));
+async function chatStates(id: string): Promise<Record<string, IMessageChatState>> {
+  const [source] = await engine.executeRaw<{ incarnation: string; config: Record<string, unknown> }>(
+    'SELECT incarnation::text, config FROM sources WHERE id=$1', [id]);
+  const key = connectorDbCursorKey(id, source!.incarnation, connectorIdentity('imessage', source!.config, null));
+  const [row] = await engine.executeRaw<{ chats: Record<string, IMessageChatState> }>(
+    `SELECT completed_keys->0->'state'->'chats' AS chats FROM op_checkpoints WHERE op=$1 AND fingerprint=$2`,
+    [CONNECTOR_DB_CURSOR_OP, key]);
+  return row!.chats;
+}
 async function addFact(sourceId: string, slug: string, fact: string) {
   await engine.executeRaw(`INSERT INTO facts (fact, source, source_id, source_session) VALUES ($1, 'sync:import', $2, $3)`, [fact, sourceId, connectorFactsSession(sourceId, slug)]);
 }
@@ -132,6 +147,96 @@ for (const kind of testBackends()) describe(`repo-less brain (${kind})`, () => {
     const again = await run(id, cfg, fake, { now: NOW + 60_000 });
     expect(again.added + again.modified + again.deleted).toBe(0);
     expect(again.status).toBe('up_to_date');
+  });
+
+  test('first sync asks for the aligned history start and imports all 230 active chats', async () => {
+    const fake: FakeHelper = { token: HELPER_TEST_TOKEN, calls: [], chats: catalogChats(), listQueries: [] };
+    const { id, cfg } = await imessageSource({ i_history_days: 1, i_timezone: 'America/Los_Angeles' });
+    expect((await run(id, cfg, fake)).added).toBe(230);
+    expect(fake.listQueries!.map(q => Object.fromEntries(q))).toEqual([
+      { limit: '200', active_since: '2026-06-14T07:00:00.000Z' },
+    ]);
+    expect((await pages(id)).map(p => p.slug)).toEqual(fake.chats.map(c => daySlug(c.threadId, 0)).sort());
+  }, 30_000);
+
+  test('an older helper imports its top 200 and leaves the unlisted 30 alone', async () => {
+    const fake: FakeHelper = { token: HELPER_TEST_TOKEN, calls: [], chats: catalogChats(), legacy: true };
+    const { id, cfg } = await imessageSource({ i_history_days: 1 });
+    expect((await run(id, cfg, fake)).added).toBe(200);
+    expect(detailReads(fake)).toHaveLength(200);
+    expect((await pages(id)).map(p => p.slug)).toEqual(fake.chats.slice(30).map(c => daySlug(c.threadId, 0)).sort());
+    expect(Object.keys(await chatStates(id)).sort()).toEqual(fake.chats.slice(30).map(c => imessageChatKey(c.threadId)).sort());
+  }, 30_000);
+
+  for (const legacy of [false, true]) test(`an unlisted day is ${legacy ? 'kept with a capped legacy list' : 'deleted with a complete catalog'}`, async () => {
+    const { id, cfg } = await imessageSource({ i_history_days: 1 });
+    const removed = { threadId: 'gone', displayName: 'Gone', participants: [], messages: [{ rowid: 250, at: at(0, 10), text: 'Now gone' }] };
+    const fake: FakeHelper = { token: HELPER_TEST_TOKEN, calls: [], chats: [removed], legacy };
+    await run(id, cfg, fake);
+    const key = imessageChatKey(removed.threadId);
+    const before = (await chatStates(id))[key]!;
+    expect((await pages(id)).map(p => p.slug)).toEqual([daySlug(removed.threadId, 0)]);
+
+    // The complete list still has more than 200 chats. The legacy list is truncated at 200.
+    fake.chats = catalogChats();
+    const now = NOW + 60_000;
+    const result = await run(id, cfg, fake, { now });
+    expect(result.deleted).toBe(legacy ? 0 : 1);
+    expect((await pages(id)).some(p => p.slug === daySlug(removed.threadId, 0))).toBe(legacy);
+    const after = (await chatStates(id))[key]!;
+    if (legacy) expect(after).toEqual(before);
+    else expect(after).toEqual({ committed_to: new Date(now).toISOString(), window: null, days: {} });
+  }, 30_000);
+
+  test('when detail reads stop mid-run, retry covers the original window and no day was deleted', async () => {
+    const { id, cfg } = await imessageSource({ i_history_days: 1, i_lookback_days: 4 });
+    const tracked = { threadId: 'tracked', displayName: 'Tracked', participants: [], messages: [{ rowid: 300, at: at(0, 8), text: 'Keep this day' }] };
+    const fake: FakeHelper = { token: HELPER_TEST_TOKEN, calls: [], chats: [tracked], listQueries: [] };
+    await run(id, cfg, fake);
+    const before = await chatStates(id);
+    const beforePages = await pages(id);
+    expect(beforePages).toHaveLength(1);
+    tracked.messages.push({ rowid: 301, at: at(3, 9), text: 'Arrived with a date earlier than the fresh window' });
+    fake.chats.push(...catalogChats().slice(-2));
+    fake.calls.length = 0;
+    fake.downAfterReads = 1;
+    await expect(run(id, cfg, fake, { now: NOW + 60_000 })).rejects.toMatchObject({ code: 'apple_helper_not_running' });
+    expect(detailReads(fake)).toHaveLength(2);
+    expect(await pages(id)).toEqual(beforePages);
+    expect(await chatStates(id)).toEqual(before);
+
+    delete fake.downAfterReads;
+    fake.calls.length = 0;
+    const result = await run(id, cfg, fake, { now: NOW + 120_000 });
+    expect(fake.listQueries!.slice(1).map(q => q.get('active_since'))).toEqual([
+      '2026-06-11T00:00:00.000Z', '2026-06-11T00:00:00.000Z',
+    ]);
+    expect(detailReads(fake)).toHaveLength(3);
+    expect(result.added).toBe(3);
+    expect(result.deleted).toBe(0);
+    expect((await pages(id)).map(p => p.slug)).toEqual([
+      ...fake.chats.map(c => daySlug(c.threadId, 0)), daySlug(tracked.threadId, 3),
+    ].sort());
+  });
+
+  test('authoritative absence advances a quiet tracked chat even after its saved days are pruned', async () => {
+    const { id, cfg } = await imessageSource();
+    const archived = { threadId: 'archive', displayName: 'Archive', participants: [], messages: [{ rowid: 1, at: at(20, 9), text: 'Old day' }] };
+    const fake: FakeHelper = { token: HELPER_TEST_TOKEN, calls: [], chats: [archived], listQueries: [] };
+    expect((await run(id, cfg, fake)).added).toBe(1);
+    const key = imessageChatKey(archived.threadId);
+    expect((await chatStates(id))[key]).toEqual({ committed_to: new Date(NOW).toISOString(), window: null, days: {} });
+
+    fake.calls.length = 0;
+    const now = NOW + 40 * DAY;
+    expect((await run(id, cfg, fake, { now })).status).toBe('up_to_date');
+    expect(detailReads(fake)).toEqual([]);
+    expect(fake.listQueries!.at(-1)!.get('active_since')).toBe('2026-06-08T00:00:00.000Z');
+    expect((await chatStates(id))[key]).toEqual({ committed_to: new Date(now).toISOString(), window: null, days: {} });
+    expect((await pages(id)).map(p => p.slug)).toEqual([daySlug(archived.threadId, 20)]);
+
+    await run(id, cfg, fake, { now: now + DAY, full: true });
+    expect(fake.listQueries!.at(-1)!.get('active_since')).toBe('2026-06-26T00:00:00.000Z');
   });
 
   test('the helper cursor pages through a long chat', async () => {
