@@ -184,7 +184,8 @@ export function attachShadowParts<E extends BrainEngine>(engine: E, dir: string,
       // PGLite gives the whole close one budget (pgliteCloseTimeoutMs) that the waits above and the pipe flush below also use, so the drain gets what is left of it after them, never more than its own bound.
       // The wait for a pass still in flight after the drain (a full pass, with nothing dirty) takes from the same budget.
       const leftMs = (bound: number): number => state.primary_engine === 'pglite' ? Math.max(0, Math.min(bound, pgliteCloseTimeoutMs() - (Date.now() - closeStarted) - CLOSE_AFTER_DRAIN_MS)) : bound;
-      const capped = reconciler ? await reconciler.drainThenStop(leftMs(DRAIN_AT_CLOSE_MS)).catch(() => false) : false;
+      // On PGLite an admitted primary read cannot be cut short, so the drain starts only reads that fit what is left (`fitReads`).
+      const capped = reconciler ? await reconciler.drainThenStop(leftMs(DRAIN_AT_CLOSE_MS), { fitReads: state.primary_engine === 'pglite' }).catch(() => false) : false;
       if (reconciler && !capped) await reconciler.idle(leftMs(1_000)); // a pass in flight stops at its next read and keeps its progress
       follower?.close(); // from here a write is only recorded as lost
       // Seal: tell the child its store holds every write this process committed, so the next session can carry the

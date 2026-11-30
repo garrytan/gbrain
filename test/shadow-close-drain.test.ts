@@ -38,7 +38,7 @@ envForFile({ GBRAIN_PGLITE_CLOSE_TIMEOUT_MS: '60000' });
 afterEach(async () => { for (const c of cleanups.splice(0).reverse()) await c(); });
 
 // One engine per session, made up front and disconnected after the file (disconnecting a closed one does nothing).
-const ENGINES_NEEDED = 18;
+const ENGINES_NEEDED = 19;
 const engines: PGLiteEngine[] = [];
 let nextEngine = 0;
 // Every directory the file makes lives under one root, removed after the file: PGLite leaves an owner record and lock
@@ -363,6 +363,31 @@ describe('a raw write just before close reaches the shadow store (PGLite, in-pro
     expect(new Date(cap.finished_at).toISOString()).toBe(cap.finished_at);
   }, 60_000);
 
+  // PGLite cannot cut short a primary read it has admitted, and its close waits for that read before it lets go of the
+  // database. A drain that starts a read near its bound therefore holds the close past the bound by up to one read. Here
+  // every reconciler read takes 1.5 s inside its transaction: the pass's first read ends at 1.5 s, and a second read
+  // started then would end at 3 s, a second past the 2 s bound. The drain must not start it. Known limit, not covered: a
+  // read slower than every read before it in the drain (the first read has none before it) still runs past the bound.
+  test('slow primary reads: the drain starts no read that cannot end inside its bound, so the close keeps its bound and the relation stays owed', async () => {
+    const READ_MS = 1_500;
+    const s = await open();
+    await rawTimeline(s);
+    await until(() => s.dirtied.includes('timeline_entries'));
+    // Only the reconciler's reads are slowed (the follower and the seal check keep their own).
+    const reconciler = s.rig.attached.reconciler! as unknown as { o: { reads: { read: (fn: (...a: unknown[]) => unknown) => Promise<unknown> } } };
+    const reads = reconciler.o.reads;
+    const slowed = Object.create(reads) as typeof reads;
+    slowed.read = (fn) => reads.read(async (...a: unknown[]) => { await sleep(READ_MS); return fn(...a); });
+    reconciler.o = { ...reconciler.o, reads: slowed };
+    const started = Date.now();
+    await s.primary.disconnect();
+    const took = Date.now() - started;
+    expect(took).toBeLessThan(DRAIN_AT_CLOSE_MS + 200);
+    expect(s.held('timeline_entries', 'raw-timeline-write')).toBe(false);
+    expect(readPasses(s.dir).filter((p) => p.error === 'exit_cap').map((p) => p.unreconciled)).toEqual([['timeline_entries']]);
+    expect(readFollowerFile(s.dir)!.seal).toBeUndefined();
+  }, 60_000);
+
   test('no exit_cap record when the drain finishes inside its bound, or when nothing was owed', async () => {
     const done = await open();
     await rawTimeline(done);
@@ -441,6 +466,29 @@ describe('Reconciler.drainThenStop (no database)', () => {
     expect(runs).toBe(0);
     expect(capRecords(dir).map((p) => p.unreconciled)).toEqual([['timeline_entries']]);
     expect((rec as unknown as { stopped: boolean }).stopped).toBe(true);
+  });
+
+  // `fitReads` (a PGLite close): each read takes 350 ms, the bound is 1 s. The first read starts at 0 and the second at
+  // 350 ms (350 + 350 + the margin fits); the third would start at 700 ms and end past the bound, so it is not started.
+  // Without `fitReads` the third read starts, and the bound alone cannot end it.
+  test('with fitReads a read that would end past the bound is not started: the drain says it hit its bound and names the owed relation', async () => {
+    const drain = async (fitReads: boolean) => {
+      const dir = mkdtempSync(join(root, 'rec-'));
+      let started = 0;
+      const slowReads = { read: async () => { started++; await sleep(350); return []; }, pauseMs: 0 } as never;
+      const rec = new Reconciler({ dir, reads: slowReads, rpc: (async () => ({})) as never });
+      const read = (rec as unknown as { read: (fn: unknown) => Promise<unknown> }).read;
+      (rec as unknown as { run: Reconciler['run'] }).run = (() => (async () => { for (let i = 0; i < 5; i++) await read(() => []); return {}; })().catch(() => ({}))) as never;
+      rec.markDirty('timeline_entries');
+      const t0 = Date.now();
+      const capped = await rec.drainThenStop(1_000, { fitReads });
+      return { capped, took: Date.now() - t0, started, caps: capRecords(dir).map((p) => p.unreconciled) };
+    };
+    const fit = await drain(true);
+    expect(fit).toMatchObject({ capped: true, started: 2, caps: [['timeline_entries']] });
+    expect(fit.took).toBeLessThan(1_000);
+    const unfit = await drain(false);
+    expect(unfit).toMatchObject({ capped: true, started: 3, caps: [['timeline_entries']] });
   });
 
   test('with nothing dirty or scheduled it returns at once and runs no pass', async () => {
