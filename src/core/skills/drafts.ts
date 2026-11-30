@@ -100,7 +100,7 @@ function replaceInPlace(staging: string, target: string, files: string[], rnd: s
       mkdirSync(dirname(full), { recursive: true });
       const tmpFile = join(dirname(full), '.' + basename(full) + '.gbrain-tmp-' + rnd);
       copyFileSync(join(staging, p), tmpFile);
-      if (st) chmodSync(tmpFile, st.mode & 0o777);
+      chmodSync(tmpFile, statSync(join(staging, p)).mode & 0o777);
       renameSync(tmpFile, full);
     }
     for (const p of drop) {
@@ -156,7 +156,9 @@ export async function activateDraft(draftArg: string, opts: { skillsDir: string;
   try {
     for (const f of receipt.inventory) {
       mkdirSync(dirname(join(staging, f.path)), { recursive: true });
-      writeFileSync(join(staging, f.path), bytes.get(f.path)!, { mode: 0o644 });
+      const mode = (statSync(join(draft, f.path)).mode & 0o755) | 0o644;
+      writeFileSync(join(staging, f.path), bytes.get(f.path)!, { mode });
+      chmodSync(join(staging, f.path), mode);
     }
     if (inventoryHash(skillInventory(staging).files) !== receipt.inventory_sha256) throw new SkillCheckError('skill_activate_conflict', 'The draft changed while it was being copied.', 'Run gbrain skills activate again.');
     if (exists) replaceInPlace(staging, target, receipt.inventory.map(f => f.path), rnd);

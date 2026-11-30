@@ -13,7 +13,7 @@
  *    and a scratch HOME so no real harness folder is read.
  */
 import { afterAll, describe, expect, test } from 'bun:test';
-import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, linkSync, statSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { routeCommand } from '../src/cli/command-route.ts';
@@ -334,6 +334,24 @@ describe('activate', () => {
     expect(r.code).not.toBe(0);
     expect(r.out + r.err).toContain('writer_coordinator_required');
     expect(existsSync(join(checkout, 'skills'))).toBe(false);
+  });
+
+  test('keeps the executable bit of a checked script, on a new skill and when replacing a live one', async () => {
+    const { root, env, userSkills } = sandbox();
+    const draft = skill(join(root, 'drafts'), 'x-skill', 'Runs x', ['run x'], 'Run scripts/run.sh.', ['a', 'b', 'c']);
+    mkdirSync(join(draft, 'scripts'));
+    writeFileSync(join(draft, 'scripts', 'run.sh'), '#!/bin/sh\necho x\n');
+    chmodSync(join(draft, 'scripts', 'run.sh'), 0o755);
+    chmodSync(join(draft, 'SKILL.md'), 0o600);
+    await activateDraft(draft, { skillsDir: userSkills, env });
+    const live = join(userSkills, 'x-skill');
+    expect(statSync(join(live, 'scripts', 'run.sh')).mode & 0o777).toBe(0o755);
+    expect(statSync(join(live, 'SKILL.md')).mode & 0o777).toBe(0o644);
+    chmodSync(join(live, 'scripts', 'run.sh'), 0o644);
+    writeFileSync(join(draft, 'scripts', 'run.sh'), '#!/bin/sh\necho y\n');
+    await activateDraft(draft, { skillsDir: userSkills, env, expectLive: inventoryHash(skillInventory(live).files) });
+    expect(readFileSync(join(live, 'scripts', 'run.sh'), 'utf8')).toContain('echo y');
+    expect(statSync(join(live, 'scripts', 'run.sh')).mode & 0o777).toBe(0o755);
   });
 
   test('the CLI refuses activate without an absolute folder (usage error, exit 2)', () => {
