@@ -2340,7 +2340,11 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
   committed write is in the store. It goes invalid on a shed, a gap in the write sequence, a failed read, a relation
   the follower cannot describe row by row (which then needs a pass for that relation), or rows the store had to
   displace (with every relation that points at the displaced row: its dependents, and copied rows the primary sets to NULL when it goes,
-  such as a page's `files`). **Every session that owns the store starts invalid**, even after a clean stop, and becomes valid again
+  such as a page's `files`). A write that invalidates the whole owner-only marks table without naming a mark (a page, fact, take or
+  timeline delete, a source update: their triggers mark rows the arguments do not name) closes the table in the store while the
+  primary is held: the store keeps every page, fact, take and timeline entry it holds as marked, so a non-owner read in the
+  function form shows none of them, and it stays closed until a reconcile pass reads every mark and replaces these with the
+  primary's own. A pass whose login reads only some marks deletes nothing and leaves it closed. **Every session that owns the store starts invalid**, even after a clean stop, and becomes valid again
   only when a full reconcile pass that started after the session start has proven the store, or when it carries on a
   seal. A serving process that closes with everything handed over and applied (`gbrain serve` included; a successful
   `engine shadow reconcile` too) has its child write a seal into `follower.json` (`src/shadow/seal.ts`). The next
