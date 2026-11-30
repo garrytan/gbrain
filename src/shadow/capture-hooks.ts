@@ -186,10 +186,10 @@ const schemaOf = async (engine: Pick<BrainEngine, 'executeRaw'>): Promise<string
   if (!row?.s) throw new CaptureUnavailable('no current schema');
   return row.s;
 };
-/** The capture tables here that are not the capture's own (no CAPTURE_COMMENT). */
+/** The capture tables in the brain's schema (current_schema(), never another schema on the search path) that are not the capture's own (no CAPTURE_COMMENT). */
 const foreignTables = async (engine: Pick<BrainEngine, 'executeRaw'>): Promise<string[]> =>
-  (await engine.executeRaw<{ t: string }>(`SELECT t FROM unnest($1::text[]) t WHERE to_regclass(t) IS NOT NULL
-    AND coalesce(obj_description(to_regclass(t), 'pg_class'), '') NOT LIKE $2 || '%'`, [[...CAPTURE_TABLES], CAPTURE_COMMENT])).map((r) => r.t);
+  (await engine.executeRaw<{ t: string }>(`SELECT t FROM unnest($1::text[]) t WHERE to_regclass(format('%I.%I', current_schema(), t)) IS NOT NULL
+    AND coalesce(obj_description(to_regclass(format('%I.%I', current_schema(), t)), 'pg_class'), '') NOT LIKE $2 || '%'`, [[...CAPTURE_TABLES], CAPTURE_COMMENT])).map((r) => r.t);
 function quoted(name: string): string {
   if (!IDENTIFIER.test(name)) throw Object.assign(new Error(`capture hooks: unexpected table name ${JSON.stringify(name)}`), { code: 'capture_bad_name' });
   return `"${name}"`;
@@ -204,6 +204,19 @@ const createTriggers = (rel: string): string[] => [
   ...Object.values(CAPTURE_TRIGGERS).map((t) => `ALTER TABLE ${quoted(rel)} ENABLE ALWAYS TRIGGER ${t}`),
 ];
 const dropTriggers = (rel: string): string[] => Object.values(CAPTURE_TRIGGERS).map((t) => `DROP TRIGGER IF EXISTS ${t} ON ${quoted(rel)}`);
+
+/** The capture's own function in the brain's schema: its name, no arguments, and the capture's body (only it counts captures in gbrain.shadow_capture_n). */
+const OUR_FUNCTION_SQL = `SELECT p.oid FROM pg_proc p JOIN pg_namespace pn ON pn.oid = p.pronamespace
+  WHERE pn.nspname = current_schema() AND p.proname = '${CAPTURE_FUNCTION}' AND p.pronargs = 0 AND p.prosrc LIKE '%gbrain.shadow_capture_n%'`;
+/** The capture triggers in the brain's schema that call the capture's own function. */
+const OUR_TRIGGERS_SQL = `SELECT c.relname::text AS rel, t.tgname::text AS name FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid JOIN pg_namespace ns ON ns.oid = c.relnamespace
+  WHERE ns.nspname = current_schema() AND t.tgname = ANY($1::text[]) AND NOT t.tgisinternal AND t.tgfoid IN (${OUR_FUNCTION_SQL})`;
+/** How many triggers and functions here carry a capture name and are not the capture's (an application's own): install refuses, and removal leaves them. */
+const foreignNamed = async (engine: Pick<BrainEngine, 'executeRaw'>): Promise<number> => Number((await engine.executeRaw<{ n: number }>(`SELECT
+  (SELECT count(*)::int FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid JOIN pg_namespace ns ON ns.oid = c.relnamespace
+    WHERE ns.nspname = current_schema() AND t.tgname = ANY($1::text[]) AND NOT t.tgisinternal AND t.tgfoid NOT IN (${OUR_FUNCTION_SQL}))
+  + (SELECT count(*)::int FROM pg_proc p JOIN pg_namespace pn ON pn.oid = p.pronamespace
+    WHERE pn.nspname = current_schema() AND p.proname = '${CAPTURE_FUNCTION}' AND p.pronargs = 0 AND p.oid NOT IN (${OUR_FUNCTION_SQL})) AS n`, [Object.values(CAPTURE_TRIGGERS)]))[0]?.n ?? 0);
 
 /** The captured relations this schema has. */
 const PRESENT_SQL = `SELECT r AS name FROM unnest($1::text[]) AS r WHERE to_regclass(format('%I.%I', current_schema(), r)) IS NOT NULL ORDER BY 1`;
@@ -253,7 +266,7 @@ export async function captureIntact(engine: BrainEngine): Promise<boolean> {
   return (await triggersIntact(engine)) && (await marked(engine));
 }
 const tablesPresent = async (engine: BrainEngine): Promise<boolean> =>
-  Number((await engine.executeRaw<{ n: number }>(`SELECT count(*)::int AS n FROM unnest($1::text[]) t WHERE to_regclass(t) IS NOT NULL`, [[...CAPTURE_TABLES]]))[0]?.n) === CAPTURE_TABLES.length;
+  Number((await engine.executeRaw<{ n: number }>(`SELECT count(*)::int AS n FROM unnest($1::text[]) t WHERE to_regclass(format('%I.%I', current_schema(), t)) IS NOT NULL`, [[...CAPTURE_TABLES]]))[0]?.n) === CAPTURE_TABLES.length;
 
 /**
  * The login roles (and the roles a non-superuser login can SET ROLE to) that can change a captured relation but cannot record a capture gap: a save of
@@ -303,6 +316,7 @@ export async function installCaptureHooks(engine: BrainEngine, dir: string, o: {
       await tx.executeRaw(`SELECT ${HOOKS_LOCK}`);
       const foreign = await foreignTables(tx);
       if (foreign.length) throw new CaptureUnavailable(`a table named ${foreign.join(', ')} is here and is not the capture's own`);
+      if (await foreignNamed(tx)) throw new CaptureUnavailable(`a trigger or function named like the capture's is here and is not the capture's own`);
       if (!(await tablesPresent(tx))) await tx.executeRaw(CAPTURE_TABLES_SQL); // present tables are left alone: CREATE INDEX and ENABLE ROW LEVEL SECURITY lock them against every writer
       await tx.executeRaw(captureFunctionSql(await schemaOf(tx)));
       for (const rel of relations) for (const sql of [...dropTriggers(rel), ...createTriggers(rel)]) await tx.executeRaw(sql);
@@ -316,21 +330,21 @@ export async function installCaptureHooks(engine: BrainEngine, dir: string, o: {
   return relations;
 }
 
-/** Drops the triggers (whatever the manifest says), the function and the three tables (only those that carry the capture's own comment), then the manifest. Idempotent. */
+/** Drops the capture's own triggers (whatever the manifest says) and function, and the three tables (only those that carry the capture's own comment), all in the brain's schema, then the manifest. Idempotent. */
 export async function removeCaptureHooks(engine: BrainEngine, dir: string): Promise<number> {
   const prior = readCaptureManifest(dir);
   if (existsSync(captureManifestPath(dir))) writeManifest(dir, { version: 1, state: 'removing', at: new Date().toISOString(), relations: prior?.relations ?? [] });
   const removed = await engine.transaction(async (tx) => {
     await tx.executeRaw(`SET LOCAL lock_timeout = '5s'`);
     await tx.executeRaw(`SELECT ${HOOKS_LOCK}`);
-    const relations = (await tx.executeRaw<{ name: string }>(PRESENT_SQL, [[...CAPTURED_RELATIONS]])).map((r) => r.name);
-    const [{ n }] = await tx.executeRaw<{ n: number }>(`SELECT count(*)::int AS n FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid JOIN pg_namespace ns ON ns.oid = c.relnamespace
-      WHERE ns.nspname = current_schema() AND t.tgname = ANY($1::text[])`, [Object.values(CAPTURE_TRIGGERS)]) as [{ n: number }];
-    for (const rel of relations) for (const sql of dropTriggers(rel)) await tx.executeRaw(sql);
-    await tx.executeRaw(`DROP FUNCTION IF EXISTS ${CAPTURE_FUNCTION}()`);
+    // Only the brain schema's own capture objects, schema-qualified: another schema on the search path, and an application's trigger or function of the same name, stay.
+    const schema = quotedSchema(await schemaOf(tx));
+    const ours = await tx.executeRaw<{ rel: string; name: string }>(OUR_TRIGGERS_SQL, [Object.values(CAPTURE_TRIGGERS)]);
+    for (const t of ours) await tx.executeRaw(`DROP TRIGGER ${quoted(t.name)} ON ${schema}.${quoted(t.rel)}`);
+    if ((await tx.executeRaw(OUR_FUNCTION_SQL)).length) await tx.executeRaw(`DROP FUNCTION ${schema}.${CAPTURE_FUNCTION}()`);
     const foreign = new Set(await foreignTables(tx)); // a table of the same name that is not the capture's own stays
-    for (const t of CAPTURE_TABLES) if (!foreign.has(t)) await tx.executeRaw(`DROP TABLE IF EXISTS ${quoted(t)}`);
-    return Number(n);
+    for (const t of CAPTURE_TABLES) if (!foreign.has(t)) await tx.executeRaw(`DROP TABLE IF EXISTS ${schema}.${quoted(t)}`);
+    return ours.length;
   });
   rmSync(captureManifestPath(dir), { force: true });
   return removed;
@@ -363,7 +377,7 @@ export async function ensureCaptureHooks(engine: BrainEngine, dir: string): Prom
     await tx.executeRaw(`SELECT ${HOOKS_LOCK}`);
     if (readCaptureManifest(dir)?.state !== 'installed') return false;
     const relations = (await tx.executeRaw<{ name: string }>(PRESENT_SQL, [[...CAPTURED_RELATIONS]])).map((r) => r.name);
-    if ((await foreignTables(tx)).length) return false;
+    if ((await foreignTables(tx)).length || (await foreignNamed(tx))) return false;
     if (!(await tablesPresent(tx))) await tx.executeRaw(CAPTURE_TABLES_SQL);
     await tx.executeRaw(captureFunctionSql(await schemaOf(tx)));
     for (const rel of relations) for (const sql of [...dropTriggers(rel), ...createTriggers(rel)]) await tx.executeRaw(sql);
