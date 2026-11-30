@@ -6171,7 +6171,7 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
   call that stays stuck in the Rust engine holds one of four slots; past that new reads are recorded as `timeout` (stalled) without being replayed and the child goes
   quiet so it is restarted. When a process closes, it first waits up to 2 seconds for its pipe to the child to flush (Bun drops what a pipe still holds when a process exits), then reads still queued are handed to the child and the child records them: it drops the CLI's pipe handlers so a closed pipe cannot kill it, drains what it received, writes its ledger and summary, and exits at most 30 seconds after its input ends (the parent's kill timer dies with the parent, so the child carries its own deadline). Finished comparisons are written every 2 seconds. A read still queued when a process is killed, or one the child had not yet written when it is killed, is lost. The child restarts with backoff, and mirroring turns itself off after 5 child exits in 10 minutes, a
   child silent for 60 seconds is killed, and a privacy divergence pauses comparison. The restart wait goes back to its
-  minimum after a child that ran for at least 5 minutes. A child that is still opening its store (an open can include a
+  minimum after a child that ran for at least 5 minutes (a launch that fails before any child starts does not count). A child that is still opening its store (an open can include a
   long repair) sends heartbeats, which show its loop is alive but not that the repair advances; the open has a 4 hour
   deadline (`SHADOW_CHILD_OPEN_DEADLINE_MS`), after which the child exits with status 75 and mirroring turns off with
   `store_open_timeout`, with no restart. The store is kept: read `gbrain engine shadow status`, `child.log` and
@@ -6351,7 +6351,8 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
   **Restart and reseed.** `seed --restart` deletes the partial store and its progress and seeds from the start. It
   refuses a finished seed, a store another process holds and a `store` path that is a symbolic link. Before it deletes
   anything it checks that the login reads every owner-only mark; a login that cannot stops with
-  `seed_marks_unreadable` and the partial store is kept. It deletes the
+  `seed_marks_unreadable` and the partial store is kept. It checks again after the store is open, holding a lock on the
+  marks table until the old store is renamed away, so an access change during a slow open still keeps the store. It deletes the
   store by renaming it away while it holds the store's lock. `seed --reseed` previews replacing a finished seed;
   `seed --reseed --yes` needs shadow mode stopped, moves `seed.json` (first), the store, and any progress file or marker a
   crash left beside them to `retired/<timestamp>/` (nothing is deleted; the ledger, reconcile records, reports and drills
