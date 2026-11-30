@@ -357,7 +357,7 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
   const follow = new FollowChild({
     dir: shadowDir, writeControl: deps.writeControl, now,
     store: async () => { try { return (await rustEngine?.storeFor?.('follow')) ?? null; } catch (error) { recordRustError('open', error); return null; } },
-    owner: () => rustEngine?.ownerRole !== 'client',
+    owner: () => (rustEngine ? rustEngine.ownerRole !== 'client' : !openTimedOut), // a refused or quiet open may sit beside another owner: not an owner
     onRustError: recordRustError,
     epochId: () => epochNow()?.epoch_id ?? null,
   });

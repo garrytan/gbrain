@@ -13,7 +13,7 @@
  * The reseed side (pausing between the renames) is in test/shadow-reseed-recovery.test.ts.
  */
 import { afterEach, describe, expect, spyOn, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -141,6 +141,38 @@ describe('the shadow child opens the store only through admission', () => {
     expect((await openOnce(dir, { admissionWaitMs: 60, admissionPollMs: 10 })).opened).toBe(0);
     held();
     expect((await openOnce(dir)).opened).toBe(1);
+  });
+
+  // The follower state belongs to the process that owns the store. A child refused by the admission lock cannot tell whether
+  // another process owns it, so it must not consume the seal, truncate the pending invalidations or rewrite follower.json.
+  test('a child refused by the admission lock leaves follower.json, its seal and the pending invalidation lines untouched', async () => {
+    const dir = tmp();
+    mkdirSync(join(dir, 'store'));
+    writeSeedRecord(dir, seedRecord('old'));
+    const follower = {
+      version: 1, epoch_id: 'old', seed_id: 'old', epoch_started_at: '2026-11-01T00:05:00.000Z', updated_at: '2026-11-01T01:00:00.000Z', applied_rows: 3,
+      queue_depth: 0, lag_ms: 0, last_seq: 3, watermark: { valid: true, through: 3, invalidated_reason: null }, lag: { epoch: [], hours: {} },
+      fingerprints: { checked_rows: 0, mismatches: 0 }, probe: { state: 'not_run' }, allocators: { verified: false, checked_at: null }, continuity: 'owner-session',
+      seal: { version: 1, at: '2026-11-01T01:00:00.000Z', continuity: 'owner-session', db_at: 'mark-1', foreign_size: 0, state_started_at: 's1', watermark: { valid: true, through: 3, invalidated_reason: null } },
+    };
+    writeFileSync(join(dir, 'follower.json'), JSON.stringify(follower) + '\n');
+    writeFileSync(join(dir, 'follower-invalidations.jsonl'), `${JSON.stringify({ at: 1, pid: 1, reason: 'lost_write' })}\n`);
+    const before = { follower: readFileSync(join(dir, 'follower.json'), 'utf8'), lines: readFileSync(join(dir, 'follower-invalidations.jsonl'), 'utf8') };
+    const held = takeStoreAdmission(dir)!; // the real owner is opening or moving the store
+    try {
+      let engineOpened = false;
+      const input = new PassThrough();
+      const done = runShadowChild(dir, {
+        input, writeControl: () => {}, ...BASE, admissionWaitMs: 40, admissionPollMs: 10,
+        openEngine: (_addon, _path, admit) => ({ async connect() { (await admit())(); engineOpened = true; }, async disconnect() {} }) as never,
+      });
+      await new Promise(resolve => setTimeout(resolve, 150)); // gstack-timing-ok: the contract is that nothing is written after the open is refused, with input still open
+      input.end();
+      await done;
+      expect(engineOpened).toBe(false); // the refusal happened
+      expect(readFileSync(join(dir, 'follower.json'), 'utf8')).toBe(before.follower);
+      expect(readFileSync(join(dir, 'follower-invalidations.jsonl'), 'utf8')).toBe(before.lines);
+    } finally { held(); }
   });
 
   test('a lock that is let go within the wait is waited for: the open goes ahead and the child keeps heartbeating', async () => {
