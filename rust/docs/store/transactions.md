@@ -164,7 +164,9 @@ drop, and its bound store's `commit_transaction` / `rollback_transaction` refuse
   transaction may hold page keys, so its wait ends `write_conflict` as soon as another transaction waits for one of them
   (`SingleFlight::someone_waits_on`, asked every 2 ms): the retried holder may be that waiter, and the two never wait for
   each other. The wait also ends `write_conflict` at the transaction's deadline, even when the key is freed after it, and
-  an admission never passes a waiter already in line for the key.
+  an admission that waits or gives up never passes a waiter already in line for the key. After a wait, an admission whose
+  snapshot still refuses ends `write_conflict`; one that passes commits if the count is still under its bound. A base
+  that holds retry keys of its own does not wait.
 - The first `write_conflict` a transaction sees dooms it: `transactionConflicted()` is true and its commit refuses.
 - A transaction that ends without committing writes nothing back and raises the id sequences it advanced in a write of
   its own, so no id is handed out twice, also after a reopen.

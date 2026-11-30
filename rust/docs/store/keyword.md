@@ -157,9 +157,11 @@ different documents never conflict with each other. A new record's add is an adm
 write that reaches 64 reads the count and folds. The fold is one key all writers share: while a fold that lost runs again
 holding the count, an admission waits for it to commit and does not take the count itself (`occ_kv.rs`, `counter_below`;
 inside an explicit transaction only while no other transaction waits for a page key it holds, and never past the
-transaction's deadline, see `transactions.md`), so the fold is not starved. The waiting writer's snapshot is then older
-than the fold's commit, so its own commit is refused with `write_conflict` and runs again on the new state: writers of
-different documents still wait for and retry behind a fold, and the retry count grows with the number of writers. A document with more than 512 postings
+transaction's deadline, see `transactions.md`), so the fold is not starved. A retried writer that holds keys of its own,
+and an exclusive write, do not wait. A writer that waited and whose snapshot then still shows the count at 64 ends
+with `write_conflict` and runs again on the new state. A writer admitted on its snapshot keeps the admission: its commit
+checks only that the count is still under its bound, and a fold lowers the count. Writers of different documents still
+wait for and retry behind a fold, and the retry count grows with the number of writers. A document with more than 512 postings
 (`STAGE_MAX_POSTINGS`, which keeps what a read decodes to at most 64 pending records of 512 postings) is not staged
 either: its write goes to the postings at once. A document's effective postings are its pending set when it has one, else its
 postings. The write that brings the count to 64 also folds every pending record into the postings and forward
