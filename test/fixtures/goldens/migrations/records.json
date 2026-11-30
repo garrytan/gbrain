@@ -90,7 +90,7 @@
       "dropInvalidConcurrentIndex": "6864d844b7dfb2fbecdd0fb9c73e06248473376feb794b3fe58f036c70d2d44c",
       "enableRlsSql": "b7901b3d5231fcfacd3260ce0f59d4701d8c0bee902808ff48b1d8affbd444b6",
       "ensureFactsFtsIndex": "d7f6e213d96e27ef89a54fc57d0c68cf5e34a3604fbf36783c79f9c67246986a",
-      "failClosedLedgerGuards": "8a095ef92247a83e7d569c0a721facf0bb4c4213bd2ed5149a81947469bbd5e6",
+      "failClosedLedgerGuards": "74df9a3b4ab0382c50c455a1097f4767bea811aa9cc8bdc79445df2eeb760b24",
       "getFtsLanguage": "0d790b4c4af1f67a2a1bbd59470beb13f434917b381931baf8404a41c5d903db",
       "grantFromRow": "5e476f2df993a1de223727c72ddad3351462a1981c9a02285a2d847f7c29188d",
       "hardenFunctionSearchPaths": "ca7bce96a087bfb4644268e5c2ad0ace76532905ceffb4efdc69608e0ef11894",
@@ -5757,12 +5757,18 @@
         "version": 352
       },
       {
-        "handler": "absent",
+        "handler": {
+          "form": "arrow",
+          "helpers": [
+            "failClosedLedgerGuards"
+          ],
+          "sha256": "7b04df2c2f3370d3b76940e6523fee5da67eeba937219dd2a3ba526fb467c5f6"
+        },
         "idempotent": true,
         "name": "fact_fingerprint_v3",
         "sql": {
-          "length": 27329,
-          "sha256": "b4f30d35f79daa95436346e33c40abb187fcfc1133269f66ba65c4970027720e"
+          "length": 8510,
+          "sha256": "3eec74f99b6ae4fcc7ac307b8b0a541446db43b943edeaede84ed5c6163df4f1"
         },
         "sqlFor": "absent",
         "transaction": "absent",
