@@ -29,7 +29,7 @@ import type { ShadowOutcome } from './classify.ts';
 import { readEpoch, type EpochBuild, type EpochManifest } from './evidence-epoch.ts';
 import { exactnessArm, RANKED_PRIVATE_EXCEPTION, SHADOW_KEYWORD_RANKER } from './exactness.ts';
 import { readEvidenceIntegrity, type EvidenceIntegrity } from './evidence-integrity.ts';
-import { ledgerDir, readAllFaults, readLedgerDay, type ShadowLedgerRow } from './ledger.ts';
+import { firstLedgerDay, ledgerDir, readAllFaults, readLedgerDay, type ShadowLedgerRow } from './ledger.ts';
 import { readEpochRecall, RECALL_MIN_SAMPLES } from './recall.ts';
 import { zeroUsage, type OpUsage } from './mirror.ts';
 import { readEpochUsage } from './usage.ts';
@@ -164,8 +164,7 @@ function foldLedger(dir: string, epoch: EpochManifest, now: number): ReadFold | 
   };
   const root = ledgerDir(dir);
   if (!existsSync(root)) return fold;
-  // A row is written under the day of its capture, which can precede the epoch's start by the queue's delay.
-  const firstDay = new Date(Date.parse(epoch.started_at) - DAY_MS).toISOString().slice(0, 10);
+  const firstDay = firstLedgerDay(epoch.started_at);
   let names: string[];
   try { names = readdirSync(root).filter((n) => /^\d{4}-\d{2}-\d{2}\.jsonl$/.test(n) && n.slice(0, 10) >= firstDay).sort(); } catch { return null; } // silent-read-ok: null is the unreadable marker; reads stay absent, never zero
   const pending = new Map<string, ShadowLedgerRow>();

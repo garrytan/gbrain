@@ -11,7 +11,7 @@
  * query, page content or source id. Every file is mode 0600. Each child owns its own summary file, so several
  * serving processes (CLI, serve, workers) never race on one file; `readShadowSummary` adds them up.
  */
-import { appendFileSync, closeSync, constants, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, constants, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { ShadowOutcome } from './classify.ts';
 import { appendWhole } from './evidence-integrity.ts';
@@ -125,6 +125,22 @@ function withRegularFile<T>(path: string, fn: (fd: number, size: number) => T): 
     const st = fstatSync(fd);
     return st.isFile() ? fn(fd, st.size) : null;
   } catch { return null; } finally { closeSync(fd); } // silent-read-ok: null is the unreadable marker
+}
+
+/** The first ledger day file an epoch started at `startedAt` reads: a row is written under the day of its capture, which can precede the start by the queue's delay. */
+export function firstLedgerDay(startedAt: string): string {
+  return new Date(Date.parse(startedAt) - 86_400_000).toISOString().slice(0, 10);
+}
+
+/**
+ * True when a plain ledger day file from `firstDay` on ends in a cut-off line (no final newline): the evidence status
+ * then reads `ledger_tail_cut`. Reads one byte per file, so the swap plan can check it synchronously after its last wait.
+ */
+export function ledgerTailCut(shadowDir: string, firstDay: string): boolean {
+  let names: string[];
+  try { names = readdirSync(ledgerDir(shadowDir)).filter((n) => /^\d{4}-\d{2}-\d{2}\.jsonl$/.test(n) && n.slice(0, 10) >= firstDay); } catch { return false; } // silent-read-ok: an unreadable folder makes the status's reads absent, not tail_cut
+  const last = Buffer.alloc(1);
+  return names.some((n) => withRegularFile(join(ledgerDir(shadowDir), n), (fd, size) => size > 0 && readSync(fd, last, 0, 1, size - 1) === 1 && last[0] !== 0x0a) === true);
 }
 
 /** One ledger day file for the evidence fold: its rows, or why it cannot be counted. A file whose last line is cut off (no

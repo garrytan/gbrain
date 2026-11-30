@@ -117,11 +117,12 @@ export function mountedBrainError(brainId: string): OperationError {
 }
 
 /** `engine_swap_refused` / `evidence_epoch_changed`: the shadow status is read again after the last storage-mode check,
- * and a different epoch id, or an epoch whose evidence was marked missing since (`<epoch>:evidence_missing`), means the
- * evidence the plan read is superseded, so the plan refuses instead of judging it. */
+ * and a different epoch id, an epoch whose evidence was marked missing since (`<epoch>:evidence_missing`), or a ledger
+ * day file of the epoch cut off since (`<epoch>:ledger_not_whole`), means the evidence the plan read is superseded, so
+ * the plan refuses instead of judging it. */
 export function evidenceEpochChangedError(before: string | null, after: string | null): OperationError {
   const row = SWAP_RECOVERY.evidence_epoch_changed;
-  const why = `The shadow evidence epoch changed, or its evidence was marked missing, while the plan was read (${before ?? 'none'} before the last storage-mode check, ${after ?? 'none'} after it). A plan judged on the earlier epoch could report READY on evidence that no longer counts, so it refuses instead.`;
+  const why = `The shadow evidence epoch changed, its evidence was marked missing, or a ledger file of it was cut off, while the plan was read (${before ?? 'none'} before the last storage-mode check, ${after ?? 'none'} after it). A plan judged on the earlier epoch could report READY on evidence that no longer counts, so it refuses instead.`;
   return opError('engine_swap_refused', 'The swap plan is refused: a new shadow evidence epoch opened while the plan was read.',
     'Read the swap plan again (fix); nothing changed.',
     { reason: 'evidence_epoch_changed', why, docs: row.anchor, detail: `epoch before: ${before ?? 'none'}; epoch after: ${after ?? 'none'}. ${row.authority}`,

@@ -9,7 +9,7 @@
  * own writer (evidence-integrity.ts), inside the status reader, so it lands after the status was built.
  */
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
@@ -76,6 +76,23 @@ describe('the swap plan re-checks the evidence integrity after its last wait', (
       expect(env.reason).toBe('evidence_epoch_changed');
       expect(env.class).toBe('retryable');
       expect(String(env.detail)).toContain(`epoch before: ${epoch}; epoch after: ${epoch}:evidence_missing`);
+    });
+  });
+
+  test('a ledger line cut off after the status read (a client child, which writes no loss record, died mid-append) refuses evidence_epoch_changed, never a plan', async () => {
+    await withEnv({ GBRAIN_HOME: home() }, async () => {
+      const now = new Date();
+      const { dir, epoch } = shadowWithEpoch(now);
+      const tear = (): void => {
+        mkdirSync(join(dir, 'ledger'), { recursive: true });
+        appendFileSync(join(dir, 'ledger', `${now.toISOString().slice(0, 10)}.jsonl`), '{"ts":"' + now.toISOString() + '","op":"getPage","outc'); // no epoch_id: a client's row
+      };
+      const run = await plan(now, tear);
+      expect(run.stdout).toBe(''); // before the fix: a plan, while a fresh status reads the epoch's ledger as not whole (ledger_tail_cut)
+      expect(run.code).toBe(1);
+      const env = JSON.parse(run.error);
+      expect(env.reason).toBe('evidence_epoch_changed');
+      expect(String(env.detail)).toContain(`epoch before: ${epoch}; epoch after: ${epoch}:ledger_not_whole`);
     });
   });
 
