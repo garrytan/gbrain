@@ -51,15 +51,19 @@ pub(super) type Identity = BTreeMap<String, String>;
 /// The values a row gives the columns of one unique natural key.
 type KeyValues<'a> = Vec<Option<&'a str>>;
 
-/// A stored row that holds a key: the sort key of its entry, and the entry.
-type Holder = (Vec<u8>, Entry);
+/// A stored row that holds a key: the sort key of its entry, the entry, and the ids of the keys of
+/// the asking rows that it holds.
+type Holder = (Vec<u8>, Entry, Vec<usize>);
 
-/// The holders of the keys some rows take, each kept once however many rows it holds a key of.
+/// The holders of the keys some rows take, each kept once however many rows ask for a key it holds,
+/// so what is kept grows with the holders, the rows and the distinct keys, not with their pairs.
 struct Holders {
     /// Every holder, in sort order.
     all: Vec<Holder>,
-    /// Per asking row, the positions in `all` of the holders of its keys, in sort order.
-    by_row: Vec<Vec<usize>>,
+    /// Per asking row, the ids of the keys it takes.
+    keys_of: Vec<Vec<usize>>,
+    /// Per key id, the first row that asks for it.
+    first_row: Vec<usize>,
 }
 
 /// How a stored row goes away.
@@ -659,26 +663,25 @@ impl<'a> Apply<'a> {
             let found = self
                 .holders_of(&*tx, &asked, &named)
                 .map_err(|e| wrap(todo[first].n, e))?;
-            // A holder's generation is read once, whichever rows it holds a key of.
-            let mut newer: Vec<Option<bool>> = vec![None; found.all.len()];
-            for (&i, holders) in takers.iter().zip(&found.by_row) {
-                for &h in holders {
-                    let (sort, entry) = &found.all[h];
-                    let is_newer = match newer[h] {
-                        Some(known) => known,
-                        None => {
-                            let read = self
-                                .newer(&*tx, sort, Some(entry))
-                                .map_err(|e| wrap(todo[i].n, e))?;
-                            newer[h] = Some(read);
-                            read
-                        }
-                    };
-                    if is_newer {
-                        blocked[i] = true;
-                        break;
+            // A holder's generation is read once, and marks each key it holds that a newer holder
+            // holds; a row is blocked by any key it takes that is marked.
+            let mut newer = vec![false; found.first_row.len()];
+            for (sort, entry, keys) in &found.all {
+                if keys.iter().all(|&k| newer[k]) {
+                    continue;
+                }
+                let row = keys.iter().map(|&k| found.first_row[k]).min().unwrap_or(0);
+                if self
+                    .newer(&*tx, sort, Some(entry))
+                    .map_err(|e| wrap(todo[takers[row]].n, e))?
+                {
+                    for &k in keys {
+                        newer[k] = true;
                     }
                 }
+            }
+            for (&i, keys) in takers.iter().zip(&found.keys_of) {
+                blocked[i] = keys.iter().any(|&k| newer[k]);
             }
         }
         let mut kept = Vec::new();
@@ -807,14 +810,15 @@ impl<'a> Apply<'a> {
             .map(|id| Identity::from([("id".to_owned(), id)])))
     }
 
-    /// For each of `rows`, the live entries, other than the call's own (`sorts`), that hold a unique
-    /// natural key of the row, or the identity it was `held_by`.
+    /// The live entries, other than the call's own (`sorts`), that hold a unique natural key of
+    /// some of `rows`, or the identity one of them was `held_by`, each with the ids of the keys it
+    /// holds, and for each row the ids of the keys it takes.
     ///
     /// Found by one scan of the relation's entries however many rows ask, and the scan keeps the
-    /// holders alone, each once whichever rows it holds a key of, so the memory is the holders, not
-    /// the relation and not a copy per asking row. The rows' keys are indexed
-    /// first, so an entry is matched by lookups, not by a test against each row. A call that
-    /// scans again reads an entry the call has displaced or stored since as it stands now.
+    /// holders alone, each once with its key ids, so the memory is the holders, the rows and the
+    /// distinct keys, not the relation and not an entry for each pair of row and holder. The rows'
+    /// keys are indexed first, so an entry is matched by lookups, not by a test against each row. A
+    /// call that scans again reads an entry the call has displaced or stored since as it stands now.
     fn holders_of(
         &self,
         tx: &dyn KvRead,
@@ -822,50 +826,54 @@ impl<'a> Apply<'a> {
         sorts: &BTreeSet<&[u8]>,
     ) -> Result<Holders> {
         let unique = self.follow.unique;
-        // Per unique set, the rows by the values they give its columns. A row that gives the set no
-        // column does not hold the key of it.
-        let mut by_key: Vec<BTreeMap<KeyValues, Vec<usize>>> =
+        // Per unique set, the id of each key by the values it gives the columns; a row that gives
+        // the set no column does not hold the key of it. A key has one id however many rows take it.
+        let mut by_key: Vec<BTreeMap<KeyValues, usize>> =
             unique.iter().map(|_| BTreeMap::new()).collect();
-        let mut by_held: BTreeMap<&Identity, Vec<usize>> = BTreeMap::new();
+        let mut by_held: BTreeMap<&Identity, usize> = BTreeMap::new();
+        let mut found = Holders {
+            all: Vec::new(),
+            keys_of: rows.iter().map(|_| Vec::new()).collect(),
+            first_row: Vec::new(),
+        };
         for (i, (todo, held)) in rows.iter().enumerate() {
             if let Some(held) = held {
-                by_held.entry(*held).or_default().push(i);
+                let next = found.first_row.len();
+                let id = *by_held.entry(*held).or_insert(next);
+                if id == next {
+                    found.first_row.push(i);
+                }
+                found.keys_of[i].push(id);
             }
             for (set, index) in unique.iter().zip(&mut by_key) {
                 if set.iter().any(|col| todo.fresh.contains_key(*col)) {
                     let values = set.iter().map(|col| text(&todo.fresh, col)).collect();
-                    index.entry(values).or_default().push(i);
+                    let next = found.first_row.len();
+                    let id = *index.entry(values).or_insert(next);
+                    if id == next {
+                        found.first_row.push(i);
+                    }
+                    found.keys_of[i].push(id);
                 }
             }
         }
-        let mut found = Holders {
-            all: Vec::new(),
-            by_row: rows.iter().map(|_| Vec::new()).collect(),
-        };
-        if by_held.is_empty() && by_key.iter().all(BTreeMap::is_empty) {
+        if found.first_row.is_empty() {
             return Ok(found);
         }
         for_each_entry(tx, self.relation, &mut |sort, entry| {
             if sorts.contains(sort) {
                 return true;
             }
-            let mut hits: Vec<usize> = by_held
-                .get(&entry.identity)
-                .map_or_else(Vec::new, |rows| rows.clone());
+            let mut keys: Vec<usize> = by_held.get(&entry.identity).copied().into_iter().collect();
             for (set, index) in unique.iter().zip(&by_key) {
                 if !index.is_empty() {
                     let values: KeyValues =
                         set.iter().map(|col| text(&entry.identity, col)).collect();
-                    hits.extend(index.get(&values).into_iter().flatten());
+                    keys.extend(index.get(&values));
                 }
             }
-            hits.sort_unstable();
-            hits.dedup();
-            if !hits.is_empty() {
-                for i in hits {
-                    found.by_row[i].push(found.all.len());
-                }
-                found.all.push((sort.to_vec(), entry));
+            if !keys.is_empty() {
+                found.all.push((sort.to_vec(), entry, keys));
             }
             true
         })?;
@@ -893,12 +901,12 @@ impl<'a> Apply<'a> {
         if holders.is_empty() {
             return Ok(Displaced::None);
         }
-        for (sort, entry) in &holders {
+        for (sort, entry, _) in &holders {
             if self.newer(&*tx, sort, Some(entry))? {
                 return Ok(Displaced::Newer);
             }
         }
-        for (sort, entry) in &holders {
+        for (sort, entry, _) in &holders {
             if remove(tx, &entry.identity, Mode::Replace)? {
                 self.result.displaced += 1;
             }
