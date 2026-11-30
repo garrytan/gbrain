@@ -1148,6 +1148,7 @@ fn a_page_written_in_the_counts_millisecond_is_due_only_from_the_ms_cut_bound() 
                 source_id: "default".into(),
                 since: since.into(),
                 mention_version: 0,
+                exclude_private: None,
             })
             .unwrap()
     };

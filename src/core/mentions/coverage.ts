@@ -46,6 +46,16 @@ const toIso = (v: unknown): string | null => {
   return Number.isFinite(ms) ? new Date(ms).toISOString() : null;
 };
 
+/** `2026-08-10T12:00:00.000123Z`: a stored time with its microseconds, as the status read returns counted_at. */
+const MICRO_ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/;
+
+/**
+ * The "written since the count" bound: counted_at at the microsecond it was stored. A bound cut to the
+ * millisecond (a Date) moves before the count, so a page written earlier in that millisecond, already
+ * in the saved count, is counted again.
+ */
+const countedSince = (v: unknown): string | null => (typeof v === 'string' && MICRO_ISO.test(v) ? v : toIso(v));
+
 /** Coverage over `sourceIds` (the caller's permitted sources); `excludePrivate` for a caller that may not read private pages. */
 export async function readMentionCoverage(engine: Pick<BrainEngine, 'executeRaw' | 'getConfig' | 'countPagesDueForMentions' | 'readMentionIndexStatus' | 'countLivePagesInSource' | 'countMentionDueSince' | 'recountMentionIndexStatus'>, sourceIds: string[],
   opts: { excludePrivate?: boolean } = {}): Promise<MentionCoverage> {
@@ -88,8 +98,8 @@ export async function readMentionCoverage(engine: Pick<BrainEngine, 'executeRaw'
     }
     // Pages written at or after the last count that are not scanned at their current content (the index on updated_at keeps it small).
     const since = hide
-      ? await engine.countMentionDueSince(sourceId, toIso(row.counted_at) ?? '-infinity', MENTION_EXTRACTOR_VERSION, { excludePrivate: true })
-      : await engine.countMentionDueSince(sourceId, toIso(row.counted_at) ?? '-infinity', MENTION_EXTRACTOR_VERSION);
+      ? await engine.countMentionDueSince(sourceId, countedSince(row.counted_at) ?? '-infinity', MENTION_EXTRACTOR_VERSION, { excludePrivate: true })
+      : await engine.countMentionDueSince(sourceId, countedSince(row.counted_at) ?? '-infinity', MENTION_EXTRACTOR_VERSION);
     pending += Number(row.pending ?? 0) + since;
   }
   const state: CoverageState = !policy.enabled ? 'disabled' : failed ? 'failed' : pending > 0 || unsettled ? 'pending' : 'complete';
