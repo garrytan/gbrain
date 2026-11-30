@@ -638,7 +638,9 @@ src/core/ops/slug-params.ts	als_store	1	W2: engine scope (decision E) replaces a
 src/core/page-state/transactions.ts	als_store	1	the nested-transaction gate finds which nested transaction a statement sent through an enclosing handle comes from; the gate state itself passes down the handle chain; per-transaction async context, not a setting
 src/core/page-state/transactions.ts	fs_import	1	the transaction handle's file() reads its SQL file itself so the nested-transaction gate can hold the send; the caller names the file, not world state
 src/core/people/access.ts	process_env	1	W6: the enforced-member refusal reads GBRAIN_ENFORCED_MEMBER (as cli/enforced-member.ts does); it moves out with the settings plane
+src/core/policy/served.ts	fs_import	1	stays: served.json and prefilter.tsv are the files the engine-free policy hooks read, beside the brain home (GST-4183 3c-B)
 src/core/repair/slug-spelling.ts	fs_import	1	W7: filesystem boundary moves to the local app
+src/core/setup/policy-hook.ts	fs_import	1	W7: harness hook files and the prefilter script are the setup lane's filesystem boundary (moves to the local app with setup/)
 src/core/skills/check.ts	fs_import	1	W7: filesystem boundary moves to the local app (skill folders and drafts are files)
 src/core/skills/drafts.ts	fs_import	1	W7: filesystem boundary moves to the local app (skill folders and drafts are files)
 src/core/skills/versions.ts	fs_import	1	W7: filesystem boundary moves to the local app (the skill undo history is files under GBRAIN_HOME)

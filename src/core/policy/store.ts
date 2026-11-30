@@ -91,7 +91,7 @@ export async function readApproval(engine: BrainEngine, scope: PolicyScope): Pro
 }
 
 export async function resolvePolicy(engine: BrainEngine, scope: PolicyScope): Promise<ServedPolicy> {
-  const [page, raw] = await Promise.all([readPolicyPage(engine, scope), engine.getConfig(`${POLICY_APPROVAL_PREFIX}${scope}`)]);
+  const [page, raw] = await Promise.all([readPolicyPage(engine, scope), Promise.resolve().then(() => engine.getConfig(`${POLICY_APPROVAL_PREFIX}${scope}`))]);
   const approval = raw ? verifiedApproval(raw, scope) : null;
   const base = { scope, approval, page_revision: page?.revision ?? null, ...(raw && !approval ? { reapproval: true as const } : {}) };
   if (!page && !approval) return { ...base, state: 'none', authoritative: false, rules: [], served_revision: null };

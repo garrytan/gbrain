@@ -94,9 +94,6 @@ export async function runJobsSubmit({ args, engine, queue }: JobsCommandContext)
     return;
   }
 
-  const { APPROVED_PURGE_JOB } = await import('../../core/minions/handlers/purge.ts');
-  if (name === 'purge' || name === APPROVED_PURGE_JOB) ({ name, data } = await (await import('../../core/persistence/purge-deleted.ts')).guardPurgeJob(engine, data));
-
   // A4 + T8: queued paid work needs the user's authorization; it is stored on the row and the worker enforces its cap.
   let spendAuthorization: SpendAuthorization | undefined;
   // An explicit embedding backfill submitted from the CLI is paid work (the worker-side handlers keep running unattended).
@@ -167,7 +164,7 @@ export async function runJobsSubmit({ args, engine, queue }: JobsCommandContext)
     }
   }
 
-  const job = await queue.add(name, data, {
+  const enqueue = (jobName: string, jobData: Record<string, unknown>) => queue.add(jobName, jobData, {
     priority,
     delay: delay > 0 ? delay : undefined,
     max_attempts: maxAttempts,
@@ -181,6 +178,11 @@ export async function runJobsSubmit({ args, engine, queue }: JobsCommandContext)
     idempotency_key: idempotencyKey,
     queue: queueName,
   }, { ...trusted, ...(spendAuthorization ? { spendAuthorization } : {}) });
+  // GST-4183: a purge's policy guard runs last, so a refusal above never spends the owner's approval.
+  const { APPROVED_PURGE_JOB } = await import('../../core/minions/handlers/purge.ts');
+  const job = name === 'purge' || name === APPROVED_PURGE_JOB
+    ? await (await import('../../core/persistence/purge-deleted.ts')).enqueueGuardedPurge(engine, data, (n, d) => { name = n; data = d; return enqueue(n, d); })
+    : await enqueue(name, data);
   if (spendAuthorization) {
     for (const line of spendSubmitSummary(spendAuthorization, [job], spendAuthorization.argv ?? []).lines) process.stderr.write(`${line}\n`);
   }

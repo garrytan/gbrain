@@ -4651,6 +4651,11 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "description": "The action_id this entry corrects.",
         "fullSurfaceOnly": true
       },
+      "tool_use_id": {
+        "type": "string",
+        "description": "The harness tool call this records; a done record replaces what gbrain's policy hook recorded for that call and counts at least the amount the hook held.",
+        "fullSurfaceOnly": true
+      },
       "action_id": {
         "type": "string",
         "description": "An action you logged or reserved, to move on."
