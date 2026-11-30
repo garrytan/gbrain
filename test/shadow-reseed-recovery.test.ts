@@ -62,6 +62,8 @@ interface Rig {
   between: ((step: ReseedStep) => void | Promise<void>) | null;
   /** The rename that finalizes the progress file; null is the real one. */
   rename: ((from: string, to: string) => void) | null;
+  /** Runs inside the restart step, after the run read state.json and before the start writes it. */
+  duringStart: (() => Promise<void>) | null;
   run(args: string[]): Promise<number>;
   hash(): Promise<string>;
 }
@@ -81,7 +83,7 @@ async function inRig(fn: (r: Rig) => Promise<void>, o: { on?: boolean } = {}): P
       queue_bound: 64, plan_hash: 'old', brain: 'b', primary_engine: 'pglite',
     });
     const r: Rig = {
-      dir, home, out: [], err: [], events: [], crashAfter: null, held: false, unreadableFrom: null, seedFails: null, startFails: false, seedThrows: null, brainOpen: null, free: 10_000_000 * 4096, now: new Date('2026-11-29T10:20:30.000Z'), between: null, rename: null,
+      dir, home, out: [], err: [], events: [], crashAfter: null, held: false, unreadableFrom: null, seedFails: null, startFails: false, seedThrows: null, brainOpen: null, free: 10_000_000 * 4096, now: new Date('2026-11-29T10:20:30.000Z'), between: null, rename: null, duringStart: null,
       async run(args) {
         const brain = { key: shadowBrainKey({ engine: 'pglite', database_path: join(home, 'brain.pglite') })!, dir, engine: 'pglite' };
         let holds = 0;
@@ -110,6 +112,7 @@ async function inRig(fn: (r: Rig) => Promise<void>, o: { on?: boolean } = {}): P
           },
           start: async s => {
             r.events.push('start');
+            await r.duringStart?.();
             if (r.startFails) return 1;
             writeShadowState(dir, { ...readShadowState(dir)!, enabled: true, sample_rate: s.sample_rate, write_sample_rate: s.write_sample_rate, queue_bound: s.queue_bound, writer_evidence_seed: readSeedRecord(dir)?.seed_id ?? null });
             return 0;
@@ -880,5 +883,65 @@ describe('reseed retries and failures after the first change (second-model revie
       flushFile.mockRestore();
       flushDirectory.mockRestore();
     }
+  });
+});
+
+describe('reseed and a plain `start` never run at the same time', () => {
+  /** A real `gbrain engine shadow start --yes` on the rig's brain, with sample rate 0.9 and the addon check as the caller's `loadAddon`. */
+  async function plainStart(r: Rig, loadAddon: NonNullable<EngineShadowDeps['loadAddon']> = async () => ({ ok: true as const, addon: {} as never })): Promise<{ code: number; err: string }> {
+    const config = { engine: 'pglite' as const, database_path: join(r.home, 'brain.pglite') };
+    const err: string[] = [];
+    const out: string[] = [];
+    const deps: EngineShadowDeps = {
+      config: () => config, loadAddon, openPrimary: async () => { throw Object.assign(new Error('no brain'), { code: 'open_failed' }); },
+      out: l => out.push(l), err: l => err.push(l), now: () => r.now,
+    };
+    expect(await runEngineShadow(['start', '--plan', '--sample-rate', '0.9'], deps)).toBe(0);
+    const hash = /plan_hash: ([0-9a-f]+)/.exec(out.join('\n'))![1]!;
+    const code = await runEngineShadow(['start', '--yes', '--expect', hash, '--sample-rate', '0.9'], deps);
+    return { code, err: err.join('\n') };
+  }
+
+  test('a start with other settings that lands while the reseed restarts shadow mode is refused, and the settings are the reseed\'s', async () => {
+    await inRig(async r => {
+      const hash = await r.hash();
+      let other: { code: number; err: string } | null = null;
+      r.duringStart = async () => { other = await plainStart(r); };
+      r.out.length = 0; r.err.length = 0;
+      expect(await r.run(['--yes', '--expect', hash]), r.err.join('\n')).toBe(0);
+      expect(other).not.toBeNull();
+      expect(other!.code).toBe(1);
+      expect(other!.err).toContain('drills/drill.lock');
+      expect(other!.err).toContain('Nothing was written');
+      const state = readShadowState(r.dir)!;
+      expect([state.enabled, state.sample_rate, state.write_sample_rate, state.queue_bound]).toEqual([true, 0.3, 0.02, 64]);
+      expect(existsSync(join(r.dir, 'reseed.json'))).toBe(false);
+      // Once the reseed has let go of the lock, the same start goes through.
+      expect((await plainStart(r)).code).toBe(0);
+      expect(readShadowState(r.dir)?.sample_rate).toBe(0.9);
+    }, { on: true });
+  });
+
+  test('a reseed that arrives while a start is publishing its settings is refused with store_held, and the start\'s settings stay', async () => {
+    await inRig(async r => {
+      const hash = await r.hash();
+      let reached!: () => void;
+      let proceed!: () => void;
+      const inside = new Promise<void>(resolve => { reached = resolve; });
+      const gate = new Promise<void>(resolve => { proceed = resolve; });
+      const start = plainStart(r, async () => { reached(); await gate; return { ok: true as const, addon: {} as never }; });
+      await inside;
+      r.out.length = 0; r.err.length = 0;
+      expect(await r.run(['--yes', '--expect', hash])).toBe(1);
+      expect(r.err.join('\n')).toContain('store_held');
+      expect(r.err.join('\n')).toContain('start');
+      expect(r.events).not.toContain('seed');
+      expect(existsSync(join(r.dir, 'reseed.json'))).toBe(false);
+      expect(retired(r)).toEqual([]);
+      proceed();
+      expect((await start).code).toBe(0);
+      expect(readShadowState(r.dir)?.sample_rate).toBe(0.9);
+      expect(readSeedRecord(r.dir)?.seed_id).toBe('old-seed');
+    });
   });
 });

@@ -298,7 +298,8 @@ function probeRefusal(r: Run, probe: StoreProbe, heldIsOk: boolean): number | nu
 
 /**
  * Shadow mode is on and has to be stopped before the store moves or a seed runs: state.json says so. That includes a shadow mode
- * a plain `start` turned on after an earlier run of this reseed began (start takes no reseed lock), or the seed refuses for good.
+ * a plain `start` turned on after an earlier run of this reseed stopped (a plain start waits for the lock while a run holds it),
+ * or the seed refuses for good.
  */
 const stopNeeded = (r: Run): boolean => r.facts.phase !== 'seeded' && readShadowState(r.brain.dir)?.enabled === true;
 
@@ -508,7 +509,8 @@ function finalizeJournal(r: Run, aside: string): string | null {
 /**
  * Shadow mode is already on when the restart is reached. It counts as this reseed's own start only when it is what this run
  * would have started: the recorded rates and queue bound, and the new seed as the writer-evidence seed (an earlier run of this
- * reseed that died before it finalized). Plain `start` takes no reseed lock, so another start can land during the seed.
+ * reseed that died before it finalized). A plain `start` takes the same lock as this run, so one that landed is from before the run
+ * took the lock or from between two runs; this check reads state.json under the lock, where no start can change it.
  */
 function isOwnStart(state: NonNullable<ReturnType<typeof readShadowState>>, settings: ReseedSettings, record: ReturnType<typeof readSeedRecord>): boolean {
   return record !== null && state.sample_rate === settings.sample_rate && writeSampleRate(state) === settings.write_sample_rate
@@ -554,7 +556,7 @@ async function restartAndFinish(r: Run, record: ReturnType<typeof readSeedRecord
 }
 
 const lockHeldError = (): OperationError => refusal('store_held',
-  'The reseed is refused: another reseed, seed, drill or delete holds the shadow directory (drills/drill.lock). Nothing was changed.',
+  'The reseed is refused: another start, reseed, seed, drill or delete holds the shadow directory (drills/drill.lock). Nothing was changed.',
   'Wait for it to end, then run the same command again. If none is running, remove drills/drill.lock (one that cannot be read) or drills/drill.lock.takeover (left by a crash).',
   planFix('Prints the current plan; writes nothing.'), true);
 

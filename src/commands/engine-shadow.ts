@@ -303,7 +303,7 @@ export async function runEngineShadow(args: string[], deps: EngineShadowDeps = {
     if (sub === 'bench') return await bench(rest, deps, out, err, now);
     if (sub === 'reseed') return await reseedCommand(rest, deps, out, err, now);
     const brain = await resolveBrain(deps);
-    if (sub === 'start') return await start(brain, parseStart(rest), deps, out, err, now);
+    if (sub === 'start') return await startWithDrillLock(brain, parseStart(rest), deps, out, err, now);
     if (sub === 'status') return await status(brain, flags(rest, ['--json'], 'status').has('--json'), out, now);
     if (sub === 'stop') return await stopWithDrillLock(brain, flags(rest, ['--delete'], 'stop').has('--delete'), deps, out, err, now);
     if (sub === 'report') return report(brain, flags(rest, ['--json'], 'report').has('--json'), out, now);
@@ -367,6 +367,25 @@ async function readStorage(brain: ResolvedBrain, deps: EngineShadowDeps, now: ()
   } finally {
     await primary.disconnect().catch(() => undefined);
   }
+}
+
+/**
+ * `start --yes` under the shadow directory's exclusive lock (the drill lock), so it never publishes settings between a reseed's
+ * look at state.json and its own write, and never starts while a seed, drill or delete runs. A reseed holds the lock for its whole
+ * run, so exactly one of a start and a reseed goes on and the other refuses with nothing written. `--plan` writes nothing and
+ * takes no lock.
+ */
+async function startWithDrillLock(
+  brain: ResolvedBrain, o: StartOpts, deps: EngineShadowDeps,
+  out: (l: string) => void, err: (l: string) => void, now: () => Date,
+): Promise<number> {
+  if (o.plan || !o.yes) return await start(brain, o, deps, out, err, now);
+  const done = takeDrillLockForSeed(brain.dir);
+  if (!done) {
+    err('engine shadow: shadow_directory_busy: another start, reseed, seed, drill or delete holds the shadow directory (drills/drill.lock). Nothing was written. Wait for it to end, then run the same command again.');
+    return 1;
+  }
+  try { return await start(brain, o, deps, out, err, now); } finally { done(); }
 }
 
 async function start(

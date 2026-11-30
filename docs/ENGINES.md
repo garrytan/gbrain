@@ -1981,6 +1981,7 @@ config table or the brain repo, and all other shadow state lives in
 gbrain engine shadow seed [--json] [--budget-minutes <n|none>] [--batch-rows <n>] [--restart]   # copy the brain into the Rust store once (shadow mode off)
 gbrain engine shadow start --plan                  # preview the plan and its plan_hash, writes nothing to the shadow directory or the brain's tables (also reports whether the brain can swap)
 gbrain engine shadow start --yes --expect <hash>   # turn it on (loads the Rust addon first; refuses without it)
+                                                   # (takes the shadow directory's lock: while a reseed, seed, drill or delete holds it, it refuses with shadow_directory_busy and writes nothing)
 gbrain engine shadow reconcile [--full] [--json]   # compare the whole brain with the Rust store and repair differences
 gbrain engine shadow status [--json]
 gbrain engine shadow report [--json]               # prints the report; writes reports/provisional.{json,md} only once the shadow directory exists
@@ -2420,7 +2421,10 @@ steps (`stop --delete`, `seed`, `start --plan`, `start --yes --expect`), and it 
 - **One reseed at a time.** After the hash is confirmed, the command takes the shadow directory's exclusive lock (`drills/drill.lock`, the
   lock `stop --delete` and the restore drill take; every `seed` run takes it too, so `seed`, `seed --restart` and `seed --reseed` cannot run
   beside a reseed). It reads the plan again under the lock: a plan that changed since is `plan_changed`, and a lock held by another
-  reseed, seed, drill or delete is `store_held` (nothing is written). Before the lock the command only checks that the brain opens: it does not open the old store, which can upgrade an
+  reseed, seed, drill, delete or `start --yes` is `store_held` (nothing is written). `start --yes` takes the same lock, so a plain start
+  and a reseed never run at the same time: a start that arrives while a reseed runs refuses with `shadow_directory_busy` (exit 1, nothing
+  written, run it again after the reseed), and a reseed that arrives while a start runs is `store_held`; the settings the reseed checks in
+  state.json and the settings it writes at the end are read and written under the lock, with no start in between. Before the lock the command only checks that the brain opens: it does not open the old store, which can upgrade an
   older store's format in place, so a run refused for the lock never touches the store. The Rust store is opened and held (its own lock) while the old
   `store/` and `seed.json` move, so nothing can open the store between the check and the move; a store it cannot open is never moved
   (`store_unreadable`). A lock left by a dead process is taken over. A shadow mode started by hand while a reseed is stopped is
