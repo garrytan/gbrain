@@ -439,7 +439,7 @@ test/shadow-replay.test.ts	replay child (in-memory arms)	4	readFileSync
 test/shadow-replay.test.ts	review fixes (ship final review of the queued head)	4	readFileSync
 test/shadow-replay.test.ts	review fixes (ship pass 2)	3	readFileSync
 test/shadow-replay.test.ts	the per-brain hash key (review of 3e7a623341)	3	readFileSync
-test/shadow-write-order-switch.test.ts	the Postgres sampling switch is for tests only	1	readFileSync
+test/shadow-write-order-switch.test.ts	the Postgres sampling and transaction capture switches are for tests only	2	readFileSync
 test/shared-skills-adoption-keeps-files.test.ts	re-adoption after a reviewed SKILL.md edit (${name})	12	readFileSync
 test/shared-skills-case-collisions.test.ts	two skills cannot publish paths that collide by letter case (${name})	7	readFileSync
 test/shared-skills-catalog.test.ts	(file-level)	22	readFileSync

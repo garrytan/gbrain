@@ -1006,3 +1006,90 @@ fn page_reference_date_is_the_effective_date_else_the_update_time_of_a_live_page
         None
     );
 }
+
+#[test]
+fn link_comparison_rows_name_pages_and_keep_only_the_set() {
+    let b = Brain::new("lt-compare");
+    let alice = b.page("alice");
+    let acme = b.page("acme");
+    b.page("bob");
+    b.link("alice", "acme", "works_at");
+    let input: ApplyTemporalInput = de(json!({
+        "pageId": alice, "sourceId": "default", "tenseRows": [],
+        "transitions": [{"from_slug": "alice", "to_slug": "acme", "link_type": "works_at", "kind": "end",
+                         "occurred_on": "2024-01-01", "date_precision": "day", "producer": "timeline", "line_hash": "x"}],
+        "explicitTargets": [], "producers": ["timeline", "explicit", "frontmatter", "dream", "inline"], "linkTypes": types(),
+    }));
+    b.store.apply_link_temporal_rows(&input).unwrap();
+    // A statement with no origin is in only when both of its ends are.
+    b.manual(
+        "bob",
+        "acme",
+        json!([{"kind": "start", "occurred_on": "2020-01-01"}]),
+    );
+    b.write_state(
+        json!([state(
+            alice,
+            acme,
+            "all",
+            "{[2021-01-01,2024-01-01)}",
+            "ended",
+            json!("2024-01-01")
+        )]),
+        json!([]),
+    );
+    let wanted: gbrain_store::wanted_links::WantedLinkRowsReplacement = de(json!({
+        "rows": [{"producer": "body", "ref_kind": "slug", "target_source_id": "default", "target_ref": "ghost",
+                  "link_type": "", "context": "see ghost"}],
+        "producers": ["body"],
+    }));
+    b.store
+        .replace_wanted_link_rows(alice, "default", &wanted)
+        .unwrap();
+    let read = |slugs: &[&str]| -> Value {
+        let refs: Vec<gbrain_store::extraction::ComparisonRef> = slugs
+            .iter()
+            .map(|s| gbrain_store::extraction::ComparisonRef {
+                slug: s.to_string(),
+                source_id: "default".into(),
+            })
+            .collect();
+        b.store.read_link_comparison_rows(&refs).unwrap()
+    };
+    let rows = read(&["alice", "acme"]);
+    assert_eq!(
+        rows["wanted"],
+        json!([{"origin_source_id": "default", "origin_slug": "alice", "source_id": "default", "producer": "body",
+                "ref_kind": "slug", "target_source_id": "default", "target_ref": "ghost", "link_type": "",
+                "context": "see ghost", "checked": "timed"}])
+    );
+    assert_eq!(
+        rows["relationships"],
+        json!([{"from_source_id": "default", "from_slug": "alice", "to_source_id": "default", "to_slug": "acme",
+                "link_type": "works_at", "scope": "all", "source_id": "default", "semantics": "state",
+                "valid_ranges": "{[2021-01-01,2024-01-01)}", "status_now": "ended", "first_start": "2021-01-01",
+                "last_start": "2021-01-01", "last_end": "2024-01-01", "undated_present": "1", "undated_past": "0",
+                "disputed": "false", "retired": "false", "evidence_hash": "h1"}])
+    );
+    let t = rows["transitions"].as_array().unwrap();
+    assert_eq!(t.len(), 1);
+    assert_eq!(
+        t[0],
+        json!({"source_id": "default", "from_source_id": "default", "from_slug": "alice", "to_source_id": "default",
+               "to_slug": "acme", "origin_source_id": "default", "origin_slug": "alice", "link_type": "works_at",
+               "kind": "end", "occurred_on": "2024-01-01", "date_precision": "day", "producer": "timeline",
+               "line_hash": "x", "link_source": null})
+    );
+    // Only acme: no origin it owns, and no row with both ends in the set.
+    assert_eq!(
+        read(&["acme"]),
+        json!({"wanted": [], "relationships": [], "transitions": []})
+    );
+    // bob and acme: the statement with no origin, and nothing alice owns.
+    let rows = read(&["bob", "acme", "nobody"]);
+    let t = rows["transitions"].as_array().unwrap();
+    assert_eq!(t.len(), 1);
+    assert_eq!(t[0]["producer"], "manual");
+    assert_eq!(t[0]["origin_slug"], Value::Null);
+    assert!(rows["wanted"].as_array().unwrap().is_empty());
+}

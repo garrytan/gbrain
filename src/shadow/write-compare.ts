@@ -38,18 +38,32 @@ export const ID_TARGET_WRITES: ReadonlySet<string> = new Set(['stripStaleFrontma
 /** Most pages and links one sampled write copies; a bigger write is `uncomparable` (preimage_too_large). */
 export const MAX_PRE_PAGES = 40;
 export const MAX_PRE_LINKS = 200;
+/** Most rows of each derived-link side relation (wanted_links, link_relationships, link_transitions) one paired page save copies or reads back; more is `preimage_too_large` / `readback_too_large`. */
+export const MAX_PRE_SIDE_ROWS = 200;
 
 export type WriteOutcome = 'comparable' | 'unexplained_difference' | 'uncomparable' | 'capability_missing';
 export interface PageRef { source: string; slug: string }
 /** Text-valued rows of the primary as the seed reads them (seed.ts `relationRead`). */
-export interface PreImage { sources: Array<Record<string, string | null>>; pages: Array<Record<string, string | null>>; links: Array<Record<string, string | null>> }
+export interface PreImage {
+  sources: Array<Record<string, string | null>>; pages: Array<Record<string, string | null>>; links: Array<Record<string, string | null>>;
+  /** The derived-link side rows of a page save paired with its own derived-link rewrite (write-capture.ts, derived-links-capture.ts); absent for any other sample. */
+  wanted_links?: Array<Record<string, string | null>>; link_relationships?: Array<Record<string, string | null>>; link_transitions?: Array<Record<string, string | null>>;
+}
+/** The side relations a paired sample copies, in import order (a transition and a relationship name pages; a wanted row names its origin). */
+export const SIDE_RELATIONS = ['wanted_links', 'link_relationships', 'link_transitions'] as const;
+/** The derived-link side rows both engines read back for a paired sample, ids replaced by page names (rust/docs/store/extraction.md `readLinkComparisonRows`). */
+export interface SideRows { wanted: unknown[]; relationships: unknown[]; transitions: unknown[] }
+/** One engine's read of SideRows for the pages `refs` name. */
+export type SidesRead = (refs: PageRef[]) => Promise<SideRows>;
+/** The calls a sample's transaction made after its page save that the replay runs too, in order (WriteEvent.then): a compared-column stamp, and the page's own derived-link rewrite. */
+export const THEN_OPS: ReadonlySet<string> = new Set(['updatePageContextualRetrievalState', 'replaceDerivedLinks']);
 /** What the serving process sends for one sampled write: a full sample (`pre`, `post`), or just its outcome (`outcome`, `reason`/`family`). */
 /**
  * The format of a full write sample (`WriteEvent.v`). A sample from a serving process that wrote another format (an older build's read-back lacks fields the child
  * now reads back, so an identical write would read as a difference) is `uncomparable` / `sample_format`, never compared. Bump it with any change to what a sample carries or how its read-back is made.
  */
-export const WRITE_SAMPLE_FORMAT = 1;
-export interface WriteEvent { t: 'write'; op: string; /** The sample format (WRITE_SAMPLE_FORMAT) of a full sample. */ v?: number; /** The adapter version (adapter-identity.ts `shadowAdapterVersion()`; a number from a build of the last hand-numbered adapter) of the build that made a full sample. The child compares only samples of its own build's version: a serving process that outlived an upgrade sends its old build's, and a line with none is an older producer's; both are `uncomparable` / `producer_version`. */ producer_adapter_version?: number | string; /** How many rows the primary write changed (writeReturn): the replay must return the same, and 0 is never comparable. */ affected?: number; /** What a soft delete returned to its caller (writeReturn): the replay must return the same. */ returned?: unknown; /** The pages an id-named write (ID_TARGET_WRITES) touches, as the serving process looked them up. */ targets?: PageRef[]; outcome?: WriteOutcome; reason?: string; family?: string; /** Earlier samples the pipe refused (counted uncomparable, `send_shed`). */ dropped?: number; args?: unknown[]; pre?: PreImage; post?: unknown; moved?: boolean; /** Calls the transaction made on the page after the write that change a compared column, replayed in order (`updatePageContextualRetrievalState`). */ then?: unknown[][] }
+export const WRITE_SAMPLE_FORMAT = 2;
+export interface WriteEvent { t: 'write'; op: string; /** The sample format (WRITE_SAMPLE_FORMAT) of a full sample. */ v?: number; /** The adapter version (adapter-identity.ts `shadowAdapterVersion()`; a number from a build of the last hand-numbered adapter) of the build that made a full sample. The child compares only samples of its own build's version: a serving process that outlived an upgrade sends its old build's, and a line with none is an older producer's; both are `uncomparable` / `producer_version`. */ producer_adapter_version?: number | string; /** How many rows the primary write changed (writeReturn): the replay must return the same, and 0 is never comparable. */ affected?: number; /** What a soft delete returned to its caller (writeReturn): the replay must return the same. */ returned?: unknown; /** The pages an id-named write (ID_TARGET_WRITES) touches, as the serving process looked them up. */ targets?: PageRef[]; outcome?: WriteOutcome; reason?: string; family?: string; /** Earlier samples the pipe refused (counted uncomparable, `send_shed`). */ dropped?: number; args?: unknown[]; pre?: PreImage; post?: unknown; moved?: boolean; /** Calls the transaction made on the page after the write that the replay runs too, in order (THEN_OPS): a stamp of a compared column, and the page's own derived-link rewrite. */ then?: Array<{ op: string; args: unknown[] }> }
 
 const ref = (slug: unknown, source: unknown): PageRef | null =>
   (typeof slug === 'string' && slug ? { source: typeof source === 'string' && source ? source : 'default', slug: slug.toLowerCase() } : null);
@@ -137,16 +151,20 @@ const sameRow = (a: Row, b: Row): boolean => Object.keys(a).length === Object.ke
  * It exempts the write's own rows, so write-capture.ts adds a second guard there: the serving process's own write counter (pages and links only) also marks a sample moved, except for an in-transaction putPage whose page
  * was pinned just before the commit (the revision and every compared field), where the fence and the pin decide.
  * Open gap: another process editing the very rows the write changes is not seen here; it can show as a difference, never as a match.
+ * `derived`: the origin of a page save's own derived-link rewrite replayed with it (write-capture.ts): every link it owns (from it, or authored by it) is the
+ * rewrite's own. Named cut: the fence does not re-read the side rows (wanted_links, link_relationships, link_transitions); the read-back compares them.
  */
-export function movedOutsideFootprint(op: string, args: any[], pre: PreImage, now: PreImage, targets: PageRef[] = pageRefs(op, args)): boolean {
+export function movedOutsideFootprint(op: string, args: any[], pre: PreImage, now: PreImage, targets: PageRef[] = pageRefs(op, args), derived?: PageRef): boolean {
   const fp = footprint(op, args, targets);
   const key = (r: PageRef): string => `${r.source}\0${r.slug}`;
   const ids = new Map<string, string | null>([...pre.pages, ...now.pages].map((p) => [`${p.source_id}\0${p.slug}`, p.id ?? null]));
   const ownPages = new Set(fp.pages.map((r) => ids.get(key(r))));
+  const rewritten = derived ? ids.get(key(derived)) ?? undefined : undefined;
   const own = fp.links.map((l) => ({ from: ids.get(key(l.from)), to: l.to === null ? ANY_PAGE : ids.get(key(l.to)), type: l.type, source: l.source, origin: l.origin === undefined ? undefined : l.origin ? ids.get(key(l.origin)) ?? null : null, keep: new Set((l.keep ?? []).map((k) => `${ids.get(key(k.from))}\0${ids.get(key(k.to))}`)) }));
   const kept = (w: (typeof own)[number], l: Row): boolean => (l.link_kind ?? '') === 'typed_ner' && w.keep.has(`${l.from_page_id}\0${l.to_page_id}`);
   const ownLink = (l: Row): boolean => own.some((w) => w.from === l.from_page_id && (w.to === ANY_PAGE || w.to === l.to_page_id) && (w.type === undefined || w.type === l.link_type) && (w.source === undefined || w.source === l.link_source) && (w.origin === undefined || w.origin === (l.origin_page_id ?? null)) && !kept(w, l))
-    || (op === 'deletePage' && (ownPages.has(l.from_page_id) || ownPages.has(l.to_page_id)));
+    || (op === 'deletePage' && (ownPages.has(l.from_page_id) || ownPages.has(l.to_page_id)))
+    || (rewritten !== undefined && (l.from_page_id === rewritten || l.origin_page_id === rewritten));
   const after = (rows: Row[]): Map<string | null, Row> => new Map(rows.map((r) => [r.id ?? null, r]));
   const pagesNow = after(now.pages); const linksNow = after(now.links);
   const preLinks = new Set(pre.links.map((l) => l.id));
@@ -176,7 +194,8 @@ export const SEAL_STATE_WRITES: ReadonlySet<string> = new Set(['refreshPageBody'
  * The typed read-back both engines answer: the written pages (with STATE_COLUMNS when `columns` reads them, and `chunker_version` for SEAL_STATE_WRITES), and the links among the pages in `set`.
  * `links`: a bounded read of those links in one statement (the primary's); without it each page's links are read with getLinks (the scratch store, which holds only the copied pages).
  */
-export async function readBack(engine: Record<string, any>, targets: PageRef[], set: PageRef[], columns?: StateColumnsRead, opts: { op?: string; links?: LinksAmongRead } = {}): Promise<{ pages: unknown[]; links: unknown[] }> {
+export async function readBack(engine: Record<string, any>, targets: PageRef[], set: PageRef[], columns?: StateColumnsRead, opts: { op?: string; links?: LinksAmongRead; sides?: SidesRead } = {}): Promise<{ pages: unknown[]; links: unknown[]; sides?: SideRows }> {
+  if (opts.sides) { const { sides, ...rest } = opts; return { ...await readBack(engine, targets, set, columns, rest), sides: await sides(set) }; }
   let pages = await Promise.all(targets.map((r) => engine.getPage(r.slug, { sourceId: r.source, includeDeleted: true })));
   if (opts.op !== undefined && SEAL_STATE_WRITES.has(opts.op)) {
     pages = await Promise.all(pages.map(async (p: any) => (p ? { ...p, chunker_version: (await engine.getPageSealState(Number(p.id)))?.chunker_version ?? null } : p)));
@@ -273,7 +292,8 @@ const GENERATED = new Set(['id', 'knowledge_revision', 'created_at', 'updated_at
 export function readBackText(encoded: any): string {
   const page = (p: any): unknown => (p ? Object.fromEntries(Object.entries(p).filter(([k]) => !GENERATED.has(k)).map(([k, v]) => [k, k === 'deleted_at' ? v !== null : v]).sort(([a], [b]) => (a as string) < (b as string) ? -1 : 1)) : null);
   const link = (l: any): string => JSON.stringify(Object.entries(l).sort(([a], [b]) => (a < b ? -1 : 1)));
-  return JSON.stringify({ pages: (encoded.pages as unknown[]).map(page), links: (encoded.links as unknown[]).map(link).sort() });
+  const sides = encoded.sides ? { sides: Object.fromEntries(['wanted', 'relationships', 'transitions'].map((k) => [k, ((encoded.sides[k] ?? []) as unknown[]).map(link).sort()])) } : {};
+  return JSON.stringify({ pages: (encoded.pages as unknown[]).map(page), links: (encoded.links as unknown[]).map(link).sort(), ...sides });
 }
 
 /** A single `LOCK TABLE <names> IN <mode> MODE [NOWAIT]` statement: no `;` inside, so no second statement can ride behind it. (The write parser reads `SHARE UPDATE EXCLUSIVE` as an UPDATE, so a lock is never left to it.) Each part has one way to match (a mode word is whole letters between whitespace runs; the optional `;` owns the whitespace before it), so a long whitespace run costs linear time, never a stall of the serving process. */

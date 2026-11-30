@@ -32,11 +32,12 @@ nothing.
 | `brain.listStaleFrontmatterKeyPages({ sourceId, afterId, limit })` | `{ id, slug, keys }[]` by id, `keys` sorted | `listStaleFrontmatterKeyPages` |
 | `brain.stripStaleFrontmatterKeys({ sourceId, ids })` | the number of pages changed. Removes the reserved keys, gives the page a new knowledge revision and clears its text projection revision; `updated_at` and chunks stay | `stripStaleFrontmatterKeys` |
 | `brain.readPageComparisonColumns(refs)` | `{ source_id, slug, links_extracted_at, links_attendance_blocked_revision, embedding_signature }` for each `{ slug, source_id }` ref that names a page (deleted pages included; a ref with no page has no row). `links_extracted_at` is microseconds since the epoch as text; an unset column is null. Read only. Not a BrainEngine member: only the shadow write comparison calls it, to read the three stored columns no typed read returns | none (a plain `SELECT` of the three columns) |
+| `brain.readLinkComparisonRows(refs)` | `{ wanted, relationships, transitions }` for the pages the `{ slug, source_id }` refs name (deleted pages included; a ref with no page adds nothing). `wanted`: the `wanted_links` rows whose origin is one of the pages. `relationships`: the `link_relationships` rows with both ends among the pages. `transitions`: the `link_transitions` rows whose origin is one of the pages, or with no origin in the set and both ends among them. Every page is named by `source_id` and slug, never by id; a missing page is a null name. Integers and booleans are text, dates are `YYYY-MM-DD`, `checked` is `pending` or `timed`, `retired` says whether the row is retired, and an unset column is null. Read only. Not a BrainEngine member: only the shadow write comparison calls it, to compare the derived-link side rows of a page save | none (plain `SELECT`s of the three tables) |
 
 Where this engine differs from PGLite:
 
 - No page is ever held and no wanted link exists: the `links_extract_failure` records and the
-  `wanted_links` rows have no writer here. `held: 'exclude'` and `wantedProducers` change nothing
+  `wanted_links` rows have no writer here (only the shadow write comparison's copy imports wanted rows). `held: 'exclude'` and `wantedProducers` change nothing
   and `held: 'only'` matches nothing, as in PGLite while those tables are empty.
 - A guest source is one whose config says `guest: true` or `"true"`. There is no `guest_sources`
   table, so a source listed only there is not excluded.

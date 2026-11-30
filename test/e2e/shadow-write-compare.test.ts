@@ -37,6 +37,7 @@ import { fillSeedFixture } from '../helpers/shadow-seed-fixture.ts';
 import { page, settle, tallyOn, until } from '../helpers/shadow-write-compare-scenarios.ts';
 import { persistencePostgresTemplate } from '../helpers/persistence-postgres.ts';
 import { defineFenceNegatives, defineWriteCompareScenarios } from '../helpers/shadow-write-compare-scenarios.ts';
+import { defineDerivedLinkScenarios } from '../helpers/shadow-derived-links-scenarios.ts';
 import { assertSafeE2eDatabaseUrl } from '../helpers/db-guard.ts';
 import { manifestIsRunningBuild } from '../helpers/shadow-epoch-running.ts';
 import { keylessBrainEnv } from '../helpers/provider-env.ts';
@@ -78,6 +79,11 @@ const dirs: string[] = [];
   });
 
   defineWriteCompareScenarios({
+    primary: () => engine, reset: async () => {}, kind: 'postgres',
+    tempDir: () => { const dir = mkdtempSync(join(tmpdir(), 'gbrain-write-compare-pg-')); dirs.push(dir); return dir; },
+    ...(HAVE_ADDON ? { addon: () => addon!, addonPath: BUILT } : {}),
+  });
+  defineDerivedLinkScenarios({
     primary: () => engine, reset: async () => {}, kind: 'postgres',
     tempDir: () => { const dir = mkdtempSync(join(tmpdir(), 'gbrain-write-compare-pg-')); dirs.push(dir); return dir; },
     ...(HAVE_ADDON ? { addon: () => addon!, addonPath: BUILT } : {}),

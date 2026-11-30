@@ -23,7 +23,7 @@ export const SHADOW_RULE_TAGS: Readonly<Record<string, string>> = {
   search: 'base',
 
   // Write compares: which primary writes are sampled and replayed, and what a match means.
-  write_compare: 'base',
+  write_compare: 'derived-links-replay',
 
   // Follower: what the follower must cover before its state counts.
   follower: 'base',

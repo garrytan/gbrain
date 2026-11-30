@@ -12,6 +12,7 @@ import { DIGEST_SESSION_SETTINGS, digestQuery } from '../core/persistence/gradua
 import { CAPTURE_BUDGET_BYTES, decodeValue, encodeArgs, encodeValue } from './codec.ts';
 import { pageSearchVectorSql } from '../core/fts-language.ts';
 import { relationRead } from './seed.ts';
+import { derivedArgsRefused, derivedClosure, derivedOrigin, readSideRows, type DerivedSides, type RowsOf } from './derived-links-capture.ts';
 import { shadowAdapterVersion } from './adapter-identity.ts';
 import { footprint, ID_TARGET_WRITES, LATE_READERS, MAX_DROPPED, MAX_PRE_LINKS, MAX_PRE_PAGES, movedOutsideFootprint, PILOT_WRITES, pageRefs, pageSet, PURE_LOCK, readBack, readBackText, temporalLinkWrite, WRITE_SAMPLE_FORMAT, writeFamily, writeReturn, type LinksAmongRead, type PageRef, type PreImage, type StateColumnsRead, type WriteEvent } from './write-compare.ts';
 import { isTemporalLinkType } from '../core/link-validity.ts';
@@ -91,30 +92,7 @@ const strings = (rows: Row[], key: string): string[] => [...new Set(rows.map((r)
  * link from a copied neighbour to a page the copy never held (soft-deleted, or one of hundreds) cannot fail it. The comparison reads no link outside the copy either.
  */
 export async function readPreimage(engine: BrainEngine, op: string, targets: PageRef[], signal: { aborted: boolean } = { aborted: false }, within?: BrainEngine, softDeleted: ReadonlySet<string> = new Set(), fence = false, deadline?: number): Promise<PreImage> {
-  // The caller's deadline cannot stop a transaction that is queued or running, so each step looks at `signal` first: an abandoned read ends at its next
-  // statement (and releases the connection a primary write waits behind) instead of finishing its work.
-  // `deadline` (a time in ms): past it the read ends at its next statement, and on Postgres each statement is bounded by what is left of it, so a read a lock holds
-  // back ends by the deadline (a held write's statements wait for it: statement-hold.ts).
-  const live = (): void => {
-    if (signal.aborted) throw new Error('preimage_aborted');
-    if (deadline !== undefined && Date.now() >= deadline) throw new Error('preimage_timeout');
-  };
-  live();
-  const postgres = hasCapability(engine, 'postgres_admin');
-  const read = async (on: BrainEngine): Promise<PreImage> => {
-    live();
-    const tx = postgres && deadline !== undefined ? boundedBy(on, deadline) : on;
-    const query = digestQuery(tx);
-    if (!within) await query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ'); // the first statement fixes the snapshot, as in the seed
-    live(); await query(DIGEST_SESSION_SETTINGS);
-    live(); if (postgres && deadline === undefined) await query(`SET LOCAL statement_timeout = ${PREIMAGE_TIMEOUT_MS}`); // the wait below only abandons a read: this stops it
-    const rowsOf = async (relation: string, where: string, params: unknown[], limit: number): Promise<Row[]> => {
-      live();
-      const read = await relationRead(tx, relation, ['id']); live(); // the catalog read above is a statement too
-      const rows = await tx.executeRaw<Record<string, string | null>>(`/* shadow write preimage */ ${read.select} WHERE ${where} LIMIT ${limit + 1}`, params);
-      if (rows.length > limit) throw new Error('preimage_too_large');
-      return rows.map((r) => ({ ...Object.fromEntries(read.columns.map((c, i) => [c.name, r[`c${i}`] ?? null])), k0: r.k0 ?? null }));
-    };
+  return preimageSession(engine, signal, within, deadline, async (rowsOf, tx, live) => {
     const pages = await rowsOf('pages', '(t.source_id::text, t.slug::text) IN (SELECT * FROM unnest($1::text[], $2::text[]))', [targets.map((t) => t.source), targets.map((t) => t.slug)], MAX_PRE_PAGES);
     const ids = pages.map((p) => p.k0!);
     // A deleted page also clears itself as the origin of links between other pages (links.origin_page_id ON DELETE SET NULL): those links are read too.
@@ -136,18 +114,41 @@ export async function readPreimage(engine: BrainEngine, op: string, targets: Pag
       if (origins.length) pages.push(...await rowsOf('pages', 't.id::text = ANY($1::text[])', [origins], MAX_PRE_PAGES));
       if (pages.length > MAX_PRE_PAGES) throw new Error('preimage_too_large');
     }
-    // Not comparable, and said before anything is copied further: a soft-deleted page hides its links from the typed read on both engines, and a withdrawn
-    // or purged fact changes the body the primary serves (page-state/snapshot.ts) by an overlay the scratch store does not have.
-    // `softDeleted` names the pages the write itself soft-deletes: the data fence reads them again afterwards, and they are hidden by then because the write hid them.
-    if (pages.some((p) => p.deleted_at && !softDeleted.has(`${p.source_id}\0${p.slug}`))) throw new Error('soft_deleted_page');
+    return finishPreimage(rowsOf, tx, live, targets, pages, links, softDeleted);
+  });
+}
+
+/**
+ * The read every preimage makes, around `body`: on `within` (a sampled write's own transaction) in a savepoint, else in a read-only REPEATABLE READ snapshot of its own,
+ * with the digest session settings (the seed's text forms) and, on Postgres, each statement bounded (by `deadline`, else PREIMAGE_TIMEOUT_MS). `rowsOf` reads one
+ * relation's rows as the seed does, bounded. Throws `preimage_timeout` / `preimage_aborted` / `preimage_too_large`.
+ */
+export async function preimageSession<T>(engine: BrainEngine, signal: { aborted: boolean }, within: BrainEngine | undefined, deadline: number | undefined, body: (rowsOf: RowsOf, tx: BrainEngine, live: () => void) => Promise<T>): Promise<T> {
+  // The caller's deadline cannot stop a transaction that is queued or running, so each step looks at `signal` first: an abandoned read ends at its next
+  // statement (and releases the connection a primary write waits behind) instead of finishing its work.
+  // `deadline` (a time in ms): past it the read ends at its next statement, and on Postgres each statement is bounded by what is left of it, so a read a lock holds
+  // back ends by the deadline (a held write's statements wait for it: statement-hold.ts).
+  const live = (): void => {
+    if (signal.aborted) throw new Error('preimage_aborted');
+    if (deadline !== undefined && Date.now() >= deadline) throw new Error('preimage_timeout');
+  };
+  live();
+  const postgres = hasCapability(engine, 'postgres_admin');
+  const read = async (on: BrainEngine): Promise<T> => {
     live();
-    const [overlay] = await tx.executeRaw<{ n: string }>(`/* shadow write preimage */ SELECT (SELECT count(*) FROM fact_withdrawals WHERE source_id = ANY($1::text[]) AND (subject = '*' OR subject = ANY($2::text[])))
-      + (SELECT count(*) FROM fact_purges WHERE source_id = ANY($1::text[]) AND (subject = '*' OR subject = ANY($2::text[]))) AS n`, [[...strings(pages, 'source_id'), ...targets.map((t) => t.source)], [...strings(pages, 'slug'), ...targets.map((t) => t.slug)]]); // a target not there yet counts too
-    if (Number(overlay?.n ?? 0) > 0) throw new Error('fact_overlay');
-    const named = [...new Set([...strings(pages, 'source_id'), ...targets.map((t) => t.source)])].filter((id) => id !== 'default'); // a page not there yet still needs its source in the scratch store
-    const sources = named.length ? await rowsOf('sources', 't.id::text = ANY($1::text[])', [named], MAX_PRE_PAGES) : [];
-    const bare = (rows: Row[]): Row[] => rows.map(({ k0: _key, ...rest }) => rest);
-    return { sources: bare(sources), pages: bare(pages), links: bare(links) };
+    const tx = postgres && deadline !== undefined ? boundedBy(on, deadline) : on;
+    const query = digestQuery(tx);
+    if (!within) await query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ'); // the first statement fixes the snapshot, as in the seed
+    live(); await query(DIGEST_SESSION_SETTINGS);
+    live(); if (postgres && deadline === undefined) await query(`SET LOCAL statement_timeout = ${PREIMAGE_TIMEOUT_MS}`); // the wait below only abandons a read: this stops it
+    const rowsOf: RowsOf = async (relation, where, params, limit, keys = ['id']) => {
+      live();
+      const read = await relationRead(tx, relation, keys); live(); // the catalog read above is a statement too
+      const rows = await tx.executeRaw<Record<string, string | null>>(`/* shadow write preimage */ ${read.select} WHERE ${where} LIMIT ${limit + 1}`, params);
+      if (rows.length > limit) throw new Error('preimage_too_large');
+      return rows.map((r) => ({ ...Object.fromEntries(read.columns.map((c, i) => [c.name, r[`c${i}`] ?? null])), k0: r.k0 ?? null }));
+    };
+    return body(rowsOf, tx, live);
   };
   try {
     return await (within ? inSavepoint(within, read) : engine.transaction(read, { readOnly: true }));
@@ -155,6 +156,40 @@ export async function readPreimage(engine: BrainEngine, op: string, targets: Pag
     if ((error as { code?: unknown } | null)?.code === '57014') throw new Error('preimage_timeout'); // statement_timeout ended it
     throw error;
   }
+}
+
+/** The end every preimage read shares: the refusals (a soft-deleted page, a fact overlay), then the sources the pages need; the read keys dropped. */
+async function finishPreimage(rowsOf: RowsOf, tx: BrainEngine, live: () => void, targets: PageRef[], pages: Row[], links: Row[], softDeleted: ReadonlySet<string>, sides?: DerivedSides): Promise<PreImage> {
+  // Not comparable, and said before anything is copied further: a soft-deleted page hides its links from the typed read on both engines, and a withdrawn
+  // or purged fact changes the body the primary serves (page-state/snapshot.ts) by an overlay the scratch store does not have.
+  // `softDeleted` names the pages the write itself soft-deletes: the data fence reads them again afterwards, and they are hidden by then because the write hid them.
+  if (pages.some((p) => p.deleted_at && !softDeleted.has(`${p.source_id}\0${p.slug}`))) throw new Error('soft_deleted_page');
+  live();
+  const [overlay] = await tx.executeRaw<{ n: string }>(`/* shadow write preimage */ SELECT (SELECT count(*) FROM fact_withdrawals WHERE source_id = ANY($1::text[]) AND (subject = '*' OR subject = ANY($2::text[])))
+    + (SELECT count(*) FROM fact_purges WHERE source_id = ANY($1::text[]) AND (subject = '*' OR subject = ANY($2::text[]))) AS n`, [[...strings(pages, 'source_id'), ...targets.map((t) => t.source)], [...strings(pages, 'slug'), ...targets.map((t) => t.slug)]]); // a target not there yet counts too
+  if (Number(overlay?.n ?? 0) > 0) throw new Error('fact_overlay');
+  const named = [...new Set([...strings(pages, 'source_id'), ...targets.map((t) => t.source)])].filter((id) => id !== 'default'); // a page not there yet still needs its source in the scratch store
+  const sources = named.length ? await rowsOf('sources', 't.id::text = ANY($1::text[])', [named], MAX_PRE_PAGES) : [];
+  const bare = (rows: Row[]): Row[] => rows.map(({ k0: _key, ...rest }) => rest);
+  return { sources: bare(sources), pages: bare(pages), links: bare(links), ...(sides ? { wanted_links: bare(sides.wanted_links), link_relationships: bare(sides.link_relationships), link_transitions: bare(sides.link_transitions) } : {}) };
+}
+
+/**
+ * The preimage of a page save's own derived-link rewrite (derived-links-capture.ts `derivedClosure`), read on the transaction's connection `tx` after the save's
+ * statements and before the rewrite's. `joinPreimages` adds it to the save's own preimage.
+ */
+const readDerivedPreimage = (root: BrainEngine, tx: BrainEngine, args: unknown[], deadline: number): Promise<PreImage> =>
+  preimageSession(root, { aborted: false }, tx, deadline, async (rowsOf, q, live) => {
+    const c = await derivedClosure(rowsOf, q, live, args);
+    return finishPreimage(rowsOf, q, live, [derivedOrigin(args)!], c.pages, c.links, new Set(), c.sides);
+  });
+
+/** The save's preimage `saved` joined to its rewrite's `derived`: the origin page as the save found it (the rewrite's read saw it as the save left it), every other copied row once, and the side rows. */
+export function joinPreimages(saved: PreImage, derived: PreImage, origin: PageRef): PreImage {
+  const byKey = (rows: Row[], key: (r: Row) => string): Row[] => [...new Map(rows.map((r) => [key(r), r])).values()];
+  const pages = byKey([...saved.pages, ...derived.pages.filter((p) => !(p.source_id === origin.source && p.slug === origin.slug))], (p) => `${p.source_id}\0${p.slug}`);
+  if (pages.length > MAX_PRE_PAGES) throw new Error('preimage_too_large');
+  return { ...derived, sources: byKey([...saved.sources, ...derived.sources], (r) => r.id ?? ''), pages, links: byKey([...saved.links, ...derived.links], (l) => l.id ?? '') };
 }
 
 /**
@@ -189,7 +224,7 @@ async function inSavepoint<T>(within: BrainEngine, read: (tx: BrainEngine) => Pr
  * The data fence's verdict: `moved` when it finds the rows moved, `failed` when it cannot be read (never a quiet pass), else `clear`. The copied pages and links are read again and compared, and putPage's
  * revision must be the one read back: the revision the write returned, or (a sample whose transaction wrote the page again, so the tags trigger rewrote it) the one the page was about to commit with.
  */
-async function fenced(engine: BrainEngine, op: string, args: unknown[], targets: PageRef[], pre: PreImage, result: unknown, back: { pages: unknown[] }, committedRevision?: string): Promise<'clear' | 'moved' | 'failed'> {
+async function fenced(engine: BrainEngine, op: string, args: unknown[], targets: PageRef[], pre: PreImage, result: unknown, back: { pages: unknown[] }, committedRevision?: string, derived?: PageRef): Promise<'clear' | 'moved' | 'failed'> {
   try {
     if (op === 'putPage') {
       const wrote = committedRevision ?? (result as { knowledge_revision?: unknown } | null)?.knowledge_revision;
@@ -198,7 +233,7 @@ async function fenced(engine: BrainEngine, op: string, args: unknown[], targets:
     // Only a soft delete hides its own pages by itself: for any other write a page found soft-deleted afterwards was hidden by another writer, and the re-read refuses it (the sample is then moved).
     const own = SOFT_DELETE_WRITES.has(op) ? new Set(footprint(op, args, targets).pages.map((r) => `${r.source}\0${r.slug}`)) : new Set<string>();
     const again = await readPreimage(engine, op, [...targets, ...pre.pages.map((p) => ({ source: p.source_id ?? 'default', slug: p.slug ?? '' }))], undefined, undefined, own, true);
-    return movedOutsideFootprint(op, args, pre, again, targets) ? 'moved' : 'clear';
+    return movedOutsideFootprint(op, args, pre, again, targets, derived) ? 'moved' : 'clear';
   } catch { return 'failed'; }
 }
 
@@ -212,7 +247,8 @@ const STAMP = 'updatePageContextualRetrievalState'; // changes a compared page c
 const LATER_WRITES: ReadonlySet<string> = new Set(['upsertChunks', 'deleteChunks', 'deleteChunksExcept', 'moveChunkIndexes', 'setPageAliases', 'replaceDerivedAliases', 'pruneFrontmatterTags', 'addPageTagsById', 'writeTextProjectionSeal', STAMP]);
 /**
  * Tables only the writer's own bookkeeping touches; nothing the comparison reads. A raw write is benign when every table it writes is one of these. `timeline_entries`, `takes`
- * and `content_chunks` are not compared, nor is `wanted_links` (the links effect's rows for mention targets that do not exist yet): the read-back's getPage and getLinks never read it.
+ * and `content_chunks` are not compared, nor is `wanted_links` (the links effect's rows for mention targets that do not exist yet): the read-back's getPage and getLinks never read it. A paired derived-link
+ * sample does read it back (derived-links-capture.ts); a raw wanted-row write after the pair then shows as a difference, never as a match.
  */
 const BOOKKEEPING: ReadonlySet<string> = new Set(['persistence_counters', 'persistence_effects', 'persistence_requests', 'op_checkpoints', 'write_gate_receipts', 'sources', 'timeline_entries', 'takes', 'content_chunks', 'page_projection_jobs', 'config', 'wanted_links']);
 const squash = (sql: string): string => sql.replace(/\s+/g, ' ').trim();
@@ -299,10 +335,13 @@ const pageKey = (name: string, args: unknown[]): string => {
 
 /** The target page as the transaction commits it (beforeCommit): its revision, and its compared fields as `readBackText` writes them. */
 interface Pin { revision: string; text: string }
-interface TxSample { at: number; key: string; op: string; bad?: string; pin?: Pin; read?: (then: unknown[][]) => void }
+/** A page save's own derived-link rewrite, paired with its sample: where the transaction made it, the arguments as the shadow keeps them, and its preimage once read. */
+interface Derived { at: number; seen?: unknown[]; bad?: string; pre?: PreImage; done?: boolean }
+interface TxSample { at: number; key: string; op: string; bad?: string; pin?: Pin; revision?: unknown; derived?: Derived; read?: (then: Then, derived?: PreImage) => void }
+type Then = NonNullable<WriteEvent['then']>;
 interface Scope extends TxScope { root: BrainEngine; followed: boolean; log: Array<{ name: string; key: string; args?: unknown[]; path: number[]; kind?: 'bookkeeping' | 'seal' }>; samples: TxSample[]; nested: number }
 
-const PREIMAGE_REASONS: ReadonlySet<string> = new Set(['preimage_too_large', 'preimage_timeout', 'soft_deleted_page', 'fact_overlay', 'target_unresolved', 'temporal_state']);
+const PREIMAGE_REASONS: ReadonlySet<string> = new Set(['preimage_too_large', 'preimage_timeout', 'soft_deleted_page', 'fact_overlay', 'target_unresolved', 'temporal_state', 'rust_temporal_evidence_missing']);
 /** The reason a sample is not compared, from what its preimage step threw. */
 const reasonOf = (error: unknown): string => { const why = (error as Error | null)?.message; return why && PREIMAGE_REASONS.has(why) ? why : 'preimage_unreadable'; };
 const isThenable = (value: unknown): value is Promise<unknown> => !!value && typeof (value as { then?: unknown }).then === 'function';
@@ -356,8 +395,8 @@ export const readLinksAmong = (engine: BrainEngine): LinksAmongRead => async (re
  * bounded: up to MAX_PRE_PAGES page reads, the state columns read and the links read run in turn on the one connection, which the read-back keeps until it ends
  * (named loss, outside-voice p14 finding 7; a deadline for the whole read-back is a follow-up).
  */
-export const boundedReadBack = (engine: BrainEngine, op: string, targets: PageRef[], set: PageRef[]): Promise<{ pages: unknown[]; links: unknown[] }> => {
-  const read = (on: BrainEngine) => readBack(on, targets, set, readStateColumns(on), { op, links: readLinksAmong(on) });
+export const boundedReadBack = (engine: BrainEngine, op: string, targets: PageRef[], set: PageRef[], sides = false): Promise<{ pages: unknown[]; links: unknown[] }> => {
+  const read = (on: BrainEngine) => readBack(on, targets, set, readStateColumns(on), { op, links: readLinksAmong(on), ...(sides ? { sides: readSideRows(on) } : {}) });
   // Only Postgres has other connections a lock can hold this read behind (an embedded brain has one, and samples no writes in production).
   if (!hasCapability(engine, 'postgres_admin')) return read(engine);
   return engine.transaction(async (tx) => {
@@ -380,7 +419,7 @@ const timeout = <T>(promise: Promise<T>, ms: number, onTimeout: () => void): Pro
 function judge(sc: Scope, s: TxSample): string | null {
   const page = s.op === 'putPage';
   for (const [i, w] of sc.log.entries()) {
-    if (i === s.at || w.name === 'createVersion' || w.kind === 'bookkeeping') continue;
+    if (i === s.at || i === s.derived?.at || w.name === 'createVersion' || w.kind === 'bookkeeping') continue;
     if (page && ((i > s.at && w.kind === 'seal') || (w.name === 'putPage' && w.key !== s.key && w.key !== UNREADABLE_KEY) || (i > s.at && LATER_WRITES.has(w.name)))) continue;
     return page && w.name === 'putPage' ? 'in_transaction_same_page' : i < s.at ? 'in_transaction_prior_write' : 'in_transaction_later_write';
   }
@@ -405,6 +444,45 @@ export const POSTGRES_SAMPLING_OFF = 'postgres_sampling_off';
 let postgresWritesSampled = false;
 /** Tests only: samples Postgres writes again, with the hold that can reorder them (POSTGRES_SAMPLING_OFF). */
 export function samplePostgresWritesForTests(on: boolean): void { postgresWritesSampled = on; }
+/**
+ * Write sampling is off inside transactions: wrapper.ts opens no sampler scope, and a pilot write made in one is counted uncomparable (`in_transaction`). Tests turn
+ * transaction capture back on (captureTransactionWritesForTests) to keep the in-transaction comparison tested, a page save and its own derived-link rewrite
+ * included; nothing in src/ does (test/shadow-write-order-switch.test.ts). Safe transaction capture in production is a separate plan.
+ */
+let transactionWritesCaptured = false;
+/** Tests only: samples pilot writes inside an outermost transaction again, with the transaction's statement hold (TxScope). */
+export function captureTransactionWritesForTests(on: boolean): void { transactionWritesCaptured = on; }
+/** Whether wrapper.ts opens a sampler scope for an outermost transaction (captureTransactionWritesForTests); false in production. */
+export const transactionWritesCapturedForTests = (): boolean => transactionWritesCaptured;
+/**
+ * The page save sample a derived-link rewrite belongs to, or undefined: in an outermost transaction the sampler scopes (tests only:
+ * captureTransactionWritesForTests), the latest putPage sample of the rewrite's origin page that is still comparable and has no rewrite yet.
+ * Such a rewrite is not a sample of its own: it is replayed with the save (WriteEvent.then), whatever the sampling dice say.
+ */
+const pairOf = (name: string, args: unknown[], ctx: { inTransaction: boolean; scope?: TxScope; nested?: boolean }, active: () => boolean): { scope: Scope; s: TxSample } | undefined => {
+try {
+  if (name !== 'replaceDerivedLinks' || !ctx.inTransaction || ctx.nested || !ctx.scope || !transactionWritesCaptured || !active() || !plainArgs(args)) return undefined;
+  const origin = derivedOrigin(args);
+  if (!origin) return undefined;
+  const scope = ctx.scope as Scope;
+  const s = [...scope.samples].reverse().find((x) => x.op === 'putPage');
+  return s && !s.bad && !s.derived && s.key === `${origin.source}\0${origin.slug}` ? { scope, s } : undefined;
+} catch { return undefined; } // the shadow never fails a write
+};
+/**
+ * Why a sample's paired rewrite cannot be replayed with it, or null: arguments the replay cannot carry, a revision other than the one the save wrote
+ * (`derived_links_revision`, whether or not the primary then refused it), or a rewrite that did not return (`derived_links_refused`, an outer catch included).
+ */
+const derivedBad = (s: TxSample): string | null => {
+  const d = s.derived;
+  if (!d) return null;
+  if (d.bad === 'rust_derived_option_unsupported' || d.bad === 'target_unresolved') return d.bad;
+  if (d.seen && derivedOrigin(d.seen)?.expectedRevision !== s.revision) return 'derived_links_revision';
+  if (d.bad) return d.bad;
+  return !d.done || !d.pre ? 'derived_links_refused' : null;
+};
+/** What a sample's transaction did after it that the replay runs too, in order: a stamp of the same page, and the page's own paired rewrite. */
+const thenOf = (sc: Scope, s: TxSample): Then => s.op !== 'putPage' ? [] : sc.log.flatMap((w, i): Then => (i === s.derived?.at ? [{ op: 'replaceDerivedLinks', args: s.derived.seen! }] : i > s.at && w.name === STAMP && w.key === s.key ? [{ op: STAMP, args: w.args! }] : []));
 /** Whether a sampled write on this engine runs unsampled (POSTGRES_SAMPLING_OFF); in a transaction, the engine that opened it decides. */
 const samplingOff = (engine: unknown): boolean => {
   if (postgresWritesSampled) return false;
@@ -439,23 +517,23 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
   const reading = new Set<{ abandoned: boolean; done: Promise<void> }>();
   /** Off the request path, and nothing in it may escape: an encode that throws (a segmented page's body getters) is one more uncomparable sample. */
   /** `own`: how much the sampled write itself moves the write counter (one follow batch; none in a transaction the follower does not see), so only a move beyond it is another write. */
-  const readBackAndSend = (engine: BrainEngine, name: string, args: unknown[], encoded: unknown[], targets: PageRef[], pre: PreImage, kept: Kept | undefined, before: number | undefined, then: unknown[][] = [], pin?: Pin, own = 1): void => {
+  const readBackAndSend = (engine: BrainEngine, name: string, args: unknown[], encoded: unknown[], targets: PageRef[], pre: PreImage, kept: Kept | undefined, before: number | undefined, then: Then = [], pin?: Pin, own = 1, derived?: PageRef): void => {
     const sample = { abandoned: false, done: Promise.resolve() };
     sample.done = (async () => {
       try {
         if (!kept) throw new Error('result_unreadable');
         const result = { knowledge_revision: kept.revision };
-        const back = await boundedReadBack(engine, name, targets, pageSet(targets, pre));
+        const back = await boundedReadBack(engine, name, targets, pageSet(targets, pre), derived !== undefined);
         const after = o.generation?.();
         // A brain other processes can write (not PGLite, whose single-writer file lock rules them out) needs the data fence (write-compare.ts). The counter (this process's writes to pages or links, whichever rows) keeps deciding
         // too, because the fence exempts the write's own target rows, which a concurrent same-process write can change (a link's context, a page's contextual-retrieval mode). The one exemption: an in-transaction putPage
         // whose fence completed and whose page was pinned just before the commit: the fence and the pin (the revision and every compared field of the page, read again here) cover its target rows, so the counter does not also decide.
         // A fence that failed marks the sample moved. Without a completed fence the counter decides, as it always did.
         const counterMoved = before !== undefined && after !== undefined && after - before > own;
-        const fence = hasCapability(engine, 'postgres_admin') ? await fenced(engine, name, args, targets, pre, result, back, pin?.revision) : undefined;
+        const fence = hasCapability(engine, 'postgres_admin') ? await fenced(engine, name, args, targets, pre, result, back, pin?.revision, derived) : undefined;
         const pinMoved = pin !== undefined && readBackText(encodeValue({ pages: [back.pages[0]], links: [] })) !== pin.text;
         const moved = fence === undefined ? counterMoved : fence !== 'clear' || pinMoved || (pin === undefined && counterMoved);
-        if (!sample.abandoned) send({ t: 'write', op: name, v: WRITE_SAMPLE_FORMAT, producer_adapter_version: shadowAdapterVersion(), args: encoded, ...(ID_TARGET_WRITES.has(name) ? { targets } : {}), pre, post: encodeValue(back), moved, ...kept.said, ...(then.length ? { then: then.map((a) => encodeArgs(a, { left: CAPTURE_BUDGET_BYTES })) } : {}) });
+        if (!sample.abandoned) send({ t: 'write', op: name, v: WRITE_SAMPLE_FORMAT, producer_adapter_version: shadowAdapterVersion(), args: encoded, ...(ID_TARGET_WRITES.has(name) ? { targets } : {}), pre, post: encodeValue(back), moved, ...kept.said, ...(then.length ? { then: then.map((c) => ({ op: c.op, args: encodeArgs(c.args, { left: CAPTURE_BUDGET_BYTES }) })) } : {}) });
       } catch { if (!sample.abandoned) uncomparable(name, 'readback_failed'); }
     })();
     reading.add(sample); void sample.done.finally(() => reading.delete(sample));
@@ -533,9 +611,52 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
       if (out.failed) { s.bad ??= 'primary_write_failed'; return; }
       if (out.bypassed) s.bad ??= 'hold_bypassed';
       if (out.changed) s.bad ??= 'args_changed';
-      if (pre && !s.bad) { const copy = pre; s.read = (then) => readBackAndSend(scope.root, name, seen, encoded, targets, copy, out.kept, before, then, s.pin, scope.followed ? 1 : 0); }
+      s.revision = out.kept?.revision;
+      if (pre && !s.bad) {
+        const copy = pre;
+        s.read = (then, derived) => {
+          let joined = copy;
+          if (derived) try { joined = joinPreimages(copy, derived, targets[0]!); } catch (error) { uncomparable(name, reasonOf(error)); return; }
+          readBackAndSend(scope.root, name, seen, encoded, targets, joined, out.kept, before, then, s.pin, scope.followed ? 1 : 0, derived ? targets[0] : undefined);
+        };
+      }
     })().catch(() => { s.bad ??= 'preimage_unreadable'; }).finally(() => { scope.running.delete(call); });
     scope.running.add(call); // the transaction's end waits for it (wrapper.ts drained), so the hold is open before the COMMIT
+    return value;
+  };
+  /**
+   * A page save's own derived-link rewrite (pairOf). Like a sampled write in a transaction it runs when it is called, and its statements wait in the hold while the
+   * rows it reads and changes are copied on the transaction's connection (derived-links-capture.ts `derivedClosure`): after the save's statements, before its own.
+   * The save's sample is then judged with it (TxScope.commit): only a rewrite that returned, of the revision the save wrote, is replayed.
+   */
+  const alongside = (scope: Scope, s: TxSample, tx: BrainEngine, args: unknown[], run: () => unknown): unknown => {
+    const d: Derived = { at: scope.log.length };
+    s.derived = d;
+    let kept: { encoded: unknown[]; text: string; seen: unknown[] } | undefined;
+    try { kept = capture(args); d.seen = kept.seen; d.bad = derivedArgsRefused(kept.seen) ?? undefined; } catch (error) { d.bad = reasonOf(error); }
+    if (!d.bad && ([...scope.running].some((c) => c.callback) || scope.hold.nested > 0)) d.bad = 'in_transaction_busy';
+    if (d.bad || !kept) return run();
+    const { text, seen } = kept;
+    const deadline = Date.now() + (o.preimageTimeoutMs ?? PREIMAGE_TIMEOUT_MS);
+    const closing = closeHoldInOrder(scope.hold);
+    let opened = false;
+    let value: unknown;
+    try { value = run(); } catch (error) { void closing.then((open) => open()); d.bad = 'derived_links_refused'; throw error; }
+    const { outcome } = watch('replaceDerivedLinks', value, args, text, () => !opened);
+    const read = (async () => {
+      const open = await closing;
+      try { d.pre = await readDerivedPreimage(scope.root, tx, seen, deadline); } catch (error) { d.bad ??= reasonOf(error); } finally { opened = true; open(); }
+    })();
+    const call = { name: 'shadow-sample', callback: false, done: Promise.resolve() };
+    call.done = (async () => {
+      await read;
+      const out = await outcome;
+      if (out.failed) { d.bad ??= 'derived_links_refused'; return; }
+      if (out.bypassed) d.bad ??= 'hold_bypassed';
+      if (out.changed) d.bad ??= 'args_changed';
+      d.done = true;
+    })().catch(() => { d.bad ??= 'preimage_unreadable'; }).finally(() => { scope.running.delete(call); });
+    scope.running.add(call);
     return value;
   };
   /**
@@ -606,16 +727,21 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
       if (kind !== 'mapped' && kind !== 'unmapped' && kind !== 'raw') return fn;
       return function sampledWrite(this: unknown, ...args: unknown[]) {
         const run = (): unknown => fn.apply(this, args);
+        // A page save's own derived-link rewrite is replayed with the save's sample (tests only), never sampled by itself.
+        const pair = pairOf(name, args, ctx, () => o.active());
+        if (pair) return alongside(pair.scope, pair.s, ctx.engine, args, run);
         let sampled = false;
         try { sampled = o.active() && random() < rate && ctx.mayWrite(name, args); } catch { /* not sampled */ }
         if (!sampled) return run();
         if (!PILOT_WRITES.has(name)) { send({ t: 'write', op: name, outcome: 'capability_missing', family: writeFamily(name, sampledStatements(name, args)) }); return run(); }
         // Off on Postgres: the write runs as with sampling off; nothing is held, deferred or read before it (POSTGRES_SAMPLING_OFF).
         if (samplingOff(ctx.scope ? (ctx.scope as Scope).root : ctx.engine)) { uncomparable(name, POSTGRES_SAMPLING_OFF); return run(); }
-        // Write sampling is off inside transactions: the write runs as with sampling off, nothing it sends is held, and its arguments are not read.
-        if (ctx.inTransaction) { uncomparable(name, 'in_transaction'); return run(); }
+        // Write sampling is off inside transactions (no scope: captureTransactionWritesForTests is off): the write runs as with sampling off, nothing it sends is held, and its arguments are not read.
+        const scope = ctx.inTransaction && !ctx.nested ? ctx.scope as Scope | undefined : undefined;
+        if (ctx.inTransaction && !scope) { uncomparable(name, 'in_transaction'); return run(); }
         // Read as plain data only: a getter, a Proxy, a class instance (a query builder) or a callable value is never read by the shadow, and that sample is not compared.
         if (!plainArgs(args)) { uncomparable(name, 'unreadable_args'); return run(); }
+        if (scope) return inTransaction(scope, ctx.engine, name, args, run);
         // Another sampled write's root hold on this engine is closed or still sending: this write is not held, so it overtakes that hold as any other caller
         // does and is saved after it, in call order (statement-hold.ts `rootHoldBusy`). Neither sample is compared.
         if (rootHoldBusy(ctx.engine)) { uncomparable(name, 'hold_overtaken'); return run(); }
@@ -651,10 +777,10 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
             } finally { open(); }
           } catch { /* the shadow never fails a write */ } // silent-read-ok: nothing is read or sent here, and a sample without its pin keeps the counter and the write's returned revision // capability-refusal-ok: the sampler never fails or changes a primary write
         },
-        unsettled: (reason) => { for (const s of sc.samples) if (!s.read) s.bad ??= reason; },
+        unsettled: (reason) => { for (const s of sc.samples) if (!s.read || (s.derived && !s.derived.done)) s.bad ??= reason; },
         open: () => ++sc.nested,
-        drop: (id) => { for (let i = sc.log.length - 1; i >= 0; i--) if (sc.log[i]!.path.includes(id)) { sc.log.splice(i, 1); for (const s of sc.samples) if (s.at > i) s.at--; } },
-        commit: () => { for (const s of sc.samples) { const bad = s.bad ?? judge(sc, s); if (bad || !s.read) uncomparable(s.op, bad ?? 'in_transaction'); else s.read(s.op === 'putPage' ? sc.log.filter((w, i) => i > s.at && w.name === STAMP && w.key === s.key).map((w) => w.args!) : []); } },
+        drop: (id) => { for (let i = sc.log.length - 1; i >= 0; i--) if (sc.log[i]!.path.includes(id)) { sc.log.splice(i, 1); for (const s of sc.samples) { if (s.at > i) s.at--; if (s.derived && s.derived.at > i) s.derived.at--; } } },
+        commit: () => { for (const s of sc.samples) { const bad = s.bad ?? judge(sc, s) ?? derivedBad(s); if (bad || !s.read) uncomparable(s.op, bad ?? 'in_transaction'); else s.read(thenOf(sc, s), s.derived?.pre); } },
       };
       return sc;
     },

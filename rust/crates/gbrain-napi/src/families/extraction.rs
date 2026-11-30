@@ -87,6 +87,22 @@ impl Brain {
         })
     }
 
+    /// `readLinkComparisonRows(refs)`: resolves `{ wanted, relationships, transitions }`, the
+    /// derived-link side rows of the pages the refs name, id-free. Read only; used by the shadow
+    /// write comparison, not a BrainEngine member.
+    #[napi]
+    pub fn read_link_comparison_rows<'env>(
+        &self,
+        env: &'env Env,
+        refs: Value,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| {
+            let refs: Vec<gbrain_store::extraction::ComparisonRef> =
+                required(refs, "readLinkComparisonRows refs")?;
+            s.read_link_comparison_rows(&refs)
+        })
+    }
+
     /// `markPagesAttendanceBlocked(refs)`: resolves the number of pages marked.
     #[napi]
     pub fn mark_pages_attendance_blocked<'env>(

@@ -968,6 +968,14 @@ fn links_of(read: &dyn KvRead, key: &RelationshipKey) -> Result<Vec<LinkRecord>>
         .collect())
 }
 
+/// Every `link_relationships` row, in every source.
+pub(crate) fn all_relationships(read: &dyn KvRead) -> Result<Vec<RelationshipRecord>> {
+    Ok(scan_tag::<RelationshipRecord>(read, RELATIONSHIP)?
+        .into_iter()
+        .map(|(_, r)| r)
+        .collect())
+}
+
 /// Every `link_transitions` row, in every source.
 pub(crate) fn all_transitions(read: &dyn KvRead) -> Result<Vec<TransitionRecord>> {
     Ok(scan_tag::<TransitionRecord>(read, TRANSITION)?

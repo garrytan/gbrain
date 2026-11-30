@@ -37,6 +37,7 @@ import { faultsPath, readFaults } from '../src/shadow/ledger.ts';
 import { sampleWeight } from '../src/shadow/supervisor.ts';
 import { droppedWeight, ID_TARGET_WRITES, MAX_DROPPED, writeFamily, lostPath, movedOutsideFootprint, nothingToCompare, owedPath, PILOT_WRITES, pageRefs, readOwed, readWriteSnapshot, readWriteTally, recordLost, sampleQualifyingWeight, sentPath, sessionKey, unfoldedLost, unfoldedLines, writeOwed, writeTallyPath, WriteTally, SAVE_FAILURE_EXIT_MS, WRITE_SAMPLE_FORMAT, type OwedRecord, type WriteEvent } from '../src/shadow/write-compare.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
+import { defineDerivedLinkScenarios } from './helpers/shadow-derived-links-scenarios.ts';
 import { defineWriteCompareScenarios, fakeComparer, page, row5, settle, tallyOn, watchPreimage } from './helpers/shadow-write-compare-scenarios.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { manifestIsRunningBuild } from './helpers/shadow-epoch-running.ts';
@@ -64,6 +65,7 @@ beforeEach(async () => { await resetPgliteState(primary); });
 
 describe('write comparisons on PGLite', () => {
   defineWriteCompareScenarios({ primary: () => primary, reset: async () => { await resetPgliteState(primary); }, kind: 'pglite', tempDir: tmp, ...(HAVE_ADDON ? { addon: () => addon!, addonPath: BUILT } : {}) });
+  defineDerivedLinkScenarios({ primary: () => primary, reset: async () => { await resetPgliteState(primary); }, kind: 'pglite', tempDir: tmp, ...(HAVE_ADDON ? { addon: () => addon!, addonPath: BUILT } : {}) });
 });
 
 describe('write comparison counts', () => {

@@ -42,7 +42,7 @@ describe('write sampling is off on Postgres', () => {
   });
 });
 
-describe('the Postgres sampling switch is for tests only', () => {
+describe('the Postgres sampling and transaction capture switches are for tests only', () => {
   test('nothing in src/ turns Postgres write sampling back on', () => {
     const root = join(import.meta.dir, '..'); // paths are reported relative to the checkout, whatever directories hold it
     const hits: string[] = [];
@@ -58,5 +58,21 @@ describe('the Postgres sampling switch is for tests only', () => {
     // test-reads-source-ok[structural]: the claim is that no production code calls a test-only switch, including its own module; no runtime probe can show a call site is absent.
     const own = readFileSync(join(import.meta.dir, '..', 'src/shadow/write-capture.ts'), 'utf8');
     expect(own.match(/samplePostgresWritesForTests\(/g)).toHaveLength(1); // its definition only
+  });
+
+  test('nothing in src/ turns transaction capture on: captureTransactionWritesForTests is called nowhere, and defined once, in write-capture.ts', () => {
+    const root = join(import.meta.dir, '..');
+    const calls: string[] = [];
+    const walk = (dir: string): void => {
+      for (const name of readdirSync(dir)) {
+        const p = join(dir, name);
+        if (statSync(p).isDirectory()) walk(p);
+        else if (/\.(ts|tsx|mjs|js)$/.test(name)) for (const _ of readFileSync(p, 'utf8').matchAll(/captureTransactionWritesForTests\s*\(/g)) calls.push(relative(root, p).split(sep).join('/'));
+      }
+    };
+    walk(join(root, 'src'));
+    // test-reads-source-ok[structural]: the claim is that no production code calls a test-only switch; no runtime probe can show a call site is absent.
+    expect(calls).toEqual(['src/shadow/write-capture.ts']); // its definition only
+    expect(readFileSync(join(root, 'src/shadow/write-capture.ts'), 'utf8')).toMatch(/export function captureTransactionWritesForTests\(/);
   });
 });

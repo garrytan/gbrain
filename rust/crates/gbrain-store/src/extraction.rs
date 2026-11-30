@@ -480,6 +480,94 @@ impl Store {
         Ok(rows)
     }
 
+    /// `readLinkComparisonRows(refs)`: the derived-link side rows the shadow write comparison
+    /// reads beside the links, for the pages the refs name (soft-deleted ones included):
+    /// `{ wanted, relationships, transitions }`. `wanted`: every `wanted_links` row whose origin
+    /// is one of them. `relationships`: every `link_relationships` row whose two ends are.
+    /// `transitions`: every `link_transitions` row whose origin is one of them, or whose two ends
+    /// are. Ids are left out and each page id is named by its `source_id` and `slug`; every value
+    /// is text or null, in the form the comparison reads the primary in (`checked` is `pending`
+    /// for `-infinity`, else `timed`; `retired` and `disputed` are `true` / `false`; clocks other
+    /// than those are left out). Read only; not a BrainEngine member.
+    pub fn read_link_comparison_rows(&self, refs: &[ComparisonRef]) -> Result<Value> {
+        let read = self.read()?;
+        let mut set = BTreeSet::new();
+        for r in refs {
+            if let Some(page) = read_page(&*read, &r.source_id, &r.slug)? {
+                set.insert(page.id);
+            }
+        }
+        let mut names: BTreeMap<u64, Option<(String, String)>> = BTreeMap::new();
+        let mut name = |id: u64| -> Result<(Value, Value)> {
+            if !names.contains_key(&id) {
+                let found =
+                    crate::pages::read_page_by_id(&*read, id)?.map(|p| (p.source_id, p.slug));
+                names.insert(id, found);
+            }
+            Ok(match names.get(&id).cloned().flatten() {
+                Some((source, slug)) => (Value::String(source), Value::String(slug)),
+                None => (Value::Null, Value::Null),
+            })
+        };
+        let mut wanted = Vec::new();
+        for w in crate::wanted_links::all_records(&*read)? {
+            if !set.contains(&w.origin_page_id) {
+                continue;
+            }
+            let (origin_source_id, origin_slug) = name(w.origin_page_id)?;
+            wanted.push(json!({
+                "origin_source_id": origin_source_id, "origin_slug": origin_slug,
+                "source_id": w.source_id, "producer": w.producer, "ref_kind": w.ref_kind,
+                "target_source_id": w.target_source_id, "target_ref": w.target_ref,
+                "link_type": w.link_type, "context": w.context,
+                "checked": if w.checked_at_us.is_none() { "pending" } else { "timed" },
+            }));
+        }
+        let mut relationships = Vec::new();
+        for r in crate::link_queries::link_temporal::all_relationships(&*read)? {
+            if !(set.contains(&r.from_page_id) && set.contains(&r.to_page_id)) {
+                continue;
+            }
+            let (from_source_id, from_slug) = name(r.from_page_id)?;
+            let (to_source_id, to_slug) = name(r.to_page_id)?;
+            relationships.push(json!({
+                "from_source_id": from_source_id, "from_slug": from_slug,
+                "to_source_id": to_source_id, "to_slug": to_slug,
+                "link_type": r.link_type, "scope": r.scope, "source_id": r.source_id,
+                "semantics": r.semantics, "valid_ranges": r.valid_ranges, "status_now": r.status_now,
+                "first_start": r.first_start, "last_start": r.last_start, "last_end": r.last_end,
+                "undated_present": r.undated_present.to_string(),
+                "undated_past": r.undated_past.to_string(),
+                "disputed": r.disputed.to_string(),
+                "retired": r.retired_at_us.is_some().to_string(),
+                "evidence_hash": r.evidence_hash,
+            }));
+        }
+        let mut transitions = Vec::new();
+        for t in crate::link_queries::link_temporal::all_transitions(&*read)? {
+            let owned = t.origin_page_id.is_some_and(|o| set.contains(&o));
+            if !(owned || (set.contains(&t.from_page_id) && set.contains(&t.to_page_id))) {
+                continue;
+            }
+            let (from_source_id, from_slug) = name(t.from_page_id)?;
+            let (to_source_id, to_slug) = name(t.to_page_id)?;
+            let (origin_source_id, origin_slug) = match t.origin_page_id {
+                Some(o) => name(o)?,
+                None => (Value::Null, Value::Null),
+            };
+            transitions.push(json!({
+                "source_id": t.source_id,
+                "from_source_id": from_source_id, "from_slug": from_slug,
+                "to_source_id": to_source_id, "to_slug": to_slug,
+                "origin_source_id": origin_source_id, "origin_slug": origin_slug,
+                "link_type": t.link_type, "kind": t.kind, "occurred_on": t.occurred_on,
+                "date_precision": t.date_precision, "producer": t.producer,
+                "line_hash": t.line_hash, "link_source": t.link_source,
+            }));
+        }
+        Ok(json!({ "wanted": wanted, "relationships": relationships, "transitions": transitions }))
+    }
+
     /// `countStaleFrontmatterKeyPages({ sourceIds })`: `{ source_id, n }` per source that has live
     /// pages carrying a reserved frontmatter key, by source id. Empty `sourceIds` is `[]`.
     pub fn count_stale_frontmatter_key_pages(

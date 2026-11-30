@@ -13,7 +13,7 @@ import { configDir } from '../core/config.ts';
 import { safeCode } from './child-checks.ts';
 import { decodeValue, encodeValue } from './codec.ts';
 import { shadowAdapterVersion } from './adapter-identity.ts';
-import { droppedWeight, ID_TARGET_WRITES, nothingToCompare, pageRefs, PILOT_WRITES, writeFamily, pageSet, readBack, readBackText, SAVE_FAILURE_EXIT_MS, WRITE_SAMPLE_FORMAT, writeReturn, type PageRef, type StateColumnsRead, type WriteEvent, type WriteOutcome, type WriteTally } from './write-compare.ts';
+import { droppedWeight, ID_TARGET_WRITES, nothingToCompare, pageRefs, PILOT_WRITES, writeFamily, pageSet, readBack, readBackText, SAVE_FAILURE_EXIT_MS, SIDE_RELATIONS, THEN_OPS, WRITE_SAMPLE_FORMAT, writeReturn, type PageRef, type SidesRead, type StateColumnsRead, type WriteEvent, type WriteOutcome, type WriteTally } from './write-compare.ts';
 
 /** Columns the seed always reports as unmapped and the typed read-back never shows (rust/docs/store/seed.md, "Some unmapped columns are expected": `pages.generation`, the primary's cache clock, and `pages.content_author` / `content_author_hash`, who wrote the text, which no typed read returns). */
 const EXPECTED_UNMAPPED: ReadonlySet<string> = new Set(['generation', 'content_author', 'content_author_hash']);
@@ -48,6 +48,20 @@ export interface WriteComparerDeps {
  */
 export const scratchRootDefault = (): string => join(configDir(), 'scratch');
 type Verdict = [WriteOutcome, string?];
+
+/**
+ * A derived-link rewrite's arguments for the scratch store: the origin's revision and source incarnation as this store holds them (it made its own revision
+ * when it replayed the page save), in the origin and in any endpoint check that names the origin. The primary already checked them against its own: only a
+ * rewrite that returned there, of the revision the save wrote, is sent (write-capture.ts `derivedBad`).
+ */
+async function rebound(engine: Record<string, any>, args: unknown[]): Promise<unknown[]> {
+  const [origin, links, opts] = args as [{ slug: string; sourceId: string }, unknown, { expectedEndpoints?: Array<{ slug: string; sourceId: string; revision: string }> } | undefined];
+  const snap = await engine.readPageSnapshot(origin.slug, { sourceId: origin.sourceId });
+  if (!snap) throw new Error('derived_origin_missing');
+  const own = (e: { slug: string; sourceId: string }): boolean => e.slug === origin.slug && e.sourceId === origin.sourceId;
+  const endpoints = opts?.expectedEndpoints?.map((e) => (own(e) ? { ...e, revision: snap.revision } : e));
+  return [{ ...origin, expectedRevision: snap.revision, sourceIncarnation: snap.sourceIncarnation }, links, ...(opts === undefined ? [] : [{ ...opts, ...(endpoints ? { expectedEndpoints: endpoints } : {}) }])];
+}
 /** The pages a sample says it touched: only well-formed refs, and none at all when any is malformed. */
 const namedPages = (v: unknown): PageRef[] => (Array.isArray(v) && v.every((r) => typeof r?.source === 'string' && r.source && typeof r?.slug === 'string' && r.slug) ? v.map((r) => ({ source: r.source, slug: r.slug })) : []);
 
@@ -79,6 +93,11 @@ export function createWriteComparer(d: WriteComparerDeps): { handle(event: Write
     if (event.moved) return ['uncomparable', 'moved']; // another write landed in between: neither verdict can be trusted, a match included
     const args = decodeValue(event.args) as unknown[];
     const pre = event.pre!;
+    // A later call this build does not replay would leave the copy short of what the primary committed.
+    const then = event.then ?? [];
+    if (!Array.isArray(then) || then.some((c) => !c || typeof c !== 'object' || !THEN_OPS.has((c as { op?: unknown }).op as string) || !Array.isArray((c as { args?: unknown }).args))) return ['uncomparable', 'then_op_unknown'];
+    // A page save replayed with its own derived-link rewrite reads back the derived-link side rows too (both engines: derived-links-capture.ts `readSideRows`).
+    const derived = then.some((c) => c.op === 'replaceDerivedLinks');
     // The pages come from the arguments; a write that names them by id has them looked up by the serving process, which sends them (any other write's `targets` is ignored).
     const targets = ID_TARGET_WRITES.has(event.op) ? namedPages(event.targets) : pageRefs(event.op, args);
     if (!targets.length) return ['uncomparable', 'target_unresolved']; // nothing to read back from either side: a match would prove nothing
@@ -97,7 +116,9 @@ export function createWriteComparer(d: WriteComparerDeps): { handle(event: Write
       // The three page columns the typed reads do not return come from one read-only store call. An addon without it cannot be compared (a store with no `brain` is a test double).
       if (store.brain && typeof store.brain.readPageComparisonColumns !== 'function') return ['uncomparable', 'addon_unavailable'];
       const columns: StateColumnsRead | undefined = store.brain && (async (refs: PageRef[]) => store.brain.readPageComparisonColumns(refs.map((r) => ({ source_id: r.source, slug: r.slug }))));
-      for (const [relation, rows] of [['sources', pre.sources], ['pages', pre.pages], ['links', pre.links]] as const) {
+      if (derived && (typeof store.brain?.readLinkComparisonRows !== 'function' || !(event.post as { sides?: unknown } | undefined)?.sides)) return ['uncomparable', 'derived_links_unreadable'];
+      const sides: SidesRead | undefined = derived ? async (refs) => store.brain.readLinkComparisonRows(refs.map((r) => ({ source_id: r.source, slug: r.slug }))) : undefined;
+      for (const [relation, rows] of [['sources', pre.sources], ['pages', pre.pages], ['links', pre.links], ...SIDE_RELATIONS.map((r) => [r, pre[r] ?? []] as const)] as const) {
         if (!rows.length) continue;
         const done = await store.importRelation(`write-compare-${runs}`, relation, rows);
         // The scratch store must hold exactly the rows the primary held: a skipped, dropped or lossy import, or a column it does not keep, is not that copy.
@@ -111,10 +132,16 @@ export function createWriteComparer(d: WriteComparerDeps): { handle(event: Write
       }
       // The copy as it holds the preimage, read the way the read-back is: a write whose read-back equals it changed no compared value (a repeated stamp, a
       // same-value update), whatever row count it returned, so it compares nothing (outside-voice p15 finding 7).
-      const readText = async (): Promise<string> => readBackText(encodeValue(await readBack(engine!, targets, pageSet(targets, pre), columns, { op: event.op })));
+      const readText = async (): Promise<string> => readBackText(encodeValue(await readBack(engine!, targets, pageSet(targets, pre), columns, { op: event.op, sides })));
       const before = await readText();
       let affected: unknown;
-      try { affected = await engine[event.op](...args); for (const call of event.then ?? []) await engine.updatePageContextualRetrievalState(...decodeValue(call) as unknown[]); } catch (error) { d.onError?.('write', error); return ['uncomparable', `rust_write_failed`]; }
+      try {
+        affected = await engine[event.op](...args);
+        for (const call of then) {
+          const callArgs = decodeValue(call.args) as unknown[];
+          await engine[call.op](...(call.op === 'replaceDerivedLinks' ? await rebound(engine, callArgs) : callArgs));
+        }
+      } catch (error) { d.onError?.('write', error); return ['uncomparable', `rust_write_failed`]; }
       // A write must return here what it returned there (how many rows it changed, the slugs a soft delete hid): equal rows with another return is a caller-visible difference.
       const mine = writeReturn(event.op, affected);
       if (typeof event.affected === 'number' && mine.affected !== event.affected) return ['unexplained_difference']; // a missing count where the primary returned one disagrees too

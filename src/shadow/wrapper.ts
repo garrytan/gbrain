@@ -27,7 +27,7 @@ import type { CapturedRead, MirrorCounters, UsageField } from './mirror.ts';
 import { isShadowReadMember, SHADOW_TRANSACTION_MEMBERS } from './reads.ts';
 import { sqlWrites } from './sql-writes.ts';
 import { registerShadowSibling } from './state.ts';
-import { type TxScope, type WriteSampler } from './write-capture.ts';
+import { transactionWritesCapturedForTests, type TxScope, type WriteSampler } from './write-capture.ts';
 import { holdFacade, holdIdle, rootHoldOf, whenIdle } from './statement-hold.ts';
 import { types } from 'node:util';
 import { IGNORED_WRITE_MEMBERS, memberKind } from './write-map.ts';
@@ -321,9 +321,10 @@ function buildProxy<E extends BrainEngine>(engine: E, sink: ShadowSink, opts: Sh
   /**
    * The engine every member runs on. With write sampling on, outside a transaction, a facade of `engine` whose driver handle is held (statement-hold.ts) by the
    * hold of the sampled write whose call this is. The sampler's own reads (preimage, read-back) use `engine` itself, which nothing holds. Inside a transaction,
-   * and with sampling off, `engine` itself: write sampling is off inside transactions, so nothing there is held.
+   * and with sampling off, `engine` itself: write sampling is off inside transactions, so nothing there is held. Tests that turn transaction capture on
+   * (captureTransactionWritesForTests) get the transaction's statement hold (TxScope.hold) instead.
    */
-  const self: E = opts.writes?.samples() && !inTransaction ? holdFacade(engine, rootHoldOf(engine), true) : engine;
+  const self: E = opts.writes?.samples() && (!inTransaction || transactionWritesCapturedForTests()) ? holdFacade(engine, inTransaction ? () => txWrites?.scope?.hold : rootHoldOf(engine), !inTransaction) : engine;
 
   const use = (op: string, field: UsageField): void => { try { sink.use?.(op, field); } catch { /* fail open */ } };
 
@@ -386,7 +387,8 @@ function buildProxy<E extends BrainEngine>(engine: E, sink: ShadowSink, opts: Sh
     const outer = txWrites;
     // Write sampling is off inside transactions: no sampler scope is opened, so nothing a transaction sends is held, noted or read by the sampler, and the sampler
     // adds no statement (savepoint, preimage read, pin) to it. A pilot write made in one is counted uncomparable (`in_transaction`) and runs as with sampling off.
-    const scope = undefined as TxScope | undefined;
+    // Tests only (captureTransactionWritesForTests): the outermost transaction opens a sampler scope, and nested ones share it.
+    const scope = outer ? outer.scope : transactionWritesCapturedForTests() ? opts.writes?.scope(engine) : undefined;
     const writes: TxWrites = { wrote: false, scope, nested: !!outer, path: outer && scope ? [...outer.path, scope.open()] : [] };
     const call = (scope: Frame | null) => fn.apply(self, [
       (tx: BrainEngine) => beforeCommit(drained(() => (callback as (tx: BrainEngine) => unknown)(tx && typeof tx === 'object' ? buildProxy(tx, sink, opts, true, scope, writes) : tx), writes.scope, !outer), tx, outer ? undefined : writes.scope),
