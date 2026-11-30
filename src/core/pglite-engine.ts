@@ -893,7 +893,7 @@ export class PGLiteEngine implements BrainEngine {
   private get engineSql(): SqlExecutor {
     return pgliteExecutor(this._pageTransaction || this._dbWork === null ? this.db : guardedHandle(this.db, this._checkpointGuard ??= new PgliteCheckpointGuard(), () => this._statements?.refuseReentry(), this.admittedIdleQuery));
   }
-  private readonly admittedIdleQuery = (sql: string) => this._dbWork?.admit(() => this._statements!.idleQuery(sql)) ?? Promise.reject(new Error('PGLite not connected. Call connect() first.')); // the guard's probe and CHECKPOINT join the shutdown drain like their statement (engines-1.md)
+  private readonly admittedIdleQuery = (sql: string, afterWrite?: boolean) => this._dbWork?.admit(() => this._statements!.idleQuery(sql, afterWrite)) ?? Promise.reject(new Error('PGLite not connected. Call connect() first.')); // the guard's probe and CHECKPOINT join the shutdown drain like their statement (engines-1.md)
 
   // Lifecycle
   async connect(config: EngineConfig): Promise<void> {
@@ -3432,7 +3432,7 @@ export class PGLiteEngine implements BrainEngine {
     // #5449: an autocommit write is its own outermost transaction, so it takes the WAL checkpoint guard.
     const queryPromise = !this._pageTransaction && this._dbWork !== null && takesStatementGuard(sql)
       ? (this._checkpointGuard ??= new PgliteCheckpointGuard())
-        .runStatement(this.admittedIdleQuery, () => this.db.query(sql, params)).then((r) => r.rows as T[])
+        .runStatement(this.admittedIdleQuery, sql, () => this.db.query(sql, params)).then((r) => r.rows as T[])
       : withStatementSignal(opts?.signal, () => this.db.query(sql, params)).then((r) => r.rows as T[]); // held for a nested transaction: not sent once aborted
     if (!opts?.signal) return queryPromise;
     const abortPromise = new Promise<T[]>((_resolve, reject) => {

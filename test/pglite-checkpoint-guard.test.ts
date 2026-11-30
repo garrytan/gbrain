@@ -302,6 +302,74 @@ describe('autocommit write statements take the guard', () => {
     expect((await engine.executeRaw<{ n: number }>("SELECT count(*)::int AS n FROM autocommit_probe WHERE v = 'manual'"))[0]!.n).toBe(3);
   });
 
+  describe('manual transactions that never reach an idle COMMIT still move the redo point', () => {
+    const redo = async () => (await engine.executeRaw<{ redo: string }>('SELECT redo_lsn::text AS redo FROM pg_control_checkpoint()'))[0]!.redo;
+    const arm = async (warnings?: string[]) => {
+      await engine.executeRaw('CHECKPOINT');
+      const guard = new PgliteCheckpointGuard(undefined, message => warnings?.push(message));
+      (guard as unknown as { threshold: number }).threshold = 0;
+      (engine as unknown as Guarded)._checkpointGuard = guard;
+      return redo();
+    };
+    const count = async (v: string) => (await engine.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM autocommit_probe WHERE v = $1', [v]))[0]!.n;
+
+    test('one long BEGIN with many writes checkpoints inside it and still commits every row', async () => {
+      const before = await arm();
+      await engine.executeRaw('BEGIN');
+      for (const id of [201, 202, 203]) await engine.executeRaw("INSERT INTO autocommit_probe VALUES ($1, 'long')", [id]);
+      const inside = await redo();
+      await engine.executeRaw('COMMIT');
+      expect(inside).not.toBe(before);
+      expect(await count('long')).toBe(3);
+    });
+
+    test('COMMIT AND CHAIN keeps a transaction open, yet a run of them checkpoints', async () => {
+      const before = await arm();
+      await engine.executeRaw('BEGIN');
+      for (const id of [211, 212, 213]) {
+        await engine.executeRaw("INSERT INTO autocommit_probe VALUES ($1, 'chain')", [id]);
+        await engine.executeRaw('COMMIT AND CHAIN');
+      }
+      const inside = await redo();
+      await engine.executeRaw('COMMIT');
+      expect(inside).not.toBe(before);
+      expect(await count('chain')).toBe(3);
+    });
+
+    test('a run of BEGIN, write, ROLLBACK checkpoints and keeps no rows', async () => {
+      const before = await arm();
+      for (const id of [221, 222, 223]) {
+        await engine.executeRaw('BEGIN');
+        await engine.executeRaw("INSERT INTO autocommit_probe VALUES ($1, 'rolled')", [id]);
+        await engine.executeRaw('ROLLBACK');
+      }
+      expect(await redo()).not.toBe(before);
+      expect(await count('rolled')).toBe(0);
+    });
+
+    test('the in-transaction probe never repairs an aborted transaction: COMMIT still rolls it back, with no guard warning', async () => {
+      const warnings: string[] = [];
+      await arm(warnings);
+      await engine.executeRaw('BEGIN');
+      await engine.executeRaw("INSERT INTO autocommit_probe VALUES (231, 'aborted')");
+      await expect(engine.executeRaw('INSERT INTO no_such_table VALUES (1)')).rejects.toThrow();
+      await expect(engine.executeRaw("INSERT INTO autocommit_probe VALUES (232, 'aborted')")).rejects.toThrow();
+      await engine.executeRaw('COMMIT');
+      expect(await count('aborted')).toBe(0);
+      expect(warnings).toEqual([]);
+    });
+
+    test('SET TRANSACTION ISOLATION LEVEL right after BEGIN still works with the guard armed', async () => {
+      await arm();
+      await engine.executeRaw('BEGIN');
+      await engine.executeRaw('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
+      await engine.executeRaw("INSERT INTO autocommit_probe VALUES (241, 'iso')");
+      expect((await engine.executeRaw<{ transaction_isolation: string }>('SHOW transaction_isolation'))[0]!.transaction_isolation).toBe('repeatable read');
+      await engine.executeRaw('COMMIT');
+      expect(await count('iso')).toBe(1);
+    });
+  });
+
   test('about 200 MB of autocommit WAL past a 64 MB max_wal_size completes instead of wedging', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'gbrain-autocommit-wal-'));
     try {
@@ -313,6 +381,19 @@ describe('autocommit write statements take the guard', () => {
       expect(stdout).toContain('done 200');
     } finally { rmSync(dir, { recursive: true, force: true }); }
   }, 120_000);
+
+  for (const mode of ['rollback', 'chain', 'pipelined']) {
+    test(`a run of manual transactions (${mode}) writing about 120 MB of WAL past a 64 MB max_wal_size completes instead of wedging`, async () => {
+      const dir = mkdtempSync(join(tmpdir(), `gbrain-manual-wal-${mode}-`));
+      try {
+        const child = Bun.spawn([process.execPath, join(import.meta.dir, 'fixtures', 'pglite-autocommit-wal-worker.ts'), dir, mode], { stdout: 'pipe', stderr: 'pipe' });
+        const timer = setTimeout(() => child.kill('SIGKILL'), 90_000);
+        const [stdout, code] = await Promise.all([new Response(child.stdout).text(), child.exited]);
+        clearTimeout(timer);
+        expect({ code, stdout: stdout.trim() }).toEqual({ code: 0, stdout: 'done 120' });
+      } finally { rmSync(dir, { recursive: true, force: true }); }
+    }, 120_000);
+  }
 
   test('engine-sql autocommit writes (the extraction watermark stamp) past a 64 MB max_wal_size complete instead of wedging', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'gbrain-engine-sql-wal-'));

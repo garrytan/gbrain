@@ -390,18 +390,41 @@ export class PgliteStatementCache {
   }
 
   /**
-   * One statement for the checkpoint guard (a WAL probe or CHECKPOINT): it runs only once this caller holds the
-   * connection and no transaction is open on it, and resolves undefined otherwise. Deciding here, under the
-   * connection, matters: a caller's own BEGIN can be open or just ended by the time the guard's turn comes, and a
-   * probe that fails inside it would abort that transaction. Refused like any call into the engine.
+   * One statement for the checkpoint guard (a WAL probe or CHECKPOINT), run only once this caller holds the connection.
+   * With no transaction open it runs on its own. With the caller's own transaction open it resolves undefined (the
+   * guard then skips), unless `afterWrite` says it follows a write that ran in that transaction: it then runs there,
+   * under a savepoint, so a failed probe or CHECKPOINT is undone without aborting the caller's transaction. Deciding
+   * here, under the connection, matters: a caller's own BEGIN can be open or just ended by the time the guard's turn
+   * comes. The probe before a transaction (`afterWrite` false) must skip, since inside the caller's BEGIN it would
+   * fail a later SET TRANSACTION ISOLATION LEVEL with 25001; after a write that SET fails anyway. Refused like any
+   * call into the engine.
    */
-  readonly idleQuery = (sql: string): Promise<{ rows: Array<Record<string, unknown>> } | undefined> => {
+  readonly idleQuery = (sql: string, afterWrite = false): Promise<{ rows: Array<Record<string, unknown>> } | undefined> => {
     const refusal = this.refusal();
     if (refusal) return Promise.reject(refusal);
     const db = this.db as ExclusiveDatabase;
-    return db._checkReady().then(() => db._runExclusiveTransaction(async () => db.isInTransaction() ? undefined
-      : db._runExclusiveQuery(async () => { const result = await this.executeUnnamed(sql, []); await db.syncToFs(); return result; })));
+    return db._checkReady().then(() => db._runExclusiveTransaction(async () => {
+      const open = db.isInTransaction();
+      if (open && !afterWrite) return undefined;
+      return db._runExclusiveQuery(async () => {
+        try { return open ? await this.underSavepoint(sql) : await this.executeUnnamed(sql, []); } finally { await db.syncToFs(); }
+      });
+    }));
   };
+
+  /** Runs `sql` inside the open transaction under a savepoint that is released on success and rolled back on failure. */
+  private async underSavepoint(sql: string): Promise<Results> {
+    await this.executeUnnamed('SAVEPOINT gbrain_checkpoint_guard', []);
+    try {
+      const result = await this.executeUnnamed(sql, []);
+      await this.executeUnnamed('RELEASE SAVEPOINT gbrain_checkpoint_guard', []);
+      return result;
+    } catch (error) {
+      await this.executeUnnamed('ROLLBACK TO SAVEPOINT gbrain_checkpoint_guard', []);
+      await this.executeUnnamed('RELEASE SAVEPOINT gbrain_checkpoint_guard', []);
+      throw error;
+    }
+  }
 
   /** Why a call that waits for the transaction mutex must not run now: the engine is broken, or the caller's own reservation holds the mutex. */
   private refusal(): Error | undefined {

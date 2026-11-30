@@ -26,15 +26,19 @@ export function writesWal(sql: string): boolean {
 
 /**
  * Whether a statement sent on the root handle takes the guard's probe after it: an autocommit write (`writesWal`), and
- * the COMMIT or END of a caller's own BEGIN. The probe after a write inside that BEGIN is skipped (it must not run in the
- * caller's transaction), so the probe after its COMMIT is the one that sees the transaction's WAL.
+ * the COMMIT or END of a caller's own BEGIN. The probe after a write inside that BEGIN runs in it under a savepoint, so a
+ * long transaction, COMMIT AND CHAIN or ROLLBACK still checkpoints; the probe after COMMIT or END runs once the
+ * connection is idle and covers a transaction whose last statement was not a write.
  */
 export function takesStatementGuard(sql: string): boolean {
   return writesWal(sql) || /^\s*(commit|end)\b/i.test(sql);
 }
 
-/** Resolves undefined when the statement was not run because a transaction was open on the connection (see `PgliteStatementCache.idleQuery`). */
-type Query = (sql: string) => Promise<{ rows: Array<Record<string, unknown>> } | undefined>;
+/**
+ * Resolves undefined when the statement was not run because a transaction was open on the connection. `afterWrite` asks
+ * it to run inside that transaction instead, under a savepoint (see `PgliteStatementCache.idleQuery`).
+ */
+type Query = (sql: string, afterWrite?: boolean) => Promise<{ rows: Array<Record<string, unknown>> } | undefined>;
 
 /**
  * Postgres requests a checkpoint when a new WAL segment number reaches
@@ -102,15 +106,20 @@ export class PgliteCheckpointGuard {
    * reservation is probed like one outside: the open transaction's probe ran
    * before it began, so it says nothing of the WAL this statement writes.
    */
-  async runStatement<T>(query: Query, statement: () => Promise<T>): Promise<T> {
+  async runStatement<T>(query: Query, sql: string, statement: () => Promise<T>): Promise<T> {
     const result = statement();
     if (this.probeFresh()) return result;
-    const probe = this.issueProbe(this.override ?? query);
+    // After a write inside the caller's own BEGIN the probe runs in it (under a savepoint): a long transaction, COMMIT
+    // AND CHAIN or a ROLLBACK must not let WAL pass the automatic trigger unprobed. After COMMIT or END it runs only
+    // once no transaction is open, so a chained transaction can still set its isolation level.
+    const afterWrite = writesWal(sql);
+    const run: Query = this.override ?? (text => query(text, afterWrite));
+    const probe = this.issueProbe(run);
     let value: T;
     try { value = await result; } catch (error) { void probe.catch(() => undefined); throw error; }
     if (await this.overThreshold(probe)) {
       // The write committed; a failed CHECKPOINT here warns instead of failing it, and the next probe retries.
-      try { if (await (this.override ?? query)('CHECKPOINT')) this.lastProbe = undefined; } catch (error) { this.warnOnce(error); }
+      try { if (await run('CHECKPOINT')) this.lastProbe = undefined; } catch (error) { this.warnOnce(error); }
     }
     return value;
   }
@@ -180,7 +189,7 @@ export class PgliteCheckpointGuard {
 export function guardedHandle(db: PGlite, guard: PgliteCheckpointGuard, enter: () => void = () => {}, idle: Query = sql => db.query(sql)): Pick<PGlite, 'query' | 'transaction'> {
   return {
     query: ((sql: string, params?: unknown[]) => takesStatementGuard(sql)
-      ? guard.runStatement(idle, () => db.query(sql, params))
+      ? guard.runStatement(idle, sql, () => db.query(sql, params))
       : db.query(sql, params)) as PGlite['query'],
     // `enter` refuses before the guard queue, which waits behind a held reservation (PGLiteEngine.withReservedConnection).
     transaction: (async fn => { enter(); return guard.runOutermost(idle, () => db.transaction(fn)); }) as PGlite['transaction'],
