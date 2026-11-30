@@ -6,7 +6,10 @@
  * A fragment renamed or moved into changelog.d counts from that commit, so a rename can only restart its wait, never
  * make a release due early. A pull request that lands by fast-forward, which this repository doesn't do, would date its
  * fragment by its own commit instead of the land. It refuses a shallow
- * clone, which would date every fragment at its shallow root. Fetch the base first, then:
+ * clone, which would date every fragment at its shallow root. It passes --no-show-signature, --no-follow and -z to
+ * git, so log.showSignature, log.follow and core.quotePath in the user's git config can't change what it reads, and
+ * --literal-pathspecs, so a fragment name with *, ? or [ never matches another file.
+ * Fetch the base first, then:
  *
  *   bun scripts/release-due.ts [--base <ref>]   (default origin/main; --base=<ref> works too)
  *
@@ -29,13 +32,14 @@ export function releaseDue(fragments: Fragment[], now: Date): { due: boolean; li
 }
 
 export function fragmentsOn(base: string, cwd = process.cwd()): Fragment[] {
-  const git = (...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+  const run = (...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' });
+  const git = (...args: string[]) => run(...args).trim();
   if (git('rev-parse', '--is-shallow-repository') === 'true') throw new Error('release-due: this clone is shallow, so fragment dates would be wrong; run git fetch --unshallow origin first');
-  return git('ls-tree', '--name-only', base, 'changelog.d/')
-    .split('\n')
+  return run('ls-tree', '-z', '--name-only', base, 'changelog.d/')
+    .split('\0')
     .filter(f => f.endsWith('.md') && f !== 'changelog.d/README.md')
     .map(file => {
-      const added = git('log', '-1', '--no-show-signature', '--first-parent', '--diff-filter=A', '--format=%cI', base, '--', file);
+      const added = git('--literal-pathspecs', 'log', '-1', '--no-show-signature', '--no-follow', '--first-parent', '--diff-filter=A', '--format=%cI', base, '--', file);
       const mergedAt = new Date(added);
       if (Number.isNaN(mergedAt.getTime())) throw new Error(`release-due: git log gave no date for ${file} (${JSON.stringify(added)})`);
       return { file, mergedAt };
