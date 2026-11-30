@@ -8,17 +8,20 @@
  * report shows for it. (2) Fails when the window does not follow the policy in force, when the cap or the floor is not
  * applied, when a short call history is not scaled to a per-day rate, when sampled-out or non-qualifying calls are
  * miscounted, when missing history passes, or when the report does not name the bar, the window, how W was computed
- * and the compared count. (3) The readiness test pins the other criteria; nothing else computes this bar. (4) No seam:
+ * and the compared count; when a write in the warm single-write transaction (a reserved connection's transaction) is
+ * not counted, with or without a write sampler; and when call counts an earlier counter wrote (no `meter` marker) feed
+ * W or let criterion 5 pass. (3) The readiness test pins the other criteria; nothing else computes this bar. (4) No seam:
  * the real evaluator, policy, write-usage files in a temp directory and the real shadow wrapper over a stub engine.
  */
 import { afterAll, describe, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { policyInForce, READINESS_POLICY } from '../src/core/engine-swap/policy.ts';
 import { evaluateReadiness, type ShadowStatus } from '../src/core/engine-swap/readiness.ts';
-import { appendWriteUsage, QUALIFYING_WRITE_OPS, readQualifyingWrites, writeBar } from '../src/shadow/write-bar.ts';
+import { appendWriteUsage, QUALIFYING_WRITE_OPS, readQualifyingWrites, WRITE_METER, writeBar, writeUsageDir } from '../src/shadow/write-bar.ts';
+import { createWriteSampler } from '../src/shadow/write-capture.ts';
 import { wrapShadowEngine, type ShadowSink } from '../src/shadow/wrapper.ts';
 
 const DAY = 86_400_000;
@@ -177,5 +180,136 @@ describe('qualifying writes are counted from the brain\'s own call counts, sampl
     await wrapped.getPage('a');
     await (wrapped as unknown as { putRawData: (...a: unknown[]) => Promise<void> }).putRawData('a', 's', {});
     expect(noted).toEqual(['putPage', 'putPage', 'addLinksBatch']);
+  });
+});
+
+describe('the warm single-write transaction counts its writes on the meter', () => {
+  /** A stub engine whose reserved connection lends a transaction, as the persistence consumer's warm lane uses it. */
+  function laneStub(log: string[]) {
+    const tx: Record<string, unknown> = {
+      kind: 'postgres',
+      putPage: async () => { log.push('putPage'); return {}; },
+      deletePage: async () => { log.push('deletePage'); },
+      executeRaw: async () => { log.push('executeRaw'); return []; },
+    };
+    tx.transaction = async (fn: (t: unknown) => Promise<unknown>) => fn(tx);
+    const conn = { executeRaw: async () => [], transaction: async (fn: (t: unknown) => Promise<unknown>, ..._rest: unknown[]) => fn(tx) };
+    return { kind: 'postgres', putPage: async () => ({}), withReservedConnection: async (cb: (c: unknown) => Promise<unknown>) => cb(conn) } as unknown as BrainEngine;
+  }
+  type Lane = { transaction: (fn: (t: BrainEngine) => Promise<unknown>) => Promise<unknown> };
+  const inLane = (engine: BrainEngine, body: (t: BrainEngine) => Promise<unknown>) =>
+    (engine as unknown as { withReservedConnection: (cb: (c: Lane) => Promise<unknown>) => Promise<unknown> }).withReservedConnection((c) => c.transaction(body));
+  const sinkFor = (noted: string[], on = { active: true }): ShadowSink =>
+    ({ counters: {} as never, offer: () => undefined, active: () => on.active, noteWrite: (op: string) => { noted.push(op); } });
+
+  for (const [label, writes] of [
+    ['with a write sampler, every write sampled out', () => createWriteSampler({ rate: 0, send: () => true, active: () => true })],
+    ['with no write sampler (a brain not seeded yet)', () => undefined],
+  ] as const) {
+    test(`${label}: each qualifying write is counted, raw SQL is not`, async () => {
+      const noted: string[] = []; const log: string[] = [];
+      const wrapped = wrapShadowEngine(laneStub(log), sinkFor(noted), { sampleRate: 0, writes: writes() });
+      await inLane(wrapped, async (t) => { await t.putPage('a', {} as never); await t.deletePage('b'); await t.executeRaw('SELECT 1'); });
+      expect(log).toEqual(['putPage', 'deletePage', 'executeRaw']);
+      expect(noted).toEqual(['putPage', 'deletePage']);
+    });
+  }
+
+  test('a savepoint inside the warm transaction counts its calls, also the ones a caught rollback undid', async () => {
+    const noted: string[] = [];
+    const wrapped = wrapShadowEngine(laneStub([]), sinkFor(noted), { sampleRate: 0 });
+    await inLane(wrapped, async (t) => {
+      await t.transaction(async (inner) => { await inner.putPage('kept', {} as never); });
+      await t.transaction(async (inner) => { await inner.putPage('undone', {} as never); throw new Error('rolled back'); }).catch(() => undefined);
+      await t.putPage('outer', {} as never);
+    });
+    expect(noted).toEqual(['putPage', 'putPage', 'putPage']);
+  });
+
+  test('a shadow stopped while the reservation is held counts nothing after the stop', async () => {
+    const noted: string[] = []; const on = { active: true };
+    const wrapped = wrapShadowEngine(laneStub([]), sinkFor(noted, on), { sampleRate: 0 });
+    await inLane(wrapped, async (t) => { await t.putPage('before', {} as never); on.active = false; await t.putPage('after', {} as never); });
+    expect(noted).toEqual(['putPage']);
+  });
+
+  test('a write meter that throws never fails the write', async () => {
+    const log: string[] = [];
+    const sink: ShadowSink = { counters: {} as never, offer: () => undefined, active: () => true, noteWrite: () => { throw new Error('meter broke'); } };
+    const wrapped = wrapShadowEngine(laneStub(log), sink, { sampleRate: 0 });
+    expect(await inLane(wrapped, async (t) => t.putPage('a', {} as never))).toEqual({});
+    expect(log).toEqual(['putPage']);
+  });
+
+  test('a sink that does not count writes leaves the reserved connection unwrapped', async () => {
+    const conn = { transaction: async () => undefined };
+    const stub = { kind: 'postgres', withReservedConnection: async (cb: (c: unknown) => unknown) => cb(conn) } as unknown as BrainEngine;
+    const sink: ShadowSink = { counters: {} as never, offer: () => undefined, active: () => true };
+    let seen: unknown;
+    await (wrapShadowEngine(stub, sink, { sampleRate: 0 }) as unknown as { withReservedConnection: (cb: (c: unknown) => unknown) => Promise<unknown> }).withReservedConnection((c) => { seen = c; });
+    expect(seen).toBe(conn);
+  });
+});
+
+describe('call counts an earlier counter wrote never feed the bar', () => {
+  const dirs: string[] = [];
+  afterAll(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true }); });
+  const NOW = new Date('2026-12-10T12:00:00Z');
+  const ops = (offered: number) => ({ putPage: { offered, sampled_out: offered, shed: 0, skipped_in_transaction: 0, unmirrorable: 0 } });
+  const fresh = (): string => { const d = mkdtempSync(join(tmpdir(), 'gbrain-write-meter-')); dirs.push(d); return d; };
+  /** Appends a line the way the earlier counter did: no `meter` marker. */
+  const unmarked = (dir: string, ts: string, offered: number): void => {
+    mkdirSync(writeUsageDir(dir), { recursive: true });
+    appendFileSync(join(writeUsageDir(dir), `${ts.slice(0, 10)}.jsonl`), JSON.stringify({ ts, epoch_id: 'e0', ops: ops(offered) }) + '\n');
+  };
+  const daysAgo = (n: number, hour = 10): string => new Date(Date.UTC(2026, 11, 10 - n, hour)).toISOString();
+  const status = (history: NonNullable<ReturnType<typeof readQualifyingWrites>>, comparable: number): ShadowStatus =>
+    ({ write_comparisons: { state: 'measured', sample_rate: 1, comparable, unexplained_difference: 0, uncomparable: 0, capability_missing: 0, qualifying_writes: history } });
+
+  test('each line this counter appends is marked', () => {
+    const dir = fresh();
+    appendWriteUsage(dir, { ts: daysAgo(0), epoch_id: 'e1', ops: ops(3) });
+    const [line] = readFileSync(join(writeUsageDir(dir), `${daysAgo(0).slice(0, 10)}.jsonl`), 'utf8').trim().split('\n');
+    expect(JSON.parse(line!)).toMatchObject({ meter: WRITE_METER, epoch_id: 'e1' });
+  });
+
+  test('unmarked lines before the first marked line are ignored, and W is scaled from the first marked line', () => {
+    const dir = fresh();
+    for (let n = 12; n >= 4; n--) unmarked(dir, daysAgo(n), 2); // the earlier counter's undercount
+    for (let n = 3; n >= 0; n--) appendWriteUsage(dir, { ts: daysAgo(n), epoch_id: 'e1', ops: ops(60) });
+    const h = readQualifyingWrites(dir, NOW)!;
+    expect(h.first_seen).toBe(daysAgo(3));
+    expect(Object.values(h.by_day).reduce((a, b) => a + b, 0)).toBe(240);
+    expect(h.unmarked_by_day).toEqual({});
+    const bar = writeBar(h, 14, NOW);
+    expect(bar).toMatchObject({ writes_in_window: 240, covered_days: 4, per_day: 60, bar: 840, unmarked_in_window: 0 });
+    // Without the marker rule the 9 low days would have scaled W to 258 / 13 a day: a bar of 278, about a third.
+    expect(criterion5(status(h, 840), NOW).state).toBe('pass');
+  });
+
+  test('an unmarked line after a marked one holds criterion 5 missing until it leaves the window', () => {
+    const dir = fresh();
+    for (let n = 6; n >= 0; n--) appendWriteUsage(dir, { ts: daysAgo(n), epoch_id: 'e1', ops: ops(100) });
+    unmarked(dir, daysAgo(2, 11), 1); // an older process on the same brain still counts the old way
+    const h = readQualifyingWrites(dir, NOW)!;
+    expect(h.unmarked_by_day).toEqual({ [daysAgo(2).slice(0, 10)]: 1 });
+    const row = criterion5(status(h, 1000), NOW);
+    expect(row.state).toBe('missing');
+    expect(row.detail).toContain('earlier gbrain write counter');
+    // 13 days later the line is out of the 14-day window: the check opens on the marked counts alone.
+    const later = new Date(NOW.getTime() + 13 * DAY);
+    for (let n = 1; n <= 13; n++) appendWriteUsage(dir, { ts: new Date(NOW.getTime() + n * DAY).toISOString(), epoch_id: 'e1', ops: ops(100) });
+    const h2 = readQualifyingWrites(dir, later)!;
+    expect(writeBar(h2, 14, later).unmarked_in_window).toBe(0);
+    expect(criterion5(status(h2, 1000), later).state).toBe('pass');
+  });
+
+  test('a window with only unmarked lines is missing evidence, never the floor', () => {
+    const dir = fresh();
+    for (let n = 5; n >= 0; n--) unmarked(dir, daysAgo(n), 1);
+    const h = readQualifyingWrites(dir, NOW)!;
+    expect(h.first_seen).toBeNull();
+    expect(Object.values(h.unmarked_by_day!).reduce((a, b) => a + b, 0)).toBe(6);
+    expect(criterion5(status(h, 5000), NOW).state).toBe('missing');
   });
 });
