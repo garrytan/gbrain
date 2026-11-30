@@ -66,7 +66,8 @@ export interface CaptureReads {
   readLinksAmong: typeof WriteCapture.readLinksAmong;
   reasonOf: (error: unknown) => string;
 }
-export type Emit = (event: WriteEvent) => void;
+/** One event for `job.items[index]`. */
+export type Emit = (event: WriteEvent, index: number) => void;
 
 export interface CaptureReader {
   /** Starts the ticker if it is not running, and waits for a tick that began after this call (or its failure): the mark then sees the capture as it is now. */
@@ -194,7 +195,7 @@ function newReader(primary: BrainEngine): CaptureReader {
       return m && performance.now() - m.at <= MARK_MAX_AGE_MS ? m : undefined;
     },
     run(job, reads, emit) {
-      const all = (reason: string): void => { for (const item of job.items) emit({ t: 'write', op: item.op, outcome: 'uncomparable', reason }); };
+      const all = (reason: string): void => { job.items.forEach((item, i) => emit({ t: 'write', op: item.op, outcome: 'uncomparable', reason }, i)); };
       if (closed) { all('capture_unbounded'); return Promise.resolve(); }
       if (queued >= QUEUE_SAMPLES || queuedBytes + job.bytes > QUEUE_BYTES) { all('capture_queue_full'); return Promise.resolve(); }
       queued++; queuedBytes += job.bytes;
@@ -219,7 +220,7 @@ function newReader(primary: BrainEngine): CaptureReader {
           await Promise.race([work, deadline]);
           if (late) { all('capture_deadline'); return; }
           if (w) remember(w, job.doneAt);
-          for (const e of events) emit(e);
+          events.forEach((e, i) => emit(e, i)); // one event per item, in item order
         } catch (error) {
           all((error as { code?: unknown } | null)?.code === '57014' ? 'capture_deadline' : 'readback_failed');
         } finally { queued--; queuedBytes -= job.bytes; }

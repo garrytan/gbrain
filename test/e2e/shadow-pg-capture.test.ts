@@ -54,11 +54,18 @@ const reason = (e: Ev): string => e.reason ?? (e.pre !== undefined ? (e.moved ? 
   }, 120_000);
 
   /** A capture on `e` (installed fresh), a rate-1 sampler that keeps every event, and the wrapped engine. */
+  /** Reservation tokens (B1 item 11) as a fake supervisor keeps them: `open` are reserved and not yet consumed by a line; `misused` counts a line whose token was never reserved or was consumed before. */
+  const tokens = { next: 1, open: new Set<number>(), reserved: 0, consumed: 0, misused: 0 };
   async function shadowed(e: PostgresEngine, rate = 1): Promise<{ wrapped: PostgresEngine; events: Ev[]; sampler: ReturnType<typeof createWriteSampler>; d: string }> {
     const d = dir();
     await installCaptureHooks(e, d);
     const events: Ev[] = [];
-    const sampler = createWriteSampler({ rate, active: () => true, send: (line) => { events.push(JSON.parse(line)); return true; } });
+    const sampler = createWriteSampler({
+      rate, active: () => true,
+      send: (line, token) => { if (token !== undefined) { if (tokens.open.delete(token)) tokens.consumed++; else tokens.misused++; } events.push(JSON.parse(line)); return true; },
+      reserve: () => { const t = tokens.next++; tokens.open.add(t); tokens.reserved++; return t; },
+      release: (t) => { tokens.open.delete(t); },
+    });
     await sampler.prepare(e);
     const wrapped = wrapShadowEngine(e, { counters: newMirrorCounters(), offer: () => {}, active: () => true }, { sampleRate: 0, writes: sampler }) as PostgresEngine;
     return { wrapped, events, sampler, d };
@@ -281,4 +288,9 @@ const reason = (e: Ev): string => e.reason ?? (e.pre !== undefined ? (e.moved ? 
       expect(events.map(reason)).toEqual(['capture_off']);
     } finally { await other.end({ timeout: 5 }); await removeCaptureHooks(e, d); }
   }, 120_000);
+
+  test('every sample reserved at sampling time (B1 item 11) is consumed by exactly one line, at the root and in transactions, committed or rolled back', () => {
+    expect(tokens.reserved).toBeGreaterThan(10); // the tests above reserved samples on every path
+    expect({ open: [...tokens.open], misused: tokens.misused, consumed: tokens.consumed }).toEqual({ open: [], misused: 0, consumed: tokens.reserved });
+  });
 });
