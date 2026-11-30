@@ -125,7 +125,11 @@ describe('a rename on a reserved connection', () => {
     const sink = pendingSink((b) => { items.push(...b.items); });
     const engine = wrapped(sink);
     const a = await pageId(ALICE);
-    await engine.withReservedConnection(async (conn) => {
+    // PGLite refuses an engine call inside its own reservation (pglite_reserved_reentry), so the reservation is a stand-in engine's, followed with
+    // the same sink (one rename state); a second connection, as on Postgres, writes through the PGLite engine while it is held.
+    const held = { withReservedConnection: (cb: (conn: unknown) => unknown) => cb({ executeRaw: async () => [] }) };
+    const reserving = wrapShadowEngine(held as never, { counters: newMirrorCounters(), offer: () => {}, active: () => true }, { sampleRate: 0, follow: { sink } }) as unknown as BrainEngine;
+    await reserving.withReservedConnection(async (conn) => {
       await conn.executeRaw(`UPDATE pages SET slug = $1 WHERE source_id = 'default' AND slug = $2`, [RENAMED, ALICE]);
       await conn.executeRaw(`UPDATE pages SET slug = $1 WHERE source_id = 'default' AND slug = $2`, [ALICE, RENAMED]);
       await engine.addTag(ALICE, 'reserved-tag'); // a commit of the connection could still move the slug: its page-id read is not trusted
@@ -150,6 +154,28 @@ describe('a reserved connection\'s transaction under follow', () => {
     const out = followReservedTransaction(ctx, conn.transaction).call(conn, (t: any) => [typeof t.sql.unsafe, t.sql.unsafe('SELECT 1'), t.sql`SELECT 2`, t.executeRaw('SELECT 3')]);
     expect(out).toEqual(['function', 'unsafe-ran', 'ran', 'bound']);
     expect(calls).toEqual(['unsafe:SELECT 1', 'sql:SELECT 2', 'raw:SELECT 3']);
+  });
+});
+
+describe('a rename through a callable handle\'s member on a reserved transaction', () => {
+  test('counts as running while the transaction is open: a page ref read beside it is relation-level, never the page now at the slug (bundle p1 outside-voice#7)', async () => {
+    const items: Invalidation[] = [];
+    const sink = pendingSink((b) => { items.push(...b.items); });
+    const engine = wrapped(sink);
+    // A stand-in reserved connection (the driver's callable `sql` with its `unsafe`), followed with the same sink as the engine: one rename state.
+    const sql = Object.assign(() => 'ran', { unsafe: (_q: string) => 'unsafe-ran' });
+    const conn = { transaction: (cb: (t: unknown) => unknown) => cb({ get sql() { return sql; } }) };
+    const ctx = { follow: { sink }, shadowActive: () => true, engine: conn, frame: null, inTransaction: false } as unknown as FollowContext;
+    const release = Promise.withResolvers<void>();
+    const open = followReservedTransaction(ctx, conn.transaction).call(conn, async (t: any) => {
+      t.sql.unsafe(`UPDATE pages SET slug = 'x' WHERE slug = 'y'`); // may give a slug to another page until the transaction ends
+      await release.promise;
+    }) as Promise<void>;
+    await engine.addTag(ALICE, 'beside-unsafe');
+    await sink.settled();
+    expect(tagItems(items)).toContainEqual({ kind: 'relation', relation: 'tags', reason: 'page_renamed' });
+    expect(tagItems(items).some((i) => i.kind === 'rows')).toBe(false);
+    release.resolve(); await open;
   });
 });
 

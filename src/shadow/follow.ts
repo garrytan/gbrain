@@ -197,18 +197,21 @@ export function followReservedTransaction(ctx: FollowContext, transaction: Funct
         if (typeof value !== 'function' || typeof prop !== 'string') return value;
         // A function proxy, not a new function: a callable handle (the driver's `sql`) keeps its own members (`sql.unsafe`).
         if (RESERVED_TX.has(prop)) return new Proxy(value, { apply: (fn, _this, [cb, ...more]: unknown[]) => Reflect.apply(fn, target, [typeof cb === 'function' ? (inner: unknown) => cb(watch(inner)) : cb, ...more]) });
-        return new Proxy(value, {
-          apply: (fn, _this, args: unknown[]) => {
-            let renames = true;
-            try { renames = mayRename(prop, args); } catch { /* treat it as a rename */ }
-            if (!renames) return Reflect.apply(fn, target, args);
-            if (settled) return renaming(standalone, () => Reflect.apply(fn, target, args))();
-            end ??= beginRename(standalone);
-            return Reflect.apply(fn, target, args);
-          },
-        });
+        return marked(value, target, prop);
       },
     }));
+    // A call that may rename marks a rename as running; so does a call to one of its function members (the driver's `sql.unsafe`), on its own `this`.
+    const marked = (value: Function, self: object, prop: string): Function => new Proxy(value, {
+      apply: (fn, _this, args: unknown[]) => {
+        let renames = true;
+        try { renames = mayRename(prop, args); } catch { /* treat it as a rename */ }
+        if (!renames) return Reflect.apply(fn, self, args);
+        if (settled) return renaming(standalone, () => Reflect.apply(fn, self, args))();
+        end ??= beginRename(standalone);
+        return Reflect.apply(fn, self, args);
+      },
+      get: (fn, member) => { const inner = Reflect.get(fn, member, fn); return typeof inner === 'function' && typeof member === 'string' ? marked(inner, fn, member) : inner; },
+    });
     let out: unknown;
     try { out = transaction.apply(ctx.engine, [(tx: unknown) => (callback as (tx: unknown) => unknown)(watch(tx)), ...rest]); } catch (error) { finish(); throw error; }
     if (isThenable(out)) out.then(finish, finish);
