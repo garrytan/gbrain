@@ -553,6 +553,77 @@ fn a_purge_leaves_no_purged_word_in_the_cursor_record() {
     assert_fresh(&store);
 }
 
+/// Edits that keep every word of a document and only move them (a repeated word added, then
+/// removed) keep the cursor record: the walk goes on past the edited document, so a document
+/// whose keys sort after it still retires, on a store kept open and on one reopened per save.
+#[test]
+fn edits_that_keep_every_word_do_not_hold_back_the_walk() {
+    let letter = |v: usize| char::from(b'a' + (v % 26) as u8);
+    // Words of one length, so every key of `a` sorts before every key of `b` in each kind.
+    let words_of = |first: char| -> Vec<String> {
+        (0..300)
+            .map(|m| format!("w{first}{}{}b", letter(m), letter(m / 26)))
+            .collect()
+    };
+    let (a, b) = (words_of('a').join(" "), words_of('z').join(" "));
+    let last = words_of('a').pop().unwrap();
+    for reopen in [false, true] {
+        let kv = mem_kv();
+        let kept = indexed(open(&kv, 0));
+        let folded = indexed(open(&mem_kv(), 0));
+        for (slug, body) in [("notes/a", &a), ("notes/b", &b)] {
+            page(&kept, slug, body);
+            with_fold_at(1, || page(&folded, slug, body));
+        }
+        let b_id = crate::pages::read_page(&*kept.read().unwrap(), "default", "notes/b")
+            .unwrap()
+            .unwrap()
+            .id as u64;
+        let b_pending = |store: &Store| {
+            let read = store.read().unwrap();
+            let mut n = 0;
+            for kind in [keys::KW_CHUNK_PENDING, keys::KW_PAGE_PENDING] {
+                scan_prefix(&*read, &[keys::TRIGRAM, kind], false, &mut |k, _| {
+                    let (_, doc) = super::doc_keys(k).unwrap();
+                    n += usize::from(doc[..8] == b_id.to_be_bytes());
+                    true
+                })
+                .unwrap();
+            }
+            n
+        };
+        assert!(b_pending(&kept) > 0, "setup: b is pending");
+        let mut store = kept;
+        for j in 0..(2 * PREFOLD_SLICES as u64) {
+            if reopen {
+                drop(store);
+                store = open(&kv, (j + 1) << 32);
+            }
+            let body = if j % 2 == 0 {
+                format!("{a} {last}")
+            } else {
+                a.clone()
+            };
+            page(&store, "notes/a", &body);
+            with_fold_at(1, || page(&folded, "notes/a", &body));
+            if b_pending(&store) == 0 {
+                break;
+            }
+        }
+        assert_eq!(
+            b_pending(&store),
+            0,
+            "reopen {reopen}: after {} edits of a, b still has pending records ({} entries pending)",
+            2 * PREFOLD_SLICES,
+            pending_entries(&store)
+        );
+        assert_eq!(answers(&store, true), answers(&folded, false));
+        assert_eq!(stale_keys(&store), 0);
+        assert_verified(&store);
+        assert_fresh(&store);
+    }
+}
+
 /// The cursor wraps: a step that starts in the middle of the entries takes the rest, then the
 /// entries before the cursor, and the answers stay the same.
 #[test]
