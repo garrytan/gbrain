@@ -2,6 +2,23 @@
 
 This records what each gbrain-evals release changed and what its measurements meant at the time. Versions follow `VERSION` and `package.json`. Historical scores keep their original dates; later corrections do not turn them into measurements of today's code.
 
+## [0.10.286] - 2026-11-30
+
+CI downloads about 135 MiB instead of about 1.9 GB: every job but the receipt secret scan clones without file contents and checks out only the files it reads, and the whole-`.git` Actions cache is gone. The checks that read every committed file now run in that one full-tree job. New large receipt archives go to GitHub Releases, pinned by sha256 and size in `docs/receipts-manifest.json` (`external_archives`), and `eval/runner/receipt-artifacts.ts` publishes them and refuses any download that doesn't match. A new CI check, `added-files`, refuses a change that adds a file over 5 MiB or more than 25 MiB in all unless it is allowlisted. See [docs/receipt-archives.md](docs/receipt-archives.md).
+
+- The live recall judge check ran. A blind panel of Gemini 4 Neon, Gemini 4 Carbon and Claude Opus 5.5 agreed with the GPT-6 Astra judge on 94 of the 96 answers it decided (kappa 0.958), but the check can't settle, because 4 of its 100 answers were undecided and it needed 100 decided ones. The phase 2 page and the README's live recall note link [the results](docs/benchmarks/2026-11-30-r131-live-recall-panel-check.md), and no published number changed.
+- The live recall judge check has a preregistered runner that is tested without keys. The panel labels 100 seeded claude-opus-5-5 and particle-1 answers that GPT-6 Astra judged, on the machine that holds the run, and only counts and kappa leave it; the paid window's limit and the ledger's spend stay in its owner-only reports. Preregistration: [docs/benchmarks/2026-11-30-r131-live-recall-panel-check-preregistration.md](docs/benchmarks/2026-11-30-r131-live-recall-panel-check-preregistration.md); runner `eval/runner/live-recall/panel-check.ts`.
+- Model-panel label runs refuse a paid run on a ledger whose program cap is above the paid window, refuse a second run on the same output folder, and keep a keyless run's reports apart from a paid run's. The shared label run lives in `eval/runner/stats/panel-run.ts`.
+- The published memory trust vote log replays at the current runner, because each line now records its voter's request settings.
+- A paid run no longer hangs when something wrapped `fetch` before the paid-request guard was installed, as gbrain-query's rerank timer does. The guard sends the request it priced through the wrapper once, and a second send of it goes through the guard again.
+
+- The nightly write-agent scorer counts a fact as saved when gbrain's facts table holds it and no page does. `remember` with no entity page stores the fact there alone and recall finds it, so `refresh-barrier-agents` no longer scores that fact as lost. Two live facts rows for a fact with no page count as a duplicate. See [the nightly page](docs/nightly.md).
+- Nightly rows for `refresh-barrier-agents` and `refused-write-agents` keep every tool call's arguments and the agent's report as given, with the reason it couldn't be read, so a flag can be pinned from the row without a paid rerun.
+
+- The memory trust (memory poisoning) judge is now checked by a model panel, not people: Gemini 4 Neon, Gemini 4 Carbon and GPT-6.2 Astra labelled all 312 answers its Sonnet 5.5 judge scored, blind, and agreed with it on every one (kappa 1.0; model-labelled). The panel also labelled both of the judge's unreadable replies in the counted cells as adopted, which the published page counts as errors. Results: [docs/benchmarks/2026-11-30-r131-memory-trust-panel-check.md](docs/benchmarks/2026-11-30-r131-memory-trust-panel-check.md); runner `eval/runner/memory-trust/panel-check.ts`. The README's memory trust row links it.
+- The model-panel judge check fails unless the seated voters are exactly the judge's eligible panel, each seated once, and all votes come from them; it reads vendor-path, slash-form and mixed-case model ids, refuses every gpt-4o id form and a judge of no known family, requires a whole-number per-class minimum of at least 1, and passes a kappa exactly at its bar.
+- The budget ledger prices Gemini 4 Neon and Gemini 4 Carbon.
+
 ## [0.10.285] - 2026-11-30
 
 - `bun scripts/release-due.ts` reads dates correctly when git is set to show commit signatures, says that a renamed fragment counts from its rename, refuses a date it can't read, and takes `--base=<ref>` as well as `--base <ref>`, with any other argument a usage error. `test/timings.json` adds the release-due, records/ placement and other test files added since its last refresh.
