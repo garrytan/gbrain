@@ -526,7 +526,8 @@ Slice g1 also fixed these (coordinator rulings EMBER-L3:0912-PST and EMBER-L3-g1
   forced and the claim's grant applied to its ids and refs (`ARG_SCOPES`), so another member's private page and a page
   labelled for another reader do not cross (`test/rust-served-guest-refs.serial.test.ts`, both routes). A page awaiting
   re-derivation (a purge hid it, or marked it) does not cross either, and its guest marks are refused, as get_page
-  answers it as missing even with include_deleted. A guest marks
+  answers it as missing even with include_deleted. The server reads the marks one page at a time after the read, then
+  reads the pages again, so a page deleted while the read runs does not cross. A guest marks
   read the brain refuses to the caller (`permission_denied`) now fails `loadGuestMarks` instead of answering no marks,
   so guest words never read unmarked (`test/guest-marks-refused-read.test.ts`).
 - `readGuestMarks` stays unscoped in process: the engine member reads the marks of the ids it is given. Its callers
