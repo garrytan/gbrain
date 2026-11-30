@@ -26,7 +26,7 @@ export interface ToolMapEntry {
   /** The call is mapped only when the string at `pointer` (in the tool input) matches `regex`. */
   match?: { pointer: string; regex: string };
   /** A fixed string the raw hook input must contain for the shell prefilter to start gbrain (required with match). */
-  hint?: string;
+  contains?: string;
   amount?: string;
   currency?: string;
   merchant?: string;
@@ -36,7 +36,7 @@ const SHELL_TOOLS = ['Bash', 'exec', 'shell', 'local_shell'];
 
 /** The shipped default: gbrain's own irreversible shell deletes, and well-known send, spend and publish MCP tools. */
 export const DEFAULT_TOOL_MAP: readonly ToolMapEntry[] = [
-  { id: 'shell-gbrain-purge', tools: SHELL_TOOLS, verb: 'delete', hint: 'gbrain',
+  { id: 'shell-gbrain-purge', tools: SHELL_TOOLS, verb: 'delete', contains: 'gbrain',
     match: { pointer: '/command', regex: '\\bgbrain\\b[^|;&\\n]*(\\bdelete\\b[^|;&\\n]*--purge\\b|\\bpurge-deleted\\b|\\bjobs\\s+submit\\s+purge\\b)' } },
   { id: 'mcp-send', tools: ['mcp__*__send_email', 'mcp__*__send_message', 'mcp__*__gmail_send*', 'mcp__*__*post_message'], verb: 'send' },
   { id: 'mcp-spend', tools: ['mcp__*__create_payment*', 'mcp__*__purchase*', 'mcp__*__checkout*'], verb: 'spend', amount: '/amount', currency: '/currency', merchant: '/merchant' },
@@ -64,7 +64,7 @@ export function toolMapProblem(entries: unknown): string | null {
       const m = x.match as Record<string, unknown> | null;
       if (!m || typeof m.pointer !== 'string' || !POINTER_RE.test(m.pointer) || typeof m.regex !== 'string' || m.regex.length > 512) return `${at}: match is {"pointer": "/field", "regex": "..."}`;
       try { new RegExp(m.regex); } catch { return `${at}: match.regex does not compile`; }
-      if (typeof x.hint !== 'string' || !x.hint || /[\t\n]/.test(x.hint)) return `${at}: an entry with match needs a hint (a fixed string its input always contains, such as gbrain)`;
+      if (typeof x.contains !== 'string' || !x.contains || /[\t\n]/.test(x.contains)) return `${at}: an entry with match needs contains (a fixed string its input always contains, such as gbrain)`;
     }
     for (const k of ['amount', 'currency', 'merchant'] as const) if (x[k] !== undefined && (typeof x[k] !== 'string' || !POINTER_RE.test(x[k] as string))) return `${at}: ${k} is a JSON pointer like /amount`;
   }
@@ -146,7 +146,7 @@ export function matchToolCall(entries: readonly ToolMapEntry[], tool: string, in
   return null;
 }
 
-/** The shell prefilter's lines: a tool glob, a tab, and the hint the input must contain (empty for none). */
+/** The shell prefilter's lines: a tool glob, a tab, and the fixed string the input must contain (empty for none). */
 export function prefilterLines(entries: readonly ToolMapEntry[]): string {
-  return entries.flatMap(e => e.tools.map(t => `${t}\t${e.hint ?? ''}`)).join('\n') + '\n';
+  return entries.flatMap(e => e.tools.map(t => `${t}\t${e.contains ?? ''}`)).join('\n') + '\n';
 }

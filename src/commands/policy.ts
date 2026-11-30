@@ -222,6 +222,7 @@ export async function runPolicy(engine: BrainEngine, args: string[]): Promise<vo
           if (bad) setCliExitVerdict(1);
           return;
         }
+        await republish(engine);
         const view = await describePolicy(engine, scopes);
         out(view, served.map(p => {
           const fix = stateFix(p);

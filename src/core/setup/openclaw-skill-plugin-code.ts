@@ -8,9 +8,10 @@
  * changes the plugin code itself.
  */
 
+import { DEFAULT_TOOL_MAP, prefilterLines } from '../policy/tool-map.ts';
 import { LARGE_CATALOG_DEADLINE_MS, LARGE_CATALOG_SKILLS, WARM_DEADLINE_MS } from '../skills/resolver/limits.ts';
 
-export const OPENCLAW_SKILL_PLUGIN_CODE_VERSION = 10;
+export const OPENCLAW_SKILL_PLUGIN_CODE_VERSION = 11;
 
 export interface LoaderConstants { home: string; libDir: string; statePath: string; logDir: string; gbrainBin: string; gbrainHomeEnv: string | null }
 
@@ -714,6 +715,95 @@ function onSkillChanged() {
   } catch { /* best effort */ }
 }
 
+// Agent policy (GST-4183): OpenClaw's before_tool_call gate. The same prefilter as the shell hooks decides in-process
+// whether gbrain is asked at all (policy/prefilter.tsv, which gbrain serve rewrites from the tool map; empty while
+// enforcement is off; the shipped default map when only served.json is there; nothing before gbrain ever published a
+// policy on this machine), so an unmapped tool call starts no process.
+// gbrain answers deny (block) or ask (OpenClaw's approval prompt), never allow. When gbrain cannot answer and the map
+// file says enforcement is on, the call is blocked: the gate fails closed.
+const POLICY_MAP_PATH = join(HOME, 'policy', 'prefilter.tsv');
+const POLICY_SERVED_PATH = join(HOME, 'policy', 'served.json');
+const POLICY_DEFAULT_MAP = __POLICY_DEFAULT_MAP__;
+const POLICY_TIMEOUT_MS = 4500;
+const policyCalls = new Map();
+
+function policyMap() {
+  let text = POLICY_DEFAULT_MAP;
+  let enforced = false;
+  try { text = readFileSync(POLICY_MAP_PATH, 'utf8'); enforced = text.trim() !== ''; } catch { if (!existsSync(POLICY_SERVED_PATH)) text = ''; }
+  return { enforced, lines: text.split(String.fromCharCode(10)).map((l) => l.split(String.fromCharCode(9))).filter((p) => p[0]) };
+}
+
+function globMatch(glob, name) {
+  return new RegExp('^' + glob.split('*').map((s) => s.replace(/[.]/g, '[.]')).join('.*') + '$').test(name);
+}
+
+function toolCallOf(event, ctx) {
+  let name = String((event && (event.toolName || event.name)) || '');
+  let params = (event && (event.params || event.input || event.args)) || {};
+  if (DISPATCHERS.has(name) && params && typeof params === 'object') {
+    const inner = typeof params.id === 'string' ? params.id.split(':').pop() : typeof params.name === 'string' ? params.name : '';
+    if (inner) { name = inner; params = params.args && typeof params.args === 'object' ? params.args : params.arguments && typeof params.arguments === 'object' ? params.arguments : {}; }
+  }
+  const id = String((event && event.toolCallId) || (ctx && ctx.toolCallId) || '');
+  const session = String((ctx && (ctx.sessionId || ctx.sessionKey)) || (event && event.sessionId) || '');
+  return { tool_name: name, tool_input: params, ...(id ? { tool_use_id: id } : {}), ...(session ? { session_id: session } : {}) };
+}
+
+function askGbrain(sub, payload) {
+  return new Promise((resolve) => {
+    const env = { ...process.env, ...(GBRAIN_HOME_ENV ? { GBRAIN_HOME: GBRAIN_HOME_ENV } : {}) };
+    let child;
+    try {
+      child = execFile(GBRAIN_BIN, ['hook', sub, '--harness', 'openclaw'], { timeout: POLICY_TIMEOUT_MS, env }, (err, stdout) => {
+        let answer = null;
+        try { answer = JSON.parse(String(stdout || '').trim() || 'null'); } catch { answer = null; }
+        resolve(answer && answer.gbrain_policy === 1 ? answer : err ? { failed: true } : null);
+      });
+      child.stdin.end(JSON.stringify(payload));
+    } catch { resolve({ failed: true }); }
+  });
+}
+
+// One guard per concern, each given the parsed call: it answers { block, blockReason }, { requireApproval } or nothing.
+async function policyGuard(call) {
+  const map = policyMap();
+  const raw = JSON.stringify(call);
+  if (!call.tool_name || !map.lines.some((p) => globMatch(p[0], call.tool_name) && (!p[1] || raw.includes(p[1])))) return undefined;
+  if (call.tool_use_id) remember(policyCalls, call.tool_use_id, call, MEMO_MAX);
+  const answer = await askGbrain('pre-tool', { hook_event_name: 'PreToolUse', ...call });
+  if (answer && answer.decision === 'deny') return { block: true, blockReason: String(answer.reason || answer.code || 'blocked by the agent policy') };
+  if (answer && answer.decision === 'ask') return { requireApproval: { title: 'GBrain agent policy', description: String(answer.reason || answer.code || 'the agent policy asks before this action'), severity: 'warning' } };
+  if (answer && answer.failed && map.enforced) return { block: true, blockReason: 'policy_hook_timeout: gbrain did not answer for this action, so the agent policy blocks it. Fix: run gbrain doctor, then retry.' };
+  return undefined;
+}
+
+// before_tool_call runs every guard on the same call: the first block wins, otherwise the first approval request.
+const TOOL_GUARDS = [policyGuard];
+
+async function onBeforeToolCall(event, ctx) {
+  let call;
+  try { call = toolCallOf(event, ctx); } catch { return undefined; }
+  let approval;
+  for (const guard of TOOL_GUARDS) {
+    let r;
+    try { r = await guard(call); } catch { r = undefined; }
+    if (r && r.block) return r;
+    if (r && r.requireApproval && !approval) approval = r;
+  }
+  return approval;
+}
+
+function onPolicyAfter(event, ctx) {
+  try {
+    const id = String((event && event.toolCallId) || (ctx && ctx.toolCallId) || '');
+    const call = id && policyCalls.get(id);
+    if (!call) return;
+    policyCalls.delete(id);
+    void askGbrain('post-tool', { hook_event_name: 'PostToolUse', ...call, ...(event && event.error ? { error: String(event.error) } : {}) });
+  } catch { /* settling never fails a turn */ }
+}
+
 export default {
   id: ID,
   name: 'GBrain skill resolver',
@@ -725,7 +815,8 @@ export default {
     if (daily.unref) daily.unref();
     const on = (event, fn) => { try { api.on(event, fn); } catch { /* an older host without this event */ } };
     on('before_prompt_build', async (event, ctx) => { try { return await resolveTurn(event, ctx, {}); } catch { return undefined; } });
-    on('after_tool_call', onToolCall);
+    on('before_tool_call', onBeforeToolCall);
+    on('after_tool_call', (event, ctx) => { onToolCall(event, ctx); onPolicyAfter(event, ctx); });
     on('after_compaction', onCompaction);
     on('before_reset', onReset);
     on('skill_changed', onSkillChanged);
@@ -768,7 +859,7 @@ export function openclawSkillWorkerJs(): string {
 export function openclawSkillLoaderJs(c: LoaderConstants): string {
   const values: Record<string, string> = {
     __HOME__: JSON.stringify(c.home), __LIB_DIR__: JSON.stringify(c.libDir), __STATE__: JSON.stringify(c.statePath), __LOG_DIR__: JSON.stringify(c.logDir),
-    __BIN__: JSON.stringify(c.gbrainBin), __GBRAIN_HOME_ENV__: JSON.stringify(c.gbrainHomeEnv), __PLUGIN_VERSION__: JSON.stringify(String(OPENCLAW_SKILL_PLUGIN_CODE_VERSION)),
+    __BIN__: JSON.stringify(c.gbrainBin), __GBRAIN_HOME_ENV__: JSON.stringify(c.gbrainHomeEnv), __PLUGIN_VERSION__: JSON.stringify(String(OPENCLAW_SKILL_PLUGIN_CODE_VERSION)), __POLICY_DEFAULT_MAP__: JSON.stringify(prefilterLines(DEFAULT_TOOL_MAP)),
   };
-  return LOADER_JS.replace(/__(HOME|LIB_DIR|STATE|LOG_DIR|BIN|GBRAIN_HOME_ENV|PLUGIN_VERSION)__/g, (m) => values[m]!);
+  return LOADER_JS.replace(/__(HOME|LIB_DIR|STATE|LOG_DIR|BIN|GBRAIN_HOME_ENV|PLUGIN_VERSION|POLICY_DEFAULT_MAP)__/g, (m) => values[m]!);
 }
