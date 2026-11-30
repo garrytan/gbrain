@@ -173,7 +173,9 @@ never a pass. With no shadow running, every criterion is `missing`.
    written or flushed, the shadow leaves a marker on disk and criterion 5 has no evidence until the count is flushed;
    if the process ends first, the count is lost and the marker keeps criterion 5 without evidence until the marker's
    day is outside the last 14 days (the length of call history the bar reads, whatever the window). A call history that
-   counts fewer writes than were compared (deleted, or lost in part) is no evidence either, never a bar of 100. The plan names
+   counts fewer writes than were compared (deleted, or lost in part) is no evidence either, never a bar of 100. Each
+   flushed day is also recorded on its own, so a day of call history in the last 14 days that is lost later (deleted
+   or emptied) is no evidence too, even when other days hold more calls than were compared. The plan names
    the bar, the window, how W was computed and the compared count. Below the floor of 100 the check stays closed. A
    shadow that cannot compare writes (`capability_missing`) has no evidence. A brain that can opt in (one without
    managed storage) shadows with every write compared (rate 1.0), so the bar is reachable in 5 days; each save is

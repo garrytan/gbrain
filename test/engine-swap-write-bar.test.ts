@@ -262,3 +262,46 @@ describe('compared writes the call history cannot hold: a deleted history is mis
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });
+
+describe('a lost day file inside the window: missing evidence, never a lower bar', () => {
+  const now = new Date('2026-12-10T12:00:00Z'); // after the override: the 14-day window
+  const put = (n: number) => ({ putPage: { offered: n, sampled_out: n, shed: 0, skipped_in_transaction: 0, unmirrorable: 0 } });
+  /** Appends `n` qualifying calls on `day` and flushes them the way the serving process does after each call (attach.ts). */
+  const write = (dir: string, day: string, n: number, epoch: string) => {
+    const at = new Date(`${day}T13:00:00.000Z`);
+    appendWriteUsage(dir, { ts: at.toISOString(), epoch_id: epoch, ops: put(n) });
+    syncWriteUsage(dir, at);
+  };
+  test('deleting one day file inside 14 days keeps criterion 5 closed even when older days hold more calls than were compared', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gbrain-write-lost-day-'));
+    try {
+      write(dir, '2026-11-20', 200, 'e-old'); // an older epoch, outside the window: 200 calls
+      write(dir, '2026-12-05', 1800, 'e1');
+      write(dir, '2026-12-09', 100, 'e1');
+      // 200 compared against 1,900 calls in the window: the bar is 1,000 (capped), so criterion 5 fails.
+      expect(criterion5(doc(200, readQualifyingWrites(dir, now, 200)), now).state).toBe('fail');
+      rmSync(join(writeUsageDir(dir), '2026-12-05.jsonl'));
+      // The 300 calls left still cover the 200 compared, but the lost day would have raised the bar: no evidence.
+      expect(readQualifyingWrites(dir, now, 200)).toBeNull();
+      expect(criterion5(doc(200, readQualifyingWrites(dir, now, 200)), now).state).toBe('missing');
+      // Once the lost day is older than the window, the history is read again.
+      expect(readQualifyingWrites(dir, new Date('2026-12-19T12:00:00Z'), 200)).not.toBeNull();
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test('a day file emptied in place is lost too; a history from before day records keeps its old reading', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gbrain-write-lost-day-'));
+    try {
+      write(dir, '2026-12-08', 150, 'e1');
+      write(dir, '2026-12-09', 100, 'e1');
+      writeFileSync(join(writeUsageDir(dir), '2026-12-08.jsonl'), '');
+      expect(readQualifyingWrites(dir, now, 50)).toBeNull();
+      // Lines appended without the flush that records the day (an older build) read as before.
+      const old = mkdtempSync(join(tmpdir(), 'gbrain-write-old-'));
+      try {
+        appendWriteUsage(old, { ts: '2026-12-09T13:00:00.000Z', epoch_id: 'e1', ops: put(40) });
+        expect(readQualifyingWrites(old, now, 40)?.by_day).toEqual({ '2026-12-09': 40 });
+      } finally { rmSync(old, { recursive: true, force: true }); }
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+});

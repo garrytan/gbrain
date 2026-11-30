@@ -105,7 +105,8 @@ export function attachShadowParts<E extends BrainEngine>(engine: E, dir: string,
     // (status, the swap plan), and a count held for the flush timer, or appended but not flushed, would lower it if the
     // process or the host died. An append or flush that fails keeps the count for the timer to retry, writes a gap
     // marker that holds criterion 5 missing until the count is flushed (persistWrites), and refuses every sample send
-    // meanwhile (below). Cost: one fsync of the day file and two of its directories per qualifying write call.
+    // meanwhile (below). Cost: one fsync of the day file and two of its directories per qualifying write call, plus the day record
+    // (write-bar.ts writeUsageDaysDir) once a day.
     noteWrite: (op: string) => { writeMeter.note(op, 'offered'); persistWrites(); },
     active: () => supervisor.active(),
   };

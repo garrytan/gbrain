@@ -48,20 +48,52 @@ export function appendWriteUsage(shadowDir: string, line: UsageLine): void {
 }
 
 /**
+ * Day records: `<shadow dir>/write-usage-days/YYYY-MM-DD`, one empty file per UTC day whose call history was flushed
+ * (syncWriteUsage). A day file inside the window that is missing, empty or unreadable while its day record stands was
+ * lost after it was written, so the history is missing evidence (readQualifyingWrites returns null): calls on other
+ * days, older ones included, never stand in for it. The record is written only after its day file is flushed, so a
+ * crash can leave a day file with no record (that day is not checked) but never a record for calls not on disk.
+ * Content-free: the file name only.
+ */
+export const writeUsageDaysDir = (shadowDir: string): string => join(shadowDir, 'write-usage-days');
+
+/**
  * Makes the call history survive power loss: flushes the day files of the last two UTC days (an append near midnight
- * lands in the earlier one), then the history directory and the shadow directory, whose entries a first append
- * created. Throws when a flush fails. A sample is sent only after this, so a compared write is never durable while the
- * calls that set its bar are not.
+ * lands in the earlier one), then the history directory, then records each flushed day (writeUsageDaysDir), then the
+ * shadow directory, whose entries a first append created. Throws when a flush or a day record fails. A sample is sent
+ * only after this, so a compared write is never durable while the calls that set its bar are not.
  */
 export function syncWriteUsage(shadowDir: string, now: Date = new Date()): void {
   const dir = writeUsageDir(shadowDir);
   if (!existsSync(dir)) return;
+  const flushed: string[] = [];
   for (const at of [now.getTime() - DAY_MS, now.getTime()]) {
-    const file = join(dir, `${new Date(at).toISOString().slice(0, 10)}.jsonl`);
-    if (existsSync(file)) flushFile(file);
+    const day = new Date(at).toISOString().slice(0, 10);
+    const file = join(dir, `${day}.jsonl`);
+    if (existsSync(file)) { flushFile(file); flushed.push(day); }
   }
   flushDirectory(dir);
+  const days = writeUsageDaysDir(shadowDir);
+  const unrecorded = flushed.filter((day) => !existsSync(join(days, day)));
+  if (unrecorded.length > 0) {
+    mkdirSync(days, { recursive: true, mode: 0o700 });
+    for (const day of unrecorded) {
+      const record = join(days, day);
+      // Append mode creates the record and leaves one another process wrote first as it is (it stands for the same file).
+      writeFileSync(record, '', { mode: 0o600, flag: 'a' });
+      flushFile(record);
+    }
+    flushDirectory(days);
+  }
   flushDirectory(shadowDir);
+}
+
+/** The recorded days on or after `oldest` (a `YYYY-MM-DD` day); null when the day records cannot be read. */
+function recordedDays(shadowDir: string, oldest: string): string[] | null {
+  const dir = writeUsageDaysDir(shadowDir);
+  if (!existsSync(dir)) return [];
+  // silent-read-ok: null is the caller's missing-evidence marker, never "no recorded day".
+  try { return readdirSync(dir).filter((n) => /^\d{4}-\d{2}-\d{2}$/.test(n) && n >= oldest); } catch { return null; }
 }
 
 /**
@@ -118,17 +150,22 @@ export interface QualifyingWrites {
 
 /**
  * The last WRITE_HISTORY_DAYS days of qualifying write calls; null when the history directory or one of its files
- * cannot be read whole, a gap marker (markWriteUsageGap) falls inside those days, or the whole history (every day, the
- * window or not) counts fewer qualifying calls than `compared`, the writes the shadow has compared. Each compared write
- * was counted and flushed before its sample was sent (attach.ts), so a history that holds fewer was deleted or lost in
- * part: the bar is then missing evidence, never zero or too low.
+ * cannot be read whole, a gap marker (markWriteUsageGap) falls inside those days, a day recorded inside those days
+ * (writeUsageDaysDir) has no day file with a line in it, or the whole history (every day, the window or not) counts
+ * fewer qualifying calls than `compared`, the writes the shadow has compared. Each compared write was counted and
+ * flushed before its sample was sent (attach.ts), so a history that holds fewer was deleted or lost in part: the bar is
+ * then missing evidence, never zero or too low. The day records catch a lost day that the total cannot, when other
+ * days hold more calls than were compared.
  */
 export function readQualifyingWrites(shadowDir: string, now: Date = new Date(), compared = 0): QualifyingWrites | null {
   const dir = writeUsageDir(shadowDir);
   const out: QualifyingWrites = { by_day: {}, first_seen: null };
   const oldest = new Date(now.getTime() - (WRITE_HISTORY_DAYS - 1) * DAY_MS).toISOString().slice(0, 10);
   if (gapInWindow(shadowDir, oldest)) return null;
-  if (!existsSync(dir)) return compared > 0 ? null : out;
+  const recorded = recordedDays(shadowDir, oldest);
+  if (recorded === null) return null;
+  if (!existsSync(dir)) return compared > 0 || recorded.length > 0 ? null : out;
+  const held = new Set<string>(); // days whose file was read with at least one line
   let total = 0;
   let names: string[];
   // silent-read-ok: null is this function's documented unreadable marker; callers report the bar as missing evidence, never zero.
@@ -137,6 +174,7 @@ export function readQualifyingWrites(shadowDir: string, now: Date = new Date(), 
     if (!name.endsWith('.jsonl')) continue;
     const lines = readJsonlStrict<UsageLine>(join(dir, name));
     if (lines === null) return null;
+    if (lines.length > 0) held.add(name.slice(0, -'.jsonl'.length));
     for (const l of lines) {
       if (!l || typeof l.ts !== 'string' || !l.ops || typeof l.ops !== 'object') continue;
       if (out.first_seen === null || l.ts < out.first_seen) out.first_seen = l.ts;
@@ -149,6 +187,7 @@ export function readQualifyingWrites(shadowDir: string, now: Date = new Date(), 
       }
     }
   }
+  if (recorded.some((day) => !held.has(day))) return null;
   return total < compared ? null : out;
 }
 
