@@ -670,6 +670,16 @@ export class FollowChild {
     const file = this.file;
     if (!file) throw Object.assign(new Error('the store has no seed'), { code: 'not_seeded' });
     if (!this.owner()) throw Object.assign(new Error('another process owns the Rust store'), { code: 'not_owner' });
+    // Before the store is acquired: the mark does not use it, and a store that is slow or refused must not leave coverage valid.
+    if (method === 'relationDirty') {
+      // The serving process found a relation it could not verify (owner-only marks it cannot read in full): dirty here
+      // until a pass that reads it in full restores it. `at` is just before the start of the pass that found it, so a
+      // resumed run of that pass, which reads the relation again, can settle it; never later than now.
+      const reason = typeof a.reason === 'string' && /^[A-Za-z0-9_.:-]{1,64}$/.test(a.reason) ? a.reason : 'relation_dirty';
+      const at = typeof a.at === 'number' && Number.isFinite(a.at) ? Math.min(a.at, this.now()) : this.now();
+      this.invalidate(reason, a.relation as string, at);
+      return { ...file.watermark };
+    }
     const store = await this.o.store();
     if (!store) throw Object.assign(new Error('the Rust addon is unavailable'), { code: 'addon_unavailable' });
     const id = file.seed_id;
@@ -691,15 +701,6 @@ export class FollowChild {
         file.applied_rows += result.upserted + result.deleted;
         if (result.displaced > 0) this.relationDisplaced(a.relation as string);
         return result;
-      }
-      case 'relationDirty': {
-        // The serving process found a relation it could not verify (owner-only marks it cannot read in full): dirty here
-        // until a pass that reads it in full restores it. `at` is just before the start of the pass that found it, so a
-        // resumed run of that pass, which reads the relation again, can settle it; never later than now.
-        const reason = typeof a.reason === 'string' && /^[A-Za-z0-9_.:-]{1,64}$/.test(a.reason) ? a.reason : 'relation_dirty';
-        const at = typeof a.at === 'number' && Number.isFinite(a.at) ? Math.min(a.at, this.now()) : this.now();
-        this.invalidate(reason, a.relation as string, at);
-        return { ...file.watermark };
       }
       case 'holdOwnerOnly': {
         const wrote = await store.holdOwnerOnly(id);
