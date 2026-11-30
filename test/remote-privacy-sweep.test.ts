@@ -191,6 +191,7 @@ const PARAM_FACTORY: Record<string, Record<string, unknown>> = {
   policy_check: { verb: 'send' },
   log_action: { verb: 'send', summary: 'Sent the sweep note', request_id: '6007a5e0-0000-4000-8000-0000000000a1' },
   policy_reserve: { verb: 'spend', amount: 1, currency: 'USD', summary: 'Sweep hold', request_id: '6007a5e0-0000-4000-8000-0000000000a2' },
+  get_action: { action_id: 'actions/2026/01/01kdz00000aaaaaaaaaaaaaaaa' },
   volunteer_context: { window: 'Recent discussion about WORLDSWEEP topics and pages.' },
   chronicle_day: { date: '2026-01-02' },
   chronicle_since: { date: '2020-01-01' },
@@ -317,6 +318,8 @@ const EXPECTED_OUTCOME: Record<string, Outcome> = {
   agent_policy: 'ok',
   capabilities: 'ok',
   ledger: 'ok',
+  get_action: 'error', // ledger_action_not_found: the sweep's caller passes an action_id that names no action
+  ledger_entries: 'ok',
   log_action: 'ok',
   policy_reserve: 'ok',
   sources_list: 'ok',
@@ -462,6 +465,7 @@ const EXPECTED_OUTCOME: Record<string, Outcome> = {
   // GST-3825 H1: the fixture holds no household record, so household_due answers empty and household_mark finds none.
   household_due: 'ok',
   household_add: 'ok',
+  at_risk: 'ok',
   // C2: an unbound credential's rule is saved proposed (the owner approves it), so the call succeeds.
   correct: 'ok',
   household_mark: 'error',
