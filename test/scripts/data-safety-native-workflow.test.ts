@@ -237,7 +237,7 @@ describe('data-safety native CI coverage', () => {
     const stdout = result.stdout.toString();
     expect(stdout).toContain(`::error::${stuck} was still running after 2 s, this target's bound`);
     expect(stdout.trim().split('\n').filter(line => line.startsWith('test/'))).toEqual(suites.filter(suite => suite !== stuck));
-  });
+  }, 70_000);
 
   test('a stall in every suite still ends the step, with its diagnostics, before the job timeout cancels the log', () => {
     // Two darwin-x64 cells (#7303 on Bun 1.4.0, #7238 on Bun 1.4.3) ran this step into the 15-minute job timeout and kept

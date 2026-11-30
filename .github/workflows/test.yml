@@ -326,7 +326,7 @@ jobs:
   # dispatch with no single open pull request, a pull request onto another base, a moved head or an unreadable file
   # list runs them. This block must name no doc path and run no package script: each would join that set.
   macos-scope:
-    if: ${{ github.event_name == 'workflow_dispatch' }}
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.race_hunt != true && !inputs.stress_files && !inputs.stress_base }}
     runs-on: ubicloud-standard-2-ubuntu-2404
     timeout-minutes: 5
     permissions:
