@@ -54,6 +54,14 @@ type KeyValues<'a> = Vec<Option<&'a str>>;
 /// A stored row that holds a key: the sort key of its entry, and the entry.
 type Holder = (Vec<u8>, Entry);
 
+/// The holders of the keys some rows take, each kept once however many rows it holds a key of.
+struct Holders {
+    /// Every holder, in sort order.
+    all: Vec<Holder>,
+    /// Per asking row, the positions in `all` of the holders of its keys, in sort order.
+    by_row: Vec<Vec<usize>>,
+}
+
 /// How a stored row goes away.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Mode {
@@ -651,12 +659,22 @@ impl<'a> Apply<'a> {
             let found = self
                 .holders_of(&*tx, &asked, &named)
                 .map_err(|e| wrap(todo[first].n, e))?;
-            for (&i, holders) in takers.iter().zip(&found) {
-                for (sort, entry) in holders {
-                    if self
-                        .newer(&*tx, sort, Some(entry))
-                        .map_err(|e| wrap(todo[i].n, e))?
-                    {
+            // A holder's generation is read once, whichever rows it holds a key of.
+            let mut newer: Vec<Option<bool>> = vec![None; found.all.len()];
+            for (&i, holders) in takers.iter().zip(&found.by_row) {
+                for &h in holders {
+                    let (sort, entry) = &found.all[h];
+                    let is_newer = match newer[h] {
+                        Some(known) => known,
+                        None => {
+                            let read = self
+                                .newer(&*tx, sort, Some(entry))
+                                .map_err(|e| wrap(todo[i].n, e))?;
+                            newer[h] = Some(read);
+                            read
+                        }
+                    };
+                    if is_newer {
                         blocked[i] = true;
                         break;
                     }
@@ -793,7 +811,8 @@ impl<'a> Apply<'a> {
     /// natural key of the row, or the identity it was `held_by`.
     ///
     /// Found by one scan of the relation's entries however many rows ask, and the scan keeps the
-    /// holders alone, so the memory is the holders, not the relation. The rows' keys are indexed
+    /// holders alone, each once whichever rows it holds a key of, so the memory is the holders, not
+    /// the relation and not a copy per asking row. The rows' keys are indexed
     /// first, so an entry is matched by lookups, not by a test against each row. A call that
     /// scans again reads an entry the call has displaced or stored since as it stands now.
     fn holders_of(
@@ -801,7 +820,7 @@ impl<'a> Apply<'a> {
         tx: &dyn KvRead,
         rows: &[(&Todo, Option<&Identity>)],
         sorts: &BTreeSet<&[u8]>,
-    ) -> Result<Vec<Vec<Holder>>> {
+    ) -> Result<Holders> {
         let unique = self.follow.unique;
         // Per unique set, the rows by the values they give its columns. A row that gives the set no
         // column does not hold the key of it.
@@ -819,7 +838,10 @@ impl<'a> Apply<'a> {
                 }
             }
         }
-        let mut found: Vec<Vec<Holder>> = rows.iter().map(|_| Vec::new()).collect();
+        let mut found = Holders {
+            all: Vec::new(),
+            by_row: rows.iter().map(|_| Vec::new()).collect(),
+        };
         if by_held.is_empty() && by_key.iter().all(BTreeMap::is_empty) {
             return Ok(found);
         }
@@ -839,8 +861,11 @@ impl<'a> Apply<'a> {
             }
             hits.sort_unstable();
             hits.dedup();
-            for i in hits {
-                found[i].push((sort.to_vec(), entry.clone()));
+            if !hits.is_empty() {
+                for i in hits {
+                    found.by_row[i].push(found.all.len());
+                }
+                found.all.push((sort.to_vec(), entry));
             }
             true
         })?;
@@ -863,10 +888,8 @@ impl<'a> Apply<'a> {
         // The batch's precheck scanned for every row at once; this row alone scans for what
         // the call has stored and displaced since.
         let held = self.held_by(&*tx, todo)?;
-        let holders = self
-            .holders_of(&*tx, &[(todo, held.as_ref())], sorts)?
-            .pop()
-            .unwrap_or_default();
+        // The one row asks, so every holder found is its own.
+        let holders = self.holders_of(&*tx, &[(todo, held.as_ref())], sorts)?.all;
         if holders.is_empty() {
             return Ok(Displaced::None);
         }
