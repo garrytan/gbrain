@@ -18,9 +18,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 struct Counting;
 static LIVE: AtomicUsize = AtomicUsize::new(0);
 static PEAK: AtomicUsize = AtomicUsize::new(0);
+/// Every allocation, to compare how much work two calls did.
+static CALLS: AtomicUsize = AtomicUsize::new(0);
 
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        CALLS.fetch_add(1, Ordering::SeqCst);
         let live = LIVE.fetch_add(layout.size(), Ordering::SeqCst) + layout.size();
         PEAK.fetch_max(live, Ordering::SeqCst);
         unsafe { System.alloc(layout) }
@@ -247,6 +250,59 @@ fn a_unique_key_collision_scans_the_relation_without_collecting_it() {
     assert!(
         growth < BUDGET,
         "one collision grew the heap by {growth} bytes over {FILLER} link entries"
+    );
+}
+
+/// The allocations `call` made, and what it returned. A scan of the relation allocates once per
+/// entry it decodes, so this counts scans.
+fn allocations<T>(call: impl FnOnce() -> T) -> (usize, T) {
+    let before = CALLS.load(Ordering::SeqCst);
+    let out = call();
+    (CALLS.load(Ordering::SeqCst) - before, out)
+}
+
+/// Link `n` of the filler, moved to another link type: its key moves, so the call checks it for
+/// holders.
+fn moved_filler(n: u32) -> (KeyInput, SeedRow, DigestInput) {
+    (
+        KeyInput {
+            sort: sort_of(n),
+            key: [("id".to_owned(), (1_000 + n).to_string())].into(),
+        },
+        link_row(
+            &(1_000 + n).to_string(),
+            "100",
+            "101",
+            &format!("moved_{n}"),
+        ),
+        digest(n),
+    )
+}
+
+fn move_fillers(s: &Store, ids: std::ops::Range<u32>) -> gbrain_store::seed::FollowResult {
+    let moved: Vec<_> = ids.map(moved_filler).collect();
+    let keys: Vec<_> = moved.iter().map(|m| m.0.clone()).collect();
+    let rows: Vec<_> = moved.iter().map(|m| m.1.clone()).collect();
+    let digests: Vec<_> = moved.iter().map(|m| m.2.clone()).collect();
+    s.replace_relation_rows(SEED, "links", 1, &keys, &rows, &digests)
+        .unwrap()
+}
+
+#[test]
+fn a_batch_of_moved_keys_scans_the_relation_once_not_once_per_row() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    const MOVED: u32 = 20;
+    let dir = TempDir::new("follow-apply-batch");
+    let s = store_with_links(&dir, 20_000);
+    let (one, result) = allocations(|| move_fillers(&s, 0..1));
+    assert_eq!(result.upserted, 1);
+    let (many, result) = allocations(|| move_fillers(&s, 1..1 + MOVED));
+    assert_eq!(result.upserted, u64::from(MOVED));
+    // A scan per row would make the batch cost about `MOVED` times the single row's calls; a scan
+    // for the whole batch costs about the same, so allow it three times as much.
+    assert!(
+        many < 3 * one,
+        "{MOVED} moved keys made {many} allocations, one made {one}: the batch scans once per row"
     );
 }
 
