@@ -989,6 +989,36 @@ describe('relation-level writes in the readiness evidence', () => {
     expect(lagP99(epoch)).toBe(2 ** lagBucket(90_000)); // the tail still decides p99, so criterion 1 still fails
     expect(epoch.reduce((a, b) => a + (b ?? 0), 0)).toBe(192); // 190 writes, the apply, and one sample for the displacement
   });
+
+  /**
+   * The displacement's one sample waits for the page AND every relation below it: a pass that repairs only the page (its relations were chosen before the
+   * displacement) must not settle it while the page's chunks, links and timeline rows still differ, or a slow repair of those never reaches the lag p99.
+   */
+  test('a displacement repaired in two passes is sampled when its last dependent relation is repaired', async () => {
+    const dir = tmp();
+    writeSeedRecord(dir, SEED);
+    let clock = 1_000;
+    const { child } = childOn(dir, { replaceRelationRows: async () => ({ ...RESULT, displaced: 1 }) }, true, () => clock);
+    let id = 0;
+    child.handle(rpc(++id, 'watermark', { valid: true, since: 1_500 })); // the session start
+    await child.close();
+    const t = 10_000;
+    clock = t + 100;
+    child.handle(apply(t)); // one write applied fast, and the store displaced a page for it
+    await child.close();
+    clock = t + 5_000;
+    child.handle(rpc(++id, 'watermark', { valid: true, since: t + 200, relations: ['pages'] })); // a pass for the page alone, 5 s later
+    await child.close();
+    expect(readFollowerFile(dir)!.watermark.valid).toBe(false); // the relations below the page still differ
+    expect(readFollowerFile(dir)!.lag.epoch.reduce((a, b) => a + (b ?? 0), 0)).toBe(1); // only the apply: the displacement is not repaired yet
+    clock = t + 200_000;
+    child.handle(rpc(++id, 'watermark', { valid: true, since: t + 300, relations: displacedClosure('pages').slice(1) })); // the rest, 200 s later
+    await child.close();
+    const file = readFollowerFile(dir)!;
+    expect(file.watermark.valid).toBe(true);
+    expect(file.lag.epoch.reduce((a, b) => a + (b ?? 0), 0)).toBe(2); // the apply and one sample for the displacement
+    expect(lagP99(file.lag.epoch)).toBe(2 ** lagBucket(200_000 - 100)); // timed to the last repair, so the slow tail decides p99
+  });
 });
 
 /**

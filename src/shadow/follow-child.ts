@@ -67,6 +67,9 @@ const DISPLACED_DEPENDENTS: Readonly<Record<string, readonly string[]>> = {
  */
 const DISPLACED_SET_NULL: Readonly<Record<string, readonly string[]>> = { pages: ['files'] };
 
+/** The `deferred` key of a displacement's one lag sample: the displaced relation follows it. */
+const DISPLACED_MARK = 'displaced:';
+
 /** `relation` and every relation below it in DISPLACED_DEPENDENTS, then DISPLACED_SET_NULL, each once. */
 export function displacedClosure(relation: string): string[] {
   const out = [relation];
@@ -198,7 +201,7 @@ export class FollowChild {
   private lastWrite = 0;
   private fullAt: number | null = null;
   private readonly dirty = new Map<string, number>();
-  /** Relation-level marks not yet settled by a pass: the earliest commit time and how many. A pass that settles them adds one lag sample each, measured from that earliest commit (so a deferred write is never faster in the histogram than it was). */
+  /** Relation-level marks not yet settled by a pass (by relation, or `displaced:<relation>` for a displacement, settled with its whole closure): the earliest commit time and how many. A pass that settles them adds one lag sample each, measured from that earliest commit (so a deferred write is never faster in the histogram than it was). */
   private readonly deferred = new Map<string, { first: number; n: number }>();
   /** Whether this child owned the store when it last looked: a false-to-true change is a promotion (`owner()`). */
   private wasOwner = false;
@@ -530,11 +533,7 @@ export class FollowChild {
     if (!this.owner()) { this.noteForeign(reason); return; }
     if (relation) {
       this.dirty.set(relation, Math.max(this.dirty.get(relation) ?? 0, until));
-      if (sample) {
-        const at = Math.min(committed ?? until, until);
-        const mark = this.deferred.get(relation);
-        if (mark) { mark.first = Math.min(mark.first, at); mark.n++; } else this.deferred.set(relation, { first: at, n: 1 });
-      }
+      if (sample) this.defer(relation, Math.min(committed ?? until, until));
       if (relation === 'facts') this.file!.fingerprints.relation_level_fact_writes = (this.file!.fingerprints.relation_level_fact_writes ?? 0) + 1;
     } else this.fullAt = Math.max(this.fullAt ?? 0, until);
     // The first reason is kept, except a confirmation waiting for its commit: what invalidated it is the reason then.
@@ -546,14 +545,22 @@ export class FollowChild {
    * The store removed rows to make room for a write: the relation differs from the primary until a pass for it repairs it. So do
    * the relations below it: a displaced page takes its tags with it, and keeps its chunks, links, timeline entries and the rest,
    * which the primary removed with the page unless it was renamed (a page deleted and recreated before a recheck).
-   * One displacement is one lag sample (on `relation`), not one per relation below it: 17 samples for a displaced page, timed
-   * from the displacement, would pull the lag p99 under readiness criterion 1's limit while a slow tail is still there.
+   * One displacement is one lag sample, not one per relation below it: 17 samples for a displaced page, timed from the
+   * displacement, would pull the lag p99 under readiness criterion 1's limit while a slow tail is still there. The sample waits
+   * (`displaced:<relation>`) until every relation of the closure is repaired, so it is timed to the last repair.
    */
   private relationDisplaced(relation: string): void {
     for (const dirty of displacedClosure(relation)) {
-      this.invalidate('relation_dirty', dirty, undefined, undefined, dirty === relation);
+      this.invalidate('relation_dirty', dirty, undefined, undefined, false);
       try { this.o.writeControl(`${JSON.stringify({ t: 'dirty', relation: dirty })}\n`); } catch { /* parent gone */ }
     }
+    if (this.file?.watermark && this.owner()) this.defer(`${DISPLACED_MARK}${relation}`, this.now()); // as `invalidate` defers its own
+  }
+
+  /** One more lag sample waits under `key` (a relation, or `displaced:<relation>` for a displacement's closure), timed from `at` at the earliest. */
+  private defer(key: string, at: number): void {
+    const mark = this.deferred.get(key);
+    if (mark) { mark.first = Math.min(mark.first, at); mark.n++; } else this.deferred.set(key, { first: at, n: 1 });
   }
 
   /** Not the owner: leaves a line for the owner (at most one a second; the last one waits for its turn). */
@@ -603,10 +610,12 @@ export class FollowChild {
     if (!relations && this.provisionalAt !== null && this.provisionalAt < since) { this.provisionalAt = null; this.pendingSeal = null; this.confirmedPending = null; }
     for (const [relation, at] of this.dirty) if (at < since && (!relations || relations.includes(relation))) this.dirty.delete(relation);
     const done = this.now();
-    for (const [relation, mark] of this.deferred) {
+    for (const [key, mark] of this.deferred) {
       // A later mark is still open, or a full obligation covers every relation: the samples wait for the pass that settles it.
-      if (this.dirty.has(relation) || this.fullAt !== null || this.provisionalAt !== null) continue;
-      this.deferred.delete(relation);
+      // A displacement waits for every relation of its closure.
+      const relations = key.startsWith(DISPLACED_MARK) ? displacedClosure(key.slice(DISPLACED_MARK.length)) : [key];
+      if (relations.some((relation) => this.dirty.has(relation)) || this.fullAt !== null || this.provisionalAt !== null) continue;
+      this.deferred.delete(key);
       this.sampleLag(done, done - mark.first, mark.n);
     }
     if (this.fullAt === null && this.provisionalAt === null && this.dirty.size === 0 && !file.watermark.valid) {
