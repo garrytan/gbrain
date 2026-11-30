@@ -1248,6 +1248,7 @@ pub(crate) fn put_page_in(
     input: &PageInput,
     options: &PutPageOptions,
 ) -> Result<PageRecord> {
+    let _upsert = crate::write_scope::grant::page_upsert();
     let slug = validate_slug(slug)?;
     let source_id = options
         .source_id

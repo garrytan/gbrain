@@ -13,6 +13,10 @@
 //! | `gbrain.write_principal_kind` | the kind of the writing principal ([`WriteAttribution::principal_kind`]) |
 //! | `gbrain.write_principal_id` | the id of the writing principal ([`WriteAttribution::principal_id`]) |
 //!
+//! It also keeps the three managed writer scope settings (`gbrain.write_sources`,
+//! `gbrain.git_protocol`, `gbrain.topology_change`) and the drain lease fences the transaction
+//! passed, which every write run reads through `write_scope.rs`.
+//!
 //! The context holds the text each setting was last set to, as `set_config(name, value, true)`
 //! does; a setting never set reads as `None` (SQL NULL) and one set to `''` reads as `''`. The
 //! fence reads take it through [`Store::fence_context`]. The trust stamp (`trust::stamp`) takes it
@@ -30,15 +34,15 @@
 //! Stricter than PGLite, on purpose: a value the trust rules would refuse when they read it is
 //! refused when it is set (`invalid_argument`), with the context unchanged: a tier or promotion
 //! name that is no tier (PGLite raises `22023` in the stamp trigger, and the fence read ranks it 0),
-//! a `write_origin` that is not JSON (PGLite raises at `::jsonb` in the trigger), and a setting
-//! name outside the ten (the engine routes no other name here). TypeScript sets none of these. A
-//! `write_request` that is not a UUID is kept as set, as `set_config` keeps it; the page, version,
-//! fact, take and timeline writes refuse it, as the attribution triggers raise at their `::uuid`
-//! cast ([`WriteAttribution::refuse_request_not_uuid`]).
+//! a `write_origin` or `write_sources` that is not JSON (PGLite raises at `::jsonb` in the
+//! trigger), and a setting name outside the thirteen (the engine routes no other name here).
+//! TypeScript sets none of these. A `write_request` that is not a UUID is kept as set, as
+//! `set_config` keeps it; the page, version, fact, take and timeline writes refuse it, as the
+//! attribution triggers raise at their `::uuid` cast ([`WriteAttribution::refuse_request_not_uuid`]).
 //!
 //! Keys: none. The context is per open store, in memory, never written.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::{Mutex, MutexGuard};
 
 use serde_json::Value;
@@ -47,6 +51,7 @@ use crate::Store;
 use crate::error::{Result, StoreError};
 use crate::facts::FenceContext;
 use crate::trust::{TrustTable, TrustTier, WriteTrust};
+use crate::write_scope::{self, WRITE_SCOPE_SETTINGS};
 
 /// `gbrain.write_trust_tier`.
 pub const WRITE_TRUST_TIER: &str = "gbrain.write_trust_tier";
@@ -113,25 +118,56 @@ impl WriteAttribution {
     }
 }
 
-/// The settings text of one open store (`Store::write_context`).
+/// The settings text of one open store (`Store::write_context`), and the drain lease fences its
+/// transaction passed (`write_scope.rs`).
 #[derive(Debug, Default)]
-pub(crate) struct WriteContextSlot(Mutex<HashMap<&'static str, String>>);
+pub(crate) struct WriteContextSlot {
+    settings: Mutex<HashMap<&'static str, String>>,
+    fences: Mutex<BTreeSet<(String, String)>>,
+}
 
 impl WriteContextSlot {
     fn lock(&self) -> MutexGuard<'_, HashMap<&'static str, String>> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner())
+        self.settings.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn fences(&self) -> MutexGuard<'_, BTreeSet<(String, String)>> {
+        self.fences.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Records a drain lease fence the transaction passed: the lock id and its token.
+    pub(crate) fn record_fence(&self, lock: &str, token: &str) {
+        self.fences()
+            .insert((lock.to_string(), token.to_ascii_lowercase()));
+    }
+
+    /// What a write run reads when it starts: the scope settings and the recorded fences.
+    pub(crate) fn scope(
+        &self,
+        committed: std::sync::Arc<dyn crate::kv::Kv>,
+        now: impl FnOnce() -> i64,
+    ) -> write_scope::WriteScope {
+        let fences: Vec<_> = self.fences().iter().cloned().collect();
+        // The clock is read only when a fence must be read again: a run with none takes no tick.
+        let now = if fences.is_empty() { 0 } else { now() };
+        let slot = self.lock();
+        let text = |name: &str| slot.get(name).map(String::as_str);
+        write_scope::WriteScope::new(WRITE_SCOPE_SETTINGS.map(text), fences, committed, now)
     }
 }
 
-/// The setting `name` is, or `invalid_argument` when it is none of the ten.
+/// The setting `name` is, or `invalid_argument` when it is none of the ten trust settings and the
+/// three scope settings.
 fn setting(name: &str) -> Result<&'static str> {
     WRITE_TRUST_SETTINGS
         .into_iter()
+        .chain(WRITE_SCOPE_SETTINGS)
         .find(|known| *known == name)
         .ok_or_else(|| {
             StoreError::invalid(format!(
-                "{name} is not a write trust setting (expected one of {})",
-                WRITE_TRUST_SETTINGS.join(", ")
+                "{name} is not a write trust setting (expected one of {}, {})",
+                WRITE_TRUST_SETTINGS.join(", "),
+                WRITE_SCOPE_SETTINGS.join(", ")
             ))
         })
 }
@@ -146,7 +182,7 @@ fn check(name: &'static str, value: &str) -> Result<()> {
         WRITE_ORIGIN if !value.is_empty() => serde_json::from_str::<Value>(value)
             .map(|_| ())
             .map_err(|e| StoreError::invalid(format!("{WRITE_ORIGIN} is not JSON: {e}"))),
-        _ => Ok(()),
+        _ => write_scope::check(name, value),
     }
 }
 
@@ -168,7 +204,7 @@ fn opened_ids(setting: Option<&str>) -> Vec<u64> {
 
 impl Store {
     /// `applyTransactionSettings(names, values)` for the write trust settings: sets each named
-    /// setting to the value at its index. All or nothing: a name outside the ten, a value the trust
+    /// setting to the value at its index. All or nothing: a name outside the thirteen, a value the trust
     /// rules refuse, or lists of different lengths is `invalid_argument` and changes nothing.
     pub fn apply_write_trust(&self, names: &[String], values: &[String]) -> Result<()> {
         if names.len() != values.len() {
@@ -192,7 +228,7 @@ impl Store {
     }
 
     /// `readTransactionSettings(names)` for the write trust settings: the text each named setting
-    /// was last set to, in `names` order; `None` where it was never set. A name outside the ten is
+    /// was last set to, in `names` order; `None` where it was never set. A name outside the thirteen is
     /// `invalid_argument`.
     pub fn read_write_trust(&self, names: &[String]) -> Result<Vec<Option<String>>> {
         let names = names
@@ -210,6 +246,7 @@ impl Store {
     /// setting reads as never set again.
     pub fn clear_write_trust(&self) {
         self.write_context.lock().clear();
+        self.write_context.fences().clear();
     }
 
     /// What the fence reads take from the context: the writer's declared tier and the opened ids.
@@ -536,6 +573,10 @@ mod tests {
             (vec![WRITE_OPEN_FACTS, WRITE_ORIGIN], vec!["1", "{not json"]),
             (
                 vec![WRITE_OPEN_FACTS, "gbrain.write_sources"],
+                vec!["1", "{not json"],
+            ),
+            (
+                vec![WRITE_OPEN_FACTS, "gbrain.persistence_protocol"],
                 vec!["1", "[]"],
             ),
             (vec![WRITE_OPEN_FACTS], vec![]),
@@ -551,7 +592,7 @@ mod tests {
             vec![Some("tool_observed".to_string()), None]
         );
         let err = s
-            .read_write_trust(&strings(&["gbrain.write_sources"]))
+            .read_write_trust(&strings(&["gbrain.persistence_protocol"]))
             .unwrap_err();
         assert_eq!(err.code, INVALID_ARGUMENT);
     }

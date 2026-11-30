@@ -149,13 +149,17 @@ impl KvWrite for Spy {
 #[test]
 fn the_write_chain_forwards_the_special_primitives() {
     let mut spy = Spy::default();
-    write_chain(&mut spy, &mut |w: &mut dyn KvWrite| {
-        assert_eq!(w.allocate(b"Cseq", 3)?, 7);
-        w.raise_counter(b"Cseq", 9)?;
-        w.add_i64(b"Ccount", 2)?;
-        assert_eq!(w.counter_below(b"Ccount", 5)?, None);
-        Ok(())
-    })
+    write_chain(
+        &mut spy,
+        &crate::write_scope::WriteScope::default(),
+        &mut |w: &mut dyn KvWrite| {
+            assert_eq!(w.allocate(b"Cseq", 3)?, 7);
+            w.raise_counter(b"Cseq", 9)?;
+            w.add_i64(b"Ccount", 2)?;
+            assert_eq!(w.counter_below(b"Ccount", 5)?, None);
+            Ok(())
+        },
+    )
     .unwrap();
     assert_eq!(
         spy.calls,
@@ -193,10 +197,14 @@ fn concurrent_counter_writes_through_the_chain_do_not_conflict() {
     let mut b = kv.begin_write().unwrap();
     let mut ids = Vec::new();
     for tx in [&mut a, &mut b] {
-        let id = write_chain(&mut **tx, &mut |w: &mut dyn KvWrite| {
-            w.add_i64(b"Ccount", 1)?;
-            w.allocate(b"Cseq", 1)
-        })
+        let id = write_chain(
+            &mut **tx,
+            &crate::write_scope::WriteScope::default(),
+            &mut |w: &mut dyn KvWrite| {
+                w.add_i64(b"Ccount", 1)?;
+                w.allocate(b"Cseq", 1)
+            },
+        )
         .unwrap();
         ids.push(id);
     }

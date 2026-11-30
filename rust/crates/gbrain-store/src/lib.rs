@@ -159,6 +159,7 @@ pub mod write_attribution;
 pub mod write_guards;
 pub mod write_misc;
 mod write_receipt;
+pub(crate) mod write_scope;
 pub mod write_trust;
 
 use serde::Serialize;
@@ -728,7 +729,13 @@ impl Store {
             // A bound store's env is the transaction's clock (`transactions.rs`, "Time").
             let _clock = crate::env::transaction_clock::open(self.env.clone());
             let _trust = crate::write_trust::stamp_context::open(stamp_trust()?);
-            return tx.statement(|w| write_chain(w, &mut f));
+            return tx.statement(|w| {
+                // Each statement reads the scope and the lease fences again.
+                let scope = self
+                    .write_context
+                    .scope(self.kv.clone(), || self.env.now_micros());
+                write_chain(w, &scope, &mut f)
+            });
         }
         let mut locked: std::collections::BTreeSet<Vec<u8>> = std::collections::BTreeSet::new();
         let mut attempt = 0u32;
@@ -742,7 +749,11 @@ impl Store {
                 let _clock = crate::env::transaction_clock::open(self.env.clone());
                 let _trust = crate::write_trust::stamp_context::open(stamp_trust()?);
                 let body = std::time::Instant::now();
-                match write_chain(&mut *tx, &mut f) {
+                // Each attempt reads the scope and the lease fences again.
+                let scope = self
+                    .write_context
+                    .scope(self.kv.clone(), || self.env.now_micros());
+                match write_chain(&mut *tx, &scope, &mut f) {
                     Ok(value) => {
                         commit_profile::note_write_body(body);
                         tx.commit().map(|_| value)
@@ -784,18 +795,22 @@ impl Store {
 /// Runs `f` on the store's write handle chain over `inner`: every `Store::write` run (one OCC
 /// attempt, or one bound statement) goes through it, and it ends the run's handle work before
 /// the run is kept. Today the chain is
-/// `keyword::IndexingWriter(access_flag::FlaggingWriter(keyed_index::KeyedWriter(inner)))`; a wrapper added later
+/// `keyword::IndexingWriter(write_scope::ScopeGuardWriter(access_flag::FlaggingWriter(keyed_index::KeyedWriter(inner))))`;
+/// the scope guard checks every guarded row change the run makes against `scope` (`write_scope.rs`)
+/// and writes nothing of its own. A wrapper added later
 /// goes inside the flagging writer, and each wrapper forwards the special `KvWrite` primitives (`allocate`,
 /// `raise_counter`, `add_i64`, `counter_below`). The keyed writer flushes last, after the keyword postings, so it
 /// sees every record the run wrote.
 fn write_chain<T>(
     inner: &mut dyn KvWrite,
+    scope: &write_scope::WriteScope,
     f: &mut impl FnMut(&mut dyn KvWrite) -> Result<T>,
 ) -> Result<T> {
     let mut keyed = keyed_index::KeyedWriter::new(inner);
     let value = {
         let mut flagging = access_flag::FlaggingWriter(&mut keyed);
-        let mut indexing = keyword::IndexingWriter::new(&mut flagging);
+        let mut guard = write_scope::ScopeGuardWriter::new(&mut flagging, scope);
+        let mut indexing = keyword::IndexingWriter::new(&mut guard);
         let value = f(&mut indexing)?;
         indexing.flush()?;
         value
