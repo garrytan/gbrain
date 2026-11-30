@@ -256,6 +256,7 @@ test/engine-parity/delete-page.test.ts
 test/engine-parity/derivation-inputs.test.ts
 test/engine-parity/derivation-purge-record.test.ts
 test/engine-parity/derivation-sweep.test.ts
+test/engine-parity/distinct-page-writers.test.ts
 test/engine-parity/doctor-acc.test.ts
 test/engine-parity/doctor-brain.test.ts
 test/engine-parity/doctor-checkpoints.test.ts

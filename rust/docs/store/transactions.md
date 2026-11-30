@@ -158,8 +158,25 @@ drop, and its bound store's `commit_transaction` / `rollback_transaction` refuse
   (`write_conflict`) keeps nothing; the engine runs the callback again (at most 8 more times, then `revision_conflict`
   with reason `transaction_contention`). A rerun first queues for the keys earlier runs lost on (`retryKeys`), as a
   retried single write does.
-- Layers keep `add_i64` and `raise_counter` as typed operations and `counter_below` admissions as checks of their own;
-  they reach the base only when the layer merges into it, so counters never conflict and a dropped layer leaves nothing.
+- Layers keep `add_i64`, `add_u64_be`, `add_i64_or_remove` and `raise_counter` as typed operations and `counter_below` admissions as checks of their own;
+  they reach the base only when the layer merges into it, so blind counter updates never conflict and a dropped layer
+  leaves nothing. An admission is decided on the exact value the base's writes and the layers' leave, and keeps that
+  operation and cap as its check: the commit fails `write_conflict` unless the latest value, with the operation
+  applied, is still under the cap.
+- An admission (`counter_below`) at a key a retried write holds waits for that write to end (`occ_kv.rs`). The
+  transaction may hold page keys, so its wait ends `write_conflict` as soon as another transaction waits for one of them
+  (`SingleFlight::someone_waits_on`, asked every 2 ms): the retried holder may be that waiter, and the two never wait for
+  each other. The wait also ends at the earlier of the call's and the transaction's deadlines, even when the key is freed
+  after it: `write_conflict` at the transaction's, and `timeout` reason `key_wait` at a call deadline that comes first (a
+  statement's), since a rerun would queue for the key under the transaction's deadline only; a deadline that passes
+  while the 2 ms check runs ends the wait the same way, not as a conflict. An admission that gets the
+  key table only after its deadline does not go on, even when the key is free by then, and an admission that waits or
+  gives up never passes a waiter already in line for the key.
+  After a wait, an admission whose snapshot still refuses ends `write_conflict`; one that passes keeps its check as
+  above. A base that holds retry keys of its own does not wait. The same wait comes first at a key a layer holds as a
+  raise or a big-endian add; only a key a layer set outright decides on its own value with no wait. A retry takes no
+  key once its deadline has passed, not even a free one, so a single write whose admission wait reached the call's
+  deadline ends `timeout` reason `key_wait` and commits nothing.
 - The first `write_conflict` a transaction sees dooms it: `transactionConflicted()` is true and its commit refuses.
 - A transaction that ends without committing writes nothing back and raises the id sequences it advanced in a write of
   its own, so no id is handed out twice, also after a reopen.
@@ -177,7 +194,9 @@ drop, and its bound store's `commit_transaction` / `rollback_transaction` refuse
   ahead of a transaction already waiting for it. The same order holds for a rerun queued on its retry keys.
   A waiter that has read nothing reads on from after the holder's commit.
 - `deadlineAtMs` is checked at each statement and when the commit runs; past it the transaction ends `timeout` reason
-  `transaction_deadline`. Once the commit is handed to the pipeline, its answer is the result.
+  `transaction_deadline`. Once the commit is handed to the pipeline, its answer is the result. A transaction the brain
+  server runs for a client gets the earlier of its own deadline and the server's time limit (`transactionMaxMs`, 30 s by
+  default), so a key wait inside it ends with that limit too.
 
 On the JavaScript side the engine runs the transaction on its own one-thread pool, so reads on the
 engine keep their own threads while the transaction is open.

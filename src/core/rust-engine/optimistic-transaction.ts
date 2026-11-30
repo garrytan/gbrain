@@ -9,8 +9,10 @@
  * conflict) keeps nothing, and the callback runs again from a fresh snapshot, at most OPTIMISTIC_TRANSACTION_RETRIES
  * more times; then the call ends `revision_conflict` with reason `transaction_contention`.
  *
- * Deadline: one absolute `deadlineAt` (the call's own deadline, else now + GBRAIN_RUST_TXN_DEADLINE_MS, else none),
- * never reset by a retry. While the callback runs, a timer races it: when it fires first, the attempt is closed (its
+ * Deadline: one absolute `deadlineAt` (the earlier of the call's own deadline, else now + GBRAIN_RUST_TXN_DEADLINE_MS,
+ * and a deadline the options carry, `withTransactionDeadline`: the brain server's transaction time limit; else none),
+ * never reset by a retry. Every key wait inside the attempt ends with it, and a statement's calls also take that
+ * statement's own deadline. While the callback runs, a timer races it: when it fires first, the attempt is closed (its
  * scope ends, so a late call of the callback is refused and cannot commit), rolled back, and the call ends `timeout`
  * reason `transaction_deadline`. Once the callback has resolved the timer is disarmed before the commit is sent; the
  * store makes the last deadline check when the commit runs, and its answer is the result.
@@ -55,6 +57,22 @@ const TRANSACTION_RERUN: unique symbol = Symbol('gbrain.transaction-rerun') as n
 /** `opts` plus the rerun state the optimistic transaction they open starts from and records its runs into. */
 export function withTransactionRerun(opts: TransactionOptions | undefined, rerun: TransactionRerun): TransactionOptions {
   return { ...opts, [TRANSACTION_RERUN]: rerun } as TransactionOptions;
+}
+
+/** The options key that carries an absolute deadline (ms since the epoch) a server gives a transaction it runs for a client. */
+const TRANSACTION_DEADLINE: unique symbol = Symbol('gbrain.transaction-deadline') as never;
+
+/**
+ * `opts` plus a deadline for the optimistic transaction they open: it ends `timeout` at the earlier of `deadlineAt` and
+ * its call's own deadline, and so does every key wait inside it (the brain server's transaction time limit).
+ */
+export function withTransactionDeadline(opts: TransactionOptions | undefined, deadlineAt: number): TransactionOptions {
+  return { ...opts, [TRANSACTION_DEADLINE]: deadlineAt } as TransactionOptions;
+}
+
+/** The deadline `opts` carry (`withTransactionDeadline`), if any. */
+function transactionDeadlineOf(opts: TransactionOptions | undefined): number | undefined {
+  return (opts as { [TRANSACTION_DEADLINE]?: number } | undefined)?.[TRANSACTION_DEADLINE];
 }
 
 /**
@@ -182,7 +200,9 @@ export async function runOptimisticTransaction<T>(
 ): Promise<T> {
   const signal = opts?.signal;
   if (signal?.aborted) throw transactionAborted(signal);
-  const deadlineAt = transactionDeadlineAt();
+  const own = transactionDeadlineAt();
+  const given = transactionDeadlineOf(opts);
+  const deadlineAt = own === undefined ? given : given === undefined ? own : Math.min(own, given);
   // The keys earlier runs lost on (a rerun queues for them first, as a retried Store::write does) and the first run's
   // single-flight age (a rerun keeps it, so it becomes the oldest and gets through, wait-die); carried in from a lost
   // run over the wire when the brain server runs a client's rerun.
