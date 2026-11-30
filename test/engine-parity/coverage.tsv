@@ -178,13 +178,13 @@ getPage	pages	yes	337	yes	yes	yes	serves
 readPageSnapshot	pages	yes	152	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	9	no	yes	yes	serves
 lockPageKeys	pages	yes	20	no	yes	yes	serves
-putPage	pages	yes	1571	yes	yes	yes	serves
+putPage	pages	yes	1572	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	49	yes	yes	yes	serves
 deletePages	pages	yes	11	yes	yes	yes	serves
 resolveSlugsByPaths	pages	yes	2	yes	yes	yes	serves
-softDeletePage	pages	yes	376	yes	yes	yes	serves
+softDeletePage	pages	yes	377	yes	yes	yes	serves
 softDeletePages	pages	yes	11	yes	yes	yes	serves
 restorePage	pages	yes	22	yes	yes	yes	serves
 purgeDeletedPages	pages	yes	15	no	yes	yes	serves
@@ -827,7 +827,7 @@ rewriteLinks	sync_aliases	yes	1	no	yes	yes	serves
 resolveSlugWithAlias	sync_aliases	yes	3	yes	yes	yes	serves
 resolveSlugWithAliasDetailed	sync_aliases	yes	1	yes	yes	yes	serves
 resolveAliases	sync_aliases	yes	22	no	yes	yes	serves
-setPageAliases	sync_aliases	yes	65	no	yes	yes	serves
+setPageAliases	sync_aliases	yes	66	no	yes	yes	serves
 replaceDerivedAliases	sync_aliases	yes	19	no	yes	yes	serves
 refreshPageBody	sync_aliases	yes	2	no	yes	yes	serves
 updatePageContextualRetrievalState	sync_aliases	yes	4	no	yes	yes	serves
@@ -1214,7 +1214,7 @@ deleteOriginHoldRows	page_purge	yes	4	no	yes	yes	serves
 readSegmentedPageSealed	mention_pass	yes	2	no	yes	yes	serves
 storeSegmentDerivationsIfLive	mention_pass	yes	2	no	yes	yes	serves
 listMentionSourceIds	mention_pass	yes	1	no	yes	yes	serves
-writeMentionIndexStatus	mention_pass	yes	5	no	yes	yes	serves
+writeMentionIndexStatus	mention_pass	yes	6	no	yes	yes	serves
 lockMentionSources	mention_pass	yes	1	no	yes	yes	serves
 listMentionLinkOrigins	mention_pass	yes	1	no	yes	yes	serves
 deleteSourceMentionLinks	mention_pass	yes	1	no	yes	yes	serves
@@ -1254,9 +1254,9 @@ listRejectedDeclarationPages	mention_pass	yes	1	no	yes	yes	serves
 readIgnoredPrivacyLabelPages	entity_reads	yes	4	no	yes	yes	serves
 readLivePageFrontmatter	entity_reads	yes	3	no	yes	yes	serves
 readMentionLastPass	entity_reads	yes	1	no	yes	yes	serves
-readMentionIndexStatus	entity_reads	yes	10	no	yes	yes	serves
+readMentionIndexStatus	entity_reads	yes	11	no	yes	yes	serves
 countLivePagesInSource	entity_reads	yes	5	no	yes	yes	serves
-countMentionDueSince	entity_reads	yes	5	no	yes	yes	serves
+countMentionDueSince	entity_reads	yes	6	no	yes	yes	serves
 recountMentionIndexStatus	entity_reads	yes	2	no	yes	yes	serves
 countPagesDueForMentions	entity_reads	yes	3	no	yes	yes	serves
 readIdentitySiblingCandidates	entity_reads	yes	5	no	yes	yes	serves
