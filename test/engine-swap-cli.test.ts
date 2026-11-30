@@ -87,8 +87,8 @@ describe('engine swap --plan', () => {
     expect(plan.routes.env).toEqual(['GBRAIN_DATABASE_URL']);
     expect(plan.routes.services).toEqual([{ name: 'com.gbrain.serve.plist', kind: 'launchd', sets: ['GBRAIN_DATABASE_URL'] }]);
     expect(typeof plan.disk.free_bytes).toBe('number');
-    // The policy in force at the real clock: the opt-in override's 5 days until the end of Dec 8 PST, 14 days after.
-    expect(plan.policy.text).toMatch(/minimum shadow duration (5 days until 2026-12-09T08:00:00\.000Z|14 days)/);
+    // The policy in force at the real clock: the opt-in override's 2 days until the end of Dec 13 PST, 14 days after.
+    expect(plan.policy.text).toMatch(/minimum shadow duration (2 days until 2026-12-14T08:00:00\.000Z|14 days)/);
     expect(plan.policy.hash).toMatch(/^[0-9a-f]{16}$/);
     expect(Array.isArray(plan.capability_report.served)).toBe(true);
     expect(plan.write_pause.seconds).toBeGreaterThanOrEqual(1);
@@ -120,7 +120,7 @@ describe('engine swap --plan', () => {
     expect(r.stdout).toContain('8. [reported] speed (reported, not gating: D23)');
     expect(r.stdout).toContain('Capability report: ');
     expect(r.stdout).toContain('Expected write pause: about ');
-    expect(r.stdout).toMatch(/Readiness policy: minimum shadow duration (5 days until 2026-12-09T08:00:00\.000Z|14 days)/);
+    expect(r.stdout).toMatch(/Readiness policy: minimum shadow duration (2 days until 2026-12-14T08:00:00\.000Z|14 days)/);
     expect(r.stdout).toContain('Nothing was written.');
     expect(r.stdout).not.toContain('VALUECANARY');
   });

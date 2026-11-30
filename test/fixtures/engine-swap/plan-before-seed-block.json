@@ -10,7 +10,7 @@
       "n": 1,
       "name": "shadow duration, follower lag and clean reconciles",
       "state": "pass",
-      "detail": "21.0 days (minimum 5), lag p99 1200 ms, 3 clean reconciles, last clean full pass 12.0 h ago",
+      "detail": "21.0 days (minimum 2), lag p99 1200 ms, 3 clean reconciles, last clean full pass 12.0 h ago",
       "gating": true
     },
     {
@@ -38,7 +38,7 @@
       "n": 5,
       "name": "write comparisons",
       "state": "pass",
-      "detail": "1500 compared writes, at least 500, zero unexplained (bar 500 = min(1000, max(100, 5-day window x 100.0 qualifying writes a day, 500 from the 500 calls known in the window, scaled over the whole call history)); W = 500 calls of putPage, deletePage, addLink, addLinksBatch, removeLink over 5 day(s) of the brain's own call counts, sampled-out calls included); a criterion 5 pass covers the pilot page and link writes only; PGLite brains record no write comparisons; client shadow children record no write comparisons; every other write family is capability_missing; the child keeps up only below ~19 samples/s on this VM; a brain that writes faster has no moment with all samples settled, so the swap check refuses; Criterion 5 covers the pilot page and link writes (putPage, deletePage, addLink, addLinksBatch, removeLink) only (#10350, #10360, #10382, #10390). These write types are not compared and get named lines in the swap report: chunks, tags, aliases, timeline entries, takes, facts, fact withdrawals, open loops, sources, owner-only marks and the decide store.",
+      "detail": "1500 compared writes, at least 200, zero unexplained (bar 200 = min(1000, max(100, 2-day window x 100.0 qualifying writes a day, 200 from the 200 calls known in the window, scaled over the whole call history)); W = 200 calls of putPage, deletePage, addLink, addLinksBatch, removeLink over 2 day(s) of the brain's own call counts, sampled-out calls included); a criterion 5 pass covers the pilot page and link writes only; PGLite brains record no write comparisons; client shadow children record no write comparisons; every other write family is capability_missing; the child keeps up only below ~19 samples/s on this VM; a brain that writes faster has no moment with all samples settled, so the swap check refuses; Criterion 5 covers the pilot page and link writes (putPage, deletePage, addLink, addLinksBatch, removeLink) only (#10350, #10360, #10382, #10390). These write types are not compared and get named lines in the swap report: chunks, tags, aliases, timeline entries, takes, facts, fact withdrawals, open loops, sources, owner-only marks and the decide store.",
       "gating": true,
       "lines": [
         "chunks: not sampled",
@@ -126,18 +126,18 @@
     "free_bytes": 1024
   },
   "policy": {
-    "text": "minimum shadow duration 5 days until 2026-12-09T08:00:00.000Z; approved by the maintainer, \"Do it\" (Slack channel C0CJDTJG5PE, message 1795648831.786269, 2026-11-25 at 3:20 PM PST); override c1-opt-in-short-shadow, every opt-in brain",
-    "hash": "0515550605627e2c",
+    "text": "minimum shadow duration 2 days until 2026-12-14T08:00:00.000Z; approved by the maintainer, \"Do it\" (maintainer ruling (2026-11-29, B1), 2026-11-29 at 4:07 PM PST); override c1-dec1-swap, every opt-in brain",
+    "hash": "450fe4757d6968e0",
     "override": {
-      "id": "c1-opt-in-short-shadow",
+      "id": "c1-dec1-swap",
       "applies": true,
       "why": null,
-      "expires": "2026-12-09T08:00:00.000Z",
+      "expires": "2026-12-14T08:00:00.000Z",
       "ruling": {
         "words": "Do it",
         "by": "the maintainer",
-        "at": "2026-11-25 at 3:20 PM PST",
-        "place": "Slack channel C0CJDTJG5PE, message 1795648831.786269"
+        "at": "2026-11-29 at 4:07 PM PST",
+        "place": "maintainer ruling (2026-11-29, B1)"
       }
     },
     "brain_ref": "<brain_ref>"
@@ -548,5 +548,5 @@
     },
     "lines": []
   },
-  "plan_hash": "2324691b11c0fd0f"
+  "plan_hash": "69102a6d02f5fcaf"
 }

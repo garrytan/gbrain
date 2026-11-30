@@ -1,7 +1,8 @@
 /**
  * Criterion 5's per-brain write bar (the maintainer's ruling of 2026-11-25 ~3:45 PM PST, Slack C0CJDTJG5PE thread
  * 1795647713.176099, message 1795649537.562269, ask D = D1): bar = min(1000, max(100, window_days x W)), where
- * window_days is the shadow minimum in force (5 while the opt-in override applies, until 2026-12-09 08:00 UTC, then 14)
+ * window_days is the shadow minimum in force (the shipped override, ruling B1, gives 2 days until 2026-12-14 08:00 UTC,
+ * then 14; the bar mechanics below run under a 5-day test override that ends 2026-12-09 08:00 UTC, the A1 shape)
  * and W is the brain's own qualifying writes per day, from its per-operation call counts with sampled-out calls included.
  *
  * Authoring gate (docs/TESTING.md): (1) protects criterion 5 of the swap readiness verdict and the numbers the swap
@@ -18,7 +19,7 @@ import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'no
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
-import { policyInForce, READINESS_POLICY } from '../src/core/engine-swap/policy.ts';
+import { policyInForce, READINESS_POLICY, type ReadinessPolicy } from '../src/core/engine-swap/policy.ts';
 import { evaluateReadiness, type ShadowStatus } from '../src/core/engine-swap/readiness.ts';
 import { appendWriteUsage, QUALIFYING_WRITE_OPS, readQualifyingWrites, WRITE_METER, writeBar, writeUsageDir } from '../src/shadow/write-bar.ts';
 import { createWriteSampler } from '../src/shadow/write-capture.ts';
@@ -38,10 +39,35 @@ function history(now: Date, perDay: number, days = 20): { by_day: Record<string,
 function doc(comparable: number, qualifying: ShadowStatus['write_comparisons'] extends infer W ? W extends { qualifying_writes?: infer Q } ? Q : never : never): ShadowStatus {
   return { write_comparisons: { state: 'measured', sample_rate: 1, comparable, unexplained_difference: 0, uncomparable: 0, capability_missing: 0, qualifying_writes: qualifying } };
 }
-const criterion5 = (d: ShadowStatus, now: Date) =>
-  evaluateReadiness(d, now, policyInForce(READINESS_POLICY, null, now).policy).criteria.find(c => c.n === 5)!;
+/**
+ * The bar mechanics are pinned under a 5-day override that ends 2026-12-09 08:00 UTC, so their numbers do not move with
+ * the shipped value; the shipped override (ruling B1) has its own test below.
+ */
+const FIVE_DAY_POLICY: ReadinessPolicy = {
+  ...READINESS_POLICY,
+  overrides: [{ ...READINESS_POLICY.overrides![0]!, shadow_min: { kind: 'days', days: 5 }, expires: '2026-12-09T08:00:00.000Z' }],
+};
+const criterionFor = (policy: ReadinessPolicy) => (d: ShadowStatus, now: Date) =>
+  evaluateReadiness(d, now, policyInForce(policy, null, now).policy).criteria.find(c => c.n === 5)!;
+const criterion5 = criterionFor(FIVE_DAY_POLICY);
 
 describe('the per-brain write bar', () => {
+  test('the shipped override (ruling B1) sets a 2-day window until the end of Dec 13 PST, and 14 days after it', () => {
+    const shipped = criterionFor(READINESS_POLICY);
+    expect(shipped(doc(200, history(UNDER_OVERRIDE, 100)), UNDER_OVERRIDE).state).toBe('pass');
+    const short = shipped(doc(199, history(UNDER_OVERRIDE, 100)), UNDER_OVERRIDE);
+    expect(short.state).toBe('fail');
+    expect(short.detail).toContain('199 of 200 compared writes');
+    expect(short.detail).toContain('2-day window');
+    const lastInstant = new Date(Date.parse('2026-12-14T08:00:00.000Z') - 1);
+    expect(shipped(doc(199, history(lastInstant, 100)), lastInstant).detail).toContain('2-day window');
+    const after = new Date('2026-12-14T08:00:00.000Z');
+    const late = shipped(doc(200, history(after, 100)), after);
+    expect(late.state).toBe('fail');
+    expect(late.detail).toContain('200 of 1000 compared writes');
+    expect(late.detail).toContain('14-day window');
+  });
+
   test('a 5-day window while the override applies, a 14-day window after it', () => {
     expect(writeBar(history(UNDER_OVERRIDE, 50), 5, UNDER_OVERRIDE)).toMatchObject({ window_days: 5, per_day: 50, bar: 250 });
     expect(writeBar(history(AFTER_OVERRIDE, 50), 14, AFTER_OVERRIDE)).toMatchObject({ window_days: 14, per_day: 50, bar: 700 });

@@ -189,9 +189,9 @@ describe('the readiness policy (criterion 1 minimum shadow duration)', () => {
 
   test('the shipped dated override names its ruling and expiry, and applies to every opt-in brain', async () => {
     const p = await plan(READINESS_POLICY);
-    expect(p.policy.override).toMatchObject({ id: 'c1-opt-in-short-shadow', applies: true, why: null });
-    expect(p.policy.text).toContain('"Do it" (Slack channel C0CJDTJG5PE');
-    expect(p.policy.text).toContain('2026-11-25 at 3:20 PM PST');
+    expect(p.policy.override).toMatchObject({ id: 'c1-dec1-swap', applies: true, why: null });
+    expect(p.policy.text).toContain('"Do it" (maintainer ruling (2026-11-29, B1)');
+    expect(p.policy.text).toContain('2026-11-29 at 4:07 PM PST');
     expect(p.policy.text).toContain(READINESS_POLICY.overrides![0]!.expires);
     expect(p.policy.brain_ref).toBe(brainRefFor((await engine.readPersistenceBrainId())!));
   });

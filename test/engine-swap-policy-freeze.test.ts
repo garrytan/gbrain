@@ -48,12 +48,17 @@ describe('the frozen readiness policy', () => {
     expect(policyHash({ ...READINESS_POLICY, shadow_min: { kind: 'days', days: 13 } })).not.toBe(FROZEN_POLICY_HASH);
   });
 
-  test('the shipped override is the Nov 25 ruling: five days for every opt-in brain, until the end of 2026-12-08 PST', () => {
+  test('the shipped override is the B1 ruling: two days for every opt-in brain, until the end of 2026-12-13 PST', () => {
+    // B1 (2026-11-29) replaced A1's 5 days until the end of Dec 8 PST with 2 days until the end of Dec 13 PST. Neither
+    // the duration nor the expiry of an override is a policyHash input, so the evidence epoch stays the same.
     const o = READINESS_POLICY.overrides![0]!;
-    expect(o.id).toBe('c1-opt-in-short-shadow');
+    expect(o.id).toBe('c1-dec1-swap');
     expect(o.applies_to).toBe('every_opt_in_brain');
-    expect(o.shadow_min).toEqual({ kind: 'days', days: 5 });
-    expect(o.expires).toBe('2026-12-09T08:00:00.000Z');
-    expect(o.ruling.words).toBe('Do it');
+    expect(o.shadow_min).toEqual({ kind: 'days', days: 2 });
+    expect(o.expires).toBe('2026-12-14T08:00:00.000Z');
+    expect(o.ruling).toEqual({
+      words: 'Do it', by: 'the maintainer', at: '2026-11-29 at 4:07 PM PST', place: 'maintainer ruling (2026-11-29, B1)',
+    });
+    expect(policyHash(READINESS_POLICY)).toBe(FROZEN_POLICY_HASH);
   });
 });

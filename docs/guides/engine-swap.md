@@ -278,8 +278,8 @@ an expiry date, or "not required", as an approved ruling sets it. The plan print
 the plan hash, so a change needs a new plan. An expired value falls back to 14 days. A policy can also carry a dated
 override: it names the ruling (words, time, place), the brains it covers (every opt-in brain, or one brain by
 `brain_ref`, a digest of the brain's persistence identity) and an expiry date. The plan prints it and whether it applies
-here; after the expiry the policy's own duration stands. Today one override is listed (`c1-opt-in-short-shadow`: 5 days
-for every opt-in brain until the end of Tue 2026-12-08 PST). Privacy, fingerprints, topology,
+here; after the expiry the policy's own duration stands. Today one override is listed (`c1-dec1-swap`: 2 days
+for every opt-in brain until the end of Sun 2026-12-13 PST, ruling B1). Privacy, fingerprints, topology,
 platform, capabilities, recovery drills, caught-up following and the final digests are never part of a policy.
 
 <a id="readiness"></a>
@@ -288,7 +288,7 @@ platform, capabilities, recovery drills, caught-up following and the final diges
 The plan reads the shadow status (`gbrain engine shadow status --json`). A missing or malformed field is `missing`,
 never a pass. With no shadow running, every criterion is `missing`.
 
-1. At least 14 days of shadowing in the epoch (5 days for every opt-in brain until the end of Tue 2026-12-08 PST: the
+1. At least 14 days of shadowing in the epoch (2 days for every opt-in brain until the end of Sun 2026-12-13 PST: the
    opt-in swap opens Thu 2026-12-03, and the plan names the override and its end; a new Rust build starts a new epoch), follower lag p99 under 60 s (a write the follower rechecks table by table counts from its commit to the reconcile pass that settles its table), three consecutive clean reconcile passes,
    the newest of which finished under 24 hours ago (`reconcile.last_clean_full_pass_at`; only a finished clean full
    pass counts, never a carried seal or a half-done pass, and a status without the field is `missing`), no unseeded gap
@@ -304,14 +304,14 @@ never a pass. With no shadow running, every criterion is `missing`.
    least equal to PGLite and Postgres under the default ranker); vector recall@10 at least 0.98 and at least the
    primary's.
 5. Zero unexplained differences on at least the brain's own write bar of compared writes:
-   `min(1000, max(100, window x W, K))`. The window is criterion 1's shadow minimum in force (5 days while the opt-in
-   override applies, until the end of Tue 2026-12-08 PST; 14 days after). W is the brain's qualifying writes a day
+   `min(1000, max(100, window x W, K))`. The window is criterion 1's shadow minimum in force (2 days while the opt-in
+   override applies, until the end of Sun 2026-12-13 PST; 14 days after). W is the brain's qualifying writes a day
    (`putPage`, `deletePage`, `addLink`, `addLinksBatch`, `removeLink`), from the shadow's own call counts with
    sampled-out calls included, over the window (a shorter call history is scaled to a per-day rate). The plan names
    the bar, the window, how W was computed and the compared count. Below the floor of 100 the check stays closed. A
    shadow that cannot compare writes (`capability_missing`) has no evidence. A brain that can opt in (one without
    managed storage) shadows with every write compared by default (rate 1.0; `--write-sample-rate` overrides it), so on
-   Postgres the bar is reachable in 5 days when its writes can be compared; each save is about 2x slower while that
+   Postgres the bar is reachable in 2 days when its writes can be compared; each save is about 2x slower while that
    shadow runs. When start cannot read the storage mode, it also compares every write and says so in the plan; if that
    brain does use managed storage, each save is about 2x slower until `gbrain engine shadow start` runs again and reads
    the mode. A PGLite brain samples no writes (below), so it cannot pass criterion 5 yet. A brain with fewer than 20 qualifying writes a day cannot reach the floor
