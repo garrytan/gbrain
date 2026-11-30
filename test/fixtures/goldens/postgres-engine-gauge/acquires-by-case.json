@@ -250,6 +250,8 @@
     "listFiles#default": {},
     "listFiles#page_slug": {},
     "listFilesForPage#default": {},
+    "listKnownNames#person": {},
+    "listKnownNames#remote": {},
     "listLinkSources#default": {},
     "listLinkSources#sourceId": {},
     "listLinkSources#sourceIds": {},

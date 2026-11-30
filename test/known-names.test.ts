@@ -192,8 +192,16 @@ describe('known_names fails closed instead of answering a partial list', () => {
     expect((err as OperationError).reason).toBe('source_bound');
   });
 
-  test('a pinned stdio connection whose federated sources cover the brain answers the whole list', async () => {
-    const r = await withCallerAccess(singlePerson, () => run(bound({ localFederatedSourceIds: ['source-a', 'source-b'] })));
+  test('an unbound stdio connection whose default read misses a source holding pages refuses source_bound', async () => {
+    let err: unknown;
+    try { await withCallerAccess(singlePerson, () => run(ctx({ remote: true, transport: 'stdio', sourceId: 'source-a' }))); } catch (e) { err = e; }
+    expect(err instanceof OperationError ? err.code : String(err)).toBe('known_names_unavailable');
+    expect((err as OperationError).reason).toBe('source_bound');
+  });
+
+  test('a pinned stdio connection whose binding admits every source holding pages answers the whole list', async () => {
+    const r = await withCallerAccess(singlePerson, () => run(ctx({ remote: true, transport: 'stdio', sourceId: 'source-a',
+      explicitReadBinding: { sourceId: 'source-a', via: '.gbrain-source', sourceIds: ['source-b'], optedOut: [] } } as never)));
     expect(r.complete).toBe(true);
     expect([...new Set(r.people!.map(p => p.source_id))]).toEqual(['source-a', 'source-b']);
   });

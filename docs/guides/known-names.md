@@ -64,10 +64,11 @@ gbrain known-names --json --if-digest <digest> --brain-scope <brain_scope>   # o
 - **Repo-less brains** work the same as repo brains: the list comes from the database.
 
 The default reads every source you may read. On the CLI, a `GBRAIN_SOURCE` variable or a `.gbrain-source` pin in the
-current directory does not narrow it; only an explicit `--source` does. A local MCP (stdio) connection started under such
-a pin can read only its pinned source and the sources federated to it, so when another source holds pages its default
-read refuses `known_names_unavailable` (reason `source_bound`) instead of answering for part of the brain: run
-`gbrain known-names` on the CLI, or pass `source_id` to check one source on purpose.
+current directory does not narrow it; only an explicit `--source` does. A local MCP (stdio) connection, or a token with
+no source grant, reads by default only its default source and the sources federated to it (under a pin: the pinned source
+and the sources its binding admits). When another source holds pages, its default read refuses `known_names_unavailable`
+(reason `source_bound`) instead of answering for part of the brain: run `gbrain known-names` on the CLI, or pass
+`source_id` to check one source on purpose.
 
 ## Who may read the list
 

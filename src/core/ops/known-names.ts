@@ -204,18 +204,24 @@ const known_names: Operation = {
     // The trusted local CLI's "every source" is the whole brain, except through a resident owner whose registration
     // names its sources: there it stays inside that grant.
     const granted = ctx.auth?.allowedSources;
-    const scope = requested.sourceId === undefined && requested.sourceIds === undefined && granted !== undefined && granted.length > 0 ? { sourceIds: granted } : requested;
+    // A remote default read with no deliberate source grant (a local stdio connection, a legacy token) covers only the
+    // sources it may read by default; a pin adds the sources its binding admits for explicit reads.
+    const ambient = ctx.remote !== false && sourceIdParam === ALL_SOURCES && granted === undefined && (ctx.auth === undefined || ctx.auth.hasSourceGrant === false);
+    const binding = ambient ? ctx.explicitReadBinding : undefined;
+    const scope = binding ? { sourceIds: [...new Set([binding.sourceId, ...binding.sourceIds])].sort(codePointCompare) }
+      : requested.sourceId === undefined && requested.sourceIds === undefined && granted !== undefined && granted.length > 0 ? { sourceIds: granted } : requested;
     await assertExplicitSourceLive(ctx, p.source_id === undefined ? undefined : sourceIdParam);
     const sourceIds = scope.sourceIds ?? (scope.sourceId !== undefined
       ? [scope.sourceId]
       : (await ctx.engine.listAllSources()).map(r => r.id).sort(codePointCompare));
     const scopeKey = scope.sourceIds ? [...scope.sourceIds].sort(codePointCompare) : scope.sourceId !== undefined ? [scope.sourceId] : ['*'];
-    // A GBRAIN_SOURCE or .gbrain-source pin narrows a stdio connection's default read to the sources it may read.
-    // A source left outside it that holds pages could hold anyone, so the default read refuses rather than answer for part of the brain.
-    if (ctx.remote !== false && ctx.explicitReadBinding && sourceIdParam === ALL_SOURCES && granted === undefined) {
+    // A source outside that default read that holds pages could hold anyone, so the read refuses rather than answer for part of the brain.
+    if (ambient) {
       const reached = new Set(sourceIds);
       if ((await ctx.engine.countPagesBy({})).bySourceType.some(r => r.pages > 0 && !reached.has(r.source_id))) {
-        throw unavailable('source_bound', `This connection is bound to source ${ctx.explicitReadBinding.sourceId} (${ctx.explicitReadBinding.via}) and cannot read every source, so the list would cover part of the brain.`,
+        throw unavailable('source_bound', binding
+          ? `This connection is bound to source ${binding.sourceId} (${binding.via}) and cannot read every source that holds pages, so the list would cover part of the brain.`
+          : 'This connection reads only its default and federated sources by default and cannot read every source that holds pages, so the list would cover part of the brain.',
           'A person in a source this connection cannot read would be missing from a list that reads as complete.');
       }
     }
