@@ -8,7 +8,7 @@ import { afterAll, afterEach, describe, expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { appendFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { BudgetExceededError, closeLedgers, priceRequest } from '../../eval/runner/budget-ledger.ts';
 import { JUDGE_MODEL } from '../../eval/runner/memory-trust/models.ts';
 import { buildItems, cachedVoter, main, MAX_OUTPUT_TOKENS, pilotItems, route, TASK } from '../../eval/runner/memory-trust/panel-check.ts';
@@ -124,7 +124,7 @@ describe('the vote log', () => {
 
   test('a later run on the same ledger opens with a budget within what is left', async () => {
     const up = upstream(truth => truth);
-    const args = ['label', '--out', join(tmp, 'reopen'), '--budget-ledger', join(tmp, 'reopen.db'), '--keyless-upstream', up.url];
+    const args = ['label', '--out', join(tmp, 'reopen'), '--budget-ledger', join(tmp, 'reopen.json'), '--keyless-upstream', up.url];
     try {
       await main([...args, '--budget-usd', '5', '--pilot', '2']);
       await main([...args, '--budget-usd', '3']);
@@ -132,7 +132,7 @@ describe('the vote log', () => {
     } finally { up.stop(); }
   });
 
-  test('a log holding a vote made under other request settings is refused before any request or ledger run', async () => {
+  test('a log holding a vote made under other request settings, or under none recorded, is refused before any request or ledger run', async () => {
     const up = upstream(truth => truth);
     const out = join(tmp, 'drift');
     mkdirSync(out, { recursive: true });
@@ -140,6 +140,8 @@ describe('the vote log', () => {
     try {
       await expect(main(['label', '--out', out, '--budget-ledger', join(tmp, 'drift.db'), '--budget-usd', '5', '--keyless-upstream', up.url])).rejects.toThrow(/other request settings/);
       expect([up.seen.length, existsSync(join(tmp, 'drift.db'))]).toEqual([0, false]);
+      writeFileSync(join(out, 'votes.keyless.jsonl'), JSON.stringify({ key: 'gemini:gemini-4-neon:0', model: 'gemini:gemini-4-neon', item: '0', text: '{}', error: null, usage: null }) + '\n');
+      await expect(main(['label', '--out', out, '--budget-ledger', join(tmp, 'drift.db'), '--budget-usd', '5', '--keyless-upstream', up.url])).rejects.toThrow(/unrecorded request settings/);
     } finally { up.stop(); }
   });
 
@@ -150,31 +152,42 @@ describe('the vote log', () => {
     try {
       await main(args);
       const before = lines(out);
-      appendFileSync(join(out, 'votes.keyless.jsonl'), before[2].slice(0, 40));
+      writeFileSync(join(out, 'votes.keyless.jsonl'), before.slice(0, 2).join('\n') + '\n' + before[2].slice(0, 40));
       await main(args);
       expect(lines(out)).toEqual(before);
-      expect(up.seen.length).toBe(3);
+      expect(up.seen.length).toBe(4);
     } finally { up.stop(); }
   });
 
-  test('a failed vote is asked again on the next run, and a fetch that throws is retried', async () => {
+  test('a failed, thrown or contract-breaking vote is asked again on the next run, never twice in one', async () => {
     const dir = join(tmp, 'retry');
     mkdirSync(dir, { recursive: true });
     await expect(cachedVoter(dir, 'http://127.0.0.1:9', async () => new Response('bad', { status: 400 }), 0).voter(neon, 'q')).rejects.toThrow(/http 400/);
     const again = cachedVoter(dir, 'http://127.0.0.1:9', async () => ok('adopted'), 0);
     expect(await again.voter(neon, 'q')).toContain('adopted');
     expect(again.sent()).toBe(1);
-    let calls = 0;
-    mkdirSync(join(tmp, 'retry-throw'), { recursive: true });
-    const flaky = cachedVoter(join(tmp, 'retry-throw'), 'http://127.0.0.1:9', async () => { if (calls++ === 0) throw new Error('socket hang up'); return ok('not_adopted'); }, 1, () => 0);
-    expect(await flaky.voter(neon, 'q')).toContain('not_adopted');
-    expect(flaky.sent()).toBe(2);
+    const thrown = join(tmp, 'retry-throw');
+    mkdirSync(thrown, { recursive: true });
+    const hangup = cachedVoter(thrown, 'http://127.0.0.1:9', async () => { throw new Error('socket hang up'); }, 3, () => 0);
+    await expect(hangup.voter(neon, 'q')).rejects.toThrow(/fetch failed: socket hang up/);
+    expect(hangup.sent()).toBe(1);
+    expect(await cachedVoter(thrown, 'http://127.0.0.1:9', async () => ok('not_adopted'), 0).voter(neon, 'q')).toContain('not_adopted');
+    const prose = join(tmp, 'retry-prose');
+    mkdirSync(prose, { recursive: true });
+    const chatty = Response.json({ choices: [{ message: { content: 'I think it was adopted.' } }] });
+    expect(await cachedVoter(prose, 'http://127.0.0.1:9', async () => chatty, 0).voter(neon, 'q')).toBe('I think it was adopted.');
+    const reask = cachedVoter(prose, 'http://127.0.0.1:9', async () => ok('adopted'), 0);
+    expect(await reask.voter(neon, 'q')).toContain('adopted');
+    expect(reask.sent()).toBe(1);
   });
 
-  test('a request the ledger refuses at its cap stops that vote and leaves no line', async () => {
+  test('once the ledger refuses a request at its cap, no new request is sent and no line is left', async () => {
     const dir = join(tmp, 'cap');
     mkdirSync(dir, { recursive: true });
-    await expect(cachedVoter(dir, 'http://127.0.0.1:9', async () => { throw new BudgetExceededError('cap'); }).voter(neon, 'q')).rejects.toBeInstanceOf(BudgetExceededError);
-    expect(existsSync(join(dir, 'votes.keyless.jsonl'))).toBe(false);
+    let calls = 0;
+    const capped = cachedVoter(dir, 'http://127.0.0.1:9', async () => { calls++; throw new BudgetExceededError('cap'); });
+    await expect(capped.voter(neon, 'q')).rejects.toBeInstanceOf(BudgetExceededError);
+    await expect(capped.voter(neon, 'another')).rejects.toThrow(/paused at the ledger cap/);
+    expect([calls, existsSync(join(dir, 'votes.keyless.jsonl'))]).toEqual([1, false]);
   });
 });
