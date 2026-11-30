@@ -392,6 +392,72 @@ describe('crash recovery receipts', () => {
     expect(res.digests).toEqual(one.digests);
     expect(res.record.copy.uncertain.some(u => u.relation === 'pages' && u.outcome === 'replayed')).toBe(true);
   });
+
+  /** A primary whose replay reads (every keyset read before the first replay ends) time out when `tooBig(limit)`; it records the limits asked and each piece's statement_timeout. */
+  function slowReplayReads(tooBig: (limit: number) => boolean) {
+    const limits: number[] = [];
+    const deadlines: number[] = [];
+    let replaying = true;
+    const slow = Object.create(primary, {
+      executeRaw: {
+        value: function (this: unknown, sql: string, params?: unknown[], o?: unknown) {
+          const limit = replaying ? /LIMIT (\d+)\) AS p\b/.exec(sql)?.[1] : undefined;
+          if (limit !== undefined) {
+            limits.push(Number(limit));
+            if (tooBig(Number(limit))) return Promise.reject(Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' }));
+          }
+          const dl = /set_config\('statement_timeout', '(\d+)'/.exec(sql)?.[1];
+          if (replaying && dl !== undefined) deadlines.push(Number(dl));
+          return (primary.executeRaw as (...a: unknown[]) => Promise<unknown>).call(this, sql, params, o);
+        },
+      },
+    }) as typeof primary;
+    return { slow, limits, deadlines, done: () => { replaying = false; } };
+  }
+
+  withAddon('a replay read that times out at 100 rows shrinks, keeps its cursor and finishes, never raising the deadline', async () => {
+    await fillMany();
+    const dir = tempDir();
+    await crashAtPagesCall(dir, 'seed-rt1', 3);
+    const { slow, limits, deadlines, done } = slowReplayReads(limit => limit > 30);
+    const store = await open(dir);
+    try {
+      const res = await runPieceSeed(slow, store, opts(dir, { seedId: 'seed-rt1', faults: { afterReplay: done } }));
+      const relations = Object.keys(res.record.relations).filter(r => !res.record.relations[r]!.absent);
+      const digests = await storeDigests(store, res.record.seed_id, relations);
+      const one = await seedOnce(tempDir(), { seedId: 'seed-rt1' });
+      expect(digests).toEqual(one.digests);
+    } finally {
+      await store.close();
+    }
+    expect(limits.slice(0, 3)).toEqual([100, 50, 25]);
+    expect(new Set(deadlines).size).toBe(1);
+    expect(readSeedProgress(dir, null, { keep: true }).kind).toBe('none');
+  });
+
+  withAddon('a replay read that times out down to one row stops and keeps the intent and the replay baseline', async () => {
+    await fillMany();
+    const dir = tempDir();
+    await crashAtPagesCall(dir, 'seed-rt2', 3);
+    const { slow, limits, done } = slowReplayReads(() => true);
+    const store = await open(dir);
+    let err: unknown;
+    try {
+      err = await runPieceSeed(slow, store, opts(dir, { seedId: 'seed-rt2' })).catch(e => e);
+    } finally {
+      await store.close();
+    }
+    expect(err).toBeInstanceOf(SeedStop);
+    expect((err as SeedStop).code).toBe('seed_piece_timeout');
+    expect((err as SeedStop).reason).toBe('one_row');
+    expect(limits).toEqual([100, 50, 25, 12, 6, 3, 1]);
+    const read = readSeedProgress(dir, null, { keep: true });
+    expect(read.kind === 'ok' && read.progress.intent !== null && read.progress.intent.replay !== undefined).toBe(true);
+    done();
+    const res = await seedOnce(dir, { seedId: 'seed-rt2' });
+    const one = await seedOnce(tempDir(), { seedId: 'seed-rt2' });
+    expect(res.digests).toEqual(one.digests);
+  });
 });
 
 describe('counts', () => {

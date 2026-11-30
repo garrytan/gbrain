@@ -23,6 +23,8 @@ export interface ReplayHost {
   /** The rows one interval read asks for (a timeout shrinks it). */
   readonly readLimit: number;
   checkpoint(): void;
+  /** After a read timeout: the next smaller limit (the copy path's policy), or throws the stop of a one-row timeout or of too many in a row. */
+  shrinkAfterTimeout(relation: string, limit: number, timeouts: number, result: { ms: number; code: string | null }): number;
   /** Counts rows toward this run's total. */
   addRows(n: number): void;
   /** One capped read-only piece of `read`'s relation: the rows in `(after, last]`, at most `limit`. */
@@ -191,13 +193,16 @@ export class IntervalSettler {
   private async readIntervalPieces(intent: SeedProgressIntent, info: RelationRead, each: (rows: KeysetRow[], end: string | null) => Promise<void>): Promise<void> {
     const { read } = info;
     let after: readonly string[] | null = intent.cursor_before;
+    let limit = this.host.readLimit;
+    let timeouts = 0;
     for (;;) {
       // The runtime disk floor holds here too: a replay or recount writes, and it runs before the copy's own check.
       this.host.opts.diskFloor?.();
-      const limit = this.host.readLimit;
       const from = after;
       const res = await this.host.readPiece(intent.relation, read, from, intent.last_key, limit);
-      if (!res.ok) throw this.host.stop('seed_piece_timeout', `re-reading an interrupted import of ${intent.relation} did not finish inside the piece cap`, { phase: 'replay', relation: intent.relation, code: res.code }, 'replay');
+      // A timeout reads the same cursor again with fewer rows; it never advances `after` and the deadline stays the piece's own.
+      if (!res.ok) { limit = this.host.shrinkAfterTimeout(intent.relation, limit, ++timeouts, res); continue; }
+      timeouts = 0;
       const rows = res.value.rows;
       const last = rows.length < limit && !res.value.truncated;
       await each(rows, last ? null : `${sortKey(read.key, rows[rows.length - 1]!.key).toString('hex')}00`);

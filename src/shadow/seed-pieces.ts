@@ -738,6 +738,7 @@ class PieceRunner {
     return {
       target: this.target, progress: this.progress, reads: this.pre.reads, opts: this.opts, readLimit: Math.max(SEED_PIECE_MIN_ROWS, this.batchRows),
       checkpoint: () => this.checkpoint(),
+      shrinkAfterTimeout: (relation, limit, timeouts, result) => this.shrinkAfterTimeout(relation, 'replay', limit, timeouts, result),
       addRows: n => { this.runRows += n; },
       readPiece: (relation, read, from, last, limit) =>
         this.piece(relation, 'replaying an interrupted import of', tx => readPiece(tx, read, from, last, limit, this.pieceMaxBytes, this.rowCapBytes)),
@@ -813,12 +814,7 @@ class PieceRunner {
       const result = await this.piece(relation, 'copying', tx => readPiece(tx, read, rel.cursor, rel.upper!, limit, this.pieceMaxBytes, this.rowCapBytes));
       if (!result.ok) {
         // A timeout: drop to the minimum, then halve down to one row. A one-row timeout, or too many timeouts in a row, stops.
-        timeouts += 1;
-        if (limit <= 1 || timeouts >= SEED_PIECE_MAX_TIMEOUTS) {
-          throw this.stop('seed_piece_timeout', `a ${limit <= 1 ? 'one-row ' : ''}read of ${relation} did not finish inside the ${Math.round(this.deadlineMs / 1000)}-second piece deadline (${timeouts} timeouts)`,
-            { phase: 'copying', relation, elapsed_ms: Math.round(result.ms), deadline_ms: this.deadlineMs, read_rows: limit, byte_cap: this.pieceMaxBytes, attempts: timeouts, code: result.code, backend: this.primary.kind }, limit <= 1 ? 'one_row' : 'attempts');
-        }
-        this.limits.set(relation, limit > SEED_PIECE_MIN_ROWS ? SEED_PIECE_MIN_ROWS : Math.max(1, Math.floor(limit / 2)));
+        this.limits.set(relation, this.shrinkAfterTimeout(relation, 'copying', limit, ++timeouts, result));
         continue;
       }
       timeouts = 0;
@@ -833,6 +829,15 @@ class PieceRunner {
         return;
       }
     }
+  }
+
+  /** After a piece timeout: the next, smaller row limit (the minimum, then halving to one row), or the stop of a one-row timeout or of too many timeouts in a row. */
+  private shrinkAfterTimeout(relation: string, phase: string, limit: number, timeouts: number, result: { ms: number; code: string | null }): number {
+    if (limit <= 1 || timeouts >= SEED_PIECE_MAX_TIMEOUTS) {
+      throw this.stop('seed_piece_timeout', `a ${limit <= 1 ? 'one-row ' : ''}read of ${relation} did not finish inside the ${Math.round(this.deadlineMs / 1000)}-second piece deadline (${timeouts} timeouts)`,
+        { phase, relation, elapsed_ms: Math.round(result.ms), deadline_ms: this.deadlineMs, read_rows: limit, byte_cap: this.pieceMaxBytes, attempts: timeouts, code: result.code, backend: this.primary.kind }, limit <= 1 ? 'one_row' : 'attempts');
+    }
+    return limit > SEED_PIECE_MIN_ROWS ? SEED_PIECE_MIN_ROWS : Math.max(1, Math.floor(limit / 2));
   }
 
   private adapt(relation: string, limit: number, rows: KeysetRow[], ms: number, truncated: boolean): void {
