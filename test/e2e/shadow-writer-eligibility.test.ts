@@ -316,4 +316,20 @@ d('writer observations on Postgres', () => {
     const unhooked = await readWriterEvidence(engine, new Date(Date.now() - 3_600_000), false, WRITER_HOOK_TRIGGER, WRITER_EVIDENCE_TABLES, undefined, new Date(Date.now() - 14 * 86_400_000));
     expect(Date.parse(unhooked.old_counter_last_seen!)).toBe(noted.getTime());
   }, 60_000);
+  test('a writing session no process claimed still moves old_counter_last_seen after it leaves the 7-day count: its writes may be uncounted', async () => {
+    const dir = tempDir();
+    const { installWriterHooks } = await import('../../src/shadow/writer-hooks.ts');
+    await installWriterHooks(engine, dir);
+    const app = 'gbrain serve:944:unclaimed44';
+    const seen = new Date(Date.now() - 8 * 86_400_000); // 8 days ago: out of criterion 11's 7-day unresolved count, inside the 14-day bar
+    await engine.executeRaw(`INSERT INTO engine_writer_sessions (application_name, client_addr, backend_pid, first_seen, last_seen) VALUES ($1, 'local', 944, $2::timestamptz, $2::timestamptz)`, [app, seen.toISOString()]);
+    const read = () => readWriterEvidence(engine, new Date(Date.now() - 7 * 86_400_000), true, WRITER_HOOK_TRIGGER, WRITER_EVIDENCE_TABLES, undefined, new Date(Date.now() - 14 * 86_400_000));
+    const out = await read();
+    expect(out.unresolved).toBe(0);
+    expect(Date.parse(out.old_counter_last_seen!)).toBe(seen.getTime());
+    // A row of this build under that name inside the 14 days claims it: the session's writes were counted.
+    await engine.executeRaw(`INSERT INTO engine_writer_observations (host_id, application_name, process_kind, gbrain_version, write_protocol, last_seen) VALUES ($1, $2, 'serve', 'new', 3, $3::timestamptz)`,
+      ['22222222-2222-4222-8222-222222222222', app, seen.toISOString()]);
+    expect((await read()).old_counter_last_seen).toBeNull();
+  }, 60_000);
 });
