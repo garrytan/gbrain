@@ -225,6 +225,8 @@ describe('the at_risk digest', () => {
 
   test('adults-only and team lines carry a [DM only] mark for group chats; shared lines do not, and the owner still gets every line', async () => {
     await local('household_add', { kind: 'deadline', title: 'Field trip form', due: '2026-12-02' });
+    await bulk('household/deadlines/narrowed-', 1, { kind: 'deadline', due: '2026-12-02', extra: { household_audience: 'shared', readable_by: ['group:household-adults', OWNER] } });
+    await bulk('household/deadlines/chats-', 1, { kind: 'deadline', due: '2026-12-02', extra: { household_audience: 'shared', readable_by: ['group:household-adults', 'group:household-chats', OWNER] } });
     const added = await remote(MEMBER_A, 'household_add', { kind: 'deadline', title: 'Board deck', due: '2026-12-03', team: TEAM_A });
     expect(added.isError).toBe(false);
     try {
@@ -235,6 +237,8 @@ describe('the at_risk digest', () => {
       expect(line('board-deck')).toEndWith('[DM only]');
       expect(line('field-trip-form')).toContain('Field trip form');
       expect(line('field-trip-form')).not.toContain('[DM only]');
+      expect(line('narrowed-1')).toEndWith('[DM only]');
+      expect(line('chats-1')).not.toContain('[DM only]');
       const digest = complete(await owner());
       const sharedOnly = renderAtRiskSection({ ...digest, items: digest.items.filter(i => i.slug.includes('field-trip')) })!;
       expect(sharedOnly.text).not.toContain('DM only');
@@ -242,6 +246,7 @@ describe('the at_risk digest', () => {
       expect(a.json.at_risk.text).toContain('(team/team-a/due/deadline/board-deck, team team-a) [DM only]');
     } finally {
       await engine.executeRaw("DELETE FROM pages WHERE slug IN ('household/deadlines/field-trip-form', 'team/team-a/due/deadline/board-deck')");
+      for (const prefix of ['household/deadlines/narrowed-', 'household/deadlines/chats-']) await drop(prefix);
     }
   }, 120_000);
 });
