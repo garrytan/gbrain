@@ -66,7 +66,12 @@ describe('bench trace file', () => {
     const res = spawnSync(process.execPath, [join(import.meta.dir, '..', 'scripts', 'bench', 'shadow-seed-synthetic.ts'), '--variant', 'baseline', '--database-url',
       'postgresql://postgres@127.0.0.1:1/postgres', '--work-dir', work, '--run-id', 'r2'], { encoding: 'utf8', timeout: 60_000, env: { ...process.env, DATABASE_URL: '' } });
     expect(res.status).toBe(1);
-    expect(JSON.parse(res.stdout.trim().split('\n').at(-1)!).cause).toBe('run_dir_exists');
+    const doc = JSON.parse(res.stdout.trim().split('\n').at(-1)!);
+    expect(doc.cause).toBe('run_dir_exists');
+    expect(doc.trace).toBeNull();
+    expect(doc.refusal).toEqual({ code: 'run_dir_exists', run_id: 'r2', owner_pid: null, effects: 'none', fix: 'choose a run id that is not in use; nothing was changed or removed' });
+    // No raw error text: the run directory path stays out of the output.
+    expect(res.stdout).not.toContain(work);
     expect(traces(work)).toEqual([]);
     expect(existsSync(join(work, 'r2-baseline', 'store', 'kept'))).toBe(true);
   });
@@ -91,7 +96,13 @@ describe('coverage run owner', () => {
         '--resume-database', db, '--resume-home', home, '--run-id', 'owned1', '--out', out], { encoding: 'utf8', timeout: 60_000, env: { ...process.env, DATABASE_URL: '' } });
       expect(res.status).toBe(1);
       expect(existsSync(join(home, 'store-and-progress'))).toBe(true);
-      expect(JSON.parse(readFileSync(out, 'utf8')).cause).toBe('run_busy');
+      const doc = JSON.parse(readFileSync(out, 'utf8'));
+      expect(doc.cause).toBe('run_busy');
+      expect(doc.trace).toBeNull();
+      expect(doc.retained).toEqual([]);
+      expect(doc.refusal).toEqual({ code: 'run_busy', run_id: 'owned1', owner_pid: process.pid, effects: 'none', fix: `wait for the benchmark run with pid ${process.pid} to finish, then retry once` });
+      expect(res.stdout).not.toContain(work);
+      expect(res.stdout).not.toContain('postgresql://');
       expect(readdirSync(work).filter(n => n.startsWith('trace-'))).toEqual([]);
     } finally {
       if (owner.ok) owner.release();

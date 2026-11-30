@@ -42,7 +42,7 @@ import { relationRead, runSeed, SeedBudgetError, type SeedTarget } from '../../s
 import { runPieceSeed, SeedStop, type PieceTarget } from '../../src/shadow/seed-pieces.ts';
 import { createFixtureDatabase, fixtureDbName, loadFixture, PROFILES, probeFixture, urlForDatabase, withFixtureBuildLock, copiedRows, type Profile } from './shadow-seed-synthetic-fixture.ts';
 import { startBackendSampler, startDelayProxy, startMemorySampler, startPgbouncer, type BackendSample, type MemorySample } from './shadow-seed-synthetic-net.ts';
-import { claimRunDir, isRefusal, writeTrace } from './shadow-seed-run-dir.ts';
+import { claimRunDir, refusalOf, writeTrace, type Refusal } from './shadow-seed-run-dir.ts';
 
 const BENCH_VERSION = 1;
 const DEFAULT_ADMIN_URL = 'postgresql://postgres@127.0.0.1:5545/postgres';
@@ -111,7 +111,7 @@ function parseArgs(argv: string[]): Args {
 // Failure records: redacted, with the raw error only in a private trace file.
 
 interface Retained { kind: string; name: string; note: string }
-interface FailureRecord { ok: false; bench_version: number; run_id: string; stage: Stage; cause: string; retained: Retained[]; trace: string | null }
+interface FailureRecord { ok: false; bench_version: number; run_id: string; stage: Stage; cause: string; refusal?: Refusal; retained: Retained[]; trace: string | null }
 
 function safeCause(e: unknown): string {
   const code = (e as { code?: unknown } | null)?.code;
@@ -382,8 +382,9 @@ async function runOne(a: Args, variant: string): Promise<Record<string, unknown>
     if (a.setupOnly) return { ok: true, bench_version: BENCH_VERSION, run_id: a.runId, setup_only: true, retained: c.retained };
     return await runVariant(c);
   } catch (e) {
-    const trace = isRefusal(e) ? null : writeTrace(a.workDir, a.runId, c.stage, e);
-    const rec: FailureRecord = { ok: false, bench_version: BENCH_VERSION, run_id: a.runId, stage: c.stage, cause: safeCause(e), retained: c.retained, trace };
+    const refusal = refusalOf(e, a.runId);
+    const trace = refusal ? null : writeTrace(a.workDir, a.runId, c.stage, e);
+    const rec: FailureRecord = { ok: false, bench_version: BENCH_VERSION, run_id: a.runId, stage: c.stage, cause: safeCause(e), ...(refusal ? { refusal } : {}), retained: c.retained, trace };
     if (trace) rec.retained.push({ kind: 'file', name: trace, note: 'private trace (0600), holds the raw error' });
     return rec as unknown as Record<string, unknown>;
   } finally {

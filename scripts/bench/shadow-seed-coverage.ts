@@ -37,7 +37,7 @@ import { Reconciler } from '../../src/shadow/reconcile.ts';
 import { readSeedRecord } from '../../src/shadow/seed.ts';
 import { readShadowState, shadowBrainKey, shadowDirFor } from '../../src/shadow/state.ts';
 import { coverageFromStatus, type Coverage } from './shadow-seed-coverage-gate.ts';
-import { claimRunOwner, isRefusal, writeTrace } from './shadow-seed-run-dir.ts';
+import { claimRunOwner, refusalOf, writeTrace } from './shadow-seed-run-dir.ts';
 import { fixtureDbName, urlForDatabase } from './shadow-seed-synthetic-fixture.ts';
 
 const BENCH_VERSION = 1;
@@ -632,7 +632,8 @@ async function main(): Promise<number> {
     if (result.ok === false) code = 1;
   } catch (e) {
     const stage = ((e as { stage?: Stage }).stage ?? r.stage) as Stage;
-    result = { ok: false, bench_version: BENCH_VERSION, run_id: a.runId, stage, cause: safeCause(e), retained: r.retained, trace: isRefusal(e) ? null : writeTrace(a.workDir, a.runId, stage, e) };
+    const refusal = refusalOf(e, a.runId);
+    result = { ok: false, bench_version: BENCH_VERSION, run_id: a.runId, stage, cause: safeCause(e), ...(refusal ? { refusal } : {}), retained: r.retained, trace: refusal ? null : writeTrace(a.workDir, a.runId, stage, e) };
     code = 1;
   }
   r.stage = 'cleanup';

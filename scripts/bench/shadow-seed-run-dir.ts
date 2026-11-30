@@ -35,8 +35,21 @@ export function claimRunOwner(workDir: string, database: string): () => Promise<
   return async () => { lock.release(); };
 }
 
-/** A refusal changes nothing, so it has nothing to trace: the run directory or the run database belongs to someone else. */
-export const isRefusal = (e: unknown): boolean => ['run_dir_exists', 'run_busy'].includes((e as { code?: unknown } | null)?.code as string);
+export interface Refusal { code: 'run_dir_exists' | 'run_busy'; run_id: string; owner_pid: number | null; effects: 'none'; fix: string }
+
+/**
+ * The typed refusal of a run that found its run directory (`run_dir_exists`) or its run database (`run_busy`) in use, or
+ * null for any other error. It changes nothing, so it has nothing to trace; it carries the code, the run id, the owner's
+ * pid where known, `effects: none` and the fix, and never the error's text (which names paths).
+ */
+export function refusalOf(e: unknown, runId: string): Refusal | null {
+  const code = (e as { code?: unknown } | null)?.code;
+  const pid = (e as { ownerPid?: unknown } | null)?.ownerPid;
+  const owner = typeof pid === 'number' && Number.isInteger(pid) && pid > 0 ? pid : null;
+  if (code === 'run_dir_exists') return { code, run_id: runId, owner_pid: null, effects: 'none', fix: 'choose a run id that is not in use; nothing was changed or removed' };
+  if (code === 'run_busy') return { code, run_id: runId, owner_pid: owner, effects: 'none', fix: `wait for the benchmark run${owner === null ? ' that owns it' : ` with pid ${owner}`} to finish, then retry once` };
+  return null;
+}
 
 /**
  * Writes the private (0600) trace of a failed run to `<work-dir>/trace-<run-id>-<pid>-<ms>.log` and returns its path, or
