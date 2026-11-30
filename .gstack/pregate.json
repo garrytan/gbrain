@@ -238,7 +238,13 @@
       "events": ["workflow_dispatch"],
       "jobs": ["macOS 26 validation"],
       "artifact": "macos-26-tree",
-      "os": "macOS"
+      "os": "macOS",
+      "skippable": {
+        "jobs": ["macOS 26 validation"],
+        "gate": "changes",
+        "scripts": [".github/workflows/macos-validation.yml", "scripts/ci-macos-scope.sh", "scripts/ci-native-scope.sh"],
+        "dispatch": true
+      }
     }
   },
   "remote_gate_runs": {

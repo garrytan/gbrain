@@ -1,10 +1,11 @@
 /**
  * Shared `gbrain engine shadow seed` budget scenarios for test/shadow-seed.test.ts (PGLite) and
  * test/e2e/shadow-seed.test.ts (Postgres): the command runs against a real primary and writes a real Rust store, and
- * a clock that moves 10 minutes per reading stops a default (30-minute) seed after a few relations.
+ * a budget clock (the piece runner's `clock` seam) that moves 10 minutes per reading stops a default (30-minute) seed
+ * after a few pieces.
  */
 import { expect } from 'bun:test';
-import { existsSync, lstatSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import type { RustAddon } from '../../src/core/rust-engine/addon-loader.ts';
@@ -32,6 +33,12 @@ export function steppingClock(stepMs = 10 * 60_000): () => Date {
   return () => new Date((t += stepMs));
 }
 
+/** The piece runner's budget clock (milliseconds): moves 10 minutes each time it is read. */
+export function steppingBudget(stepMs = 10 * 60_000): Partial<EngineShadowDeps> {
+  let t = 0;
+  return { now: steppingClock(), seed: { pieceOptions: { clock: () => (t += stepMs) } } };
+}
+
 export interface SeedRun { code: number; out: string; err: string }
 
 /** Runs `gbrain engine shadow <args>` on the case's brain with the real addon and the real Rust store. */
@@ -56,26 +63,33 @@ export function inSeedHome<T>(c: SeedBudgetCase, env: Record<string, string | un
   return withEnv({ GBRAIN_HOME: c.home, GBRAIN_SHADOW_SEED_BUDGET_MINUTES: undefined, ...env }, () => fn(shadowDirFor(shadowBrainKey(c.config)!)));
 }
 
-/** A seed that runs past the default budget stops with a partial store, and a plain rerun refuses that store. */
+/** A seed that runs past the default budget stops with a partial store and its durable progress, and no seed.json. */
 export async function expectDefaultBudgetStop(c: SeedBudgetCase, dir: string): Promise<SeedRun> {
-  const stopped = await runSeedCommand(c, ['seed'], { now: steppingClock() });
+  const stopped = await runSeedCommand(c, ['seed'], steppingBudget());
   expect(stopped.code).toBe(1);
-  expect(stopped.err).toContain('ran past its 30-minute budget');
+  expect(stopped.err).toContain('reached its 30-minute budget');
   expect(readSeedRecord(dir)).toBeNull();
   expect(existsSync(join(dir, 'store'))).toBe(true);
-  const again = await runSeedCommand(c, ['seed'], { now: steppingClock() });
-  expect(again.code).toBe(1);
-  expect(again.err).toContain('the Rust store already holds data');
-  expect(readSeedRecord(dir)).toBeNull();
+  expect(existsSync(join(dir, 'seed-progress.json'))).toBe(true);
   return stopped;
 }
 
-/** The stop names the flag that raises the budget and the restart that clears the partial store. */
+/** The stop says nothing is lost and that a plain rerun resumes; it never sends the owner to a delete or a restart. */
 export function expectBudgetStopNamesTheWayOut(stopped: SeedRun): void {
-  expect(stopped.err).toContain('--budget-minutes <n>');
-  expect(stopped.err).toContain('GBRAIN_SHADOW_SEED_BUDGET_MINUTES');
-  expect(stopped.err).toContain('gbrain engine shadow seed --restart');
+  expect(stopped.err).toContain('seed_budget');
+  expect(stopped.err).toContain('Fix: Nothing is lost: run gbrain engine shadow seed again');
+  expect(stopped.err.trim().split('\n').at(-1)).toMatch(/^Fix: /);
   expect(stopped.err).not.toContain('stop --delete');
+  expect(stopped.err).not.toContain('--restart');
+}
+
+/** A rerun after a budget stop resumes from the checkpoint and finishes with read parity; both runs are recorded. */
+export async function expectResumeFinishes(c: SeedBudgetCase, dir: string): Promise<void> {
+  const resumed = await runSeedCommand(c, ['seed', '--budget-minutes', 'none']);
+  expect(resumed.err).toContain('resuming a partial seed');
+  await expectFinishedSeed(c, dir, resumed);
+  const record = JSON.parse(readFileSync(seedRecordPath(dir), 'utf8')) as { copy?: { runs?: unknown[] } };
+  expect(record.copy?.runs?.length).toBe(2);
 }
 
 /** The seed finished: seed.json exists and the store answers the fixture reads as the primary does. */
@@ -116,7 +130,8 @@ export async function runRestartWatchingTheLockedStore(c: SeedBudgetCase, dir: s
     now: steppingClock(),
     openStore: async (addon, path) => {
       const real = await openRustStore(addon as RustAddon, path);
-      if (++opened > 1) return real;
+      // Only the shadow store itself counts: the size estimate and the scratch check open stores of their own.
+      if (path !== join(dir, 'store') || ++opened > 1) return real;
       // The first open is the lock probe; its close comes right after the store was removed from the path.
       return Object.create(real, { close: { value: async () => {
         const renamed = readdirSync(dir).filter(n => n.startsWith('store.'));
@@ -154,7 +169,7 @@ export async function expectRestartKeepsAStoreWithASeedRecord(c: SeedBudgetCase,
   const finishedMeanwhile = await runSeedCommand(c, ['seed', '--restart', '--budget-minutes', 'none'], {
     now: steppingClock(),
     openStore: async (addon, path) => {
-      writeFileSync(seedRecordPath(dir), '{}', { mode: 0o600 });
+      if (path === join(dir, 'store')) writeFileSync(seedRecordPath(dir), '{}', { mode: 0o600 });
       return openRustStore(addon as RustAddon, path);
     },
   });
@@ -168,7 +183,7 @@ export async function expectRestartKeepsAStoreWithASeedRecord(c: SeedBudgetCase,
   const enabledMeanwhile = await runSeedCommand(c, ['seed', '--restart', '--budget-minutes', 'none'], {
     now: steppingClock(),
     openStore: async (addon, path) => {
-      writeShadowState(dir, state);
+      if (path === join(dir, 'store')) writeShadowState(dir, state);
       return openRustStore(addon as RustAddon, path);
     },
   });

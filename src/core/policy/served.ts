@@ -29,6 +29,8 @@ export const SERVED_SCHEMA_VERSION = 1;
 export const SERVED_STALE_MS = 24 * 3600 * 1000;
 /** How often gbrain serve republishes (and picks up a change another machine made on a shared brain). */
 export const SERVED_REFRESH_MS = 5 * 60 * 1000;
+/** The first publish waits this long after serve binds, so binding its sockets never touches the engine. */
+export const SERVED_FIRST_PUBLISH_MS = 1000;
 
 export interface ServedScope { scope: PolicyScope; state: PolicyState; revision: string | null; digest: string | null; authoritative: boolean; rules: PolicyRule[] }
 
@@ -91,7 +93,7 @@ export async function tryPublishServedPolicy(engine: BrainEngine, opts: { home?:
 }
 
 /**
- * gbrain serve keeps served.json current: at startup and every SERVED_REFRESH_MS, it compares the file with the approvals
+ * gbrain serve keeps served.json current: a second after startup and every SERVED_REFRESH_MS, it compares the file with the approvals
  * (R2-O, out of band: a difference means another writer changed the file or the policy changed elsewhere), logs
  * policy_served_mismatch with what differed, and publishes again. Never throws; unref'd.
  */
@@ -107,10 +109,11 @@ export function startServedPublisher(engine: BrainEngine, opts: { home?: string;
     const published = await tryPublishServedPolicy(engine, { home: opts.home });
     if (!published.ok) log('[policy] ' + published.code + ': ' + published.message);
   };
-  void tick();
+  const first = setTimeout(() => { void tick(); }, SERVED_FIRST_PUBLISH_MS);
   const timer = setInterval(() => { void tick(); }, opts.everyMs ?? SERVED_REFRESH_MS);
+  (first as { unref?: () => void }).unref?.();
   (timer as { unref?: () => void }).unref?.();
-  return { stop: () => { stopped = true; clearInterval(timer); }, tick };
+  return { stop: () => { stopped = true; clearTimeout(first); clearInterval(timer); }, tick };
 }
 
 export type ServedRead =

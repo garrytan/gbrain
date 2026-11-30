@@ -62,7 +62,7 @@ export async function runOnboardPropose(engine: BrainEngine, args: string[], dis
     ...(interactive ? { confirm: p => promptYesNo(`Import ${p.sessions} agent session(s) from ${p.from} to ${p.to} on this machine into this brain? No model call is made. [y/N] `) } : {}),
     ...(makeContext ? { makeContext: (source: string) => makeContext(engine, { source }) } : {}),
   });
-  for (const ig of r.proposals.settings_ignored) console.error(`[gbrain notice propose_config_ignored] ${ig.key} holds ${JSON.stringify(ig.value)}, which is out of range, so the default stood. Fix: gbrain config set ${ig.key} <value> (or unset it).`);
+  for (const line of (await import('./propose.ts')).proposeNotices(r.proposals)) console.error(line);
   await print(r, json);
   if (r.exit === 1) {
     const { opError } = await import('../core/ops/contract.ts');

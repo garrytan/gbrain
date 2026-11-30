@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 345870,
-    "stdoutSha256": "3f17f9bc26b99502f5633310a83aba5bc7c13d178fdb319152459ba4102df0fa",
+    "stdoutBytes": 346125,
+    "stdoutSha256": "376a7234344dbb939338d99e11ce4524e0d23055496b620757a6c5ac0a895582",
     "toolNames": [
       "remember",
       "entity",
@@ -4897,7 +4897,7 @@
         "scope": "read"
       },
       {
-        "description": "Only when the user corrects a wrong fact or asks for a standing rule: saves the rule and replaces fact_id with corrected_fact (or withdraws it); over MCP it often waits for owner approval first. Anything else to save: call remember. Branch on state and next.",
+        "description": "Only when the user states a standing rule (rule, required): saves it and replaces fact_id with corrected_fact (or withdraws it); over MCP it often waits for owner approval first. Fact fix with no rule: remember with replaces. Branch on state and next.",
         "idempotent": true,
         "local_only": false,
         "mutating": true,
@@ -4983,7 +4983,7 @@
               "type": "boolean"
             },
             "rule": {
-              "description": "The rule, in the user's words.",
+              "description": "Required; the user's words.",
               "type": "string"
             },
             "scope": {
@@ -10709,7 +10709,7 @@
         "scope": "write"
       },
       {
-        "description": "Up to five jobs your agent could take on, found in data already in the brain with no model call and ranked by estimated minutes saved in the next 7 days: people waiting on the user, threads they owe a reply, recurring meetings with no prep page, bulk senders they never wrote to, and the same question asked in two agents. Each job has a rank, a count, the pages it rests on, a sentence, an estimate with its arithmetic (an assumption, never summed across jobs; dollars only from the owner's own rate) and the installed skill or gbrain command that does it. The owner only. Offer one job at a time; propose_decide records the user's yes or no, given the job's offer id so it binds to the job as offered. An empty result carries empty.fix: what to run or tell the user.",
+        "description": "Up to five jobs your agent could take on, found in data already in the brain with no model call and ranked by estimated minutes saved in the next 7 days: people waiting on the user, threads they owe a reply, recurring meetings with no prep page, bulk senders they never wrote to, the same question asked in two agents, a task started the same way in three conversations, and context pasted into two. Each job has a rank, a count, the pages it rests on, a sentence, an estimate with its arithmetic (an assumption, never summed across jobs; dollars only from the owner's own rate) and the installed skill or gbrain command that does it; a skill that declares the job (gbrain_jobs) carries its own job line and minutes, which are its estimate and never rank the job. The owner only. Offer one job at a time; propose_decide records the user's yes or no, given the job's offer id so it binds to the job as offered. An empty result carries empty.fix: what to run or tell the user.",
         "idempotent": true,
         "local_only": false,
         "mutating": false,
@@ -10768,7 +10768,9 @@
                 "owe_reply",
                 "meeting_prep",
                 "repeat_question",
-                "bulk_senders"
+                "bulk_senders",
+                "repeat_task",
+                "repasted_context"
               ],
               "type": "string"
             }

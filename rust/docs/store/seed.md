@@ -134,7 +134,7 @@ keyset batches in key order. The relations come in groups, each in its own file 
 | `slug_rename_history` | the old-to-new pair | alias rows are not touched |
 | `fact_withdrawals` | the withdrawal, with the primary's `fact_hash` and `withdrawn_at` | the hash is not computed again |
 | `page_purges` | the purge tombstone (slug, request id, time) | |
-| `oauth_clients` | the spend columns: client id, name, scope, bound tools, daily budget, `deleted_at` | every other column is reported as unmapped (the store keeps no credentials yet) |
+| `oauth_clients` | the spend columns: client id, name, scope, bound tools, daily budget, `deleted_at`; and the member binding `member_id`, which `whoami`'s `shared` and `listUnboundClientIds` read | every other column is reported as unmapped (the store keeps no credentials yet). A store seeded before the binding was kept holds its clients unbound; seed it again to carry the bindings. A seeded store that finds no other holder answers `hasNonOwnerAccessHolder` with `invalid_state` (whoami's `shared` reads null); a holder it finds answers true: the seed copies no `access_members`, so it cannot tell |
 | `page_versions` | the snapshot, its tier and origin, change reason and body reference | the version id and `snapshot_at` are kept |
 | `files` | the file, its page index entry | a path held by another id is `constraint_violation` |
 | `raw_data` | the raw data of a page and source | the serial `id` is not kept; `fetched_at` is kept |
@@ -381,7 +381,10 @@ A delete removes a row's digest entry, which would take its generation along, so
   generation. Entries it removed need no tombstone, and a key it found absent is covered by the fence. The fences of a
   relation are disjoint pieces of one function from sort key to the highest generation that read the key: a new fence
   raises the pieces it overlaps and merges neighbours of equal generation, so repeating a pass over the same intervals
-  leaves one fence per interval and passes over adjacent intervals at one generation leave one fence in all.
+  leaves one fence per interval and passes over adjacent intervals at one generation leave one fence in all. Only the
+  pieces the new fence overlaps or touches are looked at, found by position, and only the pieces that changed are
+  written. A piece left as it was is not written again and one that merged away is deleted. One more fence therefore
+  costs the pieces it reaches, not the pieces the relation holds.
 
 A `replaceInterval` at `g` also removes the tombstones inside `[lo, hi)` with a generation up to `g`, which its own
 fence supersedes. What stays is bounded by the keys followers deleted since the last pass over their sort range, plus
@@ -410,6 +413,13 @@ the holder's entry generation, tombstone and covering fence. When one of them is
 nothing is displaced. A new row (no old version) that meets a newer holder when it is stored is skipped the same way,
 before the holder is removed. An older holder is displaced as before, so a newer call still wins either order.
 
+That check is one scan for the whole batch, however many rows take a key. The keys the rows take are indexed first and
+each distinct key gets one id, however many rows ask for it. The scan then reads the relation's digest entries one at a
+time and keeps only the entries that hold a key, each once, with the ids of the keys it holds, so what is kept grows
+with the holders, the rows and the distinct keys, not with the relation and not with each pair of row and holder. A
+holder's generation is read once; a row is skipped when a newer holder holds any key it takes. A batch with no row that
+moves a key (and none that takes a stored token's hash) does not scan.
+
 A page is the one row whose record holds rows of other relations: its tags and their sources. Displacing a page removes
 the record, so the tags go with it, and when the page is stored again nothing carries them back (a replace carries them
 across; a displacement has no row to carry them from). So displacing a page also deletes the digest entries of its
@@ -425,8 +435,10 @@ type, source, origin), `slug_aliases`, `page_aliases`, `facts` (the markdown row
 `code_edges_chunk`, `code_edges_symbol`, `decide_proposals`, `decide_review_proposals`, `wake_forgets`, `entity_identities` (source, page) and
 `link_transitions` (origin, from, to, type, link source, kind, day, producer). The holder is
 found through the digest entries' identity columns (an `access_tokens` row that takes the hash of a stored token finds that
-token by the hash itself, which no digest entry holds), scanning the relation's entries once per call that has a row to
-check (a row that moves a key, or collides), so a swap costs a pass over the relation. A stored row that has no digest entry (imported without digests) cannot be found:
+token by the hash itself, which no digest entry holds). The batch check above is one scan of the relation's entries, so a
+swap costs one pass however many rows trade keys. A row that then collides with a stored row the call does not name
+displaces it, and finding that holder is one more scan, made for that row alone so that it sees what the call has
+stored and displaced since, so a displacing clash costs one more pass. Every scan decodes one entry at a time. A stored row that has no digest entry (imported without digests) cannot be found:
 the collision stays an error, except for a row with no entry of its own, which replaces the stored row it names by its
 primary key as before.
 
@@ -437,7 +449,11 @@ primary key as before.
   and their digest entries, `SET NULL` clears the column. Deleting a page removes its tags, chunks (and their
   code edges), links from and to it, timeline entries, versions, raw data, takes (and the citations of those takes),
   wanted links, facts reconcile mark, entity identity memberships, link relationship state and link transitions, and the
-  digest entries of those rows go with them.
+  digest entries of those rows go with them. The dependents' entries are found by one scan of each dependent relation
+  per delete batch, however many rows the batch deletes. The scan decodes one entry at a time and keeps only the sort
+  keys of the entries that name a deleted row, which are deleted once the scan is over. Deleting one page therefore
+  holds the matching entries, not the dependent tables, and the memory it needs stops at what the database's read
+  cache holds instead of growing with the table.
 - Replace (the row changed): the old row is removed or overwritten in place and the new one stored, and its dependents
   stay. Replacing a page keeps its chunks, links and tags readable. Where a relation's importer
   overwrites a different stored value itself (`sources`, `config`), the row is stored over the old one.

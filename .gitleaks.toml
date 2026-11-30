@@ -47,6 +47,14 @@ regexTarget = "secret"
 regexes = ['''^[0-9a-f]{64}$''']
 
 [[allowlists]]
+description = "Generated shadow adapter table: one sha256 digest per adapter file, keyed by file path"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^src/shadow/adapter-digests\.generated\.ts$''']
+regexTarget = "secret"
+regexes = ['''^[0-9a-f]{64}$''']
+
+[[allowlists]]
 description = "Generated admin curl example reads the secret from an environment variable"
 targetRules = ["generic-api-key"]
 condition = "AND"

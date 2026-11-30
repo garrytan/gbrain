@@ -378,6 +378,7 @@ export const DOMAIN_OF: Record<string, string> = {
   'getWorktreeBinding': OOS.writeMisc,
   'hasExtractedEvents': OOS.writeMisc,
   'hasLabelledOnlyMember': OOS.writeMisc,
+  'hasNonOwnerAccessHolder': OOS.writeMisc,
   'listAccessTokens': OOS.writeMisc,
   'listActiveAccessMembers': OOS.writeMisc,
   'listAwaitingMemoryProposals': OOS.writeMisc,

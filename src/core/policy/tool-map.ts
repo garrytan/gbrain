@@ -93,6 +93,7 @@ export function toolMapProblem(entries: unknown): string | null {
         || (m.regex !== undefined && (typeof m.regex !== 'string' || m.regex.length > 512)) || (words !== undefined && !wordsOk)) {
         return `${at}: match is {"pointer": "/field", "words": [["word", ...], ...]} or {"pointer": "/field", "regex": "..."}`;
       }
+      // nosemgrep: javascript.lang.security.audit.detect-non-literal-regexp.detect-non-literal-regexp -- compiles the owner's own tool-map regex (at most 512 characters) only to check it parses; it is never run here
       if (typeof m.regex === 'string') try { new RegExp(m.regex); } catch { return `${at}: match.regex does not compile`; }
       if (typeof x.contains !== 'string' || !x.contains || /[\t\n]/.test(x.contains)) return `${at}: an entry with match needs contains (a fixed string its input always contains, such as gbrain)`;
     }
@@ -136,6 +137,7 @@ export async function setToolMap(engine: BrainEngine, entries: ToolMapEntry[], o
 }
 
 function globRegex(glob: string): RegExp {
+  // nosemgrep: javascript.lang.security.audit.detect-non-literal-regexp.detect-non-literal-regexp -- the glob is a validated tool-map pattern and every regex metacharacter in it is escaped, so the only operator is .*
   return new RegExp(`^${glob.split('*').map(s => s.replace(/[.+?^$|()[\]{}\\]/g, '\\$&')).join('.*')}$`);
 }
 
@@ -143,6 +145,7 @@ function pointerValue(input: unknown, pointer: string): unknown {
   let at: unknown = input;
   for (const raw of pointer.split('/').slice(1)) {
     if (!at || typeof at !== 'object') return undefined;
+    // nosemgrep: javascript.lang.security.audit.prototype-pollution.prototype-pollution-loop.prototype-pollution-loop -- a read-only walk down a JSON pointer; it never assigns into any object
     at = (at as Record<string, unknown>)[raw.replace(/~1/g, '/').replace(/~0/g, '~')];
   }
   return at;
@@ -169,6 +172,7 @@ export function matchToolCall(entries: readonly ToolMapEntry[], tool: string, in
       const value = pointerValue(input, entry.match.pointer);
       if (typeof value !== 'string') continue;
       const hit = entry.match.words ? segmentHasWords(value, entry.match.words)
+        // nosemgrep: javascript.lang.security.audit.detect-non-literal-regexp.detect-non-literal-regexp -- an owner regex from the validated tool map (at most 512 characters), run only on input under MATCH_SCAN_MAX; longer input fails closed
         : value.length > MATCH_SCAN_MAX || new RegExp(entry.match.regex ?? '(?!)').test(value);
       if (!hit) continue;
     }
