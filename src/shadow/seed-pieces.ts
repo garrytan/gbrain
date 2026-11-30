@@ -1077,7 +1077,7 @@ class PieceRunner {
       if (rel.state === 'absent') continue;
       const deferred = Object.values(this.progress.deferred[relation] ?? {}).reduce((x, y) => x + y, 0);
       const held = (await this.target.relationDigest(this.progress.seed_id, relation, null, null)).rows;
-      const expected = rel.rows_read - deferred - (rel.displaced_entries ?? 0);
+      const expected = rel.rows_read - deferred + (rel.retained_entries ?? 0) - (rel.displaced_entries ?? 0);
       if (held !== expected) {
         throw this.progressStop('inventory', `the Rust store holds ${held} ${relation} entries but this seed stored ${expected}, so no seed.json was written`,
           'Make sure no other process wrote to this store (gbrain engine shadow status), then ask the owner whether to start over with gbrain engine shadow seed --restart.', { relation, held, stored: expected });

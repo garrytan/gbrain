@@ -40,6 +40,8 @@ export interface SeedProgressRelation {
   unmapped_columns: string[];
   /** Digest entries a replay of an interrupted call removed outside its own interval (rows it displaced, and the tags they carried): `rows_read` still counts them. Absent when none. */
   displaced_entries?: number;
+  /** Digest entries of rows a replay deferred whole (the store refused their replace): they stay in the store, so the inventory counts them. Absent when none. */
+  retained_entries?: number;
 }
 
 /** The import call in flight when the file was written; settled on resume (see the file comment). */
@@ -188,6 +190,7 @@ export function progressShapeError(p: unknown, arity: ReadonlyMap<string, number
     if (r.cursor !== null && !isKey(r.cursor, n)) return `bad cursor for ${name}`;
     for (const k of ['rows_read', 'imported', 'skipped', 'dropped', 'calls'] as const) if (!isCount(r[k])) return `bad counter ${k} for ${name}`;
     if (r.displaced_entries !== undefined && !isCount(r.displaced_entries)) return `bad counter displaced_entries for ${name}`;
+    if (r.retained_entries !== undefined && !isCount(r.retained_entries)) return `bad counter retained_entries for ${name}`;
     if (!Array.isArray(r.unmapped_columns) || !r.unmapped_columns.every(isText)) return `bad unmapped columns for ${name}`;
   }
   if (!isCounts(o.values)) return 'bad value losses';

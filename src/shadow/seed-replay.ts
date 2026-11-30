@@ -66,6 +66,14 @@ function intervalBounds(intent: SeedProgressIntent, key: DigestPlan['key'] | und
   };
 }
 
+function errCode(e: unknown): string {
+  const c = (e as { code?: unknown } | null)?.code;
+  return typeof c === 'string' ? c : '';
+}
+
+/** What replaying one interval came to: `deferred` rows (by reason) of sub-pieces the store refused, whose old `retained` entries stay. */
+interface ReplayOutcome { rows: number; result: SeedFollowResult; removed: Record<string, number>; deferred: Record<string, number>; retained: number }
+
 export class IntervalSettler {
   constructor(private readonly host: ReplayHost) {}
 
@@ -112,6 +120,13 @@ export class IntervalSettler {
     } else if (committed && info && !BOOTSTRAP_RELATIONS.has(intent.relation)) {
       const replay = await this.replayInterval(intent, info);
       rel.rows_read += replay.rows;
+      const deferredRows = Object.values(replay.deferred).reduce((x, y) => x + y, 0);
+      if (deferredRows > 0) {
+        // The failed replaces were whole transactions: the call's committed entries are still in the store.
+        const d = (this.host.progress.deferred[intent.relation] ??= {});
+        for (const [reason, n] of Object.entries(replay.deferred)) d[reason] = (d[reason] ?? 0) + n;
+        rel.retained_entries = (rel.retained_entries ?? 0) + replay.retained;
+      }
       rel.imported += replay.result.upserted;
       rel.dropped += replay.result.dropped;
       rel.unmapped_columns = [...new Set([...rel.unmapped_columns, ...replay.result.unmapped_columns])].sort();
@@ -120,10 +135,13 @@ export class IntervalSettler {
         const r = this.host.progress.relations[name];
         if (r && n > 0) r.displaced_entries = (r.displaced_entries ?? 0) + n;
       }
-      this.host.progress.uncertain.push({
-        relation: intent.relation, call: intent.call, rows: replay.rows, outcome: 'replayed',
-        upserted: replay.result.upserted, deleted: replay.result.deleted, dropped: replay.result.dropped, displaced: replay.result.displaced,
-      });
+      // A deferred sub-piece leaves the call's counters unknown (what it wrote before the crash is in the store, uncounted).
+      this.host.progress.uncertain.push(deferredRows > 0
+        ? { relation: intent.relation, call: intent.call, rows: intent.rows, outcome: 'unknown' }
+        : {
+          relation: intent.relation, call: intent.call, rows: replay.rows, outcome: 'replayed',
+          upserted: replay.result.upserted, deleted: replay.result.deleted, dropped: replay.result.dropped, displaced: replay.result.displaced,
+        });
       this.host.addRows(replay.rows);
     } else if (committed) {
       // No scratch store to recount on: the rows are in the store, their counters are not known.
@@ -217,7 +235,7 @@ export class IntervalSettler {
    * replay that crashes and is repeated still knows how many entries it removed outside the interval (rows it displaced,
    * with their tags): `removed` per relation.
    */
-  private async replayInterval(intent: SeedProgressIntent, info: RelationRead): Promise<{ rows: number; result: SeedFollowResult; removed: Record<string, number> }> {
+  private async replayInterval(intent: SeedProgressIntent, info: RelationRead): Promise<ReplayOutcome> {
     const { read } = info;
     const { lo, hi } = intervalBounds(intent, read.key);
     const affected = [intent.relation, ...(DISPLACE_CARRIES[intent.relation] ?? [])];
@@ -234,6 +252,8 @@ export class IntervalSettler {
     }
     const sum: SeedFollowResult = { upserted: 0, deleted: 0, skipped_older: 0, displaced: 0, dropped: 0, unmapped_columns: [], losses: {} };
     let rows = 0;
+    let retained = 0;
+    const deferred: Record<string, number> = {};
     let from = lo;
     await this.readIntervalPieces(intent, info, async (piece, end) => {
       const upto = end ?? hi; // the last piece runs to the interval's end, so deletions after the final row go too
@@ -242,7 +262,19 @@ export class IntervalSettler {
       try {
         part = await this.host.target.replaceInterval(this.host.progress.seed_id, intent.relation, nextGeneration(), from, upto, piece.map(r => r.values), digests);
       } catch (e) {
-        throw this.host.importFailure(intent.relation, e, 'replay');
+        // A live-brain race (a row moved onto a page or chunk the store lacks) fails the whole piece's transaction, so
+        // the store keeps its old entries there: the piece is deferred to catch-up whole and those entries are counted.
+        const reason = raceReason(errCode(e), String((e as Error)?.message));
+        if (!reason) throw this.host.importFailure(intent.relation, e, 'replay');
+        try {
+          retained += (await this.host.target.relationDigest(this.host.progress.seed_id, intent.relation, from, upto)).rows;
+        } catch (re) {
+          throw this.host.checkpointFailure('receipt_read', re);
+        }
+        deferred[reason] = (deferred[reason] ?? 0) + piece.length;
+        rows += piece.length;
+        from = upto;
+        return;
       }
       rows += piece.length;
       sum.upserted += part.upserted;
@@ -260,12 +292,13 @@ export class IntervalSettler {
     try {
       for (const name of affected) {
         const now = (await this.host.target.relationDigest(this.host.progress.seed_id, name, null, null)).rows;
-        const expected = intent.replay!.held[name]! + (name === intent.relation ? rows - intent.replay!.interval : 0);
+        const stored = rows - Object.values(deferred).reduce((x, y) => x + y, 0) + retained; // entries the interval holds now
+        const expected = intent.replay!.held[name]! + (name === intent.relation ? stored - intent.replay!.interval : 0);
         removed[name] = Math.max(0, expected - now);
       }
     } catch (e) {
       throw this.host.checkpointFailure('receipt_read', e);
     }
-    return { rows, result: sum, removed };
+    return { rows, result: sum, removed, deferred, retained };
   }
 }
