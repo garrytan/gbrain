@@ -743,26 +743,26 @@ impl Store {
             // A bound store's env is the transaction's clock (`transactions.rs`, "Time").
             let _clock = crate::env::transaction_clock::open(self.env.clone());
             let _trust = crate::write_trust::stamp_context::open(stamp_trust()?);
-            if self.kv.occ_stats().is_some() {
-                return tx.statement(|w| write_chain(w, keyword::Upkeep::Fold, &mut f));
-            }
-            // A statement stages and steps as a write of its own does, under the hint it shares
-            // with the store that opened the transaction (`keyword/prefold.rs`). The hint keeps
-            // what it needs to undo the step if a rollback takes the statement back.
+            // On one writer a statement stages and steps as a write of its own does, under the
+            // hint it shares with the store that opened the transaction (`keyword/prefold.rs`).
+            // The hint keeps what it needs to undo the step if a rollback takes the statement
+            // back. Concurrent writers fold as before.
+            let one_writer = self.kv.occ_stats().is_none();
             let ticket = self.prefold.ticket_in(self.prefold_transaction);
-            let out = tx.statement(|w| {
-                write_chain(
-                    w,
-                    keyword::Upkeep::Prefold {
-                        hint: &self.prefold,
-                        ticket,
-                    },
-                    &mut f,
-                )
-            });
-            match &out {
-                Ok(_) => self.prefold.publish(ticket),
-                Err(_) => self.prefold.reset(),
+            let upkeep = if one_writer {
+                keyword::Upkeep::Prefold {
+                    hint: &self.prefold,
+                    ticket,
+                }
+            } else {
+                keyword::Upkeep::Fold
+            };
+            let out = tx.statement(|w| write_chain(w, upkeep, &mut f));
+            if one_writer {
+                match &out {
+                    Ok(_) => self.prefold.publish(ticket),
+                    Err(_) => self.prefold.reset(),
+                }
             }
             return out;
         }

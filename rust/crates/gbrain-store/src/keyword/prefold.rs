@@ -120,6 +120,10 @@ pub(crate) fn transaction_number() -> u64 {
     NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
+/// What a step proposes for the write of its ticket: the next cursor, the waiting list and the
+/// evidence.
+type Proposed = (Ticket, Option<Cursor>, Vec<Vec<u8>>, Option<Evidence>);
+
 /// A published step of a transaction's statement that the transaction has not yet committed.
 struct Unconfirmed {
     transaction: u64,
@@ -171,7 +175,7 @@ struct State {
     waiting: Vec<Vec<u8>>,
     /// The cursor, waiting list and evidence the step of write `ticket` proposed, published when
     /// that write commits.
-    proposed: Option<(Ticket, Option<Cursor>, Vec<Vec<u8>>, Option<Evidence>)>,
+    proposed: Option<Proposed>,
     /// Published steps of transaction statements, oldest first (see the module docs).
     unconfirmed: Vec<Unconfirmed>,
     next_ticket: u64,
