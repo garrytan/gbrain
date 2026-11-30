@@ -16,7 +16,7 @@ import { readConnectorCursorState, type ConnectorSourceRow } from '../connectors
 import { SyncLockBusyError } from '../sync-lock.ts';
 import { LockUnavailableError, syncLockId } from '../db-lock.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
-import { PROPOSE_DEFAULT_DAYS, proposeJobs, refreshProposalCache, type ProposeResult } from './propose.ts';
+import { PROPOSE_DEFAULT_DAYS, proposeJobs, refreshProposalCache, type ProposeResult, type ProposeSignal } from './propose.ts';
 import { recordProposeList } from './propose-accept.ts';
 import type { EstimateSettings } from './propose-estimate.ts';
 import { HISTORY_MAX_DAYS, onboardBlocker, offerOnboardImport, previewOnboardImport, runOnboardImport, type OnboardPreview } from './history-import.ts';
@@ -190,8 +190,9 @@ export async function runOnboardPropose(engine: BrainEngine, opts: OnboardPropos
   const google = opts.ingest ? await googleStage(engine, opts, deadlineAtMs, since).catch((e: unknown) => ({ stage: failedStage('google', e, 'onboard_ingest_google_failed'), coverage: [] as GoogleCoverage[] }))
     : { stage: { name: 'google', status: 'skipped', reason: 'no_ingest' } as StageReport, coverage: [] };
   const sessions = await sessionsStage(engine, opts, deadlineAtMs).catch((e: unknown) => failedStage('sessions', e, 'onboard_import_failed'));
-  const proposals = await proposeJobs(engine, { days: opts.days, now, settings: opts.settings, examples: opts.examples });
-  if (proposals.days === PROPOSE_DEFAULT_DAYS) await refreshProposalCache(engine, { now, result: proposals }).catch(() => null); // silent-read-ok: the session-start cache is optional
+  const ranking: Array<{ signal: ProposeSignal; sentence: string }> = [];
+  const proposals = await proposeJobs(engine, { days: opts.days, now, settings: opts.settings, examples: opts.examples, ranking });
+  if (proposals.days === PROPOSE_DEFAULT_DAYS) await refreshProposalCache(engine, { now, ranking }).catch(() => null); // silent-read-ok: the session-start cache is optional
   const list_id = await recordProposeList(engine, proposals, now);
   const stages: StageReport[] = [google.stage, sessions, { name: 'proposals', status: 'done', detail: { jobs: proposals.jobs.length, more: proposals.more.length } }];
   const degraded = stages.filter(s => s.status === 'partial' || s.status === 'failed').map(s => `${s.name}_${s.status}`)

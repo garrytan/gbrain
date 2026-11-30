@@ -25,6 +25,14 @@ on:
   pull_request:
     types: [labeled, synchronize, reopened]
   workflow_dispatch:
+    inputs:
+      # A dispatch runs the macOS jobs only when its pull request's diff can change macOS behavior
+      # (scripts/ci-macos-scope.sh, the `changes` job below); this runs them whatever the diff.
+      macos:
+        description: Run both macOS jobs whatever the diff
+        type: boolean
+        default: false
+        required: false
 
 permissions:
   contents: read
@@ -34,13 +42,93 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Named exception (docs/ci-event-parity.md#macos-runners): both jobs below wait on GitHub's five shared macOS
+  # runners, which master's darwin cells also need. A dispatch runs them only when the `macos` input is set or its
+  # open pull request's diff can change macOS behavior (scripts/ci-macos-scope.sh, as test.yml's `changes` job does
+  # for the darwin cells); a dispatch with no single open pull request, a pull request onto another base, a moved
+  # head, an unreadable file list or a failed gate runs them. The nightly schedule and a pull request labelled
+  # macos-validation always run them. A skipped macOS 26 validation is printed as GSTACK_SKIP (the
+  # macos-validation.yml/macos-26 profile in .gstack/pregate.json, skippable.dispatch).
+  changes:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubicloud-standard-2-ubuntu-2404
+    timeout-minutes: 8
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      macos: ${{ steps.macos.outputs.macos }}
+    steps:
+      - id: checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+        continue-on-error: true
+        with:
+          sparse-checkout: |
+            scripts/ci-native-scope.sh
+            scripts/ci-macos-scope.sh
+          sparse-checkout-cone-mode: false
+      - name: Check out again after a stalled first attempt
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+        with:
+          sparse-checkout: |
+            scripts/ci-native-scope.sh
+            scripts/ci-macos-scope.sh
+          sparse-checkout-cone-mode: false
+      - id: macos
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          OWNER: ${{ github.repository_owner }}
+          REF_NAME: ${{ github.ref_name }}
+          FORCE: ${{ inputs.macos == true && 'true' || '' }}
+        run: |
+          set -euo pipefail
+          macos=run
+          fields='"\(.head.sha) \(.changed_files) \(.base.ref)"'
+          if [ -z "$FORCE" ] \
+            && number=$(gh api "repos/$REPO/pulls?head=$OWNER:$REF_NAME&state=open&per_page=2" --jq 'if length == 1 then .[0].number else "" end') \
+            && [[ "$number" =~ ^[0-9]+$ ]] \
+            && pr=$(gh api "repos/$REPO/pulls/$number" --jq "$fields"); then
+            read -r head changed base <<< "$pr"
+            if [ "$head" = "$GITHUB_SHA" ] && [ "$base" = master ] && [[ "$changed" =~ ^[0-9]{1,4}$ ]] && [ "$changed" -lt 3000 ] \
+              && files=$(gh api --paginate "repos/$REPO/pulls/$number/files?per_page=100" --jq '.[] | [.filename, .previous_filename // ""] | @tsv') \
+              && [ "$(printf '%s\n' "$files" | awk 'NF { count++ } END { print count+0 }')" -eq "$changed" ] \
+              && [ "$(gh api "repos/$REPO/pulls/$number" --jq "$fields")" = "$pr" ]; then
+              # The head is read again after the list, so a push in between runs the jobs. A renamed file is judged by its old path too.
+              macos=$(printf '%s\n' "$files" | tr '\t' '\n' | awk 'NF' | bash scripts/ci-macos-scope.sh --validation) || macos=run
+              echo "pull request #$number at $head: $changed changed files"
+            fi
+          fi
+          # gstack-pregate counts the skip line only when the workflow and the profile's scripts match master byte for byte,
+          # so a branch whose copy of one differs from master's (master moved after the branch point) runs the jobs.
+          if [ "$macos" = skip ]; then
+            if git fetch --quiet --no-tags --depth=1 origin +refs/heads/master:refs/remotes/origin/master; then
+              for f in .github/workflows/macos-validation.yml scripts/ci-macos-scope.sh scripts/ci-native-scope.sh; do
+                if [ "$(git rev-parse --verify --quiet "origin/master:$f" || true)" != "$(git rev-parse --verify --quiet "HEAD:$f" || true)" ]; then
+                  echo "macOS jobs run: $f differs from master"; macos=run; break
+                fi
+              done
+            else
+              echo "macOS jobs run: master could not be read"; macos=run
+            fi
+          fi
+          echo "macOS jobs: $macos"
+          if [ "$macos" = skip ]; then echo "GSTACK_SKIP macOS 26 validation"; fi
+          echo "macos=$macos" >> "$GITHUB_OUTPUT"
+
   macos-26:
     name: macOS 26 validation
-    # Named exception (docs/TESTING.md#event-parity): label-gated on pull requests;
-    # the nightly macOS validation schedule and manual dispatch always run it.
+    # Named exception (docs/TESTING.md#event-parity): label-gated on pull requests and
+    # scope-gated on dispatch (the `changes` job above); the nightly macOS validation
+    # schedule always runs it.
+    needs: changes
     if: |
-      github.event_name != 'pull_request' ||
-      contains(github.event.pull_request.labels.*.name, 'macos-validation')
+      !cancelled() && (
+        github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'macos-validation') ||
+        github.event_name != 'pull_request' && needs.changes.outputs.macos != 'skip')
     runs-on: macos-26
     timeout-minutes: 90
     steps:
@@ -155,13 +243,21 @@ jobs:
     # took 7 to 15 minutes (915 s hit the step cap, run 42813311634). Intel,
     # cold: 234 s, 6.68 GB peak, no swap (run 42821135693). An attempt that
     # aborts (exit 134 or a signal: a run seeded from another head's state can
-    # pass the heap cap) runs once more from cold (scripts/ci-typecheck.sh), so
-    # the step and job allow two 15-minute attempts.
+    # pass the heap cap) runs once more from cold (scripts/ci-typecheck.sh).
+    # GST-3002: this runner has neither timeout nor gtimeout, so the attempt
+    # bound never applied (one seeded attempt ran 18 minutes, job 141897216077)
+    # and a wedged runner sat out the whole 40-minute job (run 46416009911, 45
+    # minutes, no log). The script now bounds each attempt itself, reports the
+    # runner's memory and swap when it ends one. Green runs take 5 to 10
+    # minutes in this step, so one 750 s attempt in a 13-minute step and a
+    # 15-minute job, and a wedged runner fails within 15 minutes.
+    needs: changes
     if: |
-      github.event_name != 'pull_request' ||
-      contains(github.event.pull_request.labels.*.name, 'macos-validation')
+      !cancelled() && (
+        github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'macos-validation') ||
+        github.event_name != 'pull_request' && needs.changes.outputs.macos != 'skip')
     runs-on: macos-26-intel
-    timeout-minutes: 40
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
@@ -181,9 +277,9 @@ jobs:
             tsbuildinfo-${{ runner.os }}-${{ hashFiles('bun.lock', 'tsconfig.json') }}-
       - name: Typecheck (tsc, incremental; cold once more on an abort)
         id: tsc
-        timeout-minutes: 30
+        timeout-minutes: 13
         env:
-          GBRAIN_TYPECHECK_ATTEMPT_SECONDS: '900'
+          GBRAIN_TYPECHECK_ATTEMPT_SECONDS: '750'
         run: bash scripts/ci-typecheck.sh bun run typecheck
       # Saved even when tsc finds type errors or another job fails: tsc
       # writes its state on an error too, so the next run starts warm. Not

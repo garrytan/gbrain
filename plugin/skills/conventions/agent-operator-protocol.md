@@ -35,8 +35,9 @@ goldens never store `next`, so the generator recomputes it with the same
 decision table gbrain uses at render time. Docs URLs on the wire are pinned to
 the installed version; the transcripts show `master`. Transcripts marked
 "journey" are recorded from real CLI and stdio MCP runs by the deterministic
-agent journey (`test/agent-journey.serial.test.ts`); machine values (home
-directory, pids, ids, times) show as fixed examples.
+agent journey (`test/agent-journey.serial.test.ts` and its `-silent-stdin`,
+`-mcp` and `-missing-brain` siblings); machine values (home directory, pids,
+ids, times) show as fixed examples.
 
 <!-- BEGIN GENERATED agent-protocol:transcripts (bun run build:agent-protocol) -->
 ### 1. A caller mistake over MCP: `run`

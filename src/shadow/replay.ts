@@ -22,6 +22,7 @@ import { canonicalJson, decodeValue, encodeValue, escapedObject } from './codec.
 import type { CaptureRecord } from './capture.ts';
 import { ReplayError } from './replay-errors.ts';
 import { SHADOW_READ_MEMBERS } from './reads.ts';
+import { memberKind } from './write-map.ts';
 import { RUST_ENGINE_MEMBERS } from '../core/rust-engine/members.ts';
 
 export const REPLAY_REPORT_VERSION = 1;
@@ -399,6 +400,15 @@ const SEAL_WRITES = new Set(['sealChunks', 'setChunkerVersion']);
 const POSITIONAL_SOURCE_MEMBERS = new Set(['refreshPageBody', 'replaceDerivedAliases', 'setPageAliases', 'updatePageContextualRetrievalState']);
 
 /**
+ * Whether the read-back sweep skips a replayed member as a read: a shadow read, a member named like a read, or any
+ * member the capture classifies as a read (write-map.ts `memberKind`), so a read such as `hasNonOwnerAccessHolder`
+ * never puts its argument on the sweep's page list.
+ */
+export function replayReadsOnly(member: string): boolean {
+  return member in SHADOW_READ_MEMBERS || /^(get|list|search|find|count|read|resolve)/.test(member) || memberKind(member) === 'read_name';
+}
+
+/**
  * Collects the (source, slug) pairs a replayed write named, for the read-back sweep, as JSON keys: a slug argument, a
  * row with slug fields, or every row of a batch. Returns how many page-changing writes named no page it could find
  * (those writes are not read back, and the report says its coverage is incomplete).
@@ -408,7 +418,7 @@ function writtenSlugs(units: Unit[], into: Set<string>): number {
   for (const u of units) {
     if (u.kind === 'tx') { unresolved += writtenSlugs(u.children, into); continue; }
     const m = u.rec.member!;
-    if (m in SHADOW_READ_MEMBERS || /^(get|list|search|find|count|read|resolve)/.test(m)) continue;
+    if (replayReadsOnly(m)) continue;
     const args = (decodeValue(u.rec.args) as unknown[]) ?? [];
     if (UNSWEPT_MEMBERS.has(m) || (POSITIONAL_SOURCE_MEMBERS.has(m) && typeof args[1] !== 'string')) { unresolved++; continue; } // not read back
     const source = (POSITIONAL_SOURCE_MEMBERS.has(m) ? args[1] as string : sourceOf(args)) ?? null;
