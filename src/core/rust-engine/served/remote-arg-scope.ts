@@ -305,7 +305,11 @@ const ARG_SCOPES: Readonly<Record<string, ArgScope>> = {
     typeof sourceId === 'string' && grant.has(sourceId) ? run(sourceId, slugs, privateOff(opts), ...rest) : empty([]),
   // The probe asks whether the caller's readable sources hold nothing while others do: they are its grant, whatever it sent.
   readSourcesNotReadable: (_e, grant, [, opts, ...rest]) => (grant.size > 0 ? run([...grant], privateOff(opts), ...rest) : empty(false)),
-  listOpenLoops: filterSources,
+  // A loop's evidence (a verbatim quote, a message id) is trusted-local only: the remote open_loops op shows none (ops/loops.ts loopView).
+  listOpenLoops: async (engine, grant, args) => {
+    const verdict = await filterSources(engine, grant, args);
+    return 'args' in verdict ? { ...verdict, mapRow: row => ({ ...row, evidence: [] }) } : verdict;
+  },
   // In process a remote caller that may not read private pages never reads a pin (questions/service.ts
   // requireOwnerCapable); this server cannot see a slug fence or a delegation, which also refuse in process.
   listPinnedQuestions: async (engine, grant, args) => {
