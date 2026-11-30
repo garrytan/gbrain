@@ -68,7 +68,7 @@ import type { BrainEngine } from '../core/engine.ts';
 import type { ReadQuery, ReadSource } from './read-pool.ts';
 import { readKeysetRows } from '../core/persistence/graduation-digest.ts';
 import type { SeedIntervalDigest } from '../core/rust-engine/store.ts';
-import { heldConfig, heldConfigDiffers, type HeldConfig } from './config-held.ts';
+import { heldConfigBuilder, heldConfigDiffers, type HeldConfig } from './config-held.ts';
 import { intervalDigest, rowDigest, sortKey } from './follow-digest.ts';
 import { readSeedRecord, relationRead } from './seed.ts';
 import { hooksIntact, readWriterHooksManifest, WRITER_EVIDENCE_TABLES, WRITER_HOOK_TRIGGER } from './writer-hooks.ts';
@@ -368,18 +368,18 @@ const copyConfigDigest = async (d: Pick<SealDeps, 'rpc'>): Promise<CopyConfig> =
 async function configDiffers(copy: CopyConfig, tx: BrainEngine): Promise<boolean> {
   const plan = await relationRead(tx, CONFIG_RELATION, ['key']);
   const rows: Array<{ sort: Buffer; digest: Buffer }> = [];
-  const values: Array<[string, string]> = [];
+  const held = heldConfigBuilder(); // digests, never the values, are kept past each page
   for (let after: readonly string[] | null = null; ;) {
     const page = await readKeysetRows(tx, plan, after, CONFIG_PAGE_ROWS);
     for (const r of page) {
       rows.push({ sort: sortKey(plan.key, r.key), digest: rowDigest(r.values) });
-      values.push([r.key[0]!, r.values.value ?? '']);
+      held.add(r.key[0]!, r.values.value ?? '');
     }
     if (page.length < CONFIG_PAGE_ROWS) break;
     after = page[page.length - 1]!.key;
   }
   if (copy.told?.rows !== rows.length || copy.told.digest !== intervalDigest(rows).toString('hex')) return true;
-  return heldConfigDiffers(copy.held, heldConfig(values));
+  return heldConfigDiffers(copy.held, held.done());
 }
 
 /** What differs between the token's relations and these, as a reason: a statistics epoch or server restart first, then identity, then the counters. */

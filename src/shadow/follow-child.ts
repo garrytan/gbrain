@@ -29,7 +29,7 @@ import { randomUUID } from 'node:crypto';
 import { appendFileSync, closeSync, openSync, readSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { RustStore } from '../core/rust-engine/store.ts';
-import { heldConfig } from './config-held.ts';
+import { heldConfigBuilder } from './config-held.ts';
 import { countFingerprintMismatches, PROBE_CORPUS, probeRecord, type FingerprintPair, type ProbeMeta } from './fingerprints.ts';
 import { lagBucket, NOT_RUN_PROBE, PGLITE_NO_DB_CONTINUITY, readFollowerFile, writeFollowerFile, type FollowerFile, type FollowerSeal, type SealOutcome, type Watermark } from './follow-status.ts';
 import { readSeedRecord } from './seed.ts';
@@ -653,10 +653,16 @@ export class FollowChild {
       case 'relationDigest': return store.relationDigest(id, a.relation as string, lo, hi);
       case 'relationEntries': return store.relationEntries(id, a.relation as string, lo, hi, a.limit as number);
       // The settings the store holds, as digests (config-held.ts): the seal compares them with the database's.
+      // Listed by key, never through the store's object form (`getAllConfig`), which drops a key named `__proto__`.
       case 'configHeld': {
-        const all: unknown = typeof store.brain?.getAllConfig === 'function' ? await store.brain.getAllConfig() : null;
-        if (!all || typeof all !== 'object') throw Object.assign(new Error('the store cannot list its settings'), { code: 'config_unreadable' });
-        return heldConfig(Object.entries(all as Record<string, string>));
+        const brain = store.brain;
+        if (typeof brain?.listConfigKeys !== 'function' || typeof brain.getConfigValues !== 'function') throw Object.assign(new Error('the store cannot list its settings'), { code: 'config_unreadable' });
+        const keys: unknown = await brain.listConfigKeys('');
+        const rows: unknown = Array.isArray(keys) ? await brain.getConfigValues(keys) : null;
+        if (!Array.isArray(rows)) throw Object.assign(new Error('the store cannot list its settings'), { code: 'config_unreadable' });
+        const held = heldConfigBuilder();
+        for (const row of rows as Array<{ key: string; value: string }>) held.add(row.key, row.value);
+        return held.done();
       }
       case 'replaceInterval': {
         this.changes++;

@@ -1102,7 +1102,6 @@ describe('the settings check compares the settings the store holds', () => {
   function listed(held: Record<string, string>) {
     const pairs = Object.entries(held).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
     return {
-      getAllConfig: () => Object.fromEntries(pairs),
       listConfigKeys: async (prefix: string) => pairs.map(([key]) => key).filter((key) => key.startsWith(prefix)),
       getConfigValues: async (keys: string[]) => pairs.filter(([key]) => keys.includes(key)).map(([key, value]) => ({ key, value })),
     };
