@@ -466,7 +466,7 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
         return;
       }
       case 'cbresult': onCallbackResult(frame, tail); return;
-      case 'txn': onTxnFrame(frame); return;
+      case 'txn': chain = chain.then(() => onTxnFrame(frame)).catch(error => replyDirect(Number(frame.id), 'transaction', error)); return; // behind the calls sent before it
       case 'repl_follow': case 'repl_ack': case 'repl_snap_window': case 'repl_detach': follower?.onFrame(frame, tail); return;
       case 'hello': refuseConnection(servedProtocol('frame_malformed', 'reason=second_hello')); return;
       default: return; // unknown frame types are ignored (I-7)

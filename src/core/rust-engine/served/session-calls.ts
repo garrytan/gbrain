@@ -233,6 +233,7 @@ export function sessionCalls(ctx: SessionCallsContext) {
   const onTxnFrame = (frame: Record<string, unknown>) => {
     const id = Number(frame.id);
     if (refusedReusedId(id, 'transaction')) return;
+    if (ctx.callOpen?.(id)) { replyDirect(id, 'transaction', reusedId(id, 'transaction')); return; }
     const op = frame.op;
     // Begin and commit do work: once the credential stopped working they refuse, and a commit rolls back instead
     // (review G2). Rollback always runs, so cleanup never needs a working credential.
