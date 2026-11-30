@@ -1,0 +1,428 @@
+/**
+ * The g3 rules of the served argument scope (multi-user lane L3, slice g3, group D of the A1 pin file): a remote
+ * caller's read by a slug, a prefix, a title or a page list answers only pages the caller may read, in the sources of
+ * its member claim's grant, under the brain's remote read policy.
+ *
+ * Mode: each block runs on one route that turns multi-user mode on: `env` sets GBRAIN_RUST_MULTIUSER=1 in-run (after the
+ * preload), as the other served files do; `config` leaves it unset and writes the brain's own config row
+ * engine.rust.multiuser = true before the owner opens.
+ *
+ * 1. Protects (both served routes: an ordinary call frame and a call in a transaction the caller holds):
+ *    - the existence and title reads of client-named slugs (findExactBasenameCandidates, readLiveSlugs,
+ *      listLivePageTitles, listPageAliasNames, readPageTitle, readPageReferenceDate, readPageAliasRows,
+ *      readTextMentionPages, readEntityIdentityIdsForPages) say nothing of a private page, a private page in the trash,
+ *      a page of a source outside the grant, or any page when the call has no member claim;
+ *    - the two limited slug reads (at most two slugs) take their slugs from the pages the caller may read, so private
+ *      pages never fill their places; they take at most 64 slugs of at most 4096 bytes each;
+ *    - the prefix, title and seed reads (readPrefixCandidates, readPrefixTitleMatches, readSeedTitleSlugs,
+ *      listNameVariantCandidates) list no private page, and the prefix directory read names no directory of private
+ *      pages, whatever page policy the client sent;
+ *    - the entity anchored pages read answers nothing for an entity page the caller may not read, and lists only
+ *      anchored pages the caller may read;
+ *    - the belief history read answers a row the caller may not read as its id alone, so the caller still pages on
+ *      the rows it was sent, and nothing of a source outside the grant;
+ *    - on a brain whose operator relaxed privacy for remote reads, the reads answer as in process: a private page
+ *      reads, and the grant still holds;
+ *    - a cancelled call stops before it reads a batch of pages for the caller.
+ * 2. Fails on: a server that answers a slug, a title, an alias, a prefix, a seed, a name variant, an anchored page, a
+ *    directory or a belief row of a private page; that lets a private page take one of the two places of a limited
+ *    read; that reads a page of a source outside the grant; that answers a call with no claim; that sends an unbounded
+ *    slug list to a limited read; or that keeps reading for a cancelled call.
+ * 3. Seam: none below the engine (a real owner, a real v3 listener, a real served client, raw calls through the served
+ *    client); the local answers are the owner's own calls.
+ */
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { openRustEngine, type RustEngine } from '../src/core/rust-engine.ts';
+import { listenServed, type ServedListener } from '../src/core/rust-engine/served/listener.ts';
+import { servedConnectionOf } from '../src/core/rust-engine/served/store-returning.ts';
+import { withRemoteCaller } from '../src/core/remote-caller.ts';
+import { REMOTE_PRIVATE_PAGES_KEY, __resetPrivateVisibilityCacheForTests, withCallerAccess } from '../src/core/search/private-visibility.ts';
+import { withMemberClaim, type MemberClaim } from '../src/core/member-claim.ts';
+import { remoteArgScope } from '../src/core/rust-engine/served/remote-arg-scope.ts';
+import { withRequestSignal } from '../src/core/request-signal.ts';
+import { enableBeliefLedger } from '../src/core/belief/coverage.ts';
+import { readBeliefHistoryPage } from '../src/core/belief/history.ts';
+import { createRustSource, loadRustArmAddon, rustArmAddonPath, RUST_MULTIUSER_CONFIG_KEY } from './engine-parity/rust-arm.ts';
+
+const HAVE_ADDON = existsSync(rustArmAddonPath());
+if (!HAVE_ADDON && process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1') throw new Error(`GBRAIN_TEST_RUST_ADDON_REQUIRED=1 but ${rustArmAddonPath()} does not exist`);
+const describeAddon = HAVE_ADDON ? describe : describe.skip;
+
+const saved = process.env.GBRAIN_RUST_MULTIUSER;
+const TOKEN = 'g3-rules-owner-token';
+const PAGE = (type: string, title: string, body: string, frontmatter: Record<string, unknown> = {}) => ({ type, title, compiled_truth: body, timeline: '', frontmatter }) as never;
+const HIDDEN = { visibility: 'private' };
+let dir = '';
+let owner: RustEngine;
+let listener: ServedListener;
+let client: RustEngine;
+const ids: Record<string, number> = {};
+
+type Conn = {
+  request(kind: 'call', member: string, args: unknown[], opts?: { txn?: string }): Promise<unknown>;
+  txn(op: 'begin' | 'rollback', opts: { txn?: string }): Promise<unknown>;
+};
+type Outcome = { code: string; reason?: string; value: unknown };
+const settle = (p: Promise<unknown>): Promise<Outcome> =>
+  p.then(value => ({ code: 'ok', value }), (e: { code?: string; reason?: string; message?: string }) => ({ code: e.code ?? String(e.message), reason: e.reason, value: null }));
+/** A world-only remote caller: no identity, so a private page reads only where the brain's policy lets it. */
+const WORLD = { identity: [], audience: null, audienceIdentities: [] };
+const asCaller = <T,>(fn: () => Promise<T>, claim: MemberClaim | null) =>
+  withRemoteCaller(true, () => withCallerAccess(WORLD as never, () => withMemberClaim(claim, fn)));
+
+/** The member sent under `claim` on an ordinary frame and inside a transaction the caller holds. */
+async function sendMember(member: string, args: unknown[], claim: MemberClaim | null): Promise<{ frame: Outcome; txn: Outcome }> {
+  const conn = servedConnectionOf(client) as unknown as Conn;
+  const frame = await asCaller(() => settle(conn.request('call', member, args)), claim);
+  const ref = await asCaller(() => conn.txn('begin', {}), claim) as string;
+  try {
+    return { frame, txn: await asCaller(() => settle(conn.request('call', member, args, { txn: ref })), claim) };
+  } finally { await asCaller(() => conn.txn('rollback', { txn: ref }), claim).catch(() => undefined); }
+}
+
+type Row = Record<string, unknown>;
+type Pick = (v: unknown) => unknown;
+const same: Pick = v => v;
+const field = (...keys: string[]): Pick => v => (Array.isArray(v) ? (v as Row[]).map(r => keys.map(k => String(r[k])).join(':')).sort() : v);
+const sorted: Pick = v => (Array.isArray(v) ? [...(v as string[])].sort() : v);
+const view = (out: Outcome, pick: Pick): unknown => (out.code === 'ok' ? pick(out.value) : `${out.code}:${out.reason}`);
+const both = async (member: string, args: unknown[], claim: MemberClaim | null, pick: Pick) => {
+  const { frame, txn } = await sendMember(member, args, claim);
+  return { frame: view(frame, pick), txn: view(txn, pick) };
+};
+const twice = (answer: unknown) => ({ frame: answer, txn: answer });
+
+const claim = (sourceId: string, allowedSources: string[] | null): MemberClaim => ({ clientId: 'g3-client', sourceId, allowedSources });
+/** A caller granted three sources, one of them (`spare`) with no page. */
+const WIDE = claim('default', ['default', 'team', 'spare']);
+const BOUND_DEFAULT = claim('default', null);
+/** A caller whose allowlist leaves `default` out. */
+const TEAM_LIST = claim('team', ['team', 'spare']);
+
+const ALICE = 'people/alice-example';
+const BOB = 'people/bob-example';
+const NAMED = [ALICE, 'notes/hush', 'notes/gone-hush', 'people/eve'];
+const VARIANTS = { types: ['person'], slugPatterns: [], probes: ['%alice%'], limit: 20 };
+const anchored: Pick = v => {
+  const found = v as { entity: { title: string | null } | null; pages: Array<{ id: number }> };
+  const slugs = Object.fromEntries(Object.entries(ids).map(([slug, id]) => [id, slug]));
+  return { entity: found.entity?.title ?? null, pages: found.pages.map(p => slugs[p.id] ?? `id:${p.id}`).sort() };
+};
+const beliefs: Pick = v => {
+  const rows = v as Row[];
+  return { ids: rows.map(r => Number(r.id)), slugs: rows.map(r => r.slug).filter(Boolean).sort(), values: rows.filter(r => r.value !== null && r.value !== undefined).length };
+};
+
+for (const route of ['env', 'config'] as const) describeAddon(`the g3 rules of the served argument scope (${route} route)`, () => {
+  beforeAll(async () => {
+    dir = mkdtempSync(join(tmpdir(), `gbrain-g3-rules-${route}-`));
+    if (route === 'env') process.env.GBRAIN_RUST_MULTIUSER = '1';
+    else {
+      delete process.env.GBRAIN_RUST_MULTIUSER;
+      const seed = openRustEngine({ addon: await loadRustArmAddon(), databasePath: dir });
+      await seed.connect({ engine: 'rust', database_path: dir } as never);
+      await seed.setConfig(RUST_MULTIUSER_CONFIG_KEY, 'true');
+      await seed.disconnect();
+    }
+    owner = openRustEngine({ addon: await loadRustArmAddon(), databasePath: dir, servedOptions: {
+      verify: {
+        verify: async (_engine, t) => { if (t !== TOKEN) throw new Error('Invalid token'); return { principal: { kind: 'legacy_token', id: 'owner' }, scopes: ['read', 'write', 'admin'], sourceId: 'default', hasSourceGrant: false, member: null, mayActFor: null }; },
+        ownerIds: async () => new Set(['owner']),
+      },
+    } });
+    await owner.connect({ engine: 'rust', database_path: dir } as never);
+    expect(owner.multiuser).toBe(true);
+    await createRustSource(owner, 'team', {});
+    await createRustSource(owner, 'spare', {});
+    const put = (slug: string, page: ReturnType<typeof PAGE>, sourceId = 'default') => owner.putPage(slug, page, { sourceId });
+    await put(ALICE, PAGE('person', 'Alice Example', 'Alice Example leads the widget work.'));
+    await put('people/alice-hush', PAGE('person', 'Alice Hush', 'Alice Hush is a private page.', HIDDEN));
+    await put('people/eve', PAGE('person', 'Eve', 'Eve is a private page.', HIDDEN));
+    await put('notes/hush', PAGE('note', 'Hush', 'Alice Example met the hush group.', HIDDEN));
+    await put('notes/alice-meeting', PAGE('note', 'Alice meeting', 'Alice Example met the team.'));
+    await put('notes/gone-hush', PAGE('note', 'Gone Hush', 'Alice Example was here.', HIDDEN));
+    await put('aaa-hush/alice-note', PAGE('note', 'Hush A', 'Private directory page.', HIDDEN));
+    await put('aab-hush/alice-note', PAGE('note', 'Hush B', 'Private directory page.', HIDDEN));
+    await put(BOB, PAGE('person', 'Bob Example', 'Bob Example works at Acme.'), 'team');
+    for (const slug of [ALICE, 'notes/alice-meeting', 'notes/hush', 'people/eve', 'people/alice-hush', 'notes/gone-hush']) {
+      ids[slug] = Number((await owner.getPage(slug, { sourceId: 'default' }))!.id);
+    }
+    await owner.softDeletePage('notes/gone-hush', { sourceId: 'default' });
+    await owner.setPageAliases(ALICE, 'default', ['ally']);
+    await owner.setPageAliases('notes/hush', 'default', ['hushy']);
+    await owner.setPageAliases('notes/gone-hush', 'default', ['gone']);
+    await owner.setPageAliases(BOB, 'team', ['bobby']);
+    for (const [entityId, slug, sourceId] of [['ent-alice', ALICE, 'default'], ['ent-hush', 'notes/hush', 'default'], ['ent-bob', BOB, 'team']] as const) {
+      await owner.linkEntityIdentityRow({ entityId, slug, sourceId, confidence: 1, establishedBy: 'test', canonical: true });
+    }
+    // The ledger baselines every page now there: one event per page, world or private by the page's own visibility.
+    for (const sourceId of ['default', 'team']) await enableBeliefLedger(owner, sourceId);
+    __resetPrivateVisibilityCacheForTests();
+    listener = await listenServed(owner.ownerServer()!, { host: '127.0.0.1', port: 0 });
+    client = openRustEngine({ addon: await loadRustArmAddon(), databasePath: dir, served: { url: `gbrain+tcp://127.0.0.1:${listener.port}`, token: TOKEN } });
+    await client.connect({ engine: 'rust', database_path: dir } as never);
+  }, 120_000);
+
+  afterAll(async () => {
+    await client?.disconnect().catch(() => undefined);
+    await listener?.close().catch(() => undefined);
+    await owner?.disconnect().catch(() => undefined);
+    __resetPrivateVisibilityCacheForTests();
+    if (saved === undefined) delete process.env.GBRAIN_RUST_MULTIUSER; else process.env.GBRAIN_RUST_MULTIUSER = saved;
+    if (dir) rmSync(dir, { recursive: true, force: true });
+  });
+
+  test('the slug reads name only pages the caller may read, on both routes', async () => {
+    // What the owner itself answers, private pages included: the answers the remote caller must not match.
+    const local = {
+      live: sorted(await owner.readLiveSlugs('default', NAMED)),
+      titles: field('slug')(await owner.listLivePageTitles('default', NAMED)),
+      aliases: field('slug')(await owner.listPageAliasNames('default', NAMED)),
+    };
+    // The alias rows of a page in the trash stay: the read does not look at the page.
+    expect(local).toEqual({ live: ['notes/hush', ALICE, 'people/eve'], titles: ['notes/hush', ALICE, 'people/eve'], aliases: ['notes/gone-hush', 'notes/hush', ALICE] });
+    expect({
+      live: await both('readLiveSlugs', ['default', NAMED], WIDE, sorted),
+      liveLimited: await both('readLiveSlugs', ['default', NAMED, { limit: 2 }], WIDE, sorted),
+      basenames: await both('findExactBasenameCandidates', ['default', NAMED], WIDE, sorted),
+      titles: await both('listLivePageTitles', ['default', NAMED], WIDE, field('slug', 'title')),
+      aliases: await both('listPageAliasNames', ['default', NAMED], WIDE, field('slug', 'alias_norm')),
+    }).toEqual({
+      live: twice([ALICE]),
+      liveLimited: twice([ALICE]),
+      basenames: twice([ALICE]),
+      titles: twice([`${ALICE}:Alice Example`]),
+      aliases: twice([`${ALICE}:ally`]),
+    });
+  });
+
+  test('a limited slug read is not filled by private pages: its two places go to pages the caller may read', async () => {
+    // Two private live pages come first in the list: a read that dropped them after its limit would answer nothing.
+    const list = ['notes/hush', 'people/eve', 'people/alice-hush', ALICE];
+    expect({
+      basenames: await both('findExactBasenameCandidates', ['default', list], BOUND_DEFAULT, sorted),
+      live: await both('readLiveSlugs', ['default', list, { limit: 2 }], BOUND_DEFAULT, sorted),
+    }).toEqual({ basenames: twice([ALICE]), live: twice([ALICE]) });
+  });
+
+  test('the title, date and alias reads of one page or a page list answer only readable pages, on both routes', async () => {
+    const dated = (await owner.readPageReferenceDate('default', 'notes/hush')) as string;
+    expect(dated).toMatch(/^\d{4}-/);
+    expect(await owner.readPageTitle('default', 'notes/gone-hush')).toBe('Gone Hush');
+    expect({
+      title: await both('readPageTitle', ['default', ALICE], WIDE, same),
+      'title of a private page': await both('readPageTitle', ['default', 'notes/hush'], WIDE, same),
+      'title of a private page in the trash': await both('readPageTitle', ['default', 'notes/gone-hush'], WIDE, same),
+      'title of a page of a source outside the grant': await both('readPageTitle', ['team', BOB], BOUND_DEFAULT, same),
+      'title of a page of a granted source': await both('readPageTitle', ['team', BOB], WIDE, same),
+      'title with no claim': await both('readPageTitle', ['default', ALICE], null, same),
+      date: await both('readPageReferenceDate', ['default', ALICE], WIDE, v => typeof v),
+      'date of a private page': await both('readPageReferenceDate', ['default', 'notes/hush'], WIDE, same),
+      'date of a page of a source outside the grant': await both('readPageReferenceDate', ['team', BOB], BOUND_DEFAULT, same),
+      'date with no claim': await both('readPageReferenceDate', ['default', ALICE], null, same),
+      aliases: await both('readPageAliasRows', [['default', 'team'], [...NAMED, BOB]], WIDE, field('source_id', 'slug', 'alias_norm')),
+      'aliases of a bound caller': await both('readPageAliasRows', [['default', 'team'], [...NAMED, BOB]], BOUND_DEFAULT, field('source_id', 'slug', 'alias_norm')),
+      'aliases of a source outside the grant': await both('readPageAliasRows', [['team'], [BOB]], BOUND_DEFAULT, same),
+      'aliases with no claim': await both('readPageAliasRows', [['default'], [ALICE]], null, same),
+      mentions: await both('readTextMentionPages', [['default', 'team'], [...NAMED, BOB, 'notes/alice-meeting']], WIDE, field('source_id', 'slug')),
+      'mentions of a source outside the grant': await both('readTextMentionPages', [['team'], [BOB]], BOUND_DEFAULT, same),
+      'mentions with no claim': await both('readTextMentionPages', [['default'], [ALICE]], null, same),
+    }).toEqual({
+      title: twice('Alice Example'),
+      'title of a private page': twice(null),
+      'title of a private page in the trash': twice(null),
+      'title of a page of a source outside the grant': twice(null),
+      'title of a page of a granted source': twice('Bob Example'),
+      'title with no claim': twice(null),
+      date: twice('string'),
+      'date of a private page': twice(null),
+      'date of a page of a source outside the grant': twice(null),
+      'date with no claim': twice(null),
+      aliases: twice([`default:${ALICE}:ally`, `team:${BOB}:bobby`]),
+      'aliases of a bound caller': twice([`default:${ALICE}:ally`]),
+      'aliases of a source outside the grant': twice([]),
+      'aliases with no claim': twice([]),
+      mentions: twice(['default:notes/alice-meeting', `default:${ALICE}`, `team:${BOB}`]),
+      'mentions of a source outside the grant': twice([]),
+      'mentions with no claim': twice([]),
+    });
+  });
+
+  test('the entity identity read keeps pages the caller may read in a granted source, on both routes', async () => {
+    const pages = [{ sourceId: 'default', slug: ALICE }, { sourceId: 'default', slug: 'notes/hush' }, { sourceId: 'team', slug: BOB }];
+    expect(field('slug')(await owner.readEntityIdentityIdsForPages(pages))).toEqual([BOB, 'notes/hush', ALICE].sort());
+    expect({
+      wide: await both('readEntityIdentityIdsForPages', [pages], WIDE, field('entity_id', 'slug')),
+      bound: await both('readEntityIdentityIdsForPages', [pages], BOUND_DEFAULT, field('entity_id', 'slug')),
+      outside: await both('readEntityIdentityIdsForPages', [pages], TEAM_LIST, field('entity_id', 'slug')),
+      none: await both('readEntityIdentityIdsForPages', [pages], null, same),
+    }).toEqual({
+      wide: twice([`ent-alice:${ALICE}`, `ent-bob:${BOB}`]),
+      bound: twice([`ent-alice:${ALICE}`]),
+      outside: twice([`ent-bob:${BOB}`]),
+      none: twice([]),
+    });
+  });
+
+  test('the prefix, title, seed and name-variant reads list no private page, on both routes', async () => {
+    const prefix = { pattern: 'people/alice%' };
+    expect({
+      local: field('slug')(await owner.readPrefixCandidates('default', prefix)),
+      localVariants: field('slug')(await owner.listNameVariantCandidates('default', VARIANTS)),
+    }).toEqual({ local: ['people/alice-example', 'people/alice-hush'], localVariants: ['people/alice-example', 'people/alice-hush'] });
+    expect({
+      prefix: await both('readPrefixCandidates', ['default', prefix], WIDE, field('slug')),
+      prefixes: await both('readPrefixCandidates', ['default', { patterns: ['people/alice%', 'notes/%'] }], WIDE, field('slug')),
+      'prefix of a source outside the grant': await both('readPrefixCandidates', ['team', { pattern: 'people/%' }], BOUND_DEFAULT, same),
+      'prefix with no claim': await both('readPrefixCandidates', ['default', prefix], null, same),
+      'private title': await both('readPrefixTitleMatches', ['default', ['people/alice%'], 'alice hush'], WIDE, field('slug')),
+      'public title': await both('readPrefixTitleMatches', ['default', ['people/alice%'], 'alice example'], WIDE, field('slug')),
+      'title of a source outside the grant': await both('readPrefixTitleMatches', ['team', ['people/%'], 'bob example'], BOUND_DEFAULT, same),
+      'private seed': await both('readSeedTitleSlugs', ['default', ['person'], 'Alice Hush'], WIDE, sorted),
+      'public seed': await both('readSeedTitleSlugs', ['default', ['person'], 'Alice Example'], WIDE, sorted),
+      'seed of a source outside the grant': await both('readSeedTitleSlugs', ['team', ['person'], 'Bob Example'], BOUND_DEFAULT, same),
+      variants: await both('listNameVariantCandidates', ['default', VARIANTS], WIDE, field('slug')),
+      'variants of a source outside the grant': await both('listNameVariantCandidates', ['team', { ...VARIANTS, probes: ['%bob%'] }], BOUND_DEFAULT, same),
+      'variants with no claim': await both('listNameVariantCandidates', ['default', VARIANTS], null, same),
+    }).toEqual({
+      prefix: twice(['people/alice-example']),
+      prefixes: twice(['notes/alice-meeting', 'people/alice-example']),
+      'prefix of a source outside the grant': twice([]),
+      'prefix with no claim': twice([]),
+      'private title': twice([]),
+      'public title': twice(['people/alice-example']),
+      'title of a source outside the grant': twice([]),
+      'private seed': twice([]),
+      'public seed': twice([ALICE]),
+      'seed of a source outside the grant': twice([]),
+      variants: twice(['people/alice-example']),
+      'variants of a source outside the grant': twice([]),
+      'variants with no claim': twice([]),
+    });
+  });
+
+  test('the prefix directory read names no directory of private pages, whatever page policy the client sent', async () => {
+    // Two directories hold only private pages and sort first: a read that limits before it filters would name them.
+    const patterns = ['%/alice-note', ALICE];
+    expect(sorted((await owner.readPrefixDirs('default', patterns)) as string[])).toHaveLength(2);
+    expect({
+      none: await both('readPrefixDirs', ['default', patterns, 'none'], WIDE, sorted),
+      omitted: await both('readPrefixDirs', ['default', patterns], WIDE, sorted),
+      caller: await both('readPrefixDirs', ['default', patterns, 'caller'], WIDE, sorted),
+      floor: await both('readPrefixDirs', ['default', patterns, 'floor'], WIDE, sorted),
+      outside: await both('readPrefixDirs', ['team', ['%/bob%'], 'none'], BOUND_DEFAULT, same),
+      noClaim: await both('readPrefixDirs', ['default', patterns, 'none'], null, same),
+    }).toEqual({
+      none: twice(['people']), omitted: twice(['people']), caller: twice(['people']), floor: twice(['people']),
+      outside: twice([]), noClaim: twice([]),
+    });
+  });
+
+  test('the entity anchored pages read answers nothing for an unreadable entity and lists only readable pages, on both routes', async () => {
+    // The owner lists the private note that names the entity, and the private entity's own title.
+    expect({ alice: anchored(await owner.readEntityAnchoredPages('default', ALICE)), eve: anchored(await owner.readEntityAnchoredPages('default', 'people/eve')) })
+      .toEqual({ alice: { entity: 'Alice Example', pages: ['notes/alice-meeting', 'notes/hush'] }, eve: { entity: 'Eve', pages: [] } });
+    expect({
+      alice: await both('readEntityAnchoredPages', ['default', ALICE], WIDE, anchored),
+      'private entity': await both('readEntityAnchoredPages', ['default', 'people/eve'], WIDE, same),
+      'entity in the trash': await both('readEntityAnchoredPages', ['default', 'notes/gone-hush'], WIDE, same),
+      'entity of a source outside the grant': await both('readEntityAnchoredPages', ['team', BOB], BOUND_DEFAULT, same),
+      'entity with no claim': await both('readEntityAnchoredPages', ['default', ALICE], null, same),
+    }).toEqual({
+      alice: twice({ entity: 'Alice Example', pages: ['notes/alice-meeting'] }),
+      'private entity': twice({ entity: null, pages: [] }),
+      'entity in the trash': twice({ entity: null, pages: [] }),
+      'entity of a source outside the grant': twice({ entity: null, pages: [] }),
+      'entity with no claim': twice({ entity: null, pages: [] }),
+    });
+  });
+
+  test('the belief history read answers a row the caller may not read as its id alone, on both routes', async () => {
+    const spec = { sourceId: 'default', slug: null, subjectKey: null, afterId: 0, limit: 100, recordedAfter: null, recordedUntil: null, subjectKeys: null, beforeId: null, descending: false };
+    const all = (await owner.readBeliefHistoryRows(spec as never)).map(r => Number(r.id));
+    // Coverage events, the baselines of private pages and of the soft-deleted page are among them.
+    expect(all.length).toBeGreaterThan(5);
+    const answers = await both('readBeliefHistoryRows', [spec], WIDE, beliefs);
+    expect(answers).toEqual(twice({ ids: all, slugs: ['notes/alice-meeting', ALICE], values: 2 }));
+    expect({
+      outside: await both('readBeliefHistoryRows', [{ ...spec, sourceId: 'team' }], BOUND_DEFAULT, same),
+      none: await both('readBeliefHistoryRows', [spec], null, same),
+      'source of the grant': await both('readBeliefHistoryRows', [{ ...spec, sourceId: 'team' }], WIDE, beliefs).then(a => (a.frame as { slugs: string[] }).slugs),
+    }).toEqual({ outside: twice([]), none: twice([]), 'source of the grant': [BOB] });
+    // The caller's own history reader pages on what it was sent: no id is missing from its scan.
+    const page = await asCaller(() => readBeliefHistoryPage(client, { sourceId: 'default', remote: true }), WIDE);
+    expect({ rows: page.rows.map(r => r.slug).sort(), scanned: page.scanned, last: page.lastScannedId }).toEqual({ rows: ['notes/alice-meeting', ALICE], scanned: all.length, last: all.at(-1) });
+  });
+
+  test('the limited slug reads take at most 64 slugs of at most 4096 bytes, on both routes', async () => {
+    const many = Array.from({ length: 64 }, (_, i) => `notes/n-${i}`);
+    expect({
+      full: await both('readLiveSlugs', ['default', many], WIDE, sorted),
+      'too many': await both('readLiveSlugs', ['default', [...many, 'notes/more']], WIDE, same),
+      'too long': await both('readLiveSlugs', ['default', ['notes/a'.padEnd(4097, 'x')]], WIDE, same),
+      'longest': await both('findExactBasenameCandidates', ['default', ['notes/a'.padEnd(4096, 'x')]], WIDE, same),
+      'basenames too many': await both('findExactBasenameCandidates', ['default', [...many, 'notes/more']], WIDE, same),
+      'basenames too long': await both('findExactBasenameCandidates', ['default', ['notes/a'.padEnd(4097, 'x')]], WIDE, same),
+      'outside the grant too many': await both('readLiveSlugs', ['team', [...many, 'notes/more']], BOUND_DEFAULT, same),
+    }).toEqual({
+      full: twice([]),
+      'too many': twice('permission_denied:too_many_slugs'),
+      'too long': twice('permission_denied:slug_too_long'),
+      longest: twice([]),
+      'basenames too many': twice('permission_denied:too_many_slugs'),
+      'basenames too long': twice('permission_denied:slug_too_long'),
+      'outside the grant too many': twice([]),
+    });
+  });
+
+  test('a cancelled slug read stops before it reads a batch of pages for the caller', async () => {
+    const ctrl = new AbortController();
+    let calls = 0;
+    const orig = owner.readCallerPageAccess.bind(owner);
+    const spy = spyOn(owner, 'readCallerPageAccess').mockImplementation((async (...args: Parameters<RustEngine['readCallerPageAccess']>) => {
+      calls += 1;
+      return orig(...args);
+    }) as never);
+    ctrl.abort();
+    const scoped = remoteArgScope(owner, 'readLiveSlugs', (...args) => owner.readLiveSlugs(...(args as Parameters<RustEngine['readLiveSlugs']>)), () => true)!;
+    const rows = remoteArgScope(owner, 'listLivePageTitles', (...args) => owner.listLivePageTitles(...(args as Parameters<RustEngine['listLivePageTitles']>)), () => true)!;
+    const outcome: string[] = [];
+    try {
+      for (const run of [() => scoped('default', NAMED), () => rows('default', NAMED)]) {
+        outcome.push(await withRequestSignal(ctrl.signal, () => asCaller(run, WIDE)).then(() => 'answered', (e: { name?: string }) => String(e.name)));
+      }
+    } finally { spy.mockRestore(); }
+    expect({ outcome, calls }).toEqual({ outcome: ['AbortError', 'AbortError'], calls: 0 });
+  });
+
+  test('on a brain whose operator relaxed privacy for remote reads the reads answer as in process where the brain sets the policy, and the grant holds', async () => {
+    const patterns = ['%/alice-note', ALICE];
+    const reads = async () => ({
+      live: await both('readLiveSlugs', ['default', NAMED], WIDE, sorted),
+      title: await both('readPageTitle', ['default', 'notes/hush'], WIDE, same),
+      dirs: await both('readPrefixDirs', ['default', patterns, 'none'], WIDE, v => (v as string[]).length),
+      floor: await both('readPrefixDirs', ['default', patterns, 'floor'], WIDE, sorted),
+      outside: await both('readLiveSlugs', ['team', [BOB]], claim('default', ['default']), same),
+    });
+    await owner.setConfig(REMOTE_PRIVATE_PAGES_KEY, 'visible');
+    __resetPrivateVisibilityCacheForTests();
+    let relaxed: unknown;
+    try { relaxed = await reads(); } finally {
+      await owner.setConfig(REMOTE_PRIVATE_PAGES_KEY, 'hidden');
+      __resetPrivateVisibilityCacheForTests();
+    }
+    expect(relaxed).toEqual({
+      live: twice(['notes/hush', ALICE, 'people/eve']),
+      title: twice('Hush'),
+      // The directory read keeps the caller's own page policy (members' readers and the caller's hatch), which a relaxed brain does not lift:
+      // it answers less than get_page does (the named fail-closed loss).
+      dirs: twice(1),
+      // A client that asks for the private floor still gets it.
+      floor: twice(['people']),
+      outside: twice([]),
+    });
+  });
+});
