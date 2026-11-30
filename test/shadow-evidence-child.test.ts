@@ -926,3 +926,54 @@ describe('the store open: heartbeats and its own deadline', () => {
     expect(ledgerRows(dir).map((r) => r.outcome)).toEqual(['error']);
   });
 });
+
+describe('a cancel line from the serving process', () => {
+  const engineOf = (over: Record<string, unknown>) => ({ async connect() {}, async disconnect() {}, ...over });
+  const rpcLine = (id: number, method: string, args: Record<string, unknown> = {}) => JSON.stringify({ t: 'rpc', id, method, args }) + '\n';
+  const applyLine = () => JSON.stringify({ t: 'apply', seq: 1, committed_at: Date.parse('2026-11-23T00:00:10Z'), relation: 'pages', generation: 1, keys: [], rows: [{ fact: 'x' }], digests: [] }) + '\n';
+  const resps = (lines: string[]) => lines.map((l) => JSON.parse(l) as Record<string, unknown>).filter((l) => l.t === 'resp');
+
+  async function setup(over: Record<string, unknown>) {
+    const dir = seeded();
+    const input = new PassThrough();
+    const control: string[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const done = runShadowChild(dir, {
+      input, writeControl: (l) => control.push(l), ...BASE,
+      openEngine: () => engineOf({ storeFor: async () => ({ replaceRelationRows: async () => { await gate; return RESULT; }, ...over }) }) as never,
+    });
+    return { dir, input, control, release, done };
+  }
+
+  test('a call still waiting behind a slow write is dropped when its cancel line arrives, and the store never sees it', async () => {
+    const digests: unknown[] = [];
+    const s = await setup({ relationDigest: async (...a: unknown[]) => { digests.push(a); return { rows: 0, digest: '' }; } });
+    s.input.write(applyLine());
+    s.input.write(rpcLine(7, 'relationDigest', { relation: 'pages' }));
+    s.input.write(JSON.stringify({ t: 'cancel', id: 7 }) + '\n');
+    for (let i = 0; i < 10; i++) await tick();
+    s.release();
+    s.input.end();
+    await s.done;
+    expect(digests).toEqual([]);
+    expect(resps(s.control)).toEqual([]);
+    const calls = readdirSync(join(s.dir, 'calls')).flatMap((n) => readFileSync(join(s.dir, 'calls', n), 'utf8').trim().split('\n').map((l) => JSON.parse(l)));
+    expect(calls.filter((c) => c.kind === 'rpc').map((c) => [c.id, c.outcome])).toEqual([[7, 'cancelled']]);
+  });
+
+  test('a cancel for a call that is already running, or for one nobody sent, changes nothing: the running call answers', async () => {
+    let started!: () => void;
+    const began = new Promise<void>((resolve) => { started = resolve; });
+    const s = await setup({ relationDigest: async () => { started(); return { rows: 2, digest: 'd' }; } });
+    s.release(); // no write is held back: the call starts at once
+    s.input.write(rpcLine(8, 'relationDigest', { relation: 'pages' }));
+    await began;
+    s.input.write(JSON.stringify({ t: 'cancel', id: 8 }) + '\n');
+    s.input.write(JSON.stringify({ t: 'cancel', id: 99 }) + '\n');
+    s.input.write(JSON.stringify({ t: 'cancel' }) + '\n');
+    s.input.end();
+    await s.done;
+    expect(resps(s.control)).toEqual([{ t: 'resp', id: 8, ok: true, value: { rows: 2, digest: 'd' } }]);
+  });
+});

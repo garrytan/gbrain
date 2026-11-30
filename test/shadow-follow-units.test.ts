@@ -10,12 +10,13 @@
  */
 import { afterEach, describe, expect, jest, spyOn, test } from 'bun:test';
 import { EventEmitter } from 'node:events';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { runEngineShadow } from '../src/commands/engine-shadow.ts';
 import { countFingerprintMismatches, differingCodePoints, probeRecord, PROBE_CORPUS, type CharRow } from '../src/shadow/fingerprints.ts';
+import { appendCallRecord } from '../src/shadow/call-log.ts';
 import { FollowChild, type FollowStore } from '../src/shadow/follow-child.ts';
 import { appendPass, buildFollowStatus, lagBucket, lagP99, NOT_RUN_PROBE, readFollowerFile, type FollowStatus } from '../src/shadow/follow-status.ts';
 import { openReadSource } from '../src/shadow/read-pool.ts';
@@ -1211,5 +1212,189 @@ describe('relation-level writes in the readiness evidence', () => {
     f.publish({ seq: 1, committed_at: 4_242, items: [{ kind: 'relation', relation: 'pages', reason: 'pre_read_busy' }] });
     await f.settle();
     expect(sent.find((l) => l.t === 'watermark')).toEqual({ t: 'watermark', valid: false, reason: 'relation_dirty', relation: 'pages', committed_at: 4_242 });
+  });
+});
+
+describe('a timed-out call that is still queued is cancelled, and every call leaves a content-free record', () => {
+  /** A monotonic clock the test moves by hand, and the wall clock the records are dated by. */
+  function clocks(wall = Date.parse('2026-11-30T12:00:00Z')) {
+    let mono = 0; let at = wall;
+    return { mono: () => mono, now: () => at, advance: (ms: number) => { mono += ms; at += ms; } };
+  }
+  const gate = (): { wait: Promise<void>; open: () => void } => { let open = (): void => {}; const wait = new Promise<void>((r) => { open = r; }); return { wait, open }; };
+  const records = (dir: string): Array<Record<string, unknown>> => {
+    try {
+      return readdirSync(join(dir, 'calls')).sort().flatMap((n) => readFileSync(join(dir, 'calls', n), 'utf8').trim().split('\n').map((l) => JSON.parse(l) as Record<string, unknown>));
+    } catch { return []; }
+  };
+  function make(over: Partial<FollowStore> = {}, opts: { pid?: number; dir?: string; clock?: ReturnType<typeof clocks> } = {}) {
+    const dir = opts.dir ?? tmp();
+    writeSeedRecord(dir, SEED);
+    const clock = opts.clock ?? clocks();
+    const lines: Array<Record<string, unknown>> = [];
+    const child = new FollowChild({ dir, store: async () => fakeStore(over), owner: () => true, writeControl: (l) => lines.push(JSON.parse(l)), now: clock.now, mono: clock.mono, pid: opts.pid });
+    return { dir, child, lines, clock };
+  }
+  const resp = (lines: Array<Record<string, unknown>>, id: number) => lines.filter((l) => l.t === 'resp' && l.id === id);
+
+  test('cancel before the call starts: it never reaches the store, writes no response, and leaves one cancelled record', async () => {
+    const hold = gate();
+    const digests: string[] = [];
+    const { child, lines, dir, clock } = make({
+      replaceRelationRows: async () => { await hold.wait; return RESULT; },
+      relationDigest: async (_s, relation) => { digests.push(relation); return { rows: 0, digest: '' }; },
+    });
+    child.handle(apply(1));
+    child.handle(rpc(7, 'relationDigest', { relation: 'pages' }));
+    child.handle(rpc(8, 'relationDigest', { relation: 'tags' }));
+    expect(child.queuedRpcCount()).toBe(2);
+    clock.advance(300);
+    child.cancel(7);
+    child.cancel(7); // a duplicate changes nothing
+    hold.open();
+    await child.close();
+    expect(digests).toEqual(['tags']); // 8 ran, 7 did not
+    expect(resp(lines, 7)).toEqual([]);
+    expect(resp(lines, 8)).toHaveLength(1);
+    expect(child.queuedRpcCount()).toBe(0); // the bookkeeping drained
+    expect(records(dir).filter((r) => r.kind === 'rpc').map((r) => [r.id, r.outcome])).toEqual([[7, 'cancelled'], [8, 'ok']]);
+  });
+
+  test('cancel of a call that is running, one that finished, an unknown id and a non-number: all ignored, and nothing is kept', async () => {
+    const hold = gate();
+    let started = false;
+    const { child, lines } = make({ relationDigest: async () => { started = true; await hold.wait; return { rows: 3, digest: 'd' }; } });
+    child.handle(rpc(1, 'relationDigest', { relation: 'pages' }));
+    while (!started) await new Promise((r) => setImmediate(r));
+    child.cancel(1); // running: it cannot be stopped, and it answers
+    child.cancel(999); child.cancel('1'); child.cancel(undefined); child.cancel(null);
+    expect(child.queuedRpcCount()).toBe(0);
+    hold.open();
+    await child.close();
+    expect(resp(lines, 1)).toEqual([{ t: 'resp', id: 1, ok: true, value: { rows: 3, digest: 'd' } }]);
+    child.cancel(1); // finished
+    child.handle(rpc(1, 'relationDigest', { relation: 'pages' })); // the same id again (a new serving process) is not poisoned by the old cancel
+    await child.close();
+    expect(resp(lines, 1)).toHaveLength(2);
+    expect(child.queuedRpcCount()).toBe(0);
+  });
+
+  test('a cancelled call does not void a seal, a child replacement starts with no cancel state, and a cancelled call leaves the follower file alone', async () => {
+    const hold = gate();
+    const first = make({ replaceRelationRows: async () => { await hold.wait; return RESULT; } });
+    first.child.handle(apply(1));
+    first.child.handle(rpc(5, 'state'));
+    first.child.cancel(5);
+    hold.open();
+    await first.child.close();
+    expect(resp(first.lines, 5)).toEqual([]);
+    const second = make({}, { dir: first.dir }); // the replacement child (a new process in production)
+    second.child.cancel(5); // a cancel meant for the old child finds nothing here
+    second.child.handle(rpc(5, 'state'));
+    await second.child.close();
+    expect(resp(second.lines, 5)).toHaveLength(1);
+  });
+
+  test('every rpc call leaves one record: method from the allowlist, id, pid, wait and run in monotonic ms, the day it was queued, outcome ok or error:<code>', async () => {
+    const clock = clocks(Date.parse('2026-11-30T23:59:59.500Z'));
+    const { child, dir } = make({
+      relationDigest: async () => { clock.advance(40); return { rows: 0, digest: '' }; },
+      seedPlan: async () => { throw Object.assign(new Error('SECRET row text'), { code: 'store_io' }); },
+    }, { pid: 4242, clock });
+    child.handle(rpc(1, 'relationDigest', { relation: 'pages', lo: 'SECRET-LO', hi: 'SECRET-HI' }));
+    child.handle(rpc(2, 'seedPlan'));
+    child.handle(rpc(3, 'drop table SECRET'));
+    await child.close();
+    const recs = records(dir);
+    expect(recs).toHaveLength(3);
+    expect(recs[0]).toEqual({ ts: '2026-11-30T23:59:59.500Z', kind: 'rpc', method: 'relationDigest', id: 1, pid: 4242, wait_ms: 0, run_ms: 40, outcome: 'ok' });
+    expect(recs[1]).toMatchObject({ method: 'seedPlan', id: 2, outcome: 'error:store_io' });
+    expect(recs[2]).toMatchObject({ method: 'other', id: 3, outcome: 'error:unknown_method' });
+    expect(JSON.stringify(recs)).not.toContain('SECRET');
+    expect(readdirSync(join(dir, 'calls'))).toEqual(['2026-11-30.jsonl']); // the UTC day of the start, not of the end
+  });
+
+  test('a slow page delete, a slow page upsert and a slow mixed apply are told apart by relation and kind; a fast apply writes nothing; no key or value is kept', async () => {
+    const clock = clocks();
+    const takes = [1_500, 1_500, 1_500];
+    const { child, dir } = make({ replaceRelationRows: async () => { clock.advance(takes.shift()!); return RESULT; } }, { clock });
+    const key = (n: number) => ({ sort: `0${n}`, key: { slug: `SECRET-SLUG-${n}` } });
+    child.handle(apply(1, { relation: 'pages', keys: [key(1), key(2)], rows: [] })); // two deletes
+    child.handle(apply(2, { relation: 'pages', keys: [key(3)], rows: [{ slug: 'SECRET-ROW' }] })); // one upsert
+    child.handle(apply(3, { relation: 'links', keys: [key(4), key(5)], rows: [{ slug: 'SECRET-ROW' }] })); // one delete and one upsert
+    await child.close();
+    const recs = records(dir);
+    expect(recs.map((r) => [r.kind, r.relation, r.op, r.n, r.outcome])).toEqual([['apply', 'pages', 'delete', 2, 'ok'], ['apply', 'pages', 'upsert', 1, 'ok'], ['apply', 'links', 'mixed', 2, 'ok']]);
+    expect(recs[0]).toMatchObject({ wait_ms: 0, run_ms: 1_500 });
+    expect(recs[1]).toMatchObject({ wait_ms: 1_500, run_ms: 1_500 }); // queued behind the first
+    expect(recs[2]).toMatchObject({ wait_ms: 3_000, run_ms: 1_500 });
+    expect(JSON.stringify(recs)).not.toContain('SECRET');
+    // A fast apply writes nothing.
+    const fast = make({ replaceRelationRows: async () => { clock.advance(10); return RESULT; } }, { clock });
+    fast.child.handle(apply(1, { relation: 'pages', keys: [key(6)], rows: [] }));
+    await fast.child.close();
+    expect(records(fast.dir)).toEqual([]);
+  });
+
+  test('an apply is recorded when its wait and run reach one second together, even when each is shorter, and a failed apply says error:<code>', async () => {
+    const clock = clocks();
+    let n = 0;
+    const { child, dir } = make({ replaceRelationRows: async () => { clock.advance(600); if (++n === 2) throw Object.assign(new Error('x'), { code: 'store_io' }); return RESULT; } }, { clock });
+    child.handle(apply(1)); child.handle(apply(2)); // the first runs 600 ms; the second waited 600 and ran 600
+    await child.close();
+    expect(records(dir).map((r) => [r.wait_ms, r.run_ms, r.outcome])).toEqual([[600, 600, 'error:store_io']]);
+  });
+
+  test('an exclusive read leaves a record: ok, error:unstable when the barrier moved, cancelled when the caller gave up, error:<code> when it threw', async () => {
+    const clock = clocks();
+    const { child, dir } = make({}, { clock });
+    child.handle(rpc(1, 'watermark', { valid: true, since: clock.now() + 1 })); // a valid watermark: exclusive reads may run
+    await child.close();
+    const fresh = (child as unknown as { changes: number }).changes;
+    expect(await child.exclusive(fresh, async () => { clock.advance(25); return 'v'; })).toBe('v');
+    expect(await child.exclusive(fresh - 1, async () => 'never')).toBeNull();
+    await expect(child.exclusive(fresh, async () => { throw Object.assign(new Error('SECRET'), { code: 'store_io' }); })).rejects.toThrow('SECRET');
+    const hold = gate();
+    child.handle(apply(1));
+    (child as unknown as { chain: Promise<void> }).chain = (child as unknown as { chain: Promise<void> }).chain.then(() => hold.wait);
+    const gaveUp = await child.exclusive(fresh, async () => 'late', { ms: 5, onTimeout: 'timed_out' });
+    expect(gaveUp).toBe('timed_out');
+    hold.open();
+    await child.close();
+    const outcomes = records(dir).filter((r) => r.kind === 'exclusive').map((r) => r.outcome);
+    expect(outcomes).toEqual(expect.arrayContaining(['ok', 'error:unstable', 'error:store_io', 'cancelled']));
+    expect(JSON.stringify(records(dir))).not.toContain('SECRET');
+  });
+
+  test('two children of one brain append to one day file; their records stay distinct by pid and start time', async () => {
+    const dir = tmp();
+    const a = make({}, { dir, pid: 111 });
+    const b = make({}, { dir, pid: 222 });
+    a.child.handle(rpc(1, 'state')); b.child.handle(rpc(1, 'state'));
+    await a.child.close(); await b.child.close();
+    const recs = records(dir);
+    expect(recs.map((r) => [r.id, r.pid]).sort()).toEqual([[1, 111], [1, 222]]);
+    expect(readdirSync(join(dir, 'calls'))).toHaveLength(1);
+  });
+
+  test('the file is private, the directory is private, and a record never recreates a deleted shadow directory', async () => {
+    const { child, dir } = make();
+    child.handle(rpc(1, 'state'));
+    await child.close();
+    expect(statSync(join(dir, 'calls')).mode & 0o777).toBe(0o700);
+    expect(statSync(join(dir, 'calls', '2026-11-30.jsonl')).mode & 0o777).toBe(0o600);
+    rmSync(dir, { recursive: true, force: true });
+    appendCallRecord(dir, { ts: '2026-11-30T12:00:00.000Z', kind: 'rpc', method: 'state', id: 2, pid: 1, wait_ms: 0, run_ms: 0, outcome: 'ok' });
+    expect(existsSync(dir)).toBe(false);
+  });
+
+  test('a logger that cannot write is ignored: the call still runs and answers', async () => {
+    const { child, dir, lines } = make();
+    writeFileSync(join(dir, 'calls'), 'a file where the directory should be');
+    child.handle(rpc(1, 'state'));
+    child.handle(apply(1));
+    await child.close();
+    expect(resp(lines, 1)).toHaveLength(1);
+    expect(readFollowerFile(dir)!.applied_rows).toBe(1);
   });
 });

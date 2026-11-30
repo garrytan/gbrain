@@ -459,11 +459,19 @@ export class ShadowSupervisor implements MirrorTransport {
   request<T = unknown>(method: string, args: Record<string, unknown> = {}, timeoutMs = 60_000): Promise<T> {
     const id = ++this.nextRequestId;
     return new Promise<T>((resolve, reject) => {
-      const timer = setTimeout(() => { this.pending.delete(id); reject(new Error('timeout')); }, timeoutMs);
+      let sentTo: { child: ChildProcess; session: string } | null = null;
+      const timer = setTimeout(() => { this.pending.delete(id); reject(new Error('timeout')); if (sentTo) this.cancelRequest(id, sentTo.child, sentTo.session); }, timeoutMs);
       (timer as { unref?: () => void }).unref?.();
       this.pending.set(id, { resolve: resolve as (value: unknown) => void, reject, timer });
       if (!this.send(JSON.stringify({ t: 'rpc', id, method, args }) + '\n')) this.settleRequest(id, null, new Error('child_unavailable'));
+      else if (this.child) sentTo = { child: this.child, session: this.session };
     });
+  }
+
+  /** The caller stopped waiting for rpc `id`: tells the child that got it, if it is still the running one, so it skips the call when it is still queued. Best effort; it never starts a child. */
+  private cancelRequest(id: number, child: ChildProcess, session: string): void {
+    if (this.child !== child || this.session !== session) return; // gone or replaced: the call died with it, and a successor was never sent it
+    try { this.send(JSON.stringify({ t: 'cancel', id }) + '\n'); } catch { /* the child finishes the call and its answer is dropped */ }
   }
 
   private settleRequest(id: number, value: unknown, error?: Error): void {

@@ -31,6 +31,7 @@ import { randomUUID } from 'node:crypto';
 import { appendFileSync, closeSync, openSync, readSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { RustStore } from '../core/rust-engine/store.ts';
+import { appendCallRecord, applyShape, SLOW_APPLY_MS, type CallKind, type CallRecord } from './call-log.ts';
 import { countFingerprintMismatches, PROBE_CORPUS, probeRecord, type FingerprintPair, type ProbeMeta } from './fingerprints.ts';
 import { lagBucket, NOT_RUN_PROBE, PGLITE_NO_DB_CONTINUITY, readFollowerFile, writeFollowerFile, type FollowerFile, type FollowerSeal, type SealOutcome, type Watermark } from './follow-status.ts';
 import { readSeedRecord } from './seed.ts';
@@ -137,7 +138,13 @@ export interface FollowChildOptions {
    * Left out, nothing is tagged (the follower knows no epochs). The store calls keep using the seed id.
    */
   epochId?: () => string | null;
+  /** Seams for tests: a monotonic clock in ms for the call records (default `performance.now`) and the pid they carry (default this process's). */
+  mono?: () => number;
+  pid?: number;
 }
+
+/** A call waiting in the queue: when it was queued (wall clock for the record, monotonic for its wait), and whether the parent gave up on it (`cancel`). */
+interface Queued { wall: number; mono: number; cancelled: boolean }
 
 /** Fingerprint counters as follower.json must hold them: whole, non-negative numbers (`relation_level_fact_writes` may be absent). */
 function validFingerprints(v: unknown): boolean {
@@ -164,6 +171,8 @@ const errorCode = (error: unknown): string => {
 export class FollowChild {
   private readonly file: FollowerFile | null;
   private chain: Promise<void> = Promise.resolve();
+  /** The rpc calls still queued, by id; a call leaves it when it starts, so a cancel of a running, finished or unknown id finds nothing and the map drains. */
+  private readonly queuedRpc = new Map<number, Queued>();
   private depth = 0;
   private servingQueued = 0;
   private readonly waiting: number[] = [];
@@ -184,6 +193,7 @@ export class FollowChild {
   private lastForeign = 0;
   private foreignTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly now: () => number;
+  private readonly mono: () => number;
   /** This owner session's continuity (null for a child that does not own the store). */
   private continuity: string | null = null;
   /** The full obligation of a session that took a seal over, until the seal is confirmed or a full pass after it settles it. */
@@ -200,6 +210,7 @@ export class FollowChild {
 
   constructor(private readonly o: FollowChildOptions) {
     this.now = o.now ?? Date.now;
+    this.mono = o.mono ?? (() => performance.now());
     const seed = readSeedRecord(o.dir);
     if (seed?.digests !== true) { this.file = null; return; } // no seed, or one written before follow: nothing to follow
     const old = readFollowerFile(o.dir);
@@ -381,7 +392,23 @@ export class FollowChild {
     const apply = event.t === 'apply';
     if (apply && this.depth >= FOLLOW_CHILD_QUEUE_BOUND) { this.invalidate('child_queue_full'); return; }
     if (apply) { this.depth++; this.servingQueued = event.queued ?? 0; this.waiting.push(event.committed_at); }
-    this.chain = this.chain.then(() => this.run(event)).catch(() => { /* run never throws */ }).finally(() => { if (apply) this.depth--; });
+    const queued: Queued = { wall: this.now(), mono: this.mono(), cancelled: false };
+    if (event.t === 'rpc') this.queuedRpc.set(event.id, queued);
+    this.chain = this.chain.then(() => this.run(event, queued)).catch(() => { /* run never throws */ }).finally(() => { if (apply) this.depth--; });
+  }
+
+  /** The parent gave up on rpc `id`: a call still queued is skipped (no store call, no response). One that has started or ended, or none, is left alone. Runs at once, not in the queue. */
+  cancel(id: unknown): void { if (typeof id === 'number') { const queued = this.queuedRpc.get(id); if (queued) queued.cancelled = true; } }
+
+  /** The rpc calls still queued (a test seam: it must drain). */
+  queuedRpcCount(): number { return this.queuedRpc.size; }
+
+  /** One call record (call-log.ts), content-free; a failed write is ignored. A fast apply is not recorded. */
+  private record(kind: CallKind, queued: Queued, started: number, outcome: string, more: Pick<CallRecord, 'method' | 'relation' | 'op' | 'n' | 'id'> = {}): void {
+    const wait = Math.max(0, started - queued.mono);
+    const run = Math.max(0, this.mono() - started);
+    if (kind === 'apply' && wait + run < SLOW_APPLY_MS) return;
+    appendCallRecord(this.o.dir, { ts: new Date(queued.wall).toISOString(), kind, ...more, pid: this.o.pid ?? process.pid, wait_ms: Math.round(wait), run_ms: Math.round(run), outcome });
   }
 
   /** True while the follower holds committed work, older than `ms`, that it has not applied (evidence for a `stale` comparison). */
@@ -408,13 +435,18 @@ export class FollowChild {
   exclusive<T, W = never>(stamp: number, read: () => Promise<T>, wait?: { ms: number; onTimeout: W }): Promise<T | W | null> {
     let abandoned = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    const queued: Queued = { wall: this.now(), mono: this.mono(), cancelled: false };
     const run = this.chain.then(async () => {
-      if (abandoned) return null; // the caller gave up waiting for the lock: the read never runs
+      const started = this.mono();
+      if (abandoned) { this.record('exclusive', queued, started, 'cancelled'); return null; } // the caller gave up waiting for the lock: the read never runs
       if (timer) clearTimeout(timer);
       const stable = (): boolean => { this.readForeign(); return this.changes === stamp && this.file?.watermark.valid === true; };
-      if (!stable()) return null;
-      const value = await read();
-      return stable() ? value : null;
+      if (!stable()) { this.record('exclusive', queued, started, 'error:unstable'); return null; }
+      let value: T;
+      try { value = await read(); } catch (error) { this.record('exclusive', queued, started, `error:${errorCode(error)}`); throw error; }
+      const ok = stable();
+      this.record('exclusive', queued, started, ok ? 'ok' : 'error:unstable');
+      return ok ? value : null;
     });
     this.chain = run.then(() => undefined, () => undefined);
     if (!wait) return run;
@@ -439,13 +471,20 @@ export class FollowChild {
     this.write(true);
   }
 
-  private async run(event: FollowEvent): Promise<void> {
+  private async run(event: FollowEvent, queued: Queued): Promise<void> {
+    if (event.t === 'rpc') {
+      if (this.queuedRpc.get(event.id) === queued) this.queuedRpc.delete(event.id); // it starts now: a cancel can no longer reach it
+      if (queued.cancelled) { this.record('rpc', queued, this.mono(), 'cancelled', { method: event.method, id: event.id }); return; } // never reaches the store, writes no response
+    }
     this.syncEpoch();
     if (event.t === 'seal') { this.sealNow(event.db_at ?? null, event.refused); return; }
     this.revokeSeal(); // anything after a seal (an apply, an invalidation, a reconcile call) voids it, on disk first
-    if (event.t === 'apply') await this.apply(event);
-    else if (event.t === 'watermark') this.invalidate(event.reason, event.relation, undefined, Number.isFinite(event.committed_at) ? event.committed_at : undefined);
-    else if (event.t === 'rpc') await this.rpc(event);
+    if (event.t === 'apply') {
+      const started = this.mono();
+      const outcome = await this.apply(event);
+      this.record('apply', queued, started, outcome, { relation: event.relation, op: applyShape(event.keys?.length ?? 0, event.rows?.length ?? 0), n: event.keys?.length ?? 0 });
+    } else if (event.t === 'watermark') this.invalidate(event.reason, event.relation, undefined, Number.isFinite(event.committed_at) ? event.committed_at : undefined);
+    else if (event.t === 'rpc') await this.rpc(event, queued);
     this.write(false);
   }
 
@@ -591,14 +630,15 @@ export class FollowChild {
     for (const h of Object.keys(file.lag.hours)) if (Number(h) < Number(hour) - 24) delete file.lag.hours[h];
   }
 
-  private async apply(e: ApplyEvent): Promise<void> {
+  /** Applies one batch; resolves with its call-record outcome (a failure is already recorded as an invalidation, never thrown). */
+  private async apply(e: ApplyEvent): Promise<string> {
     const file = this.file;
     this.changes++;
     this.readForeign();
     const store = this.owner() ? await this.o.store() : null;
     let removed = false;
     const done = (): void => { if (removed) return; removed = true; const i = this.waiting.indexOf(e.committed_at); if (i >= 0) this.waiting.splice(i, 1); };
-    if (!file || !store) { done(); this.invalidate(`apply_failed:${this.owner() ? 'addon_unavailable' : 'not_owner'}`); return; }
+    if (!file || !store) { done(); const why = this.owner() ? 'addon_unavailable' : 'not_owner'; this.invalidate(`apply_failed:${why}`); return `error:${why}`; }
     let boundary = 'apply';
     try {
       // Held first: the flag is sticky and the primary already holds, so a stop between the two calls leaves the store
@@ -618,7 +658,7 @@ export class FollowChild {
         if (bad > 0 && !this.write(true, true)) {
           this.invalidate('fingerprint_unrecorded', e.relation);
           try { this.o.writeControl(`${JSON.stringify({ t: 'dirty', relation: e.relation })}\n`); } catch { /* parent gone */ }
-          return;
+          return 'error:fingerprint_unrecorded';
         }
         boundary = 'apply';
       }
@@ -630,9 +670,11 @@ export class FollowChild {
       this.sampleLag(at, at - e.committed_at);
       done(); // off the queue before the watermark moves: what is still queued bounds it
       this.advanceThrough(e.committed_at);
+      return 'ok';
     } catch (error) {
       this.o.onRustError?.(boundary, error);
       this.invalidate(`apply_failed:${errorCode(error)}`);
+      return `error:${errorCode(error)}`;
     } finally { done(); }
   }
 
@@ -651,13 +693,17 @@ export class FollowChild {
     if (Number.isFinite(reach) && (!Number.isFinite(current) || reach > current)) w.through = new Date(reach).toISOString();
   }
 
-  private async rpc(e: Extract<FollowEvent, { t: 'rpc' }>): Promise<void> {
+  private async rpc(e: Extract<FollowEvent, { t: 'rpc' }>, queued: Queued): Promise<void> {
     let line: Record<string, unknown>;
+    const started = this.mono();
+    let outcome = 'ok';
     try { line = { t: 'resp', id: e.id, ok: true, value: await this.call(e.method, e.args) }; } catch (error) {
+      outcome = `error:${errorCode(error)}`;
       this.o.onRustError?.(e.method === 'probe' || e.method === 'factCheck' ? 'fingerprint' : 'reconcile', error);
       line = { t: 'resp', id: e.id, ok: false, error: { code: errorCode(error), message: errorCode(error) } }; // a code, never the exception's text: the control channel carries no content
     }
     try { this.o.writeControl(JSON.stringify(line) + '\n'); } catch { /* parent gone */ }
+    this.record('rpc', queued, started, outcome, { method: e.method, id: e.id });
   }
 
   private async call(method: string, a: Record<string, unknown>): Promise<unknown> {

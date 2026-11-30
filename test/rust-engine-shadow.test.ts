@@ -547,6 +547,89 @@ describe('supervisor', () => {
     }, 60_000);
   });
 
+  describe('a request the caller gave up on', () => {
+    const wire = (c: FakeChild): string[] => { const got: string[] = []; c.stdin.on('data', (b: Buffer) => got.push(...b.toString().split('\n').filter(Boolean))); return got; };
+    const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+    test('a request that times out tells the child it gave up, after the rpc line, naming the same id', async () => {
+      const h = harness();
+      h.sup.send('x\n');
+      const got = wire(h.children[0]);
+      await expect(h.sup.request('probe', {}, 30)).rejects.toThrow('timeout');
+      await sleep(5);
+      const rpc = JSON.parse(got[got.length - 2]!) as { t: string; id: number };
+      expect(rpc.t).toBe('rpc');
+      expect(JSON.parse(got[got.length - 1]!)).toEqual({ t: 'cancel', id: rpc.id });
+      h.sup.stop();
+      rmSync(h.dir, { recursive: true, force: true });
+    });
+
+    test('a request that is answered in time sends no cancel', async () => {
+      const h = harness();
+      h.sup.send('x\n');
+      const got = wire(h.children[0]);
+      const p = h.sup.request('probe', {}, 40);
+      await sleep(5);
+      const id = (JSON.parse(got[got.length - 1]!) as { id: number }).id;
+      h.children[0].stdout.write(JSON.stringify({ t: 'resp', id, ok: true, value: 1 }) + '\n');
+      expect(await p).toBe(1);
+      await sleep(80);
+      expect(got.filter((l) => l.includes('"cancel"'))).toEqual([]);
+      h.sup.stop();
+      rmSync(h.dir, { recursive: true, force: true });
+    });
+
+    test('after the child was replaced the cancel is not sent to the new child, and the new child still gets its own', async () => {
+      const h = harness({ minBackoffMs: 1 });
+      h.sup.send('x\n');
+      const old = wire(h.children[0]);
+      const first = h.sup.request('probe', {}, 60).catch((e: Error) => e.message);
+      await sleep(5);
+      h.children[0].emit('exit', 1, null); // the child dies with the call in flight
+      h.advance(61_000);
+      h.sup.send('x\n'); // the replacement starts
+      expect(h.children).toHaveLength(2);
+      const fresh = wire(h.children[1]);
+      const second = h.sup.request('probe', {}, 60).catch((e: Error) => e.message);
+      await sleep(5);
+      expect(await first).toBe('child_unavailable'); // the exit settled it, so no timer is left to fire at the replacement
+      expect(await second).toBe('timeout');
+      await sleep(5);
+      expect(old.filter((l) => l.includes('"cancel"'))).toEqual([]);
+      expect(fresh.filter((l) => l.includes('"cancel"'))).toHaveLength(1);
+      expect(fresh.filter((l) => l.includes('"rpc"'))).toHaveLength(1);
+      h.sup.stop();
+      rmSync(h.dir, { recursive: true, force: true });
+    });
+
+    test('a request the supervisor could not send writes no cancel and starts no child', async () => {
+      const h = harness();
+      h.sup.send('x\n');
+      h.children[0].emit('exit', 1, null); // inside the backoff: nothing may start
+      await expect(h.sup.request('probe', {}, 20)).rejects.toThrow('child_unavailable');
+      await sleep(40);
+      expect(h.children).toHaveLength(1);
+      expect(h.sup.disabled).toBeNull();
+      h.sup.stop();
+      rmSync(h.dir, { recursive: true, force: true });
+    });
+
+    test('after the supervisor is stopped a timed-out request writes nothing', async () => {
+      const h = harness();
+      h.sup.send('x\n');
+      const got = wire(h.children[0]);
+      const p = h.sup.request('probe', {}, 30).catch((e: Error) => e.message);
+      await sleep(5);
+      const before = got.length;
+      h.sup.stop();
+      expect(await p).toBe('child_unavailable'); // stop settles it, and nothing is left to write
+      await sleep(40);
+      expect(got.length).toBe(before);
+      expect(h.children).toHaveLength(1);
+      rmSync(h.dir, { recursive: true, force: true });
+    });
+  });
+
   test('kills a child that stops sending heartbeats', () => {
     const h = harness({ hangMs: 60_000 });
     h.sup.send('x\n');
