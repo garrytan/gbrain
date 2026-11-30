@@ -33,7 +33,7 @@ function policyDenied(op: string, effect: PolicyQuery, a: PolicyCheckAnswer): Op
 
 function approvalRequired(op: string, r: ApprovalRecord, a: PolicyCheckAnswer): OperationError {
   return opError('policy_approval_required', `The user's agent policy needs the owner's approval for ${describeEffect(r.effect)} (${a.decision === 'none' ? 'no policy is set' : `rule ${a.rule_id ?? 'none'}`}), so ${op} did not run. Approval request: ${r.id}.`,
-    `Ask the user to approve it, then retry the same call with approval_id ${r.id} within ${APPROVAL_VALID_MS / 60_000} minutes of their approval. Do not retry before they approve, and never replay it on your own.`,
+    `Ask the user to approve it, then retry the same call with approval_id ${r.id} (CLI: --approval-id ${r.id}) within ${APPROVAL_VALID_MS / 60_000} minutes of their approval. Do not retry before they approve, and never replay it on your own. To make a retry after a lost response safe, give the approved call a request_id of your own (CLI: --request-id followed by a UUID you choose) and repeat it: the same request_id is answered without a second effect, any other is refused as a second use.`,
     { detail: `approval_id=${r.id}; rule_id=${a.rule_id ?? ''}; policy_revision=${a.policy_revision ?? ''}`, retryable: false,
       fix: { argv: ['gbrain', 'policy', 'approve', r.id], consent: [], actor: 'user', requires_exclusive: false,
         why: `Only the owner approves an action: in their own terminal, or in the owner session (POST /admin/api/policy/approve). The approval covers this exact call once, for ${APPROVAL_VALID_MS / 60_000} minutes; then retry with approval_id ${r.id}.`,
@@ -45,21 +45,25 @@ export function executionPrincipal(ctx: Pick<OperationContext, 'auth' | 'transpo
   return `${actorFor(remote)}|${ctx.auth?.clientId ?? ctx.transport ?? (remote ? 'remote' : 'cli')}`;
 }
 
-export async function guardPolicyEffect(ctx: OperationContext, op: string, params: Record<string, unknown>, remote: boolean, now = new Date()): Promise<void> {
+/**
+ * Returns the pages a claimed purge approval covers when the caller passed `targets` (the purge's current set), else null:
+ * no restriction.
+ */
+export async function guardPolicyEffect(ctx: OperationContext, op: string, params: Record<string, unknown>, remote: boolean, now = new Date(), targets?: readonly string[]): Promise<string[] | null> {
   const effect = POLICY_EFFECTS[op]?.effectOf(params, remote);
-  if (!effect) return;
+  if (!effect) return null;
   const mode = await enforcementMode(ctx.engine);
-  if (mode !== 'enforced') return;
+  if (mode !== 'enforced') return null;
   const binding: ApprovalBinding = { brain: await readBrainRef(ctx.engine), op, principal: executionPrincipal(ctx, remote), effect,
-    params_digest: paramsDigest(params), request_id: typeof params.request_id === 'string' ? params.request_id : null };
-  await withReservationLock(ctx.engine, async () => {
+    params_digest: paramsDigest(params), request_id: typeof params.request_id === 'string' ? params.request_id : null, ...(targets ? { targets: [...targets].sort() } : {}) };
+  return withReservationLock(ctx.engine, async () => {
     const answer = await checkPolicy(ctx.engine, effect, callerScopes(remote), { usage: usageLookup(ctx.engine, ledgerReader(remote, ctx), now), mode, now });
     if (answer.exhausted) throw budgetExhausted(op, answer.exhausted);
     if (answer.decision === 'deny') throw policyDenied(op, effect, answer);
-    if (!answer.requires_approval) return;
+    if (!answer.requires_approval) return null;
     if (typeof params.approval_id === 'string' && params.approval_id) {
-      await claimApproval(ctx.engine, params.approval_id, binding, now);
-      return;
+      const claim = await claimApproval(ctx.engine, params.approval_id, binding, now);
+      return targets ? claim.targets ?? [] : null;
     }
     throw approvalRequired(op, await createApprovalRequest(ctx.engine, binding, now), answer);
   });

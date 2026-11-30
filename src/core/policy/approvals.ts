@@ -5,9 +5,9 @@
  * parameters and the call's request_id. Only the owner approves it: gbrain policy approve <id> at a terminal with no
  * agent marker (the owner types a code taken from the binding's digest), or the owner session. The approval is valid
  * for APPROVAL_VALID_MS and single-use: dispatch claims it under the ledger's reservation lock before the action runs,
- * and a claim whose binding differs in anything, or that comes after expiry or after another claim, is refused. A
- * retry carrying the same request_id after a lost response finds its own claim and runs again, so the operation's own
- * request_id replay answers it without a second effect. No caller flag is an approval: only a record the owner proved.
+ * and a claim whose binding differs in anything but the request_id (the CLI gives each run a fresh one), or that comes
+ * after expiry or after another claim, is refused. A retry carrying the claim's request_id after a lost response finds
+ * its own claim and runs again, so the operation's own request_id replay answers it without a second effect. No caller flag is an approval: only a record the owner proved.
  *
  * Records live in reserved config (`policy.approval.<id>`), so they work on every engine and on repo-less brains, and
  * no plain config writer can create, approve or reset one.
@@ -33,6 +33,8 @@ export interface ApprovalBinding {
   effect: PolicyQuery;
   params_digest: string;
   request_id: string | null;
+  /** A purge's exact pages (persistence/purge-deleted.ts purgeTargets): a claim purges only these. */
+  targets?: string[];
 }
 
 export interface ApprovalRecord extends ApprovalBinding {
@@ -43,6 +45,8 @@ export interface ApprovalRecord extends ApprovalBinding {
   approved_at?: string;
   valid_until?: string;
   claimed_at?: string;
+  /** The request_id the claim ran as: a retry repeating it is a replay; any other is a second use. */
+  claimed_request_id?: string | null;
   proof?: OwnerProof;
 }
 
@@ -57,8 +61,8 @@ export function paramsDigest(params: Record<string, unknown>): string {
 
 /** What the owner's proof binds: the request id and every binding field. */
 export function bindingDigest(r: Pick<ApprovalRecord, 'id' | keyof ApprovalBinding>): string {
-  const { id, brain, op, principal, effect, params_digest, request_id } = r;
-  return createHash('sha256').update(JSON.stringify(canonical({ id, brain, op, principal, effect, params_digest, request_id }))).digest('hex');
+  const { id, brain, op, principal, effect, params_digest, request_id, targets } = r;
+  return createHash('sha256').update(JSON.stringify(canonical({ id, brain, op, principal, effect, params_digest, request_id, targets }))).digest('hex');
 }
 
 function key(id: string): string {
@@ -103,15 +107,20 @@ export function approvalInvalid(id: string, reason: ApprovalProblem, detail = ''
     { reason });
 }
 
-/** Under the ledger's reservation lock (dispatch-guard.ts): claim an approval for exactly this call, once. */
-export async function claimApproval(engine: BrainEngine, id: string, binding: ApprovalBinding, now = new Date()): Promise<'claimed' | 'replay'> {
+/**
+ * Under the ledger's reservation lock (dispatch-guard.ts): claim an approval for exactly this call, once. A purge's
+ * claim answers the pages the owner approved; the caller purges only those (its current set may have grown).
+ */
+export async function claimApproval(engine: BrainEngine, id: string, binding: ApprovalBinding, now = new Date()): Promise<{ outcome: 'claimed' | 'replay'; targets?: string[] }> {
   const record = await readApprovalRequest(engine, id);
   if (!record) throw approvalInvalid(id, 'unknown');
-  const differs = (['brain', 'op', 'principal', 'params_digest', 'request_id'] as const).find(k => record[k] !== binding[k])
+  const differs = (['brain', 'op', 'principal', 'params_digest'] as const).find(k => record[k] !== binding[k])
     ?? (JSON.stringify(canonical(record.effect)) !== JSON.stringify(canonical(binding.effect)) ? 'effect' : undefined);
   if (differs) throw approvalInvalid(id, 'mismatch', differs);
+  const targets = record.targets ? { targets: record.targets } : {};
   if (record.state === 'claimed') {
-    if (record.request_id !== null && record.request_id === binding.request_id) return 'replay';
+    const ranAs = record.claimed_request_id === undefined ? record.request_id : record.claimed_request_id;
+    if (ranAs !== null && ranAs === binding.request_id) return { outcome: 'replay', ...targets };
     throw approvalInvalid(id, 'used');
   }
   if (record.state !== 'approved' || !record.proof || (record.proof.method !== 'terminal' && record.proof.method !== 'owner_session') || record.proof.digest !== bindingDigest(record)) {
@@ -119,8 +128,8 @@ export async function claimApproval(engine: BrainEngine, id: string, binding: Ap
     throw approvalInvalid(id, 'not_approved');
   }
   if (!record.valid_until || Date.parse(record.valid_until) <= now.getTime()) throw approvalInvalid(id, 'expired');
-  await save(engine, { ...record, state: 'claimed', claimed_at: now.toISOString() });
-  return 'claimed';
+  await save(engine, { ...record, state: 'claimed', claimed_at: now.toISOString(), claimed_request_id: binding.request_id });
+  return { outcome: 'claimed', ...targets };
 }
 
 export function describeEffect(e: PolicyQuery): string {
@@ -139,10 +148,22 @@ export async function approveAction(engine: BrainEngine, id: string, opts: { pro
   const argv = ['gbrain', 'policy', 'approve', id];
   const proof = opts.proof ? opts.proof(digest)
     : await confirmOnTerminal({ argv, digest, probe: opts.probe, subject: 'one action', route: OWNER_SESSION_APPROVE_ROUTE,
-      summary: [`Action: ${record.op} (${describeEffect(record.effect)})`, `Asked by: ${record.principal}`, `Requested: ${record.created_at}`,
+      summary: [`Action: ${record.op} (${describeEffect(record.effect)})`, ...(record.targets ? [targetsLine(record.targets)] : []), `Asked by: ${record.principal}`, `Requested: ${record.created_at}`,
         `The agent may run this exact call once within ${APPROVAL_VALID_MS / 60_000} minutes.`] });
   if (proof.digest !== digest || proof.method === 'narrowing_only') throw approvalInvalid(id, 'not_approved');
-  const approved: ApprovalRecord = { ...record, state: 'approved', approved_at: now.toISOString(), valid_until: new Date(now.getTime() + APPROVAL_VALID_MS).toISOString(), proof };
-  await withOwnerProof(proof, () => engine.setConfig(key(id), JSON.stringify(approved)));
-  return approved;
+  // Under the reservation lock claims take, so an approval running beside a claim (or another approval) never reopens it.
+  return (await import('../ledger/store.ts')).withReservationLock(engine, async () => {
+    const current = await readApprovalRequest(engine, id);
+    if (!current || bindingDigest(current) !== digest) throw approvalInvalid(id, 'unknown');
+    if (current.state === 'claimed') throw approvalInvalid(id, 'used');
+    if (current.state === 'approved') return current;
+    const approved: ApprovalRecord = { ...current, state: 'approved', approved_at: now.toISOString(), valid_until: new Date(now.getTime() + APPROVAL_VALID_MS).toISOString(), proof };
+    await withOwnerProof(proof, () => engine.setConfig(key(id), JSON.stringify(approved)));
+    return approved;
+  });
+}
+
+function targetsLine(targets: readonly string[]): string {
+  const shown = targets.slice(0, 5).map(t => t.replace(/@[^@]*$/, ''));
+  return `Pages: ${targets.length} (${shown.join(', ')}${targets.length > shown.length ? ', ...' : ''}); pages soft-deleted later need a new approval`;
 }

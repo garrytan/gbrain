@@ -48,10 +48,11 @@ gbrain policy approve <approval_id>   # shows the action, then asks for a code
 or the owner session calls `POST /admin/api/policy/approve` with `{"approval_id":"<approval_id>"}`. The agent then sends the same call again with `approval_id` set (`--approval-id <id>` for `gbrain pages purge-deleted`), and it runs once. A refused retry of the same call gets the same `approval_id`, so retries never pile up requests. An approval:
 
 - is bound to this brain, the exact tool, the connection that asked, what the action does (verb, amount, merchant, recipient) and the call's other parameters, so it never covers a different call;
+- for `gbrain pages purge-deleted`, covers the pages soft-deleted when the agent asked (`gbrain policy approve` lists them); a page soft-deleted after that is kept, named under `needs_approval`, and waits for a new approval;
 - can be used once, within 10 minutes of your approval; a request you have not approved expires after 24 hours;
 - comes only from you: no parameter, flag or claim from the agent counts as one.
 
-A retry with the same `request_id` after a lost response is the same call, so it is answered without a second effect.
+The approved call may carry any `request_id` (the CLI picks a new one each run). A retry with the same `request_id` after a lost response is the same call, so it is answered without a second effect; pass your own `--request-id` when you want that. When `gbrain serve` holds the brain, it checks an agent's call against the policy as that agent's.
 
 ## Quick start
 

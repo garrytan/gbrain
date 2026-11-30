@@ -21,7 +21,7 @@ import { ownerWriteAgentMarker } from './interaction.ts';
 
 /** Enforcement at dispatch: an op with a policy verb asks the agent policy before its handler runs for an agent (a remote caller, or the CLI from an agent session). */
 function withPolicyGuard(op: Operation, handler: Operation['handler']): Operation['handler'] {
-  if (!op.policyVerb) return handler;
+  if (!op.policyVerb || POLICY_EFFECTS[op.name]?.guardedByHandler) return handler;
   return async (ctx, params) => {
     if (ctx.dryRun) return handler(ctx, params);
     const remote = isRemoteCaller() || ctx.remote !== false;

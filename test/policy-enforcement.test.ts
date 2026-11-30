@@ -40,10 +40,12 @@ import { withReservedConfigWrite } from '../src/core/config-snapshot.ts';
 import { getLedgerAction, logAction, LEDGER_OWNER_ONLY_KEY } from '../src/core/ledger/store.ts';
 import { OWNER_MEMBER_KEY, withCallerAccess } from '../src/core/search/private-visibility.ts';
 import { addMember } from '../src/core/access/members.ts';
-import { ownerWriteAgentMarker } from '../src/core/interaction.ts';
+import { ownerWriteAgentMarker, withDelegatedAgentMarker } from '../src/core/interaction.ts';
 import { capabilityMissing } from '../src/core/rust-engine/errors.ts';
 import { runPolicy } from '../src/commands/policy.ts';
 import { runPages } from '../src/commands/pages.ts';
+import { purgeInsideRestoreWindow } from '../src/core/policy/effects.ts';
+import { SOFT_DELETE_TTL_HOURS } from '../src/core/destructive-guard.ts';
 import { mountAdminPolicy } from '../src/commands/serve-http-access.ts';
 import { createRequireAdmin } from '../src/commands/serve-http-admin-api.ts';
 import { _resetCliExitVerdictForTests, currentExitCode } from '../src/core/cli-force-exit.ts';
@@ -289,10 +291,19 @@ for (const kind of testBackends()) describe('policy enforcement (' + kind + ', r
       const approvalId = approvalIdOf(byCli);
       await approveAction(engine, approvalId, { probe: owner });
       const log = (await import('bun:test')).spyOn(console, 'log').mockImplementation(() => {});
-      try { await withEnv({ ...ownerEnv(), CLAUDECODE: '1' }, () => runPages(engine, ['purge-deleted', '--older-than', '0', '--yes', '--json', '--approval-id', approvalId])); } finally { log.mockRestore(); }
+      try {
+        const wider = await caught(() => withEnv({ ...ownerEnv(), CLAUDECODE: '1' }, () => runPages(engine, ['purge-deleted', '--older-than', '0', '--retry-parked', '--yes', '--json', '--approval-id', approvalId])));
+        expect(code(wider)).toBe('policy_approval_invalid');
+        expect(await rows()).toBe(1);
+        await withEnv({ ...ownerEnv(), CLAUDECODE: '1' }, () => runPages(engine, ['purge-deleted', '--older-than', '0', '--yes', '--json', '--approval-id', approvalId]));
+      } finally { log.mockRestore(); }
       expect(await rows()).toBe(0);
+      const before = await approvalCount(engine);
       const routine = await withEnv({ ...ownerEnv(), CLAUDECODE: '1' }, () => op('purge_deleted_pages').handler(localCtx(engine), { yes: true })) as { status?: string };
-      expect(routine).toBeDefined();
+      expect(routine.status).toBe('purged');
+      expect(await approvalCount(engine)).toBe(before);
+      expect(purgeInsideRestoreWindow(SOFT_DELETE_TTL_HOURS - 1)).toBe(true);
+      expect(purgeInsideRestoreWindow(SOFT_DELETE_TTL_HOURS)).toBe(false);
     } finally { await setEnforcement(engine, 'advisory', { probe: owner }); }
   });
 
@@ -312,6 +323,105 @@ for (const kind of testBackends()) describe('policy enforcement (' + kind + ', r
       await agentPurge(engine, { ...params, approval_id: first }).catch(() => undefined);
       expect(await engine.readPageSnapshot('notes/replay', { sourceId: 'default' })).not.toBeNull();
     } finally { await setEnforcement(engine, 'advisory', { probe: owner }); }
+  });
+
+  test('enforced: a purge retry carrying only the approval id matches its approval although the CLI gives every run a new request_id; a second retry is refused', async () => {
+    await setRules(engine, [{ id: 'delete-ask', verb: 'delete', decision: 'ask' }]);
+    await setEnforcement(engine, 'enforced', { probe: owner });
+    try {
+      const rev = await putNote(engine, 'notes/fresh-id');
+      const base = { slug: 'notes/fresh-id', expected_revision: rev };
+      const held = await caught(() => agentPurge(engine, { ...base, request_id: randomUUID() }));
+      expect(code(held)).toBe('policy_approval_required');
+      expect((held as { suggestion?: string }).suggestion).toContain('--request-id');
+      const approvalId = approvalIdOf(held);
+      await approveAction(engine, approvalId, { probe: owner });
+      expect((await agentPurge(engine, { ...base, request_id: randomUUID(), approval_id: approvalId }) as { status: string }).status).toBe('purged');
+      const again = await caught(() => agentPurge(engine, { ...base, request_id: randomUUID(), approval_id: approvalId }));
+      expect(code(again)).toBe('policy_approval_invalid');
+      expect((again as { reason?: string }).reason).toBe('used');
+    } finally { await setEnforcement(engine, 'advisory', { probe: owner }); }
+  });
+
+  test('enforced: an owner approval running beside another approval and a claim never reopens it; it is claimed exactly once', async () => {
+    await setRules(engine, [{ id: 'delete-ask', verb: 'delete', decision: 'ask' }]);
+    await setEnforcement(engine, 'enforced', { probe: owner });
+    try {
+      const rev = await putNote(engine, 'notes/two-approvals');
+      const params = { slug: 'notes/two-approvals', expected_revision: rev, request_id: randomUUID() };
+      const approvalId = approvalIdOf(await caught(() => agentPurge(engine, params)));
+      let release!: () => void; let prompted!: () => void;
+      const gate = new Promise<void>(r => { release = r; });
+      const asked = new Promise<void>(r => { prompted = r; });
+      const slow: TerminalProbe = { ...owner, readAnswer: async (prompt: string) => { prompted(); await gate; return owner.readAnswer!(prompt); } };
+      const second = caught(() => approveAction(engine, approvalId, { probe: slow }));
+      await asked;
+      await approveAction(engine, approvalId, { probe: owner });
+      expect((await agentPurge(engine, { ...params, approval_id: approvalId }) as { status: string }).status).toBe('purged');
+      release();
+      const late = await second;
+      expect(code(late)).toBe('policy_approval_invalid');
+      expect((late as { reason?: string }).reason).toBe('used');
+      expect((await readApprovalRequest(engine, approvalId))!.state).toBe('claimed');
+      await putNote(engine, 'notes/two-approvals', 'A new note under the same slug.');
+      const reuse = await caught(() => agentPurge(engine, { ...params, request_id: randomUUID(), approval_id: approvalId }));
+      expect((reuse as { reason?: string }).reason).toBe('used');
+      expect(await engine.readPageSnapshot('notes/two-approvals', { sourceId: 'default' })).not.toBeNull();
+    } finally { await setEnforcement(engine, 'advisory', { probe: owner }); }
+  });
+
+  test('enforced: a purge approval covers the pages it was requested for; a page soft-deleted after the request is kept, named, and needs a new approval', async () => {
+    await setRules(engine, [{ id: 'delete-ask', verb: 'delete', decision: 'ask' }]);
+    await setEnforcement(engine, 'enforced', { probe: owner });
+    const softDelete = async (slug: string) => {
+      const rev = await putNote(engine, slug);
+      await withEnv(ownerEnv(), () => op('delete_page').handler(localCtx(engine), { slug, expected_revision: rev, request_id: randomUUID() }));
+    };
+    const exists = async (slug: string) => Number((await engine.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM pages WHERE slug = $1', [slug]))[0]!.n);
+    const cli = (args: string[]) => withEnv({ ...ownerEnv(), CLAUDECODE: '1' }, () => runPages(engine, ['purge-deleted', '--older-than', '0', '--yes', '--json', ...args]));
+    try {
+      await softDelete('notes/set-approved');
+      const held = await caught(() => cli([]));
+      expect(code(held)).toBe('policy_approval_required');
+      const approvalId = approvalIdOf(held);
+      await approveAction(engine, approvalId, { probe: owner });
+      await softDelete('notes/set-later');
+      const lines: string[] = [];
+      const log = (await import('bun:test')).spyOn(console, 'log').mockImplementation((...a: unknown[]) => { lines.push(a.map(String).join(' ')); });
+      try { await cli(['--approval-id', approvalId]); } finally { log.mockRestore(); }
+      const out = JSON.parse(lines.join('\n')) as { slugs: string[]; needs_approval?: string[] };
+      expect(out.slugs).toEqual(['notes/set-approved']);
+      expect(out.needs_approval).toEqual(['default/notes/set-later']);
+      expect(await exists('notes/set-approved')).toBe(0);
+      expect(await exists('notes/set-later')).toBe(1);
+      expect(code(await caught(() => cli([])))).toBe('policy_approval_required');
+      expect(await exists('notes/set-later')).toBe(1);
+    } finally { await setEnforcement(engine, 'advisory', { probe: owner }); }
+  });
+
+  test('enforced: a call a resident serve runs for an agent CLI is guarded as the agent\'s, though the serve itself carries no marker', async () => {
+    await setRules(engine, [{ id: 'delete-deny', verb: 'delete', decision: 'deny' }]);
+    await setEnforcement(engine, 'enforced', { probe: owner });
+    try {
+      const rev = await putNote(engine, 'notes/delegated');
+      const purge = () => op('delete_page').handler(localCtx(engine), { slug: 'notes/delegated', expected_revision: rev, request_id: randomUUID(), purge: true });
+      expect(code(await caught(() => withEnv(ownerEnv(), () => withDelegatedAgentMarker('CLAUDECODE', purge))))).toBe('policy_denied');
+      expect(await engine.readPageSnapshot('notes/delegated', { sourceId: 'default' })).not.toBeNull();
+    } finally { await setEnforcement(engine, 'advisory', { probe: owner }); await setRules(engine, []); }
+  });
+
+  test('both scopes allow a spend: the one that requires approval wins, so an owner rule that waives approval still asks under a company rule that requires it', async () => {
+    await setRules(engine, [{ id: 'owner-spend', verb: 'spend', decision: 'allow', approval: 'none' }]);
+    await applyPolicyChange(engine, { scope: 'company', rules: [{ id: 'company-spend', verb: 'spend', decision: 'allow' }], change: 'test', probe: owner });
+    try {
+      const answer = await checkPolicy(engine, { verb: 'spend', amount: { amount: 5, currency: 'USD' } }, ['owner', 'company']);
+      expect(answer.decision).toBe('allow');
+      expect(answer.requires_approval).toBe(true);
+      expect(answer.rule_id).toBe('company-spend');
+    } finally {
+      await applyPolicyChange(engine, { scope: 'company', rules: [], change: 'test', probe: owner });
+      await setRules(engine, []);
+    }
   });
 
   test('enforced: policy_reserve refuses an exhausted budget before any hold, even when a fallback rule allows the spend', async () => {

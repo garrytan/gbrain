@@ -11,7 +11,7 @@
  * page_links, chunk_relations via existing FKs.
  */
 import type { BrainEngine } from '../core/engine.ts';
-import { notHeld, purgeConsentRequest, purgeDeletedPagesCoordinated, rebuildNote, selectPurgeCandidates } from '../core/persistence/purge-deleted.ts';
+import { guardPurgeSet, notHeld, purgeConsentRequest, purgeDeletedPagesCoordinated, rebuildNote, selectPurgeCandidates, withApproved } from '../core/persistence/purge-deleted.ts';
 import { PURGE_PARK_LIMIT } from '../core/persistence/purge-parks.ts';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
 import { consentGate } from '../core/consent-cli.ts';
@@ -88,21 +88,22 @@ async function runPurgeDeleted(engine: BrainEngine, args: string[]): Promise<voi
     }
     return;
   }
-  const authorized = await consentGate(purgeConsentRequest(selection.count, olderThanHours, json, args, retryParked, retried, selection.sync_unreviewed), { json });
+  const authorized = await consentGate(purgeConsentRequest(selection.count, olderThanHours, json, args, retryParked, retried, selection.sync_unreviewed, approvalId ? ['--approval-id', approvalId] : []), { json });
   if (!authorized) return;
-  // GST-4183: this command skips the op wrapper, so it runs the enforced policy's guard itself when an agent session runs it.
-  if ((await import('../core/interaction.ts')).ownerWriteAgentMarker()) {
-    await (await import('../core/policy/dispatch-guard.ts')).guardPolicyEffect({ engine, remote: false } as never, 'purge_deleted_pages', { older_than_hours: olderThanHours, ...(approvalId ? { approval_id: approvalId } : {}) }, false);
-  }
+  // GST-4183: this command skips the op wrapper, so it asks the enforced policy itself, with the exact page set.
+  const approved = await guardPurgeSet({ engine, remote: false } as never,
+    { older_than_hours: olderThanHours, ...(retryParked ? { retry_parked: true } : {}), ...(approvalId ? { approval_id: approvalId } : {}) }, selection);
 
-  const result = await purgeDeletedPagesCoordinated(engine, olderThanHours, { retryParked, release: forecast.release.map(origin => origin.id), only: notHeld(forecast) });
+  const result = await purgeDeletedPagesCoordinated(engine, olderThanHours, { retryParked, release: forecast.release.map(origin => origin.id), only: withApproved(notHeld(forecast), approved.only) });
+  const unapproved = approved.needs_approval.length ? { needs_approval: approved.needs_approval } : {};
   if (json) {
-    console.log(JSON.stringify({ older_than_hours: olderThanHours, count: result.count, slugs: result.slugs,
+    console.log(JSON.stringify({ older_than_hours: olderThanHours, count: result.count, slugs: result.slugs, ...unapproved,
       ...(result.capacity_deferred ? { capacity_deferred: result.capacity_deferred } : {}), ...(result.blocked.length ? { blocked: result.blocked } : {}) }, null, 2));
     if (result.error) setCliExitVerdict(1);
     return;
   }
   for (const b of result.blocked) console.error(`Not purged: ${b.source_id}/${b.slug}: ${b.reason}`);
+  for (const p of approved.needs_approval) console.error(`Not purged: ${p}: soft-deleted after the approval was requested; run the command again to request a new approval`);
   if (result.error) setCliExitVerdict(1);
   if (result.count === 0) {
     console.log(`No pages to purge (older than ${olderThanHours}h).`);

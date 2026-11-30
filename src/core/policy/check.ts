@@ -9,11 +9,11 @@ import { opError, type OperationError } from '../ops/contract.ts';
 import type { AgentVerb, RecipientClass } from '../agent-verbs.ts';
 import { callerAccessRecord, currentCallerAccess } from '../search/private-visibility.ts';
 import { currentReadMode } from '../access/scope-read.ts';
-import { evaluatePolicy, MICROS, stricterVerdict, toMicros, type PolicyQuery, type PolicyVerdict, type WindowUsage } from './evaluate.ts';
+import { evaluatePolicy, MICROS, toMicros, type PolicyQuery, type PolicyVerdict, type WindowUsage } from './evaluate.ts';
 import { formatLimit, type PolicyLimit, type PolicyRule } from './fence.ts';
 import { CHANGE_NOTICE_MS, resolvePolicy, type PolicyScope, type PolicyState, type ServedPolicy } from './store.ts';
 import { enforcementMode, type EnforcementMode } from './enforcement.ts';
-import { requiresApproval } from './table.ts';
+import { requiresApproval, strictness } from './table.ts';
 import { windowEnd, type BudgetWindow } from '../ledger/totals.ts';
 
 export { APPROVAL_VERBS } from './table.ts';
@@ -149,7 +149,7 @@ export async function checkPolicy(engine: BrainEngine, q: PolicyCheckInput, scop
       reason: mode === 'host' ? 'No agent policy is set and your host decides: follow its approvals.' : 'No agent policy is set: follow your harness\'s own approvals, and ask the user first when requires_approval is true.' };
   }
   const now = opts.now ?? new Date();
-  let best: (PolicyVerdict & { scope: PolicyScope; revision: string | null; rule: PolicyRule | null }) | null = null;
+  let best: (PolicyVerdict & { scope: PolicyScope; revision: string | null; rule: PolicyRule | null; approval: boolean }) | null = null;
   let exhausted: ExhaustedBudget | null = null;
   const budgets: BudgetView[] = [];
   for (const p of live) {
@@ -160,11 +160,13 @@ export async function checkPolicy(engine: BrainEngine, q: PolicyCheckInput, scop
     const verdict: PolicyVerdict = p.authoritative
       ? evaluatePolicy(p.rules, q as PolicyQuery, usage)
       : { decision: 'ask', rule_id: null, reason: p.state === 'malformed' ? `the ${p.scope} policy is malformed, so every outside action asks` : `the ${p.scope} policy has no owner approval, so every outside action asks` };
-    const scoped = { ...verdict, scope: p.scope, revision: p.served_revision, rule: verdict.rule_id ? p.rules.find(r => r.id === verdict.rule_id) ?? null : null };
-    best = best ? (stricterVerdict(best, verdict) === best ? best : scoped) : scoped;
+    const rule = verdict.rule_id ? p.rules.find(r => r.id === verdict.rule_id) ?? null : null;
+    const scoped = { ...verdict, scope: p.scope, revision: p.served_revision, rule, approval: requiresApproval({ decision: verdict.decision, verb: q.verb, mode, rule }) };
+    // The stricter scope wins, approval included: an owner allow that waives approval never cancels a company allow that requires it.
+    if (!best || strictness(scoped.decision, scoped.approval) > strictness(best.decision, best.approval)) best = scoped;
   }
   return { decision: best!.decision, rule_id: best!.rule_id, scope: best!.scope, policy_revision: best!.revision, reason: best!.reason,
-    requires_approval: requiresApproval({ decision: best!.decision, verb: q.verb, mode, rule: best!.rule }),
+    requires_approval: best!.approval,
     ...(budgets.length ? { budgets } : {}), ...(exhausted ? { exhausted } : {}), ...common };
 }
 
