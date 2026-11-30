@@ -946,6 +946,34 @@ fn counter_calls_in_a_transaction_match_the_calls_one_after_the_other() {
                         None => w.delete(b"ycount"),
                     })
                     .unwrap();
+                    let seen = want.unwrap_or(0);
+                    let caps = [1, i64::MAX - 1, i64::MAX, i64::MIN];
+                    // An admission while the calls are still in a layer above the base. It is
+                    // exact while no add leaves the i64 range; a wrap past i64::MIN in the layer
+                    // is a known gap (the base checks only an upper bound), so those cases skip.
+                    let stays_in_range = [first, second]
+                        .iter()
+                        .try_fold(start, |value, call| {
+                            let before = value.unwrap_or(0);
+                            Some(match *call {
+                                CounterCall::Add(d) => Some(before.checked_add(d)?),
+                                CounterCall::AddOrRemove(d) => {
+                                    Some(before.checked_add(d)?).filter(|v| *v > 0)
+                                }
+                            })
+                        })
+                        .is_some();
+                    let admit_in_layer = |w: &mut dyn crate::kv::KvWrite| {
+                        for cap in caps.into_iter().filter(|_| stays_in_range) {
+                            let admitted = w.counter_below(b"ycount", cap)?;
+                            assert_eq!(
+                                admitted,
+                                (seen >= cap).then_some(seen),
+                                "admission below {cap} in the layer: {case}"
+                            );
+                        }
+                        Ok(())
+                    };
                     let t = s.begin_bound(optimistic()).unwrap();
                     if split {
                         t.write(|w| first.run(w, b"ycount")).unwrap();
@@ -954,16 +982,17 @@ fn counter_calls_in_a_transaction_match_the_calls_one_after_the_other() {
                         let read = t.write(|w| w.get(b"ycount")).unwrap();
                         let read = read.map(|v| i64::from_le_bytes(v.try_into().unwrap()));
                         assert_eq!(read, want, "read in the savepoint: {case}");
+                        t.write(admit_in_layer).unwrap();
                         t.release_savepoint(depth).unwrap();
                     } else {
                         t.write(|w| {
                             first.run(w, b"ycount")?;
-                            second.run(w, b"ycount")
+                            second.run(w, b"ycount")?;
+                            admit_in_layer(w)
                         })
                         .unwrap();
                     }
-                    let seen = want.unwrap_or(0);
-                    for cap in [1, i64::MAX - 1, i64::MAX, i64::MIN] {
+                    for cap in caps {
                         let admitted = t.write(|w| w.counter_below(b"ycount", cap)).unwrap();
                         assert_eq!(
                             admitted,

@@ -496,11 +496,11 @@ fn compose(lower: &LayerOp, upper: LayerOp) -> Result<LayerOp> {
         (LayerOp::AddBe(a), LayerOp::AddBe(b)) => LayerOp::AddBe(a.wrapping_add(b)),
         // Exact: an add after a removal starts from zero.
         (LayerOp::Add(a), LayerOp::AddOrRemove(b)) => {
-            LayerOp::AddOrRemove(CounterOp::add(*a).then(b))
+            LayerOp::AddOrRemove(CounterOp::add(*a).then(&b))
         }
-        (LayerOp::AddOrRemove(a), LayerOp::AddOrRemove(b)) => LayerOp::AddOrRemove(a.then(b)),
+        (LayerOp::AddOrRemove(a), LayerOp::AddOrRemove(b)) => LayerOp::AddOrRemove(a.then(&b)),
         (LayerOp::AddOrRemove(a), LayerOp::Add(b)) => {
-            LayerOp::AddOrRemove(a.then(CounterOp::add(b)))
+            LayerOp::AddOrRemove(a.then(&CounterOp::add(b)))
         }
         (LayerOp::Add(_), LayerOp::Max(_)) | (LayerOp::Max(_), LayerOp::Add(_)) => {
             return Err(StoreError::invalid(
@@ -992,29 +992,31 @@ impl State {
         above.reverse();
         for op in above {
             combined = match (combined, op) {
-                (Some(c), LayerOp::Add(d)) => Some(c.then(CounterOp::add(*d))),
-                (Some(c), LayerOp::AddOrRemove(next)) => Some(c.then(*next)),
+                (Some(c), LayerOp::Add(d)) => Some(c.then(&CounterOp::add(*d))),
+                (Some(c), LayerOp::AddOrRemove(next)) => Some(c.then(next)),
                 _ => None,
             };
         }
         // The value after them passes exactly when the base's value plus a shift does, unless a
         // floor (a removed record reads as zero) alone keeps it at the cap.
-        let Some(pending) = combined.and_then(|c| c.below_shift(cap)) else {
+        let shifted = combined.as_ref().and_then(|c| {
+            let pending = c.below_shift(cap)?;
+            Some((c, cap.checked_sub(pending)?))
+        });
+        let Some((combined, base_cap)) = shifted else {
+            // A key a layer set outright, a floor at the cap, or a shift out of range: decide on
+            // the value itself, which `get` gives with the layers applied (a read).
             let value = decode_le_i64(self.get(key)?.as_deref())?;
             return Ok((value >= cap).then_some(value));
         };
-        let Some(base_cap) = cap.checked_sub(pending) else {
-            // The cap minus the pending delta is out of range: decide on the value itself (a read).
-            let value = decode_le_i64(self.get(key)?.as_deref())?;
-            return Ok(match value.checked_add(pending) {
-                Some(total) if total < cap => None,
-                Some(total) => Some(total),
-                None => Some(if pending > 0 { i64::MAX } else { i64::MIN }),
-            });
-        };
+        let combined = combined.clone();
         let base = self.base.as_mut().ok_or_else(closed)?;
         match base.counter_check(key, base_cap)? {
-            CounterCheck::Refused(value) => Ok(Some(value.wrapping_add(pending))),
+            CounterCheck::Refused(value) => {
+                // The base read the value to refuse it, so the exact value decides.
+                let total = combined.apply(value).unwrap_or(0);
+                Ok((total >= cap).then_some(total))
+            }
             CounterCheck::Admitted { bound } => {
                 let layer = match self.statement.as_mut() {
                     Some(layer) => Some(layer),

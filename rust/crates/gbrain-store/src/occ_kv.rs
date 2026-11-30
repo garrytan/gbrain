@@ -507,6 +507,16 @@ impl KeyLocks {
         }
     }
 
+    /// True when some retried transaction holds `key` or waits in its line (`wait_free` waits
+    /// while this is true).
+    fn busy_key(&self, key: &[u8]) -> bool {
+        if self.busy.load(Ordering::Acquire) == 0 {
+            return false;
+        }
+        let table = self.table.lock().unwrap_or_else(|p| p.into_inner());
+        table.held.contains_key(key) || table.queued.contains_key(key)
+    }
+
     /// True when some retried transaction holds `key`.
     fn held_by_other(&self, key: &[u8]) -> bool {
         if self.count.load(Ordering::Acquire) == 0 {
@@ -1444,7 +1454,12 @@ impl OccTxn {
         }
         let give_up = self.wait_guard.as_deref();
         if give_up.is_some_and(|g| g()) {
-            self.check_lock(key)?;
+            // No wait, and no going on ahead of a waiter either: a key held or in a handoff ends
+            // the admission as a held key ends a read.
+            if self.shared.locks.busy_key(key) {
+                self.shared.stats.conflict_on(key);
+                return Err(conflict(key));
+            }
             return Ok(false);
         }
         match self.shared.locks.wait_free(key, self.wait_until(), give_up) {
@@ -1707,7 +1722,7 @@ impl KvWrite for OccTxn {
             None => Op::Add(delta),
             Some(Op::Add(d)) => Op::Add(d.wrapping_add(delta)),
             // The add after the removal: a removed record reads as zero.
-            Some(Op::AddOrRemove(c)) => Op::AddOrRemove(c.then(CounterOp::add(delta))),
+            Some(Op::AddOrRemove(c)) => Op::AddOrRemove(c.then(&CounterOp::add(delta))),
             Some(op @ (Op::Put(_) | Op::Delete)) => {
                 let base = apply(op, None)?;
                 let value = decode_i64(base.as_deref())?.wrapping_add(delta);
@@ -1752,9 +1767,9 @@ impl KvWrite for OccTxn {
         let op = match self.writes.get(key) {
             None => Op::AddOrRemove(CounterOp::add_or_remove(delta)),
             Some(Op::Add(d)) => {
-                Op::AddOrRemove(CounterOp::add(*d).then(CounterOp::add_or_remove(delta)))
+                Op::AddOrRemove(CounterOp::add(*d).then(&CounterOp::add_or_remove(delta)))
             }
-            Some(Op::AddOrRemove(c)) => Op::AddOrRemove(c.then(CounterOp::add_or_remove(delta))),
+            Some(Op::AddOrRemove(c)) => Op::AddOrRemove(c.then(&CounterOp::add_or_remove(delta))),
             Some(op @ (Op::Put(_) | Op::Delete)) => {
                 let base = apply(op, None)?;
                 match apply(
@@ -1827,7 +1842,13 @@ impl KvWrite for OccTxn {
                 return Err(e);
             }
         };
-        if seen + pending >= cap {
+        // The value this write leaves on it, exactly (adds wrap, as at commit).
+        let after = match self.writes.get(key) {
+            Some(Op::Add(d)) => seen.wrapping_add(*d),
+            Some(Op::AddOrRemove(c)) => c.apply(seen).unwrap_or(0),
+            _ => seen,
+        };
+        if after >= cap {
             if waited {
                 // The holder changed the key after this snapshot: the refusal would fail at
                 // commit, so the retry starts now and holds the key.
@@ -1836,11 +1857,21 @@ impl KvWrite for OccTxn {
             }
             // The refusal depends on the value: read it like any other read.
             self.record(key.to_vec(), key_successor(key));
-            return Ok(CounterCheck::Refused(seen + pending));
+            return Ok(CounterCheck::Refused(after));
         }
-        Ok(CounterCheck::Admitted {
-            bound: cap - 1 - pending,
-        })
+        // Commit checks the latest value against a bound only where the shift gives this decision
+        // without wrapping; elsewhere the admission is a read of the value like any other.
+        let bound = cap
+            .checked_sub(1)
+            .and_then(|c| c.checked_sub(pending))
+            .filter(|_| seen.checked_add(pending).is_some_and(|t| t < cap));
+        match bound {
+            Some(bound) => Ok(CounterCheck::Admitted { bound }),
+            None => {
+                self.record(key.to_vec(), key_successor(key));
+                Ok(CounterCheck::Admitted { bound: i64::MAX })
+            }
+        }
     }
 
     fn snapshot_sequence(&self) -> Option<u64> {

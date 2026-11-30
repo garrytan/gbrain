@@ -1,89 +1,87 @@
 //! A pending update of an 8-byte little-endian i64 counter (absent = 0), made of adds
 //! (`add_i64`) and add-or-removes (`add_i64_or_remove`). A writer keeps one per key without
-//! reading the counter, and two of them combine exactly: an add after an add-or-remove that
-//! removed the record starts from zero, as the calls one after the other do.
+//! reading the counter, and two of them combine exactly, adds wrapping as the store's do: an add
+//! after an add-or-remove that removed the record starts from zero, as the calls one after the
+//! other do.
 
-/// The counter becomes `max(value + add, floor)`, and the record is removed when `remove` is set
-/// and that is zero or less.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The calls in order, each `(delta, remove)`: add `delta`, then, with `remove`, remove the
+/// record when the value is zero or less (a removed record reads as zero). An add is merged into
+/// the call after it, which is exact, so every call but the last removes.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct CounterOp {
-    add: i64,
-    floor: Option<i64>,
-    remove: bool,
+    steps: Vec<(i64, bool)>,
 }
 
 impl CounterOp {
     /// `add_i64(delta)`.
     pub(crate) fn add(delta: i64) -> Self {
         CounterOp {
-            add: delta,
-            floor: None,
-            remove: false,
+            steps: vec![(delta, false)],
         }
     }
 
     /// `add_i64_or_remove(delta)`.
     pub(crate) fn add_or_remove(delta: i64) -> Self {
         CounterOp {
-            add: delta,
-            floor: None,
-            remove: true,
-        }
-    }
-
-    /// The lowest value a later operation sees after this one: a removed record reads as zero.
-    fn floor_seen(self) -> Option<i64> {
-        if self.remove {
-            Some(self.floor.map_or(0, |m| m.max(0)))
-        } else {
-            self.floor
+            steps: vec![(delta, true)],
         }
     }
 
     /// This one, then `next`, as one operation.
-    pub(crate) fn then(self, next: CounterOp) -> CounterOp {
-        let carried = self.floor_seen().map(|m| m.wrapping_add(next.add));
-        let floor = match (carried, next.floor) {
-            (Some(a), Some(b)) => Some(a.max(b)),
-            (a, b) => a.or(b),
-        };
-        CounterOp {
-            add: self.add.wrapping_add(next.add),
-            floor,
-            remove: next.remove,
+    pub(crate) fn then(&self, next: &CounterOp) -> CounterOp {
+        let mut steps = self.steps.clone();
+        let mut rest = next.steps.iter().copied();
+        if let Some(last) = steps.last_mut()
+            && !last.1
+            && let Some((delta, remove)) = rest.next()
+        {
+            *last = (last.0.wrapping_add(delta), remove);
         }
+        steps.extend(rest);
+        CounterOp { steps }
     }
 
     /// The counter after this operation on `value`; `None` when the record is removed.
-    pub(crate) fn apply(self, value: i64) -> Option<i64> {
-        let sum = value.wrapping_add(self.add);
-        let value = self.floor.map_or(sum, |m| sum.max(m));
-        (!(self.remove && value <= 0)).then_some(value)
+    pub(crate) fn apply(&self, value: i64) -> Option<i64> {
+        let mut value = Some(value);
+        for &(delta, remove) in &self.steps {
+            let next = value.unwrap_or(0).wrapping_add(delta);
+            value = (!(remove && next <= 0)).then_some(next);
+        }
+        value
     }
 
     /// For an admission below `cap`: the delta `d` such that the counter after this operation is
-    /// below `cap` exactly when the value before it plus `d` is (a removed record counts as
-    /// zero), so it can be admitted without a read. `None` when the floor alone keeps it at or
-    /// above `cap`: then the value decides, and a read is needed.
-    pub(crate) fn below_shift(self, cap: i64) -> Option<i64> {
-        match self.floor_seen() {
+    /// below `cap` when the value before it plus `d` is (a removed record counts as zero), so it
+    /// can be admitted without a read. The operation is `max(value + d, floor)` while no add
+    /// wraps; `None` when the floor alone keeps it at or above `cap`, or when working out `d` or
+    /// the floor would wrap: then the value decides, and a read is needed. The caller checks the
+    /// shifted value without wrapping too (`counter_check`).
+    pub(crate) fn below_shift(&self, cap: i64) -> Option<i64> {
+        let mut add = 0i64;
+        let mut floor: Option<i64> = None;
+        for &(delta, remove) in &self.steps {
+            add = add.checked_add(delta)?;
+            floor = match floor {
+                Some(m) => Some(m.checked_add(delta)?),
+                None => None,
+            };
+            if remove {
+                floor = Some(floor.map_or(0, |m| m.max(0)));
+            }
+        }
+        match floor {
             Some(m) if m >= cap => None,
-            _ => Some(self.add),
+            _ => Some(add),
         }
     }
 
-    /// The same update as calls of `add_i64` (`Ok`) and `add_i64_or_remove` (`Err`), in order,
-    /// for a writer that takes only those.
-    pub(crate) fn calls(self) -> Vec<std::result::Result<i64, i64>> {
-        match (self.floor, self.remove) {
-            (None, false) => vec![Ok(self.add)],
-            (None, true) => vec![Err(self.add)],
-            // max(v + add, m) is the add-or-remove of add - m (a removed record reads as zero),
-            // then + m; with `remove` and m <= 0 it is the add-or-remove of add alone, and with
-            // m > 0 it never reaches zero.
-            (Some(m), true) if m <= 0 => vec![Err(self.add)],
-            (Some(m), _) => vec![Err(self.add.wrapping_sub(m)), Ok(m)],
-        }
+    /// The same update as calls of `add_i64` (`Ok`) and `add_i64_or_remove` (`Err`), in order.
+    pub(crate) fn calls(&self) -> Vec<std::result::Result<i64, i64>> {
+        self.steps
+            .iter()
+            .map(|&(delta, remove)| if remove { Err(delta) } else { Ok(delta) })
+            .collect()
     }
 }
 
@@ -116,10 +114,10 @@ mod tests {
         for a in &ops {
             for b in &ops {
                 for c in &ops {
-                    let combined = a.then(*b).then(*c);
-                    assert_eq!(combined, a.then(b.then(*c)), "{a:?} {b:?} {c:?}");
+                    let combined = a.then(b).then(c);
+                    assert_eq!(combined, a.then(&b.then(c)), "{a:?} {b:?} {c:?}");
                     for start in -4..=4 {
-                        let want = run(start, &[*a, *b, *c]);
+                        let want = run(start, &[a.clone(), b.clone(), c.clone()]);
                         assert_eq!(combined.apply(start), want, "{start} {a:?} {b:?} {c:?}");
                         let mut by_calls = Some(start);
                         for call in combined.calls() {
@@ -155,7 +153,7 @@ mod tests {
     fn combined_operations_wrap_as_the_operations_one_at_a_time() {
         assert_eq!(
             CounterOp::add_or_remove(0)
-                .then(CounterOp::add(1))
+                .then(&CounterOp::add(1))
                 .apply(i64::MAX),
             Some(i64::MIN)
         );
@@ -168,9 +166,9 @@ mod tests {
         for a in &ops {
             for b in &ops {
                 for c in &ops {
-                    let combined = a.then(*b).then(*c);
+                    let combined = a.then(b).then(c);
                     for start in starts {
-                        let want = run(start, &[*a, *b, *c]);
+                        let want = run(start, &[a.clone(), b.clone(), c.clone()]);
                         assert_eq!(combined.apply(start), want, "{start} {a:?} {b:?} {c:?}");
                         let mut by_calls = Some(start);
                         for call in combined.calls() {
