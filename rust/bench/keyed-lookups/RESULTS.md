@@ -11,21 +11,23 @@
 
 | Stage | 300 before | 300 after | 10k before | 10k after |
 |---|---|---|---|---|
-| Query p50 (ms), old rank | 15.7 | 12.3 | 336.8 | 195.4 |
-| Query p95 (ms), old rank | 18.5 | 15.0 | 366.1 | 234.3 |
+| Query p50 (ms) | 15.0 | 11.7 | 324.4 | 185.6 |
+| Query p95 (ms) | 17.0 | 14.0 | 348.9 | 218.5 |
 | The 5 helpers per query (ms) | 6.9 | 1.7 | 186.6 | 2.6 |
-| Import, page p50 (ms), old rank | 19.7 | 20.6 | 45.3 | 47.0 |
-| Import, page p95 (ms), old rank | 26.0 | 26.8 | 58.7 | 60.7 |
+| Import, page p50 (ms) | 19.8 | 20.5 | 45.3 | 47.0 |
+| Import, page p95 (ms) | 26.4 | 26.9 | 58.8 | 60.7 |
 | `findDuplicatePage` per page (ms) | 0.53 | 0.07 | 12.2 | 0.08 |
 | Import commit per page (ms) | 11.5 | 12.3 | 26.7 | 40.5 |
 | Link extraction per 10k pages (s) | 73.6 | 8.7 | 133.1 | 9.4 |
 | Link extraction commits | 738 | 3 | 24,600 | 100 |
 
-The rows marked "old rank" were measured with the old rank (one sample high): the bench's `pct()` took the sample at
-index floor(p x N) instead of the nearest rank, index ceil(p x N) - 1. With an even number of samples that is one
-sample past the nearest rank, for p50 as well as p95; for example the p95 of 120 samples was the 115th instead of the
-114th. `corpus.ts` now takes the nearest rank; these rows were not re-measured. The other rows are counts and means,
-which `pct()` does not touch.
+The query and import-page rows were measured again on 2026-11-29 with the nearest-rank `pct()` in `corpus.ts` (index
+ceil(p x N) - 1). The 2026-11-24 run used index floor(p x N), one sample high. The re-run used the same two engine
+commits, the bench harness from rust-engine/main c98d7f8f80 and the same machine, with N = 3 per arm and size, and the
+before arm was plain 3e79ea5896 without the `commitProfile` counters. The arms ran one at a time; no other benchmark,
+build or test ran beside them, only code review that read files. The spread across the 3 runs was at most 1.4 ms at 300
+pages and 5.8 ms at 10,000 pages. The other rows are from the 2026-11-24 run; they are counts and means, which `pct()`
+does not touch.
 
 The 5 helpers are `cosinesByChunkIds`, `findPagesByTitles`, `listPagesTitledIn`, `readProjectionReadiness` and
 `hasSupersedeEdges`. Row counts were equal in both arms (300: 435 chunks, 997 links; 10k: 14,500 chunks, 33,250
