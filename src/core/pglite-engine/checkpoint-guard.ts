@@ -16,11 +16,14 @@ import { GBrainError } from '../types.ts';
 export const CHECKPOINT_GUARD_MAX_BYTES = 256 * 1024 * 1024;
 
 /**
- * Reads, transaction control and the statements PostgreSQL runs without a snapshot (LOCK, FETCH/MOVE, LISTEN, NOTIFY,
- * UNLISTEN) never start a WAL-writing transaction of their own. Inside a transaction, a probe after one of the latter
- * would be the transaction's first snapshot and fail a later SET TRANSACTION ISOLATION LEVEL with 25001.
+ * Reads, transaction control and the statements PostgreSQL runs without a snapshot that write no table data (LOCK,
+ * LISTEN, NOTIFY, UNLISTEN) never start a WAL-writing transaction of their own. Inside a transaction, a probe after one
+ * of the latter would be the transaction's first snapshot and fail a later SET TRANSACTION ISOLATION LEVEL with 25001.
+ * FETCH and MOVE run a cursor's query, which can call a writing function, so they still count as writes.
  */
-const READ_OR_CONTROL = /^(select|show|explain|values|table|begin|start|commit|end|rollback|abort|savepoint|release|set|reset|checkpoint|lock|fetch|move|listen|notify|unlisten)\b/i;
+const READ_OR_CONTROL = /^(show|explain|begin|start|commit|end|rollback|abort|savepoint|release|set|reset|checkpoint|lock|listen|notify|unlisten)\b/i;
+/** A query statement: a write only when it is SELECT ... INTO (it creates a table) or a WITH holding a data-changing statement. */
+const QUERY = /^(select|values|table|with)\b/i;
 
 /** `sql` after its leading whitespace, semicolons and comments (a line comment ends at CR or LF; block comments nest). */
 function leadingStatement(sql: string): string {
@@ -39,7 +42,7 @@ function leadingStatement(sql: string): string {
 export function writesWal(sql: string): boolean {
   const statement = leadingStatement(sql);
   if (READ_OR_CONTROL.test(statement)) return false;
-  return !/^with\b/i.test(statement) || /\b(insert|update|delete|merge)\b/i.test(statement);
+  return !QUERY.test(statement) || /\binto\b/i.test(statement) || (/^with\b/i.test(statement) && /\b(insert|update|delete|merge)\b/i.test(statement));
 }
 
 /**

@@ -138,6 +138,9 @@ const READ_WRITE_FLIPS: Statement[] = [
   ['SET U&"transaction_read_only" TO on'],
   ['SET SESSION U&"default\\005Ftransaction_read_only" = on'],
   ["SELECT set_config( -- check with current_setting(\n 'transaction_read_only', 'on', true)"],
+  ["SELECT set_config('application_name', 'x', true), set_config('transaction_read_only', 'on', true)"],
+  ["DO $$ BEGIN /* note */ EXECUTE 'SET LOCAL transaction_read_only = on'; END $$"],
+  ["DO $body$ BEGIN PERFORM set_config(/* c */ 'transaction_read_only', 'on', true); END $body$"],
 ];
 
 describe('a withReservedConnection callback cannot change the read-only mode of its caller\'s transaction', () => {
@@ -228,6 +231,9 @@ describe('a withReservedConnection callback cannot change the read-only mode of 
         ["SELECT set_config('statement_timeout', '2s', true) /* transaction_read_only stays unchanged */ AS timeout"],
         ["SELECT set_config('statement_timeout', '2s', true) -- leaves transaction_read_only alone"],
         ["SELECT set_config('statement_timeout', '2s', true), current_setting /* outer /* inner */ tail */ ('transaction_read_only') AS mode"],
+        ["SELECT set_config('application_name', 'transaction_read_only', true)"],
+        ["DO $$ BEGIN /* leaves transaction_read_only alone */ PERFORM set_config('statement_timeout', '2s', true); END $$"],
+        ["DO $$ BEGIN -- transaction_read_only stays as it is\n PERFORM set_config('statement_timeout', '2s', true); END $$"],
         ['SHOW transaction_read_only'],
       ];
       const { conn, write, rows } = await attempt(mode, allowed);

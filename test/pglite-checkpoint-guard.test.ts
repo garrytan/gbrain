@@ -268,9 +268,10 @@ describe('autocommit write statements take the guard', () => {
   });
 
   test('a leading comment does not hide what a statement is, and statements that take no snapshot are not writes', () => {
-    for (const sql of ['/* c */ INSERT INTO t VALUES (1)', '-- note\nUPDATE t SET v = 1', '; /* a /* nested */ b */ DELETE FROM t']) expect(writesWal(sql)).toBe(true);
+    for (const sql of ['/* c */ INSERT INTO t VALUES (1)', '-- note\nUPDATE t SET v = 1', '; /* a /* nested */ b */ DELETE FROM t',
+      '/* staging */ SELECT * INTO t2 FROM t', 'SELECT 1 AS id INTO t3', 'WITH x AS (SELECT 1 AS id) SELECT * INTO t4 FROM x', 'FETCH 1 FROM c', 'MOVE 1 IN c']) expect(writesWal(sql)).toBe(true);
     for (const sql of ['/* c */ COMMIT AND CHAIN', '-- note\n END AND CHAIN', 'ABORT AND CHAIN', 'abort', '/* c */ SELECT 1',
-      'LOCK TABLE t', 'FETCH 1 FROM c', 'MOVE 1 IN c', 'LISTEN ch', 'NOTIFY ch', 'UNLISTEN *']) expect(writesWal(sql)).toBe(false);
+      'LOCK TABLE t', 'LISTEN ch', 'NOTIFY ch', 'UNLISTEN *']) expect(writesWal(sql)).toBe(false);
   });
 
   test('an autocommit write past the threshold checkpoints before the next statement; a read never does', async () => {
@@ -453,6 +454,25 @@ describe('autocommit write statements take the guard', () => {
       expect(await count('refused')).toBe(3);
     });
 
+    test('a run of commented SELECT ... INTO statements checkpoints, since each creates a table', async () => {
+      const before = await arm();
+      for (const n of [1, 2, 3]) await engine.executeRaw(`/* staging */ SELECT id, v INTO select_into_${n} FROM autocommit_probe`);
+      expect(await redo()).not.toBe(before);
+    });
+
+    test('FETCH from a cursor whose query writes checkpoints inside the BEGIN', async () => {
+      await engine.executeRaw("CREATE OR REPLACE FUNCTION fu_cursor_write(i int) RETURNS int LANGUAGE sql AS $$ INSERT INTO autocommit_probe VALUES (i, 'cursor') RETURNING id $$");
+      await arm();
+      await engine.executeRaw('BEGIN');
+      await engine.executeRaw('DECLARE fu_cursor CURSOR FOR SELECT fu_cursor_write(g) FROM generate_series(401, 403) AS g');
+      const declared = await redo();
+      for (let i = 0; i < 3; i++) await engine.executeRaw('FETCH 1 FROM fu_cursor');
+      const inside = await redo();
+      await engine.executeRaw('COMMIT');
+      expect(inside).not.toBe(declared);
+      expect(await count('cursor')).toBe(3);
+    });
+
     for (const chain of ['/* c */ COMMIT AND CHAIN', '-- c\n END AND CHAIN', 'ABORT AND CHAIN']) {
       test(`${JSON.stringify(chain)} queued behind a reservation takes no probe, so the chained transaction can still set its isolation level`, async () => {
         await arm();
@@ -534,7 +554,7 @@ describe('autocommit write statements take the guard', () => {
   }, 120_000);
 });
 
-describe('an engine-sql handle taken before a reconnect', () => {
+describe('handles and overrides around the guarded statement path', () => {
   let engine: PGLiteEngine;
   beforeAll(async () => {
     engine = new PGLiteEngine();
@@ -542,7 +562,19 @@ describe('an engine-sql handle taken before a reconnect', () => {
   });
   afterAll(async () => { await engine.disconnect(); });
 
-  test('is refused on the newly opened database instead of writing into it', async () => {
+  test('a query override installed on the handle owns a guarded write: its error reaches the caller and nothing is written', async () => {
+    await engine.executeRaw('CREATE TABLE override_rows (id int)');
+    const db = (engine as unknown as { db: { query: (...args: unknown[]) => Promise<unknown> } }).db;
+    const query = db.query.bind(db);
+    db.query = (...args: unknown[]) => /override_rows VALUES \(2\)/.test(String(args[0])) ? Promise.reject(new Error('override refused')) : query(...args);
+    try {
+      await engine.executeRaw('INSERT INTO override_rows VALUES (1)');
+      await expect(engine.executeRaw('INSERT INTO override_rows VALUES (2)')).rejects.toThrow('override refused');
+    } finally { delete (db as { query?: unknown }).query; }
+    expect(await engine.executeRaw('SELECT id FROM override_rows')).toEqual([{ id: 1 }]);
+  });
+
+  test('an engine-sql handle taken before a reconnect is refused on the newly opened database instead of writing into it', async () => {
     const old = (engine as unknown as { engineSql: { executeRaw(sql: string): Promise<unknown> } }).engineSql;
     await engine.disconnect();
     await engine.connect({});

@@ -283,25 +283,31 @@ function sqlTokens(sql: string): SqlToken[] | undefined {
   return tokens;
 }
 
+/** A word or quoted name as PostgreSQL compares it here (words folded to lower case); '' for any other token. */
+const nameOf = (token: SqlToken | undefined) => token?.kind === 'word' ? token.text.toLowerCase() : token?.kind === 'quoted' ? token.text : '';
+
 /**
  * Whether `sql` names `transaction_read_only` (or `default_transaction_read_only`) outside comments, other than as the
- * constant argument of a current_setting read (unqualified or `pg_catalog.`, the name plain or quoted). An unclosed
- * comment, string or name is read as naming it.
+ * constant argument of a current_setting read or the constant value (second argument) of a set_config call whose
+ * setting name is a constant (each call unqualified or `pg_catalog.`, the function name plain or quoted). In a DO block
+ * the body is read the same way (its comments dropped), as is each string inside it, which the body can run as SQL.
+ * An unclosed comment, string or name is read as naming it.
  */
-function namesReadOnlySetting(sql: string): boolean {
-  const tokens = sqlTokens(sql);
+function namesReadOnlySetting(sql: string, inBody = false, depth = 0): boolean {
+  const tokens = depth > 4 ? undefined : sqlTokens(sql);
   if (!tokens) return /transaction_read_only/i.test(sql);
-  const read = new Set<number>();
+  const body = inBody || nameOf(tokens[0]) === 'do';
+  const constant = (at: number) => tokens[at]?.kind === 'string' && tokens[at]!.plain === true;
+  const skipped = new Set<number>();
   tokens.forEach((token, at) => {
-    const name = token.kind === 'word' ? token.text.toLowerCase() : token.kind === 'quoted' ? token.text : '';
-    if (name !== 'current_setting' || tokens[at + 1]?.text !== '(' || tokens[at + 2]?.kind !== 'string' || !tokens[at + 2]!.plain) return;
-    if (tokens[at - 1]?.text === '.') {
-      const schema = tokens[at - 2];
-      if (!schema || (schema.kind === 'word' ? schema.text.toLowerCase() : schema.kind === 'quoted' ? schema.text : '') !== 'pg_catalog' || tokens[at - 3]?.text === '.') return;
-    }
-    read.add(at + 2);
+    const name = nameOf(token);
+    if ((name !== 'current_setting' && name !== 'set_config') || tokens[at + 1]?.text !== '(' || !constant(at + 2)) return;
+    if (tokens[at - 1]?.text === '.' && (nameOf(tokens[at - 2]) !== 'pg_catalog' || tokens[at - 3]?.text === '.')) return;
+    if (name === 'current_setting') skipped.add(at + 2);
+    else if (tokens[at + 3]?.text === ',' && constant(at + 4)) skipped.add(at + 4);
   });
-  return tokens.some((token, at) => token.kind !== 'other' && !read.has(at) && /transaction_read_only/i.test(token.text));
+  return tokens.some((token, at) => token.kind !== 'other' && !skipped.has(at)
+    && (body && token.kind === 'string' ? namesReadOnlySetting(token.text, true, depth + 1) : /transaction_read_only/i.test(token.text)));
 }
 
 /**
@@ -502,12 +508,16 @@ export class PgliteStatementCache {
    * with no transaction open; inside an open transaction only when `inTransaction` (the statement wrote WAL there), under
    * a savepoint; else it resolves undefined, so the first statement of a transaction COMMIT AND CHAIN opened can still
    * set its isolation level. `after` runs only when the statement succeeded and must not throw. Same cached path, stale-plan
-   * retry and refusals as the root handle's query.
+   * retry and refusals as the root handle's query. An instance override of the handle's `query` (a test seam or wrapper)
+   * owns the statement, as on the root handle; the probe then runs in the next turn on the connection.
    */
   readonly statementThen = (sql: string, params: unknown[], inTransaction: boolean, after: (run: ProbeQuery) => Promise<void>): Promise<Results> => {
     const refusal = this.refusal();
     if (refusal) return Promise.reject(refusal);
     const db = this.db as ExclusiveDatabase;
+    if (Object.hasOwn(db, 'query')) {
+      return (db.query(sql, params) as Promise<Results>).then(result => db._runExclusiveTransaction(() => after(text => this.probeNow(text, inTransaction))).then(() => result));
+    }
     return db._checkReady().then(() => db._runExclusiveTransaction(async () => {
       const result = await db._runExclusiveQuery(async () => {
         try { return await this.reservedStatement(sql, params); } finally { await db.syncToFs(); }
