@@ -76,6 +76,7 @@ test/engine-parity/connector-statements-on-rust.test.ts	14	0
 test/engine-parity/connector-sync-stamp.test.ts	2	0
 test/engine-parity/content-setup.test.ts	1	0
 test/engine-parity/core-page-member-reads.test.ts	3	1
+test/engine-parity/count-pages-untrusted.test.ts	3	0
 test/engine-parity/credential-grant-writes.test.ts	6	0
 test/engine-parity/cycle-locks.test.ts	11	0
 test/engine-parity/cycle-reads.test.ts	3	0

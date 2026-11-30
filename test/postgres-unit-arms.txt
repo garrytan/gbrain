@@ -244,6 +244,7 @@ test/engine-parity/connector-statements-on-rust.test.ts
 test/engine-parity/connector-sync-stamp.test.ts
 test/engine-parity/content-setup.test.ts
 test/engine-parity/core-page-member-reads.test.ts
+test/engine-parity/count-pages-untrusted.test.ts
 test/engine-parity/credential-grant-writes.test.ts
 test/engine-parity/cycle-locks.test.ts
 test/engine-parity/cycle-reads.test.ts
