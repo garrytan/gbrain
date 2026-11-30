@@ -170,6 +170,18 @@ const DISPOSITIONS: Readonly<Record<string, Disposition>> = {
   writerReleaseStore: { sites: ['writerRelease.shareBrain', 'writerRelease.lockWorktreesAndSources', 'writerRelease.lockCycleLocks', 'writerRelease.shareWorktree', 'writerRelease.configuredSources'] },
 };
 
+/**
+ * Files that hold no lock skip and whose multi-user behavior a named test proves: the file, why it is not a skip, and the
+ * proving test (`file::test name`). A row stays while its file and its test exist, whether or not discovery still flags
+ * the file (the fix that earned the proof usually drops the single-writer wording discovery reads).
+ */
+const PROVEN_NOT_A_SKIP: Readonly<Record<string, { reason: string; test: string }>> = {
+  'rust/crates/gbrain-store/src/cycle_window.rs': {
+    reason: 'readCycleListingInstant is a listing horizon read, not a lock: in multi-user mode it stays before the oldest open write, as the SQL engines stay before the oldest open transaction',
+    test: 'rust/crates/gbrain-store/tests/cycle_listing_instant.rs::a_page_committed_after_the_listing_instant_by_a_transaction_open_before_it_is_listed_by_a_later_cycle',
+  },
+};
+
 /** Files that state the single-writer model or name a SQL lock, and hold no skip of their own: why. */
 const NOT_A_SKIP: Readonly<Record<string, string>> = {
   'rust/crates/gbrain-napi/src/families/access_rules.rs': 'napi doc of lockAccessPolicy; the store fn asserts (access_policy.rs)',
@@ -180,7 +192,6 @@ const NOT_A_SKIP: Readonly<Record<string, string>> = {
   'rust/crates/gbrain-store/src/cli_reads/doctor_fence.rs': 'readFencePassHorizon is a clock read, not a lock skip',
   'rust/crates/gbrain-store/src/commit_log.rs': 'commit positions and the commit log of the record file (the record store itself), not a lock skip',
   'rust/crates/gbrain-store/src/config.rs': 'ensure_config serves lockContentDriftState, which asserts in its TypeScript member',
-  'rust/crates/gbrain-store/src/cycle_window.rs': 'readCycleListingInstant is a listing horizon read (the SQL engines read the oldest open transaction), not a lock; see the L0-2 decisions',
   'rust/crates/gbrain-store/src/eval_capture/decide_proposals.rs': 'the `lock` option is dropped by getDecideProposal / getDecideReviewProposal, which assert',
   'rust/crates/gbrain-store/src/facts/cycle.rs': 'read_live_stored_body takes no lock flag; the served readLiveStoredBody member asserts when locked',
   'rust/crates/gbrain-store/src/facts/entity_order.rs': 'per-entity commit order is a counter in the write (multi-user lane); names the single-writer store, skips no lock',
@@ -338,12 +349,13 @@ describe('lock skips that rely on one writer fail closed (serialized_transaction
   });
 
   test('a file that states the single-writer model or names a SQL lock holds a marked skip or says why not', () => {
-    expect(flagged.filter(file => !(file in NOT_A_SKIP))).toEqual([]);
+    expect(flagged.filter(file => !(file in NOT_A_SKIP) && !(file in PROVEN_NOT_A_SKIP))).toEqual([]);
   });
 
   test('NOT_A_SKIP lists only files discovery still flags', () => {
     const now = new Set(flagged);
     expect(Object.keys(NOT_A_SKIP).filter(file => !now.has(file))).toEqual([]);
+    expect(Object.keys(PROVEN_NOT_A_SKIP).filter(file => file in NOT_A_SKIP)).toEqual([]);
   });
 });
 
@@ -361,6 +373,10 @@ describe('lock skips that run in multi-user mode name a marked site and a provin
 
   test('every Rust proven row names a marked Rust site and an existing test', () => {
     expect(rustRows.filter(([site, ref]) => !rustSites.has(site) || !testExists(ref))).toEqual([]);
+  });
+
+  test('every proven not-a-skip row names an existing file and an existing test', () => {
+    expect(Object.entries(PROVEN_NOT_A_SKIP).filter(([file, row]) => !FILES.includes(file) || !testExists(row.test)).map(([f]) => f)).toEqual([]);
   });
 
   test('every TypeScript proven row names a marked TypeScript site and an existing test', async () => {
