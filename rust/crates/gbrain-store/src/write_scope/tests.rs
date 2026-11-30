@@ -703,6 +703,109 @@ fn a_projection_update_of_a_fact_stored_before_a_field_existed_passes() {
 }
 
 #[test]
+fn an_owner_decision_that_keeps_the_tier_of_a_fact_stored_before_tiers_passes() {
+    let s = managed(store());
+    let key = crate::facts::fact_key(1);
+    // A record from before `trust_tier`: it reads as `unknown`, the Postgres column default.
+    set(&s, &[(WRITE_SOURCES, r#"["default"]"#)]);
+    s.write(|tx| {
+        crate::put_json(
+            tx,
+            &key,
+            &json!({"id": 1, "source_id": "default", "fact": "x"}),
+        )
+    })
+    .unwrap();
+    s.clear_write_trust();
+    // An owner decision that keeps the tier changes only the origin: no scope needed.
+    assert_eq!(
+        s.set_row_trust_tier("facts", 1.0, "unknown", "{}").unwrap(),
+        vec![1]
+    );
+    let fact = crate::facts::read_fact(&*s.read().unwrap(), 1)
+        .unwrap()
+        .unwrap();
+    assert_eq!(fact.write_origin, Some(json!({"owner_decision": {}})));
+    assert_eq!(fact.tier(), crate::trust::TrustTier::Unknown);
+    // A tier change is still refused, and nothing is written.
+    let f = refused(
+        s.set_row_trust_tier("facts", 1.0, "external_untrusted", "{}")
+            .unwrap_err(),
+    );
+    assert_eq!(f["table"], json!("facts"));
+    let fact = crate::facts::read_fact(&*s.read().unwrap(), 1)
+        .unwrap()
+        .unwrap();
+    assert_eq!(fact.tier(), crate::trust::TrustTier::Unknown);
+}
+
+/// A legacy fact (no `trust_tier`, as stored before tiers) of source `default` at `id`, with
+/// `extra` fields merged in, written while the session may write `default`.
+fn legacy_fact(s: &Store, id: u64, extra: Value) {
+    set(s, &[(WRITE_SOURCES, r#"["default"]"#)]);
+    let mut row = json!({"id": id, "source_id": "default", "fact": "x"});
+    for (k, v) in extra.as_object().unwrap() {
+        row[k] = v.clone();
+    }
+    s.write(|tx| crate::put_json(tx, &crate::facts::fact_key(id), &row))
+        .unwrap();
+    s.clear_write_trust();
+}
+
+fn stored_fact(s: &Store, id: u64) -> Value {
+    get_json::<Value>(&*s.read().unwrap(), &crate::facts::fact_key(id))
+        .unwrap()
+        .unwrap()
+}
+
+#[test]
+fn a_no_op_update_of_a_fact_stored_before_tiers_passes_and_a_content_change_is_refused() {
+    let s = managed(store());
+    legacy_fact(&s, 1, json!({"expired_at_us": 5}));
+    legacy_fact(&s, 2, json!({}));
+    let at = |id| crate::facts::cycle_fence::FactInSource {
+        source_id: "default".into(),
+        id,
+    };
+    // Expiring an expired row changes no column the guard watches (`COALESCE(expired_at, now())`).
+    s.expire_fact_in_place(&at(1.0)).unwrap();
+    assert_eq!(stored_fact(&s, 1)["expired_at_us"], json!(5));
+    // Expiring a live row is a content change, refused outside the writer's scope.
+    let f = refused(s.expire_fact_in_place(&at(2.0)).unwrap_err());
+    assert_eq!(f["table"], json!("facts"));
+    assert_eq!(stored_fact(&s, 2).get("expired_at_us"), None);
+}
+
+#[test]
+fn a_stored_tier_text_that_names_no_tier_cannot_hide_a_tier_change() {
+    let s = managed(store());
+    // No writer stores such text (`stamp_fact` writes a tier name, Postgres has
+    // `facts_trust_tier_check`); a raw write puts it there. It reads as `unknown`.
+    legacy_fact(&s, 1, json!({"trust_tier": "bogus"}));
+    let tier = |s: &Store| stored_fact(s, 1)["trust_tier"].clone();
+    // A real tier change through the owner path is refused, and nothing is written.
+    let f = refused(
+        s.set_row_trust_tier("facts", 1.0, "external_untrusted", "{}")
+            .unwrap_err(),
+    );
+    assert_eq!(f["table"], json!("facts"));
+    assert_eq!(tier(&s), json!("bogus"));
+    // So is a raw update that changes only the tier text, to every real tier, `unknown` too:
+    // only the empty text of a record from before tiers compares as `unknown`.
+    for to in crate::trust::TrustTier::ALL {
+        let to = to.as_str();
+        let f = refused(
+            rewrite(&s, &crate::facts::fact_key(1), |row| {
+                row["trust_tier"] = json!(to)
+            })
+            .unwrap_err(),
+        );
+        assert_eq!(f["table"], json!("facts"), "to {to}");
+        assert_eq!(tier(&s), json!("bogus"), "to {to}");
+    }
+}
+
+#[test]
 fn a_fence_passed_in_a_rolled_back_savepoint_is_dropped_and_a_released_one_holds() {
     let s = managed(store());
     let tx = s.begin_transaction(false).unwrap();

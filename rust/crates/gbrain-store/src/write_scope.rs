@@ -451,6 +451,19 @@ impl<'a> ScopeGuardWriter<'a> {
             Row::Fact => {
                 type Fact = crate::facts::FactRecord;
                 let (old_record, new_record) = decoded::<Fact>(&old_row, &new_row);
+                // A record from before `trust_tier` stores "", which `stamp_fact` writes back as
+                // "unknown": the tier it reads as (`FactRecord::tier`) and the Postgres column
+                // default. Any other text compares as stored, so text that names no tier never
+                // equals a tier.
+                let named = |row: Option<Value>| {
+                    row.map(|mut row| {
+                        if row.get("trust_tier").and_then(Value::as_str) == Some("") {
+                            row["trust_tier"] = crate::trust::TrustTier::Unknown.as_str().into();
+                        }
+                        row
+                    })
+                };
+                let (old_record, new_record) = (named(old_record), named(new_record));
                 if op == "UPDATE"
                     && stripped(&old_record, &FACT_PROJECTION)
                         == stripped(&new_record, &FACT_PROJECTION)
@@ -727,3 +740,6 @@ pub(crate) mod grant {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod legacy_tier_tests;
