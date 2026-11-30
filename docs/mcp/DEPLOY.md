@@ -71,7 +71,7 @@ other tool's schema. A bare `gbrain serve` lists everything. For a client that c
 catalog, `--surface verbs` exposes exactly the seven-verb memory protocol
 (`recall`, `remember`, `entity`, `synthesize`, `forget`, `context_pack`,
 `delta` — [MEMORY_VERBS v1](../protocol/MEMORY_VERBS_v1.md)) and `--surface
-starter` sits between (40 ops: the verbs plus the daily-driver set).
+starter` sits between (47 ops: the verbs plus the daily-driver set).
 
 On a Postgres brain, `gbrain serve --cli-socket` (off by default; or
 `gbrain config set serve.cli_socket true`) also lets this serve answer the
@@ -652,6 +652,13 @@ canonical agent contract — no transport can weaken the contract. Restart
 `gbrain serve` after setting it (the response is built once per process);
 `GBRAIN_MCP_INSTRUCTIONS` in the serve process's environment overrides the
 configured value for that process, and a blank variable falls back to it.
+Because the identity comes last, a client that caps server instructions can
+cut it off: Claude Code shows the first 4,096 characters by default (2,048
+before v2.1.296), and the contract alone can be longer than that. Where the
+identity matters, raise the client's limit with
+`CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH` (for example `8192`; Claude Code
+uses the same number for tool descriptions it loads through tool search,
+16,384 by default).
 **Say to your agent:** *"Tell connected agents which brain this is"* — your
 agent runs `gbrain config set mcp.instructions "<identity>"`.
 

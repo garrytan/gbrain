@@ -1,6 +1,6 @@
 {
   "bump": "patch",
-  "min_gstack_version": "1.98.0.0",
+  "min_gstack_version": "1.105.3.0",
   "queue_mode": "stamp-at-merge",
   "history": "merge-only",
   "merge": "direct",

@@ -1697,6 +1697,7 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   'mcp.instructions_governing_rule', // instruction 7: in_effect (default: the record in effect on the date asked about governs) | newest (the earlier recency sentence); src/mcp/instructions.ts
   // Skill-nag suppression (#2180): brain-resident pack install nag off-switch.
   'skillpack.nag_disabled',
+  'skills.save_dir', // gskills G5: file plane, engine-free (core/setup/skill-resolver-config.ts runSkillSaveDirConfigKey); where agent-saved skills go when no tier above it answers
   // Self-upgrade (v0.42; file plane, read on the hot path)
   'self_upgrade.mode',
   'self_upgrade.channel',
