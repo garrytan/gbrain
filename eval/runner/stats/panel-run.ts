@@ -108,7 +108,7 @@ export function cachedVoter(outDir: string, upstream: string | null, labels: rea
       line = { ...line, error: `http ${res.status}: ${body.slice(0, 200)}` };
       if (res.status !== 429 && res.status < 500) break;
     }
-    appendFileSync(votesPath, JSON.stringify(line) + '\n');
+    appendFileSync(votesPath, JSON.stringify(line) + '\n', { mode: 0o600 });
     if (line.text !== null) { if (!line.error) done.set(key, line); return line.text; }
     throw new Error(line.error!);
   };

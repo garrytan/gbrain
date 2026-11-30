@@ -79,7 +79,7 @@ describe('the draw', () => {
   });
 
   test('stripSlugs replaces bracketed citations and seen slugs, and keeps other brackets and plain words', () => {
-    expect(stripSlugs('Yes [people/jane-doe], per people/jane-doe and [x] [readme]', ['people/jane-doe', 'readme'])).toBe('Yes [page], per [page] and [x] [page]');
+    expect(stripSlugs('Yes [people/jane-doe], per people/jane-doe and [x] [readme], see readme, not readmes', ['people/jane-doe', 'readme'])).toBe('Yes [page], per [page] and [x] [page], see [page], not readmes');
     expect(stripSlugs('See [companies/acme] and readme', [])).toBe('See [page] and readme');
   });
 });
@@ -114,7 +114,7 @@ describe('labelling', () => {
       for (const item of drawn.items) for (const part of [item.question, item.answer]) expect(text).not.toContain(part);
       expect(text).not.toMatch(/"id"/);
       expect(statSync(out).mode & 0o777).toBe(0o700);
-      for (const f of readdirSync(out).filter(f => f.includes('.local.'))) expect(statSync(join(out, f)).mode & 0o777).toBe(0o600);
+      for (const f of readdirSync(out).filter(f => f.includes('.local.') || f.startsWith('votes'))) expect(statSync(join(out, f)).mode & 0o777).toBe(0o600);
     } finally { up.stop(); }
   });
 

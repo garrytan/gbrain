@@ -12,7 +12,7 @@
  * sees the question, the gold answer and the answer with every page slug and bracketed citation replaced, and no page
  * text. The labelling runs through stats/panel-run.ts (paid window, ledger, lock, vote log).
  *
- * Everything item-level stays in --out, which only its owner can read: items.local.jsonl, the vote log and
+ * Everything item-level stays in --out, which only its owner can read: items.local.json, the vote log and
  * panel-check.local.json (pilot.local.json for a pilot). What may leave the machine is summary.json (pilot-summary.json
  * for a pilot), which it also prints: the check's counts, kappa and interval, counts per class and per answering model,
  * failed votes and the voters' token usage. A keyless run adds `.keyless` before each file's extension.
@@ -48,11 +48,11 @@ export const TASK: PanelTask = {
   labels: ['correct', 'not_correct'],
 };
 
-/** The answer with every bracketed citation that names a page, and every page slug the episode saw, replaced. */
+/** The answer with every bracketed citation that names a page, and every page slug the episode saw or cited, replaced. */
 export function stripSlugs(answer: string, slugs: readonly string[]): string {
   const named = [...new Set(slugs.filter(Boolean))].sort((a, b) => b.length - a.length);
   let out = answer.replace(/\[[^\]\n]*\]/g, m => (m.includes('/') || named.some(s => m.includes(s)) ? '[page]' : m));
-  for (const slug of named.filter(s => s.includes('/'))) out = out.split(slug).join('[page]');
+  for (const slug of named) out = out.replace(new RegExp(`(?<![\\w/-])${slug.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w/-])`, 'g'), '[page]');
   return out;
 }
 

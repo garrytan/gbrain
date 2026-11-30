@@ -52,9 +52,9 @@ out and the voters are:
 No OpenAI model votes, because an OpenAI model graded the published rows, and particle-1 has no role. Temperature is
 each provider's default. Each voter sees only the panel prompt: the task instructions (sha256 prefix
 `d7e68631126fb8ea`), the question in the episode's form, a reference answer made of the gold answer, its required
-facts and any acceptable variants, and the answer with every bracketed citation that names a page and every page slug
-the episode saw replaced by `[page]`. It never sees page text, a slug, the judge's verdict, the answering model, the arm
-or the other voters. Labels are `correct`, `not_correct` and `cant_tell`. Each voter takes the items in its own order
+facts and any acceptable variants, and the answer with every bracketed citation that names a page (any bracket holding
+a `/` or a slug) and every page slug the episode saw or cited, as a whole word, replaced by `[page]`. It never sees page
+text, a slug the episode saw or cited, the judge's verdict, the answering model, the arm or the other voters. Labels are `correct`, `not_correct` and `cant_tell`. Each voter takes the items in its own order
 from seed 4259. A failed call is retried up to three times on HTTP 429 or 5xx only.
 
 claude-opus-5-5 answered half the items and also votes. It isn't the judge under check, and R131 leaves out only the
