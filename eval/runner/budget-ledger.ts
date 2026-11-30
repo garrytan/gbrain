@@ -78,6 +78,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { Database } from 'bun:sqlite';
 import { canonicalLookup } from 'gbrain/core/model-pricing';
 import { lookupEmbeddingPrice } from '../../node_modules/gbrain/src/core/embedding-pricing.ts';
+import { suspendedCallProblem } from './suspended-models.ts';
 
 export const DEFAULT_PROGRAM_CAP_USD = 500;
 export const DEFAULT_LEDGER_PATH = resolve(import.meta.dir, '../../.budget/ledger.sqlite');
@@ -1091,7 +1092,7 @@ const PAID_HOSTS: Record<string, 'openai' | 'anthropic' | 'voyage' | 'openrouter
 };
 
 /** A request host's provider; a host named like an Object.prototype member is not one. */
-const paidProvider = (hostname: string) => Object.hasOwn(PAID_HOSTS, hostname) ? PAID_HOSTS[hostname] : undefined;
+export const paidProvider = (hostname: string) => Object.hasOwn(PAID_HOSTS, hostname) ? PAID_HOSTS[hostname] : undefined;
 
 /** The metering proxies, local fakes and shims listen here; they bill nothing themselves. IPv4-mapped 127/8 reaches URL as [::ffff:7fXX:XXXX]. */
 const isLoopback = (hostname: string) => hostname === 'localhost' || hostname === '[::1]' || hostname === '0.0.0.0'
@@ -1663,6 +1664,9 @@ export function installPaidRequestGuard(run: BudgetRun, options: { fetchImpl?: t
     const body = await requestBody(input, init);
     let price: RequestPrice | null;
     let id: string;
+    const priced = (() => { try { return priceRequest(url, body, pricing); } catch { return null; } })();
+    const suspended = priced?.kind === 'chat' ? suspendedCallProblem(priced.model) : null;
+    if (suspended) throw new BudgetExceededError(`paid request to ${url} refused: ${suspended}`);
     try {
       price = priceRequest(url, body, pricing);
       if (!price) {

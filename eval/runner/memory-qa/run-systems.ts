@@ -110,6 +110,8 @@ import { loadConnectorModules, readerBytes } from '../systems/gbrain-query/conne
 import { HttpMemorySystem } from '../systems/http.ts';
 import { blocksToItems, packContext, packRecipe, renderItem, datedItems, pseudoSessions, RENDERER_VERSION, sessionDay, strictSources, TOKENIZER, validateSources, type ContextMode } from '../systems/render-v2.ts';
 import { renderHistory } from './qa.ts';
+import { runnerQaCacheRoot } from './qa-cache.ts';
+import { noQaDefault } from '../suspended-models.ts';
 import { Sanitizer, SanitizerLeakError } from '../systems/sanitize.ts';
 import { policyKnobs, SystemError, type CapabilityRecord, type Item, type MemorySystem, type RetrievalPolicy, type RetrieveResult, type SessionInput } from '../systems/types.ts';
 
@@ -277,8 +279,8 @@ export function parseRunArgs(argv: string[]): RunArgs {
     shard: { index: si, count: sn }, output: resolve(output), argv,
     qa: {
       mode: (one('--qa') ?? (arms?.readers.length ? 'reader' : 'none')) as 'none' | 'reader' | 'think',
-      reader: one('--reader') ?? DEFAULT_READER[benchmark] ?? 'openai:gpt-4o-2024-08-06',
-      judge: one('--judge') ?? DEFAULT_JUDGE[benchmark] ?? 'openai:gpt-4o-2024-08-06',
+      reader: one('--reader') ?? DEFAULT_READER[benchmark] ?? ((one('--qa') ?? 'none') === 'none' || arms?.readers.length ? '' : noQaDefault(benchmark, '--reader')),
+      judge: one('--judge') ?? DEFAULT_JUDGE[benchmark] ?? ((one('--qa') ?? (arms?.readers.length ? 'reader' : 'none')) === 'none' ? '' : noQaDefault(benchmark, '--judge')),
       runs: Number(one('--qa-runs') ?? 1), sessions: Number(one('--qa-sessions') ?? 5),
       budgetTokens: (one('--budget-tokens') ?? one('--qa-budget-tokens')) ? Number(one('--budget-tokens') ?? one('--qa-budget-tokens')) : null,
       thinkModel: one('--think-model') ?? DEFAULT_THINK_MODEL,
@@ -588,7 +590,7 @@ export async function runArm(a: RunArgs): Promise<{ receipt: Record<string, unkn
     : null;
   const factStats = { conversations: 0, pages_processed: 0, pages_failed: 0, facts: 0, unresolved: 0, errors: 0 };
   const think = a.qa.mode === 'think' ? (await importGbrain<{ runThink: (e: unknown, o: Record<string, unknown>) => Promise<{ answer: string; synthesis_status?: string; temporal?: { reference_date: string } }> }>(gut, 'src/core/think/index.ts')).runThink : null;
-  const chat = a.qa.mode === 'none' ? null : new ChatClient(sealed?.qaCache ?? process.env.GBRAIN_EVALS_QA_CACHE ?? join(homedir(), '.cache', 'gbrain-evals', 'qa-cache'));
+  const chat = a.qa.mode === 'none' ? null : new ChatClient(sealed?.qaCache ?? runnerQaCacheRoot());
   const lastDate = (sessions: Session[]) => sessions.map(x => x.date ?? '').sort().pop() || undefined;
 
   const rerankPinned = (a.config['search.reranker.enabled'] ?? a.pins['search.reranker.enabled']) === 'true';

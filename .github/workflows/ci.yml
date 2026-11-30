@@ -311,6 +311,7 @@ jobs:
 
       # The file-agent baseline's grep runs ripgrep (eval/runner/systems/file-agent.ts).
       - name: Install ripgrep
+        timeout-minutes: 3
         run: sudo apt-get update -q && sudo apt-get install -y ripgrep
 
       # test/eval/ plus the unit tests colocated under eval/. Each job runs
@@ -390,7 +391,7 @@ jobs:
   # path-filtered, so every pull request, docs-only ones included, reports it.
   merge-gate:
     if: always()
-    needs: [git-cache, checks, tests, harness, tested-tree, prereg-order, scoreboard, receipt-secrets]
+    needs: [git-cache, checks, tests, harness, tested-tree, prereg-order, scoreboard, receipt-secrets, brainbench, person-isolation-postgres]
     runs-on: ubicloud-standard-2-ubuntu-2604
     timeout-minutes: 5
     steps:

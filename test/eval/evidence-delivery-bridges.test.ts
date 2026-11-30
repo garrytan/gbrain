@@ -19,6 +19,9 @@ import { openLabels, toLmeRows } from '../../eval/runner/sealed-confirmation.ts'
 import { READER_MODEL as SEALED_READER_MODEL } from '../../eval/runner/sealed-confirmation.ts';
 import { RENDERER, fixture } from '../support/evidence-delivery-fixture.ts';
 import { sha256 } from '../../eval/runner/evidence-delivery/data.ts';
+import { allowSuspendedExceptions } from '../support/suspended-exception.ts';
+
+allowSuspendedExceptions('sealed confirmation reader and judge', 'evidence-delivery E1 readers');
 
 const { manifest } = loadDecisionManifest();
 const SONNET = 'anthropic:claude-sonnet-4-6';

@@ -100,6 +100,13 @@ describe('merge gate', () => {
     const gateNeeds = needs('merge-gate');
     for (const check of policy.changelog_fragments.required_checks as string[]) expect(gateNeeds).toContain(check.replace(/ \(\d+\)$/, ''));
     for (const job of needs('tested-tree')) expect(gateNeeds).toContain(job);
+    expect(gateNeeds).toEqual(expect.arrayContaining(['brainbench', 'person-isolation-postgres']));
+  });
+
+  test('every apt step has its own timeout, so a stalled mirror fails the step instead of the job', () => {
+    const apt = [...workflow.matchAll(/\n( +)- name: [^\n]*\n((?:\1  [^\n]*\n)*)/g)].map(m => m[2]!).filter(s => /apt-get/.test(s));
+    expect(apt.length).toBeGreaterThan(0);
+    for (const step of apt) expect(step).toMatch(/timeout-minutes: \d+/);
   });
 
   test('no job is path-filtered, so every pull request reports the gate', () => {

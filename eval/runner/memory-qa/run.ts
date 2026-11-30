@@ -113,6 +113,8 @@ import { ndcgAtK, recallAllAtK, recallAnyAtK, uniqueInOrder, percentile } from '
 import { loadCorpus, occurrenceId, renderSessionPage, sha256, type Corpus, type MemoryQuestion, type Session } from './corpus.ts';
 import { DEFAULT_JUDGE, DEFAULT_READER, factsReaderPrompt, latestDate, packSessions, readerPrompt, repeatsTrap, unresolvedRelativeTime, type SavedFact } from './qa.ts';
 import { anthropicMaxTokens, ChatClient, chatWithReceipts, checkEffort, hasChatRoute, isCompatModel, judgeResponse, sendsTemperature, tailVerdicts, VERDICT_RULE, type ChatLike, type VerdictPath } from './qa-v2.ts';
+import { runnerQaCacheRoot } from './qa-cache.ts';
+import { noQaDefault } from '../suspended-models.ts';
 import { COMPAT_PROVIDERS, compatRequest, modelsNotRun } from '../providers/openai-compatible.ts';
 import { normalizeUsage, receipt, sumUsage, thinkFinish, USAGE_RECEIPT_SCHEMA, type UsageReceipt } from '../usage-receipt.ts';
 import { devConversations, loadSplit } from '../decisions/splits.ts';
@@ -322,8 +324,8 @@ export function parseRunArgs(argv: string[]): RunArgs {
     shard: { index: si, count: sn }, output: resolve(output), argv,
     qa: {
       mode: (one('--qa') ?? 'none') as 'none' | 'reader' | 'think',
-      reader: one('--reader') ?? DEFAULT_READER[benchmark] ?? 'openai:gpt-4o-2024-08-06',
-      judge: one('--judge') ?? DEFAULT_JUDGE[benchmark] ?? 'openai:gpt-4o-2024-08-06',
+      reader: one('--reader') ?? DEFAULT_READER[benchmark] ?? ((one('--qa') ?? 'none') === 'none' ? '' : noQaDefault(benchmark, '--reader')),
+      judge: one('--judge') ?? DEFAULT_JUDGE[benchmark] ?? ((one('--qa') ?? 'none') === 'none' ? '' : noQaDefault(benchmark, '--judge')),
       runs: Number(one('--qa-runs') ?? 1), sessions: Number(one('--qa-sessions') ?? 5),
       budgetTokens: one('--qa-budget-tokens') ? Number(one('--qa-budget-tokens')) : null,
       thinkModel: one('--think-model') ?? systems.DEFAULT_THINK_MODEL,
@@ -609,7 +611,7 @@ export async function runArm(a: RunArgs): Promise<{ receipt: Record<string, unkn
   const factStats = { conversations: 0, pages_processed: 0, pages_failed: 0, facts: 0, unresolved: 0, errors: 0 };
   const think = a.qa.mode === 'think' ? (await importGbrain<{ runThink: ThinkFn }>(gut, 'src/core/think/index.ts')).runThink : null;
   const countTokens = a.qa.mode === 'reader' ? await cl100kCounter(gut) : null;
-  const chat = a.qa.mode === 'none' ? null : new ChatClient(process.env.GBRAIN_EVALS_QA_CACHE ?? join(homedir(), '.cache', 'gbrain-evals', 'qa-cache'));
+  const chat = a.qa.mode === 'none' ? null : new ChatClient(runnerQaCacheRoot());
   const openEngine = async () => {
     const e = new PGLiteEngine();
     await e.connect({});

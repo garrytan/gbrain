@@ -10,6 +10,9 @@ import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writ
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { gzipSync } from 'node:zlib';
+import { allowSuspendedExceptions } from '../support/suspended-exception.ts';
+
+allowSuspendedExceptions('memory-qa lme-s reader and judge');
 const STATE_DIRS = { W10_STATE_DIR: join(tmpdir(), `w10-particle-test-${process.pid}`), W10_PARTICLE_STATE_DIR: join(tmpdir(), `w10-particle-state-${process.pid}`) };
 Object.assign(process.env, STATE_DIRS);
 const { ARMS, r1 } = await import('../../eval/runner/batch/w10.ts');

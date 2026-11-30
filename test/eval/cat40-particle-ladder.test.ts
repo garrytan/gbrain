@@ -31,7 +31,7 @@ async function ladder(name: string, replies: Array<{ status: number; body: unkno
   if (!existsSync(ledger)) expect(Bun.spawnSync(['bun', 'eval/runner/budget-ledger.ts', 'init', '--budget-ledger', ledger, '--program-cap-usd', '1', '--reason', 'keyless test'], { cwd: ROOT }).exitCode).toBe(0);
   try {
     const proc = Bun.spawn(['bun', 'eval/runner/cat40-model-ladder.ts', '--models', 'particle-1', '--arms', 'oracle', '--tasks', 'A01', ...extra,
-      '--budget-usd', '1', '--budget-ledger', ledger, '--out', out], {
+      '--paid-window', 'keyless-fake', '--budget-usd', '1', '--budget-ledger', ledger, '--out', out], {
       cwd: ROOT, stdout: 'pipe', stderr: 'pipe',
       env: { ...process.env, PARTICLE_API_KEY: 'test-key', PARTICLE_BASE_URL: `http://127.0.0.1:${server.port}/particle/v1`, BRAINBENCH_BUDGET_USD: '' },
     });

@@ -1621,6 +1621,7 @@ export const RUNNER_HELPERS: Readonly<Record<string, RunnerHelper>> = {
   'cs1-load.ts': { role: 'loads cost-and-speed unit outputs (usage logs, probes, idle records, hosting samples) into the monthly table\'s inputs' },
   'stub-upstream.ts': { role: 'deterministic stand-in for paid model providers in keyless tests' },
   'structure-aware-chunks.ts': { role: 'heading-path prefix and heading-led chunk experiment on messy-company dev and Qasper dev (docs/benchmarks/2026-10-28-structure-aware-chunks-preregistration.md); live embeddings, not dispatched' },
+  'suspended-models.ts': { role: 'call-time refusal of suspended models (gpt-4o, gpt-4o-mini, gpt-5.4-mini) in the chat client and the budget ledger, with the frozen-protocol exceptions an operator names' },
   'synthetic-corpus-loader.ts': { role: 'synthetic-v1 corpus loader' },
   'tool-bridge.ts': { role: 'agent tool bridge' },
   'types.ts': { role: 'shared types' },

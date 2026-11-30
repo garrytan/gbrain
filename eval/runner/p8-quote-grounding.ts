@@ -56,11 +56,11 @@
  */
 import Anthropic from '@anthropic-ai/sdk';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { renderCorpus } from './chronicle-lift.ts';
 import { importGbrain, resolveGbrainUnderTest } from './gbrain-under-test.ts';
 import { ChatClient, TRUNCATED_FINISHES, UnansweredJudgment } from './memory-qa/qa-v2.ts';
+import { runnerQaCacheRoot } from './memory-qa/qa-cache.ts';
 import {
   appendAccessLog, assertOutsideRepository, openCustodyFile, sha256Hex, validateQuestionsFile,
   type HaystackSession, type QuestionsFile,
@@ -257,7 +257,7 @@ async function makeQuestionsCli(argv: readonly string[]) {
 }
 
 function cacheDir(custodian: boolean): string {
-  const dir = process.env.GBRAIN_EVALS_QA_CACHE ?? join(homedir(), '.cache', 'gbrain-evals', 'qa-cache');
+  const dir = runnerQaCacheRoot();
   if (custodian) assertOutsideRepository(dir, 'GBRAIN_EVALS_QA_CACHE');
   return dir;
 }

@@ -38,6 +38,7 @@ import { EmbeddingCache, makeCachingTransport } from './longmemeval-cache.ts';
 import { recallAllAtK, uniqueInOrder } from './metrics.ts';
 import { loadCorpus, occurrenceId, renderSessionPage, type MemoryQuestion } from './memory-qa/corpus.ts';
 import { ChatClient, DEFAULT_JUDGE, judgePromptsFor, judgeVerdict, repeatsTrap, UnansweredJudgment } from './memory-qa/qa-v2.ts';
+import { runnerQaCacheRoot } from './memory-qa/qa-cache.ts';
 import { DEFAULT_THINK_MODEL } from './memory-qa/run-systems.ts';
 import { devConversations, loadSplit } from './decisions/splits.ts';
 import { appendAccessLog } from './sealed-confirmation-lib.ts';
@@ -105,7 +106,7 @@ const { operations } = await importGbrain<any>(gut, 'src/core/operations.ts');
 const { drainFeedbackQueue, _resetFeedbackRecordingForTests } = await importGbrain<any>(gut, 'src/core/feedback/record.ts');
 const { _resetFeedbackSettingsCacheForTests } = await importGbrain<any>(gut, 'src/core/feedback/settings.ts');
 const thinkOp = (operations as Array<{ name: string; handler: (ctx: unknown, p: unknown) => Promise<any> }>).find(o => o.name === 'think')!;
-const chat = new ChatClient(process.env.GBRAIN_EVALS_QA_CACHE ?? join(homedir(), '.cache', 'gbrain-evals', 'qa-cache'));
+const chat = new ChatClient(runnerQaCacheRoot());
 
 const PINS: Record<string, string> = { 'search.mode': 'balanced', 'search.reranker.enabled': 'false', 'search.autocut': 'false', 'feedback.rating_prompt': 'false' };
 
