@@ -32,5 +32,5 @@ export const SHADOW_RULE_TAGS: Readonly<Record<string, string>> = {
   seed_reconcile: 'base',
 
   // Privacy compares: owner-only, withdrawal and folder-rule checks.
-  privacy: 'base',
+  privacy: 'owner-only-complete',
 };
