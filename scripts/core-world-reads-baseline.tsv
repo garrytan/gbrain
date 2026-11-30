@@ -622,6 +622,7 @@ src/core/notifier/resident.ts	process_env	5	W6: settings plane out of the core
 src/core/npm-squat-check.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/oauth-provider.ts	als_store	1	W2: engine scope (decision E) replaces ad hoc async context
 src/core/onboard/checks.ts	load_config	1	W6: settings plane out of the core
+src/core/onboard/history-import.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/onboard/init-nudge.ts	process_env	2	W6: settings plane out of the core
 src/core/onboard/mcp-onboarding.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/onboard/setup-history.ts	fs_import	1	W7: filesystem boundary moves to the local app (stats the session files setup's history import previews)
@@ -640,6 +641,8 @@ src/core/page-state/transactions.ts	als_store	1	the nested-transaction gate find
 src/core/page-state/transactions.ts	fs_import	1	the transaction handle's file() reads its SQL file itself so the nested-transaction gate can hold the send; the caller names the file, not world state
 src/core/people/access.ts	process_env	1	W6: the enforced-member refusal reads GBRAIN_ENFORCED_MEMBER (as cli/enforced-member.ts does); it moves out with the settings plane
 src/core/repair/slug-spelling.ts	fs_import	1	W7: filesystem boundary moves to the local app
+src/core/skills/check.ts	fs_import	1	W7: filesystem boundary moves to the local app (skill folders and drafts are files)
+src/core/skills/drafts.ts	fs_import	1	W7: filesystem boundary moves to the local app (skill folders and drafts are files)
 src/core/utils.ts	als_store	1	the one stored spelling a write on an existing page may keep (withStoredSlug): a scope per call, not a global; goes when persistence requests carry the key explicitly
 src/core/output/post-write.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/oversized-backfill.ts	load_config	2	W6: settings plane out of the core
@@ -881,6 +884,7 @@ src/core/pglite-repair-consent.ts	load_config	1	W6: settings plane out of the co
 src/core/pglite-repair.ts	fs_import	2	W7: filesystem boundary moves to the local app
 src/core/pglite-repair.ts	process_env	2	W6: settings plane out of the core
 src/core/pglite-resetwal.ts	fs_import	2	W7: filesystem boundary moves to the local app
+src/core/pglite-statements.ts	als_store	1	W2: engine scope (decision E) replaces ad hoc async context (reserved connections: tracks which reservations the current call chain holds, so a nested reservation on the same cache runs inside the held lock and a reservation in the wrong engine order fails at once instead of waiting forever)
 src/core/pid1-reaper.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/pid1-reaper.ts	process_env	1	W6: settings plane out of the core
 src/core/planner-stats.ts	module_collection	1	W6: per-engine state, or mark as a constant table
@@ -1323,3 +1327,4 @@ src/core/setup/brain-first-upgrade-notice.ts	fs_import	1	W7: filesystem boundary
 src/core/telemetry/client.ts	fs_import	1	opt-in telemetry is per machine, not per brain: its consent, queue and counts live under GBRAIN_HOME/telemetry and work with no brain or engine open (docs/guides/telemetry.md); stays
 src/core/telemetry/client.ts	process_env	4	opt-in telemetry reads the person's machine settings, GBRAIN_TELEMETRY (force off) and GBRAIN_TELEMETRY_SOURCE, plus the runtime's NODE_ENV and CI to label test and CI traffic; no brain or engine is open; stays
 src/core/telemetry/endpoint.ts	process_env	2	opt-in telemetry's address override, GBRAIN_TELEMETRY_URL and GBRAIN_TELEMETRY_KEY, used by tests and the deploy check; no brain or engine is open; stays
+src/core/setup/hook-launcher.ts	process_env	1	#10775 Windows setup: CLAUDE_CODE_GIT_BASH_PATH and ProgramFiles locate the Git Bash that starts the launcher on Windows, where a #!/bin/sh script cannot be a process; stays

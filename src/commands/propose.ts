@@ -96,9 +96,9 @@ export async function runPropose(engine: BrainEngine, args: string[]): Promise<v
       exitCliError(t.code === 'invalid_params' ? usageError(t.message, t.suggestion) : opError(t.code, t.message, t.suggestion), 'propose', { json });
       return;
     }
-    const r = await answerProposal(engine, { signal: t.signal, decision: sub === 'accept' ? 'accepted' : 'declined', by: 'cli', rank: t.rank, days: t.days, estimate: t.estimate }).catch(e => {
+    const r = await answerProposal(engine, { signal: t.signal, decision: sub === 'accept' ? 'accepted' : 'declined', by: 'cli', rank: t.rank, days: t.days, estimate: t.estimate, items: t.items }).catch(e => {
       if (!(e instanceof ProposeOfferChanged)) throw e;
-      return exitCliError(opError('propose_list_changed', `${t.signal} changed since it was listed (${e.listed} then, ${e.current} now), so the estimate you read no longer fits its pages. Nothing was recorded.`, `Run gbrain propose --days ${t.days} and choose again.`), 'propose', { json });
+      return exitCliError(opError('propose_list_changed', e.message, e.why === 'off' ? `Choose another job, or take ${t.signal} out of propose.signals.off and run gbrain propose --days ${t.days} again.` : `Run gbrain propose --days ${t.days} and choose again.`), 'propose', { json });
     });
     if (!r.verified) exitCliError(opError('propose_answer_unverified', `${t.signal}: the answer did not show up in the stored state, so it is not confirmed (effects unknown).`, 'Run gbrain propose --json to read what is stored, then answer again.'), 'propose', { json });
     if (json) { console.log(JSON.stringify(r, null, 2)); return; }
@@ -123,9 +123,9 @@ export async function runPropose(engine: BrainEngine, args: string[]): Promise<v
   const settings = await readEstimateSettings(engine, PROPOSE_SIGNALS, { hourlyUsd: rate, noUsd });
   const r = await proposeJobs(engine, { days: clampDays(days), settings, examples: args.includes('--examples') });
   if (r.days === PROPOSE_DEFAULT_DAYS) await refreshProposalCache(engine, { jobs: r.jobs }).catch(() => null); // silent-read-ok: the session-start cache is optional
-  const listId = json ? null : await recordProposeList(engine, r);
+  const listId = await recordProposeList(engine, r);
   for (const ig of r.settings_ignored) console.error(`[gbrain notice propose_config_ignored] ${ig.key} holds ${JSON.stringify(ig.value)}, which is out of range, so the default stood. Fix: gbrain config set ${ig.key} <value> (or unset it).`);
-  if (json) { console.log(JSON.stringify(r, null, 2)); return; }
+  if (json) { console.log(JSON.stringify({ ...r, list_id: listId }, null, 2)); return; }
   if (!r.jobs.length) { console.log(`No jobs to propose from the last ${r.days} days of this brain. Connect more (gbrain google setup, gbrain transcripts archive) and run it again.`); return; }
   console.log(renderProposeResult(r, listId).join('\n'));
 }

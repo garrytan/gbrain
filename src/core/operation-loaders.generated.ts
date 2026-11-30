@@ -30,6 +30,7 @@ const load_image = () => import('./ops/image.ts') as Promise<Record<string, unkn
 const load_ingest_log = () => import('./ops/ingest-log.ts') as Promise<Record<string, unknown>>;
 const load_insights = () => import('./ops/insights.ts') as Promise<Record<string, unknown>>;
 const load_jobs = () => import('./ops/jobs.ts') as Promise<Record<string, unknown>>;
+const load_known_names = () => import('./ops/known-names.ts') as Promise<Record<string, unknown>>;
 const load_learned = () => import('./ops/learned.ts') as Promise<Record<string, unknown>>;
 const load_ledger = () => import('./ops/ledger.ts') as Promise<Record<string, unknown>>;
 const load_links = () => import('./ops/links.ts') as Promise<Record<string, unknown>>;
@@ -153,6 +154,7 @@ export const OPERATION_LOADERS: Record<string, readonly [() => Promise<Record<st
   "resolve_slugs": [load_chunks, "chunksOperations"],
   "get_chunks": [load_chunks, "chunksOperations"],
   "whois": [load_whois, "whoisOperations"],
+  "known_names": [load_known_names, "knownNamesOperations"],
   "log_ingest": [load_ingest_log, "ingestLogOperations"],
   "get_ingest_log": [load_ingest_log, "ingestLogOperations"],
   "get_usage": [load_usage, "usageOperations"],

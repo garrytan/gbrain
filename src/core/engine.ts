@@ -36,6 +36,7 @@ import type { OwnerOnlyTriggerState } from './access/owner-only-marks.ts';
 import type { GetVersionsOpts, PageVersionRows } from './page-state/version-types.ts';
 import type { PageSnapshotBatch } from './page-snapshot-batch.ts';
 import type { EntityKeyRow, EntityKeyRowsOpts } from './engine-sql/entity-keys.ts';
+import type { KnownNamesRow, KnownNamesStatementOpts } from './engine-sql/known-names.ts';
 import type { ApplyIdentityDecisionsInput, ApplyIdentityDecisionsResult, IdentityDecisionsRead, IdentityMemberRef } from './engine-sql/identity-decisions.ts';
 import type { LinkReadScope } from './link-validity.ts';
 import type { ChunkWindowRequest, ChunkWindowOpts, ChunkWindowPage } from './search/chunk-windows.ts';
@@ -1352,6 +1353,8 @@ export interface BrainEngine extends ReadStatementMembers, FactsStatementMembers
   listPages(filters?: PageFilters): Promise<Page[]>;
   /** #7191: live pages whose slug, source path or title matches a find pattern (SQL in engine-sql/page-lookup.ts). */
   findPages(query: FindPagesQuery): Promise<FoundPages>;
+  /** gskills G8 (known_names): each live person-like page in the given sources with its title, frontmatter aliases, X handles and page_aliases, under the caller's read policy; one statement (engine-sql/known-names.ts). */
+  listKnownNames(opts: KnownNamesStatementOpts): Promise<KnownNamesRow[]>;
   /** #7191: live page counts per (source, type), with distinct-slug totals per type group when `groupTypes` is set. */
   countPagesBy(query: PageCountQuery, groupTypes?: TypeGrouper): Promise<PageCounts>;
   /** `gbrain schema detect`: live page totals of one source, typed and untyped (SQL in engine-sql/schema-detect.ts). */

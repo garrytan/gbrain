@@ -397,6 +397,7 @@ test/engine-parity/journal-purge-terminal.test.ts
 test/engine-parity/journal-typed-sites.test.ts
 test/engine-parity/journal-upkeep-steps.test.ts
 test/engine-parity/keyword-visibility.test.ts
+test/engine-parity/known-names.test.ts
 test/engine-parity/label-guard-tiers.test.ts
 test/engine-parity/labelled-access-allowed.test.ts
 test/engine-parity/labelled-only-floor-stops.test.ts
@@ -1212,6 +1213,7 @@ test/physical-root-birth-tolerance-6501.test.ts
 test/physical-root-container-copy.test.ts
 test/physical-root-copied-brain-fix-7671.test.ts
 test/physical-root-moved-8625.test.ts
+test/policy-carried-notes.test.ts
 test/policy-enforcement.test.ts
 test/postgres-source-lock-contention.test.ts
 test/privacy-label-ignored.test.ts

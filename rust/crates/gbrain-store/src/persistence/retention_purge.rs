@@ -63,6 +63,16 @@ pub struct ExpiringOrigin {
     pub slug: String,
 }
 
+/// One expired tombstone (`listExpiredPages`, `listOwedExpiredPages`): its soft-delete time in whole microseconds as
+/// decimal text, the instant an approved purge binds (GST-4183 `purgeTargetOf`).
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct ExpiredPage {
+    pub id: u64,
+    pub source_id: String,
+    pub slug: String,
+    pub deleted_us: String,
+}
+
 /// The new fields of `recordPurgeFailureRecord`: `first` is the `[park]` JSON text the first failure stores.
 #[derive(Debug, Clone)]
 pub struct PurgeFailureRow {
@@ -580,16 +590,19 @@ impl Store {
     }
 
     /// `listExpiredPages(hours)`: every tombstone deleted before now minus `hours`, by id.
-    pub fn list_expired_pages(&self, hours: &str) -> Result<Vec<ExpiringOrigin>> {
+    pub fn list_expired_pages(&self, hours: &str) -> Result<Vec<ExpiredPage>> {
         let read = self.read()?;
         let cutoff = cutoff_us(self.env.now_micros(), hours)?;
-        let mut pages: Vec<ExpiringOrigin> = all_pages(&*read)?
+        let mut pages: Vec<ExpiredPage> = all_pages(&*read)?
             .into_iter()
-            .filter(|p| p.deleted_at_us.is_some_and(|at| at < cutoff))
-            .map(|p| ExpiringOrigin {
-                id: p.id,
-                source_id: p.source_id,
-                slug: p.slug,
+            .filter_map(|p| match p.deleted_at_us {
+                Some(at) if at < cutoff => Some(ExpiredPage {
+                    id: p.id,
+                    source_id: p.source_id,
+                    slug: p.slug,
+                    deleted_us: at.to_string(),
+                }),
+                _ => None,
             })
             .collect();
         pages.sort_by_key(|p| p.id);
@@ -607,7 +620,7 @@ impl Store {
 
     /// `listOwedExpiredPages(ids, hours)`: the tombstones among `ids` deleted before now minus `hours` that no
     /// identity-downgrade, atom-retirement, derived-retirement or origin-park hold keeps, by `deleted_at`, then id.
-    pub fn list_owed_expired_pages(&self, ids: &[i64], hours: &str) -> Result<Vec<ExpiringOrigin>> {
+    pub fn list_owed_expired_pages(&self, ids: &[i64], hours: &str) -> Result<Vec<ExpiredPage>> {
         let read = self.read()?;
         let read: &dyn KvRead = &*read;
         let now = self.env.now_micros();
@@ -630,7 +643,8 @@ impl Store {
         kept.sort_by(|a, b| a.deleted_at_us.cmp(&b.deleted_at_us).then(a.id.cmp(&b.id)));
         Ok(kept
             .into_iter()
-            .map(|p| ExpiringOrigin {
+            .map(|p| ExpiredPage {
+                deleted_us: p.deleted_at_us.unwrap_or_default().to_string(),
                 id: p.id,
                 source_id: p.source_id,
                 slug: p.slug,

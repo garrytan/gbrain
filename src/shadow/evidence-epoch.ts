@@ -217,9 +217,11 @@ export function epochWatch(dir: string, now: () => number = Date.now, ttlMs = 1_
  * the new epoch keeps no `comparable` an older epoch counted under the old rules. 37: each sample names the adapter version that sent it, so a sample counted
  * under the held-write rules moves to a new epoch again. 40: write sampling is off on Postgres (write-capture.ts POSTGRES_SAMPLING_OFF), so no Postgres write
  * an adapter-37 build compared counts in this build's epoch, and an adapter-37 producer's samples are uncomparable (producer_version). 53: the same rules as 40 on top of master's adapter 47. (Values 48 to 52 are taken or held by other branches.)
+ * 54: master's adapter 53 plus the listKnownNames member in members.ts (known_names, gskills G8).
  * 56: the value the merged line carries, above the 53 of the write-sampling rules. 57: getPage and listPages pass
  * readPolicyOpts' unread keys, and the shadow-compared page reads refuse what the seed leaves behind only on a seeded
- * store (rust-engine/seeded-store.ts), so samples an adapter-56 child judged by the old refusals start a new epoch.
+ * store (rust-engine/seeded-store.ts), so samples an adapter-56 child judged by the old refusals start a new epoch. 57 also
+ * carries master's 54 member (listKnownNames, in members/pages.ts).
  */
 export const SHADOW_ADAPTER_VERSION = 57;
 

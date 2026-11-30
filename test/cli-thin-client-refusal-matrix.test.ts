@@ -58,6 +58,7 @@ const ROUTING_ROWS: string[][] = [
   ['eval', 'whoknows'],
   ['doctor'],
   ['waiting'],
+  ['onboard', '--propose'],
   ['think', 'q'],
   ['recall', 'q'],
   ['query', 'q'],

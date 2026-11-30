@@ -27,7 +27,7 @@ import { hostFix } from './ops/op-fix.ts';
 import { isEngineCapabilityRefusal } from './engine-capability-refusal.ts';
 import { resolveExcludePrivatePages } from './search/private-visibility.ts';
 
-const UNSCOPED_READ_OPS: ReadonlySet<string> = new Set(['search', 'query', 'recall', 'list_pages']);
+const UNSCOPED_READ_OPS: ReadonlySet<string> = new Set(['search', 'query', 'recall', 'list_pages', 'known_names']);
 
 function namesSources(params: Record<string, unknown>): boolean {
   const ids = params.source_ids;

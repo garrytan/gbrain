@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 343316,
-    "stdoutSha256": "c758b19c1c586ab97a6ae4e107e472af3cb6c8a20f248c4e877b63629fb20a12",
+    "stdoutBytes": 345583,
+    "stdoutSha256": "ba87e9a55929a7d1c728b0760dca149e4990b07b748d11f04730b21ad9b50806",
     "toolNames": [
       "remember",
       "entity",
@@ -86,6 +86,7 @@
       "resolve_slugs",
       "get_chunks",
       "whois",
+      "known_names",
       "log_ingest",
       "get_ingest_log",
       "get_usage",
@@ -3271,7 +3272,7 @@
         "scope": "write"
       },
       {
-        "description": "Brain identity + counters for thin-client banner — remote callers see counters confined to their source grant. Returns version, engine kind, page/chunk counts and capabilities (large_pages_v1: windowed get_page). Read-scope.",
+        "description": "Brain identity + counters for thin-client banner — remote callers see counters confined to their source grant. Returns version, engine kind, page/chunk counts and capabilities (large_pages_v1: windowed get_page; known_names_v1: the known_names op). Read-scope.",
         "idempotent": true,
         "local_only": false,
         "mutating": false,
@@ -4357,6 +4358,51 @@
         "scope": "read"
       },
       {
+        "description": "Every name the brain knows a person by (title, aliases, X handles) on the pages this caller may read, with a digest for caching, so a skill or document can be checked for private names on the caller's own machine before it is shared. Pass if_digest and brain_scope from the last complete read to get unchanged instead of the list. An error means the names could not be checked.",
+        "idempotent": true,
+        "local_only": false,
+        "mutating": false,
+        "name": "known_names",
+        "parameters": {
+          "brain_scope": "string?",
+          "cursor": "string?",
+          "if_digest": "string?",
+          "source_id": "string?",
+          "types": "array?"
+        },
+        "required_scopes": [],
+        "schema": {
+          "properties": {
+            "brain_scope": {
+              "description": "brain_scope of the last complete read.",
+              "type": "string"
+            },
+            "cursor": {
+              "description": "next_cursor of the previous page.",
+              "type": "string"
+            },
+            "if_digest": {
+              "description": "digest of the last complete read; with a matching brain_scope the reply is unchanged.",
+              "type": "string"
+            },
+            "source_id": {
+              "description": "One source; default every source this caller may read ('__all__').",
+              "type": "string"
+            },
+            "types": {
+              "description": "Page types; default the schema pack's person-like types, e.g. ['person','company'].",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [],
+          "type": "object"
+        },
+        "scope": "read"
+      },
+      {
         "description": "Record one ingestion event (source type, reference, pages updated, summary) in the brain's ingest log. Use after importing or enriching content. Needs write scope.",
         "idempotent": false,
         "local_only": false,
@@ -4851,7 +4897,7 @@
         "scope": "read"
       },
       {
-        "description": "Only when the user corrects a wrong fact or asks for a standing rule: saves the rule and replaces fact_id with corrected_fact (or withdraws it); over MCP it often waits for owner approval first. Anything else to save: call remember. Branch on state and next.",
+        "description": "Only when the user states a standing rule (rule, required): saves it and replaces fact_id with corrected_fact (or withdraws it); over MCP it often waits for owner approval first. Fact fix with no rule: remember with replaces. Branch on state and next.",
         "idempotent": true,
         "local_only": false,
         "mutating": true,
@@ -4937,7 +4983,7 @@
               "type": "boolean"
             },
             "rule": {
-              "description": "The rule, in the user's words.",
+              "description": "Required; the user's words.",
               "type": "string"
             },
             "scope": {
@@ -5408,6 +5454,7 @@
         "parameters": {
           "amount": "number",
           "currency": "string",
+          "dispatch": "boolean?",
           "harness": "string?",
           "merchant": "string?",
           "owner_only": "boolean?",
@@ -5427,6 +5474,10 @@
             "currency": {
               "description": "Three-letter currency code, like USD.",
               "type": "string"
+            },
+            "dispatch": {
+              "description": "You act right after this answer: the hold counts until log_action settles it, never expiring, so a lost result never leaves the budget.",
+              "type": "boolean"
             },
             "harness": {
               "description": "The agent or harness that will act.",
@@ -10653,7 +10704,7 @@
         "scope": "write"
       },
       {
-        "description": "Up to five jobs your agent could take on, found in data already in the brain with no model call and ranked by estimated minutes saved in the next 7 days: people waiting on the user, threads they owe a reply, recurring meetings with no prep page, bulk senders they never wrote to, and the same question asked in two agents. Each job has a rank, a count, the pages it rests on, a sentence, an estimate with its arithmetic (an assumption, never summed across jobs; dollars only from the owner's own rate) and the installed skill or gbrain command that does it. The owner only. Offer one job at a time; propose_decide records the user's yes or no. An empty result carries empty.fix: what to run or tell the user.",
+        "description": "Up to five jobs your agent could take on, found in data already in the brain with no model call and ranked by estimated minutes saved in the next 7 days: people waiting on the user, threads they owe a reply, recurring meetings with no prep page, bulk senders they never wrote to, and the same question asked in two agents. Each job has a rank, a count, the pages it rests on, a sentence, an estimate with its arithmetic (an assumption, never summed across jobs; dollars only from the owner's own rate) and the installed skill or gbrain command that does it. The owner only. Offer one job at a time; propose_decide records the user's yes or no, given the job's offer id so it binds to the job as offered. An empty result carries empty.fix: what to run or tell the user.",
         "idempotent": true,
         "local_only": false,
         "mutating": false,
@@ -10683,6 +10734,7 @@
         "parameters": {
           "days": "number?",
           "decision": "string",
+          "offer": "string?",
           "signal": "string"
         },
         "required_scopes": [],
@@ -10698,6 +10750,10 @@
                 "accepted",
                 "declined"
               ],
+              "type": "string"
+            },
+            "offer": {
+              "description": "The job's offer id from propose_jobs. On accept, a job that changed since (new mail, a closed loop, a passed meeting) is refused with propose_list_changed and nothing is recorded.",
               "type": "string"
             },
             "signal": {
