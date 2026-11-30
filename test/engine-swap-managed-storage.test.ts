@@ -474,6 +474,27 @@ describe(`engine swap refuses a managed brain unless this build's Rust can hold 
     }
   });
 
+  test('--resume of a checkpointed run whose write fence is up on only some tables reads the plan again: an OAuth client added on an unfenced table since the stop refuses the resume', async () => {
+    const RUN_ID = '00000000-0000-4000-8000-00000000e5a5';
+    try {
+      await fencePrimary(engine, RUN_ID, { hostId: localHostId(), config: { engine: kind, embedding_disabled: true } as GBrainConfig });
+      await engine.executeRaw('DROP TRIGGER gbrain_graduation_fence ON oauth_clients');
+      expect((await graduationFenceStatus(engine)).unfenced).toEqual(['oauth_clients']);
+      // A sign-in app registers while the run is stopped: the swap floor refuses a brain with remote callers.
+      await engine.executeRaw(`INSERT INTO oauth_clients (client_id, client_secret_hash, client_name, redirect_uris, grant_types, scope, token_endpoint_auth_method,
+        client_id_issued_at) VALUES ('app-example', 'x', 'app-example', '{}', '{client_credentials}', 'read', 'client_secret_post', 0)`);
+      const r = await resumeRecorded(engine, { run_id: RUN_ID, state: 'checkpointed', managed: false });
+      expect(r.started).toBe(false);
+      expect(r.code).not.toBe(0);
+      expect(r.doc!.code).toBe('engine_swap_refused');
+      expect(r.doc!.reason).toBe('remote_access_unserved');
+    } finally {
+      await engine.executeRaw(`DELETE FROM oauth_clients WHERE client_id = 'app-example'`).catch(() => undefined);
+      await dropGraduationFence(engine);
+      await engine.executeRaw('DELETE FROM persistence_graduation');
+    }
+  });
+
   test('--resume refused on a managed brain whose write fence is up on only some tables says those tables refuse writes, never that the brain takes writes', async () => {
     const RUN_ID = '00000000-0000-4000-8000-00000000e5a3';
     try {

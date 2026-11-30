@@ -31,7 +31,7 @@ import { fencePrimary, primaryFenced } from '../src/core/engine-swap/fence.ts';
 import { managedRunGate } from '../src/core/engine-swap/plan.ts';
 import { SYSTEM_PG_TOOLS } from '../src/core/engine-swap/pg-checkpoint.ts';
 import { planFailback, runFailback, verifyFailback } from '../src/core/engine-swap/failback.ts';
-import { readGraduationRow } from '../src/core/persistence/graduation-schema.ts';
+import { graduationFenceStatus, readGraduationRow } from '../src/core/persistence/graduation-schema.ts';
 import { fillSeedFixture } from './helpers/shadow-seed-fixture.ts';
 import { openFollowRig, type FollowRig } from './helpers/follow-rig.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
@@ -202,6 +202,52 @@ const rustSlugs = async (w: World): Promise<string[]> =>
       expect(await readGraduationRow(primary)).toBeNull();
     } finally {
       // Release the held write first, so a failed wait above cannot leave writer.end() waiting on it.
+      release();
+      await primary?.disconnect().catch(() => undefined);
+      await writer.end().catch(() => undefined);
+      await admin.end().catch(() => undefined);
+      await db.close();
+    }
+  }, 120_000);
+
+  test('a source claim that commits while the fence waits for its lock is refused inside the fence, and the fence and custody row roll back', async () => {
+    const db = await isolatedPersistencePostgres(URL_!, 'instance', 4);
+    const name = new URL(db.databaseUrl).pathname.slice(1);
+    const admin = postgres(db.databaseUrl, { max: 1, prepare: false });
+    const writer = postgres(db.databaseUrl, { max: 1, prepare: false });
+    let primary: PostgresEngine | null = null;
+    let release: () => void = () => undefined;
+    const WORKTREE = '00000000-0000-4000-8000-0000000c1a12';
+    try {
+      // A claim inserts a source binding and never updates persistence_brain, so the in-fence read of that row cannot
+      // reveal it: the claim check itself must read past the snapshot the transaction took before the fence's locks.
+      await admin.unsafe(`ALTER DATABASE ${name} SET default_transaction_isolation = 'repeatable read'`);
+      await admin.unsafe(`INSERT INTO sources (id, name) VALUES ('work-example', 'work-example') ON CONFLICT (id) DO NOTHING`);
+      await admin.unsafe(`INSERT INTO persistence_worktrees (id) VALUES ('${WORKTREE}') ON CONFLICT (id) DO NOTHING`);
+      primary = new PostgresEngine();
+      await primary.connect({ database_url: db.databaseUrl, poolSize: 4 });
+      const runId = '00000000-0000-4000-8000-0000000000ab';
+      const opts = { hostId: '00000000-0000-4000-8000-000000000002', config: { engine: 'postgres', embedding_disabled: true } as never };
+      const gate = managedRunGate(undefined, async () => false);
+      const held = writer.begin(async tx => {
+        await tx.unsafe(`INSERT INTO persistence_source_bindings (source_id, source_incarnation, worktree_id)
+          SELECT id, incarnation, '${WORKTREE}' FROM sources WHERE id = 'work-example'`);
+        await new Promise<void>(resolve => { release = resolve; });
+      });
+      await waitFor(async () => (await admin.unsafe(`SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = $1 AND query LIKE 'INSERT INTO persistence_source_bindings%' AND state = 'idle in transaction'`, [name]))[0]!.n === 1);
+      const fence = fencePrimary(primary, runId, { ...opts, gate }).then(() => null, (e: unknown) => e);
+      await waitFor(async () => (await admin.unsafe(`SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = $1 AND wait_event_type = 'Lock'`, [name]))[0]!.n >= 1);
+      release();
+      await held;
+      const error = await fence;
+      expect(error).not.toBeNull();
+      expect((error as { reason?: string }).reason).toBe('managed_storage');
+      expect((await admin.unsafe('SELECT count(*)::int AS n FROM persistence_source_bindings'))[0]!.n).toBe(1);
+      // A refusal inside the fence transaction leaves the primary writable and no custody row behind.
+      expect(await primaryFenced(primary, runId)).toBe(false);
+      expect((await graduationFenceStatus(primary)).fenced).toBe(0);
+      expect(await readGraduationRow(primary)).toBeNull();
+    } finally {
       release();
       await primary?.disconnect().catch(() => undefined);
       await writer.end().catch(() => undefined);
