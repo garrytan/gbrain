@@ -414,6 +414,7 @@ mod tests {
             ("occ_kv.rs", 4),
             ("owner_only_marks.rs", 1),
             ("redb_kv.rs", 7),
+            ("seed/follow/tests/keyed.rs", 2),
             ("seed/v0_60_766_tests.rs", 1),
             ("test_support.rs", 4),
             ("transactions.rs", 1),

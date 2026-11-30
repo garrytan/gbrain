@@ -14,6 +14,7 @@ mod batch;
 mod displace;
 mod evidence;
 mod fences;
+mod keyed;
 mod owner_only;
 mod stream;
 mod swaps;
