@@ -74,11 +74,11 @@ pub(crate) fn is_row_marked(read: &dyn KvRead, table: &str, id: u64) -> Result<b
 }
 
 /// The shadow seed (`seed/privacy.rs`): stores the mark of one row of `table` (`facts`, `takes` or `timeline_entries`, as `owner_only_marks.row_table` names them) as another engine
-/// holds it. SQL holds before it writes a mark, so this does too (a seed batch drops that hold again when the store
-/// was not held before it, `drop_seed_row_hold`). `false` when the row is already marked. The row itself need not exist:
-/// a mark outlives a hard delete, and the marks are imported before the rows.
+/// holds it. A copied mark is passive: it never writes the held record, which comes only from the primary's own flag
+/// (`Store::seed_owner_only_held`), so following a mark cannot hold a store the primary did not hold. `false` when the
+/// row is already marked. The row itself need not exist: a mark outlives a hard delete, and the marks are imported
+/// before the rows.
 pub(crate) fn seed_row_mark(tx: &mut dyn KvWrite, table: &str, id: u64) -> Result<bool> {
-    hold(tx)?;
     let key = row_mark_key(table, id);
     if tx.get(&key)?.is_some() {
         return Ok(false);
@@ -290,10 +290,9 @@ pub(crate) fn drop_seed_row_hold(tx: &mut dyn KvWrite) -> Result<()> {
     tx.delete(&keys::meta(HELD))
 }
 
-/// The shadow seed (`seed/privacy.rs`): stores the `('*', row_id)` mark as another engine holds it. SQL holds before it
-/// writes a global mark, so this does too. `false` when the mark is already stored.
+/// The shadow seed (`seed/privacy.rs`): stores the `('*', row_id)` mark as another engine holds it, passively (see
+/// [`seed_row_mark`]). `false` when the mark is already stored.
 pub(crate) fn seed_global_mark(tx: &mut dyn KvWrite, row_id: &str) -> Result<bool> {
-    hold(tx)?;
     let key = global_key(row_id);
     if tx.get(&key)?.is_some() {
         return Ok(false);
@@ -312,10 +311,10 @@ pub(crate) fn remove_global_mark(tx: &mut dyn KvWrite, row_id: &str) -> Result<b
     Ok(true)
 }
 
-/// The shadow seed (`seed.rs`): stores the mark of page `page_id` as another engine holds it. `false` when the page is
-/// already marked. The page itself need not exist: a mark is left by a page's hard delete.
+/// The shadow seed (`seed.rs`): stores the mark of page `page_id` as another engine holds it, passively (see
+/// [`seed_row_mark`]). `false` when the page is already marked. The page itself need not exist: a mark is left by a
+/// page's hard delete.
 pub(crate) fn seed_mark(tx: &mut dyn KvWrite, page_id: u64) -> Result<bool> {
-    hold(tx)?;
     let key = mark_key(page_id);
     if tx.get(&key)?.is_some() {
         return Ok(false);
@@ -676,6 +675,8 @@ mod tests {
                 .unwrap()
         };
         assert!(!hidden("concepts/open"));
+        // A copied mark is passive, so the held record (the primary's flag) is what turns the guard on.
+        store.write(hold).unwrap();
         for name in ["unguarded", "row_security", "a-later-name"] {
             store.write(|tx| seed_global_mark(tx, name)).unwrap();
             assert!(hidden("concepts/open"), "{name}");

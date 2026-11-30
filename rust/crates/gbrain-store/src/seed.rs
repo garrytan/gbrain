@@ -411,7 +411,8 @@ fn relation_spec(relation: &str) -> Result<&'static Relation> {
     }
 }
 
-/// Raises the id counter `name` past `id`.
+/// Raises the id counter `name` past `id`. An id whose successor does not fit a counter is `invalid_argument`, and the
+/// counter stays as it was.
 pub(crate) fn raise_counter(tx: &mut dyn KvWrite, name: &str, id: u64) -> Result<()> {
     let key = keys::meta(name);
     let current = match tx.get(&key)? {
@@ -420,7 +421,12 @@ pub(crate) fn raise_counter(tx: &mut dyn KvWrite, name: &str, id: u64) -> Result
         None => 1,
     };
     if id >= current {
-        tx.put(&key, &(id + 1).to_be_bytes())?;
+        let next = id.checked_add(1).ok_or_else(|| {
+            StoreError::invalid(format!(
+                "id {id} is beyond the supported id range of {name}"
+            ))
+        })?;
+        tx.put(&key, &next.to_be_bytes())?;
     }
     Ok(())
 }

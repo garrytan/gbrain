@@ -831,3 +831,316 @@ fn a_row_mark_reserves_the_id_of_its_row() {
     assert_eq!(next(crate::takes::NEXT_TAKE_ID), 51);
     assert_eq!(next(crate::timeline::NEXT_TIMELINE_ID), 61);
 }
+
+// ---- the reads of takes and timeline entries that do not go through list, search or get_timeline ----
+
+/// The ids of the two takes in `rows`, embedded on the two axes: alpha on the first, beta on the second.
+fn embed_takes(rows: &Rows) {
+    rows.s.set_config("embedding_dimensions", "2").unwrap();
+    for (n, vector) in [[1.0, 0.0], [0.9, 0.1]].into_iter().enumerate() {
+        let row = crate::embeddings::TakeEmbeddingInput {
+            take_id: rows.takes[n],
+            embedding: vector.to_vec(),
+            claim: ["heron alpha", "heron beta"][n].to_owned(),
+            model: "openai:text-embedding-3-large".to_owned(),
+        };
+        assert_eq!(rows.s.update_take_embeddings(&[row]).unwrap(), 1);
+    }
+}
+
+fn take_vector_hits(s: &Store, form: Option<&str>) -> Vec<String> {
+    let mut options = json!({ "limit": 10 });
+    if let Some(form) = form {
+        options["exclude_private"] = policy(form);
+    }
+    let found = s.search_takes_vector(&[1.0, 0.0], &de(options)).unwrap();
+    found
+        .iter()
+        .map(|r| r["claim"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn a_seeded_take_mark_hides_the_take_from_vector_search() {
+    let rows = rows_store(true);
+    embed_takes(&rows);
+    mark_row(&rows, "takes", rows.takes[0]);
+    assert_eq!(take_vector_hits(&rows.s, Some("fn")), ["heron beta"]);
+    // The owner, the off form and a read with no policy still rank both takes.
+    for form in [None, Some("off")] {
+        assert_eq!(
+            take_vector_hits(&rows.s, form),
+            ["heron alpha", "heron beta"]
+        );
+    }
+}
+
+/// Resolves both takes of `rows` the way an MCP caller does, and counts them under `form`.
+fn resolved_count(rows: &Rows, form: Option<&str>) -> u64 {
+    let mut input = json!({});
+    if let Some(form) = form {
+        input["excludePrivate"] = policy(form);
+    }
+    rows.s.count_mcp_resolved_takes(&de(input)).unwrap()
+}
+
+#[test]
+fn a_seeded_take_mark_hides_the_take_from_the_resolved_count() {
+    let rows = rows_store(true);
+    let page_id = take_rows(&rows.s, None)[0]["page_id"].as_u64().unwrap();
+    for row_num in [1, 2] {
+        let input: crate::takes::ResolveTakeInput = de(json!({
+            "page_id": page_id, "row_num": row_num,
+            "resolution": { "quality": "correct", "outcome": true, "resolved_by": "mcp:test" },
+        }));
+        assert_eq!(rows.s.resolve_take(&input).unwrap(), "ok");
+    }
+    mark_row(&rows, "takes", rows.takes[0]);
+    assert_eq!(resolved_count(&rows, Some("fn")), 1);
+    for form in [None, Some("off")] {
+        assert_eq!(resolved_count(&rows, form), 2);
+    }
+}
+
+/// The timeline reads that join entries to their pages, with the entry of `rows.timeline[0]` marked: each must leave it out
+/// under the Fn form and keep it for the owner and the off form.
+fn dated(rows: &Rows, form: Option<&str>) -> [Vec<String>; 4] {
+    let with = |mut options: Value| {
+        if let Some(form) = form {
+            options["excludePrivate"] = policy(form);
+        }
+        options
+    };
+    let summaries = |found: Vec<Value>| {
+        found
+            .iter()
+            .map(|r| r["summary"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let on_day = rows
+        .s
+        .get_timeline_for_date("2026-02-01", &de(with(json!({}))))
+        .unwrap();
+    let since = rows
+        .s
+        .get_since("2026-01-01", &de(with(json!({ "limit": 50 }))))
+        .unwrap();
+    let this_day = rows
+        .s
+        .get_on_this_day(&de(with(json!({ "date": "2027-02-01" }))))
+        .unwrap();
+    let seen = rows
+        .s
+        .get_last_seen("notes/holder", &de(with(json!({ "asof": "2026-02-01" }))))
+        .unwrap();
+    [
+        summaries(on_day),
+        summaries(since),
+        summaries(this_day),
+        vec![seen["last_date"].as_str().unwrap_or("none").to_owned()],
+    ]
+}
+
+#[test]
+fn a_seeded_timeline_mark_hides_the_entry_from_the_dated_reads() {
+    let rows = rows_store(true);
+    mark_row(&rows, "timeline_entries", rows.timeline[0]);
+    let [on_day, since, this_day, seen] = dated(&rows, Some("fn"));
+    assert!(on_day.is_empty(), "get_timeline_for_date: {on_day:?}");
+    assert_eq!(since, ["heron beta"], "get_since");
+    assert!(this_day.is_empty(), "get_on_this_day: {this_day:?}");
+    // The marked entry is the only one on or before the day, so nothing was seen.
+    assert_eq!(seen, ["none"], "get_last_seen");
+    for form in [None, Some("off")] {
+        let [on_day, since, this_day, seen] = dated(&rows, form);
+        assert_eq!(on_day, ["heron alpha"]);
+        assert_eq!(since, ["heron alpha", "heron beta"]);
+        assert_eq!(this_day, ["heron alpha"]);
+        assert_eq!(seen, ["2026-02-01"]);
+    }
+}
+
+#[test]
+fn a_seeded_timeline_mark_hides_an_entry_that_has_an_event_page() {
+    let rows = rows_store(true);
+    let page: crate::pages::PageInput =
+        de(json!({ "type": "note", "title": "Event", "compiled_truth": "y" }));
+    rows.s
+        .put_page("notes/event", &page, &Default::default())
+        .unwrap();
+    let projected = rows
+        .s
+        .upsert_event_projection(&de(json!({
+            "depthSlug": "notes/holder", "eventSlug": "notes/event",
+            "date": "2026-03-01", "summary": "heron event",
+        })))
+        .unwrap();
+    assert_eq!(projected["projected"], true);
+    let event_entry = timeline_rows(&rows.s, None)
+        .iter()
+        .find(|r| r["summary"] == "heron event")
+        .map(|r| r["id"].as_u64().unwrap())
+        .expect("the projected entry is listed");
+    mark_row(&rows, "timeline_entries", event_entry);
+    let since = |form: Option<&str>| {
+        let mut options = json!({ "limit": 50 });
+        if let Some(form) = form {
+            options["excludePrivate"] = policy(form);
+        }
+        let found = rows.s.get_since("2026-01-01", &de(options)).unwrap();
+        texts(&found, "summary")
+    };
+    assert_eq!(since(Some("fn")), ["heron alpha", "heron beta"]);
+    assert_eq!(since(None), ["heron alpha", "heron beta", "heron event"]);
+    let day = rows
+        .s
+        .get_timeline_for_date("2026-03-01", &de(json!({ "excludePrivate": policy("fn") })))
+        .unwrap();
+    assert!(day.is_empty());
+}
+
+// ---- the held flag comes only from the primary ------------------------------------------------
+
+/// One mark row and its digest, for a follow call: the sort key byte is `n`.
+fn followed_mark(n: u8, table: &str, id: u64) -> (KeyInput, SeedRow, crate::seed::DigestInput) {
+    let row = mark(table, &id.to_string());
+    let key = KeyInput {
+        sort: format!("{n:02x}"),
+        key: [
+            ("row_table".to_owned(), table.to_owned()),
+            ("row_id".to_owned(), id.to_string()),
+        ]
+        .into_iter()
+        .collect(),
+    };
+    let digest = crate::seed::DigestInput {
+        sort: format!("{n:02x}"),
+        digest: format!("{n:064x}"),
+    };
+    (key, row, digest)
+}
+
+fn follow_marks(rows: &Rows, marks: &[(&str, u64)]) {
+    for (n, (table, id)) in marks.iter().enumerate() {
+        let (key, row, digest) = followed_mark(n as u8 + 1, table, *id);
+        let r = rows
+            .s
+            .replace_relation_rows(SEED, "owner_only_marks", 1, &[key], &[row], &[digest])
+            .unwrap();
+        assert_eq!(r.upserted, 1, "{table}");
+    }
+}
+
+fn unfollow_marks(rows: &Rows, marks: &[(&str, u64)]) {
+    for (n, (table, id)) in marks.iter().enumerate() {
+        let (key, _, _) = followed_mark(n as u8 + 1, table, *id);
+        let r = rows
+            .s
+            .replace_relation_rows(SEED, "owner_only_marks", 1, &[key], &[], &[])
+            .unwrap();
+        assert_eq!(r.deleted, 1, "{table}");
+    }
+}
+
+/// How many rows each Fn-form read returns: facts, takes, timeline entries.
+fn visible(rows: &Rows) -> (usize, usize, usize) {
+    (
+        fact_rows(&rows.s, Some("fn")).len(),
+        take_rows(&rows.s, Some("fn")).len(),
+        timeline_rows(&rows.s, Some("fn")).len(),
+    )
+}
+
+/// A mark the follow inserts for a row never turns the guard on: from a seed whose primary was not held, the store stays
+/// not held, hides nothing, and still hides nothing after the mark is removed.
+#[test]
+fn a_followed_row_mark_never_holds_a_store_the_primary_did_not_hold() {
+    let rows = rows_store(false);
+    let marks = [
+        ("facts", rows.facts[0]),
+        ("takes", rows.takes[0]),
+        ("timeline_entries", rows.timeline[0]),
+    ];
+    assert_eq!(flags(&rows.s), (false, false, false));
+    follow_marks(&rows, &marks);
+    assert_eq!(flags(&rows.s), (false, false, false));
+    assert_eq!(visible(&rows), (2, 2, 2));
+    unfollow_marks(&rows, &marks);
+    assert_eq!(flags(&rows.s), (false, false, false));
+    assert_eq!(visible(&rows), (2, 2, 2));
+}
+
+/// With the primary's flag copied, the same followed marks hide their rows, and removing them shows the rows again while the
+/// flag stays on.
+#[test]
+fn a_followed_row_mark_hides_while_the_primary_is_held_and_the_flag_stays_after_removal() {
+    let rows = rows_store(true);
+    let marks = [
+        ("facts", rows.facts[0]),
+        ("takes", rows.takes[0]),
+        ("timeline_entries", rows.timeline[0]),
+    ];
+    follow_marks(&rows, &marks);
+    assert_eq!(flags(&rows.s), (true, false, false));
+    assert_eq!(visible(&rows), (1, 1, 1));
+    unfollow_marks(&rows, &marks);
+    assert_eq!(flags(&rows.s), (true, false, false));
+    assert_eq!(visible(&rows), (2, 2, 2));
+}
+
+/// A global mark the follow inserts is no more a hold than a row mark is: the held flag is copied from the primary alone.
+#[test]
+fn a_followed_global_mark_never_holds_a_store_the_primary_did_not_hold() {
+    let rows = rows_store(false);
+    follow_marks(&rows, &[("*", 1)]);
+    assert!(!flags(&rows.s).0);
+    unfollow_marks(&rows, &[("*", 1)]);
+    assert!(!flags(&rows.s).0);
+}
+
+// ---- an id a database cannot hold ---------------------------------------------------------------
+
+fn counter(s: &Store, name: &str) -> Option<Vec<u8>> {
+    s.read().unwrap().get(&crate::keys::meta(name)).unwrap()
+}
+
+#[test]
+fn a_mark_with_an_id_beyond_the_database_range_is_refused_and_moves_no_counter() {
+    let s = crate::test_support::store();
+    import(&s, "owner_only_marks", vec![]);
+    let counters = [
+        ("pages", crate::pages::NEXT_PAGE_ID),
+        ("facts", crate::facts::COUNTER),
+        ("takes", crate::takes::NEXT_TAKE_ID),
+        ("timeline_entries", crate::timeline::NEXT_TIMELINE_ID),
+    ];
+    let before: Vec<_> = counters.iter().map(|(_, c)| counter(&s, c)).collect();
+    // One past a bigint, and the largest unsigned number: the second one made the counter's `id + 1` overflow.
+    for id in ["9223372036854775808", "18446744073709551615"] {
+        for (table, _) in counters {
+            let err = s
+                .import_relation(SEED, "owner_only_marks", vec![mark(table, id)])
+                .unwrap_err();
+            assert_eq!(err.code, INVALID_ARGUMENT, "{table} {id}");
+            assert!(
+                err.message.contains("owner_only_marks.row_id"),
+                "{table} {id}: {}",
+                err.message
+            );
+        }
+    }
+    let after: Vec<_> = counters.iter().map(|(_, c)| counter(&s, c)).collect();
+    assert_eq!(before, after);
+    assert_eq!(flags(&s), (false, false, false));
+    // The next allocation still works, and a mark within range is still taken.
+    let next = |name: &str| s.write(|tx| crate::pages::next_id(tx, name)).unwrap();
+    assert_eq!(next(crate::facts::COUNTER), 1);
+    assert_eq!(next(crate::takes::NEXT_TAKE_ID), 1);
+    let r = import(
+        &s,
+        "owner_only_marks",
+        vec![mark("takes", "9223372036854775806")],
+    );
+    assert_eq!((r.imported, r.dropped), (1, 0));
+    assert_eq!(next(crate::takes::NEXT_TAKE_ID), 9223372036854775807);
+}

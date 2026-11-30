@@ -6,7 +6,7 @@ use super::{
     Column::{Kept, Unmapped},
     Losses, Outcome, Relation, raise_counter, require_source,
 };
-use crate::error::Result;
+use crate::error::{Result, StoreError};
 use crate::kv::KvWrite;
 
 /// In import order.
@@ -41,9 +41,9 @@ static OWNER_ONLY_MARKS: Relation = Relation {
 
 /// The store keeps the mark of a page (`M owner_only_mark/pages/<id>`), the mark of a fact, a take or a timeline entry
 /// (`M owner_only_mark/<table>/<id>`) and every global mark (`M owner_only_mark/global/<row_id>`, `('*', row_id)`); its
-/// time is not kept. A mark of any other table is dropped as `owner_only_mark_not_a_page`, but it still holds the brain
-/// (`owner_only_marks::hold`), as SQL holds when it writes one. Reads that cannot honour a mark the store lacks refuse
-/// instead of serving an answer the primary would hide.
+/// time is not kept. A mark of any other table is dropped as `owner_only_mark_not_a_page`. A copied mark never holds the
+/// brain: the held record comes only from the primary's flag (`Store::seed_owner_only_held`). Reads that cannot honour a
+/// mark the store lacks refuse instead of serving an answer the primary would hide.
 fn import_owner_only_mark(tx: &mut dyn KvWrite, row: &Row, _: &mut Losses) -> Result<Outcome> {
     let table = row.req("row_table")?;
     if table == "*" {
@@ -57,12 +57,16 @@ fn import_owner_only_mark(tx: &mut dyn KvWrite, row: &Row, _: &mut Losses) -> Re
         "facts" => crate::facts::COUNTER,
         "takes" => crate::takes::NEXT_TAKE_ID,
         "timeline_entries" => crate::timeline::NEXT_TIMELINE_ID,
-        _ => {
-            crate::owner_only_marks::hold(tx)?;
-            return Ok(Outcome::Dropped("owner_only_mark_not_a_page"));
-        }
+        _ => return Ok(Outcome::Dropped("owner_only_mark_not_a_page")),
     };
     let id = row.req_id("row_id")?;
+    // The id is a database id: one past a bigint can name no row, and would push the counter out of range.
+    if i64::try_from(id).is_err() {
+        return Err(StoreError::invalid(format!(
+            "seed owner_only_marks.row_id: {id} is beyond the database id range (at most {})",
+            i64::MAX
+        )));
+    }
     // A mark outlives its row, so its id can exceed every surviving row: the store must never hand that id to a new row.
     raise_counter(tx, counter, id)?;
     if table == "pages" {

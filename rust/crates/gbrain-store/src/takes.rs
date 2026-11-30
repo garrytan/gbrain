@@ -871,7 +871,7 @@ fn private_page(
 
 /// Whether `excludePrivate`'s policy hides `take` of `page`: the page is hidden ([`private_page`]), or the take is
 /// marked owner-only (`ownerOnlyTakeAllowedSql`, a seeded mark: `owner_only_marks.rs`). No policy hides nothing.
-fn private_take(
+pub(crate) fn private_take(
     read: &dyn KvRead,
     take: &TakeRecord,
     page: &PageRecord,
