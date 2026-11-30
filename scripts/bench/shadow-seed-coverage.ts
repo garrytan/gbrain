@@ -344,7 +344,7 @@ function resumeRunDatabase(r: Run, name: string): { url: string; name: string } 
  * Pids of other live processes whose environment names `home` as GBRAIN_HOME: the seed, start and follow children of the
  * run that made it (`runCli` sets it for each, spelled as `--work-dir` was: through a link, or relative to the process's
  * own directory). Both sides are compared by real path; a relative value is resolved against the process's own directory.
- * A value that cannot be resolved because that directory cannot be read counts as a match: refusing is safe, adopting is not.
+ * A value that cannot be resolved (its directory cannot be read, or the path no longer resolves) counts as a match while the process runs: refusing is safe, adopting is not.
  */
 function workersOfHome(home: string): number[] {
   const want = realpathSync(home);
@@ -358,7 +358,8 @@ function workersOfHome(home: string): number[] {
       if (!isAbsolute(value)) {
         try { at = resolve(readlinkSync(`/proc/${name}/cwd`), value); } catch { out.push(Number(name)); continue; }
       }
-      try { if (realpathSync(at) === want) out.push(Number(name)); } catch { /* no such directory: not this home */ }
+      // A home that cannot be resolved (its link was removed or is being replaced) may still be this one: busy, unless the process has exited since.
+      try { if (realpathSync(at) === want) out.push(Number(name)); } catch { if (existsSync(`/proc/${name}`)) out.push(Number(name)); }
     } catch { /* gone, or not ours to read */ }
   }
   return out;

@@ -9,7 +9,7 @@
  */
 import { afterEach, describe, expect, test } from 'bun:test';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { claimRunDir, writeTrace } from '../scripts/bench/shadow-seed-run-dir.ts';
@@ -187,10 +187,12 @@ describe('coverage run resume while the stopped run\'s seed child is still runni
    * `spell` is how the stopped run's child had its GBRAIN_HOME written (the fresh run exports the home as spelled through
    * --work-dir): the real path, through a symlink to the work directory, or relative to the child's own directory.
    */
-  const cases: Array<{ name: string; spell: (work: string, alias: string, base: string) => { home: string; cwd?: string } }> = [
+  const cases: Array<{ name: string; removeAlias?: true; spell: (work: string, alias: string, base: string) => { home: string; cwd?: string } }> = [
     { name: 'the real path', spell: (work, _alias, base) => ({ home: join(work, base) }) },
     { name: 'a path through a symlink to the work directory', spell: (_work, alias, base) => ({ home: join(alias, base) }) },
     { name: 'a path relative to the child\'s directory', spell: (work, _alias, base) => ({ home: base, cwd: work }) },
+    // The link the child's home goes through is gone (removed, or being replaced) while the child still runs: its home cannot be resolved, and that must not read as "not this home".
+    { name: 'a path through a symlink that no longer exists', removeAlias: true, spell: (_work, alias, base) => ({ home: join(alias, base) }) },
     { name: 'a relative path with a dot segment, through a symlink', spell: (_work, alias, base) => ({ home: `./${base}`, cwd: alias }) },
   ];
 
@@ -226,6 +228,7 @@ describe('coverage run resume while the stopped run\'s seed child is still runni
         parent.kill('SIGKILL');
         await gone;
         expect(() => process.kill(childPid, 0)).not.toThrow();
+        if (c.removeAlias) unlinkSync(alias);
         const out = join(work, 'out.json');
         const res = spawnSync(process.execPath, [join(import.meta.dir, '..', 'scripts', 'bench', 'shadow-seed-coverage.ts'), '--database-url', 'postgresql://postgres@127.0.0.1:1/postgres', '--work-dir', work,
           '--resume-database', db, '--resume-home', home, '--run-id', 'busy2', '--out', out], { encoding: 'utf8', timeout: 60_000, env: { ...process.env, DATABASE_URL: '' } });
