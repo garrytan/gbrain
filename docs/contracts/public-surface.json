@@ -3302,6 +3302,7 @@
     "seed_disk_unknown": 1,
     "seed_import_failed": 1,
     "seed_interrupted": 130,
+    "seed_marks_unreadable": 1,
     "seed_partial": 1,
     "seed_piece_timeout": 1,
     "seed_progress_corrupt": 1,
