@@ -23,7 +23,7 @@ beforeAll(async () => {
 }, 120_000);
 afterAll(async () => { await engine.disconnect(); });
 
-/** The inputs the before-fixture was made with (test/fixtures/engine-swap/plan-before-seed-block.json, made on rust-engine/main bef5f01ba2). */
+/** The inputs the before-fixture was made with (test/fixtures/engine-swap/plan-before-seed-block.json, made on rust-engine/main bef5f01ba2; criterion 5 carries the write bar text of PR 10749). */
 const inputs = (read?: GapEvidenceReader): SwapPlanInputs => ({
   readShadowStatus: async () => readinessReadyFor(), now: new Date('2026-12-01T00:00:00Z'),
   envNames: ['GBRAIN_HOME'], services: [{ name: 'gbrain.plist', kind: 'launchd', sets: [] }],

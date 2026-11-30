@@ -493,8 +493,10 @@ export async function runEngineSwap(args: readonly string[], deps: EngineSwapCli
     const shadowDir = resumed ? resumed.record.shadow_dir : brainKey ? shadowDirFor(brainKey) : '';
     const primary = engine;
     // A run that succeeded has nothing left to resume, whatever the brain's mode now (a failback can move the config back).
+    // A resume from the Rust route re-read its record under the old primary's lock: a run another process finished in
+    // between is reported finished, not refused.
     const recorded = resumed ? resumed.record : parsed.resume && brainKey ? readSwapRecord(swapRecordPath(brainKey)) : null;
-    if (recorded?.state === 'succeeded') throw nothingToResumeError(recorded);
+    if (!resumed && recorded?.state === 'succeeded') throw nothingToResumeError(recorded);
     const plan = resumed ? null : await planEngineSwap(primary, {
       // The one status builder `gbrain engine shadow status --json` prints (src/shadow/status-document.ts).
       readShadowStatus: deps.readShadowStatus ?? (async (primary) => (await readConfiguredShadowStatus(() => (configured ? toEngineConfig(configured) : null), deps.now, primary)) as ShadowStatus | null),
