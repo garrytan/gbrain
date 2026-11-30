@@ -448,6 +448,7 @@ instead of the CLI (one connection, no per-call startup).
 | Why a page didn't rank | `gbrain query "<q>" --explain-target <slug>` | `query` |
 | Which installed skill fits a request | `gbrain skills resolve --text "<request>" --json` (after `gbrain skills index build`) | none (CLI only) |
 | Find something archived to B2, Supabase or S3 | `gbrain storage-find "<phrase>"` | `storage_find` |
+| Every name the brain knows a person by (local privacy check) | `gbrain known-names --json [--source S]` | `known_names` |
 
 Parse `--json` output instead of matching the text; notices go to stderr. Never
 send stderr to `/dev/null`: a refusal there (`no_brain`, `GBRAIN_DB_ACCESS`)
@@ -789,6 +790,9 @@ member's direct-message session can keep it. Details:
 
 ## Step 9: Verify
 
+A new brain's `gbrain init` (or the `gbrain setup` that created it) already
+printed `Memory check: passed`: a save and recall on a throwaway check brain it
+then deleted, so the user's brain holds no test fact. Relay a failed check.
 For memory-only installs, run the install check from the
 [first-run protocol](docs/protocol/AGENT_OPERATOR_v1.md#first-run): the read-only
 smoke check `gbrain doctor --only harness_wiring --json` (it reads the

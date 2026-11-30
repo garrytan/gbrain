@@ -936,6 +936,22 @@ describe('follow status', () => {
     pass('full', 2, '2026-01-01T06:00:00.000Z');
     expect(buildFollowStatus(dir, STATE, NOW).reconcile).toMatchObject({ state: 'repaired', consecutive_clean_full_passes: 0, last_clean_full_pass_at: null });
   });
+
+  test('a piece seed is not converged by a zero-error pass alone: the coverage watermark must be valid too', () => {
+    const dir = tmp();
+    // A piece seed: its record says catch-up is required, and convergence is claimed only at a valid watermark.
+    const pieceSeed = { ...SEED, convergence: { point: 'coverage_valid_no_obligations', catch_up: 'required', not_caught_up: [] } } as unknown as SeedRecord;
+    withFile(dir, { watermark: { valid: false, through: null, invalidated_reason: 'seq_gap' } });
+    writeSeedRecord(dir, pieceSeed);
+    appendPass(dir, { id: 'p-1', kind: 'full', started_at: '2026-01-01T06:00:00.000Z', finished_at: '2026-01-01T06:00:00.000Z', repaired_rows: 0, repaired_by_relation: {}, follower_misses: 0 });
+    const s = buildFollowStatus(dir, STATE, NOW);
+    expect(s.reconcile).toMatchObject({ state: 'ok', consecutive_clean_full_passes: 1 });
+    expect(s.follower.state).toBe('invalid');
+    expect(s.follower.coverage_watermark).toEqual({ valid: false, through: null, invalidated_reason: 'seq_gap' });
+    withFile(dir, {});
+    writeSeedRecord(dir, pieceSeed);
+    expect(buildFollowStatus(dir, STATE, NOW).follower.state).toBe('following');
+  });
 });
 
 describe('status --json', () => {
@@ -968,7 +984,7 @@ describe('status --json', () => {
       state: 'not_run', checked_at: null, server_version: null, collation: null, mismatches: 0, ctype: null, locale_provider: null, locale: null,
       differing_code_points: [], differing_code_points_total: 0, corpus_mismatches: 0, corpus_mismatch_rows: [], facts_with_differing_code_points: 0,
     } });
-    expect((json as { seed: unknown }).seed).toEqual({ seed_id: 'seed-1', finished_at: SEED.finished_at, unseeded_gap_rows_total: 0, storage: null });
+    expect((json as { seed: unknown }).seed).toEqual({ seed_id: 'seed-1', finished_at: SEED.finished_at, unseeded_gap_rows_total: 0, storage: null, partial: null });
     expect(json.allocators).toEqual({ verified: false, checked_at: null });
     expect(json.primary_refreshes).toEqual({ nonterminal_rows: null, checked_at: null });
   });

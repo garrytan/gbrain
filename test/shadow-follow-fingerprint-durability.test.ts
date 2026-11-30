@@ -131,7 +131,8 @@ describe('a fingerprint mismatch is on disk before it is acknowledged', () => {
     await s.ask('watermark', { valid: true, since: 1_500 });
     const real = followStatus.writeFollowerFile;
     const calls: Array<{ durable: boolean }> = [];
-    const spy = spyOn(followStatus, 'writeFollowerFile').mockImplementation((d, f, o) => { calls.push({ durable: o?.durable === true }); real(d, f, o); });
+    // Only this brain's writes: another file's leftover follow child writing its own follower.json is not this check's write.
+    const spy = spyOn(followStatus, 'writeFollowerFile').mockImplementation((d, f, o) => { if (d === dir) calls.push({ durable: o?.durable === true }); real(d, f, o); });
     try {
       expect((await s.send('factCheck', factCheck(OTHER))).ok).toBe(true);
       expect(calls).toEqual([{ durable: true }]);
@@ -582,7 +583,7 @@ describe('a client promoted to store owner holds a full obligation, as a new own
     const { dir, child, promote } = await promotedWhileOpening();
     const real = followStatus.writeFollowerFile;
     const calls: boolean[] = [];
-    const spy = spyOn(followStatus, 'writeFollowerFile').mockImplementation((d, f, o) => { calls.push(o?.durable === true); real(d, f, o); });
+    const spy = spyOn(followStatus, 'writeFollowerFile').mockImplementation((d, f, o) => { if (d === dir) calls.push(o?.durable === true); real(d, f, o); });
     try {
       promote();
       child.handle({ t: 'rpc', id: 1, method: 'factCheck', args: factCheck(SAME) });

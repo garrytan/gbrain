@@ -23,8 +23,8 @@ import { curatedFlagError } from '../src/cli/help/validate.ts';
 import { unknownFlagError } from '../src/cli/cli-error.ts';
 
 const OPS_CRITICAL = ['apply-migrations', 'autopilot', 'diag', 'doctor', 'import', 'onboard', 'serve', 'status'];
-/** Handlers that parse `--yes` (doctor --remediate, apply-migrations parseArgs). */
-const PARSES_YES = ['apply-migrations', 'doctor'];
+/** Handlers that parse `--yes` (doctor --remediate, apply-migrations parseArgs, onboard --propose's prompt). */
+const PARSES_YES = ['apply-migrations', 'doctor', 'onboard'];
 
 describe('curated help specs (D3)', () => {
   test('exactly the ops-critical commands carry a curated help module', () => {

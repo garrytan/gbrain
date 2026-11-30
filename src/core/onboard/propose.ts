@@ -17,6 +17,7 @@
  * (onboarding.first_session, first-session.ts), and the top undecided job rides that section (a mail or calendar job
  * once a Google source has synced). Repo-less and git-backed brains behave the same: every read is database rows.
  */
+import { createHash } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
 import { BULK_CATEGORY_LABELS } from '../google/gmail-categories.ts';
 import { boundedBodyPrefixSql } from '../page-window/bounded-lead.ts';
@@ -37,6 +38,8 @@ const CONVERSATION_CAP = 400;
 const MEETING_SERIES_CAP = 20;
 const BULK_MIN_THREADS = 3;
 const BULK_CANDIDATE_CAP = 200;
+/** The most page refs an accepted job stores for status to measure. */
+export const ACCEPT_ITEMS_MAX = 100;
 
 /** The fixed text each signal sends to the skill resolver (d14): never the job's own text. */
 export const SIGNAL_LABEL: Record<ProposeSignal, string> = {
@@ -68,6 +71,8 @@ function sentenceFor(signal: ProposeSignal, n: number, days: number): string {
 }
 
 export interface Cite { source_id: string; slug: string }
+/** A page an accepted job stores; for loop jobs, with the ids of its open loops the job counted. */
+export interface JobItem extends Cite { loop_ids?: number[] }
 export type HandledBy = { kind: 'skill'; id: string; name: string; catalog: string } | { kind: 'command'; command: string };
 export interface ProposedJob {
   signal: ProposeSignal;
@@ -82,6 +87,10 @@ export interface ProposedJob {
   estimate: Estimate;
   /** Up to three cited pages with their titles as quoted data: local owner calls that asked for examples only. */
   examples?: Array<{ slug: string; title: string }>;
+  /** A short hash of the pages (and loop ids) accepting this job would store. */
+  items_hash: string;
+  /** A short hash of the signal, window, units, minutes, rate and items_hash, under the caller's scope: propose_decide's offer. */
+  offer: string;
 }
 export interface ProposeResult {
   version: 1 | 2;
@@ -101,7 +110,7 @@ export interface ProposeResult {
   empty?: { code: 'propose_nothing_found'; fix: { next: 'run'; argv: string[] } | { next: 'tell_user_to_run'; command: string; where: string } };
 }
 
-interface Found { count: number; cites: Cite[]; units: number; capped: boolean; threads?: Set<string>; keyThreads?: Array<string | null>; citeThreads?: Array<{ cite: Cite; thread: string | null }> }
+interface Found { count: number; cites: Cite[]; units: number; capped: boolean; items?: Cite[]; threads?: Set<string>; keyThreads?: Array<string | null>; citeThreads?: Array<{ cite: Cite; thread: string | null }> }
 type Scope = string[] | null;
 /** The page read filter: everything for the owner's local lanes, the caller's own read policy for a remote call. */
 type Vis = ((alias: string) => string) | null;
@@ -163,10 +172,12 @@ async function meetingPrep(engine: BrainEngine, scope: Scope, vis: Vis, now: Dat
     series.set(title, s);
   }
   let count = 0;
-  let upcoming = 0;
   const cites: Cite[] = [];
+  const upcoming: Array<{ cite: Cite; at: number }> = [];
   const weekAhead = now.getTime() + 7 * 86_400_000;
-  for (const s of [...series.values()].filter(s => s.pages.length >= 2).slice(0, MEETING_SERIES_CAP)) {
+  const soon = (t: number) => t > now.getTime() && t <= weekAhead;
+  // Only occurrences in the next 7 days are prep work, so a series with none is no job.
+  for (const s of [...series.values()].filter(s => s.pages.length >= 2 && s.starts.some(soon)).slice(0, MEETING_SERIES_CAP)) {
     const prep = await engine.executeRaw<{ one: number }>(
       `SELECT 1 AS one FROM pages q
         WHERE q.deleted_at IS NULL AND q.type NOT IN ('meeting', 'email', 'conversation') AND ${srcSql('q', 1)} AND ${visSql(vis, 'q')}
@@ -178,12 +189,11 @@ async function meetingPrep(engine: BrainEngine, scope: Scope, vis: Vis, now: Dat
        LIMIT 1`, [srcParam(scope), likeEscape(s.title), s.pages.map(p => `${p.source_id}/${p.slug}`).join(',')]);
     if (prep.length) continue;
     count++;
-    upcoming += s.starts.filter(t => t > now.getTime() && t <= weekAhead).length;
-    // Cite the next occurrence (the one a prep brief is for), else the latest one seen.
-    const next = s.starts.reduce((best, t, i) => (t > now.getTime() && (best < 0 || t < s.starts[best]!) ? i : best), -1);
-    addCite(cites, s.pages[next < 0 ? 0 : next]!);
+    const next = s.pages.map((cite, i) => ({ cite, at: s.starts[i]! })).filter(o => soon(o.at)).sort((a, b) => a.at - b.at);
+    addCite(cites, next[0]!.cite);
+    upcoming.push(...next);
   }
-  return { count, cites, units: upcoming, capped: false };
+  return { count, cites, units: upcoming.length, capped: false, items: upcoming.sort((a, b) => a.at - b.at).map(o => o.cite) };
 }
 
 const asList = (v: unknown): string[] => {
@@ -198,20 +208,20 @@ async function bulkSenders(engine: BrainEngine, scope: Scope, vis: Vis, since: D
       WHERE p.type = 'email' AND p.deleted_at IS NULL AND ${srcSql('p', 1)} AND ${visSql(vis, 'p')} AND p.frontmatter->>'date' >= $2
       ORDER BY p.frontmatter->>'date' DESC, p.slug LIMIT ${ROW_CAP}`, [srcParam(scope), since.toISOString()]);
   const bulkLabels = new Set(BULK_CATEGORY_LABELS);
-  const senders = new Map<string, { threads: number; bulk: boolean; cite: Cite }>();
+  const senders = new Map<string, { threads: Set<string>; bulk: boolean; cite: Cite }>();
   for (const r of mail) {
     const labels = asList(r.labels).map(l => l.toUpperCase());
     if (labels.includes('SENT')) continue;
     const account = (r.account ?? '').toLowerCase().trim();
     for (const s of asList(r.senders)) {
       if (!s || s === account || s.includes(',')) continue;
-      const cur = senders.get(s) ?? { threads: 0, bulk: false, cite: { source_id: r.source_id, slug: r.slug } };
-      cur.threads++;
+      const cur = senders.get(s) ?? { threads: new Set<string>(), bulk: false, cite: { source_id: r.source_id, slug: r.slug } };
+      cur.threads.add(`${r.source_id}/${r.slug}`);
       cur.bulk ||= labels.some(l => bulkLabels.has(l));
       senders.set(s, cur);
     }
   }
-  const candidates = [...senders.entries()].filter(([, s]) => s.bulk || s.threads >= BULK_MIN_THREADS).slice(0, BULK_CANDIDATE_CAP);
+  const candidates = [...senders.entries()].filter(([, s]) => s.bulk || s.threads.size >= BULK_MIN_THREADS).slice(0, BULK_CANDIDATE_CAP);
   // Never wrote to: no SENT thread at any time lists the sender as a participant, checked per candidate (no capped scan).
   const wrote = candidates.length ? await engine.executeRaw<{ addr: string }>(
     `SELECT c.addr FROM unnest(string_to_array($2::text, ',')) AS c(addr)
@@ -222,8 +232,9 @@ async function bulkSenders(engine: BrainEngine, scope: Scope, vis: Vis, since: D
   const hits = candidates.filter(([a]) => !writtenTo.has(a)).map(([, s]) => s);
   const cites: Cite[] = [];
   for (const h of hits) addCite(cites, h.cite);
-  const threads = hits.reduce((n, h) => n + h.threads, 0);
-  return { count: hits.length, cites, units: perWeek(threads, days), capped: mail.length >= ROW_CAP };
+  // One thread can list several qualifying senders; it is one thread to handle.
+  const threads = new Set(hits.flatMap(h => [...h.threads]));
+  return { count: hits.length, cites, units: perWeek(threads.size, days), capped: mail.length >= ROW_CAP };
 }
 
 const STOP = new Set(['the', 'and', 'for', 'you', 'can', 'how', 'what', 'where', 'when', 'why', 'who', 'does', 'did', 'this', 'that', 'with', 'are', 'was', 'our', 'your', 'one', 'quick', 'please', 'there', 'have', 'has', 'should', 'would', 'could', 'which', 'any', 'into', 'from', 'about', 'tell']);
@@ -273,10 +284,10 @@ async function repeatQuestions(engine: BrainEngine, scope: Scope, vis: Vis, sinc
 export const LOOP_TYPES: Partial<Record<ProposeSignal, string[]>> = { waiting_on_you: ['commitment_owed_by_me', 'decision_pending'], owe_reply: ['unanswered_inbound'] };
 
 /**
- * The pages a first unit of an accepted job works on: for loop jobs the oldest open items in the window (explicit
- * order, stable tie-break, the caller's own read policy), for the others the job's first cited pages.
+ * The pages an accepted job works on: for loop jobs the oldest open items in the window (explicit order, stable
+ * tie-break, the caller's own read policy), each with the ids of its open loops; for the others the given pages.
  */
-export async function firstUnitItems(engine: BrainEngine, signal: ProposeSignal, cites: Cite[], opts: { days?: number; now?: Date; sourceIds?: string[] | null; forCaller?: boolean; limit?: number; dedupeWaiting?: boolean } = {}): Promise<Cite[]> {
+export async function firstUnitItems(engine: BrainEngine, signal: ProposeSignal, cites: Cite[], opts: { days?: number; now?: Date; sourceIds?: string[] | null; forCaller?: boolean; limit?: number; dedupeWaiting?: boolean } = {}): Promise<JobItem[]> {
   const limit = opts.limit ?? 3;
   const types = LOOP_TYPES[signal];
   if (!types) return cites.slice(0, limit);
@@ -289,12 +300,16 @@ export async function firstUnitItems(engine: BrainEngine, signal: ProposeSignal,
     : '';
   const since = new Date((opts.now ?? new Date()).getTime() - clampDays(opts.days ?? PROPOSE_DEFAULT_DAYS) * 86_400_000);
   const gate = vis ? `EXISTS (SELECT 1 FROM pages vp WHERE vp.source_id = l.source_id AND vp.slug = l.page_slug AND vp.deleted_at IS NULL AND ${vis('vp')})` : 'TRUE';
-  const rows = await engine.executeRaw<Cite>(
-    `SELECT l.source_id, l.page_slug AS slug FROM open_loops l
+  const rows = await engine.executeRaw<Cite & { id: number | string }>(
+    `SELECT l.source_id, l.page_slug AS slug, l.id FROM open_loops l
       WHERE l.status = 'open' AND l.page_slug IS NOT NULL AND l.loop_type = ANY(string_to_array($2::text, ',')) AND l.last_activity_at >= $3::timestamptz AND ${srcSql('l', 1)} AND ${gate} ${overlap}
       ORDER BY l.last_activity_at ASC, l.id ASC LIMIT ${Math.max(limit * 4, 50)}`, [srcParam(opts.sourceIds ?? null), types.join(','), since.toISOString()]);
-  const out: Cite[] = [];
-  for (const r of rows) if (out.length < limit && !out.some(c => c.slug === r.slug && c.source_id === r.source_id)) out.push({ source_id: r.source_id, slug: r.slug });
+  const out: Array<Cite & { loop_ids: number[] }> = [];
+  for (const r of rows) {
+    const seen = out.find(c => c.slug === r.slug && c.source_id === r.source_id);
+    if (seen) seen.loop_ids.push(Number(r.id));
+    else if (out.length < limit) out.push({ source_id: r.source_id, slug: r.slug, loop_ids: [Number(r.id)] });
+  }
   return out;
 }
 
@@ -325,8 +340,11 @@ async function skillFor(signal: ProposeSignal, opts: ResolverOpts): Promise<{ sk
   return { skill: top ? { kind: 'skill', id: top.id, name: top.name, catalog: top.catalog } : null, ...(r.output.error ? { error: r.output.error.code } : {}) };
 }
 
-/** Every job with something to propose, in signal order, plus the signals that found nothing. */
-export async function proposeJobs(engine: BrainEngine, opts: { days?: number; now?: Date; sourceIds?: string[] | null; resolver?: ResolverOpts; forCaller?: boolean; examples?: boolean; settings?: EstimateSettings; maxJobs?: number } = {}): Promise<ProposeResult> {
+/**
+ * Every job with something to propose, in signal order, plus the signals that found nothing. `items`, when given, is
+ * filled with the pages (and loop ids) accepting each presented job would store.
+ */
+export async function proposeJobs(engine: BrainEngine, opts: { days?: number; now?: Date; sourceIds?: string[] | null; resolver?: ResolverOpts; forCaller?: boolean; examples?: boolean; settings?: EstimateSettings; maxJobs?: number; items?: Map<ProposeSignal, JobItem[]> } = {}): Promise<ProposeResult> {
   const now = opts.now ?? new Date();
   const days = clampDays(opts.days ?? PROPOSE_DEFAULT_DAYS);
   const scope = opts.sourceIds ?? null;
@@ -344,7 +362,7 @@ export async function proposeJobs(engine: BrainEngine, opts: { days?: number; no
     owe.cites = [];
     for (const c of owe.citeThreads ?? []) if (!c.thread || !waiting.threads.has(c.thread)) addCite(owe.cites, c.cite);
   }
-  const ranked: Array<Omit<ProposedJob, 'rank'>> = [];
+  const ranked: Array<Omit<ProposedJob, 'rank' | 'items_hash' | 'offer'>> = [];
   const quiet: ProposeSignal[] = [];
   let resolverError: string | undefined;
   for (const signal of active) {
@@ -362,7 +380,14 @@ export async function proposeJobs(engine: BrainEngine, opts: { days?: number; no
   ranked.sort((a, b) => nextWeekMinutes(b.estimate) - nextWeekMinutes(a.estimate) || PROPOSE_SIGNALS.indexOf(a.signal) - PROPOSE_SIGNALS.indexOf(b.signal));
   const all = ranked.map((j, i) => ({ ...j, rank: i + 1 }));
   const cap = opts.maxJobs ?? PROPOSE_MAX_JOBS;
-  const jobs: ProposedJob[] = all.slice(0, cap);
+  const jobs: ProposedJob[] = [];
+  const hash = (v: unknown) => createHash('sha256').update(JSON.stringify(v)).digest('hex').slice(0, 12);
+  for (const j of all.slice(0, cap)) {
+    const items = await firstUnitItems(engine, j.signal, found.get(j.signal)!.items ?? j.cites, { days, now, sourceIds: scope, forCaller: opts.forCaller, limit: ACCEPT_ITEMS_MAX, dedupeWaiting: !settings.signalsOff.includes('waiting_on_you') });
+    opts.items?.set(j.signal, items);
+    const items_hash = hash(items);
+    jobs.push({ ...j, items_hash, offer: hash([j.signal, days, j.estimate.units, j.estimate.minutes, j.estimate.hourly_usd ?? null, items_hash]) });
+  }
   if (opts.examples && !opts.forCaller) await attachExamples(engine, jobs);
   const more = all.slice(cap).map(j => ({ signal: j.signal, count: j.count, rank: j.rank }));
   const wider = days < 30 ? ['gbrain', 'propose', '--days', '30'] : ['gbrain', 'google', 'setup'];

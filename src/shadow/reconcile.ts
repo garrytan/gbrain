@@ -37,7 +37,7 @@ import { join } from 'node:path';
 import { quoteIdent, readKeysetRows, type DigestPlan, type KeysetRow } from '../core/persistence/graduation-digest.ts';
 import type { SeedEntry, SeedFollowResult, SeedIntervalDigest, SeedPlan, SeedRelationPlan } from '../core/rust-engine/store.ts';
 import { hasFingerprintFunctions, probeOnPrimary, sqlFingerprints } from './fingerprints.ts';
-import { appendPass, NIGHTLY_MS, progressPath, readPasses, unrecordedStoppedPass, type PassRecord, type Watermark } from './follow-status.ts';
+import { appendPass, NIGHTLY_MS, progressPath, readFollowerFile, readPasses, unrecordedStoppedPass, type PassRecord, type Watermark } from './follow-status.ts';
 import { intervalDigest, rowDigest, sortKey, sortKeyUnsupported } from './follow-digest.ts';
 import { nextGeneration, type ShadowFollower } from './follower.ts';
 import { primaryTables } from './seed-gaps.ts';
@@ -50,9 +50,22 @@ export const RECONCILE_INTERVAL_ROWS = 500;
 const ENTRY_PAGE = 5000;
 const INVALID_RETRY_MS = 3_600_000;
 const DEBOUNCE_MS = 2_000;
+/** How long a close waits for the dirty repairs it still owes (`drainThenStop`); a store that is slower leaves them owed to the next session. */
+export const DRAIN_AT_CLOSE_MS = 2_000;
 /** The retry of a dirty pass whose fact check failed: first after the debounce, then doubling, at most every 15 minutes. */
 const FACT_RETRY_MS = { first: DEBOUNCE_MS, max: 15 * 60_000 };
 const TICK_MS = 15 * 60_000;
+/** The wait after a pass found no child or timed out at a barrier call: first 1 s, doubling, at most 60 s (the supervisor's own restart backoff). */
+const CHILD_WAIT = { first: 1_000, max: 60_000 };
+/** The barrier calls (`state`, `seedPlan`, the watermark restore) wait 30 s plus 250 ms per request the child has queued, at most 300 s. */
+const BARRIER_MS = { base: 30_000, perQueued: 250, max: 300_000 };
+
+/** The child is gone or cannot serve at all: no child, a restart in progress, or no Rust addon. */
+const childGone = (error: unknown): boolean => {
+  const e = error as { code?: string; message?: string } | null;
+  return e?.message === 'child_unavailable' || e?.message === 'addon_unavailable' || e?.code === 'addon_unavailable';
+};
+
 /**
  * An interval the store refused because its page was deleted after the interval was read is read again, this many more
  * times (four writes in all), each time under a new generation. Any other error, and the last refusal, ends the pass.
@@ -195,6 +208,8 @@ const pause = (ms: number): Promise<void> => (ms > 0 ? new Promise((resolve) => 
 export class Reconciler {
   private chain: Promise<unknown> = Promise.resolve();
   private readonly dirty = new Set<string>();
+  /** Dirty passes queued or running: the debounce timer takes `dirty` before it queues its pass, so the set alone does not say one is owed. */
+  private dirtyPasses = 0;
   /** Whether the primary has the fact fingerprint functions; read once, at the first repaired fact. */
   private fingerprintFunctions?: boolean;
   /** Fingerprint checks of repaired fact rows that failed (the store or the primary refused); a pass with one restores no coverage. */
@@ -211,6 +226,14 @@ export class Reconciler {
   /** Whole full passes queued or running (not counting a pass for named relations): a retry is set only by the last of them. */
   private fullQueued = 0;
   private stopped = false;
+  /** The wait after a pass found no child (or its barrier call timed out): no pass starts until it fires; the dirty relations stay owed. */
+  private childWait: ReturnType<typeof setTimeout> | null = null;
+  /** How many waits in a row; a pass that ends without arming a wait sets it to 0, so a call after `state` that keeps timing out keeps doubling it. */
+  private childFailures = 0;
+  /** Passes that are waiting for `childWait` to fire. */
+  private readonly waiting: Array<() => void> = [];
+  /** A dirty pass is queued and has not started: at most one is, and it reads the dirty set when it starts. */
+  private dirtyQueued = false;
   /** A seal confirmation the child may hold that no revoke was acknowledged for (seal.ts), until a check withdraws it. */
   private doubt: string | null = null;
   /** The basis of the resumable full pass in progress (or stopped, its resume point kept): what a close seals with. */
@@ -222,11 +245,12 @@ export class Reconciler {
    * Runs one pass after any pass already running. Never rejects: failures are in the record's `error`. `resume` lets a
    * full pass continue the one a closed process left half done (same continuity, seed and evidence epoch).
    */
-  run(kind: 'full' | 'dirty', relations?: string[], o: { resume?: boolean } = {}): Promise<PassRecord> {
+  run(kind: 'full' | 'dirty', relations?: string[], o: { resume?: boolean; fromDirty?: boolean } = {}): Promise<PassRecord> {
     const whole = kind === 'full' && !relations;
     if (whole) { this.fullQueued++; this.clearFullRetry(); } // a full pass queued for any reason takes the pending retry over
-    const next = this.chain.then(() => this.pass(kind, relations, o.resume === true)).finally(() => { if (whole) this.fullQueued--; });
+    const next = this.chain.then(() => this.pass(kind, relations, o.resume === true, o.fromDirty === true)).finally(() => { if (whole) this.fullQueued--; });
     this.chain = next.catch(() => undefined);
+    if (kind === 'dirty') { this.dirtyPasses++; void next.then(() => { this.dirtyPasses--; }, () => { this.dirtyPasses--; }); }
     return next;
   }
 
@@ -245,12 +269,52 @@ export class Reconciler {
     unref(this.debounce);
   }
 
-  /** Runs one dirty pass for every relation marked so far; nothing when another timer already took them. */
+  /**
+   * Queues one dirty pass for the relations marked so far, which it reads when it starts; nothing when one is already queued
+   * (it takes what is marked by then), when nothing is marked, or while a pass waits for the child (the wait's timer calls this).
+   */
   private runDirty(): void {
-    if (this.dirty.size === 0) return;
+    if (this.dirty.size === 0 || this.dirtyQueued || this.childWait) return;
+    this.dirtyQueued = true;
+    void this.run('dirty', undefined, { fromDirty: true });
+  }
+
+  /** Reads the dirty set as a dirty pass starts. */
+  private takeDirty(): string[] {
+    this.dirtyQueued = false;
     const relations = [...this.dirty];
     this.dirty.clear();
-    void this.run('dirty', relations);
+    return relations;
+  }
+
+  /** Starts the wait after a pass found no child, or timed out at a barrier call: 1 s, then doubling, at most 60 s. */
+  private waitForChild(): void {
+    if (this.stopped || this.childWait) return;
+    const delay = Math.min(CHILD_WAIT.first * 2 ** Math.min(this.childFailures, 30), CHILD_WAIT.max);
+    this.childFailures++;
+    this.childWait = setTimeout(() => {
+      this.childWait = null;
+      for (const wake of this.waiting.splice(0)) wake();
+      this.runDirty();
+    }, delay);
+    unref(this.childWait);
+  }
+
+  /** Resolves true when it had to wait for the child's wait to end. */
+  private async untilChildWait(): Promise<boolean> {
+    if (!this.childWait) return false;
+    await new Promise<void>((resolve) => { this.waiting.push(resolve); });
+    return true;
+  }
+
+  /** A barrier call: its timeout grows with the child's queue, and a timeout means a busy child, so the next pass waits. */
+  private async barrier<T>(method: string, args: Record<string, unknown> = {}): Promise<T> {
+    const depth = readFollowerFile(this.o.dir)?.queue_depth;
+    const ms = typeof depth === 'number' && Number.isFinite(depth) && depth > 0 ? Math.min(BARRIER_MS.base + BARRIER_MS.perQueued * depth, BARRIER_MS.max) : BARRIER_MS.base;
+    try { return await this.o.rpc<T>(method, args, ms); } catch (error) {
+      if ((error as Error | null)?.message === 'timeout') this.waitForChild();
+      throw error;
+    }
   }
 
   /**
@@ -313,7 +377,49 @@ export class Reconciler {
   }
 
   /**
-   * The exit step of a closing process, run before `stop()`. A short command exits before the debounce above fires,
+   * The close's last repair, then `stop()`. Waits at most `ms` in all, and only when a dirty repair is owed: relations still
+   * waiting on the debounce (cancelled and coalesced into ONE final pass, queued after what is running, never alongside it) or
+   * a dirty pass already queued or running (its set is empty already). With nothing owed it just stops, so a quiet close
+   * costs nothing. On the deadline `stop()` ends the pass at its next read, keeping its progress; the relation stays owed to
+   * the child (its obligation is kept until a pass starting after it settles it), so the next session repairs it. A drain that
+   * ends on its deadline with relations coalesced also appends an `exit_cap` pass record naming them (`recordExitCap`). Returns whether it ended on the deadline: the pass is then
+   * blocked on a store call, and the caller must not wait for it again (only `stop()` ends it), or the close takes the bound twice.
+   */
+  async drainThenStop(ms: number): Promise<boolean> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let capped = false;
+    try {
+      if (this.stopped) return false;
+      if (this.debounce) clearTimeout(this.debounce);
+      this.debounce = null;
+      const relations = [...this.dirty];
+      this.dirty.clear();
+      if (relations.length === 0 && this.dirtyPasses === 0) return false;
+      const owed = relations.length > 0 ? this.run('dirty', relations) : this.chain;
+      const outcome = await Promise.race([owed, new Promise<'cap'>((resolve) => { timer = setTimeout(() => resolve('cap'), ms); unref(timer); })]);
+      capped = outcome === 'cap';
+      if (capped && relations.length > 0) this.recordExitCap(relations);
+      return capped;
+    } finally {
+      if (timer) clearTimeout(timer);
+      this.stop();
+    }
+  }
+
+  /**
+   * The line the close leaves when its drain hit the bound: a dirty pass with `error: 'exit_cap'` that names the relations
+   * still owed (`unreconciled`). The same record PR 10623's `drainDirty` writes: same fields, same order, same values.
+   * Only the relations this close took from the dirty set are named; a dirty pass already running (its set empty) is not.
+   */
+  private recordExitCap(relations: string[]): void {
+    const at = new Date().toISOString();
+    const rec: PassRecord = { id: `pass-${at.replace(/[-:.]/g, '')}-${randomUUID().slice(0, 4)}`, kind: 'dirty', started_at: at, finished_at: at, repaired_rows: 0, repaired_by_relation: {}, follower_misses: 0, error: 'exit_cap', unreconciled: relations };
+    try { appendPass(this.o.dir, rec); } catch { /* a full disk loses the record; the next session's full obligation repairs the relation anyway */ } // silent-read-ok: the record only names the relations; the obligation the child keeps is what makes the next session repair them
+  }
+
+  /**
+   * A closing process's exit step as PR 10623 built it. The close no longer calls it: attach.ts runs `drainThenStop` once instead,
+   * and this stays with its unit tests. It runs before `stop()`. A short command exits before the debounce above fires,
    * so the relations the follower marked dirty would wait for the next full pass, and that pass would then find them
    * repaired-not-clean: this runs their dirty pass now, after any pass already running, and gives up at `capMs`. At the
    * cap it stops the reconciler (the pass ends at its next read) and appends an `exit_cap` record naming the relations
@@ -345,8 +451,10 @@ export class Reconciler {
     if (this.debounce) clearTimeout(this.debounce);
     if (this.retry) clearTimeout(this.retry);
     if (this.firstCheck) clearTimeout(this.firstCheck);
-    this.nightly = this.debounce = this.retry = this.firstCheck = null;
+    if (this.childWait) clearTimeout(this.childWait);
+    this.nightly = this.debounce = this.retry = this.firstCheck = this.childWait = null;
     this.clearFullRetry();
+    for (const wake of this.waiting.splice(0)) wake(); // a pass waiting for the child ends as stopped
   }
 
   private clearFullRetry(): void {
@@ -389,7 +497,7 @@ export class Reconciler {
     } catch { /* the next tick tries again */ }
   }
 
-  private async pass(kind: 'full' | 'dirty', only?: string[], resume = false): Promise<PassRecord> {
+  private async pass(kind: 'full' | 'dirty', only?: string[], resume = false, fromDirty = false): Promise<PassRecord> {
     const startedAt = new Date().toISOString();
     const rec: PassRecord = { id: `pass-${startedAt.replace(/[-:.]/g, '')}-${randomUUID().slice(0, 4)}`, kind, started_at: startedAt, finished_at: startedAt, repaired_rows: 0, repaired_by_relation: {}, follower_misses: 0 };
     let verified = true;
@@ -439,9 +547,11 @@ export class Reconciler {
     };
     if (resumable) this.progressBasis = null;
     try {
+      if (await this.untilChildWait() && this.stopped) throw new Error('reconciler stopped');
+      if (fromDirty) only = this.takeDirty();
       await this.o.follower?.settle();
-      const barrier = await this.o.rpc<StateReply>('state', {}, 30_000);
-      const plan = await this.o.rpc<SeedPlan>('seedPlan', {}, 30_000);
+      const barrier = await this.barrier<StateReply>('state');
+      const plan = await this.barrier<SeedPlan>('seedPlan');
       if (resumable && this.o.basis) { try { basis = await this.o.basis(); } catch { basis = null; } } // silent-read-ok: no basis only means this pass leaves no verified point, so the close does not seal
       passStart = Date.now();
       let validAtStart = barrier.valid && (this.o.follower?.lastInvalidatedAt ?? 0) < passStart;
@@ -574,6 +684,7 @@ export class Reconciler {
       // (with the counts up to here) stays for the next process to resume.
       if (this.stopped) return stoppedPass();
       repairFailed = true;
+      if (childGone(error)) this.waitForChild();
       // The child still holds what it was told is dirty; a later pass for these relations repairs it.
       for (const relation of only ?? []) this.dirty.add(relation);
       rec.error = `${(error as { code?: string }).code ?? (error instanceof Error ? error.name : 'failed')}: ${error instanceof Error ? error.message.slice(0, 200) : ''}`;
@@ -599,6 +710,7 @@ export class Reconciler {
     if (resumable && restoreCode) rec.error ??= `restore_${restoreCode}`;
     if (kind === 'full' && basis !== null && (restored === 'valid' || restored === 'invalid')) this.o.onBasis?.(basis);
     if (resumable) { this.progressBasis = null; this.planFullRetry(retryDue); } // finished (or failed): no pass in progress
+    if (!this.childWait) this.childFailures = 0; // a pass that ended without a wait: the next wait starts at 1 s again
     rec.finished_at = new Date().toISOString();
     // A dirty pass whose fact check failed runs again by itself (capped backoff), and so does a dirty pass for facts
     // that failed for any other reason (a call before its fact check, its repair, its probe): its relations are queued
@@ -637,9 +749,15 @@ export class Reconciler {
     if ((this.o.follower?.lastInvalidatedAt ?? 0) >= passStart) return 'invalidated';
     if (kind === 'full' ? !verified : relations.length === 0) return 'skipped';
     try {
-      const answer = await this.o.rpc<Partial<Watermark> | undefined>('watermark', { valid: true, since: passStart, ...(kind === 'dirty' ? { relations } : {}) }, 30_000);
+      const answer = await this.barrier<Partial<Watermark> | undefined>('watermark', { valid: true, since: passStart, ...(kind === 'dirty' ? { relations } : {}) });
       return answer?.valid === false ? 'invalid' : 'valid';
-    } catch { return 'failed'; } // silent-read-ok: no acknowledgement leaves the watermark invalid and hands no basis over
+    } catch (error) { // silent-read-ok: no acknowledgement leaves the watermark invalid and hands no basis over
+      if (childGone(error) || (error as Error | null)?.message === 'timeout') {
+        this.waitForChild();
+        if (kind === 'dirty') for (const relation of relations) this.dirty.add(relation); // the wait's end runs them again; the pass took them off the list
+      }
+      return 'failed';
+    }
   }
 
   /** The basis of the resumable full pass in progress, or of one stopped whose resume point was kept; null otherwise. */

@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 342919,
-    "stdoutSha256": "8dc4b073b719687b595cb780b70fe6ea4dd106f05f2fb7b559644590a1473b19",
+    "stdoutBytes": 345583,
+    "stdoutSha256": "ba87e9a55929a7d1c728b0760dca149e4990b07b748d11f04730b21ad9b50806",
     "toolNames": [
       "remember",
       "entity",
@@ -86,6 +86,7 @@
       "resolve_slugs",
       "get_chunks",
       "whois",
+      "known_names",
       "log_ingest",
       "get_ingest_log",
       "get_usage",
@@ -784,6 +785,7 @@
         "mutating": true,
         "name": "delete_page",
         "parameters": {
+          "approval_id": "string?",
           "expected_revision": "string?",
           "force": "boolean?",
           "purge": "boolean?",
@@ -794,6 +796,10 @@
         "required_scopes": [],
         "schema": {
           "properties": {
+            "approval_id": {
+              "description": "After policy_approval_required and the owner's approval: the approval id, on the same call.",
+              "type": "string"
+            },
             "expected_revision": {
               "description": "Revision read; required unless force.",
               "type": "string"
@@ -968,12 +974,17 @@
         "mutating": true,
         "name": "purge_deleted_pages",
         "parameters": {
+          "approval_id": "string?",
           "older_than_hours": "number?",
           "yes": "boolean?"
         },
         "required_scopes": [],
         "schema": {
           "properties": {
+            "approval_id": {
+              "description": "After policy_approval_required and the owner's approval: the approval id, on the same call.",
+              "type": "string"
+            },
             "older_than_hours": {
               "description": "Age cutoff in hours. Default 72.",
               "type": "number"
@@ -3261,7 +3272,7 @@
         "scope": "write"
       },
       {
-        "description": "Brain identity + counters for thin-client banner — remote callers see counters confined to their source grant. Returns version, engine kind, page/chunk counts and capabilities (large_pages_v1: windowed get_page). Read-scope.",
+        "description": "Brain identity + counters for thin-client banner — remote callers see counters confined to their source grant. Returns version, engine kind, page/chunk counts and capabilities (large_pages_v1: windowed get_page; known_names_v1: the known_names op). Read-scope.",
         "idempotent": true,
         "local_only": false,
         "mutating": false,
@@ -4347,6 +4358,51 @@
         "scope": "read"
       },
       {
+        "description": "Every name the brain knows a person by (title, aliases, X handles) on the pages this caller may read, with a digest for caching, so a skill or document can be checked for private names on the caller's own machine before it is shared. Pass if_digest and brain_scope from the last complete read to get unchanged instead of the list. An error means the names could not be checked.",
+        "idempotent": true,
+        "local_only": false,
+        "mutating": false,
+        "name": "known_names",
+        "parameters": {
+          "brain_scope": "string?",
+          "cursor": "string?",
+          "if_digest": "string?",
+          "source_id": "string?",
+          "types": "array?"
+        },
+        "required_scopes": [],
+        "schema": {
+          "properties": {
+            "brain_scope": {
+              "description": "brain_scope of the last complete read.",
+              "type": "string"
+            },
+            "cursor": {
+              "description": "next_cursor of the previous page.",
+              "type": "string"
+            },
+            "if_digest": {
+              "description": "digest of the last complete read; with a matching brain_scope the reply is unchanged.",
+              "type": "string"
+            },
+            "source_id": {
+              "description": "One source; default every source this caller may read ('__all__').",
+              "type": "string"
+            },
+            "types": {
+              "description": "Page types; default the schema pack's person-like types, e.g. ['person','company'].",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [],
+          "type": "object"
+        },
+        "scope": "read"
+      },
+      {
         "description": "Record one ingestion event (source type, reference, pages updated, summary) in the brain's ingest log. Use after importing or enriching content. Needs write scope.",
         "idempotent": false,
         "local_only": false,
@@ -4841,7 +4897,7 @@
         "scope": "read"
       },
       {
-        "description": "Only when the user corrects a wrong fact or asks for a standing rule: saves the rule and replaces fact_id with corrected_fact (or withdraws it); over MCP it often waits for owner approval first. Anything else to save: call remember. Branch on state and next.",
+        "description": "Only when the user states a standing rule (rule, required): saves it and replaces fact_id with corrected_fact (or withdraws it); over MCP it often waits for owner approval first. Fact fix with no rule: remember with replaces. Branch on state and next.",
         "idempotent": true,
         "local_only": false,
         "mutating": true,
@@ -4927,7 +4983,7 @@
               "type": "boolean"
             },
             "rule": {
-              "description": "The rule, in the user's words.",
+              "description": "Required; the user's words.",
               "type": "string"
             },
             "scope": {
@@ -4949,7 +5005,7 @@
         "scope": "write"
       },
       {
-        "description": "Before you send, spend, delete, sign up, call or publish on the user's behalf outside this brain, ask whether the user's agent policy allows it. Advisory: allow, ask, deny or none (no policy), with requires_approval and any day, week or month budget left. To hold budget for a spend, call policy_reserve instead.",
+        "description": "Before an outside action for the user (send, spend, delete, sign up, call, publish), ask if their agent policy allows it: allow, ask, deny or none. Ask the user first when requires_approval is true. To hold a spend, call policy_reserve.",
         "idempotent": true,
         "local_only": false,
         "mutating": false,
@@ -5016,7 +5072,7 @@
         "scope": "read"
       },
       {
-        "description": "The user's agent policy rules that apply to you, as rows, with its state and revision. Advisory; call policy_check for one action.",
+        "description": "The user's agent policy rules that apply to you, as rows, with its state, revision and enforcement mode; call policy_check for one action.",
         "idempotent": true,
         "local_only": false,
         "mutating": false,
@@ -5056,7 +5112,7 @@
         "scope": "read"
       },
       {
-        "description": "After you act on the user's behalf outside this brain (send, spend, cancel, sign up...), record it. An amount needs evidence (the slug of a saved page that shows it) or estimated: true. Pass action_id to settle a policy_reserve hold or move a proposed action on. Keep request_id and retry with the same arguments.",
+        "description": "After you act for the user outside this brain (send, spend, cancel...), record it. An amount needs evidence (a page slug showing it) or estimated: true. action_id settles a policy_reserve hold. Retry with the same request_id.",
         "idempotent": true,
         "local_only": false,
         "mutating": true,
@@ -5073,6 +5129,7 @@
           "evidence": "array?",
           "harness": "string?",
           "minutes_saved": "number?",
+          "owner_only": "boolean?",
           "policy_revision": "string?",
           "purpose": "string?",
           "request_id": "string?",
@@ -5088,7 +5145,7 @@
         "schema": {
           "properties": {
             "action_id": {
-              "description": "An action you logged or reserved, to move it on (settles a hold).",
+              "description": "An action you logged or reserved, to move on.",
               "type": "string"
             },
             "approval_by": {
@@ -5113,7 +5170,7 @@
               "type": "number"
             },
             "counterparty": {
-              "description": "The merchant, service or person on the other side.",
+              "description": "Merchant, service or person.",
               "type": "string"
             },
             "currency": {
@@ -5121,11 +5178,11 @@
               "type": "string"
             },
             "estimated": {
-              "description": "true when the amount is an estimate with no evidence.",
+              "description": "The amount is an estimate.",
               "type": "boolean"
             },
             "evidence": {
-              "description": "Refs to evidence: a page slug (counts as evidence when you can read it) or a URL.",
+              "description": "Page slugs (evidence when readable) or URLs.",
               "items": {
                 "additionalProperties": false,
                 "properties": {
@@ -5146,8 +5203,12 @@
               "type": "string"
             },
             "minutes_saved": {
-              "description": "Minutes saved. Totalled as an estimate until the user confirms the number (gbrain ledger confirm --minutes).",
+              "description": "Minutes saved; an estimate until the user confirms it.",
               "type": "number"
+            },
+            "owner_only": {
+              "description": "Readable by the owner member only.",
+              "type": "boolean"
             },
             "policy_revision": {
               "description": "The policy revision policy_check returned.",
@@ -5170,7 +5231,7 @@
               "type": "number"
             },
             "saved_period": {
-              "description": "one_time, monthly or yearly (never annualized).",
+              "description": "Never annualized.",
               "enum": [
                 "one_time",
                 "monthly",
@@ -5195,7 +5256,7 @@
               "type": "string"
             },
             "summary": {
-              "description": "What was done, at most 200 characters (required for a new action).",
+              "description": "What was done (≤200 chars; required when new).",
               "type": "string"
             },
             "supersedes": {
@@ -5393,8 +5454,10 @@
         "parameters": {
           "amount": "number",
           "currency": "string",
+          "dispatch": "boolean?",
           "harness": "string?",
           "merchant": "string?",
+          "owner_only": "boolean?",
           "purpose": "string?",
           "request_id": "string?",
           "summary": "string",
@@ -5412,6 +5475,10 @@
               "description": "Three-letter currency code, like USD.",
               "type": "string"
             },
+            "dispatch": {
+              "description": "You act right after this answer: the hold counts until log_action settles it, never expiring, so a lost result never leaves the budget.",
+              "type": "boolean"
+            },
             "harness": {
               "description": "The agent or harness that will act.",
               "type": "string"
@@ -5419,6 +5486,10 @@
             "merchant": {
               "description": "Merchant or service, when a rule may name it.",
               "type": "string"
+            },
+            "owner_only": {
+              "description": "Label the hold readable by the owner member only.",
+              "type": "boolean"
             },
             "purpose": {
               "description": "For spend: buy or pay.",
@@ -10633,7 +10704,7 @@
         "scope": "write"
       },
       {
-        "description": "Up to five jobs your agent could take on, found in data already in the brain with no model call and ranked by estimated minutes saved in the next 7 days: people waiting on the user, threads they owe a reply, recurring meetings with no prep page, bulk senders they never wrote to, and the same question asked in two agents. Each job has a rank, a count, the pages it rests on, a sentence, an estimate with its arithmetic (an assumption, never summed across jobs; dollars only from the owner's own rate) and the installed skill or gbrain command that does it. The owner only. Offer one job at a time; propose_decide records the user's yes or no. An empty result carries empty.fix: what to run or tell the user.",
+        "description": "Up to five jobs your agent could take on, found in data already in the brain with no model call and ranked by estimated minutes saved in the next 7 days: people waiting on the user, threads they owe a reply, recurring meetings with no prep page, bulk senders they never wrote to, and the same question asked in two agents. Each job has a rank, a count, the pages it rests on, a sentence, an estimate with its arithmetic (an assumption, never summed across jobs; dollars only from the owner's own rate) and the installed skill or gbrain command that does it. The owner only. Offer one job at a time; propose_decide records the user's yes or no, given the job's offer id so it binds to the job as offered. An empty result carries empty.fix: what to run or tell the user.",
         "idempotent": true,
         "local_only": false,
         "mutating": false,
@@ -10663,6 +10734,7 @@
         "parameters": {
           "days": "number?",
           "decision": "string",
+          "offer": "string?",
           "signal": "string"
         },
         "required_scopes": [],
@@ -10678,6 +10750,10 @@
                 "accepted",
                 "declined"
               ],
+              "type": "string"
+            },
+            "offer": {
+              "description": "The job's offer id from propose_jobs. On accept, a job that changed since (new mail, a closed loop, a passed meeting) is refused with propose_list_changed and nothing is recorded.",
               "type": "string"
             },
             "signal": {
