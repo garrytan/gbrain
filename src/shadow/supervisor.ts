@@ -8,8 +8,8 @@
  * Faults: a child exit is recorded and the next send respawns it after a backoff (1 s doubling to 60 s). A child with
  * no heartbeat for `hangMs` is killed and counts as an exit. After `maxRestarts` exits within `restartWindowMs`
  * mirroring stops for this process, and the reason is recorded in faults.jsonl. A `pause` from the child (a privacy
- * divergence) stops mirroring the same way. The state file is re-read at most every `stateCheckMs`, so
- * `gbrain engine shadow stop` reaches long-running processes too. `send` returns false whenever a line was not
+ * divergence) stops mirroring the same way. The state file is re-read at most every `stateCheckMs`, on a send and on the
+ * watchdog's beat, so `gbrain engine shadow stop` reaches long-running processes, idle ones included. `send` returns false whenever a line was not
  * accepted (no child yet, backoff, pipe over its byte budget); the queue counts it as shed.
  *
  * Write samples are owed before they are sent: `send()` stages a sample line in memory, and one `setImmediate` flush per event-loop turn first writes `write-owed.<session>.json` (what this process has accepted for the
@@ -167,14 +167,20 @@ export class ShadowSupervisor implements MirrorTransport {
   get childPid(): number | null { return this.child?.pid ?? null; }
   get restarts(): number { return this.exits.length; }
 
+  /** Re-reads state.json at most every `stateCheckMs`; false once shadow mode is off, with this supervisor disabled and its child ended. */
+  private stateStillEnabled(now: number): boolean {
+    if (now - this.lastStateCheck < this.o.stateCheckMs) return true;
+    this.lastStateCheck = now;
+    const enabled = this.o.stillEnabled ? this.o.stillEnabled() : readShadowState(this.o.dir)?.enabled === true;
+    if (enabled) return true;
+    this.disable('stopped', 'shadow mode was turned off (state.json)', false);
+    return false;
+  }
+
   send(line: string): boolean {
     if (this.disabledReason) return false;
     const now = this.o.now();
-    if (now - this.lastStateCheck >= this.o.stateCheckMs) {
-      this.lastStateCheck = now;
-      const enabled = this.o.stillEnabled ? this.o.stillEnabled() : readShadowState(this.o.dir)?.enabled === true;
-      if (!enabled) { this.disable('stopped', 'shadow mode was turned off (state.json)', false); return false; }
-    }
+    if (!this.stateStillEnabled(now)) return false;
     if (!this.child) {
       if (now < this.nextSpawnAt) return false;
       this.start();
@@ -607,8 +613,13 @@ export class ShadowSupervisor implements MirrorTransport {
     (this.watchdog as { unref?: () => void }).unref?.();
   }
 
-  /** Kills a child that sent no heartbeat within hangMs. Public for tests. */
+  /**
+   * The watchdog's check. It ends the child when shadow mode was turned off (the same state.json check `send` makes, so an idle
+   * process that sends nothing still lets go of the store after `stop`), and kills a child that sent no heartbeat within
+   * hangMs. Public for tests.
+   */
   checkHang(): void {
+    if (this.disabledReason || !this.stateStillEnabled(this.o.now())) return;
     const child = this.child;
     if (!child || this.o.now() - this.lastHeartbeat < this.o.hangMs) return;
     this.fault('child_hung', `no heartbeat for ${Math.round((this.o.now() - this.lastHeartbeat) / 1000)}s`);
