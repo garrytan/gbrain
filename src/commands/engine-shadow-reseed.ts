@@ -71,7 +71,7 @@ export interface ReseedSteps {
   schema(): Promise<{ ok: true; schema: SchemaIdentity | null } | { ok: false; code: string }>;
   stop(io: ReseedIo): Promise<number>;
   clearPartialStore(io: ReseedIo): Promise<boolean>;
-  seed(o: { json: boolean; budgetMs: number | null; batchRows: number }, io: ReseedIo): Promise<number>;
+  seed(o: { json: boolean; budgetMs: number | null; batchRows: number | null }, io: ReseedIo): Promise<number>;
   start(settings: ReseedSettings, io: ReseedIo): Promise<number>;
 }
 
@@ -85,7 +85,7 @@ export interface ReseedContext<B extends BrainRef = BrainRef> {
   engine: () => string | null;
   resolveBrain: () => Promise<B>;
   /** Parses `--json`, `--budget-minutes` and `--batch-rows` the way `seed` does (and the budget environment variable). */
-  parseSeedFlags: (args: string[]) => { json: boolean; budgetMs: number | null; batchRows: number };
+  parseSeedFlags: (args: string[]) => { json: boolean; budgetMs: number | null; batchRows: number | null };
   usage: (message: string) => Error;
   steps: (brain: B) => ReseedSteps;
   statfs?: (path: string) => { bavail: number | bigint; bsize: number | bigint };

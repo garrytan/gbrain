@@ -93,7 +93,7 @@ async function inCase(fn: (c: Case) => Promise<void>, o: { on?: boolean; seed?: 
     const out: string[] = [];
     const err: string[] = [];
     const deps: EngineShadowDeps = {
-      config: () => config, loadAddon: ADDON_OK, openPrimary: async () => fakePrimary(), openStore: fakeStore,
+      config: () => config, loadAddon: ADDON_OK, openPrimary: async () => fakePrimary(), openStore: fakeStore as never,
       out: l => out.push(l), err: l => err.push(l), now: () => new Date('2026-11-29T10:20:30.000Z'),
       statfs: () => ({ bavail: 10_000_000, bsize: 4096 }),
     };
@@ -386,8 +386,8 @@ describe('gbrain engine shadow reseed --plan', () => {
 describe('the reseed message and steps point at the one command', () => {
   test('seed --reseed names gbrain engine shadow reseed --plan, not the four manual steps', async () => {
     await inCase(async c => {
-      expect(await c.run(['seed', '--reseed'])).toBe(1);
-      const text = c.err.join('\n');
+      expect(await c.run(['seed', '--reseed'])).toBe(3); // the preview of the one-step reseed (it moves the old store aside and stops shadow mode for nobody)
+      const text = c.out.join('\n');
       expect(text).toContain('gbrain engine shadow reseed --plan');
       expect(text).not.toContain('stop --delete');
     });

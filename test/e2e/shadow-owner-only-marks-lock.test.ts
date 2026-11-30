@@ -981,7 +981,7 @@ const RACE_MS = 500;
       expect(shadowDirFor(shadowBrainKey(config)!)).toContain(home);
       return runEngineShadow(['seed', '--json'], {
         config: () => config, out: (l) => out.push(l), err: (l) => err.push(l),
-        loadAddon: async () => ({ ok: true as const, addon: {} as never }), openPrimary: async () => keep, openStore: async () => store,
+        loadAddon: async () => ({ ok: true as const, addon: {} as never }), openPrimary: async () => keep, openStore: async () => store as never,
       });
     });
     expect(code).not.toBe(0);

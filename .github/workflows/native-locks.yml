@@ -125,9 +125,22 @@ jobs:
           GBRAIN_HEARTBEAT_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           GBRAIN_HEARTBEAT_CELL: ${{ matrix.target }}/${{ matrix.bun }}
         run: bash scripts/native/heartbeat.sh start
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+      # A cache restore that reports success can still leave no bun.exe on a windows-11-arm runner (job 141897460086:
+      # "Cache restored successfully", then "Unable to locate executable file: ...\.bun\bin\bun.exe"), so a failed first
+      # attempt downloads the release once more with the cache off instead of failing the cell.
+      - id: setup-bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        timeout-minutes: 3
+        continue-on-error: true
         with:
           bun-version: ${{ matrix.bun }}
+      - name: Set up Bun again without the cache after a failed first attempt
+        if: steps.setup-bun.outcome == 'failure'
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        timeout-minutes: 3
+        with:
+          bun-version: ${{ matrix.bun }}
+          no-cache: true
       - name: Install dependencies (bounded, retried once)
         timeout-minutes: 8
         run: bun scripts/ci-bun-install.ts --frozen-lockfile --ignore-scripts
@@ -286,8 +299,9 @@ jobs:
     # Every step carries its own bound (p99.9 over 541 windows-11-arm jobs: checkout 45 s, setup-bun 21 s,
     # install 59 s, verify 2 s, probe 43 s), so a stalled step fails by name. The job limit is those bounds plus
     # 5 minutes for runner setup, which GitHub counts against the job ("Set up job" p95 2 s, p99.9 16 s; one ARM
-    # job spent 218 s there and the old 5-minute limit cancelled its passed probe).
-    timeout-minutes: 22
+    # job spent 218 s there and the old 5-minute limit cancelled its passed probe), plus 2 minutes for the second
+    # setup-bun attempt.
+    timeout-minutes: 24
     strategy:
       fail-fast: false
       matrix:
@@ -296,10 +310,20 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         timeout-minutes: 2
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+      # As in the native cells: a failed first attempt downloads once more with the cache off.
+      - id: setup-bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        timeout-minutes: 2
+        continue-on-error: true
+        with:
+          bun-version: ${{ matrix.bun }}
+      - name: Set up Bun again without the cache after a failed first attempt
+        if: steps.setup-bun.outcome == 'failure'
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         timeout-minutes: 2
         with:
           bun-version: ${{ matrix.bun }}
+          no-cache: true
       - name: Install dependencies (bounded, retried once)
         timeout-minutes: 8
         run: bun scripts/ci-bun-install.ts --frozen-lockfile --ignore-scripts
@@ -321,7 +345,7 @@ jobs:
     if: ${{ inputs.scope != 'smoke' && inputs.darwin != 'only' }}
     runs-on: ${{ matrix.runner }}
     # As above (probe p99.9 97 s over 267 windows-11-arm jobs; two tests at 180 s each): step bounds plus 5 minutes of setup.
-    timeout-minutes: 25
+    timeout-minutes: 27
     strategy:
       fail-fast: false
       matrix:
@@ -330,10 +354,20 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         timeout-minutes: 2
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+      # As in the native cells: a failed first attempt downloads once more with the cache off.
+      - id: setup-bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        timeout-minutes: 2
+        continue-on-error: true
+        with:
+          bun-version: ${{ matrix.bun }}
+      - name: Set up Bun again without the cache after a failed first attempt
+        if: steps.setup-bun.outcome == 'failure'
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         timeout-minutes: 2
         with:
           bun-version: ${{ matrix.bun }}
+          no-cache: true
       - name: Install dependencies (bounded, retried once)
         timeout-minutes: 8
         run: bun scripts/ci-bun-install.ts --frozen-lockfile --ignore-scripts

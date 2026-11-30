@@ -74,7 +74,7 @@ async function inCase(fn: (c: Case) => Promise<void>): Promise<void> {
     const c: Case = {
       dir, out, err, resolved: PUBLIC, queries: 0,
       run: (args, extra = {}) => runEngineShadow(args, {
-        config: () => config, loadAddon: ADDON_OK, openStore: fakeStore, out: l => out.push(l), err: l => err.push(l),
+        config: () => config, loadAddon: ADDON_OK, openStore: fakeStore as never, out: l => out.push(l), err: l => err.push(l),
         now: () => new Date('2026-11-29T10:20:30.000Z'), statfs: () => ({ bavail: 10_000_000, bsize: 4096 }),
         openPrimary: async () => ({
           disconnect: async () => undefined,
