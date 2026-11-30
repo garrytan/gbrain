@@ -89,6 +89,8 @@ export interface ShadowStatus {
     legacy_write_writers?: number;
     /** The last time a writer whose write meter missed the warm transaction's writes (write_protocol below 3) was seen writing; null when none (criterion 5). */
     old_counter_last_seen?: string | null;
+    /** The last time a writing session no process of this build claimed was seen, or a trigger coverage gap was recorded; null when none (criterion 5, no first-count cutoff). */
+    unclaimed_writer_last_seen?: string | null;
     team_brain?: boolean;
     preview_target?: boolean;
   };
@@ -378,7 +380,13 @@ function writeComparisons(r: Reader, now: Date, policy: ReadinessPolicy): Check 
     const firstAt = history.first_seen ? Date.parse(history.first_seen) : Number.NaN;
     const windowStart = Date.parse(new Date(now.getTime() - (bar.window_days - 1) * 86_400_000).toISOString().slice(0, 10));
     if (Number.isFinite(oldAt) && oldAt >= windowStart && !(oldAt < firstAt)) {
-      return untrusted(`no evidence: a gbrain process of an earlier build (or a writing session no process of this version claimed), whose write counter could undercount, was seen writing to this brain at ${oldWriter}${history.first_seen ? `, after or less than 10 minutes before this version's first write count (${history.first_seen})` : ', and no process of this version has counted a write yet'}, so the write bar cannot be trusted yet; restart every gbrain process on this brain onto this version, and the check opens once that time is older than the ${bar.window_days}-day window`);
+      return untrusted(`no evidence: a gbrain process of an earlier build, whose write counter could undercount, was seen writing to this brain at ${oldWriter}${history.first_seen ? `, after or less than 10 minutes before this version's first write count (${history.first_seen})` : ', and no process of this version has counted a write yet'}, so the write bar cannot be trusted yet; restart every gbrain process on this brain onto this version, and the check opens once that time is older than the ${bar.window_days}-day window`);
+    }
+    // A session no process of this version claimed, or a coverage gap, names no build: its writes may be uncounted whenever they happened.
+    const unclaimed = r.peek<string | null>('eligibility.unclaimed_writer_last_seen');
+    const unclaimedAt = typeof unclaimed === 'string' ? Date.parse(unclaimed) + OBSERVATION_REFRESH_MS : Number.NaN;
+    if (Number.isFinite(unclaimedAt) && unclaimedAt >= windowStart) {
+      return untrusted(`no evidence: a writing session no process of this version claimed, or a writer trigger coverage gap, was seen at ${unclaimed}, so its writes may be missing from the write count; restart every gbrain process on this brain onto this version, and the check opens once that time is older than the ${bar.window_days}-day window`);
     }
     const how = describeWriteBar(bar);
     const fails: string[] = [];

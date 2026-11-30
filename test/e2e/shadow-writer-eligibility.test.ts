@@ -316,7 +316,7 @@ d('writer observations on Postgres', () => {
     const unhooked = await readWriterEvidence(engine, new Date(Date.now() - 3_600_000), false, WRITER_HOOK_TRIGGER, WRITER_EVIDENCE_TABLES, undefined, new Date(Date.now() - 14 * 86_400_000));
     expect(Date.parse(unhooked.old_counter_last_seen!)).toBe(noted.getTime());
   }, 60_000);
-  test('a writing session no process claimed still moves old_counter_last_seen after it leaves the 7-day count: its writes may be uncounted', async () => {
+  test('a writing session no process claimed moves unclaimed_writer_last_seen after it leaves the 7-day count: its writes may be uncounted', async () => {
     const dir = tempDir();
     const { installWriterHooks } = await import('../../src/shadow/writer-hooks.ts');
     await installWriterHooks(engine, dir);
@@ -326,10 +326,22 @@ d('writer observations on Postgres', () => {
     const read = () => readWriterEvidence(engine, new Date(Date.now() - 7 * 86_400_000), true, WRITER_HOOK_TRIGGER, WRITER_EVIDENCE_TABLES, undefined, new Date(Date.now() - 14 * 86_400_000));
     const out = await read();
     expect(out.unresolved).toBe(0);
-    expect(Date.parse(out.old_counter_last_seen!)).toBe(seen.getTime());
+    expect(Date.parse(out.unclaimed_writer_last_seen!)).toBe(seen.getTime());
+    expect(out.old_counter_last_seen).toBeNull(); // it names no build: criterion 5 reads it with no first-count cutoff
     // A row of this build under that name inside the 14 days claims it: the session's writes were counted.
     await engine.executeRaw(`INSERT INTO engine_writer_observations (host_id, application_name, process_kind, gbrain_version, write_protocol, last_seen) VALUES ($1, $2, 'serve', 'new', 3, $3::timestamptz)`,
       ['22222222-2222-4222-8222-222222222222', app, seen.toISOString()]);
-    expect((await read()).old_counter_last_seen).toBeNull();
+    expect((await read()).unclaimed_writer_last_seen).toBeNull();
+  }, 60_000);
+
+  test('a coverage gap moves unclaimed_writer_last_seen after it leaves the 7-day count, and not once it is older than the 14 days', async () => {
+    const at = new Date(Date.now() - 10 * 86_400_000);
+    await engine.executeRaw(`INSERT INTO engine_writer_coverage_gaps (created_at, code, backend_pid) VALUES ($1::timestamptz, '55P03', 945)`, [at.toISOString()]);
+    await engine.executeRaw(`INSERT INTO engine_writer_coverage_gaps (created_at, code, backend_pid) VALUES ($1::timestamptz, '55P03', 946)`, [new Date(Date.now() - 20 * 86_400_000).toISOString()]);
+    const out = await readWriterEvidence(engine, new Date(Date.now() - 7 * 86_400_000), false, WRITER_HOOK_TRIGGER, WRITER_EVIDENCE_TABLES, undefined, new Date(Date.now() - 14 * 86_400_000));
+    expect(out.gaps).toBe(0); // criterion 11's 7-day count no longer sees it
+    expect(Date.parse(out.unclaimed_writer_last_seen!)).toBe(at.getTime());
+    await engine.executeRaw(`DELETE FROM engine_writer_coverage_gaps WHERE backend_pid = 945`);
+    expect((await readWriterEvidence(engine, new Date(Date.now() - 7 * 86_400_000), false, WRITER_HOOK_TRIGGER, WRITER_EVIDENCE_TABLES, undefined, new Date(Date.now() - 14 * 86_400_000))).unclaimed_writer_last_seen).toBeNull();
   }, 60_000);
 });
