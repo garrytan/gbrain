@@ -527,8 +527,9 @@ export async function policyReserve(ctx: OperationContext, input: ReserveInput, 
     const checked = validateActionFrontmatter(fm);
     if (!checked.ok) throw invalid(checked.field, checked.message);
     const slug = actionSlug(now, actor, requestId);
-    await writeAction(ctx, slug, fm, summary, requestId, writeRequestId(actor, requestId));
+    // Indexed before the page write, so a write that goes pending is already found; a key whose page never lands is skipped.
     if (hold.dispatched_at) await withReservedConfigWrite(() => ctx.engine.setConfig(dispatchedKey(slug), slug), [DISPATCHED_PREFIX]);
+    await writeAction(ctx, slug, fm, summary, requestId, writeRequestId(actor, requestId));
     return { ...answer, reservation: { action_id: slug, amount: `${hold.amount} ${hold.currency}`, expires_at: hold.expires_at, ...(hold.dispatched_at ? { dispatched_at: hold.dispatched_at } : {}) } };
   });
 }

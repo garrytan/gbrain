@@ -19,7 +19,7 @@ import { randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { operations } from '../src/core/operations.ts';
-import type { OperationContext } from '../src/core/ops/contract.ts';
+import { OperationError, type OperationContext } from '../src/core/ops/contract.ts';
 import type { PolicyRule } from '../src/core/policy/fence.ts';
 import { enforcementMode, readEnforcement, setEnforcement } from '../src/core/policy/enforcement.ts';
 import { APPROVAL_VALID_MS, approveAction, claimApproval, createApprovalRequest, readApprovalRequest, type ApprovalBinding } from '../src/core/policy/approvals.ts';
@@ -232,6 +232,29 @@ for (const kind of testBackends()) describe('carried policy notes (' + kind + ',
       expect(code(await caught(() => reserve('ribbon-example', 60, t2)))).toBe('policy_budget_exhausted');
       await logAction(localCtx(engine), { verb: 'spend', action_id: ink.reservation!.action_id, status: 'failed', request_id: randomUUID() }, t2);
       expect((await usageLookup(engine, ledgerReader(false), t2)([day], { verb: 'spend' })).get('ribbon-day')).toEqual({ spent: 0, held: 0 });
+    } finally { await setEnforcement(engine, 'advisory', { probe: owner }); await setRules([]); }
+  });
+
+  test('R2-G: a dispatched hold whose page write is still pending is already in the open-hold index', async () => {
+    const day: PolicyRule = { id: 'quill-day', verb: 'spend', decision: 'allow', merchant: 'quill-example', limit: { amount: 100, currency: 'USD' }, window: 'day' };
+    await setRules([day]);
+    let armed = true;
+    const pending = new Proxy(engine, { get(target, key) {
+      if (key === 'readPageSnapshot') return async (slug: string, opts: unknown) => {
+        if (armed && slug.startsWith('actions/')) { armed = false; throw Object.assign(new OperationError('write_pending', 'still writing', 'retry'), {}); }
+        return target.readPageSnapshot(slug, opts as never);
+      };
+      const v = Reflect.get(target, key);
+      return typeof v === 'function' ? v.bind(target) : v;
+    } }) as BrainEngine;
+    const before = new Set(await engine.listConfigKeys('ledger.dispatched.'));
+    await setEnforcement(engine, 'enforced', { probe: owner });
+    try {
+      const refused = await caught(() => policyReserve(localCtx(pending), { verb: 'spend', amount: { amount: 60, currency: 'USD' }, merchant: 'quill-example', summary: 'Buy quills', request_id: randomUUID(), dispatch: true }, new Date('2026-11-24T10:00:00Z')));
+      expect(code(refused)).toBe('write_pending');
+      const added = (await engine.listConfigKeys('ledger.dispatched.')).filter(k => !before.has(k));
+      expect(added.length).toBe(1);
+      expect(await engine.getConfig(added[0]!)).toMatch(/^actions\/2026\/11\//);
     } finally { await setEnforcement(engine, 'advisory', { probe: owner }); await setRules([]); }
   });
 });
