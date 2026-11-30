@@ -740,6 +740,120 @@ fn a_rolled_back_import_writes_no_postings() {
     assert_fresh(&store);
 }
 
+/// The posting keys a store holds.
+fn posting_keys(store: &Store) -> std::collections::BTreeSet<Vec<u8>> {
+    super::super::index::tests::postings(store)
+        .into_keys()
+        .filter(|k| (keys::KW_CHUNK_POSTING..=keys::KW_BASENAME).contains(&k[1]))
+        .collect()
+}
+
+/// The posting key of every entry of every pending record: the keys the walk puts.
+fn walked_keys(store: &Store) -> std::collections::BTreeSet<Vec<u8>> {
+    let read = store.read().unwrap();
+    let mut out = std::collections::BTreeSet::new();
+    for kind in [keys::KW_CHUNK_PENDING, keys::KW_PAGE_PENDING] {
+        scan_prefix(&*read, &[keys::TRIGRAM, kind], false, &mut |k, v| {
+            let (_, doc) = super::doc_keys(k).unwrap();
+            for p in super::decode(v).unwrap() {
+                out.insert(super::posting_key(p.kind, &p.term, &doc));
+            }
+            true
+        })
+        .unwrap();
+    }
+    out
+}
+
+/// One step in a write of its own, published as a kept write publishes it: the posting keys it
+/// put.
+fn step_alone(store: &Store) -> std::collections::BTreeSet<Vec<u8>> {
+    let before = posting_keys(store);
+    let ticket = store.prefold.ticket();
+    store
+        .write(|w| super::step(w, &store.prefold, ticket).map(|_| ()))
+        .unwrap();
+    store.prefold.publish(ticket);
+    posting_keys(store).difference(&before).cloned().collect()
+}
+
+/// A statement of a transaction that steps (the hint takes its cursor), then a rollback of the
+/// transaction or of the savepoint around the statement: no stale key, the keyword records are
+/// those before the statement, the next step puts again every key the rolled-back step put for a
+/// document still pending (the hint skips none of the work the rollback undid), and after more
+/// writes the keyword answers are byte for byte those of a store that folds every write.
+#[test]
+fn a_statement_that_steps_and_then_rolls_back_leaves_no_stale_key_and_no_skipped_work() {
+    for savepoint in [false, true] {
+        let store = indexed(open(&mem_kv(), 0));
+        let folded = indexed(open(&mem_kv(), 0));
+        let both = |f: &dyn Fn(&Store)| {
+            f(&store);
+            with_fold_at(1, || f(&folded));
+        };
+        with_slices(1 << 20, || {
+            for i in 0..6u64 {
+                both(&|s| page(s, &format!("notes/r{i}"), &words(50_000 + i, 300)));
+            }
+            assert!(pending(&store) > 0 && prefolded_keys(&store) > 0);
+            let before = super::super::index::tests::postings(&store);
+            let undone = |s: &Store| {
+                let tx = s.begin_transaction(false).unwrap();
+                let depth = savepoint.then(|| tx.savepoint().unwrap());
+                let had = posting_keys(&tx);
+                page(&tx, "notes/rolled-back", &words(60_000, 40));
+                let put: std::collections::BTreeSet<Vec<u8>> =
+                    posting_keys(&tx).difference(&had).cloned().collect();
+                (tx, depth, put)
+            };
+            let (tx, depth, put) = undone(&store);
+            let (ftx, fdepth, _) = with_fold_at(1, || undone(&folded));
+            assert!(!put.is_empty(), "the statement's step put no key");
+            let redo = match (depth, fdepth) {
+                (Some(d), Some(fd)) => {
+                    tx.rollback_savepoint(d).unwrap();
+                    with_fold_at(1, || ftx.rollback_savepoint(fd).unwrap());
+                    assert_eq!(super::super::index::tests::postings(&tx), before);
+                    let survivors: std::collections::BTreeSet<Vec<u8>> =
+                        put.intersection(&walked_keys(&tx)).cloned().collect();
+                    assert!(!survivors.is_empty(), "no key of a surviving document");
+                    let redo = step_alone(&tx);
+                    tx.commit_transaction().unwrap();
+                    with_fold_at(1, || ftx.commit_transaction().unwrap());
+                    (survivors, redo)
+                }
+                _ => {
+                    tx.rollback_transaction().unwrap();
+                    with_fold_at(1, || ftx.rollback_transaction().unwrap());
+                    assert_eq!(super::super::index::tests::postings(&store), before);
+                    let survivors: std::collections::BTreeSet<Vec<u8>> =
+                        put.intersection(&walked_keys(&store)).cloned().collect();
+                    assert!(!survivors.is_empty(), "no key of a surviving document");
+                    (survivors, step_alone(&store))
+                }
+            };
+            let (survivors, redo) = redo;
+            let skipped: Vec<_> = survivors.difference(&redo).collect();
+            assert!(
+                skipped.is_empty(),
+                "savepoint {savepoint}: the next step skipped {} of {} keys the rollback undid",
+                skipped.len(),
+                survivors.len()
+            );
+            assert_eq!(stale_keys(&store), 0);
+            assert_verified(&store);
+            assert_eq!(answers(&store, true), answers(&folded, false));
+            for k in 0..8u64 {
+                both(&|s| page(s, &format!("notes/a{k}"), &words(61_000 + k, 30)));
+                assert_eq!(answers(&store, false), answers(&folded, false));
+                assert_eq!(stale_keys(&store), 0);
+            }
+        });
+        assert_full_fold_is_a_rebuild(&store);
+        assert_eq!(answers(&store, true), answers(&folded, false));
+    }
+}
+
 /// A document partly pre-folded, re-staged twice (the second time without the words the first
 /// added) and then deleted leaves no stale key, and the keyword answers are byte for byte those
 /// of a store that folds every write, before and after a full fold.
