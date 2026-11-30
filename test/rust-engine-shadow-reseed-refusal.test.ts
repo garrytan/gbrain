@@ -14,7 +14,7 @@
  * GBRAIN_TEST_RUST_ADDON_REQUIRED=1 makes a missing addon an error; the Rust engine workflow's shadow-follow job runs
  * it so).
  */
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -43,6 +43,17 @@ const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
 
 let addon: RustAddon | undefined;
+// One primary for the file, opened only when the addon is there to run the test that reads through it.
+let primary: PGLiteEngine | undefined;
+
+beforeAll(async () => {
+  if (!HAVE_ADDON) return;
+  primary = new PGLiteEngine();
+  await primary.connect({});
+  await primary.initSchema();
+}, 120_000);
+
+afterAll(async () => { await primary?.disconnect(); });
 
 /** A copy of the old seed's store, in a new directory the store may write to. */
 function oldSeedDir(): string {
@@ -87,10 +98,8 @@ describe('a shadow copy an older seed wrote', () => {
   withAddon('a non-owner page read through the engine refuses with shadow_reseed_required and the recovery text', async () => {
     addon ??= await loadRustAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: BUILT } });
     const store = oldSeedDir();
-    // A current schema in scope, so excludePrivate renders the owner-only rule in its lineage form, as a served read does.
-    const primary = new PGLiteEngine();
-    await primary.connect({ engine: 'pglite', database_path: join(store, '..', 'primary') } as never);
-    await primary.initSchema();
+    // A current schema in scope (the file's primary), so excludePrivate renders the owner-only rule in its lineage form, as a served read does.
+    const scope = primary!;
     const engine = openRustEngine({ addon, databasePath: store });
     await engine.connect({ engine: 'pglite', database_path: store } as never);
     try {
@@ -101,16 +110,15 @@ describe('a shadow copy an older seed wrote', () => {
         ['getTimeline', () => engine.getTimeline('people/alice-example', { excludePrivate: true })],
       ];
       for (const [op, run] of reads) {
-        const err = await withEngineScope(primary, run).then(() => null, (e: unknown) => e as Error & { code?: string });
+        const err = await withEngineScope(scope, run).then(() => null, (e: unknown) => e as Error & { code?: string });
         expect({ op, code: err?.code }).toEqual({ op, code: 'shadow_reseed_required' });
         expect(err!.message).toContain('Nothing was read or changed');
         expect(err!.message).toContain('rust/docs/store/seed.md#shadow_reseed_required');
       }
       // The owner's read of the same copy still answers.
-      expect((await withEngineScope(primary, () => engine.getPage('people/alice-example')))?.slug).toBe('people/alice-example');
+      expect((await withEngineScope(scope, () => engine.getPage('people/alice-example')))?.slug).toBe('people/alice-example');
     } finally {
       await engine.disconnect();
-      await primary.disconnect();
     }
   }, 60_000);
 
