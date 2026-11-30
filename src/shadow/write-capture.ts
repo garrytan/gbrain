@@ -418,6 +418,8 @@ export interface SamplerShared { reader?: CaptureReader; held?: { samples: numbe
 /** Most Postgres samples, and most bytes of their arguments, the sampler and its forks hold before the reader queues them (a transaction's are held until it ends): past either, a sample is `capture_queue_full` and keeps nothing. */
 const HELD_SAMPLES = 256;
 const HELD_BYTES = 64 * 1024 * 1024;
+/** Most writes a transaction's capture scope tracks (its log and its samples): past it, the scope stops tracking the transaction, books every sample it holds and each later one `capture_queue_full`, and keeps nothing, so a long import cannot grow it without limit (lane-owner ruling EMBER-pgcapture-10801:0829-PST). */
+const TX_TRACKED_WRITES = 4 * HELD_SAMPLES;
 /** Whether `engine` is a Postgres brain (its writes go through the write capture); one whose capabilities cannot be read is never held either. */
 const onPostgres = (engine: unknown): boolean => {
   try { return hasCapability(engine as BrainEngine, 'postgres_admin'); } catch { return true; } // silent-read-ok: an engine whose capabilities cannot be read is never held
@@ -427,7 +429,7 @@ const CAPTURE_READS: CaptureReads = { readPreimage, readStateColumns, readLinksA
 const NO_RESERVE = (): undefined => undefined;
 /** A sampled write of a capture scope, as the scope keeps it until the transaction ends. */
 interface CaptureSample { at: number; key: string; op: string; path: number[]; bad?: string; seen?: unknown[]; encoded?: unknown[]; bytes: number; token?: number; held?: number; outcome?: Promise<{ failed: boolean; kept?: Kept; changed: boolean }> }
-interface CaptureScope extends TxScope { capture: true; root: BrainEngine; log: Scope['log']; samples: CaptureSample[] }
+interface CaptureScope extends TxScope { capture: true; root: BrainEngine; log: Scope['log']; samples: CaptureSample[]; /** Past TX_TRACKED_WRITES: nothing of it is tracked any more. */ untracked?: boolean }
 type Capture = (args: unknown[]) => { encoded: unknown[]; text: string; seen: unknown[] };
 type Watch = (name: string, value: unknown, args: unknown[], text: string, held: () => boolean) => { outcome: Promise<{ failed: boolean; kept?: Kept; changed: boolean; bypassed: boolean }> };
 /** What the capture paths use of their sampler. */
@@ -484,7 +486,10 @@ function captureSampling(env: CaptureEnv) {
     }, token === undefined ? [] : [token]);
     return value;
   };
+  const untrack = (sc: CaptureScope): void => { sc.untracked = true; for (const s of sc.samples) { unhold(s.held); uncomparable(s.op, 'capture_queue_full', s.token); } sc.samples = []; sc.log = []; };
   const inTransaction = (sc: CaptureScope, name: string, args: unknown[], path: number[], call: () => unknown): unknown => {
+    if (!sc.untracked && sc.samples.length >= TX_TRACKED_WRITES) untrack(sc);
+    if (sc.untracked) { uncomparable(name, 'capture_queue_full'); return call(); }
     const reserved = reserve(); // owed from now (B1 item 11)
     if (reserved === null) { unreserved(); return call(); } // could not be owed: booked lost now, and the scope keeps nothing of it
     const s: CaptureSample = { at: sc.log.length, key: '', op: name, path, bytes: 0, token: reserved }; // the wrapper notes the write (scope.note) just inside this call, at this index
@@ -503,7 +508,7 @@ function captureSampling(env: CaptureEnv) {
     } catch (error) { s.bad ??= reasonOf(error); }
     let value: unknown;
     try { value = call(); } catch (error) { s.bad ??= 'primary_write_failed'; throw error; }
-    if (s.seen) s.outcome = watch(name, value, args, text, () => false).outcome;
+    if (s.seen && !sc.untracked) s.outcome = watch(name, value, args, text, () => false).outcome;
     return value;
   };
   const scope = (root: BrainEngine): CaptureScope => {
@@ -512,7 +517,7 @@ function captureSampling(env: CaptureEnv) {
     const rolledBack = (list: CaptureSample[]): void => { for (const s of list) { unhold(s.held); uncomparable(s.op, 'rolled_back', s.token); } };
     const sc: CaptureScope = {
       capture: true, root, log: [], samples: [], hold: newHold(), inflight: 0, running: new Set(),
-      note: (name, args, path) => env.note(sc)(name, args, path),
+      note: (name, args, path) => { if (!sc.untracked && sc.log.length >= TX_TRACKED_WRITES) untrack(sc); if (!sc.untracked) env.note(sc)(name, args, path); },
       open: (() => { let n = 0; return () => ++n; })(),
       drop: (id) => {
         rolledBack(sc.samples.filter((s) => s.path.includes(id)));

@@ -2089,9 +2089,12 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
   brain is `uncomparable` (`capture_unavailable`). The function runs with the writer's own rights (no SECURITY
   DEFINER). Row-level security is on for the three tables whatever the installing role, with one insert-only policy
   (`gbrain_shadow_capture_insert`) on the image and gap tables: any writer records its captures, and no role but the
-  owner (or one that bypasses row-level security) reads a row. That policy also lets any role with INSERT add forged
-  rows, and a writer can set its own `gbrain.shadow_capture_n` to skip its capture with no marker: both are in the
-  forging class, named, not fixed. While some role can write a captured table but has no way to record a gap, every
+  owner (or one that bypasses row-level security) reads a row. Install and repair revoke every right that default
+  privileges gave PUBLIC, `anon`, `authenticated` and `service_role` on the capture tables and sequences (PUBLIC keeps
+  only `nextval` on the lost sequence), and refuse the install when one of them keeps a right. A role the owner grants
+  INSERT can still add forged rows, and a writer can set its own `gbrain.shadow_capture_n` to skip its capture with no
+  marker: both are in the forging class, named, not fixed. On a default Supabase brain `service_role` can write the
+  brain tables but not record a gap, so its samples are `capture_uncovered`. While some role can write a captured table but has no way to record a gap, every
   sample is `capture_uncovered`. Each insert takes its table's lock with NOWAIT (`lock_timeout` 50 ms): a lock it
   cannot take is a gap row, and when the gap insert fails too the capture bumps `engine_shadow_capture_lost` (never
   rolled back) and leaves a WARNING: every window across the bump, or that a transaction open at the bump could fall
@@ -2126,7 +2129,8 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
   **Reading the capture.** Each serving process has one more connection (pool size 1), the capture reader, which reads
   `pg_current_snapshot()`, the capture generation and the triggers' catalog rows four times a second (every 5 seconds
   while no capture is installed). The process holds at most 256 Postgres samples or 64 MiB of their arguments before
-  the reader takes them; past that a sample is `capture_queue_full`, and a sample whose reservation fails is booked
+  the reader takes them; past that a sample is `capture_queue_full`. A transaction tracks at most 1,024 writes; past
+  that every sample of it is `capture_queue_full` and nothing of it is kept. A sample whose reservation fails is booked
   lost (`unreserved`) at once. A comparison past its deadline sends no more statements, and its slot is freed when its
   last statement ends or 2 seconds later. Closing the reader ends the running comparison, books queued ones
   `capture_unbounded`, waits at most 4 seconds and disconnects. A sampled write

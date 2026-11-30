@@ -305,6 +305,23 @@ export class CaptureUnavailable extends Error {
   constructor(why: string) { super(`write capture: ${why}`); }
 }
 
+/** Roles a hosted Postgres (Supabase) grants every new table and sequence in `public` to by default privileges; `service_role` bypasses row-level security. */
+const HOSTED_ROLES = ['anon', 'authenticated', 'service_role'];
+/**
+ * Takes back what default privileges gave PUBLIC and the hosted roles on the capture's tables and sequences (a forged image, gap or state row, a read of a page
+ * body, a setval that hides a loss): PUBLIC keeps only nextval on the lost sequence, which can only break windows. A role that keeps a right (a member of the
+ * owner, a grant by another grantor) refuses the install, and nothing is left (lane-owner ruling EMBER-pgcapture-10801:0829-PST).
+ */
+async function closeCaptureTables(tx: BrainEngine): Promise<void> {
+  const roles = (await tx.executeRaw<{ r: string }>(`SELECT rolname::text AS r FROM pg_roles WHERE rolname = ANY($1::text[])`, [HOSTED_ROLES])).map((x) => x.r);
+  const from = ['PUBLIC', ...roles.map(quoted)].join(', ');
+  const ids = `pg_get_serial_sequence('${CAPTURE_IMAGES}', 'seq'), pg_get_serial_sequence('${CAPTURE_GAPS}', 'id')`;
+  await tx.executeRaw(`DO $rv$ BEGIN EXECUTE format('REVOKE ALL ON TABLE ${CAPTURE_TABLES.join(', ')} FROM ${from}; REVOKE ALL ON SEQUENCE %s, %s FROM ${from}; REVOKE SELECT, UPDATE ON SEQUENCE ${CAPTURE_LOST} FROM ${from}', ${ids}); END $rv$`);
+  const [row] = await tx.executeRaw<{ open: string | null }>(`SELECT string_agg(r, ', ') AS open FROM unnest($1::text[]) r WHERE EXISTS (SELECT 1 FROM unnest($2::text[]) t WHERE has_table_privilege(r, t, 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE'))
+    OR has_sequence_privilege(r, '${CAPTURE_LOST}', 'SELECT, UPDATE') OR EXISTS (SELECT 1 FROM unnest(ARRAY[${ids}]) q WHERE has_sequence_privilege(r, q, 'USAGE, SELECT, UPDATE'))`, [['public', ...roles], [...CAPTURE_TABLES]]);
+  if (row?.open) throw new CaptureUnavailable(`role ${row.open} keeps rights on the capture tables`);
+}
+
 /**
  * Installs the capture: tables, function and triggers in one transaction with a short lock timeout, under the hooks lock. A failure
  * (a role that may not create a trigger or a table, a busy table, an old server) rolls everything back and throws: nothing is left.
@@ -325,6 +342,7 @@ export async function installCaptureHooks(engine: BrainEngine, dir: string, o: {
       if (foreign.length) throw new CaptureUnavailable(`a table named ${foreign.join(', ')} is here and is not the capture's own`);
       if (await foreignNamed(tx)) throw new CaptureUnavailable(`a trigger or function named like the capture's is here and is not the capture's own`);
       if (!(await tablesPresent(tx))) await tx.executeRaw(CAPTURE_TABLES_SQL); // present tables are left alone: CREATE INDEX and ENABLE ROW LEVEL SECURITY lock them against every writer
+      await closeCaptureTables(tx); // also on present tables: a REVOKE takes no lock on the table
       await tx.executeRaw(captureFunctionSql(await schemaOf(tx)));
       for (const rel of relations) for (const sql of [...dropTriggers(rel), ...createTriggers(rel)]) await tx.executeRaw(sql);
       for (const sql of NEW_GENERATION) await tx.executeRaw(sql);
@@ -386,6 +404,7 @@ export async function ensureCaptureHooks(engine: BrainEngine, dir: string): Prom
     const relations = (await tx.executeRaw<{ name: string }>(PRESENT_SQL, [[...CAPTURED_RELATIONS]])).map((r) => r.name);
     if ((await foreignTables(tx)).length || (await foreignNamed(tx))) return false;
     if (!(await tablesPresent(tx))) await tx.executeRaw(CAPTURE_TABLES_SQL);
+    await closeCaptureTables(tx);
     await tx.executeRaw(captureFunctionSql(await schemaOf(tx)));
     for (const rel of relations) for (const sql of [...dropTriggers(rel), ...createTriggers(rel)]) await tx.executeRaw(sql);
     for (const sql of NEW_GENERATION) await tx.executeRaw(sql);
