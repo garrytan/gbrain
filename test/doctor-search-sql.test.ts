@@ -16,7 +16,7 @@ import { DOCTOR_SEARCH_SQL } from '../src/core/engine-sql/doctor-search.ts';
 import { readProjectionBacklog } from '../src/core/engine-sql/projection-backlog.ts';
 import {
   ATOM_BACKLOG_ALL_CONNECTORS_OUT_POLICY_OFF_SQL, ATOM_BACKLOG_ALL_CONNECTORS_OUT_SQL, ATOM_BACKLOG_ALL_POLICY_OFF_SQL, ATOM_BACKLOG_ALL_SQL,
-  ATOM_BACKLOG_SCOPED_CONNECTORS_OUT_POLICY_OFF_SQL, ATOM_BACKLOG_SCOPED_CONNECTORS_OUT_SQL, ATOM_BACKLOG_SCOPED_POLICY_OFF_SQL, ATOM_BACKLOG_SCOPED_SQL, countAtomExtractionBacklog,
+  ATOM_BACKLOG_SCOPED_CONNECTORS_OUT_POLICY_OFF_SQL, ATOM_BACKLOG_SCOPED_CONNECTORS_OUT_SQL, ATOM_BACKLOG_SCOPED_POLICY_OFF_SQL, ATOM_BACKLOG_SCOPED_SQL, RENAMED_REOFFER_SLOT, countAtomExtractionBacklog,
 } from '../src/core/engine-sql/atom-backlog.ts';
 import { managedAtomDiscoverySql } from '../src/core/persistence/atom-maintenance.ts';
 import { connectorAtomExclusion, connectorAtomExclusionSql } from '../src/core/cycle/connector-atoms.ts';
@@ -151,12 +151,12 @@ SELECT source_id, type FROM pairs`);
            AND COALESCE(p.frontmatter->>'dream_generated', '') <> 'true'
            ${rawHolder}
            AND ${minChars('$3')}
-           ${managedAtomDiscoverySql('$4::integer')}
+           AND ((TRUE ${managedAtomDiscoverySql('$4::integer')}
            ${scanState('$4::integer')}
+           ${PAGE_ATOMS_CURRENT_EXCLUSION_SQL}) OR ${RENAMED_REOFFER_SLOT})
            ${connectorExclusion}
            ${policy}
-           ${heldAtomInputExclusionSql(holdParam)}
-           ${PAGE_ATOMS_CURRENT_EXCLUSION_SQL}`
+           ${heldAtomInputExclusionSql(holdParam)}`
       : `SELECT COUNT(*) AS cnt FROM pages p
          WHERE p.type = ANY($1::text[])
            AND p.deleted_at IS NULL
@@ -165,12 +165,12 @@ SELECT source_id, type FROM pairs`);
            AND COALESCE(p.frontmatter->>'dream_generated', '') <> 'true'
            ${rawHolder}
            AND ${minChars('$2')}
-           ${managedAtomDiscoverySql('$3::integer')}
+           AND ((TRUE ${managedAtomDiscoverySql('$3::integer')}
            ${scanState('$3::integer')}
+           ${PAGE_ATOMS_CURRENT_EXCLUSION_SQL}) OR ${RENAMED_REOFFER_SLOT})
            ${connectorExclusion}
            ${policy}
-           ${heldAtomInputExclusionSql(holdParam)}
-           ${PAGE_ATOMS_CURRENT_EXCLUSION_SQL}`;
+           ${heldAtomInputExclusionSql(holdParam)}`;
     const engineWith = (flag: string | null) => ({ getConfig: async () => flag }) as unknown as BrainEngine;
 
     test('the constants equal the composed statement, the connector lists bound instead of spliced', async () => {
@@ -218,6 +218,23 @@ SELECT source_id, type FROM pairs`);
         { text: ATOM_BACKLOG_SCOPED_CONNECTORS_OUT_SQL, params: ['a', ['note'], 500, 1000, ['email'], ['google'], ['hold-a']] },
         { text: ATOM_BACKLOG_ALL_CONNECTORS_OUT_SQL, params: [['note'], 500, 1000, ['email'], ['google'], ['hold-a']] },
       ]);
+    });
+
+    test('renamedReoffer replaces the slot in every statement, `$` sequences untouched (GST-4061)', async () => {
+      const seen: string[] = [];
+      const raw = (async (text: string) => { seen.push(text); return [{ cnt: '1' }]; }) as never;
+      const base = { types: ['note'], minChars: 500, maxInputChars: 1000, holdIds: ['h'], renamedReoffer: "(p.slug = '$1' AND TRUE)" };
+      const connectors = { pageTypes: ['email'], sourceKinds: ['google'] };
+      for (const sourcePolicy of ['apply', 'excluded'] as const) {
+        for (const sourceId of ['a', null]) {
+          for (const connectorExclusion of [null, connectors]) await countAtomExtractionBacklog(raw, { ...base, sourcePolicy, sourceId, connectorExclusion });
+        }
+      }
+      expect(seen).toHaveLength(8);
+      for (const text of seen) {
+        expect(text).not.toContain(RENAMED_REOFFER_SLOT);
+        expect(text).toContain("OR (p.slug = '$1' AND TRUE))");
+      }
     });
 
     test('sourcePolicy: excluded selects the opted-out twin with the same parameters (#9888)', async () => {

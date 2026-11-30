@@ -11,7 +11,7 @@ import { DIGEST_SESSION_SETTINGS, digestQuery } from '../core/persistence/gradua
 import { CAPTURE_BUDGET_BYTES, encodeArgs, encodeValue } from './codec.ts';
 import { pageSearchVectorSql } from '../core/fts-language.ts';
 import { relationRead } from './seed.ts';
-import { MAX_DROPPED, MAX_PRE_LINKS, MAX_PRE_PAGES, movedOutsideFootprint, PILOT_WRITES, pageRefs, pageSet, readBack, readBackText, writeFamily, type PageRef, type PreImage, type WriteEvent } from './write-compare.ts';
+import { MAX_DROPPED, MAX_PRE_LINKS, MAX_PRE_PAGES, movedOutsideFootprint, PILOT_WRITES, pageRefs, pageSet, PURE_LOCK, readBack, readBackText, writeFamily, type PageRef, type PreImage, type WriteEvent } from './write-compare.ts';
 import { sqlWrites } from './sql-writes.ts';
 import { memberKind } from './write-map.ts';
 import { COMPLETE_WRITE_PURGE_PROBE_SQL, COMPLETE_WRITE_SQL, ENSURE_COUNTERS_SQL, LOCK_COUNTERS_SQL, LOCK_WRITE_REQUEST_SQL, PUBLICATION_EFFECTS_SQL } from '../core/engine-sql/persistence-journal.ts';
@@ -27,6 +27,8 @@ import { COMPLETE_EFFECT_SQL, EFFECT_GUARD_BRAIN_SQL, EFFECT_GUARD_WORKTREE_SQL 
 import { EFFECT_TRANSACTION_LIMITS_SQL } from '../core/engine-sql/remote-links.ts';
 import { EFFECT_CLAIM_ROW_LOCK_SQL } from '../core/engine-sql/embedding-install.ts';
 import { REPLACE_WANTED_LINKS_DELETE_SQL, REPLACE_WANTED_LINKS_INSERT_SQL } from '../core/engine-sql/wanted-links.ts';
+import { renderFragment } from '../core/engine-sql/fragment.ts';
+import { sealImportedPageStatement } from '../core/engine-sql/write-guards.ts';
 
 /** How long the preimage read may hold a sampled write. */
 export const PREIMAGE_TIMEOUT_MS = 2_000;
@@ -175,8 +177,6 @@ const AFTER_PAGE_WRITE: ReadonlySet<string> = new Set([
     WHERE source_id=$1 AND slug=$2 RETURNING id`),
   squash('UPDATE pages SET chunker_version=$3 WHERE source_id=$1 AND slug=$2'),
 ]);
-/** A single `LOCK TABLE <names> IN <mode> MODE [NOWAIT]` statement: no `;` inside, so no second statement can ride behind it. (The write parser reads `SHARE UPDATE EXCLUSIVE` as an UPDATE, so a lock is never left to it.) */
-const PURE_LOCK = /^\s*LOCK\s+TABLE\s+(ONLY\s+)?[\w."]+(\s*,\s*(ONLY\s+)?[\w."]+)*\s+IN\s+[A-Za-z ]+\s+MODE(\s+NOWAIT)?\s*;?\s*$/i;
 function rawKind(args: unknown[]): 'bookkeeping' | 'seal' | undefined {
   const sql = args[0];
   if (typeof sql !== 'string') return undefined;
@@ -252,6 +252,22 @@ export const JOURNAL_MEMBER_STATEMENTS: ReadonlyMap<string, readonly string[]> =
 /** The closing text seal of an imported page (engine-sql/write-guards.ts sealImportedPage): the statement AFTER_PAGE_WRITE matched by text while it was raw, pinned by test/shadow-follow-producer.test.ts. */
 const SEAL_MEMBER = 'sealImportedPage';
 const BOOKKEEPING_MEMBERS: ReadonlySet<string> = new Set([...JOURNAL_MEMBER_STATEMENTS].filter(([, sqls]) => noComparedWrites(sqls)).map(([name]) => name));
+/**
+ * True for a typed journal member above whose statements pass the bookkeeping rule. The follower reports these members as unmapped writes, and its
+ * page/link write count (follower.ts `pageLinkWrites`, this sampler's `generation`) skips a batch only when it holds no page or link item and every invalid item is
+ * `unmapped_write:<member>` for one of these members: the effect worker's next claim or a receipt true-up committing during a sample's read-back is not another writer.
+ */
+export const bookkeepingMember = (name: string): boolean => BOOKKEEPING_MEMBERS.has(name);
+/** The statements of each typed member outside the write map whose text is known: the journal members above and the closing text seal. Only the family a sample is named under reads them. */
+const MEMBER_STATEMENTS: ReadonlyMap<string, readonly string[]> = new Map([
+  ...JOURNAL_MEMBER_STATEMENTS,
+  [SEAL_MEMBER, [renderFragment(sealImportedPageStatement('', { sourceId: '', revision: null, timelineText: '', chunkerVersion: 0 })).text]],
+]);
+/** What a sampled write sends, for naming its family (write-compare.ts `writeFamily`): a raw member's SQL text, or a typed member's known statements. */
+export function sampledStatements(name: string, args: unknown[]): readonly string[] | undefined {
+  if (memberKind(name) === 'raw') return typeof args[0] === 'string' ? [args[0]] : undefined;
+  return MEMBER_STATEMENTS.get(name);
+}
 const pageKey = (name: string, args: unknown[]): string => { const r = pageRefs(name === STAMP ? 'putPage' : name, name === STAMP ? [args[0], undefined, { sourceId: args[1] }] : args)[0]; return r ? `${r.source}\0${r.slug}` : ''; };
 
 /** The target page as the transaction commits it (beforeCommit): its revision, and its compared fields as `readBackText` writes them. */
@@ -398,7 +414,7 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
         let sampled = false;
         try { sampled = o.active() && random() < rate && ctx.mayWrite(name, args); } catch { /* not sampled */ }
         if (!sampled) return run();
-        if (!PILOT_WRITES.has(name)) { send({ t: 'write', op: name, outcome: 'capability_missing', family: writeFamily(name) }); return run(); }
+        if (!PILOT_WRITES.has(name)) { send({ t: 'write', op: name, outcome: 'capability_missing', family: writeFamily(name, sampledStatements(name, args)) }); return run(); }
         const scope = ctx.inTransaction && !ctx.nested ? ctx.scope as Scope | undefined : undefined; // every pilot write of an outermost transaction is compared after its commit
         if (ctx.inTransaction && !scope) { uncomparable(name, 'in_transaction'); return run(); }
         if (scope) return inTransaction(scope, ctx.engine, name, args, run);

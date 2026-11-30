@@ -7,6 +7,8 @@
  * exclusion's page types and source kinds are bound arrays instead of the literal lists `connectorAtomExclusionSql` spliced;
  * the caller (cycle/connector-atoms.ts) owns both lists and passes them only when connector pages are opted out.
  * test/doctor-search-sql.test.ts pins each constant against the composed original.
+ * GST-4061: the discovery predicate is `((TRUE <managed> <scan state> <atoms current>) OR <renamed-private re-offer>)`; the re-offer
+ * is built per statement by the caller (`renamedReoffer`) and replaces the slot each constant carries.
  * The Rust engine answers it from page records (rust/crates/gbrain-store/src/link_queries/atom_backlog.rs,
  * rust/docs/store/cli-reads-doctor-search.md).
  */
@@ -34,7 +36,15 @@ export interface AtomBacklogQuery {
    * only those pages instead, for doctor's `policy_excluded` note.
    */
   sourcePolicy?: 'apply' | 'excluded';
+  /**
+   * GST-4061: `renamedPrivateReofferSql()` (cycle/extract-atoms-page-state.ts), the test that offers a page renamed to private again whatever its
+   * content hash. The caller builds it per statement (the privacy fragment reads the current configuration and caller); null or absent offers no such page.
+   */
+  renamedReoffer?: string | null;
 }
+
+/** The statements' stand-in for the renamed-private re-offer test: never true until `renamedReoffer` replaces it. */
+export const RENAMED_REOFFER_SLOT = 'FALSE /*renamed-reoffer*/';
 
 export const ATOM_BACKLOG_SCOPED_SQL = `SELECT COUNT(*) AS cnt FROM pages p
          WHERE p.source_id = $1
@@ -45,12 +55,15 @@ export const ATOM_BACKLOG_SCOPED_SQL = `SELECT COUNT(*) AS cnt FROM pages p
            AND COALESCE(p.frontmatter->>'dream_generated', '') <> 'true'
            AND NOT (p.type = 'source' AND COALESCE(p.frontmatter ? 'raw', false))
            AND (octet_length(p.compiled_truth) >= 4 * $3 OR (octet_length(p.compiled_truth) >= $3 AND length(p.compiled_truth) >= $3))
-           AND NOT EXISTS (SELECT 1 FROM op_checkpoints ac
+           AND ((TRUE AND NOT EXISTS (SELECT 1 FROM op_checkpoints ac
   WHERE ac.op='managed-atoms' AND ac.completed_keys->0->>'sourceId'=p.source_id
     AND ac.completed_keys->0->>'incarnation'=(SELECT incarnation::text FROM sources WHERE id=p.source_id)
     AND ac.completed_keys->0->>'kind'='page'
     AND ac.completed_keys->0->>'pageId'=p.id::text AND ac.completed_keys->0->>'contentHash'=p.content_hash
-    AND (ac.completed_keys->0->>'failure' IS NULL OR ac.completed_keys->0->>'held'='true')
+    AND ((ac.completed_keys->0->>'failure' IS NULL AND NOT EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id=p.source_id
+        AND w.visibility='world' AND w.subject IN ('*', p.slug) AND w.withdrawn_at > CASE WHEN ac.completed_keys->0->'withdrawnAt' IS NOT NULL
+          THEN COALESCE((ac.completed_keys->0->>'withdrawnAt')::timestamptz, '-infinity'::timestamptz) ELSE ac.updated_at END))
+      OR ac.completed_keys->0->>'held'='true')
     AND (ac.completed_keys->0->>'partial' IS NULL OR (ac.completed_keys->0->>'partial')::integer >= $4::integer))
            AND NOT EXISTS (
   SELECT 1 FROM extract_atoms_page_state scan
@@ -64,12 +77,6 @@ export const ATOM_BACKLOG_SCOPED_SQL = `SELECT COUNT(*) AS cnt FROM pages p
     SELECT 1 FROM fact_withdrawals w
     WHERE w.source_id=p.source_id AND w.visibility='world' AND w.subject IN ('*', p.slug) AND w.withdrawn_at > scan.updated_at)
 )
-           AND COALESCE(p.frontmatter->>'extract_atoms', '') <> 'false'
-           AND NOT EXISTS (SELECT 1 FROM sources xs WHERE xs.id = p.source_id AND xs.config->>'extract_atoms' = 'false')
-           AND NOT EXISTS (SELECT 1 FROM derived_generations dg
-        WHERE dg.source_id = p.source_id AND dg.kind = 'atom' AND dg.state = 'held' AND dg.owner_key = 'source_slug:' || p.slug
-          AND dg.hold_id = ANY($5::text[]) AND COALESCE(dg.held_context->>'partial', 'false') <> 'true'
-          AND dg.input_pin IN (p.content_hash, p.content_hash || ':' || p.id::text || ':' || p.knowledge_revision::text))
            AND (NOT EXISTS (
     SELECT 1 FROM pages atom
     WHERE atom.type = 'atom' AND atom.source_id = p.source_id
@@ -87,7 +94,13 @@ export const ATOM_BACKLOG_SCOPED_SQL = `SELECT COUNT(*) AS cnt FROM pages p
     JOIN fact_withdrawals w ON w.source_id=p.source_id AND w.visibility='world' AND w.subject IN ('*', p.slug) AND w.withdrawn_at > done.updated_at
     WHERE done.source_incarnation=(SELECT s.incarnation FROM sources s WHERE s.id=p.source_id)
       AND done.page_id=p.id AND done.content_hash=p.content_hash
-  ))`;
+  ))) OR FALSE /*renamed-reoffer*/)
+           AND COALESCE(p.frontmatter->>'extract_atoms', '') <> 'false'
+           AND NOT EXISTS (SELECT 1 FROM sources xs WHERE xs.id = p.source_id AND xs.config->>'extract_atoms' = 'false')
+           AND NOT EXISTS (SELECT 1 FROM derived_generations dg
+        WHERE dg.source_id = p.source_id AND dg.kind = 'atom' AND dg.state = 'held' AND dg.owner_key = 'source_slug:' || p.slug
+          AND dg.hold_id = ANY($5::text[]) AND COALESCE(dg.held_context->>'partial', 'false') <> 'true'
+          AND dg.input_pin IN (p.content_hash, p.content_hash || ':' || p.id::text || ':' || p.knowledge_revision::text))`;
 
 /** ATOM_BACKLOG_SCOPED_SQL, counting only the pages a source's extract_atoms opt-out keeps out (doctor's policy_excluded note). */
 export const ATOM_BACKLOG_SCOPED_POLICY_OFF_SQL = `SELECT COUNT(*) AS cnt FROM pages p
@@ -99,12 +112,15 @@ export const ATOM_BACKLOG_SCOPED_POLICY_OFF_SQL = `SELECT COUNT(*) AS cnt FROM p
            AND COALESCE(p.frontmatter->>'dream_generated', '') <> 'true'
            AND NOT (p.type = 'source' AND COALESCE(p.frontmatter ? 'raw', false))
            AND (octet_length(p.compiled_truth) >= 4 * $3 OR (octet_length(p.compiled_truth) >= $3 AND length(p.compiled_truth) >= $3))
-           AND NOT EXISTS (SELECT 1 FROM op_checkpoints ac
+           AND ((TRUE AND NOT EXISTS (SELECT 1 FROM op_checkpoints ac
   WHERE ac.op='managed-atoms' AND ac.completed_keys->0->>'sourceId'=p.source_id
     AND ac.completed_keys->0->>'incarnation'=(SELECT incarnation::text FROM sources WHERE id=p.source_id)
     AND ac.completed_keys->0->>'kind'='page'
     AND ac.completed_keys->0->>'pageId'=p.id::text AND ac.completed_keys->0->>'contentHash'=p.content_hash
-    AND (ac.completed_keys->0->>'failure' IS NULL OR ac.completed_keys->0->>'held'='true')
+    AND ((ac.completed_keys->0->>'failure' IS NULL AND NOT EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id=p.source_id
+        AND w.visibility='world' AND w.subject IN ('*', p.slug) AND w.withdrawn_at > CASE WHEN ac.completed_keys->0->'withdrawnAt' IS NOT NULL
+          THEN COALESCE((ac.completed_keys->0->>'withdrawnAt')::timestamptz, '-infinity'::timestamptz) ELSE ac.updated_at END))
+      OR ac.completed_keys->0->>'held'='true')
     AND (ac.completed_keys->0->>'partial' IS NULL OR (ac.completed_keys->0->>'partial')::integer >= $4::integer))
            AND NOT EXISTS (
   SELECT 1 FROM extract_atoms_page_state scan
@@ -118,12 +134,6 @@ export const ATOM_BACKLOG_SCOPED_POLICY_OFF_SQL = `SELECT COUNT(*) AS cnt FROM p
     SELECT 1 FROM fact_withdrawals w
     WHERE w.source_id=p.source_id AND w.visibility='world' AND w.subject IN ('*', p.slug) AND w.withdrawn_at > scan.updated_at)
 )
-           AND COALESCE(p.frontmatter->>'extract_atoms', '') <> 'false'
-           AND EXISTS (SELECT 1 FROM sources xs WHERE xs.id = p.source_id AND xs.config->>'extract_atoms' = 'false')
-           AND NOT EXISTS (SELECT 1 FROM derived_generations dg
-        WHERE dg.source_id = p.source_id AND dg.kind = 'atom' AND dg.state = 'held' AND dg.owner_key = 'source_slug:' || p.slug
-          AND dg.hold_id = ANY($5::text[]) AND COALESCE(dg.held_context->>'partial', 'false') <> 'true'
-          AND dg.input_pin IN (p.content_hash, p.content_hash || ':' || p.id::text || ':' || p.knowledge_revision::text))
            AND (NOT EXISTS (
     SELECT 1 FROM pages atom
     WHERE atom.type = 'atom' AND atom.source_id = p.source_id
@@ -141,7 +151,13 @@ export const ATOM_BACKLOG_SCOPED_POLICY_OFF_SQL = `SELECT COUNT(*) AS cnt FROM p
     JOIN fact_withdrawals w ON w.source_id=p.source_id AND w.visibility='world' AND w.subject IN ('*', p.slug) AND w.withdrawn_at > done.updated_at
     WHERE done.source_incarnation=(SELECT s.incarnation FROM sources s WHERE s.id=p.source_id)
       AND done.page_id=p.id AND done.content_hash=p.content_hash
-  ))`;
+  ))) OR FALSE /*renamed-reoffer*/)
+           AND COALESCE(p.frontmatter->>'extract_atoms', '') <> 'false'
+           AND EXISTS (SELECT 1 FROM sources xs WHERE xs.id = p.source_id AND xs.config->>'extract_atoms' = 'false')
+           AND NOT EXISTS (SELECT 1 FROM derived_generations dg
+        WHERE dg.source_id = p.source_id AND dg.kind = 'atom' AND dg.state = 'held' AND dg.owner_key = 'source_slug:' || p.slug
+          AND dg.hold_id = ANY($5::text[]) AND COALESCE(dg.held_context->>'partial', 'false') <> 'true'
+          AND dg.input_pin IN (p.content_hash, p.content_hash || ':' || p.id::text || ':' || p.knowledge_revision::text))`;
 
 export const ATOM_BACKLOG_SCOPED_CONNECTORS_OUT_SQL = `SELECT COUNT(*) AS cnt FROM pages p
          WHERE p.source_id = $1
@@ -152,12 +168,15 @@ export const ATOM_BACKLOG_SCOPED_CONNECTORS_OUT_SQL = `SELECT COUNT(*) AS cnt FR
            AND COALESCE(p.frontmatter->>'dream_generated', '') <> 'true'
            AND NOT (p.type = 'source' AND COALESCE(p.frontmatter ? 'raw', false))
            AND (octet_length(p.compiled_truth) >= 4 * $3 OR (octet_length(p.compiled_truth) >= $3 AND length(p.compiled_truth) >= $3))
-           AND NOT EXISTS (SELECT 1 FROM op_checkpoints ac
+           AND ((TRUE AND NOT EXISTS (SELECT 1 FROM op_checkpoints ac
   WHERE ac.op='managed-atoms' AND ac.completed_keys->0->>'sourceId'=p.source_id
     AND ac.completed_keys->0->>'incarnation'=(SELECT incarnation::text FROM sources WHERE id=p.source_id)
     AND ac.completed_keys->0->>'kind'='page'
     AND ac.completed_keys->0->>'pageId'=p.id::text AND ac.completed_keys->0->>'contentHash'=p.content_hash
-    AND (ac.completed_keys->0->>'failure' IS NULL OR ac.completed_keys->0->>'held'='true')
+    AND ((ac.completed_keys->0->>'failure' IS NULL AND NOT EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id=p.source_id
+        AND w.visibility='world' AND w.subject IN ('*', p.slug) AND w.withdrawn_at > CASE WHEN ac.completed_keys->0->'withdrawnAt' IS NOT NULL
+          THEN COALESCE((ac.completed_keys->0->>'withdrawnAt')::timestamptz, '-infinity'::timestamptz) ELSE ac.updated_at END))
+      OR ac.completed_keys->0->>'held'='true')
     AND (ac.completed_keys->0->>'partial' IS NULL OR (ac.completed_keys->0->>'partial')::integer >= $4::integer))
            AND NOT EXISTS (
   SELECT 1 FROM extract_atoms_page_state scan
@@ -171,13 +190,6 @@ export const ATOM_BACKLOG_SCOPED_CONNECTORS_OUT_SQL = `SELECT COUNT(*) AS cnt FR
     SELECT 1 FROM fact_withdrawals w
     WHERE w.source_id=p.source_id AND w.visibility='world' AND w.subject IN ('*', p.slug) AND w.withdrawn_at > scan.updated_at)
 )
-           AND COALESCE(p.frontmatter->>'extract_atoms', '') <> 'false' AND NOT (p.type = ANY($5::text[]) AND EXISTS (SELECT 1 FROM sources cs
-        WHERE cs.id = p.source_id AND cs.config->>'kind' = ANY($6::text[])))
-           AND NOT EXISTS (SELECT 1 FROM sources xs WHERE xs.id = p.source_id AND xs.config->>'extract_atoms' = 'false')
-           AND NOT EXISTS (SELECT 1 FROM derived_generations dg
-        WHERE dg.source_id = p.source_id AND dg.kind = 'atom' AND dg.state = 'held' AND dg.owner_key = 'source_slug:' || p.slug
-          AND dg.hold_id = ANY($7::text[]) AND COALESCE(dg.held_context->>'partial', 'false') <> 'true'
-          AND dg.input_pin IN (p.content_hash, p.content_hash || ':' || p.id::text || ':' || p.knowledge_revision::text))
            AND (NOT EXISTS (
     SELECT 1 FROM pages atom
     WHERE atom.type = 'atom' AND atom.source_id = p.source_id
@@ -195,7 +207,14 @@ export const ATOM_BACKLOG_SCOPED_CONNECTORS_OUT_SQL = `SELECT COUNT(*) AS cnt FR
     JOIN fact_withdrawals w ON w.source_id=p.source_id AND w.visibility='world' AND w.subject IN ('*', p.slug) AND w.withdrawn_at > done.updated_at
     WHERE done.source_incarnation=(SELECT s.incarnation FROM sources s WHERE s.id=p.source_id)
       AND done.page_id=p.id AND done.content_hash=p.content_hash
-  ))`;
+  ))) OR FALSE /*renamed-reoffer*/)
+           AND COALESCE(p.frontmatter->>'extract_atoms', '') <> 'false' AND NOT (p.type = ANY($5::text[]) AND EXISTS (SELECT 1 FROM sources cs
+        WHERE cs.id = p.source_id AND cs.config->>'kind' = ANY($6::text[])))
+           AND NOT EXISTS (SELECT 1 FROM sources xs WHERE xs.id = p.source_id AND xs.config->>'extract_atoms' = 'false')
+           AND NOT EXISTS (SELECT 1 FROM derived_generations dg
+        WHERE dg.source_id = p.source_id AND dg.kind = 'atom' AND dg.state = 'held' AND dg.owner_key = 'source_slug:' || p.slug
+          AND dg.hold_id = ANY($7::text[]) AND COALESCE(dg.held_context->>'partial', 'false') <> 'true'
+          AND dg.input_pin IN (p.content_hash, p.content_hash || ':' || p.id::text || ':' || p.knowledge_revision::text))`;
 
 /** ATOM_BACKLOG_SCOPED_CONNECTORS_OUT_SQL, counting only the pages a source's extract_atoms opt-out keeps out (doctor's policy_excluded note). */
 export const ATOM_BACKLOG_SCOPED_CONNECTORS_OUT_POLICY_OFF_SQL = `SELECT COUNT(*) AS cnt FROM pages p
@@ -207,12 +226,15 @@ export const ATOM_BACKLOG_SCOPED_CONNECTORS_OUT_POLICY_OFF_SQL = `SELECT COUNT(*
            AND COALESCE(p.frontmatter->>'dream_generated', '') <> 'true'
            AND NOT (p.type = 'source' AND COALESCE(p.frontmatter ? 'raw', false))
            AND (octet_length(p.compiled_truth) >= 4 * $3 OR (octet_length(p.compiled_truth) >= $3 AND length(p.compiled_truth) >= $3))
-           AND NOT EXISTS (SELECT 1 FROM op_checkpoints ac
+           AND ((TRUE AND NOT EXISTS (SELECT 1 FROM op_checkpoints ac
   WHERE ac.op='managed-atoms' AND ac.completed_keys->0->>'sourceId'=p.source_id
     AND ac.completed_keys->0->>'incarnation'=(SELECT incarnation::text FROM sources WHERE id=p.source_id)
     AND ac.completed_keys->0->>'kind'='page'
     AND ac.completed_keys->0->>'pageId'=p.id::text AND ac.completed_keys->0->>'contentHash'=p.content_hash
-    AND (ac.completed_keys->0->>'failure' IS NULL OR ac.completed_keys->0->>'held'='true')
+    AND ((ac.completed_keys->0->>'failure' IS NULL AND NOT EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id=p.source_id
+        AND w.visibility='world' AND w.subject IN ('*', p.slug) AND w.withdrawn_at > CASE WHEN ac.completed_keys->0->'withdrawnAt' IS NOT NULL
+          THEN COALESCE((ac.completed_keys->0->>'withdrawnAt')::timestamptz, '-infinity'::timestamptz) ELSE ac.updated_at END))
+      OR ac.completed_keys->0->>'held'='true')
     AND (ac.completed_keys->0->>'partial' IS NULL OR (ac.completed_keys->0->>'partial')::integer >= $4::integer))
            AND NOT EXISTS (
   SELECT 1 FROM extract_atoms_page_state scan
@@ -226,13 +248,6 @@ export const ATOM_BACKLOG_SCOPED_CONNECTORS_OUT_POLICY_OFF_SQL = `SELECT COUNT(*
     SELECT 1 FROM fact_withdrawals w
     WHERE w.source_id=p.source_id AND w.visibility='world' AND w.subject IN ('*', p.slug) AND w.withdrawn_at > scan.updated_at)
 )
-           AND COALESCE(p.frontmatter->>'extract_atoms', '') <> 'false' AND NOT (p.type = ANY($5::text[]) AND EXISTS (SELECT 1 FROM sources cs
-        WHERE cs.id = p.source_id AND cs.config->>'kind' = ANY($6::text[])))
-           AND EXISTS (SELECT 1 FROM sources xs WHERE xs.id = p.source_id AND xs.config->>'extract_atoms' = 'false')
-           AND NOT EXISTS (SELECT 1 FROM derived_generations dg
-        WHERE dg.source_id = p.source_id AND dg.kind = 'atom' AND dg.state = 'held' AND dg.owner_key = 'source_slug:' || p.slug
-          AND dg.hold_id = ANY($7::text[]) AND COALESCE(dg.held_context->>'partial', 'false') <> 'true'
-          AND dg.input_pin IN (p.content_hash, p.content_hash || ':' || p.id::text || ':' || p.knowledge_revision::text))
            AND (NOT EXISTS (
     SELECT 1 FROM pages atom
     WHERE atom.type = 'atom' AND atom.source_id = p.source_id
@@ -250,7 +265,14 @@ export const ATOM_BACKLOG_SCOPED_CONNECTORS_OUT_POLICY_OFF_SQL = `SELECT COUNT(*
     JOIN fact_withdrawals w ON w.source_id=p.source_id AND w.visibility='world' AND w.subject IN ('*', p.slug) AND w.withdrawn_at > done.updated_at
     WHERE done.source_incarnation=(SELECT s.incarnation FROM sources s WHERE s.id=p.source_id)
       AND done.page_id=p.id AND done.content_hash=p.content_hash
-  ))`;
+  ))) OR FALSE /*renamed-reoffer*/)
+           AND COALESCE(p.frontmatter->>'extract_atoms', '') <> 'false' AND NOT (p.type = ANY($5::text[]) AND EXISTS (SELECT 1 FROM sources cs
+        WHERE cs.id = p.source_id AND cs.config->>'kind' = ANY($6::text[])))
+           AND EXISTS (SELECT 1 FROM sources xs WHERE xs.id = p.source_id AND xs.config->>'extract_atoms' = 'false')
+           AND NOT EXISTS (SELECT 1 FROM derived_generations dg
+        WHERE dg.source_id = p.source_id AND dg.kind = 'atom' AND dg.state = 'held' AND dg.owner_key = 'source_slug:' || p.slug
+          AND dg.hold_id = ANY($7::text[]) AND COALESCE(dg.held_context->>'partial', 'false') <> 'true'
+          AND dg.input_pin IN (p.content_hash, p.content_hash || ':' || p.id::text || ':' || p.knowledge_revision::text))`;
 
 export const ATOM_BACKLOG_ALL_SQL = `SELECT COUNT(*) AS cnt FROM pages p
          WHERE p.type = ANY($1::text[])
@@ -260,12 +282,15 @@ export const ATOM_BACKLOG_ALL_SQL = `SELECT COUNT(*) AS cnt FROM pages p
            AND COALESCE(p.frontmatter->>'dream_generated', '') <> 'true'
            AND NOT (p.type = 'source' AND COALESCE(p.frontmatter ? 'raw', false))
            AND (octet_length(p.compiled_truth) >= 4 * $2 OR (octet_length(p.compiled_truth) >= $2 AND length(p.compiled_truth) >= $2))
-           AND NOT EXISTS (SELECT 1 FROM op_checkpoints ac
+           AND ((TRUE AND NOT EXISTS (SELECT 1 FROM op_checkpoints ac
   WHERE ac.op='managed-atoms' AND ac.completed_keys->0->>'sourceId'=p.source_id
     AND ac.completed_keys->0->>'incarnation'=(SELECT incarnation::text FROM sources WHERE id=p.source_id)
     AND ac.completed_keys->0->>'kind'='page'
     AND ac.completed_keys->0->>'pageId'=p.id::text AND ac.completed_keys->0->>'contentHash'=p.content_hash
-    AND (ac.completed_keys->0->>'failure' IS NULL OR ac.completed_keys->0->>'held'='true')
+    AND ((ac.completed_keys->0->>'failure' IS NULL AND NOT EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id=p.source_id
+        AND w.visibility='world' AND w.subject IN ('*', p.slug) AND w.withdrawn_at > CASE WHEN ac.completed_keys->0->'withdrawnAt' IS NOT NULL
+          THEN COALESCE((ac.completed_keys->0->>'withdrawnAt')::timestamptz, '-infinity'::timestamptz) ELSE ac.updated_at END))
+      OR ac.completed_keys->0->>'held'='true')
     AND (ac.completed_keys->0->>'partial' IS NULL OR (ac.completed_keys->0->>'partial')::integer >= $3::integer))
            AND NOT EXISTS (
   SELECT 1 FROM extract_atoms_page_state scan
@@ -279,12 +304,6 @@ export const ATOM_BACKLOG_ALL_SQL = `SELECT COUNT(*) AS cnt FROM pages p
     SELECT 1 FROM fact_withdrawals w
     WHERE w.source_id=p.source_id AND w.visibility='world' AND w.subject IN ('*', p.slug) AND w.withdrawn_at > scan.updated_at)
 )
-           AND COALESCE(p.frontmatter->>'extract_atoms', '') <> 'false'
-           AND NOT EXISTS (SELECT 1 FROM sources xs WHERE xs.id = p.source_id AND xs.config->>'extract_atoms' = 'false')
-           AND NOT EXISTS (SELECT 1 FROM derived_generations dg
-        WHERE dg.source_id = p.source_id AND dg.kind = 'atom' AND dg.state = 'held' AND dg.owner_key = 'source_slug:' || p.slug
-          AND dg.hold_id = ANY($4::text[]) AND COALESCE(dg.held_context->>'partial', 'false') <> 'true'
-          AND dg.input_pin IN (p.content_hash, p.content_hash || ':' || p.id::text || ':' || p.knowledge_revision::text))
            AND (NOT EXISTS (
     SELECT 1 FROM pages atom
     WHERE atom.type = 'atom' AND atom.source_id = p.source_id
@@ -302,7 +321,13 @@ export const ATOM_BACKLOG_ALL_SQL = `SELECT COUNT(*) AS cnt FROM pages p
     JOIN fact_withdrawals w ON w.source_id=p.source_id AND w.visibility='world' AND w.subject IN ('*', p.slug) AND w.withdrawn_at > done.updated_at
     WHERE done.source_incarnation=(SELECT s.incarnation FROM sources s WHERE s.id=p.source_id)
       AND done.page_id=p.id AND done.content_hash=p.content_hash
-  ))`;
+  ))) OR FALSE /*renamed-reoffer*/)
+           AND COALESCE(p.frontmatter->>'extract_atoms', '') <> 'false'
+           AND NOT EXISTS (SELECT 1 FROM sources xs WHERE xs.id = p.source_id AND xs.config->>'extract_atoms' = 'false')
+           AND NOT EXISTS (SELECT 1 FROM derived_generations dg
+        WHERE dg.source_id = p.source_id AND dg.kind = 'atom' AND dg.state = 'held' AND dg.owner_key = 'source_slug:' || p.slug
+          AND dg.hold_id = ANY($4::text[]) AND COALESCE(dg.held_context->>'partial', 'false') <> 'true'
+          AND dg.input_pin IN (p.content_hash, p.content_hash || ':' || p.id::text || ':' || p.knowledge_revision::text))`;
 
 /** ATOM_BACKLOG_ALL_SQL, counting only the pages a source's extract_atoms opt-out keeps out (doctor's policy_excluded note). */
 export const ATOM_BACKLOG_ALL_POLICY_OFF_SQL = `SELECT COUNT(*) AS cnt FROM pages p
@@ -313,12 +338,15 @@ export const ATOM_BACKLOG_ALL_POLICY_OFF_SQL = `SELECT COUNT(*) AS cnt FROM page
            AND COALESCE(p.frontmatter->>'dream_generated', '') <> 'true'
            AND NOT (p.type = 'source' AND COALESCE(p.frontmatter ? 'raw', false))
            AND (octet_length(p.compiled_truth) >= 4 * $2 OR (octet_length(p.compiled_truth) >= $2 AND length(p.compiled_truth) >= $2))
-           AND NOT EXISTS (SELECT 1 FROM op_checkpoints ac
+           AND ((TRUE AND NOT EXISTS (SELECT 1 FROM op_checkpoints ac
   WHERE ac.op='managed-atoms' AND ac.completed_keys->0->>'sourceId'=p.source_id
     AND ac.completed_keys->0->>'incarnation'=(SELECT incarnation::text FROM sources WHERE id=p.source_id)
     AND ac.completed_keys->0->>'kind'='page'
     AND ac.completed_keys->0->>'pageId'=p.id::text AND ac.completed_keys->0->>'contentHash'=p.content_hash
-    AND (ac.completed_keys->0->>'failure' IS NULL OR ac.completed_keys->0->>'held'='true')
+    AND ((ac.completed_keys->0->>'failure' IS NULL AND NOT EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id=p.source_id
+        AND w.visibility='world' AND w.subject IN ('*', p.slug) AND w.withdrawn_at > CASE WHEN ac.completed_keys->0->'withdrawnAt' IS NOT NULL
+          THEN COALESCE((ac.completed_keys->0->>'withdrawnAt')::timestamptz, '-infinity'::timestamptz) ELSE ac.updated_at END))
+      OR ac.completed_keys->0->>'held'='true')
     AND (ac.completed_keys->0->>'partial' IS NULL OR (ac.completed_keys->0->>'partial')::integer >= $3::integer))
            AND NOT EXISTS (
   SELECT 1 FROM extract_atoms_page_state scan
@@ -332,12 +360,6 @@ export const ATOM_BACKLOG_ALL_POLICY_OFF_SQL = `SELECT COUNT(*) AS cnt FROM page
     SELECT 1 FROM fact_withdrawals w
     WHERE w.source_id=p.source_id AND w.visibility='world' AND w.subject IN ('*', p.slug) AND w.withdrawn_at > scan.updated_at)
 )
-           AND COALESCE(p.frontmatter->>'extract_atoms', '') <> 'false'
-           AND EXISTS (SELECT 1 FROM sources xs WHERE xs.id = p.source_id AND xs.config->>'extract_atoms' = 'false')
-           AND NOT EXISTS (SELECT 1 FROM derived_generations dg
-        WHERE dg.source_id = p.source_id AND dg.kind = 'atom' AND dg.state = 'held' AND dg.owner_key = 'source_slug:' || p.slug
-          AND dg.hold_id = ANY($4::text[]) AND COALESCE(dg.held_context->>'partial', 'false') <> 'true'
-          AND dg.input_pin IN (p.content_hash, p.content_hash || ':' || p.id::text || ':' || p.knowledge_revision::text))
            AND (NOT EXISTS (
     SELECT 1 FROM pages atom
     WHERE atom.type = 'atom' AND atom.source_id = p.source_id
@@ -355,7 +377,13 @@ export const ATOM_BACKLOG_ALL_POLICY_OFF_SQL = `SELECT COUNT(*) AS cnt FROM page
     JOIN fact_withdrawals w ON w.source_id=p.source_id AND w.visibility='world' AND w.subject IN ('*', p.slug) AND w.withdrawn_at > done.updated_at
     WHERE done.source_incarnation=(SELECT s.incarnation FROM sources s WHERE s.id=p.source_id)
       AND done.page_id=p.id AND done.content_hash=p.content_hash
-  ))`;
+  ))) OR FALSE /*renamed-reoffer*/)
+           AND COALESCE(p.frontmatter->>'extract_atoms', '') <> 'false'
+           AND EXISTS (SELECT 1 FROM sources xs WHERE xs.id = p.source_id AND xs.config->>'extract_atoms' = 'false')
+           AND NOT EXISTS (SELECT 1 FROM derived_generations dg
+        WHERE dg.source_id = p.source_id AND dg.kind = 'atom' AND dg.state = 'held' AND dg.owner_key = 'source_slug:' || p.slug
+          AND dg.hold_id = ANY($4::text[]) AND COALESCE(dg.held_context->>'partial', 'false') <> 'true'
+          AND dg.input_pin IN (p.content_hash, p.content_hash || ':' || p.id::text || ':' || p.knowledge_revision::text))`;
 
 export const ATOM_BACKLOG_ALL_CONNECTORS_OUT_SQL = `SELECT COUNT(*) AS cnt FROM pages p
          WHERE p.type = ANY($1::text[])
@@ -365,12 +393,15 @@ export const ATOM_BACKLOG_ALL_CONNECTORS_OUT_SQL = `SELECT COUNT(*) AS cnt FROM 
            AND COALESCE(p.frontmatter->>'dream_generated', '') <> 'true'
            AND NOT (p.type = 'source' AND COALESCE(p.frontmatter ? 'raw', false))
            AND (octet_length(p.compiled_truth) >= 4 * $2 OR (octet_length(p.compiled_truth) >= $2 AND length(p.compiled_truth) >= $2))
-           AND NOT EXISTS (SELECT 1 FROM op_checkpoints ac
+           AND ((TRUE AND NOT EXISTS (SELECT 1 FROM op_checkpoints ac
   WHERE ac.op='managed-atoms' AND ac.completed_keys->0->>'sourceId'=p.source_id
     AND ac.completed_keys->0->>'incarnation'=(SELECT incarnation::text FROM sources WHERE id=p.source_id)
     AND ac.completed_keys->0->>'kind'='page'
     AND ac.completed_keys->0->>'pageId'=p.id::text AND ac.completed_keys->0->>'contentHash'=p.content_hash
-    AND (ac.completed_keys->0->>'failure' IS NULL OR ac.completed_keys->0->>'held'='true')
+    AND ((ac.completed_keys->0->>'failure' IS NULL AND NOT EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id=p.source_id
+        AND w.visibility='world' AND w.subject IN ('*', p.slug) AND w.withdrawn_at > CASE WHEN ac.completed_keys->0->'withdrawnAt' IS NOT NULL
+          THEN COALESCE((ac.completed_keys->0->>'withdrawnAt')::timestamptz, '-infinity'::timestamptz) ELSE ac.updated_at END))
+      OR ac.completed_keys->0->>'held'='true')
     AND (ac.completed_keys->0->>'partial' IS NULL OR (ac.completed_keys->0->>'partial')::integer >= $3::integer))
            AND NOT EXISTS (
   SELECT 1 FROM extract_atoms_page_state scan
@@ -384,13 +415,6 @@ export const ATOM_BACKLOG_ALL_CONNECTORS_OUT_SQL = `SELECT COUNT(*) AS cnt FROM 
     SELECT 1 FROM fact_withdrawals w
     WHERE w.source_id=p.source_id AND w.visibility='world' AND w.subject IN ('*', p.slug) AND w.withdrawn_at > scan.updated_at)
 )
-           AND COALESCE(p.frontmatter->>'extract_atoms', '') <> 'false' AND NOT (p.type = ANY($4::text[]) AND EXISTS (SELECT 1 FROM sources cs
-        WHERE cs.id = p.source_id AND cs.config->>'kind' = ANY($5::text[])))
-           AND NOT EXISTS (SELECT 1 FROM sources xs WHERE xs.id = p.source_id AND xs.config->>'extract_atoms' = 'false')
-           AND NOT EXISTS (SELECT 1 FROM derived_generations dg
-        WHERE dg.source_id = p.source_id AND dg.kind = 'atom' AND dg.state = 'held' AND dg.owner_key = 'source_slug:' || p.slug
-          AND dg.hold_id = ANY($6::text[]) AND COALESCE(dg.held_context->>'partial', 'false') <> 'true'
-          AND dg.input_pin IN (p.content_hash, p.content_hash || ':' || p.id::text || ':' || p.knowledge_revision::text))
            AND (NOT EXISTS (
     SELECT 1 FROM pages atom
     WHERE atom.type = 'atom' AND atom.source_id = p.source_id
@@ -408,7 +432,14 @@ export const ATOM_BACKLOG_ALL_CONNECTORS_OUT_SQL = `SELECT COUNT(*) AS cnt FROM 
     JOIN fact_withdrawals w ON w.source_id=p.source_id AND w.visibility='world' AND w.subject IN ('*', p.slug) AND w.withdrawn_at > done.updated_at
     WHERE done.source_incarnation=(SELECT s.incarnation FROM sources s WHERE s.id=p.source_id)
       AND done.page_id=p.id AND done.content_hash=p.content_hash
-  ))`;
+  ))) OR FALSE /*renamed-reoffer*/)
+           AND COALESCE(p.frontmatter->>'extract_atoms', '') <> 'false' AND NOT (p.type = ANY($4::text[]) AND EXISTS (SELECT 1 FROM sources cs
+        WHERE cs.id = p.source_id AND cs.config->>'kind' = ANY($5::text[])))
+           AND NOT EXISTS (SELECT 1 FROM sources xs WHERE xs.id = p.source_id AND xs.config->>'extract_atoms' = 'false')
+           AND NOT EXISTS (SELECT 1 FROM derived_generations dg
+        WHERE dg.source_id = p.source_id AND dg.kind = 'atom' AND dg.state = 'held' AND dg.owner_key = 'source_slug:' || p.slug
+          AND dg.hold_id = ANY($6::text[]) AND COALESCE(dg.held_context->>'partial', 'false') <> 'true'
+          AND dg.input_pin IN (p.content_hash, p.content_hash || ':' || p.id::text || ':' || p.knowledge_revision::text))`;
 
 /** ATOM_BACKLOG_ALL_CONNECTORS_OUT_SQL, counting only the pages a source's extract_atoms opt-out keeps out (doctor's policy_excluded note). */
 export const ATOM_BACKLOG_ALL_CONNECTORS_OUT_POLICY_OFF_SQL = `SELECT COUNT(*) AS cnt FROM pages p
@@ -419,12 +450,15 @@ export const ATOM_BACKLOG_ALL_CONNECTORS_OUT_POLICY_OFF_SQL = `SELECT COUNT(*) A
            AND COALESCE(p.frontmatter->>'dream_generated', '') <> 'true'
            AND NOT (p.type = 'source' AND COALESCE(p.frontmatter ? 'raw', false))
            AND (octet_length(p.compiled_truth) >= 4 * $2 OR (octet_length(p.compiled_truth) >= $2 AND length(p.compiled_truth) >= $2))
-           AND NOT EXISTS (SELECT 1 FROM op_checkpoints ac
+           AND ((TRUE AND NOT EXISTS (SELECT 1 FROM op_checkpoints ac
   WHERE ac.op='managed-atoms' AND ac.completed_keys->0->>'sourceId'=p.source_id
     AND ac.completed_keys->0->>'incarnation'=(SELECT incarnation::text FROM sources WHERE id=p.source_id)
     AND ac.completed_keys->0->>'kind'='page'
     AND ac.completed_keys->0->>'pageId'=p.id::text AND ac.completed_keys->0->>'contentHash'=p.content_hash
-    AND (ac.completed_keys->0->>'failure' IS NULL OR ac.completed_keys->0->>'held'='true')
+    AND ((ac.completed_keys->0->>'failure' IS NULL AND NOT EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id=p.source_id
+        AND w.visibility='world' AND w.subject IN ('*', p.slug) AND w.withdrawn_at > CASE WHEN ac.completed_keys->0->'withdrawnAt' IS NOT NULL
+          THEN COALESCE((ac.completed_keys->0->>'withdrawnAt')::timestamptz, '-infinity'::timestamptz) ELSE ac.updated_at END))
+      OR ac.completed_keys->0->>'held'='true')
     AND (ac.completed_keys->0->>'partial' IS NULL OR (ac.completed_keys->0->>'partial')::integer >= $3::integer))
            AND NOT EXISTS (
   SELECT 1 FROM extract_atoms_page_state scan
@@ -438,13 +472,6 @@ export const ATOM_BACKLOG_ALL_CONNECTORS_OUT_POLICY_OFF_SQL = `SELECT COUNT(*) A
     SELECT 1 FROM fact_withdrawals w
     WHERE w.source_id=p.source_id AND w.visibility='world' AND w.subject IN ('*', p.slug) AND w.withdrawn_at > scan.updated_at)
 )
-           AND COALESCE(p.frontmatter->>'extract_atoms', '') <> 'false' AND NOT (p.type = ANY($4::text[]) AND EXISTS (SELECT 1 FROM sources cs
-        WHERE cs.id = p.source_id AND cs.config->>'kind' = ANY($5::text[])))
-           AND EXISTS (SELECT 1 FROM sources xs WHERE xs.id = p.source_id AND xs.config->>'extract_atoms' = 'false')
-           AND NOT EXISTS (SELECT 1 FROM derived_generations dg
-        WHERE dg.source_id = p.source_id AND dg.kind = 'atom' AND dg.state = 'held' AND dg.owner_key = 'source_slug:' || p.slug
-          AND dg.hold_id = ANY($6::text[]) AND COALESCE(dg.held_context->>'partial', 'false') <> 'true'
-          AND dg.input_pin IN (p.content_hash, p.content_hash || ':' || p.id::text || ':' || p.knowledge_revision::text))
            AND (NOT EXISTS (
     SELECT 1 FROM pages atom
     WHERE atom.type = 'atom' AND atom.source_id = p.source_id
@@ -462,7 +489,14 @@ export const ATOM_BACKLOG_ALL_CONNECTORS_OUT_POLICY_OFF_SQL = `SELECT COUNT(*) A
     JOIN fact_withdrawals w ON w.source_id=p.source_id AND w.visibility='world' AND w.subject IN ('*', p.slug) AND w.withdrawn_at > done.updated_at
     WHERE done.source_incarnation=(SELECT s.incarnation FROM sources s WHERE s.id=p.source_id)
       AND done.page_id=p.id AND done.content_hash=p.content_hash
-  ))`;
+  ))) OR FALSE /*renamed-reoffer*/)
+           AND COALESCE(p.frontmatter->>'extract_atoms', '') <> 'false' AND NOT (p.type = ANY($4::text[]) AND EXISTS (SELECT 1 FROM sources cs
+        WHERE cs.id = p.source_id AND cs.config->>'kind' = ANY($5::text[])))
+           AND EXISTS (SELECT 1 FROM sources xs WHERE xs.id = p.source_id AND xs.config->>'extract_atoms' = 'false')
+           AND NOT EXISTS (SELECT 1 FROM derived_generations dg
+        WHERE dg.source_id = p.source_id AND dg.kind = 'atom' AND dg.state = 'held' AND dg.owner_key = 'source_slug:' || p.slug
+          AND dg.hold_id = ANY($6::text[]) AND COALESCE(dg.held_context->>'partial', 'false') <> 'true'
+          AND dg.input_pin IN (p.content_hash, p.content_hash || ':' || p.id::text || ':' || p.knowledge_revision::text))`;
 
 /** Pages awaiting atom extraction (no atom of their current content yet, no held or tombstoned disposition) in `query`'s scope. */
 export async function countAtomExtractionBacklog(raw: EngineRawRead, query: AtomBacklogQuery): Promise<number> {
@@ -475,8 +509,10 @@ export async function countAtomExtractionBacklog(raw: EngineRawRead, query: Atom
   const scoped = connectors
     ? (off ? ATOM_BACKLOG_SCOPED_CONNECTORS_OUT_POLICY_OFF_SQL : ATOM_BACKLOG_SCOPED_CONNECTORS_OUT_SQL)
     : (off ? ATOM_BACKLOG_SCOPED_POLICY_OFF_SQL : ATOM_BACKLOG_SCOPED_SQL);
+  // A function replacer: the fragment is SQL text, and `$` sequences in it are not replacement patterns.
+  const withRenamed = (sql: string): string => (query.renamedReoffer ? sql.replace(RENAMED_REOFFER_SLOT, () => query.renamedReoffer as string) : sql);
   const [row] = sourceId === null
-    ? await raw<{ cnt: string | number }>(all, [types, minChars, maxInputChars, ...tail])
-    : await raw<{ cnt: string | number }>(scoped, [sourceId, types, minChars, maxInputChars, ...tail]);
+    ? await raw<{ cnt: string | number }>(withRenamed(all), [types, minChars, maxInputChars, ...tail])
+    : await raw<{ cnt: string | number }>(withRenamed(scoped), [sourceId, types, minChars, maxInputChars, ...tail]);
   return Number(row?.cnt ?? 0);
 }
