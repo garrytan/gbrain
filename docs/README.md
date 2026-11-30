@@ -277,7 +277,9 @@ a mapping from a question to the documents considered relevant.
 The [receipt manifest](receipts-manifest.json) maps claims to raw results and
 records missing evidence explicitly. A **receipt** is a machine-readable record
 of what ran, under which configuration, and what it measured. A report explains
-that record; the two should agree.
+that record; the two should agree. Large receipt archives live in GitHub
+Releases, pinned by sha256 in the manifest; [receipt archives](receipt-archives.md)
+explains how to publish one and recount from it.
 
 [Comparing runs](comparing-runs.md) explains the paired comparator
 (`eval/runner/compare.ts`), the three decision gates, and how the evaluator keeps
@@ -329,6 +331,11 @@ measures.
 The memory trust row links the [model-panel judge check](benchmarks/2026-11-30-r131-memory-trust-panel-check.md): a
 blind panel of Gemini 4 Neon, Gemini 4 Carbon and GPT-6.2 Astra agreed with the Sonnet 5.5 claim-adoption judge on
 all 312 answers it scored (model-labelled). No number in the row changed.
+
+### 2026-11-29: Receipt archives outside git
+
+Checking the evidence links the new [receipt archives](receipt-archives.md) page: large receipt archives now go to
+GitHub Releases with a sha256-pinned row in the manifest instead of into git.
 
 ### 2026-11-29: Keyless people undo and swap plan checks
 

@@ -1,8 +1,12 @@
 import { describe, expect, test } from 'bun:test';
+import { spawnSync } from 'node:child_process';
 import { countNames, loadBaseline, scan, violations } from '../../eval/runner/name-guard.ts';
 
+/** CI's test jobs check out a sparse tree (scripts/ci-sparse-checkout.ts); CI's receipt-secrets job runs the whole-tree scan on the full checkout. */
+const SPARSE = spawnSync('git', ['config', '--get', 'core.sparseCheckout'], { cwd: `${import.meta.dir}/../..`, encoding: 'utf8' }).stdout.trim() === 'true';
+
 describe('name guard', () => {
-  test('no file outside docs/comparison-systems adds an external product name', () => {
+  test.skipIf(SPARSE)('no file outside docs/comparison-systems adds an external product name', () => {
     expect(violations(scan(), loadBaseline())).toEqual([]);
   }, 30_000);
   test('matches whole words and package forms, not the ordinary English word', () => {

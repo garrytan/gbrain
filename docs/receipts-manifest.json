@@ -1,7 +1,8 @@
 {
   "schema_version": 1,
-  "description": "Map from published claims to their saved evidence. The manifest test checks artifact paths, SHA-256 hashes, and declared JSON-pointer values. It does not parse report prose or independently validate every scorer. Separate golden tests and recount scripts are named where available. Entries marked disclosed-gap identify missing evidence; a fresh run cannot restore a missing historical receipt.",
-  "updated": "2026-11-01",
+  "description": "Map from published claims to their saved evidence. The manifest test checks artifact paths, SHA-256 hashes, and declared JSON-pointer values. It does not parse report prose or independently validate every scorer. Separate golden tests and recount scripts are named where available. Entries marked disclosed-gap identify missing evidence; a fresh run cannot restore a missing historical receipt. external_archives lists receipt archives kept outside git as GitHub Release assets: each row pins the asset URL, sha256 and size, and eval/runner/receipt-artifacts.ts downloads an archive and refuses any bytes that do not match (docs/receipt-archives.md).",
+  "updated": "2026-11-29",
+  "external_archives": [],
   "entries": [
     {
       "claim_id": "graph-backend-2026-10-17",

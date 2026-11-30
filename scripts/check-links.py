@@ -24,7 +24,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from importlib import import_module
 
-anchors = import_module("verify-documentation-refresh").anchors
+refresh = import_module("verify-documentation-refresh")
+anchors, present = refresh.anchors, refresh.present
 
 ROOT = Path(__file__).resolve().parent.parent
 SKIP = (re.compile(r"^eval/data/"), re.compile(r"^docs/benchmarks/.*/artifacts/"))
@@ -57,7 +58,7 @@ def check_local(files):
             target, _, anchor = urllib.parse.unquote(link).partition("#")
             base = ROOT if Path(file).parent == Path("changelog.d") and Path(file).name != "README.md" else path.parent
             destination = (base / target).resolve() if target else path
-            if not destination.exists():
+            if not present(destination):
                 errors.append(f"{file}: {link}: missing local target")
             elif anchor and destination.suffix.lower() == ".md" and anchor not in anchors(destination.read_text()):
                 errors.append(f"{file}: {link}: missing heading anchor")

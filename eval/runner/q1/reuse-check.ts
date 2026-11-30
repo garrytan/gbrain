@@ -16,7 +16,7 @@
  *      baseline-none and baseline-recency eval/runner/systems/baselines.ts, baseline-hybrid that plus
  *      eval/runner/cat40/pg-arm.ts, baseline-file-agent eval/runner/systems/file-agent.ts, cat40/arms.ts and cat40/loop.ts.
  *   2. The shared harness is behaviourally equal: the golden fixture digest (eval/runner/q1/golden-fixture.ts) of each
- *      commit, run on a `git archive` of its eval/ tree, is the same.
+ *      commit, run on a checkout of its eval/ tree, is the same.
  *   3. The measurement identity is the same: the system's counted cells in q1-cells.json (readers, replicates, arms,
  *      budgets, launch config, selection recipe and exclusions), the sets they report into, the canonical judge
  *      instruments (id, version, judge, sha256) and frontier instrument ids, RENDERER_VERSION, the tokenizer id, the
@@ -35,6 +35,7 @@ import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { prefetchTree } from '../git-blobs.ts';
 import type { SystemIdentity, TreeIdentity } from './golden-fixture.ts';
 
 const REPO_ROOT = resolve(import.meta.dir, '../../..');
@@ -104,18 +105,21 @@ export function declared(prereg: string, source: string, system: string): boolea
 
 export interface TreeProbe { digest: string; identity: TreeIdentity }
 
-/** The golden digest and measurement identity of a commit: its eval/ tree from `git archive`, measured by this checkout's golden-fixture.ts. */
+/** The golden digest and measurement identity of a commit: its eval/ tree checked out into a temporary directory through a temporary index, measured by this checkout's golden-fixture.ts. Not `git archive`: in a partial clone it fetches every missing blob of the whole commit, over a gigabyte here. */
 export function probeCommit(commit: string, cwd = REPO_ROOT): TreeProbe {
-  const dir = mkdtempSync(join(tmpdir(), 'q1-reuse-'));
+  const dir = mkdtempSync(join(tmpdir(), 'q1-reuse-')), index = `${dir}.index`;
   try {
-    git(cwd, 'archive', '-o', join(dir, 'tree.tar'), commit, 'eval');
-    execFileSync('tar', ['-xf', join(dir, 'tree.tar'), '-C', dir]);
+    prefetchTree(cwd, commit, ['eval']);
+    const env = { ...process.env, GIT_INDEX_FILE: index };
+    execFileSync('git', ['read-tree', `${commit}:eval`], { cwd, env, stdio: 'ignore' });
+    execFileSync('git', ['checkout-index', '--all', '--ignore-skip-worktree-bits', `--prefix=${join(dir, 'eval')}/`], { cwd, env, stdio: 'ignore' });
     symlinkSync(join(REPO_ROOT, 'node_modules'), join(dir, 'node_modules'));
     const r = spawnSync(process.execPath, [join(import.meta.dir, 'golden-fixture.ts'), dir], { encoding: 'utf8', maxBuffer: 1 << 28 });
     if (r.status !== 0) throw new Error(`golden fixture at ${commit.slice(0, 12)} exited ${r.status}: ${(r.stderr || r.stdout).slice(-600)}`);
     return JSON.parse(r.stdout) as TreeProbe;
   } finally {
     rmSync(dir, { recursive: true, force: true });
+    rmSync(index, { force: true });
   }
 }
 
@@ -192,6 +196,7 @@ export function reuseCheck(o: { prior: string; planned: string; systems: string[
     let p: TreeProbe | Error;
     try { p = probe(commit); } catch (e) { p = e as Error; }
     let lock: string | null = null;
+    prefetchTree(cwd, commit, ['bun.lock']);
     try { lock = git(cwd, 'show', `${commit}:bun.lock`); } catch { /* no lockfile at this commit */ }
     return { tree: lsTree(commit, cwd), probe: p, lock };
   };

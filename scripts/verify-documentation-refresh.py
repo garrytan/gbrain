@@ -1,14 +1,27 @@
 #!/usr/bin/env python3
 """Check protected documentation bytes, tested prompt fences, local links and anchors."""
+import functools
 import hashlib
 import json
 from pathlib import Path
 import re
+import subprocess
 import sys
 import urllib.parse
 
 ROOT = Path(__file__).resolve().parent.parent
 MANIFEST = ROOT / "docs/benchmarks/2026-09-09-retrieval-refresh/documentation-integrity.json"
+
+
+@functools.cache
+def tracked_paths():
+    out = subprocess.run(["git", "ls-files", "-z"], cwd=ROOT, check=True, capture_output=True, text=True).stdout
+    files = [f for f in out.split("\0") if f]
+    return set(files) | {p.as_posix() for f in files for p in Path(f).parents}
+
+
+def present(destination):
+    return destination.exists() or (destination.is_relative_to(ROOT) and destination.relative_to(ROOT).as_posix() in tracked_paths())
 
 
 def anchors(text):
@@ -170,7 +183,7 @@ def verify():
                 continue
             target, _, anchor = urllib.parse.unquote(link).partition("#")
             destination = (path.parent / target).resolve() if target else path
-            if not destination.exists():
+            if not present(destination):
                 errors.append([file, link, "Missing local target"])
             elif anchor and destination.suffix.lower() == ".md" and anchor not in anchors(destination.read_text()):
                 errors.append([file, link, "Missing heading anchor"])
