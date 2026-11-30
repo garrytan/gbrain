@@ -50,16 +50,17 @@ Two plan items wait for the run's machinery, and the plan names them instead of 
 <a id="readiness"></a>
 ## Readiness criteria
 
-The plan reads the shadow status (`gbrain engine shadow status --json`). A missing or malformed field is `missing`,
-never a pass. With no shadow running, every criterion is `missing`.
-
 **What opens a new evidence epoch.** Every count below belongs to one evidence epoch: the seed, the Rust addon's SHA-256,
 the comparator version, the adapter version, the capability set and the readiness policy hash. A change to any of them
 opens a new epoch, and every count, including the days of criterion 1, starts again from zero. The adapter version is
-computed from the SHA-256 of each TS adapter file (`src/core/rust-engine/store-members/`, `store-codec.ts`, `members.ts`, `members/`, `chunk-input.ts` and `store-errors.ts`)
-and from the shadow rule tags (`src/shadow/rule-tags.ts`), so an upgrade that changes neither keeps the epoch. The upgrade
+computed from the SHA-256 of each TS adapter file (`src/core/rust-engine/store-members/`, `store-codec.ts`, `members.ts`, `members/`, `chunk-input.ts`, `store-errors.ts` and `store.ts`)
+and from the shadow rule tags (`src/shadow/rule-tags.ts`), so an upgrade that changes neither keeps the epoch. Never
+reuse a rule tag: two branches that pick the same new tag for one area share an epoch. The upgrade
 from the last build with a hand-typed adapter version to the first build that computes it keeps the epoch too, when
 neither the adapter files nor the rule tags changed between them.
+
+The plan reads the shadow status (`gbrain engine shadow status --json`). A missing or malformed field is `missing`,
+never a pass. With no shadow running, every criterion is `missing`.
 
 1. At least 14 days of shadowing in the epoch (a dated override can lower this: until the end of 2026-12-08 PST, 5 days count
    for a brain without managed storage; the swap report prints the minimum in force and its source under this criterion, and `gbrain engine shadow status` and `gbrain engine shadow report` use the same minimum for their earliest READY date and time, in UTC, rounded up to the next minute (when rounding up would reach the override's expiry, they print the exact time to the millisecond instead, since the brain is not ready at the expiry, and name the time the override ends); when `start`

@@ -12,6 +12,7 @@
  * version that differs from both parents' versions.
  */
 import { createHash } from 'node:crypto';
+import { adapterSourcesOnDisk, collectAdapterDigests } from './adapter-files.ts';
 import { ADAPTER_FILE_DIGESTS } from './adapter-digests.generated.ts';
 import { SHADOW_RULE_TAGS } from './rule-tags.ts';
 
@@ -22,7 +23,7 @@ import { SHADOW_RULE_TAGS } from './rule-tags.ts';
  * started under that number keeps its evidence epoch through this change. The first change to an adapter file or to a
  * rule tag moves the version to the computed form. Once that has happened on master, this is dead and can be removed.
  */
-export const LEGACY_ADAPTER_VERSION = { version: 47, sourceDigest: '6dccd0d19471e66375f1e91e43bd22d2e1d1fad574fee1bd704015b2f8042792', ruleTagsDigest: 'c7d89be875ec2f0555cc93e67ef2381b1b5216d8e8a50664ac87eaebfae00655' } as const;
+export const LEGACY_ADAPTER_VERSION = { version: 47, sourceDigest: '485144338f5a093096b8c0649c10f21bd6b455edc6b968ad2a8c3ed3def3ff18', ruleTagsDigest: 'c7d89be875ec2f0555cc93e67ef2381b1b5216d8e8a50664ac87eaebfae00655' } as const;
 
 const byPath = (a: readonly [string, string], b: readonly [string, string]): number => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0);
 
@@ -52,9 +53,18 @@ export function computeAdapterVersion(
   return `-${source.slice(0, 16)}.rules-${ruleTagsDigest(tags).slice(0, 8)}`;
 }
 
+/**
+ * The per-file digests this process runs with. A source checkout (`bun src/cli.ts`, a `bun install -g` from git) hashes
+ * the adapter files on disk, so a stale generated table can never stand in for the code that actually runs. A compiled
+ * binary has no source files on disk and uses the generated table, which `bun run build` checks before compiling.
+ */
+export function runtimeAdapterDigests(): ReadonlyArray<readonly [string, string]> {
+  return adapterSourcesOnDisk() ? collectAdapterDigests() : ADAPTER_FILE_DIGESTS;
+}
+
 let memo: string | undefined;
-/** This build's adapter version, computed once per process from the generated file digests and the rule tags. */
+/** This process's adapter version, computed once (on first use, not at startup) from {@link runtimeAdapterDigests} and the rule tags. */
 export function shadowAdapterVersion(): string {
-  memo ??= computeAdapterVersion();
+  memo ??= computeAdapterVersion(runtimeAdapterDigests());
   return memo;
 }

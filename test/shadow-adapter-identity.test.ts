@@ -22,7 +22,8 @@ import { dirname, join } from 'node:path';
 import { policyHash, READINESS_POLICY } from '../src/core/engine-swap/policy.ts';
 import { ADAPTER_DIGESTS_PATH, collectAdapterDigests, renderAdapterDigests } from '../scripts/build-adapter-digests.ts';
 import { ADAPTER_FILE_DIGESTS } from '../src/shadow/adapter-digests.generated.ts';
-import { adapterSourceDigest, computeAdapterVersion, LEGACY_ADAPTER_VERSION, ruleTagsDigest, shadowAdapterVersion } from '../src/shadow/adapter-identity.ts';
+import { adapterSourcesOnDisk } from '../src/shadow/adapter-files.ts';
+import { adapterSourceDigest, computeAdapterVersion, LEGACY_ADAPTER_VERSION, ruleTagsDigest, runtimeAdapterDigests, shadowAdapterVersion } from '../src/shadow/adapter-identity.ts';
 import { adapterIdentity, capabilitySetHash, ensureEpoch, epochPath, readEpoch, readEpochState, type EpochInputs } from '../src/shadow/evidence-epoch.ts';
 import { SHADOW_RULE_TAGS } from '../src/shadow/rule-tags.ts';
 
@@ -44,7 +45,7 @@ const BASE_TAGS = Object.fromEntries(['reads', 'search', 'write_compare', 'follo
 
 describe('the generated adapter digests', () => {
   test('list every adapter file on disk, with the SHA-256 of its exact bytes, and nothing else', () => {
-    const onDisk = [...readdirSync(join(ADAPTER_ROOT, 'store-members')).filter((n) => n.endsWith('.ts')).map((n) => `store-members/${n}`), 'store-codec.ts', 'members.ts', 'chunk-input.ts', 'store-errors.ts', ...readdirSync(join(ADAPTER_ROOT, 'members')).filter((n) => n.endsWith('.ts')).map((n) => `members/${n}`)].sort();
+    const onDisk = [...readdirSync(join(ADAPTER_ROOT, 'store-members')).filter((n) => n.endsWith('.ts')).map((n) => `store-members/${n}`), 'store-codec.ts', 'members.ts', 'chunk-input.ts', 'store-errors.ts', 'store.ts', ...readdirSync(join(ADAPTER_ROOT, 'members')).filter((n) => n.endsWith('.ts')).map((n) => `members/${n}`)].sort();
     expect(ADAPTER_FILE_DIGESTS.map(([path]) => path)).toEqual(onDisk);
     // test-reads-source-ok[raw-bytes]: the adapter's source bytes are the identity under test; each digest must be that file's
     for (const [path, digest] of ADAPTER_FILE_DIGESTS) expect(digest).toBe(createHash('sha256').update(readFileSync(join(ADAPTER_ROOT, path), 'utf8').replace(/\r\n/g, '\n')).digest('hex'));
@@ -59,6 +60,19 @@ describe('the generated adapter digests', () => {
   test('the chunk-input, store-error and member capability mappings are part of the adapter', () => {
     const paths = ADAPTER_FILE_DIGESTS.map(([path]) => path);
     expect(paths.includes('chunk-input.ts') && paths.includes('store-errors.ts') && paths.includes('members/access.ts')).toBe(true);
+  });
+
+  test('store.ts (the follower and reconcile calls into the addon) is part of the adapter', () => {
+    expect(ADAPTER_FILE_DIGESTS.some(([path]) => path === 'store.ts')).toBe(true);
+  });
+
+  test('a file name with a quote or a backslash still renders a table that loads', async () => {
+    const odd: Array<[string, string]> = [["store-members/it's \"odd\"\\x.ts", 'a'.repeat(64)], ['members.ts', 'b'.repeat(64)]];
+    const dir = tmp();
+    const file = join(dir, 'digests.generated.ts');
+    writeFileSync(file, renderAdapterDigests(odd));
+    const loaded = (await import(file)) as { ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> };
+    expect(loaded.ADAPTER_FILE_DIGESTS).toEqual(odd);
   });
 
   test('a store-members file missing from the digest list changes the adapter digest', () => {
@@ -102,7 +116,46 @@ describe('the computed adapter version', () => {
   });
 });
 
+describe('the run-time hash of a source checkout', () => {
+  test('equals the generated table on the same tree, and is what this process uses', () => {
+    expect(adapterSourcesOnDisk()).toBe(true);
+    const t0 = performance.now();
+    const fromDisk = runtimeAdapterDigests();
+    const ms = performance.now() - t0;
+    expect(fromDisk).toEqual(ADAPTER_FILE_DIGESTS);
+    expect(shadowAdapterVersion()).toBe(computeAdapterVersion(fromDisk, SHADOW_RULE_TAGS));
+    // Paid once per process, on the first shadow identity read. Logged so the cost is visible in test output.
+    console.log(`run-time adapter hash: ${fromDisk.length} files in ${ms.toFixed(1)} ms`);
+  });
+
+  test('a source checkout hashes its files at run time, so an edit with a stale table still moves the version', () => {
+    const root = tmp();
+    for (const rel of ['src/shadow/adapter-identity.ts', 'src/shadow/adapter-files.ts', 'src/shadow/adapter-digests.generated.ts', 'src/shadow/rule-tags.ts', 'src/core/rust-engine']) {
+      cpSync(join(REPO, rel), join(root, rel), { recursive: true });
+    }
+    const version = (): string => {
+      const r = spawnSync(process.execPath, ['-e', "import { shadowAdapterVersion } from './src/shadow/adapter-identity.ts'; process.stdout.write(shadowAdapterVersion());"], { cwd: root, encoding: 'utf8' });
+      if (r.status !== 0) throw new Error(r.stderr);
+      return r.stdout;
+    };
+    const before = version();
+    const store = join(root, 'src/core/rust-engine/store.ts');
+    writeFileSync(store, `${readFileSync(store, 'utf8')}\n// follower change, table not regenerated\n`);
+    expect(version()).not.toBe(before);
+  }, 60_000);
+});
+
 describe('a shadow from the last hand-numbered build', () => {
+  test('the real adapter 47 build (store.ts included) still maps to 47, so this change opens no new evidence epoch', () => {
+    // A fixed snapshot of master's adapter files when SHADOW_ADAPTER_VERSION was 47 (see the fixture's note); it never changes.
+    const fixture = JSON.parse(readFileSync(join(import.meta.dir, 'fixtures', 'shadow-adapter-legacy-47.json'), 'utf8')) as { version: number; digests: Array<[string, string]> };
+    expect(fixture.version).toBe(47);
+    expect(fixture.digests.some(([path]) => path === 'store.ts')).toBe(true);
+    expect(computeAdapterVersion(fixture.digests, BASE_TAGS)).toBe('47');
+    expect(adapterIdentity(1, '3', computeAdapterVersion(fixture.digests, BASE_TAGS))).toBe('adapter47.abi1.catalog3');
+  });
+
+
   test('keeps its epoch while the adapter source and rule tags are that build\'s, and re-epochs on the first change', () => {
     const legacy = { version: 9, sourceDigest: adapterSourceDigest(FAKE_SOURCES), ruleTagsDigest: ruleTagsDigest(BASE_TAGS) };
     expect(computeAdapterVersion(FAKE_SOURCES, BASE_TAGS, legacy)).toBe('9');
@@ -186,7 +239,7 @@ describe('parallel branches', () => {
   /** A repository holding a copy of the shadow identity modules, the digest generator and the adapter files, at their real paths. */
   const repo = (): string => {
     const root = tmp();
-    for (const rel of ['src/shadow/adapter-identity.ts', 'src/shadow/adapter-digests.generated.ts', 'src/shadow/rule-tags.ts', 'scripts/build-adapter-digests.ts', 'src/core/rust-engine/members.ts', 'src/core/rust-engine/store-codec.ts', 'src/core/rust-engine/chunk-input.ts', 'src/core/rust-engine/store-errors.ts', 'src/core/rust-engine/members', 'src/core/rust-engine/store-members']) {
+    for (const rel of ['src/shadow/adapter-identity.ts', 'src/shadow/adapter-files.ts', 'src/shadow/adapter-digests.generated.ts', 'src/shadow/rule-tags.ts', 'scripts/build-adapter-digests.ts', 'src/core/rust-engine/members.ts', 'src/core/rust-engine/store-codec.ts', 'src/core/rust-engine/chunk-input.ts', 'src/core/rust-engine/store-errors.ts', 'src/core/rust-engine/store.ts', 'src/core/rust-engine/members', 'src/core/rust-engine/store-members']) {
       cpSync(join(REPO, rel), join(root, rel), { recursive: true });
     }
     git(root, 'init', '-q', '-b', 'main');
