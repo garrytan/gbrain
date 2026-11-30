@@ -81,6 +81,11 @@ export interface ShadowSupervisorOptions {
   onAsk?: (ask: { id: number; kind: string; [key: string]: unknown }) => Promise<unknown>;
   /** A child was spawned (each restart too): attach.ts asks it whether the last session's seal holds (seal.ts). */
   onStart?: () => void;
+  /**
+   * A child was killed past `maxSmallControlBytes`: whatever its pipe held (follower watermark and apply lines among them) is gone, whichever line tripped the cap. attach.ts books it as a lost write for the owner (follow-child.ts), so a cap
+   * tripped by an answer, cancel, seal or reconciler rpc over unread watermark lines is not a silent loss.
+   */
+  onBacklogKill?: () => void;
 }
 
 /** The longest one question of the child may hold the serving process (past the 30 s a stable rerun is allowed): its own signal cancels its reads then. */
@@ -186,7 +191,7 @@ export class ShadowSupervisor implements MirrorTransport {
   private closedRecord = false; // a closed record was made durable for this session: later records stay closed
   private stdinRef: (NodeJS.WritableStream & { writableFinished?: boolean }) | null = null;
   private readonly drainWaiters = new Set<() => void>();
-  private readonly o: Required<Omit<ShadowSupervisorOptions, 'spawn' | 'recordFault' | 'stillEnabled' | 'onDirty' | 'onAsk' | 'onStart'>> & Pick<ShadowSupervisorOptions, 'spawn' | 'recordFault' | 'stillEnabled' | 'onDirty' | 'onAsk' | 'onStart'>;
+  private readonly o: Required<Omit<ShadowSupervisorOptions, 'spawn' | 'recordFault' | 'stillEnabled' | 'onDirty' | 'onAsk' | 'onStart' | 'onBacklogKill'>> & Pick<ShadowSupervisorOptions, 'spawn' | 'recordFault' | 'stillEnabled' | 'onDirty' | 'onAsk' | 'onStart' | 'onBacklogKill'>;
 
   constructor(opts: ShadowSupervisorOptions) {
     this.o = {
@@ -274,6 +279,7 @@ export class ShadowSupervisor implements MirrorTransport {
       this.fault('child_hung', `${BACKLOG_REASON}: ${this.smallBytes} bytes of small control lines unread in the pipe (bound ${this.o.maxSmallControlBytes})`);
       try { child.kill('SIGKILL'); } catch { /* already gone */ }
       this.onExit(child, null, 'SIGKILL'); // the next session starts with a full obligation (follow-child.ts), so nothing refused here is owed by a line
+      try { this.o.onBacklogKill?.(); } catch { /* best effort: the caller of a refused watermark line books it too */ } // after onExit: a line it sends goes to the next child, never into the killed one
       return false;
     }
     const entry: FlightEntry = { bytes: line.length, weight: 0, control: false, small: true };
@@ -483,7 +489,7 @@ export class ShadowSupervisor implements MirrorTransport {
     if (entry.weight > 0) this.sampleBytes -= entry.bytes;
     if (entry.control) this.controlBytes -= entry.bytes;
     if (entry.small) this.smallBytes -= entry.bytes;
-    if (this.pendingStats !== null && this.child && !this.disabledReason && this.dataBytes() <= this.o.maxBufferedBytes) { const stats = this.pendingStats; this.pendingStats = null; this.send(stats); } // the pipe drained: the newest counters go out (before the drain waiters are woken, so a drain waits for them)
+    if (this.pendingStats !== null && this.child && !this.disabledReason && this.dataBytes() <= this.o.maxBufferedBytes) { const stats = this.pendingStats; this.pendingStats = null; if (!this.send(stats) && this.pendingStats === null) this.pendingStats = stats; } // the pipe drained: the newest counters go out (before the drain waiters are woken, so a drain waits for them); refused (a flush still holds a batch past `maxStagedBytes`), they stay pending for the next callback
     if (this.flight.size === 0) for (const wake of [...this.drainWaiters]) wake();
   }
 

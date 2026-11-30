@@ -86,6 +86,8 @@ export function attachShadowParts<E extends BrainEngine>(engine: E, dir: string,
     onAsk: (ask) => asks(ask),
     // Each new child is asked once whether the last session's seal holds; deferred, as start() runs inside a send.
     onStart: () => { confirm = undefined; revoking = null; basis = null; setImmediate(() => { if (sealDeps) askConfirm(); }); },
+    // A child killed past the small-line cap lost what its pipe held, whichever line tripped it: the owner is told, as for a refused follower line.
+    onBacklogKill: () => lost.note('control_backlog'),
     ...deps.supervisor,
   });
   let confirm: Promise<SealConfirmOutcome> | undefined; // the running child's seal confirmation (seal.ts), once asked

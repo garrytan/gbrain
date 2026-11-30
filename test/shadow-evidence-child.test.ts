@@ -9,6 +9,7 @@
  * Reads the files raw so it does not depend on the aggregator (test/shadow-evidence.test.ts covers that).
  */
 import { afterEach, describe, expect, test } from 'bun:test';
+import { EventEmitter } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -128,6 +129,26 @@ describe('per-operation usage', () => {
     const total = (op: string) => lines.reduce((n, l) => n + (l.ops[op]?.sampled_out ?? 0), 0);
     expect([total('getPage'), total('listPages')]).toEqual([1, 1]);
     expect(attached.supervisor.childPid).toBeNull(); // nothing was sent, so no child was spawned for the counts
+  });
+
+  test('a child killed past the small-line cap is booked for the owner as a lost write, even when an answer (not a follower line) tripped it', async () => {
+    const dir = tmp();
+    const kids: EventEmitter[] = [];
+    const spawn = (() => { // a child that never reads: no write callback ever fires
+      const kid = Object.assign(new EventEmitter(), { pid: 4545, unref() {}, kill() { return true; }, stdout: Object.assign(new PassThrough(), { unref() {} }), stdin: Object.assign(new EventEmitter(), { writable: true, destroyed: false, writableLength: 0, unref() {}, write: () => false, end() {} }) });
+      kids.push(kid); return kid;
+    }) as never;
+    const attached = attachShadowParts(fakePrimary(), dir, SAMPLE_NONE as never, { gbrainArgv: ['never-spawned'], supervisor: { spawn, stillEnabled: () => true, recordFault: () => {}, maxSmallControlBytes: 2_000, minBackoffMs: 60_000, maxBackoffMs: 60_000, owedWindowMs: 0 } });
+    const wm = (i: number): string => `${JSON.stringify({ t: 'watermark', valid: false, reason: 'apply_shed', relation: 'facts', committed_at: i })}\n`;
+    let i = 0;
+    while (i < 20 && attached.supervisor.send(wm(i))) i++; // under the cap: follower lines the child never reads
+    expect(i).toBe(20);
+    let refused = false;
+    for (let n = 0; n < 200 && !refused; n++) refused = !attached.supervisor.send(`{"t":"answer","id":${n},"ok":true}\n`);
+    expect(refused).toBe(true);
+    expect(kids.length).toBe(1);
+    expect(readFileSync(join(dir, 'follower-invalidations.jsonl'), 'utf8')).toContain('"reason":"control_backlog"'); // the owner reads any line as a lost write
+    attached.supervisor.stop();
   });
 
   test('the first call of a class is on disk before any flush: a used, sampled-out class reaches readiness after an abrupt exit', async () => {

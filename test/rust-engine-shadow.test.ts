@@ -1411,6 +1411,41 @@ describe('supervisor sample accounting (a sample is owed in a durable record bef
     h.done();
   });
 
+  test('#3 B4 (delta 2 #1): an answer that crosses the hard cap over unread watermark lines still tells the owner: the kill is booked (onBacklogKill), not only a refused follower line', async () => {
+    let booked = 0;
+    const h = harness({ maxBufferedBytes: 1_000, maxControlBytes: 500, maxSmallControlBytes: 5_000, onBacklogKill: () => { booked++; } });
+    h.sup.send('{"t":"read","id":0}\n');
+    const child = h.children[0]!;
+    child.kill = () => true;
+    const line = wm('facts', 'apply_shed', 1_000);
+    for (let i = 0; i < Math.floor(4_990 / line.length); i++) expect(h.sup.send(wm('facts', 'apply_shed', 1_000 + i))).toBe(true); // just under the cap, all accepted
+    expect(booked).toBe(0);
+    let answers = 0;
+    while (answers < 100 && h.sup.send(`{"t":"answer","id":${answers},"ok":true}\n`)) answers++;
+    expect(answers).toBeLessThan(100); // the answer that crossed was refused and the child killed
+    expect(h.faults.filter((x) => x.detail.startsWith('control_backlog')).length).toBe(1);
+    expect(booked).toBe(1); // the watermark lines in the killed pipe are owed to the owner
+    h.done();
+  });
+
+  test('#3 B5 (delta 2 #2): stats a write callback could not send during a flush (the batch left is past maxStagedBytes) stay pending and reach the child once the batch drains', async () => {
+    const h = harness({ maxBufferedBytes: 1_000, maxControlBytes: 500 }); // maxStagedBytes 2_000
+    const read = (i: number): string => `{"t":"read","id":${i},"pad":"${'r'.repeat(80)}"}\n`;
+    for (let i = 0; i < 30; i++) h.sup.send(read(i)); // the data budget is spent
+    const child = h.children[0]!;
+    const stats = '{"t":"stats","n":1}\n';
+    expect(h.sup.send(stats)).toBe(true); // pending
+    expect(h.sup.send(sample(0, 10))).toBe(true);
+    for (let i = 0; i < 150; i++) expect(h.sup.send(wm('facts', 'apply_shed', 1_000 + i))).toBe(true); // ~12 kB staged behind the sample: past maxStagedBytes
+    let armed = true;
+    child.onWrite = () => { if (armed && child.writes.at(-1)?.startsWith('{"t":"write"')) { armed = false; child.flush(); } }; // the reads' callbacks fire inside the sample's write, with the batch still staged
+    await turn(); await turn();
+    child.flush(); await turn(); child.flush(); await turn();
+    expect(child.writes.filter((l) => l === stats).length).toBe(1);
+    expect(child.writes.at(-1)).toBe(stats); // after the batch, never before it
+    h.done();
+  });
+
   test('#3: past maxSmallControlBytes of unread small lines the child is killed (fault control_backlog) and the line is refused, so the serving process never holds more', async () => {
     const h = harness({ maxBufferedBytes: 1_000, maxControlBytes: 500, maxSmallControlBytes: 5_000 });
     h.sup.send('{"t":"read","id":0}\n');
