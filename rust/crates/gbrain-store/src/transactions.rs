@@ -486,6 +486,17 @@ fn resolve(op: &LayerOp, below: Option<&[u8]>) -> Result<Option<Vec<u8>>> {
     })
 }
 
+/// `upper` applied after `lower`, written into `lower`; two counter operations are joined in
+/// place, so a transaction that adds to one counter many times stays linear.
+fn compose_into(lower: &mut LayerOp, upper: LayerOp) -> Result<()> {
+    match (&mut *lower, upper) {
+        (LayerOp::AddOrRemove(a), LayerOp::AddOrRemove(b)) => a.append(&b),
+        (LayerOp::AddOrRemove(a), LayerOp::Add(b)) => a.append(&CounterOp::add(b)),
+        (_, upper) => *lower = compose(lower, upper)?,
+    }
+    Ok(())
+}
+
 /// `upper` applied after `lower`, as one operation.
 fn compose(lower: &LayerOp, upper: LayerOp) -> Result<LayerOp> {
     Ok(match (lower, upper) {
@@ -904,11 +915,12 @@ impl State {
         };
         match layer {
             Some(layer) => {
-                let combined = match layer.writes.get(key) {
-                    Some(lower) => compose(lower, op)?,
-                    None => op,
-                };
-                layer.writes.insert(key.to_vec(), combined);
+                match layer.writes.get_mut(key) {
+                    Some(lower) => compose_into(lower, op)?,
+                    None => {
+                        layer.writes.insert(key.to_vec(), op);
+                    }
+                }
                 Ok(())
             }
             None => self.apply_base(key, op),
@@ -992,8 +1004,14 @@ impl State {
         above.reverse();
         for op in above {
             combined = match (combined, op) {
-                (Some(c), LayerOp::Add(d)) => Some(c.then(&CounterOp::add(*d))),
-                (Some(c), LayerOp::AddOrRemove(next)) => Some(c.then(next)),
+                (Some(mut c), LayerOp::Add(d)) => {
+                    c.append(&CounterOp::add(*d));
+                    Some(c)
+                }
+                (Some(mut c), LayerOp::AddOrRemove(next)) => {
+                    c.append(next);
+                    Some(c)
+                }
                 _ => None,
             };
         }
@@ -1044,11 +1062,12 @@ impl State {
     fn merge_down(&mut self, layer: Layer) -> Result<()> {
         if let Some(parent) = self.savepoints.last_mut() {
             for (key, op) in layer.writes {
-                let combined = match parent.writes.get(&key) {
-                    Some(lower) => compose(lower, op)?,
-                    None => op,
-                };
-                parent.writes.insert(key, combined);
+                match parent.writes.get_mut(&key) {
+                    Some(lower) => compose_into(lower, op)?,
+                    None => {
+                        parent.writes.insert(key, op);
+                    }
+                }
             }
             parent.locks.extend(layer.locks);
             parent.guards.extend(layer.guards);

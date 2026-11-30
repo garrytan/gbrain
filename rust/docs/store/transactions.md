@@ -168,7 +168,8 @@ drop, and its bound store's `commit_transaction` / `rollback_transaction` refuse
   (`SingleFlight::someone_waits_on`, asked every 2 ms): the retried holder may be that waiter, and the two never wait for
   each other. The wait also ends at the earlier of the call's and the transaction's deadlines, even when the key is freed
   after it: `write_conflict` at the transaction's, and `timeout` reason `key_wait` at a call deadline that comes first (a
-  statement's), since a rerun would queue for the key under the transaction's deadline only. An admission that gets the
+  statement's), since a rerun would queue for the key under the transaction's deadline only; a deadline that passes
+  while the 2 ms check runs ends the wait the same way, not as a conflict. An admission that gets the
   key table only after its deadline does not go on, even when the key is free by then, and an admission that waits or
   gives up never passes a waiter already in line for the key.
   After a wait, an admission whose snapshot still refuses ends `write_conflict`; one that passes keeps its check as

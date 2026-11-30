@@ -31,16 +31,22 @@ impl CounterOp {
     pub(crate) fn then(&self, next: &CounterOp) -> CounterOp {
         #[cfg(test)]
         STEPS_COPIED.with(|c| c.set(c.get() + self.steps.len()));
-        let mut steps = self.steps.clone();
+        let mut op = self.clone();
+        op.append(next);
+        op
+    }
+
+    /// `next` added to the end of this operation in place: the same operation as `then`, without
+    /// copying the steps already here (a writer that adds to one counter many times stays linear).
+    pub(crate) fn append(&mut self, next: &CounterOp) {
         let mut rest = next.steps.iter().copied();
-        if let Some(last) = steps.last_mut()
+        if let Some(last) = self.steps.last_mut()
             && !last.1
             && let Some((delta, remove)) = rest.next()
         {
             *last = (last.0.wrapping_add(delta), remove);
         }
-        steps.extend(rest);
-        CounterOp { steps }
+        self.steps.extend(rest);
     }
 
     /// The counter after this operation on `value`; `None` when the record is removed.

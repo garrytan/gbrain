@@ -486,11 +486,21 @@ impl KeyLocks {
                         .0
                 }
             };
+            // A deadline that passed while the wait reacquired the table ends it here, before a
+            // give-up guard can turn it into a conflict.
+            if deadline.is_some_and(|at| Instant::now() >= at) {
+                return Err(key_wait_timeout());
+            }
             if let Some(give_up) = give_up
                 && busy(&table)
             {
                 drop(table);
                 if give_up() {
+                    // A guard that answered only after the deadline (it was slow) does not turn
+                    // the expired wait into a conflict, which would run the transaction again.
+                    if deadline.is_some_and(|at| Instant::now() >= at) {
+                        return Err(key_wait_timeout());
+                    }
                     return Err(conflict(key));
                 }
                 table = self.table.lock().unwrap_or_else(|p| p.into_inner());
@@ -1765,11 +1775,15 @@ impl KvWrite for OccTxn {
 
     fn add_i64(&mut self, key: &[u8], delta: i64) -> Result<()> {
         reject_reserved(key)?;
+        // The add after the removal: a removed record reads as zero. Extended in place.
+        if let Some(Op::AddOrRemove(c)) = self.writes.get_mut(key) {
+            c.append(&CounterOp::add(delta));
+            return Ok(());
+        }
         let op = match self.writes.get(key) {
             None => Op::Add(delta),
             Some(Op::Add(d)) => Op::Add(d.wrapping_add(delta)),
-            // The add after the removal: a removed record reads as zero.
-            Some(Op::AddOrRemove(c)) => Op::AddOrRemove(c.then(&CounterOp::add(delta))),
+            Some(Op::AddOrRemove(_)) => unreachable!("extended in place above"),
             Some(op @ (Op::Put(_) | Op::Delete)) => {
                 let base = apply(op, None)?;
                 let value = decode_i64(base.as_deref())?.wrapping_add(delta);
@@ -1811,12 +1825,16 @@ impl KvWrite for OccTxn {
 
     fn add_i64_or_remove(&mut self, key: &[u8], delta: i64) -> Result<()> {
         reject_reserved(key)?;
+        if let Some(Op::AddOrRemove(c)) = self.writes.get_mut(key) {
+            c.append(&CounterOp::add_or_remove(delta));
+            return Ok(());
+        }
         let op = match self.writes.get(key) {
             None => Op::AddOrRemove(CounterOp::add_or_remove(delta)),
             Some(Op::Add(d)) => {
                 Op::AddOrRemove(CounterOp::add(*d).then(&CounterOp::add_or_remove(delta)))
             }
-            Some(Op::AddOrRemove(c)) => Op::AddOrRemove(c.then(&CounterOp::add_or_remove(delta))),
+            Some(Op::AddOrRemove(_)) => unreachable!("extended in place above"),
             Some(op @ (Op::Put(_) | Op::Delete)) => {
                 let base = apply(op, None)?;
                 match apply(
