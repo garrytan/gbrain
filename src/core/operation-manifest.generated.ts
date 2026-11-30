@@ -7228,6 +7228,12 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "description": "true: add your confirmed standing rules (rules field).",
         "fullSurfaceOnly": true,
         "actsWhenTrue": true
+      },
+      "at_risk": {
+        "type": "boolean",
+        "description": "true: add what needs you this week at home and on your teams (at_risk field).",
+        "fullSurfaceOnly": true,
+        "actsWhenTrue": true
       }
     },
     "scope": "read",
@@ -8559,7 +8565,8 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
             "deadline",
             "appointment",
             "return",
-            "credit"
+            "credit",
+            "renewal"
           ]
         },
         "description": "Only these kinds."
@@ -8610,7 +8617,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "idempotent": false,
     "writeInference": "none",
     "outputRedaction": "no_stored_text",
-    "description": "Add one household record (supply, birthday, bill, deadline, appointment, return or credit). The placement table picks its folder and who may read it; a record about a child is adults only. Refuses full account or card numbers.",
+    "description": "Add one household or team record (supply, birthday, bill, deadline, appointment, return, credit or renewal). The placement table picks its folder and who may read it; a record about a child is adults only, and a team record (team) is read by that team. Refuses full account or card numbers.",
     "params": {
       "kind": {
         "type": "string",
@@ -8622,7 +8629,8 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
           "deadline",
           "appointment",
           "return",
-          "credit"
+          "credit",
+          "renewal"
         ],
         "description": "Record kind."
       },
@@ -8664,7 +8672,15 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "due": {
         "type": "string",
-        "description": "Due date YYYY-MM-DD (bill, deadline, return, credit; a booked appointment)."
+        "description": "Due date YYYY-MM-DD (bill, deadline, return, credit; a booked appointment; a renewal's cancel-by date)."
+      },
+      "cancel_by": {
+        "type": "string",
+        "description": "Renewal: the last day to cancel (YYYY-MM-DD); same as due."
+      },
+      "renews_on": {
+        "type": "string",
+        "description": "Renewal: the day it renews (YYYY-MM-DD)."
       },
       "recurs": {
         "type": "string",
@@ -8722,9 +8738,14 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "audience": {
         "type": "string",
         "enum": [
-          "adults"
+          "adults",
+          "team"
         ],
-        "description": "Keep this record to adults even when its kind is shared."
+        "description": "adults: keep it to adults even when its kind is shared; team: a team record (needs team)."
+      },
+      "team": {
+        "type": "string",
+        "description": "Team record: the team's access group id (implies audience team)."
       },
       "school": {
         "type": "boolean",
@@ -8773,6 +8794,8 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
           "gift_ideas",
           "gift_bought",
           "given",
+          "renewed",
+          "cancelled",
           "skip",
           "pause",
           "resume",
@@ -8844,6 +8867,83 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "household",
         "replace"
       ]
+    },
+    "area": "household"
+  },
+  {
+    "name": "at_risk",
+    "mutating": false,
+    "idempotent": true,
+    "outputRedaction": "retrieval",
+    "description": "What needs the user this week at home and on their teams (bills, renewals, deadlines, invoices), overdue or at risk first, each with a reason and a proposed action. Never pay, renew, cancel or send without the user's yes.",
+    "params": {
+      "window_days": {
+        "type": "number",
+        "description": "Days ahead (default 7)."
+      },
+      "audience": {
+        "type": "string",
+        "enum": [
+          "home",
+          "team",
+          "all"
+        ],
+        "description": "home, team or all (default all)."
+      },
+      "team": {
+        "type": "string",
+        "description": "Only this team (an access group id).",
+        "fullSurfaceOnly": true
+      },
+      "kinds": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "enum": [
+            "supply",
+            "birthday",
+            "bill",
+            "deadline",
+            "appointment",
+            "return",
+            "credit",
+            "renewal"
+          ]
+        },
+        "description": "Only these kinds.",
+        "fullSurfaceOnly": true
+      },
+      "include": {
+        "type": "string",
+        "enum": [
+          "at_risk",
+          "due",
+          "all"
+        ],
+        "description": "at_risk, due or all (default due).",
+        "fullSurfaceOnly": true
+      },
+      "as_of": {
+        "type": "string",
+        "description": "YYYY-MM-DD (default today)."
+      },
+      "limit": {
+        "type": "number",
+        "description": "Max items (default 20, max 100).",
+        "fullSurfaceOnly": true
+      },
+      "source_id": {
+        "type": "string",
+        "description": "One source.",
+        "fullSurfaceOnly": true
+      }
+    },
+    "scope": "read",
+    "annotations": {
+      "readOnlyHint": true
+    },
+    "cliHints": {
+      "name": "at-risk"
     },
     "area": "household"
   },

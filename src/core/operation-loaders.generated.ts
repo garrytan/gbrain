@@ -285,6 +285,7 @@ export const OPERATION_LOADERS: Record<string, readonly [() => Promise<Record<st
   "household_add": [load_household, "householdOperations"],
   "household_mark": [load_household, "householdOperations"],
   "household_replace": [load_household, "householdOperations"],
+  "at_risk": [load_household, "householdOperations"],
   "questions_pin": [load_questions, "questionsOperations"],
   "questions_list": [load_questions, "questionsOperations"],
   "questions_status": [load_questions, "questionsOperations"],

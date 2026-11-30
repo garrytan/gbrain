@@ -465,6 +465,7 @@ const EXPECTED_OUTCOME: Record<string, Outcome> = {
   // GST-3825 H1: the fixture holds no household record, so household_due answers empty and household_mark finds none.
   household_due: 'ok',
   household_add: 'ok',
+  at_risk: 'ok',
   // C2: an unbound credential's rule is saved proposed (the owner approves it), so the call succeeds.
   correct: 'ok',
   household_mark: 'error',
