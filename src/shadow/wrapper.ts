@@ -494,12 +494,13 @@ function buildProxy<E extends BrainEngine>(engine: E, sink: ShadowSink, opts: Sh
     if (!conn || typeof conn.transaction !== 'function') return conn;
     const quiet = { ...opts, follow: undefined, onCommittedWrite: undefined };
     // Every other member reads through to the sink itself, its own receiver kept (a class sink's `noteWrite` counts on the sink, not on a copy).
-    const quietSink = new Proxy(sink, { get: (target, prop) => {
+    // The proxy's target is an empty object, never the sink: a frozen sink's own methods could not be replaced by bound copies (a proxy invariant).
+    const quietSink = new Proxy({} as ShadowSink, { get: (_, prop) => {
       if (prop === 'active') return () => false;
-      if (prop === 'writesActive') return () => writesOn(target);
-      const value = Reflect.get(target, prop, target);
-      return typeof value === 'function' ? value.bind(target) : value;
-    } }) as ShadowSink;
+      if (prop === 'writesActive') return () => writesOn(sink);
+      const value = Reflect.get(sink, prop, sink);
+      return typeof value === 'function' ? value.bind(sink) : value;
+    } });
     return new Proxy(conn, { get: (target, prop) => (prop !== 'transaction' ? Reflect.get(target, prop, target) : function laneTransaction(callback: unknown, ...rest: unknown[]) {
       if (typeof callback !== 'function') return target.transaction(callback, ...rest);
       // Not published to the follower (`followed: false`): the follower's generation counter does not move for the lane. With no sampler there is no scope to compare.

@@ -266,13 +266,15 @@ never a pass. With no shadow running, every criterion is `missing`.
    W counts the writes of the warm single-write transaction too (on Postgres, a writer claim sends most page writes
    there), with or without a write sampler. Call counts saved by an earlier gbrain could miss those writes and read low,
    so W reads only count lines this version marks, and the call history starts at the first marked line. K is every
-   qualifying write the window's lines count, the earlier counter's lines from before the first marked line included:
+   qualifying write the window's lines count, the earlier counter's lines from before the first marked line included,
+   scaled to the window over the days since the first line of any kind (as the earlier counter scaled its history):
    those lines may read low, so they never feed W, but the writes they do count are known, and the bar is never below
    them (up to the cap). While the
    window still holds a line from the earlier counter written after that point (an older gbrain process still serving
    the brain), or holds only earlier lines, criterion 5 is `missing` (no evidence). An older process that writes only in
    the warm transaction leaves no line at all, so the writer evidence covers it too: when a writer whose row has no
-   `write_protocol`, or one below 3, was seen writing inside the window and not before the first marked line (on
+   `write_protocol`, or one below 3, was seen writing inside the window (or less than 10 minutes before it) and not more than 10 minutes before the first
+   marked line (a writer's row refreshes at most every 10 minutes, so its last writes can follow its last time seen; on
    Postgres, the trigger's session record counts as seen), criterion 5 is `missing` the same way. Restart every gbrain
    process on the brain onto this version; the check opens once those lines and that time are older than the window.
    A known unexplained difference still fails criterion 5 while the bar cannot be trusted.
