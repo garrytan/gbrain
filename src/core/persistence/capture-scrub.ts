@@ -13,14 +13,15 @@ export const CAPTURE_GAPS = 'engine_shadow_capture_gaps';
  * projection jobs goes, the old page bodies with them, and one gap row ('purged') makes every sample whose window covers the purge uncomparable
  * (capture_gap), never compared against a before picture with rows missing. Nothing when there is no capture. A role that neither owns the image
  * table nor bypasses row-level security deletes nothing (the insert-only policy lets no role but the owner see a row); its copies go with the
- * 10-minute trim (src/shadow/pg-capture.ts) or at stop; a role refused DELETE on the images or INSERT on the gaps skips the sweep. A stop that drops the tables while
+ * 10-minute trim (src/shadow/pg-capture.ts) or at stop; a role refused SELECT or DELETE on the images or INSERT on the gaps skips the sweep. A stop that drops the tables while
  * the sweep waits on them fails that purge once (run it again). Returns the images removed.
  */
 export async function scrubCapturedPages(engine: Pick<BrainEngine, 'executeRaw'>, sourceId: string, slugs: readonly string[], pageIds: readonly number[] = []): Promise<number> {
   if (!slugs.length && !pageIds.length) return 0;
   // A role that cannot delete images or add a gap skips the sweep: a statement it is refused would abort the purge's own transaction.
-  const [present] = await engine.executeRaw<{ ok: boolean }>(`SELECT to_regclass('${CAPTURE_IMAGES}') IS NOT NULL AND to_regclass('${CAPTURE_GAPS}') IS NOT NULL
-    AND has_table_privilege('${CAPTURE_IMAGES}', 'SELECT, DELETE') AND has_table_privilege('${CAPTURE_GAPS}', 'INSERT') AS ok`);
+  // Each privilege on its own: has_table_privilege with a list is true when ANY of them is held. CASE keeps the checks off a missing table.
+  const [present] = await engine.executeRaw<{ ok: boolean }>(`SELECT CASE WHEN to_regclass('${CAPTURE_IMAGES}') IS NOT NULL AND to_regclass('${CAPTURE_GAPS}') IS NOT NULL
+    THEN has_table_privilege('${CAPTURE_IMAGES}', 'SELECT') AND has_table_privilege('${CAPTURE_IMAGES}', 'DELETE') AND has_table_privilege('${CAPTURE_GAPS}', 'INSERT') ELSE false END AS ok`);
   if (!present?.ok) return 0;
   // The pages' ids: those passed, and those their own images name (a caller that deleted the rows by slug).
   const [row] = await engine.executeRaw<{ n: number }>(`WITH ids AS MATERIALIZED (SELECT $2::text[] || coalesce((SELECT array_agg(DISTINCT p.key) FROM ${CAPTURE_IMAGES} p WHERE p.rel = 'pages' AND p.alt && $1::text[]), '{}') AS a),
