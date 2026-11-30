@@ -581,7 +581,20 @@ export class Reconciler {
         // the relation stays dirty there until a pass that reads it in full (this one resumed, or a later one) restores it.
         const marksRelation = rp.relation === 'owner_only_marks';
         const reason = marksRelation ? 'owner_only_marks_unreadable' : 'reads_limited';
+        // The held flag is a catalog comment no row shows, so no digest above sees it: a pass over the marks or the sources
+        // (a source made owner-only and open again in one transaction leaves only the flag) reads it too. A positive hold only
+        // makes the copy stricter, so it is copied whether or not this login reads the relation's rows.
+        const copyHold = async (): Promise<void> => {
+          if (rp.relation !== 'owner_only_marks' && rp.relation !== 'sources') return;
+          if (!await this.read((_, query) => primaryOwnerOnlyHeld(query)) || !await this.o.rpc<boolean>('holdOwnerOnly', {}, 30_000)) return;
+          rec.repaired_rows += 1;
+          rec.repaired_by_relation.owner_only_marks = (rec.repaired_by_relation.owner_only_marks ?? 0) + 1;
+          if (validAtStart) rec.follower_misses += 1;
+          countsSaved = false;
+          save(lastCursor);
+        };
         const unreadable = async (): Promise<void> => {
+          await copyHold();
           relationUnread = true; rec.error ??= reason; this.dirty.add(rp.relation); save(null);
           await this.o.rpc('relationDirty', { relation: rp.relation, reason, at: passStart - 1 }, 30_000);
         };
@@ -592,15 +605,7 @@ export class Reconciler {
         const displaced = await this.relation(rp, read, validAtStart, rec, from, (lo, after, displaced) => save({ relation: rp.relation, lo, after, displaced }), () => { countsSaved = false; save(lastCursor); });
         // The relation turned unreadable after the check above: the interval that saw it replaced nothing.
         if (displaced === null) { await unreadable(); continue; }
-        // The held flag is a catalog comment no row shows, so no digest above sees it: a pass over the marks or the sources
-        // (a source made owner-only and open again in one transaction leaves only the flag) reads it too.
-        if ((rp.relation === 'owner_only_marks' || rp.relation === 'sources') && await this.read((_, query) => primaryOwnerOnlyHeld(query)) && await this.o.rpc<boolean>('holdOwnerOnly', {}, 30_000)) {
-          rec.repaired_rows += 1;
-          rec.repaired_by_relation.owner_only_marks = (rec.repaired_by_relation.owner_only_marks ?? 0) + 1;
-          if (validAtStart) rec.follower_misses += 1;
-          countsSaved = false;
-          save(lastCursor);
-        }
+        await copyHold();
         if (displaced > 0) { verified = false; displacedRows = true; this.markDirty(rp.relation); } else settled.push(rp.relation);
         const [k] = read.key;
         if (kind === 'full' && read.key.length === 1 && k!.name === 'id' && ['smallint', 'integer', 'bigint'].includes(k!.type)) {

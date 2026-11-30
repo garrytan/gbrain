@@ -739,6 +739,41 @@ const RACE_MS = 500;
     }
   }, 120_000);
 
+  // Fails on the old code: a relation the login's reads are limited on was skipped before the held flag was copied, so with the
+  // sources and the marks both limited, nothing carried the hold into the copy (the flag is a catalog comment no row shows) and
+  // the copy kept showing what the primary holds back. A positive hold is copied whether or not the rows are readable.
+  withAddon.each([
+    ['a full pass', 'full', undefined],
+    ['a dirty pass over the sources', 'dirty', ['sources']],
+    ['a dirty pass over the marks', 'dirty', ['owner_only_marks']],
+  ] as const)('%s copies a privacy hold when the sources and the marks are both limited for the login', async (_name, kind, only) => {
+    const addon: RustAddon = await loadRustAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: BUILT } });
+    const dir = mkdtempSync(join(tmpdir(), 'gbrain-shadow-hold-limited-'));
+    dirs.push(dir);
+    await admin.executeRaw(`DELETE FROM owner_only_marks`);
+    await admin.executeRaw(`COMMENT ON TABLE owner_only_marks IS NULL`);
+    const r = await openFollowRig(admin, addon, dir, 'postgres');
+    const reads = openReadSource(reader, { pauseMs: 0 });
+    const brain = (r.store as unknown as RustStore).brain;
+    try {
+      expect((await brain.ownerOnlyMarkState()).held).toBe(false);
+      // The primary holds now, and this login reads none of the sources and none of the marks.
+      await admin.executeRaw(`SELECT gbrain_owner_only_hold()`);
+      await admin.executeRaw(`ALTER POLICY ${POLICY} ON owner_only_marks USING (false)`);
+      await admin.executeRaw(`ALTER POLICY ${READER}_read ON sources USING (false)`);
+      expect((await reader.executeRaw<{ held: boolean; marks: string; sources: string }>(`SELECT gbrain_owner_only_held() AS held, (SELECT count(*)::text FROM owner_only_marks) AS marks, (SELECT count(*)::text FROM sources) AS sources`))[0])
+        .toEqual({ held: true, marks: '0', sources: '0' });
+      const pass = await new Reconciler({ dir, reads, rpc: r.rpc, follower: r.follower }).run(kind, only ? [...only] : undefined);
+      expect({ held: (await brain.ownerOnlyMarkState()).held, repaired: pass.repaired_by_relation.owner_only_marks ?? 0 }).toEqual({ held: true, repaired: 1 });
+    } finally {
+      await admin.executeRaw(`ALTER POLICY ${POLICY} ON owner_only_marks USING (true)`);
+      await admin.executeRaw(`ALTER POLICY ${READER}_read ON sources USING (true)`);
+      await admin.executeRaw(`COMMENT ON TABLE owner_only_marks IS NULL`);
+      await reads.close();
+      await r.close();
+    }
+  }, 120_000);
+
   /** The seed's plan and a store that records what it was sent, for tests that need no addon. */
   function recordingTarget(plan: SeedPlan = MARKS_ONLY): SeedTarget & { sent: Record<string, SeedRow[]>; calls: string[]; close(): Promise<void> } {
     const sent: Record<string, SeedRow[]> = {};
