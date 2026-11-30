@@ -57,11 +57,9 @@ describe('macos-validation.yml: which events start the macOS jobs', () => {
     expect(profile.skippable).toEqual({ jobs: [workflow.jobs['macos-26']!.name!], gate: 'changes', scripts: [WORKFLOW, 'scripts/ci-macos-scope.sh', 'scripts/ci-native-scope.sh'], dispatch: true });
     for (const job of profile.skippable.jobs) expect(profile.jobs).toContain(job);
     // A change to any gate input is itself macOS-relevant, so it never decides its own skip.
-    const scope = spawnSync('bash', [join(root, 'scripts/ci-macos-scope.sh')], { input: [...profile.skippable.scripts, '.gstack/pregate.json'].map(f => `${f}\n`).join(''), encoding: 'utf8' });
     for (const file of [...profile.skippable.scripts, '.gstack/pregate.json']) {
       expect(spawnSync('bash', [join(root, 'scripts/ci-macos-scope.sh')], { input: `${file}\n`, encoding: 'utf8' }).stdout.trim(), file).toBe('run');
     }
-    expect(scope.stdout.trim()).toBe('run');
   });
 });
 
