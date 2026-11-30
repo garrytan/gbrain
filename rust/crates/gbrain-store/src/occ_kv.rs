@@ -81,6 +81,7 @@
 use crate::commit_log::{
     AcceptHook, CommitClock, CommitMeta, CommitPosition, LogOpRef, LogSettings, LogState,
 };
+use crate::counter_op::CounterOp;
 use crate::error::{Result, STORE_CLOSED, STORE_CORRUPT, StoreError, TIMEOUT, WRITE_CONFLICT};
 use crate::kv::{CounterCheck, IdRange, KeyWaitGuard, Kv, KvRead, KvWrite};
 use crate::redb_kv::{RedbKv, reject_reserved};
@@ -168,9 +169,10 @@ enum Op {
     /// at commit. The pipeline turns it into the `Put` of the value it wrote before the commit
     /// record is made, so the log keeps its operations.
     AddBe(u64),
-    /// Add to an 8-byte little-endian i64 counter (absent = 0) and remove the record when the sum
-    /// is zero or less, applied at commit like `AddBe` and logged as the put or delete it made.
-    AddOrRemove(i64),
+    /// Adds and add-or-removes of an 8-byte little-endian i64 counter (absent = 0), at least one
+    /// of them an add-or-remove, combined exactly (`CounterOp`): applied at commit like `AddBe`
+    /// and logged as the put or delete it made.
+    AddOrRemove(CounterOp),
 }
 
 /// The value `op` leaves on a key whose value before it is `base`.
@@ -179,10 +181,7 @@ fn apply(op: &Op, base: Option<&[u8]>) -> Result<Option<Vec<u8>>> {
         Op::Put(v) => Some(v.clone()),
         Op::Delete => None,
         Op::Add(d) => Some(decode_i64(base)?.wrapping_add(*d).to_le_bytes().to_vec()),
-        Op::AddOrRemove(d) => {
-            let value = decode_i64(base)?.wrapping_add(*d);
-            (value > 0).then(|| value.to_le_bytes().to_vec())
-        }
+        Op::AddOrRemove(c) => c.apply(decode_i64(base)?).map(|v| v.to_le_bytes().to_vec()),
         Op::AddBe(d) => Some(
             decode_u64_be(base)?
                 .unwrap_or(0)
@@ -1707,8 +1706,8 @@ impl KvWrite for OccTxn {
         let op = match self.writes.get(key) {
             None => Op::Add(delta),
             Some(Op::Add(d)) => Op::Add(d.wrapping_add(delta)),
-            // Equal to the add after the removal whenever the counter was not below zero.
-            Some(Op::AddOrRemove(d)) => Op::AddOrRemove(d.wrapping_add(delta)),
+            // The add after the removal: a removed record reads as zero.
+            Some(Op::AddOrRemove(c)) => Op::AddOrRemove(c.then(CounterOp::add(delta))),
             Some(op @ (Op::Put(_) | Op::Delete)) => {
                 let base = apply(op, None)?;
                 let value = decode_i64(base.as_deref())?.wrapping_add(delta);
@@ -1751,11 +1750,17 @@ impl KvWrite for OccTxn {
     fn add_i64_or_remove(&mut self, key: &[u8], delta: i64) -> Result<()> {
         reject_reserved(key)?;
         let op = match self.writes.get(key) {
-            None => Op::AddOrRemove(delta),
-            Some(Op::Add(d) | Op::AddOrRemove(d)) => Op::AddOrRemove(d.wrapping_add(delta)),
+            None => Op::AddOrRemove(CounterOp::add_or_remove(delta)),
+            Some(Op::Add(d)) => {
+                Op::AddOrRemove(CounterOp::add(*d).then(CounterOp::add_or_remove(delta)))
+            }
+            Some(Op::AddOrRemove(c)) => Op::AddOrRemove(c.then(CounterOp::add_or_remove(delta))),
             Some(op @ (Op::Put(_) | Op::Delete)) => {
                 let base = apply(op, None)?;
-                match apply(&Op::AddOrRemove(delta), base.as_deref())? {
+                match apply(
+                    &Op::AddOrRemove(CounterOp::add_or_remove(delta)),
+                    base.as_deref(),
+                )? {
                     Some(v) => Op::Put(v),
                     None => Op::Delete,
                 }
@@ -1788,13 +1793,19 @@ impl KvWrite for OccTxn {
     }
 
     fn counter_check(&mut self, key: &[u8], cap: i64) -> Result<CounterCheck> {
-        let pending = match self.writes.get(key) {
-            None => 0,
-            Some(Op::Add(d)) => *d,
-            // Below a positive cap, a removed record (zero) passes exactly when the sum does.
-            Some(Op::AddOrRemove(d)) if cap > 0 => *d,
-            Some(_) => {
-                // A key this transaction set outright: a plain read decides.
+        let shift = match self.writes.get(key) {
+            None => Some(0),
+            Some(Op::Add(d)) => Some(*d),
+            // The value after it passes exactly when the value before plus a shift does, unless its
+            // floor (a removed record reads as zero) alone keeps it at the cap.
+            Some(Op::AddOrRemove(c)) => c.below_shift(cap),
+            Some(_) => None,
+        };
+        let pending = match shift {
+            Some(d) => d,
+            None => {
+                // A key this transaction set outright, or held at the cap by a floor: a plain
+                // read decides.
                 let value = decode_i64(self.get(key)?.as_deref())?;
                 return Ok(if value >= cap {
                     CounterCheck::Refused(value)

@@ -28,6 +28,7 @@ pub mod commit_profile;
 pub mod concept_rebuild;
 pub mod config;
 pub mod consumers;
+mod counter_op;
 pub mod diverged_tail;
 pub mod env;
 pub mod error;

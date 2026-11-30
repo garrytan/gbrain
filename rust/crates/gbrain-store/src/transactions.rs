@@ -80,6 +80,7 @@ use std::time::Instant;
 use serde::{Deserialize, Serialize};
 
 use crate::commit_log::{CommitMeta, CommitPosition};
+use crate::counter_op::CounterOp;
 use crate::env::Env;
 use crate::error::{
     INVALID_STATE, READ_ONLY_TRANSACTION, Result, SOURCE_CHANGED, SOURCE_NOT_FOUND, STORE_CLOSED,
@@ -440,8 +441,9 @@ enum LayerOp {
     Max(u64),
     /// Add to an 8-byte big-endian u64 (absent = 0).
     AddBe(u64),
-    /// Add to an 8-byte little-endian i64 (absent = 0); the record goes when the sum is zero or less.
-    AddOrRemove(i64),
+    /// Adds and add-or-removes of an 8-byte little-endian i64 (absent = 0), at least one of them an
+    /// add-or-remove, combined exactly (`CounterOp`).
+    AddOrRemove(CounterOp),
 }
 
 fn decode_le_i64(bytes: Option<&[u8]>) -> Result<i64> {
@@ -478,10 +480,9 @@ fn resolve(op: &LayerOp, below: Option<&[u8]>) -> Result<Option<Vec<u8>>> {
                 .to_be_bytes()
                 .to_vec(),
         ),
-        LayerOp::AddOrRemove(d) => {
-            let value = decode_le_i64(below)?.wrapping_add(*d);
-            (value > 0).then(|| value.to_le_bytes().to_vec())
-        }
+        LayerOp::AddOrRemove(c) => c
+            .apply(decode_le_i64(below)?)
+            .map(|v| v.to_le_bytes().to_vec()),
     })
 }
 
@@ -493,9 +494,14 @@ fn compose(lower: &LayerOp, upper: LayerOp) -> Result<LayerOp> {
         (LayerOp::Add(a), LayerOp::Add(b)) => LayerOp::Add(a.wrapping_add(b)),
         (LayerOp::Max(a), LayerOp::Max(b)) => LayerOp::Max((*a).max(b)),
         (LayerOp::AddBe(a), LayerOp::AddBe(b)) => LayerOp::AddBe(a.wrapping_add(b)),
-        // Equal to the add after the removal whenever the counter was not below zero.
-        (LayerOp::Add(a) | LayerOp::AddOrRemove(a), LayerOp::AddOrRemove(b))
-        | (LayerOp::AddOrRemove(a), LayerOp::Add(b)) => LayerOp::AddOrRemove(a.wrapping_add(b)),
+        // Exact: an add after a removal starts from zero.
+        (LayerOp::Add(a), LayerOp::AddOrRemove(b)) => {
+            LayerOp::AddOrRemove(CounterOp::add(*a).then(b))
+        }
+        (LayerOp::AddOrRemove(a), LayerOp::AddOrRemove(b)) => LayerOp::AddOrRemove(a.then(b)),
+        (LayerOp::AddOrRemove(a), LayerOp::Add(b)) => {
+            LayerOp::AddOrRemove(a.then(CounterOp::add(b)))
+        }
         (LayerOp::Add(_), LayerOp::Max(_)) | (LayerOp::Max(_), LayerOp::Add(_)) => {
             return Err(StoreError::invalid(
                 "a counter key is also an id sequence inside the transaction",
@@ -919,11 +925,17 @@ impl State {
                 .as_mut()
                 .ok_or_else(closed)?
                 .add_u64_be(key, delta),
-            LayerOp::AddOrRemove(delta) => self
-                .base
-                .as_mut()
-                .ok_or_else(closed)?
-                .add_i64_or_remove(key, delta),
+            LayerOp::AddOrRemove(c) => {
+                // The same update as the base's own calls, in order (`CounterOp::calls`).
+                let base = self.base.as_mut().ok_or_else(closed)?;
+                for call in c.calls() {
+                    match call {
+                        Ok(delta) => base.add_i64(key, delta)?,
+                        Err(delta) => base.add_i64_or_remove(key, delta)?,
+                    }
+                }
+                Ok(())
+            }
             LayerOp::Max(value) => self
                 .base
                 .as_mut()
@@ -971,24 +983,26 @@ impl State {
     fn counter_below(&mut self, key: &[u8], cap: i64) -> Result<Option<i64>> {
         self.base()?;
         self.touched.set(true);
-        let mut pending = 0i64;
-        let mut plain = false;
-        for layer in self.layers_top_down() {
-            match layer.writes.get(key) {
-                None => {}
-                Some(LayerOp::Add(d)) => pending = pending.wrapping_add(*d),
-                // Below a positive cap, a removed record (zero) passes exactly when the sum does.
-                Some(LayerOp::AddOrRemove(d)) if cap > 0 => pending = pending.wrapping_add(*d),
-                Some(_) => {
-                    plain = true;
-                    break;
-                }
-            }
+        // The layers' counter operations, combined lowest first; any other write means a read.
+        let mut combined = Some(CounterOp::add(0));
+        let mut above = self
+            .layers_top_down()
+            .filter_map(|layer| layer.writes.get(key))
+            .collect::<Vec<_>>();
+        above.reverse();
+        for op in above {
+            combined = match (combined, op) {
+                (Some(c), LayerOp::Add(d)) => Some(c.then(CounterOp::add(*d))),
+                (Some(c), LayerOp::AddOrRemove(next)) => Some(c.then(*next)),
+                _ => None,
+            };
         }
-        if plain {
+        // The value after them passes exactly when the base's value plus a shift does, unless a
+        // floor (a removed record reads as zero) alone keeps it at the cap.
+        let Some(pending) = combined.and_then(|c| c.below_shift(cap)) else {
             let value = decode_le_i64(self.get(key)?.as_deref())?;
             return Ok((value >= cap).then_some(value));
-        }
+        };
         let Some(base_cap) = cap.checked_sub(pending) else {
             // The cap minus the pending delta is out of range: decide on the value itself (a read).
             let value = decode_le_i64(self.get(key)?.as_deref())?;
@@ -1269,7 +1283,7 @@ impl KvWrite for StatementWriter<'_> {
                 self.delete(key)
             };
         }
-        lock(&self.0.state).write_top_op(key, LayerOp::AddOrRemove(delta))
+        lock(&self.0.state).write_top_op(key, LayerOp::AddOrRemove(CounterOp::add_or_remove(delta)))
     }
     fn counter_below(&mut self, key: &[u8], cap: i64) -> Result<Option<i64>> {
         if !self.0.optimistic {
