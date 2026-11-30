@@ -57,10 +57,9 @@ export interface SeedTables {
   tables: SeedTable[];
 }
 
-const SIMPLE = /^[a-z_][a-z0-9_]*$/;
-const qualified = (schema: string, name: string): string => [schema, name].map(p => (SIMPLE.test(p) ? p : quoteIdent(p))).join('.');
-
-const TABLES_SQL = `SELECT n.nspname::text AS schema, c.relname::text AS name, pg_catalog.has_table_privilege(c.oid, 'SELECT')::text AS selectable,
+// The server quotes each part where it needs it: upper case, odd characters, and a reserved word (a schema named
+// "select" must not reach LOCK TABLE as `select.pages`, a syntax error).
+const TABLES_SQL = `SELECT pg_catalog.quote_ident(n.nspname) || '.' || pg_catalog.quote_ident(c.relname) AS name, pg_catalog.has_table_privilege(c.oid, 'SELECT')::text AS selectable,
     (c.oid = pg_catalog.to_regclass('${MARKS_TABLE}'))::text AS marks
   FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
   WHERE c.relkind IN ('r', 'p') AND NOT c.relispartition AND n.nspname = current_schema()
@@ -72,7 +71,7 @@ export async function discoverSeedTables(run: MarksQuery): Promise<SeedTables> {
   const rows = await run(TABLES_SQL);
   const tables = rows
     .filter(r => r.marks !== 'true')
-    .map(r => ({ name: qualified(String(r.schema), String(r.name)), selectable: r.selectable === 'true' }))
+    .map(r => ({ name: String(r.name), selectable: r.selectable === 'true' }))
     .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
   return { role: String(who?.role ?? ''), schema: String(who?.schema ?? ''), tables };
 }

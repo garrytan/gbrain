@@ -24,7 +24,8 @@ import type { BrainEngine } from '../../src/core/engine.ts';
 import { openRustStore } from '../../src/core/rust-engine/store.ts';
 import { openRustEngine } from '../../src/core/rust-engine.ts';
 import type { ReseedStep } from '../../src/commands/engine-shadow-reseed.ts';
-import { SeedReadsLimitedError } from '../../src/shadow/seed-reads.ts';
+import { discoverSeedTables, lockNames, SeedReadsLimitedError } from '../../src/shadow/seed-reads.ts';
+import { lockTables } from '../../src/shadow/marks-probe.ts';
 import { readSeedRecord } from '../../src/shadow/seed.ts';
 import { readShadowState } from '../../src/shadow/state.ts';
 import { expectFinishedSeed, inSeedHome, runSeedCommand, steppingBudget, type SeedBudgetCase } from '../helpers/shadow-seed-budget.ts';
@@ -448,6 +449,26 @@ d('gbrain engine shadow reseed on Postgres', () => {
       expect((await engine.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM brain_b.probe_rows'))[0]!.n).toBe(0);
     } finally {
       await drop();
+    }
+  }, 60_000);
+
+  // A brain may live in a schema whose name is a reserved word (a valid quoted identifier). The seed's piece names every
+  // table of the schema in one LOCK TABLE: an unquoted `select.pages` there is a syntax error (42601), so every seed failed.
+  test('a brain in a schema named with a reserved word is found and locked by the seed\'s table discovery', async () => {
+    await engine.executeRaw('CREATE SCHEMA "select"');
+    try {
+      await engine.executeRaw('CREATE TABLE "select".pages (id int PRIMARY KEY)');
+      await engine.executeRaw('CREATE TABLE "select"."User Notes" (id int PRIMARY KEY)');
+      const names = await engine.transaction(async tx => {
+        await tx.executeRaw('SET LOCAL search_path = "select"');
+        const query = (sql: string, params?: unknown[]) => tx.executeRaw<Record<string, unknown>>(sql, params ?? []);
+        const found = await discoverSeedTables(query);
+        await lockTables(query, lockNames(found, false));
+        return found.tables.map(t => t.name);
+      });
+      expect(names).toEqual(['"select"."User Notes"', '"select".pages']);
+    } finally {
+      await engine.executeRaw('DROP SCHEMA "select" CASCADE');
     }
   }, 60_000);
 
