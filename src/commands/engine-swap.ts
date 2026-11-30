@@ -5,7 +5,8 @@
  *                              pause, routes, disk and the plan hash (S5a);
  *   --yes --expect <hash>      runs the persisted states (src/core/engine-swap/run.ts) when the plan for the same brain
  *                              state has that hash and nothing refuses;
- *   --resume                   continues the recorded run from its last state;
+ *   --resume [--expect <hash>] continues the recorded run from its last state; --expect approves the current managed plan
+ *                              for a run approved before the brain used managed storage;
  *   --status [--json]          prints the run record, without opening any engine.
  *
  * Dispatched before connectEngine() from `gbrain engine`. Without `--yes` the run gives `confirmation_required`
@@ -29,15 +30,17 @@ import { opError, OperationError } from '../core/ops/contract.ts';
 import { inspectLockHolder } from '../core/pglite-lock.ts';
 import { localHostId } from '../core/persistence/identity.ts';
 import { blockerRefusal } from '../core/engine-swap/gates.ts';
-import { readSwapRecord, swapRecordPath, swapRunDir, type SwapRecord } from '../core/engine-swap/record.ts';
+import { readSwapRecord, REAL_FS, swapRecordPath, swapRunDir, writeSwapRecord, type SwapRecord } from '../core/engine-swap/record.ts';
 import { routeOverrideRefusal, subprocessProber } from '../core/engine-swap/route.ts';
 import { runSwapStates, startRecord, type RustSide, type SwapRunDeps } from '../core/engine-swap/run.ts';
 import { readConfiguredShadowStatus } from '../shadow/status-document.ts';
 import type { ShadowStatus } from '../core/engine-swap/readiness.ts';
 import { shadowBrainKey, shadowDirFor } from '../shadow/state.ts';
 import { ENGINE_SELECTING_ENV, MANAGED_SWAP_ENV, planEngineSwap, type ServiceDefinition, type SwapPlan, type SwapPlanInputs } from '../core/engine-swap/plan.ts';
-import { managedResumeError, mountedBrainError, swapRefusal, SWAP_RECOVERY } from '../core/engine-swap/refusals.ts';
-import { primaryFenced } from '../core/engine-swap/fence.ts';
+import {
+  managedReapprovalError, managedResumeError, mountedBrainError, nothingToResumeError, swapRefusal, SWAP_RECOVERY, type ResumeFence,
+} from '../core/engine-swap/refusals.ts';
+import { primaryFenceState } from '../core/engine-swap/fence.ts';
 import { HOST_BRAIN_ID } from '../core/brain-registry.ts';
 import { failbackRecordPath, runEngineFailback, type FailbackCliDeps } from './engine-swap-failback.ts';
 import { resolveBrainId } from '../core/brain-resolver.ts';
@@ -71,6 +74,7 @@ const HELP = `gbrain engine swap — move this brain to the Rust engine, or back
   gbrain engine swap --to rust --plan [--json]            the plan and its hash; writes nothing
   gbrain engine swap --to rust --yes --expect <hash>     run the swap the plan describes
   gbrain engine swap --to rust --resume [--json]         continue a stopped run from its last state
+  gbrain engine swap --to rust --resume --expect <hash>  continue it, approving the current managed plan for the run
   gbrain engine swap --status [--json]                   the recorded run, without opening the brain
   gbrain engine swap --to pglite|postgres --plan [--json]   failback: what is copied back and every loss; writes nothing
   gbrain engine swap --to pglite|postgres --yes --expect <hash>   copy Rust's writes back, verify, move authority back
@@ -242,6 +246,56 @@ function renderStatus(r: SwapRecord | null): string {
   return lines.filter(Boolean).join('\n');
 }
 
+function previewChanged(planHash: string, expect: string | undefined): OperationError {
+  return opError('preview_changed', `The plan changed: its hash is ${planHash}, not ${expect}. Nothing was written.`,
+    'Read the plan again and confirm the new hash.', { docs: 'docs/guides/engine-swap.md#plan',
+      fix: { argv: ['gbrain', 'engine', 'swap', '--to', 'rust', '--plan', '--json'], consent: [], actor: 'agent', requires_exclusive: false, why: 'Reads the current plan and its hash.' } });
+}
+
+interface PreRunChecks { plan: SwapPlan; runDeps: SwapRunDeps; brainKey: string; engine: BrainEngine; postgresSource: boolean; deps: EngineSwapCliDeps }
+
+/**
+ * The refusals a run passes before its first write: what the Rust engine cannot serve, readiness, routes, the addon and, for a
+ * run that has not written its checkpoint yet (`checkpoint`), the Postgres checkpoint precheck. A new run and a resume whose
+ * write fence is not up both pass them: the plan is read again on every invocation, and nothing the plan refuses may start.
+ */
+async function preRunChecks(c: PreRunChecks, checkpoint: boolean): Promise<void> {
+  const { plan } = c;
+  if (plan.blockers.length) throw blockerRefusal(plan.blockers[0]!);
+  if (plan.reason) {
+    throw swapRefusal(plan.reason, `the readiness verdict is NOT READY (${plan.criteria.filter(x => x.gating && x.state !== 'pass').map(x => `criterion ${x.n} ${x.state}`).join(', ')}).`,
+      'There is no override: keep the shadow running and read the report until the plan says READY.',
+      plan.reason === 'not_ready' ? { argv: ['gbrain', 'engine', 'shadow', 'report', '--json'], consent: [], actor: 'agent', requires_exclusive: false, docs: SWAP_RECOVERY.not_ready.anchor, why: 'The shadow report lists what each criterion still needs.' } : undefined);
+  }
+  const override = c.runDeps.routeCheck();
+  if (override) throw override;
+  const addon = await (c.deps.run?.addonCheck ?? defaultAddonCheck)();
+  if (addon) throw addon;
+  if (checkpoint && c.postgresSource) {
+    const short = await postgresCheckpointUnavailable(c.engine, swapRunDir(c.brainKey), { tools: c.deps.run?.pgTools, freeBytes: c.deps.run?.checkpointFreeBytes });
+    if (short) throw short;
+  }
+}
+
+/**
+ * The record `--resume` continues. A run whose write fence is not up yet (`planned`, `checkpointed`) passes the pre-run
+ * refusals again (preRunChecks). A run approved without managed mode (`managed` false, or missing on an older record) on a
+ * brain that is managed now continues only when the user approves the current managed plan with `--expect <hash>`; the
+ * record then says `managed` and every managed check of the run still applies.
+ */
+async function resumeRecord(existing: SwapRecord, expect: string | undefined, c: PreRunChecks): Promise<SwapRecord> {
+  const fence = await primaryFenceState(c.engine, existing.run_id);
+  if (expect !== undefined && expect !== c.plan.plan_hash) throw previewChanged(c.plan.plan_hash, expect);
+  if (c.plan.managed_known_losses !== undefined && existing.managed !== true) {
+    if (expect === undefined) throw managedReapprovalError(existing, c.plan.plan_hash, fence);
+    existing.managed = true;
+    existing.updated_at = (c.runDeps.now?.() ?? new Date()).toISOString();
+    writeSwapRecord(c.runDeps.recordPath, existing, c.runDeps.fs ?? REAL_FS);
+  }
+  if (fence.state === 'down' && (existing.state === 'planned' || existing.state === 'checkpointed')) await preRunChecks(c, existing.state === 'planned');
+  return existing;
+}
+
 /** Runs the command; returns the exit code. */
 export async function runEngineSwap(args: readonly string[], deps: EngineSwapCliDeps = {}): Promise<number> {
   const parsed = parseEngineSwapArgs(args);
@@ -250,7 +304,8 @@ export async function runEngineSwap(args: readonly string[], deps: EngineSwapCli
   const writeError = deps.writeError ?? ((e: unknown, o: { json: boolean }) => writeCliError(e, 'engine swap', o));
   if (parsed.help) { out(HELP.trimEnd()); return 0; }
   if (parsed.unsupported.length) return writeError(usage(`Not a flag of engine swap: ${parsed.unsupported.join(' ')}.`), parsed);
-  const modes = [parsed.plan, parsed.yes || parsed.expect !== undefined, parsed.resume, parsed.status].filter(Boolean).length;
+  // `--resume --expect <hash>` approves the managed plan for a recorded run (managedReapprovalError); --expect is its own mode otherwise.
+  const modes = [parsed.plan, parsed.yes || (parsed.expect !== undefined && !parsed.resume), parsed.resume, parsed.status].filter(Boolean).length;
   if (modes > 1) return writeError(usage('Use one of --plan, --yes --expect <hash>, --resume or --status.'), parsed);
   if (!parsed.status && parsed.to !== 'rust' && parsed.to !== 'pglite' && parsed.to !== 'postgres') {
     return writeError(usage(`--to ${parsed.to ?? '(missing)'} is not an engine: use rust, or pglite / postgres to fail back.`), parsed);
@@ -314,6 +369,9 @@ export async function runEngineSwap(args: readonly string[], deps: EngineSwapCli
     const brainKey = configured ? shadowBrainKey(toEngineConfig(configured)) : null;
     const shadowDir = brainKey ? shadowDirFor(brainKey) : '';
     const primary = engine;
+    // A run that succeeded has nothing left to resume, whatever the brain's mode now (a failback can move the config back).
+    const recorded = parsed.resume && brainKey ? readSwapRecord(swapRecordPath(brainKey)) : null;
+    if (recorded?.state === 'succeeded') throw nothingToResumeError(recorded);
     const plan = await planEngineSwap(primary, {
       // The one status builder `gbrain engine shadow status --json` prints (src/shadow/status-document.ts).
       readShadowStatus: deps.readShadowStatus ?? (async (primary) => (await readConfiguredShadowStatus(() => (configured ? toEngineConfig(configured) : null), deps.now, primary)) as ShadowStatus | null),
@@ -323,11 +381,10 @@ export async function runEngineSwap(args: readonly string[], deps: EngineSwapCli
       remoteMcpConfigured: !!configured?.remote_mcp,
       managedSwapEnv: env[MANAGED_SWAP_ENV],
     }).catch(async (e: unknown) => {
-      // A refused resume names the recorded run and whether the fence is up on the primary, never "nothing changed"
+      // A refused resume names the recorded run and the fence as the primary has it, never "nothing changed"
       // (refusals.ts managedResumeError). A fence that cannot be read counts as up: the message never claims writes work.
-      const recorded = parsed.resume && brainKey && e instanceof OperationError && e.reason === 'managed_storage' ? readSwapRecord(swapRecordPath(brainKey)) : null;
-      if (!recorded) throw e;
-      throw managedResumeError(e as OperationError, recorded, await primaryFenced(primary, recorded.run_id).catch(() => true));
+      if (!recorded || !(e instanceof OperationError) || e.reason !== 'managed_storage') throw e;
+      throw managedResumeError(e, recorded, await primaryFenceState(primary, recorded.run_id).catch((): ResumeFence => ({ state: 'up' })));
     });
     if (!running && parsed.plan) {
       out(parsed.json ? JSON.stringify(plan, null, 2) : renderPlanText(plan));
@@ -352,33 +409,16 @@ export async function runEngineSwap(args: readonly string[], deps: EngineSwapCli
       progress: line => err(line), beforeState: deps.run?.beforeState, intervalRows: deps.run?.intervalRows,
       managedSwapEnv: env[MANAGED_SWAP_ENV],
     };
+    const checks: PreRunChecks = { plan, runDeps, brainKey, engine, postgresSource: !!postgresSource, deps };
     let record: SwapRecord;
     if (parsed.resume) {
-      const existing = readSwapRecord(recordPath);
-      if (!existing) throw usage('No swap run of this brain is recorded; start one with --yes --expect <plan hash>.');
-      record = existing;
+      if (!recorded) throw usage('No swap run of this brain is recorded; start one with --yes --expect <plan hash>.');
+      record = await resumeRecord(recorded, parsed.expect, checks);
     } else {
       // Every refusal comes before the first write: the hash, then what the Rust engine cannot serve, then readiness,
       // then routes and the addon.
-      if (parsed.expect !== plan.plan_hash) {
-        throw opError('preview_changed', `The plan changed: its hash is ${plan.plan_hash}, not ${parsed.expect}. Nothing was written.`,
-          'Read the plan again and confirm the new hash.', { docs: 'docs/guides/engine-swap.md#plan',
-            fix: { argv: ['gbrain', 'engine', 'swap', '--to', 'rust', '--plan', '--json'], consent: [], actor: 'agent', requires_exclusive: false, why: 'Reads the current plan and its hash.' } });
-      }
-      if (plan.blockers.length) throw blockerRefusal(plan.blockers[0]!);
-      if (plan.reason) {
-        throw swapRefusal(plan.reason, `the readiness verdict is NOT READY (${plan.criteria.filter(c => c.gating && c.state !== 'pass').map(c => `criterion ${c.n} ${c.state}`).join(', ')}).`,
-          'There is no override: keep the shadow running and read the report until the plan says READY.',
-          plan.reason === 'not_ready' ? { argv: ['gbrain', 'engine', 'shadow', 'report', '--json'], consent: [], actor: 'agent', requires_exclusive: false, docs: SWAP_RECOVERY.not_ready.anchor, why: 'The shadow report lists what each criterion still needs.' } : undefined);
-      }
-      const override = runDeps.routeCheck();
-      if (override) throw override;
-      const addon = await (deps.run?.addonCheck ?? defaultAddonCheck)();
-      if (addon) throw addon;
-      if (postgresSource) {
-        const short = await postgresCheckpointUnavailable(engine, swapRunDir(brainKey), { tools: deps.run?.pgTools, freeBytes: deps.run?.checkpointFreeBytes });
-        if (short) throw short;
-      }
+      if (parsed.expect !== plan.plan_hash) throw previewChanged(plan.plan_hash, parsed.expect);
+      await preRunChecks(checks, true);
       record = startRecord(runDeps, plan.plan_hash, plan.policy.hash, plan.managed_known_losses !== undefined);
     }
     const done = await runSwapStates(record, runDeps);

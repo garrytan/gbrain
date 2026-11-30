@@ -14,6 +14,7 @@ import { failbackLosses, type FailbackLosses } from './failback-read.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { EngineCapabilities } from '../engine-capabilities.ts';
 import { readManagedMode } from '../persistence/managed-mode.ts';
+import { isRustBrain } from '../shared-skills/rust-publication.ts';
 import { activeWorktreeRefreshes } from '../persistence/worktree-refresh.ts';
 import { evaluateReadiness, type ReadinessVerdict, type ShadowStatus } from './readiness.ts';
 import { servedCapabilities } from '../rust-engine/store-capabilities.ts';
@@ -174,16 +175,37 @@ export async function managedSwapSwitchOn(engine: BrainEngine, envValue: string 
   return (await managedSwapSwitch(engine, envValue)).on;
 }
 
-/** Throws `engine_swap_refused` / `managed_storage` when the brain uses managed storage and either this build's Rust engine
- * cannot hold it (rustHoldsManagedStorage) or the managed-swap switch is off (managedSwapSwitch). A persistence state
- * that is missing or malformed refuses `storage_error` (readManagedMode), never reads as unmanaged. */
-export async function assertNotManaged(engine: BrainEngine, managedSwapEnv?: string, stage: ManagedRefusalStage = 'plan', lock?: 'share'): Promise<boolean> {
-  const managed = await readManagedMode(engine, { lock, refusal: { subject: 'The engine swap plan', consequence: 'the swap refuses rather than guess whether the brain uses managed storage' } });
-  if (!managed) return false;
-  if (!rustHoldsManagedStorage()) throw managedStorageError('unserved', { stage });
+/** The sources a writer binding claims at their current incarnation (the claim classic sync refuses, engine-sql/sources.ts
+ * SOURCE_CLAIMED_SQL), in id order. A Rust brain has no bindings table and claims none. */
+const CLAIMED_SOURCES_SQL = `SELECT s.id FROM sources s
+  WHERE EXISTS(SELECT 1 FROM persistence_source_bindings b WHERE b.source_id=s.id AND b.source_incarnation=s.incarnation)
+  ORDER BY s.id COLLATE "C"`;
+export async function readClaimedSources(engine: BrainEngine): Promise<string[]> {
+  if (isRustBrain(engine)) return [];
+  // No fallback on error: this read also runs inside the fence transaction, where a caught Postgres error would abort it.
+  const rows = await engine.executeRaw<{ id: string }>(CLAIMED_SOURCES_SQL);
+  return rows.map(r => String(r.id));
+}
+
+/**
+ * Throws `engine_swap_refused` / `managed_storage` when the brain uses managed storage and either this build's Rust engine
+ * cannot hold it (rustHoldsManagedStorage) or the managed-swap switch is off (managedSwapSwitch). A persistence state that is
+ * missing or malformed refuses `storage_error` (readManagedMode), never reads as unmanaged. The swap reads a brain as managed
+ * when the mode row is on, or when it is off and a writer claims a source (readClaimedSources): the swap copies neither, and
+ * a claim lost on the cutover would let classic sync run on a claimed source. Inside the fence transaction (`lock`) a claim
+ * committed after the transaction's snapshot is not seen; the check with the fence up (`fenced`) that follows the fence in
+ * the same run reads it, and the fence refuses any claim after that.
+ */
+export interface ManagedUse { enabled: boolean; claimed: readonly string[] }
+export async function assertNotManaged(engine: BrainEngine, managedSwapEnv?: string, stage: ManagedRefusalStage = 'plan', lock?: 'share'): Promise<ManagedUse | null> {
+  const enabled = await readManagedMode(engine, { lock, refusal: { subject: 'The engine swap plan', consequence: 'the swap refuses rather than guess whether the brain uses managed storage' } });
+  const claimed = await readClaimedSources(engine);
+  if (!enabled && claimed.length === 0) return null;
+  const why = { stage, enabled, claimed };
+  if (!rustHoldsManagedStorage()) throw managedStorageError('unserved', why);
   const sw = await managedSwapSwitch(engine, managedSwapEnv);
-  if (!sw.on) throw managedStorageError('switch_off', { source: sw.source, stage });
-  return true;
+  if (!sw.on) throw managedStorageError('switch_off', { ...why, source: sw.source });
+  return { enabled, claimed };
 }
 
 /** The managed-mode tables a swap must carry to the Rust store before a managed brain may cut over: every persistence table
@@ -224,10 +246,11 @@ export function managedRunGate(managedSwapEnv: string | undefined, carries: () =
   let carried: boolean | null = null;
   return async (engine, phase) => {
     const stage = phase === 'fenced' ? 'fenced' : 'run';
-    if (!(await assertNotManaged(engine, managedSwapEnv, stage, phase === 'in_fence' ? 'share' : undefined))) return;
-    if (!approvedManaged) throw managedStorageError('not_approved', { stage });
+    const use = await assertNotManaged(engine, managedSwapEnv, stage, phase === 'in_fence' ? 'share' : undefined);
+    if (!use) return;
+    if (!approvedManaged) throw managedStorageError('not_approved', { stage, ...use });
     if (carried === null && phase !== 'in_fence') carried = await carries();
-    if (carried !== true) throw managedStorageError('not_carried', { stage });
+    if (carried !== true) throw managedStorageError('not_carried', { stage, ...use });
   };
 }
 

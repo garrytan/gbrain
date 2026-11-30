@@ -33,7 +33,9 @@ import { toEngineConfig } from '../src/core/config.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { fencePrimary } from '../src/core/engine-swap/fence.ts';
-import { dropGraduationFence, withGraduationRun } from '../src/core/persistence/graduation-schema.ts';
+import { dropGraduationFence, graduationFenceStatus, withGraduationRun } from '../src/core/persistence/graduation-schema.ts';
+import { resolveSyncPersistenceMode } from '../src/core/persistence/sync-authority.ts';
+import { OperationError } from '../src/core/ops/contract.ts';
 import { localHostId } from '../src/core/persistence/identity.ts';
 import type { GBrainConfig } from '../src/core/config.ts';
 
@@ -85,6 +87,56 @@ async function persistenceSnapshot(engine: BrainEngine): Promise<string> {
     `SELECT (SELECT to_jsonb(b)::text FROM persistence_brain b WHERE singleton=1) AS t
      UNION ALL SELECT count(*)::text FROM persistence_worktree_refreshes`);
   return rows.map(r => r.t).join('|');
+}
+
+const CLAIMED = 'work-example';
+const WORKTREE = '00000000-0000-4000-8000-0000000c1a11';
+
+/** A source a writer claims at its current incarnation, on a brain whose managed mode is off (the claim classic sync refuses). */
+async function claimSource(engine: BrainEngine): Promise<void> {
+  await engine.executeRaw(`INSERT INTO sources (id, name) VALUES ('${CLAIMED}', '${CLAIMED}') ON CONFLICT (id) DO NOTHING`);
+  await engine.executeRaw(`INSERT INTO persistence_worktrees (id) VALUES ('${WORKTREE}') ON CONFLICT (id) DO NOTHING`);
+  await engine.executeRaw(`INSERT INTO persistence_source_bindings (source_id, source_incarnation, worktree_id)
+    SELECT id, incarnation, '${WORKTREE}' FROM sources WHERE id='${CLAIMED}' ON CONFLICT (source_id) DO NOTHING`);
+}
+
+async function unclaimSource(engine: BrainEngine): Promise<void> {
+  await engine.executeRaw(`DELETE FROM persistence_source_bindings WHERE source_id='${CLAIMED}'`);
+  await engine.executeRaw(`DELETE FROM persistence_worktrees WHERE id='${WORKTREE}'`);
+  await engine.executeRaw(`DELETE FROM sources WHERE id='${CLAIMED}'`);
+}
+
+interface Resumed { code: number; doc: Record<string, any> | null; stdout: string; started: boolean }
+
+/**
+ * `gbrain engine swap --to rust --resume` (plus `extra`) on `engine`, with a run record in `state` under a fresh GBRAIN_HOME.
+ * The run itself is never reached: the first state it would start throws, and `started` says whether it did.
+ */
+async function resumeRecorded(engine: BrainEngine, record: Record<string, unknown>, extra: string[] = [], env: Record<string, string> = {}): Promise<Resumed> {
+  const gh = mkdtempSync(join(tmpdir(), 'gbrain-swap-resume-'));
+  const config = { engine: 'pglite' as const, database_path: join(gh, 'brain.pglite') };
+  mkdirSync(join(gh, '.gbrain'), { recursive: true });
+  writeFileSync(join(gh, '.gbrain', 'config.json'), JSON.stringify(config));
+  let error = '';
+  let stdout = '';
+  let started = false;
+  try {
+    const code = await withEnv({ GBRAIN_HOME: gh, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined, GBRAIN_BRAIN_ID: undefined }, async () => {
+      const recordPath = swapRecordPath(shadowBrainKey(toEngineConfig(config as never))!);
+      mkdirSync(dirname(recordPath), { recursive: true });
+      writeFileSync(recordPath, JSON.stringify({ version: SWAP_RECORD_VERSION, plan_hash: 'abcd1234abcd1234', policy_hash: 'p', brain: { key: 'k', engine: 'pglite', database_path: config.database_path }, rust_store: '', shadow_dir: '', started_at: '2026-11-22T00:00:00Z', updated_at: '2026-11-22T00:00:00Z', error: null, ...record }));
+      return runEngineSwap(['--to', 'rust', '--resume', ...extra, '--json'], {
+        openEngine: async () => Object.assign(Object.create(engine), { disconnect: async () => undefined }) as BrainEngine,
+        readShadowStatus: async () => null, resolveBrain: () => 'host', env, home: '', now: new Date('2026-11-22T00:00:00Z'),
+        run: { brainInUse: () => false, beforeState: () => { started = true; throw new Error('the run started'); }, addonCheck: async () => null },
+        out: t => { stdout += t; },
+        writeError: (e, o) => { const r = renderCliError(e, { json: o.json, command: 'engine swap', tty: false }); error = r.stdout ?? ''; return r.exitCode; },
+      });
+    });
+    return { code, doc: error ? JSON.parse(error) : null, stdout, started };
+  } finally {
+    rmSync(gh, { recursive: true, force: true });
+  }
 }
 
 for (const kind of testBackends()) {
@@ -306,6 +358,77 @@ describe(`engine swap refuses a managed brain unless this build's Rust can hold 
       await dropGraduationFence(engine);
       await engine.executeRaw('DELETE FROM persistence_graduation');
       rmSync(gh, { recursive: true, force: true });
+    }
+  });
+
+  test('a source a writer claims while managed storage is off makes the brain managed for the swap: the plan refuses without the switch and names the claim, the claim stays and classic sync still refuses the source', async () => {
+    await claimSource(engine);
+    try {
+      expect(await engine.isSourceClaimed(CLAIMED)).toBe(true);
+      const refused = await swapPlan(engine);
+      expect(refused.code).toBe(3);
+      expect(refused.statusReads).toBe(0);
+      const env = JSON.parse(refused.error);
+      expect(env.reason).toBe('managed_storage');
+      expect(String(env.why)).toContain(`a writer claims source(s) ${CLAIMED}`);
+      expect(String(env.why)).toContain('persistence_brain.enabled is false');
+      // With the switch on, the plan names the managed losses, so its hash approves a managed run: the run then asks whether
+      // the Rust seed plan copies the managed-mode tables (persistence_source_bindings among them) before any write.
+      const planned = await swapPlan(engine, true, ON);
+      expect(planned.code).toBe(0);
+      expectNamedLosses(JSON.parse(planned.stdout).managed_known_losses);
+      expect(await engine.isSourceClaimed(CLAIMED)).toBe(true);
+      const sync = await resolveSyncPersistenceMode(engine, { sourceId: CLAIMED } as never).then(() => null, (e: unknown) => e);
+      expect((sync as OperationError).code).toBe('writer_coordinator_required');
+    } finally {
+      await unclaimSource(engine);
+    }
+  });
+
+  test('--resume of a run whose write fence is not up reads the plan again: a plan that is not ready refuses before the run starts, and the record does not move', async () => {
+    const RUN_ID = '00000000-0000-4000-8000-00000000e5a2';
+    for (const state of ['planned', 'checkpointed'] as const) {
+      const r = await resumeRecorded(engine, { run_id: RUN_ID, state, managed: false });
+      expect(r.started).toBe(false);
+      expect(r.code).toBe(3);
+      expect(r.doc!.code).toBe('engine_swap_refused');
+      expect(r.doc!.reason).toBe('no_shadow');
+      expect(String(r.doc!.message)).toContain('NOT READY');
+    }
+  });
+
+  test('--resume refused on a managed brain whose write fence is up on only some tables says those tables refuse writes, never that the brain takes writes', async () => {
+    const RUN_ID = '00000000-0000-4000-8000-00000000e5a3';
+    try {
+      await fencePrimary(engine, RUN_ID, { hostId: localHostId(), config: { engine: kind, embedding_disabled: true } as GBrainConfig });
+      await withGraduationRun(engine, RUN_ID, async tx => { await tx.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1'); });
+      await engine.executeRaw('DROP TRIGGER gbrain_graduation_fence ON config');
+      const status = await graduationFenceStatus(engine);
+      expect(status.unfenced).toEqual(['config']);
+      const r = await resumeRecorded(engine, { run_id: RUN_ID, state: 'checkpointed', managed: true });
+      expect(r.started).toBe(false);
+      expect(r.code).toBe(3);
+      expect(r.doc!.reason).toBe('managed_storage');
+      expect(String(r.doc!.message)).toContain(`with the write fence up on ${status.fenced} of ${status.tables} tables`);
+      expect(String(r.doc!.message)).not.toContain('takes writes');
+      expect(r.doc!.fix.requires_exclusive).toBe(true);
+      expect(String(r.doc!.fix.user_message)).toContain('the fence also refuses the write that would turn managed storage off');
+    } finally {
+      await dropGraduationFence(engine);
+      await engine.executeRaw('DELETE FROM persistence_graduation');
+    }
+  });
+
+  test('--resume of a run that already succeeded is refused with nothing to resume, on an unmanaged brain and on a managed one', async () => {
+    const RUN_ID = '00000000-0000-4000-8000-00000000e5a4';
+    for (const managed of [false, true]) {
+      await engine.executeRaw(`UPDATE persistence_brain SET enabled=${managed} WHERE singleton=1`);
+      const r = await resumeRecorded(engine, { run_id: RUN_ID, state: 'succeeded', managed });
+      expect(r.code).not.toBe(0);
+      expect(r.stdout).toBe('');
+      expect(r.doc!.code).toBe('invalid_params');
+      expect(String(r.doc!.message)).toContain('already succeeded; there is nothing to resume');
+      expect(r.doc!.fix.argv).toEqual(['gbrain', 'engine', 'swap', '--to', 'rust', '--plan', '--json']);
     }
   });
 });

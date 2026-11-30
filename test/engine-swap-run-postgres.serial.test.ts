@@ -169,6 +169,7 @@ const rustSlugs = async (w: World): Promise<string[]> =>
     const admin = postgres(db.databaseUrl, { max: 1, prepare: false });
     const writer = postgres(db.databaseUrl, { max: 1, prepare: false });
     let primary: PostgresEngine | null = null;
+    let release: () => void = () => undefined;
     try {
       // The snapshot of a REPEATABLE READ transaction is taken at its first statement (withGraduationRun's set_config),
       // before the fence's trigger DDL waits for the table lock a concurrent write holds.
@@ -179,26 +180,29 @@ const rustSlugs = async (w: World): Promise<string[]> =>
       const runId = '00000000-0000-4000-8000-0000000000aa';
       const opts = { hostId: '00000000-0000-4000-8000-000000000002', config: { engine: 'postgres', embedding_disabled: true } as never };
       const gate = managedRunGate(undefined, async () => false);
-      await fencePrimary(primary, runId, { ...opts, gate });
-      expect(await primaryFenced(primary, runId)).toBe(true);
-      // A write the run carries (it passes the fence) turns managed mode on and holds its lock.
-      let release: () => void = () => undefined;
+      // A write turns managed mode on and holds its row lock. The check before the drain cannot see it (not committed), so
+      // the fence goes on: its transaction takes its snapshot, then its trigger DDL waits for the table lock the write holds.
+      // (A run whose fence is already fully up skips the fence transaction and checks with the fence up instead.)
       const held = writer.begin(async tx => {
-        await tx.unsafe(`SELECT set_config('gbrain.graduation_run', $1, true)`, [runId]);
         await tx.unsafe('UPDATE persistence_brain SET enabled = true WHERE singleton = 1');
         await new Promise<void>(resolve => { release = resolve; });
       });
       await waitFor(async () => (await admin.unsafe(`SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = $1 AND query LIKE 'UPDATE persistence_brain%' AND state = 'idle in transaction'`, [name]))[0]!.n === 1);
-      const again = fencePrimary(primary, runId, { ...opts, gate }).then(() => null, (e: unknown) => e);
+      const fence = fencePrimary(primary, runId, { ...opts, gate }).then(() => null, (e: unknown) => e);
       await waitFor(async () => (await admin.unsafe(`SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = $1 AND wait_event_type = 'Lock'`, [name]))[0]!.n >= 1);
       release();
       await held;
-      const error = await again;
+      const error = await fence;
       expect(error).not.toBeNull();
       expect(String((error as { code?: string; reason?: string }).code ?? '') + String((error as { reason?: string }).reason ?? ''))
         .toMatch(/40001|managed_storage/);
       expect((await admin.unsafe('SELECT enabled FROM persistence_brain WHERE singleton = 1'))[0]!.enabled).toBe(true);
+      // The custody row commits with the fence or not at all.
+      expect(await primaryFenced(primary, runId)).toBe(false);
+      expect(await readGraduationRow(primary)).toBeNull();
     } finally {
+      // Release the held write first, so a failed wait above cannot leave writer.end() waiting on it.
+      release();
       await primary?.disconnect().catch(() => undefined);
       await writer.end().catch(() => undefined);
       await admin.end().catch(() => undefined);

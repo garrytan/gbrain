@@ -19,11 +19,16 @@ import { loadRustAddon, type RustAddon } from '../src/core/rust-engine/addon-loa
 import { detectAddonTarget } from '../src/core/rust-engine/addon-target.ts';
 import { openReadSource } from '../src/shadow/read-pool.ts';
 import { runSwapStates, startRecord, type SwapRunDeps } from '../src/core/engine-swap/run.ts';
-import { readSwapRecord, REAL_FS, type SwapFs, type SwapState } from '../src/core/engine-swap/record.ts';
+import { readSwapRecord, REAL_FS, swapRecordPath, type SwapFs, type SwapState } from '../src/core/engine-swap/record.ts';
 import { DrainBlockedError, fencePrimary, primaryFenced } from '../src/core/engine-swap/fence.ts';
-import { managedRunGate, type ManagedRunGate } from '../src/core/engine-swap/plan.ts';
+import { MANAGED_MODE_RELATIONS, managedRunGate, type ManagedRunGate } from '../src/core/engine-swap/plan.ts';
 import { planFailback, runFailback, verifyFailback } from '../src/core/engine-swap/failback.ts';
-import { readGraduationRow, withGraduationRun } from '../src/core/persistence/graduation-schema.ts';
+import { dropGraduationFence, readGraduationRow, withGraduationRun } from '../src/core/persistence/graduation-schema.ts';
+import { resolveSyncPersistenceMode } from '../src/core/persistence/sync-authority.ts';
+import { runEngineSwap } from '../src/commands/engine-swap.ts';
+import { renderCliError } from '../src/core/agent-output.ts';
+import { shadowBrainKey, shadowDirFor } from '../src/shadow/state.ts';
+import type { BrainEngine } from '../src/core/engine.ts';
 import { OperationError } from '../src/core/ops/contract.ts';
 import { fillSeedFixture } from './helpers/shadow-seed-fixture.ts';
 import { openFollowRig, type FollowRig } from './helpers/follow-rig.ts';
@@ -265,10 +270,13 @@ async function expectRefused(p: Promise<unknown>, reason: string): Promise<void>
       expect(stopped.state).toBe(at);
       const verifiedBefore = JSON.stringify(stopped.verify ?? null);
       await withGraduationRun(w.primary, stopped.run_id, tx => tx.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1'));
+      // Approved as managed (a re-approval with --resume --expect), so the refusal is the seed plan's, not the approval's.
+      stopped.managed = true;
       const error = await inHome(w, async () => runSwapStates(stopped, w.deps).then(() => null, (e: unknown) => e));
       expect(error).toBeInstanceOf(OperationError);
       expect((error as OperationError).reason).toBe('managed_storage');
       expect(String((error as OperationError).why)).toContain('The run stopped with the write fence up');
+      expect(String((error as OperationError).why)).toContain('seed plan does not copy the managed-mode tables');
       const fix = (error as OperationError).fix as { user_message?: string; requires_exclusive?: boolean };
       expect(fix.user_message).toContain('on a build whose swap copies the managed-mode tables');
       expect(fix.user_message).toContain('the fence also refuses the write that would turn managed storage off');
@@ -315,9 +323,15 @@ async function expectRefused(p: Promise<unknown>, reason: string): Promise<void>
     expect(await primaryFenced(w.primary, runId)).toBe(false);
     expect((await w.primary.executeRaw<{ enabled: boolean }>('SELECT enabled FROM persistence_brain WHERE singleton=1'))[0]!.enabled).toBe(false);
     expect(await w.primary.putPage('notes/after-fence-refusal-example', { type: 'note', title: 'After', compiled_truth: 'Still writable.', timeline: '' })).toBeTruthy();
-    // The refusal left the run's source row (it commits before the fence) on a primary that still takes writes, so the
-    // next fence attempt of the same run drains again: a blocker that appeared since stops it.
-    expect((await readGraduationRow(w.primary))?.run_id).toBe(runId);
+    // The custody row commits with the fence or not at all: the refusal leaves no run owning the primary, so a later
+    // graduation under another run ID is not blocked by the abandoned one.
+    expect(await readGraduationRow(w.primary)).toBeNull();
+    const other = '00000000-0000-4000-8000-0000000000ac';
+    expect((await fencePrimary(w.primary, other, { hostId: w.deps.hostId, config: w.deps.config })).tables).toBeGreaterThan(10);
+    expect(await primaryFenced(w.primary, other)).toBe(true);
+    await dropGraduationFence(w.primary);
+    await w.primary.executeRaw('DELETE FROM persistence_graduation');
+    // A primary that still takes writes is drained on every fence attempt: a blocker that appeared since stops it.
     await w.primary.executeRaw(`INSERT INTO config (key, value) VALUES ('persistence.writer_admin_lock', '{"locked": true, "set_at": "2026-11-29T00:00:00Z"}')
       ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`);
     const again = await fencePrimary(w.primary, runId, { hostId: w.deps.hostId, config: w.deps.config }).then(() => null, (e: unknown) => e);
@@ -338,4 +352,95 @@ async function expectRefused(p: Promise<unknown>, reason: string): Promise<void>
     expect(stopped.error!.reason).toBeNull();
     expect(await primaryFenced(w.primary, stopped.run_id)).toBe(false);
   }, 120_000);
+  test('a source a writer claims while managed storage is off refuses the run before the drain, so the claim stays and classic sync still refuses the source', async () => {
+    const w = await open();
+    await w.primary.executeRaw(`INSERT INTO sources (id, name) VALUES ('work-example', 'work-example')`);
+    await w.primary.executeRaw(`INSERT INTO persistence_worktrees (id) VALUES ('00000000-0000-4000-8000-0000000c1a11')`);
+    await w.primary.executeRaw(`INSERT INTO persistence_source_bindings (source_id, source_incarnation, worktree_id)
+      SELECT id, incarnation, '00000000-0000-4000-8000-0000000c1a11' FROM sources WHERE id='work-example'`);
+    expect(await w.primary.isSourceClaimed('work-example')).toBe(true);
+    const error = await inHome(w, async () => runSwapStates(startRecord(w.deps, 'planhash', 'policyhash', false), w.deps).then(() => null, (e: unknown) => e));
+    expect(error).toBeInstanceOf(OperationError);
+    expect((error as OperationError).reason).toBe('managed_storage');
+    expect(String((error as OperationError).why)).toContain('a writer claims source(s) work-example');
+    expect(String((error as OperationError).why)).toContain('The run stopped before the write fence');
+    const stopped = readSwapRecord(w.deps.recordPath)!;
+    expect(stopped.state).toBe('checkpointed');
+    expect(await primaryFenced(w.primary, stopped.run_id)).toBe(false);
+    expect(configEngine(w)).toBe('pglite');
+    expect(await w.primary.isSourceClaimed('work-example')).toBe(true);
+    const sync = await resolveSyncPersistenceMode(w.primary, { sourceId: 'work-example' } as never).then(() => null, (e: unknown) => e);
+    expect((sync as OperationError).code).toBe('writer_coordinator_required');
+  }, 120_000);
+
+  test('a run stopped after its fence committed but before the record said fenced is refused as fenced on resume, never as before the fence', async () => {
+    let fail = true;
+    const fs: SwapFs = { ...REAL_FS, rename: (from, to) => { if (fail && to.endsWith('run.json') && readFileSync(from, 'utf8').includes('"fenced"')) { fail = false; throw new Error('killed'); } REAL_FS.rename(from, to); } };
+    const w = await open({ fs, managedSwapEnv: '1' });
+    const first = await inHome(w, async () => runSwapStates(startRecord(w.deps, 'planhash', 'policyhash'), w.deps).then(() => null, e => e));
+    expect(String((first as Error).message)).toBe('killed');
+    const stopped = readSwapRecord(w.deps.recordPath)!;
+    expect(stopped.state).toBe('checkpointed');
+    expect(await primaryFenced(w.primary, stopped.run_id)).toBe(true);
+    await withGraduationRun(w.primary, stopped.run_id, tx => tx.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1'));
+    stopped.managed = true;
+    const error = await inHome(w, async () => runSwapStates(stopped, w.deps).then(() => null, (e: unknown) => e));
+    expect(error).toBeInstanceOf(OperationError);
+    expect((error as OperationError).reason).toBe('managed_storage');
+    expect(String((error as OperationError).why)).toContain('The run stopped with the write fence up');
+    expect(String((error as OperationError).why)).not.toContain('before the write fence');
+    expect(((error as OperationError).fix as { requires_exclusive?: boolean }).requires_exclusive).toBe(true);
+    expect(await primaryFenced(w.primary, stopped.run_id)).toBe(true);
+    expect(configEngine(w)).toBe('pglite');
+  }, 120_000);
+
+  test('a fenced run recorded before records said managed has a way out: --resume asks to approve the managed plan, and --resume --expect <hash> finishes it', async () => {
+    let armed = true;
+    const w = await open({ beforeState: (s) => { if (armed && s === 'fenced') { armed = false; throw new Error('killed'); } } });
+    const config = { engine: 'pglite' as const, database_path: w.dbPath };
+    const brainKey = shadowBrainKey(config as never)!;
+    w.deps.brainKey = brainKey;
+    w.deps.recordPath = await inHome(w, async () => swapRecordPath(brainKey));
+    await inHome(w, async () => runSwapStates(startRecord(w.deps, 'planhash', 'policyhash'), w.deps).then(() => null, () => null));
+    const legacy = JSON.parse(readFileSync(w.deps.recordPath, 'utf8'));
+    expect(legacy.state).toBe('fenced');
+    delete legacy.managed;
+    writeFileSync(w.deps.recordPath, JSON.stringify(legacy));
+    await withGraduationRun(w.primary, legacy.run_id, tx => tx.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1'));
+    // The seed plan of a build whose swap copies the managed-mode tables; every later call is the real store.
+    let asked = false;
+    const openRust = async () => {
+      const side = await w.deps.openRust();
+      if (asked) return side;
+      asked = true;
+      return { ...side, rpc: async <T>(method: string, args?: Record<string, unknown>, ms?: number): Promise<T> =>
+        method === 'seedPlan' ? ({ relations: MANAGED_MODE_RELATIONS.map(relation => ({ relation })) } as T) : side.rpc<T>(method, args, ms) };
+    };
+    const cli = async (extra: string[]): Promise<{ code: number; doc: Record<string, any> }> => {
+      let text = '';
+      const code = await withEnv({ GBRAIN_HOME: w.home, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined, GBRAIN_BRAIN_ID: undefined }, async () => runEngineSwap(['--to', 'rust', '--resume', ...extra, '--json'], {
+        openEngine: async () => Object.assign(Object.create(w.primary), { disconnect: async () => undefined }) as BrainEngine,
+        readShadowStatus: async () => null, resolveBrain: () => 'host', env: { GBRAIN_SWAP_MANAGED: '1' }, home: '',
+        run: { brainInUse: () => false, addonCheck: async () => null, openRust,
+          prober: async () => ({ effective_engine: 'rust', database_path: join(shadowDirFor(brainKey), 'store'), ok: true }) },
+        out: t => { text += t; },
+        writeError: (e, o) => { const r = renderCliError(e, { json: o.json, command: 'engine swap', tty: false }); text = r.stdout ?? ''; return r.exitCode; },
+      }));
+      return { code, doc: JSON.parse(text) };
+    };
+    const asks = await cli([]);
+    expect(asks.code).toBe(3);
+    expect(asks.doc.reason).toBe('managed_storage');
+    expect(asks.doc.fix.requires_exclusive).toBe(true);
+    const argv = asks.doc.fix.argv as string[];
+    expect(argv.slice(0, 7)).toEqual(['gbrain', 'engine', 'swap', '--to', 'rust', '--resume', '--expect']);
+    const hash = argv[7]!;
+    expect(hash).toMatch(/^[0-9a-f]{16}$/);
+    expect(readSwapRecord(w.deps.recordPath)!.managed).toBeUndefined();
+    const done = await cli(['--expect', hash]);
+    expect(done.code).toBe(0);
+    expect(done.doc.run.state).toBe('succeeded');
+    expect(done.doc.run.managed).toBe(true);
+    expect(configEngine(w)).toBe('rust');
+  }, 180_000);
 });
