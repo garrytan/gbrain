@@ -357,6 +357,30 @@ export async function abortedHeldStatementIsNotSent(engine: BrainEngine): Promis
 }
 
 /**
+ * Silent loss 1: the same abort, made through the engine SQL executor (the path `renewWriteClaim` and the other
+ * migrated storage methods use) instead of `executeRaw`. Returns how the transaction ended (null when it committed).
+ */
+export async function abortedHeldExecutorStatementIsNotSent(engine: BrainEngine): Promise<unknown> {
+  await engine.setConfig('outer.k', 'before');
+  let outcome: unknown;
+  const ended = await engine.transaction(async (tx) => {
+    const exec = (tx as unknown as { engineSql: { executeRaw(sql: string, params?: unknown[], opts?: { signal?: AbortSignal }): Promise<unknown> } }).engineSql;
+    const sibling = tx.transaction(async (s) => { await s.setConfig('sibling.k', 'x'); await wait(100); });
+    await wait(20);
+    const abort = new AbortController();
+    const deleted = exec.executeRaw("DELETE FROM config WHERE key = 'outer.k'", [], { signal: abort.signal }).then(() => 'sent', (error: unknown) => (error as { name?: string }).name ?? 'refused');
+    await wait(10);
+    abort.abort();
+    outcome = await deleted;
+    await sibling;
+    await wait(20);
+  }).then(() => null, (error: unknown) => error);
+  expect(outcome).toBe('AbortError');
+  expect(await engine.getConfig('outer.k')).toBe('before'); // without the fix (PGLite): the caller gets AbortError, yet the delete is sent when the sibling ends, and commits
+  return ended;
+}
+
+/**
  * An explicit rollback() on the top-level handle while a nested transaction is open and a statement is held for it.
  * `captured`: the rollback function is read from the handle while nothing is open yet, and called later.
  */
