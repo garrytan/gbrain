@@ -10,17 +10,22 @@
  * owner's store reports `multiuser`.
  *
  * 1. Protects: in multi-user mode the owner runs a call's store work under the frame's `deadline_at`: an owner-socket
- *    call frame and fn frame, a statement of a served transaction, and a store method (`brain.*`) of a served
- *    transaction; a served-transaction statement that waits for a page key a younger transaction holds is answered
+ *    call frame and fn frame (and the optimistic transaction an fn frame opens), a statement of a served transaction,
+ *    and a store method (`brain.*`) of a served transaction, each call its own deadline and none inherited by a later
+ *    call; a native `timeout` on the served `brain.*` route keeps its reason; a served-transaction statement that waits for a page key a younger transaction holds is answered
  *    `timeout` reason `key_wait` by its deadline (plus a stated margin), its callback does not run again, and nothing
  *    of it commits. In single-user mode no store handle takes a deadline (owner socket and in process).
  * 2. Fails on: an owner that sets only its reply timer from `deadline_at` (the store handle never takes the deadline);
- *    served `brain.*` methods that use the transaction's store with no deadline; a page-key wait (the store's single-flight
+ *    an optimistic transaction an fn frame opens that begins with no deadline (its retry-key wait would not end at the
+ *    caller's); served `brain.*` methods that use the transaction's store with no deadline, or that send a native
+ *    timeout on without its reason; a page-key wait (the store's single-flight
  *    table) that reads only the transaction's deadline, so the served statement waits until the holder lets go.
  * 3. Existing coverage: rust-engine-multiuser-transactions.serial.test.ts checks the in-process statement deadline;
  *    rust-served-wire.test.ts and rust-served-review.test.ts check the owner's reply timer against fakes.
  * 4. Seam: none below the engine: a real owner, its owner socket, a real listener and real served clients. The store
- *    handle's `withDeadline` is wrapped to record the deadlines it is given, and calls the real one.
+ *    handle's `withDeadline` and `beginTransaction` are wrapped to record the deadlines they are given, and call the real
+ *    ones. Test (8) alone stands in a native `timeout` (the store's own error shape) for one store-method call, since no
+ *    served `brain.*` write can be made to wait for a key on demand.
  */
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
@@ -32,6 +37,7 @@ import type { RustAddon } from '../src/core/rust-engine/addon-loader.ts';
 import { connectOwner, installOwnerClient } from '../src/core/rust-engine/owner-ipc/client.ts';
 import { ownerSocketPath } from '../src/core/rust-engine/owner-ipc/protocol.ts';
 import { listenServed, type ServedListener } from '../src/core/rust-engine/served/listener.ts';
+import { nativeCallDeadline, withNativeCallDeadline } from '../src/core/rust-engine/native-call-deadline.ts';
 import { servedBrainFor } from '../src/core/rust-engine/served/store-returning.ts';
 import { withStatementDeadline } from '../src/core/statement-deadline.ts';
 import { loadRustArmAddon, rustArmAddonPath } from './engine-parity/rust-arm.ts';
@@ -57,13 +63,24 @@ function gate(): { wait: Promise<void>; open: () => void } {
   return { wait, open };
 }
 
-/** Records every deadline a store handle is given (the real `withDeadline` still runs). */
-function recordDeadlines(addon: RustAddon): { seen: number[]; restore: () => void } {
-  const proto = (addon.Brain as unknown as { prototype: { withDeadline(at: number): unknown } }).prototype;
+type Recorder = { seen: number[]; begins: Array<number | undefined>; restore: () => void };
+
+/** Records every deadline a store handle and a transaction begin are given (the real methods still run). */
+function recordDeadlines(addon: RustAddon): Recorder {
+  const proto = (addon.Brain as unknown as { prototype: {
+    withDeadline(at: number): unknown;
+    beginTransaction(root: unknown, readOnly: boolean, opts?: { deadlineAtMs?: number }): unknown;
+  } }).prototype;
   const original = proto.withDeadline;
+  const originalBegin = proto.beginTransaction;
   const seen: number[] = [];
+  const begins: Array<number | undefined> = [];
   proto.withDeadline = function (this: unknown, at: number) { seen.push(at); return original.call(this, at); };
-  return { seen, restore: () => { proto.withDeadline = original; } };
+  proto.beginTransaction = function (this: unknown, root: unknown, readOnly: boolean, opts?: { deadlineAtMs?: number }) {
+    begins.push(opts?.deadlineAtMs);
+    return originalBegin.call(this, root, readOnly, opts);
+  };
+  return { seen, begins, restore: () => { proto.withDeadline = original; proto.beginTransaction = originalBegin; } };
 }
 
 async function openOwner(dir: string, multiuser: boolean): Promise<RustEngine> {
@@ -85,7 +102,7 @@ async function ownerClient(dir: string): Promise<{ engine: BrainEngine; connecti
   return { engine, connection, close: installOwnerClient(engine, connection) };
 }
 
-let recorder: { seen: number[]; restore: () => void } | null = null;
+let recorder: Recorder | null = null;
 afterEach(() => { recorder?.restore(); recorder = null; });
 
 describeAddon('a multi-user owner runs the store work under the caller\'s deadline_at', () => {
@@ -124,6 +141,19 @@ describeAddon('a multi-user owner runs the store work under the caller\'s deadli
     await statement(deadlineAt, () => engine.putPage('notes/call-frame', page('Call frame')));
     expect(recorder.seen).toContain(deadlineAt);
     expect((await owner.getPage('notes/call-frame'))?.title).toBe('Call frame');
+    // Two calls at once, each with its own deadline: each store handle takes its own call's.
+    const first = Date.now() + 21_000;
+    const second = Date.now() + 22_000;
+    recorder.seen.length = 0;
+    await Promise.all([
+      statement(first, () => engine.putPage('notes/call-first', page('Call first'))),
+      statement(second, () => engine.putPage('notes/call-second', page('Call second'))),
+    ]);
+    expect([...new Set(recorder.seen)].sort()).toEqual([first, second]);
+    // A later call with no deadline of its own inherits none of them.
+    recorder.seen.length = 0;
+    await engine.putPage('notes/call-undated', page('Call undated'));
+    expect(recorder.seen.filter((at) => at === deadlineAt || at === first || at === second)).toEqual([]);
   });
 
   test('(2) an owner-socket fn frame (a whole operation): the store handle takes the frame deadline', async () => {
@@ -133,6 +163,9 @@ describeAddon('a multi-user owner runs the store work under the caller\'s deadli
     const deadlineAt = Date.now() + 20_000;
     await statement(deadlineAt, () => connection.request('fn', 'importFromContent', ['notes/fn-frame', wholePage('Fn frame'), {}]));
     expect(recorder.seen).toContain(deadlineAt);
+    // The optimistic transaction the operation opens begins with that deadline too, so its retry-key wait ends at it.
+    expect(recorder.begins.length).toBeGreaterThan(0);
+    expect(recorder.begins.every((at) => at !== undefined && at <= deadlineAt)).toBe(true);
     expect((await owner.getPage('notes/fn-frame'))?.title).toBe('Fn frame');
   });
 
@@ -157,6 +190,22 @@ describeAddon('a multi-user owner runs the store work under the caller\'s deadli
     expect(recorder.seen).toContain(deadlineAt);
   });
 
+  test('(8) a native timeout on a store method (brain.*) of a served transaction reaches the client with its reason', async () => {
+    const client = await servedClient();
+    const proto = ((await loadRustArmAddon()).Brain as unknown as { prototype: Record<string, unknown> }).prototype;
+    const original = proto.readSharedSkillSource;
+    // The store's own error shape for a key wait that reached the call deadline (gbrain_store::error::TIMEOUT).
+    proto.readSharedSkillSource = async () => { throw Object.assign(new Error('key_wait: waited for key 00ff past the call deadline'), { code: 'timeout' }); };
+    let err: { code?: unknown; reason?: unknown } | null = null;
+    try {
+      await client.transaction(async (tx) => {
+        const brain = servedBrainFor(tx) as { readSharedSkillSource(sourceId: string): Promise<unknown> };
+        try { await statement(Date.now() + 20_000, () => brain.readSharedSkillSource('default')); } catch (e) { err = e as never; }
+      });
+    } finally { proto.readSharedSkillSource = original; }
+    expect({ code: err?.code, reason: err?.reason }).toEqual({ code: 'timeout', reason: 'key_wait' });
+  });
+
   /** How long after its deadline_at the waiting statement may still be answered (the store's 2 ms polls, the wire and the rollback). */
   const ANSWER_MARGIN_MS = 1_000;
 
@@ -179,17 +228,24 @@ describeAddon('a multi-user owner runs the store work under the caller\'s deadli
         await statement(deadlineAt, () => tx.lockPageKeys([key]));
       } finally { answeredAt = Date.now(); }
     }).then(() => null, (e: unknown) => e as { code?: unknown; reason?: unknown; message?: string });
-    await olderOpen.wait;
-    const younger = owner.transaction(async (tx) => {
-      await tx.lockPageKeys([key]);
-      await tx.putPage('notes/held', page('Younger held'));
-      youngerHolds.open();
-      await release.wait;
-    });
+    let younger: Promise<void> = Promise.resolve();
     let err: { code?: unknown; reason?: unknown; message?: string } | null;
     try {
+      // Each step waits for its gate or for the transaction that should open it to end first (a setup failure).
+      await Promise.race([olderOpen.wait, older.then((r) => { throw new Error(`the older transaction ended before it wrote: ${r?.message ?? 'no error'}`); })]);
+      younger = owner.transaction(async (tx) => {
+        await tx.lockPageKeys([key]);
+        await tx.putPage('notes/held', page('Younger held'));
+        youngerHolds.open();
+        await release.wait;
+      });
+      await Promise.race([youngerHolds.wait, younger.then(() => { throw new Error('the younger transaction ended before it held the key'); })]);
       err = await Promise.race([older, new Promise<{ code: string; reason: string }>((resolve) => setTimeout(() => resolve({ code: 'test_hung', reason: 'none' }), 10_000))]);
-    } finally { release.open(); }
+    } finally {
+      // Let both transactions end whatever happened, and wait for them (bounded) so none outlives the test.
+      release.open(); youngerHolds.open(); olderOpen.open();
+      await Promise.race([Promise.allSettled([older, younger]), new Promise((resolve) => setTimeout(resolve, 10_000))]);
+    }
     await younger;
     expect({ code: err?.code, reason: err?.reason, runs }).toEqual({ code: 'timeout', reason: 'key_wait', runs: 1 });
     // Answered by its deadline plus the margin, not when the holder let go (the guard above: 10 s).
@@ -234,5 +290,17 @@ describeAddon('a single-user owner installs no store deadline', () => {
     });
     expect(recorder.seen).toEqual([]);
     expect((await owner.getPage('notes/single-locked'))?.title).toBe('Single locked');
+  });
+});
+
+describe('native-call-deadline: one call\'s wire deadline', () => {
+  test('nesting keeps the earlier deadline; none or a non-finite one sets nothing; it ends with the call', async () => {
+    expect(nativeCallDeadline()).toBeUndefined();
+    expect(await withNativeCallDeadline(2_000, () => withNativeCallDeadline(1_000, async () => nativeCallDeadline()))).toBe(1_000);
+    expect(await withNativeCallDeadline(1_000, () => withNativeCallDeadline(2_000, async () => nativeCallDeadline()))).toBe(1_000);
+    expect(withNativeCallDeadline(undefined, () => nativeCallDeadline())).toBeUndefined();
+    expect(withNativeCallDeadline(Number.NaN, () => nativeCallDeadline())).toBeUndefined();
+    expect(await withNativeCallDeadline(1_000, async () => { await new Promise((r) => setTimeout(r, 1)); return nativeCallDeadline(); })).toBe(1_000);
+    expect(nativeCallDeadline()).toBeUndefined();
   });
 });
