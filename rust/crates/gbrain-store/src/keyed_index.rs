@@ -503,10 +503,31 @@ pub(crate) fn pages_titled_within(
     query: &str,
     min_chars: usize,
 ) -> Result<Option<Vec<PageRecord>>> {
+    match title_ids_within(read, query, min_chars)? {
+        Some(ids) => Ok(Some(pages_by_ids(read, ids)?)),
+        None => Ok(None),
+    }
+}
+
+/// The page ids `pages_titled_within` reads back.
+///
+/// Each starting character of the query gives one key range: the titles that start with its next
+/// `min_chars` characters and sort no later than the rest of the query. A query that repeats a
+/// character gives ranges that overlap (512 `a` characters give 510 ranges over the same `aaa`
+/// entries), so the ranges are merged and each entry is read once. An entry in a merged range
+/// matches when its title occurs anywhere in the query: every entry in a range starts with that
+/// range's lead, so it has at least `min_chars` characters, and a UTF-8 title that occurs in the
+/// query starts at a character, so its own starting character's range holds it. That is exactly
+/// what one range read per starting character finds (`keyed_index/tests.rs` checks the two agree).
+fn title_ids_within(
+    read: &dyn KvRead,
+    query: &str,
+    min_chars: usize,
+) -> Result<Option<BTreeSet<u64>>> {
     if full_scan() || query.contains('\0') || query.len() > RAW_TITLE_MAX {
         return Ok(None);
     }
-    let mut ids = BTreeSet::new();
+    let mut ranges: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
     for (start, _) in query.char_indices() {
         let rest = &query[start..];
         // The shortest title that can match: its first `min_chars` characters.
@@ -522,16 +543,43 @@ pub(crate) fn pages_titled_within(
         let Some(to) = crate::kv::prefix_end(&raw_title_prefix(rest)) else {
             continue;
         };
+        ranges.push((from, to));
+    }
+    ranges.sort();
+    let mut merged: Vec<(Vec<u8>, Vec<u8>)> = Vec::with_capacity(ranges.len());
+    for (from, to) in ranges {
+        match merged.last_mut() {
+            Some((_, end)) if from <= *end => {
+                if to > *end {
+                    *end = to;
+                }
+            }
+            _ => merged.push((from, to)),
+        }
+    }
+    let mut ids = BTreeSet::new();
+    for (from, to) in merged {
         read.scan(&from, &to, false, &mut |k, _| {
             if let Some((title, id)) = raw_title_of(k)
-                && rest.as_bytes().starts_with(title)
+                && occurs_in(query, title)
             {
                 ids.insert(id);
             }
             true
         })?;
     }
-    Ok(Some(pages_by_ids(read, ids)?))
+    Ok(Some(ids))
+}
+
+/// True when `title` occurs in `query` starting at a character.
+fn occurs_in(query: &str, title: &[u8]) -> bool {
+    match std::str::from_utf8(title) {
+        Ok(title) => query.contains(title),
+        // Stored titles are UTF-8; bytes that are not get the test at each starting character.
+        Err(_) => query
+            .char_indices()
+            .any(|(i, _)| query.as_bytes()[i..].starts_with(title)),
+    }
 }
 
 /// Candidates for `findDuplicatePage` in `source_id`: every page (soft-deleted included) that

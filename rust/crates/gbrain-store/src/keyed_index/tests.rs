@@ -828,3 +828,96 @@ fn a_later_format_s_upgrade_does_not_rebuild_the_keyed_entries_again() {
         "the next format's upgrade rebuilt the keyed entries again"
     );
 }
+
+/// A title index alone: one raw title entry per `(title, id)`.
+fn title_index(titles: &[(String, u64)]) -> crate::kv::counting::Counting {
+    let mut kv = crate::kv::counting::Counting::default();
+    for (title, id) in titles {
+        kv.entries.insert(title_entry(title, *id), Vec::new());
+    }
+    kv
+}
+
+/// The substring title reader as first written: one key range per starting character of the
+/// query, each read on its own. The merged reader must find exactly the same ids.
+fn titled_within_per_start(read: &dyn KvRead, query: &str, min_chars: usize) -> BTreeSet<u64> {
+    let mut ids = BTreeSet::new();
+    for (start, _) in query.char_indices() {
+        let rest = &query[start..];
+        let Some(lead_end) = rest
+            .char_indices()
+            .nth(min_chars.max(1) - 1)
+            .map(|(i, c)| i + c.len_utf8())
+        else {
+            break;
+        };
+        let from = raw_title_prefix(&rest[..lead_end]);
+        let to = crate::kv::prefix_end(&raw_title_prefix(rest)).unwrap();
+        read.scan(&from, &to, false, &mut |k, _| {
+            if let Some((title, id)) = raw_title_of(k)
+                && rest.as_bytes().starts_with(title)
+            {
+                ids.insert(id);
+            }
+            true
+        })
+        .unwrap();
+    }
+    ids
+}
+
+/// Short titles and queries over a small alphabet (two-byte and three-byte characters included),
+/// so titles repeat, overlap and run into the ends of the query: the substring title reader finds
+/// the same pages as one range read per starting character.
+#[test]
+fn the_substring_title_reader_finds_what_one_range_per_character_finds() {
+    const CHARS: &[&str] = &["a", "b", "é", "ẞ", "z"];
+    let mut rng = Lcg(29);
+    let word = |rng: &mut Lcg, len: usize| -> String {
+        (0..len).map(|_| CHARS[rng.next(CHARS.len())]).collect()
+    };
+    let mut titles: Vec<(String, u64)> = Vec::new();
+    for id in 1..=300 {
+        let len = 1 + rng.next(5);
+        titles.push((word(&mut rng, len), id));
+    }
+    let kv = title_index(&titles);
+    let mut queries: Vec<String> = Vec::new();
+    for _ in 0..400 {
+        let len = rng.next(14);
+        queries.push(word(&mut rng, len));
+    }
+    queries.extend([
+        "a".repeat(40),
+        "ab".repeat(20),
+        "é".repeat(30),
+        String::new(),
+    ]);
+    for query in &queries {
+        for min_chars in 0..=4 {
+            let want = titled_within_per_start(&kv, query, min_chars);
+            let got = title_ids_within(&kv, query, min_chars).unwrap();
+            assert_eq!(got, Some(want), "query {query:?}, min_chars {min_chars}");
+        }
+    }
+    assert_eq!(title_ids_within(&kv, "a\0b", 3).unwrap(), None);
+    let too_long = "a".repeat(RAW_TITLE_MAX + 1);
+    assert_eq!(title_ids_within(&kv, &too_long, 3).unwrap(), None);
+}
+
+/// A query that repeats one character reads each title entry once. 512 `a` characters over 300
+/// pages titled `aaa` once read the same 300 entries for each of the 510 starting characters.
+#[test]
+fn a_long_repeated_query_reads_each_title_entry_once() {
+    let titles: Vec<(String, u64)> = (1..=300).map(|id| ("aaa".to_string(), id)).collect();
+    let kv = title_index(&titles);
+    let query = "a".repeat(RAW_TITLE_MAX);
+    let ids = title_ids_within(&kv, &query, 3).unwrap().unwrap();
+    assert_eq!(ids, (1..=300).collect::<BTreeSet<u64>>());
+    assert!(
+        kv.delivered.get() <= titles.len(),
+        "read {} title entries for {} pages",
+        kv.delivered.get(),
+        titles.len()
+    );
+}
