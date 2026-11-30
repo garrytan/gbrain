@@ -1032,3 +1032,52 @@ describe('reseed recovery adopts only the seed it made', () => {
     }, { on: true });
   });
 });
+
+describe('reseed recovery deletes a live store only when the old store is kept in the retirement directory', () => {
+  /** A run that moved both files and stopped, then a partial file-system restore: the retirement directory is as `damage` leaves it and a live store is back. */
+  async function restored(r: Rig, damage: (aside: string) => void): Promise<string> {
+    const hash = await r.hash();
+    r.crashAfter = 'seed_json_moved';
+    await expect(r.run(['--yes', '--expect', hash])).rejects.toBeInstanceOf(Crash);
+    damage(join(r.dir, 'retired', retired(r)[0]!));
+    mkdirSync(join(r.dir, 'store'), { recursive: true });
+    writeFileSync(join(r.dir, 'store', 'records.redb'), Buffer.alloc(MIB, 5));
+    r.out.length = 0; r.err.length = 0; r.events.length = 0;
+    return hash;
+  }
+
+  for (const [label, damage] of [
+    ['it is empty', (aside: string) => { for (const n of readdirSync(aside)) rmSync(join(aside, n), { recursive: true, force: true }); }],
+    ['it holds the store and no seed.json', (aside: string) => rmSync(join(aside, 'seed.json'))],
+    ['it holds the seed.json and no store', (aside: string) => rmSync(join(aside, 'store'), { recursive: true, force: true })],
+    ['its store is an empty directory', (aside: string) => { rmSync(join(aside, 'store'), { recursive: true, force: true }); mkdirSync(join(aside, 'store')); }],
+    ['its seed.json is another seed\'s', (aside: string) => writeSeedRecord(aside, seedRecord('someone-else'))],
+  ] as const) {
+    test(`a live store beside a retirement directory where ${label} is refused, and nothing is deleted`, async () => {
+      await inRig(async r => {
+        const hash = await restored(r, damage);
+        const before = readFileSync(join(r.dir, 'store', 'records.redb'));
+        expect(await r.run(['--yes', '--expect', hash, '--json'])).toBe(1);
+        expect(r.err.join('\n')).toContain('shadow_reseed_refused');
+        expect(r.err.join('\n')).toContain('retired_store_missing');
+        expect(r.out.join('\n')).not.toContain('"reseeded": true');
+        for (const event of ['clear', 'seed', 'start', 'stop']) expect(r.events).not.toContain(event);
+        expect(readFileSync(join(r.dir, 'store', 'records.redb')).equals(before)).toBe(true);
+        expect(existsSync(join(r.dir, 'reseed.json'))).toBe(true);
+        r.err.length = 0;
+        expect(await r.run(['--plan'])).toBe(1);
+        expect(r.err.join('\n')).toContain('retired_store_missing');
+      });
+    });
+  }
+
+  test('a partial new store beside a retirement directory that holds the old seed.json and store is cleared, and the rerun finishes', async () => {
+    await inRig(async r => {
+      const hash = await restored(r, () => undefined);
+      expect(await r.run(['--yes', '--expect', hash]), r.err.join('\n')).toBe(0);
+      expect(r.events).toContain('clear');
+      expect(readSeedRecord(r.dir)?.seed_id).toBe('new-seed');
+      expect(readSeedRecord(join(r.dir, 'retired', retired(r)[0]!))?.seed_id).toBe('old-seed');
+    });
+  });
+});

@@ -12,6 +12,9 @@
  *   moved     a journal and no seed.json: the old store is retired; the new seed is missing or partial
  *   seeded    a journal, a seed.json of the seed the journal names (`new_seed_id`) and the store beside it: the new seed is finished;
  *             only the restart is left
+ * A `moved` run clears a live `store/` before it seeds again, so it does that only after the retirement directory is shown to hold the old
+ * seed.json (the old seed id) and a store with files in it: with a retirement directory that does not, `store/` may be the only copy of the old
+ * store (a partial file-system restore), and the run refuses and deletes nothing.
  * A seed.json of another seed with no store beside it is none of these (the new store is gone): the run refuses and the
  * user moves seed.json aside, which makes it `moved`. So is a seed.json the run cannot prove it made: one that differs from the
  * `new_seed_id` the journal names, or one beside a journal that names none yet (a standalone `seed` can run between two attempts,
@@ -87,7 +90,7 @@ export interface Facts {
 }
 
 /** Why there is no plan to run: `suggestion` is the prose next step (its commands rendered by shellQuote from argv), `fix` the structured one. */
-export type RefusalFound = { reason: 'no_seed' | 'partial_store' | 'store_symlink' | 'seed_store_missing' | 'seed_record_unreadable'; message: string; suggestion: string; fix: Action };
+export type RefusalFound = { reason: 'no_seed' | 'partial_store' | 'store_symlink' | 'seed_store_missing' | 'seed_record_unreadable' | 'retired_store_missing'; message: string; suggestion: string; fix: Action };
 export type Found = { ok: true; facts: Facts } | ({ ok: false } & RefusalFound);
 
 /** `$GBRAIN_HOME/.gbrain/shadow/<brain>/...`: the shadow code never shows an absolute path of the machine. */
@@ -243,6 +246,23 @@ function foreignSeedRefusal(key: string, seedId: string, named: string | null): 
   };
 }
 
+/** The retirement directory does not hold the old seed.json and store, and a live store is there: it may be the only copy of the old store, so it is not cleared. */
+function retiredStoreMissingRefusal(key: string, retired: string): RefusalFound {
+  const message = `${shown(key, 'retired', retired)} does not hold the old seed.json and the old store that the reseed moved there, while ${shown(key, 'store')} exists, so that store may be the only copy of the old one and is not cleared`;
+  return {
+    reason: 'retired_store_missing', message,
+    suggestion: `Check the shadow directory against a backup: restore the old store and seed.json into ${shown(key, 'retired', retired)}/ if you have them, or move ${shown(key, 'store')} aside yourself (it is kept, never deleted) if it is only a partial new store. Then run the same command again (${RESEED_COMMAND} --yes --expect <plan_hash>). Nothing is changed until then, and the progress file stays.`,
+    fix: { ask_user: true, consent: [], actor: 'user', requires_exclusive: false, docs: DOCS, why: message,
+      user_message: `The folder where the reseed kept the old store does not hold the old store and seed record, and a store sits in the shadow directory, which may be the only copy of the old one. Can you check it against a backup, restore the old files there or move the store in the shadow directory aside yourself, and run the same reseed command again? Nothing was changed.` },
+  };
+}
+
+/** The retirement directory holds the seed.json of the old seed and a store with files in it: the two files the retire step moved. */
+function retiredHoldsOldStore(dir: string, journal: Journal): boolean {
+  const aside = retiredDir(dir, journal.retired);
+  return readSeedRecord(aside)?.seed_id === journal.old_seed_id && storeHoldsFiles(aside);
+}
+
 /** The new store is a directory with something in it: a regular file, a missing path or an empty directory holds no seed. */
 function storeHoldsFiles(dir: string): boolean {
   try { return statSync(join(dir, 'store')).isDirectory() && readdirSync(join(dir, 'store')).length > 0; } catch { return false; } // silent-read-ok: a store that cannot be read holds no usable seed here; the run refuses
@@ -275,6 +295,7 @@ export function gather(brain: { key: string; dir: string }): Found {
     if (resume.unreadable) return { ok: false, ...unreadableRefusal(brain.key) };
     if (resume.foreign) return { ok: false, ...foreignSeedRefusal(brain.key, newSeedId!, journal.new_seed_id ?? null) };
     if (resume.missingStore) return { ok: false, ...storeMissingRefusal(brain.key, newSeedId!) };
+    if (phase === 'moved' && existsSync(join(brain.dir, 'store')) && !retiredHoldsOldStore(brain.dir, journal)) return { ok: false, ...retiredStoreMissingRefusal(brain.key, journal.retired) };
     const link = phase === 'retiring' ? symlinkIn(brain.dir) : null;
     if (link) return { ok: false, ...linkRefusal(brain.key, link) };
     return { ok: true, facts: { phase, oldSeedId: journal.old_seed_id, newSeedId, shadowWasOn: journal.shadow_was_on, settings: journal.settings, schema: journal.schema ?? null, journal } };

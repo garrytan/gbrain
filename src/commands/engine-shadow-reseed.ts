@@ -42,7 +42,7 @@ export const RESEED_DOCS = 'docs/ENGINES.md#shadow-reseed';
 const COMMAND = RESEED_COMMAND;
 
 export type RefusalReason =
-  | 'authoritative_store' | 'plan_changed' | 'no_seed' | 'partial_store' | 'seed_store_missing' | 'seed_record_unreadable' | 'store_held' | 'store_symlink' | 'disk_space' | 'brain_unopenable' | 'addon_unavailable' | 'store_unreadable' | 'state_unwritable' | 'brain_changed';
+  | 'authoritative_store' | 'plan_changed' | 'no_seed' | 'partial_store' | 'seed_store_missing' | 'seed_record_unreadable' | 'retired_store_missing' | 'store_held' | 'store_symlink' | 'disk_space' | 'brain_unopenable' | 'addon_unavailable' | 'store_unreadable' | 'state_unwritable' | 'brain_changed';
 
 /** `seed_mismatch`: the store opened, but it holds another seed than the one asked about (or none). */
 export type StoreProbe = { kind: 'free' | 'held' | 'absent' | 'unreadable' | 'seed_mismatch' } | { kind: 'no_addon'; detail: string };
