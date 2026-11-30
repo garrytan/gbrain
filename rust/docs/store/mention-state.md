@@ -31,6 +31,16 @@ state (`cascade.rs`), as the SQL foreign keys cascade. A status write refuses a 
 - Due: a page with no state, or whose `mention_revision` is not its `knowledge_revision`, or whose `mention_version` is
   not the requested version, is due for the pass (`DUE_PREDICATE`); the alias test is the same on `alias_revision` and
   `alias_version`. `countPagesDueForMentions`, `readMentionLastPass` and `readRankCoverage` read these records.
+- Coverage's saved count: `countPagesDueForMentionsAt` returns the due count and the clock reading taken just before
+  the read it counts in (`{ n, counted_at }`, ISO with microseconds); `writeMentionIndexStatus` (`countedAt` in the
+  patch) and `recountMentionIndexStatus` (`countedAt`) save that reading less `MENTION_COUNT_MARGIN_US` (10 minutes,
+  `MENTION_COUNT_MARGIN_SECONDS` in `src/core/mentions/pass.ts`) as `counted_at`, never the time of the write; with no
+  `countedAt` they save their own time less the margin, and a `countedAt` that is not an ISO time is refused.
+  Coverage adds the due pages written at or after `counted_at` to the saved `pending`, so a page written between the
+  count and the write, or in a transaction that began within the margin before the count, is still added. A due page
+  written inside the margin that the count already holds is counted twice, an over-count the next scan of the page
+  ends; a write older than the margin is added by the next pass's full count (no `updated_at` filter), not by coverage
+  (`crates/gbrain-store/tests/mention_count_gap.rs`).
 - The two advisory locks (`lockMentionSources`, `lockMentionEntries`) take nothing: a store write transaction holds the
   store's one writer. `FOR SHARE` reads are plain reads for the same reason.
 - `listMentionCandidatePages` joins the title, body and timeline with two newlines (`E'\n\n'`) and matches the

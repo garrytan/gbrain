@@ -253,6 +253,17 @@ fn out_links(read: &dyn KvRead, page_id: u64) -> Result<Vec<LinkRecord>> {
     crate::links::out_links(read, page_id)
 }
 
+/// How far before its count's own clock reading a status row saves `counted_at` (microseconds), the same 10
+/// minutes as `MENTION_COUNT_MARGIN_SECONDS` in `src/core/mentions/pass.ts`.
+///
+/// Coverage adds the due pages written at or after `counted_at` to the saved count, so a page the count could
+/// not see (written between the count and the status write, or in a transaction that began before the count and
+/// committed after it) is still added while it is written no earlier than this margin before the count. A due
+/// page written inside the margin that the saved count already holds is counted twice, an over-count the next
+/// scan of that page ends. A write older than the margin is not added by coverage; the next pass's full count
+/// (no `updated_at` filter) finds the page.
+pub const MENTION_COUNT_MARGIN_US: i64 = 600 * 1_000_000;
+
 /// `writeMentionIndexStatus(sourceId, patch)`.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -260,6 +271,10 @@ pub struct MentionStatusPatch {
     pub state: String,
     #[serde(default)]
     pub pending: Option<i64>,
+    /// The ISO time (microseconds) of the clock reading taken with the `pending` count; the row saves it less
+    /// `MENTION_COUNT_MARGIN_US` as `counted_at`. Unset: the write's own time less the margin.
+    #[serde(default)]
+    pub counted_at: Option<String>,
     #[serde(default)]
     pub last_pass_at: Option<String>,
     #[serde(default)]
@@ -446,8 +461,19 @@ impl Store {
                 )
             })?),
         };
+        let counted = match patch.counted_at.as_deref() {
+            None => None,
+            Some(t) => Some(crate::env::parse_iso(t).ok_or_else(|| {
+                StoreError::new(
+                    INVALID_ARGUMENT,
+                    format!("invalid input syntax for type timestamp with time zone: \"{t}\""),
+                )
+            })?),
+        };
         let now = crate::env::transaction_clock::transaction_now()
             .unwrap_or_else(|| self.env.now_micros());
+        // The count's own time (the write's time when the caller took none) less the margin.
+        let counted_at_us = counted.unwrap_or(now) - MENTION_COUNT_MARGIN_US;
         self.write(|tx| {
             require_source(
                 &*tx,
@@ -461,7 +487,7 @@ impl Store {
                     generation: bump,
                     state: patch.state.clone(),
                     pending: patch.pending.unwrap_or(0),
-                    counted_at_us: Some(now),
+                    counted_at_us: Some(counted_at_us),
                     last_pass_at_us: last_pass,
                     policy_fingerprint: patch.fingerprint.clone(),
                     error: patch.error.clone(),
@@ -474,7 +500,7 @@ impl Store {
                     counted_at_us: if patch.pending.is_none() {
                         old.counted_at_us
                     } else {
-                        Some(now)
+                        Some(counted_at_us)
                     },
                     last_pass_at_us: last_pass.or(old.last_pass_at_us),
                     policy_fingerprint: if patch.set_fingerprint {
