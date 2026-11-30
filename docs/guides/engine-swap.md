@@ -189,6 +189,29 @@ never a pass: a count below zero or not a whole number, a read minimum of 0, a n
     write path (`legacy_write_writers`). The column is added by an additive migration (nullable, no default, no
     backfill); a brain where it has not run yet cannot read the evidence, so the swap refuses until it has.
 
+<a id="lost-evidence-rows"></a>
+### Lost evidence rows
+
+The shadow child holds finished comparisons in memory for up to 2 s before it appends them to the ledger. Before it
+holds the first row of an evidence epoch, it writes a writer record, `evidence/writer.<epoch>.<pid>.<random>.json`, and
+flushes it to disk. A clean end appends the last rows, syncs the day files and removes the record. If the child dies
+first (a crash, an out-of-memory kill, a power cut), the record stays and names a process that is gone. An append that
+fails or stops short writes a loss record, `evidence/evidence-missing.<epoch>.json`; if that record cannot be written
+either, the child exits at once and leaves its writer record. A ledger file whose last line is cut off counts as a
+loss too.
+
+When any of these says the epoch lost rows, `gbrain engine shadow status` reads `evidence missing (<reason>)` and
+leaves reads, search and privacy out, and the swap plan reads criteria 2 to 6 as `missing`: "no evidence: the evidence
+epoch is missing rows (<reason>); a reseed starts a new epoch". Reasons: `writer_interrupted`, `writer_open_failed`,
+`append_failed:<code>` (for example `append_failed:enospc` or `append_failed:short_write`), `ledger_tail_cut`,
+`integrity_record_unreadable` and `integrity_unreadable`. The fix is a reseed (stop shadow mode, `gbrain engine shadow seed --reseed`,
+then `gbrain engine shadow start`), which opens a new epoch, so the shadow days start again. A cut-off last line is the
+one reason that is not on disk as a record; it goes away when the day file is whole again. A record from another epoch
+does not count.
+
+Named limits: a child that dies before its first row writes no record and loses nothing. The record names its process
+by id, so a process that later reuses that id makes a dead writer read as live until that process ends.
+
 <a id="refusals"></a>
 ## Refusals: `engine_swap_refused`
 
@@ -215,8 +238,10 @@ readiness criterion. Fix: `gbrain sources refresh <source> --resume` for each li
 <a id="evidence_epoch_changed"></a>
 ### `evidence_epoch_changed`
 
-A new shadow evidence epoch opened while the plan was read. The plan reads the shadow status, checks the storage mode
-again, then reads the epoch id from the shadow's epoch file: the status is a file and the storage mode is a database
+A new shadow evidence epoch opened while the plan was read, or a record now says the epoch lost ledger rows (see
+[Lost evidence rows](#lost-evidence-rows)); the plan then reads the epoch as `<epoch id>:evidence_missing`. The plan
+reads the shadow status, checks the storage mode again, then reads the epoch id and its loss records from the shadow's
+evidence files: the status is a file and the storage mode is a database
 row, so no single snapshot covers both. That last read is synchronous, so the plan awaits nothing between the check
 and the verdict. Another process is not locked out. Another Postgres session can turn on managed storage between
 the final storage-mode check and the verdict, and the plan does not see it (a known gap, recorded as a ruled note on
@@ -295,8 +320,16 @@ extra Rust row: that read is `stale` with reason `relation_dirty` too.
 On a read made under `excludePrivate`, such a row also leaves the privacy question open, so check 6 waits as for any
 unsettled privacy check. The shadow child writes such a row to the ledger at once. If that write fails, it keeps up to
 1,000 of these rows in memory (the oldest are dropped past that) and retries them on its flush timer, one day file at a
-time; any other row of a failed write is lost, as before. A read whose options also hold a key that looks like an
+time; any other row of a failed write is lost, and the epoch then reads evidence missing (see
+[Lost evidence rows](#lost-evidence-rows)). A read whose options also hold a key that looks like an
 internal codec tag (for example `$date`) is still marked private, so its open privacy check is not lost.
+A privacy check that could not judge the first Rust answer is asked again, of that same answer, before the rerun. If
+it is still not clean and complete (the follower moved, the serving process no longer holds the sample, or the check
+could not be asked), the row keeps the privacy question open (`privacy_open` in the ledger), whatever the rerun
+shows, so check 6 waits as for any unsettled privacy check. A rerun answers a newer question and never settles the
+first one. A violation found on that second ask is `privacy_diverged`.
+A vector read taken while the follower was behind, while a table was dirty, or while the follower turned dirty during
+the read is not a recall@10 sample.
 A read that starts while the same process still holds a committed write it has not yet handed to the Rust copy is
 marked as behind, and a difference on it is `stale` (no reason), the same as other measured lag.
 
