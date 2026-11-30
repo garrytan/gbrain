@@ -376,16 +376,18 @@ describe('data-safety native CI coverage', () => {
     expect(step?.env?.ROBOT_SCOPE).toBe("${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && 'pr' || 'full' }}");
     expect(step?.env?.ROBOT_SECONDS).toBe("${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && (matrix.engine == 'postgres' && '620' || '820') || (matrix.engine == 'postgres' && '880' || '1200') }}");
     expect(step?.env?.ROBOT_EXPLORE).toBe("${{ github.event_name == 'schedule' && 'nightly' || '' }}");
+    expect(step?.env?.ROBOT_CONCURRENCY).toBe("${{ matrix.engine == 'pglite' && '4' || '2' }}");
+    expect((job as unknown as { 'runs-on': string })['runs-on']).toBe("${{ matrix.engine == 'pglite' && 'ubicloud-standard-8-ubuntu-2404' || 'ubicloud-standard-4-ubuntu-2404' }}");
     expect(step?.env?.GBRAIN_PGBOUNCER_URL).toContain(':55433/');
     const argv = (env: Record<string, string>) => Bun.spawnSync(['bash', '-e', '-o', 'pipefail', '-c', `
       bun() { printf '%s\\n' "$@"; }
       ${step!.run!.replaceAll('${{ matrix.engine }}', 'postgres')}
     `], { env: { PATH: process.env.PATH ?? '', ...env } }).stdout.toString().trim().split('\n');
     const head = ['--no-env-file', 'scripts/persistence/validate.ts', '--engine=postgres', '--schedules=0', '--operations=0', '--no-crashes'];
-    expect(argv({ ROBOT_SCOPE: 'pr', ROBOT_SECONDS: '820', ROBOT_EXPLORE: '' })).toEqual([...head, '--robot-scope=pr', '--robot-seconds=820',
-      '--manifest=.context/persistence-robot.json']);
-    const nightly = argv({ ROBOT_SCOPE: 'full', ROBOT_SECONDS: '880', ROBOT_EXPLORE: 'nightly' });
-    expect(nightly.slice(0, -2)).toEqual([...head, '--robot-scope=full', '--robot-seconds=880']);
+    expect(argv({ ROBOT_SCOPE: 'pr', ROBOT_SECONDS: '820', ROBOT_EXPLORE: '', ROBOT_CONCURRENCY: '2' })).toEqual([...head, '--robot-scope=pr', '--robot-seconds=820',
+      '--robot-concurrency=2', '--manifest=.context/persistence-robot.json']);
+    const nightly = argv({ ROBOT_SCOPE: 'full', ROBOT_SECONDS: '880', ROBOT_EXPLORE: 'nightly', ROBOT_CONCURRENCY: '4' });
+    expect(nightly.slice(0, -2)).toEqual([...head, '--robot-scope=full', '--robot-seconds=880', '--robot-concurrency=4']);
     expect(nightly.at(-2)).toBe(`--explore-day=${Math.floor(Date.now() / 86_400_000)}`);
     expect(nightly.at(-1)).toBe('--manifest=.context/persistence-robot.json');
   });

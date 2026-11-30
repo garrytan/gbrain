@@ -429,6 +429,12 @@ shows long before a run fails.
 The Bun 1.4.0 rows in the tables below were measured before the floor moved to
 Bun 1.4.4 (#7644); that cell no longer runs.
 
+The tables were measured at two runs in flight on 4 vCPUs (`ROBOT_CONCURRENCY`). Since
+GST-4399 the PGLite cell runs four at a time on ubicloud-standard-8
+(`--robot-concurrency=4`): it ran 651 s plus its 115 s replay at two, the longest lane of
+a full Test run. The plan is fixed before any crash runs, so the width changes only the
+wall clock; the ceilings are unchanged.
+
 Measured on ubicloud-standard-4, full scope, run 39996381819:
 
 | Cell | Wall | Cross-boundary crashes | Process faults | 8 random seeds |
