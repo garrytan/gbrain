@@ -29,7 +29,7 @@ export const SHADOW_RULE_TAGS: Readonly<Record<string, string>> = {
   follower: 'base',
 
   // Seed and reconcile: what a seeded or reconciled store must hold before its evidence counts.
-  seed_reconcile: 'base',
+  seed_reconcile: 'seal-config-recheck',
 
   // Privacy compares: owner-only, withdrawal and folder-rule checks.
   privacy: 'owner-only-complete',
