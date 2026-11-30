@@ -891,7 +891,7 @@ export class PGLiteEngine implements BrainEngine {
    * returns the tx handle) runs migrated domain SQL inside its transaction.
    */
   private get engineSql(): SqlExecutor {
-    return pgliteExecutor(this._pageTransaction || this._dbWork === null ? this.db : guardedHandle(this.db, this._checkpointGuard ??= new PgliteCheckpointGuard(), () => this._statements?.refuseReentry()));
+    return pgliteExecutor(this._pageTransaction || this._dbWork === null ? this.db : guardedHandle(this.db, this._checkpointGuard ??= new PgliteCheckpointGuard(), () => this._statements?.refuseReentry(), this._statements?.idleQuery));
   }
 
   // Lifecycle
@@ -1299,7 +1299,7 @@ export class PGLiteEngine implements BrainEngine {
     if (!work || !statements) throw new Error('PGLite not connected. Call connect() first.');
     statements.refuseReentry(); statements.refuseOutOfOrder();
     const guard = this._checkpointGuard ??= new PgliteCheckpointGuard();
-    return work.admit(raw => guard.runOutermost(sql => raw.query(sql), () => statements.reserve(fn), () => raw.isInTransaction()));
+    return work.admit(raw => guard.runOutermost(statements.idleQuery, () => statements.reserve(fn)));
   }
 
   async transaction<T>(fn: (engine: BrainEngine) => Promise<T>, opts?: TransactionOptions): Promise<T> {
@@ -1317,7 +1317,7 @@ export class PGLiteEngine implements BrainEngine {
     if (this._pageTransaction || !this._dbWork) return run();
     this._statements?.refuseReentry(); this._statements?.refuseOutOfOrder(); // the guard below queues behind a held reservation
     const guard = this._checkpointGuard ??= new PgliteCheckpointGuard();
-    return this._dbWork.admit(db => guard.runOutermost(sql => db.query(sql), () => run(db), () => db.isInTransaction()));
+    return this._dbWork.admit(db => guard.runOutermost(this._statements!.idleQuery, () => run(db)));
   }
 
   async transactionDirect<T>(fn: (engine: BrainEngine) => Promise<T>, opts?: TransactionOptions): Promise<T> {
@@ -3431,7 +3431,7 @@ export class PGLiteEngine implements BrainEngine {
     // #5449: an autocommit write is its own outermost transaction, so it takes the WAL checkpoint guard.
     const queryPromise = !this._pageTransaction && this._dbWork !== null && writesWal(sql)
       ? (this._checkpointGuard ??= new PgliteCheckpointGuard())
-        .runStatement(q => this.db.query(q), () => this.db.query(sql, params)).then((r) => r.rows as T[])
+        .runStatement(this._statements!.idleQuery, () => this.db.query(sql, params)).then((r) => r.rows as T[])
       : withStatementSignal(opts?.signal, () => this.db.query(sql, params)).then((r) => r.rows as T[]); // held for a nested transaction: not sent once aborted
     if (!opts?.signal) return queryPromise;
     const abortPromise = new Promise<T[]>((_resolve, reject) => {

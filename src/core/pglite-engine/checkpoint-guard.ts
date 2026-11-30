@@ -24,7 +24,8 @@ export function writesWal(sql: string): boolean {
   return !/^\s*with\b/i.test(sql) || /\b(insert|update|delete|merge)\b/i.test(sql);
 }
 
-type Query = (sql: string) => Promise<{ rows: Array<Record<string, unknown>> }>;
+/** Resolves undefined when the statement was not run because a transaction was open on the connection (see `PgliteStatementCache.idleQuery`). */
+type Query = (sql: string) => Promise<{ rows: Array<Record<string, unknown>> } | undefined>;
 
 /**
  * Postgres requests a checkpoint when a new WAL segment number reaches
@@ -64,18 +65,20 @@ export class PgliteCheckpointGuard {
   /**
    * PGLite already runs one transaction at a time; queuing the probe with its
    * transaction makes each outermost transaction see the WAL its predecessors
-   * wrote, so concurrent callers cannot all pass one stale probe. `inTransaction`:
-   * a caller's own BEGIN is already open when this turn comes, so the probe is
-   * skipped: it would run inside that transaction (failing a later SET
-   * TRANSACTION ISOLATION LEVEL with 25001), and a CHECKPOINT cannot run there.
+   * wrote, so concurrent callers cannot all pass one stale probe. A caller's own
+   * BEGIN can be open on the connection when the probe runs; `query` then
+   * resolves undefined and the probe is skipped, since inside that transaction
+   * it would fail a later SET TRANSACTION ISOLATION LEVEL with 25001, and a
+   * failed probe would abort the caller's transaction. The engine's `query`
+   * decides this once it holds the connection, never earlier.
    */
-  async runOutermost<T>(query: Query, transaction: () => Promise<T>, inTransaction: () => boolean = () => false): Promise<T> {
+  async runOutermost<T>(query: Query, transaction: () => Promise<T>): Promise<T> {
     const prior = this.tail;
     const turn = Promise.withResolvers<void>();
     this.tail = turn.promise;
     try {
       await prior;
-      if (!inTransaction()) await this.beforeOutermostTransaction(this.override ?? query);
+      await this.beforeOutermostTransaction(this.override ?? query);
       return await transaction();
     } finally { turn.resolve(); }
   }
@@ -98,7 +101,7 @@ export class PgliteCheckpointGuard {
     try { value = await result; } catch (error) { void probe.catch(() => undefined); throw error; }
     if (await this.overThreshold(probe)) {
       // The write committed; a failed CHECKPOINT here warns instead of failing it, and the next probe retries.
-      try { await (this.override ?? query)('CHECKPOINT'); this.lastProbe = undefined; } catch (error) { this.warnOnce(error); }
+      try { if (await (this.override ?? query)('CHECKPOINT')) this.lastProbe = undefined; } catch (error) { this.warnOnce(error); }
     }
     return value;
   }
@@ -106,8 +109,7 @@ export class PgliteCheckpointGuard {
   private async beforeOutermostTransaction(query: Query): Promise<void> {
     if (this.probeFresh() || !await this.overThreshold(this.issueProbe(query))) return;
     try {
-      await query('CHECKPOINT');
-      this.lastProbe = undefined;
+      if (await query('CHECKPOINT')) this.lastProbe = undefined;
     } catch (error) {
       throw new GBrainError('PGLite checkpoint failed',
         `a top-level CHECKPOINT before the next write transaction failed (${error instanceof Error ? error.message : String(error)}); the transaction was not started`,
@@ -116,18 +118,21 @@ export class PgliteCheckpointGuard {
   }
 
   /** Issues the settings read (first time only) and the WAL read immediately, in that order. */
-  private issueProbe(query: Query): Promise<{ settings: Record<string, unknown> | undefined; since: Record<string, unknown> | undefined }> {
+  private issueProbe(query: Query): Promise<{ settings: Record<string, unknown> | undefined; since: Record<string, unknown> | undefined } | undefined> {
     const settings = this.threshold === undefined ? query(`SELECT pg_size_bytes(current_setting('max_wal_size'))::float8 AS max_wal,
           pg_size_bytes(current_setting('wal_segment_size'))::float8 AS segment,
           current_setting('checkpoint_completion_target')::float8 AS target`) : null;
     const since = query('SELECT pg_wal_lsn_diff(pg_current_wal_lsn(), redo_lsn)::float8 AS since_redo FROM pg_control_checkpoint()');
-    return Promise.all([settings, since]).then(([s, w]) => ({ settings: s?.rows[0], since: w.rows[0] }));
+    // A reading skipped because a transaction was open is no reading at all.
+    return Promise.all([settings, since]).then(([s, w]) => s === undefined || w === undefined ? undefined : ({ settings: s?.rows[0], since: w.rows[0] }));
   }
 
-  /** Whether WAL since redo passed the threshold; false (after one warning) when the probe cannot answer. */
+  /** Whether WAL since redo passed the threshold; false (after one warning) when the probe cannot answer, false and silent when it was skipped. */
   private async overThreshold(probe: ReturnType<PgliteCheckpointGuard['issueProbe']>): Promise<boolean> {
     try {
-      const { settings, since } = await probe;
+      const reading = await probe;
+      if (!reading) return false;
+      const { settings, since } = reading;
       if (this.threshold === undefined) {
         this.threshold = checkpointGuardThreshold(Number(settings!.max_wal), Number(settings!.segment), Number(settings!.target));
       }
@@ -163,12 +168,12 @@ export class PgliteCheckpointGuard {
  * engine-sql autocommit writes such as markPagesExtractedBatch never probed WAL and
  * wedged once the automatic trigger was crossed (GBRA-69).
  */
-export function guardedHandle(db: PGlite, guard: PgliteCheckpointGuard, enter: () => void = () => {}): Pick<PGlite, 'query' | 'transaction'> {
+export function guardedHandle(db: PGlite, guard: PgliteCheckpointGuard, enter: () => void = () => {}, idle: Query = sql => db.query(sql)): Pick<PGlite, 'query' | 'transaction'> {
   return {
     query: ((sql: string, params?: unknown[]) => writesWal(sql)
-      ? guard.runStatement(q => db.query(q), () => db.query(sql, params))
+      ? guard.runStatement(idle, () => db.query(sql, params))
       : db.query(sql, params)) as PGlite['query'],
     // `enter` refuses before the guard queue, which waits behind a held reservation (PGLiteEngine.withReservedConnection).
-    transaction: (async fn => { enter(); return guard.runOutermost(q => db.query(q), () => db.transaction(fn), () => db.isInTransaction()); }) as PGlite['transaction'],
+    transaction: (async fn => { enter(); return guard.runOutermost(idle, () => db.transaction(fn)); }) as PGlite['transaction'],
   };
 }

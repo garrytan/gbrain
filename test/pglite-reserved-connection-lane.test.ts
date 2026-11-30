@@ -38,7 +38,12 @@
  *    skips the WAL probe a write outside one gets, or when disconnect() from
  *    inside a callback waits out the close deadline instead of being refused,
  *    or when a snapshot transaction opened after an engine-level BEGIN fails
- *    with 25001 because the WAL probe ran inside the open transaction first.
+ *    with 25001 because the WAL probe ran inside the open transaction first,
+ *    when a write queued behind a reservation inside an engine-level BEGIN is
+ *    followed by a WAL probe that aborts the caller's transaction while its
+ *    COMMIT reports success, when a reservation requested behind an unawaited
+ *    COMMIT skips its probe (the open-transaction check ran before the
+ *    connection was held).
  * 3. Existing coverage (engine-parity lifecycle, backfill-base) runs one caller
  *    at a time, so it never interleaves a second caller into an open batch.
  * 4. No production seam: plain PGLiteEngine on a file-backed brain; the
@@ -685,5 +690,62 @@ describe('PGLite withReservedConnection holds the single connection for the whol
       inner._checkpointGuard = undefined;
     }
     expect(outcome).toBe('resolved');
+  });
+
+  test("a write queued behind a reservation inside the caller's BEGIN is never followed by a WAL probe that can abort the caller's transaction", async () => {
+    // Its own engine: the role below is barred from the WAL position and from CHECKPOINT.
+    const barred = new PGLiteEngine();
+    await barred.connect({});
+    try {
+      await barred.executeRaw('CREATE ROLE lane_no_wal NOLOGIN');
+      await barred.executeRaw('CREATE TABLE lane_probe_rows (id int)');
+      await barred.executeRaw('GRANT INSERT ON lane_probe_rows TO lane_no_wal');
+      await barred.executeRaw('REVOKE ALL ON FUNCTION pg_control_checkpoint() FROM PUBLIC');
+      // A guard that has never probed, so the queued write cannot reuse an earlier reading.
+      (barred as unknown as { _checkpointGuard: PgliteCheckpointGuard })._checkpointGuard = new PgliteCheckpointGuard(undefined, () => undefined);
+      await barred.executeRaw('BEGIN');
+      await barred.executeRaw('SET LOCAL ROLE lane_no_wal');
+      const held = Promise.withResolvers<void>();
+      const inReservation = Promise.withResolvers<void>();
+      const reservation = barred.withReservedConnection(async conn => {
+        await conn.executeRaw('INSERT INTO lane_probe_rows VALUES (1)');
+        inReservation.resolve();
+        await held.promise;
+      });
+      await inReservation.promise;
+      const queuedWrite = barred.executeRaw('INSERT INTO lane_probe_rows VALUES (2)');
+      await settleOrWait(queuedWrite);
+      held.resolve();
+      const outcomes = await Promise.all([bounded(reservation, 10_000), bounded(queuedWrite, 10_000)]);
+      const commit = await bounded(barred.executeRaw('COMMIT'), 10_000);
+      expect({ outcomes, commit }).toEqual({ outcomes: ['resolved', 'resolved'], commit: 'resolved' });
+      // Success must mean saved: both rows survive the COMMIT.
+      expect(await barred.executeRaw('SELECT id FROM lane_probe_rows ORDER BY id')).toEqual([{ id: 1 }, { id: 2 }]);
+    } finally {
+      await barred.executeRaw('ROLLBACK').catch(() => {});
+      await barred.disconnect().catch(() => {});
+    }
+  });
+
+  test('a reservation requested right behind an unawaited COMMIT gets its WAL probe, because the connection is checked once it is held', async () => {
+    const inner = engine as unknown as { _checkpointGuard: PgliteCheckpointGuard | undefined };
+    // Threshold 0: every probe that runs requests a CHECKPOINT, which moves the redo position.
+    const guard = new PgliteCheckpointGuard(undefined, () => undefined);
+    (guard as unknown as { threshold: number }).threshold = 0;
+    const redo = async () => (await engine.executeRaw<{ redo: string }>('SELECT redo_lsn::text AS redo FROM pg_control_checkpoint()'))[0]?.redo;
+    inner._checkpointGuard = guard;
+    try {
+      await engine.executeRaw('BEGIN');
+      await engine.executeRaw('UPDATE pages SET title = $2 WHERE slug = $1', ['lane-other', 'Commit First']);
+      const before = await redo();
+      // The manual transaction is still open when the reservation is requested; it is closed by the time the reservation runs.
+      const commit = engine.executeRaw('COMMIT');
+      const reservation = engine.withReservedConnection(conn => conn.executeRaw('SELECT 1'));
+      expect(await bounded(Promise.all([commit, reservation]), 10_000)).toBe('resolved');
+      expect(await redo()).not.toBe(before);
+    } finally {
+      inner._checkpointGuard = undefined;
+      await engine.executeRaw('ROLLBACK').catch(() => {});
+    }
   });
 });

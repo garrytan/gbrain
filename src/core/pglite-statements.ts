@@ -370,6 +370,20 @@ export class PgliteStatementCache {
     return typeof value === 'function' ? value.bind(target) : value;
   }
 
+  /**
+   * One statement for the checkpoint guard (a WAL probe or CHECKPOINT): it runs only once this caller holds the
+   * connection and no transaction is open on it, and resolves undefined otherwise. Deciding here, under the
+   * connection, matters: a caller's own BEGIN can be open or just ended by the time the guard's turn comes, and a
+   * probe that fails inside it would abort that transaction. Refused like any call into the engine.
+   */
+  readonly idleQuery = (sql: string): Promise<{ rows: Array<Record<string, unknown>> } | undefined> => {
+    const refusal = this.refusal();
+    if (refusal) return Promise.reject(refusal);
+    const db = this.db as ExclusiveDatabase;
+    return db._checkReady().then(() => db._runExclusiveTransaction(async () => db.isInTransaction() ? undefined
+      : db._runExclusiveQuery(async () => { const result = await this.executeUnnamed(sql, []); await db.syncToFs(); return result; })));
+  };
+
   /** Why a call that waits for the transaction mutex must not run now: the engine is broken, or the caller's own reservation holds the mutex. */
   private refusal(): Error | undefined {
     return this.broken ?? (this.reentered() ? new PgliteReservedReentryError() : undefined);
