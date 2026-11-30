@@ -84,7 +84,8 @@ async function resolveEntity(engine: BrainEngine, slug: string, o: ViewReadOpts)
      ORDER BY COALESCE(array_position($2::text[], p.source_id), 0), p.source_id LIMIT 1`, [slug, o.sourceIds]);
   if (page) return { id: Number(page.id), slug, source_id: page.source_id, title: page.title, names: entityNames(slug, page.title, page.aliases) };
   const [fact] = await engine.executeRaw<{ source_id: string }>(
-    `SELECT f.source_id FROM facts f WHERE f.entity_slug = $1 AND ($2::text[] IS NULL OR f.source_id = ANY($2::text[])) AND f.expired_at IS NULL ${factGate('f', o)}
+    `SELECT f.source_id FROM facts f WHERE f.entity_slug = $1 AND ($2::text[] IS NULL OR f.source_id = ANY($2::text[])) AND f.expired_at IS NULL
+       AND ${quarantinedProvenanceFilterFragment('f')} AND ${projectionEligibleSql('facts', 'f', undefined)} ${factGate('f', o)}
      ORDER BY COALESCE(array_position($2::text[], f.source_id), 0), f.source_id LIMIT 1`, [slug, o.sourceIds]);
   return fact ? { id: null, slug, source_id: fact.source_id, title: null, names: entityNames(slug) } : null;
 }
