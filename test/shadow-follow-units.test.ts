@@ -950,6 +950,45 @@ describe('relation-level writes in the readiness evidence', () => {
     expect(criterion1(lagP99(epoch)!)).toMatchObject({ state: 'fail', detail: `follower lag p99 ${2 ** lagBucket(90_000)} ms (needs under 60000)` });
     expect(epoch.reduce((a, b) => a + (b ?? 0), 0)).toBe(101); // the bulk delete is one write: one sample
   });
+
+  /**
+   * The store displaced a page to make room for a write: the page and every relation below it (17 of them) are dirty until a pass
+   * repairs them. That is one event, so it adds one lag sample, not one per relation: 17 samples timed from the displacement would
+   * pull the lag p99 under criterion 1's limit while a slow tail is still there.
+   */
+  test('with a lag tail over the limit, criterion 1 still fails after a write that displaced a page', async () => {
+    const dir = tmp();
+    writeSeedRecord(dir, SEED);
+    let clock = 1_000;
+    let displaced = 0;
+    const { child, lines } = childOn(dir, { replaceRelationRows: async () => ({ ...RESULT, displaced }) }, true, () => clock);
+    let id = 0;
+    child.handle(rpc(++id, 'watermark', { valid: true, since: 1_500 })); // the session start
+    await child.close();
+    const write = async (committed: number, settled: number) => {
+      clock = committed;
+      child.handle({ t: 'watermark', valid: false, reason: 'relation_dirty', relation: 'pages', committed_at: committed });
+      await child.close();
+      clock = settled;
+      child.handle(rpc(++id, 'watermark', { valid: true, since: committed + 1, relations: ['pages'] }));
+      await child.close();
+    };
+    let t = 10_000;
+    for (let i = 0; i < 188; i++, t += 10_000) await write(t, t + 1_000); // 188 writes settled in a second
+    for (let i = 0; i < 2; i++, t += 200_000) await write(t, t + 90_000); // and a tail of 2 over the 60 s limit: p99 is over it
+    displaced = 1;
+    clock = t + 100;
+    child.handle(apply(t)); // one write applied fast, and the store displaced a page for it
+    await child.close();
+    clock = t + 5_000;
+    child.handle(rpc(++id, 'watermark', { valid: true, since: t + 200 })); // a full pass repairs every displaced relation
+    await child.close();
+    expect(lines.filter((l) => l.t === 'dirty')).toHaveLength(displacedClosure('pages').length); // every relation is still rechecked
+    expect(displacedClosure('pages')).toHaveLength(17);
+    const epoch = readFollowerFile(dir)!.lag.epoch;
+    expect(lagP99(epoch)).toBe(2 ** lagBucket(90_000)); // the tail still decides p99, so criterion 1 still fails
+    expect(epoch.reduce((a, b) => a + (b ?? 0), 0)).toBe(192); // 190 writes, the apply, and one sample for the displacement
+  });
 });
 
 /**

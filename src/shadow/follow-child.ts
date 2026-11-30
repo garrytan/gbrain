@@ -519,10 +519,10 @@ export class FollowChild {
 
   /**
    * `relation` makes only that relation dirty; `until` (default now) is the time a pass must start after to settle it.
-   * A relation mark also waits for a lag sample (from `committed`, else now) and, for `facts`, counts a fact write no
-   * fingerprint checks: readiness criterion 7 reads no evidence while those are the only fact writes of the epoch.
+   * A relation mark also waits for a lag sample (from `committed`, else now; none when `sample` is false) and, for `facts`,
+   * counts a fact write no fingerprint checks: readiness criterion 7 reads no evidence while those are the only fact writes of the epoch.
    */
-  private invalidate(reason: string, relation?: string, until = this.now(), committed?: number): void {
+  private invalidate(reason: string, relation?: string, until = this.now(), committed?: number, sample = true): void {
     const w = this.file?.watermark;
     if (!w) return;
     this.changes++;
@@ -530,9 +530,11 @@ export class FollowChild {
     if (!this.owner()) { this.noteForeign(reason); return; }
     if (relation) {
       this.dirty.set(relation, Math.max(this.dirty.get(relation) ?? 0, until));
-      const at = Math.min(committed ?? until, until);
-      const mark = this.deferred.get(relation);
-      if (mark) { mark.first = Math.min(mark.first, at); mark.n++; } else this.deferred.set(relation, { first: at, n: 1 });
+      if (sample) {
+        const at = Math.min(committed ?? until, until);
+        const mark = this.deferred.get(relation);
+        if (mark) { mark.first = Math.min(mark.first, at); mark.n++; } else this.deferred.set(relation, { first: at, n: 1 });
+      }
       if (relation === 'facts') this.file!.fingerprints.relation_level_fact_writes = (this.file!.fingerprints.relation_level_fact_writes ?? 0) + 1;
     } else this.fullAt = Math.max(this.fullAt ?? 0, until);
     // The first reason is kept, except a confirmation waiting for its commit: what invalidated it is the reason then.
@@ -544,10 +546,12 @@ export class FollowChild {
    * The store removed rows to make room for a write: the relation differs from the primary until a pass for it repairs it. So do
    * the relations below it: a displaced page takes its tags with it, and keeps its chunks, links, timeline entries and the rest,
    * which the primary removed with the page unless it was renamed (a page deleted and recreated before a recheck).
+   * One displacement is one lag sample (on `relation`), not one per relation below it: 17 samples for a displaced page, timed
+   * from the displacement, would pull the lag p99 under readiness criterion 1's limit while a slow tail is still there.
    */
   private relationDisplaced(relation: string): void {
     for (const dirty of displacedClosure(relation)) {
-      this.invalidate('relation_dirty', dirty);
+      this.invalidate('relation_dirty', dirty, undefined, undefined, dirty === relation);
       try { this.o.writeControl(`${JSON.stringify({ t: 'dirty', relation: dirty })}\n`); } catch { /* parent gone */ }
     }
   }
