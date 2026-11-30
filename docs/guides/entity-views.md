@@ -80,7 +80,8 @@ A local CLI call reads everything. A remote MCP caller reads through the
 same rules as its page and fact reads. Pages it cannot read (private pages,
 pages limited to other readers, quarantined pages) and facts that are not
 `world` visibility never contribute a value, citation or event. A
-slug-bound connection only sees pages under its prefixes.
+slug-bound connection only sees pages under its prefixes, and facts taken
+from pages outside them are left out.
 
 ## Pinned questions
 
