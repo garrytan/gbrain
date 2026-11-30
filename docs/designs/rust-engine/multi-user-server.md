@@ -579,7 +579,9 @@ Slice g1 also fixed these (coordinator rulings EMBER-L3:0912-PST and EMBER-L3-g1
   A deadline that passed while the store resolved is caught on the clock before the call starts. A frame that reuses
   the id of a running held-transaction call (a call in a held transaction or on an ordinary frame, a replay of a stored
   request, or a transaction frame) is refused (`duplicate_id`) before any answer by that id, so the running call keeps
-  its cancel, its abort and its own answer.
+  its cancel, its abort and its own answer. A transaction frame waits behind the call frames sent before it (the
+  frames still prepare one at a time, and a begin or commit still runs without waiting for those calls to end), and a
+  call in a held transaction or a transaction frame that reuses the id of a running ordinary call is refused too.
   `readWriteVisibilityProbe` refuses a source outside the grant (`source_not_granted`) and answers its two brain-wide
   bits (`any_labelled`, `owner_only_any`) as true, so the write path runs its full page check. Residuals: the identity
   candidates still tell a write whether a hidden page holds the identity, as a write refusal does in process; and the
