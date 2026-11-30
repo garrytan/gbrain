@@ -7,7 +7,7 @@
  * call-input expressions, and runs the planning job's macOS step against a fake gh.
  */
 import { describe, expect, test } from 'bun:test';
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, normalize } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -145,6 +145,11 @@ describe('the planning job\'s macOS step (GST-4289)', () => {
     expect(run({ EVENT: 'workflow_dispatch' }, { pr: 'echo "abc 2"' })).toBe('macos=run');
     expect(run({ EVENT: 'workflow_dispatch' }, { pr: 'echo "abc 3000"' })).toBe('macos=run');
     expect(run({ EVENT: 'workflow_dispatch' }, { files: 'exit 1' })).toBe('macos=run');
+    // A push between the head check and the end of the list: the second read of the pull request differs.
+    expect(run({ EVENT: 'workflow_dispatch' }, { pr: 'if [ -e "$0.seen" ]; then echo "moved 1"; else touch "$0.seen"; echo "abc 1"; fi' })).toBe('macos=run');
+    // A file renamed out of a macOS path is judged by its old path too.
+    expect(run({ EVENT: 'workflow_dispatch' }, { files: `printf '%s\\t%s\\n' docs/moved.md src/core/backup/archive.ts` })).toBe('macos=run');
+    expect(run({ EVENT: 'workflow_dispatch' }, { files: `printf '%s\\t%s\\n' docs/moved.md docs/old.md` })).toBe('macos=skip');
   });
 
   test('a reusing master push skips only when the reused run\'s three macOS cells all passed', () => {
@@ -198,17 +203,16 @@ describe('scripts/ci-macos-scope.sh', () => {
     expect(scope(['docs/README.md', 'src/core/ipc/socket.ts'])).toBe('run');
   });
 
-  test('runs for every test file the macos-26 security cell runs and every src/ file those tests import directly', () => {
-    const security = (loadYaml(readFileSync(join(root, '.github/workflows/test.yml'), 'utf8')) as { jobs: Record<string, { steps: Array<{ run?: string }> }> }).jobs['security-regressions']!;
-    const tests = [...new Set(security.steps.flatMap(step => step.run?.match(/test\/[\w./-]+\.test\.ts/g) ?? []))];
-    expect(tests.length).toBeGreaterThan(10);
-    const subjects = new Set<string>(tests);
-    for (const file of tests) {
-      for (const match of readFileSync(join(root, file), 'utf8').matchAll(/(?:from|import\()\s*['"](\.{1,2}\/[^'"]+)['"]/g)) {
-        const path = normalize(join(dirname(file), match[1]!));
-        if (!path.startsWith('src/')) continue;
-        if (existsSync(join(root, path))) subjects.add(path);
-        else if (existsSync(join(root, `${path}.ts`))) subjects.add(`${path}.ts`);
+  test('runs for every file the macOS cells run and every repository file those tests name: imports, mocked modules, helpers', () => {
+    const steps = (workflow: string, job: string) => ((loadYaml(readFileSync(join(root, '.github/workflows', workflow), 'utf8')) as { jobs: Record<string, { steps: Array<{ run?: string }> }> }).jobs[job]!.steps).map(step => step.run ?? '').join('\n');
+    const run = [...new Set([steps('test.yml', 'security-regressions'), steps('native-locks.yml', 'native')].join('\n').match(/(?:test|scripts)\/[\w./-]+\.(?:ts|sh|mjs)/g) ?? [])].filter(file => existsSync(join(root, file)));
+    expect(run.length).toBeGreaterThan(30);
+    const subjects = new Set<string>([...run, 'bunfig.toml', 'src/core/self-upgrade.ts', 'test/helpers/end-pool-bounded-probe.ts']);
+    for (const file of run.filter(file => file.endsWith('.ts'))) {
+      for (const match of readFileSync(join(root, file), 'utf8').matchAll(/['"`]((?:\.{1,2}\/|src\/|test\/|scripts\/)[\w./-]+)['"`]/g)) {
+        const path = match[1]!.startsWith('.') ? normalize(join(dirname(file), match[1]!)) : match[1]!;
+        const found = [path, `${path}.ts`].find(candidate => existsSync(join(root, candidate)) && statSync(join(root, candidate)).isFile());
+        if (found) subjects.add(found);
       }
     }
     expect([...subjects].filter(path => scope([path]) !== 'run')).toEqual([]);

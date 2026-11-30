@@ -117,11 +117,22 @@ is the dispatched commit and passes its changed files to
 `scripts/ci-macos-scope.sh`, which answers `run` when
 `scripts/ci-native-scope.sh` selects the primary native profile, when a file
 is an install, platform, process, signal, socket, durability, TLS, proxy,
-security or macOS-workflow path (the `MACOS_PATHS` pattern), or when the list
-is empty. Anything `changes` cannot read (no open pull request or more than
-one, a head that is not the dispatched commit, 3,000 or more changed files, a
-failed API call) runs them. The `macos-validation` label on the pull request
-makes full-ci pass the dispatch input `macos: true`, which also forces them. A
+security or macOS-workflow path (the `MACOS_PATHS` pattern), a file the macOS
+cells' tests name (imports, mocked modules, spawned helpers), a shared test
+helper under `test/helpers/` or `bunfig.toml`, or when the list is empty. A
+renamed file is judged by its old path as well as its new one. Anything
+`changes` cannot read (no open pull request or more than one, a head that is
+not the dispatched commit, a head that moved while the list was read, 3,000 or
+more changed files, a failed API call) runs them.
+
+To force the macOS cells on a full run, add the `macos-validation` label to
+the pull request before full-ci (full-ci then passes the dispatch input
+`macos: true`), or dispatch with `gh workflow run test.yml --ref <branch> -f
+macos=true`. Because a scoped run can leave them out, the darwin
+`native-locks` cells are not part of the `native-locks.yml/native` profile in
+`.gstack/pregate.json`, so /ship's pregate never waits on a macOS job that
+was skipped. When a change needs a macOS result before landing, use the label
+or the dispatch input instead. A
 master push that runs in full, the merge queue and the nightly Test schedule
 always run every macOS cell, so a macOS break the scope did not foresee shows
 up on the landing push or the next nightly run.

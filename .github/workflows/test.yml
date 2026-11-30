@@ -252,8 +252,9 @@ jobs:
               read -r head changed <<< "$pr"
               if [ "$head" = "$GITHUB_SHA" ] && [[ "$changed" =~ ^[0-9]{1,4}$ ]] && [ "$changed" -lt 3000 ] \
                 && files=$(gh api --paginate "repos/$REPO/pulls/$number/files?per_page=100" --jq '.[] | [.filename, .previous_filename // ""] | @tsv') \
-                && [ "$(printf '%s\n' "$files" | awk 'NF { count++ } END { print count+0 }')" -eq "$changed" ]; then
-                # A renamed file is judged by its old path too.
+                && [ "$(printf '%s\n' "$files" | awk 'NF { count++ } END { print count+0 }')" -eq "$changed" ] \
+                && [ "$(gh api "repos/$REPO/pulls/$number" --jq '"\(.head.sha) \(.changed_files)"')" = "$pr" ]; then
+                # The head is read again after the list, so a push in between runs the cells. A renamed file is judged by its old path too.
                 macos=$(printf '%s\n' "$files" | tr '\t' '\n' | awk 'NF' | bash scripts/ci-macos-scope.sh) || macos=run
                 echo "pull request #$number at $head: $changed changed files"
               fi
@@ -308,9 +309,9 @@ jobs:
           set -euo pipefail
           census=run
           if [[ "$CHANGED_FILES" =~ ^[0-9]{1,4}$ ]] && [ "$CHANGED_FILES" -lt 3000 ] \
-            && files=$(gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" --jq '.[].filename') \
+            && files=$(gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" --jq '.[] | [.filename, .previous_filename // ""] | @tsv') \
             && [ "$(printf '%s\n' "$files" | awk 'NF { count++ } END { print count+0 }')" -eq "$CHANGED_FILES" ] \
-            && [ "$(printf '%s\n' "$files" | bun scripts/select-e2e.ts --classify-only --changed-files -)" = DOC_ONLY ]; then
+            && [ "$(printf '%s\n' "$files" | tr '\t' '\n' | awk 'NF' | bun scripts/select-e2e.ts --classify-only --changed-files -)" = DOC_ONLY ]; then
             census=skip
           fi
           echo "enumeration and census tests: $census"

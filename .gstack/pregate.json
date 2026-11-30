@@ -206,8 +206,6 @@
         "full-suite",
         "native-locks / linux-x64-glibc / Bun 1.4.4",
         "native-locks / linux-arm64-glibc / Bun 1.4.4",
-        "native-locks / darwin-arm64 / Bun 1.4.4",
-        "native-locks / darwin-x64 / Bun 1.4.4",
         "native-locks / win32-x64 / Bun 1.4.4",
         "native-locks / win32-arm64 / Bun 1.4.4"
       ],

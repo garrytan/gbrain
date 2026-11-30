@@ -74,7 +74,7 @@ function splitLines(text: string): string[] {
 function readChangedFiles(repoRoot: string, listPath: string | undefined): string[] {
   if (listPath !== undefined) return [...new Set(splitLines(readFileSync(listPath === "-" ? 0 : listPath, "utf8")))].sort();
   const set = new Set<string>();
-  for (const args of [["diff", "--name-only", "origin/master...HEAD"], ["diff", "--name-only", "HEAD"], ["ls-files", "--others", "--exclude-standard"]]) {
+  for (const args of [["diff", "--name-only", "--no-renames", "origin/master...HEAD"], ["diff", "--name-only", "--no-renames", "HEAD"], ["ls-files", "--others", "--exclude-standard"]]) {
     for (const line of splitLines(runGit(args, repoRoot))) set.add(line);
   }
   return [...set].sort();
