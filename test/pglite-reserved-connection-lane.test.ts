@@ -13,8 +13,11 @@
  * 2. Fails when the reserved callback stops holding PGLite's single connection
  *    (statements from other callers interleave between BEGIN and COMMIT), when
  *    a callback that calls the engine instead of `conn` hangs or succeeds
- *    instead of getting PgliteReservedReentryError, or when a checkpoint
- *    requested during a batch runs inside it, deadlocks, or loses its writes.
+ *    instead of getting PgliteReservedReentryError (also when another engine's
+ *    reservation is nested inside it), when a `conn` used after its callback
+ *    returned still runs (inside another caller's transaction), or when a
+ *    checkpoint requested during a batch runs inside it, deadlocks, or loses
+ *    its writes.
  * 3. Existing coverage (engine-parity lifecycle, backfill-base) runs one caller
  *    at a time, so it never interleaves a second caller into an open batch.
  * 4. No production seam: plain PGLiteEngine on a file-backed brain.
@@ -28,14 +31,19 @@ import { PgliteCheckpointGuard } from '../src/core/pglite-engine/checkpoint-guar
 
 const dataDir = mkdtempSync(join(tmpdir(), 'gbrain-pglite-reserved-lane-'));
 let engine: PGLiteEngine;
+/** A second, in-memory engine for nesting one engine's reservation inside another's. */
+let other: PGLiteEngine;
 
 beforeAll(async () => {
   engine = new PGLiteEngine();
   await engine.connect({ database_path: dataDir });
   await engine.initSchema();
+  other = new PGLiteEngine();
+  await other.connect({});
 });
 
 afterAll(async () => {
+  await other.disconnect();
   await engine.disconnect();
   rmSync(dataDir, { recursive: true, force: true });
 });
@@ -151,6 +159,32 @@ describe('PGLite withReservedConnection holds the single connection for the whol
     expect(await title('lane-other')).toBe('Old Title');
     // After the callback, the same calls run normally.
     expect(await bounded(engine.transaction(tx => tx.executeRaw('SELECT 1')))).toBe('resolved');
+  });
+
+  test("a reservation held around another engine's reservation still refuses its own engine's calls", async () => {
+    let outcome = '';
+    const outer = engine.withReservedConnection(() =>
+      other.withReservedConnection(async () => { outcome = await bounded(engine.executeRaw('SELECT 1')); }));
+    expect(await bounded(outer, 10_000)).toBe('resolved');
+    expect(outcome).toBe('pglite_reserved_reentry');
+  });
+
+  test("a conn used after its callback returned is refused, so it cannot end another caller's transaction", async () => {
+    let escaped: { executeRaw(sql: string): Promise<unknown> } | undefined;
+    await engine.withReservedConnection(async conn => { escaped = conn; });
+    const opened = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const writer = engine.transaction(async tx => {
+      await tx.executeRaw('UPDATE pages SET title = $2 WHERE slug = $1', ['lane-other', 'Other Title']);
+      opened.resolve();
+      await release.promise;
+    });
+    await opened.promise;
+    const late = await bounded(escaped!.executeRaw('ROLLBACK'));
+    release.resolve();
+    expect(await bounded(writer, 10_000)).toBe('resolved');
+    expect(late).toBe('pglite_reservation_closed');
+    expect(await title('lane-other')).toBe('Other Title');
   });
 
   test('a checkpoint requested while a batch holds the reservation waits for it, both finish, and the batch writes survive a reopen', async () => {

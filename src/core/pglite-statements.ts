@@ -45,8 +45,19 @@ export class PgliteReservedReentryError extends Error {
   }
 }
 
-/** The reservation whose callback is running (the async context it started); `held` ends with the callback. */
-const reservations = new AsyncLocalStorage<{ cache: PgliteStatementCache; held: boolean }>();
+/** Raised when a withReservedConnection `conn` runs a statement after its callback settled: the connection is no longer held, so the statement could land in another caller's transaction. */
+export class PgliteReservationClosedError extends Error {
+  readonly code = 'pglite_reservation_closed';
+  constructor() {
+    super('PGLite withReservedConnection: `conn` was used after its callback finished; the connection is no longer reserved. '
+      + 'Run every statement on `conn` before the callback returns.');
+    this.name = 'PgliteReservationClosedError';
+  }
+}
+
+type Reservation = { cache: PgliteStatementCache; held: boolean };
+/** Every reservation whose callback encloses this async context, outermost first; `held` ends with each callback. */
+const reservations = new AsyncLocalStorage<readonly Reservation[]>();
 /** The handle methods that wait for PGlite's transaction mutex, which a reservation holds. */
 const MUTEX_ENTRY = new Set<string | symbol>(['query', 'exec', 'transaction', 'runExclusive']);
 
@@ -165,19 +176,25 @@ export class PgliteStatementCache {
    * would undo the other caller's write). `fn` holds PGlite's transaction
    * mutex, the lane every other `query`, `exec` and `transaction` waits on;
    * its statements take only the query mutex. `fn` must use only `conn`: a
-   * call into the engine from `fn` would wait for `fn` itself, so it is
-   * refused with PgliteReservedReentryError (refuseReentry, attach).
+   * call into the engine from `fn` (or from another engine's reservation
+   * nested in it) would wait for `fn` itself, so it is refused with
+   * PgliteReservedReentryError (refuseReentry, attach); `conn` used after
+   * `fn` settles is refused with PgliteReservationClosedError.
    */
   async reserve<T>(fn: (conn: ReservedConnection) => Promise<T>): Promise<T> {
     const db = this.db as ExclusiveDatabase;
     await db._checkReady();
-    const executeRaw = <R,>(sql: string, params?: unknown[]) => db._runExclusiveQuery(async () => {
-      const result = await this.reservedStatement(sql, params ?? []);
-      await db.syncToFs();
-      return result.rows as R[];
-    });
-    const reservation = { cache: this, held: true };
-    try { return await db._runExclusiveTransaction(() => reservations.run(reservation, () => fn({ executeRaw }))); }
+    const reservation: Reservation = { cache: this, held: true };
+    const executeRaw = async <R,>(sql: string, params?: unknown[]) => {
+      if (!reservation.held) throw new PgliteReservationClosedError();
+      return db._runExclusiveQuery(async () => {
+        const result = await this.reservedStatement(sql, params ?? []);
+        await db.syncToFs();
+        return result.rows as R[];
+      });
+    };
+    const enclosing = reservations.getStore() ?? [];
+    try { return await db._runExclusiveTransaction(() => reservations.run([...enclosing, reservation], () => fn({ executeRaw }))); }
     finally { reservation.held = false; }
   }
 
@@ -187,8 +204,7 @@ export class PgliteStatementCache {
   }
 
   private reentered(): boolean {
-    const reservation = reservations.getStore();
-    return reservation !== undefined && reservation.held && reservation.cache === this;
+    return reservations.getStore()?.some(reservation => reservation.held && reservation.cache === this) ?? false;
   }
 
   /** One statement on the reserved lane: the cached path for SQL seen before, else an unnamed statement (what PGlite's query() sends). */
