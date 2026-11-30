@@ -422,18 +422,19 @@ describe('evidence epoch in the child', () => {
     expect(JSON.parse(readFileSync(join(dir, 'evidence', 'epochs.jsonl'), 'utf8').trim()).epoch_id).toBe(first.epoch_id);
   });
 
-  test('a private read an older comparator booked stale does not settle the privacy question of the epoch the current comparator opens', async () => {
-    expect(SHADOW_COMPARATOR_VERSION).toBeGreaterThanOrEqual(6); // an older comparator booked a lagged private read stale even when its privacy check was incomplete
+  test.each([4, 5])('a private read comparator %i booked stale does not settle the privacy question of the epoch the current comparator opens', async (older) => {
+    expect(SHADOW_COMPARATOR_VERSION).toBe(6); // pregate-literal: SHADOW_COMPARATOR_VERSION=6 an older comparator booked a lagged private read stale even when its privacy check was incomplete; 5 is another change's epoch
     const engine = () => ({ async connect() {}, async disconnect() {}, getPage: async () => ({ slug: 'a' }) }) as never;
     const probe = seeded();
     await runChild(probe, [], { openEngine: engine });
     const inputs = manifest(probe).inputs;
     const dir = seeded();
-    const old = ensureEpoch(dir, { ...inputs, comparator_version: 4 } as never, Date.now());
+    const old = ensureEpoch(dir, { ...inputs, comparator_version: older } as never, Date.now());
     appendLedgerRows(dir, [{ ts: new Date().toISOString(), op: 'getTags', outcome: 'stale', mismatch: 'diff', private_read: true, epoch_id: old.epoch_id, primary_ms: 1, rust_ms: 1, primary_rows: 1, rust_rows: 2 }]);
     expect(buildEvidenceStatus({ dir }).privacy_diverged).toBe(0); // under the old epoch the row settles the question
     await runChild(dir, [], { openEngine: engine }); // the shadow restarts on the new build
     expect(manifest(dir).epoch_id).not.toBe(old.epoch_id);
+    expect(manifest(dir).inputs.comparator_version).toBe(SHADOW_COMPARATOR_VERSION);
     expect(buildEvidenceStatus({ dir }).privacy_diverged).toBeUndefined(); // it does not count in the new epoch
   });
 
