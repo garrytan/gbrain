@@ -390,11 +390,6 @@ impl KeyLocks {
             owner,
             keys: Vec::with_capacity(keys.len()),
         };
-        // A retry whose deadline has passed takes no key, not even a free one: a write whose wait
-        // reached its deadline commits nothing.
-        if deadline.is_some_and(|at| Instant::now() >= at) {
-            return Err(key_wait_timeout());
-        }
         let mut table = self.table.lock().unwrap_or_else(|p| p.into_inner());
         for key in keys {
             if table.held.get(key) == Some(&owner) {
@@ -422,14 +417,16 @@ impl KeyLocks {
                         }
                     };
                 }
-                // A key freed just as the deadline passed is not taken after it; the next waiter is.
-                if deadline.is_some_and(|at| Instant::now() >= at) {
-                    self.leave_line(&mut table, key, owner);
-                    drop(table);
-                    self.released.notify_all();
-                    drop(guard);
-                    return Err(key_wait_timeout());
-                }
+            }
+            // No key is taken once the deadline has passed, not even a free one, so a write whose
+            // wait reached its deadline commits nothing. Checked here, under the table lock, at
+            // each grant: a key freed just as the deadline passed goes to the next waiter.
+            if deadline.is_some_and(|at| Instant::now() >= at) {
+                self.leave_line(&mut table, key, owner);
+                drop(table);
+                self.released.notify_all();
+                drop(guard);
+                return Err(key_wait_timeout());
             }
             table.held.insert(key.clone(), owner);
             self.count.fetch_add(1, Ordering::Release);

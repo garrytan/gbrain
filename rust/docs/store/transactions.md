@@ -190,7 +190,9 @@ drop, and its bound store's `commit_transaction` / `rollback_transaction` refuse
   ahead of a transaction already waiting for it. The same order holds for a rerun queued on its retry keys.
   A waiter that has read nothing reads on from after the holder's commit.
 - `deadlineAtMs` is checked at each statement and when the commit runs; past it the transaction ends `timeout` reason
-  `transaction_deadline`. Once the commit is handed to the pipeline, its answer is the result.
+  `transaction_deadline`. Once the commit is handed to the pipeline, its answer is the result. A transaction the brain
+  server runs for a client gets the earlier of its own deadline and the server's time limit (`transactionMaxMs`, 30 s by
+  default), so a key wait inside it ends with that limit too.
 
 On the JavaScript side the engine runs the transaction on its own one-thread pool, so reads on the
 engine keep their own threads while the transaction is open.

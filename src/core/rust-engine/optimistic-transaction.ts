@@ -68,6 +68,11 @@ export function withTransactionDeadline(opts: TransactionOptions | undefined, de
   return { ...opts, [TRANSACTION_DEADLINE]: deadlineAt } as TransactionOptions;
 }
 
+/** The deadline `opts` carry (`withTransactionDeadline`), if any. */
+function transactionDeadlineOf(opts: TransactionOptions | undefined): number | undefined {
+  return (opts as { [TRANSACTION_DEADLINE]?: number } | undefined)?.[TRANSACTION_DEADLINE];
+}
+
 /**
  * Records the key a call inside a transaction lost on (`write_conflict`) into `rerun`, as a lost commit's key is
  * recorded below. True when `error` is a lost conflict: the caller's rerun then keeps its place in line.
@@ -193,7 +198,9 @@ export async function runOptimisticTransaction<T>(
 ): Promise<T> {
   const signal = opts?.signal;
   if (signal?.aborted) throw transactionAborted(signal);
-  const deadlineAt = transactionDeadlineAt();
+  const own = transactionDeadlineAt();
+  const given = transactionDeadlineOf(opts);
+  const deadlineAt = own === undefined ? given : given === undefined ? own : Math.min(own, given);
   // The keys earlier runs lost on (a rerun queues for them first, as a retried Store::write does) and the first run's
   // single-flight age (a rerun keeps it, so it becomes the oldest and gets through, wait-die); carried in from a lost
   // run over the wire when the brain server runs a client's rerun.

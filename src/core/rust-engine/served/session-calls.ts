@@ -19,7 +19,7 @@ import { withCallerAccess, withoutCallerAccess, type CallerAccess } from '../../
 import { heldRowHook } from '../owner-ipc/held-row.ts';
 import { runAsOwnerClientCall } from '../fence-dispatch.ts';
 import { SERVED_TXN_CONFLICT_REASON, servedCallbackTimeout, servedProtocol, servedTransactionConflict, servedTransactionDeadline } from './errors.ts';
-import { newTransactionRerun, noteLostConflict, OPTIMISTIC_TRANSACTION_RETRIES, withTransactionRerun, type TransactionRerun } from '../optimistic-transaction.ts';
+import { newTransactionRerun, noteLostConflict, OPTIMISTIC_TRANSACTION_RETRIES, withTransactionDeadline, withTransactionRerun, type TransactionRerun } from '../optimistic-transaction.ts';
 import { restoreTail } from './framing.ts';
 import type { ServedCall, ServedServerOptions, ServedServerSide } from './session.ts';
 import { STORE_RETURNING_MEMBERS as STORE_MEMBERS_RETURNING, servedBrainMethod } from './store-returning.ts';
@@ -224,6 +224,10 @@ export function sessionCalls(ctx: SessionCallsContext) {
       const rerun = parentRef === undefined ? kept?.state ?? newTransactionRerun() : null;
       const carried: CarriedRerun | undefined = rerun ? { state: rerun, lostInCall: false } : txns.get(parentRef!)?.rerun;
       const readOnly = frame.read_only === true ? { readOnly: true } : undefined;
+      const withRerun = rerun ? withTransactionRerun(readOnly, rerun) : readOnly;
+      // The time limit also reaches the store (a top-level transaction only), so a key wait inside it ends with the
+      // limit and the rollback the timer below asks for is not queued behind that wait.
+      const options = parentRef === undefined ? withTransactionDeadline(withRerun, Date.now() + maxMs) : withRerun;
       const settled = parent.transaction(async tx => {
         // A second run means the first run's commit was lost and the engine would run the callback again. The callback
         // here only waits for the client, so a second run would commit nothing and answer success: end it, and the
@@ -237,7 +241,7 @@ export function sessionCalls(ctx: SessionCallsContext) {
         answered = true;
         writeFrame({ t: 'result', id, ok: true, value: ref });
         try { await ended; } finally { clearTimeout(timer); txns.delete(ref); }
-      }, rerun ? withTransactionRerun(readOnly, rerun) : readOnly);
+      }, options);
       // A lost commit (the engine would run the callback again): keep what its runs learned for the client's rerun.
       if (rerun) settled.catch((error: unknown) => {
         if ((error as { reason?: unknown } | null)?.reason !== SERVED_TXN_CONFLICT_REASON && !carried?.lostInCall) return;
