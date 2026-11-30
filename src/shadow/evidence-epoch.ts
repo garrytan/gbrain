@@ -217,6 +217,8 @@ export function epochWatch(dir: string, now: () => number = Date.now, ttlMs = 1_
  * the new epoch keeps no `comparable` an older epoch counted under the old rules. 37: each sample names the adapter version that sent it, so a sample counted
  * under the held-write rules moves to a new epoch again. 40: write sampling is off on Postgres (write-capture.ts POSTGRES_SAMPLING_OFF), so no Postgres write
  * an adapter-37 build compared counts in this build's epoch, and an adapter-37 producer's samples are uncomparable (producer_version). 53: the same rules as 40 on top of master's adapter 47. (Values 48 to 52 are taken or held by other branches.)
+ * The Postgres write capture (shadow/pg-capture.ts) did not bump it: the adapter files are unchanged, its samples carry WRITE_SAMPLE_FORMAT 2, and an
+ * adapter-53 epoch held no Postgres `comparable` (they were all postgres_sampling_off), so no counted sample changes verdict.
  */
 export const SHADOW_ADAPTER_VERSION = 53;
 

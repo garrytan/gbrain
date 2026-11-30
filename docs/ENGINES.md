@@ -2075,6 +2075,57 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
   one client, 1,500 writes each, two rounds: a one-statement write went from about 1.08 to 1.34 ms at p50 (p99 1.46
   to 1.95 ms, about 21% fewer writes per second), and `put_page` from about 2.33 to 2.58 ms at p50 (p99 3.80 to
   4.00 ms, about 10% fewer per second). The cost applies only while shadow mode is on.
+- **Write capture (Postgres brains).** `start --yes` also installs the write capture (`src/shadow/capture-hooks.ts`):
+  four statement-level triggers (`gbrain_shadow_capture_ins`, `_upd`, `_del`, `_trunc`) on `pages`, `links`, `sources`,
+  `page_projection_jobs`, `fact_withdrawals` and `fact_purges`, one function `gbrain_shadow_capture`, and three tables:
+  `engine_shadow_row_images` (UNLOGGED: each changed row's whole old row as jsonb, without `search_vector`, plus its
+  writer's transaction id), `engine_shadow_capture_state` (the capture generation) and `engine_shadow_capture_gaps`.
+  There is no schema migration: the capture exists only while a shadow runs, and `stop` drops the triggers, the
+  function and all three tables. The install is one transaction under the writer hooks' lock; a role that may not
+  create the triggers or tables (it does not own the brain tables, or the server is older than PostgreSQL 13) gets
+  nothing installed, `start` prints `capture_unavailable` and keeps shadow mode on, and every write sample of that
+  brain is `uncomparable` (`capture_unavailable`). The function runs with the writer's own rights (no SECURITY
+  DEFINER). Row-level security is enabled on the three tables when the installing role has `bypassrls` or is a
+  superuser; a writer that does not own them and cannot bypass it raises only a WARNING, its change is not captured,
+  and the moved check can miss that writer. Every capture insert runs in a plpgsql exception block, so the capture
+  never fails a write; an error becomes a gap row. Each block takes a subtransaction, so the function stops after 32
+  captures per transaction and writes one budget marker: the capture adds at most 33 subtransactions to a transaction,
+  never more than 64, and a transaction past the budget is booked `capture_gap`, never failed.
+  **Cost per save, named.** Every writer runs the triggers while shadow mode is on, not only sampled ones, and an
+  update copies the whole old row. Measured on a local PostgreSQL 17, one client, `putPage` updates of one page, 120
+  saves each way (45 at 1 MiB): a 4 KiB page body went from 2.60 to 3.02 ms at p50 (+0.41 ms; p95 3.62 to 5.46 ms),
+  a 100 KiB body from 6.93 to 9.42 ms (+2.5 ms; p95 8.14 to 12.26 ms), and a 1 MiB body from 43.1 to 64.5 ms
+  (+21 ms, about 50%; p95 53.5 to 70.8 ms). This is on top of the writer-note trigger above. A sampled save also takes
+  its reservation on the request path: the first sampled save of each 100 ms window writes the owed marker durably
+  (file and directory flushed; 5.7 ms at p50 on this VM).
+  **Side table size, named.** A captured save adds about 5.3 KB (4 KiB body), 48 KB (100 KiB) or 442 KB (1 MiB) to
+  `engine_shadow_row_images` (the old row is TOAST-compressed). The capture reader deletes rows older than 10 minutes
+  once a minute, so the worst case is peak saves per minute × 11 minutes × the largest row: one writer saving back to
+  back holds at most about 1.1 GiB (4 KiB pages, 331 saves/s), 3.1 GiB (100 KiB) or 4.2 GiB (1 MiB, 15.5 saves/s);
+  ordinary traffic holds far less. Deleted rows are reused after autovacuum; the table's disk size stays near its peak
+  until `stop` drops it. Being UNLOGGED, the table writes no WAL and is emptied by a database crash. A purged page's
+  text can stay in the table's old rows for up to 10 minutes.
+  **Reading the capture.** Each serving process has one more connection (pool size 1), the capture reader, which reads
+  `pg_current_snapshot()`, the capture generation and the triggers' catalog rows four times a second. A sampled write
+  takes the latest read as its mark and runs at once: nothing is read before it and nothing is held, so the order of
+  saves is the order with sampling off. After the write (or its transaction) commits, the reader finds the writer's
+  transaction from the rows the triggers captured and
+  builds the before and after pictures from the side table. A sample that a transaction committed after the mark
+  could have changed is `moved`; one whose transaction cannot be named is `capture_unowned` (a root `deletePage`,
+  `addLink`, `refreshPageBody` or `setPageEmbeddingSignature` returns nothing that names it) or `capture_ambiguous`.
+  A trigger disabled and enabled again between two reads changes its catalog row's `xmin`, so the reader sees it and
+  books the window `capture_off`; what remains is a superuser's direct catalog edit and the microseconds between the
+  catalog read and the snapshot.
+  **Comparison losses, named.** A `put_page` through the tool surface writes its page rows twice in one transaction,
+  so it is never compared (`in_transaction_later_write`), and its `links` effect right after is always
+  `capture_ambiguous` (both transactions touch the page). A transaction past the 32-statement budget (40 page writes
+  in one transaction, for example) makes every sample in it `capture_gap`. The checks the PGLite hold makes for a
+  root `refreshPageBody` (the chunk-seal lowering), `deletePage` (origin and footprint) and
+  `setPageEmbeddingSignature` (the soft-delete race) are not made on Postgres, since those writes are
+  `capture_unowned`. `target_absent` cannot happen on Postgres; a competing transaction gives `capture_ambiguous`
+  rather than `moved`, and `moved` shows only for a `putPage` whose page revision changed. The count-mismatch race
+  is tested only with a forged event. Measured at sample rate 1.0 on a clean brain (import, `put_page`, root
+  `putPage`/`addLink`/`deletePage`): 10.3% of samples `capture_unowned`, 75% of in-transaction writes compared.
 - **Eligibility.** The swap reads the evidence with one read-only query: `eligibility.writer_hosts_7d` counts the
   machines that claimed writes in the last 7 days (from the first start of the current seed at the earliest, with 10 minutes of slack; starting again keeps that
   start, `start` replaces the hooks in one transaction so writers are never unhooked in between, and `stop` records a gap row in
@@ -2174,9 +2225,10 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
   described this way the whole transaction is published relation-level, so a row whose parent row sits in a table
   awaiting its recheck (a tag of a page the same transaction created) is not applied ahead of it. With write sampling off, no shadow read runs in
   a savepoint beside the transaction's statements, so none can undo one of them or hold a call while its caller changes
-  the values. With write sampling on, a sampled write inside a transaction is counted `uncomparable` (`in_transaction`)
-  at its call and is not compared: the sampler reads nothing in the transaction, holds no statement and waits for
-  nothing at its end, so the transaction runs and ends as it would without the shadow. A statement sent
+  the values. With write sampling on, a sampled write inside a transaction adds nothing to it: the sampler reads
+  nothing in the transaction, holds no statement and waits for nothing at its end, so the transaction runs and ends as
+  it would without the shadow. On Postgres the write capture compares it after the commit (Write capture, above); on
+  PGLite (sampled only in tests) it is counted `uncomparable` (`in_transaction`) at its call. A statement sent
   on the transaction's driver handle (`tx.sql` as a tagged template or `unsafe`, `tx.db.query`, `tx.db.exec`, or on
   PGLite the `tx.db.sql` template) goes through the sampler and the follower as `executeRaw` does, however it is started
   (awaited, `execute()`, `forEach()` or a cursor), as the text the driver sends. A structural value the shadow cannot
