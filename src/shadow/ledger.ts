@@ -11,7 +11,7 @@
  * query, page content or source id. Every file is mode 0600. Each child owns its own summary file, so several
  * serving processes (CLI, serve, workers) never race on one file; `readShadowSummary` adds them up.
  */
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, constants, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { ShadowOutcome } from './classify.ts';
 import { appendWhole } from './evidence-integrity.ts';
@@ -114,11 +114,24 @@ export function appendLedgerRows(shadowDir: string, rows: readonly ShadowLedgerR
   return written;
 }
 
+/**
+ * Runs `fn` on `path` opened for reading when it is a plain file, never following a link and never waiting on a named
+ * pipe or a device; null when it is anything else or cannot be read. A ledger day file is only ever a plain file.
+ */
+function withRegularFile<T>(path: string, fn: (fd: number, size: number) => T): T | null {
+  let fd: number;
+  try { fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); } catch { return null; } // silent-read-ok: null is the unreadable marker
+  try {
+    const st = fstatSync(fd);
+    return st.isFile() ? fn(fd, st.size) : null;
+  } catch { return null; } finally { closeSync(fd); } // silent-read-ok: null is the unreadable marker
+}
+
 /** One ledger day file for the evidence fold: its rows, or why it cannot be counted. A file whose last line is cut off (no
  * final newline) is `tail_cut`: a writer may be mid-append, or one died mid-write, and the rows around it are not known whole. */
 export function readLedgerDay(path: string): ShadowLedgerRow[] | 'unreadable' | 'tail_cut' {
-  let text: string;
-  try { text = readFileSync(path, 'utf8'); } catch { return 'unreadable'; } // silent-read-ok: the fold leaves its fields absent, never zero
+  const text = withRegularFile(path, (fd) => readFileSync(fd, 'utf8'));
+  if (text === null) return 'unreadable'; // the fold leaves its fields absent, never zero
   if (text.length > 0 && !text.endsWith('\n')) return 'tail_cut';
   const out: ShadowLedgerRow[] = [];
   for (const line of text.split('\n')) {

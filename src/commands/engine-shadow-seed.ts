@@ -579,7 +579,8 @@ function retireLedgerOrSay(dir: string, to: string, err: (line: string) => void)
 }
 
 /**
- * Moves every ledger day file that cannot be read whole (a cut-off last line, or a line that is not JSON) into
+ * Moves every ledger day file that cannot be read whole (a cut-off last line, a line that is not JSON, or an entry that is
+ * no plain file, such as a link or a named pipe, which is moved unread: a read never follows it or waits on it) into
  * `<to>/ledger/`. The new epoch reads the day files from the day before it starts, and one damaged line in a file it
  * shares with the retired generation would keep its reads, search and privacy evidence missing: a reseed must recover.
  * Whole files stay (their rows name the epoch they belong to). Anything else standing at the ledger path (a plain file or

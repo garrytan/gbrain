@@ -13,7 +13,8 @@
  * (GBRAIN_TEST_RUST_ADDON_REQUIRED=1 makes a missing addon an error). Postgres: test/e2e/shadow-seed.test.ts.
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
@@ -368,6 +369,28 @@ describe('gbrain engine shadow seed', () => {
       expect(reseed.err.join('\n')).toContain('any ledger day file that could not be read whole');
     });
   });
+
+  withAddon('--reseed --yes moves a dated ledger entry that is no plain file (a named pipe, a link) aside unread, and never blocks on it', async () => {
+    await fill();
+    await inHome(async (dir, deps) => {
+      expect(await runEngineShadow(['seed'], { ...deps, ...capture().deps })).toBe(0);
+      const ledger = join(dir, 'ledger');
+      mkdirSync(ledger, { recursive: true });
+      execFileSync('mkfifo', [join(ledger, '2026-11-29.jsonl')]); // a read would wait for a writer that never comes, with the store's lock held
+      const outside = join(dir, 'outside.jsonl');
+      writeFileSync(outside, '{"ts":"2026-11-30T00:00:00.000Z","op":"getPage","outcome":"match","epoch_id":"old","primary_ms":1,"rust_ms":1,"primary_rows":1,"rust_rows":1}\n');
+      symlinkSync(outside, join(ledger, '2026-11-30.jsonl')); // its rows are some other file's
+      const reseed = capture();
+      expect(await runEngineShadow(['seed', '--reseed', '--yes'], { ...deps, ...reseed.deps })).toBe(0); // before the fix: never returns (the pipe read blocks)
+      const retired = readdirSync(join(dir, 'retired'));
+      expect(readdirSync(ledger)).toEqual([]);
+      const moved = join(dir, 'retired', retired[0]!, 'ledger');
+      expect(readdirSync(moved).sort()).toEqual(['2026-11-29.jsonl', '2026-11-30.jsonl']);
+      expect(lstatSync(join(moved, '2026-11-29.jsonl')).isFIFO()).toBe(true);
+      expect(lstatSync(join(moved, '2026-11-30.jsonl')).isSymbolicLink()).toBe(true); // moved as the link, never followed
+      expect(readFileSync(outside, 'utf8')).toContain('"epoch_id":"old"'); // the file it named is untouched
+    });
+  }, 60_000);
 
   withAddon('--reseed --yes moves a plain file standing where the ledger folder goes aside, and refuses on a ledger path it cannot read', async () => {
     await fill();
