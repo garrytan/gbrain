@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 346183,
-    "stdoutSha256": "f90417808d3ee5d5ce8ff5a3a80afd918366aea612922b9095a4262a7f0f2149",
+    "stdoutBytes": 348605,
+    "stdoutSha256": "b44cbe0f9ad7a494bc1d6b7d8191191a6ddb1b972e064f9dc4eaf816a547d0c7",
     "toolNames": [
       "remember",
       "entity",
@@ -52,6 +52,8 @@
       "wanted_pages",
       "add_timeline_entry",
       "get_timeline",
+      "find_conflicts",
+      "entity_timeline",
       "get_stats",
       "get_health",
       "run_doctor",
@@ -3062,6 +3064,84 @@
             },
             "until": {
               "description": "Alias for before; accepted for agent callers",
+              "type": "string"
+            }
+          },
+          "required": [
+            "slug"
+          ],
+          "type": "object"
+        },
+        "scope": "read"
+      },
+      {
+        "description": "Conflict view of one entity, zero LLM: attributes your notes and facts give two or more values for (e.g. a city, a role, a metric), each value with its citations (page#paragraph or fact id, event time, quote), newest first. Use before stating a disputed fact. Paid judge findings: find_contradictions.",
+        "idempotent": true,
+        "local_only": false,
+        "mutating": false,
+        "name": "find_conflicts",
+        "parameters": {
+          "limit": "number?",
+          "slug": "string",
+          "source_id": "string?"
+        },
+        "required_scopes": [],
+        "schema": {
+          "properties": {
+            "limit": {
+              "description": "Max conflicts (default 20, max 100).",
+              "type": "number"
+            },
+            "slug": {
+              "description": "Entity page slug, e.g. companies/acme-example.",
+              "type": "string"
+            },
+            "source_id": {
+              "description": "Read only this source.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "slug"
+          ],
+          "type": "object"
+        },
+        "scope": "read"
+      },
+      {
+        "description": "Timeline view of one entity, zero LLM: its timeline entries, entries on other pages that name it, and its dated facts (superseded and ended marked), oldest first, each with a citation (page#paragraph, fact or timeline id). One page's own rows: get_timeline.",
+        "idempotent": true,
+        "local_only": false,
+        "mutating": false,
+        "name": "entity_timeline",
+        "parameters": {
+          "after": "string?",
+          "before": "string?",
+          "limit": "number?",
+          "slug": "string",
+          "source_id": "string?"
+        },
+        "required_scopes": [],
+        "schema": {
+          "properties": {
+            "after": {
+              "description": "Events on or after this date (YYYY-MM-DD).",
+              "type": "string"
+            },
+            "before": {
+              "description": "Events on or before this date (YYYY-MM-DD).",
+              "type": "string"
+            },
+            "limit": {
+              "description": "Max events, newest kept (default 50, max 200).",
+              "type": "number"
+            },
+            "slug": {
+              "description": "Entity page slug, e.g. people/alice-example.",
+              "type": "string"
+            },
+            "source_id": {
+              "description": "Read only this source.",
               "type": "string"
             }
           },

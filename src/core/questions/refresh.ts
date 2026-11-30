@@ -32,9 +32,10 @@ import { PINNED_QUESTION_MARKER, normalizeQuestion, sentenceId } from './identit
 import { entityAnchoredPages, prefixAnchoredPages } from '../search/entity-anchor.ts';
 import { quarantinedProvenanceFilterFragment, quarantineFilterFragment } from '../quarantine.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
-import { FACT_HASH_SQL, OWNER_BODY_HASH_SQL, TAKE_HASH_SQL, TIMELINE_HASH_SQL, evaluateAnswer, type EvidenceKind } from './freshness.ts';
+import { FACT_HASH_SQL, OWNER_BODY_HASH_SQL, PAGE_SHELL_HASH_SQL, TAKE_HASH_SQL, TIMELINE_HASH_SQL, evaluateAnswer, paragraphCitation, type EvidenceKind } from './freshness.ts';
 import { ownerClaims, readQuestionPage } from './pages.ts';
 import { neutralizeForPrompt } from '../think/sanitize.ts';
+import { pageParagraphs } from '../paragraphs.ts';
 import { acquireLease, getPin, pinId, releaseLease, type AnswerSentence, type PinRow } from './store.ts';
 
 export type BlockedReason = 'no_model_key' | 'budget_exhausted' | 'no_worker' | 'refresh_failed' | 'answer_too_long' | 'awaiting_consent';
@@ -167,7 +168,7 @@ function launderingIndex(rows: PublishedAnswer[]): Array<{ text: string; at: num
   return out;
 }
 
-interface CandidatePage { id: number; slug: string; source_id: string; generation: string | number; revision: string | null; type: string; compiled_truth: string; marker: boolean; updated_at: Date | string }
+interface CandidatePage { id: number; slug: string; source_id: string; generation: string | number; revision: string | null; type: string; compiled_truth: string; marker: boolean; updated_at: Date | string; shell: string }
 
 /**
  * Pages anchored to the pin's scope, newest first (search/entity-anchor.ts):
@@ -194,7 +195,7 @@ export async function retrieveEvidence(engine: BrainEngine, pin: PinRow): Promis
   }
   const candidates = slugs.size === 0 ? [] : await engine.executeRaw<CandidatePage>(
     `SELECT id, slug, source_id, generation, knowledge_revision::text AS revision, type, compiled_truth, updated_at,
-       (frontmatter ? '${PINNED_QUESTION_MARKER}') AS marker
+       (frontmatter ? '${PINNED_QUESTION_MARKER}') AS marker, ${PAGE_SHELL_HASH_SQL('pages')} AS shell
      FROM pages WHERE source_id = $1 AND slug = ANY($2::text[]) AND deleted_at IS NULL AND body_storage = 'inline'
        AND ${quarantineFilterFragment('pages')}`, [pin.source_id, [...slugs]]);
   const laundered = launderingIndex(await engine.executeRaw<PublishedAnswer>(
@@ -216,8 +217,13 @@ export async function retrieveEvidence(engine: BrainEngine, pin: PinRow): Promis
   const items: EvidenceItem[] = [];
   const push = (item: Omit<EvidenceItem, 'ref'>) => items.push({ ...item, ref: `E${items.length + 1}` });
   for (const p of pages) {
-    push({ kind: 'page', source_id: p.source_id, page_id: p.id, page_slug: p.slug, page_generation: Number(p.generation),
-      page_revision: p.revision, item_id: null, content_hash: null, text: `[page ${p.slug}] ${(p.compiled_truth ?? '').slice(0, PAGE_EXCERPT_CHARS)}` });
+    let budget = PAGE_EXCERPT_CHARS;
+    for (const para of pageParagraphs(p.compiled_truth ?? '')) {
+      if (budget <= 0) break;
+      push({ kind: 'page', source_id: p.source_id, page_id: p.id, page_slug: p.slug, page_generation: Number(p.generation),
+        page_revision: p.revision, item_id: null, content_hash: paragraphCitation(para.id, p.shell), text: `[page ${p.slug} ${para.id}] ${para.text.slice(0, budget)}` });
+      budget -= para.text.length;
+    }
   }
   const pageIds = pages.map(p => p.id);
   const entitySlugs = [...new Set([...pages.map(p => p.slug), ...(pin.scope_entity ? [pin.scope_entity] : [])])];

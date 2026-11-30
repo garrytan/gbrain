@@ -33,8 +33,9 @@ export interface QuestionReceipt {
   page_materialized: boolean;
   freshness: Freshness;
   answer_revision: number;
-  sentences: { total: number; fresh: number; stale: number; withheld: number };
-  answer?: Array<Pick<EvaluatedSentence, 'id' | 'text' | 'origin' | 'stale' | 'reasons'>>;
+  /** `contradicted`: stale sentences whose evidence is unchanged but newer evidence states another value (counted in `stale` too). */
+  sentences: { total: number; fresh: number; stale: number; withheld: number; contradicted: number };
+  answer?: Array<Pick<EvaluatedSentence, 'id' | 'text' | 'origin' | 'stale' | 'reasons' | 'conflicts'>>;
   evidence_watermark: { page_generation: number; fact_id: number | null; at: string } | null;
   new_evidence_since_watermark: boolean;
   last_refresh_at: string | null;
@@ -150,8 +151,10 @@ export async function buildReceipt(engine: BrainEngine, pin: PinRow, view: {
     id, source_id: pin.source_id, slug: pin.slug, question: pin.question, scope: pinScope(pin), state: pin.state,
     inactive_reason: pin.inactive_reason, publish_mode: pin.publish_mode, origin: pin.origin, page_materialized: !!page,
     freshness, answer_revision: pin.answer_revision,
-    sentences: { total: pin.answer.length, fresh: evaluation.fresh, stale: evaluation.stale, withheld: evaluation.hidden },
-    ...(view.includeAnswer ? { answer: evaluation.sentences.filter(s => !s.hidden && !(view.ownerRead && s.stale)).map(s => ({ id: s.id, text: s.text, origin: s.origin, stale: s.stale, reasons: s.reasons })) } : {}),
+    sentences: { total: pin.answer.length, fresh: evaluation.fresh, stale: evaluation.stale, withheld: evaluation.hidden,
+      contradicted: evaluation.sentences.filter(s => !s.hidden && s.reasons.includes('contradicted')).length },
+    ...(view.includeAnswer ? { answer: evaluation.sentences.filter(s => !s.hidden && !(view.ownerRead && s.stale))
+      .map(s => ({ id: s.id, text: s.text, origin: s.origin, stale: s.stale, reasons: s.reasons, ...(s.conflicts ? { conflicts: s.conflicts } : {}) })) } : {}),
     evidence_watermark: pin.watermark_generation === null ? null
       : { page_generation: pin.watermark_generation, fact_id: pin.watermark_fact_id, at: pin.watermark_at?.toISOString() ?? '' },
     new_evidence_since_watermark: newEvidence,

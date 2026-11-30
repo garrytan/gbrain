@@ -217,6 +217,8 @@ src/core/enrichment-service.ts	planEntity	call:putPage	INLINE
 src/core/enrichment-service.ts	planEntity	call:serializeMarkdown	INLINE	
 src/core/enrichment-service.ts	stubMarkdown	call:serializeMarkdown	INLINE	G6: a new stub's markdown built from its own short template, never read from a stored body
 src/core/entities/evidence/collapse.ts	editPageHead	call:serializePageToMarkdown	NONE	serializes the frontmatter head with an empty body (withoutBody) for an edit_page head edit, as extraction.ts reviewDecision does; the body is never read
+src/core/entity-views.ts	entityPages	sql	INLINE	GST-4444 Conflict view: segmented pages excluded in SQL (body_storage = 'inline'); their paragraphs are not read
+src/core/entity-views.ts	entityTimeline	sql	INLINE	GST-4444 Timeline view: the body is read only for an inline page (CASE on body_storage) to find the paragraph a timeline row sits in; a segmented page's row has no anchor
 src/core/export-snapshot.ts	inlineExportMarkdown	call:serializeMarkdown	SEGW	
 src/core/export-snapshot.ts	inlineExportMarkdown	field	STREAM	
 src/core/export-snapshot.ts	segmentedExportHead	call:serializeMarkdown	NONE	not the page body: the frontmatter head, rendered with an empty body
@@ -361,6 +363,8 @@ src/core/ops/attribution.ts	rowTarget	field	NONE	not the page body: timeline ent
 src/core/ops/claims.ts	check_claims	field	STREAM	skips a segmented page (allowed-claims facts pages are small and inline); a segmented one moves to the segment reader
 src/core/page-state/history-prune.ts	planHistoryPrune	sql	META	size only (octet_length) of inline versions for the preview's bytes; segmented versions are excluded by body_storage and counted as kept
 src/core/persistence/content-author-schema.ts	text	sql	STREAM	trigger DDL: the content-author trigger compares the body columns of inline rows (both NULL on a segmented row) and body_generation for segmented rows (GST-4056)
+src/core/questions/contradictions.ts	findContradictions	sql	INLINE	GST-4444: candidate pages are inline only (body_storage = 'inline'); a segmented page never contributes a conflict
+src/core/questions/freshness.ts	evaluateAnswer	sql	INLINE	GST-4444: cited bodies read only for inline pages; a segmented page's paragraph citation finds no body and reads as changed (fail closed)
 src/core/rules/record.ts	renderRulePage	call:serializeMarkdown	NONE	serializes a new rule page from its own short fields; reads no stored body
 src/core/ops/extraction.ts	reviewDecision	call:serializePageToMarkdown	NONE	serializes the frontmatter head with an empty body (withoutBody) for an edit_page head edit; the body is never read
 src/core/ops/get-page-body.ts	bodyBytes	field	META	
