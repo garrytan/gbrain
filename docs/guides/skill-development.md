@@ -139,7 +139,10 @@ Index files (manifest.json, RESOLVER.md) and repo test stubs belong only in a
 `project` or `gbrain_repo` folder; a harness folder gets just the skill's own
 files. `gbrain skillify scaffold` follows the same order and, in a harness
 folder or `skills.save_dir`, writes SKILL.md, the script stub and
-routing-eval.jsonl and says what it skipped.
+routing-eval.jsonl and says what it skipped. With `--dry-run` and no folder
+found, it lists the files it would write under `<skills folder>`, says how to
+name a folder and exits 0 (`--json`: `skillsDir: null` and
+`folder_unresolved`); a scaffold that writes still needs a folder.
 
 **The save log** (`GBRAIN_HOME/.gbrain/skill-saves/`, owner-only) holds one line
 per save: the folder, the skill's name, a SHA-256 of SKILL.md and the file
