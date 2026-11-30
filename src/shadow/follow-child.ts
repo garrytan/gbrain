@@ -631,6 +631,9 @@ export class FollowChild {
     let line: Record<string, unknown>;
     try { line = { t: 'resp', id: e.id, ok: true, value: await this.call(e.method, e.args) }; } catch (error) {
       this.o.onRustError?.(e.method === 'probe' || e.method === 'factCheck' ? 'fingerprint' : 'reconcile', error);
+      // The interval this check covered stays unrewritten, so the store still holds the stale facts: coverage goes with them
+      // until a pass that starts after this failure repairs and checks them.
+      if (e.method === 'factCheck') this.invalidate('fact_fingerprint_failed', 'facts');
       line = { t: 'resp', id: e.id, ok: false, error: { code: errorCode(error), message: errorCode(error) } }; // a code, never the exception's text: the control channel carries no content
     }
     try { this.o.writeControl(JSON.stringify(line) + '\n'); } catch { /* parent gone */ }

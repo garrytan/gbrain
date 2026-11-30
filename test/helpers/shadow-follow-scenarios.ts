@@ -287,7 +287,7 @@ export function defineFollowScenarios(ctx: FollowScenarioContext): void {
       } finally { await r.close(); }
     }, 90_000);
 
-    test('a full pass stopped after a failed fact check leaves the fact for the resumed pass, which repairs and checks it before coverage returns', async () => {
+    test('a full pass stopped after a failed fact check leaves the fact for the resumed pass, which repairs and checks it, and a fresh full pass then brings coverage back', async () => {
       const dirtied: string[] = [];
       const r = await rig({ dirty: (relation) => dirtied.push(relation) });
       const base = openReadSource(ctx.primary(), { pauseMs: 0 });
@@ -332,6 +332,12 @@ export function defineFollowScenarios(ctx: FollowScenarioContext): void {
         expect(resumed.repaired_by_relation.facts ?? 0).toBeGreaterThanOrEqual(1);
         expect(status(r).fingerprints.checked_rows).toBeGreaterThanOrEqual(1);
         expect(status(r).fingerprints.mismatches).toBe(0);
+        // The failed check took coverage away when it failed, after this pass started, and a pass settles only what was marked
+        // before it started: the resumed pass repaired and checked the fact but cannot restore coverage. A fresh pass can.
+        expect(status(r).follower.coverage_watermark.valid).toBe(false);
+        await tick();
+        const fresh = await r.reconciler.run('full');
+        expect(fresh.error).toBeUndefined();
         expect(status(r).follower.coverage_watermark.valid).toBe(true);
       } finally { await base.close(); await r.close(); }
     }, 90_000);
