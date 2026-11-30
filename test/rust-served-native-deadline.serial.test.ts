@@ -14,12 +14,16 @@
  *    and a store method (`brain.*`) of a served transaction, each call its own deadline and none inherited by a later
  *    call; a native `timeout` on the served `brain.*` route keeps its reason; a served-transaction statement that waits for a page key a younger transaction holds is answered
  *    `timeout` reason `key_wait` by its deadline (plus a stated margin), its callback does not run again, and nothing
- *    of it commits. In single-user mode no store handle takes a deadline (owner socket and in process).
+ *    of it commits. A transaction keeps its configured budget when the client's deadline is later; a deadline past
+ *    setTimeout's limit neither ends a transaction at once nor reaches the native binding. In single-user mode no store
+ *    handle takes a deadline (owner socket and in process).
  * 2. Fails on: an owner that sets only its reply timer from `deadline_at` (the store handle never takes the deadline);
  *    an optimistic transaction an fn frame opens that begins with no deadline (its retry-key wait would not end at the
  *    caller's); served `brain.*` methods that use the transaction's store with no deadline, or that send a native
  *    timeout on without its reason; a page-key wait (the store's single-flight
- *    table) that reads only the transaction's deadline, so the served statement waits until the holder lets go.
+ *    table) that reads only the transaction's deadline, so the served statement waits until the holder lets go; a client
+ *    deadline that replaces a shorter configured budget; a transaction timer on raw setTimeout (a delay over 2^31 - 1 ms
+ *    fires at once); a far wire deadline handed to the binding, which cannot convert every finite number.
  * 3. Existing coverage: rust-engine-multiuser-transactions.serial.test.ts checks the in-process statement deadline;
  *    rust-served-wire.test.ts and rust-served-review.test.ts check the owner's reply timer against fakes.
  * 4. Seam: none below the engine: a real owner, its owner socket, a real listener and real served clients. The store
@@ -39,6 +43,8 @@ import { ownerSocketPath } from '../src/core/rust-engine/owner-ipc/protocol.ts';
 import { listenServed, type ServedListener } from '../src/core/rust-engine/served/listener.ts';
 import { nativeCallDeadline, withNativeCallDeadline } from '../src/core/rust-engine/native-call-deadline.ts';
 import { servedBrainFor } from '../src/core/rust-engine/served/store-returning.ts';
+import { transactionDeadlineAt } from '../src/core/rust-engine/optimistic-transaction.ts';
+import { MAX_TIMER_DELAY_MS } from '../src/core/rust-engine/owner-ipc/timer.ts';
 import { withStatementDeadline } from '../src/core/statement-deadline.ts';
 import { loadRustArmAddon, rustArmAddonPath } from './engine-parity/rust-arm.ts';
 
@@ -206,6 +212,16 @@ describeAddon('a multi-user owner runs the store work under the caller\'s deadli
     expect({ code: err?.code, reason: err?.reason }).toEqual({ code: 'timeout', reason: 'key_wait' });
   });
 
+  test('(9) a multi-user transaction whose deadline is more than setTimeout\'s limit away does not end at once', async () => {
+    // setTimeout turns a delay over 2^31 - 1 ms into 1 ms: the transaction's own timer must not.
+    const far = Date.now() + MAX_TIMER_DELAY_MS + 60_000;
+    await statement(far, () => owner.transaction(async (tx) => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      await tx.putPage('notes/far-deadline', page('Far deadline'));
+    }));
+    expect((await owner.getPage('notes/far-deadline'))?.title).toBe('Far deadline');
+  });
+
   /** How long after its deadline_at the waiting statement may still be answered (the store's 2 ms polls, the wire and the rollback). */
   const ANSWER_MARGIN_MS = 1_000;
 
@@ -230,6 +246,7 @@ describeAddon('a multi-user owner runs the store work under the caller\'s deadli
     }).then(() => null, (e: unknown) => e as { code?: unknown; reason?: unknown; message?: string });
     let younger: Promise<void> = Promise.resolve();
     let err: { code?: unknown; reason?: unknown; message?: string } | null;
+    let settled: PromiseSettledResult<unknown>[] | 'cleanup_hung' = 'cleanup_hung';
     try {
       // Each step waits for its gate or for the transaction that should open it to end first (a setup failure).
       await Promise.race([olderOpen.wait, older.then((r) => { throw new Error(`the older transaction ended before it wrote: ${r?.message ?? 'no error'}`); })]);
@@ -244,9 +261,10 @@ describeAddon('a multi-user owner runs the store work under the caller\'s deadli
     } finally {
       // Let both transactions end whatever happened, and wait for them (bounded) so none outlives the test.
       release.open(); youngerHolds.open(); olderOpen.open();
-      await Promise.race([Promise.allSettled([older, younger]), new Promise((resolve) => setTimeout(resolve, 10_000))]);
+      settled = await Promise.race([Promise.allSettled([older, younger]), new Promise<'cleanup_hung'>((resolve) => setTimeout(() => resolve('cleanup_hung'), 10_000))]);
     }
-    await younger;
+    // Both transactions ended within the bound, and the younger one committed (its error, if any, is shown).
+    expect(settled === 'cleanup_hung' ? 'cleanup_hung' : settled[1]).toEqual({ status: 'fulfilled', value: undefined });
     expect({ code: err?.code, reason: err?.reason, runs }).toEqual({ code: 'timeout', reason: 'key_wait', runs: 1 });
     // Answered by its deadline plus the margin, not when the holder let go (the guard above: 10 s).
     expect(answeredAt - deadlineAt).toBeGreaterThanOrEqual(-50);
@@ -302,5 +320,28 @@ describe('native-call-deadline: one call\'s wire deadline', () => {
     expect(withNativeCallDeadline(Number.NaN, () => nativeCallDeadline())).toBeUndefined();
     expect(await withNativeCallDeadline(1_000, async () => { await new Promise((r) => setTimeout(r, 1)); return nativeCallDeadline(); })).toBe(1_000);
     expect(nativeCallDeadline()).toBeUndefined();
+  });
+
+  test('a wire deadline past setTimeout\'s limit sets no native deadline (the binding cannot hold every finite number)', () => {
+    expect(withNativeCallDeadline(Date.now() + MAX_TIMER_DELAY_MS + 60_000, () => nativeCallDeadline())).toBeUndefined();
+    expect(withNativeCallDeadline(1e300, () => nativeCallDeadline())).toBeUndefined();
+    const near = Date.now() + 60_000;
+    expect(withNativeCallDeadline(near, () => nativeCallDeadline())).toBe(near);
+  });
+
+  test('a transaction keeps its configured budget when the client\'s deadline is later, and takes the client\'s when it is earlier', () => {
+    const before = process.env.GBRAIN_RUST_TXN_DEADLINE_MS;
+    process.env.GBRAIN_RUST_TXN_DEADLINE_MS = '1000';
+    try {
+      const start = Date.now();
+      const later = withNativeCallDeadline(start + 60_000, () => transactionDeadlineAt());
+      expect(later).toBeDefined();
+      expect(later!).toBeLessThanOrEqual(Date.now() + 1_000);
+      expect(later!).toBeGreaterThanOrEqual(start + 1_000);
+      const earlier = start + 200;
+      expect(withNativeCallDeadline(earlier, () => transactionDeadlineAt())).toBe(earlier);
+    } finally {
+      if (before === undefined) delete process.env.GBRAIN_RUST_TXN_DEADLINE_MS; else process.env.GBRAIN_RUST_TXN_DEADLINE_MS = before;
+    }
   });
 });
