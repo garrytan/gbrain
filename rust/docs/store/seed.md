@@ -82,11 +82,14 @@ no manifest and no record rule.
 
 A rollback to v0.60.789.0 or older keeps the `2`: those builds trust any marker and never rewrite it, but their follow drops
 each new mark of a fact, take or timeline entry (it stores the row's digest entry, not the mark, so no later pass repairs it).
-Every open of this build checks a seeded store whose marker reads `2` for that trace, a digest entry of such a mark with no
-mark (`owner_only_marks::check_mirror_at_open`, one scan of the marks' entries per open), and writes the marker
+Every open of this build checks a seeded store whose marker reads `2` for that trace, a digest entry of such a mark of a page,
+fact, take or timeline entry with no mark (`owner_only_marks::check_mirror_at_open`, one scan of the marks' entries per
+open), and writes the marker
 `2-dropped-by-older-build` when it finds one, so the store refuses as an older seed's does until a reseed. A read-only open
 writes nothing and reads the marker as that value for as long as the handle is open. It cannot see an older follow that
-only failed to remove a mark: the store then hides a row the primary shows, never the reverse. While the older build runs, its own
+only failed to remove a mark: the store then hides a row the primary shows, never the reverse. The page scan covers one more loss: a follower older than this build read a page mark's id as a number, so
+removing the mark spelled `'007'` cleared the mark of page 7 while the entry of `'7'` stayed, and a digest pass saw nothing to
+repair. While the older build runs, its own
 reads of the store ignore the marks of facts, takes and timeline entries, since it checks only that the marker exists; a
 shadow store serves no user reads, and that build counts its comparisons under its own adapter version, so they are never
 mixed with this build's.

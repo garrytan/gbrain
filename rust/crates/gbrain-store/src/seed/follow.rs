@@ -332,10 +332,12 @@ fn check_seed(read: &dyn KvRead, seed_id: &str) -> Result<SeedManifest> {
     Ok(manifest)
 }
 
-/// Whether the store holds the digest entry of a mark of a fact, a take or a timeline entry with no mark for it: the
-/// trace a follow of v0.60.789.0 or older leaves on a store this build seeded. Such a build keeps no mark of those rows,
-/// so it stores the entry of a new one and drops the mark, and the entry then tells every later pass that the store
-/// matches the primary. This build stores every such mark it is given an entry for, and removes a mark with its entry,
+/// Whether the store holds the digest entry of a mark of a page, a fact, a take or a timeline entry with no mark for it:
+/// the trace a follow of v0.60.789.0 or older leaves on a store this build seeded. Such a build keeps no mark of a fact,
+/// a take or a timeline entry, so it stores the entry of a new one and drops the mark, and the entry then tells every
+/// later pass that the store matches the primary. It keeps page marks but read their ids as numbers, so its removal of a
+/// page mark spelled `'007'` cleared the mark of page 7 and left the entry of `'7'`. This build stores every such mark
+/// it is given an entry for, and removes a mark with its entry,
 /// so on a store only it wrote every entry has its mark. A row id spelled other than its number (`'007'`) is skipped: its
 /// removal leaves the mark of the row it spells to the plain spelling (`owner_only_marks::mark_row_id`). The entries are
 /// read [`ROW_MARK_BATCH`] at a time and the check stops at the first batch that holds an entry with no mark, so the
@@ -368,7 +370,10 @@ pub(crate) fn row_mark_dropped_in_batches(read: &dyn KvRead, batch: usize) -> Re
             ) else {
                 continue;
             };
-            if !matches!(table.as_str(), "facts" | "takes" | "timeline_entries") {
+            if !matches!(
+                table.as_str(),
+                "pages" | "facts" | "takes" | "timeline_entries"
+            ) {
                 continue;
             }
             let Some(id) = crate::owner_only_marks::mark_row_id(row_id) else {
