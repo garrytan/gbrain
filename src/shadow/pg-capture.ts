@@ -121,6 +121,7 @@ const TICK_SQL = `/* shadow capture tick */ SELECT pg_current_snapshot()::text A
 const BARE_TICK_SQL = `/* shadow capture tick */ SELECT pg_current_snapshot()::text AS snap`;
 
 const SEP = '\u001f';
+const sleep = (ms: number): Promise<void> => new Promise((resolve) => { const t = setTimeout(resolve, ms); (t as { unref?: () => void }).unref?.(); });
 const isIntact = (trig: string, present: number): boolean => {
   const parts = trig ? trig.split(',') : [];
   return present > 0 && parts.length === 4 * present && parts.every((p) => p.endsWith(':A'));
@@ -135,6 +136,8 @@ function newReader(primary: BrainEngine): CaptureReader {
   /** Calls waiting for the next tick that begins after them. */
   let waiting: Array<() => void> = [];
   let chain: Promise<void> = Promise.resolve();
+  /** Ends the running job as if its deadline had passed (close() calls it). */
+  let cancel: (() => void) | undefined;
   let queued = 0; let queuedBytes = 0;
   let purgedAt = -Infinity; // the first tick purges: performance.now() starts near 0 in a fresh process
   let renewedAt = -Infinity;
@@ -239,6 +242,7 @@ function newReader(primary: BrainEngine): CaptureReader {
       const queuedAt = performance.now();
       const done = chain.then(async () => {
         try {
+          if (closed) { all('capture_unbounded'); return; } // closed while it waited: no connection will read its window
           if (performance.now() - queuedAt > JOB_DEADLINE_MS) { all('capture_deadline'); return; }
           const own = await connect();
           const before = known.filter((k) => k.doneAt < job.startedAt).map((k) => k.xid);
@@ -246,7 +250,7 @@ function newReader(primary: BrainEngine): CaptureReader {
           let w: string | undefined;
           let late = false;
           const work = own.transaction(async (tx) => {
-            // Past the deadline no further statement is sent: the transaction ends within one statement's bound (STATEMENT_MS), and the job's slot is held until it has.
+            // Past the deadline no further statement is sent: the transaction ends within one statement's bound (STATEMENT_MS), and the job's slot is held that long at most.
             const gated = untilLate(tx, () => late);
             const q = digestQuery(gated);
             await q('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ'); // the first statement: S is taken at the first read after it
@@ -254,14 +258,19 @@ function newReader(primary: BrainEngine): CaptureReader {
             const out = await compareJob(gated, job, before, reads);
             events = out.events; w = out.w;
           }, { readOnly: true });
-          const deadline = new Promise<void>((resolve) => { const t = setTimeout(() => { late = true; resolve(); }, Math.max(1, JOB_DEADLINE_MS - (performance.now() - queuedAt))); (t as { unref?: () => void }).unref?.(); void work.finally(() => clearTimeout(t)).catch(() => undefined); });
+          const deadline = new Promise<void>((resolve) => {
+            const t = setTimeout(() => { late = true; resolve(); }, Math.max(1, JOB_DEADLINE_MS - (performance.now() - queuedAt))); (t as { unref?: () => void }).unref?.();
+            cancel = () => { clearTimeout(t); late = true; resolve(); };
+            void work.finally(() => clearTimeout(t)).catch(() => undefined);
+          });
           await Promise.race([work, deadline]);
-          if (late) { all('capture_deadline'); await work.catch(() => undefined); return; } // silent-read-ok: the late job's own failure decides nothing more; its items are booked capture_deadline
+          // A late job waits at most one statement's bound for its transaction: one stuck on a connection that never comes (a blocked tick holds it) is left to close()'s disconnect.
+          if (late) { all('capture_deadline'); await Promise.race([work.catch(() => undefined), sleep(STATEMENT_MS)]); return; } // silent-read-ok: the late job's own failure decides nothing more; its items are booked capture_deadline
           if (w) remember(w, job.doneAt);
           events.forEach((e, i) => emit(e, i)); // one event per item, in item order
         } catch (error) {
           all((error as { code?: unknown } | null)?.code === '57014' ? 'capture_deadline' : 'readback_failed');
-        } finally { queued--; queuedBytes -= job.bytes; }
+        } finally { cancel = undefined; queued--; queuedBytes -= job.bytes; }
       }).catch(() => undefined);
       chain = done;
       return done;
@@ -270,7 +279,9 @@ function newReader(primary: BrainEngine): CaptureReader {
       closed = true;
       if (timer) clearTimeout(timer);
       for (const wake of waiting.splice(0)) wake();
-      await chain.catch(() => undefined);
+      // The running job ends as late, the waiting ones are booked capture_unbounded, and the wait is bounded: the disconnect then ends a tick or job stuck on the one connection.
+      cancel?.();
+      await Promise.race([chain.catch(() => undefined), sleep(STATEMENT_MS * 2)]);
       const own = engine; engine = null;
       if (own) await (await own.catch(() => null))?.disconnect().catch(() => undefined);
     },
