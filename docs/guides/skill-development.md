@@ -230,7 +230,8 @@ folder you cannot write. A name that is already live is replaced only from a
 draft `gbrain skills evolve` made in `GBRAIN_HOME/.gbrain/skill-drafts/<name>/`,
 and only while the live skill still matches the copy evolve took or the version
 that draft last put live, so the draft can be edited and activated again. Replacing rewrites each checked file over the live one (a
-temporary file, then a rename), removes the files the new version dropped,
+temporary file, then a rename), removes the files the new version dropped
+(the folders they leave keep their permissions),
 leaves the folder's dot files and `skillopt/` history alone, refuses a live
 folder that holds a symlink or a hard-linked file, and restores every file it
 touched if it fails part way. Each activation and undo writes one line to the

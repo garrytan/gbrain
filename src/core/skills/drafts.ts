@@ -12,7 +12,7 @@
  * file from memory. Engine-free.
  */
 import { randomBytes } from 'node:crypto';
-import { accessSync, chmodSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { accessSync, chmodSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, resolve as resolvePath, sep } from 'node:path';
 import { assertManagedFilesystemWrite } from '../persistence/filesystem-guard.ts';
 import { resolverHome } from './resolver/paths.ts';
@@ -93,10 +93,11 @@ export function placeNewSkillFolder(staging: string, target: string): void {
  * owns the live inventory the caller pinned by hash, except skillopt/ (its
  * version history lives in the folder); dot files sit outside the inventory.
  * Files the new version drops go first, so a file can take the place of a
- * folder and a folder the place of a file: an empty folder where a file goes is
- * removed (and put back with its mode on failure), one still holding files
- * refuses. Folders the drops leave empty go only after every write succeeded,
- * so a folder the new version still uses keeps its mode.
+ * folder and a folder the place of a file: a folder holding only empty folders
+ * where a file goes is removed (and put back with its modes on failure), one
+ * still holding files refuses. Folders the drops leave empty stay, with their
+ * modes. On failure the folders the writes created go first, deepest first, so
+ * every dropped file has its path back; a step that cannot be undone is named.
  */
 function replaceInPlace(staging: string, target: string, files: string[], rnd: string): void {
   files = files.filter(p => !isOptimizerPath(p));
@@ -107,13 +108,14 @@ function replaceInPlace(staging: string, target: string, files: string[], rnd: s
     const st = lst(join(target, p));
     if (st?.isFile() && st.nlink > 1) throw new SkillCheckError('skill_activate_conflict', join(target, p) + ' has another hard link, so replacing it would leave the other copy behind.', 'Replace the hard link with a plain copy of the file, then activate again.');
   }
-  const pruneEmpty = (full: string) => { for (let d = dirname(full); d.startsWith(target + sep); d = dirname(d)) try { rmdirSync(d); } catch { return; } };
   const cleared: { path: string; mode: number }[] = [];
-  const clearEmptyFolder = (full: string, record = false) => {
+  const clearEmptyFolder = (full: string) => {
     const st = lst(full);
     if (!st?.isDirectory()) return;
-    try { rmdirSync(full); if (record) cleared.push({ path: full, mode: st.mode & 0o777 }); } catch { throw new SkillCheckError('skill_activate_conflict', full + ' is a folder that still holds files, so the version\'s file of that name cannot go there.', 'Move what is in ' + full + ' aside, then run the command again.'); }
+    for (const name of readdirSync(full)) clearEmptyFolder(join(full, name));
+    try { rmdirSync(full); cleared.push({ path: full, mode: st.mode & 0o777 }); } catch { throw new SkillCheckError('skill_activate_conflict', full + ' is a folder that still holds files, so the version\'s file of that name cannot go there.', 'Move what is in ' + full + ' aside, then run the command again.'); }
   };
+  const created: string[] = [];
   const dropped: { path: string; data: Buffer; mode: number }[] = [];
   const written: { path: string; data: Buffer | null; mode: number }[] = [];
   try {
@@ -124,10 +126,13 @@ function replaceInPlace(staging: string, target: string, files: string[], rnd: s
     }
     for (const p of files) {
       const full = join(target, p);
-      clearEmptyFolder(full, true);
+      clearEmptyFolder(full);
       const st = lst(full)?.isFile() ? statSync(full) : null;
       written.push({ path: full, data: st ? readFileSync(full) : null, mode: st ? st.mode & 0o777 : 0 });
+      const missing: string[] = [];
+      for (let d = dirname(full); !lst(d); d = dirname(d)) missing.unshift(d);
       mkdirSync(dirname(full), { recursive: true });
+      created.push(...missing);
       const tmpFile = join(dirname(full), '.' + basename(full) + '.gbrain-tmp-' + rnd);
       try {
         copyFileSync(join(staging, p), tmpFile);
@@ -136,22 +141,24 @@ function replaceInPlace(staging: string, target: string, files: string[], rnd: s
       } catch (e) { rmSync(tmpFile, { force: true }); throw e; }
     }
   } catch (e) {
-    const step = (f: () => void) => { try { f(); } catch { /* keep restoring; the first error is the one reported */ } };
-    for (const b of written.reverse()) step(() => {
+    const failed: string[] = [];
+    const step = (path: string, f: () => void) => { try { f(); } catch { failed.push(path); } };
+    for (const b of written.reverse()) step(b.path, () => {
       if (b.data === null) { rmSync(b.path, { force: true }); return; }
       writeFileSync(b.path, b.data, { mode: b.mode });
       chmodSync(b.path, b.mode);
     });
-    for (const d of cleared.reverse()) step(() => { mkdirSync(d.path, { mode: d.mode }); chmodSync(d.path, d.mode); });
-    for (const b of dropped.reverse()) step(() => {
+    for (const d of created.reverse()) step(d, () => rmdirSync(d));
+    for (const d of cleared.reverse()) step(d.path, () => { mkdirSync(d.path, { mode: d.mode }); chmodSync(d.path, d.mode); });
+    for (const b of dropped.reverse()) step(b.path, () => {
       mkdirSync(dirname(b.path), { recursive: true });
       clearEmptyFolder(b.path);
       writeFileSync(b.path, b.data, { mode: b.mode });
       chmodSync(b.path, b.mode);
     });
+    if (failed.length) throw new SkillCheckError('skill_activate_conflict', (e as Error).message + ' Putting the live files back also failed for: ' + failed.join(', ') + '.', 'Check ' + target + ' by hand; gbrain skills versions ' + basename(target) + ' lists the saved versions to restore from.');
     throw e;
   }
-  for (const b of dropped) pruneEmpty(b.path);
 }
 
 /**

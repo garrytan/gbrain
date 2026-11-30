@@ -1070,6 +1070,58 @@ describe('skill loop review notes: per-folder history, diff, modes, the lock, fi
     expect(statSync(join(live, 'notes')).mode & 0o777).toBe(0o700);
   });
 
+  test('a refused swap keeps a live file that a new folder would have taken over', () => {
+    const { root, env, userSkills } = sandbox();
+    const dir = ['--skills-dir', userSkills, '--json'];
+    const draft = skill(join(root, 'drafts'), 'pack-list', 'Make a packing list for a trip', ['packing list'], 'One.', ex);
+    writeFileSync(join(draft, 'a'), 'Live file.\n');
+    expect(cli(env, ['skills', 'activate', draft, ...dir], root).code).toBe(0);
+    const live = join(userSkills, 'pack-list');
+    mkdirSync(join(live, 'zz'));
+    writeFileSync(join(live, 'zz', '.keep'), '');
+    const ev = j(cli(env, ['skills', 'evolve', 'pack-list', ...dir], root));
+    rmSync(join(ev.draft, 'a'));
+    mkdirSync(join(ev.draft, 'a', 'b'), { recursive: true });
+    writeFileSync(join(ev.draft, 'a', 'b', 'c'), 'Nested.\n');
+    writeFileSync(join(ev.draft, 'zz'), 'A file where a folder is.\n');
+    expect(cli(env, ['skills', 'activate', 'pack-list', ...dir], root).code).not.toBe(0);
+    expect(lstatSync(join(live, 'a')).isFile()).toBe(true);
+    expect(readFileSync(join(live, 'a'), 'utf8')).toBe('Live file.\n');
+  });
+
+  test('a folder a new version empties keeps its mode, so undo never widens it', () => {
+    const { root, env, userSkills } = sandbox();
+    const dir = ['--skills-dir', userSkills, '--json'];
+    const draft = skill(join(root, 'drafts'), 'pack-list', 'Make a packing list for a trip', ['packing list'], 'One.', ex);
+    mkdirSync(join(draft, 'private'));
+    writeFileSync(join(draft, 'private', 'old.md'), 'Old cards.\n');
+    expect(cli(env, ['skills', 'activate', draft, ...dir], root).code).toBe(0);
+    const live = join(userSkills, 'pack-list');
+    chmodSync(join(live, 'private'), 0o700);
+    const ev = j(cli(env, ['skills', 'evolve', 'pack-list', ...dir], root));
+    rmSync(join(ev.draft, 'private'), { recursive: true });
+    expect(cli(env, ['skills', 'activate', 'pack-list', ...dir], root).code).toBe(0);
+    expect(existsSync(join(live, 'private', 'old.md'))).toBe(false);
+    expect(cli(env, ['skills', 'undo', 'pack-list', ...dir], root).code).toBe(0);
+    expect(readFileSync(join(live, 'private', 'old.md'), 'utf8')).toBe('Old cards.\n');
+    expect(statSync(join(live, 'private')).mode & 0o777).toBe(0o700);
+  });
+
+  test('a file can take the place of a folder that holds only emptied folders', () => {
+    const { root, env, userSkills } = sandbox();
+    const dir = ['--skills-dir', userSkills, '--json'];
+    const draft = skill(join(root, 'drafts'), 'pack-list', 'Make a packing list for a trip', ['packing list'], 'One.', ex);
+    mkdirSync(join(draft, 'sub', 'nested'), { recursive: true });
+    writeFileSync(join(draft, 'sub', 'nested', 'note.md'), 'Note.\n');
+    expect(cli(env, ['skills', 'activate', draft, ...dir], root).code).toBe(0);
+    const live = join(userSkills, 'pack-list');
+    const ev = j(cli(env, ['skills', 'evolve', 'pack-list', ...dir], root));
+    rmSync(join(ev.draft, 'sub'), { recursive: true });
+    writeFileSync(join(ev.draft, 'sub'), 'One file now.\n');
+    expect(cli(env, ['skills', 'activate', 'pack-list', ...dir], root).code).toBe(0);
+    expect(readFileSync(join(live, 'sub'), 'utf8')).toBe('One file now.\n');
+  });
+
   test('diff never prints a secret in the draft folder\'s own path', () => {
     const { root, env, userSkills } = sandbox();
     const dir = ['--skills-dir', userSkills, '--json'];
