@@ -392,6 +392,7 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
   // A termination signal (a service stop signals the whole process group) runs the cleanup pass, then exits: asks end unanswered (an open privacy check is written open), comparisons get SHADOW_SIGNAL_SETTLE_MS to write their rows, then the held rows are appended and the writer records go; a comparison still running records its epoch as lost (evidence-writer.ts).
   const releaseSignalEnd = registerCleanup('shadow-evidence', async () => { ask.closeAll(); await ledger.idle(SHADOW_SIGNAL_SETTLE_MS); ledger.finish(); });
 
+  const begun = new WeakMap<ReadEvent, string | null>(); const epochOf = (event: ReadEvent): string | null => (begun.has(event) ? begun.get(event)! : curEpoch()); // the epoch a comparison began under (its writer record's): a read begun as a client stays a no-epoch row after a takeover
   const record = (event: ReadEvent, c: Classification, rustMs: number | null, rustRows: number | null, rerun?: string, privacyOpen = false): void => {
     const ts = new Date(event.at || now()).toISOString();
     summary.first_event_at ??= ts;
@@ -402,7 +403,7 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
     }
     const row: ShadowLedgerRow = {
       ts, op: event.op, outcome: c.outcome, ...(c.reason ? { reason: c.reason } : {}), ...(c.mismatch ? { mismatch: c.mismatch } : {}),
-      ...(epochNow() ? { epoch_id: epochNow()!.epoch_id } : {}), ...(rerun ? { rerun, sid: sidOf(event) } : {}), ...(privateRead(event.args) ? { private_read: true } : {}), ...(privacyOpen ? { privacy_open: true } : {}),
+      ...(epochOf(event) ? { epoch_id: epochOf(event)! } : {}), ...(rerun ? { rerun, sid: sidOf(event) } : {}), ...(privateRead(event.args) ? { private_read: true } : {}), ...(privacyOpen ? { privacy_open: true } : {}),
       primary_ms: Math.round(event.primary_ms * 1000) / 1000,
       rust_ms: rustMs === null ? null : Math.round(rustMs * 1000) / 1000,
       primary_rows: rowCount(event.result), rust_rows: rustRows,
@@ -529,7 +530,7 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
   const recallEnv: RecallEnv = { ask, now, timeoutMs, curEpoch, pause: waiter.pause, random: deps.random, exclusive: async (stamp, fn) => { const out = await follow.exclusive(stamp, fn, { ms: timeoutMs, onTimeout: LOCK_WAIT_TIMEOUT }); if (out === LOCK_WAIT_TIMEOUT) wedged.mark(); return out as never; }, callRust: (op, a, as, ms) => callRust(op, a, as, ms) as never,
     write: (score, epoch) => appendRecall(shadowDir, { ts: new Date(now()).toISOString(), epoch_id: epoch, ...score }, { currentEpochOnly: true }) };
   const scoreRecallLater = (event: ReadEvent, args: unknown[], rust: unknown): void => {
-    if (event.op !== 'searchVector' || !curEpoch() || recalling || !recallEligible(args) || !recallGate.take()) return;
+    if (event.op !== 'searchVector' || !epochOf(event) || recalling || !recallEligible(args) || !recallGate.take()) return;
     recalling = scoreWithReruns(recallEnv, event, args, rust).finally(() => { recalling = null; });
   };
 
@@ -541,7 +542,7 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
     if (typeof fn !== 'function') { record(event, { outcome: 'capability_missing', reason: 'not_a_member' }, null, null); return; }
     if (stalled.size >= SHADOW_CHILD_STALL_LIMIT) { record(event, { outcome: 'timeout', reason: 'stalled' }, null, null); return; }
     // The epoch's writer record (or its loss record) is durable before anything is compared: a comparison whose row could be lost with neither record on disk is never made.
-    const done = ledger.begin(curEpoch()); if (!done) return;
+    const epoch = curEpoch(); const done = ledger.begin(epoch); if (!done) return; begun.set(event, epoch);
     try { await compare(event); } finally { done(); } // counted until its row is held: a comparison cut off by a stop or the exit deadline records its epoch as lost
   };
   const compare = async (event: ReadEvent): Promise<void> => {
@@ -570,7 +571,7 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
       if (!lagged && !dirty && !dirtyAtStart && !follow.dirtyNow() && follow.invalidations() === marksAtStart && follow.coverageSound(coverageAtStart)) scoreRecallLater(event, args, encoded); // a lagged or dirty read is no recall sample: the stores differed
       const task: RerunTask = { event, args, c, rustMs, rows: rowCount(encoded), first: { open: first.open, rust: encoded, at: capturedAt } };
       if (c.outcome !== 'inconclusive') record(event, c, rustMs, task.rows);
-      else if (!curEpoch()) record(event, c, rustMs, task.rows, 'skipped:no_epoch');
+      else if (!epochOf(event)) record(event, c, rustMs, task.rows, 'skipped:no_epoch');
       else {
         record(event, c, rustMs, task.rows, 'pending'); // unresolved is on disk first: status reads it as unexplained until its completion row, even if this child dies
         if (!reruns.add(task)) record(event, c, rustMs, task.rows, 'skipped:queue_full');

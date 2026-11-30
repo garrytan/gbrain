@@ -719,6 +719,22 @@ describe('owner identity, timeouts, adapter and follower evidence', () => {
     expect(manifest(dir).inputs.rust_addon_sha256).toBe('a'.repeat(64));
   });
 
+  test('a read begun as a client that makes this child the owner before its answer returns is recorded under no epoch (no writer record covered it)', async () => {
+    const dir = seeded();
+    let release: (() => void) | null = null;
+    const eng = { ownerRole: 'client', async connect() {}, async disconnect() {}, getPage: () => new Promise((resolve) => { release = () => resolve({ slug: 'a' }); }) };
+    const input = new PassThrough();
+    const done = runShadowChild(dir, { input, writeControl: () => {}, ...BASE, openEngine: () => eng as never });
+    input.write(read('getPage', ['a'], { slug: 'a' }));
+    for (let i = 0; i < 200 && !release; i++) await tick();
+    expect(release).not.toBeNull();
+    eng.ownerRole = 'owner'; // the owner went away while the Rust read ran: this child now owns the store
+    release!();
+    input.end();
+    await done;
+    expect(ledgerRows(dir).map((r) => r.epoch_id)).toEqual([undefined]); // before the fix: the new epoch's id, stamped at record time on a comparison no writer record covered
+  });
+
   test('an internal_error that rejects after the read timeout is recorded once, under the epoch', async () => {
     const dir = seeded();
     const input = new PassThrough();
