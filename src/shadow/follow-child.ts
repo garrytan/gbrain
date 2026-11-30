@@ -31,7 +31,7 @@ import { join } from 'node:path';
 import type { RustStore } from '../core/rust-engine/store.ts';
 import { heldConfigBuilder, sameHeldConfig, type HeldConfig } from './config-held.ts';
 import { countFingerprintMismatches, PROBE_CORPUS, probeRecord, type FingerprintPair, type ProbeMeta } from './fingerprints.ts';
-import { CONFIG_DIFFERS, lagBucket, NOT_RUN_PROBE, PGLITE_NO_DB_CONTINUITY, readFollowerFile, writeFollowerFile, type FollowerFile, type FollowerSeal, type SealOutcome, type Watermark } from './follow-status.ts';
+import { CONFIG_DIFFERS, CONFIG_UNREADABLE, lagBucket, NOT_RUN_PROBE, PGLITE_NO_DB_CONTINUITY, readFollowerFile, writeFollowerFile, type FollowerFile, type FollowerSeal, type SealOutcome, type Watermark } from './follow-status.ts';
 import { readSeedRecord } from './seed.ts';
 import { readShadowState } from './state.ts';
 
@@ -485,9 +485,10 @@ export class FollowChild {
       const reason = typeof refused === 'string' && /^[A-Za-z0-9_.:-]{1,64}$/.test(refused) ? refused : 'refused';
       // Settings that differ are a difference no write names, so no apply or invalidation line will repair it: the
       // watermark goes invalid now, with a full obligation, and readiness (which reads this file while no process
-      // serves) shows the follower behind before the next start. Any other refusal names writes the next session's own
-      // full pass already owes, and keeps the watermark it had.
-      if (reason === CONFIG_DIFFERS) this.invalidate(CONFIG_DIFFERS);
+      // serves) shows the follower behind before the next start. Settings the store could not list are treated the
+      // same: equality was not shown. Any other refusal names writes the next session's own full pass already owes,
+      // and keeps the watermark it had.
+      if (reason === CONFIG_DIFFERS || reason === CONFIG_UNREADABLE) this.invalidate(reason);
       notSealed(reason);
       return;
     }

@@ -486,6 +486,16 @@ describe('a close refused because the settings differ', () => {
     expect(sealShown(dir)).toMatchObject({ outcome: 'not_sealed', reason: 'config_differs' });
   });
 
+  // A store that could not list its settings did not show they are equal: the same as settings that differ, never a
+  // failed read that keeps the watermark (readiness would stay green on a store nobody could read).
+  test('settings the store could not list (config_unreadable) also leave the watermark invalid', async () => {
+    const { dir } = await sealed({ refused: 'config_unreadable' });
+    expect(readFollowerFile(dir)!.seal).toBeUndefined();
+    expect(readFollowerFile(dir)!.watermark).toMatchObject({ valid: false, through: null, invalidated_reason: 'config_unreadable' });
+    expect(buildFollowStatus(dir, STATE, new Date(5_000)).follower.coverage_watermark).toMatchObject({ valid: false, invalidated_reason: 'config_unreadable' });
+    expect(sealShown(dir)).toMatchObject({ outcome: 'not_sealed', reason: 'config_unreadable' });
+  });
+
   test('control: a close refused for another reason keeps the watermark it had', async () => {
     const { dir } = await sealed({ refused: 'writes_since_verified' });
     expect(readFollowerFile(dir)!.watermark).toMatchObject({ valid: true });
@@ -1122,7 +1132,8 @@ describe('the settings check compares the settings the store holds', () => {
       child.handle(rpc(n, method, args));
       await child.close();
       const line = lines.find((l) => l.id === n) as { ok: boolean; value?: unknown; error?: { code: string } };
-      if (!line.ok) throw new Error(line.error?.code ?? 'failed');
+      // As the supervisor rejects a failed rpc (supervisor.ts): the child's error code on `code`.
+      if (!line.ok) throw Object.assign(new Error(line.error?.code ?? 'rpc failed'), { code: line.error?.code ?? 'rpc_failed' });
       return line.value;
     };
   }
@@ -1222,8 +1233,15 @@ describe('the settings check compares the settings the store holds', () => {
     });
   });
 
-  test('a store that cannot list its settings refuses (read_failed)', async () => {
-    expect(await check(DB, null)).toEqual({ seal: { refused: 'read_failed' }, since: { ok: false, reason: 'read_failed' } });
+  test('a store that cannot list its settings refuses with its own reason (config_unreadable), not read_failed', async () => {
+    expect(await check(DB, null)).toEqual({ seal: { refused: 'config_unreadable' }, since: { ok: false, reason: 'config_unreadable' } });
+  });
+
+  test('control: a child that fails for another reason is still read_failed', async () => {
+    const failing = (async (method: string) => { if (method === 'configHeld') throw Object.assign(new Error('gone'), { code: 'rpc_timeout' }); return { rows: 0, digest: intervalDigest([]).toString('hex') }; }) as never;
+    const at = { dir: hooked(), reads: fakeReads(), postgres: true, rpc: failing };
+    expect(await sealMarkWith(at as never, mark)).toEqual({ refused: 'read_failed' });
+    expect(await sealQuietSince(at as never, mark)).toEqual({ ok: false, reason: 'read_failed' });
   });
 
   describe('a store transaction between listing the settings and reading them', () => {

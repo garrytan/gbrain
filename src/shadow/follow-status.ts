@@ -82,6 +82,13 @@ export const PGLITE_NO_DB_CONTINUITY = 'pglite_no_db_continuity';
 export const CONFIG_DIFFERS = 'config_differs';
 
 /**
+ * The copy could not say which settings its store holds (follow-child.ts `configHeld`: no listing, or a listing that
+ * moved while it was read): equality with the database's cannot be shown, so it is treated like `CONFIG_DIFFERS`, never
+ * as a failed read: no seal, and a close refused for it leaves the watermark invalid.
+ */
+export const CONFIG_UNREADABLE = 'config_unreadable';
+
+/**
  * The last seal decision: `sealed` / `not_sealed` at a close, `taken` / `refused` at the next owner's start, `confirmed`
  * / `refused` once its serving process checked the primary. `reason` is null for sealed, taken and confirmed.
  */

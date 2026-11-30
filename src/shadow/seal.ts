@@ -77,7 +77,7 @@ import { readWriterEvidence } from './writer-observations.ts';
 
 const SEAL_READ_MS = 2_000;
 
-import { CONFIG_DIFFERS, PGLITE_NO_DB_CONTINUITY } from './follow-status.ts';
+import { CONFIG_DIFFERS, CONFIG_UNREADABLE, PGLITE_NO_DB_CONTINUITY } from './follow-status.ts';
 import { noteLostWrite } from './follow-child.ts';
 
 export { PGLITE_NO_DB_CONTINUITY };
@@ -138,7 +138,7 @@ const SETTLED: SealConfirmOutcome = { doubt: null };
  */
 export const SEAL_BOOKKEEPING_RELATIONS: readonly string[] = ['config', 'persistence_consumers', 'sync_notifier_leases', 'engine_writer_sessions', 'engine_writer_observations'];
 
-export { CONFIG_DIFFERS };
+export { CONFIG_DIFFERS, CONFIG_UNREADABLE };
 const CONFIG_RELATION = 'config';
 const CONFIG_PAGE_ROWS = 1_000;
 
@@ -162,6 +162,9 @@ interface Rel { oid: string; relfilenode: string; ins: string; upd: string; del:
 interface Mark { v: typeof TOKEN_VERSION; app: string; stats_reset: string; postmaster: string; rels: Record<string, Rel | null>; gaps: number; gaps_max: string }
 
 const READ_FAILED = 'read_failed';
+
+/** A failed check's reason: the store's own `config_unreadable` (its settings could not be listed) keeps its name; anything else is `read_failed`. */
+const failedReason = (error: unknown): string => ((error as { code?: unknown } | null)?.code === CONFIG_UNREADABLE ? CONFIG_UNREADABLE : READ_FAILED);
 const bounded = <T>(work: Promise<T>, onTimeout: T): Promise<T> => Promise.race([
   work,
   new Promise<T>((resolve) => { const t = setTimeout(() => resolve(onTimeout), SEAL_READ_MS); (t as { unref?: () => void }).unref?.(); }),
@@ -355,7 +358,7 @@ interface CopyConfig { told: SeedIntervalDigest | null | undefined; held: HeldCo
  * (`relationDigest`), then the digest of the settings the store actually holds (`configHeld`, config-held.ts). Asked
  * before the read transaction opens, because that transaction's snapshot is fixed by its first statement: a setting
  * written while the child answers is then in the rows the comparison reads, and refuses. A child that does not answer
- * throws, which the caller turns into a refusal (`read_failed`).
+ * throws, which the caller turns into a refusal (`read_failed`; a store that cannot list its settings, `config_unreadable`).
  */
 const copyConfigDigest = async (d: Pick<SealDeps, 'rpc'>): Promise<CopyConfig> => ({
   told: await d.rpc<SeedIntervalDigest>('relationDigest', { relation: CONFIG_RELATION, lo: null, hi: null }, SEAL_READ_MS),
@@ -484,7 +487,7 @@ export async function sealMark(d: Pick<SealDeps, 'dir' | 'reads' | 'postgres' | 
     if (await uncoveredWriterRoles(tx)) return { refused: 'uncovered_writer_role' };
     if (!await hooksIntact(tx)) return { refused: 'hook_missing' };
     return { token: basis };
-  }).then(async (v): Promise<SealMarkResult> => ('token' in v && await configDiffersAfter(d, copy) ? { refused: CONFIG_DIFFERS } : v))).catch((): SealMarkResult => ({ refused: READ_FAILED })); // silent-read-ok: a refusal is "no seal", so a failed read fails closed and the next session needs a full pass
+  }).then(async (v): Promise<SealMarkResult> => ('token' in v && await configDiffersAfter(d, copy) ? { refused: CONFIG_DIFFERS } : v))).catch((error: unknown): SealMarkResult => ({ refused: failedReason(error) })); // silent-read-ok: a refusal is "no seal", so a failed read fails closed and the next session needs a full pass
   return bounded(read, { refused: 'read_timeout' });
 }
 
@@ -512,7 +515,7 @@ async function quietRead(d: Pick<SealDeps, 'dir' | 'reads' | 'postgres' | 'prima
     if (await uncoveredWriterRoles(tx)) return { ok: false, reason: 'uncovered_writer_role' };
     if (!await hooksIntact(tx)) return { ok: false, reason: 'hook_missing' };
     return { ok: true, held: copy.held! };
-  }).then(async (v): Promise<QuietVerdict> => (v.ok && await configDiffersAfter(d, copy) ? { ok: false, reason: CONFIG_DIFFERS } : v))).catch((): QuietVerdict => ({ ok: false, reason: READ_FAILED })); // silent-read-ok: a refusal keeps the obligation, so a failed read fails closed
+  }).then(async (v): Promise<QuietVerdict> => (v.ok && await configDiffersAfter(d, copy) ? { ok: false, reason: CONFIG_DIFFERS } : v))).catch((error: unknown): QuietVerdict => ({ ok: false, reason: failedReason(error) })); // silent-read-ok: a refusal keeps the obligation, so a failed read fails closed
   return bounded(read, { ok: false, reason: 'read_timeout' });
 }
 
