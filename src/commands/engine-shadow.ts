@@ -656,7 +656,7 @@ async function reconcileCommand(
   try {
     // `primary` lets the seal prove this command's own pool connections (seal.ts), as a serving process's close does
     // (attach.ts): the startup query leaves one open and recently used, which is not another writer.
-    const sealDeps = { dir: brain.dir, reads, postgres: primaryTakesWriterHooks(readShadowState(brain.dir)?.primary_engine), primary };
+    const sealDeps = { dir: brain.dir, reads, postgres: primaryTakesWriterHooks(readShadowState(brain.dir)?.primary_engine), primary, rpc: <T>(method: string, args?: Record<string, unknown>, timeoutMs?: number): Promise<T> => supervisor.request<T>(method, args, timeoutMs) }; // the seal also compares the copy's config rows (seal.ts `config_differs`)
     // The pass's basis (seal.ts): handed over only once its watermark restore was acknowledged; it is what the seal carries.
     let basis: string | null = null;
     const reconciler = new Reconciler({
