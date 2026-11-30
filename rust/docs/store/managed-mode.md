@@ -29,7 +29,7 @@ on this engine one tagged read call and one tagged write call (`{ kind, ...args 
 ## Locks become stated guarantees
 
 The SQL takes row locks (`FOR UPDATE`, `FOR SHARE`, `SKIP LOCKED`) and sets transaction bounds
-(`lock_timeout`, `statement_timeout`, `synchronous_commit`, `gbrain.topology_change`). The Rust store
+(`lock_timeout`, `statement_timeout`, `synchronous_commit`). The Rust store
 takes none of them and adds no lock of its own (no file lock, no process-wide mutex, no busy error):
 
 - An explicit transaction is Serialized: it holds the store's writer, so no other commit interleaves
@@ -42,6 +42,14 @@ takes none of them and adds no lock of its own (no file lock, no process-wide mu
   claim one effect.
 - The checkout-level native locks of `withTopologyLocks` (`GBRAIN_HOME/locks`) are the same on every
   engine: they guard the checkout's files on this host, not the store.
+- A drain lease fence a transaction passed holds for the rest of it, as the SQL's `FOR KEY SHARE` row lock
+  does: the store records the fence (dropped when the savepoint it was passed in rolls back), and each
+  guarded write in the transaction reads the lock again. A lock that expired, was released or was taken by
+  another holder refuses `lease_lost` and writes nothing (`write_scope.rs`).
+- The managed writer trigger's check runs in the store, on every write: on a managed brain a guarded row's
+  source must be in `gbrain.write_sources`, a git-canonical source needs `gbrain.git_protocol`, and a source
+  topology change needs `gbrain.topology_change`, which `markTopologyChange` sets. A refusal is
+  `managed_writer_guard` and writes nothing.
 
 ## What each family answers
 

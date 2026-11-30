@@ -220,18 +220,28 @@ describe.skipIf(!rustArmRequested())('a Rust brain without managed_persistence k
 
   test('a page with a source_path in a source-root source below its repository root is refused as before, and nothing is written', () =>
     withEnv({ GBRAIN_HOME: home, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined }, async () => {
-      expect(engine.capabilities.has('managed_persistence')).toBe(false);
-      const repo = join(home, 'scoped-repo');
-      mkdirSync(join(repo, 'sub'), { recursive: true });
-      execFileSync('git', ['-C', repo, 'init', '-q', '-b', 'main']);
-      await createRustSource(engine, 'scoped', { slug_root_mode: 'source-root' }, join(repo, 'sub'));
-      const page = { type: 'note' as const, title: 'Below root', compiled_truth: 'x', timeline: '', source_path: 'one.md' };
-      const refused = await refusal(() => engine.putPage('notes/below-root', page, { sourceId: 'scoped' }));
-      expect(refused).toEqual({ code: 'engine_capability_missing', member: 'putPage', capability: 'pages' });
-      expect(await engine.getPage('notes/below-root', { sourceId: 'scoped' })).toBeNull();
-      // A page with no source_path is written as before.
-      await engine.putPage('notes/no-path', { type: 'note', title: 'No path', compiled_truth: 'x', timeline: '' }, { sourceId: 'scoped' });
-      expect((await engine.getPage('notes/no-path', { sourceId: 'scoped' }))?.slug).toBe('notes/no-path');
+      // Its own brain: the tests above activate a writer on this describe's brain, and a managed brain refuses a source
+      // added outside writer administration (managed_writer_guard:topology), as Postgres does.
+      const plain = await openRustBrain();
+      try {
+        (plain.engine.capabilities as Set<string>).delete('managed_persistence');
+        const own = plain.engine as unknown as BrainEngine;
+        expect(own.capabilities.has('managed_persistence')).toBe(false);
+        const repo = join(home, 'scoped-repo');
+        mkdirSync(join(repo, 'sub'), { recursive: true });
+        execFileSync('git', ['-C', repo, 'init', '-q', '-b', 'main']);
+        await createRustSource(own, 'scoped', { slug_root_mode: 'source-root' }, join(repo, 'sub'));
+        const page = { type: 'note' as const, title: 'Below root', compiled_truth: 'x', timeline: '', source_path: 'one.md' };
+        const refused = await refusal(() => own.putPage('notes/below-root', page, { sourceId: 'scoped' }));
+        expect(refused).toEqual({ code: 'engine_capability_missing', member: 'putPage', capability: 'pages' });
+        expect(await own.getPage('notes/below-root', { sourceId: 'scoped' })).toBeNull();
+        // A page with no source_path is written as before.
+        await own.putPage('notes/no-path', { type: 'note', title: 'No path', compiled_truth: 'x', timeline: '' }, { sourceId: 'scoped' });
+        expect((await own.getPage('notes/no-path', { sourceId: 'scoped' }))?.slug).toBe('notes/no-path');
+      } finally {
+        await (plain.engine as unknown as BrainEngine).disconnect();
+        removeBrainDir(plain.dir);
+      }
     }), 120_000);
 });
 
