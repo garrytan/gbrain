@@ -4874,6 +4874,10 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "owner_only": {
         "type": "boolean",
         "description": "Label the hold readable by the owner member only."
+      },
+      "dispatch": {
+        "type": "boolean",
+        "description": "You act right after this answer: the hold counts until log_action settles it, never expiring, so a lost result never leaves the budget."
       }
     },
     "callShape": "{\"verb\":\"spend\",\"amount\":40,\"currency\":\"USD\",\"merchant\":\"acme-example\",\"summary\":\"Reorder printer ink\",\"request_id\":\"<uuid>\"}",

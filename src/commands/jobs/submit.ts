@@ -94,6 +94,8 @@ export async function runJobsSubmit({ args, engine, queue }: JobsCommandContext)
     return;
   }
 
+  if (name === 'purge') data = await (await import('../../core/persistence/purge-deleted.ts')).guardPurgeJob(engine, data);
+
   // A4 + T8: queued paid work needs the user's authorization; it is stored on the row and the worker enforces its cap.
   let spendAuthorization: SpendAuthorization | undefined;
   // An explicit embedding backfill submitted from the CLI is paid work (the worker-side handlers keep running unattended).

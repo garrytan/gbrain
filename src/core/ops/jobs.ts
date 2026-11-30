@@ -198,6 +198,7 @@ const submit_job: Operation = {
       translateAdmissionError(e);
     }
     if (ctx.dryRun) return { dry_run: true, action: 'submit_job', name };
+    if (name === 'purge' && ctx.remote === false) jobData = await (await import('../persistence/purge-deleted.ts')).guardPurgeJob(ctx.engine, jobData);
 
     // Submit-side MCP guard: reject protected job names from untrusted callers
     // BEFORE we touch the DB. This is the first of the two security layers

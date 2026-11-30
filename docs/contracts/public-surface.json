@@ -1690,6 +1690,7 @@
     "policy_check.verb",
     "policy_reserve.amount",
     "policy_reserve.currency",
+    "policy_reserve.dispatch",
     "policy_reserve.harness",
     "policy_reserve.merchant",
     "policy_reserve.owner_only",

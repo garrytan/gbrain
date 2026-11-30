@@ -384,7 +384,8 @@ export async function logAction(ctx: OperationContext, input: LogActionInput, no
     throw opError('money_unevidenced', 'An amount was logged with no evidence gbrain could read and without estimated: true, so nothing was logged.',
       'Add evidence (the slug of a page that shows the amount, such as the saved receipt) or pass estimated: true.', { detail: checks.map(c => c.ref).join(', ') || 'no evidence' });
   }
-  const at = prior?.hold && status === 'done' ? now.toISOString() : prior ? prior.action.at : input.at ?? now.toISOString();
+  // A settled dispatched hold keeps the time it was let through, so the spend stays in the window it happened in.
+  const at = prior?.hold && status === 'done' ? prior.hold.dispatched_at ?? now.toISOString() : prior ? prior.action.at : input.at ?? now.toISOString();
   const summary = (input.summary ?? prior?.action.summary ?? '').trim();
   if (!summary) throw invalid('summary', 'summary is required');
   if (summary.length > MAX_SUMMARY) throw invalid('summary', `summary is at most ${MAX_SUMMARY} characters`);
@@ -425,9 +426,10 @@ export async function logAction(ctx: OperationContext, input: LogActionInput, no
   return { action_id: slug, status, claim_basis: claim, evidence: checks, replayed: false, ...(prior?.hold && !keepHold ? { settled_hold: true } : {}) };
 }
 
-export interface ReserveInput { verb: AgentVerb; amount: PolicyLimit; merchant?: string; to?: RecipientClass; summary: string; counterparty?: string; harness?: string; purpose?: SpendPurpose; request_id?: string; owner_only?: boolean }
+/** dispatch: the action runs right after this answer (a harness hook letting a call through), so the hold counts until settled (R2-G). */
+export interface ReserveInput { verb: AgentVerb; amount: PolicyLimit; merchant?: string; to?: RecipientClass; summary: string; counterparty?: string; harness?: string; purpose?: SpendPurpose; request_id?: string; owner_only?: boolean; dispatch?: boolean }
 
-export interface ReserveResult extends PolicyCheckAnswer { reservation: { action_id: string; amount: string; expires_at: string } | null; replayed?: boolean }
+export interface ReserveResult extends PolicyCheckAnswer { reservation: { action_id: string; amount: string; expires_at: string; dispatched_at?: string } | null; replayed?: boolean }
 
 const reserveChains = new WeakMap<object, Promise<unknown>>();
 
@@ -473,7 +475,7 @@ export async function policyReserve(ctx: OperationContext, input: ReserveInput, 
       const original = { ...answer, decision, rule_id: stored.record.approval.rule ?? null, policy_revision: stored.record.approval.policy_revision ?? null,
         requires_approval: answer.requires_approval || decision === 'ask', reason: `the answer this request_id got when it first held the amount (${stored.record.action.at})` } as PolicyCheckAnswer;
       const hold = stored.record.hold;
-      return { ...original, reservation: hold ? { action_id: replay!, amount: `${hold.amount} ${hold.currency}`, expires_at: hold.expires_at } : null, replayed: true };
+      return { ...original, reservation: hold ? { action_id: replay!, amount: `${hold.amount} ${hold.currency}`, expires_at: hold.expires_at, ...(hold.dispatched_at ? { dispatched_at: hold.dispatched_at } : {}) } : null, replayed: true };
     }
     await settleLedgerWrites(ctx.engine, Date.now() + RESERVE_WAIT_MS);
     now = clock ?? new Date();
@@ -484,7 +486,7 @@ export async function policyReserve(ctx: OperationContext, input: ReserveInput, 
     const summary = input.summary.trim();
     if (!summary || summary.length > MAX_SUMMARY) throw invalid('summary', `summary is required, at most ${MAX_SUMMARY} characters`);
     const at = now.toISOString();
-    const hold = { amount: input.amount.amount, currency: input.amount.currency, expires_at: new Date(now.getTime() + HOLD_TTL_MS).toISOString() };
+    const hold = { amount: input.amount.amount, currency: input.amount.currency, expires_at: new Date(now.getTime() + HOLD_TTL_MS).toISOString(), ...(input.dispatch ? { dispatched_at: at } : {}) };
     const readers = await entryReaders(ctx.engine, actor, input.owner_only);
     const fm: Record<string, unknown> = {
       type: AGENT_ACTION_TYPE, title: `${input.verb}: ${summary}`.slice(0, 120), visibility: 'private', ...(readers?.length ? { readable_by: readers } : {}),
@@ -498,7 +500,7 @@ export async function policyReserve(ctx: OperationContext, input: ReserveInput, 
     if (!checked.ok) throw invalid(checked.field, checked.message);
     const slug = actionSlug(now, actor, requestId);
     await writeAction(ctx, slug, fm, summary, requestId, writeRequestId(actor, requestId));
-    return { ...answer, reservation: { action_id: slug, amount: `${hold.amount} ${hold.currency}`, expires_at: hold.expires_at } };
+    return { ...answer, reservation: { action_id: slug, amount: `${hold.amount} ${hold.currency}`, expires_at: hold.expires_at, ...(hold.dispatched_at ? { dispatched_at: hold.dispatched_at } : {}) } };
   });
 }
 

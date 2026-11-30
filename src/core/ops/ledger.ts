@@ -107,6 +107,7 @@ const policy_reserve: Operation = {
     harness: { type: 'string', description: 'The agent or harness that will act.' },
     request_id: { type: 'string', description: 'A UUID; reuse it only to replay the same call.' },
     owner_only: { type: 'boolean', description: 'Label the hold readable by the owner member only.' },
+    dispatch: { type: 'boolean', description: 'You act right after this answer: the hold counts until log_action settles it, never expiring, so a lost result never leaves the budget.' },
   },
   callShape: '{"verb":"spend","amount":40,"currency":"USD","merchant":"acme-example","summary":"Reorder printer ink","request_id":"<uuid>"}',
   scope: 'write',
@@ -123,7 +124,7 @@ const policy_reserve: Operation = {
     const summary = str(p.summary);
     if (!summary) throw invalidParam(ctx, 'policy_reserve', 'summary', 'summary is required.', { example: 'Reorder printer ink' });
     if (ctx.dryRun) return { dry_run: true, action: 'policy_reserve', verb };
-    return policyReserve(ctx, { verb, amount, summary, merchant: str(p.merchant)?.slice(0, 200), to: p.to as never, purpose: p.purpose as never, harness: str(p.harness), request_id: str(p.request_id), ...(p.owner_only === true ? { owner_only: true } : {}) });
+    return policyReserve(ctx, { verb, amount, summary, merchant: str(p.merchant)?.slice(0, 200), to: p.to as never, purpose: p.purpose as never, harness: str(p.harness), request_id: str(p.request_id), ...(p.owner_only === true ? { owner_only: true } : {}), ...(p.dispatch === true ? { dispatch: true } : {}) });
   },
 };
 
