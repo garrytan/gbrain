@@ -48,8 +48,8 @@ export interface BorrowedTypes {
 /**
  * Merge keyed records child-wins: walk layers highest-precedence-first and
  * keep the FIRST occurrence of each key. Used for the order-insensitive
- * fields (link_types, frontmatter_links, enrichable_types, filing_rules) —
- * these are keyed lookups, so array order carries no behavior.
+ * fields (frontmatter_links, enrichable_types, filing_rules) — these are
+ * keyed lookups, so array order carries no behavior.
  */
 export function mergeByKey<T>(
   layersHighToLow: ReadonlyArray<ReadonlyArray<T>>,
@@ -64,6 +64,26 @@ export function mergeByKey<T>(
       seen.add(k);
       out.push(item);
     }
+  }
+  return out;
+}
+
+/**
+ * Child-wins per layer: the highest layer that declares a key keeps every
+ * record it declares under that key, and lower layers' records for it are
+ * dropped. Used for link_types, where one verb carries one inference rule per
+ * page_type/target_type pair and inferLinkTypeFromPack scans them all (#10773).
+ */
+export function mergeByKeyPerLayer<T>(
+  layersHighToLow: ReadonlyArray<ReadonlyArray<T>>,
+  keyFn: (item: T) => string,
+): T[] {
+  const claimed = new Set<string>();
+  const out: T[] = [];
+  for (const layer of layersHighToLow) {
+    const kept = layer.filter(item => !claimed.has(keyFn(item)));
+    for (const item of kept) claimed.add(keyFn(item));
+    out.push(...kept);
   }
   return out;
 }
@@ -173,7 +193,7 @@ export function mergeInheritedManifest(
     // borrow_from) exactly as the child declared them.
     ...child,
     page_types: mergePageTypes(ancestorsBaseFirst, borrowed.page_types, child),
-    link_types: mergeByKey([child.link_types, borrowed.link_types, ...ancLink], lt => lt.name),
+    link_types: mergeByKeyPerLayer([child.link_types, borrowed.link_types, ...ancLink], lt => lt.name),
     frontmatter_links: mergeByKey(
       [child.frontmatter_links, ...ancFront],
       // NUL delimiter, not a space: page_type/link_type are unconstrained

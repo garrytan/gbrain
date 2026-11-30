@@ -40,7 +40,7 @@ export const voyage: Recipe = {
         'voyage-code-4',
         'voyage-3.5', 'voyage-3-large', 'voyage-3', 'voyage-3-lite',
         'voyage-code-3', 'voyage-finance-2', 'voyage-law-2',
-        'voyage-multimodal-3',
+        'voyage-multimodal-3', 'voyage-multimodal-3.5',
       ],
       // v0.46.3: canonical pick for every "choose a model for the user" surface.
       // models[0] is voyage-4-large (quality order); the new-install default is
@@ -61,14 +61,15 @@ export const voyage: Recipe = {
       chars_per_token: 1,
       safety_factor: 0.5,
       supports_multimodal: true,
-      // v0.28.11: only voyage-multimodal-3 is valid at /multimodalembeddings.
+      // v0.28.11: only the voyage-multimodal models are valid at /multimodalembeddings
+      // (3.5 shares 3's wire and 1024-dim default; some Voyage endpoints serve only 3.5).
       // The 11 text-only Voyage models above share supports_multimodal: true
       // at the recipe level (Codex F1 from PR #719 review). Without this
       // explicit list, embedMultimodal() would let `voyage:voyage-3-large`
       // through local validation and Voyage would reject it with HTTP 400 —
       // which gateway.ts:626 misclassifies as transient (TODO: reclassify
       // 4xx).
-      multimodal_models: ['voyage-multimodal-3'],
+      multimodal_models: ['voyage-multimodal-3', 'voyage-multimodal-3.5'],
     },
     reranker: {
       // rerank-3 / rerank-3-lite are Voyage's current generation (generally

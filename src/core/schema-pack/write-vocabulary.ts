@@ -76,6 +76,6 @@ export function undeclaredLinkTypeMessage(linkType: string, pack: ResolvedPack, 
 }
 
 export function undeclaredLinkTypeSuggestion(pack: ResolvedPack): string {
-  const names = pack.manifest.link_types.map((t) => t.name).sort();
+  const names = [...new Set(pack.manifest.link_types.map((t) => t.name))].sort();
   return `Use a declared link type (${previewNames(names)}), or add this link type to the active schema pack before writing.`;
 }

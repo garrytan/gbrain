@@ -134,6 +134,10 @@ gbrain skillpack scaffold --harness openclaw --workspace .
 
 From this point, the agent has working memory and the core skills.
 
+If you also install Retrieval Reflex and your agent workspace is a
+subdirectory of a Git checkout, follow the
+[nested workspace steps](../mcp/OPENCLAW.md#install-retrieval-reflex-when-the-workspace-is-inside-a-git-checkout).
+
 ---
 
 ## Step 7: Set up Supabase (embeddings and search)
