@@ -34,7 +34,9 @@ export const QUOTE_CHARS = 240;
 
 const FRONTMATTER = /^---\n[\s\S]*?\n---\n/;
 const MANAGED_BLOCK = /<!---?\s*gbrain:([\w-]+):begin\s*-->[\s\S]*?<!---?\s*gbrain:\1:end\s*-->/g;
+const MANAGED_OPEN = /<!---?\s*gbrain:[\w-]+:begin/;
 const COMMENT = /<!--[\s\S]*?-->/g;
+const MAX_CLAIM_CHARS = 8000;
 const HEADING = /^\s{0,3}#{1,6}(\s|$)/;
 const FENCE = /^\s{0,3}(```|~~~)/;
 const blankOut = (s: string) => s.replace(/[^\n]/g, ' ');
@@ -49,8 +51,9 @@ export const paragraphAnchor = (slug: string, id: string): string => `${slug}#${
 
 /** The paragraphs of a page body, in order; a paragraph repeated verbatim keeps its first position. */
 export function pageParagraphs(body: string): Paragraph[] {
-  const text = (body ?? '').replace(/\r\n?/g, '\n');
-  const lines = text.replace(FRONTMATTER, blankOut).replace(MANAGED_BLOCK, blankOut).replace(COMMENT, blankOut).split('\n');
+  const paired = (body ?? '').replace(/\r\n?/g, '\n').replace(FRONTMATTER, blankOut).replace(MANAGED_BLOCK, blankOut);
+  const open = paired.search(MANAGED_OPEN);
+  const lines = (open < 0 ? paired : paired.slice(0, open)).replace(COMMENT, blankOut).split('\n');
   const out: Paragraph[] = [];
   const seen = new Set<string>();
   let start = -1;
@@ -90,9 +93,9 @@ const MAX_VALUE_TOKENS = 5;
 
 function stripMarkdown(text: string): string {
   return text
-    .replace(/\[\[([^\]|]+)\|([^\]]+)\]\]/g, '$2')
-    .replace(/\[\[([^\]]+)\]\]/g, '$1')
-    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/\[\[([^\]|]{1,200})\|([^\]]{1,200})\]\]/g, '$2')
+    .replace(/\[\[([^\]]{1,200})\]\]/g, '$1')
+    .replace(/!?\[([^\]]{0,200})\]\([^)]{0,400}\)/g, '$1')
     .replace(/[*_`~>|]+/g, ' ');
 }
 
@@ -130,7 +133,7 @@ export function textClaims(text: string, names: readonly string[]): TextClaim[] 
   if (nameSeqs.length === 0) return [];
   const out: TextClaim[] = [];
   const seen = new Set<string>();
-  for (const raw of stripMarkdown(text).split(SENTENCE_END)) {
+  for (const raw of stripMarkdown(text.slice(0, MAX_CLAIM_CHARS)).split(SENTENCE_END)) {
     const sentence = raw.trim();
     if (!sentence) continue;
     const toks = tokens(sentence, nameSeqs);

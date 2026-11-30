@@ -11,7 +11,8 @@
 import { describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { pinQuestion, questionStatus, refreshQuestion } from '../../src/core/questions/service.ts';
-import type { QuestionReceipt } from '../../src/core/questions/receipt.ts';
+import { buildReceipt, type QuestionReceipt } from '../../src/core/questions/receipt.ts';
+import { listPins } from '../../src/core/questions/store.ts';
 import { operationsByName } from '../../src/core/operations.ts';
 import { withEnv } from './with-env.ts';
 import { MODEL, localCtx, newSource, page, putPage, stubChat } from './pinned-questions-fixture.ts';
@@ -151,6 +152,19 @@ export function registerContradictionSuite(label: string, getEngine: () => Brain
       const lisbon = said(await status(engine, sourceId, first.id), 'builds widgets in Lisbon');
       expect(lisbon).toMatchObject({ stale: true, reasons: ['contradicted'] });
       expect(lisbon.conflicts![0]).toMatchObject({ kind: 'fact', fact_id: id, value: 'Porto', anchor: null });
+    });
+
+    run('a remote reader that reads world facts only is never shown a private fact as a conflict', async (engine) => {
+      const sourceId = await seed(engine);
+      await pin(engine, sourceId);
+      const [id] = [await insertFact(engine, sourceId, 'Acme example builds widgets in Porto.')];
+      await engine.executeRaw(`UPDATE facts SET visibility = 'private' WHERE id = $1`, [id]);
+      const [row] = await listPins(engine, { sourceIds: [sourceId] });
+      const remote = await buildReceipt(engine, row!, { readableSources: [sourceId], includeAnswer: true, remote: true });
+      expect(remote.sentences).toMatchObject({ contradicted: 0 });
+      expect(JSON.stringify(remote)).not.toContain('Porto');
+      const local = await buildReceipt(engine, row!, { readableSources: null, includeAnswer: true, remote: false });
+      expect(local.sentences).toMatchObject({ contradicted: 1 });
     });
 
     run('a newer fact with the same typed slot and another value contradicts a cited slot fact', async (engine) => {

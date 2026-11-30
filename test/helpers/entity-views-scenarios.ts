@@ -73,13 +73,17 @@ export function registerEntityViewSuite(label: string, getEngine: () => BrainEng
 
     run('a slug-fenced caller sees no entity or citation outside its prefixes', async (engine) => {
       const sourceId = await seed(engine);
+      await engine.executeRaw(`INSERT INTO facts (source_id, entity_slug, fact, kind, source, visibility, confidence, valid_from, source_markdown_slug)
+        VALUES ($1, $2, 'Acme example builds widgets in Faro.', 'fact', 'test', 'world', 1, now(), 'notes/acme-example-board')`, [sourceId, ENTITY]);
       const fenced = (prefixes: string[]) => ({ ...localCtx(engine, sourceId), auth: { boundSlugPrefixes: prefixes } }) as never;
       const view = await operationsByName.find_conflicts!.handler(fenced(['companies/']), { slug: ENTITY }) as Record<string, any>;
       expect(view.found).toBe(true);
       expect(JSON.stringify(view)).not.toContain('notes/');
       expect(view.conflicts).toEqual([]);
+      expect(JSON.stringify(view)).not.toContain('Faro');
       const timeline = await operationsByName.entity_timeline!.handler(fenced(['companies/']), { slug: ENTITY }) as Record<string, any>;
       expect(JSON.stringify(timeline)).not.toContain('notes/');
+      expect(JSON.stringify(timeline)).not.toContain('Faro');
       expect(await operationsByName.find_conflicts!.handler(fenced(['notes/']), { slug: ENTITY })).toMatchObject({ found: false });
     });
 

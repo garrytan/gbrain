@@ -83,7 +83,7 @@ function templateTexts(item: CitedItem, bodies: Map<number, string>): string[] {
  * is the owner's remote read, so candidates pass the same page and fact read gates its evidence does.
  */
 export async function findContradictions(engine: BrainEngine, pin: Pick<PinRow, 'source_id' | 'scope_slug_prefix' | 'scope_entity' | 'watermark_at' | 'watermark_fact_id'>,
-  sentences: SentenceToCheck[], opts: { gated: boolean }): Promise<Map<string, ConflictCitation[]>> {
+  sentences: SentenceToCheck[], opts: { gated: boolean; worldFactsOnly: boolean }): Promise<Map<string, ConflictCitation[]>> {
   const out = new Map<string, ConflictCitation[]>();
   if (sentences.length === 0 || (pin.watermark_at === null && pin.watermark_fact_id === null)) return out;
   const entitySlugs = new Set<string>();
@@ -120,7 +120,7 @@ export async function findContradictions(engine: BrainEngine, pin: Pick<PinRow, 
        COALESCE(f.valid_from, f.created_at) AS event_ts FROM facts f
      WHERE f.source_id = $1 AND f.entity_slug = ANY($2::text[]) AND f.id > $3 AND f.expired_at IS NULL AND f.superseded_by IS NULL
        AND (f.valid_until IS NULL OR f.valid_until > now()) AND ${quarantinedProvenanceFilterFragment('f')} AND ${projectionEligibleSql('facts', 'f', undefined)}
-       ${opts.gated ? `AND ${privateFactFilterForReader('f')}` : ''}
+       ${opts.gated ? `AND ${privateFactFilterForReader('f')}` : ''} ${opts.worldFactsOnly ? `AND f.visibility = 'world'` : ''}
      ORDER BY f.id DESC LIMIT ${MAX_CANDIDATE_FACTS}`,
     [pin.source_id, [...entitySlugs], pin.watermark_fact_id]);
   if (pages.length === 0 && facts.length === 0) return out;

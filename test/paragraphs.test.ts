@@ -32,6 +32,11 @@ describe('pageParagraphs', () => {
     const body = '---\ntitle: x\n---\nKept one.\n\n<!-- a note -->\n\n<!--- gbrain:facts:begin -->\n| fact |\n\n| row |\n<!--- gbrain:facts:end -->\n\n```\na\n\nb\n```\n';
     expect(pageParagraphs(body).map(p => p.text)).toEqual(['Kept one.', '``` a b ```']);
   });
+
+  test('an unclosed managed block hides everything after its opening marker', () => {
+    const body = 'Kept one.\n\n<!--- gbrain:facts:begin -->\n| Acme example private row |\n\nAcme example builds widgets in Braga.\n';
+    expect(pageParagraphs(body).map(p => p.text)).toEqual(['Kept one.']);
+  });
 });
 
 describe('textClaims', () => {
@@ -59,6 +64,12 @@ describe('textClaims', () => {
     expect(entityNames('people/alice-example', 'Alice Example', ['Al Ex'])).toEqual(['Alice Example', 'alice-example', 'alice example', 'Al Ex']);
     expect(mentionsValue('It builds widgets in Porto now.', 'Porto')).toBe(true);
     expect(mentionsValue('It builds widgets in Portogruaro.', 'Porto')).toBe(false);
+  });
+
+  test('a paragraph of unclosed brackets parses in linear time', () => {
+    const started = performance.now();
+    textClaims(`Acme example builds widgets in Lisbon. ${'['.repeat(200_000)}`, ['Acme example']);
+    expect(performance.now() - started).toBeLessThan(2000);
   });
 
   test('a value ends at a comma or bracket, and digit groups join', () => {

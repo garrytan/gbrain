@@ -13,6 +13,7 @@ import { chatKeyFix } from '../interop-notices.ts';
 import { evaluateAnswer, newEvidenceSinceWatermark, type EvaluatedSentence } from './freshness.ts';
 import { ANSWER_TOO_LONG_ERROR, MAX_OUTPUT_TOKENS_KEY, answerTooLongCap, chatKeyAvailable, resolveMaxOutputTokens, resolveQuestionModel, type BlockedReason, type RefreshOutcome } from './refresh.ts';
 import { pinId, pinScope, type PinRow } from './store.ts';
+import { worldOnlyFacts } from '../search/private-visibility.ts';
 import type { QuestionScope } from './identity.ts';
 
 export type Freshness = 'fresh' | 'stale' | 'awaiting_refresh' | 'refreshing' | 'archived';
@@ -128,7 +129,7 @@ export function fixFor(pin: PinRow, blocked: BlockedReason | null, freshness: Fr
 export async function buildReceipt(engine: BrainEngine, pin: PinRow, view: {
   readableSources: string[] | null; includeAnswer: boolean; remote: boolean; refresh?: RefreshOutcome; ownerRead?: { takesHolders: string[] | undefined };
 }): Promise<QuestionReceipt> {
-  const evaluation = await evaluateAnswer(engine, pin, { readableSources: view.readableSources, ...(view.ownerRead ? { ownerRead: view.ownerRead } : {}) });
+  const evaluation = await evaluateAnswer(engine, pin, { readableSources: view.readableSources, worldFactsOnly: worldOnlyFacts(view.remote), ...(view.ownerRead ? { ownerRead: view.ownerRead } : {}) });
   const [page] = await engine.executeRaw<{ id: number }>('SELECT id FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NULL', [pin.source_id, pin.slug]);
   const leaseLive = pin.lease_token !== null && pin.lease_expires_at !== null && pin.lease_expires_at.getTime() > Date.now();
   const freshness: Freshness = pin.state === 'archived' ? 'archived'
