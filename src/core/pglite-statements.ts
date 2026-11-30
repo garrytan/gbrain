@@ -33,8 +33,6 @@ const defaultParsers = types.parsers as unknown as Record<number, Parser>;
  */
 const SHAPE_CHANGING = /^\s*(?:ALTER|CREATE|DROP|DO|DISCARD|DEALLOCATE|ANALYZE|VACUUM)\b/i;
 const TRANSACTION_CONTROL = /^\s*(?:BEGIN|COMMIT|END|ROLLBACK|SAVEPOINT|RELEASE)\b/i;
-/** Statements that end a transaction: a stale-plan failure here has already ended it, so it is never retried. */
-const TRANSACTION_END = /^\s*(?:COMMIT|END|ROLLBACK|PREPARE\s+TRANSACTION)\b/i;
 /** Plan-cache errors that a fresh Parse resolves: changed result type, missing statement. */
 const STALE_STATEMENT = new Set(['0A000', '26000']);
 
@@ -167,11 +165,30 @@ function keywordAt(sql: string, from: number): [string, number] {
 }
 
 const TRANSACTION_CONTROL_KEYWORDS = new Set(['BEGIN', 'START', 'COMMIT', 'END', 'ROLLBACK', 'ABORT', 'SAVEPOINT', 'RELEASE']);
+const TRANSACTION_END_KEYWORDS = new Set(['COMMIT', 'END', 'ROLLBACK', 'ABORT']);
 
-/** Transaction control, after any leading trivia (START only ever starts START TRANSACTION; PREPARE only with TRANSACTION). */
+/**
+ * PREPARE TRANSACTION, given the index after a leading PREPARE. TRANSACTION is an unreserved keyword, so
+ * `PREPARE transaction AS ...` and `PREPARE transaction (int) AS ...` prepare a statement named transaction;
+ * anything else after TRANSACTION (a string literal, nothing, something unrecognised) is read as PREPARE TRANSACTION.
+ */
+function isPrepareTransaction(sql: string, afterPrepare: number): boolean {
+  const [second, afterSecond] = keywordAt(sql, afterPrepare);
+  if (second !== 'TRANSACTION') return false;
+  const [third, afterThird] = keywordAt(sql, afterSecond);
+  return third !== 'AS' && !(third === '' && sql[afterThird] === '(');
+}
+
+/** Transaction control, after any leading trivia (START only ever starts START TRANSACTION). */
 function isTransactionControl(sql: string): boolean {
   const [first, next] = keywordAt(sql, 0);
-  return TRANSACTION_CONTROL_KEYWORDS.has(first) || (first === 'PREPARE' && keywordAt(sql, next)[0] === 'TRANSACTION');
+  return TRANSACTION_CONTROL_KEYWORDS.has(first) || (first === 'PREPARE' && isPrepareTransaction(sql, next));
+}
+
+/** A statement that ends a transaction, after any leading trivia: a stale-plan failure here has already ended it, so it is never retried. */
+function endsTransaction(sql: string): boolean {
+  const [first, next] = keywordAt(sql, 0);
+  return TRANSACTION_END_KEYWORDS.has(first) || (first === 'PREPARE' && isPrepareTransaction(sql, next));
 }
 
 type Execute = <R>(sql: string, params?: unknown[]) => Promise<R[]>;
@@ -440,7 +457,7 @@ export class PgliteStatementCache {
       // Inside the caller's own transaction the error has already aborted it: report it, as a transaction handle does.
       // In autocommit nothing ran, so a fresh Parse retries it, as the root handle does. A failed COMMIT has already
       // rolled its transaction back, so it is reported, never sent again on the idle connection.
-      if (TRANSACTION_END.test(sql) || (this.db as ExclusiveDatabase).isInTransaction()) throw error;
+      if (endsTransaction(sql) || (this.db as ExclusiveDatabase).isInTransaction()) throw error;
       return this.execute(sql, params);
     }
   }

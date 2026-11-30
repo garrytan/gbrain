@@ -351,16 +351,23 @@ describe('PGLite withReservedConnection holds the single connection for the whol
           prepared.push(await conn.executeRaw(`EXECUTE ${name}`));
           await conn.executeRaw(`DEALLOCATE ${name}`);
         }
+        // TRANSACTION is an unreserved keyword, so it is also a valid name when AS or a parameter list follows it.
+        await conn.executeRaw('PREPARE transaction AS SELECT 1 AS n');
+        prepared.push(await conn.executeRaw('EXECUTE transaction'));
+        await conn.executeRaw('DEALLOCATE transaction');
+        await conn.executeRaw('PREPARE /* x */ transaction /* y */ (int) AS SELECT $1::int AS n');
+        prepared.push(await conn.executeRaw('EXECUTE transaction (1)'));
+        await conn.executeRaw('DEALLOCATE transaction');
         for (const sql of ['ROLLBACK', '  -- note\n/* c */ commit', '/* outer /* inner */ tail */ COMMIT', '; COMMIT', '-- note\rCOMMIT', 'END', 'ABORT', 'BEGIN',
-          'START /* x */ TRANSACTION', "PREPARE /* x */ TRANSACTION 'lane_p1'", 'SAVEPOINT s1', 'RELEASE SAVEPOINT s1', 'ROLLBACK TO SAVEPOINT s1']) {
+          'START /* x */ TRANSACTION', "PREPARE /* x */ TRANSACTION 'lane_p1'", 'PREPARE TRANSACTION $$lane_p2$$', 'SAVEPOINT s1', 'RELEASE SAVEPOINT s1', 'ROLLBACK TO SAVEPOINT s1']) {
           refused.push(await bounded(conn.executeRaw(sql)));
         }
       });
     } finally {
       await engine.executeRaw('COMMIT');
     }
-    expect(refused).toEqual(Array(13).fill('pglite_reservation_caller_transaction'));
-    expect(prepared).toEqual(Array(4).fill([{ n: 1 }]));
+    expect(refused).toEqual(Array(14).fill('pglite_reservation_caller_transaction'));
+    expect(prepared).toEqual(Array(6).fill([{ n: 1 }]));
     expect(await engine.executeRaw('SELECT id FROM lane_caller_tx ORDER BY id')).toEqual([{ id: 1 }, { id: 2 }]);
   });
 
@@ -446,19 +453,23 @@ describe('PGLite withReservedConnection holds the single connection for the whol
     expect(await read()).toEqual([{ a: 1, b: null, c: null }]);
   });
 
-  test('a batch COMMIT that fails is reported, not sent again, so a rolled-back batch never reads as saved', async () => {
+  test('a batch COMMIT that fails is reported, not sent again, so a rolled-back batch never reads as saved (also behind a comment)', async () => {
     await engine.executeRaw('CREATE TABLE lane_commit (id int)');
-    await engine.executeRaw(`CREATE FUNCTION lane_commit_fail() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.id = 99 THEN RAISE EXCEPTION 'cached plan must not change result type' USING ERRCODE = '0A000'; END IF; RETURN NEW; END $$`);
+    await engine.executeRaw(`CREATE FUNCTION lane_commit_fail() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.id % 100 = 99 THEN RAISE EXCEPTION 'cached plan must not change result type' USING ERRCODE = '0A000'; END IF; RETURN NEW; END $$`);
     await engine.executeRaw('CREATE CONSTRAINT TRIGGER lane_commit_fail AFTER INSERT ON lane_commit DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION lane_commit_fail()');
-    const batch = (id: number) => engine.withReservedConnection(async conn => {
-      await conn.executeRaw('BEGIN');
-      await conn.executeRaw('INSERT INTO lane_commit VALUES ($1)', [id]);
-      await conn.executeRaw('COMMIT');
-    });
-    // COMMIT is cached after it is seen twice; the third batch's COMMIT fails at commit time and rolls the batch back.
-    await batch(1); await batch(2);
-    expect(await bounded(batch(99))).toBe('0A000');
-    expect(await engine.executeRaw('SELECT id FROM lane_commit ORDER BY id')).toEqual([{ id: 1 }, { id: 2 }]);
+    const outcomes: string[] = [];
+    for (const [i, commit] of ['COMMIT', '/*note*/ COMMIT', '-- note\nEND'].entries()) {
+      const batch = (id: number) => engine.withReservedConnection(async conn => {
+        await conn.executeRaw('BEGIN');
+        await conn.executeRaw('INSERT INTO lane_commit VALUES ($1)', [id]);
+        await conn.executeRaw(commit);
+      });
+      // The commit text is cached after it is seen twice; the third batch's commit fails at commit time and rolls the batch back.
+      await batch(i * 100 + 1); await batch(i * 100 + 2);
+      outcomes.push(await bounded(batch(i * 100 + 99)));
+    }
+    expect(outcomes).toEqual(['0A000', '0A000', '0A000']);
+    expect((await engine.executeRaw<{ id: number }>('SELECT id FROM lane_commit ORDER BY id')).map(r => r.id)).toEqual([1, 2, 101, 102, 201, 202]);
   });
 
   test('control: a stale cached SELECT on conn with no transaction open is still prepared again', async () => {
@@ -561,8 +572,14 @@ describe('PGLite withReservedConnection holds the single connection for the whol
       await cache.reserve(async () => { timers.push(setInterval(() => {}, 60_000)); });
     };
     for (let i = 0; i < 10; i++) await reserveOnce();
-    Bun.gc(true);
-    const reachable = caches.filter(ref => ref.deref() !== undefined).length;
+    // Bun's collector scans the stack conservatively, so the newest caches can still look live on one pass:
+    // collect in up to five rounds. A cache the timers really keep reachable stays live in every round.
+    const live = () => caches.filter(ref => ref.deref() !== undefined).length;
+    for (let round = 0; round < 5 && (round === 0 || live() > 1); round++) {
+      await new Promise(resolve => setTimeout(resolve, 0));
+      Bun.gc(true);
+    }
+    const reachable = live();
     for (const timer of timers) clearInterval(timer);
     expect(reachable).toBeLessThanOrEqual(1);
   });
