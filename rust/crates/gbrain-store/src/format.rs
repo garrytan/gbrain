@@ -61,11 +61,19 @@ use std::path::Path;
 ///   upgrade deletes every one in its one write transaction (`legacy_postings.rs`); a format-13
 ///   brain keeps its pending keyword records, which live under `R`, not `T`. The addon's
 ///   `searchKeyword` answers as `searchKeywordArm` (`search.rs`). A build that stops at format 13
-///   refuses a format-14 brain. The trunk may renumber this at merge by landing order: change this
-///   constant only; every test and the upgrade read it.
-pub const FORMAT_VERSION: u32 = 14;
+///   refuses a format-14 brain.
+/// - 19 (formats 15 to 18 are held by other lanes and are not opened by this build): on a store
+///   with one writer, each write that stages keyword postings moves a slice of the pending records
+///   into the postings (`keyword/prefold.rs`), so a pending document's posting keys may hold terms
+///   its forward record does not list. Every keyword read still takes the pending record. The
+///   upgrade writes no record: a format-14 brain has no pre-folded key. A build that stops at
+///   format 14 would leave a dropped term's pre-folded key behind on its next edit, so it refuses
+///   a format-19 brain. The number is the census maximum plus one when this change was pushed; the
+///   trunk may renumber it at merge by landing order: change this constant only; every test and
+///   the upgrade read it.
+pub const FORMAT_VERSION: u32 = 19;
 /// Every format version this build can open. Addon exports list these as `formatVersions`.
-pub const FORMAT_VERSIONS: &[u32] = &[1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 13, FORMAT_VERSION];
+pub const FORMAT_VERSIONS: &[u32] = &[1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 13, 14, FORMAT_VERSION];
 
 pub const FORMAT_FILE: &str = "FORMAT";
 pub const RECORDS_FILE: &str = "records.redb";

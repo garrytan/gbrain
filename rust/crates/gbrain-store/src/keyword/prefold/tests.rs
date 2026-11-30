@@ -849,3 +849,230 @@ fn a_process_killed_mid_import_reopens_with_no_stale_key() {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+/// The last store format whose brains hold no pre-folded key: what an older build wrote and what
+/// a build that stops before the pre-fold opens. A historical number, never this build's.
+const BEFORE_PREFOLD: u32 = 14;
+
+/// A fresh directory for one brain.
+fn brain_dir(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("gbrain-prefold-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    dir
+}
+
+/// Every record of the closed brain in `dir` but its format record, key and value.
+fn records_but_format(dir: &std::path::Path) -> Vec<(Vec<u8>, Vec<u8>)> {
+    let kv =
+        crate::redb_kv::RedbKv::open_existing_path(&dir.join(crate::format::RECORDS_FILE)).unwrap();
+    let snap = kv.snapshot().unwrap();
+    let format_key = keys::meta("format");
+    let mut out = Vec::new();
+    scan_prefix(&*snap, &[], false, &mut |k, v| {
+        if k != format_key.as_slice() {
+            out.push((k.to_vec(), v.to_vec()));
+        }
+        true
+    })
+    .unwrap();
+    out
+}
+
+/// Every file under `dir`, path and bytes.
+fn files(dir: &std::path::Path) -> std::collections::BTreeMap<std::path::PathBuf, Vec<u8>> {
+    let mut out = std::collections::BTreeMap::new();
+    let mut todo = vec![dir.to_path_buf()];
+    while let Some(d) = todo.pop() {
+        for entry in std::fs::read_dir(&d).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                todo.push(path);
+            } else {
+                out.insert(path.clone(), std::fs::read(&path).unwrap());
+            }
+        }
+    }
+    out
+}
+
+/// A closed brain in `dir` as a format-14 build leaves it: `pages` wide pages staged as pending
+/// records with no pre-folded key (the concurrent-writer store stages them and runs no step),
+/// stamped format 14 in `FORMAT` and in its format record. Returns its keyword answers.
+fn format_14_brain(dir: &std::path::Path, pages: u64) -> String {
+    let options = OpenOptions {
+        concurrent_writes: true,
+        keyword_index_builder: false,
+        ..OpenOptions::default()
+    };
+    let store = indexed(Store::open_dir(dir, options).unwrap());
+    assert!(store.occ_stats().is_some());
+    with_fold_at(i64::MAX, || {
+        for i in 0..pages {
+            page(&store, &format!("notes/u{i}"), &words(70_000 + i, 120));
+        }
+    });
+    assert!(pending(&store) as u64 >= pages / 2, "{}", pending(&store));
+    assert_eq!(prefolded_keys(&store), 0);
+    let said = answers(&store, true);
+    store
+        .write(|w| {
+            let mut stored: crate::StoredFormat =
+                crate::get_json(&*w, &keys::meta("format"))?.unwrap();
+            stored.format_version = BEFORE_PREFOLD;
+            crate::put_json(w, &keys::meta("format"), &stored)
+        })
+        .unwrap();
+    drop(store);
+    let mut record = crate::format::read(dir).unwrap().unwrap();
+    record.format_version = BEFORE_PREFOLD;
+    crate::format::write(dir, &record).unwrap();
+    said
+}
+
+/// Upgrade test (a): a format-14 brain with pending records opens at this build's format with
+/// only its format record changed (no record rewritten, no key pre-folded by the open), and its
+/// keyword answers are byte for byte those it gave at format 14 and those of a full fold.
+#[test]
+fn a_format_14_brain_upgrades_writing_only_the_format_record_and_answers_byte_for_byte() {
+    let dir = brain_dir("upgrade-a");
+    let said = format_14_brain(&dir, 60);
+    let before = records_but_format(&dir);
+    let store = Store::open_dir(&dir, OpenOptions::default()).unwrap();
+    assert!(
+        store.info().format_version > BEFORE_PREFOLD,
+        "the open left the brain at format {}",
+        store.info().format_version
+    );
+    assert_eq!(store.info().format_version, crate::FORMAT_VERSION);
+    let file = crate::format::read(&dir).unwrap().unwrap();
+    assert_eq!(file.format_version, crate::FORMAT_VERSION);
+    assert_eq!(answers(&store, true), said);
+    drop(store);
+    assert!(
+        records_but_format(&dir) == before,
+        "the upgrade from format 14 changed a record"
+    );
+    let store = indexed(Store::open_dir(&dir, OpenOptions::default()).unwrap());
+    assert_eq!(prefolded_keys(&store), 0);
+    assert_eq!(stale_keys(&store), 0);
+    assert_verified(&store);
+    assert_full_fold_is_a_rebuild(&store);
+    assert_eq!(answers(&store, true), said);
+    drop(store);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Upgrade test (b): a build that stops at format 14 refuses a brain this build upgraded and
+/// pre-folded, with the existing newer-format message, and changes no byte of it.
+#[test]
+fn a_build_that_stops_at_format_14_refuses_an_upgraded_brain_with_pre_folded_keys() {
+    let dir = brain_dir("upgrade-b");
+    format_14_brain(&dir, 60);
+    let store = indexed(Store::open_dir(&dir, OpenOptions::default()).unwrap());
+    for i in 0..8 {
+        page(&store, &format!("notes/s{i}"), &words(80_000 + i, 8));
+    }
+    assert!(prefolded_keys(&store) > 0, "the saves pre-folded no key");
+    drop(store);
+    let older: Vec<u32> = crate::FORMAT_VERSIONS
+        .iter()
+        .copied()
+        .filter(|v| *v <= BEFORE_PREFOLD)
+        .collect();
+    let before = files(&dir);
+    let err = Store::open_dir_in(&dir, OpenOptions::default(), &older)
+        .err()
+        .expect("a build that stops at format 14 must refuse a brain with pre-folded keys");
+    assert_eq!(err.code, crate::error::FORMAT_UNKNOWN, "{}", err.message);
+    assert_eq!(
+        err.message,
+        format!(
+            "this brain has store format {}, newer than the formats this build opens ({older:?}); nothing was changed",
+            crate::FORMAT_VERSION
+        )
+    );
+    assert!(files(&dir) == before, "the refused open changed a file");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+const UPGRADE_CRASH_DIR: &str = "GBRAIN_PREFOLD_UPGRADE_CRASH_DIR";
+
+/// The child of the upgrade crash test: opens the format-14 brain in
+/// `GBRAIN_PREFOLD_UPGRADE_CRASH_DIR` (the open upgrades it), then saves small pages, each of which
+/// runs a pre-fold step, printing each acknowledged save, until it is killed.
+#[test]
+#[ignore]
+fn upgrade_crash_child() {
+    let Some(dir) = std::env::var_os(UPGRADE_CRASH_DIR) else {
+        return;
+    };
+    let store =
+        indexed(Store::open_dir(std::path::Path::new(&dir), OpenOptions::default()).unwrap());
+    assert!(store.occ_stats().is_none());
+    let mut out = std::io::stdout();
+    for i in 0..10_000u64 {
+        page(&store, &format!("notes/s{i}"), &words(90_000 + i, 8));
+        writeln!(out, "@@W {i}").unwrap();
+        out.flush().unwrap();
+    }
+}
+
+/// Upgrade test (c): a process killed while the pre-fold walks an upgraded format-14 brain's
+/// pending records reopens at this build's format with every acknowledged save, no stale key,
+/// `verify` passing, and keyword answers byte for byte those of a full fold.
+#[test]
+fn a_process_killed_mid_walk_after_the_upgrade_answers_as_a_full_fold() {
+    let exe = std::env::current_exe().unwrap();
+    for (run, acks) in [(0u32, 1usize), (1, 4), (2, 9)] {
+        let dir = brain_dir(&format!("upgrade-crash-{run}"));
+        format_14_brain(&dir, 80);
+        let mut child = Command::new(&exe)
+            .args([
+                "keyword::prefold::tests::upgrade_crash_child",
+                "--exact",
+                "--ignored",
+            ])
+            .args(["--nocapture", "--test-threads=1", "-q"])
+            .env(UPGRADE_CRASH_DIR, &dir)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut lines = std::io::BufReader::new(child.stdout.take().unwrap()).lines();
+        let mut seen = 0;
+        while seen < acks {
+            let line = lines.next().expect("the child ended early").unwrap();
+            if line.starts_with("@@W ") {
+                seen += 1;
+            }
+        }
+        // Killed while the next save and its step run.
+        child.kill().unwrap();
+        child.wait().unwrap();
+        let store = Store::open_dir(&dir, OpenOptions::default()).unwrap();
+        assert!(
+            store.info().format_version > BEFORE_PREFOLD,
+            "run {run}: the brain is still at format {}",
+            store.info().format_version
+        );
+        for i in 0..acks {
+            assert!(
+                crate::pages::read_page(&*store.read().unwrap(), "default", &format!("notes/s{i}"))
+                    .unwrap()
+                    .is_some(),
+                "run {run}: acknowledged save {i} was lost"
+            );
+        }
+        assert!(pending(&store) > 0, "run {run}: the walk had finished");
+        assert!(
+            prefolded_keys(&store) > 0,
+            "run {run}: no key was pre-folded"
+        );
+        assert_eq!(stale_keys(&store), 0, "run {run}");
+        assert_verified(&store);
+        assert_full_fold_is_a_rebuild(&store);
+        assert_fresh(&store);
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

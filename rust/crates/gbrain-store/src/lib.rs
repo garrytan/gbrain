@@ -861,8 +861,9 @@ pub const DEFAULT_WRITE_GATE_DETECTOR_VERSION: u32 = 2;
 /// loop mutes off the take purge prefix (`facts/key_split.rs`), 7 to 8 moves the shared-skill
 /// token secret off the member links' prefix (`access_key_split.rs`), 8 or 9 to 12 builds the keyed
 /// lookups (`keyed_index.rs`), 12 to 13 writes nothing (a brain before 13 has no pending keyword
-/// record, `keyword/pending.rs`) and 13 or older to 14 deletes the legacy word postings
-/// (`legacy_postings.rs`). The format record is re-read inside the transaction:
+/// record, `keyword/pending.rs`), 13 or older to 14 deletes the legacy word postings
+/// (`legacy_postings.rs`) and 14 to 19 writes nothing (a brain before 19 has no pre-folded
+/// keyword key, `keyword/prefold.rs`). The format record is re-read inside the transaction:
 /// another handle on the same records may have upgraded the brain first.
 fn upgrade_format(kv: &dyn Kv) -> Result<StoredFormat> {
     upgrade_format_to(kv, FORMAT_VERSION)
@@ -947,6 +948,9 @@ fn upgrade_format_to(kv: &dyn Kv, target: u32) -> Result<StoredFormat> {
     if stored.format_version < legacy_postings::DROPPED_AT_FORMAT {
         legacy_postings::delete_all(&mut *tx)?;
     }
+    // Format 19 lets the pre-fold (`keyword/prefold.rs`) write a pending document's posting keys
+    // ahead of its forward record. A brain before 19 has no such key, so the step writes nothing:
+    // only the number moves, and a build that stops at 14 refuses the brain.
     stored.format_version = target;
     put_json(&mut *tx, &keys::meta("format"), &stored)?;
     tx.commit()?;
@@ -1384,10 +1388,10 @@ mod older_build_tests {
             assert_refused(&dir, &known, n + 1);
             let _ = fs::remove_dir_all(dir.parent().unwrap());
         }
-        // This build's own list: every format from 1 to 9, then 12, 13 and its own (formats 10 and
-        // 11 belong to other lanes and are not opened).
+        // This build's own list: every format from 1 to 9, then 12, 13, 14 and its own (formats 10,
+        // 11 and 15 to 18 belong to other lanes and are not opened).
         let mut own: Vec<u32> = (1..=9).collect();
-        own.extend([12, 13, FORMAT_VERSION]);
+        own.extend([12, 13, 14, FORMAT_VERSION]);
         assert_eq!(FORMAT_VERSIONS, own.as_slice());
     }
 }

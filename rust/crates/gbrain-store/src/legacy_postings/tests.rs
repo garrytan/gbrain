@@ -139,12 +139,13 @@ fn old_brain(version: u32) -> (Arc<dyn Kv>, usize, Vec<Value>) {
     (kv, postings, said)
 }
 
-/// The formats this build opens from 8 on below its own: each one an older build stopped at.
+/// The formats this build opens from 8 on that still kept legacy postings: each one an older build
+/// stopped at.
 fn earlier_formats() -> Vec<u32> {
     crate::FORMAT_VERSIONS
         .iter()
         .copied()
-        .filter(|v| *v >= 8 && *v < crate::FORMAT_VERSION)
+        .filter(|v| *v >= 8 && *v < DROPPED_AT_FORMAT)
         .collect()
 }
 
@@ -409,7 +410,7 @@ fn a_concurrent_open_of_a_format_8_directory_upgrades_it() {
 /// again: a record under the legacy tag in a brain at this build's format survives it.
 #[test]
 fn a_later_format_s_upgrade_does_not_run_the_legacy_delete_again() {
-    assert_eq!(DROPPED_AT_FORMAT, crate::FORMAT_VERSION);
+    assert!(DROPPED_AT_FORMAT <= crate::FORMAT_VERSION);
     let kv = crate::test_support::mem_kv();
     let store = Store::open_kv(kv.clone(), env(), OpenOptions::default()).unwrap();
     let mut key = vec![keys::POSTING];

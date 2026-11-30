@@ -13,7 +13,10 @@
 //!    [`Hint`]'s cache when its bytes equal the stored bytes, else they are decoded again.
 //! 2. Walks the posting keys of every pending document together, in key order, from the hint's
 //!    cursor (wrapping once to the first key). For each it reads the stored value and puts the
-//!    pending value when they differ, until the walk budget or the visit cap is spent. Forward
+//!    pending value when they differ, until the walk budget or the visit cap is spent. The visit
+//!    cap is `ceil(pending entries / PREFOLD_SLICES)` (at least [`MIN_VISITS`], at most
+//!    [`PREFOLD_VISITS`]), so one pass over the pending entries takes about [`PREFOLD_SLICES`]
+//!    steps whatever their number. Forward
 //!    records are not written during the walk, so a step touching a hundred documents writes a
 //!    few neighbouring leaves of the posting keys and nothing else.
 //! 3. Retires documents: each document whose last key the walk passed, and each one an earlier
@@ -27,13 +30,24 @@
 //! order, so neighbouring keys share leaves. Taking documents one at a time spread about 240 keys
 //! over 185 leaves per commit, which made the average save slower than with the fold.
 //!
+//! Why a slice and not the whole budget: a walk that spends its full budget on every step runs
+//! ahead of the saves, so the pending set stays sparse and nearly every put lands on its own
+//! leaf (about 190 pages per save on a 10,000-page brain). Walking a slice lets the pending set
+//! grow towards `pending::SW_PENDING_LIMIT` (512) documents, so the keys a step puts are dense
+//! and share leaves. While the limit is reached, a document with no pending record writes its
+//! postings at once (`pending::stage`); no write folds everything.
+//!
+//! No step runs in a statement of an explicit transaction (`pending::STATEMENT_LIMIT`): such a
+//! statement writes its documents' postings at once and drops their pending records, so an
+//! import of thousands of pages leaves nothing pending, and a rolled-back import leaves no key.
+//!
 //! Why the results never change: while a document has a pending record every reader ignores its
 //! posting keys and takes the pending set (`Overlay`), so a step can write them in any state. A
 //! document's posting keys are the terms its forward record lists plus some of its pending terms.
 //! Whatever replaces or drops a pending record first deletes the pre-folded keys of terms that
 //! neither the forward record nor the new postings hold (`pending::clear_prefolded`), so an edit,
 //! a purge, a delete or a rebuild leaves no stale key. A step is part of the write's own commit: a
-//! crash or a failed write loses the step with the write. This looser rule is store format 15: an
+//! crash or a failed write loses the step with the write. This looser rule is store format 19: an
 //! older build would leave a dropped term's key behind, so it refuses the brain.
 //!
 //! Budget units, per commit: 1 per posting key put, and for a retirement 1 plus 1 per started 4 KB
