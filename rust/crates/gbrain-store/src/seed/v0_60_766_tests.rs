@@ -352,10 +352,10 @@ fn steady(key: &[u8], value: &[u8]) -> Vec<u8> {
 fn an_old_seeded_store_reads_owner_only_closed_and_held_and_a_new_one_open() {
     let state = |s: &Store| {
         let state = s.owner_only_mark_state().unwrap();
-        (state.held, state.closed, state.row_security)
+        (state.held, state.closed, state.row_security, state.mirror_gap)
     };
-    assert_eq!(state(&old_store()), (true, true, false));
-    assert_eq!(state(&new_store()), (false, false, false));
+    assert_eq!(state(&old_store()), (true, true, false, Some("absent".to_owned())));
+    assert_eq!(state(&new_store()), (false, false, false, None));
 }
 
 #[test]

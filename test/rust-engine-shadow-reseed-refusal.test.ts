@@ -15,12 +15,20 @@
  * it so).
  */
 import { afterEach, describe, expect, test } from 'bun:test';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadRustAddon, type RustAddon } from '../src/core/rust-engine/addon-loader.ts';
 import { detectAddonTarget } from '../src/core/rust-engine/addon-target.ts';
 import { openRustStore } from '../src/core/rust-engine/store.ts';
+import { runEngineShadow, type EngineShadowDeps } from '../src/commands/engine-shadow.ts';
+import { SEED_RECORD_VERSION, writeSeedRecord } from '../src/shadow/seed.ts';
+import { shadowBrainKey, shadowDirFor } from '../src/shadow/state.ts';
+import { withEnv } from './helpers/with-env.ts';
+import { openRustEngine } from '../src/core/rust-engine.ts';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { withEngineScope } from '../src/core/engine-scope.ts';
 
 const TARGET = detectAddonTarget();
 const BUILT = join(import.meta.dir, '..', 'rust', 'target', 'addon', `gbrain_engine.${TARGET ?? 'unsupported'}.node`);
@@ -73,6 +81,39 @@ describe('a shadow copy an older seed wrote', () => {
     }
   });
 
+  // Fails on the old code: the page adapters read the copy's owner-only state before the store's own read, saw it closed
+  // (an old copy reports closed until it is reseeded) and refused with engine_capability_missing (owner_only_closed), so a
+  // caller of the public engine never got the reseed instruction the store gives.
+  withAddon('a non-owner page read through the engine refuses with shadow_reseed_required and the recovery text', async () => {
+    addon ??= await loadRustAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: BUILT } });
+    const store = oldSeedDir();
+    // A current schema in scope, so excludePrivate renders the owner-only rule in its lineage form, as a served read does.
+    const primary = new PGLiteEngine();
+    await primary.connect({ engine: 'pglite', database_path: join(store, '..', 'primary') } as never);
+    await primary.initSchema();
+    const engine = openRustEngine({ addon, databasePath: store });
+    await engine.connect({ engine: 'pglite', database_path: store } as never);
+    try {
+      const reads: Array<[string, () => Promise<unknown>]> = [
+        ['getPage', () => engine.getPage('people/alice-example', { excludePrivate: true })],
+        ['listPages', () => engine.listPages({ limit: 10, excludePrivate: true })],
+        ['getLinks', () => engine.getLinks('people/alice-example', { excludePrivate: true })],
+        ['getTimeline', () => engine.getTimeline('people/alice-example', { excludePrivate: true })],
+      ];
+      for (const [op, run] of reads) {
+        const err = await withEngineScope(primary, run).then(() => null, (e: unknown) => e as Error & { code?: string });
+        expect({ op, code: err?.code }).toEqual({ op, code: 'shadow_reseed_required' });
+        expect(err!.message).toContain('Nothing was read or changed');
+        expect(err!.message).toContain('rust/docs/store/seed.md#shadow_reseed_required');
+      }
+      // The owner's read of the same copy still answers.
+      expect((await withEngineScope(primary, () => engine.getPage('people/alice-example')))?.slug).toBe('people/alice-example');
+    } finally {
+      await engine.disconnect();
+      await primary.disconnect();
+    }
+  }, 60_000);
+
   withAddon('still answers the owner', async () => {
     addon ??= await loadRustAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: BUILT } });
     const store = await openRustStore(addon, oldSeedDir());
@@ -82,5 +123,40 @@ describe('a shadow copy an older seed wrote', () => {
     } finally {
       await store.close();
     }
+  });
+});
+
+describe('a reseed refused before it changes anything (second-model review)', () => {
+  withAddon('leaves the old store as it was, byte for byte, when the brain does not open', async () => {
+    addon ??= await loadRustAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: BUILT } });
+    const real = addon;
+    const home = mkdtempSync(join(tmpdir(), 'gbrain-reseed-refused-'));
+    dirs.push(home);
+    await withEnv({ GBRAIN_HOME: home, GBRAIN_SHADOW_SEED_BUDGET_MINUTES: undefined }, async () => {
+      const config = { engine: 'pglite' as const, database_path: join(home, 'brain.pglite') };
+      const dir = shadowDirFor(shadowBrainKey(config)!);
+      mkdirSync(join(dir, 'store'), { recursive: true });
+      copyFileSync(OLD_SEED, join(dir, 'store', 'records.redb'));
+      writeSeedRecord(dir, {
+        version: SEED_RECORD_VERSION, seed_id: 'old-seed', started_at: '2026-11-01T00:00:00.000Z', finished_at: '2026-11-01T00:05:00.000Z', primary_engine: 'pglite',
+        relations: {}, losses: { values: {}, not_copied: [], gaps: {} }, unseeded_gap_rows: {}, unseeded_gap_rows_total: 0, non_terminal_jobs: 0, segmented_pages: 0, digests: true,
+      });
+      const listing = (): Record<string, string> => Object.fromEntries(readdirSync(join(dir, 'store')).sort().map(n => [n, createHash('sha256').update(readFileSync(join(dir, 'store', n))).digest('hex')]));
+      const before = listing();
+      const out: string[] = [];
+      const err: string[] = [];
+      const deps: EngineShadowDeps = {
+        config: () => config, loadAddon: async () => ({ ok: true as const, addon: real as never }), openStore: (a, p) => openRustStore(a as RustAddon, p) as never,
+        openPrimary: async () => { throw Object.assign(new Error('busy'), { code: 'pglite_busy' }); },
+        out: l => out.push(l), err: l => err.push(l), now: () => new Date('2026-11-29T10:20:30.000Z'), statfs: () => ({ bavail: 10_000_000, bsize: 4096 }),
+      };
+      expect(await runEngineShadow(['reseed', '--plan', '--json'], deps), err.join('\n')).toBe(0);
+      const hash = (JSON.parse(out.join('\n')) as { plan_hash: string }).plan_hash;
+      err.length = 0;
+      expect(await runEngineShadow(['reseed', '--yes', '--expect', hash], deps)).toBe(1);
+      expect(err.join('\n')).toContain('brain_unopenable');
+      expect(err.join('\n')).toContain('Nothing was changed');
+      expect(listing()).toEqual(before);
+    });
   });
 });

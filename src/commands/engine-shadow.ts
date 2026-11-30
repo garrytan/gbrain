@@ -564,7 +564,33 @@ async function reseedCommand(args: string[], deps: EngineShadowDeps, out: (l: st
     resolveBrain: () => resolveBrain(deps),
     parseSeedFlags: a => { const o = parseSeed(a, env); return { json: o.json, budgetMs: o.budgetMs, batchRows: o.batchRows }; },
     usage: m => new UsageError(m),
-    steps: brain => ({
+    steps: brain => reseedSteps(brain, bindPrimary(brain.key, deps), loadAddon, openStore, now),
+  });
+}
+
+/**
+ * A reseed runs for minutes and opens the brain at each step (the check, stop, seed, start), while config.json can change under
+ * it. Every open checks that the config still names the brain the plan was made for; another brain is never opened, read or
+ * unhooked into this brain's shadow (`brain_changed`).
+ */
+function bindPrimary(key: string, deps: EngineShadowDeps): EngineShadowDeps {
+  const open = deps.openPrimary ?? (() => openConfiguredPrimary(key));
+  return {
+    ...deps,
+    openPrimary: async () => {
+      const config = (deps.config ?? (() => loadConfig()))();
+      if (!config || shadowBrainKey(config) !== key) throw brainChanged();
+      return await open();
+    },
+  };
+}
+
+const brainChanged = (): Error => Object.assign(new Error('the configured brain changed after the reseed began; this run opens only the brain its plan was made for'), { code: 'brain_changed' });
+
+function reseedSteps(
+  brain: ResolvedBrain, deps: EngineShadowDeps, loadAddon: NonNullable<EngineShadowDeps['loadAddon']>, openStore: NonNullable<EngineShadowDeps['openStore']>, now: () => Date,
+): import('./engine-shadow-reseed.ts').ReseedSteps {
+  return {
       lock: () => {
         const done = takeDrillLockForDelete(brain.dir);
         return done ? () => done(false) : null;
@@ -600,8 +626,7 @@ async function reseedCommand(args: string[], deps: EngineShadowDeps, out: (l: st
         const o = { plan: false, yes: true, sampleRate: s.sample_rate, writeSampleRate: s.write_sample_rate, queueBound: s.queue_bound };
         return start(brain, { ...o, expect: shadowPlan(brain.key, brain.engine, brain.dir, o).hash }, deps, io.out, io.err, now);
       },
-    }),
-  });
+  };
 }
 
 const BENCH_IMPORT_FIX = 'gbrain engine shadow bench --import <receipt.json> [--json]';
@@ -872,11 +897,12 @@ async function reconcileCommand(
   }
 }
 
-async function openConfiguredPrimary(): Promise<BrainEngine> {
+async function openConfiguredPrimary(expectKey?: string): Promise<BrainEngine> {
   const { toEngineConfig } = await import('../core/config.ts');
   const { constructEngine } = await import('../core/engine-construct.ts');
   const cfg = loadConfig();
   if (!cfg) throw new UsageError('No brain is configured here.');
+  if (expectKey !== undefined && shadowBrainKey(cfg) !== expectKey) throw brainChanged();
   const config = toEngineConfig(cfg);
   // PGLite runs initdb on a missing or uninitialized directory when it connects; a seed must not make a brain.
   if (!config.database_url && (!config.database_path || !existsSync(join(config.database_path, 'PG_VERSION')))) {

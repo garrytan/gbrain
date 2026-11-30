@@ -144,20 +144,25 @@ const takeLock = (dir: string, now: number): (() => void) | null => takeFileLock
 
 /**
  * The drill lock for `stop --delete`: a delete never runs under a drill (a drill's opens create the directories they find
- * missing), and no first drill starts under a delete. The drills directory is created if it is not there yet (never the
- * shadow root: a missing root means nothing is left to protect), so the one real lock excludes a drill that has not run
- * before. The caller's `done(true)` after the shadow is deleted releases the lock and only then removes the drills
- * directory (`stop` leaves it), so the lock is held until nothing a drill admits on is left. Null: a drill holds the lock.
+ * missing), and no first drill or first seed starts under a delete. The drills directory is created if it is not there
+ * yet, so the one real lock excludes a drill that has not run before. A missing shadow root is taken the way a first seed
+ * takes it (`takeDrillLockForSeed`): the delete then removes everything under the root, so a first seed that started
+ * beside a delete holding no lock would lose the store it was writing. The caller's `done(true)` after the shadow is
+ * deleted releases the lock and only then removes the drills directory (`stop` leaves it), so the lock is held until
+ * nothing a drill admits on is left. Null: a drill, seed, reseed or delete holds the lock.
  */
 export function takeDrillLockForDelete(dir: string, now: number = Date.now()): ((deleted: boolean) => void) | null {
-  const nothing = (): ((deleted: boolean) => void) => () => undefined;
+  const asSeed = (): ((deleted: boolean) => void) | null => {
+    const release = takeDrillLockForSeed(dir, now);
+    return release ? () => release() : null; // removes the root and drills directory it made, while they are empty
+  };
   try { mkdirSync(drillsDir(dir), { mode: 0o700 }); } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return nothing();
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return asSeed();
     if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
   }
   let release: (() => void) | null;
   try { release = takeLock(dir, now); } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return nothing(); // the shadow went while we looked
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return asSeed(); // the shadow went while we looked
     throw e;
   }
   if (!release) return null;

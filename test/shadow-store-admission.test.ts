@@ -18,7 +18,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { runEngineShadow } from '../src/commands/engine-shadow.ts';
-import { takeDrillLockForSeed } from '../src/shadow/drill.ts';
+import { takeDrillLockForDelete, takeDrillLockForSeed } from '../src/shadow/drill.ts';
 import { runShadowChild, type ShadowChildDeps } from '../src/shadow/child.ts';
 import { SEED_RECORD_VERSION, writeSeedRecord, type SeedRecord } from '../src/shadow/seed.ts';
 import { admitStoreOpen, storeAdmissionPath, takeStoreAdmission } from '../src/shadow/store-admission.ts';
@@ -296,6 +296,21 @@ describe('the first seed takes a real lock where no shadow root exists yet', () 
     expect(takeDrillLockForSeed(root)).toBeNull();
     first();
     expect(existsSync(root)).toBe(false);
+  });
+
+  // Fails on the old code: a delete that found no shadow root took no lock, so a first seed took its own lock beside it,
+  // and the delete's removal of everything under the root then took the seed's new store with it.
+  test('a delete that starts where no shadow root exists excludes a first seed until it ends, and leaves no root', () => {
+    const root = join(tmp(), 'shadow', 'brain');
+    const del = takeDrillLockForDelete(root)!;
+    expect(del).not.toBeNull();
+    expect(takeDrillLockForSeed(root)).toBeNull();
+    del(true);
+    expect(existsSync(root)).toBe(false);
+    const seed = takeDrillLockForSeed(root);
+    expect(seed).not.toBeNull();
+    expect(takeDrillLockForDelete(root)).toBeNull();
+    seed!();
   });
 
   test('a seed that wrote something keeps the shadow root', () => {

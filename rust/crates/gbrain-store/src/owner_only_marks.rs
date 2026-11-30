@@ -373,6 +373,11 @@ pub struct OwnerOnlyMarkState {
     /// `gbrain_owner_only_held()`: the brain holds an owner-only source or a mark, or held one (the sticky record). A store
     /// seeded before the mirror existed reports `true`.
     pub held: bool,
+    /// The seed that wrote this store did not copy the owner-only marks ([`mirror_gap`]): the mirror marker it holds, or
+    /// `absent`. `None` for a store this build seeded or one no seed made. While it is set, `closed` and `held` are true
+    /// because the store cannot know, not because of a mark, and a non-owner read in the function form refuses with
+    /// `shadow_reseed_required`, so a caller that reads this state first can give that refusal instead of its own.
+    pub mirror_gap: Option<String>,
     /// `CLOSED_LOGINS_SQL` on a held brain: the logins that read `sources` but not every row of a lineage table. The
     /// store has no database logins and no row-level security: its one caller, the process that opened it, reads every
     /// row, so the list is empty on every brain.
@@ -390,6 +395,7 @@ impl crate::Store {
             row_security,
             // `any_marked` counts an unmirrored store, so the guard every read takes holds it too.
             held: OwnerOnlySources::read(&*read)?.guarded(),
+            mirror_gap: mirror_gap(&*read)?,
             closed_logins: Vec::new(),
         })
     }
@@ -593,6 +599,7 @@ mod tests {
             closed: false,
             row_security: false,
             held,
+            mirror_gap: None,
             closed_logins: Vec::new(),
         };
         assert_eq!(store.owner_only_mark_state().unwrap(), state(false));

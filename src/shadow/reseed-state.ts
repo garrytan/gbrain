@@ -18,6 +18,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { shellQuote, type Action } from '../core/agent-output.ts';
+import { flushDirectory, flushFile } from '../core/fs-durable.ts';
 import { readSeedRecord, seedRecordPath } from './seed.ts';
 import { readShadowState, writeSampleRate } from './state.ts';
 
@@ -85,7 +86,10 @@ export function readJournal(dir: string): Journal | null {
 export function writeJournal(dir: string, j: Journal): void {
   const tmp = `${journalPath(dir)}.${process.pid}.tmp`;
   writeFileSync(tmp, JSON.stringify(j, null, 2) + '\n', { mode: 0o600 });
+  // The phase a rerun resumes from must be on disk before the step it records is taken.
+  flushFile(tmp);
   renameSync(tmp, journalPath(dir));
+  flushDirectory(dir);
 }
 
 export const retiredDir = (dir: string, name: string): string => join(dir, 'retired', name);

@@ -231,6 +231,24 @@ describe('gbrain engine shadow reseed: refusals change nothing', () => {
   });
 });
 
+describe('gbrain engine shadow reseed opens only the brain it planned for (second-model review)', () => {
+  test('a config that names another brain once the run has begun is never opened, read or unhooked by the reseed', async () => {
+    await inCase(async c => {
+      const other = join(c.home, 'other.pglite');
+      const opened: string[] = [];
+      const openPrimary = async () => { opened.push(c.deps.config!()!.database_path!); return fakePrimary(); };
+      expect(await c.run(['reseed', '--plan'], { openPrimary })).toBe(0);
+      const hash = planHashOf(c);
+      c.out.length = 0; c.err.length = 0;
+      const reseedAfterStep = (step: string) => { if (step === 'journal') c.config.database_path = other; };
+      const code = await c.run(['reseed', '--yes', '--expect', hash], { openPrimary, reseedAfterStep }).catch((e: unknown) => e);
+      expect(code).not.toBe(0);
+      expect(opened).not.toContain(other);
+      expect(c.err.join('\n')).toContain('brain_changed');
+    }, { on: true });
+  });
+});
+
 describe('gbrain engine shadow reseed --plan', () => {
   test('prints the steps and a plan_hash, writes nothing, and the hash is the same every time', async () => {
     await inCase(async c => {

@@ -13,7 +13,7 @@
  * These use fake steps and real files and the real drill lock; the process-level and Postgres runs: test/shadow-reseed-process.test.ts,
  * test/e2e/shadow-reseed.test.ts.
  */
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -52,6 +52,10 @@ interface Rig {
   unreadableFrom: number | null;
   seedFails: { out: string[]; err: string[]; code: number } | null;
   startFails: boolean;
+  /** The seed throws this (a dropped connection, a native write error) instead of returning an exit code. */
+  seedThrows: Error | null;
+  /** The short code `openBrain` returns (the brain does not open); null: it opens. */
+  brainOpen: string | null;
   free: number;
   now: Date;
   /** Runs inside `afterStep(step)` before a crash is thrown: the test acts while the run is paused there. */
@@ -77,7 +81,7 @@ async function inRig(fn: (r: Rig) => Promise<void>, o: { on?: boolean } = {}): P
       queue_bound: 64, plan_hash: 'old', brain: 'b', primary_engine: 'pglite',
     });
     const r: Rig = {
-      dir, home, out: [], err: [], events: [], crashAfter: null, held: false, unreadableFrom: null, seedFails: null, startFails: false, free: 10_000_000 * 4096, now: new Date('2026-11-29T10:20:30.000Z'), between: null, rename: null,
+      dir, home, out: [], err: [], events: [], crashAfter: null, held: false, unreadableFrom: null, seedFails: null, startFails: false, seedThrows: null, brainOpen: null, free: 10_000_000 * 4096, now: new Date('2026-11-29T10:20:30.000Z'), between: null, rename: null,
       async run(args) {
         const brain = { key: shadowBrainKey({ engine: 'pglite', database_path: join(home, 'brain.pglite') })!, dir, engine: 'pglite' };
         let holds = 0;
@@ -90,11 +94,14 @@ async function inRig(fn: (r: Rig) => Promise<void>, o: { on?: boolean } = {}): P
             r.events.push('hold');
             return { probe: { kind: 'free' }, release: async () => { r.events.push('release'); } };
           },
-          openBrain: async () => null,
+          openBrain: async () => { r.events.push('open_brain'); return r.brainOpen; },
           stop: async () => { const s = readShadowState(dir)!; writeShadowState(dir, { ...s, enabled: false }); r.events.push('stop'); return 0; },
           clearPartialStore: async () => { rmSync(join(dir, 'store'), { recursive: true, force: true }); r.events.push('clear'); return true; },
           seed: async (_o, io) => {
             r.events.push('seed');
+            // As engine-shadow.ts `seed` does: a shadow mode that is on refuses the seed, and nothing is written.
+            if (readShadowState(dir)?.enabled) { io.err('engine shadow: stop shadow mode first (gbrain engine shadow stop): its child holds the Rust store. Nothing was written.'); return 1; }
+            if (r.seedThrows) throw r.seedThrows;
             if (r.seedFails) { r.seedFails.out.forEach(io.out); r.seedFails.err.forEach(io.err); return r.seedFails.code; }
             mkdirSync(join(dir, 'store'), { recursive: true });
             writeFileSync(join(dir, 'store', 'records.redb'), Buffer.alloc(1024, 1));
@@ -603,3 +610,102 @@ function takeStoreAdmissionForTest(dir: string): () => void {
   expect(held).not.toBeNull();
   return held!;
 }
+
+describe('reseed retries and failures after the first change (second-model review)', () => {
+  test('a shadow mode turned on by a plain start after the moves is stopped by the retry, so the same command finishes', async () => {
+    await inRig(async r => {
+      const hash = await r.hash();
+      r.crashAfter = 'seed_json_moved';
+      await expect(r.run(['--yes', '--expect', hash])).rejects.toBeInstanceOf(Crash);
+      // A plain `start` takes no reseed lock: it turns shadow mode on while the old store is retired and no seed exists.
+      writeShadowState(r.dir, { ...readShadowState(r.dir)!, enabled: true });
+      expect(await r.hash()).toBe(hash);
+      r.err.length = 0;
+      expect(await r.run(['--yes', '--expect', hash]), r.err.join('\n')).toBe(0);
+      expect(r.events).toContain('stop');
+      expect(readSeedRecord(r.dir)?.seed_id).toBe('new-seed');
+      expect(existsSync(join(r.dir, 'reseed.json'))).toBe(false);
+    });
+  });
+
+  test('the partial store a stopped seed left counts as space the retry gets back: it is cleared, not refused with disk_space', async () => {
+    await inRig(async r => {
+      const hash = await r.hash();
+      r.seedFails = { out: [], err: ['engine shadow: the seed ran past its budget'], code: 1 };
+      expect(await r.run(['--yes', '--expect', hash])).toBe(1);
+      // The stopped seed left a partial store that uses most of the room the floor asks for.
+      mkdirSync(join(r.dir, 'store'), { recursive: true });
+      writeFileSync(join(r.dir, 'store', 'records.redb'), Buffer.alloc(MIB + MIB / 2, 3));
+      const partial = statSync(join(r.dir, 'store', 'records.redb')).blocks * 512;
+      const need = journalOf(r).old_store_bytes * 2;
+      r.free = need - partial + 4096; // under the floor now, over it once the partial store is cleared
+      expect(r.free).toBeLessThan(need);
+      r.seedFails = null;
+      r.err.length = 0;
+      expect(await r.run(['--yes', '--expect', hash]), r.err.join('\n')).toBe(0);
+      expect(r.events).toContain('clear');
+      expect(readSeedRecord(r.dir)?.seed_id).toBe('new-seed');
+    });
+  });
+
+  test('a seed that throws (a dropped connection) still gives one --json document with the retirement directory and the retry', async () => {
+    await inRig(async r => {
+      const hash = await r.hash();
+      r.seedThrows = Object.assign(new Error('write CONNECTION_CLOSED db.internal:5432'), { code: 'CONNECTION_CLOSED' });
+      r.out.length = 0; r.err.length = 0;
+      const code = await r.run(['--yes', '--expect', hash, '--json']).catch((e: unknown) => e);
+      expect(code).toBe(1);
+      const docs = r.out.join('\n').trim().split(/\n(?=\{)/);
+      expect(docs).toHaveLength(1);
+      const doc = JSON.parse(r.out.join('\n')) as Record<string, unknown>;
+      expect(doc.reseeded).toBe(false);
+      expect(doc.code).toBe('seed_failed');
+      expect(doc.error_code).toBe('CONNECTION_CLOSED');
+      expect(doc.plan_hash).toBe(hash);
+      expect(doc.retry).toBe(`gbrain engine shadow reseed --yes --expect ${hash}`);
+      expect(String(doc.retired_to)).toMatch(/^\$GBRAIN_HOME\/\.gbrain\/shadow\/.+\/retired\/.+/);
+      expect(JSON.stringify(doc)).not.toContain(r.home);
+      expect(JSON.stringify(doc)).not.toContain('db.internal');
+      // The same command then finishes.
+      r.seedThrows = null;
+      expect(await r.run(['--yes', '--expect', hash]), r.err.join('\n')).toBe(0);
+      expect(readSeedRecord(r.dir)?.seed_id).toBe('new-seed');
+    });
+  });
+
+  test('a brain that does not open is refused before the old store is opened', async () => {
+    await inRig(async r => {
+      const hash = await r.hash();
+      r.brainOpen = 'pglite_busy';
+      r.err.length = 0;
+      expect(await r.run(['--yes', '--expect', hash])).toBe(1);
+      expect(r.err.join('\n')).toContain('brain_unopenable');
+      expect(r.events).toContain('open_brain');
+      expect(r.events).not.toContain('hold');
+      expect(existsSync(join(r.dir, 'retired'))).toBe(false);
+    });
+  });
+
+  test('the progress file and every move are flushed to disk before the next step', async () => {
+    const durable = await import('../src/core/fs-durable.ts');
+    const files: string[] = [];
+    const dirs: string[] = [];
+    const flushFile = spyOn(durable, 'flushFile').mockImplementation((p: string) => { files.push(p); });
+    const flushDirectory = spyOn(durable, 'flushDirectory').mockImplementation((p: string) => { dirs.push(p); });
+    try {
+      await inRig(async r => {
+        const hash = await r.hash();
+        r.crashAfter = 'seed_json_moved';
+        await expect(r.run(['--yes', '--expect', hash])).rejects.toBeInstanceOf(Crash);
+        const aside = join(r.dir, 'retired', retired(r)[0]!);
+        expect(files.some(p => p.startsWith(join(r.dir, 'reseed.json.')))).toBe(true);
+        expect(dirs).toContain(r.dir);
+        expect(dirs).toContain(join(r.dir, 'retired'));
+        expect(dirs).toContain(aside);
+      });
+    } finally {
+      flushFile.mockRestore();
+      flushDirectory.mockRestore();
+    }
+  });
+});

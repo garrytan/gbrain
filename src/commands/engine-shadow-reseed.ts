@@ -24,6 +24,7 @@
 import { existsSync, mkdirSync, renameSync, statfsSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { renderCliError } from '../core/agent-output.ts';
+import { flushDirectory } from '../core/fs-durable.ts';
 import type { Action } from '../core/agent-output.ts';
 import { opError, type OperationError } from '../core/ops/contract.ts';
 import { readSeedRecord } from '../shadow/seed.ts';
@@ -170,7 +171,9 @@ function assess(brain: BrainRef, ctx: Pick<ReseedContext, 'statfs'>): ({ ok: tru
   const required = 2 * old;
   const stats = (ctx.statfs ?? ((p: string) => statfsSync(p)))(brain.dir);
   const free = Number(stats.bavail) * Number(stats.bsize);
-  if (free < required) return { ok: false, error: diskError(free, required, old, brain.key) };
+  // After the moves, `store` is only a stopped seed's partial store, which the run clears before it seeds: its space comes back.
+  const reclaimed = found.facts.phase === 'moved' ? allocatedBytes(join(brain.dir, 'store')) : 0;
+  if (free + reclaimed < required) return { ok: false, error: diskError(free, required, old, brain.key) };
   return { ok: true, facts: found.facts, plan, hash, required, free };
 }
 
@@ -245,6 +248,13 @@ function saveJournal(r: Run, patch: Partial<Journal>): void {
 async function precheck(r: Run): Promise<number | null> {
   const { facts, brain } = r;
   if (facts.phase === 'seeded') return null;
+  // The brain is opened first: the store probe below opens the old store writably (the addon has no read-only open), and
+  // that open writes into it, so a refusal that needs no probe leaves the old store as it was.
+  const openCode = await r.steps.openBrain();
+  if (openCode !== null) {
+    return refuse(refusal('brain_unopenable', `The reseed is refused: the brain could not be opened (${openCode}), so a new seed could not be read. Nothing was changed.`,
+      `${openCode === 'pglite_busy' ? 'Stop `gbrain serve` and any other process holding this brain, then ' : 'Fix the brain connection, then '}run the same command again.`, planFix('Prints the current plan; writes nothing.'), true), r.opts.json, r.top);
+  }
   const hold = await r.steps.holdStore();
   await hold.release();
   const probe = hold.probe;
@@ -263,17 +273,14 @@ async function precheck(r: Run): Promise<number | null> {
     return refuse(refusal('store_held', `The reseed is refused: another process holds the Rust store (${store(brain.key)}). Nothing was changed.`,
       'Stop the process that holds it (a running seed, reconcile, drill or serving process), wait 30 seconds, then run the same command again.', planFix('Prints the current plan; writes nothing.'), true), r.opts.json, r.top);
   }
-  const openCode = await r.steps.openBrain();
-  if (openCode !== null) {
-    return refuse(refusal('brain_unopenable', `The reseed is refused: the brain could not be opened (${openCode}), so a new seed could not be read. Nothing was changed.`,
-      `${openCode === 'pglite_busy' ? 'Stop `gbrain serve` and any other process holding this brain, then ' : 'Fix the brain connection, then '}run the same command again.`, planFix('Prints the current plan; writes nothing.'), true), r.opts.json, r.top);
-  }
   return null;
 }
 
-/** Shadow mode is on and still has to be stopped: it was on when the reseed began, and state.json still says so. */
-const stopNeeded = (r: Run): boolean =>
-  (r.facts.phase === 'fresh' || r.facts.phase === 'retiring') && r.facts.shadowWasOn && readShadowState(r.brain.dir)?.enabled === true;
+/**
+ * Shadow mode is on and has to be stopped before the store moves or a seed runs: state.json says so. That includes a shadow mode
+ * a plain `start` turned on after an earlier run of this reseed began (start takes no reseed lock), or the seed refuses for good.
+ */
+const stopNeeded = (r: Run): boolean => r.facts.phase !== 'seeded' && readShadowState(r.brain.dir)?.enabled === true;
 
 /** Opens the store for the move. After `stop`, the shadow child lets go of it within about 30 seconds: a held store is polled for once a second, bounded. */
 async function holdFree(r: Run, wait: boolean): Promise<StoreHold> {
@@ -311,6 +318,7 @@ async function retire(r: Run, waited: boolean): Promise<number | null> {
         return stopped(r, 'store_unreadable', `this build could not open the Rust store (${hold.probe.kind === 'no_addon' ? `addon: ${hold.probe.detail}` : 'a format it does not read, or a damaged store'}), so it could not hold the store's lock and the old store was not moved.`);
       }
       mkdirSync(aside, { recursive: true, mode: 0o700 });
+      flushDirectory(join(dir, 'retired'));
       for (const [name, done] of [['store', 'store_moved'], ['seed.json', 'seed_json_moved']] as const) {
         if (!existsSync(join(dir, name))) continue;
         if (existsSync(join(aside, name))) {
@@ -321,6 +329,9 @@ async function retire(r: Run, waited: boolean): Promise<number | null> {
           r.io.out(`engine shadow reseed: a store made at ${shown(key, 'store')} after the old one moved (nothing was seeded into it) was kept as ${shown(key, 'retired', retired, kept)}; nothing was deleted.`);
         } else {
           renameSync(join(dir, name), join(aside, name));
+          // Both directory entries reach the disk before the next step, so a power loss never finds the file in neither place.
+          flushDirectory(aside);
+          flushDirectory(dir);
         }
         await step(r, done);
       }
@@ -389,7 +400,10 @@ async function runSeedStep(r: Run): Promise<number | null> {
     code = await r.steps.seed({ json: r.opts.json, budgetMs: r.seed.budgetMs, batchRows: r.seed.batchRows }, io);
   } catch (e) {
     r.io.err(`engine shadow reseed: the new seed stopped. The old store is kept under ${where}/. Run the same command again to seed from the start: ${again}`);
-    throw e;
+    if (!r.opts.json) throw e;
+    // Under --json the one document still says where the old store is and what to run; only the error's short code goes in it.
+    const code = (e as { code?: unknown } | null)?.code;
+    return stopped(r, 'seed_failed', 'the new seed stopped with an error.', { error_code: typeof code === 'string' && /^[A-Za-z0-9_]{1,64}$/.test(code) ? code : 'unknown' });
   }
   if (code === 0) return null;
   r.io.err(`engine shadow reseed: the new seed did not finish. The old store is kept under ${where}/, and the new seed starts again from the start when you run the same command: ${again}`);
@@ -461,6 +475,8 @@ function finalizeJournal(r: Run, aside: string): string | null {
   const to = join(aside, 'reseed.json');
   try {
     (r.ctx.rename ?? renameSync)(from, to);
+    flushDirectory(aside, { bestEffort: true });
+    flushDirectory(r.brain.dir, { bestEffort: true });
     return null;
   } catch (e) {
     const code = (e as { code?: unknown } | null)?.code;
