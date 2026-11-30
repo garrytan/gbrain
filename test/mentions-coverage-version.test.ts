@@ -64,10 +64,11 @@ async function asPreviousRelease(opts: { aliasOnly?: boolean } = {}) {
  * count's time less that margin, and coverage adds the index-due pages written since it to the saved count, so a due
  * page written inside the margin is in both numbers (an over-count the next scan of the page ends). These cases measure
  * exact counts of an unchanged brain, so its pages are older than the margin; the in-margin double count has its own
- * cases in mentions-coverage-count-gap.test.ts.
+ * cases in mentions-coverage-count-gap.test.ts. One second past the margin is enough: every count in a case is taken
+ * after its pages were written, so `counted_at` is later than the aged `updated_at`.
  */
 async function ageBeyondMargin() {
-  await engine.executeRaw("UPDATE pages SET updated_at = updated_at - ($1::int * 2 * interval '1 second')", [MENTION_COUNT_MARGIN_SECONDS]);
+  await engine.executeRaw("UPDATE pages SET updated_at = updated_at - (($1::int + 1) * interval '1 second')", [MENTION_COUNT_MARGIN_SECONDS]);
 }
 
 async function statusRow() {

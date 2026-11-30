@@ -35,9 +35,14 @@ them. A purge verification probe of `mention_gazetteer_entries` searches the sav
   `alias_version`. `countPagesDueForMentions`, `readMentionLastPass` and `readRankCoverage` read these records.
 - Coverage's saved count: `countPagesDueForMentionsAt` returns the due count and the clock reading taken just before
   the read it counts in (`{ n, counted_at }`, ISO with microseconds); `writeMentionIndexStatus` (`countedAt` in the
-  patch) and `recountMentionIndexStatus` (`countedAt`) save that reading less `MENTION_COUNT_MARGIN_US` (10 minutes,
+  patch) and `recountMentionIndexStatus` (`countedAt`) save that reading less `MENTION_COUNT_MARGIN_US` (5 seconds,
   `MENTION_COUNT_MARGIN_SECONDS` in `src/core/mentions/pass.ts`) as `counted_at`, never the time of the write; with no
   `countedAt` they save their own time less the margin, and a `countedAt` that is not an ISO time is refused.
+  Two limits: a due page written in the 5 seconds before the count that the saved count already holds is counted
+  twice until the next pass scans it; a page written by a write transaction longer than 5 seconds across the count
+  is left out of coverage until the next mention pass counts it. The page is not lost: that pass picks it up by its
+  mention state. On a healthy or idle brain autopilot reaches the pass in about 70 minutes at most (about 65 on a
+  normal one, 1 to 5 minutes on a busy one), and while the active schema pack is unavailable, once that is fixed.
   Coverage adds the due pages written at or after `counted_at` to the saved `pending`, so a page written between the
   count and the write, or in a transaction that began within the margin before the count, is still added. A due page
   written inside the margin that the count already holds is counted twice, an over-count the next scan of the page

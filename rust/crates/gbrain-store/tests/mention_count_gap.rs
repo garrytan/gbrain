@@ -40,7 +40,7 @@ const SECOND: i64 = 1_000_000;
 const LONG_TX_WITHIN: i64 = MENTION_COUNT_MARGIN_US / 2;
 const LONG_TX_BEYOND: i64 = MENTION_COUNT_MARGIN_US * 2;
 /// What the status row saves as `counted_at` for a count taken at `COUNT_AT` (the same text the TS cases pin).
-const SAVED_COUNTED_AT: &str = "2027-01-15T07:50:00.000900Z";
+const SAVED_COUNTED_AT: &str = "2027-01-15T07:59:55.000900Z";
 
 struct Brain {
     _dir: TempDir,

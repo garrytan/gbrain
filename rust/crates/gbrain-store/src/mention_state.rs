@@ -317,16 +317,18 @@ fn out_links(read: &dyn KvRead, page_id: u64) -> Result<Vec<LinkRecord>> {
     crate::links::out_links(read, page_id)
 }
 
-/// How far before its count's own clock reading a status row saves `counted_at` (microseconds), the same 10
-/// minutes as `MENTION_COUNT_MARGIN_SECONDS` in `src/core/mentions/pass.ts`.
+/// How far before its count's own clock reading a status row saves `counted_at` (microseconds), the same 5
+/// seconds as `MENTION_COUNT_MARGIN_SECONDS` in `src/core/mentions/pass.ts`.
 ///
-/// Coverage adds the due pages written at or after `counted_at` to the saved count, so a page the count could
-/// not see (written between the count and the status write, or in a transaction that began before the count and
-/// committed after it) is still added while it is written no earlier than this margin before the count. A due
-/// page written inside the margin that the saved count already holds is counted twice, an over-count the next
-/// scan of that page ends. A write older than the margin is not added by coverage; the next pass's full count
-/// (no `updated_at` filter) finds the page.
-pub const MENTION_COUNT_MARGIN_US: i64 = 600 * 1_000_000;
+/// Coverage adds the due pages written at or after `counted_at` to the saved count. A page written between the
+/// count and the status write is always added (`counted_at` is never later than the count). The margin also
+/// reaches a page whose write transaction began before the count and committed after it.
+///
+/// Two limits, both bounded: (a) a due page written in the 5 seconds before the count that the saved count
+/// already holds is counted twice until the next scan of that page; (b) a page whose write transaction was open
+/// for more than 5 seconds across the count is not added by coverage, and the next pass's full count (no
+/// `updated_at` filter) finds it.
+pub const MENTION_COUNT_MARGIN_US: i64 = 5 * 1_000_000;
 
 /// `writeMentionIndexStatus(sourceId, patch)`.
 #[derive(Debug, Clone, Deserialize)]

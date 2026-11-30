@@ -28,7 +28,7 @@ export const MENTION_DUE_PAGES_SQL = "SELECT p.id, p.slug, p.source_id, p.knowle
  * re-exported by `src/core/mentions/pass.ts` with the reasoning. The Rust store's `MENTION_COUNT_MARGIN_US`
  * (mention_state.rs) holds the same value.
  */
-export const MENTION_COUNT_MARGIN_SECONDS = 600;
+export const MENTION_COUNT_MARGIN_SECONDS = 5;
 
 export type MentionStatusState = 'complete' | 'pending' | 'disabled' | 'failed';
 
