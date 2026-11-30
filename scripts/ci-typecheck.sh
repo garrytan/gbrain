@@ -15,8 +15,7 @@
 # So: an attempt that ends by abort or signal (exit status above 128) deletes
 # the buildinfo and runs once more, cold. Any other status ends the step at
 # once with that status, so a type error (tsc exits 1 or 2) is never retried,
-# and neither is an attempt cut off by its own time limit (timeout exits 124),
-# unless GBRAIN_TYPECHECK_COLD_AFTER_TIMEOUT below says so.
+# and neither is an attempt cut off by its own time limit (timeout exits 124).
 #
 # Writes state_written=true|false to $GITHUB_OUTPUT: false when the last
 # attempt aborted or hit its time limit, because tsc then wrote no state. The
@@ -30,12 +29,6 @@
 # watchdog in this script that ends the attempt's process group the same way
 # and exits 124. Before it ends an attempt it prints the memory, swap and load
 # it saw, so a run cut off by swapping says so.
-#
-# GBRAIN_TYPECHECK_COLD_AFTER_TIMEOUT=1 (macos-validation.yml) also treats an
-# attempt that started from a restored buildinfo and hit its limit like an
-# abort: a seeded tsc that swaps runs far past a cold one (234 s cold on the
-# Intel runner), so the buildinfo is deleted and the check runs once more,
-# cold. A cold attempt that hits its limit is never retried.
 set -uo pipefail
 
 [ "$#" -gt 0 ] || { echo "usage: scripts/ci-typecheck.sh <command>..." >&2; exit 64; }
@@ -95,19 +88,14 @@ attempt() {
   return "$status"
 }
 
-seeded=false
-[ -f "$BUILDINFO" ] && seeded=true
 attempt "$@"
 status=$?
-if [ "$status" -eq 124 ] && [ "$seeded" = true ] && [ "${GBRAIN_TYPECHECK_COLD_AFTER_TIMEOUT:-0}" = 1 ]; then
-  echo "::warning title=typecheck time limit::tsc from the restored buildinfo ran past ${SECONDS_PER_ATTEMPT}s; deleting $BUILDINFO and running it once more from cold"
-elif [ "$status" -le 128 ]; then
+if [ "$status" -le 128 ]; then
   record "$status"
   exit "$status"
-else
-  echo "::warning title=typecheck aborted::tsc ended by abort or signal (exit $status) without a type error; deleting $BUILDINFO and running it once more from cold"
 fi
 
+echo "::warning title=typecheck aborted::tsc ended by abort or signal (exit $status) without a type error; deleting $BUILDINFO and running it once more from cold"
 rm -f "$BUILDINFO"
 attempt "$@"
 status=$?

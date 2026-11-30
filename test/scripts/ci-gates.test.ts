@@ -85,9 +85,8 @@ describe('CI execution evidence', () => {
     expect(job.if).toBe(mac.jobs['macos-26'].if);
     const tsc = job.steps.find(step => step.run === 'bash scripts/ci-typecheck.sh bun run typecheck')! as Job['steps'][number] & { id?: string };
     expect(tsc.id).toBe('tsc');
-    expect(tsc['timeout-minutes']).toBe(14);
-    expect(tsc.env?.GBRAIN_TYPECHECK_ATTEMPT_SECONDS).toBe('390');
-    expect(tsc.env?.GBRAIN_TYPECHECK_COLD_AFTER_TIMEOUT).toBe('1');
+    expect(tsc['timeout-minutes']).toBe(13);
+    expect(tsc.env?.GBRAIN_TYPECHECK_ATTEMPT_SECONDS).toBe('750');
     expect((job as Job & { 'timeout-minutes'?: number })['timeout-minutes']).toBe(15);
     const restore = job.steps.find(step => step.uses?.startsWith('actions/cache/restore@') && step.with?.path === 'node_modules/.cache/gbrain-typecheck.tsbuildinfo')!;
     expect(restore.with!.key).toBe(unit.jobs.typecheck.steps.find(step => step.uses?.startsWith('actions/cache/restore@') && step.with?.path === restore.with!.path)!.with!.key);

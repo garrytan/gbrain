@@ -44,11 +44,11 @@ function pathWithoutTimeout(root: string): string {
   return bin;
 }
 
-function run(plan: string[], seconds = '20', opts: { env?: Record<string, string>; noTimeoutBin?: boolean; seeded?: boolean } = {}) {
+function run(plan: string[], seconds = '20', opts: { noTimeoutBin?: boolean } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'gbrain-ci-typecheck-'));
   roots.push(root);
   mkdirSync(join(root, 'node_modules/.cache'), { recursive: true });
-  if (opts.seeded !== false) writeFileSync(join(root, BUILDINFO), 'restored from another head');
+  writeFileSync(join(root, BUILDINFO), 'restored from another head');
   writeFileSync(join(root, 'tsc'), FAKE_TSC);
   chmodSync(join(root, 'tsc'), 0o755);
   writeFileSync(join(root, 'plan'), plan.join('\n') + '\n');
@@ -62,7 +62,6 @@ function run(plan: string[], seconds = '20', opts: { env?: Record<string, string
       FIXTURE_LOG: join(root, 'log'),
       GITHUB_OUTPUT: join(root, 'output'),
       GBRAIN_TYPECHECK_ATTEMPT_SECONDS: seconds,
-      ...opts.env,
     },
   });
   return {
@@ -153,18 +152,5 @@ describe('scripts/ci-typecheck.sh', () => {
     expect(run(['0'], '20', { noTimeoutBin: true })).toMatchObject({ status: 0, attempts: ['warm'], output: 'state_written=true' });
     expect(run(['2', '0'], '20', { noTimeoutBin: true })).toMatchObject({ status: 2, attempts: ['warm'], output: 'state_written=true' });
     expect(run(['134', '0'], '20', { noTimeoutBin: true })).toMatchObject({ status: 0, attempts: ['warm', 'cold'], output: 'state_written=true' });
-  });
-
-  test('GBRAIN_TYPECHECK_COLD_AFTER_TIMEOUT=1: an attempt from a restored buildinfo past its limit runs once more cold', () => {
-    const env = { GBRAIN_TYPECHECK_COLD_AFTER_TIMEOUT: '1' };
-    const r = run(['hang', '0'], '1', { env, noTimeoutBin: true });
-    expect(r).toMatchObject({ status: 0, attempts: ['warm', 'cold'], output: 'state_written=true', buildinfoLeft: false });
-    expect(r.stdout).toContain('::warning title=typecheck time limit::tsc from the restored buildinfo ran past 1s');
-    expect(run(['hang', 'hang', '0'], '1', { env })).toMatchObject({ status: 124, attempts: ['warm', 'cold'], output: 'state_written=false' });
-  });
-
-  test('GBRAIN_TYPECHECK_COLD_AFTER_TIMEOUT=1: a cold attempt past its limit is not retried', () => {
-    const r = run(['hang', '0'], '1', { env: { GBRAIN_TYPECHECK_COLD_AFTER_TIMEOUT: '1' }, seeded: false });
-    expect(r).toMatchObject({ status: 124, attempts: ['cold'], output: 'state_written=false' });
   });
 });

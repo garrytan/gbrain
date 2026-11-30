@@ -52,14 +52,25 @@ jobs:
   changes:
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubicloud-standard-2-ubuntu-2404
-    timeout-minutes: 5
+    timeout-minutes: 8
     permissions:
       contents: read
       pull-requests: read
     outputs:
       macos: ${{ steps.macos.outputs.macos }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+      - id: checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+        continue-on-error: true
+        with:
+          sparse-checkout: |
+            scripts/ci-native-scope.sh
+            scripts/ci-macos-scope.sh
+          sparse-checkout-cone-mode: false
+      - name: Check out again after a stalled first attempt
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         timeout-minutes: 3
         with:
           sparse-checkout: |
@@ -237,10 +248,9 @@ jobs:
     # bound never applied (one seeded attempt ran 18 minutes, job 141897216077)
     # and a wedged runner sat out the whole 40-minute job (run 46416009911, 45
     # minutes, no log). The script now bounds each attempt itself, reports the
-    # runner's memory and swap when it ends one, and runs a seeded attempt that
-    # hits the bound once more from cold: two 390 s attempts, 1.7 x the cold
-    # run, in a 14-minute step and a 15-minute job, so a wedged runner fails
-    # within 15 minutes.
+    # runner's memory and swap when it ends one. Green runs take 5 to 10
+    # minutes in this step, so one 750 s attempt in a 13-minute step and a
+    # 15-minute job, and a wedged runner fails within 15 minutes.
     needs: changes
     if: |
       !cancelled() && (
@@ -267,10 +277,9 @@ jobs:
             tsbuildinfo-${{ runner.os }}-${{ hashFiles('bun.lock', 'tsconfig.json') }}-
       - name: Typecheck (tsc, incremental; cold once more on an abort)
         id: tsc
-        timeout-minutes: 14
+        timeout-minutes: 13
         env:
-          GBRAIN_TYPECHECK_ATTEMPT_SECONDS: '390'
-          GBRAIN_TYPECHECK_COLD_AFTER_TIMEOUT: '1'
+          GBRAIN_TYPECHECK_ATTEMPT_SECONDS: '750'
         run: bash scripts/ci-typecheck.sh bun run typecheck
       # Saved even when tsc finds type errors or another job fails: tsc
       # writes its state on an error too, so the next run starts warm. Not
