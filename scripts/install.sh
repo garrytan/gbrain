@@ -30,7 +30,8 @@
 # answer), 10 (accepted, still pending), 13 and 14 (harness verify or cleanup pending), 75 (migrations running).
 #
 # Test seams: GBRAIN_INSTALL_RELEASES_URL (default https://github.com/garrytan/gbrain/releases),
-# GBRAIN_INSTALL_STABLE_URL (default https://raw.githubusercontent.com/garrytan/gbrain/stable) and
+# GBRAIN_INSTALL_STABLE_URL (default https://raw.githubusercontent.com/garrytan/gbrain/stable),
+# GBRAIN_INSTALL_STABLE_RECORD_URL (default https://raw.githubusercontent.com/garrytan/gbrain/stable-record/stable.json) and
 # GBRAIN_INSTALL_ATTESTATION_API (default https://api.github.com/repos/garrytan/gbrain/attestations).
 
 set -u
@@ -40,6 +41,7 @@ main() {
 BUILDER='https://github.com/garrytan/gbrain/.github/workflows/release.yml@refs/heads/master'
 RELEASES="${GBRAIN_INSTALL_RELEASES_URL:-https://github.com/garrytan/gbrain/releases}"
 STABLE="${GBRAIN_INSTALL_STABLE_URL:-https://raw.githubusercontent.com/garrytan/gbrain/stable}"
+STABLE_RECORD="${GBRAIN_INSTALL_STABLE_RECORD_URL:-https://raw.githubusercontent.com/garrytan/gbrain/stable-record/stable.json}"
 GITHUB_ATTEST_API='https://api.github.com/repos/garrytan/gbrain/attestations'
 ATTEST_API="${GBRAIN_INSTALL_ATTESTATION_API:-$GITHUB_ATTEST_API}"
 BUN_ALTERNATIVE='bun install -g github:garrytan/gbrain#stable'
@@ -201,8 +203,12 @@ reports_version() { out="$("$1" --version 2>/dev/null)" || return 1; [ "${out##*
 # newer A B: version A is later than version B, compared part by part as numbers.
 newer() { awk -v a="$1" -v b="$2" 'BEGIN { split(a, x, "."); split(b, y, "."); for (i = 1; i <= 4; i++) { if (x[i] + 0 > y[i] + 0) exit 0; if (x[i] + 0 < y[i] + 0) exit 1 } exit 1 }'; }
 
+# known_bad VERSION: the stable record withdrew this build, as gbrain's own update check reads it.
+known_bad() { curl -fsSL --connect-timeout 20 --max-time 60 "$STABLE_RECORD" 2>/dev/null | tr -d ' \t\r\n' | grep -o '"known_bad":\[[^]]*\]' | grep -qF "\"$1\""; }
+
 # An attested binary already here is kept when it is this release or a newer one (an alpha build, say), unless
-# --version asked for a specific release: replacing it with an older build could run under a brain it migrated.
+# --version asked for a specific release or the stable record withdrew it: replacing it with an older build could
+# run under a brain it migrated.
 via=''
 if [ -x "$bin" ] && [ -z "$want" ] && attested "$bin" "$asset"; then
   have="$("$bin" --version 2>/dev/null)" && have="${have##* }" || have=''
@@ -210,9 +216,13 @@ if [ -x "$bin" ] && [ -z "$want" ] && attested "$bin" "$asset"; then
     via=existing
     say "gbrain $version is already installed at $bin."
   elif printf '%s' "$have" | grep -Eq '^[0-9]+(\.[0-9]+){2,3}$' && newer "$have" "$version"; then
-    via=existing
-    say "gbrain $have at $bin is newer than the stable release $version, so it was kept (pass --version $version to install that one)."
-    version="$have"
+    if known_bad "$have"; then
+      say "gbrain $have at $bin was withdrawn from the stable channel, so it is replaced with the stable release $version."
+    else
+      via=existing
+      say "gbrain $have at $bin is newer than the stable release $version, so it was kept (pass --version $version to install that one)."
+      version="$have"
+    fi
   fi
 fi
 
