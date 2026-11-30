@@ -94,7 +94,7 @@ gbrain_jobs:
     job: Draft replies to threads you owe   # one line, at most 80 characters
     requires: [gmail]                 # any of gmail, calendar, transcripts
     est_minutes_per_unit: 2           # optional: the skill's own estimate
-    install: <how to install it>      # optional; gbrain never shows or runs it
+    install: <how to install it>      # optional; never shown, never run
 ```
 
 The field is optional. A skill that declares a job, and whose `requires` this brain meets (a synced Google source that
