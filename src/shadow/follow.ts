@@ -300,7 +300,7 @@ function track(ctx: FollowContext, call: () => unknown, early: Invalidation[], l
   const resolved = (result: unknown): void => {
     if (!after) { collect(ctx, [...early, ...late(result)]); return; }
     const committedAt = Date.now();
-    try { fill?.committed?.(); } catch { /* fail open */ }
+    try { fill?.committed?.(committedAt); } catch { /* fail open */ }
     const items = [...early, ...late(result)];
     void after().then((read) => publish([...items, ...read], committedAt));
   };

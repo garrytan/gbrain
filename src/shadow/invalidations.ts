@@ -31,8 +31,8 @@ export interface InvalidationSink {
   pend?(planned: readonly Invalidation[]): SeatFill;
 }
 
-/** What `pend` returns: fills the seat (once); `committed`, when present, is called as the write's call commits, before its read. */
-export type SeatFill = ((items: readonly Invalidation[], committedAt: number) => void) & { committed?: () => void };
+/** What `pend` returns: fills the seat (once); `committed`, when present, is called as the write's call commits (with that time), before its read. */
+export type SeatFill = ((items: readonly Invalidation[], committedAt: number) => void) & { committed?: (committedAt?: number) => void };
 
 let seqCounter = 0;
 /** The next batch number for this process. */

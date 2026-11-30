@@ -1085,10 +1085,10 @@ describe('a seat taken by a write that reads after its call', () => {
     const f = new ShadowFollower({ reads: { pauseMs: 0, read: async () => { throw new Error('no reads'); }, close: async () => {} } as never, send: (l) => { sent.push(JSON.parse(l)); return true; }, rpc: async () => PLAN as never });
     const fill = f.pend([]);
     f.pend([])([], 1); // a second seat behind it does not repeat the line
-    expect(sent).toEqual([{ t: 'depth', queued: 1 }]); // once, as the first seat opens
+    expect(sent).toEqual([{ t: 'depth', queued: 1, held_from: null }]); // once, as the first seat opens (its call has not committed)
     fill([], 2);
     await f.settle();
-    expect(sent.at(-1)).toEqual({ t: 'depth', queued: 0 });
+    expect(sent.at(-1)).toEqual({ t: 'depth', queued: 0, held_from: null });
   });
 
   test('after `close()` a seated write is recorded as lost as its call commits, before its read, once; a batch published behind an open seat is recorded at once', async () => {
@@ -1105,6 +1105,46 @@ describe('a seat taken by a write that reads after its call', () => {
     f.publish({ seq: nextSeq(), committed_at: 2, items: [level('pages')] });
     expect(lost).toEqual(['published_after_close', 'published_after_close']);
     held([level('pages')], 3);
+  });
+
+  test('a seat counts as in flight only once its call committed: a write still waiting on a lock, which may roll back, marks no read behind', () => {
+    const f = new ShadowFollower({ reads: { pauseMs: 0, read: async () => { throw new Error('no reads'); }, close: async () => {} } as never, send: () => true, rpc: async () => PLAN as never });
+    const fill = f.pend([level('pages')]);
+    expect(f.inFlight()).toBe(false); // sent, not committed: it has changed nothing a read can see
+    fill.committed!(5);
+    expect(f.inFlight()).toBe(true); // committed, rows not read yet: the child may not have it
+  });
+
+  test('`close()` records every committed write still held: batches behind an open seat and a committed seat not read yet, each once', async () => {
+    const lost: string[] = [];
+    const f = new ShadowFollower({ reads: { pauseMs: 0, read: async () => { throw new Error('no reads'); }, close: async () => {} } as never, send: () => true, rpc: async () => PLAN as never, onLost: (r: string) => lost.push(r) } as never);
+    const open = f.pend([level('pages')]); // still running when the serving process gives up on the settle
+    const read = f.pend([level('pages')]); // committed, its read not done
+    read.committed!(1);
+    f.publish({ seq: nextSeq(), committed_at: 2, items: [level('pages')] }); // two committed writes behind the open seat
+    f.publish({ seq: nextSeq(), committed_at: 3, items: [level('pages')] });
+    f.close();
+    expect(lost).toEqual(['held_at_close', 'held_at_close', 'held_at_close']); // the committed seat and both batches: the owner gets a line for each
+    read([level('pages')], 1); // the read ends after the close: already recorded
+    open.committed!();
+    expect(lost).toEqual(['held_at_close', 'held_at_close', 'held_at_close', 'published_after_close']); // the open write commits after the close: recorded once, then
+    open([level('pages')], 4);
+    await f.settle();
+    expect(lost).toHaveLength(4);
+  });
+
+  test('a batch of several relations holds its own commit time until its last apply line: the child cannot certify it after its first relation', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const col = { name: 'id', type: 'integer' };
+    const f = new ShadowFollower({
+      reads: { pauseMs: 0, read: async (fn: (q: unknown) => unknown) => fn({ executeRaw: async (_sql: string, params: string[][]) => [{ c0: params[0]![0], k0: params[0]![0] }] }), close: async () => {} } as never,
+      rpc: async () => ({ relations: [{ relation: 'pages', key: ['id'] }, { relation: 'links', key: ['id'] }] }) as never,
+      send: (line) => { sent.push(JSON.parse(line)); return true; },
+    });
+    for (const relation of ['pages', 'links']) (f as unknown as { reads: Map<string, Promise<unknown>> }).reads.set(relation, Promise.resolve({ columns: [col], key: [col], select: 'test' }));
+    f.publish({ seq: nextSeq(), committed_at: 50, items: ['pages', 'links'].map((relation) => ({ kind: 'rows' as const, relation, selector: { id: '1' }, before_keys: null })) });
+    await f.settle();
+    expect(sent.filter((l) => l.t === 'apply').map((l) => [l.relation, l.held_from])).toEqual([['pages', 50], ['links', null]]);
   });
 
   test('a write that commits after its seat timed out still publishes: a full pass between the timeout and the commit cannot hide it', async () => {
@@ -1196,5 +1236,47 @@ describe('dirty passes', () => {
       expect(states).toBe(3); // a mark after the queued pass started gets its own
       reconciler.stop();
     } finally { jest.useRealTimers(); }
+  });
+});
+
+/**
+ * Seats queue batches in the order their writes were sent, not the order they committed: a seated write that committed late can reach the child before a
+ * batch that committed earlier and waited behind its seat. The child must not certify a time past a commit the serving process still holds.
+ */
+describe('the coverage watermark and commits still on the serving side', () => {
+  test('a seated write applied first does not carry the watermark past an earlier commit still queued behind it', async () => {
+    const dir = tmp();
+    writeSeedRecord(dir, SEED);
+    let clock = 1_000;
+    const { child } = childOn(dir, {}, true, () => clock);
+    clock = 1_002;
+    child.handle(rpc(1, 'watermark', { valid: true, since: 1_001 }));
+    await child.close();
+    let reached!: () => void;
+    let go!: () => void;
+    const at = new Promise<void>((resolve) => { reached = resolve; });
+    const gate = new Promise<void>((resolve) => { go = resolve; });
+    let reads = 0;
+    const f = new ShadowFollower({
+      reads: { pauseMs: 0, read: async (fn: (q: unknown) => unknown) => { if (++reads === 2) { reached(); await gate; } return fn({ executeRaw: async (_sql: string, params: string[][]) => [{ c0: params[0]![0], k0: params[0]![0] }] }); }, close: async () => {} } as never,
+      rpc: async () => ({ relations: [{ relation: 'timeline_entries', key: ['id'] }, { relation: 'pages', key: ['id'] }] }) as never,
+      send: (line) => { child.handle(JSON.parse(line)); return true; },
+    });
+    const col = { name: 'id', type: 'integer' };
+    for (const relation of ['pages', 'timeline_entries']) (f as unknown as { reads: Map<string, Promise<unknown>> }).reads.set(relation, Promise.resolve({ columns: [col], key: [col], select: 'test' }));
+    const seated: Invalidation = { kind: 'rows', relation: 'timeline_entries', selector: { id: '8' }, before_keys: null };
+    const fill = f.pend([seated]);
+    f.publish({ seq: nextSeq(), committed_at: 2_000, items: [{ kind: 'rows', relation: 'pages', selector: { id: '7' }, before_keys: null }] }); // waits behind the seat
+    clock = 3_000;
+    fill([seated], 3_000); // the seated write committed later, at 3000, and goes first
+    await at; // its rows are applied; the write that committed at 2000 is still being read on the serving side
+    await child.close();
+    const held = readFollowerFile(dir)!.watermark;
+    expect(held.valid).toBe(true);
+    expect(Date.parse(held.through!)).toBeLessThan(2_000);
+    go();
+    await f.settle();
+    await child.close();
+    expect(Date.parse(readFollowerFile(dir)!.watermark.through!)).toBe(3_000); // both applied: the watermark moves on
   });
 });

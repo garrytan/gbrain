@@ -140,6 +140,8 @@ function foreignSize(dir: string): number | null {
 
 interface ApplyEvent {
   t: 'apply'; seq: number; committed_at: number; relation: string; generation: number; queued?: number;
+  /** The earliest commit time the serving process still holds (follower.ts `heldFrom`); absent or null for none. */
+  held_from?: number | null;
   keys: Parameters<RustStore['replaceRelationRows']>[3]; rows: Record<string, string | null>[];
   digests: Parameters<RustStore['replaceRelationRows']>[5]; fp?: (FingerprintPair | null)[];
   /** The primary's owner-only held flag was set when the serving process read these rows. */
@@ -147,7 +149,7 @@ interface ApplyEvent {
 }
 export type FollowEvent = ApplyEvent
   | { t: 'watermark'; valid: false; reason: string; relation?: string; committed_at?: number }
-  | { t: 'depth'; queued: number }
+  | { t: 'depth'; queued: number; held_from?: number | null }
   | { t: 'rpc'; id: number; method: string; args: Record<string, unknown> }
   | { t: 'seal'; db_at: string | null; refused?: string };
 
@@ -195,6 +197,11 @@ export class FollowChild {
   private chain: Promise<void> = Promise.resolve();
   private depth = 0;
   private servingQueued = 0;
+  /**
+   * The earliest commit time the serving process still holds, as of its latest line (Infinity for none). Taken when the line arrives: anything it sent
+   * before is in `waiting` by then, so `waiting` and this together bound every commit not yet applied.
+   */
+  private servingFrom = Infinity;
   private readonly waiting: number[] = [];
   /** The latest commit time of a batch this session applied. With `waiting`, it bounds how far the watermark may move (`advanceThrough`). */
   private appliedThrough = -Infinity;
@@ -406,10 +413,10 @@ export class FollowChild {
 
   /** Queues one event; ordering is the order of calls. */
   handle(event: FollowEvent): void {
-    if (event.t === 'depth') { this.servingQueued = event.queued; return; }
+    if (event.t === 'depth') { this.servingQueued = event.queued; this.servingFrom = event.held_from ?? Infinity; return; }
     const apply = event.t === 'apply';
     if (apply && this.depth >= FOLLOW_CHILD_QUEUE_BOUND) { this.invalidate('child_queue_full'); return; }
-    if (apply) { this.depth++; this.servingQueued = event.queued ?? 0; this.waiting.push(event.committed_at); }
+    if (apply) { this.depth++; this.servingQueued = event.queued ?? 0; this.servingFrom = event.held_from ?? Infinity; this.waiting.push(event.committed_at); }
     this.chain = this.chain.then(() => this.run(event)).catch(() => { /* run never throws */ }).finally(() => { if (apply) this.depth--; });
   }
 
@@ -681,15 +688,15 @@ export class FollowChild {
 
   /**
    * Moves a valid watermark after an apply. A batch called later can carry an earlier commit time (commits finish out of
-   * call order), so a write up to the latest applied commit time may still be queued: `through` stops 1 ms before the
-   * earliest batch still queued, and it never moves back (a restore or an earlier apply may already claim a later time).
+   * call order), so a write up to the latest applied commit time may still be queued, here or in the serving process (`servingFrom`): `through` stops
+   * 1 ms before the earliest of them, and it never moves back (a restore or an earlier apply may already claim a later time).
    */
   private advanceThrough(committedAt: number): void {
     const w = this.file!.watermark;
     this.appliedThrough = Math.max(this.appliedThrough, committedAt);
     if (!w.valid) return;
     const queued = this.waiting.length ? Math.min(...this.waiting) : Infinity;
-    const reach = Math.min(this.appliedThrough, queued - 1);
+    const reach = Math.min(this.appliedThrough, queued - 1, this.servingFrom - 1);
     const current = w.through === null ? -Infinity : Date.parse(w.through);
     if (Number.isFinite(reach) && (!Number.isFinite(current) || reach > current)) w.through = new Date(reach).toISOString();
   }

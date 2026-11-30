@@ -62,6 +62,11 @@ export interface FollowerOptions {
 }
 
 type RowsItem = Extract<Invalidation, { kind: 'rows' }>;
+/**
+ * A place in `waiting`: a seat (`pend`; `batch` null until its write fills it) or a batch published behind one. `committedAt` is when a seat's call
+ * committed (unset until then); `noted` is set once its write is recorded as lost after `close()`, so it is not recorded again.
+ */
+interface Seat { batch: InvalidationBatch | null; done?: Promise<void>; committedAt?: number; noted?: boolean }
 /** Whether `item`'s selector columns are exactly `rp`'s primary key. */
 const selectsKey = (item: RowsItem, rp: SeedRelationPlan): boolean => {
   const columns = Object.keys(item.selector);
@@ -84,7 +89,7 @@ export class ShadowFollower implements InvalidationSink {
    * Batches in `seq` order that wait to be queued: a seat (`pend`, `batch` null until its write fills it) and every batch published behind an open seat.
    * Only the front is ever queued, so the child gets batches in the order their writes were sent, and never certifies a time past a write it has not seen.
    */
-  private readonly waiting: Array<{ batch: InvalidationBatch | null; done?: Promise<void> }> = [];
+  private readonly waiting: Seat[] = [];
   /** Seats taken so far (`pend`): `quietSince` compares it. */
   private pends = 0;
   private readonly queue: InvalidationBatch[] = [];
@@ -92,6 +97,8 @@ export class ShadowFollower implements InvalidationSink {
   private lastSeq: number | null = null;
   private pendingInvalid: string | null = null;
   private sentQueued = 0;
+  /** The `held_from` the child was last told (`heldFrom`): null for nothing held. */
+  private sentHeld: number | null = null;
   private probed = false;
   private planCache: Promise<Map<string, SeedRelationPlan>> | null = null;
   private readonly reads = new Map<string, Promise<DigestPlan>>();
@@ -106,8 +113,29 @@ export class ShadowFollower implements InvalidationSink {
 
   constructor(private readonly o: FollowerOptions) {}
 
-  /** The serving process is closing: a write published after this is never read or sent, only recorded as lost. */
-  close(): void { this.closed = true; }
+  /**
+   * The serving process is closing: a write published after this is never read or sent, only recorded as lost. So is every committed write still held
+   * here (queued, being read, behind an open seat, or a seat whose call committed): the process may exit before it reaches the child.
+   */
+  close(): void {
+    if (this.closed) return;
+    this.closed = true;
+    try {
+      for (const batch of [...(this.current ? [this.current] : []), ...this.queue]) this.noteLost(batch, 'held_at_close');
+      for (const seat of this.waiting) {
+        if (seat.batch) this.noteLost(seat.batch, 'held_at_close');
+        // A committed write whose read has not run: its items are not known yet, so it is recorded whatever it touched.
+        else if (seat.committedAt !== undefined && !seat.noted) { seat.noted = true; this.lostAfterClose([{ kind: 'invalid', reason: 'unread_at_close' }], 'held_at_close'); }
+      }
+    } catch { /* the follower never fails a write */ }
+  }
+
+  /** Records `batch` as lost after `close()`, once. */
+  private noteLost(batch: InvalidationBatch, reason?: string): void {
+    if (this.notedLost.has(batch)) return;
+    this.notedLost.add(batch);
+    this.lostAfterClose(batch.items, reason);
+  }
 
   private lost(reason: string): void {
     try { this.o.onLost?.(reason); } catch { /* best effort */ }
@@ -123,7 +151,7 @@ export class ShadowFollower implements InvalidationSink {
 
   private enqueue(batch: InvalidationBatch): void {
     try {
-      if (this.closed) { if (!this.notedLost.has(batch)) this.lostAfterClose(batch.items); return; }
+      if (this.closed) { this.noteLost(batch); return; }
       if (this.queue.length >= FOLLOW_QUEUE_BOUND) { this.invalidate('queue_overflow'); return; }
       this.queue.push(batch);
       this.draining ??= new Promise<void>((resolve) => setImmediate(() => { void this.drain().finally(resolve); }));
@@ -131,18 +159,20 @@ export class ShadowFollower implements InvalidationSink {
   }
 
   /** A write after `close()`: recorded as lost at once, unless it names only relations outside the seed plan (a lease, a queue), which the store never follows. */
-  private lostAfterClose(items: readonly Invalidation[]): void {
-    if (!this.planNow || items.some((item) => item.kind === 'invalid' || this.planNow!.has(item.relation))) { this.lastInvalidatedAt = Date.now(); this.lost('published_after_close'); }
+  private lostAfterClose(items: readonly Invalidation[], reason = 'published_after_close'): void {
+    if (!this.planNow || items.some((item) => item.kind === 'invalid' || this.planNow!.has(item.relation))) { this.lastInvalidatedAt = Date.now(); this.lost(reason); }
   }
 
   /**
    * A batch that can change what the child holds is still queued or being read and sent: the child may not have it yet (a read sampled now is marked `behind`,
    * mirror.ts). A batch naming only relations outside the seed plan (a lock, a lease, a queue) never reaches the child, so it marks nothing behind; a real
-   * mismatch read across it stays unexplained. Before the plan is read, every batch counts. An open seat (`pend`) counts until its batch is known: its write
-   * may have committed and its rows are read only after the call, so the child may not have it yet.
+   * mismatch read across it stays unexplained. Before the plan is read, every batch counts. An open seat (`pend`) counts once its call committed, until its
+   * batch is known: its rows are read only after the call, so the child may not have it yet. Before the commit it counts for nothing: the write has changed
+   * nothing anyone can read, and it may still roll back.
    */
   inFlight(): boolean {
-    return this.queue.some((b) => this.followed(b)) || (this.current !== null && this.followed(this.current)) || this.waiting.some((w) => !w.batch || this.followed(w.batch));
+    return this.queue.some((b) => this.followed(b)) || (this.current !== null && this.followed(this.current))
+      || this.waiting.some((w) => (w.batch ? this.followed(w.batch) : w.committedAt !== undefined));
   }
 
   /** The batch can change a row the child follows: an `invalid` item, or a relation in the seed plan (any relation while the plan is unknown). */
@@ -167,10 +197,12 @@ export class ShadowFollower implements InvalidationSink {
     let bumped = false;
     /** The count at commit, once: for a write planned to move a compared row, or whose items do. */
     const bump = (items?: readonly Invalidation[]): void => { if (bumped || !(counted || items?.some(movesComparedRows))) return; bumped = true; this.pageLinkWrites++; };
-    let noted = false;
-    const noteIfClosed = (items: readonly Invalidation[]): void => { if (!this.closed || noted) return; noted = true; this.lostAfterClose(items); };
-    const out = (batch: InvalidationBatch): InvalidationBatch => { if (noted) this.notedLost.add(batch); return batch; };
-    const committed = (): void => { try { bump(); noteIfClosed(planned); } catch { /* the follower never fails a write */ } };
+    const seat: Seat = { batch: null };
+    const noteIfClosed = (items: readonly Invalidation[]): void => { if (!this.closed || seat.noted) return; seat.noted = true; this.lostAfterClose(items); };
+    const out = (batch: InvalidationBatch): InvalidationBatch => { if (seat.noted) this.notedLost.add(batch); return batch; };
+    const committed = (committedAt?: number): void => {
+      try { seat.committedAt ??= committedAt ?? Date.now(); bump(); noteIfClosed(planned); } catch { /* the follower never fails a write */ }
+    };
     if (this.waiting.length >= FOLLOW_QUEUE_BOUND) {
       // Too many open seats: no seat, so nothing more is held in memory behind the stalled one. The watermark goes invalid now, and the write still
       // publishes its items when it completes, so a full pass that runs before it commits cannot hide it.
@@ -187,7 +219,6 @@ export class ShadowFollower implements InvalidationSink {
       };
       return Object.assign(fillNoSeat, { committed });
     }
-    const seat: { batch: InvalidationBatch | null; done?: Promise<void> } = { batch: null };
     let release!: () => void;
     seat.done = new Promise<void>((resolve) => { release = resolve; });
     const seq = nextSeq();
@@ -231,8 +262,26 @@ export class ShadowFollower implements InvalidationSink {
   /** What still waits to reach the child: queued batches, open seats and the batches behind them. The child's status counts it (`queue_depth`). */
   private backlog(): number { return this.queue.length + this.waiting.length; }
 
-  /** Tells the child the backlog when it changed since it was last told. */
-  private sendDepth(): void { const queued = this.backlog(); if (queued !== this.sentQueued && this.send({ t: 'depth', queued })) this.sentQueued = queued; }
+  /**
+   * The earliest commit time still held here, or null: a queued batch, the batch being read and sent, a batch behind a seat, or a seat whose call committed.
+   * Seats queue batches in send order, not commit order, so the child may apply a later commit first; `through` stops before this (follow-child.ts
+   * `advanceThrough`). A seat whose call has not committed holds nothing: its write commits after now, and everything behind it waits. `sentAll`: the batch
+   * being sent has no rows left to send (its last apply line carries this), so it no longer holds its own time.
+   */
+  private heldFrom(sentAll = false): number | null {
+    let from = Infinity;
+    for (const b of this.queue) from = Math.min(from, b.committed_at);
+    if (this.current && !sentAll) from = Math.min(from, this.current.committed_at);
+    for (const w of this.waiting) from = Math.min(from, w.batch?.committed_at ?? w.committedAt ?? Infinity);
+    return Number.isFinite(from) ? from : null;
+  }
+
+  /** Tells the child the backlog and the earliest commit time still held here, when either changed since it was last told. */
+  private sendDepth(): void {
+    const queued = this.backlog();
+    const held = this.heldFrom();
+    if ((queued !== this.sentQueued || held !== this.sentHeld) && this.send({ t: 'depth', queued, held_from: held })) { this.sentQueued = queued; this.sentHeld = held; }
+  }
 
   /** Queues every filled batch at the front of the seats, in order. */
   private sendSeated(): void { while (this.waiting[0]?.batch) this.enqueue(this.waiting.shift()!.batch!); }
@@ -321,7 +370,8 @@ export class ShadowFollower implements InvalidationSink {
         byRelation.set(item.relation, [...(byRelation.get(item.relation) ?? []), item]);
       }
     }
-    for (const [relation, items] of byRelation) await this.applyRows(batch, plan.get(relation)!, items);
+    const relations = [...byRelation];
+    for (const [i, [relation, items]] of relations.entries()) await this.applyRows(batch, plan.get(relation)!, items, i === relations.length - 1);
   }
 
   private readPlan(rp: SeedRelationPlan, tx: BrainEngine): Promise<DigestPlan> {
@@ -336,7 +386,8 @@ export class ShadowFollower implements InvalidationSink {
     return read;
   }
 
-  private async applyRows(batch: InvalidationBatch, rp: SeedRelationPlan, items: RowsItem[]): Promise<void> {
+  /** Reads and sends `items` of one relation; `last`: no other relation of `batch` is sent after it. */
+  private async applyRows(batch: InvalidationBatch, rp: SeedRelationPlan, items: RowsItem[], last: boolean): Promise<void> {
     const generation = nextGeneration();
     const found = new Map<string, ReadRow>();
     const wanted = new Map<string, string[]>();
@@ -372,7 +423,7 @@ export class ShadowFollower implements InvalidationSink {
       .sort((a, b) => (a.sort < b.sort ? -1 : a.sort > b.sort ? 1 : 0));
     let chunk: typeof entries = [];
     let bytes = 0;
-    const flush = (): boolean => {
+    const flush = (final: boolean): boolean => {
       if (!chunk.length) return true;
       const withRows = chunk.filter((e) => e.row);
       const keys: SeedFollowKey[] = chunk.map((e) => ({ sort: e.sort, key: Object.fromEntries(read.key.map((k, i) => [k.name, e.tuple[i]!])) }));
@@ -383,20 +434,21 @@ export class ShadowFollower implements InvalidationSink {
         ...(withRows.some((e) => e.row!.fp) ? { fp: withRows.map((e) => e.row!.fp ?? null) } : {}),
         ...(held ? { held: true } : {}),
         queued: this.backlog(),
+        held_from: this.heldFrom(last && final),
       };
       chunk = []; bytes = 0;
-      if (this.send(message)) { this.sentQueued = message.queued; return true; }
+      if (this.send(message)) { this.sentQueued = message.queued; this.sentHeld = message.held_from; return true; }
       this.lastInvalidatedAt = Date.now();
       this.pendingInvalid ??= 'apply_shed';
       this.lost('apply_shed');
       return false;
     };
-    for (const entry of entries) {
+    for (const [i, entry] of entries.entries()) {
       chunk.push(entry);
       bytes += entry.row ? JSON.stringify(entry.row.values).length : 64;
-      if ((chunk.length >= FOLLOW_CHUNK_KEYS || bytes >= FOLLOW_CHUNK_BYTES) && !flush()) return;
+      if ((chunk.length >= FOLLOW_CHUNK_KEYS || bytes >= FOLLOW_CHUNK_BYTES) && !flush(i === entries.length - 1)) return;
     }
-    flush();
+    flush(true);
   }
 
   /** The rows of `read` whose `columns` equal one of `tuples` (text), added to `into` by primary key. */
