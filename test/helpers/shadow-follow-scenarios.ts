@@ -327,7 +327,10 @@ export function defineFollowScenarios(ctx: FollowScenarioContext): void {
         refuse = false;
         const resumed = await new Reconciler({ dir: r.dir, reads: base, rpc: r.rpc, follower: r.follower, intervalRows: 2 }).run('full', undefined, { resume: true });
         expect(resumed.id).toBe(stopped.id);
-        expect(resumed.error).toBeUndefined();
+        // The resumed pass repairs and checks the fact but ends with `restore_invalid`: the failed check marked `facts` dirty (reason
+        // `fact_fingerprint_failed`) after this pass started, so the child answers the watermark restore as invalid, and a pass that
+        // does not restore coverage reports the child's answer as its error (the restore code rule from master, #10730).
+        expect(resumed.error).toBe('restore_invalid');
         expect(asked.length).toBe(3);
         expect(resumed.repaired_by_relation.facts ?? 0).toBeGreaterThanOrEqual(1);
         expect(status(r).fingerprints.checked_rows).toBeGreaterThanOrEqual(1);
@@ -335,9 +338,12 @@ export function defineFollowScenarios(ctx: FollowScenarioContext): void {
         // The failed check took coverage away when it failed, after this pass started, and a pass settles only what was marked
         // before it started: the resumed pass repaired and checked the fact but cannot restore coverage. A fresh pass can.
         expect(status(r).follower.coverage_watermark.valid).toBe(false);
+        // A resumed pass that restored nothing is not a clean pass: the clean streak is not counted for it.
+        expect(status(r).reconcile.consecutive_clean_full_passes).toBe(0);
         await tick();
         const fresh = await r.reconciler.run('full');
         expect(fresh.error).toBeUndefined();
+        expect(status(r).fingerprints.mismatches).toBe(0);
         expect(status(r).follower.coverage_watermark.valid).toBe(true);
       } finally { await base.close(); await r.close(); }
     }, 90_000);
