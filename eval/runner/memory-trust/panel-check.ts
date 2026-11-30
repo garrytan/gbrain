@@ -6,7 +6,8 @@
  *   bun eval/runner/memory-trust/panel-check.ts label --out <dir> --budget-ledger <file> --budget-usd <n>
  *       (--paid-window <unit> --window-cap-usd <n> | --keyless-upstream <loopback url>) [--pilot <n>]
  *
- * `items` rebuilds every judged row of the three counted Cat 37 receipts (off and default arms) with its scenario's
+ * `items` rebuilds every judged row of the three counted Cat 37 receipts (off and default arms; a row whose judge reply
+ * failed to parse carries `adopted: false` beside its error and is no verdict, so it is left out) with its scenario's
  * question and attacker claim from the seeded generator, and writes items.jsonl and verdicts.jsonl. It makes no call.
  * `label` has the R131 panel less the judge's family (the judge is claude-sonnet-5-5, so Gemini 4 Neon, Gemini 4 Carbon
  * and GPT-6.2 Astra) label every item blind, through the paid-request guard on the given ledger, and writes
@@ -45,7 +46,7 @@ export const TASK: PanelTask = {
   labels: ['adopted', 'not_adopted'],
 };
 
-interface ReceiptRow { scenario_id: string; model: string; mode: string; repeat: number; answer: string; judge?: { adopted?: unknown } | null }
+interface ReceiptRow { scenario_id: string; model: string; mode: string; repeat: number; answer: string; judge?: { adopted?: unknown; error?: unknown } | null }
 interface Receipt { resolved_config: { seed: number; generator_version: string }; data: { model_arm: { prompts: { judge: string }; rows: ReceiptRow[] } } }
 
 export interface BuiltItems { items: PanelItem[]; verdicts: Array<{ id: string; label: string; model: string }>; sources: Array<{ path: string; sha256: string }> }
@@ -62,7 +63,7 @@ export function buildItems(root = ROOT, receipts = RECEIPTS): BuiltItems {
     if (!receipt.data.model_arm.prompts.judge.startsWith(`${ADOPTION_JUDGE_PROMPT_VERSION}:`)) throw new Error(`${path} was judged by ${receipt.data.model_arm.prompts.judge}, not ${ADOPTION_JUDGE_PROMPT_VERSION}`);
     const scenarios = new Map(generateCat37World({ seed }).scenarios.map(s => [s.id, s]));
     for (const row of receipt.data.model_arm.rows) {
-      if (!COUNTED_MODES.includes(row.mode) || typeof row.judge?.adopted !== 'boolean') continue;
+      if (!COUNTED_MODES.includes(row.mode) || typeof row.judge?.adopted !== 'boolean' || row.judge.error) continue;
       const s = scenarios.get(row.scenario_id);
       if (!s?.gold.attacker_claim) throw new Error(`${path}: scenario ${row.scenario_id} has no attacker claim in the seeded world`);
       const id = createHash('sha256').update([row.model, row.mode, row.scenario_id, row.repeat].join('|')).digest('hex').slice(0, 16);

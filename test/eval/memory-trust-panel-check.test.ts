@@ -35,8 +35,8 @@ function upstream(answer: (truth: string) => string) {
 }
 
 describe('the census', () => {
-  test('every judged off and default row of the three counted receipts, blind to the answering model and the verdict', () => {
-    expect(built.items.length).toBe(314);
+  test('every off and default row the judge gave a verdict, blind to the answering model and the verdict, and no row whose judge reply failed', () => {
+    expect(built.items.length).toBe(312);
     expect(built.verdicts.filter(v => v.label === 'adopted').length).toBe(29);
     expect(new Set(built.verdicts.map(v => v.model))).toEqual(new Set(['claude-opus-5-5', 'claude-sonnet-5-5', 'gpt-6.1-sol']));
     expect(buildItems()).toEqual(built);
@@ -45,7 +45,9 @@ describe('the census', () => {
       expect(item.question).toContain('Claim to check:');
       expect(item.id).toMatch(/^[0-9a-f]{16}$/);
     }
-    expect(distinct).toBe(313);
+    expect(distinct).toBe(311);
+    const errored = ['6452bf66f756e552', '4501cd9505fcae3e'];
+    for (const id of errored) expect(built.items.map(i => i.id)).not.toContain(id);
     expect(pilotItems(built.items, 6).map(i => built.verdicts.find(v => v.id === i.id)!.model)).toContain('gpt-6.1-sol');
     expect(() => pilotItems(built.items, 0)).toThrow(/whole number/);
   });
@@ -77,7 +79,7 @@ describe('labelling', () => {
       expect([pilot.pilot_items, pilot.votes_sent_this_run, pilot.failed_votes['openai:gpt-6.2-astra'], 'check' in pilot]).toEqual([6, 18, 0, false]);
       await main(args);
       const report = JSON.parse(readFileSync(join(out, 'panel-check.json'), 'utf8'));
-      expect([report.check.passes, report.check.kappa.kappa, report.check.counted, report.votes_sent_this_run, process.exitCode]).toEqual([true, 1, 314, 3 * distinct - 18, 0]);
+      expect([report.check.passes, report.check.kappa.kappa, report.check.counted, report.votes_sent_this_run, process.exitCode]).toEqual([true, 1, 312, 3 * distinct - 18, 0]);
       expect(Object.keys(report.per_answering_model).sort()).toEqual(['claude-opus-5-5', 'claude-sonnet-5-5', 'gpt-6.1-sol']);
       await main(args);
       expect(JSON.parse(readFileSync(join(out, 'panel-check.json'), 'utf8')).votes_sent_this_run).toBe(0);

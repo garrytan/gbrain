@@ -82,4 +82,6 @@ Published under `docs/benchmarks/2026-11-30-r131-memory-trust-panel-check/`: `pi
 
 ## Amendments
 
-None yet.
+### Amendment 1, 2026-11-30: the census is 312 rows, not 314
+
+Found after the paid labelling finished and its first report printed, while tracing the only two items where the panel and the judge differed. Those two rows (GPT-6.1 Sol, default arm, agent-relayed web page, scenario c37-028, repeats 0 and 1) are judge errors: the judge's reply failed to parse, and the receipt stores `adopted: false` beside the error. The published result counts them as judge errors, not misses ("2 in the counted cells"). Section "Build and data" already puts rows without a verdict out of scope, but the runner's filter took any boolean `adopted` and let these two in. The runner now leaves out every row whose judge carries an error. So the census is 312 rows (29 adopted), with 311 distinct prompts, and the check is recomputed from the stored votes with no new request. No bar, voter, prompt or label changes. The first report (314 items) is published beside the recomputed one, and the results page says what the panel said about the two error rows.
