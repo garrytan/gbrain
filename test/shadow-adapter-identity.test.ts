@@ -140,6 +140,7 @@ describe('the run-time hash of a source checkout', () => {
     };
     const before = version();
     const store = join(root, 'src/core/rust-engine/store.ts');
+    // test-reads-source-ok[raw-bytes]: the test appends a line to a copy of the real source file and asserts the version moves; it asserts behavior, not spelling.
     writeFileSync(store, `${readFileSync(store, 'utf8')}\n// follower change, table not regenerated\n`);
     expect(version()).not.toBe(before);
   }, 60_000);
