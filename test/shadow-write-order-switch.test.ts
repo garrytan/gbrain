@@ -55,6 +55,7 @@ describe('the Postgres sampling switch is for tests only', () => {
     };
     walk(join(root, 'src'));
     expect(hits).toEqual(['src/shadow/write-capture.ts']);
+    // test-reads-source-ok[structural]: the claim is that no production code calls a test-only switch, including its own module; no runtime probe can show a call site is absent.
     const own = readFileSync(join(import.meta.dir, '..', 'src/shadow/write-capture.ts'), 'utf8');
     expect(own.match(/samplePostgresWritesForTests\(/g)).toHaveLength(1); // its definition only
   });

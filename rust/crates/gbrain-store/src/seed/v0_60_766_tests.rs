@@ -319,11 +319,13 @@ fn dump(read: &dyn KvRead) -> Vec<(Vec<u8>, Vec<u8>)> {
 /// The records that differ between two stores seeded from the same rows at different times or
 /// with different ids: the brain id, the clocks, the record file's own counters, and the shared
 /// skill catalog's random token secret (`x 0x04`), which a fresh store writes and an older store
-/// gets the first time it is read (`Store::shared_skill_token_secret`).
+/// gets the first time it is read (`Store::shared_skill_token_secret`), and the stamp a new seed writes
+/// (`owner_only_marks::MIRROR_STAMP`), which an old seed never wrote.
 fn volatile(key: &[u8]) -> bool {
     [
         b"Mformat".as_slice(),
         b"Mshadow_seed",
+        b"Mowner_only_mirror",
         b"M\0seq",
         b"Ctrust.backfill_completed_at",
         b"Cwrite_gate.scan_baseline",
@@ -343,6 +345,17 @@ fn steady(key: &[u8], value: &[u8]) -> Vec<u8> {
     fields.remove("incarnation");
     fields.remove("created_at_us");
     serde_json::to_vec(&source).unwrap()
+}
+
+/// The old seed dropped global marks and wrote no held record, so its store cannot be read as open until a reseed.
+#[test]
+fn an_old_seeded_store_reads_owner_only_closed_and_held_and_a_new_one_open() {
+    let state = |s: &Store| {
+        let state = s.owner_only_mark_state().unwrap();
+        (state.held, state.closed, state.row_security)
+    };
+    assert_eq!(state(&old_store()), (true, true, false));
+    assert_eq!(state(&new_store()), (false, false, false));
 }
 
 #[test]

@@ -5,6 +5,8 @@
  * fails when a src/ reader names a key that is neither registered nor
  * recorded as internal state.
  */
+import { PROPOSE_SIGNALS } from './onboard/propose-signals.ts';
+
 export const RUNTIME_READER_CONFIG_KEYS: readonly string[] = [
   'loops.owner_addresses', // google/loops-owner-addresses.ts (#10094): the owner's other mailboxes, a comma list; Gmail loop detection counts mail from them as the owner's own, default none
   'apple.helper.port', // imessage/imessage-source.ts: the GBrain Helper's loopback port an imessage source reads (set by setup; no default)
@@ -47,4 +49,6 @@ export const RUNTIME_READER_CONFIG_KEYS: readonly string[] = [
   'transcripts.archive.backfill_days_per_run', 'transcripts.archive.run_window_days', 'transcripts.archive.quiet_minutes', // transcripts/archive.ts: days one backfill run writes, days a run re-reads, and minutes of quiet before an open day embeds
   'transcripts.archive.maintenance_floor_min', 'transcripts.archive.stale_days', // transcripts/archive-maintenance.ts (GST-2768 PR 3): minutes between maintenance-pass archive runs (360) and days behind before doctor transcript_archive_freshness warns (2)
   'proposals.retention_days', 'proposals.max_payload_chars', 'proposals.max_reason_chars', // persistence/memory-proposals.ts: closed-row retention (30 d), payload (1,000) and deny-reason (500) character caps
+  'value.hourly_usd', 'propose.signals.off', // onboard/propose-estimate.ts: the owner's own hourly rate in USD (0 < rate <= 10000; no default, so no dollars) and signals gbrain propose skips (comma list)
+  ...PROPOSE_SIGNALS.map(s => `propose.minutes_per_unit.${s}`), // onboard/propose-estimate.ts: minutes one unit of that job saves (0 < m <= 120; default MINUTES_PER_UNIT)
 ];
