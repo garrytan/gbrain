@@ -52,7 +52,8 @@
  * confirmation it holds drops the seal (`seal_commit_mismatch`).
  * The `config` counter is not counted (`SEAL_BOOKKEEPING_RELATIONS`: every session writes its own notes there), but `config`
  * also holds real settings (the access settings, for one). So the last check at close and at the next start compares every
- * `config` row of the database, read in the check's own snapshot, with the copy's twice, both asked of the child: the row
+ * `config` row of the database, read in a snapshot opened after the check's activity read (a setting committed by a connection
+ * that left before that read is then in the rows), with the copy's twice, both asked of the child: the row
  * count and interval digest of the rows the copy was told (the reconciler's byte contract, follow-digest.ts,
  * `relationDigest`), and the rows the store actually holds (`configHeld`, config-held.ts: the store's own `version` aside,
  * and the rows its open wrote excused only when the database lacks them, which the told digest makes safe: a row the
@@ -76,13 +77,15 @@ import { readWriterEvidence } from './writer-observations.ts';
 
 const SEAL_READ_MS = 2_000;
 
-import { PGLITE_NO_DB_CONTINUITY } from './follow-status.ts';
+import { CONFIG_DIFFERS, PGLITE_NO_DB_CONTINUITY } from './follow-status.ts';
 import { noteLostWrite } from './follow-child.ts';
 
 export { PGLITE_NO_DB_CONTINUITY };
 
 /** A seal check's answer: quiet, or refused with a short reason code. */
 export type SealVerdict = { ok: true } | { ok: false; reason: string };
+/** A quiet verdict with the store settings digest its read compared (`quietRead`). */
+type QuietVerdict = { ok: true; held: HeldConfig } | { ok: false; reason: string };
 /** The mark to seal with, or the reason no seal may be written. */
 export type SealMarkResult = { token: string } | { refused: string };
 
@@ -135,8 +138,7 @@ const SETTLED: SealConfirmOutcome = { doubt: null };
  */
 export const SEAL_BOOKKEEPING_RELATIONS: readonly string[] = ['config', 'persistence_consumers', 'sync_notifier_leases', 'engine_writer_sessions', 'engine_writer_observations'];
 
-/** The copy's settings differ from the database's (a key added, deleted or changed, on either side): no seal. */
-export const CONFIG_DIFFERS = 'config_differs';
+export { CONFIG_DIFFERS };
 const CONFIG_RELATION = 'config';
 const CONFIG_PAGE_ROWS = 1_000;
 
@@ -382,6 +384,15 @@ async function configDiffers(copy: CopyConfig, tx: BrainEngine): Promise<boolean
   return heldConfigDiffers(copy.held, held.done());
 }
 
+/**
+ * `configDiffers` in a read of its own, opened after the check's activity read. The check's snapshot is fixed before
+ * that activity read, and the `config` counter is not counted: a setting a connection committed after the snapshot
+ * opened, from a connection gone before the activity read, would be in no row the check compares and in no count it
+ * reads. This read's snapshot opens after the activity read, so that setting is in its rows.
+ */
+const configDiffersAfter = (d: Pick<SealDeps, 'reads'>, copy: CopyConfig): Promise<boolean> =>
+  d.reads.read(async (tx, query) => { await query('SET LOCAL row_security = off'); return configDiffers(copy, tx); });
+
 /** What differs between the token's relations and these, as a reason: a statistics epoch or server restart first, then identity, then the counters. */
 function changed(mark: Mark, now: Observed): string | null {
   if (now.stats_reset !== mark.stats_reset) return 'stats_reset_changed';
@@ -472,21 +483,26 @@ export async function sealMark(d: Pick<SealDeps, 'dir' | 'reads' | 'postgres' | 
     if (seen.gaps !== was.gaps || seen.gaps_max !== was.gaps_max) return { refused: 'coverage_gap' };
     if (await uncoveredWriterRoles(tx)) return { refused: 'uncovered_writer_role' };
     if (!await hooksIntact(tx)) return { refused: 'hook_missing' };
-    if (await configDiffers(copy, tx)) return { refused: CONFIG_DIFFERS };
     return { token: basis };
-  })).catch((): SealMarkResult => ({ refused: READ_FAILED })); // silent-read-ok: a refusal is "no seal", so a failed read fails closed and the next session needs a full pass
+  }).then(async (v): Promise<SealMarkResult> => ('token' in v && await configDiffersAfter(d, copy) ? { refused: CONFIG_DIFFERS } : v))).catch((): SealMarkResult => ({ refused: READ_FAILED })); // silent-read-ok: a refusal is "no seal", so a failed read fails closed and the next session needs a full pass
   return bounded(read, { refused: 'read_timeout' });
 }
 
 /** Whether the database shows what the mark recorded (nobody wrote, nobody is about to be seen writing, no gap), with every hook still working. */
 export async function quietSince(d: Pick<SealDeps, 'dir' | 'reads' | 'postgres' | 'primary' | 'rpc'>, token: string | null): Promise<SealVerdict> {
+  const v = await quietRead(d, token);
+  return v.ok ? { ok: true } : v;
+}
+
+/** `quietSince`, with the store settings digest a quiet read compared with the database's (the commit hands it back to the child). */
+async function quietRead(d: Pick<SealDeps, 'dir' | 'reads' | 'postgres' | 'primary' | 'rpc'>, token: string | null): Promise<QuietVerdict> {
   if (!d.postgres) return { ok: false, reason: PGLITE_NO_DB_CONTINUITY };
   if (readWriterHooksManifest(d.dir)?.state !== 'installed') return { ok: false, reason: 'hooks_not_installed' };
   let mark: unknown = null;
   try { mark = token === null ? null : JSON.parse(token); } catch { mark = null; } // silent-read-ok: an unreadable mark refuses the seal
   if (!isMark(mark)) return { ok: false, reason: 'mark_unreadable' };
   const was = mark;
-  const read = copyConfigDigest(d).then((copy) => d.reads.read(async (tx, query): Promise<SealVerdict> => {
+  const read = copyConfigDigest(d).then((copy) => d.reads.read(async (tx, query): Promise<QuietVerdict> => {
     await query('SET LOCAL row_security = off');
     const seen = await observe(tx, query, Object.keys(was.rels), was, d.primary);
     if ('refused' in seen) return { ok: false, reason: seen.refused };
@@ -495,9 +511,8 @@ export async function quietSince(d: Pick<SealDeps, 'dir' | 'reads' | 'postgres' 
     if (seen.gaps !== was.gaps || seen.gaps_max !== was.gaps_max) return { ok: false, reason: 'coverage_gap' };
     if (await uncoveredWriterRoles(tx)) return { ok: false, reason: 'uncovered_writer_role' };
     if (!await hooksIntact(tx)) return { ok: false, reason: 'hook_missing' };
-    if (await configDiffers(copy, tx)) return { ok: false, reason: CONFIG_DIFFERS };
-    return { ok: true };
-  })).catch((): SealVerdict => ({ ok: false, reason: READ_FAILED })); // silent-read-ok: a refusal keeps the obligation, so a failed read fails closed
+    return { ok: true, held: copy.held! };
+  }).then(async (v): Promise<QuietVerdict> => (v.ok && await configDiffersAfter(d, copy) ? { ok: false, reason: CONFIG_DIFFERS } : v))).catch((): QuietVerdict => ({ ok: false, reason: READ_FAILED })); // silent-read-ok: a refusal keeps the obligation, so a failed read fails closed
   return bounded(read, { ok: false, reason: 'read_timeout' });
 }
 
@@ -517,7 +532,7 @@ export async function confirmSeal(d: SealDeps): Promise<SealConfirmOutcome> {
   if (!pending) return SETTLED;
   // This process's own setting write (the persistence consumer's compaction record at start) may not have reached the copy yet: read once more after it has.
   const at = pending.db_at ?? null;
-  const check = async (): Promise<SealVerdict> => { const v = await quietSince(d, at); return v.ok || v.reason !== CONFIG_DIFFERS || !d.settle ? v : d.settle().then(() => quietSince(d, at)); };
+  const check = async (): Promise<QuietVerdict> => { const v = await quietRead(d, at); return v.ok || v.reason !== CONFIG_DIFFERS || !d.settle ? v : d.settle().then(() => quietRead(d, at)); };
   const verdict = await check();
   try {
     await d.rpc('confirmSeal', { db_at: pending.db_at ?? null, ok: verdict.ok, reason: verdict.ok ? null : verdict.reason }, 10_000);
@@ -529,11 +544,14 @@ export async function confirmSeal(d: SealDeps): Promise<SealConfirmOutcome> {
   // The child holds the confirmation invalid until the commit, sent only once a second read is quiet too.
   const again = await check();
   if (!again.ok) return revoke(d, again.reason);
+  // The child takes the commit only while its store still holds the settings this read compared (follow-child.ts).
+  let committed: { confirmed?: unknown } | null | undefined;
   try {
-    await d.rpc('commitSeal', { db_at: pending.db_at ?? null }, 10_000);
+    committed = await d.rpc<{ confirmed?: unknown }>('commitSeal', { db_at: pending.db_at ?? null, held: again.held }, 10_000);
   } catch {
     return revoke(d, SEAL_COMMIT_UNACKNOWLEDGED); // a lost answer does not prove the child did not apply it
   }
+  if (committed?.confirmed !== true) return SETTLED; // refused: the child dropped the seal and kept its own obligation
   // Committed: the child is valid from the carried token, which is the previous session's own basis.
   return { doubt: null, basis: pending.db_at ?? null };
 }

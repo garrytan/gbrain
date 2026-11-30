@@ -120,7 +120,7 @@ function fakeRpc(token: string | null, onConfirm?: (args: Record<string, unknown
     calls.push({ method, args });
     if (method === 'state') return { pending_seal: { db_at: token } };
     if (method === 'confirmSeal') await onConfirm?.(args);
-    if (method === 'commitSeal') await onCommit?.();
+    if (method === 'commitSeal') { await onCommit?.(); return { confirmed: true }; }
     return {};
   }) as never;
   return { calls, rpc };
@@ -297,7 +297,7 @@ d('the seal change token on Postgres', () => {
 
   // `config` also holds real settings (access.owner_member, ...). Its counter is not counted, so what stands between a
   // disconnected foreign writer's change and a seal is the comparison of every config row with the copy's (seal.ts
-  // `config_differs`), read in the seal's own snapshot.
+  // `config_differs`), read in a snapshot opened after the check's activity read.
   describe('config_differs', () => {
     const setting = "INSERT INTO config (key, value) VALUES ('access.owner_member', 'alice') ON CONFLICT (key) DO UPDATE SET value = 'alice'";
     /** A seeded setting, the basis, and the copy as it stands then; then `write` runs from a connection that is gone before the seal is read. */
@@ -330,6 +330,43 @@ d('the seal change token on Postgres', () => {
       const basis = await foreignConfigWrite('psql-config-deleted', "DELETE FROM config WHERE key = 'access.owner_member'");
       expect(await sealAt(basis)).toEqual({ refused: 'config_differs' });
       expect(await quietSince(deps(), basis)).toEqual({ ok: false, reason: 'config_differs' });
+    }, 60_000);
+
+    /**
+     * Reads whose snapshot is open before a foreign setting write: right after the check's first snapshot-taking
+     * statement (the statistics snapshot clear, which comes before the activity read), a connection writes `write`,
+     * commits and is gone. The activity read then sees no writer, and the `config` counter is not counted.
+     */
+    function writeAfterSnapshot(app: string, write: string): { reads: ReadSource; fired: () => boolean } {
+      let fired = false;
+      const racing: ReadSource = {
+        pauseMs: reads.pauseMs, close: async () => {},
+        read: (fn) => reads.read((tx, query) => fn(tx, (async (text: string, params?: unknown[]) => {
+          const out = await (query as (t: string, p?: unknown[]) => Promise<unknown>)(text, params);
+          if (!fired && text.includes('pg_stat_clear_snapshot')) {
+            fired = true;
+            const sql = connection(app);
+            await sql.unsafe(write);
+            await finish(sql, app);
+          }
+          return out;
+        }) as typeof query)),
+      };
+      return { reads: racing, fired: () => fired };
+    }
+
+    test('a setting committed by a connection that is gone after the check opened its snapshot is refused at close and at the next start (config_differs)', async () => {
+      await engine.executeRaw(setting);
+      const basis = (await readBasis())!;
+      await copyNow();
+      const atClose = writeAfterSnapshot('psql-config-after-snapshot-close', "UPDATE config SET value = 'mallory' WHERE key = 'access.owner_member'");
+      expect(await sealAt(basis, atClose.reads)).toEqual({ refused: 'config_differs' });
+      expect(atClose.fired()).toBe(true);
+      await engine.executeRaw(setting);
+      await copyNow();
+      const atStart = writeAfterSnapshot('psql-config-after-snapshot-start', "UPDATE config SET value = 'mallory' WHERE key = 'access.owner_member'");
+      expect(await quietSince(deps(atStart.reads), basis)).toEqual({ ok: false, reason: 'config_differs' });
+      expect(atStart.fired()).toBe(true);
     }, 60_000);
 
     test('a bookkeeping-only session whose config matches the copy still seals, and the next start accepts it', async () => {
@@ -458,7 +495,8 @@ d('the seal change token on Postgres', () => {
     // The commit is sent only after the second read was quiet too.
     expect(calls.map((c) => c.method)).toEqual(['state', 'confirmSeal', 'commitSeal']);
     expect(calls[1]!.args).toEqual({ db_at: token, ok: true, reason: null });
-    expect(calls[2]!.args).toEqual({ db_at: token });
+    // The commit hands back the store settings digest the second read compared (the copy mirrors Postgres here).
+    expect(calls[2]!.args).toEqual({ db_at: token, held: (await configDigestNow()).held });
   }, 60_000);
 
   test('a commit the child does not acknowledge is revoked (seal_commit_unacknowledged): a lost answer does not prove it was not applied', async () => {

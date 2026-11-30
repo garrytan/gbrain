@@ -76,6 +76,12 @@ export interface FollowerFile {
 export const PGLITE_NO_DB_CONTINUITY = 'pglite_no_db_continuity';
 
 /**
+ * The copy's settings differ from the database's (a key added, deleted or changed, on either side): no seal (seal.ts),
+ * and a close refused for it leaves the watermark invalid (follow-child.ts `sealNow`).
+ */
+export const CONFIG_DIFFERS = 'config_differs';
+
+/**
  * The last seal decision: `sealed` / `not_sealed` at a close, `taken` / `refused` at the next owner's start, `confirmed`
  * / `refused` once its serving process checked the primary. `reason` is null for sealed, taken and confirmed.
  */

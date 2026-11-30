@@ -77,6 +77,15 @@ export function heldConfig(values: Iterable<readonly [key: string, value: string
   return held.done();
 }
 
+/** Whether `was` (as it came over the control channel) is exactly `now`: the same rows, digest and self-written rows. */
+export function sameHeldConfig(was: unknown, now: HeldConfig): boolean {
+  if (!was || typeof was !== 'object') return false;
+  const w = was as Partial<HeldConfig>;
+  if (w.rows !== now.rows || w.digest !== now.digest || !w.opened || typeof w.opened !== 'object') return false;
+  const keys = Object.keys(now.opened);
+  return Object.keys(w.opened).length === keys.length && keys.every((key) => Object.hasOwn(w.opened!, key) && w.opened![key] === now.opened[key]);
+}
+
 /**
  * Whether the store's settings (`store`, as the child answered) differ from the database's (`db`): any row added,
  * removed or changed, but a self-written row the database does not hold. An answer of the wrong shape differs.
