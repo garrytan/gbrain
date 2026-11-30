@@ -10,10 +10,10 @@
 ### Fixed
 - `GBRAIN_HOOKS=0` turns off gbrain's memory hooks but no longer the policy hook.
 - A `served.json` copy more than a day old now makes the hook ask in every mode, so a machine whose copy said "not enforced" no longer stays silent after enforcement was turned on elsewhere.
-- A tool input over 64 KB is sent to serve cut and marked truncated instead of being refused, so padding a call no longer keeps it out of the budget.
+- A tool input over 64 KB is sent to serve cut and marked truncated instead of being refused, so padding a call no longer keeps it out of the budget. A cut spend whose amount was dropped, or a cut call that more than one tool-map entry covers, asks.
 - A post-tool hook that cannot reach `gbrain serve` is kept on disk and settled when serve is back, so a spend is no longer dropped after its hold expires.
 - A spend the hook asks about is held for 15 minutes while the prompt waits, so parallel calls cannot pass the budget.
-- The purge matcher sees a purge split by a line continuation or inside `$( )`, backticks, braces or parentheses.
+- The purge matcher sees a purge split by a line continuation, inside `$( )`, backticks, braces or parentheses, or with a separator inside a quoted argument.
 - Request ids that start with `hook` are now the policy hook's alone; `log_action` refuses them from anyone else.
 - OpenClaw: a dispatched `server:tool` call is checked as `mcp__server__tool`, so the shipped MCP rules see it.
 - One-time approval records older than 7 days are pruned, and finding the latest request for a call reads one index entry instead of scanning.
