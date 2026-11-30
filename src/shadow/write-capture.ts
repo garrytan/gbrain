@@ -30,6 +30,8 @@ import { sealImportedPageStatement } from '../core/engine-sql/write-guards.ts';
 export const PREIMAGE_TIMEOUT_MS = 2_000;
 /** Largest line one sample may send. */
 const MAX_SAMPLE_BYTES = 512 * 1024;
+/** PGLite: the most row text one preimage may copy (pages, links and sources together). Its one connection cannot stop a running statement, so an oversized copy is refused (`preimage_too_large`) from a size the database counts before the fetch. */
+const MAX_PRE_TEXT_BYTES = MAX_SAMPLE_BYTES / 2;
 
 export interface WriteSamplerOptions {
   /** Share of writes sampled, 0..1 (the state file's `sample_rate`). */
@@ -84,11 +86,14 @@ export interface WriteSampler {
 
 type Row = Record<string, string | null>;
 const strings = (rows: Row[], key: string): string[] => [...new Set(rows.map((r) => r[key]).filter((v): v is string => typeof v === 'string'))];
+/** The text size of `rows`, in UTF-8 bytes, as the sample would carry it. */
+const textBytes = (rows: Row[]): number => rows.reduce((n, r) => Object.values(r).reduce((m, v) => m + (typeof v === 'string' ? Buffer.byteLength(v) : 0), n), 0);
 
 /**
  * The rows of the pages `targets` name, the links among them (all links touching them, for a delete or a link removal) and the pages and sources those need. Throws `preimage_too_large`.
  * `fence`: the data fence's re-read, whose `targets` are every page the copy holds: it reads only the links among them, never every link touching them, so an unchanged
  * link from a copied neighbour to a page the copy never held (soft-deleted, or one of hundreds) cannot fail it. The comparison reads no link outside the copy either.
+ * On PGLite (no `postgres_admin`) the copy's row text is capped at MAX_PRE_TEXT_BYTES: the database counts each read's text before it is fetched, and the fetched rows are counted again.
  */
 export async function readPreimage(engine: BrainEngine, op: string, targets: PageRef[], signal: { aborted: boolean } = { aborted: false }, within?: BrainEngine, softDeleted: ReadonlySet<string> = new Set(), fence = false, deadline?: number): Promise<PreImage> {
   // The caller's deadline cannot stop a transaction that is queued or running, so each step looks at `signal` first: an abandoned read ends at its next
@@ -101,6 +106,8 @@ export async function readPreimage(engine: BrainEngine, op: string, targets: Pag
   };
   live();
   const postgres = hasCapability(engine, 'postgres_admin');
+  let used = 0; // the row text copied so far, against MAX_PRE_TEXT_BYTES on PGLite
+  const over = (bytes: number): boolean => !postgres && used + bytes > MAX_PRE_TEXT_BYTES;
   const read = async (on: BrainEngine): Promise<PreImage> => {
     live();
     const tx = postgres && deadline !== undefined ? boundedBy(on, deadline) : on;
@@ -111,8 +118,16 @@ export async function readPreimage(engine: BrainEngine, op: string, targets: Pag
     const rowsOf = async (relation: string, where: string, params: unknown[], limit: number): Promise<Row[]> => {
       live();
       const read = await relationRead(tx, relation, ['id']); live(); // the catalog read above is a statement too
+      if (!postgres) { // the database counts the text first, so an oversized row is refused before it is copied into this process
+        const text = [...read.key.map((_, i) => `k${i}`), ...read.columns.map((_, i) => `c${i}`)].map((name) => `coalesce(octet_length(r.${name}), 0)`).join(' + ');
+        const [size] = await tx.executeRaw<{ n: string }>(`/* shadow write preimage */ SELECT coalesce(sum(${text}), 0)::text AS n FROM (${read.select} WHERE ${where} LIMIT ${limit + 1}) AS r`, params);
+        live();
+        if (over(Number(size?.n ?? 0))) throw new Error('preimage_too_large');
+      }
       const rows = await tx.executeRaw<Record<string, string | null>>(`/* shadow write preimage */ ${read.select} WHERE ${where} LIMIT ${limit + 1}`, params);
-      if (rows.length > limit) throw new Error('preimage_too_large');
+      const bytes = textBytes(rows);
+      if (rows.length > limit || over(bytes)) throw new Error('preimage_too_large');
+      used += bytes;
       return rows.map((r) => ({ ...Object.fromEntries(read.columns.map((c, i) => [c.name, r[`c${i}`] ?? null])), k0: r.k0 ?? null }));
     };
     const pages = await rowsOf('pages', '(t.source_id::text, t.slug::text) IN (SELECT * FROM unnest($1::text[], $2::text[]))', [targets.map((t) => t.source), targets.map((t) => t.slug)], MAX_PRE_PAGES);
@@ -358,7 +373,7 @@ export const readLinksAmong = (engine: BrainEngine): LinksAmongRead => async (re
  */
 export const boundedReadBack = (engine: BrainEngine, op: string, targets: PageRef[], set: PageRef[]): Promise<{ pages: unknown[]; links: unknown[] }> => {
   const read = (on: BrainEngine) => readBack(on, targets, set, readStateColumns(on), { op, links: readLinksAmong(on) });
-  // Only Postgres has other connections a lock can hold this read behind (an embedded brain has one, and samples no writes in production).
+  // Only Postgres has other connections a lock can hold this read behind (an embedded brain has one).
   if (!hasCapability(engine, 'postgres_admin')) return read(engine);
   return engine.transaction(async (tx) => {
     await digestQuery(tx)('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ'); // the first statement: the snapshot is taken at the first read after it

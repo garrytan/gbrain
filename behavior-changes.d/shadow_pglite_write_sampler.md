@@ -1,0 +1,4 @@
+---
+kind: fix
+---
+A PGLite brain with an engine shadow that compares writes (gbrain engine shadow) now checks its writes against the Rust engine, so the swap check's write criterion can pass on PGLite. At a write sample rate of 1, each checked save first reads the rows it touches, and its own statements wait for that read. Measured on a small local brain: about 6.4 ms more per page save and 5.9 ms more per link save at the median, about 0.3 ms more per page save on average at the default write sample rate of 0.05. The read before a save gives up after 2 seconds (counted preimage_timeout, never toward the write criterion) and refuses more than 256 KB of row text (preimage_too_large); the save always goes through. Saves end in the same order as with the shadow off: a save made while another caller's statement is waiting is not compared (hold_overtaken). Stop the shadow or lower its write sample rate to remove the cost.

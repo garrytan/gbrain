@@ -6,7 +6,7 @@
 import { describe, expect, spyOn, test } from 'bun:test';
 import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { evaluateReadiness, WRITE_CLIENT_LIMIT, WRITE_COVERAGE_LIMIT, WRITE_COVERAGE_NAMED, WRITE_PGLITE_LIMIT, type ShadowStatus } from '../../src/core/engine-swap/readiness.ts';
+import { evaluateReadiness, WRITE_CLIENT_LIMIT, WRITE_COVERAGE_LIMIT, WRITE_COVERAGE_NAMED, type ShadowStatus } from '../../src/core/engine-swap/readiness.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { importFile } from '../../src/core/import-file.ts';
 import { assertPreparedFactWithdrawals } from '../../src/core/facts/withdrawal.ts';
@@ -598,7 +598,7 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
       expect(out.tally).toMatchObject({ comparable: 0, unexplained_difference: 0, uncomparable: 1, uncomparable_by_reason: { moved: 1 } });
     }, 60_000);
 
-    test('a sampled comparison through a real child is recorded: status reads measured, and the swap row counts it (a PGLite brain samples no write: nothing is recorded)', async () => {
+    test('a sampled comparison through a real child is recorded: status reads measured, and the swap row counts it, on PGLite as on Postgres', async () => {
       const home = ctx.tempDir();
       await ctx.reset();
       await fillSeedFixture(primary());
@@ -613,17 +613,11 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
           await until(() => (readFollowerFile(home)?.applied_rows ?? 0) > 0 && attached.supervisor.childPid !== null, 90_000); // its write is published before the next sample starts: another write landing meanwhile would move it
           await attached.engine.addLink('people/alice-example', 'companies/acme-example', 'again', 'invests_in'); // a direct pilot write, sampled at 1
           pid = attached.supervisor.childPid ?? 0;
-          if (ctx.kind === 'postgres') await until(() => { const w = buildFollowStatus(home, state as never, NOW).write_comparisons; return w.comparable + w.uncomparable > 0 && w.capability_missing > 0; }, 90_000); // the sample is read back off the request path, then replayed by the child
-          else await new Promise((r) => setTimeout(r, 500)); // PGLite: a sample would have been sent by now
+          await until(() => { const w = buildFollowStatus(home, state as never, NOW).write_comparisons; return w.comparable + w.uncomparable > 0 && w.capability_missing > 0; }, 90_000); // the sample is read back off the request path, then replayed by the child
         } finally { attached.supervisor.stop(); attached.reconciler?.stop(); }
       });
       if (pid) await until(() => { try { process.kill(pid, 0); return false; } catch { return true; } }, 60_000); // the child drained what it was sent and exited
       const status = buildFollowStatus(home, state as never, NOW);
-      if (ctx.kind === 'pglite') { // the sampler is not built, so the child saw no sample and recorded nothing
-        expect(status.write_comparisons).toMatchObject({ state: 'capability_missing', comparable: 0, unexplained_difference: 0, uncomparable: 0, capability_missing: 0 });
-        expect(readdirSync(home).filter((f) => f.startsWith('write-comparisons'))).toEqual([]);
-        return;
-      }
       expect(status.write_comparisons).toMatchObject({ state: 'measured', sample_rate: 1, comparable: 1, unexplained_difference: 0, capability_missing: 1, capability_missing_by_family: { tags: 1 } });
       const row = row5({ write_comparisons: status.write_comparisons as ShadowStatus['write_comparisons'] });
       expect(row.state).toBe('fail'); // 1 of 1,000 comparable: the pass rule is unchanged
@@ -631,12 +625,98 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
       expect(row.detail).toContain(WRITE_COVERAGE_LIMIT);
       expect(row.detail).toContain(WRITE_COVERAGE_NAMED); // the owner's wording, verbatim, names every write type left uncompared
       expect(row.detail).toContain('sampled so far: tags 1');
-      expect(row.detail).toContain(WRITE_PGLITE_LIMIT);
       expect(renderFollowStatus(status).join('\n')).toContain(`comparable 1, unexplained 0`);
     }, 180_000);
 
+    (ctx.addon && ctx.kind === 'pglite' ? test : test.skip)('a PGLite shadow brain at write rate 1, attached as production attaches it, compares its pilot writes, and calls made behind a sampled save end as with the shadow off', async () => {
+      const home = ctx.tempDir();
+      await ctx.reset();
+      await fillSeedFixture(primary());
+      const { record } = await seedInto(primary(), addonOf(), home, ctx.kind);
+      writeSeedRecord(home, record);
+      const state = { version: 1, enabled: true, started_at: 'x', sample_rate: 1, write_sample_rate: 1, queue_bound: 64, plan_hash: 'h', brain: 'b', primary_engine: ctx.kind };
+      const counted = (): number => { const w = buildFollowStatus(home, state as never, NOW).write_comparisons; return w.comparable + w.uncomparable + w.unexplained_difference; };
+      const writes: Array<(e: BrainEngine) => Promise<unknown>> = [
+        (e) => e.putPage('people/dora-example', page('Dora Example')),
+        (e) => e.addLink('people/dora-example', 'companies/acme-example', 'member', 'member_of'),
+        (e) => e.putPage('people/dora-example', page('Dora Example Edited')),
+        (e) => e.removeLink('people/dora-example', 'companies/acme-example', 'member_of'),
+        (e) => e.deletePage('people/dora-example'),
+      ];
+      // The same calls, none awaited, on the unwrapped primary and on the shadowed one: shadow-off parity is the order a sampled write must keep.
+      const race = async (e: BrainEngine, slug: string) => {
+        const saved = e.putPage(slug, page('Order One'));
+        const raised = e.executeRaw(`UPDATE pages SET title = 'Order Two' WHERE slug = '${slug}'`);
+        const raisedAgain = e.executeRaw(`UPDATE pages SET title = 'Order Three' WHERE slug = '${slug}'`);
+        const read = e.getPage(slug);
+        const inTx = e.transaction(async (tx) => tx.getPage(slug));
+        const second = e.putPage(`${slug}-2`, page('Two A')); const secondAgain = e.putPage(`${slug}-2`, page('Two B'));
+        await Promise.all([saved, raised, raisedAgain, second, secondAgain]);
+        return { read: (await read)?.title ?? null, inTx: (await inTx)?.title ?? null, saved: (await primary().getPage(slug))?.title ?? null, second: (await primary().getPage(`${slug}-2`))?.title ?? null };
+      };
+      let pid = 0; let off: unknown; let on: unknown;
+      await withEnv({ GBRAIN_HOME: ctx.tempDir(), GBRAIN_RUST_ENGINE_ADDON: ctx.addonPath! }, async () => {
+        const attached = attachShadowParts(primary(), home, state as never, { gbrainArgv: [process.execPath, join(import.meta.dir, '..', '..', 'src', 'cli.ts')], recordsWriteComparisons: true });
+        try {
+          await attached.engine.addTag('people/alice-example', 'pilot'); // another family: it starts the child, and its write is published before the first pilot write
+          await until(() => (readFollowerFile(home)?.applied_rows ?? 0) > 0 && attached.supervisor.childPid !== null, 90_000);
+          for (const [i, write] of writes.entries()) {
+            await write(attached.engine);
+            await until(() => counted() > i, 90_000); // each sample is replayed before the next write: a write landing during a read-back would rightly move it
+          }
+          off = await race(primary(), 'people/order-off');
+          on = await race(attached.engine, 'people/order-on');
+          await until(() => counted() > writes.length, 90_000);
+          pid = attached.supervisor.childPid ?? 0;
+        } finally { attached.supervisor.stop(); attached.reconciler?.stop(); }
+      });
+      if (pid) await until(() => { try { process.kill(pid, 0); return false; } catch { return true; } }, 60_000);
+      expect(on).toEqual(off);
+      const status = buildFollowStatus(home, state as never, NOW);
+      // The raced saves may be overtaken by the calls behind them: those are uncomparable (hold_overtaken), never comparable.
+      expect(status.write_comparisons).toMatchObject({ state: 'measured', sample_rate: 1, comparable: writes.length, unexplained_difference: 0 });
+      expect(Object.keys(status.write_comparisons.uncomparable_by_reason ?? {}).filter((r) => r !== 'hold_overtaken')).toEqual([]);
+      const row = row5({ write_comparisons: status.write_comparisons as ShadowStatus['write_comparisons'] });
+      expect(row.detail).toContain(`${writes.length} of 1000 comparable`);
+    }, 300_000);
+
+
+    test('a copy whose row text passes the byte cap is refused preimage_too_large on PGLite, counted in UTF-8 bytes, and the save still goes through', async () => {
+      await ctx.reset();
+      const slug = 'people/large-example';
+      const at = { source: 'default', slug };
+      // 140,000 two-byte characters are 280,000 bytes: over the 256 KiB cap in bytes, under it in characters. 120,000 are 240,000 bytes: under it.
+      await primary().putPage(slug, { ...(page('Large Example') as object), compiled_truth: '\u00e9'.repeat(120_000) } as never);
+      expect((await readPreimage(primary(), 'putPage', [at])).pages).toHaveLength(1);
+      await primary().putPage(slug, { ...(page('Large Example') as object), compiled_truth: '\u00e9'.repeat(140_000) } as never);
+      if (ctx.kind !== 'pglite') { expect((await readPreimage(primary(), 'putPage', [at])).pages).toHaveLength(1); return; } // Postgres stops a slow read on the server instead
+      const largest = { bytes: 0 };
+      const realTx = primary().transaction.bind(primary()) as (fn: (tx: BrainEngine) => Promise<unknown>, opts?: unknown) => Promise<unknown>;
+      const watch = spyOn(primary(), 'transaction').mockImplementation(((fn: (tx: BrainEngine) => Promise<unknown>, opts?: unknown) => realTx((tx) => fn(new Proxy(tx, {
+        get: (target, prop) => {
+          const value = Reflect.get(target, prop, target);
+          if (prop !== 'executeRaw' || typeof value !== 'function') return typeof value === 'function' ? value.bind(target) : value;
+          return async (...a: unknown[]) => { const rows = await value.apply(target, a); largest.bytes = Math.max(largest.bytes, Buffer.byteLength(JSON.stringify(rows))); return rows; };
+        },
+      })), opts)) as never);
+      try { await expect(readPreimage(primary(), 'putPage', [at])).rejects.toThrow('preimage_too_large'); } finally { watch.mockRestore(); }
+      expect(largest.bytes).toBeLessThan(10_000); // refused by a size the database counts: the oversized row never leaves it
+      // A source row counts toward the same cap: a small page in a source whose config is large is refused too.
+      await primary().executeRaw(`INSERT INTO sources (id, name, config) VALUES ('large-source-example', 'large-source-example', jsonb_build_object('note', repeat(chr(233), 140000))) ON CONFLICT (id) DO NOTHING`);
+      await primary().putPage('people/small-example', page('Small Example'), { sourceId: 'large-source-example' } as never);
+      await expect(readPreimage(primary(), 'putPage', [{ source: 'large-source-example', slug: 'people/small-example' }])).rejects.toThrow('preimage_too_large');
+      const { inbox, wrapped } = rig();
+      await wrapped.putPage(slug, page('Small Example'));
+      await until(() => inbox.length >= 1);
+      expect(inbox.map((e) => [e.outcome, e.reason])).toEqual([['uncomparable', 'preimage_too_large']]);
+      expect(await wrapped.getPage(slug)).toMatchObject({ title: 'Small Example' });
+      const dir = ctx.tempDir(); const on = tallyOn(dir);
+      await settle(fakeComparer(dir, { tally: on.tally }), inbox);
+      expect(on.counts()).toMatchObject({ comparable: 0, uncomparable: 1 });
+    }, 60_000);
+
+
     test('every write the sampler selects ends in the tally, also the one in flight when mirroring stops (it is never lost uncounted)', async () => {
-      if (ctx.kind !== 'postgres') return; // PGLite samples no write
       const home = ctx.tempDir();
       await ctx.reset();
       await fillSeedFixture(primary());
@@ -822,16 +902,18 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
     }, 60_000);
 
     test('a read-back abandoned at disconnect whose journal append fails is retried once more by settle, never left only in memory', async () => {
-      if (ctx.kind !== 'postgres') return; // PGLite samples no write
       const calls: Array<[string, boolean]> = []; let tries = 0;
       const lost = (reason: string): boolean => { const ok = ++tries > 1; calls.push([reason, ok]); return ok; };
       const { wrapped, sampler } = rig({ send: () => true, lost });
       await ctx.reset();
-      const raw = primary().transaction as (this: unknown, fn: unknown, opts?: unknown) => Promise<unknown>;
+      // The step after the write that is held: the data fence's transaction on Postgres, the read-back's links statement on PGLite (it has no fence).
+      const member = ctx.kind === 'postgres' ? 'transaction' : 'executeRaw';
+      const held = (a: unknown[]): boolean => member === 'transaction' || String(a[0]).includes('/* shadow write links */');
+      const raw = primary()[member] as (this: unknown, ...a: unknown[]) => Promise<unknown>;
       let armed = false; let release = (): void => {};
       const stuck = new Promise<void>((resolve) => { release = resolve; });
       // Called with the caller's own `this`: the sampled write calls it on the sampler's facade, whose driver holds its statements (statement-hold.ts).
-      const spy = spyOn(primary(), 'transaction').mockImplementation((function (this: unknown, fn: unknown, opts?: unknown) { return armed ? stuck.then(() => raw.call(this, fn, opts)) : raw.call(this, fn, opts); }) as never);
+      const spy = spyOn(primary(), member).mockImplementation((function (this: unknown, ...a: unknown[]) { return armed && held(a) ? stuck.then(() => raw.apply(this, a)) : raw.apply(this, a); }) as never);
       try {
         await wrapped.putPage('people/abandon-retry-example', page('Abandon Retry Example'));
         armed = true;
@@ -842,7 +924,6 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
     }, 60_000);
 
     (ctx.addon ? test : test.skip)('a refused sample never stalls a primary write: with an empty (crash-left) tally lock the write still returns at once, and the loss is recorded without the lock', async () => {
-      if (ctx.kind !== 'postgres') return; // PGLite samples no write
       const home = ctx.tempDir();
       await ctx.reset();
       await fillSeedFixture(primary());
@@ -873,15 +954,17 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
     }, 180_000);
 
     test('a read-back still running at disconnect is counted readback_abandoned once, and sends nothing when it ends late', async () => {
-      if (ctx.kind !== 'postgres') return; // PGLite samples no write
       const lost: string[] = []; const lines: string[] = [];
       const { wrapped, sampler } = rig({ send: (line) => { lines.push(line); return true; }, lost: (reason) => { lost.push(reason); return true; } });
       await ctx.reset();
-      const raw = primary().transaction as (this: unknown, fn: unknown, opts?: unknown) => Promise<unknown>;
+      // Once the write itself is done, the data fence after the read-back (a transaction) waits until released on Postgres; on PGLite (no fence) the read-back's
+      // links statement waits. Called with the caller's own `this` (the facade).
+      const member = ctx.kind === 'postgres' ? 'transaction' : 'executeRaw';
+      const held = (a: unknown[]): boolean => member === 'transaction' || String(a[0]).includes('/* shadow write links */');
+      const raw = primary()[member] as (this: unknown, ...a: unknown[]) => Promise<unknown>;
       let calls = 0; let armed = false; let release = (): void => {};
       const stuck = new Promise<void>((resolve) => { release = resolve; });
-      // Once the write itself is done, the data fence after the read-back (a transaction) waits until released. Called with the caller's own `this` (the facade).
-      const spy = spyOn(primary(), 'transaction').mockImplementation((function (this: unknown, fn: unknown, opts?: unknown) { return armed ? (calls++, stuck.then(() => raw.call(this, fn, opts))) : raw.call(this, fn, opts); }) as never);
+      const spy = spyOn(primary(), member).mockImplementation((function (this: unknown, ...a: unknown[]) { return armed && held(a) ? (calls++, stuck.then(() => raw.apply(this, a))) : raw.apply(this, a); }) as never);
       try {
         await wrapped.putPage('people/abandon-example', page('Abandon Example'));
         armed = true;
@@ -1134,7 +1217,7 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
       const raised = attach(0.9);
       await raised.engine.putPage('people/rate-example', page('Rate Example Again'));
       raised.supervisor.stop(); raised.reconciler?.stop();
-      expect(watch.count()).toBe(ctx.kind === 'postgres' ? 1 : 0); // a PGLite brain samples no write, whatever the rate
+      expect(watch.count()).toBe(1); // both engines sample at the raised rate
       watch.restore();
     }, 60_000);
 
@@ -1155,7 +1238,7 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
       const on = attachShadowParts(primary(), seeded, state as never, { gbrainArgv: ['unused'], recordsWriteComparisons: true });
       await on.engine.putPage('people/seeded-example', page('Seeded Example'));
       on.supervisor.stop(); on.reconciler?.stop();
-      expect(watch.count()).toBe(ctx.kind === 'postgres' ? 1 : 0);
+      expect(watch.count()).toBe(1); // on either engine
       watch.restore();
     }, 60_000);
 
@@ -1176,11 +1259,11 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
       expect(await primary().getPage('people/quiet-example')).toBeNull(); // the writes themselves all went through
       const loud = attachShadowParts(primary(), seeded(), state as never, { gbrainArgv: ['unused'], recordsWriteComparisons: true }); // the same writes with a recorder wired do read
       try { await loud.engine.addLink('people/alice-example', 'companies/acme-example', 'again', 'invests_in'); } finally { loud.supervisor.stop(); loud.reconciler?.stop(); }
-      expect(watch.count()).toBe(ctx.kind === 'postgres' ? 1 : 0);
+      expect(watch.count()).toBe(1); // on either engine
       watch.restore();
     }, 60_000);
 
-    test('a PGLite brain samples no write even with a recorder wired: no pre-read, the write is unchanged, and status and the swap report say PGLite records none', async () => {
+    test('a recorder wired on either engine samples the write: it reads before the write, the write is unchanged, and status and the swap report no longer exclude PGLite brains', async () => {
       await ctx.reset();
       await fillSeedFixture(primary());
       const watch = watchPreimage(primary());
@@ -1190,17 +1273,14 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
       try {
         await attached.engine.addLink('people/alice-example', 'companies/acme-example', 'again', 'invests_in');
         await attached.engine.addTag('people/alice-example', 'team');
-        await new Promise((r) => setTimeout(r, 300)); // a sampled write would have read before it ran and sent its sample after
       } finally { attached.supervisor.stop(); attached.reconciler?.stop(); watch.restore(); }
       expect(await primary().getLinks('people/alice-example')).toHaveLength(2); // the writes went through
-      if (ctx.kind === 'postgres') return; // Postgres samples (the recorded scenario above)
-      expect(watch.count()).toBe(0);
-      expect(readdirSync(home).filter((f) => f.startsWith('write-comparisons'))).toEqual([]);
+      expect(watch.count()).toBeGreaterThanOrEqual(1);
       const status = buildFollowStatus(home, state as never, NOW);
-      expect(status.write_comparisons.state).toBe('capability_missing');
-      expect(row5({ write_comparisons: status.write_comparisons as ShadowStatus['write_comparisons'] }).detail).toContain(WRITE_PGLITE_LIMIT);
-      expect(renderFollowStatus(status).join('\n')).toContain(`${WRITE_COVERAGE_LIMIT}; ${WRITE_PGLITE_LIMIT}; ${WRITE_CLIENT_LIMIT}`);
-      expect(row5({ write_comparisons: status.write_comparisons as ShadowStatus['write_comparisons'] }).detail).toContain(WRITE_CLIENT_LIMIT);
+      const rendered = renderFollowStatus(status).join('\n');
+      expect(rendered).toContain(`${WRITE_COVERAGE_LIMIT}; ${WRITE_CLIENT_LIMIT}`);
+      expect(rendered).not.toContain('PGLite brains record no write comparisons');
+      expect(row5({ write_comparisons: status.write_comparisons as ShadowStatus['write_comparisons'] }).detail).not.toContain('PGLite brains record no write comparisons');
     }, 60_000);
 
     test('the engine factory\'s entry point (attachShadow) says the child records comparisons, so a seeded shadow samples writes and reads before them', async () => {
@@ -1213,8 +1293,7 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
         await withEnv({ GBRAIN_HOME: ctx.tempDir() }, async () => { // its child stops when the primary disconnects at the end of the file
           await attachShadow(primary(), home, state as never).addLink('people/alice-example', 'companies/acme-example', 'once more', 'invests_in');
         });
-        if (ctx.kind === 'postgres') expect(watch.count()).toBeGreaterThanOrEqual(1); // the data fence may read once more on Postgres, off the request path
-        else expect(watch.count()).toBe(0);
+        expect(watch.count()).toBeGreaterThanOrEqual(1); // the data fence may read once more on Postgres, off the request path
       } finally { watch.restore(); }
     }, 60_000);
   });
@@ -2305,7 +2384,7 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
   });
 }
 
-/** The fence's negatives, Postgres only (the data fence exists only there; PGLite samples no write in production and has no fence to test): called from test/e2e/shadow-write-compare.test.ts, so the PGLite receipt lane never lists a skipped test. */
+/** The fence's negatives, Postgres only (the data fence exists only there; PGLite has no other writer for a fence to see): called from test/e2e/shadow-write-compare.test.ts, so the PGLite receipt lane never lists a skipped test. */
 export function defineFenceNegatives(ctx: WriteCompareContext): void {
   const primary = ctx.primary;
   const { sampled, prod, opCtx, otherProcessWrite, between, fresh } = fenceKit(ctx);

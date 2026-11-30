@@ -13,7 +13,7 @@
 import { appendFileSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
 import { flushDirectory } from '../core/fs-durable.ts';
-import { PENDING_MARKER_STEP, WRITE_CLIENT_LIMIT, WRITE_COVERAGE_LIMIT, WRITE_PGLITE_LIMIT } from '../core/engine-swap/readiness.ts';
+import { PENDING_MARKER_STEP, WRITE_CLIENT_LIMIT, WRITE_COVERAGE_LIMIT } from '../core/engine-swap/readiness.ts';
 import { readEpoch, readEpochRaw, readEpochStateRaw } from './evidence-epoch.ts';
 import { readSeedRecord, RESEED_STEPS } from './seed.ts';
 import { writeSampleRate, type ShadowState } from './state.ts';
@@ -357,6 +357,6 @@ export function renderFollowStatus(s: FollowStatus): string[] {
   const wc = s.write_comparisons;
   const families = Object.entries(wc.capability_missing_by_family ?? {}).map(([name, n]) => `${name} ${n}`).join(', ');
   lines.push(`  allocators: ${s.allocators.verified ? `verified ${s.allocators.checked_at}` : 'not verified'}; write comparisons: ${wc.state}`);
-  lines.push(`    writes (epoch): comparable ${wc.comparable}, unexplained ${wc.unexplained_difference}, uncomparable ${wc.uncomparable}; capability_missing ${wc.capability_missing}${families ? ` (by family: ${families})` : ''}${wc.unresolved_replays ? `; ${wc.unresolved_replays} replay(s) with no verdict written yet, so no evidence` : ''}${wc.outstanding_receipts?.length ? `; sent count(s) still on disk: ${wc.outstanding_receipts.join(', ')}` : ''}${wc.outstanding_sessions?.length ? `; owed sample(s) not settled yet: ${wc.outstanding_sessions.join(', ')}` : ''}${wc.pending_markers?.length ? `; pending marker(s) hold the write count closed: ${wc.pending_markers.join(', ')}; ${PENDING_MARKER_STEP}` : ''}${wc.legacy_lines ? '; lost samples with no session named (an older writer), so no evidence for this epoch' : ''}${wc.write_windows_lost ? `; ${wc.write_windows_lost} write window(s) lost in a crash (sample count unknown, never compared or counted toward the write bar), so no evidence for the rest of this epoch` : ''}; ${WRITE_COVERAGE_LIMIT}; ${WRITE_PGLITE_LIMIT}; ${WRITE_CLIENT_LIMIT}`);
+  lines.push(`    writes (epoch): comparable ${wc.comparable}, unexplained ${wc.unexplained_difference}, uncomparable ${wc.uncomparable}; capability_missing ${wc.capability_missing}${families ? ` (by family: ${families})` : ''}${wc.unresolved_replays ? `; ${wc.unresolved_replays} replay(s) with no verdict written yet, so no evidence` : ''}${wc.outstanding_receipts?.length ? `; sent count(s) still on disk: ${wc.outstanding_receipts.join(', ')}` : ''}${wc.outstanding_sessions?.length ? `; owed sample(s) not settled yet: ${wc.outstanding_sessions.join(', ')}` : ''}${wc.pending_markers?.length ? `; pending marker(s) hold the write count closed: ${wc.pending_markers.join(', ')}; ${PENDING_MARKER_STEP}` : ''}${wc.legacy_lines ? '; lost samples with no session named (an older writer), so no evidence for this epoch' : ''}${wc.write_windows_lost ? `; ${wc.write_windows_lost} write window(s) lost in a crash (sample count unknown, never compared or counted toward the write bar), so no evidence for the rest of this epoch` : ''}; ${WRITE_COVERAGE_LIMIT}; ${WRITE_CLIENT_LIMIT}`);
   return lines;
 }

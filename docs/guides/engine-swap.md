@@ -91,16 +91,24 @@ never a pass: a count below zero or not a whole number, a read minimum of 0, a n
    them, as the comparison does, so a copied page's link to a page the copy never held cannot fail it), and a `putPage` must
    read back the revision it returned; otherwise the sample is `uncomparable` (`moved`). The serving process's own count of writes to pages
    or links (a write nothing can describe counts too; bookkeeping writes, such as journal, effect and lease rows, do not, and neither does a journal statement the follower cannot map whose writes touch only those rows: the protocol declaration, the counter lock, the request completion, the publication's effects insert, the effect completion, the effect's transaction settings and its guard and claim-row locks; a page or link row in the same batch, or any other unmapped write, still counts) also marks a sample moved.
-   A PGLite brain samples no
-   writes (below), so the fence never runs there. Open gaps: another process editing the very rows the
+   The fence does not run on a
+   PGLite brain: its single-writer file lock keeps other processes out, and the count of this process's writes still applies. Open gaps: another process editing the very rows the
    write changes is not seen, and would show as an unexplained difference (it can fail criterion 5, never pass it); and a
    link write that names no type, or no source, treats a link another process adds between the same two pages with any
    type or source as its own.
 
-   **PGLite brains record no write comparisons.** A sampled write waits for one read of the rows it touches, and PGLite has a single
-   connection, so a read that runs past its 2 seconds cannot be stopped there and would hold the write behind it. A PGLite brain
-   therefore samples no write: it takes no pre-read, `write_comparisons` stays `capability_missing` with zero counts, and criterion 5
-   stays `missing`. Postgres keeps the sampler, and stops a slow read with a server-side statement timeout of the same length.
+   **PGLite brains compare writes.** A PGLite brain samples writes at the write sample rate, so criterion 5 can pass on it. PGLite has one
+   connection and cannot stop a running statement, so the read before a sampled write checks its 2-second deadline between statements:
+   a read past it counts `preimage_timeout` and never counts toward the write criterion, but one slow statement still runs to its end.
+   That read also refuses a copy with more than 256 KB of row text (pages, links and sources together, counted in UTF-8 bytes by the
+   database before the rows are fetched and again after): the sample counts `preimage_too_large` and the write goes through. The read
+   after the write is checked for size only after it is fetched (`sample_too_large`). Only the sampled write's own statements wait for the
+   read before it; a statement another caller sends meanwhile opens the wait at once, so saves end in the same order as with the shadow
+   off. That sample is not compared (`hold_overtaken`): a caller that does not await its writes loses coverage, never gains a false pass,
+   and the swap report shows the count. Cost, measured on a small local PGLite brain at write sample rate 1 against rate 0: a page save
+   takes about 6.4 ms more at the median (8.5 ms instead of 2.1 ms) and a link save about 5.9 ms more (6.8 ms instead of 0.9 ms); a
+   read sent right behind a sampled save takes about 0.6 ms more. At the default write sample rate of 0.05 that is about 0.3 ms more per
+   page save on average. Lower `--write-sample-rate` or stop the shadow to remove it.
 
    **Only the owner child records.** Shadow mode runs one child per gbrain process, and only the child that owns the Rust store has a
    fixed evidence epoch; a client of another process's store has none. A client child records no write comparison at all: it adds no
