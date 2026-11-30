@@ -20,6 +20,8 @@ import { addMember } from '../src/core/access/members.ts';
 import { ARCHIVE_TIMEZONE_KEY } from '../src/core/transcripts/archive.ts';
 import * as archive from '../src/core/transcripts/archive.ts';
 import { SyncLockBusyError } from '../src/core/sync-lock.ts';
+import { LockUnavailableError } from '../src/core/db-lock.ts';
+import { ARCHIVE_BACKFILL_CAP_KEY } from '../src/core/transcripts/archive.ts';
 import { ONBOARD_IMPORT_KEY } from '../src/core/onboard/history-import.ts';
 import * as historyImport from '../src/core/onboard/history-import.ts';
 import { googleCoverage, runOnboardPropose, type OnboardProposeOpts } from '../src/core/onboard/onboard-propose.ts';
@@ -30,7 +32,7 @@ import { resetPgliteState } from './helpers/reset-pglite.ts';
 import { __resetPrivateVisibilityCacheForTests } from '../src/core/search/private-visibility.ts';
 import { emptyHome, withEnv } from './helpers/with-env.ts';
 import { archivedPages } from './helpers/transcript-archive.ts';
-import { codingPersona, daysAgo } from './helpers/setup-history-fixtures.ts';
+import { codingPersona, daysAgo, writeClaudeSession } from './helpers/setup-history-fixtures.ts';
 
 const NOW = new Date('2026-11-20T12:00:00.000Z');
 const roots: string[] = [];
@@ -186,6 +188,38 @@ describe('gbrain onboard --propose', () => {
       const r = await run(await opts(dir, { days: 14, history: { mode: 'now' } }));
       expect(stage(r, 'sessions')).toMatchObject({ status: 'partial', next: { argv: ['gbrain', 'onboard', '--propose', '--import-history', '--days', '14', '--history-dir', dir] } });
     } finally { spy.mockRestore(); }
+  }, 120_000);
+
+  test('a managed Google sync whose source lease is held reports sync_running, not a failure', async () => {
+    await fresh();
+    await addGoogle(tmp('onboard-propose-google-'));
+    const r = await run(await opts(tmp('onboard-propose-none-'), { sync: async () => { throw new LockUnavailableError('gbrain-sync:mail'); } }));
+    expect(stage(r, 'google')).toMatchObject({ status: 'skipped', reason: 'sync_running' });
+    expect(r.exit).toBe(0);
+  }, 120_000);
+
+  test('a partial import from a decision names a retry with the decision\'s own window and history folder', async () => {
+    const dir = await fresh();
+    await engine.setConfig(ARCHIVE_BACKFILL_CAP_KEY, '1');
+    const a = await run(await opts(dir, { days: 14 }));
+    const id = (stage(a, 'sessions').detail as { decision_id: string }).decision_id;
+    const r = await run(await opts(dir, { days: 7, dir: undefined, history: { mode: 'decision', decisionId: id } }));
+    expect(stage(r, 'sessions')).toMatchObject({ status: 'partial', next: { argv: ['gbrain', 'onboard', '--propose', '--import-history', '--days', '14', '--history-dir', dir] } });
+  }, 120_000);
+
+  test('a conversation with one day written and an older day left for the next run is partial, not done', async () => {
+    await fresh();
+    const dir = tmp('onboard-propose-two-day-');
+    writeClaudeSession(join(dir, 'claude-code'), { sessionId: 'sess-two-day', project: 'acme-example-web', turns: [
+      ['user', daysAgo(NOW, 2, 9), 'The acme-example-web build is slow, can you look?'],
+      ['assistant', daysAgo(NOW, 2, 9, 5), 'We decided to cache the dependency step.'],
+      ['user', daysAgo(NOW, 1, 9), 'Picking the build work back up.'],
+      ['assistant', daysAgo(NOW, 1, 9, 5), 'We decided to split the test job in two.'],
+    ] });
+    await engine.setConfig(ARCHIVE_BACKFILL_CAP_KEY, '1');
+    const r = await run(await opts(dir, { history: { mode: 'now' } }));
+    expect(stage(r, 'sessions').status).toBe('partial');
+    expect((stage(r, 'sessions').detail as { sessions_imported: number }).sessions_imported).toBe(1);
   }, 120_000);
 
   test('coverage reads the cursor state and counts distinct active mail threads', async () => {
