@@ -81,9 +81,10 @@ Every iteration writes an executed-test receipt (`<out>/receipts/<file>--i<n>/`:
 the receipt, its file list and Bun's JUnit report). The first iteration's
 executed tests are the expected set: a later iteration that does not run one
 of them is an unexpected skip and fails. A `postgres-arm` iteration whose fresh
-database served no transaction fails too (the arm never connected), after the
-skip rules above: a file whose every test skips for one of those reasons (the
-Rust addon its owning lane builds, say) is not stressed. Each
+database served no transaction fails too (the arm never connected), unless
+every test skipped for a prerequisite its owning job supplies (the Rust addon
+that job builds, say): that file is not stressed. A platform or secret skip
+does not excuse an arm that never connected. Each
 iteration has a 15-minute wall cap (`GBRAIN_STRESS_ITERATION_TIMEOUT_MS`).
 Seeds: iteration `n` exports `GBRAIN_TEST_SEED=<base>+n-1`; the base is
 `--seed` or a hash of the commit and file, and `--randomize` passes it to

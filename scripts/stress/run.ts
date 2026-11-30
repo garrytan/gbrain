@@ -359,6 +359,11 @@ export function skipReason(file: string): string | null {
   if (keys.length) return `every test skipped without ${keys.join(', ')} (secret not available here); not stressed`;
   const external = EXTERNAL_SERVICE_URLS.filter(name => text.includes(`process.env.${name}`) && !process.env[name]);
   if (external.length) return `every test skipped without ${external.join(', ')} (a credentialed external service no CI job holds); not stressed`;
+  return laneSkipReason(file, text);
+}
+
+/** The skip reasons an owning CI lane answers for: it supplies the prerequisite and runs the file there. */
+function laneSkipReason(file: string, text = readFileSync(join(ROOT, file), 'utf8')): string | null {
   const owner = OWNING_WORKFLOWS.find(w => { const p = join(ROOT, '.github/workflows', w); return existsSync(p) && readFileSync(p, 'utf8').includes(file); });
   if (owner) return `every test skipped here: its prerequisite (agent binary or native target) comes from its owning job in .github/workflows/${owner}; not stressed`;
   const required = [...new Set([...text.matchAll(/process\.env\.(GBRAIN_TEST_REQUIRE_[A-Z0-9_]+)/g)].map(m => m[1]!))];
@@ -409,19 +414,18 @@ async function stressFile(ctx: RunContext, file: string, profile: Profile, first
   for (let index = first; index < first + count; index++) {
     const seed = seedBase + index - 1;
     const it = await runIteration(ctx, file, profile, index, seed, database);
-    // A file whose every test skips for a known reason is not stressed, so its skip rule runs before the connect check:
-    // a database file that skips without, say, the Rust addon never touches its database and is not a failure.
-    if (!it.failures.length && index === first && it.executed === 0) {
-      const reason = skipReason(file);
-      if (reason) { result.status = 'not-stressed'; result.reason = reason; result.iterations.push(it); log(`  - ${file} ${reason}`); return result; }
-      it.failures.push({ test: '(file-level)', message: 'zero tests executed', signature: 'zero tests executed' });
-    }
-    if (!it.failures.length && database && it.databaseActivity === 0) {
+    // A file whose every test skips for a known reason is not stressed. On a database arm that never connected, only an
+    // owning lane's prerequisite (the Rust addon its lane builds, say) explains the skip; anything else stays a failure.
+    const unconnected = database && it.databaseActivity === 0;
+    const reason = !it.failures.length && index === first && it.executed === 0 ? (unconnected ? laneSkipReason(file) : skipReason(file)) : null;
+    if (reason) { result.status = 'not-stressed'; result.reason = reason; result.iterations.push(it); log(`  - ${file} ${reason}`); return result; }
+    if (!it.failures.length && unconnected) {
       it.failures.push({ test: '(file-level)', message: 'the PostgreSQL arm never connected: its fresh database served no transaction', signature: 'postgres arm executed no tests' });
     }
     if (!it.failures.length) {
       const ids = executedIdentities(it.receipt);
       if (index === first) {
+        if (it.executed === 0) it.failures.push({ test: '(file-level)', message: 'zero tests executed', signature: 'zero tests executed' });
         expected = ids;
       } else if (expected) {
         const seen = new Set(ids);
