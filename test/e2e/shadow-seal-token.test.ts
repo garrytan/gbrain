@@ -396,14 +396,21 @@ d('the seal change token on Postgres', () => {
       expect(await quietSince(deps(), basis)).toEqual({ ok: false, reason: 'read_failed' });
     }, 60_000);
 
-    test('a counted write is still named by its own reason: the config comparison runs last', async () => {
+    // A counted write refuses the seal either way, but only a settings difference marks the watermark invalid at close,
+    // so the settings are compared for that refusal too: a difference is named config_differs, equal settings keep the
+    // counted write's own reason.
+    test('a counted write with a setting the copy never applied is refused as config_differs; with equal settings, as the write', async () => {
       const basis = (await readBasis())!;
       await copyNow();
+      const only = connection('psql-config-order-control');
+      await only`INSERT INTO seal_probe_rel (id) VALUES (106)`;
+      await finish(only, 'psql-config-order-control');
+      expect(await sealAt(basis)).toEqual({ refused: 'writes_since_verified' });
       const sql = connection('psql-config-order');
       await sql`INSERT INTO seal_probe_rel (id) VALUES (105)`;
       await sql`INSERT INTO config (key, value) VALUES ('order-check', '1')`;
       await finish(sql, 'psql-config-order');
-      expect(await sealAt(basis)).toEqual({ refused: 'writes_since_verified' });
+      expect(await sealAt(basis)).toEqual({ refused: 'config_differs' });
     }, 60_000);
 
     // The copy is asked for its digest before the database's rows are read, so a config write that commits while the child
