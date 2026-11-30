@@ -41,6 +41,7 @@ import { fencePrimary } from '../src/core/engine-swap/fence.ts';
 import { dropGraduationFence, graduationFenceStatus, withGraduationRun } from '../src/core/persistence/graduation-schema.ts';
 import { resolveSyncPersistenceMode } from '../src/core/persistence/sync-authority.ts';
 import { OperationError } from '../src/core/ops/contract.ts';
+import { managedResumeError, SWAP_RECOVERY } from '../src/core/engine-swap/refusals.ts';
 import { localHostId } from '../src/core/persistence/identity.ts';
 import type { GBrainConfig } from '../src/core/config.ts';
 
@@ -124,6 +125,34 @@ const openManagedRows = (markdown: string) => managedRows(markdown).filter(r => 
 /** The conflict rows the losses name ("row 64"), sorted. */
 const rowsNamed = (losses: readonly string[]) =>
   [...new Set(losses.flatMap(l => [...l.matchAll(/\brows? (\d+[a-z]?)\b/g)].map(m => m[1]!)))].sort();
+
+describe('the managed-storage refusals name no way out that drops a deletion review hold', () => {
+  // The swap does not carry persistence_* or op_checkpoints (rust/docs/store/seed.md), so a brain whose managed storage
+  // is turned off and then swapped loses each page's deletion review hold. No refusal and no guide text may offer that.
+  const unmanagedResume = /turn managed storage off (for this brain|for it first|and resume)|storage off and resume|runs on Rust without managed mode/i;
+  const cause = new OperationError('engine_swap_refused', 'managed', 'ask', { reason: 'managed_storage' });
+  const run = { run_id: '00000000-0000-4000-8000-00000000d1a1', state: 'checkpointed', plan_hash: 'abcd1234abcd1234' };
+
+  test('a resume refused with the fence down, partial or up offers only waiting for managed mode on Rust', () => {
+    for (const fence of [{ state: 'down' }, { state: 'partial', fenced: 3, tables: 9 }, { state: 'up' }] as const) {
+      const doc = managedResumeError(cause, run, fence).toJSON() as { fix: { user_message: string } };
+      expect(doc.fix.user_message).not.toMatch(unmanagedResume);
+      expect(doc.fix.user_message).toContain('copies the managed-mode tables to the Rust engine');
+    }
+    const down = managedResumeError(cause, run, { state: 'down' }).toJSON() as { fix: { user_message: string } };
+    expect(down.fix.user_message).toContain('deletion review');
+  });
+
+  test('the guide section and the recovery row offer no unmanaged swap either', () => {
+    const guide = readFileSync(new URL('../docs/guides/engine-swap.md', import.meta.url), 'utf8');
+    const start = guide.indexOf('<a id="managed_storage"></a>');
+    const section = guide.slice(start, guide.indexOf('<a id="refresh_unsettled"></a>', start));
+    expect(start).toBeGreaterThan(-1);
+    expect(section.replace(/\n/g, ' ')).not.toMatch(unmanagedResume);
+    expect(section).toContain('deletion review');
+    expect(SWAP_RECOVERY.managed_storage.retry).not.toMatch(/turning managed storage off is the user's decision/);
+  });
+});
 
 describe('the managed known losses match the open managed-mode rows of the conflict table', () => {
   const synthetic = (state: string) => [CONFLICT_HEADING, '', 'Intro.', '', '| # | Code | Class | State |', '|---|---|---|---|',
