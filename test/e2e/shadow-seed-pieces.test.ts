@@ -481,8 +481,59 @@ evidenceSuite('piece seed: a policy tightened between the snapshot and the lock 
     const owner = new PostgresEngine();
     await owner.connect({ engine: 'postgres', database_url: DATABASE_URL!, poolSize: 1 } as never);
     await owner.executeRaw(`DROP ROLE IF EXISTS ${READER}`).catch(() => undefined);
+    await owner.executeRaw(`DROP ROLE IF EXISTS ${READER}_grp`).catch(() => undefined);
     await owner.disconnect();
   }, 60_000);
+
+  // Postgres checks role membership against the live catalog, and no table lock holds it still. A membership revoked
+  // just for the finish-line read of the marks (their highest key) and granted back before the seed's last check hid
+  // every mark from that read: the seed recorded the marks as empty and published a store without them.
+  evTest('a membership revoked for the finish-line read of the marks only stops the seed instead of publishing it without them', async () => {
+    const GROUP = `${READER}_grp`;
+    await admin.executeRaw(`ALTER POLICY ${POLICY} ON owner_only_marks USING (true)`);
+    await admin.executeRaw(`CREATE ROLE ${GROUP} NOLOGIN`);
+    await admin.executeRaw(`GRANT ${GROUP} TO ${READER}`);
+    await admin.executeRaw(`ALTER POLICY ${POLICY} ON owner_only_marks TO ${GROUP}`);
+    const FINISH = /\bowner_only_marks\b"? AS t\b[\s\S]*\bDESC LIMIT 1\b/;
+    let revoked = false;
+    const wrap = (tx: BrainEngine): BrainEngine => new Proxy(tx, {
+      get(target, prop, receiver) {
+        if (prop !== 'executeRaw') { const v = Reflect.get(target, prop, receiver); return typeof v === 'function' ? v.bind(target) : v; }
+        return async (sql: string, params?: unknown[], o?: unknown) => {
+          const run = () => (target.executeRaw as (s: string, p?: unknown[], x?: unknown) => Promise<unknown>)(sql, params ?? [], o);
+          if (revoked || !FINISH.test(sql)) return run();
+          revoked = true;
+          await admin.executeRaw(`REVOKE ${GROUP} FROM ${READER}`);
+          try { return await run(); } finally { await admin.executeRaw(`GRANT ${GROUP} TO ${READER}`); }
+        };
+      },
+    });
+    const racing = new Proxy(reader as unknown as BrainEngine, {
+      get(target, prop, receiver) {
+        if (prop === 'transaction') return <T>(fn: (tx: BrainEngine) => Promise<T>, o?: unknown) => (target.transaction as (f: (tx: BrainEngine) => Promise<T>, x?: unknown) => Promise<T>)((tx) => fn(wrap(tx)), o);
+        const v = Reflect.get(target, prop, receiver); return typeof v === 'function' ? v.bind(target) : v;
+      },
+    });
+    const dir = tempDir();
+    const store = await openRustStore(await loadRustAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: BUILT } }), join(dir, 'store'));
+    try {
+      const run: PieceSeedOptions = { dir, storePath: join(dir, 'store'), brain: 'host', primaryEngine: 'postgres', seedId: 'seed-member', addonBuild: 'test-build', batchRows: 3, budgetMs: null };
+      let error: unknown = null;
+      try { await runPieceSeed(racing, store as unknown as PieceTarget, run); } catch (e) { error = e; }
+      expect(revoked).toBe(true);
+      const outcome = error === null
+        ? { code: null, published: readSeedRecord(dir) !== null, marks: (await store.relationDigest('seed-member', 'owner_only_marks', null, null)).rows }
+        : { code: (error as { code?: unknown }).code, published: readSeedRecord(dir) !== null, marks: null };
+      expect(outcome).toEqual({ code: 'seed_marks_unreadable', published: false, marks: null });
+      // The membership is back: the next run copies the mark.
+      await runPieceSeed(reader, store as unknown as PieceTarget, run);
+      expect(readSeedRecord(dir)).not.toBeNull();
+      expect((await store.relationDigest('seed-member', 'owner_only_marks', null, null)).rows).toBe(1);
+    } finally {
+      await store.close();
+      await admin.executeRaw(`ALTER POLICY ${POLICY} ON owner_only_marks TO ${READER}`);
+    }
+  }, 120_000);
 
   evTest('a policy tightened before the marks lock stops the seed, and a later run copies every mark', async () => {
     expect((await reader.executeRaw<{ default_transaction_isolation: string }>(`SHOW default_transaction_isolation`))[0]?.default_transaction_isolation).toBe('repeatable read');

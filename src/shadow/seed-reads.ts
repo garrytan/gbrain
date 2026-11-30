@@ -13,6 +13,7 @@
 import { ownerOnlyReadsCompleteExpr } from '../core/schema-migrations/v328-owner-only-reads-complete.ts';
 import { quoteIdent, readKeysetRowsGuarded, type DigestPlan, type KeysetRow } from '../core/persistence/graduation-digest.ts';
 import type { BrainEngine } from '../core/engine.ts';
+import type { ColumnMeta } from '../core/persistence/engine-graduation.types.ts';
 import { MARKS_TABLE, SnapshotRetry, type MarksQuery } from './marks-probe.ts';
 
 export const SEED_READS_DOC = 'rust/docs/store/seed.md#seed_reads_limited';
@@ -158,6 +159,24 @@ export async function readRelationMax(query: MarksQuery, relation: string): Prom
 export async function readRelationGuarded(tx: BrainEngine, read: DigestPlan, relation: string, after: readonly string[] | null, limit: number): Promise<KeysetRow[] | null> {
   const batch = await readKeysetRowsGuarded(tx, read, after, limit, relationReadsExpr(relation));
   return batch.guard ? batch.rows : null;
+}
+
+/**
+ * The highest key of `relation` under `read.filter` (the copy's finish line; null for an empty table), with `guard` (a
+ * reads-complete or marks-readable test) in the same statement, as in `readRelationGuarded`: a test in a statement of
+ * its own can pass while the read beside it is filtered, and a finish line read short (or as an empty table) would end
+ * the copy with rows missing. Null when the guard fails; a null `guard` reads unguarded.
+ */
+export async function readFinishLine(tx: BrainEngine, read: DigestPlan, relation: string, guard: string | null): Promise<{ upper: string[] | null } | null> {
+  const col = (k: ColumnMeta) => `t.${quoteIdent(k.name)}`;
+  const keys = read.key.map((k, i) => `${col(k)}::text AS ${quoteIdent(`k${i}`)}`).join(', ');
+  const desc = read.key.map(k => `${k.collatable ? `${col(k)} COLLATE "C"` : col(k)} DESC`).join(', ');
+  const from = `FROM ${quoteIdent(relation)} AS t${read.filter ? ` WHERE (${read.filter})` : ''} ORDER BY ${desc} LIMIT 1`;
+  const sql = guard === null ? `SELECT ${keys}, 'found'::text AS __row, 'true' AS __guard ${from}`
+    : `SELECT coalesce((${guard}), false)::text AS __guard, r.* FROM (SELECT 1) AS g LEFT JOIN LATERAL (SELECT ${keys}, 'found'::text AS __row ${from}) AS r ON true`;
+  const [row] = await tx.executeRaw<Record<string, string | null>>(sql);
+  if (guard !== null && row?.__guard !== 'true') return null;
+  return { upper: row?.__row === 'found' ? read.key.map((_, i) => row[`k${i}`] as string) : null };
 }
 
 /**

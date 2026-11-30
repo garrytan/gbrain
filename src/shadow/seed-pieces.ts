@@ -31,7 +31,7 @@ import { checkMarksInSnapshot, lockTables, MARKS_TABLE, probeOwnerOnlyMarks, ret
 import { outsideQuery } from './read-pool.ts';
 import { primaryTables } from './seed-gaps.ts';
 import {
-  DEFAULT_SEED_LOCK_TIMEOUT_MS, SeedReadsLimitedError, checkTablesInSnapshot, discoverSeedTables, lockNames, readsCompleteExpr, readsLimitedError, refuseLimitedReads,
+  DEFAULT_SEED_LOCK_TIMEOUT_MS, SeedReadsLimitedError, checkTablesInSnapshot, discoverSeedTables, lockNames, readFinishLine, readsCompleteExpr, readsLimitedError, refuseLimitedReads,
   relationTables, unselectable, type SeedTables,
 } from './seed-reads.ts';
 import { nextGeneration } from './follower.ts';
@@ -1074,10 +1074,11 @@ class PieceRunner {
     const { read } = info;
     if (rel.state === 'pending') {
       const upper = await this.piece(relation, 'reading the finish line of', async tx => {
-        const keys = read.key.map((k, i) => `t.${quoteIdent(k.name)}::text AS ${quoteIdent(`k${i}`)}`).join(', ');
-        const desc = read.key.map(k => `${collate(k, `t.${quoteIdent(k.name)}`)} DESC`).join(', ');
-        const [row] = await tx.executeRaw<Record<string, string>>(`SELECT ${keys} FROM ${quoteIdent(relation)} AS t${read.filter ? ` WHERE (${read.filter})` : ''} ORDER BY ${desc} LIMIT 1`);
-        return row ? read.key.map((_, i) => row[`k${i}`]!) : null;
+        const marks = relation === 'owner_only_marks' && this.pre?.tables.has(relation);
+        const guard = marks ? await marksReadableExpr(digestQuery(tx)) : this.found ? readsCompleteExpr(this.found) : null;
+        const line = await readFinishLine(tx, read, relation, guard);
+        if (!line) throw marks ? this.marksUnreadable('finish_line') : await this.readsLimited(tx, relation);
+        return line.upper;
       });
       if (!upper.ok) throw this.stop('seed_piece_timeout', `reading the highest key of ${relation} did not finish inside the piece cap`, { phase: 'finish_line', relation, code: upper.code }, 'one_row');
       rel.upper = upper.value;
