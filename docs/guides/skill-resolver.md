@@ -377,7 +377,10 @@ on its next turn, so no OpenClaw command runs and the gateway does not reload:
 - `--suggest-in owner|conversation|owner,conversation`: which session classes
   get suggestions (default both). Pins are unaffected.
 - `--skill-loading off`: uninstalls the plugin and removes its files and
-  state. Pins stay in config.json.
+  state. Pins stay in config.json. While an agent still has a
+  [send guard](#send-guard) set, it refuses and writes nothing
+  ([skill_resolver_send_guard_set](#skill_resolver_send_guard_set)); add
+  `--send-guard off` to drop the guard with the plugin.
 
 The rule line, the pins and the brief reach the model only while the agent's
 mode is `live`. In `shadow` the plugin injects nothing at all, and `off`
