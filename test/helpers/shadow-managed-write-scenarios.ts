@@ -1,8 +1,12 @@
 /**
- * Managed-brain write samples (write-capture.ts `managed`), shared by the PGLite and Postgres write-compare suites: on a managed
- * brain the managed writer's pinned bookkeeping (managed-members.ts) is not a write the comparison reads, its page stamps after a
- * sampled putPage of the same page are replayed with it (WriteEvent.then_ops), and an in-transaction reason names the member
- * that caused it. A brain that is not managed sends exactly the lines it always did.
+ * Managed-brain write samples (write-capture.ts `managed`), shared by the PGLite and Postgres write-compare suites.
+ *
+ * Write sampling is off inside transactions: a write there is booked uncomparable `in_transaction` at its call, with no
+ * preimage read, nothing held and no read-back. A managed page write runs inside a transaction (the grouped-publication
+ * store before it, its page stamps after it), so on a managed brain it is never compared and never passed: these
+ * scenarios pin that, through the real wrapper and sampler at rate 1, and that sampling on saves exactly what sampling off
+ * saves. The managed rules (managed-members.ts) and the replay of a managed page stamp (WriteEvent.then_ops) stay in place
+ * for when in-transaction capture lands; the replay's guard is pinned below on a write sampled outside a transaction.
  */
 import { describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
@@ -18,6 +22,10 @@ import { page, settle, tallyOn, until, type WriteCompareContext } from './shadow
 
 const ORIGIN = (slug: string) => ({ sourceId: 'default', slug, sourcePath: `${slug}.md` });
 const INGEST = { sourceId: 'default', sourceKind: 'markdown', ingestedVia: 'sync', ingestedAt: '2026-11-01T00:00:00.000Z' };
+/** The line every sampled write inside a transaction gets: uncomparable at its call, nothing read or replayed. */
+const IN_TX = { t: 'write', outcome: 'uncomparable', reason: 'in_transaction' } as const;
+/** Fields a line carries only when the write was read and sent for comparison. */
+const COMPARED_FIELDS = ['pre', 'post', 'args', 'then', 'then_ops', 'moved', 'v', 'producer_adapter_version'];
 
 export function defineManagedWriteScenarios(ctx: WriteCompareContext): void {
   const primary = ctx.primary;
@@ -36,91 +44,117 @@ export function defineManagedWriteScenarios(ctx: WriteCompareContext): void {
     if (ctx.kind === 'postgres') { if (filled === primary()) return; filled = primary(); }
     await ctx.reset(); await fillSeedFixture(primary());
   };
-  /** The putPage line of one transaction `act` runs, on a fresh brain. */
-  async function one(managed: boolean | undefined, act: (tx: BrainEngine) => Promise<void>): Promise<WriteEvent> {
+  /** Every line one transaction `act` sends, on a fresh brain, once its putPage line is in. */
+  async function lines(managed: boolean | undefined, act: (tx: BrainEngine) => Promise<void>): Promise<WriteEvent[]> {
     await fresh();
     const { inbox, wrapped } = rig(managed);
     await wrapped.transaction(act);
     await until(() => puts(inbox).length === 1);
-    return puts(inbox)[0]!;
+    return inbox;
   }
+  /** No line of the transaction was read or sent for comparison: each sampled write is either booked in_transaction or a family the pilot does not compare. */
+  const noneCompared = (inbox: WriteEvent[]) => {
+    for (const e of inbox) {
+      expect(e.outcome === 'uncomparable' || e.outcome === 'capability_missing').toBe(true);
+      for (const field of COMPARED_FIELDS) expect(field in e).toBe(false);
+    }
+    for (const e of puts(inbox)) expect(e).toEqual({ ...IN_TX, op: 'putPage' });
+  };
+  /** The tally a real comparer (scratch Rust store) keeps for `events`. */
   const real = async (events: WriteEvent[]) => {
     const dir = ctx.tempDir(); const on = tallyOn(dir);
     await settle(createWriteComparer({ dir, tally: on.tally, alive: () => true, load: { ok: true, addon: addonOf() } as never, scratchRoot: ctx.tempDir() }), events);
     return on.counts();
   };
+  /** The pages as saved, without ids, times, revisions or the search vector (they differ run to run, not by sampling). */
+  const pagesOf = async (e: BrainEngine) => {
+    const rows = await e.executeRaw<{ r: unknown }>(`SELECT to_jsonb(p) - 'id' - 'search_vector' - 'created_at' - 'updated_at' AS r FROM pages p ORDER BY source_id, slug`);
+    return rows.map(({ r }) => { const o = (typeof r === 'string' ? JSON.parse(r) : r) as Record<string, unknown>; for (const k of Object.keys(o)) if (/_at$|uuid|revision/.test(k)) delete o[k]; return o; });
+  };
+  /** A managed page write as the managed writer makes it: the grouped-publication store, the page write, then its origin and ingest stamps. */
+  const managedWrite = (slug: string, title: string) => async (tx: BrainEngine) => {
+    await (tx as any).groupPublishStore();
+    const written = await tx.putPage(slug, page(title));
+    await (tx as any).bindPageOrigin({ ...ORIGIN(slug), pageId: written.id });
+    await (tx as any).stampPageIngest(slug, INGEST);
+  };
 
-  describe('managed brain write samples', () => {
-    test('the managed writer\'s grouped-publication store before a page write is bookkeeping on a managed brain, and a prior write that is not compared otherwise', async () => {
-      const act = async (tx: BrainEngine) => { await (tx as any).groupPublishStore(); await tx.putPage('people/gus-example', page('Gus Example')); };
-      const plain = await one(undefined, act);
-      expect(plain).toMatchObject({ outcome: 'uncomparable', reason: 'in_transaction_prior_write' });
-      const managed = await one(true, act);
-      expect(managed.outcome).toBeUndefined();
-      expect(managed.pre).toBeDefined();
-    }, 120_000);
-
-    test('a page stamp the managed writer makes after the page write is sent with it, in order, and is a later write that is not compared on a brain that is not managed', async () => {
-      const act = async (tx: BrainEngine) => {
-        const written = await tx.putPage('people/hal-example', page('Hal Example'));
-        await (tx as any).bindPageOrigin({ ...ORIGIN('people/hal-example'), pageId: written.id }); // as the managed writer calls it: the id the page write returned
-        await (tx as any).stampPageIngest('people/hal-example', INGEST);
-      };
-      const managed = await one(true, act);
-      expect(managed.outcome).toBeUndefined();
-      expect(managed.then_ops).toEqual(['bindPageOrigin', 'stampPageIngest']);
-      expect(managed.then).toHaveLength(2);
-      expect(JSON.stringify(managed.then)).not.toContain('pageId'); // the replay binds by slug: the scratch brain's page ids differ
-      expect(await one(undefined, act)).toMatchObject({ outcome: 'uncomparable', reason: 'in_transaction_later_write' });
-    }, 120_000);
-
-    test('a page stamp of another page, or of no page by slug, is not replayed: the sample is not compared and the reason names the member', async () => {
-      const other = await one(true, async (tx) => { await tx.putPage('people/ida-example', page('Ida Example')); await (tx as any).stampPageIngest('people/other-example', INGEST); });
-      expect(other).toMatchObject({ outcome: 'uncomparable', reason: 'in_transaction_later_write:stampPageIngest' });
-      const byId = await one(true, async (tx) => { await tx.putPage('people/jo-example', page('Jo Example')); await (tx as any).bindPageOrigin({ sourceId: 'default', pageId: 1, sourcePath: 'x.md' }); });
-      expect(byId).toMatchObject({ outcome: 'uncomparable', reason: 'in_transaction_later_write:bindPageOrigin' });
-      // The primary binds by id first: a bind that names this page's slug but another page's id writes the other page, so it is not replayed by slug.
-      const otherId = await one(true, async (tx) => { const p = await tx.putPage('people/kim-example', page('Kim Example')); await (tx as any).bindPageOrigin({ ...ORIGIN('people/kim-example'), pageId: Number(p.id) + 987654 }); });
-      expect(otherId).toMatchObject({ outcome: 'uncomparable', reason: 'in_transaction_later_write:bindPageOrigin' });
-    }, 120_000);
-
-    test('on a managed brain a write the managed writer does not pin is named in the reason, never passed', async () => {
-      const managed = await one(true, async (tx) => { await tx.deleteOwnedLinks(1, 'markdown', [1]); await tx.putPage('people/kai-example', page('Kai Example')); });
-      expect(managed).toMatchObject({ outcome: 'uncomparable', reason: 'in_transaction_prior_write:deleteOwnedLinks' });
-      const plain = await one(false, async (tx) => { await tx.deleteOwnedLinks(1, 'markdown', [1]); await tx.putPage('people/kai-example', page('Kai Example')); });
-      expect(plain).toMatchObject({ outcome: 'uncomparable', reason: 'in_transaction_prior_write' });
-    }, 120_000);
-
-    test('a brain that is not managed sends the same line shape it always did: a contextual-retrieval stamp rides in then, with no then_ops', async () => {
-      for (const managed of [undefined, false, true]) {
-        const event = await one(managed, async (tx) => { await tx.putPage('people/lux-example', page('Lux Example')); await tx.updatePageContextualRetrievalState('people/lux-example', 'default', 'title', null); });
-        expect(event.outcome).toBeUndefined();
-        expect(event.then).toHaveLength(1);
-        expect('then_ops' in event).toBe(false); // every call is the stamp, so even a managed line leaves then_ops out
-        expect(Object.keys(event).sort()).toEqual(['args', 'moved', 'op', 'post', 'pre', 't', 'then']);
+  describe('managed brain write samples inside a transaction are booked in_transaction, never compared', () => {
+    test('a page write after the grouped-publication store is uncomparable in_transaction at its call, managed or not', async () => {
+      for (const managed of [true, undefined]) {
+        const inbox = await lines(managed, async (tx) => { await (tx as any).groupPublishStore(); await tx.putPage('people/gus-example', page('Gus Example')); });
+        noneCompared(inbox);
       }
+    }, 120_000);
+
+    test('a managed page write with its origin and ingest stamps after it sends no then and no then_ops: nothing is replayed', async () => {
+      const inbox = await lines(true, managedWrite('people/hal-example', 'Hal Example'));
+      noneCompared(inbox);
+      expect(puts(inbox)).toHaveLength(1);
+    }, 120_000);
+
+    test('a page stamp of another page, or a bind by page id, leaves the page write in_transaction with the plain reason, not a member-named one', async () => {
+      const other = await lines(true, async (tx) => { await tx.putPage('people/ida-example', page('Ida Example')); await (tx as any).stampPageIngest('people/other-example', INGEST); });
+      noneCompared(other);
+      const byId = await lines(true, async (tx) => { await tx.putPage('people/jo-example', page('Jo Example')); await (tx as any).bindPageOrigin({ sourceId: 'default', pageId: 1, sourcePath: 'x.md' }); });
+      noneCompared(byId);
+    }, 120_000);
+
+    test('a write the managed writer does not pin, before the page write, is booked in_transaction too; neither line is compared', async () => {
+      for (const managed of [true, false]) {
+        const inbox = await lines(managed, async (tx) => { await tx.deleteOwnedLinks(1, 'markdown', [1]); await tx.putPage('people/kai-example', page('Kai Example')); });
+        noneCompared(inbox);
+      }
+    }, 120_000);
+
+    test('managed, not managed or not said, a page write with a contextual-retrieval stamp after it sends the same line: in_transaction, no then', async () => {
+      const shapes: string[][] = [];
+      for (const managed of [undefined, false, true]) {
+        const inbox = await lines(managed, async (tx) => { await tx.putPage('people/lux-example', page('Lux Example')); await tx.updatePageContextualRetrievalState('people/lux-example', 'default', 'title', null); });
+        noneCompared(inbox);
+        shapes.push(Object.keys(puts(inbox)[0]!).sort());
+      }
+      expect(shapes).toEqual([['op', 'outcome', 'reason', 't'], ['op', 'outcome', 'reason', 't'], ['op', 'outcome', 'reason', 't']]);
     }, 180_000);
+
+    test('sampling on saves exactly what sampling off saves for a managed page write, and the sampled run sends nothing to compare', async () => {
+      const slug = 'people/oslo-example';
+      await fresh();
+      await primary().transaction(managedWrite(slug, 'Oslo Example')); // sampling off: the bare primary
+      const off = await pagesOf(primary());
+      expect(off.find((p) => p.slug === slug)).toMatchObject({ source_path: `${slug}.md`, source_kind: 'markdown', ingested_via: 'sync' });
+      await primary().deletePage(slug);
+      const { inbox, wrapped } = rig(true);
+      await wrapped.transaction(managedWrite(slug, 'Oslo Example'));
+      await until(() => puts(inbox).length === 1);
+      expect(await pagesOf(primary())).toEqual(off);
+      noneCompared(inbox);
+    }, 120_000);
   });
 
-  (ctx.addon ? describe : describe.skip)('managed brain write samples, replayed on a scratch Rust store', () => {
-    test('a managed page write with its grouped-publication store before it and both page stamps after it is comparable', async () => {
-      const event = await one(true, async (tx) => {
-        await (tx as any).groupPublishStore();
-        await tx.putPage('people/max-example', page('Max Example'));
-        await (tx as any).bindPageOrigin(ORIGIN('people/max-example'));
-        await (tx as any).stampPageIngest('people/max-example', INGEST);
-      });
-      expect(event.then_ops).toEqual(['bindPageOrigin', 'stampPageIngest']);
-      expect(await real([event])).toMatchObject({ comparable: 1, unexplained_difference: 0, uncomparable: 0 });
+  (ctx.addon ? describe : describe.skip)('managed brain write samples, given to a real comparer on a scratch Rust store', () => {
+    test('a managed transaction sampled at rate 1 gives the comparer nothing to compare: 0 comparable, each in_transaction line uncomparable', async () => {
+      const inbox = await lines(true, managedWrite('people/max-example', 'Max Example'));
+      const counts = await real(inbox);
+      expect({ comparable: counts.comparable, unexplained_difference: counts.unexplained_difference }).toEqual({ comparable: 0, unexplained_difference: 0 });
+      const inTx = inbox.filter((e) => e.reason === 'in_transaction').length;
+      expect(inTx).toBeGreaterThan(0);
+      expect(counts).toMatchObject({ uncomparable: inTx, uncomparable_by_reason: { in_transaction: inTx } });
     }, 120_000);
 
     test('the replay runs only the calls the sampler sends: an unknown then op, or a then_ops that does not match then, is not compared', async () => {
-      const event = await one(true, async (tx) => { await tx.putPage('people/ned-example', page('Ned Example')); await (tx as any).stampPageIngest('people/ned-example', INGEST); });
-      expect(event.then_ops).toEqual(['stampPageIngest']);
+      // A page write sampled outside a transaction (the replay guard needs no in-transaction capture): sent as is it compares; with a then it never sent, it does not.
+      await fresh();
+      const { inbox, wrapped } = rig(true);
+      await wrapped.putPage('people/ned-example', page('Ned Example'));
+      await until(() => puts(inbox).length === 1);
+      const event = puts(inbox)[0]!;
+      expect(event.outcome).toBeUndefined();
       expect([...MANAGED_REPLAYED].sort()).toEqual(['bindPageOrigin', 'stampPageIngest']);
-      const unknown = { ...event, then_ops: ['deletePage'] };
-      const short = { ...event, then_ops: [] };
-      expect(await real([unknown, short])).toMatchObject({ comparable: 0, uncomparable: 2, uncomparable_by_reason: { then_op_unknown: 2 } });
+      const then = [['people/ned-example', INGEST]];
+      const unknown = { ...event, then, then_ops: ['deletePage'] };
+      const short = { ...event, then, then_ops: [] };
+      expect(await real([event, unknown, short])).toMatchObject({ comparable: 1, unexplained_difference: 0, uncomparable: 2, uncomparable_by_reason: { then_op_unknown: 2 } });
     }, 120_000);
   });
 }

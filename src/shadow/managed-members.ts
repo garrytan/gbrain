@@ -4,6 +4,8 @@
  * that is not managed never calls, so the write sampler (write-capture.ts) judges it by these rules only when the
  * serving process read the brain as managed at attach (`readManagedMode`). A brain that is not managed never reaches
  * them, and its epoch inputs carry no `managed_compare_rules` (evidence-epoch.ts), so its epoch id stays as it was.
+ * While write sampling is off inside transactions, these rules are dormant: a managed page write is booked uncomparable
+ * `in_transaction` at its call, so a managed brain has no compared writes until in-transaction capture lands.
  *
  * Three kinds of member:
  * - replayed (`MANAGED_REPLAYED`): a write to a compared page field after the page write in the same transaction. The

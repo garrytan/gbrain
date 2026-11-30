@@ -57,7 +57,7 @@ export interface WriteSamplerOptions {
   refuse?: (n: number) => boolean;
   /** How long the preimage read may hold a write; default PREIMAGE_TIMEOUT_MS (a seam for tests). */
   preimageTimeoutMs?: number;
-  /** The brain runs in managed mode (attach reads it once): the managed writer's own pinned bookkeeping is not a write the comparison reads, its page stamps (managed-members.ts MANAGED_REPLAYED) after a sampled putPage of the same page are replayed with it (WriteEvent.then_ops), and an in-transaction reason names the member that caused it. */
+  /** The brain runs in managed mode (attach reads it once): the managed writer's own pinned bookkeeping is not a write the comparison reads, its page stamps (managed-members.ts MANAGED_REPLAYED) after a sampled putPage of the same page are replayed with it (WriteEvent.then_ops), and an in-transaction reason names the member that caused it. Dormant while write sampling is off inside transactions (a managed page write runs in one, so it is booked `in_transaction` at its call). */
   managed?: boolean;
 }
 /** What the sampler keeps of one outermost transaction (wrapper.ts hands it to every engine proxy of it): the writes it makes, in order, and the putPage samples it took. */
