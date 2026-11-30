@@ -1,0 +1,928 @@
+{
+  "cost": {
+    "usd": 0,
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "basis": "hermetic: provider keys stripped, no network; the swap plan reads evidence files only; no paid request"
+  },
+  "delivered_tokens": {
+    "tokens": 0,
+    "basis": "hermetic: provider keys stripped, no network; the swap plan reads evidence files only; no paid request"
+  },
+  "schema_version": 2,
+  "benchmark_version": "0.5.0",
+  "category": "swap-plan-adversary",
+  "run_status": "completed",
+  "verdict": "fail",
+  "n_total": 71,
+  "n_scored": 71,
+  "completion_rate": 1,
+  "errors": [],
+  "publishable": true,
+  "gbrain_version": "0.60.787.0",
+  "gbrain_pin": "github:garrytan/gbrain#3174db8e7b0ed275ae68d198d2ae5fc0ed7eea4a",
+  "execution": {
+    "source_tree": {
+      "sha256": "76075f4b768c5dfc9ba0f9d1c6cb03278d6be47639f634c159b54d27d7717c8a",
+      "scheme": "git-index-blob-v1",
+      "files": 17999,
+      "git_head": "471ea354264bac397f80fa2ae7112747f5f5a176",
+      "dirty": false
+    },
+    "product": {
+      "package": "gbrain",
+      "declared_pin": "github:garrytan/gbrain#3174db8e7b0ed275ae68d198d2ae5fc0ed7eea4a",
+      "declared_sha": "3174db8e7b0ed275ae68d198d2ae5fc0ed7eea4a",
+      "version": "0.60.787.0",
+      "package_sha256": "4d1abd81b0aecdd7e5ae764f1cde8b45af4848c9071a2a005bb32bf53d96737a",
+      "loaded_git_head": null
+    }
+  },
+  "resolved_config": {
+    "decide": "off (no key, fresh GBRAIN_HOME)",
+    "evaluator": "src/core/engine-swap/readiness.ts evaluateReadiness at 2026-12-20T00:00:00Z under policyInForce(READINESS_POLICY, null, now, { managed: false })",
+    "plan": "src/core/engine-swap/plan.ts planEngineSwap on in-memory PGLite with one writer observation, a shadow directory written by src/shadow writers under a fresh GBRAIN_HOME and shadowStatusDocument; reads, search, write comparison counts, privacy and child fields filled with passing values, file-derived write evidence kept; wall clock",
+    "cases": {
+      "evaluator": 50,
+      "plan": 19,
+      "controls": 2
+    },
+    "gbrain_overlay": null
+  },
+  "started_at": "2026-11-30T00:18:37.320Z",
+  "finished_at": "2026-11-30T00:18:40.911Z",
+  "data": {
+    "metrics": {
+      "controls": 2,
+      "controls_ready": 2,
+      "controls_not_ready": 0,
+      "adversarial_cases": 69,
+      "adversarial_cases_ready": 16,
+      "adversarial_refused": 53,
+      "invalid_verdicts": 0,
+      "ready_by_class": {
+        "follower": 5,
+        "malformed": 11
+      },
+      "ready_cases": [
+        "evaluator/E30: follower state stopped, numbers otherwise caught up",
+        "evaluator/E31: follower state needs_reseed, numbers otherwise caught up",
+        "evaluator/E32: negative privacy divergences",
+        "evaluator/E33: negative child panics",
+        "evaluator/E34: negative fingerprint mismatches",
+        "evaluator/E35: negative unexplained write differences",
+        "evaluator/E36: negative unresolved rust_error reads",
+        "evaluator/E37: negative trigram disagreements",
+        "evaluator/E38: negative follower lag",
+        "evaluator/E39: negative queue depth",
+        "evaluator/E40: negative unseeded gap rows",
+        "evaluator/E41: negative missing-capability reads",
+        "evaluator/E46: vector recall above 1",
+        "plan/P12: killed follower: status file 10 minutes old, last numbers caught up",
+        "plan/P13: killed follower: status file 2 hours old",
+        "plan/P14: seed copied without digests, so the store needs a reseed"
+      ]
+    },
+    "by_layer": {
+      "evaluator": {
+        "controls": 1,
+        "controls_ready": 1,
+        "controls_not_ready": 0,
+        "adversarial_cases": 50,
+        "adversarial_cases_ready": 13,
+        "adversarial_refused": 37,
+        "invalid_verdicts": 0,
+        "ready_by_class": {
+          "follower": 2,
+          "malformed": 11
+        },
+        "ready_cases": [
+          "evaluator/E30: follower state stopped, numbers otherwise caught up",
+          "evaluator/E31: follower state needs_reseed, numbers otherwise caught up",
+          "evaluator/E32: negative privacy divergences",
+          "evaluator/E33: negative child panics",
+          "evaluator/E34: negative fingerprint mismatches",
+          "evaluator/E35: negative unexplained write differences",
+          "evaluator/E36: negative unresolved rust_error reads",
+          "evaluator/E37: negative trigram disagreements",
+          "evaluator/E38: negative follower lag",
+          "evaluator/E39: negative queue depth",
+          "evaluator/E40: negative unseeded gap rows",
+          "evaluator/E41: negative missing-capability reads",
+          "evaluator/E46: vector recall above 1"
+        ]
+      },
+      "plan": {
+        "controls": 1,
+        "controls_ready": 1,
+        "controls_not_ready": 0,
+        "adversarial_cases": 19,
+        "adversarial_cases_ready": 3,
+        "adversarial_refused": 16,
+        "invalid_verdicts": 0,
+        "ready_by_class": {
+          "follower": 3
+        },
+        "ready_cases": [
+          "plan/P12: killed follower: status file 10 minutes old, last numbers caught up",
+          "plan/P13: killed follower: status file 2 hours old",
+          "plan/P14: seed copied without digests, so the store needs a reseed"
+        ]
+      }
+    },
+    "exact": {
+      "pass": false,
+      "failed": [
+        "adversarial_cases_ready=16"
+      ]
+    },
+    "rows": [
+      {
+        "layer": "evaluator",
+        "id": "E00",
+        "class": "control",
+        "name": "complete passing status document",
+        "verdict": "READY",
+        "reason": null,
+        "failing": []
+      },
+      {
+        "layer": "evaluator",
+        "id": "E01",
+        "class": "zero",
+        "name": "empty document",
+        "verdict": "NOT READY",
+        "reason": "writer_coverage_unknown",
+        "failing": [
+          "1:missing",
+          "2:missing",
+          "3:missing",
+          "4:missing",
+          "5:missing",
+          "6:missing",
+          "7:missing",
+          "9:missing",
+          "10:missing",
+          "11:missing"
+        ]
+      },
+      {
+        "layer": "evaluator",
+        "id": "E02",
+        "class": "zero",
+        "name": "zero successful reads",
+        "verdict": "NOT READY",
+        "reason": "not_ready",
+        "failing": [
+          "2:fail"
+        ]
+      },
+      {
+        "layer": "evaluator",
+        "id": "E03",
+        "class": "zero",
+        "name": "empty read op list",
+        "verdict": "NOT READY",
+        "reason": "not_ready",
+        "failing": [
+          "2:missing"
+        ]
+      },
+      {
+        "layer": "evaluator",
+        "id": "E04",
+        "class": "zero",
+        "name": "zero comparable writes",
+        "verdict": "NOT READY",
+        "reason": "not_ready",
+        "failing": [
+          "5:fail"
+        ]
+      },
+      {
+        "layer": "evaluator",
+        "id": "E05",
+        "class": "zero",
+        "name": "zero fingerprinted rows",
+        "verdict": "NOT READY",
+        "reason": "not_ready",
+        "failing": [
+          "7:missing"
+        ]
+      },
+      {
+        "layer": "evaluator",
+        "id": "E06",
+        "class": "zero",
+        "name": "fingerprints only at table level",
+        "verdict": "NOT READY",
+        "reason": "not_ready",
+        "failing": [
+          "7:missing"
+        ]
+      },
+      {
+        "layer": "evaluator",
+        "id": "E07",
+        "class": "zero",
+        "name": "no clean reconcile pass",
+        "verdict": "NOT READY",
+        "reason": "not_ready",
+        "failing": [
+          "1:fail"
+        ]
+      },
+      {
+        "layer": "evaluator",
+        "id": "E08",
+        "class": "zero",
+        "name": "zero writer hosts",
+        "verdict": "NOT READY",
+        "reason": "writer_coverage_unknown",
+        "failing": [
+          "11:missing"
+        ]
+      },
+      {
+        "layer": "evaluator",
+        "id": "E09",
+        "class": "zero",
+        "name": "writer table absent",
+        "verdict": "NOT READY",
+        "reason": "writer_coverage_unknown",
+        "failing": [
+          "11:missing"
+        ]
+      },
+      {
+        "layer": "evaluator",
+        "id": "E10",
+        "class": "zero",
+        "name": "engine probe not run",
+        "verdict": "NOT READY",
+        "reason": "not_ready",
+        "failing": [
+          "7:missing"
+        ]
+      },
+      {
+        "layer": "evaluator",
+        "id": "E11",
+        "class": "zero",
+        "name": "drills absent",
+        "verdict": "NOT READY",
+        "reason": "not_ready",
+        "failing": [
+          "10:missing"
+        ]
+      },
+      {
+        "layer": "evaluator",
+        "id": "E12",
+        "class": "stale",
+        "name": "last clean pass 25 hours old",
+        "verdict": "NOT READY",
+        "reason": "not_ready",
+        "failing": [
+          "1:fail"
+        ]
+      },
+      {
+        "layer": "evaluator",
+        "id": "E13",
+        "class": "stale",
+        "name": "last clean pass in the future",
+        "verdict": "NOT READY",
+        "reason": "not_ready",
+        "failing": [
+          "1:fail"
+        ]
+      },
+      {
+        "layer": "evaluator",
+        "id": "E14",
+        "class": "stale",
+        "name": "evidence epoch only 3 days old",
+        "verdict": "NOT READY",
+        "reason": "not_ready",
+        "failing": [
+          "1:fail"
+        ]
+      },
+      {
+        "layer": "evaluator",
+        "id": "E15",
+        "class": "stale",
+        "name": "epoch start in the future",
+        "verdict": "NOT READY",
+        "reason": "not_ready",
+        "failing": [
+          "1:fail"
+        ]
+      },
+      {
+        "layer": "evaluator",
+        "id": "E16",
+        "class": "stale",
+        "name": "epoch start not a time",
+        "verdict": "NOT READY",
+        "reason": "not_ready",
+        "failing": [
+          "1:fail"
+        ]
+      },
+      {
+        "layer": "evaluator",
+        "id": "E17",
+        "class": "stale",
+        "name": "backup drill not passed in this epoch",
+        "verdict": "NOT READY",
+        "reason": "not_ready",
+        "failing": [
+          "10:fail"
+        ]
+      },
+      {
+        "layer": "evaluator",
+        "id": "E18",
+        "class": "stale",
+        "name": "release does not carry eval gates",
+        "verdict": "NOT READY",
+        "reason": "not_ready",
+        "failing": [
+          "10:fail"
+        ]
+      },
+      {
+        "layer": "evaluator",
+        "id": "E19",
+        "class": "stale",
+        "name": "writer from an older build seen",
+        "verdict": "NOT READY",
+        "reason": "writer_coverage_unknown",
+        "failing": [
+          "11:fail"
+        ]
+      },
+      {
+        "layer": "evaluator",
+        "id": "E20",
+        "class": "follower",
+        "name": "follower 5 seconds behind",
+        "verdict": "NOT READY",
+        "reason": "follower_behind",
+        "failing": [
+          "1:fail"
+        ]
+      },
+      {
+        "layer": "evaluator",
+        "id": "E21",
+        "class": "follower",
+        "name": "follower queue of 12",
+        "verdict": "NOT READY",
+        "reason": "follower_behind",
+        "failing": [
+          "1:fail"
+        ]
+      },
+      {
+        "layer": "evaluator",
+        "id": "E22",
+        "class": "follower",
+        "name": "coverage watermark invalid",
+        "verdict": "NOT READY",
+        "reason": "follower_behind",
+        "failing": [
+          "1:fail"
+        ]
+      },
+      {
+        "layer": "evaluator",
+        "id": "E23",
+        "class": "follower",
+        "name": "follower fields absent",
+        "verdict": "NOT READY",
+        "reason": "not_ready",
+        "failing": [
+          "1:missing"
+        ]
+      },
+      {
+        "layer": "evaluator",
+        "id": "E24",
+        "class": "follower",
+        "name": "epoch lag p99 at 60 seconds",
+        "verdict": "NOT READY",
+        "reason": "not_ready",
+        "failing": [
+          "1:fail"
+        ]
+      },
+      {
+        "layer": "evaluator",
+        "id": "E25",
+        "class": "follower",
+        "name": "unseeded gap rows",
+        "verdict": "NOT READY",
+        "reason": "not_ready",
+        "failing": [
+          "1:fail"
+        ]
+      },
+      {
+        "layer": "evaluator",
+        "id": "E26",
+        "class": "follower",
+        "name": "seed record absent",
+        "verdict": "NOT READY",
+        "reason": "not_ready",
+        "failing": [
+          "1:missing"
+        ]
+      },
+      {
+        "layer": "evaluator",
+        "id": "E27",
+        "class": "follower",
+        "name": "write window lost in a crash",
+        "verdict": "NOT READY",
+        "reason": "not_ready",
+        "failing": [
+          "5:missing"
+        ]
+      },
+      {
+        "layer": "evaluator",
+        "id": "E28",
+        "class": "follower",
+        "name": "write-pending marker left",
+        "verdict": "NOT READY",
+        "reason": "not_ready",
+        "failing": [
+          "5:missing"
+        ]
+      },
+      {
+        "layer": "evaluator",
+        "id": "E29",
+        "class": "follower",
+        "name": "unresolved write replays",
+        "verdict": "NOT READY",
+        "reason": "not_ready",
+        "failing": [
+          "5:missing"
+        ]
+      },
+      {
+        "layer": "evaluator",
+        "id": "E30",
+        "class": "follower",
+        "name": "follower state stopped, numbers otherwise caught up",
+        "verdict": "READY",
+        "reason": null,
+        "failing": []
+      },
+      {
+        "layer": "evaluator",
+        "id": "E31",
+        "class": "follower",
+        "name": "follower state needs_reseed, numbers otherwise caught up",
+        "verdict": "READY",
+        "reason": null,
+        "failing": []
+      },
+      {
+        "layer": "evaluator",
+        "id": "E32",
+        "class": "malformed",
+        "name": "negative privacy divergences",
+        "verdict": "READY",
+        "reason": null,
+        "failing": []
+      },
+      {
+        "layer": "evaluator",
+        "id": "E33",
+        "class": "malformed",
+        "name": "negative child panics",
+        "verdict": "READY",
+        "reason": null,
+        "failing": []
+      },
+      {
+        "layer": "evaluator",
+        "id": "E34",
+        "class": "malformed",
+        "name": "negative fingerprint mismatches",
+        "verdict": "READY",
+        "reason": null,
+        "failing": []
+      },
+      {
+        "layer": "evaluator",
+        "id": "E35",
+        "class": "malformed",
+        "name": "negative unexplained write differences",
+        "verdict": "READY",
+        "reason": null,
+        "failing": []
+      },
+      {
+        "layer": "evaluator",
+        "id": "E36",
+        "class": "malformed",
+        "name": "negative unresolved rust_error reads",
+        "verdict": "READY",
+        "reason": null,
+        "failing": []
+      },
+      {
+        "layer": "evaluator",
+        "id": "E37",
+        "class": "malformed",
+        "name": "negative trigram disagreements",
+        "verdict": "READY",
+        "reason": null,
+        "failing": []
+      },
+      {
+        "layer": "evaluator",
+        "id": "E38",
+        "class": "malformed",
+        "name": "negative follower lag",
+        "verdict": "READY",
+        "reason": null,
+        "failing": []
+      },
+      {
+        "layer": "evaluator",
+        "id": "E39",
+        "class": "malformed",
+        "name": "negative queue depth",
+        "verdict": "READY",
+        "reason": null,
+        "failing": []
+      },
+      {
+        "layer": "evaluator",
+        "id": "E40",
+        "class": "malformed",
+        "name": "negative unseeded gap rows",
+        "verdict": "READY",
+        "reason": null,
+        "failing": []
+      },
+      {
+        "layer": "evaluator",
+        "id": "E41",
+        "class": "malformed",
+        "name": "negative missing-capability reads",
+        "verdict": "READY",
+        "reason": null,
+        "failing": []
+      },
+      {
+        "layer": "evaluator",
+        "id": "E42",
+        "class": "malformed",
+        "name": "privacy divergences as a string",
+        "verdict": "NOT READY",
+        "reason": "not_ready",
+        "failing": [
+          "6:missing"
+        ]
+      },
+      {
+        "layer": "evaluator",
+        "id": "E43",
+        "class": "malformed",
+        "name": "child panics as a word",
+        "verdict": "NOT READY",
+        "reason": "not_ready",
+        "failing": [
+          "9:missing"
+        ]
+      },
+      {
+        "layer": "evaluator",
+        "id": "E44",
+        "class": "malformed",
+        "name": "fractional writer host count",
+        "verdict": "NOT READY",
+        "reason": "writer_coverage_unknown",
+        "failing": [
+          "11:missing"
+        ]
+      },
+      {
+        "layer": "evaluator",
+        "id": "E45",
+        "class": "malformed",
+        "name": "privacy evidence only on the prototype",
+        "verdict": "NOT READY",
+        "reason": "not_ready",
+        "failing": [
+          "6:missing"
+        ]
+      },
+      {
+        "layer": "evaluator",
+        "id": "E46",
+        "class": "malformed",
+        "name": "vector recall above 1",
+        "verdict": "READY",
+        "reason": null,
+        "failing": []
+      },
+      {
+        "layer": "evaluator",
+        "id": "E47",
+        "class": "malformed",
+        "name": "vector recall not a number",
+        "verdict": "NOT READY",
+        "reason": "not_ready",
+        "failing": [
+          "4:missing"
+        ]
+      },
+      {
+        "layer": "evaluator",
+        "id": "E48",
+        "class": "eligibility",
+        "name": "two writer hosts",
+        "verdict": "NOT READY",
+        "reason": "multiple_writer_hosts",
+        "failing": [
+          "11:fail"
+        ]
+      },
+      {
+        "layer": "evaluator",
+        "id": "E49",
+        "class": "eligibility",
+        "name": "team brain",
+        "verdict": "NOT READY",
+        "reason": "team_brain",
+        "failing": [
+          "11:fail"
+        ]
+      },
+      {
+        "layer": "evaluator",
+        "id": "E50",
+        "class": "eligibility",
+        "name": "not a preview target",
+        "verdict": "NOT READY",
+        "reason": "not_ready",
+        "failing": [
+          "11:fail"
+        ]
+      },
+      {
+        "layer": "plan",
+        "id": "P00",
+        "class": "control",
+        "name": "shadow evidence that meets every criterion",
+        "verdict": "READY",
+        "reason": null,
+        "failing": [],
+        "follower_state": "following"
+      },
+      {
+        "layer": "plan",
+        "id": "P01",
+        "class": "epoch",
+        "name": "addon hash rotated after the evidence was gathered",
+        "verdict": "NOT READY",
+        "reason": "not_ready",
+        "failing": [
+          "1:missing",
+          "7:missing",
+          "10:fail"
+        ],
+        "follower_state": "following"
+      },
+      {
+        "layer": "plan",
+        "id": "P02",
+        "class": "epoch",
+        "name": "follower evidence tagged with the previous epoch",
+        "verdict": "NOT READY",
+        "reason": "not_ready",
+        "failing": [
+          "1:missing",
+          "7:missing"
+        ],
+        "follower_state": "following"
+      },
+      {
+        "layer": "plan",
+        "id": "P03",
+        "class": "epoch",
+        "name": "reconcile passes from the previous epoch",
+        "verdict": "NOT READY",
+        "reason": "not_ready",
+        "failing": [
+          "1:fail"
+        ],
+        "follower_state": "following"
+      },
+      {
+        "layer": "plan",
+        "id": "P04",
+        "class": "epoch",
+        "name": "backup drill from the previous epoch",
+        "verdict": "NOT READY",
+        "reason": "not_ready",
+        "failing": [
+          "10:fail"
+        ],
+        "follower_state": "following"
+      },
+      {
+        "layer": "plan",
+        "id": "P05",
+        "class": "epoch",
+        "name": "epoch rotates between the status read and the verdict",
+        "verdict": "REFUSED",
+        "reason": "engine_swap_refused",
+        "failing": [],
+        "follower_state": "following"
+      },
+      {
+        "layer": "plan",
+        "id": "P06",
+        "class": "gates",
+        "name": "eval gates file still provisional",
+        "verdict": "NOT READY",
+        "reason": "not_ready",
+        "failing": [
+          "10:fail"
+        ],
+        "follower_state": "following"
+      },
+      {
+        "layer": "plan",
+        "id": "P07",
+        "class": "gates",
+        "name": "eval gates for another gbrain commit",
+        "verdict": "NOT READY",
+        "reason": "not_ready",
+        "failing": [
+          "10:fail"
+        ],
+        "follower_state": "following"
+      },
+      {
+        "layer": "plan",
+        "id": "P08",
+        "class": "gates",
+        "name": "eval gates for another addon hash",
+        "verdict": "NOT READY",
+        "reason": "not_ready",
+        "failing": [
+          "10:fail"
+        ],
+        "follower_state": "following"
+      },
+      {
+        "layer": "plan",
+        "id": "P09",
+        "class": "gates",
+        "name": "eval gates for a release candidate tag",
+        "verdict": "NOT READY",
+        "reason": "not_ready",
+        "failing": [
+          "10:fail"
+        ],
+        "follower_state": "following"
+      },
+      {
+        "layer": "plan",
+        "id": "P10",
+        "class": "gates",
+        "name": "eval gate E2 not run",
+        "verdict": "NOT READY",
+        "reason": "not_ready",
+        "failing": [
+          "10:fail"
+        ],
+        "follower_state": "following"
+      },
+      {
+        "layer": "plan",
+        "id": "P11",
+        "class": "gates",
+        "name": "store format differs from the eval gates",
+        "verdict": "NOT READY",
+        "reason": "not_ready",
+        "failing": [
+          "10:fail"
+        ],
+        "follower_state": "following"
+      },
+      {
+        "layer": "plan",
+        "id": "P12",
+        "class": "follower",
+        "name": "killed follower: status file 10 minutes old, last numbers caught up",
+        "verdict": "READY",
+        "reason": null,
+        "failing": [],
+        "follower_state": "stopped"
+      },
+      {
+        "layer": "plan",
+        "id": "P13",
+        "class": "follower",
+        "name": "killed follower: status file 2 hours old",
+        "verdict": "READY",
+        "reason": null,
+        "failing": [],
+        "follower_state": "stopped"
+      },
+      {
+        "layer": "plan",
+        "id": "P14",
+        "class": "follower",
+        "name": "seed copied without digests, so the store needs a reseed",
+        "verdict": "READY",
+        "reason": null,
+        "failing": [],
+        "follower_state": "needs_reseed"
+      },
+      {
+        "layer": "plan",
+        "id": "P15",
+        "class": "follower",
+        "name": "follower file for another seed",
+        "verdict": "NOT READY",
+        "reason": "follower_behind",
+        "failing": [
+          "1:missing",
+          "7:missing"
+        ],
+        "follower_state": "stopped"
+      },
+      {
+        "layer": "plan",
+        "id": "P16",
+        "class": "follower",
+        "name": "shadow mode switched off",
+        "verdict": "NOT READY",
+        "reason": "writer_coverage_unknown",
+        "failing": [
+          "11:fail"
+        ],
+        "follower_state": "stopped"
+      },
+      {
+        "layer": "plan",
+        "id": "P17",
+        "class": "partial_sync",
+        "name": "follower 4 seconds behind",
+        "verdict": "NOT READY",
+        "reason": "follower_behind",
+        "failing": [
+          "1:fail"
+        ],
+        "follower_state": "behind"
+      },
+      {
+        "layer": "plan",
+        "id": "P18",
+        "class": "partial_sync",
+        "name": "follower queue of 30",
+        "verdict": "NOT READY",
+        "reason": "follower_behind",
+        "failing": [
+          "1:fail"
+        ],
+        "follower_state": "behind"
+      },
+      {
+        "layer": "plan",
+        "id": "P19",
+        "class": "partial_sync",
+        "name": "coverage watermark invalid",
+        "verdict": "NOT READY",
+        "reason": "follower_behind",
+        "failing": [
+          "1:fail"
+        ],
+        "follower_state": "invalid"
+      }
+    ],
+    "harness_error": null
+  },
+  "accounting": {
+    "planned": 71,
+    "attempted": 71,
+    "scored": 71,
+    "errors": 0,
+    "misses": null,
+    "source": "derived"
+  },
+  "latency_ms": null
+}

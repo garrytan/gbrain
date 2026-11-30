@@ -19,7 +19,8 @@ import { join } from 'node:path';
 
 /**
  * Every provider key gbrain reads at the pinned version, plus particle-1's and BG1's own Gemini key (BG1_GEMINI_API_KEY,
- * which BG1's lease proxies and re-reads hand the Gemini judge; eval/runner/q1/cell.ts). test/eval/no-provider-keys-gbrain-source.test.ts
+ * which BG1's lease proxies and re-reads hand the Gemini judge; eval/runner/q1/cell.ts), and UBICLOUD_API_KEY, so a test that
+ * forgets the ubi-runner placeholder can never create a VM on the real Ubicloud API. test/eval/no-provider-keys-gbrain-source.test.ts
  * derives gbrain's from its source (its config-plane keys, every recipe's auth env, every *_API_KEY name it quotes) and
  * fails when a later pin reads a key this list misses.
  */
@@ -28,7 +29,7 @@ export const PROVIDER_KEYS = [
   'GOOGLE_API_KEY', 'GOOGLE_GENERATIVE_AI_API_KEY', 'GROQ_API_KEY', 'JEV_TYPESAFE_API_KEY', 'LITELLM_API_KEY',
   'LLAMA_SERVER_API_KEY', 'LLAMA_SERVER_RERANKER_API_KEY', 'LMSTUDIO_API_KEY', 'MINIMAX_API_KEY', 'MISTRAL_API_KEY',
   'MOONSHOT_API_KEY', 'NAN_API_KEY', 'NVIDIA_API_KEY', 'OLLAMA_API_KEY', 'OPENAI_API_KEY', 'OPENROUTER_API_KEY',
-  'PARTICLE_API_KEY', 'PERPLEXITY_API_KEY', 'PPLX_API_KEY', 'TOGETHER_API_KEY', 'TYPESAFE_API_KEY', 'VOYAGE_API_KEY', 'WAKESHIFT_API_KEY',
+  'PARTICLE_API_KEY', 'PERPLEXITY_API_KEY', 'PPLX_API_KEY', 'TOGETHER_API_KEY', 'TYPESAFE_API_KEY', 'UBICLOUD_API_KEY', 'VOYAGE_API_KEY', 'WAKESHIFT_API_KEY',
   'XAI_API_KEY', 'ZHIPUAI_API_KEY',
 ];
 for (const k of PROVIDER_KEYS) process.env[k] = '';

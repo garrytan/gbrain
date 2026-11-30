@@ -13,7 +13,7 @@ import { join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { TAXONOMY_VERSION } from '../../eval/runner/failure-causes/index.ts';
 import { harnessCause, providerCause, toolErrorCause, type Outcome, type ProviderCause, type ToolError } from '../../eval/runner/nightly/outcome.ts';
-import { cellStats, compareNights, findPreviousNight, nightAgreement, passHatK, writeReport, type NightManifest, type SuiteStatus } from '../../eval/runner/nightly/report.ts';
+import { cellStats, compareNights, findPreviousMatrixNight, findPreviousNight, nightAgreement, passHatK, REFUSAL_FLOOR, signalRose, writeReport, type NightManifest, type SuiteStatus } from '../../eval/runner/nightly/report.ts';
 import { row } from './nightly-fixtures.ts';
 
 const manifest = (suites: Array<Partial<SuiteStatus> & { id: string }>, o: Partial<NightManifest> = {}): NightManifest => ({
@@ -88,14 +88,30 @@ describe('the diff against an earlier night', () => {
     expect(compareNights(one, previous, 'previous').flags).toEqual([]);
   });
 
-  test('any rise in a deterministic signal is flagged: refusals, harness errors, lost writes', () => {
+  test('any rise in harness errors or lost writes is flagged; refused calls flag only at REFUSAL_FLOOR (3 more per 90 trials)', () => {
     const refused = [{ tool: 'put_page', code: 'worktree_refreshing', refused: true }];
-    const rows = trials(Array(20).fill(3)).map((r, i) => (i === 0 ? { ...r, tool_errors: refused } : i === 1 ? { ...r, evidence: { kind: 'write', duplicated: ['F1'] } } : r));
-    rows.push(row({ item: 'item-0', trial: 4, harness: { error: 'provider 529' } }));
-    const c = compareNights({ manifest: manifest([{ id: 'suite-a' }]), rows }, previous, 'previous');
-    expect(c.flags.map(f => f.detail).sort()).toEqual(['harness errors rose from 0 in 60 trials (0 per trial) to 1 in 61 trials (0.0164 per trial)',
-      'lost writes rose from 0 in 60 trials (0 per trial) to 1 in 61 trials (0.0164 per trial)', 'refusals rose from 0 in 60 trials (0 per trial) to 1 in 61 trials (0.0164 per trial)']);
-    expect(c.flags.every(f => f.kind === 'signal')).toBe(true);
+    const night = (refusals: number) => {
+      const rows = trials(Array(20).fill(3)).map((r, i) => (i === 1 ? { ...r, evidence: { kind: 'write', duplicated: ['F1'] } } : i >= 2 && i < 2 + refusals ? { ...r, tool_errors: refused } : r));
+      rows.push(row({ item: 'item-0', trial: 4, harness: { error: 'provider 529' } }));
+      return compareNights({ manifest: manifest([{ id: 'suite-a' }]), rows }, previous, 'previous');
+    };
+    expect(night(1).flags.map(f => f.detail).sort()).toEqual(['harness errors rose from 0 in 60 trials (0 per trial) to 1 in 61 trials (0.0164 per trial)',
+      'lost writes rose from 0 in 60 trials (0 per trial) to 1 in 61 trials (0.0164 per trial)']);
+    expect(night(2).flags.map(f => f.detail).some(d => d.startsWith('refusals'))).toBe(false);
+    expect(night(3).flags.map(f => f.detail)).toContain('refusals rose from 0 in 60 trials (0 per trial) to 3 in 61 trials (0.0492 per trial)');
+    expect(night(3).flags.every(f => f.kind === 'signal')).toBe(true);
+  });
+
+  test('the refusal floor scales with trials run: 91 against 90 in 90 trials and 92 against 90 are noise, 93 flags; a small suite still flags one', () => {
+    expect(REFUSAL_FLOOR).toEqual({ extra: 3, per_trials: 90 });
+    expect(signalRose('refusals', 91, 90, 90, 90)).toBe(false);
+    expect(signalRose('refusals', 92, 90, 90, 90)).toBe(false);
+    expect(signalRose('refusals', 93, 90, 90, 90)).toBe(true);
+    expect(signalRose('refusals', 5, 180, 0, 180)).toBe(false);
+    expect(signalRose('refusals', 6, 180, 0, 180)).toBe(true);
+    expect(signalRose('refusals', 1, 6, 0, 6)).toBe(true);
+    expect(signalRose('refusals', 1, 0, 0, 90)).toBe(true);
+    expect(signalRose('lost_writes', 91, 90, 90, 90)).toBe(true);
   });
 
   test('against a stable leg run at fewer trials, a deterministic signal compares per trial run: 2 refusals in 25 trials against 5 in 75 is no rise, 1 in 25 against 11 in 75 is, and harness rows count as trials run', () => {
@@ -536,3 +552,37 @@ describe('the stable release a matrix night used', () => {
     expect(md).not.toContain('Stable is gbrain');
   });
 });
+
+
+describe('a matrix night whose stable leg was skipped compares master with last week\'s matrix master night', () => {
+  const root = mkdtempSync(join(tmpdir(), 'nightly-week-'));
+  const write = (night: string, tier: string, rows: Outcome[]) => {
+    const dir = join(root, night, 'master');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'night.json'), JSON.stringify(manifest([{ id: 'suite-a' }], { night, tier })));
+    writeFileSync(join(dir, 'outcomes.jsonl'), rows.map(r => JSON.stringify(r)).join('\n') + '\n');
+    writeReport({ dir });
+    return dir;
+  };
+  const lastWeek = write('2026-11-23', 'matrix', trials(Array(20).fill(3)));
+  write('2026-11-29', 'nightly', trials(Array(20).fill(3)));
+
+  test('findPreviousMatrixNight skips the nightly-tier nights in between', () => {
+    expect(findPreviousMatrixNight(root, '2026-11-30')).toBe(lastWeek);
+    expect(findPreviousMatrixNight(root, '2026-11-23')).toBeNull();
+  });
+
+  test('summary.json and report.md name the skipped stable leg, and a pass-rate drop against last week flags at once', () => {
+    const tonight = write('2026-11-30', 'matrix', trials([...Array(10).fill(3), ...Array(10).fill(0)]));
+    const stableLeg = { skipped: true as const, reason: 'stable v0.60.785.0 is 1 release behind master (v0.60.786.0), within the 2 that skip it', stable_version: '0.60.785.0', newer_releases: ['v0.60.786.0'] };
+    const summary = writeReport({ dir: tonight, lastWeek: findPreviousMatrixNight(root, '2026-11-30'), stableLeg });
+    expect(summary.stable_leg).toEqual(stableLeg);
+    expect((summary.comparisons as Array<{ against: string; night: string }>).map(c => [c.against, c.night])).toEqual([['last_week', '2026-11-23']]);
+    expect(summary.flags).toEqual(expect.arrayContaining([expect.objectContaining({ kind: 'pass_rate', against: 'last_week', suite: 'suite-a' })]));
+    expect(summary.watches).toEqual([]);
+    const md = readFileSync(join(tonight, 'report.md'), 'utf8');
+    expect(md).toContain(`Stable leg skipped: ${stableLeg.reason}. Master is compared with last week's matrix master night instead.`);
+    expect(md).toContain("## Against last week's matrix master night (master bbbbbbbbbbbb v0.60.620.0, 2026-11-23)");
+  });
+});
+

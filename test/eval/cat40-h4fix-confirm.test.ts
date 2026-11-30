@@ -318,6 +318,10 @@ describe('particle-1 on this plan\'s worlds (the U digests recorded before gener
       writeFileSync(file, JSON.stringify(listed));
       await expect(main(['--world', file, '--models', 'particle-1', '--judge', 'claude-opus-5-5', '--arms', 'fs', '--out', join(dir, 'out'), '--preflight'])).rejects.toThrow('--paid-window');
       for (const unit of ['$PAID_WINDOW', '']) await expect(main(['--world', file, '--models', 'particle-1', '--judge', 'claude-opus-5-5', '--arms', 'fs', '--out', join(dir, 'out'), `--paid-window=${unit}`, '--preflight'])).rejects.toThrow('unexpanded $PAID_WINDOW is refused');
+      for (const window of [['--paid-window=h4fix-u1'], ['--paid-window', 'h4fix-u1']]) {
+        const err = await main(['--world', file, '--models', 'particle-1', '--judge', 'claude-opus-5-5', '--arms', 'fs', '--out', join(dir, 'out'), ...window, '--preflight']).then(() => null, e => e as Error);
+        expect(err?.message ?? '').not.toContain('granted paid window');
+      }
     } finally {
       keys.forEach((k, i) => { if (saved[i] !== undefined) process.env[k] = saved[i]; });
       rmSync(dir, { recursive: true, force: true });

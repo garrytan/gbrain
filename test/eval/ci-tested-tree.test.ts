@@ -177,9 +177,11 @@ describe('ci-tested-tree record', () => {
 describe('CI carry wiring (.gstack/pregate.json and ci.yml)', () => {
   const profile = pregate.run_profiles['ci-carry/tests'];
 
-  test('the profile names this workflow, the tested-tree artifact and the jobs that ran the lanes', () => {
+  test('the profile names this workflow, the tested-tree artifact, the jobs that ran the lanes and the gate jobs merge-gate waits on', () => {
     const shards = /shard: \[([\d, ]+)\]/.exec(job('tests'))![1]!.split(', ');
-    expect(profile).toEqual({ workflow: 'ci.yml', events: ['pull_request', 'push'], jobs: ['checks', ...shards.map(s => `tests (${s})`), 'harness (pytest)', 'tested-tree'], artifact: 'tested-tree', os: 'Linux' });
+    const brainbench = /shard: \[([\d, ]+)\]/.exec(job('brainbench'))![1]!.split(', ');
+    expect(profile).toEqual({ workflow: 'ci.yml', events: ['pull_request', 'push'],
+      jobs: ['checks', ...shards.map(s => `tests (${s})`), 'harness (pytest)', 'tested-tree', ...brainbench.map(s => `brainbench (${s})`), 'person-isolation-postgres'], artifact: 'tested-tree', os: 'Linux' });
     expect(job('harness')).toContain('suite: [pytest, proxy]');
     expect(workflow).toMatch(/^on:\n {2}pull_request:\n {2}push:\n {4}branches: \[main\]\n/m);
   });

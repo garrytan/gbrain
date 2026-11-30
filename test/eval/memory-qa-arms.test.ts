@@ -9,6 +9,9 @@ import { ChatClient, chatCacheKey, latestDate, renderHistory, sendsTemperature, 
 import { ledgerRerankRequests, loadFrozenRetrieval, parseRunArgs, resolveReranker, runArm, scoreRetrieval } from '../../eval/runner/memory-qa/run.ts';
 import { DecideError } from '../../eval/runner/decisions/errors.ts';
 import { loadFixture } from '../../eval/runner/memory-qa/corpus.ts';
+import { allowSuspendedExceptions } from '../support/suspended-exception.ts';
+
+allowSuspendedExceptions('memory-qa fixture reader and judge');
 
 const tmp = mkdtempSync(join(tmpdir(), 'memory-qa-arms-'));
 afterAll(() => rmSync(tmp, { recursive: true, force: true }));

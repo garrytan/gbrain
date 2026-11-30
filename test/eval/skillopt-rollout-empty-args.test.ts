@@ -28,7 +28,7 @@ import { withHermeticEnv } from '../../eval/runner/hermetic-env.ts';
 import { readSeed } from '../../eval/runner/skillopt-method/dataset.ts';
 import { fakeReply, FRONTIER_TARGETS, openBrain, withProbeGateway, type ChatTransport } from '../../eval/runner/skillopt-method/headroom.ts';
 import { resolveGbrainUnderTest } from '../../eval/runner/gbrain-under-test.ts';
-import { recordedCalls, withRegistry as withRootRegistry, type Call } from '../../eval/runner/nightly/tool-contract.ts';
+import { isExpectedRefusal, isUnrecordedInstant, recordedCalls, withRegistry as withRootRegistry, type Call } from '../../eval/runner/nightly/tool-contract.ts';
 
 const PAGE = 'people/vera-chen-14';
 const TASK = { task_id: 'sol-empty-args', task: 'Who is Vera Chen?' } as BenchmarkTask;
@@ -143,10 +143,11 @@ describe('what gbrain#8429, gbrain#8444 and gbrain#8509 leave refused, and where
       for (const c of recorded) {
         if (!c.args) { (tally[c.tool] ??= {})['arguments are not JSON'] = (tally[c.tool]!['arguments are not JSON'] ?? 0) + 1; continue; }
         const r = await call(c.tool, { ...c.args, slug: SLUG[c.tool] });
-        const unrecorded = (e: { code?: string; message: string }) => e.code === 'coverage_from' || / is in the future\.$/.test(e.message);
+        const unrecorded = isUnrecordedInstant;
         const rule = 'ok' in r ? 'ok' : unrecorded(r.error) ? 'no recorded page at that instant' : (/^(?:get_page|traverse_graph): ([a-z_]+ (?:does not combine with|returns part of the read view|cannot be combined with)|pass one window selector, not \d \(got [a-z_ ]+\))/.exec(r.error.message)?.[1] ?? r.error.message);
         (tally[c.tool] ??= {})[rule] = (tally[c.tool]![rule] ?? 0) + 1;
         if ('ok' in r) continue;
+        expect(isExpectedRefusal(c.tool, c.args, r.error)).toBe(rule === 'grep returns part of the read view');
         if ((r.error.code !== 'invalid_params' && r.error.code !== 'coverage_from') || !r.error.suggestion) unguided++;
         const fix = r.error.fix?.mcp;
         const f = fix ? await call(fix.tool, fix.arguments) : null;

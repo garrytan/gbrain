@@ -70,6 +70,8 @@ import { rawSha256, type JudgmentRecord } from './records.ts';
 import { normalizeUsage, responseMeta, usageSourceOf, type ReceiptRequest, type ResponseMeta, type UsageReceipt } from '../usage-receipt.ts';
 import { COMPAT_PROVIDERS, compatMayHaveBilled, compatProviderRow, compatRequest, compatSend, type CompatRequest } from '../providers/openai-compatible.ts';
 import { compatDeadlineMs } from '../metering-proxy.ts';
+import { paidProvider } from '../budget-ledger.ts';
+import { suspendedCallProblem } from '../suspended-models.ts';
 import { ChatClient as BaseChatClient, sendsTemperature as baseSendsTemperature, chatReceipts, judgePromptsFor, judgeYes, type ChatResult } from './qa.ts';
 
 type ProviderReply = Omit<ChatResultV2, 'cached' | 'attempt_errors' | 'compat_attempts'>;
@@ -189,6 +191,9 @@ export class ChatClient extends BaseChatClient implements ChatLike {
     const path = join(this.cacheRoot, `${chatCacheKey(model, prompt, opts)}.json`);
     if (!this.options.noCache && existsSync(path)) return { finish: null, usage: null, response_model: null, ...JSON.parse(readFileSync(path, 'utf8')), cached: true, attempt_errors: [] };
     const compat = sentCompat(model) ? compatCall(model, prompt, opts) : null;
+    const url = compat?.url ?? (provider === 'anthropic' ? process.env.ANTHROPIC_BASE_URL ?? 'https://api.anthropic.com' : process.env.OPENAI_BASE_URL ?? 'https://api.openai.com/v1');
+    const suspended = paidProvider(new URL(url).hostname) ? suspendedCallProblem(model) : null;
+    if (suspended) throw Object.assign(new Error(`${model} refused before sending: ${suspended}`), { attempt_errors: [] });
     let lastError: unknown = null;
     const attemptErrors: string[] = [];
     const compatAttempts: CompatAttempt[] = [];

@@ -16,6 +16,9 @@ import { UPSTREAM_DEADLINE_MS } from '../../eval/runner/metering-proxy.ts';
 import { parseRunArgs, readAndJudge, runArm, type MemoryQaRow, type RunArgs } from '../../eval/runner/memory-qa/run.ts';
 import * as systems from '../../eval/runner/memory-qa/run-systems.ts';
 import { sumUsage, type UsageReceipt } from '../../eval/runner/usage-receipt.ts';
+import { allowSuspendedExceptions } from '../support/suspended-exception.ts';
+
+allowSuspendedExceptions('memory-qa lme-s reader and judge', 'memory-qa fixture reader and judge');
 
 const dirs: string[] = [];
 const tmp = () => { const d = mkdtempSync(join(tmpdir(), 'memory-qa-particle-')); dirs.push(d); return d; };

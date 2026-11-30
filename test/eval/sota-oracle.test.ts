@@ -17,6 +17,9 @@ import { judgeFor } from '../../eval/runner/nightly/adapters.ts';
 import { CACHE_SCHEMA, freshness, OutcomeCache, staleMessage } from '../../eval/runner/sota/cache.ts';
 import { a4Rows, a4Spec, EXPORT_READER, main, ORACLE_READERS, oracleJudge, oraclePrompt, oracleSpec, poolItems, runOracle } from '../../eval/runner/sota/oracle.ts';
 import { FRONTIER_READERS } from '../../eval/runner/systems/baselines.ts';
+import { allowSuspendedExceptions } from '../support/suspended-exception.ts';
+
+allowSuspendedExceptions('memory-qa fixture reader and judge');
 
 const roots: string[] = [];
 const scratch = () => { const d = mkdtempSync(join(tmpdir(), 'sota-oracle-')); roots.push(d); return d; };

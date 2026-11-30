@@ -52,14 +52,29 @@ export type Refusal = { code?: string; message: string; suggestion?: string; fix
 export type Call = (tool: string, args: object) => Promise<{ ok: unknown } | { error: Refusal }>;
 
 /**
+ * A recorded-time read (known_as_of) at an instant the replay brain holds no page for: before its history (coverage_from),
+ * or later than now, which gbrain refuses as `invalid_params` "known_as_of <instant> is in the future." (Sol's briefing
+ * probe reads 2027 instants). test/eval/skillopt-rollout-empty-args.test.ts counts the same refusals with this predicate.
+ */
+export const isUnrecordedInstant = (refusal: Pick<Refusal, 'code' | 'message'>) => refusal.code === 'coverage_from' || / is in the future\.$/.test(refusal.message);
+
+/**
  * Whether a refusal comes from the replay brain's contents rather than the call's arguments: a named section the replay
- * page has no heading for, or a recorded-time read (known_as_of) at an instant the brain has no history for, since it
- * imports its pages at replay time and never enables the belief ledger (coverage_from, coverage_gap).
+ * page has no heading for, or a recorded-time read at an instant the brain has no history for, since it imports its
+ * pages at replay time and never enables the belief ledger (isUnrecordedInstant, coverage_gap).
  */
 export function isContentMiss(args: Record<string, unknown>, refusal: Refusal): boolean {
-  if (refusal.code === 'coverage_from' || refusal.code === 'coverage_gap') return true;
+  if (refusal.code === 'coverage_gap' || isUnrecordedInstant(refusal)) return true;
   return typeof args.section === 'string' && args.section !== '' && /has no heading/.test(refusal.message);
 }
+
+/**
+ * A refusal gbrain makes on purpose and the replay expects: get_page's `grep` beside a `lines` window ("grep returns part
+ * of the read view"), which test/eval/skillopt-rollout-empty-args.test.ts pins. It counts as answered and is tallied
+ * under `expected`, so a new refusal on the same item still fails it.
+ */
+export const isExpectedRefusal = (tool: string, args: Record<string, unknown>, refusal: Refusal) =>
+  tool === 'get_page' && args.grep !== undefined && args.lines !== undefined && /grep returns part of the read view/.test(refusal.message);
 const mod = (root: string, sub: string) => import(join(root, sub)) as Promise<Record<string, any>>;
 
 /** The rollout brain at root: the SkillOpt dataset's pages imported without embeddings, under the probe's pinned search config. */
@@ -114,17 +129,19 @@ export async function withMcp<T>(root: string, fn: (call: Call) => Promise<T>): 
 
 export interface ItemReplay {
   item: string; family: Family; skill: string; calls: number; unparseable: number;
-  /** Per path: answered calls (in all and by tool) and refusals by tool and code. */
-  paths: Record<ReplayPath, { ok: number; ok_by_tool: Record<string, number>; refused: Record<string, Record<string, number>> }>;
+  /** Per path: answered calls (in all and by tool, expected refusals included), expected refusals by tool, and refusals by tool and code. */
+  paths: Record<ReplayPath, { ok: number; ok_by_tool: Record<string, number>; expected: Record<string, number>; refused: Record<string, Record<string, number>> }>;
   refusals: number;
 }
 
 async function replay(call: Call, calls: Recorded[]): Promise<ItemReplay['paths'][ReplayPath]> {
-  const out: ItemReplay['paths'][ReplayPath] = { ok: 0, ok_by_tool: {}, refused: {} };
+  const out: ItemReplay['paths'][ReplayPath] = { ok: 0, ok_by_tool: {}, expected: {}, refused: {} };
   for (const c of calls) {
     if (!c.args) continue;
     const r = await call(c.tool, { ...c.args, slug: REPLAY_SLUG[c.tool] });
-    if ('ok' in r || isContentMiss(c.args, r.error)) { out.ok++; out.ok_by_tool[c.tool] = (out.ok_by_tool[c.tool] ?? 0) + 1; continue; }
+    const expected = !('ok' in r) && isExpectedRefusal(c.tool, c.args, r.error);
+    if (expected) out.expected[c.tool] = (out.expected[c.tool] ?? 0) + 1;
+    if ('ok' in r || expected || isContentMiss(c.args, r.error)) { out.ok++; out.ok_by_tool[c.tool] = (out.ok_by_tool[c.tool] ?? 0) + 1; continue; }
     const code = r.error.code ?? 'no_code';
     const byCode = out.refused[c.tool] ??= {};
     byCode[code] = (byCode[code] ?? 0) + 1;

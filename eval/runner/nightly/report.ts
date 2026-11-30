@@ -18,8 +18,9 @@
  * Flags against the previous master night, suite by suite and only where the suite digests match:
  *   - a deterministic signal (refused tool calls, tool errors, harness errors, lost, stuck, duplicated or overwritten writes,
  *     smoke failures) on any increase per trial run, harness rows included, so a night that ran more trials (a matrix night's
- *     stable leg can run fewer: run.ts stableTrials) is not flagged for its larger count; the flag gives each night's count,
- *     trials run and rate per trial;
+ *     stable leg can run fewer: run.ts stableTrials) is not flagged for its larger count; refused tool calls flag only when
+ *     the rise is at least REFUSAL_FLOOR (3 more refusals per 90 trials, and at least one), because one or two extra
+ *     refusals in 90 trials is run-to-run noise; the flag gives each night's count, trials run and rate per trial;
  *   - the pass rate, paired by item with a task-clustered bootstrap (items resampled with their trials, 10,000 resamples,
  *     seed 1): when the 95% interval of tonight minus the previous night excludes zero and the drop is at least 5 points;
  *   - a strong flip: an item that passed k of k trials and now passes 0 of k, only between nights that ran the suite at the
@@ -29,7 +30,9 @@
  * night's per-item counts), and it is a flag only if the next night meets it again against that baseline. The test runs on
  * every suite and reader each night, so chance hits are common, while run-to-run variation in pass rate measured no larger
  * than the item bootstrap already allows (docs/nightly.md). The same rules compare master with stable, reported in their own
- * section, where every rule that meets flags at once. An item whose support record says the cited
+ * section, where every rule that meets flags at once. On a matrix night whose stable leg was skipped (run.ts stableLegSkip:
+ * stable within STABLE_SKIP_RELEASES releases of master), they compare master with last week's matrix master night instead,
+ * also flagging at once, and summary.json's stable_leg says why stable did not run. An item whose support record says the cited
  * gold sessions don't support the answer (eval/runner/nightly/item-support.ts) stays in every comparison; its failed rows
  * count as item_unsupported, a weekly cause label, and are listed on their own line.
  *
@@ -64,6 +67,17 @@ const REPO = resolve(import.meta.dir, '../../..');
 export const FIXES_PATH = 'eval/data/nightly/fixes.json';
 export const PASS_DROP = 0.05;
 export const COST_RISE = 1.25;
+/** The smallest rise in refused tool calls that flags: this many more refusals per that many trials, and at least one. */
+export const REFUSAL_FLOOR = { extra: 3, per_trials: 90 } as const;
+export type Against = 'previous' | 'stable' | 'last_week';
+const otherNight = (against: Against) => (against === 'last_week' ? "last week's matrix night" : `the ${against} night`);
+
+/** Whether a signal's count rose enough to flag, per trial run when both nights ran trials (refusals need REFUSAL_FLOOR). */
+export function signalRose(name: keyof Signals, x: number, ranT: number, y: number, ranP: number): boolean {
+  if (!ranT || !ranP) return x > y;
+  const extra = x - (y * ranT) / ranP;
+  return name === 'refusals' ? extra >= Math.max(1, (REFUSAL_FLOOR.extra * ranT) / REFUSAL_FLOOR.per_trials) - 1e-9 : x * ranP > y * ranT;
+}
 
 export interface SuiteStatus {
   id: string; digest: string; k: number; readers: Array<string | null>;
@@ -90,7 +104,11 @@ export interface NightManifest {
   argv?: string[]; attempts?: number;
   /** The stop code the night ended with (run.ts EXIT), or null when it finished whole. */
   exit?: string | null;
+  /** A matrix night's stable leg that did not run, and why (run.ts stableLegSkip); absent when it ran or on other nights. */
+  stable_leg?: StableLeg;
 }
+/** Why a matrix night's stable leg was skipped: stable's release, the release tags newer than it, and the rule. */
+export interface StableLeg { skipped: true; reason: string; stable_version: string | null; newer_releases: string[] }
 
 const WRITE_LOSS = ['lost', 'lost_git', 'phantom', 'duplicated', 'stuck', 'overwritten', 'wrong_expiry', 'unindexed', 'unpublished'];
 const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
@@ -164,7 +182,7 @@ export function nightCells(manifest: NightManifest, rows: Outcome[]): CellStats[
 }
 
 export interface Flag {
-  kind: 'signal' | 'pass_rate' | 'strong_flip' | 'cost'; against: 'previous' | 'stable'; suite: string; reader: string | null; detail: string; items?: string[];
+  kind: 'signal' | 'pass_rate' | 'strong_flip' | 'cost'; against: Against; suite: string; reader: string | null; detail: string; items?: string[];
   /** A pass-rate or cost flag that waited a night: its baseline night, where the change had not landed yet, and the commits from there to tonight. */
   baseline?: { night: string; sha: string }; commit_range?: { from: string; to: string; commits: string[] | null };
 }
@@ -178,7 +196,7 @@ export interface Watch {
   baseline: { night: string; sha: string; per_item: Record<string, { c: number; n: number }>; pass1: number | null; cost_per_correct: number | null };
 }
 export interface Comparison {
-  against: 'previous' | 'stable'; night: string; ref: string; sha: string; version: string | null;
+  against: Against; night: string; ref: string; sha: string; version: string | null;
   suites: Array<{ suite: string; reader: string | null; compared: boolean; reason?: string; pass_diff?: { mean: number | null; lo: number | null; hi: number | null; items: number }; strong_flips?: string[]; cost_ratio?: number | null;
     /** Each night's trials per item when they differ: the pass rates are compared at pass^1 and no strong flip is filed. */
     trials?: { tonight: number; other: number } }>;
@@ -189,9 +207,9 @@ export interface Comparison {
 /**
  * Tonight against an earlier night. Against the previous master night, `held` is that night's watches: a pass-rate or
  * cost rule that meets again against a watch's baseline is a flag, and one that meets for the first time is a watch.
- * Against stable, every rule that meets is a flag.
+ * Against stable or last week's matrix night, every rule that meets is a flag.
  */
-export function compareNights(tonight: { manifest: NightManifest; rows: Outcome[] }, other: { manifest: NightManifest; rows: Outcome[] }, against: 'previous' | 'stable', held: Watch[] = []): Comparison {
+export function compareNights(tonight: { manifest: NightManifest; rows: Outcome[] }, other: { manifest: NightManifest; rows: Outcome[] }, against: Against, held: Watch[] = []): Comparison {
   const mine = nightCells(tonight.manifest, tonight.rows), theirs = nightCells(other.manifest, other.rows);
   const status = (m: NightManifest, id: string) => m.suites.find(s => s.id === id);
   const flags: Flag[] = [];
@@ -202,19 +220,19 @@ export function compareNights(tonight: { manifest: NightManifest; rows: Outcome[
     const a = status(tonight.manifest, id), b = status(other.manifest, id);
     const readers = [...new Set([...mine, ...theirs].filter(c => c.suite === id).map(c => c.reader))];
     const skip = (reason: string) => { for (const reader of readers.length ? readers : [null]) suites.push({ suite: id, reader, compared: false, reason }); };
-    if (!a || !b) { skip(`not in ${!a ? 'tonight' : `the ${against} night`}'s dev set`); continue; }
+    if (!a || !b) { skip(`not in ${!a ? 'tonight' : otherNight(against)}'s dev set`); continue; }
     const absent = (s: SuiteStatus, who: string) => s.status === 'skipped' || s.status === 'not_built' || s.status === 'error' || s.status === 'pending' ? `${s.status.replace('_', ' ')} ${who}${s.reason ? ` (${s.reason})` : ''}` : null;
-    const why = absent(a, 'tonight') ?? absent(b, `on the ${against} night`);
+    const why = absent(a, 'tonight') ?? absent(b, `on ${otherNight(against)}`);
     if (why) { skip(why); continue; }
     if (a.digest !== b.digest) { skip(`suite digest changed (${b.digest.slice(0, 12)} to ${a.digest.slice(0, 12)}), so tonight starts a new baseline`); continue; }
     for (const reader of readers) {
       const t = mine.find(c => c.suite === id && c.reader === reader), p = theirs.find(c => c.suite === id && c.reader === reader);
-      if (!t || !p) { suites.push({ suite: id, reader, compared: false, reason: `no ${reader ?? 'keyless'} rows ${!t ? 'tonight' : `on the ${against} night`}` }); continue; }
+      if (!t || !p) { suites.push({ suite: id, reader, compared: false, reason: `no ${reader ?? 'keyless'} rows ${!t ? 'tonight' : `on ${otherNight(against)}`}` }); continue; }
       const ranT = t.trials + t.harness, ranP = p.trials + p.harness;
       const perTrial = (n: number, ran: number) => `${n} in ${ran} trial${ran === 1 ? '' : 's'}${ran ? ` (${Number((n / ran).toPrecision(3))} per trial)` : ''}`;
       for (const name of SIGNAL_NAMES) {
         const x = t.signals[name], y = p.signals[name];
-        if (ranT && ranP ? x * ranP > y * ranT : x > y) flags.push({ kind: 'signal', against, suite: id, reader, detail: `${name.replace('_', ' ')} rose from ${perTrial(y, ranP)} to ${perTrial(x, ranT)}` });
+        if (signalRose(name, x, ranT, y, ranP)) flags.push({ kind: 'signal', against, suite: id, reader, detail: `${name.replace('_', ' ')} rose from ${perTrial(y, ranP)} to ${perTrial(x, ranT)}` });
       }
       const passDrop = (base: Record<string, { c: number; n: number }>) => {
         const common = Object.keys(t.per_item).filter(i => base[i]).sort();
@@ -229,7 +247,7 @@ export function compareNights(tonight: { manifest: NightManifest; rows: Outcome[
         return { ratio, hit, detail: none ? `no correct answers at positive cost (baseline ${usd(costPerCorrect)} per correct)` : hit ? `cost per correct answer up ${((ratio! - 1) * 100).toFixed(0)}% with no gain in pass rate` : '' };
       };
       const hold = (kind: Watch['kind'], now: { hit: boolean; detail: string }, again: (w: Watch) => { hit: boolean; detail: string }) => {
-        if (against === 'stable') { if (now.hit) flags.push({ kind, against, suite: id, reader, detail: now.detail }); return; }
+        if (against !== 'previous') { if (now.hit) flags.push({ kind, against, suite: id, reader, detail: now.detail }); return; }
         const w = held.find(x => x.kind === kind && x.suite === id && x.reader === reader && x.digest === a.digest);
         const repeat = w ? again(w) : null;
         if (w && repeat!.hit) flags.push({ kind, against, suite: id, reader, detail: `${repeat!.detail} against ${w.baseline.night}, a second night running (${other.manifest.night}: ${w.detail})`, baseline: { night: w.baseline.night, sha: w.baseline.sha } });
@@ -364,6 +382,15 @@ export function findPreviousNight(outRoot: string, night: string, ref: string): 
   return hit ? join(outRoot, hit, ref) : null;
 }
 
+/** The latest earlier master night of the matrix tier under outRoot that has a summary: last week's matrix night on a Monday. */
+export function findPreviousMatrixNight(outRoot: string, night: string): string | null {
+  if (!existsSync(outRoot)) return null;
+  const dates = readdirSync(outRoot).filter(d => /^\d{4}-\d{2}-\d{2}$/.test(d) && d < night).sort().reverse();
+  const tier = (d: string) => { try { return (JSON.parse(readFileSync(join(outRoot, d, 'master', 'night.json'), 'utf8')) as NightManifest).tier; } catch { return null; } };
+  const hit = dates.find(d => existsSync(join(outRoot, d, 'master', 'summary.json')) && tier(d) === 'matrix');
+  return hit ? join(outRoot, hit, 'master') : null;
+}
+
 /** The watches a night's summary.json recorded; none for a summary written before watches existed. */
 export const heldWatches = (dir: string): Watch[] => {
   const path = join(dir, 'summary.json');
@@ -375,12 +402,13 @@ export const loadNight = (dir: string) => ({ manifest: JSON.parse(readFileSync(j
 const pct = (x: number | null) => (x === null ? 'n/a' : `${(x * 100).toFixed(1)}%`);
 const usd = (x: number | null) => (x === null ? 'n/a' : `$${x.toFixed(4)}`);
 
-export function buildReport(o: { dir: string; previous?: string | null; stable?: string | null; gbrainClone?: string | null; fixes?: Fix[] }): { summary: Record<string, unknown>; markdown: string } {
+export function buildReport(o: { dir: string; previous?: string | null; stable?: string | null; lastWeek?: string | null; stableLeg?: StableLeg | null; gbrainClone?: string | null; fixes?: Fix[] }): { summary: Record<string, unknown>; markdown: string } {
   const night = loadNight(o.dir);
   const { manifest: m, rows } = night;
   const cells = nightCells(m, rows);
-  const comparisons = [o.previous && { dir: o.previous, against: 'previous' as const }, o.stable && { dir: o.stable, against: 'stable' as const }]
-    .filter((x): x is { dir: string; against: 'previous' | 'stable' } => !!x && existsSync(join(x.dir, 'night.json')))
+  const stableLeg = m.stable_leg ?? o.stableLeg ?? null;
+  const comparisons = [o.previous && { dir: o.previous, against: 'previous' as const }, o.stable && { dir: o.stable, against: 'stable' as const }, o.lastWeek && { dir: o.lastWeek, against: 'last_week' as const }]
+    .filter((x): x is { dir: string; against: Against } => !!x && existsSync(join(x.dir, 'night.json')))
     .map(x => compareNights(night, loadNight(x.dir), x.against, x.against === 'previous' ? heldWatches(x.dir) : []));
   const prev = comparisons.find(c => c.against === 'previous');
   const log = (from: string): string[] | null => {
@@ -405,10 +433,12 @@ export function buildReport(o: { dir: string; previous?: string | null; stable?:
     harness_rows: rows.filter(r => r.harness).length,
     item_unsupported: { rows: unsupported.length, items: unsupportedItems },
     flags, watches, comparisons: comparisons.map(({ watches: _watches, ...c }) => c), commit_range: prev ? { from: prev.sha, to: m.sha, commits } : null, fixes, agreement,
+    ...(stableLeg ? { stable_leg: stableLeg } : {}),
   };
   const lines: string[] = [];
   lines.push(`# Nightly gbrain check: ${m.ref} ${m.sha.slice(0, 12)}${m.version ? ` (v${m.version})` : ''}, ${m.night}`, '');
   if (m.stable) lines.push(`Stable is gbrain's \`stable\` tag as ${m.stable.remote} had it at ${m.stable.resolved_at}: commit ${m.sha}${m.stable.tag_object ? `, tag object ${m.stable.tag_object}` : ' (a lightweight tag)'}.`, '');
+  if (stableLeg) lines.push(`Stable leg skipped: ${stableLeg.reason}.${m.ref === 'stable' ? '' : o.lastWeek ? " Master is compared with last week's matrix master night instead." : " No earlier matrix master night was found, so tonight has no week-over-week comparison."}`, '');
   lines.push(`Tier ${m.tier}${m.fake ? ', fake providers (plumbing only; no number here measures a model)' : ''}. Dev set ${m.devset.digest.slice(0, 12)}. Causes: failure-cause taxonomy ${TAXONOMY_VERSION}.`, '');
   lines.push(flags.length ? `**${flags.length} flags.**` : '**No flags.**', '');
   for (const f of flags) {
@@ -450,10 +480,10 @@ export function buildReport(o: { dir: string; previous?: string | null; stable?:
     if (unmeasured.length) lines.push('', ...unmeasured);
   }
   for (const c of comparisons) {
-    lines.push('', `## Against ${c.against === 'previous' ? 'the previous master night' : 'stable'} (${c.ref} ${c.sha.slice(0, 12)}${c.version ? ` v${c.version}` : ''}, ${c.night})`, '');
+    lines.push('', `## Against ${c.against === 'previous' ? 'the previous master night' : c.against === 'stable' ? 'stable' : "last week's matrix master night"} (${c.ref} ${c.sha.slice(0, 12)}${c.version ? ` v${c.version}` : ''}, ${c.night})`, '');
     for (const s of c.suites) {
       lines.push(s.compared
-        ? `- ${s.suite} ${s.reader ?? 'keyless'}: pass rate change ${s.pass_diff!.mean === null ? 'n/a' : `${(s.pass_diff!.mean * 100).toFixed(1)} points (95% interval ${(s.pass_diff!.lo! * 100).toFixed(1)} to ${(s.pass_diff!.hi! * 100).toFixed(1)})`} over ${s.pass_diff!.items} items${s.trials ? ` (pass^1 over all trials: ${s.trials.tonight} per item tonight, ${s.trials.other} on the ${c.against === 'stable' ? 'stable' : 'previous'} night, so no strong flip is filed)` : ''}${s.strong_flips?.length ? `; strong flips ${s.strong_flips.join(', ')}` : ''}`
+        ? `- ${s.suite} ${s.reader ?? 'keyless'}: pass rate change ${s.pass_diff!.mean === null ? 'n/a' : `${(s.pass_diff!.mean * 100).toFixed(1)} points (95% interval ${(s.pass_diff!.lo! * 100).toFixed(1)} to ${(s.pass_diff!.hi! * 100).toFixed(1)})`} over ${s.pass_diff!.items} items${s.trials ? ` (pass^1 over all trials: ${s.trials.tonight} per item tonight, ${s.trials.other} on ${otherNight(c.against)}, so no strong flip is filed)` : ''}${s.strong_flips?.length ? `; strong flips ${s.strong_flips.join(', ')}` : ''}`
         : `- ${s.suite} ${s.reader ?? 'keyless'}: not compared, ${s.reason}`);
     }
   }

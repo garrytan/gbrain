@@ -2,6 +2,40 @@
 
 This records what each gbrain-evals release changed and what its measurements meant at the time. Versions follow `VERSION` and `package.json`. Historical scores keep their original dates; later corrections do not turn them into measurements of today's code.
 
+## [0.10.284] - 2026-11-30
+
+- `bun scripts/release-due.ts` says whether a release is due under the batched-release rule, and a test fails a results folder dated from 2026-11-30 that keeps `.ndjson` or `.jsonl` rows outside `records/`, which [CLAUDE.md](CLAUDE.md#test-lanes-and-ci) now says holds no real person's private details or private brain content.
+- README's duplicate-finder row and the [entity-dedupe head-to-head](docs/benchmarks/2026-11-18-entity-dedupe-h2h.md) say that since gbrain v0.60.773.0 `gbrain dedupe auto --apply` links one class of person pairs, which that run didn't measure, and the [duplicate-people bench](docs/benchmarks/2026-11-17-person-dedupe.md) says gbrain's finder has shipped since it was written. `test/timings.json` lists every test file CI ran.
+
+- The merge check now waits for the BrainBench shards and the person-isolation Postgres job, and CI's ripgrep install has its own timeout ([.github/workflows/ci.yml](.github/workflows/ci.yml)).
+- Cat 40's runner reads `--out=`, `--world=`, `--step=` and `--paid-window=` the same as their spaced forms, and particle-1 runs on any world only inside a granted paid window ([eval/runner/cat40-model-ladder.ts](eval/runner/cat40-model-ladder.ts)).
+- Reader and judge replies are cached per upstream, so a reply from a keyless fake or a stand-in server never answers a run on the providers' real hosts. Existing shared caches are not read again, so the first run after this change asks the providers again, and a run through a metering proxy on a new port starts its own cache folder ([eval/runner/memory-qa/qa-cache.ts](eval/runner/memory-qa/qa-cache.ts)).
+- A direct provider call on gpt-4o or gpt-4o-mini is refused when it would be sent, in the shared chat client and the budget ledger's paid-request guard, unless the operator names an approved frozen protocol; calls through a metering proxy or the batch lane are not refused yet. gpt-5.4-mini is always refused, and memory-qa no longer falls back to gpt-4o for a benchmark without a default reader or judge ([eval/runner/suspended-models.ts](eval/runner/suspended-models.ts)).
+- The nightly runs the write-agent suites weekly, skips a stable leg that is within two releases of master and compares master with last week's matrix night instead, flags refused tool calls only at three more per 90 trials, and no longer counts gbrain's own refusal of a grep with beside lines as a broken tool call ([docs/nightly.md](docs/nightly.md)).
+- The nightly VM setup puts a timeout on each network step and says which step it is on ([scripts/nightly-vm.sh](scripts/nightly-vm.sh)).
+
+- Every judge check now computes agreement with one shared Cohen's kappa and weighted kappa (`eval/runner/stats/agreement.ts`), in place of ten copies across the runners. A label set where both raters use a single class has no kappa and fails its gate, so an always-"correct" judge checked against all-"correct" labels no longer passes the LongMemEval Redis harness check, the BEAM no-evidence check or the failure-cause labeller gate with kappa 1. The LongMemEval Redis check also requires both classes among its labels, and the BEAM no-evidence check gates every class its instrument declares, not only the classes present. Both of those published checks had labels in every class, so their kappas and verdicts stand, and the Redis check's published tables recompute to the same kappas.
+- A new model-panel module (`eval/runner/stats/panel.ts`) labels judge checks blind with Gemini 4 Neon, Gemini 4 Carbon, GPT-6.2 Astra and Claude Opus 5.5, less the judge's own family, takes the majority (a split is "can't tell" and doesn't count) and checks the judge against those labels: kappa at least 0.6 on at least 100 counted items. It refuses a particle-1 or gpt-4o judge, a voter that fails more than 1% of its votes and a judge with no verdict on more than 1% of the decided items. It makes no provider call itself.
+- [eval/CONTRIBUTING.md](eval/CONTRIBUTING.md) tells new categories to use both, and a test fails on a kappa formula written anywhere else.
+
+### Two keyless checks: people undo round trips and a Rust swap-plan adversary
+
+- New category `people-merge-round-trip` ([report](docs/benchmarks/2026-11-29-keyless-blind-spots.md)): on seeded
+  brains it promotes, merges, holds and rejects people candidates, undoes each one and checks that everything the owner
+  can see reads as before and that a world-scoped remote reader never finds a candidate's private canary. At gbrain v0.60.787.0, promote, hold
+  and reject come back exactly; a merge undo lowers the owner page to `agent_written` and leaves a pending proposal.
+- New category `swap-plan-adversary`: 50 single changes to a passing readiness document and 19 shadow-directory fixtures
+  that gbrain's Rust engine swap plan should refuse. At v0.60.787.0 it refuses 53 and reads READY on 16 (13 of 50 in the
+  readiness evaluator, 3 of 19 in the full plan), including a stopped follower and a store that needs a reseed.
+- Both run in the offline CI shard with no key. Their promotion rules are frozen and held until gbrain fixes the three
+  bugs, which are recorded in [the bug ledger](docs/benchmarks/2026-10-01-wave-bugs.md).
+
+### Tests run against gbrain v0.60.787.0
+
+- `package.json` and `bun.lock` move the `gbrain` dependency from v0.60.786.0 (`586d1faab`) to v0.60.787.0
+  (`3174db8e7`), gbrain's newest release on 2026-11-29, 1 releases and 11 commits later.
+  [docs/gbrain-under-test.md](docs/gbrain-under-test.md#the-pin) names the new pin. No result was rerun.
+
 ## [0.10.283] - 2026-11-30
 
 - README's first table gives each row's report date and says which rows are from November 2026 and which from August to October, and long cells move to footnotes with no number changed; README's changelog keeps two weeks and its entries from 2026-11-01 to 2026-11-10 move to CHANGELOG.md ([README.md](README.md)).

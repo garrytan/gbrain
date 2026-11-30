@@ -21,8 +21,8 @@ import { NightlyCache } from '../../eval/runner/nightly/judge-cache.ts';
 import { buildDevSet } from '../../eval/runner/nightly/select-devset.ts';
 import { keylessEnv } from '../../eval/runner/nightly/keyless.ts';
 import { harnessCause, qualifiedModel, readOutcomes, resumable, type Outcome } from '../../eval/runner/nightly/outcome.ts';
-import { main, nightCommit, parseArgs, planSuites, requirementGap, resolveRef, resolveStable } from '../../eval/runner/nightly/run.ts';
-import { isContentMiss, recordedCalls, replayItems } from '../../eval/runner/nightly/tool-contract.ts';
+import { main, nightCommit, parseArgs, planSuites, remoteTags, requirementGap, resolveRef, resolveStable, STABLE_SKIP_RELEASES, stableLegSkip } from '../../eval/runner/nightly/run.ts';
+import { isContentMiss, isExpectedRefusal, recordedCalls, replayItems } from '../../eval/runner/nightly/tool-contract.ts';
 
 const ROOT = resolve(import.meta.dir, '../..');
 const devset = loadDevSet();
@@ -39,11 +39,14 @@ const suiteRun = (id: string, items?: string[], o: Partial<SuiteRun> = {}): Suit
 };
 
 describe('tiers and the ancestor check', () => {
-  test('nightly: the five cheap suites, agent suites on gpt-6.2-sol at k = 3, keyless suites with no reader', () => {
+  test('nightly: the three keyless suites with no reader; the saturated write-agent suites run weekly, on the matrix tier only', () => {
     const p = plan('--tier', 'nightly');
-    expect(p.map(r => r.suite.id).sort()).toEqual(['concurrent-writers', 'refresh-barrier-agents', 'refused-write-agents', 'system-smokes', 'tool-contract-replay']);
-    expect(p.find(r => r.suite.id === 'refused-write-agents')).toMatchObject({ readers: ['gpt-6.2-sol'], k: 3 });
+    expect(p.map(r => r.suite.id).sort()).toEqual(['concurrent-writers', 'system-smokes', 'tool-contract-replay']);
     expect(p.find(r => r.suite.id === 'concurrent-writers')).toMatchObject({ readers: [null], k: 1 });
+    expect(p.every(r => r.readers.every(x => x === null))).toBe(true);
+    const m = plan('--tier', 'matrix').map(r => r.suite.id);
+    for (const id of ['refresh-barrier-agents', 'refused-write-agents']) expect(m).toContain(id);
+    expect(plan('--tier', 'nightly', '--suites', 'refused-write-agents')).toEqual([]);
   });
 
   test('matrix: every suite, both frontier readers, k = 3 on agent suites and 1 on QA; smoke: every item once', () => {
@@ -488,7 +491,22 @@ describe('tool-contract replay', () => {
     expect(isContentMiss({ known_as_of: '2026-10-14T23:59:59Z' }, { code: 'coverage_gap', message: 'history has a gap' })).toBe(true);
     expect(isContentMiss({ section: '' }, { code: 'invalid_params', message: 'has no heading ""' })).toBe(false);
     expect(isContentMiss({ known_as_of: '' }, { code: 'invalid_params', message: 'get_page: known_as_of does not combine with include_content, lines, bytes.' })).toBe(false);
+    expect(isContentMiss({ known_as_of: '2027-01-01T23:59:59.000Z' }, { code: 'invalid_params', message: 'known_as_of 2027-01-01T23:59:59.000Z is in the future.' })).toBe(true);
   });
+
+  test('grep beside a lines window is an expected refusal on get_page only; other argument refusals are not', () => {
+    const grep = { code: 'invalid_params', message: 'get_page: grep returns part of the read view; it does not combine with lines.' };
+    expect(isExpectedRefusal('get_page', { grep: 'discount', lines: { from: 1, count: 200 } }, grep)).toBe(true);
+    expect(isExpectedRefusal('get_page', { grep: 'discount' }, grep)).toBe(false);
+    expect(isExpectedRefusal('traverse_graph', { grep: 'discount', lines: { from: 1, count: 200 } }, grep)).toBe(false);
+    expect(isExpectedRefusal('get_page', { grep: 'x', lines: { from: 1 } }, { code: 'invalid_params', message: 'get_page: pass one window selector, not 2 (got lines bytes)' })).toBe(false);
+  });
+
+  test('Sol\'s briefing replays clean on the pinned build: its future-instant reads are content misses and its grep-plus-lines call is expected', async () => {
+    const [r] = await replayItems(resolveGbrainUnderTest(null).root, [{ family: 'sol', skill: 'briefing' }]);
+    expect(r!.refusals).toBe(0);
+    for (const path of ['rollout', 'write-capture', 'mcp'] as const) expect(r!.paths[path].expected).toEqual({ get_page: 1 });
+  }, 120_000);
 
   test('a named section the replay page has no heading for is a content miss, not a refusal: Opus\'s briefing calls all answer on the pinned build', async () => {
     const [r] = await replayItems(resolveGbrainUnderTest(null).root, [{ family: 'opus', skill: 'briefing' }]);
@@ -639,3 +657,61 @@ describe('run.ts --fake end to end (needs NIGHTLY_GBRAIN_CLONE)', () => {
     expect(readOutcomes(join(dir, 'outcomes.jsonl')).map(r => [r.item, r.sha])).toEqual([['2001', sha]]);
   }, 900_000);
 });
+
+
+describe('a matrix night skips its stable leg when stable is within two releases of master', () => {
+  const S = '1'.repeat(40), T = '9'.repeat(40);
+  const ls = (...lines: string[]) => [`${T}\trefs/tags/stable`, `${S}\trefs/tags/stable^{}`, ...lines].join('\n');
+  const tag = (sha: string, name: string) => `${sha}\trefs/tags/${name}`;
+
+  test('a failed tag read names the remote without the credential an HTTPS origin carries', () => {
+    let message = '';
+    const secret = ['sekret', 'token', '123'].join('-');
+    try { remoteTags(`https://nightly:${secret}@127.0.0.1:9/gbrain.git`); } catch (e) { message = (e as Error).message; }
+    expect(message).toContain('git ls-remote --tags https://127.0.0.1:9/gbrain.git failed');
+    expect(message).not.toContain(secret);
+    expect(message).not.toContain('nightly:');
+  });
+
+  test('stableLegSkip counts the release tags newer than stable\'s: two or fewer skip, three run, and an untagged stable runs', () => {
+    expect(STABLE_SKIP_RELEASES).toBe(2);
+    expect(stableLegSkip(ls(tag(S, 'v0.60.785.0')))).toMatchObject({ skip: true, stable_version: '0.60.785.0', newer_releases: [] });
+    const two = ls(tag(S, 'v0.60.785.0'), tag('2'.repeat(40), 'v0.60.787.0'), tag('3'.repeat(40), 'v0.60.786.0'), tag('4'.repeat(40), 'latest-stable'));
+    expect(stableLegSkip(two)).toMatchObject({ skip: true, newer_releases: ['v0.60.786.0', 'v0.60.787.0'] });
+    expect(stableLegSkip(two).leg!.reason).toBe('stable v0.60.785.0 is 2 releases behind master (v0.60.786.0, v0.60.787.0), within the 2 that skip it');
+    const three = ls(tag(S, 'v0.60.785.0'), tag('2'.repeat(40), 'v0.60.786.0'), tag('3'.repeat(40), 'v0.60.787.0'), tag('5'.repeat(40), 'v0.60.785.10'));
+    expect(stableLegSkip(three)).toMatchObject({ skip: false, leg: null, newer_releases: ['v0.60.785.10', 'v0.60.786.0', 'v0.60.787.0'] });
+    expect(stableLegSkip(ls(tag('2'.repeat(40), 'v0.60.786.0')))).toMatchObject({ skip: false, leg: null, stable_version: null });
+    expect(stableLegSkip(ls(tag('6'.repeat(40), 'v0.60.785.0'), tag(S, 'v0.60.785.0^{}')))).toMatchObject({ skip: true, stable_version: '0.60.785.0' });
+  });
+
+  test('--ref stable --tier matrix writes a night with every suite skipped and the reason, and exits 0 before building gbrain; --stable-leg-check prints the decision', async () => {
+    const root = tmp();
+    const remote = join(root, 'gbrain.git'), work = join(root, 'work'), clone = join(root, 'clone'), url = `file://${remote}`;
+    const g = (dir: string, ...args: string[]) => execFileSync('git', ['-C', dir, '-c', 'user.name=Example', '-c', 'user.email=example@example.invalid', ...args], { encoding: 'utf8' }).trim();
+    execFileSync('git', ['init', '-q', '--bare', '-b', 'master', remote]);
+    execFileSync('git', ['init', '-q', '-b', 'master', work]);
+    g(work, 'commit', '-q', '--allow-empty', '-m', 'v0.1.0');
+    g(work, 'tag', '-a', 'v0.1.0', '-m', 'v0.1.0');
+    g(work, 'tag', '-a', 'stable', '-m', 'stable');
+    g(work, 'commit', '-q', '--allow-empty', '-m', 'v0.2.0');
+    g(work, 'tag', 'v0.2.0');
+    g(work, 'push', '-q', url, 'master', '--tags');
+    execFileSync('git', ['clone', '-q', url, clone]);
+    const out = join(root, 'out');
+    expect(await main(['--ref', 'stable', '--tier', 'matrix', '--fake', '--night', '2026-11-30', '--out', out, '--gbrain-clone', clone])).toBe(0);
+    const dir = join(out, '2026-11-30', 'stable');
+    const night = JSON.parse(readFileSync(join(dir, 'night.json'), 'utf8'));
+    expect(night.stable_leg).toMatchObject({ skipped: true, stable_version: '0.1.0', newer_releases: ['v0.2.0'] });
+    expect(night.suites.length).toBeGreaterThan(0);
+    expect(night.suites.every((s: { status: string; reason: string }) => s.status === 'skipped' && s.reason.startsWith('stable leg skipped: stable v0.1.0 is 1 release behind master'))).toBe(true);
+    expect(JSON.parse(readFileSync(join(dir, 'summary.json'), 'utf8')).stable_leg).toEqual(night.stable_leg);
+    expect(readFileSync(join(dir, 'report.md'), 'utf8')).toContain('Stable leg skipped: stable v0.1.0 is 1 release behind master (v0.2.0)');
+    const logged: string[] = [];
+    const log = console.log;
+    console.log = (...a: unknown[]) => { logged.push(a.join(' ')); };
+    try { expect(await main(['--stable-leg-check', '--remote', url])).toBe(0); } finally { console.log = log; }
+    expect(JSON.parse(logged[0]!)).toMatchObject({ skip: true, stable_version: '0.1.0', newer_releases: ['v0.2.0'] });
+  }, 60_000);
+});
+

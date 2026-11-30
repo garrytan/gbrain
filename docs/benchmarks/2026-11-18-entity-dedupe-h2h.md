@@ -29,7 +29,7 @@ The automatic tier is what the measured rule would link. The proposed tier adds 
 | Automatic | 36/488 (7.38%; 5.38% to 10.04%) | 58/312 (18.59%) | 0/188 (0%; 0% to 2.00%) | 27/124 (21.77%) |
 | Proposed, including automatic | 296/488 (60.66%; 56.25% to 64.89%) | 209/312 (66.99%) | 64/188 (34.04%; 27.65% to 41.08%) | 81/124 (65.32%) |
 
-**After this run the gbrain team decided not to auto-link people. In the shipping design the automatic tier for people is empty, and the proposed (confirm) tier is what users see.** The measured rows above stay v0.60.738.0 (`0a008fe5`), arm 7; they are not a rerun of the shipping design.
+**After this run the gbrain team decided not to auto-link people. In the design shipped after this run the automatic tier for people was empty, and the proposed (confirm) tier was what users saw.** Since v0.60.773.0 (2026-11-25), `gbrain dedupe auto --apply` links one class of person pairs, C2 (an email or phone that only those two person pages hold, in two sources, with names that differ only in form); this run didn't measure it. The measured rows above stay v0.60.738.0 (`0a008fe5`), arm 7; they are not a rerun of the shipping design.
 
 The 36 automatic people false merges came in three families: recycled GitHub login, LinkedIn pasted onto the wrong person's page, and a declared-ID typo. Each was 12 of 16 designed different-person pairs (75.00%; Wilson 95% interval 50.50% to 89.82%). The family-instance interval on the full people rate was 5.93% to 8.85%. The company arm also kept all 16 founder-versus-company pairs apart even when they shared a LinkedIn path. The company zero is an observation on these cases, not a guarantee on other company pages.
 
