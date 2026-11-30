@@ -146,6 +146,19 @@ describe('labelling and the judge check', () => {
     expect(panelJudgeCheck({ judge: 'gpt-6-astra', voters: out.voters, labels: out.labels, verdicts: one, classes: task.labels, minPerClass: 10 }).passes).toBe(true);
   });
 
+  test("the check fails when the voters aren't the judge's panel, so one judge's labels can't certify another", async () => {
+    const astra = await labelWithPanel({ judge: 'gpt-6-astra', task, items: items(120), voter: async (_m, p) => reply(truth(`i${/Q(\d+)\?/.exec(p)![1]}`)), seed: 3 });
+    const verdicts = new Map(items(120).map(i => [i.id, truth(i.id)]));
+    const reused = panelJudgeCheck({ judge: 'anthropic:claude-opus-5-5', voters: astra.voters, labels: astra.labels, verdicts, classes: task.labels, minPerClass: 10 });
+    expect(reused.passes).toBe(false);
+    expect(reused.failures).toContain("anthropic:claude-opus-5-5 isn't eligible to vote on a check of anthropic:claude-opus-5-5 (exclude family)");
+    const forged = panelJudgeCheck({ judge: 'gpt-6-astra', voters: astra.voters.slice(0, 2), labels: astra.labels, verdicts, classes: task.labels, minPerClass: 10 });
+    expect(forged.failures.join(' ')).toContain('votes from anthropic:claude-opus-5-5, which is not a seated voter');
+    const neon = await labelWithPanel({ judge: 'gemini:gemini-4-neon', exclude: 'model', task, items: items(120), voter: async (_m, p) => reply(truth(`i${/Q(\d+)\?/.exec(p)![1]}`)), seed: 3 });
+    expect(panelJudgeCheck({ judge: 'gemini:gemini-4-neon', exclude: 'model', voters: neon.voters, labels: neon.labels, verdicts, classes: task.labels, minPerClass: 10 }).passes).toBe(true);
+    expect(panelJudgeCheck({ judge: 'gemini:gemini-4-neon', voters: neon.voters, labels: neon.labels, verdicts, classes: task.labels, minPerClass: 10 }).passes).toBe(false);
+  });
+
   test('a voter failing more than 1% of its votes refuses the check', async () => {
     let calls = 0;
     const c = await run(120, truth, async (m, p) => {

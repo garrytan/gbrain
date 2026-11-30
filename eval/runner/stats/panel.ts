@@ -161,15 +161,21 @@ export interface PanelCheck {
 /**
  * The judge's verdicts against the panel's counted majority labels. `minPerClass` is the plan's per-class minimum
  * on the panel labels; the plan must state one. Fails on fewer than PANEL_MIN_LABELS counted items, a kappa below
- * PANEL_KAPPA_MIN or refused, a judge with no verdict on more than PANEL_MAX_FAILED_SHARE of the decided items, or a
+ * PANEL_KAPPA_MIN or refused, voters other than `panelFor(judge, exclude)` or votes from anyone not seated, a judge with no verdict on more than PANEL_MAX_FAILED_SHARE of the decided items, or a
  * voter whose failed votes pass that share.
  */
-export function panelJudgeCheck(input: { judge: string; voters: readonly PanelMember[]; labels: readonly PanelLabel[]; verdicts: ReadonlyMap<string, string>; classes: readonly string[]; minPerClass: number }): PanelCheck {
+export function panelJudgeCheck(input: { judge: string; exclude?: 'family' | 'model'; voters: readonly PanelMember[]; labels: readonly PanelLabel[]; verdicts: ReadonlyMap<string, string>; classes: readonly string[]; minPerClass: number }): PanelCheck {
   const failed = Object.fromEntries(input.voters.map(m => [m.model, input.labels.filter(l => l.votes.find(v => v.model === m.model)?.label == null).length]));
   const decided = input.labels.filter(l => l.label !== CANT_TELL);
   const counted = decided.filter(l => input.verdicts.has(l.id));
   const kappa = cohenKappa(counted.map(l => l.label), counted.map(l => input.verdicts.get(l.id)!), { classes: input.classes, minPerClass: input.minPerClass });
   const failures: string[] = [];
+  const exclude = input.exclude ?? 'family';
+  let eligible: string[] = [];
+  try { eligible = panelFor(input.judge, exclude).map(m => m.model); } catch (e) { failures.push(e instanceof Error ? e.message : String(e)); }
+  for (const m of input.voters) if (!eligible.includes(m.model)) failures.push(`${m.model} isn't eligible to vote on a check of ${input.judge} (exclude ${exclude})`);
+  const seated = new Set(input.voters.map(m => m.model));
+  for (const model of new Set(input.labels.flatMap(l => l.votes.map(v => v.model)))) if (!seated.has(model)) failures.push(`the labels carry votes from ${model}, which is not a seated voter`);
   if (counted.length < PANEL_MIN_LABELS) failures.push(`${counted.length} counted items; the check needs ${PANEL_MIN_LABELS}`);
   if (!passesKappa(kappa, PANEL_KAPPA_MIN)) failures.push(kappa.refusal ? `no usable kappa: ${kappa.reason}` : `kappa ${kappa.kappa!.toFixed(3)} < ${PANEL_KAPPA_MIN}`);
   const missing = decided.length - counted.length;
