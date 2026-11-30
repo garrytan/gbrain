@@ -188,6 +188,7 @@ const MATRIX: Row[] = [
   { name: 'whois', mode: 'isolated', args: { query: 'BETAMARKER Person' },
     controlSees: r => leakToken((r as any).matches) !== null,
     expectScoped: r => { expect(leakToken((r as any).matches)).toBeNull(); } },
+  { name: 'known_names', mode: 'skip', reason: 'refuses known_names_not_granted without owner access or the known_names scope, which this harness context lacks; grant bounds, a scalar pin and the remote read policy are pinned in test/known-names.test.ts and test/e2e/known-names.test.ts' },
   { name: 'get_chunks', mode: 'isolated', args: { slug: 'notes/beta-note' } },
   { name: 'get_ingest_log', mode: 'isolated', args: { limit: 50 } },
   { name: 'find_orphans', mode: 'isolated', args: {} },

@@ -179,3 +179,78 @@ describe('engines without raw SQL', () => {
     expect(calls.length).toBe(2);
   });
 });
+
+describe('known_names fails closed instead of answering a partial list', () => {
+  const bound = (extra: Record<string, unknown> = {}) => ctx({ remote: true, transport: 'stdio', sourceId: 'source-a',
+    explicitReadBinding: { sourceId: 'source-a', via: '.gbrain-source', sourceIds: ['source-a'], optedOut: [] }, ...extra } as never);
+
+  test('a stdio connection pinned to one source refuses source_bound while another live source is out of its reach', async () => {
+    await engine.executeRaw("DELETE FROM pages WHERE source_id = 'source-a'");
+    let err: unknown;
+    try { await withCallerAccess(singlePerson, () => run(bound())); } catch (e) { err = e; }
+    expect(err instanceof OperationError ? err.code : String(err)).toBe('known_names_unavailable');
+    expect((err as OperationError).reason).toBe('source_bound');
+  });
+
+  test('a pinned stdio connection whose federated sources cover the brain answers the whole list', async () => {
+    const r = await withCallerAccess(singlePerson, () => run(bound({ localFederatedSourceIds: ['source-a', 'source-b'] })));
+    expect(r.complete).toBe(true);
+    expect([...new Set(r.people!.map(p => p.source_id))]).toEqual(['source-a', 'source-b']);
+  });
+
+  test('an explicit source_id on a pinned connection reads that one source', async () => {
+    const r = await withCallerAccess(singlePerson, () => run(bound(), { source_id: 'source-a' }));
+    expect([...new Set(r.people!.map(p => p.source_id))]).toEqual(['source-a']);
+  });
+
+  test('a schema pack that does not load refuses pack_unavailable, with no digest', async () => {
+    const broken = new Proxy(engine, { get(t, k) {
+      if (k === 'getConfig') return async () => { throw new Error('config unavailable'); };
+      const v = (t as never)[k] as unknown;
+      return typeof v === 'function' ? (v as (...a: unknown[]) => unknown).bind(t) : v;
+    } });
+    let err: unknown;
+    try { await run(ctx({ engine: broken as never })); } catch (e) { err = e; }
+    expect(err instanceof OperationError ? err.code : String(err)).toBe('known_names_unavailable');
+    expect((err as OperationError).reason).toBe('pack_unavailable');
+  });
+
+  test('pages are sized to the configured result cap and fit back together into the whole list', async () => {
+    await engine.executeRaw(`INSERT INTO pages (slug, source_id, type, title, compiled_truth, timeline)
+      SELECT 'people/bulk-' || lpad(g::text, 5, '0') || '-example', 'source-a', 'person',
+             'Bulk Person ' || g || ' ' || repeat('Example', 8), '', ''
+        FROM generate_series(1, 2500) g`);
+    const config = { mcp: { max_result_bytes_stdio: 262144 } };
+    const whole = await run(ctx());
+    const seen: string[] = [];
+    let cursor: string | undefined;
+    let pages = 0;
+    do {
+      const r = await withCallerAccess(singlePerson, () => run({ ...remoteCtx(), config } as never, cursor ? { cursor } : {}));
+      expect(r.digest).toBe((await withCallerAccess(singlePerson, () => run(remoteCtx() as never))).digest);
+      seen.push(...r.people!.map(p => `${p.source_id}/${p.slug}`));
+      cursor = r.next_cursor ?? undefined;
+      pages++;
+    } while (cursor);
+    expect(pages).toBeGreaterThan(1);
+    expect(seen).toEqual(whole.people!.filter(p => p.slug !== 'people/dana-example').map(p => `${p.source_id}/${p.slug}`));
+  });
+
+  test('one person with more names than fit under the configured cap refuses person_too_large', async () => {
+    await engine.executeRaw(`INSERT INTO page_aliases (source_id, alias_norm, slug, alias_text)
+      SELECT 'source-a', 'alias ' || g || ' ' || repeat('example', 9), 'people/alice-example', 'Alias ' || g || ' ' || repeat('Example', 9)
+        FROM generate_series(1, 4000) g`);
+    const config = { mcp: { max_result_bytes_stdio: 262144 } };
+    let err: unknown;
+    try { await withCallerAccess(singlePerson, () => run({ ...remoteCtx(), config } as never)); } catch (e) { err = e; }
+    expect(err instanceof OperationError ? err.code : String(err)).toBe('known_names_unavailable');
+    expect((err as OperationError).reason).toBe('person_too_large');
+  });
+
+  test('get_brain_identity advertises known_names_v1 and whoami reports the feature', async () => {
+    const identity = await operationsByName['get_brain_identity']!.handler(ctx(), {}) as { capabilities: string[] };
+    expect(identity.capabilities).toContain('known_names_v1');
+    const who = await operationsByName['whoami']!.handler(ctx(), {}) as { features: Record<string, unknown> };
+    expect(who.features.known_names_v1).toBe(true);
+  });
+});

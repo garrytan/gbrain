@@ -63,8 +63,11 @@ gbrain known-names --json --if-digest <digest> --brain-scope <brain_scope>   # o
 - **Rust engine.** Not supported yet: it refuses `engine_capability_missing` before reading anything.
 - **Repo-less brains** work the same as repo brains: the list comes from the database.
 
-The default reads every source you may read. A `GBRAIN_SOURCE` variable or a `.gbrain-source` pin in the current
-directory does not narrow it; only an explicit `--source` (MCP `source_id`) does.
+The default reads every source you may read. On the CLI, a `GBRAIN_SOURCE` variable or a `.gbrain-source` pin in the
+current directory does not narrow it; only an explicit `--source` does. A local MCP (stdio) connection started under such
+a pin can read only its pinned source and the sources federated to it, so when another source holds pages its default
+read refuses `known_names_unavailable` (reason `source_bound`) instead of answering for part of the brain: run
+`gbrain known-names` on the CLI, or pass `source_id` to check one source on purpose.
 
 ## Who may read the list
 
@@ -112,7 +115,7 @@ reply without `complete: true` across all its pages the same way.
 
 | Code | Meaning |
 |---|---|
-| `known_names_unavailable` | No stored brain identity, a schema pack in scope did not load, or one person has more names than fit in one reply (`reason`). |
+| `known_names_unavailable` | No stored brain identity, a schema pack in scope did not load, one person has more names than fit in one reply, or a source-pinned MCP connection cannot read every source that holds pages (`reason`). |
 | `known_names_changed` | The list changed between pages: read again from the start. |
 | `known_names_not_granted` | This connection needs the `known_names` scope (above). |
 | `known_names_surface_hidden` | The brain has the tool, but this connection's surface or operation list leaves it out. |

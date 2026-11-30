@@ -3893,9 +3893,9 @@ More: [docs/guides/known-names.md#cannot-check-codes](../../docs/guides/known-na
 
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
-| The brain could not produce a complete, trustworthy names list: it has no stored identity, a schema pack in scope did not load, or one person carries more names than fit in one reply. | Each case would otherwise give an empty or partial list that reads as clean, and a caller would publish names it meant to hold back. | Treat names as unchecked; `gbrain doctor --json` (or get_brain_identity) shows the brain, engine and schema pack. | agent | `gbrain doctor --json` | 1 | no |
+| The brain could not produce a complete, trustworthy names list: it has no stored identity, a schema pack in scope did not load, one person carries more names than fit in one reply, or a source-pinned connection cannot read every source that holds pages. | Each case would otherwise give an empty or partial list that reads as clean, and a caller would publish names it meant to hold back. | Treat names as unchecked; `gbrain doctor --json` (or get_brain_identity) shows the brain, engine and schema pack. | agent | `gbrain doctor --json` | 1 | no |
 
-Reasons: `identity_unavailable`, `pack_unavailable`, `person_too_large`.
+Reasons: `identity_unavailable`, `pack_unavailable`, `person_too_large`, `source_bound`.
 
 More: [docs/guides/known-names.md#cannot-check-codes](../../docs/guides/known-names.md#cannot-check-codes)
 

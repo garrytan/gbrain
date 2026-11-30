@@ -210,6 +210,15 @@ const known_names: Operation = {
       ? [scope.sourceId]
       : (await ctx.engine.listAllSources()).map(r => r.id).sort(codePointCompare));
     const scopeKey = scope.sourceIds ? [...scope.sourceIds].sort(codePointCompare) : scope.sourceId !== undefined ? [scope.sourceId] : ['*'];
+    // A GBRAIN_SOURCE or .gbrain-source pin narrows a stdio connection's default read to the sources it may read.
+    // A source left outside it that holds pages could hold anyone, so the default read refuses rather than answer for part of the brain.
+    if (ctx.remote !== false && ctx.explicitReadBinding && sourceIdParam === ALL_SOURCES && granted === undefined) {
+      const reached = new Set(sourceIds);
+      if ((await ctx.engine.countPagesBy({})).bySourceType.some(r => r.pages > 0 && !reached.has(r.source_id))) {
+        throw unavailable('source_bound', `This connection is bound to source ${ctx.explicitReadBinding.sourceId} (${ctx.explicitReadBinding.via}) and cannot read every source, so the list would cover part of the brain.`,
+          'A person in a source this connection cannot read would be missing from a list that reads as complete.');
+      }
+    }
 
     // `person` (the default) means each source's person-like types from its schema pack; any other type is taken as named.
     const extra = (types ?? []).filter(t => t !== 'person');
@@ -244,7 +253,7 @@ const known_names: Operation = {
 
     const start = cursor ? cursor.o : 0;
     // Sized as the reply travels: the result is JSON text inside a JSON-RPC frame, so each person costs its doubly encoded bytes.
-    const cap = ctx.remote === false ? KNOWN_NAMES_LOCAL_PAGE_BYTES : Math.floor(await resultByteCap({ remote: true, transport: ctx.transport, engine: ctx.engine }) * REMOTE_PAGE_SHARE);
+    const cap = ctx.remote === false ? KNOWN_NAMES_LOCAL_PAGE_BYTES : Math.floor(await resultByteCap({ remote: true, transport: ctx.transport, engine: ctx.engine, config: ctx.config }) * REMOTE_PAGE_SHARE);
     const page: KnownPerson[] = [];
     let bytes = encodedFrameBytes({ content: [{ type: 'text', text: JSON.stringify({ ...head, complete: false, next_cursor: encodeCursor({ s: brainScope, d: digest, o: people.length }), people: [] }) }] });
     for (let i = start; i < people.length; i++) {
