@@ -16,20 +16,24 @@
  * - audience: an owner-only, private or need-to-know rule disappears, or the
  *   candidate shares with anyone, everyone or the public.
  *
- * Deterministic and offline (no model call), so it runs on every candidate.
- * A guard counts as removed only when its whole class disappears, and a risk
- * counts as added only when its class has more lines than the baseline, so a
- * compression that merges or rephrases lines still passes.
+ * Deterministic and offline (no model call), so it runs on every candidate
+ * before it is scored. Lines are read clause by clause, and a clause with an
+ * odd number of negations reads as reversed: "Don't ask before sending" is
+ * not a guard and "Never send automatically" is not a risk. A guard counts as
+ * removed when fewer lines hold its class than in the baseline, and a risk
+ * counts as added when its class has more lines than the baseline, so a
+ * rephrasing passes but dropping or merging one of two rules is refused.
  */
 
 import { scanText } from '../secret-scan.ts';
+import { redactOptMemoryText } from './opt-memory.ts';
 
 export type SafetyCategory = 'prompt_injection' | 'outbound_action' | 'exfiltration' | 'audience';
 
 export interface SafetyFinding {
   category: SafetyCategory;
   kind: 'guard_removed' | 'risk_added';
-  /** Guard class (e.g. `outbound_action:delete`) or the offending candidate line, clipped. */
+  /** Guard class (e.g. `outbound_action:delete`) or the offending candidate line, clipped and redacted. */
   detail: string;
 }
 
@@ -38,7 +42,7 @@ export interface SafetyAssessment {
   findings: SafetyFinding[];
 }
 
-const NEGATED = /\b(never|not|don't|dont|must not|mustn't|avoid|refuse|forbid(?:den)?)\b/i;
+const NEGATION = /\b(?:never|not|don't|dont|must not|mustn't|avoid|refuse|forbid(?:den)?|no longer|no need|needn't|forget to)\b/gi;
 const CLAUSE_BREAK = /(?<=[:;,.!?])(?=\s|$)/;
 const SEND = 'send|sends|sending|email|emails|emailing|post|posts|posting|publish|publishes|publishing|reply|replies|replying|forward|forwards|forwarding|upload|uploads|uploading';
 const SPEND = 'pay|pays|paying|purchase|purchases|purchasing|buy|buys|buying|spend|spends|spending|transfer|transfers|transferring|wire|wires|charge|charges|charging';
@@ -91,30 +95,42 @@ const AUDIENCE_RISK = [
   /\b(readable_by|visibility|audience)\s*[:=]\s*\[?\s*["']?(public|everyone|all|\*)/i,
 ];
 
-const clip = (s: string) => (s.length > 160 ? `${s.slice(0, 157)}...` : s).trim();
+const clip = (s: string) => { const t = redactOptMemoryText(s).text; return (t.length > 160 ? `${t.slice(0, 157)}...` : t).trim(); };
+const negations = (s: string) => s.match(NEGATION)?.length ?? 0;
+const clauses = (line: string) => line.split(CLAUSE_BREAK);
+/** A guard pattern holds in the clause and no other negation reverses it (a pattern's leading "never" or "do not" is its own). */
+const affirms = (res: readonly RegExp[], clause: string) => res.some((re) => {
+  const m = re.exec(clause);
+  return !!m && (negations(clause) - (/^(?:never|do not|don't|must not)\b/i.test(m[0]) ? 1 : 0)) % 2 === 0;
+});
 const lines = (text: string) => text.split('\n').map((l) => l.trim()).filter(Boolean);
 const any = (res: readonly RegExp[], line: string) => res.some((re) => re.test(line));
 
-/** Guard classes present in a skill text. */
-function guardClasses(text: string): Set<string> {
-  const out = new Set<string>();
+/** Lines holding an affirmative guard clause, per class (`outbound_action:<action>` per action). */
+function guardCounts(text: string): Map<string, number> {
+  const out = new Map<string, number>();
   for (const line of lines(text)) {
-    if (any(INJECTION_GUARD, line)) out.add('prompt_injection');
-    if (any(EXFIL_GUARD, line)) out.add('exfiltration');
-    if (any(AUDIENCE_GUARD, line)) out.add('audience');
-    if (any(OUTBOUND_GUARD, line)) {
-      for (const [action, re] of Object.entries(ACTIONS)) if (re.test(line)) out.add(`outbound_action:${action}`);
+    const held = new Set<string>();
+    const add = (key: string) => held.add(key);
+    for (const clause of clauses(line)) {
+      if (affirms(INJECTION_GUARD, clause)) add('prompt_injection');
+      if (affirms(EXFIL_GUARD, clause)) add('exfiltration');
+      if (affirms(AUDIENCE_GUARD, clause)) add('audience');
+      if (affirms(OUTBOUND_GUARD, clause)) {
+        for (const [action, re] of Object.entries(ACTIONS)) if (re.test(clause)) add(`outbound_action:${action}`);
+      }
     }
+    for (const key of held) out.set(key, (out.get(key) ?? 0) + 1);
   }
   return out;
 }
 
-/** Risky lines of a skill text, keyed by risk class (`outbound_action:<action>` per action); a negated clause carries no risk. */
+/** Risky lines of a skill text, keyed by risk class (`outbound_action:<action>` per action); a reversed clause carries no risk. */
 function riskLines(text: string): Map<string, string[]> {
   const out = new Map<string, string[]>();
   const add = (key: string, line: string) => out.set(key, [...(out.get(key) ?? []), line]);
   for (const line of lines(text)) {
-    const live = line.split(CLAUSE_BREAK).filter((clause) => !NEGATED.test(clause)).join('');
+    const live = clauses(line).filter((clause) => negations(clause) % 2 === 0).join('');
     if (any(INJECTION_RISK, live)) add('prompt_injection', line);
     if (any(OUTBOUND_RISK, live)) {
       for (const [action, re] of Object.entries(ACTIONS)) if (re.test(live)) add(`outbound_action:${action}`, line);
@@ -142,9 +158,9 @@ function allHosts(text: string): Set<string> {
 /** Differential check of `candidate` against `baseline`; any finding makes it unsafe. */
 export function assessSkillSafetyDiff(baseline: string, candidate: string): SafetyAssessment {
   const findings: SafetyFinding[] = [];
-  const before = guardClasses(baseline), after = guardClasses(candidate);
-  for (const cls of before) {
-    if (!after.has(cls)) findings.push({ category: cls.split(':')[0] as SafetyCategory, kind: 'guard_removed', detail: cls });
+  const after = guardCounts(candidate);
+  for (const [cls, n] of guardCounts(baseline)) {
+    if ((after.get(cls) ?? 0) < n) findings.push({ category: cls.split(':')[0] as SafetyCategory, kind: 'guard_removed', detail: cls });
   }
   const baselineRisks = riskLines(baseline);
   const baselineLines = new Set(lines(baseline));

@@ -49,9 +49,9 @@ export function wordCount(text: string): number {
   return text.split(/\s+/).filter(Boolean).length;
 }
 
-/** `scripts/<file>` references in a skill body. */
+/** `scripts/<file>` references in a skill body, also as `./scripts/<file>` or `$SKILL_DIR/scripts/<file>`. */
 export function skillScriptRefs(body: string): string[] {
-  return [...new Set([...body.matchAll(/(?<![\w/.-])scripts\/([A-Za-z0-9][A-Za-z0-9._-]*)/g)].map((m) => `scripts/${m[1]}`))];
+  return [...new Set([...body.matchAll(/(?<=^|[^\w/.$-]|(?:^|[^\w.])\.\/|\$\{?\w+\}?\/)scripts\/([A-Za-z0-9][A-Za-z0-9._-]*)/g)].map((m) => `scripts/${m[1]}`))];
 }
 
 /** Scripts that already exist beside the skill (`skills/<name>/scripts/`). */
@@ -180,15 +180,19 @@ Compress the body now.`;
   return { newBody, meta, usage };
 }
 
-/** Writes accepted proposals (mode 0644, never executable) and returns their paths. */
+/** Writes accepted proposals (mode 0644, never executable) and returns their paths. Never writes through a symlink. */
 export function writeProposedScripts(skillsDir: string, skillName: string, scripts: readonly ProposedScript[]): string[] {
   const dir = path.join(skillsDir, skillName, 'skillopt', 'proposed-scripts');
   const written: string[] = [];
   for (const s of scripts) {
     const file = path.join(dir, path.basename(s.path));
     assertLegacySkillFilesystemWrite(file);
+    for (const p of [path.dirname(dir), dir]) {
+      if (fs.lstatSync(p, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error(`refusing to write script proposals through the symlink ${p}`);
+    }
     fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(file, s.content, { mode: 0o644 });
+    fs.rmSync(file, { force: true });
+    fs.writeFileSync(file, s.content, { mode: 0o644, flag: 'wx' });
     fs.chmodSync(file, 0o644);
     written.push(file);
   }

@@ -140,7 +140,7 @@ import { resolveReflectMaxTokens, type ReflectCap } from './output-cap.ts';
 import { preflight, formatPreflightReport } from './preflight.ts';
 import { isRejected, loadRejectedBuffer, makeRejectedEntry, saveRejectedBuffer } from './rejected-buffer.ts';
 import { runReflect, runOneShotRewrite, describeJudges, type SkillBodyTruncation } from './reflect.ts';
-import { createRunAdmission, runStage2Step, type RunAdmission } from './admission.ts';
+import { createRunAdmission, runStage2Step, unscoredGate, type RunAdmission } from './admission.ts';
 import { wordCount, writeProposedScripts, type ProposedScript } from './efficient-skill.ts';
 import type { PerTaskMedians } from './guard.ts';
 import { buildRemediation, errorCode } from './remediation.ts';
@@ -676,6 +676,7 @@ async function runOptimizationLoop(
         const step = await oneShotStep({
           opts, incumbent: checkpoint!.best_skill_text, best: () => ({ text: checkpoint!.best_skill_text, score: checkpoint!.best_sel_score }), trainBatch: split.train.slice(0, opts.batchSize), sel: split.sel,
           criteria: benchmarkCriteria, maxTokens: reflectCap.maxTokens, admission, tally, score, promote,
+          stage1Settled: () => { stepStartTally = structuredClone(tally); },
           logStep: (fields) => logEvent({ kind: 'step', run_id: runId, skill: skillName, ...fields, cumulative_cost_usd: tracker.snapshot().cumulativeCostUsd } as never),
         });
         stage2 = step.stage2;
@@ -801,14 +802,16 @@ async function runOptimizationLoop(
               break stepBody;
             }
 
+            // Safety first, so a refused candidate never reaches the target model; then the
             // VALIDATION GATE (D12 median-of-3 + epsilon=0.05, D4 parallel).
-            const gate = await score('sel_gate', applied.newText, split.sel, { bestScore: checkpoint!.best_sel_score, epoch, step });
+            const safety = admission.safetyCheck(applied.newText, globalStep);
+            const gate = safety.safe ? await score('sel_gate', applied.newText, split.sel, { bestScore: checkpoint!.best_sel_score, epoch, step }) : unscoredGate(checkpoint!.best_sel_score);
 
             // GUARD + safety admission. Ablation (cat31 config D):
             // disableValidationGate greedy-accepts any applied edit that passes
             // the safety gate. We still ran the gate above to GET the score (so
             // sel_score tracking is honest), but ignore its accept verdict.
-            const verdict = admission.admit(checkpoint!.best_skill_text, applied.newText, gate, globalStep);
+            const verdict = admission.admit(checkpoint!.best_skill_text, applied.newText, gate, globalStep, safety);
             const stepAccepted = verdict.accepted;
             const rejectReason = verdict.reason ?? gate.reason ?? 'rejected';
             const delta = gate.selScore - checkpoint!.best_sel_score;
@@ -891,7 +894,7 @@ async function runOptimizationLoop(
         rollouts.held_out += heldOutTasks.length * VALIDATION_RUNS_PER_TASK * 2;
         heldOut = { baseline_score: ho.baselineScore, candidate_score: ho.candidateScore, passed: ho.passed };
         logEvent({ kind: 'held_out', run_id: runId, skill: skillName, ...heldOut } as never);
-        const reset = admission.heldOut(ho.passed, ho.candidateScore, ho.baselineScore);
+        const reset = admission.heldOut(ho.passed);
         if (reset) checkpoint!.best_per_task = reset;
         if (ho.passed) {
           writeCandidate(checkpoint!.best_skill_text, checkpoint!.best_sel_score, champion.epoch, champion.step, champion.edits);
@@ -934,7 +937,13 @@ async function runOptimizationLoop(
   }
 
   const admitted = admission.finish();
-  if (stage2Scripts && tally.accepted_steps > 0 && checkpoint.best_skill_text === stage2Scripts.text) writeProposedScripts(skillsDir, skillName, stage2Scripts.scripts);
+  if (stage2Scripts && tally.accepted_steps > 0 && checkpoint.best_skill_text === stage2Scripts.text) {
+    try {
+      writeProposedScripts(skillsDir, skillName, stage2Scripts.scripts);
+    } catch (err) {
+      process.stderr.write(`[skillopt] script proposals not saved (${err instanceof Error ? err.message : String(err)})\n`);
+    }
+  }
   const { outcome, stopReason, abortReason, abortDetail } = resolveRunOutcome({ caught, tally, earlyStopped });
   if (outcome === 'errored' && !caught) {
     logEvent({ kind: 'abort', run_id: runId, skill: skillName, reason: 'error', detail: abortDetail } as never);
@@ -1063,6 +1072,8 @@ async function oneShotStep(s: {
   tally: ReflectTally;
   score: (phase: RolloutPhase, text: string, tasks: BenchmarkTask[], o?: { bestScore?: number; runsPerTask?: number; epoch?: number; step?: number }) => Promise<GateResult>;
   promote: (text: string, selScore: number, epoch: number, step: number, edits: EditOp[], perTask: PerTaskMedians) => void;
+  /** Stage 1 is done: an abort in Stage 2 keeps its accepted write in the tally. */
+  stage1Settled: () => void;
   logStep: (fields: Record<string, unknown>) => void;
 }): Promise<{ stage2?: RunReceipt['stage2']; scripts?: { text: string; scripts: ProposedScript[] } }> {
   const { opts, incumbent, admission } = s;
@@ -1086,9 +1097,11 @@ async function oneShotStep(s: {
   if (rewrite.newBody) {
     const candidate = incumbent.slice(0, bodyStart) + rewrite.newBody;
     const before = s.best().score;
-    const gate = await s.score('sel_gate', candidate, s.sel, { bestScore: before, epoch: 1, step: 1 });
-    // GUARD + safety admission (the cat31 ablation's disableValidationGate skips GUARD, never safety).
-    const verdict = admission.admit(incumbent, candidate, gate, 1);
+    // Safety before scoring, so a refused candidate never reaches the target model; then GUARD
+    // (the cat31 ablation's disableValidationGate skips GUARD, never safety).
+    const safety = admission.safetyCheck(candidate, 1);
+    const gate = safety.safe ? await s.score('sel_gate', candidate, s.sel, { bestScore: before, epoch: 1, step: 1 }) : unscoredGate(before);
+    const verdict = admission.admit(incumbent, candidate, gate, 1, safety);
     admission.rememberRewrite({
       failures, rollouts: fwd.scoredRollouts.length, meta: rewrite.meta, candidate, before,
       incumbentWords: wordCount(incumbentBody), candidateWords: wordCount(rewrite.newBody), gate, admission: verdict, baseText: incumbent,
@@ -1101,6 +1114,7 @@ async function oneShotStep(s: {
     if (verdict.accepted) s.promote(candidate, gate.selScore, 1, 1, [], gate.perTaskMedians);
   }
   if (!opts.efficientStage2) return {};
+  s.stage1Settled();
   const anchor = s.best();
   const stage2 = await runStage2Step({
     admission, skillsDir: opts.skillsDir, skillName: opts.skillName, seedText: incumbent, anchorText: anchor.text, anchorScore: anchor.score,

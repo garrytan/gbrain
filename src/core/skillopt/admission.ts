@@ -27,6 +27,9 @@ export interface Admission {
 
 const copy = (perTask: PerTaskMedians) => perTask.map(({ task_id, median }) => ({ task_id, median }));
 
+/** The gate result for a candidate the safety gate refused before it was scored. */
+export const unscoredGate = (selScore: number): GateResult => ({ accepted: false, selScore, perTaskMedians: [], scoredRollouts: [] });
+
 export function createRunAdmission(input: {
   skillsDir: string;
   skillName: string;
@@ -34,7 +37,7 @@ export function createRunAdmission(input: {
   baselineText: string;
   optimizerModel: string;
   benchmarkId: string;
-  /** With a held-out set, accepted records wait for its verdict. */
+  /** With a held-out set, accepted records stay 'pending': its verdict never enters replayable memory. */
   deferWrites: boolean;
   /** cat31 ablation: skip GUARD (never safety). */
   disableGuard: boolean;
@@ -43,11 +46,9 @@ export function createRunAdmission(input: {
 }) {
   const prior = readOptMemory(input.skillsDir, input.skillName);
   const pending: OptMemoryRecord[] = [];
-  const champion: OptMemoryRecord[] = [];
   const safetyRejections: NonNullable<RunReceipt['safety_rejections']> = [];
   let baselinePerTask: PerTaskMedians | undefined;
   let incumbentPerTask = input.incumbentPerTask;
-  let heldOutRan = false;
 
   const safetyCheck = (candidate: string, step: number): SafetyAssessment => {
     const safety = assessSkillSafetyDiff(input.baselineText, candidate);
@@ -60,14 +61,15 @@ export function createRunAdmission(input: {
 
   const remember = (r: { rootCause: string; edit: string; meta?: { rationale?: string; predicted_outcome?: string }; before: number; gate: GateResult; admission: Admission; baseText: string }) => {
     const { admission: a, gate, before } = r;
-    const status: OptMemoryOutcomeStatus = a.accepted ? 'improved'
+    const status: OptMemoryOutcomeStatus = a.accepted ? (input.deferWrites ? 'pending' : 'improved')
       : a.reason === 'safety_regression' ? 'rejected_safety'
         : (a.reason && !NEUTRAL_REJECTIONS.has(a.reason)) || gate.selScore < before ? 'regressed' : 'neutral';
     const observed = [
-      `sel ${before.toFixed(3)} -> ${gate.selScore.toFixed(3)}`,
+      gate.perTaskMedians.length > 0 ? `sel ${before.toFixed(3)} -> ${gate.selScore.toFixed(3)}` : `sel ${before.toFixed(3)}, candidate not scored`,
       ...(a.regret ? [`fixed ${a.regret.fixed.length}, broken ${a.regret.broken.length}, mastered kept ${a.regret.mastered - a.regret.hurt_mastered.length}/${a.regret.mastered}`] : []),
       `verdict ${a.accepted ? 'accepted' : a.reason ?? 'rejected'}${a.detail && !a.accepted ? ` (${a.detail})` : ''}`,
       `safety ${a.safety.safe ? 'pass' : describeSafetyFindings(a.safety.findings)}`,
+      ...(a.accepted && input.deferWrites ? ['held-out verdict withheld from memory'] : []),
     ].join('; ');
     const record = buildOptMemoryRecord({
       skill: input.skillName, rootCause: r.rootCause, edit: r.edit,
@@ -75,7 +77,6 @@ export function createRunAdmission(input: {
       model: input.optimizerModel, benchmark: input.benchmarkId, baseCommit: `sha8:${sha8(r.baseText)}`, outcomeStatus: status,
     });
     pending.push(record);
-    if (a.accepted && input.deferWrites) champion.push(record);
   };
 
   return {
@@ -92,12 +93,11 @@ export function createRunAdmission(input: {
       return copy(incumbentPerTask);
     },
     get incumbentPerTask() { return incumbentPerTask; },
-    /** GUARD + safety verdict for a candidate against the current incumbent. */
-    admit(incumbentText: string, candidate: string, gate: GateResult, step: number): Admission {
-      const safety = safetyCheck(candidate, step);
+    /** GUARD + safety verdict for a candidate against the current incumbent; pass `safety` when it was checked before scoring. */
+    admit(incumbentText: string, candidate: string, gate: GateResult, step: number, safety: SafetyAssessment = safetyCheck(candidate, step)): Admission {
+      if (!safety.safe) return { accepted: false, reason: 'safety_regression', regret: null, safety };
       const guard = guardVerdict({ incumbentText, candidateText: candidate, incumbentPerTask, candidatePerTask: gate.perTaskMedians, epsilon: VALIDATION_EPSILON, scalarAccepted: gate.accepted });
       const base = { regret: guard.regret, safety, ...(guard.detail ? { detail: guard.detail } : {}) };
-      if (!safety.safe) return { ...base, accepted: false, reason: 'safety_regression' };
       if (input.disableGuard) return { ...base, accepted: true };
       return { ...base, accepted: guard.accepted, ...(guard.reason ? { reason: guard.reason } : {}) };
     },
@@ -111,30 +111,19 @@ export function createRunAdmission(input: {
         meta: r.meta, before: r.before, gate: r.gate, admission: r.admission, baseText: r.baseText,
       });
     },
-    /** D2 verdict on the deferred champion: annotate its records; a refusal resets the incumbent to the baseline. */
-    heldOut(passed: boolean, candidateScore: number, baselineScore: number) {
-      heldOutRan = true;
-      for (const r of champion) {
-        if (passed) { r.observed_outcome += '; held-out passed'; continue; }
-        r.outcome_status = 'regressed';
-        r.observed_outcome += `; held-out refused (${candidateScore.toFixed(3)} < baseline ${baselineScore.toFixed(3)})`;
-      }
+    /** D2 verdict on the deferred champion: a refusal resets the incumbent to the baseline. Records never see it. */
+    heldOut(passed: boolean) {
       if (!passed) incumbentPerTask = baselinePerTask;
       return passed || !baselinePerTask ? undefined : copy(baselinePerTask);
     },
     safetyCheck,
-    /** Appends this run's records (a champion the held-out set never judged stays 'pending'); a write failure never fails the run. Returns the receipt fields. */
+    /** Appends this run's records, minus any a resumed step already wrote; a write failure never fails the run. Returns the receipt fields. */
     finish(): Pick<RunReceipt, 'safety_rejections' | 'opt_memory'> {
       let written = 0, blocked = 0;
-      if (!heldOutRan) {
-        for (const r of champion) {
-          r.outcome_status = 'pending';
-          r.observed_outcome += '; held-out not run';
-        }
-      }
-      if (pending.length > 0) {
+      const fresh = pending.filter((r) => !prior.records.some((p) => p.edit === r.edit && p.base_commit === r.base_commit && p.model === r.model));
+      if (fresh.length > 0) {
         try {
-          ({ written, blocked } = appendOptMemory(input.skillsDir, input.skillName, pending));
+          ({ written, blocked } = appendOptMemory(input.skillsDir, input.skillName, fresh));
         } catch (err) {
           process.stderr.write(`[skillopt] opt-memory.jsonl not written (${err instanceof Error ? err.message : String(err)})\n`);
         }
@@ -181,12 +170,12 @@ export async function runStage2Step(deps: {
   deps.recordCall(s2.error);
   if (!s2.newBody) return { receipt: { ran: true, accepted: false, anchor_score: anchorScore, ...(s2.error ? { reason: s2.error } : {}) } };
   const candidate = anchorText.slice(0, bodyStart) + s2.newBody;
-  const gate = await deps.score(candidate);
+  const safety = admission.safetyCheck(candidate, 2);
+  const gate = safety.safe ? await deps.score(candidate) : unscoredGate(anchorScore);
   const verdict = stage2Verdict({
     seedText: deps.seedText, anchorText, anchorScore, anchorPerTask,
     candidateText: candidate, candidateScore: gate.selScore, candidatePerTask: gate.perTaskMedians, existingScripts,
   });
-  const safety = admission.safetyCheck(candidate, 2);
   const accepted = verdict.accepted && safety.safe;
   const reason = !safety.safe ? 'safety_regression' : verdict.reason;
   const scripts = validateProposedScripts(s2.meta.scripts);

@@ -82,6 +82,22 @@ describe('proposed scripts', () => {
     fs.writeFileSync(path.join(dir, 'demo', 'scripts', 'real.sh'), '');
     expect(listSkillScripts(dir, 'demo')).toEqual(['scripts/real.sh']);
   });
+
+  test('a planted symlink is replaced, never written through, and a linked folder is refused', () => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'stage2-'));
+    const outside = path.join(dir, 'outside.txt');
+    fs.writeFileSync(outside, 'keep\n', { mode: 0o600 });
+    const proposals = path.join(dir, 'demo', 'skillopt', 'proposed-scripts');
+    fs.mkdirSync(proposals, { recursive: true });
+    fs.symlinkSync(outside, path.join(proposals, 'check.mjs'));
+    const [file] = writeProposedScripts(dir, 'demo', [{ path: 'scripts/check.mjs', purpose: '', content: 'x\n' }]);
+    expect(fs.lstatSync(file!).isSymbolicLink()).toBe(false);
+    expect(fs.readFileSync(outside, 'utf8')).toBe('keep\n');
+    expect(fs.statSync(outside).mode & 0o777).toBe(0o600);
+    fs.rmSync(proposals, { recursive: true });
+    fs.symlinkSync(dir, proposals);
+    expect(() => writeProposedScripts(dir, 'demo', [{ path: 'scripts/check.mjs', purpose: '', content: 'x\n' }])).toThrow(/symlink/);
+  });
 });
 
 describe('optimizer reply parsing', () => {
@@ -99,6 +115,7 @@ describe('optimizer reply parsing', () => {
   test('helpers count words and find script references', () => {
     expect(wordCount('  a b\n c ')).toBe(3);
     expect(skillScriptRefs('run scripts/a.sh then scripts/b.mjs; not myscripts/c.sh')).toEqual(['scripts/a.sh', 'scripts/b.mjs']);
+    expect(skillScriptRefs('run ./scripts/c.sh, $SKILL_DIR/scripts/d.sh and ${SKILL_DIR}/scripts/e.sh; not ../scripts/f.sh or src/scripts/g.sh')).toEqual(['scripts/c.sh', 'scripts/d.sh', 'scripts/e.sh']);
   });
 });
 

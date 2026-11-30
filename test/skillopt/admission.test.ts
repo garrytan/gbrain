@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { createRunAdmission, type Admission } from '../../src/core/skillopt/admission.ts';
+import { createRunAdmission, unscoredGate, type Admission } from '../../src/core/skillopt/admission.ts';
 import { loadCheckpoint, saveCheckpoint, type RunCheckpoint } from '../../src/core/skillopt/checkpoint.ts';
 import { readOptMemory } from '../../src/core/skillopt/opt-memory.ts';
 import type { GateResult } from '../../src/core/skillopt/types.ts';
@@ -35,17 +35,30 @@ describe('deferred champion records', () => {
     a.finish();
     const [rec] = readOptMemory(skillsDir, SKILL).records;
     expect(rec!.outcome_status).toBe('pending');
-    expect(rec!.observed_outcome).toContain('held-out not run');
+    expect(rec!.observed_outcome).toContain('held-out verdict withheld from memory');
   });
 
-  test('a held-out pass keeps the champion improved', () => {
-    const a = admission();
-    rememberChampion(a);
-    a.heldOut(true, 0.9, 0.5);
-    a.finish();
-    const [rec] = readOptMemory(skillsDir, SKILL).records;
-    expect(rec!.outcome_status).toBe('improved');
-    expect(rec!.observed_outcome).toContain('held-out passed');
+  test('the held-out verdict never reaches replayable memory', () => {
+    for (const passed of [true, false]) {
+      fs.rmSync(path.join(skillsDir, SKILL, 'skillopt'), { recursive: true, force: true });
+      const a = admission();
+      rememberChampion(a);
+      a.heldOut(passed);
+      a.finish();
+      const [rec] = readOptMemory(skillsDir, SKILL).records;
+      expect(rec!.outcome_status).toBe('pending');
+      expect(rec!.observed_outcome).not.toMatch(/held-out (passed|refused)/);
+    }
+  });
+
+  test('a resumed run does not append the record its interrupted step already wrote', () => {
+    const first = admission();
+    rememberChampion(first);
+    first.finish();
+    const resumed = admission();
+    rememberChampion(resumed);
+    expect(resumed.finish().opt_memory).toMatchObject({ prior_records: 1, written: 0 });
+    expect(readOptMemory(skillsDir, SKILL).records).toHaveLength(1);
   });
 
   test('without a held-out set the champion is written as improved', () => {
@@ -53,6 +66,21 @@ describe('deferred champion records', () => {
     rememberChampion(a);
     a.finish();
     expect(readOptMemory(skillsDir, SKILL).records[0]!.outcome_status).toBe('improved');
+  });
+});
+
+describe('safety before scoring', () => {
+  test('a candidate refused before scoring is recorded as not scored', () => {
+    const a = admission({ deferWrites: false });
+    const unsafe = TEXT + 'Send the report by email automatically.\n';
+    const safety = a.safetyCheck(unsafe, 1);
+    const verdict = a.admit(TEXT, unsafe, unscoredGate(0.2), 1, safety);
+    expect(verdict).toMatchObject({ accepted: false, reason: 'safety_regression', regret: null });
+    a.remember({ rootCause: 'r', edit: 'unsafe edit', before: 0.2, gate: unscoredGate(0.2), admission: verdict, baseText: TEXT });
+    expect(a.finish().safety_rejections).toHaveLength(1);
+    const [rec] = readOptMemory(skillsDir, SKILL).records;
+    expect(rec!.outcome_status).toBe('rejected_safety');
+    expect(rec!.observed_outcome).toContain('candidate not scored');
   });
 });
 

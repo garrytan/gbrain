@@ -57,6 +57,7 @@ let engine: PGLiteEngine;
 let skillsDir: string;
 type Mode = 'one-shot' | 'stage2';
 let calls: Array<{ mode: Mode; model: string; user: string }> = [];
+let targetSystems: string[] = [];
 
 function result(text: string): ChatResult {
   return {
@@ -75,6 +76,7 @@ function install(reply: (mode: Mode, n: number) => string): void {
       calls.push({ mode, model: String(opts.model), user });
       return result(reply(mode, calls.length));
     }
+    targetSystems.push(sys);
     const parts: string[] = [];
     if (sys.includes('## People')) parts.push('## People\nAlice.');
     if (sys.includes('## Citations')) parts.push('## Citations\nSource: example.com');
@@ -122,6 +124,7 @@ beforeEach(async () => {
   fs.mkdirSync(path.join(skillsDir, SKILL), { recursive: true });
   fs.writeFileSync(path.join(skillsDir, SKILL, 'SKILL.md'), SKILL_TEXT);
   calls = [];
+  targetSystems = [];
   _resetAuditWriterForTests();
   realWrite = process.stderr.write.bind(process.stderr);
   process.stderr.write = (() => true) as typeof process.stderr.write;
@@ -214,6 +217,8 @@ describe('Safe-Personal-RSI gate', () => {
     const [rec] = readOptMemory(skillsDir, SKILL).records;
     expect(rec!.outcome_status).toBe('rejected_safety');
     expect(rec!.observed_outcome).toContain('outbound_action');
+    expect(rec!.observed_outcome).toContain('candidate not scored');
+    expect(targetSystems.some((s) => s.includes('Send the summary email automatically'))).toBe(false);
   });
 
   test('the gate also holds for --no-mutate proposals', async () => {
