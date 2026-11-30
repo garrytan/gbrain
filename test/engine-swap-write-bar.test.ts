@@ -204,13 +204,15 @@ describe('the warm single-write transaction counts its writes on the meter', () 
 
   for (const [label, writes] of [
     ['with a write sampler, every write sampled out', () => createWriteSampler({ rate: 0, send: () => true, active: () => true })],
+    ['with a write sampler, every write selected for sampling', () => createWriteSampler({ rate: 1, send: () => true, active: () => true })],
     ['with no write sampler (a brain not seeded yet)', () => undefined],
   ] as const) {
     test(`${label}: each qualifying write is counted, raw SQL is not`, async () => {
       const noted: string[] = []; const log: string[] = [];
       const wrapped = wrapShadowEngine(laneStub(log), sinkFor(noted), { sampleRate: 0, writes: writes() });
       await inLane(wrapped, async (t) => { await t.putPage('a', {} as never); await t.deletePage('b'); await t.executeRaw('SELECT 1'); });
-      expect(log).toEqual(['putPage', 'deletePage', 'executeRaw']);
+      expect(log.filter(op => op !== 'executeRaw')).toEqual(['putPage', 'deletePage']); // a selected write's preimage read also runs raw SQL
+      expect(log).toContain('executeRaw');
       expect(noted).toEqual(['putPage', 'deletePage']);
     });
   }
@@ -302,6 +304,44 @@ describe('call counts an earlier counter wrote never feed the bar', () => {
     const h2 = readQualifyingWrites(dir, later)!;
     expect(writeBar(h2, 14, later).unmarked_in_window).toBe(0);
     expect(criterion5(status(h2, 1000), later).state).toBe('pass');
+  });
+
+  describe('a process of the earlier build that writes only in the warm transaction leaves no line, but the writer evidence sees it', () => {
+    const withOld = (history: NonNullable<ReturnType<typeof readQualifyingWrites>>, comparable: number, oldSeen: string | null): ShadowStatus =>
+      ({ ...status(history, comparable), eligibility: { old_counter_last_seen: oldSeen } });
+    const sparse = (): NonNullable<ReturnType<typeof readQualifyingWrites>> => {
+      const dir = fresh();
+      for (let n = 3; n >= 0; n--) appendWriteUsage(dir, { ts: daysAgo(n), epoch_id: 'e1', ops: ops(3) }); // the restarted process's few counted writes
+      return readQualifyingWrites(dir, NOW)!;
+    };
+
+    test('seen writing after the first marked line: missing, although no unmarked line exists and the low bar is met', () => {
+      const h = sparse();
+      expect(writeBar(h, 14, NOW)).toMatchObject({ bar: 100, unmarked_in_window: 0 });
+      expect(criterion5(withOld(h, 100, null), NOW).state).toBe('pass'); // what the line check alone allows
+      const row = criterion5(withOld(h, 100, daysAgo(1, 9)), NOW);
+      expect(row.state).toBe('missing');
+      expect(row.detail).toContain('earlier build');
+      expect(row.detail).toContain('restart every gbrain process');
+    });
+
+    test('seen only before the first marked line (the processes this version replaced): no effect', () => {
+      expect(criterion5(withOld(sparse(), 100, daysAgo(3, 9)), NOW).state).toBe('pass');
+    });
+
+    test('seen while no process of this version has counted a write: missing, never the floor', () => {
+      const h = readQualifyingWrites(fresh(), NOW)!;
+      expect(h.first_seen).toBeNull();
+      expect(criterion5(withOld(h, 5000, daysAgo(0, 9)), NOW).state).toBe('missing');
+    });
+
+    test('the check opens once that time is older than the window', () => {
+      const dir = fresh();
+      for (let n = 20; n >= 0; n--) appendWriteUsage(dir, { ts: daysAgo(n), epoch_id: 'e1', ops: ops(3) });
+      const h = readQualifyingWrites(dir, NOW)!;
+      expect(criterion5(withOld(h, 100, daysAgo(13, 9)), NOW).state).toBe('missing'); // first day of the 14-day window
+      expect(criterion5(withOld(h, 100, daysAgo(14, 9)), NOW).state).toBe('pass');
+    });
   });
 
   test('a window with only unmarked lines is missing evidence, never the floor', () => {

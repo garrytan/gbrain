@@ -84,8 +84,10 @@ export interface ShadowStatus {
     /** Writer hosts seen by durable writer observations in the last 7 days; null when no observation table exists. */
     writer_hosts_7d?: number | null;
     unknown_writer_paths?: number;
-    /** Observed writers of an older build (no write_protocol, or one below this build's) in the evidence epoch; counted in `unknown_writer_paths`. */
+    /** Observed writers of an older build (no write_protocol, or one below 2) in the evidence epoch; counted in `unknown_writer_paths`. */
     legacy_write_writers?: number;
+    /** The last time a writer whose write meter missed the warm transaction's writes (write_protocol below 3) was seen writing; null when none (criterion 5). */
+    old_counter_last_seen?: string | null;
     team_brain?: boolean;
     preview_target?: boolean;
   };
@@ -363,6 +365,14 @@ function writeComparisons(r: Reader, now: Date, policy: ReadinessPolicy): Check 
     // Lines an earlier counter wrote may undercount W (it missed the warm transaction's writes), and a low W lowers the bar: no evidence until they leave the window.
     if (bar.unmarked_in_window > 0) {
       return { state: 'missing', detail: `no evidence: ${bar.unmarked_in_window} write-count line(s) in the ${bar.window_days}-day window came from an earlier gbrain write counter that could undercount, so the write bar cannot be trusted yet; restart every gbrain process on this brain onto this version, and the check opens once those lines are older than the window` };
+    }
+    // A process of that earlier build that writes only in the warm transaction leaves no line at all, but the writer evidence still sees it write.
+    const oldWriter = r.peek<string | null>('eligibility.old_counter_last_seen');
+    const oldAt = typeof oldWriter === 'string' ? Date.parse(oldWriter) : Number.NaN;
+    const firstAt = history.first_seen ? Date.parse(history.first_seen) : Number.NaN;
+    const windowStart = Date.parse(new Date(now.getTime() - (bar.window_days - 1) * 86_400_000).toISOString().slice(0, 10));
+    if (Number.isFinite(oldAt) && oldAt >= windowStart && !(oldAt < firstAt)) {
+      return { state: 'missing', detail: `no evidence: a gbrain process of an earlier build, whose write counter could undercount, was seen writing to this brain at ${oldWriter}${history.first_seen ? `, after this version's first write count (${history.first_seen})` : ', and no process of this version has counted a write yet'}, so the write bar cannot be trusted yet; restart every gbrain process on this brain onto this version, and the check opens once that time is older than the ${bar.window_days}-day window` };
     }
     const how = describeWriteBar(bar);
     const fails: string[] = [];

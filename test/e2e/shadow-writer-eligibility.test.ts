@@ -291,4 +291,29 @@ d('writer observations on Postgres', () => {
       expect((await read()).unresolved).toBe(1);
     } finally { await writer.end({ timeout: 5 }).catch(() => undefined); }
   }, 60_000);
+  test('an older-counter process that keeps writing with no fresh row of its own still moves old_counter_last_seen: the trigger saw its session', async () => {
+    const dir = tempDir();
+    const { installWriterHooks } = await import('../../src/shadow/writer-hooks.ts');
+    await installWriterHooks(engine, dir);
+    const url = (engine as unknown as { connectedDatabaseUrl: string }).connectedDatabaseUrl;
+    const app = 'gbrain serve:933:old00033';
+    // Its own row was noted 3 hours ago by a build whose meter missed the warm transaction (write_protocol 2).
+    const noted = new Date(Date.now() - 3 * 3_600_000);
+    await engine.executeRaw(`INSERT INTO engine_writer_observations (host_id, application_name, process_kind, gbrain_version, write_protocol, last_seen) VALUES ($1, $2, 'serve', 'old', 2, $3::timestamptz)`,
+      ['11111111-1111-4111-8111-111111111111', app, noted.toISOString()]);
+    const read = () => readWriterEvidence(engine, new Date(Date.now() - 3_600_000), true, WRITER_HOOK_TRIGGER, WRITER_EVIDENCE_TABLES, undefined, new Date(Date.now() - 14 * 86_400_000));
+    expect(Date.parse((await read()).old_counter_last_seen!)).toBe(noted.getTime());
+    const before = Date.now();
+    const writer = postgres(url, { max: 1, onnotice: () => undefined, prepare: false, connection: { application_name: app } });
+    try { await writer`INSERT INTO config (key, value) VALUES ('old-counter-1', '1') ON CONFLICT (key) DO NOTHING`; } finally { await writer.end({ timeout: 5 }).catch(() => undefined); }
+    const after = Date.parse((await read()).old_counter_last_seen!);
+    expect(after).toBeGreaterThanOrEqual(before - 5_000); // the session, not the 3-hour-old row
+    // A row of this build under that name clears it (a restarted process reusing the name, refreshed to write_protocol 3).
+    await engine.executeRaw(`UPDATE engine_writer_observations SET write_protocol = 3 WHERE application_name = $1`, [app]);
+    expect((await read()).old_counter_last_seen).toBeNull();
+    // Without hooks expected (PGLite), only the rows count.
+    await engine.executeRaw(`UPDATE engine_writer_observations SET write_protocol = 2 WHERE application_name = $1`, [app]);
+    const unhooked = await readWriterEvidence(engine, new Date(Date.now() - 3_600_000), false, WRITER_HOOK_TRIGGER, WRITER_EVIDENCE_TABLES, undefined, new Date(Date.now() - 14 * 86_400_000));
+    expect(Date.parse(unhooked.old_counter_last_seen!)).toBe(noted.getTime());
+  }, 60_000);
 });
