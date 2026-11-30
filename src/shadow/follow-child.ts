@@ -430,9 +430,11 @@ export class FollowChild {
   /**
    * Runs `read` after everything queued before it and before anything queued after it: no apply, reconcile call or
    * invalidation runs in between. Resolves with its value when nothing changed since the barrier's `stamp` and the
-   * watermark is still valid before and after the read, else null (the sample stays inconclusive).
+   * watermark is still valid before and after the read, else null (the sample stays inconclusive). `read` gets one callback:
+   * a read whose own wrapper timed out resolves normally (`{ timedOut: true }`), so it calls `timedOut()` and the call record
+   * says `error:timeout` instead of `ok`. The result itself is never looked at.
    */
-  exclusive<T, W = never>(stamp: number, read: () => Promise<T>, wait?: { ms: number; onTimeout: W }): Promise<T | W | null> {
+  exclusive<T, W = never>(stamp: number, read: (timedOut: () => void) => Promise<T>, wait?: { ms: number; onTimeout: W }): Promise<T | W | null> {
     let abandoned = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const queued: Queued = { wall: this.now(), mono: this.mono(), cancelled: false };
@@ -443,9 +445,10 @@ export class FollowChild {
       const stable = (): boolean => { this.readForeign(); return this.changes === stamp && this.file?.watermark.valid === true; };
       if (!stable()) { this.record('exclusive', queued, started, 'error:unstable'); return null; }
       let value: T;
-      try { value = await read(); } catch (error) { this.record('exclusive', queued, started, `error:${errorCode(error)}`); throw error; }
+      let late = false;
+      try { value = await read(() => { late = true; }); } catch (error) { this.record('exclusive', queued, started, `error:${errorCode(error)}`); throw error; }
       const ok = stable();
-      this.record('exclusive', queued, started, ok ? 'ok' : 'error:unstable');
+      this.record('exclusive', queued, started, late ? 'error:timeout' : ok ? 'ok' : 'error:unstable');
       return ok ? value : null;
     });
     this.chain = run.then(() => undefined, () => undefined);

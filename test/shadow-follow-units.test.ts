@@ -1398,3 +1398,19 @@ describe('a timed-out call that is still queued is cancelled, and every call lea
     expect(readFollowerFile(dir)!.applied_rows).toBe(1);
   });
 });
+
+describe('an exclusive read whose own wrapper timed out', () => {
+  test('the read says so through its callback, the record is error:timeout, the value still comes back, and an unchanged watermark does not hide it', async () => {
+    const dir = tmp();
+    writeSeedRecord(dir, SEED);
+    const child = new FollowChild({ dir, store: async () => fakeStore(), owner: () => true, writeControl: () => {} });
+    child.handle(rpc(1, 'watermark', { valid: true, since: Date.now() + 60_000 }));
+    await child.close();
+    const stamp = (child as unknown as { changes: number }).changes;
+    const held = new Promise<{ timedOut: true }>((resolve) => setTimeout(() => resolve({ timedOut: true }), 20)); // a native read that outlives the wrapper's deadline resolves like this
+    expect(await child.exclusive(stamp, async (timedOut) => { const out = await held; if (out.timedOut) timedOut(); return out; })).toEqual({ timedOut: true });
+    expect(await child.exclusive(stamp, async () => 'quick')).toBe('quick');
+    const recs = readdirSync(join(dir, 'calls')).flatMap((n) => readFileSync(join(dir, 'calls', n), 'utf8').trim().split('\n').map((l) => JSON.parse(l) as Record<string, unknown>));
+    expect(recs.filter((r) => r.kind === 'exclusive').map((r) => r.outcome)).toEqual(['error:timeout', 'ok']);
+  });
+});

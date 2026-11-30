@@ -977,3 +977,34 @@ describe('a cancel line from the serving process', () => {
     expect(resps(s.control)).toEqual([{ t: 'resp', id: 8, ok: true, value: { rows: 2, digest: 'd' } }]);
   });
 });
+
+describe('a stable rerun whose Rust read passes the child call deadline', () => {
+  const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+  const callRecords = (dir: string): Array<Record<string, unknown>> => readdirSync(join(dir, 'calls')).flatMap((n) => readFileSync(join(dir, 'calls', n), 'utf8').trim().split('\n').map((l) => JSON.parse(l)));
+
+  test('the follow lock records error:timeout, not ok, and the sample ends as skipped:timeout', async () => {
+    const dir = seeded();
+    const input = new PassThrough();
+    const control: Array<Record<string, any>> = [];
+    let reads = 0;
+    let stamp = 0;
+    const done = runShadowChild(dir, { input, writeControl: (l) => {
+      const m = JSON.parse(l) as Record<string, any>;
+      control.push(m);
+      if (m.t === 'ask' && m.kind === 'rerun') input.write(JSON.stringify({ t: 'answer', id: m.id, session: m.session ?? '', ok: true, value: { digest: 'd', stamp, epoch_id: m.epoch_id } }) + '\n');
+    }, ...BASE, timeoutMs: 40, random: () => 0.5,
+    // The first call (the replay) answers and differs from the primary; the rerun's native read never ends.
+    openEngine: () => ({ async connect() {}, async disconnect() {}, getPage: () => (++reads === 1 ? Promise.resolve({ slug: 'other' }) : new Promise(() => {})), storeFor: async () => ({}) }) as never });
+    input.write(JSON.stringify({ t: 'rpc', id: 1, method: 'watermark', args: { valid: true, since: Date.now() + 60_000 } }) + '\n');
+    input.write(JSON.stringify({ t: 'rpc', id: 2, method: 'barrier', args: {} }) + '\n');
+    while (!control.some((m) => m.t === 'resp' && m.id === 2)) await tick();
+    stamp = control.find((m) => m.t === 'resp' && m.id === 2)!.value.stamp;
+    input.write(read('getPage', ['a'], { slug: 'a' }));
+    const until = Date.now() + 10_000;
+    while (!callRecords(dir).some((r) => r.kind === 'exclusive') && Date.now() < until) await sleep(10);
+    input.end();
+    await done;
+    expect(callRecords(dir).filter((r) => r.kind === 'exclusive').map((r) => r.outcome)).toEqual(['error:timeout']);
+    expect(ledgerRows(dir).at(-1)).toMatchObject({ op: 'getPage', rerun: 'skipped:timeout' });
+  });
+});

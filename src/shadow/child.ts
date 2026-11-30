@@ -131,6 +131,9 @@ function rowCount(encoded: unknown): number | null {
   return null;
 }
 
+/** Passed to `.then` on a Rust call's wrapped result: a wrapper timeout resolves, so the follow lock is told, and the call record says `error:timeout`. */
+const noteTimeout = <R extends { timedOut?: boolean }>(timedOut?: () => void) => (out: R): R => { if (out.timedOut === true) timedOut?.(); return out; }; // optional: a test double's exclusive may call the read with no argument
+
 function withTimeout<T>(promise: Promise<T>, ms: number): Promise<{ timedOut: true } | { timedOut: false; value: T }> {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => resolve({ timedOut: true }), ms);
@@ -166,7 +169,7 @@ function settleRerun(closed: (why: string) => void, row: (c: Classification, why
 /** What a recall score needs of the child: its asks, the follow lock and the Rust call (child.ts keeps their state). */
 interface RecallEnv {
   ask: (payload: Record<string, unknown>, timeoutMs: number) => Promise<unknown>;
-  exclusive: (stamp: number, fn: () => Promise<unknown>) => Promise<{ value?: unknown; timedOut?: boolean } | null>;
+  exclusive: (stamp: number, fn: (timedOut: () => void) => Promise<unknown>) => Promise<{ value?: unknown; timedOut?: boolean } | null>;
   callRust: (op: string, args: unknown[], as: ReplayAs, ms: number) => Promise<{ value?: unknown; timedOut?: boolean }>;
   curEpoch: () => string | null;
   now: () => number;
@@ -202,7 +205,7 @@ export async function scoreWithReruns(env: RecallEnv, event: ReadEvent, args: un
         if (env.now() > deadline) return;
         const answer = await env.ask({ kind: 'rerun', sid: event.sid, epoch_id: env.curEpoch() }, RERUN_DEADLINE_MS) as { stamp: number; epoch_id: string; keys?: Array<RankedKey | null>; attempt?: string };
         if (env.curEpoch() === null || answer.epoch_id !== env.curEpoch() || !answer.keys || !answer.attempt) return;
-        const out = await env.exclusive(answer.stamp, () => env.callRust(event.op, args, event, env.timeoutMs));
+        const out = await env.exclusive(answer.stamp, (timedOut) => env.callRust(event.op, args, event, env.timeoutMs).then(noteTimeout(timedOut)));
         if (out === null || out.timedOut) return;
         primary = answer.keys.map((k) => (k ? { chunk_id: k.k, score: k.s } : null)); // holes kept: a malformed position still takes its place
         attemptId = answer.attempt;
@@ -523,7 +526,7 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
         if (curEpoch() === null || answer.epoch_id !== curEpoch()) return skip('epoch_changed'); // an answer for another epoch is dropped, never restamped
         let call!: Promise<unknown>;
         // The wait for the follow lock has the same deadline as the call: an apply that never ends holds the lock, and the rerun then ends as a timeout and records a stall (the chain it waits on), so the queue moves on to the next rerun.
-        const out = await follow.exclusive(answer.stamp, () => callRust(event.op, args, event, Math.max(1, Math.min(timeoutMs, deadline - now())), (p) => { call = p; }), { ms: Math.max(1, Math.min(timeoutMs, deadline - now())), onTimeout: LOCK_WAIT_TIMEOUT });
+        const out = await follow.exclusive(answer.stamp, (timedOut) => callRust(event.op, args, event, Math.max(1, Math.min(timeoutMs, deadline - now())), (p) => { call = p; }).then(noteTimeout(timedOut)), { ms: Math.max(1, Math.min(timeoutMs, deadline - now())), onTimeout: LOCK_WAIT_TIMEOUT });
         if (out === LOCK_WAIT_TIMEOUT) wedged.mark(); else if (out?.timedOut) trackStall(call);
         if (out === null || out.timedOut) return skip(out === null ? 'watermark_moved' : 'timeout');
         const c2 = await judge(event.op, event.args, { digest: answer.digest, members: answer.members, attempt: answer.attempt, list: Array.isArray(event.result) }, encodeValue(out.value), event.sid, 'rerun', now(), null);
