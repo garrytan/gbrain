@@ -84,8 +84,8 @@ export interface ShadowChildDeps {
   addonSha256?: (addon: RustAddon) => string | null;
   /** The build recorded when a new epoch opens (not an epoch input); default `currentBuild()`. */
   build?: () => EpochBuild;
-  /** The TS adapter version, an epoch input; default `SHADOW_ADAPTER_VERSION`. */
-  adapterVersion?: number;
+  /** The TS adapter version, an epoch input; default the computed one (adapter-identity.ts `shadowAdapterVersion`). */
+  adapterVersion?: number | string;
   /** The capability names the Rust engine reports; default `servedCapabilities()`. */
   capabilities?: () => Iterable<string>;
   /** The session nonce the supervisor gave this child (GBRAIN_SHADOW_SESSION); asks and answers carry it. */

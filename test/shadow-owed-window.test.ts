@@ -12,7 +12,8 @@ import { join } from 'node:path';
 import { buildFollowStatus } from '../src/shadow/follow-status.ts';
 import { runShadowChild } from '../src/shadow/child.ts';
 import { encodeArgs } from '../src/shadow/codec.ts';
-import { ensureEpoch, readEpoch, SHADOW_ADAPTER_VERSION } from '../src/shadow/evidence-epoch.ts';
+import { ensureEpoch, readEpoch } from '../src/shadow/evidence-epoch.ts';
+import { shadowAdapterVersion } from '../src/shadow/adapter-identity.ts';
 import { writeSeedRecord } from '../src/shadow/seed.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { closeAllOwedAtExit, OWED_WINDOW_MS, OWED_WINDOW_SAMPLES, ShadowSupervisor } from '../src/shadow/supervisor.ts';
@@ -634,7 +635,7 @@ describe('OWC ship-p4: the stale-tombstone cleanup, the child stamp and the chil
     const ADDON = async () => ({ ok: true as const, addon: { target: 'linux-x64-glibc', engineAbi: 1, engineBuild: 'b1', catalogVersion: 3 } as never });
     const BASE = { loadAddon: ADDON, capabilities: () => ['search', 'pages'], readinessPolicyHash: () => 'p1', heartbeatMs: 60_000, childId: 'c1' };
     const seed = (dir: string): void => { writeSeedRecord(dir, { version: 1, seed_id: 'seed-1', started_at: '2026-01-01T00:00:00.000Z', finished_at: '2026-01-01T00:01:00.000Z', unseeded_gap_rows_total: 0, unseeded_gap_rows: {}, relations: {}, digests: true } as never); };
-    const replay = (n: number): string => JSON.stringify({ t: 'write', op: 'putPage', v: WRITE_SAMPLE_FORMAT, producer_adapter_version: SHADOW_ADAPTER_VERSION, args: encodeArgs([`people/p4-${n}-example`, { type: 'person', title: `P ${n}`, compiled_truth: 'P.', timeline: '' }]) as unknown[], pre: { sources: [], pages: [], links: [] }, post: { pages: [null], links: [] } }) + '\n';
+    const replay = (n: number): string => JSON.stringify({ t: 'write', op: 'putPage', v: WRITE_SAMPLE_FORMAT, producer_adapter_version: shadowAdapterVersion(), args: encodeArgs([`people/p4-${n}-example`, { type: 'person', title: `P ${n}`, compiled_truth: 'P.', timeline: '' }]) as unknown[], pre: { sources: [], pages: [], links: [] }, post: { pages: [null], links: [] } }) + '\n';
     test('C: a child that books the window at the end of its input holds a blocker that names its own epoch, so a later epoch\'s owner pass never reads that window as its own', async () => {
       await withEnv({ GBRAIN_HOME: tmp() }, async () => {
         const dir = tmp(); seed(dir);
