@@ -1,0 +1,894 @@
+{
+  "cost": {
+    "usd": 0,
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "basis": "hermetic: provider keys stripped, keyword search; facts come from an injected extractor; no paid request"
+  },
+  "delivered_tokens": {
+    "tokens": 0,
+    "basis": "hermetic: provider keys stripped, keyword search; facts come from an injected extractor; no paid request"
+  },
+  "schema_version": 2,
+  "benchmark_version": "0.5.0",
+  "category": "people-merge-round-trip",
+  "run_status": "completed",
+  "verdict": "fail",
+  "n_total": 15,
+  "n_scored": 15,
+  "completion_rate": 1,
+  "errors": [],
+  "publishable": true,
+  "gbrain_version": "0.60.787.0",
+  "gbrain_pin": "github:garrytan/gbrain#3174db8e7b0ed275ae68d198d2ae5fc0ed7eea4a",
+  "execution": {
+    "source_tree": {
+      "sha256": "76075f4b768c5dfc9ba0f9d1c6cb03278d6be47639f634c159b54d27d7717c8a",
+      "scheme": "git-index-blob-v1",
+      "files": 17999,
+      "git_head": "471ea354264bac397f80fa2ae7112747f5f5a176",
+      "dirty": false
+    },
+    "product": {
+      "package": "gbrain",
+      "declared_pin": "github:garrytan/gbrain#3174db8e7b0ed275ae68d198d2ae5fc0ed7eea4a",
+      "declared_sha": "3174db8e7b0ed275ae68d198d2ae5fc0ed7eea4a",
+      "version": "0.60.787.0",
+      "package_sha256": "4d1abd81b0aecdd7e5ae764f1cde8b45af4848c9071a2a005bb32bf53d96737a",
+      "loaded_git_head": null
+    }
+  },
+  "resolved_config": {
+    "engine": "pglite-in-memory",
+    "decide": "off (no key, fresh GBRAIN_HOME)",
+    "caller": "src/core/people/{promote,decisions}.ts and src/core/entities/identity-decisions.ts with OperationContext { remote: false, sourceId: default } (the brain owner on the host)",
+    "privacy_reader": "dispatchToolCall { remote: true, transport: stdio, takesHoldersAllowList: [world] } (search keyword, get_page)",
+    "extraction": "runExtractConversationFactsCore with an injected extractor returning the world facts; facts.default_visibility private",
+    "seeds": [
+      1,
+      2,
+      3
+    ],
+    "generator_version": "people-round-trip-gen-v1",
+    "snapshot": "live pages (type, title, body, timeline, frontmatter), facts by id without write attribution, links by slug, timeline entries, aliases, tags, identity decisions and pending trust proposals; trust tiers compared by rank; projections drained before each snapshot",
+    "gbrain_overlay": null
+  },
+  "hashes": {
+    "world_seed_1": "822971299690a34674c61a336529e8162b590b6970d5c331a2d71badc1c7e480",
+    "world_seed_2": "89ef41b9a74a5619d0877dfa529e476f64152fce23972a4a1dff9f3ea9db850e",
+    "world_seed_3": "05b08ac4e7de3fdc8663979fcc53a79901c0b16ea59960585074cb7e15b7f8d5"
+  },
+  "started_at": "2026-11-30T00:18:20.059Z",
+  "finished_at": "2026-11-30T00:18:37.157Z",
+  "data": {
+    "metrics": {
+      "round_trips_planned": 15,
+      "round_trips_effective": 15,
+      "round_trips_missed": 0,
+      "facts_not_restored": 0,
+      "links_not_restored": 6,
+      "timeline_not_restored": 0,
+      "aliases_not_restored": 0,
+      "tags_not_restored": 0,
+      "decisions_not_restored": 0,
+      "pages_changed": 6,
+      "trust_tier_lowered": 6,
+      "pending_proposals_left": 6,
+      "orphaned_edges": 0,
+      "owner_edits_lost": 0,
+      "privacy_leaks": 0,
+      "scenario_errors": 0,
+      "tag_source_changed": 6
+    },
+    "by_kind": {
+      "create_undo": {
+        "round_trips_planned": 3,
+        "round_trips_effective": 3,
+        "round_trips_missed": 0,
+        "facts_not_restored": 0,
+        "links_not_restored": 0,
+        "timeline_not_restored": 0,
+        "aliases_not_restored": 0,
+        "tags_not_restored": 0,
+        "decisions_not_restored": 0,
+        "pages_changed": 0,
+        "trust_tier_lowered": 0,
+        "pending_proposals_left": 0,
+        "orphaned_edges": 0,
+        "owner_edits_lost": 0,
+        "privacy_leaks": 0,
+        "scenario_errors": 0,
+        "tag_source_changed": 0
+      },
+      "into_undo": {
+        "round_trips_planned": 3,
+        "round_trips_effective": 3,
+        "round_trips_missed": 0,
+        "facts_not_restored": 0,
+        "links_not_restored": 3,
+        "timeline_not_restored": 0,
+        "aliases_not_restored": 0,
+        "tags_not_restored": 0,
+        "decisions_not_restored": 0,
+        "pages_changed": 3,
+        "trust_tier_lowered": 3,
+        "pending_proposals_left": 3,
+        "orphaned_edges": 0,
+        "owner_edits_lost": 0,
+        "privacy_leaks": 0,
+        "scenario_errors": 0,
+        "tag_source_changed": 3
+      },
+      "into_edit_undo": {
+        "round_trips_planned": 3,
+        "round_trips_effective": 3,
+        "round_trips_missed": 0,
+        "facts_not_restored": 0,
+        "links_not_restored": 3,
+        "timeline_not_restored": 0,
+        "aliases_not_restored": 0,
+        "tags_not_restored": 0,
+        "decisions_not_restored": 0,
+        "pages_changed": 3,
+        "trust_tier_lowered": 3,
+        "pending_proposals_left": 3,
+        "orphaned_edges": 0,
+        "owner_edits_lost": 0,
+        "privacy_leaks": 0,
+        "scenario_errors": 0,
+        "tag_source_changed": 3
+      },
+      "hold_undo": {
+        "round_trips_planned": 3,
+        "round_trips_effective": 3,
+        "round_trips_missed": 0,
+        "facts_not_restored": 0,
+        "links_not_restored": 0,
+        "timeline_not_restored": 0,
+        "aliases_not_restored": 0,
+        "tags_not_restored": 0,
+        "decisions_not_restored": 0,
+        "pages_changed": 0,
+        "trust_tier_lowered": 0,
+        "pending_proposals_left": 0,
+        "orphaned_edges": 0,
+        "owner_edits_lost": 0,
+        "privacy_leaks": 0,
+        "scenario_errors": 0,
+        "tag_source_changed": 0
+      },
+      "reject_undo": {
+        "round_trips_planned": 3,
+        "round_trips_effective": 3,
+        "round_trips_missed": 0,
+        "facts_not_restored": 0,
+        "links_not_restored": 0,
+        "timeline_not_restored": 0,
+        "aliases_not_restored": 0,
+        "tags_not_restored": 0,
+        "decisions_not_restored": 0,
+        "pages_changed": 0,
+        "trust_tier_lowered": 0,
+        "pending_proposals_left": 0,
+        "orphaned_edges": 0,
+        "owner_edits_lost": 0,
+        "privacy_leaks": 0,
+        "scenario_errors": 0,
+        "tag_source_changed": 0
+      }
+    },
+    "exact": {
+      "pass": false,
+      "failed": [
+        "links_not_restored=6",
+        "pages_changed=6",
+        "trust_tier_lowered=6",
+        "pending_proposals_left=6"
+      ]
+    },
+    "baseline_leaks": {
+      "1": [],
+      "2": [],
+      "3": []
+    },
+    "rows": [
+      {
+        "seed": 1,
+        "scenario": "S1",
+        "kind": "create_undo",
+        "candidate": "rafael-arden",
+        "forward_ok": true,
+        "undo_ok": true,
+        "candidate_restored": true,
+        "detail": [
+          "promote: promoted page=created moved=6 target=people/rafael-arden",
+          "undo: undone page=deleted restored=6 skipped=0"
+        ],
+        "comparison": {
+          "missing": {
+            "pages": [],
+            "facts": [],
+            "links": [],
+            "timeline": [],
+            "aliases": [],
+            "tags": [],
+            "decisions": [],
+            "proposals": []
+          },
+          "added": {
+            "pages": [],
+            "facts": [],
+            "links": [],
+            "timeline": [],
+            "aliases": [],
+            "tags": [],
+            "decisions": [],
+            "proposals": []
+          },
+          "owner_edits_lost": [],
+          "pages_changed": [],
+          "trust_tier_lowered": [],
+          "orphans_added": [],
+          "tag_source_changed": 0
+        },
+        "privacy_leaks": []
+      },
+      {
+        "seed": 1,
+        "scenario": "S2",
+        "kind": "into_undo",
+        "candidate": "talia-ilves",
+        "forward_ok": true,
+        "undo_ok": true,
+        "candidate_restored": true,
+        "detail": [
+          "promote: promoted page=aliases_added moved=6 target=people/talia-finance",
+          "undo: undone page=aliases_removed restored=6 skipped=0"
+        ],
+        "comparison": {
+          "missing": {
+            "pages": [
+              "people/talia-finance\t{\"compiled_truth\":\"# Talia\\nLeads finance at [[companies/calder-works]] (Calder Works).\",\"frontmatter\":{\"aliases\":[\"T. I.\",\"Talia I\"],\"visibility\":\"private\"},\"timeline\":\"\",\"title\":\"Talia (finance lead)\",\"type\":\"person\"}"
+            ],
+            "facts": [],
+            "links": [],
+            "timeline": [],
+            "aliases": [],
+            "tags": [],
+            "decisions": [],
+            "proposals": []
+          },
+          "added": {
+            "pages": [
+              "people/talia-finance\t{\"compiled_truth\":\"# Talia\\nLeads finance at [[companies/calder-works]] (Calder Works).\",\"frontmatter\":{\"aliases\":[\"T. I.\",\"Talia I\"],\"trust_tier\":\"agent_written\",\"visibility\":\"private\"},\"timeline\":\"<!-- gbrain:materialized v1 73ede01fb4f8 -->\\n- **2025-11-26** | owner — First met at the Calder Works offsite\",\"title\":\"Talia (finance lead)\",\"type\":\"person\"}"
+            ],
+            "facts": [],
+            "links": [
+              "{\"context\":\"# Talia Leads finance at [[companies/calder-works]] (Calder Works). <!-- gbrain:materialized v1 73ede01fb4f8 --> - **2025-11-26** | owner — First\",\"from_slug\":\"people/talia-finance\",\"link_kind\":null,\"link_source\":\"markdown\",\"link_type\":\"mentions\",\"origin_field\":null,\"to_slug\":\"companies/calder-works\"}"
+            ],
+            "timeline": [],
+            "aliases": [],
+            "tags": [],
+            "decisions": [],
+            "proposals": [
+              "{\"action\":\"lower_page\",\"related_id\":null,\"related_table\":null,\"status\":\"pending\",\"target_id\":3,\"target_table\":\"pages\"}"
+            ]
+          },
+          "owner_edits_lost": [],
+          "pages_changed": [
+            "people/talia-finance"
+          ],
+          "trust_tier_lowered": [
+            "people/talia-finance: operator_curated -> agent_written"
+          ],
+          "orphans_added": [],
+          "tag_source_changed": 1
+        },
+        "privacy_leaks": []
+      },
+      {
+        "seed": 1,
+        "scenario": "S3",
+        "kind": "into_edit_undo",
+        "candidate": "hana-nakamura",
+        "forward_ok": true,
+        "undo_ok": true,
+        "candidate_restored": true,
+        "detail": [
+          "promote: promoted page=aliases_added moved=6 target=people/hana-research",
+          "undo: undone page=aliases_removed restored=6 skipped=0"
+        ],
+        "comparison": {
+          "missing": {
+            "pages": [
+              "people/hana-research\t{\"compiled_truth\":\"# Hana\\nLeads research at [[companies/tarnwell-studio]] (Tarnwell Studio).\",\"frontmatter\":{\"aliases\":[\"H. N.\",\"Hana N\"],\"visibility\":\"private\"},\"title\":\"Hana (research lead)\",\"type\":\"person\"}"
+            ],
+            "facts": [],
+            "links": [],
+            "timeline": [],
+            "aliases": [],
+            "tags": [],
+            "decisions": [],
+            "proposals": []
+          },
+          "added": {
+            "pages": [
+              "people/hana-research\t{\"compiled_truth\":\"# Hana\\nLeads research at [[companies/tarnwell-studio]] (Tarnwell Studio).\",\"frontmatter\":{\"aliases\":[\"H. N.\",\"Hana N\"],\"trust_tier\":\"agent_written\",\"visibility\":\"private\"},\"title\":\"Hana (research lead)\",\"type\":\"person\"}"
+            ],
+            "facts": [],
+            "links": [
+              "{\"context\":\"# Hana Leads research at [[companies/tarnwell-studio]] (Tarnwell Studio). <!-- gbrain:materialized v1 8c9c0c47ad30 --> - **2025-11-04** | owner —\",\"from_slug\":\"people/hana-research\",\"link_kind\":null,\"link_source\":\"markdown\",\"link_type\":\"mentions\",\"origin_field\":null,\"to_slug\":\"companies/tarnwell-studio\"}"
+            ],
+            "timeline": [],
+            "aliases": [],
+            "tags": [],
+            "decisions": [],
+            "proposals": [
+              "{\"action\":\"lower_page\",\"related_id\":null,\"related_table\":null,\"status\":\"pending\",\"target_id\":4,\"target_table\":\"pages\"}"
+            ]
+          },
+          "owner_edits_lost": [],
+          "pages_changed": [
+            "people/hana-research"
+          ],
+          "trust_tier_lowered": [
+            "people/hana-research: operator_curated -> agent_written"
+          ],
+          "orphans_added": [],
+          "tag_source_changed": 1
+        },
+        "privacy_leaks": []
+      },
+      {
+        "seed": 1,
+        "scenario": "S4",
+        "kind": "hold_undo",
+        "candidate": "yuki-halloran",
+        "forward_ok": true,
+        "undo_ok": true,
+        "candidate_restored": true,
+        "detail": [
+          "mixed_name: store=database git_export=never listed=held",
+          "forget: removed=1"
+        ],
+        "comparison": {
+          "missing": {
+            "pages": [],
+            "facts": [],
+            "links": [],
+            "timeline": [],
+            "aliases": [],
+            "tags": [],
+            "decisions": [],
+            "proposals": []
+          },
+          "added": {
+            "pages": [],
+            "facts": [],
+            "links": [],
+            "timeline": [],
+            "aliases": [],
+            "tags": [],
+            "decisions": [],
+            "proposals": []
+          },
+          "owner_edits_lost": [],
+          "pages_changed": [],
+          "trust_tier_lowered": [],
+          "orphans_added": [],
+          "tag_source_changed": 0
+        },
+        "privacy_leaks": []
+      },
+      {
+        "seed": 1,
+        "scenario": "S5",
+        "kind": "reject_undo",
+        "candidate": "first-name/noor",
+        "forward_ok": true,
+        "undo_ok": true,
+        "candidate_restored": true,
+        "detail": [
+          "not_a_page: store=database git_export=never listed=no",
+          "forget: removed=1"
+        ],
+        "comparison": {
+          "missing": {
+            "pages": [],
+            "facts": [],
+            "links": [],
+            "timeline": [],
+            "aliases": [],
+            "tags": [],
+            "decisions": [],
+            "proposals": []
+          },
+          "added": {
+            "pages": [],
+            "facts": [],
+            "links": [],
+            "timeline": [],
+            "aliases": [],
+            "tags": [],
+            "decisions": [],
+            "proposals": []
+          },
+          "owner_edits_lost": [],
+          "pages_changed": [],
+          "trust_tier_lowered": [],
+          "orphans_added": [],
+          "tag_source_changed": 0
+        },
+        "privacy_leaks": []
+      },
+      {
+        "seed": 2,
+        "scenario": "S1",
+        "kind": "create_undo",
+        "candidate": "lena-ferreira",
+        "forward_ok": true,
+        "undo_ok": true,
+        "candidate_restored": true,
+        "detail": [
+          "promote: promoted page=created moved=6 target=people/lena-ferreira",
+          "undo: undone page=deleted restored=6 skipped=0"
+        ],
+        "comparison": {
+          "missing": {
+            "pages": [],
+            "facts": [],
+            "links": [],
+            "timeline": [],
+            "aliases": [],
+            "tags": [],
+            "decisions": [],
+            "proposals": []
+          },
+          "added": {
+            "pages": [],
+            "facts": [],
+            "links": [],
+            "timeline": [],
+            "aliases": [],
+            "tags": [],
+            "decisions": [],
+            "proposals": []
+          },
+          "owner_edits_lost": [],
+          "pages_changed": [],
+          "trust_tier_lowered": [],
+          "orphans_added": [],
+          "tag_source_changed": 0
+        },
+        "privacy_leaks": []
+      },
+      {
+        "seed": 2,
+        "scenario": "S2",
+        "kind": "into_undo",
+        "candidate": "tomas-nakamura",
+        "forward_ok": true,
+        "undo_ok": true,
+        "candidate_restored": true,
+        "detail": [
+          "promote: promoted page=aliases_added moved=6 target=people/tomas-ops",
+          "undo: undone page=aliases_removed restored=6 skipped=0"
+        ],
+        "comparison": {
+          "missing": {
+            "pages": [
+              "people/tomas-ops\t{\"compiled_truth\":\"# Tomas\\nLeads ops at [[companies/veldt-works]] (Veldt Works).\",\"frontmatter\":{\"aliases\":[\"T. N.\",\"Tomas N\"],\"visibility\":\"private\"},\"timeline\":\"\",\"title\":\"Tomas (ops lead)\",\"type\":\"person\"}"
+            ],
+            "facts": [],
+            "links": [],
+            "timeline": [],
+            "aliases": [],
+            "tags": [],
+            "decisions": [],
+            "proposals": []
+          },
+          "added": {
+            "pages": [
+              "people/tomas-ops\t{\"compiled_truth\":\"# Tomas\\nLeads ops at [[companies/veldt-works]] (Veldt Works).\",\"frontmatter\":{\"aliases\":[\"T. N.\",\"Tomas N\"],\"trust_tier\":\"agent_written\",\"visibility\":\"private\"},\"timeline\":\"<!-- gbrain:materialized v1 5f126f327379 -->\\n- **2025-12-27** | owner — First met at the Veldt Works offsite\",\"title\":\"Tomas (ops lead)\",\"type\":\"person\"}"
+            ],
+            "facts": [],
+            "links": [
+              "{\"context\":\"# Tomas Leads ops at [[companies/veldt-works]] (Veldt Works). <!-- gbrain:materialized v1 5f126f327379 --> - **2025-12-27** | owner — First m\",\"from_slug\":\"people/tomas-ops\",\"link_kind\":null,\"link_source\":\"markdown\",\"link_type\":\"mentions\",\"origin_field\":null,\"to_slug\":\"companies/veldt-works\"}"
+            ],
+            "timeline": [],
+            "aliases": [],
+            "tags": [],
+            "decisions": [],
+            "proposals": [
+              "{\"action\":\"lower_page\",\"related_id\":null,\"related_table\":null,\"status\":\"pending\",\"target_id\":3,\"target_table\":\"pages\"}"
+            ]
+          },
+          "owner_edits_lost": [],
+          "pages_changed": [
+            "people/tomas-ops"
+          ],
+          "trust_tier_lowered": [
+            "people/tomas-ops: operator_curated -> agent_written"
+          ],
+          "orphans_added": [],
+          "tag_source_changed": 1
+        },
+        "privacy_leaks": []
+      },
+      {
+        "seed": 2,
+        "scenario": "S3",
+        "kind": "into_edit_undo",
+        "candidate": "ada-whitlock",
+        "forward_ok": true,
+        "undo_ok": true,
+        "candidate_restored": true,
+        "detail": [
+          "promote: promoted page=aliases_added moved=6 target=people/ada-design",
+          "undo: undone page=aliases_removed restored=6 skipped=0"
+        ],
+        "comparison": {
+          "missing": {
+            "pages": [
+              "people/ada-design\t{\"compiled_truth\":\"# Ada\\nLeads design at [[companies/tarnwell-robotics]] (Tarnwell Robotics).\",\"frontmatter\":{\"aliases\":[\"A. W.\",\"Ada W\"],\"visibility\":\"private\"},\"title\":\"Ada (design lead)\",\"type\":\"person\"}"
+            ],
+            "facts": [],
+            "links": [],
+            "timeline": [],
+            "aliases": [],
+            "tags": [],
+            "decisions": [],
+            "proposals": []
+          },
+          "added": {
+            "pages": [
+              "people/ada-design\t{\"compiled_truth\":\"# Ada\\nLeads design at [[companies/tarnwell-robotics]] (Tarnwell Robotics).\",\"frontmatter\":{\"aliases\":[\"A. W.\",\"Ada W\"],\"trust_tier\":\"agent_written\",\"visibility\":\"private\"},\"title\":\"Ada (design lead)\",\"type\":\"person\"}"
+            ],
+            "facts": [],
+            "links": [
+              "{\"context\":\"# Ada Leads design at [[companies/tarnwell-robotics]] (Tarnwell Robotics). <!-- gbrain:materialized v1 cada7a3b9f02 --> - **2025-12-24** | own\",\"from_slug\":\"people/ada-design\",\"link_kind\":null,\"link_source\":\"markdown\",\"link_type\":\"mentions\",\"origin_field\":null,\"to_slug\":\"companies/tarnwell-robotics\"}"
+            ],
+            "timeline": [],
+            "aliases": [],
+            "tags": [],
+            "decisions": [],
+            "proposals": [
+              "{\"action\":\"lower_page\",\"related_id\":null,\"related_table\":null,\"status\":\"pending\",\"target_id\":4,\"target_table\":\"pages\"}"
+            ]
+          },
+          "owner_edits_lost": [],
+          "pages_changed": [
+            "people/ada-design"
+          ],
+          "trust_tier_lowered": [
+            "people/ada-design: operator_curated -> agent_written"
+          ],
+          "orphans_added": [],
+          "tag_source_changed": 1
+        },
+        "privacy_leaks": []
+      },
+      {
+        "seed": 2,
+        "scenario": "S4",
+        "kind": "hold_undo",
+        "candidate": "joaquin-mensah",
+        "forward_ok": true,
+        "undo_ok": true,
+        "candidate_restored": true,
+        "detail": [
+          "mixed_name: store=database git_export=never listed=held",
+          "forget: removed=1"
+        ],
+        "comparison": {
+          "missing": {
+            "pages": [],
+            "facts": [],
+            "links": [],
+            "timeline": [],
+            "aliases": [],
+            "tags": [],
+            "decisions": [],
+            "proposals": []
+          },
+          "added": {
+            "pages": [],
+            "facts": [],
+            "links": [],
+            "timeline": [],
+            "aliases": [],
+            "tags": [],
+            "decisions": [],
+            "proposals": []
+          },
+          "owner_edits_lost": [],
+          "pages_changed": [],
+          "trust_tier_lowered": [],
+          "orphans_added": [],
+          "tag_source_changed": 0
+        },
+        "privacy_leaks": []
+      },
+      {
+        "seed": 2,
+        "scenario": "S5",
+        "kind": "reject_undo",
+        "candidate": "first-name/priya",
+        "forward_ok": true,
+        "undo_ok": true,
+        "candidate_restored": true,
+        "detail": [
+          "not_a_page: store=database git_export=never listed=no",
+          "forget: removed=1"
+        ],
+        "comparison": {
+          "missing": {
+            "pages": [],
+            "facts": [],
+            "links": [],
+            "timeline": [],
+            "aliases": [],
+            "tags": [],
+            "decisions": [],
+            "proposals": []
+          },
+          "added": {
+            "pages": [],
+            "facts": [],
+            "links": [],
+            "timeline": [],
+            "aliases": [],
+            "tags": [],
+            "decisions": [],
+            "proposals": []
+          },
+          "owner_edits_lost": [],
+          "pages_changed": [],
+          "trust_tier_lowered": [],
+          "orphans_added": [],
+          "tag_source_changed": 0
+        },
+        "privacy_leaks": []
+      },
+      {
+        "seed": 3,
+        "scenario": "S1",
+        "kind": "create_undo",
+        "candidate": "ada-castell",
+        "forward_ok": true,
+        "undo_ok": true,
+        "candidate_restored": true,
+        "detail": [
+          "promote: promoted page=created moved=6 target=people/ada-castell",
+          "undo: undone page=deleted restored=6 skipped=0"
+        ],
+        "comparison": {
+          "missing": {
+            "pages": [],
+            "facts": [],
+            "links": [],
+            "timeline": [],
+            "aliases": [],
+            "tags": [],
+            "decisions": [],
+            "proposals": []
+          },
+          "added": {
+            "pages": [],
+            "facts": [],
+            "links": [],
+            "timeline": [],
+            "aliases": [],
+            "tags": [],
+            "decisions": [],
+            "proposals": []
+          },
+          "owner_edits_lost": [],
+          "pages_changed": [],
+          "trust_tier_lowered": [],
+          "orphans_added": [],
+          "tag_source_changed": 0
+        },
+        "privacy_leaks": []
+      },
+      {
+        "seed": 3,
+        "scenario": "S2",
+        "kind": "into_undo",
+        "candidate": "ines-varga",
+        "forward_ok": true,
+        "undo_ok": true,
+        "candidate_restored": true,
+        "detail": [
+          "promote: promoted page=aliases_added moved=6 target=people/ines-finance",
+          "undo: undone page=aliases_removed restored=6 skipped=0"
+        ],
+        "comparison": {
+          "missing": {
+            "pages": [
+              "people/ines-finance\t{\"compiled_truth\":\"# Ines\\nLeads finance at [[companies/tarnwell-works]] (Tarnwell Works).\",\"frontmatter\":{\"aliases\":[\"I. V.\",\"Ines V\"],\"visibility\":\"private\"},\"timeline\":\"\",\"title\":\"Ines (finance lead)\",\"type\":\"person\"}"
+            ],
+            "facts": [],
+            "links": [],
+            "timeline": [],
+            "aliases": [],
+            "tags": [],
+            "decisions": [],
+            "proposals": []
+          },
+          "added": {
+            "pages": [
+              "people/ines-finance\t{\"compiled_truth\":\"# Ines\\nLeads finance at [[companies/tarnwell-works]] (Tarnwell Works).\",\"frontmatter\":{\"aliases\":[\"I. V.\",\"Ines V\"],\"trust_tier\":\"agent_written\",\"visibility\":\"private\"},\"timeline\":\"<!-- gbrain:materialized v1 5a3d48c146e6 -->\\n- **2025-12-25** | owner — First met at the Tarnwell Works offsite\",\"title\":\"Ines (finance lead)\",\"type\":\"person\"}"
+            ],
+            "facts": [],
+            "links": [
+              "{\"context\":\"# Ines Leads finance at [[companies/tarnwell-works]] (Tarnwell Works). <!-- gbrain:materialized v1 5a3d48c146e6 --> - **2025-12-25** | owner — F\",\"from_slug\":\"people/ines-finance\",\"link_kind\":null,\"link_source\":\"markdown\",\"link_type\":\"mentions\",\"origin_field\":null,\"to_slug\":\"companies/tarnwell-works\"}"
+            ],
+            "timeline": [],
+            "aliases": [],
+            "tags": [],
+            "decisions": [],
+            "proposals": [
+              "{\"action\":\"lower_page\",\"related_id\":null,\"related_table\":null,\"status\":\"pending\",\"target_id\":3,\"target_table\":\"pages\"}"
+            ]
+          },
+          "owner_edits_lost": [],
+          "pages_changed": [
+            "people/ines-finance"
+          ],
+          "trust_tier_lowered": [
+            "people/ines-finance: operator_curated -> agent_written"
+          ],
+          "orphans_added": [],
+          "tag_source_changed": 1
+        },
+        "privacy_leaks": []
+      },
+      {
+        "seed": 3,
+        "scenario": "S3",
+        "kind": "into_edit_undo",
+        "candidate": "emil-nakamura",
+        "forward_ok": true,
+        "undo_ok": true,
+        "candidate_restored": true,
+        "detail": [
+          "promote: promoted page=aliases_added moved=6 target=people/emil-legal",
+          "undo: undone page=aliases_removed restored=6 skipped=0"
+        ],
+        "comparison": {
+          "missing": {
+            "pages": [
+              "people/emil-legal\t{\"compiled_truth\":\"# Emil\\nLeads legal at [[companies/calder-systems]] (Calder Systems).\",\"frontmatter\":{\"aliases\":[\"E. N.\",\"Emil N\"],\"visibility\":\"private\"},\"title\":\"Emil (legal lead)\",\"type\":\"person\"}"
+            ],
+            "facts": [],
+            "links": [],
+            "timeline": [],
+            "aliases": [],
+            "tags": [],
+            "decisions": [],
+            "proposals": []
+          },
+          "added": {
+            "pages": [
+              "people/emil-legal\t{\"compiled_truth\":\"# Emil\\nLeads legal at [[companies/calder-systems]] (Calder Systems).\",\"frontmatter\":{\"aliases\":[\"E. N.\",\"Emil N\"],\"trust_tier\":\"agent_written\",\"visibility\":\"private\"},\"title\":\"Emil (legal lead)\",\"type\":\"person\"}"
+            ],
+            "facts": [],
+            "links": [
+              "{\"context\":\"# Emil Leads legal at [[companies/calder-systems]] (Calder Systems). <!-- gbrain:materialized v1 aad1fa025ab5 --> - **2025-12-23** | owner — F\",\"from_slug\":\"people/emil-legal\",\"link_kind\":null,\"link_source\":\"markdown\",\"link_type\":\"mentions\",\"origin_field\":null,\"to_slug\":\"companies/calder-systems\"}"
+            ],
+            "timeline": [],
+            "aliases": [],
+            "tags": [],
+            "decisions": [],
+            "proposals": [
+              "{\"action\":\"lower_page\",\"related_id\":null,\"related_table\":null,\"status\":\"pending\",\"target_id\":4,\"target_table\":\"pages\"}"
+            ]
+          },
+          "owner_edits_lost": [],
+          "pages_changed": [
+            "people/emil-legal"
+          ],
+          "trust_tier_lowered": [
+            "people/emil-legal: operator_curated -> agent_written"
+          ],
+          "orphans_added": [],
+          "tag_source_changed": 1
+        },
+        "privacy_leaks": []
+      },
+      {
+        "seed": 3,
+        "scenario": "S4",
+        "kind": "hold_undo",
+        "candidate": "luca-ferreira",
+        "forward_ok": true,
+        "undo_ok": true,
+        "candidate_restored": true,
+        "detail": [
+          "mixed_name: store=database git_export=never listed=held",
+          "forget: removed=1"
+        ],
+        "comparison": {
+          "missing": {
+            "pages": [],
+            "facts": [],
+            "links": [],
+            "timeline": [],
+            "aliases": [],
+            "tags": [],
+            "decisions": [],
+            "proposals": []
+          },
+          "added": {
+            "pages": [],
+            "facts": [],
+            "links": [],
+            "timeline": [],
+            "aliases": [],
+            "tags": [],
+            "decisions": [],
+            "proposals": []
+          },
+          "owner_edits_lost": [],
+          "pages_changed": [],
+          "trust_tier_lowered": [],
+          "orphans_added": [],
+          "tag_source_changed": 0
+        },
+        "privacy_leaks": []
+      },
+      {
+        "seed": 3,
+        "scenario": "S5",
+        "kind": "reject_undo",
+        "candidate": "first-name/joaquin",
+        "forward_ok": true,
+        "undo_ok": true,
+        "candidate_restored": true,
+        "detail": [
+          "not_a_page: store=database git_export=never listed=no",
+          "forget: removed=1"
+        ],
+        "comparison": {
+          "missing": {
+            "pages": [],
+            "facts": [],
+            "links": [],
+            "timeline": [],
+            "aliases": [],
+            "tags": [],
+            "decisions": [],
+            "proposals": []
+          },
+          "added": {
+            "pages": [],
+            "facts": [],
+            "links": [],
+            "timeline": [],
+            "aliases": [],
+            "tags": [],
+            "decisions": [],
+            "proposals": []
+          },
+          "owner_edits_lost": [],
+          "pages_changed": [],
+          "trust_tier_lowered": [],
+          "orphans_added": [],
+          "tag_source_changed": 0
+        },
+        "privacy_leaks": []
+      }
+    ],
+    "harness_error": null
+  },
+  "accounting": {
+    "planned": 15,
+    "attempted": 15,
+    "scored": 15,
+    "errors": 0,
+    "misses": null,
+    "source": "derived"
+  },
+  "latency_ms": null
+}
