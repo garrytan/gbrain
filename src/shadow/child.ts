@@ -334,6 +334,20 @@ async function loadChildAddon(deps: ShadowChildDeps): Promise<Awaited<ReturnType
   }
 }
 
+/**
+ * The follower of this child's store. It is the owner only while the child's engine holds the owner role of the store: a child with
+ * no engine (the addon did not load, the open was refused, timed out or failed) cannot tell whether another process owns the store,
+ * so it never rewrites follower.json, takes a seal or truncates the invalidation lines the owner reads.
+ */
+function followerFor(shadowDir: string, deps: ShadowChildDeps, now: () => number, engine: unknown, onRustError: (where: string, error: unknown) => void, epochId: () => string | null): FollowChild {
+  const rustEngine = engine as { storeFor?: (member: string) => Promise<FollowStore>; ownerRole?: string | null } | null;
+  return new FollowChild({
+    dir: shadowDir, writeControl: deps.writeControl, now, onRustError, epochId,
+    store: async () => { try { return (await rustEngine?.storeFor?.('follow')) ?? null; } catch (error) { onRustError('open', error); return null; } },
+    owner: () => rustEngine !== null && rustEngine.ownerRole !== 'client' && rustEngine.ownerRole !== null,
+  });
+}
+
 /** Runs the child loop until stdin closes. Resolves with the number of events handled. */
 export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): Promise<number> {
   const now = deps.now ?? Date.now;
@@ -365,14 +379,7 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
   epochNow(); // the role is known now: an owner (or a child whose store did not open for another reason) opens its epoch before the first row
 
   // The follower (apply lines and reconcile calls) works on the same Rust store; it exists once the engine is open.
-  const rustEngine = engine as unknown as { storeFor?: (member: string) => Promise<FollowStore>; ownerRole?: string | null } | null;
-  const follow = new FollowChild({
-    dir: shadowDir, writeControl: deps.writeControl, now,
-    store: async () => { try { return (await rustEngine?.storeFor?.('follow')) ?? null; } catch (error) { recordRustError('open', error); return null; } },
-    owner: () => (rustEngine ? rustEngine.ownerRole !== 'client' : !openTimedOut), // a refused or quiet open may sit beside another owner: not an owner
-    onRustError: recordRustError,
-    epochId: () => epochNow()?.epoch_id ?? null,
-  });
+  const follow = followerFor(shadowDir, deps, now, engine, recordRustError, curEpoch);
   const stalled = new Set<Promise<unknown>>();
   const wedged = createWedgeWatch(() => follow.pending(), (chain) => trackStall(chain));
   const heartbeat = setInterval(() => {

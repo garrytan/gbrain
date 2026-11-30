@@ -401,6 +401,32 @@ describe('the shadow child opens the store only through admission', () => {
     expect(readFileSync(epochPath(dir), 'utf8')).toBe(manifest);
   });
 
+  // The follower state belongs to the process that owns the store. A child with no engine (the addon did not load, or the store
+  // would not open) cannot tell whether another process owns the store, so it is never the owner.
+  test.each([
+    ['the addon does not load', { loadAddon: async () => ({ ok: false as const, code: 'rust_engine_addon_missing', reason: 'no_file', message: 'no addon' }) } as Partial<ShadowChildDeps>],
+    ['the store does not open', { openEngine: () => ({ async connect() { throw new Error('native open failed'); }, async disconnect() {} }) as never } as Partial<ShadowChildDeps>],
+  ])('a child with no engine because %s leaves follower.json, its seal and the pending invalidation lines untouched', async (_why, extra) => {
+    const dir = tmp();
+    mkdirSync(join(dir, 'store'));
+    writeSeedRecord(dir, seedRecord('old'));
+    const follower = {
+      version: 1, epoch_id: 'old', seed_id: 'old', epoch_started_at: '2026-11-01T00:05:00.000Z', updated_at: '2026-11-01T01:00:00.000Z', applied_rows: 3,
+      queue_depth: 0, lag_ms: 0, last_seq: 3, watermark: { valid: true, through: 3, invalidated_reason: null }, lag: { epoch: [], hours: {} },
+      fingerprints: { checked_rows: 0, mismatches: 0 }, probe: { state: 'not_run' }, allocators: { verified: false, checked_at: null }, continuity: 'owner-session',
+      seal: { version: 1, at: '2026-11-01T01:00:00.000Z', continuity: 'owner-session', db_at: 'mark-1', foreign_size: 0, state_started_at: 's1', watermark: { valid: true, through: 3, invalidated_reason: null } },
+    };
+    writeFileSync(join(dir, 'follower.json'), JSON.stringify(follower) + '\n');
+    writeFileSync(join(dir, 'follower-invalidations.jsonl'), `${JSON.stringify({ at: 1, pid: 1, reason: 'lost_write' })}\n`);
+    const before = { follower: readFileSync(join(dir, 'follower.json'), 'utf8'), lines: readFileSync(join(dir, 'follower-invalidations.jsonl'), 'utf8') };
+    const input = new PassThrough();
+    const done = runShadowChild(dir, { input, writeControl: () => {}, ...BASE, ...extra });
+    input.end();
+    await done;
+    expect(readFileSync(join(dir, 'follower.json'), 'utf8')).toBe(before.follower);
+    expect(readFileSync(join(dir, 'follower-invalidations.jsonl'), 'utf8')).toBe(before.lines);
+  });
+
 });
 
 real('the shadow child with the real addon', () => {
