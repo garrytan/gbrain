@@ -202,6 +202,7 @@ const ACME = 'companies/acme-example';
   test('#4 a link add none of whose links has both ends in the copy writes nothing on either side and is never comparable', async () => {
     const { inbox, wrapped } = await prod();
     expect(await wrapped.addLinksBatch([{ from_slug: 'people/ghost-a-example', to_slug: 'people/ghost-b-example', link_type: 'knows', context: 'never met' }] as never)).toBe(0);
+    await until(() => inbox.length >= 1); // the batch's sample is read back before the next write, so that write cannot land inside its read-back
     await expect(wrapped.addLink(ALICE, 'people/ghost-example', 'ghost', 'knows')).rejects.toThrow();
     await until(() => inbox.length >= 2);
     const tally = await compare(inbox);
@@ -213,6 +214,20 @@ const ACME = 'companies/acme-example';
     expect(await real.wrapped.addLinksBatch([{ from_slug: ALICE, to_slug: ACME, link_type: 'knows', context: 'real' }, { from_slug: ALICE, to_slug: 'people/ghost-example', link_type: 'knows', context: 'ghost' }] as never)).toBe(1);
     await until(() => real.inbox.length >= 1);
     expect((await compare(real.inbox)).comparable).toBe(1);
+  }, 120_000);
+
+  test('#4b a same-process write right after a sampled batch never makes that sample compare wrong: the capture judges each write from its own transaction', async () => {
+    // The old interleaving of #4 (ruling EMBER-lane12-10690wc4:0128-PST), a batch that writes no row and then a call that fails, now on the Postgres
+    // write capture. The capture reads a sample's before and after pictures in one snapshot by the write's own transaction (pg-capture.ts), so the second
+    // call cannot land inside them: the batch is zero_effect and the failed call primary_write_failed. A move by another transaction is pinned in
+    // test/e2e/shadow-pg-capture*.test.ts. The verdict that matters is unchanged: nothing compared, nothing compared wrong.
+    const { inbox, wrapped } = await prod();
+    expect(await wrapped.addLinksBatch([{ from_slug: 'people/ghost-a-example', to_slug: 'people/ghost-b-example', link_type: 'knows', context: 'never met' }] as never)).toBe(0);
+    await expect(wrapped.addLink(ALICE, 'people/ghost-example', 'ghost', 'knows')).rejects.toThrow();
+    await until(() => inbox.length >= 2);
+    const tally = await compare(inbox);
+    expect({ comparable: tally.comparable, unexplained_difference: tally.unexplained_difference }).toEqual({ comparable: 0, unexplained_difference: 0 });
+    expect(tally.uncomparable_by_reason).toMatchObject({ zero_effect: 1, primary_write_failed: 1 });
   }, 120_000);
 
   test('#5 a link removal that names an end in another case or a null link source removes nothing and is never comparable', async () => {

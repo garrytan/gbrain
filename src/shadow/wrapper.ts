@@ -22,7 +22,7 @@ import { registerEngineView } from '../core/persistence/switches.ts';
 import { query as renderPgliteTemplate } from '@electric-sql/pglite/template';
 import { callerAccessRecord, scopedSchemaVersion } from '../core/search/private-visibility.ts';
 import { CAPTURE_BUDGET_BYTES, CaptureTooLargeError, encodeArgs, encodeValue } from './codec.ts';
-import { followRaw, followScope, followWrite, type FollowContext, type FollowOptions, type Frame } from './follow.ts';
+import { followRaw, followReservedTransaction, followScope, followWrite, type FollowContext, type FollowOptions, type Frame } from './follow.ts';
 import type { CapturedRead, MirrorCounters, UsageField } from './mirror.ts';
 import { isShadowReadMember, SHADOW_TRANSACTION_MEMBERS } from './reads.ts';
 import { sqlWrites } from './sql-writes.ts';
@@ -416,7 +416,8 @@ function buildProxy<E extends BrainEngine>(engine: E, sink: ShadowSink, opts: Sh
    * Runs a transaction callback and holds its outcome, resolved, rejected or thrown at once, until the transaction's statement hold is idle (statement-hold.ts:
    * every held statement sent; not bounded, since every hold is bounded by the preimage timeout) and, in the outermost transaction, every call the callback
    * started and did not await has been sent: a call that takes no callback is waited for until it settles (at most DRAIN_MS). So a held statement reaches the
-   * connection before the transaction's COMMIT or ROLLBACK (or its savepoint's), as it would without the shadow, never after it. Without a sampler scope there
+   * connection before the transaction's COMMIT or ROLLBACK (or its savepoint's), as it would without the shadow, never after it. A followed write sends its statement
+   * in the same tick (follow.ts), so the follower never makes a call wait. Without a sampler scope there
    * is nothing to hold: the callback runs as it would without the shadow.
    */
   const drained = (callback: () => unknown, scope: TxScope | undefined, outermost: boolean): unknown => {
@@ -484,13 +485,18 @@ function buildProxy<E extends BrainEngine>(engine: E, sink: ShadowSink, opts: Sh
     return afterCommit(fn.apply(this, args), () => true);
   };
 
-  /** `withReservedConnection`: the callback's connection gets a raw-SQL wrapper whose writes publish when the callback ends. */
+  /**
+   * `withReservedConnection`: the callback's connection gets a raw-SQL wrapper whose writes publish when the callback ends, and its transactions are watched for
+   * renames (`followReservedTransaction`) so a page ref read beside one is not trusted.
+   */
   const wrapReserved = (fn: Function): Function => function shadowReserved(this: unknown, callback: unknown, ...rest: unknown[]) {
     if (typeof callback !== 'function') return fn.apply(self, [callback, ...rest]);
     return followScope(followCtx(self, frame, inTransaction), true, (scope) => fn.apply(self, [
       (conn: any) => (callback as (conn: unknown) => unknown)(
         scope && conn && typeof conn.executeRaw === 'function'
-          ? new Proxy(conn, { get: (target, prop) => (prop === 'executeRaw' ? followRaw(followCtx(target, scope, false), target.executeRaw) : Reflect.get(target, prop, target)) })
+          ? new Proxy(conn, { get: (target, prop) => (prop === 'executeRaw' ? followRaw(followCtx(target, scope, false), target.executeRaw)
+            : (prop === 'transaction' || prop === 'transactionDirect') && typeof target[prop] === 'function' ? followReservedTransaction(followCtx(target, scope, false), target[prop])
+              : Reflect.get(target, prop, target)) })
           : conn),
       ...rest,
     ]));

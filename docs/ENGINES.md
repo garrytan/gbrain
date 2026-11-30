@@ -2298,8 +2298,24 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
 - **Follow.** A seeded brain is followed while shadow mode is on. Each committed write through the wrapped engine is
   read back from the brain, in its own short read-only `REPEATABLE READ` transaction (on Postgres, a dedicated
   one-connection pool, so the serving pool is never used), and applied to the Rust store, so stored ids and fact
-  fingerprints stay identical. A rolled-back transaction changes nothing. Outside a transaction, the rows a write will delete or re-key, and the
-  page ids it names, are read first. Inside a transaction nothing is read first: such a write is described relation-level
+  fingerprints stay identical. A rolled-back transaction changes nothing. Shadow follow never delays a write: the write is sent in the
+  same tick as its call, so a later write can never reach the brain ahead of it. Outside a transaction, the page ids a write names are
+  read after it answers, and its caller has the result without waiting for that read. Such a write takes a seat in the follower when it
+  is sent: its batch number is taken then, and it counts once as a page or link write when the call commits (so a write comparison
+  running meanwhile sees it, and a sampled write moves the count by one, its own), the batch carries the time the call answered, and every batch published after it waits
+  behind the seat, so the store is never told of a later write first. While a seat is open the child's status counts it in
+  `queue_depth`, so the follower reads as behind. At most 1,024 batches wait behind open seats; one more is shed as `queue_overflow`.
+  A seat not filled within 60 seconds becomes an `invalid` batch (`pend_timeout`); a write that answers later still publishes, as a
+  new batch. After the follower closes, a write that commits is recorded as lost when its call commits, not after its page-id read. A write that can delete rows names its selector as a delete (`deletes`):
+  when the selector is the table's whole primary key (`unsetConfig`), the follower deletes that row from the store; otherwise its table
+  gets a table-level recheck, because naming the rows it removed would need a read before the write. If a rename ran beside the
+  write, that read could name a page that took the slug afterwards, so the target is relation-level (`page_renamed`) instead. A
+  reserved connection's transaction counts as a rename from its first call that may rename until it settles; a rename sent as SQL on a
+  reserved connection counts until the connection is released, because that SQL may have opened a transaction of its own (`BEGIN`).
+  The reserved transaction's handle keeps its members (the driver's `sql.unsafe`). So does a rename sent
+  on a transaction that already ended, until that call settles. Until such a write has published, the follower does not report itself
+  idle or settled, and a reconcile interval read while one waits counts none of its repairs as follower misses. A relation marked for
+  a recheck while a dirty pass is queued joins that pass. Inside a transaction nothing is read: such a write is described relation-level
   (`pre_read_busy`), so each table it writes gets a table-level recheck, and when any write of a transaction is
   described this way the whole transaction is published relation-level, so a row whose parent row sits in a table
   awaiting its recheck (a tag of a page the same transaction created) is not applied ahead of it. With write sampling off, no shadow read runs in
@@ -2317,7 +2333,8 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
   not wrapped), `savepoint`, `file` and `notify`, and PGLite `transaction` and `listen`. The coverage watermark says whether every
   committed write is in the store. It goes invalid on a shed, a gap in the write sequence, a failed read, a relation
   the follower cannot describe row by row (which then needs a pass for that relation), or rows the store had to
-  displace. **Every session that owns the store starts invalid**, even after a clean stop, and becomes valid again
+  displace (with every relation that points at the displaced row: its dependents, and copied rows the primary sets to NULL when it goes,
+  such as a page's `files`). **Every session that owns the store starts invalid**, even after a clean stop, and becomes valid again
   only when a full reconcile pass that started after the session start has proven the store, or when it carries on a
   seal. A serving process that closes with everything handed over and applied (`gbrain serve` included; a successful
   `engine shadow reconcile` too) has its child write a seal into `follower.json` (`src/shadow/seal.ts`). The next
@@ -2416,7 +2433,7 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
   A `facts` interval the pass repairs is fingerprint-checked before it is rewritten (the counts go
   into `fingerprints`); if that check fails, the pass reports `fact_fingerprint:<code>`, leaves the interval unrewritten
   for the next pass, and restores no coverage, and a dirty pass that failed this way runs again by itself after 2
-  seconds, then after a doubling delay of at most 15 minutes. A displaced page also marks `tags` dirty, because its tags go with it. An interval that already
+  seconds, then after a doubling delay of at most 15 minutes. A displaced row also marks dirty every relation that hangs off it (for a page: its tags, which go with it, and its chunks, links, timeline entries and the rest, which it keeps although the primary removed them unless the page was renamed), so a page deleted and recreated before its recheck leaves nothing of the old page behind once the dirty passes run. An interval that already
   matches is still rewritten, so its generation fence stops a follower read that began before the pass from
   overwriting what the pass verified; every full pass therefore rewrites rows that were already correct.
   **A seed written before follow existed has no digest entries**, so nothing is followed and `reconcile` refuses it:
