@@ -1112,9 +1112,13 @@ Invariants:
 
 - **Asset names are a contract.** The build matrix's `artifact:` names must
   equal what `expectedAssetName()` in `src/core/binary-self-update.ts`
-  returns (`gbrain-darwin-arm64`, `gbrain-linux-x64` today). Adding a
-  platform means updating BOTH plus the version job's completeness check;
-  `test/release-workflow.test.ts` pins all of it.
+  returns (`gbrain-darwin-arm64`, `gbrain-linux-x64` today). Each binary
+  also ships as `<name>.tar.xz` (one entry, `gbrain`, byte-identical to the
+  raw file) with its own build attestation; `scripts/install.sh` and binary
+  self-update download the archive first and fall back to the raw file.
+  Adding a platform means updating BOTH plus the version job's completeness
+  check (which lists the archives too); `test/release-workflow.test.ts` pins
+  all of it.
 - **Idempotent + self-repairing.** The version job skips when a release for
   `v<VERSION>` already exists with all expected assets (a subset check: an
   extra asset, such as `gbrain-eval-gates.pin.json`, which

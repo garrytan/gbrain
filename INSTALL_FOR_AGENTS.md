@@ -60,7 +60,17 @@ If you fetched this file by URL without cloning yet, the companion files live at
 
 > **On Codex or Claude Code?** After the install, the plugin wires MCP plus curated skills:
 > `codex plugin marketplace add garrytan/gbrain@codex-plugin` + `codex plugin add gbrain@gbrain`
-> (Claude Code: `/plugin marketplace add garrytan/gbrain` + `/plugin install gbrain@gbrain`).
+> (Claude Code: `/plugin marketplace add garrytan/gbrain@codex-plugin` + `/plugin install gbrain@gbrain`).
+
+<a id="one-line-install"></a>
+
+**No Bun needed: the one-line installer (macOS on Apple silicon, Linux x86-64 with glibc).** It downloads the stable release binary (a compressed archive when `tar` and `xz` are there, else the raw file), refuses to unpack or run it unless GitHub's build attestation names this repository's release workflow on master with that file's SHA-256, installs it at `~/.local/bin/gbrain` (`--prefix` to change), creates a keyless PGLite brain unless one exists, and with `--setup` runs `gbrain setup claude-code` or `gbrain setup codex` with that absolute path:
+
+```bash
+f="$(mktemp)" && curl -fsSL https://raw.githubusercontent.com/garrytan/gbrain/stable/scripts/install.sh -o "$f" && bash "$f" --unattended --json --setup claude-code
+```
+
+Download to a file first, as above: piped into `bash`, a failed download runs an empty script that exits 0. With `--json` it prints one JSON document on stdout: `ok`, `version`, `path`, `via` (`archive`, `raw` or `existing`), `brain` (`created`, `kept`, `setup` when setup made or kept it, or `skipped`, which with `--setup` means a database URL in the shell kept it from creating a brain or connecting the agent, and it prints the commands to run), init's own JSON as `init_result` (relay its `notices`: `harness_wiring`, and `first_run_decisions` with the telemetry question and search-mode matrix) and setup's own JSON as `setup_result`. `--unattended` never reads the terminal and passes `--history none` to setup (`--import-history` passes `--history latest`). It never answers the telemetry question: relay the one init prints. Its own failures exit 20 to 26 (20 unsupported platform: use the Bun path below; 22 attestation unavailable: set `GH_TOKEN` or retry in an hour; 23 attestation or version mismatch: do not retry, report it; the rest in [exit codes](docs/guides/exit-codes.md#the-one-line-installer)), and a gbrain child's own code (3 needs the user, 10 accepted and pending, 13 verify pending) passes through with the child's JSON as `child`. Use the absolute path it prints in every command and MCP registration until `~/.local/bin` is on PATH.
 
 Default path (Bun 1.4.4 or newer is required — gbrain is a Bun + TypeScript runtime; on an older Bun, run `bun upgrade` first):
 

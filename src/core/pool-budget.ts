@@ -2,6 +2,12 @@
 export interface BudgetPool { options?: { max?: number } }
 interface Budget { held: number }
 const budgets = new WeakMap<object, Budget>();
+/**
+ * A view of a pool that is not the pool itself (the shadow's held driver view, src/shadow/statement-hold.ts) names the pool it sends to under this key, so
+ * every view of one physical pool shares that pool's budget.
+ */
+export const PHYSICAL_POOL: unique symbol = Symbol.for('gbrain.physicalPool');
+export const physicalPool = (pool: BudgetPool): object => ((pool as { [PHYSICAL_POOL]?: object })[PHYSICAL_POOL] ?? pool);
 export class PoolCapacityError extends Error {
   readonly code = 'writer_pool_capacity';
   constructor() { super('No pool capacity is available for long-running writes. Configure at least two ordinary connections; one connection is reserved for reads and control work.'); }
@@ -18,8 +24,9 @@ export function poolLongHoldCapacity(pool: BudgetPool, fallback?: number, opts?:
   return max > 1 ? max - 1 : opts?.selfContained ? 1 : 0;
 }
 export function tryAcquirePoolLongHold(pool: BudgetPool, fallback?: number, opts?: LongHoldOptions): (() => void) | null {
-  let budget = budgets.get(pool);
-  if (!budget) { budget = { held: 0 }; budgets.set(pool, budget); }
+  const key = physicalPool(pool);
+  let budget = budgets.get(key);
+  if (!budget) { budget = { held: 0 }; budgets.set(key, budget); }
   if (budget.held >= poolLongHoldCapacity(pool, fallback, opts)) return null;
   budget.held++;
   let released = false;

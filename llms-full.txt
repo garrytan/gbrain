@@ -995,7 +995,17 @@ If you fetched this file by URL without cloning yet, the companion files live at
 
 > **On Codex or Claude Code?** After the install, the plugin wires MCP plus curated skills:
 > `codex plugin marketplace add garrytan/gbrain@codex-plugin` + `codex plugin add gbrain@gbrain`
-> (Claude Code: `/plugin marketplace add garrytan/gbrain` + `/plugin install gbrain@gbrain`).
+> (Claude Code: `/plugin marketplace add garrytan/gbrain@codex-plugin` + `/plugin install gbrain@gbrain`).
+
+<a id="one-line-install"></a>
+
+**No Bun needed: the one-line installer (macOS on Apple silicon, Linux x86-64 with glibc).** It downloads the stable release binary (a compressed archive when `tar` and `xz` are there, else the raw file), refuses to unpack or run it unless GitHub's build attestation names this repository's release workflow on master with that file's SHA-256, installs it at `~/.local/bin/gbrain` (`--prefix` to change), creates a keyless PGLite brain unless one exists, and with `--setup` runs `gbrain setup claude-code` or `gbrain setup codex` with that absolute path:
+
+```bash
+f="$(mktemp)" && curl -fsSL https://raw.githubusercontent.com/garrytan/gbrain/stable/scripts/install.sh -o "$f" && bash "$f" --unattended --json --setup claude-code
+```
+
+Download to a file first, as above: piped into `bash`, a failed download runs an empty script that exits 0. With `--json` it prints one JSON document on stdout: `ok`, `version`, `path`, `via` (`archive`, `raw` or `existing`), `brain` (`created`, `kept`, `setup` when setup made or kept it, or `skipped`, which with `--setup` means a database URL in the shell kept it from creating a brain or connecting the agent, and it prints the commands to run), init's own JSON as `init_result` (relay its `notices`: `harness_wiring`, and `first_run_decisions` with the telemetry question and search-mode matrix) and setup's own JSON as `setup_result`. `--unattended` never reads the terminal and passes `--history none` to setup (`--import-history` passes `--history latest`). It never answers the telemetry question: relay the one init prints. Its own failures exit 20 to 26 (20 unsupported platform: use the Bun path below; 22 attestation unavailable: set `GH_TOKEN` or retry in an hour; 23 attestation or version mismatch: do not retry, report it; the rest in [exit codes](docs/guides/exit-codes.md#the-one-line-installer)), and a gbrain child's own code (3 needs the user, 10 accepted and pending, 13 verify pending) passes through with the child's JSON as `child`. Use the absolute path it prints in every command and MCP registration until `~/.local/bin` is on PATH.
 
 Default path (Bun 1.4.4 or newer is required — gbrain is a Bun + TypeScript runtime; on an older Bun, run `bun upgrade` first):
 
@@ -3758,6 +3768,12 @@ gbrain setup claude-code              # or: gbrain setup codex
 gbrain init --pglite --no-embedding   # any other harness, or no agent
 ```
 
+**No Bun? One line instead.** On macOS (Apple silicon) or Linux (x86-64, glibc), this installs the release binary into `~/.local/bin`, checks before running anything that GitHub's build attestation says it came from this repository's release workflow, creates a keyless brain and connects Claude Code. Swap `claude-code` for `codex`, or drop `--setup …` for the brain alone. It needs no Bun, git or API key; read [scripts/install.sh](scripts/install.sh) before you run it.
+
+```bash
+f="$(mktemp)" && curl -fsSL https://raw.githubusercontent.com/garrytan/gbrain/stable/scripts/install.sh -o "$f" && bash "$f" --setup claude-code
+```
+
 `gbrain setup` shows what it will write first (`--dry-run` previews, `--remove` undoes), creates a keyless brain only if none exists, wires MCP, hooks and a brain-first block in the agent's instruction file (`--no-instructions` skips it), and smoke-tests them ([setup guide](docs/guides/setup.md)). For any other coding agent, paste:
 
 ```text
@@ -3823,7 +3839,7 @@ The repo is not a complete backup; see the [bootstrap guide](docs/guides/bootstr
 ### Connect GBrain to your AI client (MCP)
 
 - **Local stdio client:** `gbrain setup claude-code` or `gbrain setup codex` registers `gbrain serve` (Claude Code lists the memory verbs, Codex every tool) behind gbrain's launcher, so a session opened in a cloned repository never loads that repository's `bunfig.toml` or `.env`, and adds the brain-first instructions: agents seldom call a brain nobody told them about. Cursor, Windsurf and other stdio clients take `"$(command -v gbrain)" serve --surface starter --advertise verbs`.
-- **Plugins with curated skills:** Codex `codex plugin marketplace add garrytan/gbrain@codex-plugin` + `codex plugin add gbrain@gbrain`; Claude Code `/plugin marketplace add garrytan/gbrain` + `/plugin install gbrain@gbrain`.
+- **Plugins with curated skills:** Codex `codex plugin marketplace add garrytan/gbrain@codex-plugin` + `codex plugin add gbrain@gbrain`; Claude Code `/plugin marketplace add garrytan/gbrain@codex-plugin` + `/plugin install gbrain@gbrain`.
 - **This brain from anywhere:** `gbrain mcp expose` publishes it on your Tailscale tailnet as a user service (`--funnel` for cloud agents such as Grok Bot, Muse and ChatGPT). [Guide](docs/guides/remote-mcp.md).
 - **A brain on another host:** `gbrain connect https://your-host/mcp --token gbrain_xxx --install` (add `--agent codex` for Codex). Hosted brains use [native OAuth or a private handoff](docs/guides/hosted-harness-access.md); dashboard, clients and permissions live in [MCP administration](docs/mcp/ADMIN.md).
 
@@ -5806,6 +5822,15 @@ that reserved connection, the statement settles client-side, and the next tick
 runs. The connection end is not reported as `storage_error`; doctor's
 `persistence_session_timeouts` names a transaction-mode URL, and the
 session-mode URL of the same pooler (Supabase: port 5432) avoids the class.
+`reason=schema_migration` means a tick statement waited on another gbrain
+process that holds the schema migration lock, usually the first process of a new
+version replaying the schema after an upgrade. Its table locks can make a tick
+statement miss its deadline or lose a Postgres deadlock (`40P01`). That is no
+consumer error: nothing is recorded, the line prints at most once a minute, and
+the consumer backs off (doubling up to its idle delay) until the migration
+commits. A deadlock counts only when Postgres names a session holding DDL locks
+in it, so a deadlock with an ordinary session during a migration is still
+reported under its SQLSTATE.
 `phase=preparation` lines name a write whose preparation ran past its budget:
 `reason=deadline_exceeded` (the claim is released with `blocked_reason`
 `preparation_deadline` and one attempt is counted; the budget is
@@ -6318,10 +6343,11 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
   described this way the whole transaction is published relation-level, so a row whose parent row sits in a table
   awaiting its recheck (a tag of a page the same transaction created) is not applied ahead of it. With write sampling off, no shadow read runs in
   a savepoint beside the transaction's statements, so none can undo one of them or hold a call while its caller changes
-  the values; with write sampling on, the sampler's own savepoint read can still hold a call. The
-  transaction's end waits at most 2 seconds for calls it started and did not await. A statement sent
+  the values. With write sampling on, a sampled write inside a transaction is counted `uncomparable` (`in_transaction`)
+  at its call and is not compared: the sampler reads nothing in the transaction, holds no statement and waits for
+  nothing at its end, so the transaction runs and ends as it would without the shadow. A statement sent
   on the transaction's driver handle (`tx.sql` as a tagged template or `unsafe`, `tx.db.query`, `tx.db.exec`, or on
-  PGLite the `tx.db.sql` template) goes through the lane and the follower as `executeRaw` does, however it is started
+  PGLite the `tx.db.sql` template) goes through the sampler and the follower as `executeRaw` does, however it is started
   (awaited, `execute()`, `forEach()` or a cursor), as the text the driver sends. A structural value the shadow cannot
   render makes that write an invalidation, and `describe()` counts as a read. Such a write is followed; when it is
   sampled it counts as `capability_missing` under the first table it writes (the `raw_sql` family only when its text cannot be read) and is not compared. The handle's other members

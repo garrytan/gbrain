@@ -15,7 +15,7 @@ import { hasFingerprintFunctions, type FingerprintPair } from './fingerprints.ts
 import { rowDigest, sortKey, sortKeyUnsupported } from './follow-digest.ts';
 import { mergeItems, nextSeq, type Invalidation, type InvalidationBatch, type InvalidationSink, type SeatFill } from './invalidations.ts';
 import type { ReadSource } from './read-pool.ts';
-import { relationRead } from './seed.ts';
+import { primaryOwnerOnlyHeld, relationRead } from './seed.ts';
 import { bookkeepingMember } from './write-capture.ts';
 
 export const FOLLOW_QUEUE_BOUND = 1024;
@@ -101,6 +101,8 @@ export class ShadowFollower implements InvalidationSink {
   private planNow: Map<string, SeedRelationPlan> | null = null;
   /** Batches of writes already recorded as lost when their call committed after `close()` (`pend`): not recorded again. */
   private readonly notedLost = new WeakSet<InvalidationBatch>();
+  /** The batch `drain` is reading and sending now (out of `queue`). */
+  private current: InvalidationBatch | null = null;
 
   constructor(private readonly o: FollowerOptions) {}
 
@@ -132,6 +134,23 @@ export class ShadowFollower implements InvalidationSink {
   private lostAfterClose(items: readonly Invalidation[]): void {
     if (!this.planNow || items.some((item) => item.kind === 'invalid' || this.planNow!.has(item.relation))) { this.lastInvalidatedAt = Date.now(); this.lost('published_after_close'); }
   }
+
+  /**
+   * A batch that can change what the child holds is still queued or being read and sent: the child may not have it yet (a read sampled now is marked `behind`,
+   * mirror.ts). A batch naming only relations outside the seed plan (a lock, a lease, a queue) never reaches the child, so it marks nothing behind; a real
+   * mismatch read across it stays unexplained. Before the plan is read, every batch counts. An open seat (`pend`) counts until its batch is known: its write
+   * may have committed and its rows are read only after the call, so the child may not have it yet.
+   */
+  inFlight(): boolean {
+    return this.queue.some((b) => this.followed(b)) || (this.current !== null && this.followed(this.current)) || this.waiting.some((w) => !w.batch || this.followed(w.batch));
+  }
+
+  /** The batch can change a row the child follows: an `invalid` item, or a relation in the seed plan (any relation while the plan is unknown). */
+  private followed(batch: InvalidationBatch): boolean {
+    const plan = this.planNow;
+    return !plan || batch.items.some((item) => item.kind === 'invalid' || plan.has(item.relation));
+  }
+
 
   /**
    * A write whose items are published after a read (follow.ts) takes a seat as it is sent: its batch number is taken now. It counts once as a write that may move a
@@ -263,7 +282,8 @@ export class ShadowFollower implements InvalidationSink {
     try {
       while (this.queue.length) {
         const batch = this.queue.shift()!;
-        try { await this.process(batch); } catch (error) { this.invalidate(`read_failed:${error instanceof Error ? error.name : 'unknown'}`); }
+        this.current = batch;
+        try { await this.process(batch); } catch (error) { this.invalidate(`read_failed:${error instanceof Error ? error.name : 'unknown'}`); } finally { this.current = null; }
       }
       this.sendDepth();
     } finally { this.draining = null; }
@@ -318,9 +338,14 @@ export class ShadowFollower implements InvalidationSink {
     const found = new Map<string, ReadRow>();
     const wanted = new Map<string, string[]>();
     let read!: DigestPlan;
+    // The held flag is a catalog comment no row shows, and a source row cannot say whether the primary's sources trigger
+    // ran (a sync timestamp leaves it alone): a batch of sources or marks carries the primary's own flag, read in the same
+    // snapshot as its rows, and the child holds before it stores them.
+    let held = false;
     // Outside the snapshot: a single-connection engine cannot run a second query while its transaction is open.
     if (rp.relation === 'facts') this.hasFingerprints ??= await this.o.reads.read((tx) => hasFingerprintFunctions(tx));
-    await this.o.reads.read(async (tx) => {
+    await this.o.reads.read(async (tx, query) => {
+      if (rp.relation === 'sources' || rp.relation === 'owner_only_marks') held = await primaryOwnerOnlyHeld(query);
       read = await this.readPlan(rp, tx);
       if (sortKeyUnsupported(read.key)) return;
       const groups = new Map<string, { columns: string[]; tuples: string[][] }>();
@@ -353,6 +378,7 @@ export class ShadowFollower implements InvalidationSink {
         rows: withRows.map((e) => e.row!.values),
         digests: withRows.map((e) => ({ sort: e.sort, digest: rowDigest(e.row!.values).toString('hex') })),
         ...(withRows.some((e) => e.row!.fp) ? { fp: withRows.map((e) => e.row!.fp ?? null) } : {}),
+        ...(held ? { held: true } : {}),
         queued: this.backlog(),
       };
       chunk = []; bytes = 0;

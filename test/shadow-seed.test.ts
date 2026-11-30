@@ -17,6 +17,7 @@ import { existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:f
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import type { BrainEngine } from '../src/core/engine.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
 import { loadRustAddon, type RustAddon } from '../src/core/rust-engine/addon-loader.ts';
 import { detectAddonTarget } from '../src/core/rust-engine/addon-target.ts';
@@ -113,12 +114,105 @@ describe('shadow seed from PGLite', () => {
   });
 });
 
+describe('shadow seed owner-only held flag', () => {
+  /** What the primary's catalog flag says, and what the Rust store reports after the seed. */
+  async function seededMarkState(dir: string): Promise<{ held: boolean; closed: boolean; rowSecurity: boolean }> {
+    addon ??= await loadRustAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: BUILT } });
+    const store = await openRustStore(addon, join(dir, 'store'));
+    try {
+      await runSeed(primary, store, { primaryEngine: 'pglite', batchRows: 2 });
+      return await store.brain.ownerOnlyMarkState();
+    } finally {
+      await store.close();
+    }
+  }
+
+  withAddon('a primary held by the catalog flag alone seeds a store that reports held', async () => {
+    await fill();
+    // History no row shows: the flag is set, and no mark or owner-only source remains.
+    await primary.executeRaw('SELECT gbrain_owner_only_hold()');
+    expect(await seededMarkState(tempDir())).toMatchObject({ held: true, closed: false, rowSecurity: false });
+  });
+
+  withAddon('a primary that never held owner-only data seeds an open store', async () => {
+    await fill();
+    expect(await seededMarkState(tempDir())).toMatchObject({ held: false, closed: false, rowSecurity: false });
+  });
+
+  test('the seed asks the target to hold only when the catalog flag is set', async () => {
+    await fill();
+    const held: string[] = [];
+    const target = { ...fakeTarget(PAGES_ONLY), async holdOwnerOnly(seedId: string) { held.push(seedId); return true; } };
+    await runSeed(primary, target as never, { primaryEngine: 'pglite', seedId: 'seed-a' });
+    expect(held).toEqual([]);
+    await primary.executeRaw('SELECT gbrain_owner_only_hold()');
+    await runSeed(primary, target as never, { primaryEngine: 'pglite', seedId: 'seed-b' });
+    expect(held).toEqual(['seed-b']);
+  });
+
+  test('an addon built before the held record refuses to seed even a primary that never held', async () => {
+    const calls: string[] = [];
+    const addon = {
+      Pool: class { async shutdown() {} },
+      Brain: class {
+        async open() {}
+        async importRelation() { calls.push('importRelation'); return { imported: 0, skipped: 0, dropped: 0, unmapped_columns: [], losses: {} }; }
+      },
+    };
+    const store = await openRustStore(addon, tempDir());
+    await expect(store.importRelation('seed-old', 'pages', [])).rejects.toThrow('seedOwnerOnlyHeld');
+    expect(calls).toEqual([]);
+  });
+
+  test('a target that cannot hold refuses before any row is copied', async () => {
+    await fill();
+    await primary.executeRaw('SELECT gbrain_owner_only_hold()');
+    const base = fakeTarget(PAGES_ONLY);
+    const target = { ...base, async holdOwnerOnly(): Promise<boolean> { throw new Error('this addon has no seedOwnerOnlyHeld'); } };
+    await expect(runSeed(primary, target as never, { primaryEngine: 'pglite', seedId: 'seed-c' })).rejects.toThrow('seedOwnerOnlyHeld');
+    expect(base.sent).toEqual({});
+  });
+});
+
+describe('shadow seed under limited reads of the marks', () => {
+  /** The primary as a login whose reads of `owner_only_marks` row-level security limits: `denied(n)` answers the n-th check. */
+  const limited = (denied: (n: number) => boolean): BrainEngine => {
+    let n = 0;
+    const wrap = (tx: BrainEngine): BrainEngine => new Proxy(tx, {
+      get(target, prop, receiver) {
+        if (prop !== 'executeRaw') { const v = Reflect.get(target, prop, receiver); return typeof v === 'function' ? v.bind(target) : v; }
+        return (sql: string, params?: unknown[]) => /gbrain_owner_only_marks_denied\('r'\)/.test(sql)
+          ? Promise.resolve([{ denied: String(denied(++n)) }]) : target.executeRaw(sql, params ?? []);
+      },
+    });
+    return new Proxy(primary as unknown as BrainEngine, {
+      get(target, prop, receiver) {
+        if (prop === 'transaction') return <T>(fn: (tx: BrainEngine) => Promise<T>) => target.transaction((tx) => fn(wrap(tx)));
+        const v = Reflect.get(target, prop, receiver); return typeof v === 'function' ? v.bind(target) : v;
+      },
+    });
+  };
+
+  test('a login that cannot read every mark seeds nothing', async () => {
+    await fill();
+    const target = fakeTarget(PAGES_ONLY);
+    await expect(runSeed(limited(() => true), target, { primaryEngine: 'pglite' })).rejects.toMatchObject({ code: 'owner_only_marks_unreadable' });
+    expect(target.sent).toEqual({});
+  });
+
+  test('marks that turn unreadable while the seed copies leave no finished seed', async () => {
+    await fill();
+    await expect(runSeed(limited((n) => n > 1), fakeTarget(PAGES_ONLY), { primaryEngine: 'pglite' })).rejects.toMatchObject({ code: 'owner_only_marks_unreadable' });
+  });
+});
+
 /** A store that records what it was sent, for tests that need no addon. */
 function fakeTarget(plan: SeedPlan): SeedTarget & { sent: Record<string, SeedRow[]>; close(): Promise<void> } {
   const sent: Record<string, SeedRow[]> = {};
   return {
     sent,
     async seedPlan() { return plan; },
+    async holdOwnerOnly() { return true; },
     async importRelation(_seedId, relation, rows) {
       (sent[relation] ??= []).push(...rows);
       return { imported: rows.length, skipped: 0, dropped: 0, unmapped_columns: [], losses: {} };
