@@ -182,10 +182,7 @@ export async function runSkillsLoop(args: string[]): Promise<void> {
       const expectLiveFor = (name: string) => {
         const dest = join(sd.dir, name);
         if (!existsSync(dest) || !base || !ownDraft(name)) return null;
-        const kept = versionsAt(name, dest).filter(e => e.event === 'evolve-base' || e.event === 'activated');
-        if (kept.some(e => e.inventory_sha256 === base)) return base;
-        const legacy = new Set(kept.filter(e => inventoryHash(e.files) === base).map(e => e.inventory_sha256));
-        return legacy.size === 1 ? [...legacy][0]! : null;
+        return versionsAt(name, dest).some(e => (e.event === 'evolve-base' || e.event === 'activated') && e.inventory_sha256 === base) ? base : null;
       };
       let w: ReturnType<typeof afterWrite> = { recorded: false, cursor: null, notes: [] };
       const r = await activateDraft(arg, { skillsDir: sd.dir, harness, env: process.env, expectLiveFor, lock: name => lockSkill(name, process.env), onPlaced: p => {
@@ -209,7 +206,6 @@ export async function runSkillsLoop(args: string[]): Promise<void> {
       const paths = [...new Set([...before.keys(), ...after.keys()])].filter(p => !isOptimizerPath(p)).sort();
       const echoValues: EchoDictionary = new Map();
       const plans = paths.map(p => [before, after].map(m => m.has(p) ? planRedaction(m.get(p)!.toString('utf8'), { echoValues }) : null));
-      const pathPlans = paths.map(p => planRedaction(p, { echoValues }));
       const execBits = (dir: string | null, m: Map<string, Buffer>, p: string) => dir && m.has(p) ? statSync(join(dir, p)).mode & 0o111 : 0;
       const lines = (s: string) => s.split('\n').length;
       const files = paths.flatMap((p, i) => {
@@ -218,13 +214,13 @@ export async function runSkillsLoop(args: string[]): Promise<void> {
         const [liveBits, draftBits] = [execBits(liveDir, before, p), execBits(draft, after, p)];
         const modeChange = both && liveBits !== draftBits;
         if (same && !modeChange) return [];
-        const shown = applyRedaction(pathPlans[i]!);
         const [a, b] = plans[i]!.map(r => r ? applyRedaction(r) : '') as [string, string];
         const status = !before.has(p) ? 'added' : !after.has(p) ? 'removed' : same ? 'mode' : 'changed';
-        const text = same ? '' : lines(a) * lines(b) > DIFF_MAX_CELLS ? status + ' ' + shown + ' (' + lines(a) + ' to ' + lines(b) + ' lines, too many to compare line by line)\n' : unifiedDiff(a, b, { oldPath: 'live/' + shown, newPath: 'draft/' + shown });
-        return [{ path: shown, status, diff: text + (modeChange ? 'mode ' + shown + ': execute bits ' + liveBits.toString(8) + ' -> ' + draftBits.toString(8) + '\n' : ''), ...(modeChange ? { executable: draftBits !== 0 } : {}) }];
+        const text = same ? '' : lines(a) * lines(b) > DIFF_MAX_CELLS ? status + ' ' + p + ' (' + lines(a) + ' to ' + lines(b) + ' lines, too many to compare line by line)\n' : unifiedDiff(a, b, { oldPath: 'live/' + p, newPath: 'draft/' + p });
+        return [{ path: p, status, diff: text + (modeChange ? 'mode ' + p + ': execute bits ' + liveBits.toString(8) + ' -> ' + draftBits.toString(8) + '\n' : ''), ...(modeChange ? { executable: draftBits !== 0 } : {}) }];
       });
-      out({ schema_version: 1, name, draft, live_dir: dest, live: existsSync(dest), files }, json, files.length ? files.map(f => f.diff || f.status + ' ' + f.path + '\n').join('') : 'No changes between the draft and the live ' + name + '.');
+      const scrub = (s: string) => applyRedaction(planRedaction(s, { echoValues }));
+      out(JSON.parse(scrub(JSON.stringify({ schema_version: 1, name, draft, live_dir: dest, live: existsSync(dest), files }))), json, scrub(files.length ? files.map(f => f.diff || f.status + ' ' + f.path + '\n').join('') : 'No changes between the draft and the live ' + name + '.'));
       return;
     }
     const name = arg;

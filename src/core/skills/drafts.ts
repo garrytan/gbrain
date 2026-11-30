@@ -92,9 +92,11 @@ export function placeNewSkillFolder(staging: string, target: string): void {
  * Write the staged files over the live folder one file at a time. The swap
  * owns the live inventory the caller pinned by hash, except skillopt/ (its
  * version history lives in the folder); dot files sit outside the inventory.
- * Files the new version drops go first, with the folders they leave empty, so
- * a file can take the place of a folder and a folder the place of a file; an
- * empty folder where a file goes is removed, one still holding files refuses.
+ * Files the new version drops go first, so a file can take the place of a
+ * folder and a folder the place of a file: an empty folder where a file goes is
+ * removed (and put back with its mode on failure), one still holding files
+ * refuses. Folders the drops leave empty go only after every write succeeded,
+ * so a folder the new version still uses keeps its mode.
  */
 function replaceInPlace(staging: string, target: string, files: string[], rnd: string): void {
   files = files.filter(p => !isOptimizerPath(p));
@@ -105,17 +107,12 @@ function replaceInPlace(staging: string, target: string, files: string[], rnd: s
     const st = lst(join(target, p));
     if (st?.isFile() && st.nlink > 1) throw new SkillCheckError('skill_activate_conflict', join(target, p) + ' has another hard link, so replacing it would leave the other copy behind.', 'Replace the hard link with a plain copy of the file, then activate again.');
   }
-  const pruned: { path: string; mode: number }[] = [];
-  const pruneEmpty = (full: string, record: boolean) => {
-    for (let d = dirname(full); d.startsWith(target + sep); d = dirname(d)) {
-      const mode = lst(d)?.mode ?? 0;
-      try { rmdirSync(d); } catch { return; }
-      if (record) pruned.push({ path: d, mode: mode & 0o777 });
-    }
-  };
-  const clearEmptyFolder = (full: string) => {
-    if (!lst(full)?.isDirectory()) return;
-    try { rmdirSync(full); } catch { throw new SkillCheckError('skill_activate_conflict', full + ' is a folder that still holds files, so the version\'s file of that name cannot go there.', 'Move what is in ' + full + ' aside, then run the command again.'); }
+  const pruneEmpty = (full: string) => { for (let d = dirname(full); d.startsWith(target + sep); d = dirname(d)) try { rmdirSync(d); } catch { return; } };
+  const cleared: { path: string; mode: number }[] = [];
+  const clearEmptyFolder = (full: string, record = false) => {
+    const st = lst(full);
+    if (!st?.isDirectory()) return;
+    try { rmdirSync(full); if (record) cleared.push({ path: full, mode: st.mode & 0o777 }); } catch { throw new SkillCheckError('skill_activate_conflict', full + ' is a folder that still holds files, so the version\'s file of that name cannot go there.', 'Move what is in ' + full + ' aside, then run the command again.'); }
   };
   const dropped: { path: string; data: Buffer; mode: number }[] = [];
   const written: { path: string; data: Buffer | null; mode: number }[] = [];
@@ -124,11 +121,10 @@ function replaceInPlace(staging: string, target: string, files: string[], rnd: s
       const full = join(target, p);
       dropped.push({ path: full, data: readFileSync(full), mode: statSync(full).mode & 0o777 });
       rmSync(full);
-      pruneEmpty(full, true);
     }
     for (const p of files) {
       const full = join(target, p);
-      clearEmptyFolder(full);
+      clearEmptyFolder(full, true);
       const st = lst(full)?.isFile() ? statSync(full) : null;
       written.push({ path: full, data: st ? readFileSync(full) : null, mode: st ? st.mode & 0o777 : 0 });
       mkdirSync(dirname(full), { recursive: true });
@@ -142,11 +138,11 @@ function replaceInPlace(staging: string, target: string, files: string[], rnd: s
   } catch (e) {
     const step = (f: () => void) => { try { f(); } catch { /* keep restoring; the first error is the one reported */ } };
     for (const b of written.reverse()) step(() => {
-      if (b.data === null) { rmSync(b.path, { force: true }); pruneEmpty(b.path, false); return; }
+      if (b.data === null) { rmSync(b.path, { force: true }); return; }
       writeFileSync(b.path, b.data, { mode: b.mode });
       chmodSync(b.path, b.mode);
     });
-    for (const d of pruned.reverse()) step(() => { mkdirSync(d.path, { mode: d.mode }); chmodSync(d.path, d.mode); });
+    for (const d of cleared.reverse()) step(() => { mkdirSync(d.path, { mode: d.mode }); chmodSync(d.path, d.mode); });
     for (const b of dropped.reverse()) step(() => {
       mkdirSync(dirname(b.path), { recursive: true });
       clearEmptyFolder(b.path);
@@ -155,6 +151,7 @@ function replaceInPlace(staging: string, target: string, files: string[], rnd: s
     });
     throw e;
   }
+  for (const b of dropped) pruneEmpty(b.path);
 }
 
 /**

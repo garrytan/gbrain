@@ -912,7 +912,7 @@ describe('skill loop review notes: per-folder history, diff, modes, the lock, fi
     expect(readFileSync(join(userSkills, 'pack-list', 'SKILL.md'), 'utf8')).toContain('One.');
   });
 
-  test('an evolve draft whose base record predates the executable bit in a version\'s identity still activates', () => {
+  test('an evolve draft whose base record holds only a content hash refuses for a skill with a script, and changes nothing', () => {
     const { root, env, userSkills } = sandbox();
     const dir = ['--skills-dir', userSkills, '--json'];
     const draft = skill(join(root, 'drafts'), 'pack-list', 'Make a packing list for a trip', ['packing list'], 'Run scripts/list.sh.', ex);
@@ -923,8 +923,8 @@ describe('skill loop review notes: per-folder history, diff, modes, the lock, fi
     const ev = j(cli(env, ['skills', 'evolve', 'pack-list', ...dir], root));
     writeFileSync(join(ev.draft, '.gbrain-evolve-base'), inventoryHash(skillInventory(join(userSkills, 'pack-list'), { live: true }).files) + '\n');
     writeFileSync(join(ev.draft, 'SKILL.md'), readFileSync(join(ev.draft, 'SKILL.md'), 'utf8').replace('Run scripts/list.sh.', 'Run scripts/list.sh first.'));
-    expect(cli(env, ['skills', 'activate', 'pack-list', ...dir], root).code).toBe(0);
-    expect(readFileSync(join(userSkills, 'pack-list', 'SKILL.md'), 'utf8')).toContain('first.');
+    expect(j(cli(env, ['skills', 'activate', 'pack-list', ...dir], root)).code).toBe('skill_activate_conflict');
+    expect(readFileSync(join(userSkills, 'pack-list', 'SKILL.md'), 'utf8')).not.toContain('first.');
   });
 
   test('a stale base record never matches a newer version that only changed a file\'s executable bit', () => {
@@ -1034,6 +1034,52 @@ describe('skill loop review notes: per-folder history, diff, modes, the lock, fi
     expect(cli(env, ['skills', 'activate', 'pack-list', ...dir], root).code).toBe(0);
     expect(cli(env, ['skills', 'undo', 'pack-list', '--to', old.slice(0, 12), ...dir], root).code).toBe(0);
     expect(readFileSync(join(userSkills, 'pack-list', 'SKILL.md'), 'utf8')).toContain('One.');
+  });
+
+  test('swapping the only file in an owner-only folder keeps the folder owner-only', () => {
+    const { root, env, userSkills } = sandbox();
+    const dir = ['--skills-dir', userSkills, '--json'];
+    const draft = skill(join(root, 'drafts'), 'pack-list', 'Make a packing list for a trip', ['packing list'], 'One.', ex);
+    mkdirSync(join(draft, 'private'));
+    writeFileSync(join(draft, 'private', 'old.md'), 'Old cards.\n');
+    expect(cli(env, ['skills', 'activate', draft, ...dir], root).code).toBe(0);
+    const live = join(userSkills, 'pack-list');
+    chmodSync(join(live, 'private'), 0o700);
+    const ev = j(cli(env, ['skills', 'evolve', 'pack-list', ...dir], root));
+    rmSync(join(ev.draft, 'private', 'old.md'));
+    writeFileSync(join(ev.draft, 'private', 'new.md'), 'New cards.\n');
+    expect(cli(env, ['skills', 'activate', 'pack-list', ...dir], root).code).toBe(0);
+    expect(readFileSync(join(live, 'private', 'new.md'), 'utf8')).toBe('New cards.\n');
+    expect(statSync(join(live, 'private')).mode & 0o777).toBe(0o700);
+  });
+
+  test('a refused swap puts back an empty folder it removed for a file, with its mode', () => {
+    const { root, env, userSkills } = sandbox();
+    const dir = ['--skills-dir', userSkills, '--json'];
+    cli(env, ['skills', 'activate', skill(join(root, 'drafts'), 'pack-list', 'Make a packing list for a trip', ['packing list'], 'One.', ex), ...dir], root);
+    const live = join(userSkills, 'pack-list');
+    mkdirSync(join(live, 'notes'), { mode: 0o700 });
+    chmodSync(join(live, 'notes'), 0o700);
+    mkdirSync(join(live, 'zz'));
+    writeFileSync(join(live, 'zz', '.keep'), '');
+    const ev = j(cli(env, ['skills', 'evolve', 'pack-list', ...dir], root));
+    writeFileSync(join(ev.draft, 'notes'), 'Notes file.\n');
+    writeFileSync(join(ev.draft, 'zz'), 'A file where a folder is.\n');
+    expect(cli(env, ['skills', 'activate', 'pack-list', ...dir], root).code).not.toBe(0);
+    expect(lstatSync(join(live, 'notes')).isDirectory()).toBe(true);
+    expect(statSync(join(live, 'notes')).mode & 0o777).toBe(0o700);
+  });
+
+  test('diff never prints a secret in the draft folder\'s own path', () => {
+    const { root, env, userSkills } = sandbox();
+    const dir = ['--skills-dir', userSkills, '--json'];
+    const planted = ['sk', 'proj', 'A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8S9t0U1v2W3x4'].join('-');
+    const draft = skill(join(root, 'drafts-' + planted), 'pack-list', 'Make a packing list for a trip', ['packing list'], 'One.', ex);
+    for (const args of [[...dir], ['--skills-dir', userSkills]]) {
+      const r = cli(env, ['skills', 'diff', draft, ...args], root);
+      expect(r.code).toBe(0);
+      expect(r.out + r.err).not.toContain(planted);
+    }
   });
 
   test('the draft\'s base record is read only from a small regular file, and written by replacing it, never through a link', () => {
