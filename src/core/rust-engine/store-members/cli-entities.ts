@@ -101,9 +101,11 @@ export const readNamedEntitySlugs: StoreMember<[sourceId: string, slugs: readonl
     return storeCall({ member: 'readNamedEntitySlugs', sourceId }, () => brain.readNamedEntitySlugs(sourceId, [...slugs], policy ?? null)) as Promise<string[]>;
   };
 
-/** entities/resolve.ts: the distinct entity directories of the prefix pages, at most two. */
-export const readPrefixDirs: StoreMember<[sourceId: string, patterns: readonly string[]], string[]> = (brain, sourceId, patterns) =>
-  storeCall({ member: 'readPrefixDirs', sourceId }, () => brain.readPrefixDirs(sourceId, [...patterns])) as Promise<string[]>;
+/** entities/resolve.ts: the distinct entity directories of the prefix pages the resolver privacy admits, at most two. */
+export const readPrefixDirs: StoreMember<[sourceId: string, patterns: readonly string[], privacy?: ResolverPrivacy], string[]> = (brain, sourceId, patterns, privacy = 'none') => {
+  const policy = retirementHopPolicy(privacy, 'readPrefixDirs');
+  return storeCall({ member: 'readPrefixDirs', sourceId }, () => brain.readPrefixDirs(sourceId, [...patterns], policy ?? null)) as Promise<string[]>;
+};
 
 /** entities/resolve.ts: the prefix candidates with their connection counts; one pattern caps at five, a list at ten. */
 export const readPrefixCandidates: StoreMember<[sourceId: string, q: PrefixCandidateQuery], PrefixCandidateRow[]> = (brain, sourceId, q) => {

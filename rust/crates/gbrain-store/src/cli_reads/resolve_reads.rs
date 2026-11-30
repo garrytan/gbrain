@@ -212,10 +212,16 @@ impl Store {
         Ok(rows)
     }
 
-    /// `readPrefixDirs(sourceId, patterns)`: the distinct `split_part(slug, '/', 1)` of the live,
-    /// non-retired pages of the source whose slug matches any LIKE pattern, at most two (the SQL
-    /// sets no order; these come in byte order).
-    pub fn read_prefix_dirs(&self, source_id: &str, patterns: &[String]) -> Result<Vec<String>> {
+    /// `readPrefixDirs(sourceId, patterns, policy)`: the distinct `split_part(slug, '/', 1)` of the
+    /// live, non-retired pages of the source whose slug matches any LIKE pattern and that the page
+    /// policy (when given) does not hide, at most two (the SQL sets no order; these come in byte
+    /// order).
+    pub fn read_prefix_dirs(
+        &self,
+        source_id: &str,
+        patterns: &[String],
+        policy: Option<&PrivacyPolicy>,
+    ) -> Result<Vec<String>> {
         let read = self.read()?;
         let mut dirs = BTreeSet::new();
         for page in all_pages(&*read)? {
@@ -224,6 +230,11 @@ impl Store {
                 && !retired(&page.frontmatter)
                 && patterns.iter().any(|p| sql_like(&page.slug, p))
             {
+                if let Some(policy) = policy
+                    && page_hidden(&*read, &page, policy)?
+                {
+                    continue;
+                }
                 dirs.insert(page.slug.split('/').next().unwrap_or_default().to_string());
             }
         }

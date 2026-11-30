@@ -707,11 +707,13 @@ export async function readPrefixCandidates(exec: LegacyUnscopedRead, sourceId: s
 
 /**
  * The distinct entity directories (`split_part(slug, '/', 1)`) of the live, non-retired pages of the source whose slug
- * matches any LIKE pattern, at most two and in no set order: tryUnambiguousPrefixExpansion asks only whether there is one.
+ * matches any LIKE pattern and that `privacy` admits (default `none`: every page), at most two and in no set order:
+ * tryUnambiguousPrefixExpansion asks only whether there is one. A page `privacy` hides names no directory, and the cap
+ * counts only directories of pages it admits.
  */
-export async function readPrefixDirs(exec: LegacyUnscopedRead, sourceId: string, patterns: readonly string[]): Promise<string[]> {
-  const { text, params } = renderFragment(sqlFragment`SELECT DISTINCT split_part(slug, '/', 1) AS dir FROM pages
-        WHERE source_id = ${sourceId} AND deleted_at IS NULL AND NOT ${trustedSql(retiredPageSql('pages'))} AND slug LIKE ANY(${[...patterns]}::text[])
+export async function readPrefixDirs(exec: LegacyUnscopedRead, sourceId: string, patterns: readonly string[], privacy: ResolverPrivacy = 'none'): Promise<string[]> {
+  const { text, params } = renderFragment(sqlFragment`SELECT DISTINCT split_part(p.slug, '/', 1) AS dir FROM pages p
+        WHERE p.source_id = ${sourceId} AND p.deleted_at IS NULL AND NOT ${trustedSql(retiredPageSql('p'))} AND p.slug LIKE ANY(${[...patterns]}::text[]) ${retirementPrivacySql(privacy)}
         LIMIT 2`);
   return (await exec.executeRaw<{ dir: string }>(text, params)).map(r => r.dir);
 }

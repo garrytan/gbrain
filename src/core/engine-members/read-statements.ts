@@ -199,8 +199,8 @@ export interface ReadStatementMembers {
   readTrigramCandidates(sourceId: string, q: TrigramCandidateQuery): Promise<TrigramCandidateRow[]>;
   /** The resolver's prefix candidates (slug LIKE a pattern, or any of the patterns), most connected first. */
   readPrefixCandidates(sourceId: string, q: PrefixCandidateQuery): Promise<PrefixCandidateRow[]>;
-  /** The distinct entity directories of the resolver's live, non-retired prefix pages, at most two. */
-  readPrefixDirs(sourceId: string, patterns: readonly string[]): Promise<string[]>;
+  /** The distinct entity directories of the resolver's live, non-retired prefix pages that `privacy` admits (default `none`), at most two. */
+  readPrefixDirs(sourceId: string, patterns: readonly string[], privacy?: ResolverPrivacy): Promise<string[]>;
   /** The resolver's live, non-retired prefix pages whose title is `title` ignoring case, at most three. */
   readPrefixTitleMatches(sourceId: string, patterns: readonly string[], title: string): Promise<PrefixTitleRow[]>;
   /** The resolver's live, non-retired pages among `slugs` that `privacy` admits, by slug, at most five. */

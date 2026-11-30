@@ -320,13 +320,21 @@ fn the_prefix_directory_read_applies_the_page_policy() {
     assert_eq!(read(&["aaa-hush/alice-%"], None), strings(&["aaa-hush"]));
     assert!(read(&["aaa-hush/alice-%"], Some(&policy)).is_empty());
     // Two private-only directories sort first: the cap counts readable directories only.
-    let crowded = ["aaa-hush/alice-%", "aab-hush/alice-%", "people/alice-%", "companies/alice-%"];
+    let crowded = [
+        "aaa-hush/alice-%",
+        "aab-hush/alice-%",
+        "people/alice-%",
+        "companies/alice-%",
+    ];
     assert_eq!(
         read(&crowded, Some(&policy)),
         strings(&["companies", "people"])
     );
     assert_eq!(
-        read(&["people/alice-hush", "people/alice-example"], Some(&policy)),
+        read(
+            &["people/alice-hush", "people/alice-example"],
+            Some(&policy)
+        ),
         strings(&["people"])
     );
 }

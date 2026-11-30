@@ -200,16 +200,22 @@ impl Brain {
         })
     }
 
-    /// `readPrefixDirs(sourceId, patterns)`: the distinct entity directories of the prefix pages,
-    /// at most two.
+    /// `readPrefixDirs(sourceId, patterns, policy)`: the distinct entity directories of the prefix
+    /// pages the policy admits, at most two; a `null` policy reads every page.
     #[napi]
     pub fn read_prefix_dirs<'env>(
         &self,
         env: &'env Env,
         source_id: String,
         patterns: Vec<String>,
+        policy: Option<Value>,
     ) -> napi::Result<Object<'env>> {
-        self.run(env, move |s| s.read_prefix_dirs(&source_id, &patterns))
+        self.run(env, move |s| {
+            let policy = policy
+                .map(|v| required::<gbrain_store::facts::PrivacyPolicy>(v, "readPrefixDirs policy"))
+                .transpose()?;
+            s.read_prefix_dirs(&source_id, &patterns, policy.as_ref())
+        })
     }
 
     /// `readNamedEntitySlugs(sourceId, slugs, policy)`: the named live, non-retired pages the
