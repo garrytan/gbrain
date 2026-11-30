@@ -19,7 +19,7 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
-import postgres from 'postgres';
+import postgres from '#postgres';
 import { PostgresEngine } from '../../src/core/postgres-engine.ts';
 import { newMirrorCounters } from '../../src/shadow/mirror.ts';
 import { wrapShadowEngine } from '../../src/shadow/wrapper.ts';
@@ -36,6 +36,7 @@ import { join } from 'node:path';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { operations } from '../../src/core/operations.ts';
 import { persistencePostgresTemplate } from '../helpers/persistence-postgres.ts';
+import { assertSafeE2eDatabaseUrl } from '../helpers/db-guard.ts';
 import { beliefBrain, beliefPage } from '../helpers/belief-ledger.ts';
 import { withEnv } from '../helpers/with-env.ts';
 import { hasDatabase } from './helpers.ts';
@@ -55,6 +56,7 @@ const TRIGGER_NAMES = Object.values(CAPTURE_TRIGGERS);
   const dirs: string[] = [];
   const dir = (): string => { const d = mkdtempSync('/var/tmp/pgcap-final-'); dirs.push(d); return d; };
   beforeAll(async () => {
+    assertSafeE2eDatabaseUrl(process.env.DATABASE_URL!);
     template = await persistencePostgresTemplate(process.env.DATABASE_URL!, 4);
     clone = await template.clone();
   }, 180_000);

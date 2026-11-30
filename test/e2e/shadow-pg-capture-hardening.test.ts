@@ -18,7 +18,7 @@
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
-import postgres from 'postgres';
+import postgres from '#postgres';
 import { PostgresEngine } from '../../src/core/postgres-engine.ts';
 import { newMirrorCounters } from '../../src/shadow/mirror.ts';
 import { wrapShadowEngine } from '../../src/shadow/wrapper.ts';
@@ -27,6 +27,7 @@ import { CAPTURE_GAPS, CAPTURE_IMAGES, CAPTURE_TABLES, CAPTURE_TABLES_SQL, captu
 import { captureReader, closeCaptureReaders, untilLate } from '../../src/shadow/pg-capture.ts';
 import { deletePageWithSegments } from '../../src/core/persistence/page-purge.ts';
 import { persistencePostgresTemplate } from '../helpers/persistence-postgres.ts';
+import { assertSafeE2eDatabaseUrl } from '../helpers/db-guard.ts';
 import { hasDatabase } from './helpers.ts';
 
 const SLUG = 'notes/capture-hardening';
@@ -44,6 +45,7 @@ const roleName = (tag: string): string => `pgcap_${tag}_${process.pid}_${Math.fl
   const dirs: string[] = [];
   const dir = (): string => { const d = mkdtempSync('/var/tmp/pgcap-hard-'); dirs.push(d); return d; };
   beforeAll(async () => {
+    assertSafeE2eDatabaseUrl(process.env.DATABASE_URL!);
     template = await persistencePostgresTemplate(process.env.DATABASE_URL!, 4);
     clone = await template.clone();
   }, 180_000);

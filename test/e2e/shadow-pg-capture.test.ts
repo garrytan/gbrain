@@ -15,7 +15,7 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
-import postgres from 'postgres';
+import postgres from '#postgres';
 import { PostgresEngine } from '../../src/core/postgres-engine.ts';
 import { newMirrorCounters } from '../../src/shadow/mirror.ts';
 import { wrapShadowEngine } from '../../src/shadow/wrapper.ts';
@@ -23,6 +23,7 @@ import { createWriteSampler } from '../../src/shadow/write-capture.ts';
 import { CAPTURE_TABLES, CAPTURE_TRIGGERS, captureIntact, captureManifestPath, ensureCaptureHooks, installCaptureHooks, removeCaptureHooks } from '../../src/shadow/capture-hooks.ts';
 import { closeCaptureReaders } from '../../src/shadow/pg-capture.ts';
 import { persistencePostgresTemplate } from '../helpers/persistence-postgres.ts';
+import { assertSafeE2eDatabaseUrl } from '../helpers/db-guard.ts';
 import { hasDatabase } from './helpers.ts';
 
 const SLUG = 'notes/capture-example';
@@ -43,6 +44,7 @@ const reason = (e: Ev): string => e.reason ?? (e.pre !== undefined ? (e.moved ? 
   const dir = (): string => { const d = mkdtempSync('/var/tmp/pgcap-test-'); dirs.push(d); return d; };
   const templates: Array<Awaited<ReturnType<typeof persistencePostgresTemplate>>> = [];
   beforeAll(async () => {
+    assertSafeE2eDatabaseUrl(process.env.DATABASE_URL!);
     for (const size of pools) { const t = await persistencePostgresTemplate(process.env.DATABASE_URL!, size); templates.push(t); clones.push(await t.clone()); }
     template = templates[0];
   }, 180_000);
