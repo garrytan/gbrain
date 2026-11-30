@@ -309,6 +309,58 @@ fn a_batch_of_moved_keys_scans_the_relation_once_not_once_per_row() {
     );
 }
 
+/// `DUPLICATES` entries for one link key: seed imports store a digest under each sort key they are
+/// given even when the row is skipped, so a link imported again under other sort keys leaves an
+/// entry under each, and one natural key can sit under many.
+const DUPLICATES: u32 = 2_000;
+/// Rows that move onto that key in one call.
+const MOVERS: u32 = 50;
+/// What the holders of one key may grow the heap by while a call checks them: a few copies of
+/// them (about 750 bytes each), not a copy per mover.
+const HOLDER_BUDGET: usize = 16 * 1024 * 1024;
+
+#[test]
+fn many_rows_taking_one_key_keep_each_holder_once() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = TempDir::new("follow-apply-duplicates");
+    let s = store_with_links(&dir, MOVERS);
+    let ids = 0..DUPLICATES;
+    let rows: Vec<SeedRow> = ids
+        .clone()
+        .map(|_| link_row("900000", "100", "101", "shared"))
+        .collect();
+    let digests: Vec<DigestInput> = ids.map(|j| digest(0x4000_0000 + j)).collect();
+    s.import_relation_with_digests(SEED, "links", rows, &digests)
+        .unwrap();
+    let held = s.relation_digest(SEED, "links", None, None).unwrap().rows;
+    assert_eq!(held, u64::from(MOVERS + DUPLICATES) + 2);
+    // Every mover takes the type `shared`, which all the duplicate entries hold.
+    let moved: Vec<_> = (0..MOVERS)
+        .map(|n| {
+            (
+                KeyInput {
+                    sort: sort_of(n),
+                    key: [("id".to_owned(), (1_000 + n).to_string())].into(),
+                },
+                link_row(&(1_000 + n).to_string(), "100", "101", "shared"),
+                digest(n),
+            )
+        })
+        .collect();
+    let keys: Vec<_> = moved.iter().map(|m| m.0.clone()).collect();
+    let rows: Vec<_> = moved.iter().map(|m| m.1.clone()).collect();
+    let digests: Vec<_> = moved.iter().map(|m| m.2.clone()).collect();
+    let (growth, result) =
+        heap_growth(|| s.replace_relation_rows(SEED, "links", 1, &keys, &rows, &digests));
+    // The movers clash with each other, so the call is refused once its checks are done; what is
+    // measured is what the checks hold, which is the same whether or not the call goes on.
+    drop(result);
+    assert!(
+        growth < HOLDER_BUDGET,
+        "{MOVERS} rows taking one key held by {DUPLICATES} entries grew the heap by {growth} bytes"
+    );
+}
+
 /// Peak heap growth and time of one page delete over `GBRAIN_FOLLOW_BENCH_LINKS` link entries, in the
 /// process that built the store. Its read cache is already warm, so this shows what the scan itself
 /// holds; the fresh-process bench below shows the peak memory with the cache filling as well.
