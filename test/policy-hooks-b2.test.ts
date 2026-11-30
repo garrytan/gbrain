@@ -72,7 +72,7 @@ function prefilter(dir: string, input: unknown, mapFile: string): string {
 
 describe('the purge matcher and the input bound', () => {
   test('a purge split by a line continuation or wrapped in a subshell, a command substitution or a group is still a purge', () => {
-    for (const command of ['gbrain delete x \\\n  --purge', 'echo $(gbrain delete x --purge)', 'echo `gbrain delete x --purge`', '{ gbrain delete x --purge; }', '(gbrain delete x --purge)']) {
+    for (const command of ['gbrain delete ${SLUG} --purge', 'gbrain delete "$(cat slug.txt)" --purge', 'gbrain delete "${SLUG}" --purge', 'gbrain delete `cat slug.txt` --purge', 'gbrain delete x \\\n  --purge', 'echo $(gbrain delete x --purge)', 'echo `gbrain delete x --purge`', '{ gbrain delete x --purge; }', '(gbrain delete x --purge)']) {
       expect(matchToolCall(DEFAULT_TOOL_MAP, 'Bash', { command })?.entry.id).toBe('shell-gbrain-purge');
     }
     expect(matchToolCall(DEFAULT_TOOL_MAP, 'Bash', { command: '(gbrain delete x) ; ls --purge' })).toBeNull();
@@ -115,6 +115,7 @@ for (const kind of testBackends()) describe('policy hooks part 2 on serve (' + k
       { id: 'no-purge', verb: 'delete', decision: 'deny' },
       { id: 'send-ask', verb: 'send', decision: 'ask' },
       { id: 'm-ask', verb: 'spend', decision: 'ask', merchant: 'm-ask', limit: { amount: 8, currency: 'USD' }, window: 'day' } as PolicyRule,
+      { id: 'm-cx', verb: 'spend', decision: 'ask', merchant: 'm-cx', limit: { amount: 8, currency: 'USD' }, window: 'day' } as PolicyRule,
       ...['m-pad', 'm-spool', 'm-late'].map(m => ({ id: m, verb: 'spend', decision: 'allow', merchant: m, limit: { amount: 8, currency: 'USD' }, window: 'day', approval: 'none' }) as PolicyRule),
     ] });
   }, 120_000);
@@ -201,6 +202,33 @@ for (const kind of testBackends()) describe('policy hooks part 2 on serve (' + k
     const claude = await policyHookOnServe(engine, null, req('pre', send.tool, send.input, { tool_use_id: 'cc-1' }));
     expect(claude.decision).toBe('ask');
     expect(claude.reason).not.toContain('Approval request');
+  });
+
+  test('Codex: an approved spend retried once is held and runs; an input too large to bind gets no approval request', async () => {
+    const codexBuy = (session: string, input: unknown, id: string = randomUUID()) => policyHookOnServe(engine, null, req('pre', BUY, input, { harness: 'codex', session, tool_use_id: id }));
+    const first = await codexBuy('s9', buy('m-cx', 5));
+    const id = /Approval request: ([^.\s]+)\./.exec(first.reason ?? '')?.[1]!;
+    await approveAction(engine, id, { probe: owner });
+    const ran = await codexBuy('s9', buy('m-cx', 5), 'cx-run');
+    expect(ran.decision).toBe('none');
+    expect(ran.action_id).toBeDefined();
+    expect(await exhausted('m-cx', 4)).toBe(true);
+    const big = boundHookInput({ ...send.input, body: 'x'.repeat(100_000) });
+    const refused = await policyHookOnServe(engine, null, req('pre', send.tool, big.input, { harness: 'codex', session: 's9', tool_use_id: randomUUID(), truncated: true }));
+    expect(refused).toMatchObject({ decision: 'ask', code: 'policy_ask' });
+    expect(refused.reason).not.toContain('Approval request');
+    expect(refused.reason).toContain('too large');
+  });
+
+  test('a thin client keeps no post spool (nothing would replay it) and dates a fetched copy by its own clock', async () => {
+    const home = tmp();
+    const thin = { remote_mcp: { issuer_url: 'https://brain.example.com', mcp_url: 'https://brain.example.com/mcp', oauth_client_id: 'c' } } as never;
+    const kept = await decidePolicyHook({ configOverride: thin, home, spawnFn: () => {} }, 'post', { harness: 'claude-code', tool: BUY, input: buy('m-spool', 1), tool_use_id: 'thin-1' });
+    expect(kept.via).toBe('file');
+    expect(existsSync(join(home, 'policy', 'post-spool.jsonl'))).toBe(false);
+    const ahead = { ...(await buildServedSnapshot(engine, { scopes: ['company'] })), written_at: new Date(Date.now() + 10 * 60_000).toISOString() };
+    expect((await fetchHostedPolicy(thin, { home, call: async () => ahead })).ok).toBe(true);
+    expect(readServedFile(home).state).toBe('ok');
   });
 
   test('a post serve does not answer is spooled and settled once when serve replays it', async () => {

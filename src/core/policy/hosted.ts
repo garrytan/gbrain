@@ -34,7 +34,8 @@ export async function fetchHostedPolicy(cfg: GBrainConfig, opts: { home?: string
     const snapshot = await (opts.call ?? ((t, a) => remoteCall(cfg, t, a)))('policy_snapshot', {}) as ServedSnapshot;
     const problem = servedShapeProblem(snapshot);
     if (problem) return { ok: false, code: 'policy_publication_failed', message: `the brain host answered a snapshot this gbrain cannot read (${problem}); upgrade gbrain here or on the host` };
-    writeServedSnapshot(snapshot, opts.home);
+    // Age is measured on this machine's clock, so a client whose clock trails the host's never reads a fresh copy as stale.
+    writeServedSnapshot({ ...snapshot, written_at: new Date().toISOString() }, opts.home);
     return { ok: true, generation: snapshot.generation, scopes: snapshot.scopes.map(s => s.scope) };
   } catch (e) {
     return { ok: false, code: 'policy_publication_failed', message: `the policy could not be fetched from the brain host (${e instanceof Error ? e.message : String(e)})` };

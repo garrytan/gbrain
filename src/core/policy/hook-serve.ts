@@ -33,7 +33,7 @@ import { readBrainRef } from '../brain-ref.ts';
 import { budgetExhausted, checkPolicy } from './check.ts';
 import { readEnforcement } from './enforcement.ts';
 import { matchToolCall, readToolMap, type MappedCall } from './tool-map.ts';
-import { APPROVAL_VALID_MS, claimApproval, createApprovalRequest, describeEffect, findApprovedRequest, paramsDigest, type ApprovalBinding } from './approvals.ts';
+import { APPROVAL_VALID_MS, claimApproval, createApprovalRequest, describeEffect, findApprovedRequest, paramsDigest, releaseClaim, type ApprovalBinding } from './approvals.ts';
 
 /** How long an asked spend stays held while the harness prompt waits for the user. */
 export const ASK_HOLD_MS = 15 * 60 * 1000;
@@ -101,23 +101,31 @@ async function preTool(ctx: OperationContext, req: PolicyHookRequest, m: MappedC
   if (first) return first;
   if (a.decision === 'deny') return denied();
   const asked = a.requires_approval || a.decision !== 'allow';
+  if (asked && req.harness === 'codex' && req.truncated) return answer('ask', { code: 'policy_ask', verb, reason: 'policy_ask: ' + a.reason + ' (' + describeEffect(m.effect)
+    + '). The tool input was too large to bind a one-time approval to, so Codex cannot run this call through gbrain. Fix: ask the user to run it, or change the rule with gbrain policy in their own terminal.' });
+  let claim: { id: string; claimed_at: string } | null = null;
   if (asked && req.harness === 'codex') {
     const approval = await codexApproval(ctx, req, m, now);
     if (approval.state === 'pending') return answer('ask', { code: 'policy_ask', verb, reason: 'policy_ask: ' + a.reason + ' (' + describeEffect(m.effect) + '). Approval request: ' + approval.id
       + '. Fix: ask the owner to run gbrain policy approve ' + approval.id + ' in their own terminal; then retry the same call once, within ' + (APPROVAL_VALID_MS / 60_000) + ' minutes.' });
+    claim = { id: approval.id, claimed_at: approval.claimed_at };
   }
+  // A claimed approval the budget then refuses is given back, so the owner's one approval is not spent on a call that never ran.
+  // silent-read-ok: a claim that cannot be given back stays spent, which only asks the owner again (never lets a call through)
+  const giveBack = async () => { if (claim) await releaseClaim(ctx.engine, claim.id, claim.claimed_at).catch(() => false); };
   const approved = asked && req.harness === 'codex';
   if (verb !== 'spend' || !m.effect.amount) return asked && !approved ? asks(a.reason) : answer('none', { verb });
   try {
     const held = await policyReserve(ctx, { verb, amount: m.effect.amount, ...(m.effect.merchant ? { merchant: m.effect.merchant } : {}), summary: summaryOf(req, m), harness: req.harness,
       ...(req.tool_use_id ? { request_id: hookRequestId(req.tool_use_id) } : {}), ...(asked && !approved ? { hold_ms: ASK_HOLD_MS } : {}) }, now);
-    if (held.decision === 'deny') return denied();
+    if (held.decision === 'deny') { await giveBack(); return denied(); }
     const action = held.reservation ? { action_id: held.reservation.action_id } : {};
     // An asked spend is held while the harness asks the user; the post settles it, or the hold lapses.
     if (asked && !approved) return answer('ask', { code: 'policy_ask', verb, ...action, reason: 'policy_ask: ' + a.reason + ' (' + describeEffect(m.effect) + '). Fix: ask the user; the owner can change the rule with gbrain policy in their own terminal.' });
     if (!approved && (held.requires_approval || held.decision !== 'allow')) return asks(held.reason);
     return answer('none', { verb, ...action });
   } catch (e) {
+    await giveBack();
     const exhausted = e instanceof OperationError && e.code === 'policy_budget_exhausted';
     return exhausted ? answer('deny', { code: 'policy_budget_exhausted', verb, reason: 'policy_budget_exhausted: ' + e.message + ' Fix: wait for the window to reset, or ask the owner to change the budget.' })
       : asks('the budget hold could not be written (' + (e instanceof OperationError ? e.code : 'error') + '), so gbrain does not let it through on its own');
@@ -128,14 +136,14 @@ async function preTool(ctx: OperationContext, req: PolicyHookRequest, m: MappedC
  * R2-A, Codex only: claim an approval the owner gave for exactly this call (verb, effect, input digest, harness session),
  * once, under the reservation lock; otherwise the open request for it, made if there is none.
  */
-async function codexApproval(ctx: OperationContext, req: PolicyHookRequest, m: MappedCall, now: Date): Promise<{ state: 'claimed' } | { state: 'pending'; id: string }> {
+async function codexApproval(ctx: OperationContext, req: PolicyHookRequest, m: MappedCall, now: Date): Promise<{ state: 'claimed'; id: string; claimed_at: string } | { state: 'pending'; id: string }> {
   const binding: ApprovalBinding = { brain: await readBrainRef(ctx.engine), op: 'hook:' + req.tool, principal: 'harness:' + req.harness + '|' + (req.session ?? 'no-session'),
     effect: m.effect, params_digest: paramsDigest({ input: req.input ?? {} }), request_id: null };
   return withReservationLock(ctx.engine, async () => {
     const ready = await findApprovedRequest(ctx.engine, binding, now);
     if (ready) {
-      await claimApproval(ctx.engine, ready.id, binding, now);
-      return { state: 'claimed' as const };
+      const claimed = await claimApproval(ctx.engine, ready.id, binding, now);
+      return { state: 'claimed' as const, id: ready.id, claimed_at: claimed.claimed_at ?? now.toISOString() };
     }
     return { state: 'pending' as const, id: (await createApprovalRequest(ctx.engine, binding, now)).id };
   });
@@ -150,9 +158,11 @@ async function settleHookHold(ctx: OperationContext, toolUseId: string, failed: 
   // A post that comes after the hold expired (a prompt approved the next day) still records the call: the expired hold
   // cannot be settled, so it is cancelled and the spend is logged on its own.
   if (!failed && prior.hold && !prior.hold.dispatched_at && Date.parse(prior.hold.expires_at) <= now.getTime()) {
-    await logAction(ctx, { verb: prior.verb, action_id: prior.action_id, status: 'cancelled', request_id: 'hook-settle:' + toolUseId }, now);
+    // The late record first (idempotent by its request_id; the expired hold already counts toward nothing), so a failure
+    // between the two writes leaves a hold a retry still finds and settles, never a cancelled one with no spend.
     const late = await logAction(ctx, { verb: prior.verb, status: 'done', summary: prior.summary, request_id: 'hook-late:' + toolUseId, ...(prior.harness ? { harness: prior.harness } : {}),
       ...(prior.counterparty ? { counterparty: prior.counterparty } : {}), spent: prior.hold.amount, currency: prior.hold.currency, estimated: true }, now);
+    await logAction(ctx, { verb: prior.verb, action_id: prior.action_id, status: 'cancelled', request_id: 'hook-settle:' + toolUseId }, now);
     return answer('none', { verb: prior.verb, action_id: late.action_id });
   }
   const settled = await logAction(ctx, { verb: prior.verb, action_id: prior.action_id, status: failed ? 'failed' : 'done', request_id: 'hook-settle:' + toolUseId }, now);

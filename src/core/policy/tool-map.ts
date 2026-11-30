@@ -59,11 +59,13 @@ const bareWord = (w: string): string => w.replace(/^['"(]+|['")]+$/g, '').replac
 
 /**
  * Whether one shell segment of `value` holds one of `lists` as words in order (not necessarily adjacent). Linear. A
- * backslash line continuation joins its lines first, and a command substitution (`$(...)`, backticks), a subshell or a
- * group ends a segment, so a purge written inside one is its own segment.
+ * backslash line continuation joins its lines first. The commands split at | ; & and newlines, and each is read twice:
+ * whole (so `gbrain delete "$(cat f)" --purge` is a purge) and cut again at a command substitution, subshell or group
+ * (so `echo $(gbrain delete x --purge)` is one too).
  */
 function segmentHasWords(value: string, lists: readonly (readonly string[])[]): boolean {
-  for (const segment of value.replace(/\\\r?\n/g, ' ').split(/[|;&\n`(){}]/)) {
+  const joined = value.replace(/\\\r?\n/g, ' ');
+  for (const segment of [...joined.split(/[|;&\n]/), ...joined.split(/[|;&\n`(){}]/)]) {
     const progress = lists.map(() => 0);
     for (const raw of segment.split(/\s+/)) {
       const word = bareWord(raw);

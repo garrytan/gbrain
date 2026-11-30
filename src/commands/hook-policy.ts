@@ -68,8 +68,9 @@ export async function decidePolicyHook(io: PolicyHookIo, phase: 'pre' | 'post', 
   if (served) return served;
   refreshHostedPolicySoon(cfg, { ...(io.home ? { home: io.home } : {}), ...(io.spawnFn ? { spawnFn: io.spawnFn } : {}) });
   if (phase === 'post') {
-    // Serve settles it when it is back (post-spool.ts), so the spend is neither dropped nor left to age out.
-    const kept = call.tool_use_id ? spoolPost({ at: new Date().toISOString(), harness: call.harness, tool: call.tool, ...boundHookInput(call.input), tool_use_id: call.tool_use_id,
+    // Serve settles it when it is back (post-spool.ts), so the spend is neither dropped nor left to age out. A thin client
+    // has no local serve to replay a spool, so it keeps nothing.
+    const kept = call.tool_use_id && !isThinClient(cfg) ? spoolPost({ at: new Date().toISOString(), harness: call.harness, tool: call.tool, ...boundHookInput(call.input), tool_use_id: call.tool_use_id,
       ...(call.session ? { session: call.session } : {}), ...(call.failed ? { failed: true } : {}) }, io.home) : false;
     return { decision: 'none', via: kept ? 'spool' : 'file' };
   }
