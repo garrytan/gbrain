@@ -203,6 +203,9 @@ function clearProgress(dir: string): void {
   try { rmSync(progressPath(dir), { force: true }); } catch { /* the next pass checks the continuity anyway */ }
 }
 
+/** Postgres refused a read for want of a privilege (SQLSTATE 42501): the login's reads of that table are limited. */
+const permissionDenied = (error: unknown): boolean => (error as { code?: unknown } | null)?.code === '42501';
+
 const unref = (timer: unknown): void => { (timer as { unref?: () => void }).unref?.(); };
 const pause = (ms: number): Promise<void> => (ms > 0 ? new Promise((resolve) => setTimeout(resolve, ms)) : Promise.resolve());
 
@@ -606,12 +609,17 @@ export class Reconciler {
         // The relation turned unreadable after the check above: the interval that saw it replaced nothing.
         if (displaced === null) { await unreadable(); continue; }
         await copyHold();
-        if (displaced > 0) { verified = false; displacedRows = true; this.markDirty(rp.relation); } else settled.push(rp.relation);
         const [k] = read.key;
         if (kind === 'full' && read.key.length === 1 && k!.name === 'id' && ['smallint', 'integer', 'bigint'].includes(k!.type)) {
-          const [row] = await this.read((_, query) => query(`SELECT max("id")::text AS m FROM ${quoteIdent(rp.relation)}`));
+          // The SELECT can be withdrawn after the walk: the relation is then limited, and nothing of it counts as settled.
+          const row = await this.read((_, query) => query(`SELECT max("id")::text AS m FROM ${quoteIdent(rp.relation)}`)).then((rows) => rows[0], (error: unknown) => {
+            if (permissionDenied(error)) return null;
+            throw error;
+          });
+          if (row === null) { await unreadable(); continue; }
           if (typeof row?.m === 'string' && /^\d+$/.test(row.m)) maxima[rp.relation] = row.m;
         }
+        if (displaced > 0) { verified = false; displacedRows = true; this.markDirty(rp.relation); } else settled.push(rp.relation);
         // A failed fact check leaves the relation not done, its resume point at or before the unrewritten interval
         // (`relation` stops moving it), so a pass resumed by the next process repairs and checks those rows again.
         if (this.factCheckFailures > factFailuresBefore) continue;
@@ -778,16 +786,21 @@ export class Reconciler {
    */
   private async repairInterval(relation: string, lo: string | null, after: readonly string[] | null, read: DigestPlan, size: number, marks: boolean, attempt = 0): Promise<{ rows: KeysetRow[]; hi: string | null; result: { repaired: number; displaced: number; fingerprintError?: string } } | null> {
     const generation = nextGeneration();
-    const rows: KeysetRow[] | null = await this.read(async (tx, query, state) => {
+    // A login whose SELECT was withdrawn after the pass's own check is refused by Postgres (42501) before the guard can answer:
+    // that is a limited read, the same as a guard that says no.
+    const rows: KeysetRow[] | null = await (this.read(async (tx, query, state) => {
       // The marks are checked before their rows: a login whose SELECT was revoked since the pass's own check has no rows to
-      // read (a read of them would fail with 42501 and leave the watermark as it was), and the read holds the lock that
+      // read (a read of them would fail with 42501, which the catch below turns into the same answer), and the read holds the lock that
       // keeps the policy the check sees the one the rows are read under. The lock does not hold role membership: the rows
       // are read in the same statement as the check again (`readMarksGuarded`), so a membership revoked after the check
       // above leaves the marks unreadable instead of reading the ones it hides as deleted.
       if (!marks) return readRelationGuarded(tx, read, relation, after, size);
       if (await marksUnreadableInSnapshot(query, state)) return null;
       return readMarksGuarded(tx, query, read, after, size);
-    }, { lock: relationTables(relation) });
+    }, { lock: relationTables(relation) })).catch((error: unknown) => {
+      if (permissionDenied(error)) return null;
+      throw error;
+    });
     if (rows === null) return null;
     // A full interval ends just past its last key (the next possible sort key); a short one is the end of the relation.
     const hi = rows.length === size ? `${sortKey(read.key, rows[rows.length - 1]!.key).toString('hex')}00` : null;
