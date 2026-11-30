@@ -15,7 +15,7 @@ import { hasFingerprintFunctions, type FingerprintPair } from './fingerprints.ts
 import { rowDigest, sortKey, sortKeyUnsupported } from './follow-digest.ts';
 import type { Invalidation, InvalidationBatch, InvalidationSink } from './invalidations.ts';
 import type { ReadSource } from './read-pool.ts';
-import { primaryOwnerOnlyHeld, relationRead } from './seed.ts';
+import { marksUnreadableInSnapshot, primaryOwnerOnlyHeld, relationRead } from './seed.ts';
 import { bookkeepingMember } from './write-capture.ts';
 
 export const FOLLOW_QUEUE_BOUND = 1024;
@@ -193,7 +193,12 @@ export class ShadowFollower implements InvalidationSink {
     let held = false;
     // Outside the snapshot: a single-connection engine cannot run a second query while its transaction is open.
     if (rp.relation === 'facts') this.hasFingerprints ??= await this.o.reads.read((tx) => hasFingerprintFunctions(tx));
-    await this.o.reads.read(async (tx, query) => {
+    // A login whose reads of the marks row-level security limits (or that cannot select them) sees no row for a mark the
+    // primary keeps, and a row not found is applied as a delete: the batch is left unapplied instead, and the marks go
+    // dirty so a reconcile pass that reads them in full repairs whatever this batch carried.
+    let marksUnreadable = false;
+    await this.o.reads.read(async (tx, query, marks) => {
+      if (rp.relation === 'owner_only_marks' && await marksUnreadableInSnapshot(query, marks)) { marksUnreadable = true; return; }
       if (rp.relation === 'sources' || rp.relation === 'owner_only_marks') held = await primaryOwnerOnlyHeld(query);
       read = await this.readPlan(rp, tx);
       if (sortKeyUnsupported(read.key)) return;
@@ -209,6 +214,11 @@ export class ShadowFollower implements InvalidationSink {
       const before = [...wanted.values()].filter((k) => k.length === read.key.length);
       if (before.length) await this.readWhere(tx, read, read.key.map((k) => k.name), before, found);
     });
+    if (marksUnreadable) {
+      this.invalidate('owner_only_marks_unreadable', rp.relation, batch.committed_at);
+      try { this.o.onDirty?.(rp.relation); } catch { /* best effort */ }
+      return;
+    }
     if (sortKeyUnsupported(read.key)) { this.invalidate(`sort_key_unsupported:${rp.relation}`); return; }
 
     const tuples = new Map<string, string[]>([...wanted].filter(([, k]) => k.length === read.key.length));

@@ -28,6 +28,7 @@ import type { RustStore, SeedPlan, SeedRow } from '../../src/core/rust-engine/st
 import { v322 } from '../../src/core/schema-migrations/v322-owner-only-marks.ts';
 import { buildFollowStatus } from '../../src/shadow/follow-status.ts';
 import { openReadSource, type ReadSource } from '../../src/shadow/read-pool.ts';
+import { ShadowFollower } from '../../src/shadow/follower.ts';
 import { Reconciler } from '../../src/shadow/reconcile.ts';
 import { runSeed, type SeedTarget } from '../../src/shadow/seed.ts';
 import type { ShadowState } from '../../src/shadow/state.ts';
@@ -341,6 +342,39 @@ const RACE_MS = 500;
       await run?.close();
       await admin.executeRaw(`DROP POLICY IF EXISTS ${restrictive} ON owner_only_marks`);
       await admin.executeRaw(`GRANT SELECT ON owner_only_marks TO ${READER}`);
+    }
+  }, 120_000);
+
+  // The follower reads a changed mark by key with the follower's own login. A login that row-level security filters reads
+  // no row for a mark the primary keeps, which looks like a delete: the apply would remove the mark from the store and
+  // open the pages it hides. The follower must send no apply for the marks, and leave the watermark invalid for them.
+  test('a mark the follower login cannot see is never removed from the store by a follow batch', async () => {
+    const addon: RustAddon = await loadRustAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: BUILT } });
+    const dir = mkdtempSync(join(tmpdir(), 'gbrain-shadow-marks-follow-'));
+    dirs.push(dir);
+    const r = await openFollowRig(admin, addon, dir, 'postgres');
+    const reads = openReadSource(reader, { pauseMs: 0 });
+    const asReader = new ShadowFollower({ reads, rpc: r.rpc, send: (line) => { r.child.handle(JSON.parse(line)); return true; } });
+    const closed = async () => (await (r.store as unknown as RustStore).brain.ownerOnlyMarkState()).closed;
+    const watermark = () => buildFollowStatus(dir, { enabled: true, sample_rate: 0.1 } as unknown as ShadowState).follower.coverage_watermark;
+    try {
+      expect(await closed()).toBe(true);
+      // A full pass as the owner first, so the watermark is valid and the reason the follower gives is the one it keeps.
+      const owner = openReadSource(admin, { pauseMs: 0 });
+      try { expect((await new Reconciler({ dir, reads: owner, rpc: r.rpc, follower: r.follower }).run('full')).error).toBeUndefined(); } finally { await owner.close(); }
+      r.child.tick();
+      expect(watermark()).toMatchObject({ valid: true });
+      await admin.executeRaw(`ALTER POLICY ${POLICY} ON owner_only_marks USING (row_table <> '*')`);
+      expect((await reader.executeRaw<{ n: string }>(`SELECT count(*)::text AS n FROM owner_only_marks WHERE row_table = '*'`))[0]!.n).toBe('0');
+      asReader.publish({ seq: 1, committed_at: Date.now(), items: [{ kind: 'rows', relation: 'owner_only_marks', selector: { row_table: '*', row_id: 'unguarded' }, before_keys: [['*', 'unguarded']] }] });
+      await asReader.settle();
+      await r.rpc('state');
+      r.child.tick();
+      expect({ closed: await closed(), watermark: watermark() }).toMatchObject({ closed: true, watermark: { valid: false, invalidated_reason: 'owner_only_marks_unreadable' } });
+    } finally {
+      await admin.executeRaw(`ALTER POLICY ${POLICY} ON owner_only_marks USING (true)`);
+      await reads.close();
+      await r.close();
     }
   }, 120_000);
 
