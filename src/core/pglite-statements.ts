@@ -38,12 +38,15 @@ const TRANSACTION_END = /^\s*(?:COMMIT|END|ROLLBACK|PREPARE\s+TRANSACTION)\b/i;
 /** Plan-cache errors that a fresh Parse resolves: changed result type, missing statement. */
 const STALE_STATEMENT = new Set(['0A000', '26000']);
 
-/** Raised when a withReservedConnection callback calls its engine instead of `conn`: that call would wait for the callback itself and never return. */
+/** Raised when a withReservedConnection callback calls its engine instead of `conn`: that call would wait for the callback itself and never return. `disconnect()` from the callback gets the same error at once instead of a `pglite_closing` after the close deadline. */
 export class PgliteReservedReentryError extends Error {
   readonly code = 'pglite_reserved_reentry';
-  constructor() {
-    super('PGLite withReservedConnection: the callback called the engine while it holds the only connection; '
-      + 'that call would wait for the callback itself and never return. Run the statement on the `conn` the callback receives.');
+  constructor(disconnect = false) {
+    super(disconnect
+      ? 'PGLite withReservedConnection: the callback called disconnect() while it holds the only connection; '
+        + 'closing waits for the callback itself and would never finish. Return from the callback first, then disconnect.'
+      : 'PGLite withReservedConnection: the callback called the engine while it holds the only connection; '
+        + 'that call would wait for the callback itself and never return. Run the statement on the `conn` the callback receives.');
     this.name = 'PgliteReservedReentryError';
   }
 }
@@ -322,6 +325,11 @@ export class PgliteStatementCache {
   refuseReentry(): void {
     const refusal = this.refusal();
     if (refusal) throw refusal;
+  }
+
+  /** Throws PgliteReservedReentryError when the caller is inside this engine's own reservation: closing the engine waits for that callback. A broken engine can still disconnect, so this ignores `broken`. */
+  refuseReentrantDisconnect(): void {
+    if (this.reentered()) throw new PgliteReservedReentryError(true);
   }
 
   private reentered(): boolean {

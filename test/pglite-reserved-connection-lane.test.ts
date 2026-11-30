@@ -26,8 +26,10 @@
  *    run inside the open writes, when a stale cached plan fails an autocommit
  *    read instead of being prepared again, when two engines reserved in opposite
  *    orders wait for each other, when a query method saved before a reservation
- *    queues behind it, or when a checkpoint requested during a batch runs inside
- *    it, deadlocks, or loses its writes.
+ *    queues behind it, when a checkpoint requested during a batch runs inside
+ *    it, deadlocks, or loses its writes, when a write queued behind a batch
+ *    skips the WAL probe a write outside one gets, or when disconnect() from
+ *    inside a callback waits out the close deadline instead of being refused.
  * 3. Existing coverage (engine-parity lifecycle, backfill-base) runs one caller
  *    at a time, so it never interleaves a second caller into an open batch.
  * 4. No production seam: plain PGLiteEngine on a file-backed brain; the
@@ -472,6 +474,28 @@ describe('PGLite withReservedConnection holds the single connection for the whol
       expect({ outside, queued: probes - before }).toEqual({ outside: 1, queued: 1 });
     } finally {
       inner._checkpointGuard = undefined;
+    }
+  });
+
+  test('disconnect() called from inside a reservation is refused at once with the reentry error, not after the 5 s close deadline', async () => {
+    // Its own engine: without the refusal the close starts and waits for the callback that asked for it.
+    const lonely = new PGLiteEngine();
+    await lonely.connect({});
+    try {
+      let outcome = '';
+      let elapsed = Infinity;
+      expect(await bounded(lonely.withReservedConnection(async conn => {
+        const started = performance.now();
+        outcome = await bounded(lonely.disconnect(), 9_000);
+        elapsed = performance.now() - started;
+        await conn.executeRaw('SELECT 1');
+      }), 15_000)).toBe('resolved');
+      expect(outcome).toBe('pglite_reserved_reentry');
+      expect(elapsed).toBeLessThan(1_000);
+      // The refused call closed nothing: the engine still answers, and disconnects once the callback is over.
+      expect(await bounded(lonely.executeRaw('SELECT 1'))).toBe('resolved');
+    } finally {
+      await lonely.disconnect().catch(() => {});
     }
   });
 });

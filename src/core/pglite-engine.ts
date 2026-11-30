@@ -1147,6 +1147,7 @@ export class PGLiteEngine implements BrainEngine {
   }
 
   async disconnect(): Promise<void> {
+    this._statements?.refuseReentrantDisconnect(); // the close drains the reservation this call runs inside
     this.vectorIterativeScan = undefined;
     if (this._disconnectCall) return this._disconnectCall;
     if (this._closePoison) throw this._closePoison;
