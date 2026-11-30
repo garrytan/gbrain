@@ -304,6 +304,19 @@ describe('call counts an earlier counter wrote never feed the bar', () => {
     expect(criterion5(status(h, 840), NOW).state).toBe('pass');
   });
 
+  test('the reviewer case: 999 writes the earlier counter knew in the window, then 1 marked write, keep the bar at 999 or more', () => {
+    const dir = fresh();
+    for (let n = 9; n >= 1; n--) unmarked(dir, daysAgo(n), 111); // 999 known qualifying writes, before the first marked line
+    appendWriteUsage(dir, { ts: daysAgo(0, 9), epoch_id: 'e1', ops: ops(1) });
+    const h = readQualifyingWrites(dir, NOW)!;
+    expect(h.first_seen).toBe(daysAgo(0, 9));
+    const bar = writeBar(h, 14, NOW);
+    expect(bar.bar).toBeGreaterThanOrEqual(999); // A1 alone gave the 100 floor
+    expect(bar.bar).toBeLessThanOrEqual(1000);
+    expect(criterion5(status(h, 100), NOW).state).toBe('fail');
+    expect(criterion5(status(h, 1000), NOW).state).toBe('pass');
+  });
+
   test('a marked line older than the window still sets first_seen, and its counts stay out of W', () => {
     const dir = fresh();
     appendWriteUsage(dir, { ts: daysAgo(30), epoch_id: 'e0', ops: ops(500) });
