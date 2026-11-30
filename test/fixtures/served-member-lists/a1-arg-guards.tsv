@@ -22,7 +22,6 @@ findByTitleFuzzy	fuzzy title match enumerates private page titles
 findCandidateDuplicates	fact content across sources; no remote caller
 findDuplicatePage	existence oracle for private pages by hash
 findDuplicatePages	batch existence oracle for private pages
-findExactBasenameCandidates	tells which client-named slugs are live pages, with no page-policy check, so a private slug is confirmed
 findOntologyConflicts	conflict rows reveal private entities unless excludePrivate forced
 findOrphanPages	orphan slugs leak private pages; no remote caller
 findPages	pattern search lists private pages with no privacy filter
@@ -93,10 +92,7 @@ listFilesForPage	client picks page id; storage paths exposed
 listIdentityDecisions	decisions and evidence for all members
 listKnownNames	client picks the sources and passes the read policy as an argument (none reads every person page)
 listLinkSources	per-source link counts with no privacy filter
-listLivePageTitles	returns the title of any live slug the client names, with no page-policy check
-listNameVariantCandidates	no privacy argument at all; the caller-scoped variant is a separate member, and the all-pages path is reachable on a relaxed brain with no members
 listNearestFacts	the fact pool comes from the client scope and filters; excludePrivate and the source grant are not checked
-listPageAliasNames	returns the aliases of any slug the client names, with no page-policy check
 listPages	page list; privacy flag-gated
 listPoolEntityPairs	the entity pairs come from the client pool scope; the source grant is not checked and privacy applies only when the client scope carries excludePrivate
 listPoolUnbackedKeys	the keys and fact pool scope come from the client; privacy applies only when the pool scope carries excludePrivate and the source grant is not checked
@@ -118,43 +114,31 @@ projectionRebuildProgress	progress counters only; counted across every source an
 readAccessMembers	by-id form answers for any id the client names (display_name, email, kind, groups): household placement looks up stored reader ids, so it cannot be limited to the caller; the list and email forms are refused
 readAccessTokenWriteGrant	answers the scopes, source grant and revocation of any client-named legacy token; the server guard (served/remote-arg-scope.ts) refuses any token but the caller's own, row kept by ruling EMBER-L3-g1-split:1727-PST
 readAdmissionSource	answers the local path, kind, role and guest settings of any source the client names; the server guard (served/remote-arg-scope.ts) answers null for a source outside the grant, row kept by ruling EMBER-L3-g1-split:1727-PST
-readBeliefHistoryRows	source-wide history by the client's source id and cursor; the caller filters it in JS after the raw rows return (scanned and lastScannedId cursors), so the server returns private rows too
 readCycleLocks	operator job state; no remote need
 readEmbeddingStateCounts	aggregate counts only; counted across every source and private page, with the scope the client chose
-readEntityAnchoredPages	no privacy clause at all: the entity title and anchored pages come back for any id the client names; add the caller's page policy or drop unreadable ids
-readEntityIdentityIdsForPages	any source and slug the client names returns its entity id for a live page, private or not; keep only pages the caller may read
 readFolderAccess	readers is a client argument and coverage rows are not filtered to readable sources; pin readers to the caller's bound identity
 readGuestRefPages	guest ref pages by ids and keys the client chose, soft-deleted pages included; the server guard (served/remote-arg-scope.ts) narrows them to the grant and forces the caller's page policy, row kept by ruling EMBER-L3:0912-PST
 readHeldCoverageRows	sync hold rows; no remote need
 readHeldHitRows	page ids and source ids are client arguments; limit them to pages and sources the caller may read
 readLedgerSource	ledger source internals; no remote need
-readLiveSlugs	existence oracle: answers for any slug the client names, private pages included; drop slugs the caller cannot read
 readLocalWriterRow	returns credential hash to remote
 readManagedModeRows	host configuration; no remote need
 readManifest	client picks page id; the server does not check that the caller may read those pages
 readOAuthClientWriteGrant	answers the scopes, source and deletion of any client-named OAuth client; the server guard (served/remote-arg-scope.ts) refuses any client but the caller's own, row kept by ruling EMBER-L3-g1-split:1727-PST
 readOwnerOnlySourceConfig	answers the full config of any source the client names, an owner-only source included; the server guard (served/remote-arg-scope.ts) refuses a source outside the grant and answers only the owner-only mark, row kept by ruling EMBER-L3-g1-split:1727-PST
-readPageAliasRows	slugs are client arguments and identity siblings can be private pages; limit slugs to pages the caller may read
-readPageReferenceDate	existence and date oracle: answers for any source and slug the client names, private pages included; the slug must be readable by the caller
 readPageRevisionAttribution	the page id is a client argument and the writer's principal id comes back for any page; the op checks visibility first, the raw member does not
 readPageSnapshot	page snapshot; privacy flag-gated
 readPageSnapshotsBatch	client picks page refs; no PAGE_ID_GUARDS entry
-readPageTitle	sourceId and slug come from the client; no privacy or member check, so it answers the title of a private, readers-only or soft-deleted page
 readPageTitlesById	page ids come from the client; no privacy or member check, so it answers the title of any page id, soft-deleted ones too
 readPersistenceBrainId	host identity; no remote need
-readPrefixCandidates	sourceId and the prefix query come from the client; the SQL has no privacy or member predicate, so it lists private pages of the bare-name family
-readPrefixDirs	sourceId and the patterns come from the client; no privacy or member predicate, so it lists directories that hold only private pages
-readPrefixTitleMatches	sourceId, patterns and title come from the client; no privacy or member predicate, so it matches private pages by title
 readProjectionReadiness	readiness counters only; counted across every source and private page, with the scope the client chose
 readProjectionReadinessGeneration	generation counter only; counted across every source and private page, with the scope the client chose
 readReferrerRecordPages	page ids come from the client; no privacy or member check, so it answers the title and dates of any page id, soft-deleted ones too
-readSeedTitleSlugs	sourceId, types and title come from the client; no privacy or member predicate, so it lists the slugs of private pages by exact title
 readSegmentDerivations	client picks occurrence ids
 readSegmentRegions	page and chunk ids come from the client; no privacy or member check, so it answers the stored byte position of any chunk
 readSegmentTexts	client picks content hashes; no page binding
 readSourceMembership	tells whether any client-named source exists, its incarnation and whether it is archived; the server guard (served/remote-arg-scope.ts) answers null for a source outside the grant, row kept by ruling EMBER-L3-g1-split:1727-PST
 readSourcesNotReadable	the readable set and `excludePrivate` come from the client; the server guard (served/remote-arg-scope.ts) reads the grant as the readable set and sets excludePrivate, row kept by ruling EMBER-L3-g1-split:1727-PST
-readTextMentionPages	sourceIds and slugs come from the client; no privacy or member predicate, so it lists private pages that name an entity in text
 readTransactionSettings	operator settings; no remote need
 readWriteAttributionNames	the request, OAuth client, token and local writer ids are client arguments; the operation, client name, token name and writer lane come back for any id named
 readWriteRequestsByRequestIds	the principal comes from the client, so a caller could read the write requests of another principal; the server guard (served/remote-arg-scope.ts) refuses any principal but the caller's own, row kept by ruling EMBER-L3-g1-split:1727-PST

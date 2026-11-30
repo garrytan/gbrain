@@ -22,7 +22,7 @@
  * would hand a remote caller the member directory.
  *
  * The members whose page privacy, fact visibility, sources or row locks come from arguments the client chose
- * (served/remote-arg-scope.ts ARG_SCOPES: getPage and the group-A and group-B members of the A1 pin file) run with the
+ * (served/remote-arg-scope.ts ARG_SCOPES: getPage and the members of the A1 pin file that slices g0 to g3 guard) run with the
  * server's page policy and the claim's source grant instead; a page id or ref outside that grant is left out.
  *
  * A local caller's call, and every member off the table, runs unchanged.

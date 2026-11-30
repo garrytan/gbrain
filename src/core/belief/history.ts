@@ -19,6 +19,8 @@
  * events at any id; the marker itself stays visible as the disclosure. Only
  * the source's current incarnation is read: a removed and re-added source
  * inherits no history.
+ * A brain server answers a remote caller's raw `readBeliefHistoryRows` with the same rule (`remoteVisibleBeliefRows`, take
+ * holder `world`): a row it hides crosses as its id alone, so the paging below still sees every scanned id.
  */
 import type { BrainEngine } from '../engine.ts';
 
@@ -65,11 +67,26 @@ export async function readBeliefHistoryPage(engine: BrainEngine, q: BeliefHistor
   const out = rows.map(r => ({ ...r, id: Number(r.id), value: json(r.value) as BeliefHistoryRow['value'], cause: json(r.cause) as BeliefHistoryRow['cause'] }));
   const page = (kept: typeof out) => ({ rows: kept.map(({ stream_visible: _, later_private: __, take_holder: ___, ...row }) => row), scanned: out.length, lastScannedId: out.at(-1)?.id ?? null });
   if (!q.remote) return page(out);
-  const linkIds = [...new Set(out.filter(r => r.subject_kind === 'link' || r.subject_kind === 'link_transition').flatMap(r => linkLifetimes(r.subject_key)))];
+  return page(await remoteVisibleBeliefRows(engine, out, q.takesHolders ?? ['world']));
+}
+
+/** The raw history row fields the remote visibility rule reads (`readBeliefHistoryRows`). */
+export interface RemoteBeliefRowFields {
+  visibility: string; later_private: boolean; take_holder: string | null; page_lifetime: string | null; stream_visible: boolean | null;
+  subject_kind: string; subject_key: string;
+}
+
+/**
+ * The rows of `rows` a remote caller may read (the rule in the header), in their order: the one filter of the remote
+ * history reader here and of the brain server's answer to a remote `readBeliefHistoryRows` (served/remote-arg-scope.ts).
+ * `holders` are the take holders the caller may read.
+ */
+export async function remoteVisibleBeliefRows<R extends RemoteBeliefRowFields>(engine: Pick<BrainEngine, 'listVisibleBeliefLifetimes'>, rows: readonly R[], holders: readonly string[]): Promise<R[]> {
+  const linkIds = [...new Set(rows.filter(r => r.subject_kind === 'link' || r.subject_kind === 'link_transition').flatMap(r => linkLifetimes(r.subject_key)))];
   const visibleLifetimes = new Set(linkIds.length ? await engine.listVisibleBeliefLifetimes(linkIds) : []);
-  const holders = new Set(q.takesHolders ?? ['world']);
-  return page(out.filter(r => r.visibility === 'world' && r.later_private !== true
-    && (r.subject_kind !== 'take' || typeof r.take_holder === 'string' && holders.has(r.take_holder))
+  const readable = new Set(holders);
+  return rows.filter(r => r.visibility === 'world' && r.later_private !== true
+    && (r.subject_kind !== 'take' || typeof r.take_holder === 'string' && readable.has(r.take_holder))
     && (r.page_lifetime == null ? r.subject_kind === 'fact' : r.stream_visible === true)
-    && (r.subject_kind !== 'link' && r.subject_kind !== 'link_transition' || linkLifetimes(r.subject_key).every(id => visibleLifetimes.has(id)))));
+    && (r.subject_kind !== 'link' && r.subject_kind !== 'link_transition' || linkLifetimes(r.subject_key).every(id => visibleLifetimes.has(id))));
 }

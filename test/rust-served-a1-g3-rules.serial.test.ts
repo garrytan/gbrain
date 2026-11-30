@@ -354,7 +354,7 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g3 rules of t
     }).toEqual({ outside: twice([]), none: twice([]), 'source of the grant': [BOB] });
     // The caller's own history reader pages on what it was sent: no id is missing from its scan.
     const page = await asCaller(() => readBeliefHistoryPage(client, { sourceId: 'default', remote: true }), WIDE);
-    expect({ rows: page.rows.map(r => r.slug).sort(), scanned: page.scanned, last: page.lastScannedId }).toEqual({ rows: ['notes/alice-meeting', ALICE], scanned: all.length, last: all.at(-1) });
+    expect({ rows: page.rows.map(r => r.slug).sort(), scanned: page.scanned, last: page.lastScannedId }).toEqual({ rows: ['notes/alice-meeting', ALICE], scanned: all.length, last: all.at(-1) ?? null });
   });
 
   test('the limited slug reads take at most 64 slugs of at most 4096 bytes, on both routes', async () => {
