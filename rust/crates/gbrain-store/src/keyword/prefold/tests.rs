@@ -147,11 +147,11 @@ fn clear_steps() {
 }
 
 /// Runs `f` with `n` slices in place of `PREFOLD_SLICES` (1: a step may walk every entry, so a
-/// short workload retires documents and reaches the budget).
+/// short workload retires documents and reaches the budget), then restores the count before it.
 fn with_slices<T>(n: usize, f: impl FnOnce() -> T) -> T {
-    SLICES_OVERRIDE.with(|s| s.set(Some(n)));
+    let outer = SLICES_OVERRIDE.with(|s| s.replace(Some(n)));
     let out = f();
-    SLICES_OVERRIDE.with(|s| s.set(None));
+    SLICES_OVERRIDE.with(|s| s.set(outer));
     out
 }
 
@@ -851,6 +851,147 @@ fn a_statement_that_steps_and_then_rolls_back_leaves_no_stale_key_and_no_skipped
         });
         assert_full_fold_is_a_rebuild(&store);
         assert_eq!(answers(&store, true), answers(&folded, false));
+    }
+}
+
+/// Every pending record: its key and the posting key and value of each of its entries.
+fn pending_postings(store: &Store) -> std::collections::BTreeMap<Vec<u8>, Vec<(Vec<u8>, Vec<u8>)>> {
+    let read = store.read().unwrap();
+    let mut out = std::collections::BTreeMap::new();
+    for kind in [keys::KW_CHUNK_PENDING, keys::KW_PAGE_PENDING] {
+        scan_prefix(&*read, &[keys::TRIGRAM, kind], false, &mut |k, v| {
+            let (_, doc) = super::doc_keys(k).unwrap();
+            let entries = super::decode(v)
+                .unwrap()
+                .into_iter()
+                .map(|p| (super::posting_key(p.kind, &p.term, &doc), p.value))
+                .collect();
+            out.insert(k.to_vec(), entries);
+            true
+        })
+        .unwrap();
+    }
+    out
+}
+
+/// A statement that saves a new page whose chunk the statement's own step retires, while the same
+/// step puts keys of a page pending from before, then a rollback of the transaction or of the
+/// savepoint around the statement: the next step puts again every key the rolled-back step put
+/// for the older page. The new chunk's pending key is absent before the statement and after its
+/// step alike, so it cannot show whether a rollback took the step back.
+#[test]
+fn a_rolled_back_step_that_retired_a_new_document_leaves_no_skipped_work() {
+    for savepoint in [false, true] {
+        let store = indexed(open(&mem_kv(), 0));
+        with_slices(1, || {
+            page(&store, "notes/wide", &words(70_000, 3_000));
+            // Where the new page's chunk entries sort: a statement that steps from the cursor
+            // after the wide page's first key cannot reach them, so they stay pending.
+            let first = walked_keys(&store).into_iter().next().unwrap();
+            let before = pending_postings(&store);
+            let probe = store.begin_transaction(false).unwrap();
+            store
+                .prefold
+                .set_cursor(Some(super::Cursor::new(first.clone())));
+            with_slices(1 << 20, || page(&probe, "notes/new", "aaa"));
+            let chunk: Vec<(Vec<u8>, Vec<(Vec<u8>, Vec<u8>)>)> = pending_postings(&probe)
+                .into_iter()
+                .filter(|(k, _)| !before.contains_key(k) && k[1] == keys::KW_CHUNK_PENDING)
+                .collect();
+            probe.rollback_transaction().unwrap();
+            store.prefold.reset();
+            assert_eq!(chunk.len(), 1, "setup: the new page has one pending chunk");
+            let (chunk_key, chunk_entries) = &chunk[0];
+            let bound = chunk_entries.iter().map(|(k, _)| k.clone()).max().unwrap();
+            // Every pending key up to the new chunk's last one holds its value already, the
+            // documents that leaves complete retire, and the walk starts at the first key.
+            let early: Vec<(Vec<u8>, Vec<u8>)> = pending_postings(&store)
+                .into_values()
+                .flatten()
+                .filter(|(k, _)| *k <= bound)
+                .collect();
+            store
+                .write(|w| {
+                    for (k, v) in &early {
+                        w.put(k, v)?;
+                    }
+                    Ok(())
+                })
+                .unwrap();
+            let complete = |s: &Store| {
+                pending_postings(s)
+                    .into_values()
+                    .filter(|entries| entries.iter().all(|(k, _)| *k <= bound))
+                    .count()
+            };
+            for _ in 0..64 {
+                if complete(&store) == 0 {
+                    break;
+                }
+                store.prefold.reset();
+                step_alone(&store);
+            }
+            assert_eq!(
+                complete(&store),
+                0,
+                "setup: a complete document is still pending"
+            );
+            store.prefold.reset();
+            let rest = pending_postings(&store)
+                .into_values()
+                .flatten()
+                .filter(|(k, _)| *k > bound)
+                .count();
+            assert!(
+                rest > 2 * PREFOLD_BUDGET,
+                "setup: {rest} keys after the new chunk's"
+            );
+            let before = super::super::index::tests::postings(&store);
+            let tx = store.begin_transaction(false).unwrap();
+            let depth = savepoint.then(|| tx.savepoint().unwrap());
+            let had = posting_keys(&tx);
+            clear_steps();
+            page(&tx, "notes/new", "aaa");
+            let spent = *steps().last().expect("the statement stepped");
+            assert!(
+                spent.retired >= 1 && !pending_postings(&tx).contains_key(chunk_key),
+                "setup: the statement's step retired the new chunk ({spent:?})"
+            );
+            let put: std::collections::BTreeSet<Vec<u8>> =
+                posting_keys(&tx).difference(&had).cloned().collect();
+            let (survivors, redo) = match depth {
+                Some(d) => {
+                    tx.rollback_savepoint(d).unwrap();
+                    assert_eq!(super::super::index::tests::postings(&tx), before);
+                    let survivors: std::collections::BTreeSet<Vec<u8>> =
+                        put.intersection(&walked_keys(&tx)).cloned().collect();
+                    let redo = step_alone(&tx);
+                    tx.commit_transaction().unwrap();
+                    (survivors, redo)
+                }
+                None => {
+                    tx.rollback_transaction().unwrap();
+                    assert_eq!(super::super::index::tests::postings(&store), before);
+                    let survivors: std::collections::BTreeSet<Vec<u8>> =
+                        put.intersection(&walked_keys(&store)).cloned().collect();
+                    (survivors, step_alone(&store))
+                }
+            };
+            assert!(
+                !survivors.is_empty(),
+                "setup: no key of the older page ({spent:?}, {} put)",
+                put.len()
+            );
+            let skipped: Vec<_> = survivors.difference(&redo).collect();
+            assert!(
+                skipped.is_empty(),
+                "savepoint {savepoint}: after a retirement the next step skipped {} of {} keys the rollback undid",
+                skipped.len(),
+                survivors.len()
+            );
+            assert_eq!(stale_keys(&store), 0);
+            assert_verified(&store);
+        });
     }
 }
 
