@@ -28,8 +28,10 @@ export interface HistoryStageSummary { stage: 'latest' | 'range'; status: string
 export interface HistoryOutcome {
   version: 1; status: HistoryStatus; reason?: string; stages: HistoryStageSummary[]; sessions_found: number | null; sessions_imported: number; no_history: boolean;
   decision: { id: string; stage: 'latest' | 'range'; sessions: number; expires_at: string; accept_argv: string[]; decline_argv: string[] } | null;
-  card: unknown; error?: { code: string; message: string }; exit: 0 | 1 | 10; lines: string[];
+  card: unknown; recall?: HistoryRecall; error?: { code: string; message: string }; exit: 0 | 1 | 10; lines: string[];
 }
+/** A6: whether one imported session came back for a card question's search (`gbrain query`), the read a new session makes. */
+export interface HistoryRecall { status: 'passed' | 'not_found' | 'failed'; query: string; slug?: string }
 
 /** Parses the history flags; a string is the exit-2 refusal, returned before anything is written. */
 export function parseHistoryFlags(args: string[], value: (flag: string) => string | undefined, harness: string | undefined, stdioMember?: string): HistoryFlags | string {
@@ -107,6 +109,8 @@ export async function historyFor(ctx: { harness: string; launcher: string; flags
     return { ...o, status: 'deferred', reason: 'live_serve', lines: ['History import: deferred, because a running gbrain server holds this brain. Once it stops, run ' + shellQuote(resume)] };
   }
   let deadline = Date.now() + (ctx.budgetMs ?? HISTORY_BUDGET_MS);
+  const importedSlugs = new Set<string>();
+  let importSource = '';
   const interactive = ctx.interactive ?? (!ctx.json && isInteractive());
   const dirArgs = flags.historyDir ? ['--dir', flags.historyDir] : [];
   const fail = (c: { code: string; message: string }): HistoryOutcome => ({ ...o, status: 'failed', error: { code: c.code, message: c.message }, exit: explicit ? 1 : 0, lines: [...o.lines, 'History import failed (' + c.code + '): ' + c.message] });
@@ -120,10 +124,12 @@ export async function historyFor(ctx: { harness: string; launcher: string; flags
     if (r.doc.resume) r.doc.resume.argv = [...ctx.setupArgv, ...r.doc.resume.argv.slice(3), ...choices];
     o.stages.push(summary(r.doc));
     o.sessions_imported += r.doc.sessions_imported ?? 0;
+    for (const slug of r.doc.slugs ?? []) importedSlugs.add(slug);
+    importSource = r.doc.source_id ?? importSource;
     o.status = r.doc.status;
     if (r.doc.exit === 10) o.exit = 10;
     if (r.doc.status === 'partial' && r.doc.resume) o.lines.push('History import stopped at its time budget; the rest waits: ' + shellQuote(r.doc.resume.argv));
-    if (r.doc.status === 'accepted') o.lines.push('History import accepted; the brain publishes it shortly (receipts: ' + r.doc.receipts.join(', ') + ').');
+    if (r.doc.status === 'accepted') o.lines.push('History import accepted and pending: the brain publishes it shortly (receipts: ' + r.doc.receipts.join(', ') + '); it is not recallable until then.');
     return r;
   };
   const offer = (stage: 'latest' | 'range'): Child => child(ctx.launcher, 'preview', ['--stage', stage, '--offer', ...dirArgs], deadline);
@@ -172,9 +178,30 @@ export async function historyFor(ctx: { harness: string; launcher: string; flags
   }
   if (o.sessions_imported > 0 || o.status === 'nothing_found') {
     const card = child(ctx.launcher, 'card', ['--harness', harness], deadline);
-    if (card.ok) { o.card = card.doc; o.no_history = card.doc.no_history === true; o.lines.unshift(...(card.doc.lines as string[] ?? [])); }
+    if (card.ok) {
+      o.no_history = card.doc.no_history === true;
+      const lines = card.doc.lines as string[] ?? [];
+      const questions = card.doc.questions as Array<{ query?: string }> ?? [];
+      const query = questions.find(q => q.query)?.query;
+      if (query && o.status !== 'accepted' && importedSlugs.size && importSource) o.recall = recallCheck(ctx.launcher, query, importSource, importedSlugs, deadline);
+      const verified = o.recall?.status === 'passed';
+      o.card = verified || !questions.length ? card.doc : { ...card.doc, questions: [], lines: lines.slice(0, 1) };
+      o.lines.unshift(...(!o.recall ? (questions.length ? lines.slice(0, 1) : lines) : verified
+        ? [lines[0]!, 'Recall check: passed: ' + shellQuote(['gbrain', 'search', '--match', 'keyword', query!]) + ' returned ' + o.recall.slug + ', a session from this import.', ...lines.slice(1)]
+        : [lines[0]!, 'Recall check: ' + shellQuote(['gbrain', 'search', '--match', 'keyword', query!]) + (o.recall.status === 'failed' ? ' failed' : ' returned none of the imported sessions')
+          + ', so setup does not claim a new session can recall them yet.']));
+    }
   }
   return o;
+}
+
+/** A keyword search of the import's own source: no embedding provider sees the query, and only this import's pages count. */
+function recallCheck(launcher: string, query: string, source: string, imported: Set<string>, deadline: number): HistoryRecall {
+  const run = bunSpawnSync([launcher, '--brain', 'host', 'search', '--match', 'keyword', '--source-id', source, '--json', '--', query], { stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', env: process.env, timeout: Math.max(0, deadline - Date.now()) + CHILD_GRACE_MS });
+  let hits: Array<{ slug?: string }> = [];
+  try { const doc = JSON.parse(run.stdout?.toString() ?? ''); hits = Array.isArray(doc) ? doc : doc.results ?? []; } catch { /* no hits */ }
+  const slug = hits.map(hit => hit.slug).find(s => typeof s === 'string' && imported.has(s));
+  return slug ? { status: 'passed', query, slug } : { status: run.exitCode === 0 ? 'not_found' : 'failed', query };
 }
 
 /** Adds the offer to the first-run decisions bundle, after brain_shape; nothing is imported until the user answers. */
