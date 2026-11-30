@@ -58,8 +58,8 @@ export interface EngineShadowDeps {
   reconcileSupervisor?: Partial<import('../shadow/supervisor.ts').ShadowSupervisorOptions>;
   /** Opens the Rust store `seed` writes; default openRustStore on the loaded addon at `<dir>/store`. */
   openStore?: (addon: object, storePath: string) => Promise<SeedStore>;
-  /** Test seams of `seed`: the free space of a path, the Ctrl-C subscription, the exit, and the piece options. */
-  seed?: Partial<Pick<import('./engine-shadow-seed.ts').SeedCommandDeps, 'freeBytes' | 'onSignal' | 'exit' | 'pieceOptions'>>;
+  /** Test seams of `seed`: the free space of a path, the Ctrl-C subscription, the exit, the piece options and the restart faults. */
+  seed?: Partial<Pick<import('./engine-shadow-seed.ts').SeedCommandDeps, 'freeBytes' | 'onSignal' | 'exit' | 'pieceOptions' | 'restartFaults'>>;
   /** The environment `seed` reads GBRAIN_SHADOW_SEED_BUDGET_MINUTES from; default process.env. */
   env?: Record<string, string | undefined>;
   /** Test seams for `drill`: the owner, verifier and clock of the restore drill, and the HTTP of the eval-gates fetch. */

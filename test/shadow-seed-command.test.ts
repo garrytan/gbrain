@@ -760,7 +760,7 @@ describe('--restart when marks access is revoked between the check and the renam
       const progress = readFileSync(join(dir, 'seed-progress.json'), 'utf8');
       // The login passes the check inside the transaction; the revoke commits before the rename. (engine-shadow.ts types its seed deps
       // without this seam, and spreads them as they are.)
-      const r = await run(['seed', '--restart'], { seed: { restartFaults: { afterMarksCheck: () => { denied = true; } } } as unknown as EngineShadowDeps['seed'] });
+      const r = await run(['seed', '--restart'], { seed: { restartFaults: { afterMarksCheck: () => { denied = true; } } } });
       expect(r.code).toBe(1);
       expect(r.err).toContain('seed_marks_unreadable');
       expect(r.err).not.toContain('--restart deleted the partial');

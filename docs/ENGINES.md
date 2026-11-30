@@ -2000,12 +2000,19 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
   deadline (`SHADOW_CHILD_OPEN_DEADLINE_MS`), after which the child exits with status 75 and mirroring turns off with
   `store_open_timeout`, with no restart. The store is kept: read `gbrain engine shadow status`, `child.log` and
   `faults.jsonl`, fix the cause, then retry once from a fresh serving process. When a call to the child times out, the
-  serving process tells that child to skip it if it is still queued; a call already running finishes and its answer is
-  dropped. The child keeps a content-free record of calls in `<shadow dir>/calls/<UTC day>.jsonl` (directory 0700,
+  serving process tells that child to skip it if it is still queued, which the child does only for a read-only call or
+  an interval rewrite (the next reconcile pass then finds and counts the miss); a probe, a privacy invalidation and any
+  other write still run. A call already running finishes and its answer is dropped. While the child reads nothing (a
+  slow store open), every line the serving process writes counts against the pipe's byte budget: a follower apply over
+  it is refused and owed to the reconciler, only the newest stats line waits, and control lines have their own 1 MiB.
+  If the serving process exits during the open, the child notices within about a second, even with its input full, and
+  starts its shutdown deadline. The child keeps a content-free record of calls in `<shadow dir>/calls/<UTC day>.jsonl` (directory 0700,
   files 0600): one line per rpc call and exclusive read, and per apply whose wait plus run is 1 s or more, with the
   method, relation, operation kind, key count, call id, child pid, wait and run times and outcome (`ok`, `cancelled`,
-  `error:<code>`), never keys, rows, arguments or error text. A day file stops growing at 64 MiB (one `capped` line closes it), and
-  starting a new day file removes all but the newest 14, so the log stays under 1 GiB.
+  `error:<code>`), never keys, rows, arguments or error text. A day file stops growing at 64 MiB (one `capped` line closes it,
+  even with several writers), and the first record of each UTC day removes all but the newest 14 day files, even when
+  the disk is full and appends fail, so the log stays under 1 GiB. A `calls/` that is a symbolic link or not a
+  directory of this user is neither written nor pruned.
 - **What a privacy divergence is.** Before any equality check, every row of the Rust result is tested against the call's own
   arguments, and one hit records `privacy_diverged` and pauses mirroring (a plain `diff` can never hide it). A hit is a row with
   a source outside the call's scope, read the way the primary applies it: `sourceIds` first, else `sourceId`, else the
@@ -2157,7 +2164,9 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
   that committed before a crash and was not checkpointed is settled from the store's own receipt and replayed through
   the interval, and each one is its own entry in `copy.uncertain`. A replay read that times out shrinks the same way
   a copy read does (100 rows, then halving), at the same cursor and deadline, and stops with `seed_piece_timeout`
-  (reason `one_row` or `attempts`) with the intent kept, so the next run replays again. When the brain changed under
+  (reason `one_row` or `attempts`) with the intent kept, so the next run replays again. A replay that stops on
+  its budget or a timeout saves its read limit and the position after its last finished sub-piece in the progress
+  file, and the next run continues from there. When the brain changed under
   that call and the store refuses the replay on a known race (a missing parent page or chunk, or a duplicate natural
   key), the whole failing piece is deferred to catch-up: its rows are listed under `deferred`, the call is recorded in
   `copy.uncertain` as `unknown`, the store entries it left are counted as `retained_entries` in the progress file, and
@@ -2176,8 +2185,11 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
   refuses a finished seed, a store another process holds and a `store` path that is a symbolic link. Before it deletes
   anything it checks that the login reads every owner-only mark; a login that cannot stops with
   `seed_marks_unreadable` and the partial store is kept. It checks again after the store is open, holding a lock on the
-  marks table until the old store is renamed away, so an access change during a slow open still keeps the store. It deletes the
-  store by renaming it away while it holds the store's lock. If the lock's transaction fails after the rename, `--restart` finishes the deletion, reports it, and the next seed starts from the beginning; it never leaves a half-deleted store. `seed --reseed` previews replacing a finished seed;
+  marks table until the old store is renamed away, so an access change during a slow open still keeps the store. It
+  moves the store, the progress file and the marker aside while it holds the store's lock, then checks the marks once
+  more in a new transaction before it deletes them; if that check fails it puts everything back and stops with
+  `seed_marks_unreadable`. If the lock's transaction fails after the move, `--restart` finishes the deletion and the
+  result lists what it really removed and what is left, with the next command; it never leaves a half-deleted store. `seed --reseed` previews replacing a finished seed;
   `seed --reseed --yes` needs shadow mode stopped, moves `seed.json` (first), the store, and any progress file or marker a
   crash left beside them to `retired/<timestamp>/` (nothing is deleted; the ledger, reconcile records, reports and drills
   stay where they are) and seeds a fresh generation.
