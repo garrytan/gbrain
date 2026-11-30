@@ -441,13 +441,14 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
   const stalled = new Set<Promise<unknown>>();
   const wedged = createWedgeWatch(() => follow.pending(), (chain) => trackStall(chain));
   // At most one admission retry runs at a time and one starts per heartbeat; on success the child takes the seed for its evidence epoch and follows it.
-  let retrying = false;
+  // Once stdin closes (`closing`) no retry starts, and a store a retry opens late is closed, not adopted: the shutdown disconnects only the engine it can see.
+  let retrying = false; let closing = false;
   const retryAdmission = (): void => {
-    const seed = retrying ? null : admissibleSeed(shadowDir, opened);
+    const seed = retrying || closing ? null : admissibleSeed(shadowDir, opened);
     if (!seed) return;
     retrying = true;
     void openRustStore(shadowDir, deps, load, deleted, recordRustError, seed.seed_id).then((o) => {
-      startSeed = seed; epochNow.reset(); adopt(o); epochNow(); follow = follower();
+      if (closing) return void o.engine?.disconnect().catch(() => undefined); startSeed = seed; epochNow.reset(); adopt(o); epochNow(); follow = follower();
     }).catch(() => undefined).finally(() => { retrying = false; });
   };
   const heartbeat = setInterval(() => {
@@ -689,7 +690,7 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
   // booked as `pipe_unflushed`, settled in this child's own saves. A file that is there and cannot be read stays, and status reads it as no evidence.
   const owedRecord = readOwed(shadowDir, session);
   // The serving process ended our stdin: nothing it was asked can still be answered. A queued rerun ends as skipped.
-  ask.closeAll(); waiter.close(); // a rerun waiting for a quiet window ends now, as skipped
+  closing = true; ask.closeAll(); waiter.close(); // no admission retry adopts a store from here on; a rerun waiting for a quiet window ends now, as skipped
   for (const task of reruns.drop()) record(task.event, task.c, task.rustMs, task.rows, 'skipped:child_closing');
   await drain();
   await reruns.idle();

@@ -485,6 +485,42 @@ describe('the shadow child opens the store only through admission', () => {
     input.end();
     await done;
   });
+
+  // A retried open still running when stdin closes: the child has already let go of what it could see, so the store this open
+  // returns late must be closed, not adopted. Adopted, it is never disconnected and keeps the Rust store held after the child
+  // ended, so the next reseed or child finds the store held by a process that is gone.
+  test('stdin closing while a retried open is still running closes that store once it opens: one disconnect, nothing left holding the store', async () => {
+    const dir = tmp();
+    writeShadowState(dir, { version: SHADOW_STATE_VERSION, enabled: true, started_at: 's1', sample_rate: 0.1, queue_bound: 1, plan_hash: 'h', brain: 'b', primary_engine: 'pglite' } as ShadowState);
+    mkdirSync(join(dir, 'store'));
+    writeSeedRecord(dir, seedRecord('first'));
+    const counts = { tries: 0, opened: 0, disconnected: 0 };
+    let letOpen: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => { letOpen = resolve; });
+    const input = new PassThrough();
+    const done = runShadowChild(dir, {
+      input, writeControl: () => undefined, ...BASE, heartbeatMs: 20,
+      openEngine: (_addon, _path, admit) => ({
+        async connect() {
+          if (++counts.tries === 1) { (await admit())(); throw Object.assign(new Error('Another gbrain process or engine has this brain open'), { code: 'rust_store_locked' }); }
+          await gate; // the retried open: still running when stdin closes
+          (await admit())();
+          counts.opened++;
+        },
+        async disconnect() { counts.disconnected++; },
+      }) as never,
+    });
+    await waitUntil(() => counts.tries === 2, 3_000);
+    expect(counts.tries).toBe(2);
+    input.end();
+    await done;
+    expect(counts.disconnected).toBe(0); // the child had no engine to close when it ended
+    letOpen();
+    await waitUntil(() => counts.opened === 1 && counts.disconnected === 1, 1_000);
+    await new Promise(resolve => setTimeout(resolve, 100)); // gstack-timing-ok: the contract is one disconnect, and no later heartbeat retries an open after the child ended
+    expect(counts).toEqual({ tries: 2, opened: 1, disconnected: 1 }); // the late store was closed once; nothing is left holding it
+    expect(existsSync(join(dir, 'follower.json'))).toBe(false); // and no follower started on it after the child ended
+  });
 });
 
 real('the shadow child with the real addon', () => {
