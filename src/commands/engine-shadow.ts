@@ -659,15 +659,23 @@ function reseedSteps(
         if (!existsSync(join(brain.dir, 'store'))) return { probe: { kind: 'absent' }, release: async () => undefined };
         const load = await loadAddon();
         if (!load.ok) return { probe: { kind: 'no_addon', detail: `${load.code}: ${load.reason}` }, release: async () => undefined };
+        let handle: Awaited<ReturnType<typeof openStore>>;
         try {
-          const handle = await openStore(load.addon, join(brain.dir, 'store'));
+          handle = await openStore(load.addon, join(brain.dir, 'store'));
+        } catch (e) {
+          // Only the open itself can say the store is held by another process.
+          return { probe: { kind: (e as { code?: unknown } | null)?.code === 'rust_store_locked' ? 'held' : 'unreadable' }, release: async () => undefined };
+        }
+        // From here the handle is ours and writable: whatever the seed check does, it is closed unless it is handed back as the hold.
+        try {
           if (expectSeedId !== undefined && !(await storeHoldsSeed(handle, expectSeedId))) {
             await handle.close().catch(() => undefined);
             return { probe: { kind: 'seed_mismatch' }, release: async () => undefined };
           }
           return { probe: { kind: 'free' }, release: () => handle.close() };
-        } catch (e) {
-          return { probe: { kind: (e as { code?: unknown } | null)?.code === 'rust_store_locked' ? 'held' : 'unreadable' }, release: async () => undefined };
+        } catch {
+          await handle.close().catch(() => undefined);
+          return { probe: { kind: 'unreadable' }, release: async () => undefined };
         }
       },
       openBrain,
