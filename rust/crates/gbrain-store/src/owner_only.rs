@@ -98,6 +98,9 @@ pub(crate) struct OwnerOnlySources {
     /// A row was marked owner-only when its origin was deleted (`owner_only_marks`), so the guard
     /// stays on.
     marked: bool,
+    /// A global mark is stored (`owner_only_marks::lineage_closed`): SQL reads lineage closed, so every concept and
+    /// question reads as owner-only. Reads only: [`Self::lineage_strict`], which decides delete marks, ignores it.
+    closed: bool,
 }
 
 impl OwnerOnlySources {
@@ -111,6 +114,7 @@ impl OwnerOnlySources {
         Ok(Self {
             ids,
             marked: any_marked(read)?,
+            closed: crate::owner_only_marks::lineage_closed(read)?,
         })
     }
 
@@ -125,8 +129,9 @@ impl OwnerOnlySources {
     }
 
     /// `gbrain_owner_only_lineage_strict('pages', id)`: marked, held in an owner-only source, or a
-    /// concept or question with a `concept-provenance` input page in one. The `derivation_inputs`
-    /// walk has no table here.
+    /// concept or question with a `concept-provenance` input page in one. It ignores global marks, as
+    /// SQL's does: delete marks are decided with it, so a read closure never writes a permanent mark.
+    /// The `derivation_inputs` walk has no table here.
     pub(crate) fn lineage_strict(&self, read: &dyn KvRead, page: &PageRecord) -> Result<bool> {
         if is_marked(read, page.id)? || self.holds(&page.source_id) {
             return Ok(true);
@@ -151,7 +156,11 @@ impl OwnerOnlySources {
         match form {
             OwnerOnlyForm::Off => Ok(false),
             OwnerOnlyForm::Closed => Ok(self.guarded()),
-            OwnerOnlyForm::Fn => Ok(self.guarded() && self.lineage_strict(read, page)?),
+            // `gbrain_owner_only_lineage(t, id)`: while a global mark reads lineage closed, every concept
+            // and question is owner-only; otherwise the strict lineage decides.
+            OwnerOnlyForm::Fn => Ok(self.guarded()
+                && ((self.closed && matches!(page.page_type.as_str(), "concept" | "question"))
+                    || self.lineage_strict(read, page)?)),
         }
     }
 
