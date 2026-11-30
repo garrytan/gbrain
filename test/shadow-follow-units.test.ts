@@ -15,6 +15,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { runEngineShadow } from '../src/commands/engine-shadow.ts';
+import { evaluateReadiness, type ShadowStatus } from '../src/core/engine-swap/readiness.ts';
 import { countFingerprintMismatches, differingCodePoints, probeRecord, PROBE_CORPUS, type CharRow } from '../src/shadow/fingerprints.ts';
 import { displacedClosure, FollowChild, type FollowStore } from '../src/shadow/follow-child.ts';
 import { appendPass, buildFollowStatus, lagBucket, lagP99, NOT_RUN_PROBE, readFollowerFile, type FollowStatus } from '../src/shadow/follow-status.ts';
@@ -879,6 +880,75 @@ describe('relation-level writes in the readiness evidence', () => {
     f.publish({ seq: 1, committed_at: 4_242, items: [{ kind: 'relation', relation: 'pages', reason: 'pre_read_busy' }] });
     await f.settle();
     expect(sent.find((l) => l.t === 'watermark')).toEqual({ t: 'watermark', valid: false, reason: 'relation_dirty', relation: 'pages', committed_at: 4_242 });
+  });
+
+  /**
+   * A bulk delete by a selector that is not the key (deletePages by slug) sends one rows item per page. The follower takes
+   * each relation-level, and the child adds one lag sample per relation mark it gets, so one write must send one mark per
+   * relation: a mark per selector would add a hundred fast samples for one write and pull the lag p99 under criterion 1's
+   * limit while a slow tail is still there.
+   */
+  const PAGES_PLAN = { relations: [{ relation: 'pages', key: ['id'] }, { relation: 'links', key: ['id'] }], carried: [], not_copied: [], gap_columns: [] };
+  const bulkDelete = (n: number, relation = 'pages'): Invalidation[] => Array.from({ length: n }, (_, i) => ({ kind: 'rows', relation, selector: { source_id: 'default', slug: `p/${i}` }, before_keys: null, deletes: true }) as Invalidation);
+  const follower = (send: (line: string) => void) => new ShadowFollower({ reads: { pauseMs: 0, read: async () => { throw new Error('no reads'); }, close: async () => {} } as never, send: (l) => { send(l); return true; }, rpc: async () => PAGES_PLAN as never });
+
+  test('a bulk delete by a selector that is not the key sends one relation mark per relation, not one per selector', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const dirtied: string[] = [];
+    const f = new ShadowFollower({ reads: { pauseMs: 0, read: async () => { throw new Error('no reads'); }, close: async () => {} } as never, send: (l) => { sent.push(JSON.parse(l)); return true; }, rpc: async () => PAGES_PLAN as never, onDirty: (r) => dirtied.push(r) });
+    const level: Invalidation = { kind: 'relation', relation: 'links', reason: 'pre_read_busy' };
+    f.publish({ seq: 1, committed_at: 7_000, items: [...bulkDelete(100), level, ...bulkDelete(3, 'links'), level] });
+    await f.settle();
+    expect(sent.filter((l) => l.reason === 'relation_dirty')).toEqual([
+      { t: 'watermark', valid: false, reason: 'relation_dirty', relation: 'pages', committed_at: 7_000 },
+      { t: 'watermark', valid: false, reason: 'relation_dirty', relation: 'links', committed_at: 7_000 },
+    ]);
+    expect(dirtied).toEqual(['pages', 'links']);
+    // The next write is its own batch, so it marks again.
+    f.publish({ seq: 2, committed_at: 8_000, items: bulkDelete(2) });
+    await f.settle();
+    expect(sent.filter((l) => l.reason === 'relation_dirty').map((l) => l.committed_at)).toEqual([7_000, 7_000, 8_000]);
+  });
+
+  test('with a lag tail over the limit, criterion 1 still fails after a bulk delete by a selector that is not the key', async () => {
+    const dir = tmp();
+    writeSeedRecord(dir, SEED);
+    let clock = 1_000;
+    const { child } = childOn(dir, {}, true, () => clock);
+    let id = 0;
+    child.handle(rpc(++id, 'watermark', { valid: true, since: 1_500 })); // the session start
+    await child.close(); // the child runs each event in turn and reads the clock then: wait for each before the clock moves
+    const write = async (committed: number, settled: number) => {
+      clock = committed;
+      child.handle({ t: 'watermark', valid: false, reason: 'relation_dirty', relation: 'pages', committed_at: committed });
+      await child.close();
+      clock = settled;
+      child.handle(rpc(++id, 'watermark', { valid: true, since: committed + 1, relations: ['pages'] }));
+      await child.close();
+    };
+    let t = 10_000;
+    for (let i = 0; i < 98; i++, t += 10_000) await write(t, t + 1_000); // 98 writes settled in a second
+    for (let i = 0; i < 2; i++, t += 200_000) await write(t, t + 90_000); // and a tail of 2 over the 60 s limit: p99 is over it
+    const f = follower((l) => child.handle(JSON.parse(l)));
+    clock = t;
+    f.publish({ seq: 1, committed_at: t, items: bulkDelete(100) }); // one deletePages of 100 pages by slug
+    await f.settle();
+    await child.close();
+    clock = t + 5_000;
+    child.handle(rpc(++id, 'watermark', { valid: true, since: t + 1, relations: ['pages'] }));
+    await child.close();
+    const epoch = readFollowerFile(dir)!.lag.epoch;
+    const NOW = new Date('2026-12-01T00:00:00Z');
+    const criterion1 = (p99: number) => evaluateReadiness({
+      epoch_started_at: '2026-10-01T00:00:00Z',
+      follower: { state: 'following', lag_ms: 0, lag_ms_p99_epoch: p99, queue_depth: 0, coverage_watermark: { valid: true, through: 'x', invalidated_reason: null } },
+      reconcile: { consecutive_clean_full_passes: 3, last_clean_full_pass_at: '2026-11-30T23:00:00Z' },
+      seed: { seed_id: 's', finished_at: '2026-10-01T01:00:00Z', unseeded_gap_rows_total: 0 },
+    } as unknown as ShadowStatus, NOW).criteria.find((c) => c.n === 1)!;
+    // Everything else in the document passes criterion 1, so the lag tail alone decides it.
+    expect(criterion1(1_024)).toMatchObject({ state: 'pass' });
+    expect(criterion1(lagP99(epoch)!)).toMatchObject({ state: 'fail', detail: `follower lag p99 ${2 ** lagBucket(90_000)} ms (needs under 60000)` });
+    expect(epoch.reduce((a, b) => a + (b ?? 0), 0)).toBe(101); // the bulk delete is one write: one sample
   });
 });
 

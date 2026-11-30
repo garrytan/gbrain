@@ -302,19 +302,22 @@ export class ShadowFollower implements InvalidationSink {
     if (batch.items.length === 0) return; // a pended write that changed nothing: its batch keeps `seq` whole
     const plan = await this.plan();
     const byRelation = new Map<string, RowsItem[]>();
+    // One relation mark per relation per batch: the child adds one lag sample per mark, so a mark per selector (a bulk
+    // delete by slug) would add many fast samples for one write and could pull the lag p99 under criterion 1's limit.
+    const dirtied = new Set<string>();
+    const dirty = (relation: string): void => {
+      if (dirtied.has(relation)) return;
+      dirtied.add(relation);
+      this.invalidate('relation_dirty', relation, batch.committed_at);
+      try { this.o.onDirty?.(relation); } catch { /* best effort */ }
+    };
     for (const item of batch.items) {
       if (item.kind === 'invalid') { this.reads.clear(); this.invalidate(`invalid:${item.reason}`); }
       else if (item.kind === 'relation') {
-        if (!plan.has(item.relation)) continue;
-        this.invalidate('relation_dirty', item.relation, batch.committed_at);
-        try { this.o.onDirty?.(item.relation); } catch { /* best effort */ }
+        if (plan.has(item.relation)) dirty(item.relation);
       } else if (plan.has(item.relation)) {
         // A delete names the rows it removed only when its selector is the relation's whole key; otherwise the relation is rechecked.
-        if (item.deletes && !selectsKey(item, plan.get(item.relation)!)) {
-          this.invalidate('relation_dirty', item.relation, batch.committed_at);
-          try { this.o.onDirty?.(item.relation); } catch { /* best effort */ }
-          continue;
-        }
+        if (item.deletes && !selectsKey(item, plan.get(item.relation)!)) { dirty(item.relation); continue; }
         byRelation.set(item.relation, [...(byRelation.get(item.relation) ?? []), item]);
       }
     }
