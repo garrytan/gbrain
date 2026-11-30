@@ -7103,6 +7103,16 @@ More: [docs/guides/skill-development.md#skill_activate_conflict](../../docs/guid
 |---|---|---|---|---|---|---|
 | Import cannot publish skill paths. | The request itself was wrong or no longer matches the brain; nothing was changed. | Correct the request using the message above, then retry. | agent | `repeat the read that failed` | 1 | no |
 
+### skill_busy
+
+<a id="skill_busy"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| Another gbrain was changing the same skill or writing its undo history, so this command waited 2 to 5 seconds and then changed nothing. | One gbrain at a time checks a live skill, replaces it and records the write, so two writers never record each other's version. | Run the same command again in a few seconds. | agent | `repeat the read that failed` | 1 | yes |
+
+More: [docs/guides/skill-development.md#skill_busy](../../docs/guides/skill-development.md#skill_busy)
+
 ### skill_candidate_invalid
 
 <a id="skill_candidate_invalid"></a>

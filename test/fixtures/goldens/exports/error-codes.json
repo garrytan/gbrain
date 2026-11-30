@@ -733,6 +733,7 @@
     "skill_activate_conflict",
     "skill_asset_not_found",
     "skill_bundle_required",
+    "skill_busy",
     "skill_candidate_invalid",
     "skill_catalog_mismatch",
     "skill_catalog_too_large",
