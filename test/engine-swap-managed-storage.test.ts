@@ -130,7 +130,7 @@ describe('the managed-storage refusals name no way out that drops a deletion rev
   // The swap does not carry persistence_* or op_checkpoints (rust/docs/store/seed.md), so a brain whose managed storage
   // is turned off and then swapped loses each page's deletion review hold. No refusal and no guide text may offer that.
   const unmanagedResume = /turn managed storage off (for this brain|for it first|and resume)|storage off and resume|runs on Rust without managed mode/i;
-  const cause = new OperationError('engine_swap_refused', 'managed', 'ask', { reason: 'managed_storage' });
+  const cause = Object.assign(new OperationError('engine_swap_refused', 'managed'), { reason: 'managed_storage' });
   const run = { run_id: '00000000-0000-4000-8000-00000000d1a1', state: 'checkpointed', plan_hash: 'abcd1234abcd1234' };
 
   test('a resume refused with the fence down, partial or up offers only waiting for managed mode on Rust', () => {
