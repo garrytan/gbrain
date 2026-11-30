@@ -531,7 +531,7 @@ const RACE_MS = 500;
     try { expect((await new Reconciler({ dir, reads: owner, rpc: r.rpc, follower: r.follower }).run('full')).error).toBeUndefined(); } finally { await owner.close(); }
     r.child.tick();
     await arm(r.rpc);
-    const pass = await new Reconciler({ dir, reads, rpc: r.rpc, follower: r.follower }).run(...(kind === 'full' ? ['full' as const] : ['dirty' as const, ['links']] as const));
+    const pass = await new Reconciler({ dir, reads, rpc: r.rpc, follower: r.follower }).run(kind, kind === 'full' ? undefined : ['links']);
     r.child.tick();
     if (beforeRead) expect(fired).toBe(true);
     if (afterCheck) expect(afterCheckRan).toBe(true);

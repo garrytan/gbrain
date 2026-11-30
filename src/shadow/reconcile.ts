@@ -601,8 +601,8 @@ export class Reconciler {
         const [k] = read.key;
         const keepsMaximum = kind === 'full' && read.key.length === 1 && k!.name === 'id' && ['smallint', 'integer', 'bigint'].includes(k!.type);
         const unreadable = async (): Promise<void> => {
-          await copyHold();
           relationUnread = true; maximumMissing ||= keepsMaximum; rec.error ??= reason; this.dirty.add(rp.relation); save(null);
+          await copyHold(); // after the save: a close that rejects this read must not lose that the relation was left unread
           await this.o.rpc('relationDirty', { relation: rp.relation, reason, at: passStart - 1 }, 30_000);
         };
         if (await this.read((_, query, state) => (marksRelation ? marksUnreadableInSnapshot(query, state) : relationReadsLimited(query, rp.relation)))) { await unreadable(); continue; }
