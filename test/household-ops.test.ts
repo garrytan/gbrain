@@ -1,6 +1,6 @@
 /**
  * household_due / household_add / household_mark (agent platform plan, lane 2, H1) on a repo-less keyless PGLite
- * brain, trusted local callers. The synthetic household seeds 40 records; the ranking and counts were computed by
+ * brain, trusted local callers. The synthetic household seeds 41 records; the ranking and counts were computed by
  * hand (test/fixtures/synthetic-household/household.ts). Synthetic data only.
  */
 import { describe, expect, test, beforeAll, afterAll } from 'bun:test';

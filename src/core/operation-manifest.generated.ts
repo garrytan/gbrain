@@ -127,7 +127,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "facet": {
         "type": "string",
-        "description": "Profile facet (diet, allergy, size.shoe, brand, style, constraint, schedule, household, other); no entity: your own profile.",
+        "description": "Profile facet (diet, allergy, size.shoe, brand, style, constraint, schedule, household, instruction, other); no entity: your own profile.",
         "fullSurfaceOnly": true
       }
     },
@@ -4453,7 +4453,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "minutes_saved": {
         "type": "number",
-        "description": "Estimated minutes saved (recorded, never totalled)."
+        "description": "Minutes saved. Totalled as an estimate until the user confirms the number (gbrain ledger confirm --minutes)."
       },
       "evidence": {
         "type": "array",
@@ -4522,7 +4522,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
   },
   {
     "name": "ledger",
-    "description": "Totals of the outside actions you can read for a window: spent and saved per currency, split by evidenced, user_confirmed and estimated, by verb and by counterparty, plus live budget holds. Computed by gbrain; a window too large to read returns state partial and the narrower call.",
+    "description": "Totals of the outside actions you can read for a window: minutes saved (confirmed by the user vs estimated), spent and saved per currency split by evidenced, user_confirmed and estimated, by verb and by counterparty, plus live budget holds. Computed by gbrain; a window too large to read returns state partial and the narrower call.",
     "params": {
       "since": {
         "type": "string",
@@ -4566,6 +4566,110 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "annotations": {
       "title": "ledger (action totals)",
+      "readOnlyHint": true
+    },
+    "area": "action-ledger"
+  },
+  {
+    "name": "get_action",
+    "description": "Read one logged action by action_id or by the request_id you sent. After a lost response, call this instead of acting again.",
+    "params": {
+      "action_id": {
+        "type": "string",
+        "description": "actions/YYYY/MM/<id>."
+      },
+      "request_id": {
+        "type": "string",
+        "description": "The request_id you sent."
+      }
+    },
+    "callShape": "{\"request_id\":\"<the uuid you sent with log_action>\"}",
+    "scope": "read",
+    "mutating": false,
+    "idempotent": true,
+    "outputRedaction": {
+      "exempt": "the fields of one action page the caller can already read with get_page (verb, status, amounts, minutes, claim basis, approval, readers, and the agent-written summary and evidence refs, which are the page body in practice); no fingerprints"
+    },
+    "cliHints": {
+      "name": "get-action",
+      "hidden": true
+    },
+    "annotations": {
+      "title": "get_action",
+      "readOnlyHint": true
+    },
+    "area": "action-ledger"
+  },
+  {
+    "name": "ledger_entries",
+    "description": "List the outside actions you can read in a window, newest first: verb, status, amounts, minutes saved, claim basis and approval per action. Filter by verb, status, counterparty or harness; pass next_cursor back for the next page. A window too large to read returns state partial and the narrower call.",
+    "params": {
+      "since": {
+        "type": "string",
+        "description": "Start: <n>d (default 30d) or an ISO date, at most 3660 days back."
+      },
+      "verb": {
+        "type": "string",
+        "enum": [
+          "send",
+          "publish",
+          "spend",
+          "delete",
+          "sign_up",
+          "call",
+          "book",
+          "cancel",
+          "dispute",
+          "submit",
+          "return",
+          "use",
+          "renew",
+          "remind",
+          "other"
+        ],
+        "description": "Only this verb."
+      },
+      "status": {
+        "type": "string",
+        "enum": [
+          "proposed",
+          "approved",
+          "done",
+          "failed",
+          "cancelled",
+          "reversed"
+        ],
+        "description": "Only this status."
+      },
+      "counterparty": {
+        "type": "string",
+        "description": "Only this counterparty."
+      },
+      "harness": {
+        "type": "string",
+        "description": "Only actions this agent or harness logged."
+      },
+      "limit": {
+        "type": "number",
+        "description": "Entries per page, 1 to 200 (default 50)."
+      },
+      "cursor": {
+        "type": "string",
+        "description": "next_cursor from the previous page, sent with the same filters."
+      }
+    },
+    "scope": "read",
+    "mutating": false,
+    "idempotent": true,
+    "outputRedaction": {
+      "exempt": "the fields of action pages the caller can already read with get_page (verb, status, amounts, minutes, claim basis, approval, readers, and the agent-written summary and evidence refs, which are the page body in practice); no fingerprints"
+    },
+    "cliHints": {
+      "name": "ledger-entries",
+      "hidden": true
+    },
+    "annotations": {
+      "title": "ledger_entries (list ledger actions)",
       "readOnlyHint": true
     },
     "area": "action-ledger"
@@ -7124,6 +7228,12 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "description": "true: add your confirmed standing rules (rules field).",
         "fullSurfaceOnly": true,
         "actsWhenTrue": true
+      },
+      "at_risk": {
+        "type": "boolean",
+        "description": "true: add what needs you this week at home and on your teams (at_risk field).",
+        "fullSurfaceOnly": true,
+        "actsWhenTrue": true
       }
     },
     "scope": "read",
@@ -8455,7 +8565,8 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
             "deadline",
             "appointment",
             "return",
-            "credit"
+            "credit",
+            "renewal"
           ]
         },
         "description": "Only these kinds."
@@ -8506,7 +8617,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "idempotent": false,
     "writeInference": "none",
     "outputRedaction": "no_stored_text",
-    "description": "Add one household record (supply, birthday, bill, deadline, appointment, return or credit). The placement table picks its folder and who may read it; a record about a child is adults only. Refuses full account or card numbers.",
+    "description": "Add one household or team record (supply, birthday, bill, deadline, appointment, return, credit or renewal). The placement table picks its folder and who may read it; a record about a child is adults only, and a team record (team) is read by that team. Refuses full account or card numbers.",
     "params": {
       "kind": {
         "type": "string",
@@ -8518,7 +8629,8 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
           "deadline",
           "appointment",
           "return",
-          "credit"
+          "credit",
+          "renewal"
         ],
         "description": "Record kind."
       },
@@ -8560,7 +8672,15 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "due": {
         "type": "string",
-        "description": "Due date YYYY-MM-DD (bill, deadline, return, credit; a booked appointment)."
+        "description": "Due date YYYY-MM-DD (bill, deadline, return, credit; a booked appointment; a renewal's cancel-by date)."
+      },
+      "cancel_by": {
+        "type": "string",
+        "description": "Renewal: the last day to cancel (YYYY-MM-DD); same as due."
+      },
+      "renews_on": {
+        "type": "string",
+        "description": "Renewal: the day it renews (YYYY-MM-DD)."
       },
       "recurs": {
         "type": "string",
@@ -8618,9 +8738,14 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "audience": {
         "type": "string",
         "enum": [
-          "adults"
+          "adults",
+          "team"
         ],
-        "description": "Keep this record to adults even when its kind is shared."
+        "description": "adults: keep it to adults even when its kind is shared; team: a team record (needs team)."
+      },
+      "team": {
+        "type": "string",
+        "description": "Team record: the team's access group id (implies audience team)."
       },
       "school": {
         "type": "boolean",
@@ -8669,6 +8794,8 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
           "gift_ideas",
           "gift_bought",
           "given",
+          "renewed",
+          "cancelled",
           "skip",
           "pause",
           "resume",
@@ -8740,6 +8867,83 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "household",
         "replace"
       ]
+    },
+    "area": "household"
+  },
+  {
+    "name": "at_risk",
+    "mutating": false,
+    "idempotent": true,
+    "outputRedaction": "retrieval",
+    "description": "What needs the user this week at home and on their teams (bills, renewals, deadlines, invoices), overdue or at risk first, each with a reason and a proposed action. Never pay, renew, cancel or send without the user's yes.",
+    "params": {
+      "window_days": {
+        "type": "number",
+        "description": "Days ahead (default 7)."
+      },
+      "audience": {
+        "type": "string",
+        "enum": [
+          "home",
+          "team",
+          "all"
+        ],
+        "description": "home, team or all (default all)."
+      },
+      "team": {
+        "type": "string",
+        "description": "Only this team (an access group id).",
+        "fullSurfaceOnly": true
+      },
+      "kinds": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "enum": [
+            "supply",
+            "birthday",
+            "bill",
+            "deadline",
+            "appointment",
+            "return",
+            "credit",
+            "renewal"
+          ]
+        },
+        "description": "Only these kinds.",
+        "fullSurfaceOnly": true
+      },
+      "include": {
+        "type": "string",
+        "enum": [
+          "at_risk",
+          "due",
+          "all"
+        ],
+        "description": "at_risk, due or all (default due).",
+        "fullSurfaceOnly": true
+      },
+      "as_of": {
+        "type": "string",
+        "description": "YYYY-MM-DD (default today)."
+      },
+      "limit": {
+        "type": "number",
+        "description": "Max items (default 20, max 100).",
+        "fullSurfaceOnly": true
+      },
+      "source_id": {
+        "type": "string",
+        "description": "One source.",
+        "fullSurfaceOnly": true
+      }
+    },
+    "scope": "read",
+    "annotations": {
+      "readOnlyHint": true
+    },
+    "cliHints": {
+      "name": "at-risk"
     },
     "area": "household"
   },
