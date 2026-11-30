@@ -25,6 +25,9 @@ import { shadowBrainKey, shadowDirFor, writeShadowState, SHADOW_STATE_VERSION } 
 import type { ShadowState } from '../src/shadow/state.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { mkdirSync } from 'node:fs';
+import { manifestIsRunningBuild } from './helpers/shadow-epoch-running.ts';
+
+manifestIsRunningBuild();
 
 let primary: PGLiteEngine;
 let dir: string;

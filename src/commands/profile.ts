@@ -9,11 +9,11 @@ import type { ProfileBlock, ProfileFact } from '../core/profile/read.ts';
 interface Flags { json: boolean; budget?: number }
 
 const HELP = `Usage: gbrain profile [--json] [--budget-tokens <n>]
-       gbrain profile import <file> [--yes --preview <hash>]   (gbrain profile import --help)
-       gbrain profile export --format memory-text|muse-memory|markdown   (gbrain profile export --help)
+       gbrain profile import <file|-> [--from chatgpt|grok|claude|muse] [--yes --preview <hash>]   (gbrain profile import --help)
+       gbrain profile export --for chatgpt|grok|claude|muse [--preview]   (gbrain profile export --help)
 
 Your own profile: the facts remember saved with a facet (diet, allergy, size.<item>, brand, style, constraint,
-schedule, household, other), relationships from your page's links, and unfaceted preferences. The brain owner reads
+schedule, household, instruction, other), relationships from your page's links, and unfaceted preferences. The brain owner reads
 the owner's profile; a member credential reads its own. Read-only, zero model calls.
 
 Options:

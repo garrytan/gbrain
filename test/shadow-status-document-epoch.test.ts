@@ -20,6 +20,9 @@ import { capabilitySetHash, ensureEpoch, readEpoch, type EpochInputs } from '../
 import { buildProvisionalReport, renderProvisionalMarkdown } from '../src/shadow/report.ts';
 import { shadowStatusDocument } from '../src/shadow/status-document.ts';
 import { SHADOW_STATE_VERSION, writeShadowState, type ShadowState } from '../src/shadow/state.ts';
+import { manifestIsRunningBuild } from './helpers/shadow-epoch-running.ts';
+
+manifestIsRunningBuild();
 
 const INPUTS: EpochInputs = {
   seed_id: 'seed-1', rust_addon_sha256: 'a'.repeat(64), comparator_version: 1, adapter_version: 'abi1.catalog3',
