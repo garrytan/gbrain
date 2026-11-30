@@ -30,13 +30,19 @@ import { corpusSpoolDir, parseWbFileName } from '../core/context/corpus-segments
 import { freezeSessionSource, resolveCorpusFileSource } from '../core/context/corpus-source.ts';
 import { loadCoreBlock } from '../core/core-memory.ts';
 import { opError } from '../core/ops/contract.ts';
-import { coreTrustIdentity, learnedLineFromEngine } from '../core/context/openclaw-core.ts';
+import { atRiskLineFromEngine, coreTrustIdentity, learnedLineFromEngine } from '../core/context/openclaw-core.ts';
 import type { TurnContextResult } from '../core/context/turn-context.ts';
 import { attachBrief, briefEnabled, resetBriefLedger, sessionStartBrief, SESSION_BRIEF_CUTOFF_MS, withBriefDeadline } from '../core/context/proactive-brief.ts';
 import { proactiveEligibility } from '../core/eligibility/registry.ts';
 import { readHotMemorySessionOnly } from '../core/facts/meta-hook.ts';
 import { fitSessionStartSections, type SessionStartSection } from '../core/context/session-start-sections.ts';
 import type { FirstSessionLane } from '../core/onboard/first-session.ts';
+
+/** The at_risk session-start section for the local (owner's) hook, or null when it is off or nothing needs the user. */
+async function atRiskSessionSection(engine: BrainEngine, sourceId: string): Promise<SessionStartSection | null> {
+  const rendered = await (await import('../core/household/at-risk.ts')).atRiskOwnerSection(engine, sourceId);
+  return rendered ? { name: 'at_risk', text: rendered.text, fallback: rendered.fallback } : null;
+}
 
 /** Tighter entity-card fan-out on the PUSH path (eng 4A): the server budget
  * can't absorb the pull path's 8-card ceiling on a cold cache. */
@@ -109,7 +115,8 @@ export function makeContextPackIpcHandler(
       // The OpenClaw lane reads the pressure gate on the same fetch; it checks remember's availability itself.
       const pressure = await readPressureGate(engine, true).catch(() => null);
       const learned = await learnedLineFromEngine(engine, sessionSource);
-      const base = { text: '', pointers: [], factsCount: 0, mode: 'pack' as const, ...(pressure ? { pressure } : {}), ...(learned ? { learned } : {}) };
+      const atRisk = req.atRisk === true && opts.firstSessionLane === 'owner' ? await atRiskLineFromEngine(engine, sessionSource) : null;
+      const base = { text: '', pointers: [], factsCount: 0, mode: 'pack' as const, ...(pressure ? { pressure } : {}), ...(learned ? { learned } : {}), ...(atRisk ? { atRisk } : {}) };
       if (identity !== null && identity === req.coreIdentity) return { ...base, coreTrust: { identity, unchanged: true } };
       const core = await coreForSession(engine, sessionSource);
       return { ...base, ...(core ? { core } : {}), ...(core && identity !== null ? { coreTrust: { identity, unchanged: false } } : {}) };
@@ -277,6 +284,14 @@ export function makeContextPackIpcHandler(
     }
     if (wantsSections) {
       if (first?.section) sections.push(first.section);
+      // Three-features PR 1: what needs the user this week (on unless context.at_risk is off). Only the owner's lane gets it
+      // (a member-bound, read-only or HTTP binding gets nothing pushed, as with first_session); the push path is world-only
+      // (no private pages), reads only the session's source and the proactive trust floor, and every counted item is read
+      // again before it is shown.
+      if (req.sections!.includes('at_risk') && opts.firstSessionLane === 'owner') {
+        const atRisk = await atRiskSessionSection(engine, sessionSource).catch(() => null);
+        if (atRisk) sections.push(atRisk);
+      }
       // C2: confirmed standing rules, only while the owner switched them on (rules.session_start, off until the eval passes).
       if (req.sections!.includes('standing_rules')) {
         const { rulesSectionFor, rulesSessionStartEnabled } = await import('../core/rules/section.ts');
