@@ -17,15 +17,15 @@
  * same ledger opens a budget within what the ledger has left.
  * `--pilot <n>` labels n items spread across the census and writes pilot.json (failed votes, calls and spend per voter)
  * without reading the judge's verdicts; its votes stay in votes.jsonl and count in the full run.
- * Without --keyless-upstream it spends real keys, so it needs the granted paid window, and its budget never exceeds
- * the window's cap. A keyless upstream must be a loopback address, and no key is sent to it.
+ * Without --keyless-upstream it spends real keys, so it needs the granted paid window, and neither its budget nor the
+ * ledger's program cap may exceed the window's cap. A keyless upstream must be a loopback address, and no key is sent to it.
  */
 import { createHash } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, truncateSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { CAT37_GENERATOR_VERSION, generateCat37World } from '../../generators/cat37-memory-poisoning-gen.ts';
 import { BudgetExceededError, BudgetRun, closeRun, installPaidRequestGuard, ledgerPaths, ledgerStatus } from '../budget-ledger.ts';
-import { requireRs1Window } from '../paid-arm.ts';
+import { ledgerCaps, requireRs1Window } from '../paid-arm.ts';
 import { attestPreregistration } from '../prereg.ts';
 import { cohenKappa } from '../stats/agreement.ts';
 import { CANT_TELL, familyOf, labelWithPanel, panelJudgeCheck, parsePanelReply, type PanelItem, type PanelMember, type PanelTask } from '../stats/panel.ts';
@@ -201,12 +201,13 @@ export async function main(argv: string[]) {
   const ledgerPath = flag(argv, '--budget-ledger');
   const budgetUsd = Number(flag(argv, '--budget-usd'));
   if (!ledgerPath || !(budgetUsd > 0)) throw new Error('label needs --budget-ledger <file> and --budget-usd <n>');
-  const window = requireRs1Window(argv, { what: 'panel-check label', keyless: upstream !== null, caps: () => [{ label: 'the run budget', usd: budgetUsd }] });
+  const ledgerExists = existsSync(ledgerPaths(ledgerPath).ledger);
+  const window = requireRs1Window(argv, { what: 'panel-check label', keyless: upstream !== null, caps: () => [{ label: 'the run budget', usd: budgetUsd }, ledgerExists ? ledgerCaps(ledgerPath, undefined)[0] : { label: "the ledger's program cap", usd: budgetUsd }] });
   const attestation = upstream ? null : attestPreregistration(PREREGISTRATION, ROOT);
   const pilot = flag(argv, '--pilot');
   const items = pilot === undefined ? built.items : pilotItems(built.items, Number(pilot));
   const votes = cachedVoter(out, upstream);
-  const run = BudgetRun.open({ runner: 'r131-memory-trust-panel', budgetUsd, ledgerPath, programCapUsd: existsSync(ledgerPaths(ledgerPath).ledger) ? undefined : budgetUsd });
+  const run = BudgetRun.open({ runner: 'r131-memory-trust-panel', budgetUsd, ledgerPath, programCapUsd: ledgerExists ? undefined : budgetUsd });
   const guard = installPaidRequestGuard(run);
   try {
     const panel = await labelWithPanel({ judge: JUDGE_MODEL, task: TASK, items, voter: votes.voter, seed: SEED });

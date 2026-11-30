@@ -100,6 +100,21 @@ describe('labelling', () => {
     } finally { up.stop(); }
   });
 
+  test('a paid run is refused before any request on a ledger whose program cap is above the window cap', async () => {
+    const up = upstream(truth => truth);
+    const ledger = join(tmp, 'wide.db');
+    try {
+      await main(['label', '--out', join(tmp, 'wide-keyless'), '--budget-ledger', ledger, '--budget-usd', '10', '--keyless-upstream', up.url, '--pilot', '1']);
+    } finally { up.stop(); }
+    const real = globalThis.fetch;
+    let calls = 0;
+    globalThis.fetch = (async () => { calls++; throw new Error('no request may leave a test'); }) as unknown as typeof fetch;
+    try {
+      await expect(main(['label', '--out', join(tmp, 'wide-paid'), '--budget-ledger', ledger, '--budget-usd', '2', '--paid-window', 'GST-0-test', '--window-cap-usd', '5', '--pilot', '1'])).rejects.toThrow(/program cap .* is above paid window GST-0-test's cap/);
+      expect(calls).toBe(0);
+    } finally { globalThis.fetch = real; }
+  });
+
   test('a real-key run is refused before any request without a window, above its cap, or with a remote upstream', async () => {
     const base = ['label', '--out', join(tmp, 'refused'), '--budget-ledger', join(tmp, 'refused.db')];
     await expect(main([...base, '--budget-usd', '5'])).rejects.toThrow(/needs --paid-window/);
