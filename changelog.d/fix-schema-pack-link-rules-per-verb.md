@@ -1,0 +1,4 @@
+**A schema pack that declares one link verb for several page-type pairs keeps all of them: the resolved manifest no longer drops every rule after the first.**
+
+### Fixed
+- `mergeInheritedManifest` merged `link_types` keyed on the verb name, and the key deduped inside a single pack too. A pack declaring, say, `supports` for system→process and system→capability, or `located_at` for project→facility and equipment→facility, kept only the first rule of each verb: the others never inferred their verb (the link stayed `mentions`) and were missing from `schema_graph` and `link_types_count`. `link_types` now merge per layer: the highest layer that declares a verb keeps every rule it declares for it, and lower layers' rules for that verb are dropped, so child-wins across `extends` and `borrow_from` is unchanged. Links already stored as `mentions` keep that type until their pages are processed again.
