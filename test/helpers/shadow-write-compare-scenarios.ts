@@ -779,9 +779,10 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
       ];
       const tally = await tallyOf(events);
       expect(tally).toMatchObject({ comparable: 0, unexplained_difference: 0, uncomparable: reasons.length, capability_missing: 1 });
-      const row = row5({ write_comparisons: { state: 'measured', sample_rate: 1, comparable: tally.comparable, unexplained_difference: tally.unexplained_difference, uncomparable: tally.uncomparable, capability_missing: tally.capability_missing, capability_missing_by_family: tally.capability_missing_by_family } as ShadowStatus['write_comparisons'] });
+      const row = row5({ write_comparisons: { state: 'measured', sample_rate: 1, comparable: tally.comparable, unexplained_difference: tally.unexplained_difference, uncomparable: tally.uncomparable, capability_missing: tally.capability_missing, capability_missing_by_family: tally.capability_missing_by_family, qualifying_writes: { by_day: {}, first_seen: null } } as ShadowStatus['write_comparisons'] });
+      // The trunk's criterion 5 reads its bar from the write history (write-bar.ts): with no writes counted it is the 100 floor.
       expect(row.state).toBe('fail');
-      expect(row.detail).toContain('0 of 1000 comparable');
+      expect(row.detail).toContain('0 of 100 compared writes');
     });
 
     test('samples the pipe refused are counted uncomparable on the next one (a full queue is never comparable)', async () => {

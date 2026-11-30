@@ -788,7 +788,8 @@ describe('the writer gate on the owner socket', () => {
       snapshotStore: async () => { ran.push('snapshotStore'); return { state: 'completed' }; },
       snapshotStatus: async () => { ran.push('snapshotStatus'); return { state: 'unknown' }; },
     };
-    const owner = { kind: 'rust', capabilities: new Set<string>() } as unknown as BrainEngine;
+    // The owner lists its persistence journal: on the trunk a whole import is refused before it is sent to an owner without one.
+    const owner = { kind: 'rust', capabilities: new Set<string>(['persistence_journal']) } as unknown as BrainEngine;
     const server = await serveOwnerEngine(owner, join(dir, 'owner.sock'), { writerGate, wholeOperations });
     if (!server) throw new Error('no socket');
     const { engine, close } = await clientOf(server.socketPath);
