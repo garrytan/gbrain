@@ -17,9 +17,7 @@ name: macOS 26 validation
 #          --strict and --version against the release tag.
 #   #5810  every tracked *.sh parses under /bin/bash (GNU bash 3.2), and
 #          `bun run verify` passes with `bash` resolving to /bin/bash.
-#   No macOS typecheck job (GST-4289): tsc checks the same TypeScript on every
-#          platform, and test.yml's Linux typecheck runs it on every pull request
-#          and full run, so an Intel macOS slot spent 4 to 15 minutes repeating it.
+#   #6056  typecheck on macOS, in its own job (test.yml's typecheck shape).
 
 on:
   schedule:
@@ -98,7 +96,7 @@ jobs:
         env:
           GBRAIN_BASH32: /bin/bash
           GBRAIN_TEST_BASH32_REQUIRE: '1'
-          # #6056: tsc runs in test.yml's Linux typecheck job, not in this pool.
+          # #6056: tsc runs in the typecheck job below, not in this pool.
           GBRAIN_VERIFY_SKIP_TYPECHECK: '1'
           # This 3-core arm64 runner keeps the 240 s per-check cap and two
           # workers it ran with when tsc was in the pool; test.yml's Linux
@@ -140,3 +138,59 @@ jobs:
           path: ${{ runner.temp }}/macos-26-tree/tree.json
           retention-days: 30
           overwrite: true
+
+  typecheck:
+    name: macOS 26 typecheck
+    # #6056: tsc ran inside the verify step's pool, cold on every nightly (the
+    # tsbuildinfo cache was saved only after a fully green job, so a red
+    # nightly never saved it), and was killed at the 240 s per-check cap:
+    # 110-142 s alone on the earlier 3-core arm64 runner, 121-167 s inside verify.
+    # Same shape as test.yml's typecheck job: its own job, a step timeout from
+    # measurement, and the incremental state saved on every outcome. Step
+    # timeout: 3 x the worst measured run is about 15 minutes (282 s from an
+    # older commit's state, run 39168836406; a cold run is no faster).
+    # Same gate as macos-26 (named exception, docs/TESTING.md#event-parity).
+    # GST-2333: on Intel (4 cores, 14 GB). tsc on this tree peaks near 6.7 GB
+    # resident; the 7 GB arm64 runner swapped, and a check from an older state
+    # took 7 to 15 minutes (915 s hit the step cap, run 42813311634). Intel,
+    # cold: 234 s, 6.68 GB peak, no swap (run 42821135693). An attempt that
+    # aborts (exit 134 or a signal: a run seeded from another head's state can
+    # pass the heap cap) runs once more from cold (scripts/ci-typecheck.sh), so
+    # the step and job allow two 15-minute attempts.
+    if: |
+      github.event_name != 'pull_request' ||
+      contains(github.event.pull_request.labels.*.name, 'macos-validation')
+    runs-on: macos-26-intel
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
+        with:
+          bun-version: 1.4.4
+      - name: Install dependencies (bounded, retried once)
+        timeout-minutes: 8
+        run: bun scripts/ci-bun-install.ts --frozen-lockfile --ignore-scripts
+      # Rolling key: every run saves under its own SHA and the next run
+      # restores the newest one for the same bun.lock + tsconfig.json. After
+      # the install, which (re)creates node_modules.
+      - uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
+        with:
+          path: node_modules/.cache/gbrain-typecheck.tsbuildinfo
+          key: tsbuildinfo-${{ runner.os }}-${{ hashFiles('bun.lock', 'tsconfig.json') }}-${{ github.sha }}
+          restore-keys: |
+            tsbuildinfo-${{ runner.os }}-${{ hashFiles('bun.lock', 'tsconfig.json') }}-
+      - name: Typecheck (tsc, incremental; cold once more on an abort)
+        id: tsc
+        timeout-minutes: 30
+        env:
+          GBRAIN_TYPECHECK_ATTEMPT_SECONDS: '900'
+        run: bash scripts/ci-typecheck.sh bun run typecheck
+      # Saved even when tsc finds type errors or another job fails: tsc
+      # writes its state on an error too, so the next run starts warm. Not
+      # saved when its last attempt aborted or timed out: it wrote no state.
+      - name: Save the typecheck state
+        if: always() && steps.tsc.outputs.state_written == 'true'
+        uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
+        with:
+          path: node_modules/.cache/gbrain-typecheck.tsbuildinfo
+          key: tsbuildinfo-${{ runner.os }}-${{ hashFiles('bun.lock', 'tsconfig.json') }}-${{ github.sha }}

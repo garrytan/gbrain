@@ -683,7 +683,8 @@ usage and flags are in its [README](../scripts/pglite-checkpoint-harness/README.
 
 ### macOS 26 validation (`macos-validation`)
 
-`.github/workflows/macos-validation.yml` runs on GitHub-hosted `macos-26` nightly, on manual dispatch, and on pull requests that carry the
+`.github/workflows/macos-validation.yml` runs on GitHub-hosted `macos-26` (typecheck:
+`macos-26-intel`) nightly, on manual dispatch, and on pull requests that carry the
 `macos-validation` label. It uses no secrets and has a 90-minute cap. It checks
 the device-identity re-stamp (#5604) on real APFS (the step first asserts an
 APFS volume with a non-zero birth time and inode; the device-number change

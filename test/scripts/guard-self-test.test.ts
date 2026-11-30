@@ -63,6 +63,16 @@ describe('scripts/guard-self-test.sh', () => {
     expect(result.stdout).toContain('FAIL  check-partial.sh: did NOT flag the known-bad fixture bad-missed');
   });
 
+  test('a pair whose exit code was never recorded fails, whatever the guard returned', () => {
+    // The stub puts a directory where its bad tree's exit-code file goes, so the harness cannot record it.
+    const dir = repo({
+      'check-gone.sh': { script: '#!/usr/bin/env bash\nmkdir -p "$OUT_DIR/check-gone.sh.bad.rc"\n[ ! -e "$GBRAIN_GUARD_ROOT/BAD" ]\n', trees: { bad: true, good: false } },
+    });
+    const result = run(dir);
+    expect(result.status).toBe(1);
+    expect(result.stdout).toContain('FAIL  check-gone.sh: no exit code recorded for the known-bad fixture bad');
+  });
+
   test('a no-op guard fails, and a guard that flags its good tree is a false positive', () => {
     const dir = repo({
       'check-noop.sh': { script: NO_OP, trees: { bad: true, good: false } },

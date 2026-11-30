@@ -7,9 +7,9 @@
  * call-input expressions, and runs the planning job's macOS step against a fake gh.
  */
 import { describe, expect, test } from 'bun:test';
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, normalize } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { runInNewContext } from 'node:vm';
 import { load as loadYaml } from 'js-yaml';
@@ -196,6 +196,22 @@ describe('scripts/ci-macos-scope.sh', () => {
     expect(scope(['.github/workflows/native-locks.yml'])).toBe('run');
     expect(scope(['scripts/ci-macos-scope.sh'])).toBe('run');
     expect(scope(['docs/README.md', 'src/core/ipc/socket.ts'])).toBe('run');
+  });
+
+  test('runs for every test file the macos-26 security cell runs and every src/ file those tests import directly', () => {
+    const security = (loadYaml(readFileSync(join(root, '.github/workflows/test.yml'), 'utf8')) as { jobs: Record<string, { steps: Array<{ run?: string }> }> }).jobs['security-regressions']!;
+    const tests = [...new Set(security.steps.flatMap(step => step.run?.match(/test\/[\w./-]+\.test\.ts/g) ?? []))];
+    expect(tests.length).toBeGreaterThan(10);
+    const subjects = new Set<string>(tests);
+    for (const file of tests) {
+      for (const match of readFileSync(join(root, file), 'utf8').matchAll(/(?:from|import\()\s*['"](\.{1,2}\/[^'"]+)['"]/g)) {
+        const path = normalize(join(dirname(file), match[1]!));
+        if (!path.startsWith('src/')) continue;
+        if (existsSync(join(root, path))) subjects.add(path);
+        else if (existsSync(join(root, `${path}.ts`))) subjects.add(`${path}.ts`);
+      }
+    }
+    expect([...subjects].filter(path => scope([path]) !== 'run')).toEqual([]);
   });
 
   test('an empty list runs, and an early match in a long list still runs', () => {

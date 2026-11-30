@@ -49,9 +49,18 @@ jobs:
             echo "::notice::$BRANCH moved to $current after this event; the push that moved it dispatches its own full run."
             exit 0
           fi
-          # A head branch without the macos input (older than this workflow's change) runs every macOS cell anyway.
+          # A head branch without the macos input (older than this workflow's change) refuses it as an unexpected
+          # input; its test.yml runs every macOS cell on a dispatch, so it is dispatched without one. Any other
+          # failure fails the step rather than dropping the cells the label asked for.
           if [ "$MACOS" = true ]; then
-            gh workflow run test.yml -R "$REPO" --ref "$BRANCH" -f macos=true || gh workflow run test.yml -R "$REPO" --ref "$BRANCH"
+            if ! dispatched=$(gh workflow run test.yml -R "$REPO" --ref "$BRANCH" -f macos=true 2>&1); then
+              case "$dispatched" in
+                *"Unexpected inputs"*)
+                  echo "::warning::$BRANCH's test.yml has no macos input; dispatched it without one (it runs every macOS cell)."
+                  gh workflow run test.yml -R "$REPO" --ref "$BRANCH" ;;
+                *) echo "$dispatched" >&2; exit 1 ;;
+              esac
+            fi
           else
             gh workflow run test.yml -R "$REPO" --ref "$BRANCH"
           fi
