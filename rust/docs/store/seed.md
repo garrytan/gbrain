@@ -153,6 +153,14 @@ between the check and the reads; a table without `SELECT` is refused without a l
 way out: ask the primary database operator for an authorized complete-read login for the listed tables, then retry once. The
 refusal never suggests a role attribute, a grant or a weaker policy, and the seed never modifies the primary.
 
+A reconcile pass gives every relation it repairs the same protection (`reads_limited` for a relation other than the marks,
+`owner_only_marks_unreadable` for the marks). Before a relation's intervals the pass asks the same reads-complete test of the
+tables the relation's read touches; when the login's reads are not complete the relation is not replaced, the pass is not
+verified, and the follow child is told the relation is dirty, so the coverage watermark stays invalid until a pass reads it in
+full. Each interval then reads its rows in the same statement as that test, so a role membership revoked between the check
+and the read leaves the relation unreadable instead of reading the rows it hides as deleted. A row the login cannot see is
+never removed from the store.
+
 ## Rows
 
 A row is `{ <column>: <text> | null }`: each column is the Postgres text of its value (`::text`, with the session

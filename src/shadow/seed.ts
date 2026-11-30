@@ -28,7 +28,7 @@ import { outsideQuery } from './read-pool.ts';
 import { checkMarksInSnapshot, lockTables, MARKS_TABLE, probeOwnerOnlyMarks, retryOnce, type MarksState } from './marks-probe.ts';
 import { countSeedGaps, primaryTables, type SeedCount, type SeedQuery } from './seed-gaps.ts';
 import {
-  checkTablesInSnapshot, DEFAULT_SEED_LOCK_TIMEOUT_MS, discoverSeedTables, lockNames, readsCompleteExpr, readsLimitedError, refuseLimitedReads, SeedReadsLimitedError, unselectable,
+  checkTablesInSnapshot, DEFAULT_SEED_LOCK_TIMEOUT_MS, discoverSeedTables, lockNames, readsCompleteExpr, readsLimitedError, relationTables, refuseLimitedReads, SeedReadsLimitedError, unselectable,
   type SeedTables,
 } from './seed-reads.ts';
 
@@ -318,9 +318,6 @@ interface SeedAttempt {
   found: SeedTables;
   touched: () => boolean;
 }
-
-/** The tables one relation's read touches, as a refusal names them (`relationRead` joins two more into pages). */
-const relationTables = (relation: string): string[] => (relation === 'pages' ? ['page_projection_jobs', 'pages', 'sources'] : [relation]);
 
 /** One keyset batch read in the same statement as `guard`; `refused` makes the error thrown when the guard is false there. */
 async function readGuardedBatch(tx: BrainEngine, read: DigestPlan, after: readonly string[] | null, limit: number, guard: string, refused: () => Promise<Error>): Promise<KeysetRow[]> {

@@ -11,7 +11,8 @@
  * attempt. A table the snapshot sees that discovery did not lock rolls the attempt back before any store call.
  */
 import { ownerOnlyReadsCompleteExpr } from '../core/schema-migrations/v328-owner-only-reads-complete.ts';
-import { quoteIdent } from '../core/persistence/graduation-digest.ts';
+import { quoteIdent, readKeysetRowsGuarded, type DigestPlan, type KeysetRow } from '../core/persistence/graduation-digest.ts';
+import type { BrainEngine } from '../core/engine.ts';
 import { MARKS_TABLE, SnapshotRetry, type MarksQuery } from './marks-probe.ts';
 
 export const SEED_READS_DOC = 'rust/docs/store/seed.md#seed_reads_limited';
@@ -118,6 +119,33 @@ export function readsCompleteExpr(found: SeedTables): string | null {
   if (!names.length) return null;
   return `NOT EXISTS (SELECT 1 FROM pg_catalog.unnest(ARRAY[${names.join(', ')}]::text[]) AS rc(name)
     WHERE NOT (${ownerOnlyReadsCompleteExpr('rc.name::pg_catalog.regclass', "'r'")}))`;
+}
+
+/** The tables one relation's read touches, as a refusal names them (`relationRead` joins two more into pages). */
+export const relationTables = (relation: string): string[] => (relation === 'pages' ? ['page_projection_jobs', 'pages', 'sources'] : [relation]);
+
+/**
+ * The reads-complete test of the tables one relation's read touches, as one SQL expression. A reconcile read carries it in
+ * its own statement. The names resolve through the search path, as the read's own FROM does.
+ */
+export function relationReadsExpr(relation: string): string {
+  return readsCompleteExpr({ role: '', schema: '', tables: relationTables(relation).map(name => ({ name: quoteIdent(name), selectable: true })) })!;
+}
+
+/** True when this login's reads of the tables one relation's read touches are not complete (v328 test): what it cannot see is not proof of a delete. */
+export async function relationReadsLimited(query: MarksQuery, relation: string): Promise<boolean> {
+  const [row] = await query(`/* relation_reads_complete */ SELECT coalesce((${relationReadsExpr(relation)}), false)::text AS complete`);
+  return row?.complete !== 'true';
+}
+
+/**
+ * One keyset batch of a relation, read in the same statement as its reads-complete test, or null when that test fails there.
+ * Postgres checks role membership against the live catalog: a membership revoked after a check in a statement of its own
+ * filters the read beside it, and the rows it hides would read as deleted.
+ */
+export async function readRelationGuarded(tx: BrainEngine, read: DigestPlan, relation: string, after: readonly string[] | null, limit: number): Promise<KeysetRow[] | null> {
+  const batch = await readKeysetRowsGuarded(tx, read, after, limit, relationReadsExpr(relation));
+  return batch.guard ? batch.rows : null;
 }
 
 /**

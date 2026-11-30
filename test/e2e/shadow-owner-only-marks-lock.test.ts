@@ -484,6 +484,98 @@ const RACE_MS = 500;
     }
   }, 120_000);
 
+  /**
+   * Two pages and two links on the primary, a Rust store seeded from them as the owner, and a reconcile pass over the links
+   * as the limited login. `arm` runs after the owner's full pass (the watermark is valid then) and before the reader's pass;
+   * `beforeRead` runs once, inside the read of the links' first interval, just before its rows are selected.
+   */
+  async function linksPassAsReader(arm: () => Promise<void>, beforeRead?: () => Promise<void>): Promise<{ error: string | undefined; repaired: number; stored: () => Promise<number>; watermark: () => unknown; close: () => Promise<void> }> {
+    const addon: RustAddon = await loadRustAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: BUILT } });
+    const dir = mkdtempSync(join(tmpdir(), 'gbrain-shadow-links-read-'));
+    dirs.push(dir);
+    await admin.putPage('lock-links/a', { type: 'note', title: 'A', compiled_truth: 'Page A.', timeline: '' });
+    await admin.putPage('lock-links/b', { type: 'note', title: 'B', compiled_truth: 'Page B.', timeline: '' });
+    await admin.putPage('lock-links/c', { type: 'note', title: 'C', compiled_truth: 'Page C.', timeline: '' });
+    await admin.addLink('lock-links/a', 'lock-links/b', 'points at', 'mentions');
+    await admin.addLink('lock-links/a', 'lock-links/c', 'points at', 'mentions');
+    const r = await openFollowRig(admin, addon, dir, 'postgres');
+    const stored = async () => (await r.rpc<{ rows: number }>('relationDigest', { relation: 'links', lo: null, hi: null })).rows;
+    expect(await stored()).toBe(2);
+    const base = openReadSource(reader, { pauseMs: 0 });
+    let fired = false;
+    // The selects of the links' rows go through the transaction: the first one is held back until `beforeRead` has run.
+    const wrap = (tx: BrainEngine): BrainEngine => new Proxy(tx, {
+      get(target, prop, receiver) {
+        if (prop !== 'executeRaw') { const v = Reflect.get(target, prop, receiver); return typeof v === 'function' ? v.bind(target) : v; }
+        return async (sql: string, params?: unknown[]) => {
+          if (beforeRead && !fired && /FROM "links" AS t/.test(sql)) { fired = true; await beforeRead(); }
+          return target.executeRaw(sql, params ?? []);
+        };
+      },
+    });
+    const reads: ReadSource = { pauseMs: 0, close: () => base.close(), read: <T>(fn: Parameters<typeof base.read<T>>[0]) => base.read((tx, query, marks) => fn(wrap(tx), query, marks)) };
+    const owner = openReadSource(admin, { pauseMs: 0 });
+    try { expect((await new Reconciler({ dir, reads: owner, rpc: r.rpc, follower: r.follower }).run('full')).error).toBeUndefined(); } finally { await owner.close(); }
+    r.child.tick();
+    await arm();
+    const pass = await new Reconciler({ dir, reads, rpc: r.rpc, follower: r.follower }).run('dirty', ['links']);
+    r.child.tick();
+    if (beforeRead) expect(fired).toBe(true);
+    const watermark = () => buildFollowStatus(dir, { enabled: true, sample_rate: 0.1 } as unknown as ShadowState).follower.coverage_watermark;
+    return { error: pass.error, repaired: pass.repaired_by_relation.links ?? 0, stored, watermark, close: async () => { await reads.close(); await r.close(); } };
+  }
+
+  /** Replaces the permissive policy `beforeAll` gave the limited login on the links: `using` for the roles in `to`. */
+  async function limitLinks(using: string, to = READER): Promise<void> {
+    await admin.executeRaw(`ALTER POLICY ${READER}_read ON links TO ${to} USING (${using})`);
+  }
+
+  async function resetLinks(): Promise<void> {
+    await admin.executeRaw(`ALTER POLICY ${READER}_read ON links TO ${READER} USING (true)`);
+    await admin.executeRaw(`DELETE FROM pages WHERE slug LIKE 'lock-links/%'`);
+  }
+
+  // Fails on the old code: only the marks had a complete-read check, so a login whose row-level security started hiding a
+  // link after the seed read that link as deleted, and the pass erased it from the store.
+  withAddon('a link that row-level security hides from the reconcile login is never removed from the store', async () => {
+    let run: Awaited<ReturnType<typeof linksPassAsReader>> | undefined;
+    try {
+      run = await linksPassAsReader(async () => {
+        const [first] = await admin.executeRaw<{ id: number }>('SELECT min(id) AS id FROM links');
+        await limitLinks(`id <> ${first!.id}`);
+      });
+      expect((await reader.executeRaw<{ n: string }>('SELECT count(*)::text AS n FROM links'))[0]!.n).toBe('1');
+      expect({ error: run.error, repaired: run.repaired, stored: await run.stored(), watermark: run.watermark() })
+        .toMatchObject({ error: 'reads_limited', repaired: 0, stored: 2, watermark: { valid: false, invalidated_reason: 'reads_limited' } });
+    } finally {
+      await run?.close();
+      await resetLinks();
+    }
+  }, 120_000);
+
+  // Fails on the old code: the check that passed was a statement of its own, and Postgres checks role membership against the
+  // live catalog. A membership revoked after it and before the links' rows are selected hid every link the policy granted
+  // through it, so the pass read them as deleted and erased them from the store.
+  withAddon('a role membership revoked between the links check and the links read never removes a link', async () => {
+    const grantor = `${READER}_links_all`;
+    let run: Awaited<ReturnType<typeof linksPassAsReader>> | undefined;
+    await admin.executeRaw(`CREATE ROLE ${grantor} NOLOGIN`);
+    try {
+      run = await linksPassAsReader(async () => {
+        await admin.executeRaw(`GRANT ${grantor} TO ${READER}`);
+        await limitLinks('true', grantor);
+        expect((await reader.executeRaw<{ n: string }>('SELECT count(*)::text AS n FROM links'))[0]!.n).toBe('2');
+      }, async () => { await admin.executeRaw(`REVOKE ${grantor} FROM ${READER}`); });
+      expect({ error: run.error, repaired: run.repaired, stored: await run.stored(), watermark: run.watermark() })
+        .toMatchObject({ error: 'reads_limited', repaired: 0, stored: 2, watermark: { valid: false, invalidated_reason: 'reads_limited' } });
+    } finally {
+      await run?.close();
+      await resetLinks();
+      await admin.executeRaw(`REVOKE ${grantor} FROM ${READER}`).catch(() => undefined);
+      await admin.executeRaw(`DROP ROLE IF EXISTS ${grantor}`);
+    }
+  }, 120_000);
+
   // The follower reads a changed mark by key with the follower's own login. A login that row-level security filters reads
   // no row for a mark the primary keeps, which looks like a delete: the apply would remove the mark from the store and
   // open the pages it hides. The follower must send no apply for the marks, and leave the watermark invalid for them.
