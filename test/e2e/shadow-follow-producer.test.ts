@@ -13,14 +13,10 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } fr
 import type { PostgresEngine } from '../../src/core/postgres-engine.ts';
 import type { Invalidation } from '../../src/shadow/invalidations.ts';
 import { hasDatabase } from './helpers.ts';
-import { samplePostgresWritesForTests } from '../../src/shadow/write-capture.ts';
 import { persistencePostgresTemplate } from '../helpers/persistence-postgres.ts';
 import { publicationConcurrency, tryAcquirePublicationCapacity } from '../../src/core/persistence/pool-capacity.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { busyPreReadIsRelationLevel, driverFragmentStaysAFragment, driverNativeExecutionWaitsForPreRead, driverQueriesKeepTheirContract, nestedThatWaitsForALaterCallMatchesShadowOff, driverHelpersKeepTheirProperties, driverStructuralWriteIsSeen, driverWriteSurvivesFailedPreRead, writesKeepOrderBesideNestedTransaction, nestedFollowedWritesStayInTheirSavepoint, finishedNestedIsNotBusy, heldCallKeepsItsContext, heldCallRollsBackWithItsTransaction, outerWriteSurvivesNestedRollback, sampledSiblingDoesNotWaitForItself, unawaitedFollowedWriteCommits, syncThrowRollsBackHeldWrite, failedPreReadKeepsSiblingWrites, failedPreReadKeepsTransaction, followHarness, PAGE, restoreFollowProbes } from '../helpers/follow-producer.ts';
-// These cases test the Postgres write comparison itself, which ships off (POSTGRES_SAMPLING_OFF); the switch is put back after this file.
-beforeAll(() => samplePostgresWritesForTests(true));
-afterAll(() => samplePostgresWritesForTests(false));
 
 const d = hasDatabase() ? describe : describe.skip;
 

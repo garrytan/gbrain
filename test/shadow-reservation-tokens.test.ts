@@ -118,7 +118,7 @@ describe('reservation tokens (B1 item 11)', () => {
       expect(r.sup.send(sample(), token)).toBe(true); // accepted and dropped: its session settles it
       expect(r.sessions).toHaveLength(2);
       expect(r.children[1]!.writes).toEqual([]);
-      expect(r.owed(1)?.owed ?? 0).toBe(0);
+      const later = r.owed(1); expect(later === null || (later !== 'unreadable' && later.owed === 0)).toBe(true);
       expect(r.ownerPass()).toEqual({ receipt_orphaned: 1 });
     } finally { r.sup.stop(); }
   });
