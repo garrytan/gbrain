@@ -13,7 +13,7 @@ import { configDir } from '../core/config.ts';
 import { safeCode } from './child-checks.ts';
 import { decodeValue, encodeValue } from './codec.ts';
 import { shadowAdapterVersion } from './adapter-identity.ts';
-import { droppedWeight, ID_TARGET_WRITES, nothingToCompare, pageRefs, PILOT_WRITES, writeFamily, pageSet, readBack, readBackText, SAVE_FAILURE_EXIT_MS, SIDE_RELATIONS, THEN_OPS, WRITE_SAMPLE_FORMAT, writeReturn, type PageRef, type SidesRead, type StateColumnsRead, type WriteEvent, type WriteOutcome, type WriteTally } from './write-compare.ts';
+import { droppedWeight, ID_TARGET_WRITES, nothingToCompare, pageRefs, PILOT_WRITES, writeFamily, pageSet, readBack, readBackText, SAVE_FAILURE_EXIT_MS, SIDE_RELATIONS, THEN_OPS, WRITE_SAMPLE_FORMAT, writeReturn, derivedCounts, type PageRef, type SidesRead, type StateColumnsRead, type WriteEvent, type WriteOutcome, type WriteTally } from './write-compare.ts';
 
 /** Columns the seed always reports as unmapped and the typed read-back never shows (rust/docs/store/seed.md, "Some unmapped columns are expected": `pages.generation`, the primary's cache clock, and `pages.content_author` / `content_author_hash`, who wrote the text, which no typed read returns). */
 const EXPECTED_UNMAPPED: ReadonlySet<string> = new Set(['generation', 'content_author', 'content_author_hash']);
@@ -96,6 +96,7 @@ export function createWriteComparer(d: WriteComparerDeps): { handle(event: Write
     // A later call this build does not replay would leave the copy short of what the primary committed.
     const then = event.then ?? [];
     if (!Array.isArray(then) || then.some((c) => !c || typeof c !== 'object' || !THEN_OPS.has((c as { op?: unknown }).op as string) || !Array.isArray((c as { args?: unknown }).args))) return ['uncomparable', 'then_op_unknown'];
+    if (then.some((c) => c.op === 'replaceDerivedLinks' && !derivedCounts(c.returned))) return ['uncomparable', 'sample_format']; // a rewrite with no counts to hold the replay to
     // A page save replayed with its own derived-link rewrite reads back the derived-link side rows too (both engines: derived-links-capture.ts `readSideRows`).
     const derived = then.some((c) => c.op === 'replaceDerivedLinks');
     // The pages come from the arguments; a write that names them by id has them looked up by the serving process, which sends them (any other write's `targets` is ignored).
@@ -135,13 +136,17 @@ export function createWriteComparer(d: WriteComparerDeps): { handle(event: Write
       const readText = async (): Promise<string> => readBackText(encodeValue(await readBack(engine!, targets, pageSet(targets, pre), columns, { op: event.op, sides })));
       const before = await readText();
       let affected: unknown;
+      let counts = true; // every derived-link rewrite returned here the counts it returned there
       try {
         affected = await engine[event.op](...args);
         for (const call of then) {
           const callArgs = decodeValue(call.args) as unknown[];
-          await engine[call.op](...(call.op === 'replaceDerivedLinks' ? await rebound(engine, callArgs) : callArgs));
+          const got = await engine[call.op](...(call.op === 'replaceDerivedLinks' ? await rebound(engine, callArgs) : callArgs));
+          if (call.op === 'replaceDerivedLinks') { const mine = derivedCounts(got); counts &&= !!mine && mine.created === call.returned?.created && mine.removed === call.returned?.removed; }
         }
       } catch (error) { d.onError?.('write', error); return ['uncomparable', `rust_write_failed`]; }
+      // The rewrite's counts are what its caller reads (how many links it made and dropped): equal rows with other counts is a caller-visible difference too.
+      if (!counts) return ['unexplained_difference'];
       // A write must return here what it returned there (how many rows it changed, the slugs a soft delete hid): equal rows with another return is a caller-visible difference.
       const mine = writeReturn(event.op, affected);
       if (typeof event.affected === 'number' && mine.affected !== event.affected) return ['unexplained_difference']; // a missing count where the primary returned one disagrees too

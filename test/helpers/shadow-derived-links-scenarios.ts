@@ -4,7 +4,8 @@
  * only), replayed on a scratch Rust store with the real addon. Production never captures in a transaction: the switch-off case pins that.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { readdirSync } from 'node:fs';
+import { readdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import type { BrainEngine, LinkBatchInput } from '../../src/core/engine.ts';
 import type { RustAddon } from '../../src/core/rust-engine/addon-loader.ts';
 import { captureTransactionWritesForTests, createWriteSampler } from '../../src/shadow/write-capture.ts';
@@ -16,6 +17,9 @@ import { fillSeedFixture } from './shadow-seed-fixture.ts';
 import { page, row5, settle, tallyOn, until, type WriteCompareContext } from './shadow-write-compare-scenarios.ts';
 import type { ShadowStatus } from '../../src/core/engine-swap/readiness.ts';
 import { projectLinksFence } from '../../src/core/links-fence-projection.ts';
+import { relationSemantics, setPackRelationSemantics } from '../../src/core/link-validity.ts';
+import { __setPackLocatorForTests, _resetPackLocatorForTests, _resetPackCacheForTests } from '../../src/core/schema-pack/index.ts';
+import { bundledPackPath } from '../../src/core/schema-pack/bundled-assets.ts';
 
 const SRC = 'default';
 const ACME = 'companies/acme-example';
@@ -288,6 +292,53 @@ export function defineDerivedLinkScenarios(ctx: WriteCompareContext): void {
         const [{ n }] = await primary().executeRaw<{ n: string }>(`SELECT count(*)::text AS n FROM link_transitions x JOIN pages o ON o.id = x.origin_page_id WHERE o.slug = $1`, [DORA]);
         expect(Number(n)).toBeGreaterThan(0); // the primary did write the evidence the Rust side would miss
       }, 120_000);
+
+      test('a cold process with an active pack that makes a relation temporal: the rewrite is rust_temporal_evidence_missing, not an unexplained difference', async () => {
+        // The relation semantics are process-global and hold the built-in table until a write entry point primes them from the active packs
+        // (link-semantics-pack.ts). The save does not prime; the held rewrite does, and then writes temporal evidence for the pack's relation.
+        const pack = { api_version: 'gbrain-schema-pack-v1', name: 'advisor-fixture', version: '1.0.0', extends: null, page_types: [], frontmatter_links: [],
+          link_types: [{ name: 'coaches', temporal: 'state' }] };
+        const file = join(ctx.tempDir(), 'pack.json');
+        writeFileSync(file, JSON.stringify(pack));
+        __setPackLocatorForTests((name) => name === pack.name ? file : bundledPackPath(name));
+        _resetPackCacheForTests();
+        try {
+          const out = await replay(async (e) => {
+            setPackRelationSemantics(new Map()); // a fresh process: nothing primed yet
+            expect(relationSemantics('coaches')).toBe('reference');
+            await e.transaction((tx) => savePage(tx, DORA, 'Dora Example', [{ to: ACME, type: 'coaches' }]));
+          }, 1, { seed: (p) => p.setConfig('schema_pack', pack.name) });
+          expect(shape(out.inbox)).toEqual([['putPage', 'uncomparable', 'rust_temporal_evidence_missing']]);
+          expect(out.tally).toMatchObject({ comparable: 0, unexplained_difference: 0 });
+          const [{ n }] = await primary().executeRaw<{ n: string }>(`SELECT count(*)::text AS n FROM link_relationships r JOIN pages f ON f.id = r.from_page_id WHERE f.slug = $1 AND r.link_type = 'coaches'`, [DORA]);
+          expect(Number(n)).toBeGreaterThan(0); // the primary did write the evidence the Rust side would miss
+        } finally {
+          await primary().executeRaw(`DELETE FROM config WHERE key = 'schema_pack'`);
+          setPackRelationSemantics(new Map());
+          _resetPackLocatorForTests(); _resetPackCacheForTests();
+        }
+      }, 120_000);
+
+      test('a raw wanted-row write after the pair is in_transaction_later_write: the paired read-back reads wanted rows, so the write would be in the primary rows and not the replay', async () => {
+        const wantedOf = `UPDATE wanted_links SET context = 'changed after the rewrite' WHERE origin_page_id = (SELECT id FROM pages WHERE source_id = $1 AND slug = $2)`;
+        const out = await replay((e) => e.transaction(async (tx) => {
+          await savePage(tx, DORA, 'Dora Edited', [{ to: ACME }]);
+          await tx.executeRaw(wantedOf, [SRC, DORA]);
+        }), 2, { seed: (p) => savePage(p, DORA, 'Dora Example', [{ to: ACME }], { wanted: { rows: wantedRows(2), producers: ['body'] } }) });
+        expect(shape(out.inbox)).toEqual([['executeRaw', 'capability_missing', undefined], ['putPage', 'uncomparable', 'in_transaction_later_write']]);
+        expect(out.tally).toMatchObject({ comparable: 0, unexplained_difference: 0 });
+      }, 120_000);
+
+      test('the rewrite returns what it returned on the primary: the counts ride with the sample, and a replay that returns other counts is unexplained_difference', async () => {
+        // The same edge again with preserveExisting off: the primary replaces it (created 1, removed 1) and leaves the stored rows as they were.
+        const act = (e: BrainEngine) => e.transaction((tx) => savePage(tx, DORA, 'Dora Edited', [{ to: ACME }], { preserveExisting: false }));
+        const seed = { seed: (p: BrainEngine) => savePage(p, DORA, 'Dora Example', [{ to: ACME }]) };
+        const same = await replay(act, 1, seed);
+        expect((same.inbox[0]!.then as Array<{ returned?: unknown }>)[0]!.returned).toEqual({ created: 1, removed: 1 });
+        expect(same.tally).toMatchObject({ comparable: 1, unexplained_difference: 0 });
+        const other = await replay(act, 1, { ...seed, tamper: (e) => { const t = (e.then as Array<{ returned?: unknown }> | undefined)?.[0]; if (t) t.returned = { created: 0, removed: 0 }; } });
+        expect(other.tally).toMatchObject({ comparable: 0, unexplained_difference: 1 });
+      }, 180_000);
 
       test('a rewrite whose options change after it is called is args_changed: it reads them after its first await, so the sample would not say what it wrote', async () => {
         const out = await replay((e) => e.transaction(async (tx) => {

@@ -14,7 +14,7 @@ import { pageSearchVectorSql } from '../core/fts-language.ts';
 import { relationRead } from './seed.ts';
 import { derivedArgsRefused, derivedClosure, derivedOrigin, readSideRows, type DerivedSides, type RowsOf } from './derived-links-capture.ts';
 import { shadowAdapterVersion } from './adapter-identity.ts';
-import { footprint, ID_TARGET_WRITES, LATE_READERS, MAX_DROPPED, MAX_PRE_LINKS, MAX_PRE_PAGES, movedOutsideFootprint, PILOT_WRITES, pageRefs, pageSet, PURE_LOCK, readBack, readBackText, temporalLinkWrite, WRITE_SAMPLE_FORMAT, writeFamily, writeReturn, type LinksAmongRead, type PageRef, type PreImage, type StateColumnsRead, type WriteEvent } from './write-compare.ts';
+import { footprint, ID_TARGET_WRITES, LATE_READERS, MAX_DROPPED, MAX_PRE_LINKS, MAX_PRE_PAGES, movedOutsideFootprint, PILOT_WRITES, pageRefs, pageSet, PURE_LOCK, readBack, readBackText, temporalLinkWrite, WRITE_SAMPLE_FORMAT, writeFamily, writeReturn, derivedCounts, type DerivedCounts, type LinksAmongRead, type PageRef, type PreImage, type StateColumnsRead, type WriteEvent } from './write-compare.ts';
 import { isTemporalLinkType } from '../core/link-validity.ts';
 import { sqlWrites } from './sql-writes.ts';
 import { memberKind } from './write-map.ts';
@@ -248,7 +248,7 @@ const LATER_WRITES: ReadonlySet<string> = new Set(['upsertChunks', 'deleteChunks
 /**
  * Tables only the writer's own bookkeeping touches; nothing the comparison reads. A raw write is benign when every table it writes is one of these. `timeline_entries`, `takes`
  * and `content_chunks` are not compared, nor is `wanted_links` (the links effect's rows for mention targets that do not exist yet): the read-back's getPage and getLinks never read it. A paired derived-link
- * sample does read it back (derived-links-capture.ts); a raw wanted-row write after the pair then shows as a difference, never as a match.
+ * sample does read it back (derived-links-capture.ts), so a raw wanted-row write after its save makes it `in_transaction_later_write` (`judge`, `writesWanted`).
  */
 const BOOKKEEPING: ReadonlySet<string> = new Set(['persistence_counters', 'persistence_effects', 'persistence_requests', 'op_checkpoints', 'write_gate_receipts', 'sources', 'timeline_entries', 'takes', 'content_chunks', 'page_projection_jobs', 'config', 'wanted_links']);
 const squash = (sql: string): string => sql.replace(/\s+/g, ' ').trim();
@@ -261,6 +261,12 @@ const AFTER_PAGE_WRITE: ReadonlySet<string> = new Set([
     WHERE source_id=$1 AND slug=$2 RETURNING id`),
   squash('UPDATE pages SET chunker_version=$3 WHERE source_id=$1 AND slug=$2'),
 ]);
+/** True when a raw statement writes `wanted_links`: bookkeeping for every other sample, but rows a paired derived-link sample reads back. */
+function writesWanted(args: unknown[]): boolean {
+  const sql = args[0];
+  if (typeof sql !== 'string') return false;
+  try { return sqlWrites(sql).some((w) => w.kind === 'relation' && w.relation === 'wanted_links'); } catch { return false; } // unparsed: rawKind already makes it an ordinary write
+}
 function rawKind(args: unknown[]): 'bookkeeping' | 'seal' | undefined {
   const sql = args[0];
   if (typeof sql !== 'string') return undefined;
@@ -336,10 +342,10 @@ const pageKey = (name: string, args: unknown[]): string => {
 /** The target page as the transaction commits it (beforeCommit): its revision, and its compared fields as `readBackText` writes them. */
 interface Pin { revision: string; text: string }
 /** A page save's own derived-link rewrite, paired with its sample: where the transaction made it, the arguments as the shadow keeps them, and its preimage once read. */
-interface Derived { at: number; seen?: unknown[]; bad?: string; pre?: PreImage; done?: boolean }
+interface Derived { at: number; seen?: unknown[]; bad?: string; pre?: PreImage; done?: boolean; /** What the rewrite returned to its caller (WriteEvent.then `returned`). */ returned?: DerivedCounts }
 interface TxSample { at: number; key: string; op: string; bad?: string; pin?: Pin; revision?: unknown; derived?: Derived; read?: (then: Then, derived?: PreImage) => void }
 type Then = NonNullable<WriteEvent['then']>;
-interface Scope extends TxScope { root: BrainEngine; followed: boolean; log: Array<{ name: string; key: string; args?: unknown[]; path: number[]; kind?: 'bookkeeping' | 'seal' }>; samples: TxSample[]; nested: number }
+interface Scope extends TxScope { root: BrainEngine; followed: boolean; log: Array<{ name: string; key: string; args?: unknown[]; path: number[]; kind?: 'bookkeeping' | 'seal'; wanted?: boolean }>; samples: TxSample[]; nested: number }
 
 const PREIMAGE_REASONS: ReadonlySet<string> = new Set(['preimage_too_large', 'preimage_timeout', 'soft_deleted_page', 'fact_overlay', 'target_unresolved', 'temporal_state', 'rust_temporal_evidence_missing']);
 /** The reason a sample is not compared, from what its preimage step threw. */
@@ -419,7 +425,8 @@ const timeout = <T>(promise: Promise<T>, ms: number, onTimeout: () => void): Pro
 function judge(sc: Scope, s: TxSample): string | null {
   const page = s.op === 'putPage';
   for (const [i, w] of sc.log.entries()) {
-    if (i === s.at || i === s.derived?.at || w.name === 'createVersion' || w.kind === 'bookkeeping') continue;
+    // A wanted-row write after a paired save is not bookkeeping: the pair's read-back reads those rows, and the replay does not make that write.
+    if (i === s.at || i === s.derived?.at || w.name === 'createVersion' || (w.kind === 'bookkeeping' && !(s.derived && w.wanted && i > s.at))) continue;
     if (page && ((i > s.at && w.kind === 'seal') || (w.name === 'putPage' && w.key !== s.key && w.key !== UNREADABLE_KEY) || (i > s.at && LATER_WRITES.has(w.name)))) continue;
     return page && w.name === 'putPage' ? 'in_transaction_same_page' : i < s.at ? 'in_transaction_prior_write' : 'in_transaction_later_write';
   }
@@ -482,7 +489,7 @@ const derivedBad = (s: TxSample): string | null => {
   return !d.done || !d.pre ? 'derived_links_refused' : null;
 };
 /** What a sample's transaction did after it that the replay runs too, in order: a stamp of the same page, and the page's own paired rewrite. */
-const thenOf = (sc: Scope, s: TxSample): Then => s.op !== 'putPage' ? [] : sc.log.flatMap((w, i): Then => (i === s.derived?.at ? [{ op: 'replaceDerivedLinks', args: s.derived.seen! }] : i > s.at && w.name === STAMP && w.key === s.key ? [{ op: STAMP, args: w.args! }] : []));
+const thenOf = (sc: Scope, s: TxSample): Then => s.op !== 'putPage' ? [] : sc.log.flatMap((w, i): Then => (i === s.derived?.at ? [{ op: 'replaceDerivedLinks', args: s.derived.seen!, returned: s.derived.returned }] : i > s.at && w.name === STAMP && w.key === s.key ? [{ op: STAMP, args: w.args! }] : []));
 /** Whether a sampled write on this engine runs unsampled (POSTGRES_SAMPLING_OFF); in a transaction, the engine that opened it decides. */
 const samplingOff = (engine: unknown): boolean => {
   if (postgresWritesSampled) return false;
@@ -534,7 +541,7 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
         const fence = hasCapability(engine, 'postgres_admin') ? await fenced(engine, name, args, targets, pre, result, back, pin?.revision, derived) : undefined;
         const pinMoved = pin !== undefined && readBackText(encodeValue({ pages: [back.pages[0]], links: [] })) !== pin.text;
         const moved = fence === undefined ? counterMoved : fence !== 'clear' || pinMoved || ((pin === undefined || derived !== undefined) && counterMoved);
-        if (!sample.abandoned) send({ t: 'write', op: name, v: WRITE_SAMPLE_FORMAT, producer_adapter_version: shadowAdapterVersion(), args: encoded, ...(ID_TARGET_WRITES.has(name) ? { targets } : {}), pre, post: encodeValue(back), moved, ...kept.said, ...(then.length ? { then: then.map((c) => ({ op: c.op, args: encodeArgs(c.args, { left: CAPTURE_BUDGET_BYTES }) })) } : {}) });
+        if (!sample.abandoned) send({ t: 'write', op: name, v: WRITE_SAMPLE_FORMAT, producer_adapter_version: shadowAdapterVersion(), args: encoded, ...(ID_TARGET_WRITES.has(name) ? { targets } : {}), pre, post: encodeValue(back), moved, ...kept.said, ...(then.length ? { then: then.map((c) => ({ op: c.op, args: encodeArgs(c.args, { left: CAPTURE_BUDGET_BYTES }), ...(c.returned ? { returned: c.returned } : {}) })) } : {}) });
       } catch { if (!sample.abandoned) uncomparable(name, 'readback_failed'); }
     })();
     reading.add(sample); void sample.done.finally(() => reading.delete(sample));
@@ -643,6 +650,7 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
     let value: unknown;
     try { value = run(); } catch (error) { void closing.then((open) => open()); d.bad = 'derived_links_refused'; throw error; }
     const { outcome } = watch('replaceDerivedLinks', value, args, text, () => !opened, true);
+    const counts = Promise.resolve(value).then(derivedCounts, () => undefined); // what the caller got back: the replay must return the same
     const read = (async () => {
       const open = await closing;
       try { d.pre = await readDerivedPreimage(scope.root, tx, seen, deadline); } catch (error) { d.bad ??= reasonOf(error); } finally { opened = true; open(); }
@@ -654,6 +662,8 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
       if (out.failed) { d.bad ??= 'derived_links_refused'; return; }
       if (out.bypassed) d.bad ??= 'hold_bypassed';
       if (out.changed) d.bad ??= 'args_changed';
+      d.returned = await counts;
+      if (!d.returned) d.bad ??= 'derived_links_refused'; // not the counts a rewrite returns: nothing to hold the replay to
       d.done = true;
     })().catch(() => { d.bad ??= 'preimage_unreadable'; }).finally(() => { scope.running.delete(call); });
     scope.running.add(call);
@@ -752,7 +762,7 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
       const followed = opts?.followed !== false;
       const sc: Scope = {
         root, log: [], samples: [], hold: newHold(), inflight: 0, running: new Set(), nested: 0, followed,
-        note: (name, args, path = []) => { sc.log.push({ name, key: name === 'putPage' || name === 'createVersion' || name === STAMP ? pageKey(name, args) : '', path, ...(name === STAMP ? { args } : {}), ...(BOOKKEEPING_MEMBERS.has(name) ? { kind: 'bookkeeping' as const } : name === SEAL_MEMBER ? { kind: 'seal' as const } : {}), ...(name === 'executeRaw' ? { kind: rawKind(args) } : {}) }); },
+        note: (name, args, path = []) => { sc.log.push({ name, key: name === 'putPage' || name === 'createVersion' || name === STAMP ? pageKey(name, args) : '', path, ...(name === STAMP ? { args } : {}), ...(BOOKKEEPING_MEMBERS.has(name) ? { kind: 'bookkeeping' as const } : name === SEAL_MEMBER ? { kind: 'seal' as const } : {}), ...(name === 'executeRaw' ? { kind: rawKind(args), ...(writesWanted(args) ? { wanted: true } : {}) } : {}) }); },
         beforeCommit: async (tx) => {
           try {
             if (!hasCapability(sc.root, 'postgres_admin')) return; // the fence (and so the pin) runs only where others can write
