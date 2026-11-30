@@ -574,7 +574,13 @@ export class Reconciler {
   private async restore(kind: 'full' | 'dirty', passStart: number, verified: boolean, relations: string[]): Promise<boolean> {
     if ((this.o.follower?.lastInvalidatedAt ?? 0) >= passStart) return false;
     if (kind === 'full' ? !verified : relations.length === 0) return false;
-    try { await this.barrier('watermark', { valid: true, since: passStart, ...(kind === 'dirty' ? { relations } : {}) }); return true; } catch (error) { if (childGone(error)) this.waitForChild(); return false; } // silent-read-ok: no acknowledgement leaves the watermark invalid and hands no basis over
+    try { await this.barrier('watermark', { valid: true, since: passStart, ...(kind === 'dirty' ? { relations } : {}) }); return true; } catch (error) { // silent-read-ok: no acknowledgement leaves the watermark invalid and hands no basis over
+      if (childGone(error) || (error as Error | null)?.message === 'timeout') {
+        this.waitForChild();
+        if (kind === 'dirty') for (const relation of relations) this.dirty.add(relation); // the wait's end runs them again; the pass took them off the list
+      }
+      return false;
+    }
   }
 
   /** The basis of the resumable full pass in progress, or of one stopped whose resume point was kept; null otherwise. */
