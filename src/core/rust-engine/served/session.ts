@@ -234,8 +234,7 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
   const refuseConnection = (error: unknown) => {
     if (socket.destroyed) return;
     const frame = { t: 'refused', error: encodeErr(error) };
-    const drain = setTimeout(() => socket.destroy(), 1000);
-    drain.unref();
+    const drain = setTimeout(() => socket.destroy(), 1000).unref();
     socket.once('close', () => clearTimeout(drain));
     if (network) socket.end(encodeLengthFrame(frame)!);
     else { ctx.send!(frame); socket.end(); }
@@ -327,6 +326,7 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
     const id = Number(frame.id);
     const kind = frame.t === 'fn' ? 'fn' : 'call';
     const member = String(kind === 'fn' ? frame.name : frame.member);
+    if (refusedReusedId(id, member)) return; // before every answer by id (a replay too); frames prepare one at a time
     const stale = staleCredential();
     if (stale) { replyDirect(id, member, stale); return; }
     let remote: boolean;
@@ -425,7 +425,7 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
       };
       // A write that would wait for a replica past the budget is refused before it runs.
       const busy = await replica.busy(member, req, !ownerMemberOnlyReads(member) || kind === 'fn'); if (busy) { replyDirect(id, member, busy); return; }
-      if (closed || abort.signal.aborted || refusedReusedId(id, member)) return; // an id a held-transaction call runs under
+      if (closed || abort.signal.aborted) return;
       handed = true;
       side.admit({ ...frame, args, access }, bytes, calls, writeFrame, hooks); // resolved record, even undefined: never the frame's own
     } finally {
