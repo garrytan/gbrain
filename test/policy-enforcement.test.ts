@@ -43,6 +43,7 @@ import { addMember } from '../src/core/access/members.ts';
 import { ownerWriteAgentMarker } from '../src/core/interaction.ts';
 import { capabilityMissing } from '../src/core/rust-engine/errors.ts';
 import { runPolicy } from '../src/commands/policy.ts';
+import { runPages } from '../src/commands/pages.ts';
 import { mountAdminPolicy } from '../src/commands/serve-http-access.ts';
 import { createRequireAdmin } from '../src/commands/serve-http-admin-api.ts';
 import { _resetCliExitVerdictForTests, currentExitCode } from '../src/core/cli-force-exit.ts';
@@ -72,8 +73,8 @@ function ownerEnv(): Record<string, string | undefined> {
   return cleared;
 }
 
-async function putNote(engine: BrainEngine, slug: string): Promise<string> {
-  await withEnv(ownerEnv(), () => op('put_page').handler(localCtx(engine), { slug, request_id: randomUUID(), content: '---\ntitle: ' + slug + '\ntype: note\n---\nA note to purge.' }));
+async function putNote(engine: BrainEngine, slug: string, body = 'A note to purge.'): Promise<string> {
+  await withEnv(ownerEnv(), () => op('put_page').handler(localCtx(engine), { slug, request_id: randomUUID(), content: '---\ntitle: ' + slug + '\ntype: note\n---\n' + body }));
   return (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!.revision;
 }
 
@@ -271,6 +272,46 @@ for (const kind of testBackends()) describe('policy enforcement (' + kind + ', r
       expect((await agentPurge(engine, { slug, expected_revision: rev, request_id: randomUUID() }) as { status: string }).status).toBe('purged');
     }
     await setEnforcement(engine, 'advisory', { probe: owner });
+  });
+
+  test('enforced: soft delete then purge_deleted_pages inside the restore window waits for approval too, by op and by CLI', async () => {
+    await setRules(engine, [{ id: 'delete-ask', verb: 'delete', decision: 'ask' }]);
+    await setEnforcement(engine, 'enforced', { probe: owner });
+    try {
+      const rev = await putNote(engine, 'notes/two-step');
+      await withEnv({ ...ownerEnv(), CLAUDECODE: '1' }, () => op('delete_page').handler(localCtx(engine), { slug: 'notes/two-step', expected_revision: rev, request_id: randomUUID() }));
+      const rows = async () => Number((await engine.executeRaw<{ n: number }>("SELECT count(*)::int AS n FROM pages WHERE slug = 'notes/two-step'"))[0]!.n);
+      const byOp = await caught(() => withEnv({ ...ownerEnv(), CLAUDECODE: '1' }, () => op('purge_deleted_pages').handler(localCtx(engine), { older_than_hours: 0, yes: true })));
+      expect(code(byOp)).toBe('policy_approval_required');
+      const byCli = await caught(() => withEnv({ ...ownerEnv(), CLAUDECODE: '1' }, () => runPages(engine, ['purge-deleted', '--older-than', '0', '--yes', '--json'])));
+      expect(code(byCli)).toBe('policy_approval_required');
+      expect(await rows()).toBe(1);
+      const approvalId = approvalIdOf(byCli);
+      await approveAction(engine, approvalId, { probe: owner });
+      const log = (await import('bun:test')).spyOn(console, 'log').mockImplementation(() => {});
+      try { await withEnv({ ...ownerEnv(), CLAUDECODE: '1' }, () => runPages(engine, ['purge-deleted', '--older-than', '0', '--yes', '--json', '--approval-id', approvalId])); } finally { log.mockRestore(); }
+      expect(await rows()).toBe(0);
+      const routine = await withEnv({ ...ownerEnv(), CLAUDECODE: '1' }, () => op('purge_deleted_pages').handler(localCtx(engine), { yes: true })) as { status?: string };
+      expect(routine).toBeDefined();
+    } finally { await setEnforcement(engine, 'advisory', { probe: owner }); }
+  });
+
+  test('enforced: a refused retry of the same call reuses its pending request; a claimed approval replayed with its request_id purges nothing new', async () => {
+    await setRules(engine, [{ id: 'delete-ask', verb: 'delete', decision: 'ask' }]);
+    await setEnforcement(engine, 'enforced', { probe: owner });
+    try {
+      const rev = await putNote(engine, 'notes/replay');
+      const params = { slug: 'notes/replay', expected_revision: rev, request_id: randomUUID() };
+      const before = await approvalCount(engine);
+      const first = approvalIdOf(await caught(() => agentPurge(engine, params)));
+      expect(approvalIdOf(await caught(() => agentPurge(engine, params)))).toBe(first);
+      expect(await approvalCount(engine)).toBe(before + 1);
+      await approveAction(engine, first, { probe: owner });
+      expect((await agentPurge(engine, { ...params, approval_id: first }) as { status: string }).status).toBe('purged');
+      await putNote(engine, 'notes/replay', 'A new note under the same slug.');
+      await agentPurge(engine, { ...params, approval_id: first }).catch(() => undefined);
+      expect(await engine.readPageSnapshot('notes/replay', { sourceId: 'default' })).not.toBeNull();
+    } finally { await setEnforcement(engine, 'advisory', { probe: owner }); }
   });
 
   test('enforced: policy_reserve refuses an exhausted budget before any hold, even when a fallback rule allows the spend', async () => {

@@ -737,6 +737,10 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "yes": {
         "type": "boolean",
         "description": "Consent to the irreversible brain-wide purge. Ask the user first."
+      },
+      "approval_id": {
+        "type": "string",
+        "description": "After policy_approval_required and the owner's approval: the approval id, on the same call."
       }
     },
     "mutating": true,
@@ -756,7 +760,8 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "hidden": true
     },
     "area": "pages",
-    "effect": "brain"
+    "effect": "brain",
+    "policyVerb": "delete"
   },
   {
     "name": "capture",

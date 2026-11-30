@@ -22,7 +22,7 @@ const SOFT_DELETE_TTL_HOURS_DEFAULT = 72;
 
 export { PAGES_SUBCOMMANDS as SUBCOMMANDS } from '../cli/subcommands.ts';
 
-export interface PurgeArgs { olderThanHours: number; dryRun: boolean; json: boolean; retryParked: boolean }
+export interface PurgeArgs { olderThanHours: number; dryRun: boolean; json: boolean; retryParked: boolean; approvalId?: string }
 
 /**
  * Strict `purge-deleted` arguments (#6114): exactly `--dry-run`, `--json`,
@@ -41,11 +41,13 @@ export function parsePurgeArgs(args: readonly string[]): PurgeArgs {
     const n = parseInt(raw, 10);
     olderThanHours = raw.endsWith('d') ? n * 24 : n;
   }
-  return { olderThanHours, dryRun: args.includes('--dry-run'), json: args.includes('--json'), retryParked: args.includes('--retry-parked') };
+  const at = args.findIndex(a => a === '--approval-id' || a.startsWith('--approval-id='));
+  const approvalId = at < 0 ? undefined : args[at]!.includes('=') ? args[at]!.slice('--approval-id='.length) : args[at + 1];
+  return { olderThanHours, dryRun: args.includes('--dry-run'), json: args.includes('--json'), retryParked: args.includes('--retry-parked'), ...(approvalId ? { approvalId } : {}) };
 }
 
 async function runPurgeDeleted(engine: BrainEngine, args: string[]): Promise<void> {
-  const { olderThanHours, dryRun, json, retryParked } = parsePurgeArgs(args);
+  const { olderThanHours, dryRun, json, retryParked, approvalId } = parsePurgeArgs(args);
   // #6741: one selector for the preview, the consent and the run (selectPurgeCandidates): the same cutoff, rename
   // holds, writer state and parks; --retry-parked puts the parked pages the cutoff selects back among the candidates.
   // GST-2689: the preview reads ahead what the run's carry does (forecastCarry, read-only), so it lists the parked origins
@@ -88,6 +90,10 @@ async function runPurgeDeleted(engine: BrainEngine, args: string[]): Promise<voi
   }
   const authorized = await consentGate(purgeConsentRequest(selection.count, olderThanHours, json, args, retryParked, retried, selection.sync_unreviewed), { json });
   if (!authorized) return;
+  // GST-4183: this command skips the op wrapper, so it runs the enforced policy's guard itself when an agent session runs it.
+  if ((await import('../core/interaction.ts')).ownerWriteAgentMarker()) {
+    await (await import('../core/policy/dispatch-guard.ts')).guardPolicyEffect({ engine, remote: false } as never, 'purge_deleted_pages', { older_than_hours: olderThanHours, ...(approvalId ? { approval_id: approvalId } : {}) }, false);
+  }
 
   const result = await purgeDeletedPagesCoordinated(engine, olderThanHours, { retryParked, release: forecast.release.map(origin => origin.id), only: notHeld(forecast) });
   if (json) {

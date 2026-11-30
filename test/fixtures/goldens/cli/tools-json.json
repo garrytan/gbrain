@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 343101,
-    "stdoutSha256": "c0d8f3c41c8aa3fbc9127ede1d6f97ab92572ff07b09c079817a7e9f7e7abfc2",
+    "stdoutBytes": 343316,
+    "stdoutSha256": "c758b19c1c586ab97a6ae4e107e472af3cb6c8a20f248c4e877b63629fb20a12",
     "toolNames": [
       "remember",
       "entity",
@@ -973,12 +973,17 @@
         "mutating": true,
         "name": "purge_deleted_pages",
         "parameters": {
+          "approval_id": "string?",
           "older_than_hours": "number?",
           "yes": "boolean?"
         },
         "required_scopes": [],
         "schema": {
           "properties": {
+            "approval_id": {
+              "description": "After policy_approval_required and the owner's approval: the approval id, on the same call.",
+              "type": "string"
+            },
             "older_than_hours": {
               "description": "Age cutoff in hours. Default 72.",
               "type": "number"

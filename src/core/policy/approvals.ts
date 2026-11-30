@@ -76,7 +76,12 @@ async function save(engine: BrainEngine, record: ApprovalRecord): Promise<void> 
   await withReservedConfigWrite(() => engine.setConfig(key(record.id), JSON.stringify(record)), [ACTION_APPROVAL_PREFIX]);
 }
 
+/** A refused retry of the same call gets the request it already has, so retries never pile up pending rows. */
 export async function createApprovalRequest(engine: BrainEngine, binding: ApprovalBinding, now = new Date()): Promise<ApprovalRecord> {
+  for (const k of await engine.listConfigKeys(ACTION_APPROVAL_PREFIX)) {
+    const open = await readApprovalRequest(engine, k.slice(ACTION_APPROVAL_PREFIX.length));
+    if (open?.state === 'pending' && Date.parse(open.expires_at) > now.getTime() && bindingDigest({ ...binding, id: open.id }) === bindingDigest(open)) return open;
+  }
   const record: ApprovalRecord = { id: randomUUID(), ...binding, state: 'pending', created_at: now.toISOString(), expires_at: new Date(now.getTime() + APPROVAL_PENDING_MS).toISOString() };
   await save(engine, record);
   return record;

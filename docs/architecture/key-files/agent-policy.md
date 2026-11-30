@@ -12,7 +12,7 @@ User guides: `docs/guides/agent-policy.md`, `docs/guides/action-ledger.md`. Advi
 
 - `src/core/policy/enforcement.ts` — The mode (advisory, enforced, host) in reserved config `policy.enforcement` as `{mode, proof}`; the proof digest binds the exact mode, and a missing, unreadable or unproven value reads advisory. `setEnforcement` needs a terminal code or an owner-session proof.
 
-- `src/core/policy/effects.ts` — `POLICY_EFFECTS`: the ops whose call is an outside effect and how to read its verb (a local `delete_page` with `purge: true` is delete). `finalizeOperation` stamps their `effect`, `policyVerb` and the `approval_id` param.
+- `src/core/policy/effects.ts` — `POLICY_EFFECTS`: the ops whose call is an outside effect and how to read its verb (a local `delete_page` with `purge: true` is delete, and so is `purge_deleted_pages` with a cutoff inside the 72-hour restore window; `gbrain pages purge-deleted` skips the op wrapper and calls the guard itself, taking `--approval-id`). `finalizeOperation` stamps their `effect`, `policyVerb` and the `approval_id` param.
 
 - `src/core/policy/dispatch-guard.ts` — `guardPolicyEffect`, run by `operation-load.ts` for non-dry-run calls from a remote caller or from a local process with an agent marker, in enforced mode only (a remote purge derives no effect: admission refuses it anyway): under the ledger reservation lock, an exhausted budget refuses `policy_budget_exhausted`, deny `policy_denied`, and requires_approval claims the call's `approval_id` or records a request and refuses `policy_approval_required`. It places no holds: `policy_reserve` is the one reservation owner.
 

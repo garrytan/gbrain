@@ -1,7 +1,7 @@
 **Your agent policy can now be enforced: turn it on and gbrain refuses its own outside actions the policy denies, asks about or has no budget left for, until you approve that one action.**
 
 ### Added
-- `gbrain policy enforce advisory|enforced|host` sets how the policy applies. `advisory` (the default) changes nothing. `enforced` makes a page purge run from an agent session answer `policy_approval_required`, and `policy_reserve` answer `policy_budget_exhausted` and hold nothing when a day, week or month budget has no room, even when another rule would allow the spend. `host` leaves every decision to your host.
+- `gbrain policy enforce advisory|enforced|host` sets how the policy applies. `advisory` (the default) changes nothing. `enforced` makes a page purge run from an agent session (`gbrain delete --purge`, or `gbrain pages purge-deleted` inside the 72-hour restore window) answer `policy_approval_required`, and `policy_reserve` answer `policy_budget_exhausted` and hold nothing when a day, week or month budget has no room, even when another rule would allow the spend. `host` leaves every decision to your host.
 - `gbrain policy approve <approval_id>` (or the owner session's `POST /admin/api/policy/approve`) approves one held action. The approval covers that exact call once, within 10 minutes, and only you can give it.
 - `gbrain policy allow ... --no-approval` lets an allowed spend, cancel, sign-up or dispute go ahead without asking you first.
 - `policy_check` and `log_action` are on the starter tool list, so every harness reaches them without asking for more tools. `policy_check` answers with the mode in effect and, when a budget has no room left, which budget and when it resets.

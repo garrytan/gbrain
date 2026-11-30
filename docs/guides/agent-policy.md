@@ -25,7 +25,7 @@ What the policy adds is one place where your rules live, that every agent reads 
 | Mode | What happens |
 |---|---|
 | `advisory` (default) | `policy_check` answers advice. Your harness (Claude Code, Codex, gskills' guard) keeps its own approvals, and gbrain refuses nothing. |
-| `enforced` | gbrain refuses its own outside actions that the policy denies, asks about or has no budget left for, until you approve that one action. Today these are a page purge (`gbrain delete --purge`, which counts as delete) run from an agent session, and `policy_reserve` past a budget. |
+| `enforced` | gbrain refuses its own outside actions that the policy denies, asks about or has no budget left for, until you approve that one action. Today these are a page purge run from an agent session (`gbrain delete --purge`, or `gbrain pages purge-deleted` with a cutoff inside the 72-hour restore window; both count as delete), and `policy_reserve` past a budget. |
 | `host` | Your host decides. gbrain answers advice only and never overrides it, and with no policy set it has no opinion on sends, publishes and deletes. |
 
 ```bash
@@ -45,7 +45,7 @@ In `enforced` mode, an action that needs your approval answers `policy_approval_
 gbrain policy approve <approval_id>   # shows the action, then asks for a code
 ```
 
-or the owner session calls `POST /admin/api/policy/approve` with `{"approval_id":"<approval_id>"}`. The agent then sends the same call again with `approval_id` set, and it runs once. An approval:
+or the owner session calls `POST /admin/api/policy/approve` with `{"approval_id":"<approval_id>"}`. The agent then sends the same call again with `approval_id` set (`--approval-id <id>` for `gbrain pages purge-deleted`), and it runs once. A refused retry of the same call gets the same `approval_id`, so retries never pile up requests. An approval:
 
 - is bound to this brain, the exact tool, the connection that asked, what the action does (verb, amount, merchant, recipient) and the call's other parameters, so it never covers a different call;
 - can be used once, within 10 minutes of your approval; a request you have not approved expires after 24 hours;
