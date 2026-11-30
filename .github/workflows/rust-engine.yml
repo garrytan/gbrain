@@ -95,6 +95,10 @@ on:
       - 'src/core/shared-skills/migration.ts'
       - 'test/token-member-cli-parity.serial.test.ts'
       - 'test/rust-mcp-receipts.serial.test.ts'
+      - 'test/rust-owner-client-http-gate.serial.test.ts'
+      - 'test/rust-served-http-owner-gate.serial.test.ts'
+      - 'test/rust-mcp-http-transport.serial.test.ts'
+      - 'test/rust-principal-session.serial.test.ts'
       - 'test/fixtures/rust-cli-parity-brain/**'
       - 'test/shadow-seed*.test.ts'
       - 'test/shadow-follow*.test.ts'
@@ -139,6 +143,10 @@ on:
       - 'src/core/shared-skills/migration.ts'
       - 'test/token-member-cli-parity.serial.test.ts'
       - 'test/rust-mcp-receipts.serial.test.ts'
+      - 'test/rust-owner-client-http-gate.serial.test.ts'
+      - 'test/rust-served-http-owner-gate.serial.test.ts'
+      - 'test/rust-mcp-http-transport.serial.test.ts'
+      - 'test/rust-principal-session.serial.test.ts'
       - 'test/fixtures/rust-cli-parity-brain/**'
       - '.github/workflows/rust-engine.yml'
   workflow_dispatch:
@@ -658,6 +666,46 @@ jobs:
         env:
           GBRAIN_TEST_RUST_ADDON_REQUIRED: '1'
         run: bun test --timeout=150000 test/rust-mcp-receipts.serial.test.ts
+      # The multi-user HTTP gates on a real Rust store: the owner-only check on every HTTP server of a multi-user brain,
+      # and the per-connection principal session under it. Each file skips when the addon is absent unless
+      # GBRAIN_TEST_RUST_ADDON_REQUIRED=1, so here a missing addon is an error, and the receipt check below fails the
+      # lane when no test ran.
+      - name: A second HTTP server on the brain host admits only the owner's key
+        if: matrix.shard == matrix.shards
+        timeout-minutes: 5
+        shell: bash
+        env:
+          GBRAIN_TEST_RUST_ADDON_REQUIRED: '1'
+          GBRAIN_TEST_RECEIPT_DIR: ${{ runner.temp }}/receipts
+        run: bash scripts/run-with-receipt.sh rust-http owner-client-http-gate -- bun test --timeout=60000 test/rust-owner-client-http-gate.serial.test.ts
+      - name: The served HTTP front admits only the owner's key on a multi-user brain
+        if: matrix.shard == matrix.shards
+        timeout-minutes: 5
+        shell: bash
+        env:
+          GBRAIN_TEST_RUST_ADDON_REQUIRED: '1'
+          GBRAIN_TEST_RECEIPT_DIR: ${{ runner.temp }}/receipts
+        run: bash scripts/run-with-receipt.sh rust-http served-http-owner-gate -- bun test --timeout=60000 test/rust-served-http-owner-gate.serial.test.ts
+      - name: The MCP HTTP transport opens a principal session on a Rust brain
+        if: matrix.shard == matrix.shards
+        timeout-minutes: 5
+        shell: bash
+        env:
+          GBRAIN_TEST_RUST_ADDON_REQUIRED: '1'
+          GBRAIN_TEST_RECEIPT_DIR: ${{ runner.temp }}/receipts
+        run: bash scripts/run-with-receipt.sh rust-http mcp-http-transport -- bun test --timeout=60000 test/rust-mcp-http-transport.serial.test.ts
+      - name: A principal session on a real Rust store fails closed
+        if: matrix.shard == matrix.shards
+        timeout-minutes: 5
+        shell: bash
+        env:
+          GBRAIN_TEST_RUST_ADDON_REQUIRED: '1'
+          GBRAIN_TEST_RECEIPT_DIR: ${{ runner.temp }}/receipts
+        run: bash scripts/run-with-receipt.sh rust-http principal-session -- bun test --timeout=60000 test/rust-principal-session.serial.test.ts
+      - name: Fail the multi-user HTTP gate lane when no test ran
+        if: matrix.shard == matrix.shards
+        shell: bash
+        run: bun scripts/require-executed-tests.ts "$RUNNER_TEMP/receipts" rust-http
       # Both halves of a split cell build the same addon; shard 1 uploads it under the unchanged name.
       - if: matrix.shard == '1'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
