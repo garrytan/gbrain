@@ -22,14 +22,12 @@
  *     unexplained, it never makes a search arm's field present, and on a read under excludePrivate it leaves the privacy question open.
  *   - child.panics = `rust_internal_error` faults plus SIGABRT child exits; child.faults = child_exit + spawn_failed.
  */
-import { existsSync, readdirSync } from 'node:fs';
-import { join } from 'node:path';
 import { effectiveShadowMin, policyInForce, READINESS_POLICY } from '../core/engine-swap/policy.ts';
 import type { ShadowOutcome } from './classify.ts';
 import { readEpoch, type EpochBuild, type EpochManifest } from './evidence-epoch.ts';
 import { exactnessArm, RANKED_PRIVATE_EXCEPTION, SHADOW_KEYWORD_RANKER } from './exactness.ts';
 import { readEvidenceIntegrity, type EvidenceIntegrity } from './evidence-integrity.ts';
-import { firstLedgerDay, ledgerDir, readAllFaults, readLedgerDay, type ShadowLedgerRow } from './ledger.ts';
+import { eachLedgerDay, firstLedgerDay, readAllFaults, type ShadowLedgerRow } from './ledger.ts';
 import { readEpochRecall, RECALL_MIN_SAMPLES } from './recall.ts';
 import { zeroUsage, type OpUsage } from './mirror.ts';
 import { readEpochUsage } from './usage.ts';
@@ -162,11 +160,6 @@ function foldLedger(dir: string, epoch: EpochManifest, now: number): ReadFold | 
     matches: new Map(), collation: new Map(), ops: new Set(), capability_missing_7d: 0, uncomparable_by_reason: {}, rust_error_unresolved_7d: 0, diverged_unexplained_7d: 0,
     compared: 0, ranking_differences: {}, privacy_rows: 0, privacy_unsettled_7d: 0, arms: { trigram: { compared: 0, bad: 0 }, keyword_title: { compared: 0, bad: 0 } },
   };
-  const root = ledgerDir(dir);
-  if (!existsSync(root)) return fold;
-  const firstDay = firstLedgerDay(epoch.started_at);
-  let names: string[];
-  try { names = readdirSync(root).filter((n) => /^\d{4}-\d{2}-\d{2}\.jsonl$/.test(n) && n.slice(0, 10) >= firstDay).sort(); } catch { return null; } // silent-read-ok: null is the unreadable marker; reads stay absent, never zero
   const pending = new Map<string, ShadowLedgerRow>();
   const closed = new Set<string>();
   const count = (r: ShadowLedgerRow): void => {
@@ -210,10 +203,7 @@ function foldLedger(dir: string, epoch: EpochManifest, now: number): ReadFold | 
       if (unexplained) fold.arms[arm].bad++;
     }
   };
-  for (const name of names) {
-    const rows = readLedgerDay(join(root, name));
-    if (rows === 'unreadable') return null;
-    if (rows === 'tail_cut') return 'tail_cut';
+  const state = eachLedgerDay(dir, firstLedgerDay(epoch.started_at), (rows) => {
     for (const r of rows) {
       if (r?.epoch_id !== epoch.epoch_id || typeof r.op !== 'string') continue;
       // An unresolved row (`rerun: 'pending'`) is written before its rerun starts and is replaced by the completion row with the
@@ -223,7 +213,9 @@ function foldLedger(dir: string, epoch: EpochManifest, now: number): ReadFold | 
       if (sid) { closed.add(sid); pending.delete(sid); }
       count(r);
     }
-  }
+  });
+  if (state === 'unreadable') return null;
+  if (state === 'tail_cut') return 'tail_cut';
   for (const r of pending.values()) count(r);
   return fold;
 }
@@ -259,7 +251,8 @@ export function buildEvidenceStatus(o: EvidenceOptions): EvidenceStatus {
   const usageLines = readEpochUsage(o.dir, epoch.epoch_id);
   const folded = usageLines === null ? null : foldLedger(o.dir, epoch, now);
   const after = readEvidenceIntegrity(o.dir, epoch.epoch_id);
-  const missing = evidenceMissing(before, after, folded === 'tail_cut');
+  // A ledger that cannot be read whole (the usage file read) is named too: the swap plan's re-check reads the same (status-document.ts).
+  const missing = evidenceMissing(before, after, folded === 'tail_cut' ? 'ledger_tail_cut' : usageLines !== null && folded === null ? 'ledger_unreadable' : null);
   const fold = folded === 'tail_cut' ? null : folded; // with rows lost, the fold's counts are shown but count toward no criterion
   const usage: Record<string, OpUsage> = {};
   for (const line of usageLines ?? []) {
@@ -317,12 +310,13 @@ export function buildEvidenceStatus(o: EvidenceOptions): EvidenceStatus {
 /**
  * Why the epoch's read evidence is not whole, or null: a loss record, an unreadable record or an interrupted writer
  * (evidence-integrity.ts; `durable`: it stays until a reseed opens a new epoch), or a ledger file that ends in a cut-off
- * line (`ledger_tail_cut`; a writer mid-append clears on the next read, one that died mid-write does not).
+ * line (`ledger_tail_cut`; a writer mid-append clears on the next read, one that died mid-write does not), or a ledger file
+ * or folder that cannot be read (`ledger_unreadable`: not a plain file, a garbled line, a folder that cannot be listed).
  */
-function evidenceMissing(before: EvidenceIntegrity, after: EvidenceIntegrity, tailCut: boolean): { reason: string; durable: boolean } | null {
+function evidenceMissing(before: EvidenceIntegrity, after: EvidenceIntegrity, ledger: 'ledger_tail_cut' | 'ledger_unreadable' | null): { reason: string; durable: boolean } | null {
   if (!before.intact) return { reason: before.reason, durable: true };
   if (!after.intact) return { reason: after.reason, durable: true };
-  return tailCut ? { reason: 'ledger_tail_cut', durable: false } : null;
+  return ledger ? { reason: ledger, durable: false } : null;
 }
 
 /** The status and report lines for the evidence: the epoch and earliest READY date, each count, and the rules behind them. */

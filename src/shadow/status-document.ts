@@ -13,7 +13,7 @@ import { buildEvidenceStatus, swapReadinessMinimum, type EvidenceStatus } from '
 import { readEpoch, readEpochState } from './evidence-epoch.ts';
 import { readEvidenceIntegrity } from './evidence-integrity.ts';
 import { buildFollowStatus } from './follow-status.ts';
-import { firstLedgerDay, ledgerTailCut, readFaults, readShadowSummary } from './ledger.ts';
+import { eachLedgerDay, firstLedgerDay, readFaults, readShadowSummary } from './ledger.ts';
 import { storageReport, type StorageReport } from './managed-gate.ts';
 import { readSeedRecord, seedRecordPath, type SeedRecord } from './seed.ts';
 import { seedPartialView, type SeedPartialView } from './seed-progress.ts';
@@ -93,7 +93,8 @@ export function finishedSeedState(dir: string, record: SeedRecord | null = readS
 
 /** The evidence token of the configured brain: the epoch id its epoch file names, with `:evidence_missing` added when the
  * epoch's integrity records say rows were lost (evidence-integrity.ts), else `:ledger_not_whole` when one of its ledger
- * day files ends in a cut-off line (a writer that writes no loss record, such as a client child, died mid-append), read
+ * day files ends in a cut-off line (a writer that writes no loss record, such as a client child, died mid-append), else
+ * `:ledger_unreadable` when a day file or the ledger folder cannot be read (the status then has no reads), read
  * synchronously from files alone (no database, no wait); null when no shadow runs for the brain or no readable manifest exists. The swap plan re-checks it after its
  * last wait against the token of the status it judges (plan.ts `evidenceToken`), so a loss that lands during that wait refuses. */
 export function readConfiguredEpochId(config: () => Pick<EngineConfig, 'engine' | 'database_path' | 'database_url'> | null): string | null {
@@ -105,7 +106,8 @@ export function readConfiguredEpochId(config: () => Pick<EngineConfig, 'engine' 
   const epoch = readEpoch(dir);
   if (!epoch) return null;
   if (!readEvidenceIntegrity(dir, epoch.epoch_id).intact) return `${epoch.epoch_id}:evidence_missing`;
-  return ledgerTailCut(dir, firstLedgerDay(epoch.started_at)) ? `${epoch.epoch_id}:ledger_not_whole` : epoch.epoch_id;
+  const ledger = eachLedgerDay(dir, firstLedgerDay(epoch.started_at), () => {});
+  return ledger === 'tail_cut' ? `${epoch.epoch_id}:ledger_not_whole` : ledger === 'unreadable' ? `${epoch.epoch_id}:ledger_unreadable` : epoch.epoch_id;
 }
 
 /**

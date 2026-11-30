@@ -9,7 +9,7 @@
  * own writer (evidence-integrity.ts), inside the status reader, so it lands after the status was built.
  */
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
@@ -93,6 +93,45 @@ describe('the swap plan re-checks the evidence integrity after its last wait', (
       const env = JSON.parse(run.error);
       expect(env.reason).toBe('evidence_epoch_changed');
       expect(String(env.detail)).toContain(`epoch before: ${epoch}; epoch after: ${epoch}:ledger_not_whole`);
+    });
+  });
+
+  // A ledger that turns unreadable after the status read: a fresh status leaves the epoch's reads absent, so the plan must not judge the older read.
+  for (const [what, spoil] of [
+    ['a dated day file replaced by a link', (dir: string, day: string): void => { const f = join(dir, 'ledger', `${day}.jsonl`); rmSync(f); writeFileSync(join(dir, 'elsewhere.jsonl'), ''); symlinkSync(join(dir, 'elsewhere.jsonl'), f); }],
+    ['the ledger folder replaced by a file it cannot list', (dir: string): void => { rmSync(join(dir, 'ledger'), { recursive: true }); writeFileSync(join(dir, 'ledger'), 'x'); }],
+  ] as const) {
+    test(`${what} after the status read refuses evidence_epoch_changed, never a plan`, async () => {
+      await withEnv({ GBRAIN_HOME: home() }, async () => {
+        const now = new Date();
+        const day = now.toISOString().slice(0, 10);
+        const { dir, epoch } = shadowWithEpoch(now);
+        mkdirSync(join(dir, 'ledger'), { recursive: true });
+        writeFileSync(join(dir, 'ledger', `${day}.jsonl`), JSON.stringify({ ts: now.toISOString(), op: 'getPage', outcome: 'match', epoch_id: epoch }) + '\n');
+        const run = await plan(now, () => spoil(dir, day));
+        expect(run.stdout).toBe(''); // before the fix: a plan, judged on reads a fresh status no longer has
+        expect(run.code).toBe(1);
+        const env = JSON.parse(run.error);
+        expect(env.reason).toBe('evidence_epoch_changed');
+        expect(String(env.detail)).toContain(`epoch before: ${epoch}; epoch after: ${epoch}:ledger_unreadable`);
+      });
+    });
+  }
+
+  test('control: a ledger day file already unreadable in the status read gives a plan whose criteria 2 to 6 read missing (ledger_unreadable)', async () => {
+    await withEnv({ GBRAIN_HOME: home() }, async () => {
+      const now = new Date();
+      const { dir } = shadowWithEpoch(now);
+      mkdirSync(join(dir, 'ledger'), { recursive: true });
+      writeFileSync(join(dir, 'elsewhere.jsonl'), '');
+      symlinkSync(join(dir, 'elsewhere.jsonl'), join(dir, 'ledger', `${now.toISOString().slice(0, 10)}.jsonl`));
+      const run = await plan(now, () => {});
+      expect(run.error).toBe('');
+      expect(run.code).toBe(0);
+      const p = JSON.parse(run.stdout) as { verdict: string; criteria: Array<{ n: number; state: string; detail: string }> };
+      expect(p.verdict).toBe('NOT READY');
+      expect(p.criteria.filter(c => c.n >= 2 && c.n <= 6).map(c => c.state)).toEqual(['missing', 'missing', 'missing', 'missing', 'missing']);
+      expect(p.criteria.find(c => c.n === 2)!.detail).toContain('(ledger_unreadable)');
     });
   });
 

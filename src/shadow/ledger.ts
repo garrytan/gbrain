@@ -11,7 +11,7 @@
  * query, page content or source id. Every file is mode 0600. Each child owns its own summary file, so several
  * serving processes (CLI, serve, workers) never race on one file; `readShadowSummary` adds them up.
  */
-import { appendFileSync, closeSync, constants, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, constants, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { ShadowOutcome } from './classify.ts';
 import { appendWhole } from './evidence-integrity.ts';
@@ -133,14 +133,21 @@ export function firstLedgerDay(startedAt: string): string {
 }
 
 /**
- * True when a plain ledger day file from `firstDay` on ends in a cut-off line (no final newline): the evidence status
- * then reads `ledger_tail_cut`. Reads one byte per file, so the swap plan can check it synchronously after its last wait.
+ * Reads the dated ledger day files from `firstDay` on, oldest first, and hands each file's rows to `each`; stops at the
+ * first file that is not whole and names why (`tail_cut`, or `unreadable` for a file, or a folder that cannot be listed).
+ * The evidence fold and the swap plan's last re-check both read through it, so they judge one ledger the same way.
  */
-export function ledgerTailCut(shadowDir: string, firstDay: string): boolean {
+export function eachLedgerDay(shadowDir: string, firstDay: string, each: (rows: ShadowLedgerRow[]) => void): 'whole' | 'tail_cut' | 'unreadable' {
+  const root = ledgerDir(shadowDir);
+  if (!existsSync(root)) return 'whole';
   let names: string[];
-  try { names = readdirSync(ledgerDir(shadowDir)).filter((n) => /^\d{4}-\d{2}-\d{2}\.jsonl$/.test(n) && n.slice(0, 10) >= firstDay); } catch { return false; } // silent-read-ok: an unreadable folder makes the status's reads absent, not tail_cut
-  const last = Buffer.alloc(1);
-  return names.some((n) => withRegularFile(join(ledgerDir(shadowDir), n), (fd, size) => size > 0 && readSync(fd, last, 0, 1, size - 1) === 1 && last[0] !== 0x0a) === true);
+  try { names = readdirSync(root).filter((n) => /^\d{4}-\d{2}-\d{2}\.jsonl$/.test(n) && n.slice(0, 10) >= firstDay).sort(); } catch { return 'unreadable'; } // silent-read-ok: the unreadable marker; reads stay absent, never zero
+  for (const n of names) {
+    const rows = readLedgerDay(join(root, n));
+    if (typeof rows === 'string') return rows;
+    each(rows);
+  }
+  return 'whole';
 }
 
 /** One ledger day file for the evidence fold: its rows, or why it cannot be counted. A file whose last line is cut off (no
