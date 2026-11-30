@@ -32,6 +32,9 @@ const STATEMENT_MS = 2_000;
 /** Images and gaps older than this are deleted, by the ticker once a minute whether or not any sample is compared: a sample whose window is older is `capture_expired`. */
 const KEEP_MINUTES = 10;
 const PURGE_EVERY_MS = 60_000;
+/** Rows one purge statement deletes at most, and how long one purge runs before it lets jobs go first: a backlog is trimmed a batch at a time, never by one statement that a timeout rolls back whole. */
+const PURGE_BATCH = 2_000;
+const PURGE_RUN_MS = STATEMENT_MS * 5;
 /** How often at most the ticker starts a new generation when the triggers work but the generation's marker is gone (a crash emptied the UNLOGGED image table). */
 const RENEW_EVERY_MS = 30_000;
 /** How many of this process's own proven write transactions the reader remembers (`known`). */
@@ -188,17 +191,28 @@ function newReader(primary: BrainEngine): CaptureReader {
       chain = chain.then(() => renewCaptureMarker(own)).then(() => undefined, () => undefined); // silent-read-ok: a renewal that fails is tried again RENEW_EVERY_MS later; until then windows stay capture_off
     }
   };
-  /** Deletes images and gaps older than KEEP_MINUTES that every snapshot now sees, and raises the floor to the newest deleted transaction: a window older than that is capture_expired. */
+  /**
+   * Deletes images and gaps older than KEEP_MINUTES that every snapshot now sees, oldest first in batches of PURGE_BATCH, each its own transaction, and
+   * raises the floor to the newest deleted transaction: a window older than that is capture_expired. A run that leaves a full batch behind runs again
+   * at the next tick, after the jobs queued meanwhile.
+   */
   const purge = async (own: BrainEngine): Promise<void> => {
-    await own.transaction(async (tx) => {
-      await tx.executeRaw(`SET LOCAL statement_timeout = ${STATEMENT_MS * 5}`);
-      for (const table of [CAPTURE_IMAGES, CAPTURE_GAPS]) {
-        await tx.executeRaw(`/* shadow capture purge */ WITH d AS (DELETE FROM ${table} WHERE at < now() - interval '${KEEP_MINUTES} minutes' AND xid < pg_snapshot_xmin(pg_current_snapshot())${table === CAPTURE_IMAGES ? ` AND op <> 'M'` : ''} RETURNING xid),
-          top AS (SELECT xid FROM d ORDER BY xid DESC LIMIT 1)
-          UPDATE ${CAPTURE_STATE} s SET floor_xid = top.xid FROM top WHERE s.floor_xid IS NULL OR s.floor_xid < top.xid`);
+    const until = performance.now() + PURGE_RUN_MS;
+    for (const table of [CAPTURE_IMAGES, CAPTURE_GAPS]) {
+      for (let more = true; more && !closed;) {
+        if (performance.now() > until) { purgedAt = -Infinity; return; }
+        more = await own.transaction(async (tx) => {
+          await tx.executeRaw(`SET LOCAL statement_timeout = ${STATEMENT_MS * 5}`);
+          const [r] = await tx.executeRaw<{ n: number }>(`/* shadow capture purge */ WITH d AS (DELETE FROM ${table} WHERE ctid IN (SELECT ctid FROM ${table}
+            WHERE at < now() - interval '${KEEP_MINUTES} minutes' AND xid < pg_snapshot_xmin(pg_current_snapshot())${table === CAPTURE_IMAGES ? ` AND op <> 'M'` : ''} ORDER BY xid LIMIT ${PURGE_BATCH}) RETURNING xid),
+            top AS (SELECT xid FROM d ORDER BY xid DESC LIMIT 1),
+            u AS (UPDATE ${CAPTURE_STATE} s SET floor_xid = top.xid FROM top WHERE s.floor_xid IS NULL OR s.floor_xid < top.xid)
+            SELECT count(*)::int AS n FROM d`);
+          return Number(r?.n ?? 0) >= PURGE_BATCH;
+          // capability-refusal-ok: the purge runs on the reader's own Postgres pool, which raises no engine capability refusal
+        }).catch(() => false); // silent-read-ok: a purge that fails leaves the rows for the next one; it decides no sample
       }
-      // capability-refusal-ok: the purge runs on the reader's own Postgres pool, which raises no engine capability refusal
-    }).catch(() => undefined); // silent-read-ok: a purge that fails leaves the rows for the next one; it decides no sample
+    }
   };
 
   const remember = (xid: string, doneAt: number): void => {
