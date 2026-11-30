@@ -63,6 +63,9 @@ export interface QualifyingWrites {
   /** `YYYY-MM-DD` -> lines an earlier counter wrote (no `meter` marker) at or after the first marked line, or every one
    * when no line is marked yet. Not counted in `by_day`: they may undercount, so the bar is missing evidence while one is in its window. */
   unmarked_by_day?: Record<string, number>;
+  /** `YYYY-MM-DD` -> qualifying calls the earlier counter's lines (no `meter` marker) counted before the first marked line.
+   * Never in `by_day` or W: a minimum only, since that counter could undercount, so they can raise the bar, never lower it. */
+  earlier_by_day?: Record<string, number>;
 }
 
 /**
@@ -71,7 +74,7 @@ export interface QualifyingWrites {
  */
 export function readQualifyingWrites(shadowDir: string, now: Date = new Date()): QualifyingWrites | null {
   const dir = writeUsageDir(shadowDir);
-  const out: QualifyingWrites = { by_day: {}, first_seen: null, in_transaction_by_day: {}, unmarked_by_day: {} };
+  const out: QualifyingWrites = { by_day: {}, first_seen: null, in_transaction_by_day: {}, unmarked_by_day: {}, earlier_by_day: {} };
   if (!existsSync(dir)) return out;
   const oldest = new Date(now.getTime() - (WRITE_HISTORY_DAYS - 1) * DAY_MS).toISOString().slice(0, 10);
   // Only the window's lines are kept; an older line only moves `first_seen`.
@@ -89,8 +92,9 @@ export function readQualifyingWrites(shadowDir: string, now: Date = new Date()):
   for (const l of recent) {
     const day = l.ts.slice(0, 10);
     if (l.meter !== WRITE_METER) {
-      // Before the first marked line an unmarked line is history this counter replaced; at or after it, an older process is still counting.
+      // Before the first marked line an unmarked line is history this counter replaced (a minimum for the bar); at or after it, an older process is still counting.
       if (out.first_seen === null || l.ts >= out.first_seen) out.unmarked_by_day![day] = (out.unmarked_by_day![day] ?? 0) + 1;
+      else out.earlier_by_day![day] = (out.earlier_by_day![day] ?? 0) + qualifyingOffered(l);
       continue;
     }
     for (const [op, u] of Object.entries(l.ops)) {
@@ -103,6 +107,13 @@ export function readQualifyingWrites(shadowDir: string, now: Date = new Date()):
   return out;
 }
 
+/** The qualifying calls one line counts (offered: sampled-out calls included). */
+function qualifyingOffered(l: WriteUsageLine): number {
+  let n = 0;
+  for (const [op, u] of Object.entries(l.ops)) if (QUALIFYING_WRITE_OPS.has(op)) n += Number(u?.offered) || 0;
+  return n;
+}
+
 export interface WriteBar {
   window_days: number;
   /** Qualifying write calls in the window. */
@@ -112,6 +123,8 @@ export interface WriteBar {
   /** W: writes a day, `writes_in_window / covered_days`. */
   per_day: number;
   bar: number;
+  /** Qualifying calls the window's lines count, the earlier counter's lines before the first marked line included: the bar is never below it (capped). */
+  known_in_window: number;
   /** Lines an earlier counter wrote in the window (`QualifyingWrites.unmarked_by_day`): while above 0, W may read low and criterion 5 is missing evidence. */
   unmarked_in_window: number;
 }
@@ -120,23 +133,26 @@ export interface WriteBar {
 export function writeBar(history: QualifyingWrites, windowDays: number, now: Date): WriteBar {
   const window = Math.max(1, Math.round(windowDays));
   let writes = 0;
+  let earlier = 0;
   let unmarked = 0;
   for (let i = 0; i < window; i++) {
     const day = new Date(now.getTime() - i * DAY_MS).toISOString().slice(0, 10);
     writes += history.by_day[day] ?? 0;
+    earlier += history.earlier_by_day?.[day] ?? 0;
     unmarked += history.unmarked_by_day?.[day] ?? 0;
   }
   const first = history.first_seen ? Date.parse(history.first_seen) : NaN;
   const span = Number.isFinite(first) ? Math.ceil((now.getTime() - first) / DAY_MS) : window;
   const covered = Math.min(window, Math.max(1, span));
   const perDay = writes / covered;
+  const known = writes + earlier;
   return { window_days: window, writes_in_window: writes, covered_days: covered, per_day: perDay,
-    bar: Math.min(WRITE_BAR_CAP, Math.max(WRITE_BAR_FLOOR, Math.round(window * perDay))), unmarked_in_window: unmarked };
+    bar: Math.min(WRITE_BAR_CAP, Math.max(WRITE_BAR_FLOOR, Math.round(window * perDay), known)), known_in_window: known, unmarked_in_window: unmarked };
 }
 
 /** How the report states the bar: the bar, the window and how W was computed. */
 export function describeWriteBar(b: WriteBar): string {
-  return `bar ${b.bar} = min(${WRITE_BAR_CAP}, max(${WRITE_BAR_FLOOR}, ${b.window_days}-day window x ${b.per_day.toFixed(1)} qualifying writes a day))`
+  return `bar ${b.bar} = min(${WRITE_BAR_CAP}, max(${WRITE_BAR_FLOOR}, ${b.window_days}-day window x ${b.per_day.toFixed(1)} qualifying writes a day, ${b.known_in_window} known in the window))`
     + `; W = ${b.writes_in_window} calls of ${[...QUALIFYING_WRITE_OPS].join(', ')} over ${b.covered_days} day(s) of the brain's own call counts, sampled-out calls included`;
 }
 

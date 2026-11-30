@@ -290,7 +290,7 @@ describe('call counts an earlier counter wrote never feed the bar', () => {
     expect(JSON.parse(line!)).toMatchObject({ meter: WRITE_METER, epoch_id: 'e1' });
   });
 
-  test('unmarked lines before the first marked line are ignored, and W is scaled from the first marked line', () => {
+  test('unmarked lines before the first marked line stay out of W, which is scaled from the first marked line; they only set a minimum', () => {
     const dir = fresh();
     for (let n = 12; n >= 4; n--) unmarked(dir, daysAgo(n), 2); // the earlier counter's undercount
     for (let n = 3; n >= 0; n--) appendWriteUsage(dir, { ts: daysAgo(n), epoch_id: 'e1', ops: ops(60) });
@@ -298,8 +298,9 @@ describe('call counts an earlier counter wrote never feed the bar', () => {
     expect(h.first_seen).toBe(daysAgo(3));
     expect(Object.values(h.by_day).reduce((a, b) => a + b, 0)).toBe(240);
     expect(h.unmarked_by_day).toEqual({});
+    expect(Object.values(h.earlier_by_day!).reduce((a, b) => a + b, 0)).toBe(18);
     const bar = writeBar(h, 14, NOW);
-    expect(bar).toMatchObject({ writes_in_window: 240, covered_days: 4, per_day: 60, bar: 840, unmarked_in_window: 0 });
+    expect(bar).toMatchObject({ writes_in_window: 240, covered_days: 4, per_day: 60, bar: 840, known_in_window: 258, unmarked_in_window: 0 });
     // Without the marker rule the 9 low days would have scaled W to 258 / 13 a day: a bar of 278, about a third.
     expect(criterion5(status(h, 840), NOW).state).toBe('pass');
   });
