@@ -39,7 +39,8 @@ The dry run is the preview; the real run needs its digest and refuses with `prev
 Promote makes a person page, or with `--into` adds to a page you already have, and moves the listed facts onto it in
 one step. A first name or a relationship needs `--slug` and `--name`, because the right page name is yours to say.
 Aliases are added only when you pass `--alias`, and each must appear in one of the facts the promote moves; a model's
-suggested aliases are shown, never applied. Promote also refuses (`readers_widen`) while any token or OAuth client
+suggested aliases are shown, never applied. Adding them, and `undo` removing them, changes only the page's aliases: the
+page keeps its trust tier, body, timeline and tags, and no trust proposal is filed. Promote also refuses (`readers_widen`) while any token or OAuth client
 reads private pages in the source: no credential but the owner reads chat facts, so it would read names taken from them.
 A fact from a private conversation counts as private here, whatever its own visibility, and facts from a deleted
 conversation are not counted or listed at all.

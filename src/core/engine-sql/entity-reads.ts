@@ -46,7 +46,12 @@ export interface MentionDueQuery {
 /** A coverage count for one caller: `excludePrivate` leaves out the pages an untrusted caller may not read. */
 export interface CoverageCountOpts { excludePrivate?: boolean }
 
-/** One source's mention-index status row (mentions/coverage.ts); the times are what the driver returns. */
+/**
+ * One source's mention-index status row (mentions/coverage.ts). counted_at is text with its microseconds
+ * (`2026-08-10T12:00:00.000123Z`, as the Rust store returns it): a Date holds only milliseconds, and a
+ * "written since the count" bound cut to the millisecond counts a page written earlier in that millisecond
+ * twice. last_pass_at is what the driver returns.
+ */
 export interface MentionIndexStatusRow {
   source_id: string;
   state: string;
@@ -59,7 +64,7 @@ export interface MentionIndexStatusRow {
 /** The mention-index status rows of `sourceIds`, in no defined order; a source with no row has none. */
 export async function readMentionIndexStatus(exec: LegacyUnscopedRead, sourceIds: readonly string[]): Promise<MentionIndexStatusRow[]> {
   return exec.executeRaw<MentionIndexStatusRow>(
-    `SELECT source_id, state, pending, counted_at, last_pass_at, policy_fingerprint FROM mention_index_status WHERE source_id = ANY($1::text[])`, [sourceIds]);
+    `SELECT source_id, state, pending, to_char(counted_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS counted_at, last_pass_at, policy_fingerprint FROM mention_index_status WHERE source_id = ANY($1::text[])`, [sourceIds]);
 }
 
 /**

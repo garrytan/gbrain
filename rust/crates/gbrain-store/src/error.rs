@@ -71,6 +71,11 @@ pub const READ_ONLY_TRANSACTION: &str = "read_only_transaction";
 /// An input written in a form the store does not read the way Postgres does (a resolved date with
 /// a zone it does not know). Nothing was written; the engine refuses the call by name.
 pub const UNMODELED_INPUT: &str = "unmodeled_input";
+/// The store cannot give a guarantee the call relies on, so the call refused before it read or
+/// wrote anything. Today the only such guarantee is `serialized_transactions`
+/// ([`crate::Store::assert_serialized_transactions`]); the message is `<capability>: <site> ...`.
+/// The TypeScript engine reports it as `engine_capability_missing` with that capability.
+pub const ENGINE_CAPABILITY_MISSING: &str = "engine_capability_missing";
 
 /// A wait or a transaction passed its caller's deadline and nothing was committed. The message starts with the
 /// reason and a colon (`transaction_deadline: ...`, `key_wait: ...`); the TypeScript mapper reads the reason from it

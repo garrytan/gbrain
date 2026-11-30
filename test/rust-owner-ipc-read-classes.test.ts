@@ -31,7 +31,7 @@
  * readMentionGenerations, readMentionPageRevisions, readPageRevisionForShare,
  * readLiveStoredBody, readNoopEmbeddingCandidates, readOAuthClientWriteGrant, readPairFactRow, readReplacementTarget,
  * readSourceMembership, readSourceState, readWorktreeAdmission, readWriterAdminState, selectClaimableEffect, selectClaimableLaneHead (lane LM: the lane-head select, FOR UPDATE SKIP LOCKED),
- * selectClaimableWrite, listSecretHoldingPages (the batch 6c secret store), the credential, source and shared-skill row-lock reads the batch 10 lanes added
+ * selectClaimableWrite, listExpiredPages (master's FOR UPDATE read of the expired tombstones), listSecretHoldingPages (the batch 6c secret store), the credential, source and shared-skill row-lock reads the batch 10 lanes added
  * (the list below), and lockEffectRow.
  *
  * A constant that maps names to statements (`CREDENTIAL_SQL = { token_list: '...', client_token_ttl: '...' }`) is read per
@@ -58,6 +58,8 @@ const LOCK_ONLY_READS: readonly string[] = [
   'selectClaimableWrite', 'selectClaimableLaneHead',
   // Added with the batch 6c secret store (it row-locks the pages it reads, FOR SHARE, and changes no row):
   'listSecretHoldingPages',
+  // Added with master's purge fix: the expired-tombstone read is FOR UPDATE (EXPIRED_PAGES_SQL), so a page restored and deleted again waits:
+  'listExpiredPages',
   // Added when the batch 10 lanes merged (credential, source and shared-skill reads that lock the row they read):
   'lockActiveAccessTokens', 'lockAllSourceRows', 'lockLegacyAccessTokens', 'lockSharedSkillBrainId', 'readAccessTokenMemberGrant', 'readAccessTokenReceiptGrant', 'readCredentialBindingForUpdate', 'readLocalWriterMemberGrant', 'readOAuthClientMemberGrant', 'readOAuthClientReceiptGrant', 'readOauthClientForUpdate', 'readOauthCodeForUpdate', 'readOauthRefreshTokenForUpdate', 'readScopeSourceConfigs', 'readSharedSkillDeliveryBatch', 'readSharedSkillMember', 'readSharedSkillPolicyRow', 'readSourceArchivedForShare',
   // Ours (the page purge port):
@@ -449,6 +451,8 @@ function buildStoreDecls(): Map<string, Decl[]> {
       const isBrain = (e: ts.Expression) => (ts.isIdentifier(e) && (e.text === 'brain' || e.text === '_brain'))
         || (ts.isPropertyAccessExpression(e) && e.name.text === 'brain');
       const walk = (n: ts.Node): void => {
+        // `assertStoreSerializedTransactions(brain, site)` only reads a getter of the handle (no store call, no write).
+        if (ts.isCallExpression(n) && ts.isIdentifier(n.expression) && n.expression.text === 'assertStoreSerializedTransactions') return;
         if (ts.isCallExpression(n)) {
           const e = n.expression;
           if (ts.isIdentifier(e)) d.calls.add(e.text);

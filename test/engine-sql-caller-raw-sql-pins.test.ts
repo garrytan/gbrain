@@ -1925,7 +1925,7 @@ const PINS: Pin[] = [
   {
     from: 'src/core/mentions/coverage.ts:43 readMentionCoverage',
     case: { method: 'readMentionIndexStatus', variant: 'default', run: e => e.readMentionIndexStatus(['default', 'other']) },
-    texts: [`SELECT source_id, state, pending, counted_at, last_pass_at, policy_fingerprint FROM mention_index_status WHERE source_id = ANY($1::text[])`],
+    texts: [`SELECT source_id, state, pending, to_char(counted_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS counted_at, last_pass_at, policy_fingerprint FROM mention_index_status WHERE source_id = ANY($1::text[])`],
   },
   {
     from: 'src/core/mentions/coverage.ts:54 readMentionCoverage',
@@ -4563,16 +4563,16 @@ const PINS: Pin[] = [
     AND EXISTS (SELECT 1 FROM needs_rederive n WHERE n.derived_table = 'pages' AND n.derived_id = p.id::text AND n.marked_at = p.deleted_at)`],
   },
   {
-    from: 'src/core/persistence/purge-deleted.ts:450 purgeOwedPages, at 85ad984039',
+    from: 'src/core/persistence/purge-deleted.ts:528 purgeOwedPages, at 2370a6b0d9',
     case: { method: 'listOwedExpiredPages', variant: 'default', run: e => e.listOwedExpiredPages([1, 2], '72') },
-    texts: () => [`SELECT p.id, p.source_id, p.slug FROM pages p WHERE p.id = ANY($1::int[])
+    texts: () => [`SELECT p.id, p.source_id, p.slug, floor(extract(epoch FROM p.deleted_at)*1000000)::bigint::text AS deleted_us FROM pages p WHERE p.id = ANY($1::int[])
     AND p.deleted_at IS NOT NULL AND p.deleted_at < now() - ($2 || ' hours')::interval AND ${identityDowngradePurgeHold('p')} AND ${atomRetirementPurgeHold('p')}
     AND ${derivedRetirementPurgeHold('p')} AND ${derivedOriginPurgeHold('p')} ORDER BY p.deleted_at, p.id`],
   },
   {
-    from: 'src/core/persistence/purge-deleted.ts:494 purgeExpired (the only filter), at 85ad984039',
+    from: 'src/core/persistence/purge-deleted.ts:576 purgeExpired (the only filter), at 2370a6b0d9',
     case: { method: 'listExpiredPages', variant: 'default', run: e => e.listExpiredPages('72') },
-    texts: [`SELECT id, source_id, slug FROM pages WHERE deleted_at IS NOT NULL AND deleted_at < now() - ($1 || ' hours')::interval`],
+    texts: [`SELECT id, source_id, slug, floor(extract(epoch FROM deleted_at)*1000000)::bigint::text AS deleted_us FROM pages WHERE deleted_at IS NOT NULL AND deleted_at < now() - ($1 || ' hours')::interval FOR UPDATE`],
   },
   {
     from: 'src/core/persistence/purge-deleted.ts:499 purgeExpired (the recheck), at 85ad984039',

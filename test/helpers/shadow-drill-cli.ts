@@ -4,8 +4,11 @@
  */
 import { loadRustEngineAddon } from '../../src/core/rust-engine/addon-loader.ts';
 import { runBackupDrill } from '../../src/shadow/drill.ts';
+import { readEpochRaw } from '../../src/shadow/evidence-epoch.ts';
+import { setRunningInputsForTests } from '../../src/shadow/epoch-inputs.ts';
 
 const [addonPath, dir, delay, bytes] = process.argv.slice(2) as [string, string, string, string];
+setRunningInputsForTests(shadowDir => readEpochRaw(shadowDir)?.inputs ?? null); // the test's epoch has made-up inputs and no seed; this child runs the build the manifest names (see shadow-epoch-running.ts)
 process.env.GBRAIN_RUST_ENGINE_ADDON = addonPath; // the digest the drill checks against the epoch is of this file
 const record = await runBackupDrill(dir, {
   loadAddon: () => loadRustEngineAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: addonPath } }),

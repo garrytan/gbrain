@@ -71,9 +71,10 @@ const refusal = async (promise: Promise<unknown>) => {
 
 /**
  * The hand-listed remote reads as of ruling A (2026-11-26), less the ones slice h0 denied (ruling EMBER-L3-a1-hand:
- * getAllConfig); new remote reads are typed reads (OWNER_IPC_REMOTE_TYPED_READS). The list only shrinks.
+ * getAllConfig); new remote reads are typed reads (OWNER_IPC_REMOTE_TYPED_READS). The list only shrinks, except for
+ * master's #10778, which hand-listed `listKnownNames` (131 -> 132) and came in with the merge of master.
  */
-const HAND_READS_FROZEN_SIZE = 131;
+const HAND_READS_FROZEN_SIZE = 132;
 
 /**
  * The remote read list guard (multi-user lane L3, ruling A on batch 1): a member reaches the remote list only as a typed

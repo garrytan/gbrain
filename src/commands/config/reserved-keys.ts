@@ -1,5 +1,6 @@
 /**
- * Reserved config keys (agent policy, L1): `policy.approved.*` (the owner's policy approvals) and
+ * Reserved config keys (agent policy, L1): `policy.approved.*` (the owner's policy approvals), `policy.enforcement` and
+ * `policy.approval.*` (the enforcement mode and one-time action approvals, written only by gbrain policy), and
  * `brain_first.*` (what the brain-first block tells agents). `config set|unset` never writes an
  * approval: only `gbrain policy` does, after the owner confirms. A brain_first setting changes
  * only after the owner confirms it at their own terminal, in a process with no agent marker.
@@ -9,10 +10,11 @@ import { createHash } from 'node:crypto';
 import { setCliExitVerdict } from '../../core/cli-force-exit.ts';
 import { writeCliError } from '../../cli/cli-error.ts';
 import { opError, OperationError } from '../../core/ops/contract.ts';
-import { assertConfigKeyWritable, BRAIN_FIRST_CONFIG_PREFIX, confirmOnTerminal, POLICY_APPROVAL_PREFIX, withOwnerProof } from '../../core/policy/authority.ts';
+import { ACTION_APPROVAL_PREFIX, assertConfigKeyWritable, BRAIN_FIRST_CONFIG_PREFIX, confirmOnTerminal, POLICY_APPROVAL_PREFIX, POLICY_ENFORCEMENT_KEY, withOwnerProof } from '../../core/policy/authority.ts';
 import { BRAIN_FIRST_POLICY_LINE_KEY, readPolicyLineSetting } from '../../core/setup/policy-line.ts';
 
-const RESERVED_PREFIXES = [POLICY_APPROVAL_PREFIX, BRAIN_FIRST_CONFIG_PREFIX];
+const POLICY_PREFIXES = [POLICY_APPROVAL_PREFIX, POLICY_ENFORCEMENT_KEY, ACTION_APPROVAL_PREFIX];
+const RESERVED_PREFIXES = [...POLICY_PREFIXES, BRAIN_FIRST_CONFIG_PREFIX];
 
 /** A `--pattern` prefix covers a reserved key when either one is a prefix of the other. */
 function patternCoversReserved(prefix: string): boolean {
@@ -38,7 +40,7 @@ export async function runReservedConfigKey(args: string[]): Promise<boolean> {
   const key = args.filter(a => a !== '--raw')[1];
   if (!key || !RESERVED_PREFIXES.some(r => key.startsWith(r))) return false;
   try {
-    if (key.startsWith(POLICY_APPROVAL_PREFIX)) assertConfigKeyWritable(key);
+    if (POLICY_PREFIXES.some(p => key.startsWith(p))) assertConfigKeyWritable(key);
     if (key !== BRAIN_FIRST_POLICY_LINE_KEY) {
       throw opError('invalid_params', `Unknown config key ${key}.`, `The one brain_first setting is ${BRAIN_FIRST_POLICY_LINE_KEY} (on or off).`);
     }

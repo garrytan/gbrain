@@ -6,9 +6,9 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 2574/2606
+# covered: 2575/2607
 # lifecycle: 21/22
-# pages: 152/154
+# pages: 153/155
 # search: 8/8
 # search_reads: 9/9
 # link_reads: 15/15
@@ -174,22 +174,23 @@ scanTextColumns	lifecycle	yes	14	no	yes	yes	serves
 pauseManagedPersistence	lifecycle	yes	2	no	yes	yes	serves
 restoreManagedPersistence	lifecycle	no	0	no	-	-	-
 withManagedPersistencePaused	lifecycle	yes	10	no	yes	yes	serves
-getPage	pages	yes	337	yes	yes	yes	serves
+getPage	pages	yes	344	yes	yes	yes	serves
 readPageSnapshot	pages	yes	152	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	9	no	yes	yes	serves
 lockPageKeys	pages	yes	20	no	yes	yes	serves
-putPage	pages	yes	1573	yes	yes	yes	serves
+putPage	pages	yes	1576	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
-deletePage	pages	yes	49	yes	yes	yes	serves
+deletePage	pages	yes	54	yes	yes	yes	serves
 deletePages	pages	yes	11	yes	yes	yes	serves
 resolveSlugsByPaths	pages	yes	2	yes	yes	yes	serves
-softDeletePage	pages	yes	376	yes	yes	yes	serves
+softDeletePage	pages	yes	378	yes	yes	yes	serves
 softDeletePages	pages	yes	11	yes	yes	yes	serves
 restorePage	pages	yes	22	yes	yes	yes	serves
 purgeDeletedPages	pages	yes	15	no	yes	yes	serves
-listPages	pages	yes	40	yes	yes	yes	serves
+listPages	pages	yes	47	yes	yes	yes	serves
 findPages	pages	yes	5	no	yes	yes	serves
+listKnownNames	pages	yes	1	no	yes	yes	refuses:raw_sql
 countPagesBy	pages	yes	1	no	yes	yes	serves
 pageTypeTotals	pages	yes	2	no	yes	yes	serves
 pagePrefixSamples	pages	yes	3	no	yes	yes	serves
@@ -202,7 +203,7 @@ listRestrictedIdentityMembers	pages	yes	1	no	yes	yes	serves
 applyIdentityDecisions	pages	yes	12	no	yes	yes	serves
 listAllPageRefs	pages	yes	7	yes	yes	yes	serves
 listAllSources	pages	yes	28	no	yes	yes	serves
-updateSourceConfig	pages	yes	24	no	yes	yes	serves
+updateSourceConfig	pages	yes	29	no	yes	yes	serves
 renameSource	pages	yes	1	no	yes	yes	serves
 readFederationExposedPages	pages	yes	1	no	yes	yes	serves
 getSource	pages	yes	47	no	yes	yes	serves
@@ -328,7 +329,7 @@ listQuestionEvidenceJoin	pages	yes	1	no	yes	yes	refuses:pages
 hasNewQuestionPages	pages	yes	1	no	yes	yes	refuses:pages
 hasNewQuestionFacts	pages	yes	1	no	yes	yes	serves
 lockQuestionEvidenceRows	pages	yes	1	no	yes	yes	refuses:pages
-searchKeyword	search	yes	54	yes	yes	yes	serves
+searchKeyword	search	yes	55	yes	yes	yes	serves
 countKeywordPages	search	yes	13	no	yes	yes	serves
 searchKeywordPages	search	yes	18	no	yes	yes	serves
 searchTitles	search	yes	22	yes	yes	yes	serves
@@ -409,7 +410,7 @@ listWithdrawalChunks	chunks	yes	1	no	yes	yes	serves
 deleteChunksForPages	chunks	yes	3	no	yes	yes	serves
 listContextualModeCandidates	chunks	yes	1	no	yes	yes	serves
 resolveFrozenHits	chunks	yes	6	no	yes	yes	serves
-upsertChunks	chunks	yes	76	yes	yes	yes	serves
+upsertChunks	chunks	yes	78	yes	yes	yes	serves
 sealChunks	chunks	yes	144	no	yes	yes	serves
 getChunks	chunks	yes	86	yes	yes	yes	serves
 getChunkPage	chunks	yes	14	no	yes	yes	serves
@@ -472,8 +473,8 @@ replaceDerivedLinks	links	yes	19	no	yes	yes	serves
 replaceDerivedLinksBatch	links	yes	1	no	yes	yes	serves
 removeLink	links	yes	3	no	yes	yes	serves
 removeLinksByPagesAndSource	links	yes	1	yes	yes	yes	serves
-getLinks	links	yes	46	yes	yes	yes	serves
-getBacklinks	links	yes	16	yes	yes	yes	serves
+getLinks	links	yes	52	yes	yes	yes	serves
+getBacklinks	links	yes	22	yes	yes	yes	serves
 listLinkSources	links	yes	2	yes	yes	yes	serves
 findByTitleFuzzy	links	yes	5	no	yes	yes	serves
 traverseGraph	links	yes	12	yes	yes	yes	serves
@@ -511,9 +512,9 @@ listMaterializedMarkerPages	timeline	yes	3	no	yes	yes	serves
 rewriteTimelineRow	timeline	yes	2	no	yes	yes	serves
 listDateBulletPages	timeline	yes	2	no	yes	yes	serves
 listConnectorFencePages	timeline	yes	2	no	yes	yes	serves
-addTimelineEntry	timeline	yes	90	yes	yes	yes	serves
+addTimelineEntry	timeline	yes	91	yes	yes	yes	serves
 addTimelineEntriesBatch	timeline	yes	4	no	yes	yes	serves
-getTimeline	timeline	yes	42	yes	yes	yes	serves
+getTimeline	timeline	yes	49	yes	yes	yes	serves
 getTimelineForDate	timeline	yes	9	no	yes	yes	serves
 getSince	timeline	yes	11	no	yes	yes	serves
 getOnThisDay	timeline	yes	7	no	yes	yes	serves
@@ -564,9 +565,9 @@ listReadableFilePaths	raw_files	yes	3	no	yes	yes	serves
 hasTakeClaim	takes	yes	1	no	yes	yes	serves
 listTakeRowNums	takes	yes	1	no	yes	yes	serves
 readTakeRowTierByClaim	takes	yes	1	no	yes	yes	serves
-addTakesBatch	takes	yes	143	yes	yes	yes	serves
+addTakesBatch	takes	yes	145	yes	yes	yes	serves
 updateTakeEmbeddings	takes	yes	10	no	yes	yes	serves
-listTakes	takes	yes	73	no	yes	yes	serves
+listTakes	takes	yes	74	no	yes	yes	serves
 searchTakes	takes	yes	7	no	yes	yes	serves
 searchTakesVector	takes	yes	7	no	yes	yes	serves
 getTakeEmbeddings	takes	yes	1	no	yes	yes	serves
@@ -827,7 +828,7 @@ rewriteLinks	sync_aliases	yes	1	no	yes	yes	serves
 resolveSlugWithAlias	sync_aliases	yes	3	yes	yes	yes	serves
 resolveSlugWithAliasDetailed	sync_aliases	yes	1	yes	yes	yes	serves
 resolveAliases	sync_aliases	yes	22	no	yes	yes	serves
-setPageAliases	sync_aliases	yes	65	no	yes	yes	serves
+setPageAliases	sync_aliases	yes	67	no	yes	yes	serves
 replaceDerivedAliases	sync_aliases	yes	19	no	yes	yes	serves
 refreshPageBody	sync_aliases	yes	2	no	yes	yes	serves
 updatePageContextualRetrievalState	sync_aliases	yes	4	no	yes	yes	serves
@@ -982,7 +983,7 @@ listChronicleCoverageGapRows	persistence_journal	yes	1	no	yes	yes	serves
 readAtomOriginInput	persistence_journal	yes	2	no	yes	yes	serves
 listProducerVersionRows	persistence_journal	yes	1	no	yes	yes	serves
 listAtomWriteReceipts	persistence_journal	yes	1	no	yes	yes	serves
-readWriteRequest	persistence_journal	yes	24	no	yes	yes	serves
+readWriteRequest	persistence_journal	yes	25	no	yes	yes	serves
 readWriteRequestsByRequestIds	persistence_journal	yes	3	no	yes	yes	serves
 readWriteRequestsByRequestId	persistence_journal	yes	1	no	yes	yes	serves
 readWriteRequestById	persistence_journal	yes	22	no	yes	yes	serves
@@ -1214,7 +1215,7 @@ deleteOriginHoldRows	page_purge	yes	4	no	yes	yes	serves
 readSegmentedPageSealed	mention_pass	yes	2	no	yes	yes	serves
 storeSegmentDerivationsIfLive	mention_pass	yes	2	no	yes	yes	serves
 listMentionSourceIds	mention_pass	yes	1	no	yes	yes	serves
-writeMentionIndexStatus	mention_pass	yes	5	no	yes	yes	serves
+writeMentionIndexStatus	mention_pass	yes	6	no	yes	yes	serves
 lockMentionSources	mention_pass	yes	1	no	yes	yes	serves
 listMentionLinkOrigins	mention_pass	yes	1	no	yes	yes	serves
 deleteSourceMentionLinks	mention_pass	yes	1	no	yes	yes	serves
@@ -1254,9 +1255,9 @@ listRejectedDeclarationPages	mention_pass	yes	1	no	yes	yes	serves
 readIgnoredPrivacyLabelPages	entity_reads	yes	4	no	yes	yes	serves
 readLivePageFrontmatter	entity_reads	yes	3	no	yes	yes	serves
 readMentionLastPass	entity_reads	yes	1	no	yes	yes	serves
-readMentionIndexStatus	entity_reads	yes	10	no	yes	yes	serves
+readMentionIndexStatus	entity_reads	yes	11	no	yes	yes	serves
 countLivePagesInSource	entity_reads	yes	5	no	yes	yes	serves
-countMentionDueSince	entity_reads	yes	5	no	yes	yes	serves
+countMentionDueSince	entity_reads	yes	6	no	yes	yes	serves
 recountMentionIndexStatus	entity_reads	yes	2	no	yes	yes	serves
 countPagesDueForMentions	entity_reads	yes	3	no	yes	yes	serves
 readIdentitySiblingCandidates	entity_reads	yes	5	no	yes	yes	serves
@@ -1851,7 +1852,7 @@ readLiveFactEntityPage	facts_trust	yes	2	no	yes	yes	serves
 lockAgentWritebackSetting	facts_trust	yes	2	no	yes	yes	serves
 listFactsToRetireFromPage	facts_trust	yes	2	no	yes	yes	serves
 listContestedProposalPairs	facts_trust	yes	4	no	yes	yes	serves
-recordDerivationEdges	facts_trust	yes	13	no	yes	yes	serves
+recordDerivationEdges	facts_trust	yes	14	no	yes	yes	serves
 expireDerivedFacts	facts_trust	yes	3	no	yes	yes	serves
 deactivateDerivedTakes	facts_trust	yes	3	no	yes	yes	serves
 softDeleteDerivedPages	facts_trust	yes	3	no	yes	yes	serves

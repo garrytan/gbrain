@@ -30,6 +30,9 @@ export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
   'listDecideCalibrations', 'getDecideCalibration', 'getDecideProposal', 'listDecideProposalIds', 'listDecideProposals',
   'listDecideProposedPairs', 'listDecideReviewProposals', 'getDecideReviewProposal', 'listDecideReviewProposalIds',
   'readProposalReviewRates', 'listDueDecideReviewQueue', 'listDueDecideSweepDeferred',
+  // Hand reads a remote caller is refused (routes.ts OWNER_IPC_REMOTE_DENY) that a local caller still reads.
+  'getFile', 'getAllConfig', 'listStalePagesForExtraction', 'batchLoadEmotionalInputs', 'listEvalCandidates',
+  'getDreamVerdict', 'getContradictionCacheEntry', 'getChunkReuseRows', 'sumStaleChunkChars', 'listStaleTakes',
 ]);
 
 const page = 'getPage for that slug and source';

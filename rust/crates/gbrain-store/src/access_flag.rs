@@ -417,6 +417,8 @@ mod tests {
         // - this module's open-time scan, the keyword index
         //   repair (`keyword/index_build.rs`, postings only) and the open-time repair of the
         //   derivation sweep records' source index (`page_body/purge_record.rs`, index keys only);
+        // - `owner_only_marks::mark_native_at_open`, which writes only the native-store marker and
+        //   the held record (meta keys, no page) when an existing store opens;
         // - the keyword test modules (`index_build/tests.rs`, `index_writer/tests.rs`), which are
         //   whole files under `#[cfg(test)]`;
         // - `keyed_index/tests.rs`, a whole file under `#[cfg(test)]` that writes what a format-8
@@ -432,7 +434,10 @@ mod tests {
         //   transaction fail like a disk and passes every call on (4 calls and definitions);
         // - `leases_tests.rs`, a whole file under `#[cfg(test)]` whose read-set test opens raw write transactions on the
         //   concurrent store to show a lease read is checked again at commit (3 calls);
-        // - `lib.rs`'s multi-user open, which records the clock floor once in its own write (no page record).
+        // - `lib.rs`'s multi-user open, which records the clock floor once in its own write (no page record);
+        // - `kv.rs`'s `Unserialized`, which wraps a record store to withhold
+        //   `serialized_transactions` and passes every call on (8 calls and definitions beside the
+        //   trait's 7).
         let allowed: &[(&str, usize)] = &[
             ("access_flag.rs", 1),
             ("facts/entity_order_tests.rs", 1),
@@ -442,10 +447,11 @@ mod tests {
             ("keyword/index_build.rs", 1),
             ("keyword/index_build/tests.rs", 1),
             ("keyword/index_writer/tests.rs", 2),
-            ("kv.rs", 7),
+            ("kv.rs", 15),
             ("leases_tests.rs", 3),
             ("lib.rs", 7),
             ("occ_kv.rs", 8),
+            ("owner_only_marks.rs", 1),
             ("page_body/purge_record.rs", 1),
             ("redb_kv.rs", 9),
             ("seed/v0_60_766_tests.rs", 1),

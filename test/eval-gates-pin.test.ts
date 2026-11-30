@@ -197,7 +197,7 @@ describe('the workflow', () => {
   });
 
   test('release.yml\'s completeness check is a subset check, so the extra pin asset is allowed', () => {
-    expect(release).toContain('expected="gbrain-darwin-arm64,gbrain-engine-rust-darwin-arm64.node,gbrain-engine-rust-linux-x64-glibc.node,gbrain-engine-rust.sha256.json,gbrain-linux-x64,gbrain-skill-resolver.mjs,gbrain-skill-resolver.mjs.sha256"');
+    expect(release).toContain('expected="gbrain-darwin-arm64,gbrain-darwin-arm64.tar.xz,gbrain-engine-rust-darwin-arm64.node,gbrain-engine-rust-linux-x64-glibc.node,gbrain-engine-rust.sha256.json,gbrain-linux-x64,gbrain-linux-x64.tar.xz,gbrain-skill-resolver.mjs,gbrain-skill-resolver.mjs.sha256"');
     expect(release).toContain('complete=true');
     expect(release).not.toContain('[ "$assets" = "gbrain-darwin-arm64');
   });
@@ -212,7 +212,7 @@ describe('the workflow', () => {
   const expected = /expected="([^"]+)"/.exec(block)?.[1]?.split(',') ?? [];
 
   test('the subset check passes with every expected asset plus an extra one, and fails when any one name is missing', () => {
-    expect(expected).toHaveLength(7);
+    expect(expected).toHaveLength(9);
     expect(complete(expected.join(','))).toBe('true');
     expect(complete([...expected, 'gbrain-eval-gates.pin.json'].sort().join(','))).toBe('true');
     for (const name of expected) expect(complete(expected.filter(n => n !== name).join(','))).toBe('false');

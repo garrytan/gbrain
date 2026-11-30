@@ -2,12 +2,15 @@
  * The swap readiness evaluator (docs/designs/RUST_ENGINE.md "Swap readiness", D14): a pure function from the shadow
  * status document (`gbrain engine shadow status --json`, S3) to a verdict and one row per criterion.
  *
- * Fail closed: a missing or malformed field is `missing` and the verdict is NOT READY; a criterion is never omitted and
- * never passes on missing evidence. There is no override. Criterion 8 (speed) is measured and reported, never gating:
+ * Fail closed: a missing or malformed field is `missing` and the verdict is NOT READY (a count that is negative or not an
+ * integer, a negative lag, or a recall outside [0, 1] is malformed); a criterion is never omitted and
+ * never passes on missing evidence. The one value a policy sets is criterion 1's minimum shadow duration: the caller
+ * passes the policy in force (policy.ts `policyInForce`), and without one the design's default of 14 days applies.
+ * Criterion 8 (speed) is measured and reported, never gating:
  * D23 (the maintainer's C1 ruling of 2026-11-19) makes the speed bar gate only turning Rust on by default, not the
  * opt-in swap.
  */
-import { DEFAULT_SHADOW_MIN_DAYS, effectiveShadowMin, READINESS_POLICY, type ReadinessPolicy } from './policy.ts';
+import { DEFAULT_SHADOW_MIN_DAYS, effectiveShadowMin, policyInForce, READINESS_POLICY, shadowMinLine, type PolicyInForce, type ReadinessPolicy } from './policy.ts';
 import type { SwapRefusalReason } from './refusals.ts';
 import { destinationAllowsManyWriters, destinationNote, type DestinationOptions } from './destination.ts';
 import { describeShortfall, describeWriteBar, writeBar, type QualifyingWrites } from '../../shadow/write-bar.ts';
@@ -15,7 +18,7 @@ import { describeShortfall, describeWriteBar, writeBar, type QualifyingWrites } 
 /** The fields S5a reads; S3 owns the document. Counts are epoch-scoped totals unless the name says otherwise. */
 export interface ShadowStatus {
   epoch_id?: string;
-  /** ISO time the current epoch started; criterion 1 counts 14 days from it. */
+  /** ISO time the current epoch started; criterion 1 counts the minimum in force (14 days by default) from it. */
   epoch_started_at?: string;
   follower?: {
     state?: string;
@@ -50,8 +53,9 @@ export interface ShadowStatus {
     pending_markers?: string[];
   };
   fingerprints?: {
+    /** Fact rows fingerprinted this epoch; criterion 7 reads no evidence unless it is a count above zero. */
     checked_rows?: number;
-    /** Fact writes followed relation-level this epoch (no fingerprint checks them); with zero checked rows, criterion 7 reads no evidence. */
+    /** Fact writes followed relation-level this epoch (no fingerprint checks them); named in the detail when criterion 7 reads no evidence. */
     relation_level_fact_writes?: number;
     mismatches?: number;
     probe?: { state?: 'pass' | 'fail' | 'not_run'; checked_at?: string; server_version?: string; collation?: string; locale_provider?: string | null; locale?: string | null; mismatches?: number };
@@ -62,6 +66,8 @@ export interface ShadowStatus {
   reads?: {
     ops?: Array<{ op: string; successful: number; minimum: number }>;
     capability_missing_7d?: number;
+    /** capability_missing_7d by reason (shadow/evidence.ts): the capability, or `<capability>:<refusal>` for a named refusal. */
+    uncomparable_by_reason?: Record<string, number>;
     rust_error_unresolved_7d?: number;
     diverged_unexplained_7d?: number;
   };
@@ -102,7 +108,7 @@ export interface CriterionRow {
   detail: string;
   /** Criterion 8 only: measured and reported, never gating (D23). */
   gating: boolean;
-  /** Criterion 5 only: one line per write type it does not compare, then the named loss. The text report prints them under the row; `detail` is unchanged. */
+  /** Criterion 1: the minimum in force and its source. Criterion 5: one line per write type it does not compare, then the named loss. The text report prints them under the row; `detail` is unchanged. */
   lines?: string[];
 }
 
@@ -115,8 +121,6 @@ export interface ReadinessVerdict {
   missing_fields: string[];
 }
 
-/** Criterion 1's default minimum shadow duration (policy.ts); the policy in force may shorten it for a dated window. */
-export const MIN_SHADOW_DAYS = DEFAULT_SHADOW_MIN_DAYS;
 export const MAX_LAG_P99_MS = 60_000;
 export const MIN_CLEAN_RECONCILES = 3;
 /**
@@ -132,7 +136,7 @@ export const MIN_BENCH_PAIRS = 100;
 /** What a criterion 5 pass covers, said wherever write comparisons are shown (the shadow status line, this report). */
 export const WRITE_COVERAGE_LIMIT = 'a criterion 5 pass covers the pilot page and link writes only';
 /** The lane owner's wording for what criterion 5 leaves uncompared; the swap report appends it to the criterion 5 detail. */
-export const WRITE_COVERAGE_NAMED = 'Criterion 5 covers the pilot page and link writes (putPage, deletePage, addLink, addLinksBatch, removeLink) only (#10350, #10360, #10382, #10390). These write types are not compared and get named lines in the swap report: chunks, tags, aliases, timeline entries, takes, facts, fact withdrawals, open loops, sources, owner-only marks and the decide store.';
+export const WRITE_COVERAGE_NAMED = 'Criterion 5 covers the pilot page and link writes (putPage, deletePage, addLink, addLinksBatch, removeLink, refreshPageBody, setEmotionalWeightBatch, removeLinksByPagesAndSource, markPagesExtractedBatch, markPagesAttendanceBlocked, setPageEmbeddingSignature) only (#10350, #10360, #10382, #10390). These write types are not compared and get named lines in the swap report: chunks, tags, aliases, timeline entries, takes, facts, fact withdrawals, open loops, sources, owner-only marks and the decide store.';
 /**
  * The named write types and the `capability_missing_by_family` keys each one reads, in the order of WRITE_COVERAGE_NAMED. A key is the first table of the
  * sampled member (`writeFamily`, src/shadow/write-compare.ts), so a type's line reads only the writes whose first table it is.
@@ -152,7 +156,7 @@ const WRITE_NAMED_TYPES: ReadonlyArray<readonly [string, readonly string[]]> = [
   ['decide store', ['decide_state', 'decide_spend', 'decision_receipts', 'decide_calibrations', 'decide_proposals', 'decide_review_proposals', 'decide_review_queue', 'decide_sweep_deferred']],
 ];
 /** A named loss, not a fix: what the sentence above does not say. It is the last line under criterion 5 and the last limit in the guide. */
-export const WRITE_COVERAGE_LOSS = 'Named loss: only putPage, deletePage, addLink, addLinksBatch and removeLink are compared, so these other page and link writes are counted capability_missing and are not compared: pages:deletePages, pages:softDeletePage, pages:softDeletePages, pages:restorePage, pages:purgeDeletedPages, pages:updateSlug, pages:refreshPageBody, pages:refreshPageOrigin, pages:updatePageContextualRetrievalState, pages:stripStaleFrontmatterKeys, pages:markPagesExtractedBatch, pages:markPagesAttendanceBlocked, pages:setPageEmbeddingSignature, pages:setChunkerVersion, pages:writeTextProjectionSeal, pages:sealImportedPage, pages:revertToVersion, pages:setEmotionalWeightBatch, pages:invalidateWithdrawnPages, pages:createSegmentedPageShell, pages:sealSegmentedPage, pages:flipBodyGeneration, links:removeLinksByPagesAndSource, links:replaceDerivedLinks, links:replaceDerivedLinksBatch. A write that touches several tables is counted under its first table only, so the side effects of deletePages, purgeDeletedPages and updateSlug (aliases, open loops, owner-only marks, fact withdrawals) land under pages:* keys, and a type\'s line above reads only the writes whose first table it is.';
+export const WRITE_COVERAGE_LOSS = 'Named loss: only putPage, deletePage, addLink, addLinksBatch, removeLink, refreshPageBody, setEmotionalWeightBatch, removeLinksByPagesAndSource, markPagesExtractedBatch, markPagesAttendanceBlocked and setPageEmbeddingSignature are compared, so these other page and link writes are counted capability_missing and are not compared: pages:deletePages, pages:softDeletePage, pages:softDeletePages, pages:restorePage, pages:purgeDeletedPages, pages:updateSlug, pages:refreshPageOrigin, pages:updatePageContextualRetrievalState, pages:stripStaleFrontmatterKeys, pages:setChunkerVersion, pages:writeTextProjectionSeal, pages:sealImportedPage, pages:revertToVersion, pages:invalidateWithdrawnPages, pages:createSegmentedPageShell, pages:sealSegmentedPage, pages:flipBodyGeneration, links:replaceDerivedLinks, links:replaceDerivedLinksBatch. A write that touches several tables is counted under its first table only, so the side effects of deletePages, purgeDeletedPages and updateSlug (aliases, open loops, owner-only marks, fact withdrawals) land under pages:* keys, and a type\'s line above reads only the writes whose first table it is.';
 /**
  * The tables a raw statement or a typed member outside the write map is counted under when no named type above reads them (`writeFamily`, src/shadow/write-compare.ts):
  * side rows the comparison never reads back, and the writing process's own bookkeeping. Each gets one line, then the members that write no row.
@@ -184,6 +188,12 @@ const DAY_MS = 86_400_000;
 type Check = { state: CriterionState; detail: string; lines?: string[] };
 
 function num(v: unknown): v is number { return typeof v === 'number' && Number.isFinite(v); }
+/** A count: a non-negative integer. A negative or fractional count is malformed, so it reads as missing evidence. */
+function count(v: unknown): v is number { return num(v) && Number.isInteger(v) && v >= 0; }
+/** A duration or lag in ms: finite and not negative. */
+function nonNegative(v: unknown): v is number { return num(v) && v >= 0; }
+/** A recall or other fraction: within [0, 1]. */
+function fraction(v: unknown): v is number { return num(v) && v >= 0 && v <= 1; }
 
 /** Collects missing dotted paths while the criteria read the document. */
 class Reader {
@@ -206,6 +216,9 @@ class Reader {
     return cur as T | undefined;
   }
   n(path: string): number | undefined { return this.get<number>(path, num); }
+  count(path: string): number | undefined { return this.get<number>(path, count); }
+  nonNegative(path: string): number | undefined { return this.get<number>(path, nonNegative); }
+  fraction(path: string): number | undefined { return this.get<number>(path, fraction); }
   b(path: string): boolean | undefined { return this.get<boolean>(path, v => typeof v === 'boolean'); }
   s(path: string): string | undefined { return this.get<string>(path, v => typeof v === 'string' && v.length > 0); }
   /** An optional text field: its value, or undefined without recording it as missing. */
@@ -237,27 +250,26 @@ function cleanPassAge(at: unknown, now: Date): number | string {
   return age;
 }
 
-function shadowDuration(r: Reader, now: Date, policy: ReadinessPolicy): Check {
+function shadowDuration(r: Reader, now: Date, min: { required: boolean; days: number }): Check {
   return guarded(r, () => {
     const started = r.s('epoch_started_at');
-    const p99 = r.n('follower.lag_ms_p99_epoch');
-    const clean = r.n('reconcile.consecutive_clean_full_passes');
+    const p99 = r.nonNegative('follower.lag_ms_p99_epoch');
+    const clean = r.count('reconcile.consecutive_clean_full_passes');
     // Caught-up following needs current evidence too: a document without it never reads as caught up.
-    const lag = r.n('follower.lag_ms');
-    const queue = r.n('follower.queue_depth');
+    const state = r.s('follower.state');
+    const lag = r.nonNegative('follower.lag_ms');
+    const queue = r.count('follower.queue_depth');
     const watermark = r.b('follower.coverage_watermark.valid');
     // null is evidence (no clean full pass); a document without the field (an older build) is not.
     const lastClean = r.peek<unknown>('reconcile.last_clean_full_pass_at');
     if (lastClean === undefined && !r.missing.includes('reconcile.last_clean_full_pass_at')) r.missing.push('reconcile.last_clean_full_pass_at');
-    if (started === undefined || p99 === undefined || clean === undefined || lag === undefined || queue === undefined || watermark === undefined || lastClean === undefined) {
+    if (started === undefined || p99 === undefined || clean === undefined || state === undefined || lag === undefined || queue === undefined || watermark === undefined || lastClean === undefined) {
       return { state: 'missing', detail: '' };
     }
     const t = Date.parse(started);
     if (!Number.isFinite(t)) return { state: 'fail', detail: `epoch_started_at is not a time: ${started}` };
     const days = (now.getTime() - t) / DAY_MS;
     const fails: string[] = [];
-    // The duration is the only part of criterion 1 a policy sets (policy.ts); lag and clean reconciles always apply.
-    const min = effectiveShadowMin(policy, now);
     if (min.required && days < min.days) fails.push(`${days.toFixed(1)} of ${min.days} days in the epoch`);
     if (p99 >= MAX_LAG_P99_MS) fails.push(`follower lag p99 ${p99} ms (needs under ${MAX_LAG_P99_MS})`);
     if (clean < MIN_CLEAN_RECONCILES) fails.push(`${clean} of ${MIN_CLEAN_RECONCILES} consecutive clean reconcile passes`);
@@ -272,23 +284,27 @@ function shadowDuration(r: Reader, now: Date, policy: ReadinessPolicy): Check {
 function readCoverage(r: Reader): Check {
   return guarded(r, () => {
     const ops = r.get<Array<{ op: string; successful: number; minimum: number }>>('reads.ops', v => Array.isArray(v) && v.length > 0);
-    const capMissing = r.n('reads.capability_missing_7d');
+    const capMissing = r.count('reads.capability_missing_7d');
     if (ops === undefined || capMissing === undefined) return { state: 'missing', detail: '' };
-    const malformed = ops.filter(o => !o || typeof o.op !== 'string' || !num(o.successful) || !num(o.minimum));
+    const malformed = ops.filter(o => !o || typeof o.op !== 'string' || !count(o.successful) || !count(o.minimum) || o.minimum === 0);
     if (malformed.length) return { state: 'missing', detail: `no evidence: reads.ops has ${malformed.length} malformed row(s)` };
     const total = ops.reduce((s, o) => s + o.successful, 0);
     const short = ops.filter(o => o.successful < o.minimum).map(o => `${o.op} ${o.successful}/${o.minimum}`);
     const fails: string[] = [];
     if (total < MIN_TOTAL_READS) fails.push(`${total} of ${MIN_TOTAL_READS} successful reads`);
     if (short.length) fails.push(`under the minimum: ${short.join(', ')}`);
-    if (capMissing > 0) fails.push(`${capMissing} capability_missing in the last 7 days`);
+    if (capMissing > 0) {
+      const byReason = r.peek<Record<string, unknown>>('reads.uncomparable_by_reason') ?? {};
+      const named = Object.entries(byReason).filter(([, n]) => num(n) && (n as number) > 0).map(([k, n]) => `${k} ${n}`);
+      fails.push(`${capMissing} capability_missing in the last 7 days${named.length ? ` (by reason: ${named.join(', ')})` : ''}`);
+    }
     return fails.length ? { state: 'fail', detail: fails.join('; ') } : { state: 'pass', detail: `${total} successful reads over ${ops.length} operation classes` };
   });
 }
 
 function zeroCounts(r: Reader, fields: Array<[string, string]>): Check {
   return guarded(r, () => {
-    const vals = fields.map(([path, label]) => [r.n(path), label] as const);
+    const vals = fields.map(([path, label]) => [r.count(path), label] as const);
     if (vals.some(([v]) => v === undefined)) return { state: 'missing', detail: '' };
     const bad = vals.filter(([v]) => (v as number) > 0).map(([v, label]) => `${v} ${label}`);
     return bad.length ? { state: 'fail', detail: bad.join('; ') } : { state: 'pass', detail: `zero ${fields.map(([, l]) => l).join(', zero ')}` };
@@ -297,15 +313,15 @@ function zeroCounts(r: Reader, fields: Array<[string, string]>): Check {
 
 function searchArms(r: Reader): Check {
   return guarded(r, () => {
-    const trigram = r.n('search.trigram_exact_disagreements');
+    const trigram = r.count('search.trigram_exact_disagreements');
     const ranker = r.get<string>('search.keyword_title.ranker', v => v === 'ts_rank' || v === 'default');
-    const recall = r.n('search.vector_recall_at_10');
-    const primary = r.n('search.primary_recall_at_10');
+    const recall = r.fraction('search.vector_recall_at_10');
+    const primary = r.fraction('search.primary_recall_at_10');
     if (trigram === undefined || ranker === undefined || recall === undefined || primary === undefined) return { state: 'missing', detail: '' };
     const fails: string[] = [];
     if (trigram > 0) fails.push(`${trigram} trigram disagreements`);
     if (ranker === 'ts_rank') {
-      const d = r.n('search.keyword_title.exact_disagreements');
+      const d = r.count('search.keyword_title.exact_disagreements');
       if (d === undefined) return { state: 'missing', detail: '' };
       if (d > 0) fails.push(`${d} keyword/title disagreements under ts_rank`);
     } else {
@@ -353,8 +369,8 @@ export interface ReadinessOptions extends DestinationOptions {
 function writeComparisons(r: Reader, now: Date, policy: ReadinessPolicy, optInBrain: boolean): Check {
   const out = guarded(r, () => {
     const state = r.s('write_comparisons.state');
-    const comparable = r.n('write_comparisons.comparable');
-    const unexplained = r.n('write_comparisons.unexplained_difference');
+    const comparable = r.count('write_comparisons.comparable');
+    const unexplained = r.count('write_comparisons.unexplained_difference');
     const history = r.get<QualifyingWrites>('write_comparisons.qualifying_writes',
       v => typeof v === 'object' && v !== null && typeof (v as QualifyingWrites).by_day === 'object' && (v as QualifyingWrites).by_day !== null);
     if (state === undefined || comparable === undefined || unexplained === undefined || history === undefined) return { state: 'missing', detail: '' };
@@ -394,7 +410,7 @@ function writeComparisons(r: Reader, now: Date, policy: ReadinessPolicy, optInBr
 
 function fingerprintsAndAllocators(r: Reader): Check {
   return guarded(r, () => {
-    const mismatches = r.n('fingerprints.mismatches');
+    const mismatches = r.count('fingerprints.mismatches');
     const probe = r.get<string>('fingerprints.probe.state', v => v === 'pass' || v === 'fail' || v === 'not_run');
     const allocators = r.b('allocators.verified');
     if (mismatches === undefined || probe === undefined || allocators === undefined) return { state: 'missing', detail: '' };
@@ -404,12 +420,14 @@ function fingerprintsAndAllocators(r: Reader): Check {
     if (mismatches > 0) fails.push(`${mismatches} fingerprint mismatches`);
     if (!allocators) fails.push('allocator verification has not passed');
     if (fails.length) return { state: 'fail', detail: fails.join('; ') };
-    // Zero mismatches over zero checked rows proves nothing when the epoch's fact writes were rechecked only table-level.
+    // Zero mismatches over zero checked rows proves nothing, so criterion 7 never passes on it: a follower killed before
+    // it wrote its counts, or an epoch whose fact writes were rechecked only table-level, shows zero checked rows.
     const tableLevel = r.peek<unknown>('fingerprints.relation_level_fact_writes');
     const checked = r.peek<unknown>('fingerprints.checked_rows');
-    if (tableLevel !== undefined && !num(tableLevel)) return { state: 'missing', detail: 'no evidence: fingerprints.relation_level_fact_writes is not a count' };
-    if (num(tableLevel) && tableLevel > 0 && !(num(checked) && checked > 0)) {
-      return { state: 'missing', detail: `no evidence: ${tableLevel} fact writes this epoch were rechecked table-level and no fact row was fingerprinted` };
+    if (tableLevel !== undefined && !count(tableLevel)) return { state: 'missing', detail: 'no evidence: fingerprints.relation_level_fact_writes is not a count' };
+    if (!(count(checked) && checked > 0)) {
+      if (count(tableLevel) && tableLevel > 0) return { state: 'missing', detail: `no evidence: ${tableLevel} fact writes this epoch were rechecked table-level and no fact row was fingerprinted` };
+      return { state: 'missing', detail: 'no evidence: zero fact rows were fingerprinted this epoch' };
     }
     return { state: 'pass', detail: 'zero fingerprint mismatches, probe passed, allocators verified' };
   });
@@ -460,7 +478,7 @@ function eligibility(r: Reader, manyWritersOk = false, note: string | null = nul
   const team = r.b('eligibility.team_brain');
   if (team === true) return { state: 'fail', detail: 'a mounted team brain, not a personal brain', reason: 'team_brain' };
   const hosts = r.get<number | null>('eligibility.writer_hosts_7d', v => num(v));
-  const unknown = r.n('eligibility.unknown_writer_paths');
+  const unknown = r.count('eligibility.unknown_writer_paths');
   const preview = r.b('eligibility.preview_target');
   if (hosts === undefined || hosts === null || unknown === undefined) {
     return { state: 'missing', detail: 'no durable writer observations for the last 7 days', reason: 'writer_coverage_unknown' };
@@ -478,11 +496,11 @@ function eligibility(r: Reader, manyWritersOk = false, note: string | null = nul
   return { state: 'pass', detail: 'one writer host, no unknown write path, a personal brain on a preview target' };
 }
 
-/** Follower not caught up: lag, a queue, or an invalid coverage watermark (S3 rule). */
+/** Follower not caught up: a state other than following (stopped, needs_reseed, ...), lag, a queue, or an invalid coverage watermark (S3 rule). */
 function followerBehind(doc: ShadowStatus | null): boolean {
   const f = doc?.follower;
   if (!f) return false;
-  return (num(f.lag_ms) && f.lag_ms > 0) || (num(f.queue_depth) && f.queue_depth > 0) || f.coverage_watermark?.valid === false;
+  return (typeof f.state === 'string' && f.state !== 'following') || (num(f.lag_ms) && f.lag_ms > 0) || (num(f.queue_depth) && f.queue_depth > 0) || f.coverage_watermark?.valid === false;
 }
 
 export const CRITERIA: ReadonlyArray<{ n: number; name: string }> = [
@@ -501,20 +519,22 @@ export const CRITERIA: ReadonlyArray<{ n: number; name: string }> = [
 
 /**
  * Evaluates every criterion against the shadow status. `doc` null means no shadow runs for this brain: every gating
- * criterion is `missing` and the verdict is NOT READY (`no_shadow`). `opts` carries the destination evidence for
- * criterion 11 only; without it, or with the multi-user switch off, the result is what it was before it existed. Its
- * `optInBrain` makes criterion 5 fail a shadow that samples writes (SAMPLED_WRITES_DETAIL).
+ * criterion is `missing` and the verdict is NOT READY (`no_shadow`). `policy` is the readiness policy in force for this
+ * brain (the swap plan resolves it); without one, criterion 1 needs the design's default and no override applies. `opts`
+ * carries the destination evidence for criterion 11 only; without it, or with the multi-user switch off, the result is
+ * what it was before it existed. Its `optInBrain` makes criterion 5 fail a shadow that samples writes (SAMPLED_WRITES_DETAIL).
  */
-export function evaluateReadiness(doc: ShadowStatus | null, now: Date = new Date(), policy: ReadinessPolicy = READINESS_POLICY, opts?: ReadinessOptions): ReadinessVerdict {
+export function evaluateReadiness(doc: ShadowStatus | null, now: Date = new Date(), policy?: PolicyInForce, opts?: ReadinessOptions): ReadinessVerdict {
+  const inForce = policy ?? policyInForce({ ...READINESS_POLICY, overrides: [] }, null, now, { managed: true });
   const r = new Reader(doc);
   // Writers on many hosts stop refusing only for a served multi-user Rust destination with the switch on (destination.ts).
   const elig = eligibility(r, destinationAllowsManyWriters(opts), destinationNote(opts));
   const checks: Check[] = [
-    shadowDuration(r, now, policy),
+    shadowDuration(r, now, effectiveShadowMin(inForce.policy, now)),
     readCoverage(r),
     zeroCounts(r, [['reads.rust_error_unresolved_7d', 'unresolved rust_error'], ['reads.diverged_unexplained_7d', 'unexplained diverged']]),
     searchArms(r),
-    writeComparisons(r, now, policy, opts?.optInBrain === true),
+    writeComparisons(r, now, inForce.policy, opts?.optInBrain === true),
     zeroCounts(r, [['privacy_diverged', 'privacy_diverged']]),
     fingerprintsAndAllocators(r),
     speed(r),
@@ -523,7 +543,7 @@ export function evaluateReadiness(doc: ShadowStatus | null, now: Date = new Date
     elig,
   ];
   // A seeded gap is unfinished evidence: never ready while rows are unseeded (S3 rule).
-  const gap = r.n('seed.unseeded_gap_rows_total');
+  const gap = r.count('seed.unseeded_gap_rows_total');
   if (checks[0]!.state === 'pass') {
     if (gap === undefined) checks[0] = missingCheck(['seed.unseeded_gap_rows_total']);
     else if (gap > 0) checks[0] = { state: 'fail', detail: `${gap} unseeded gap rows` };
@@ -536,8 +556,10 @@ export function evaluateReadiness(doc: ShadowStatus | null, now: Date = new Date
     const code = (v: unknown): string | null => (typeof v === 'string' && /^[a-z0-9_:.-]{1,80}$/i.test(v) ? v : null);
     const why = f.coverage_watermark?.valid === false ? code(f.coverage_watermark?.invalidated_reason) : null;
     const seal = f.coverage_watermark?.valid === false && code(f.seal?.outcome) ? `; last seal ${code(f.seal!.outcome)}${code(f.seal!.reason) ? ` (${code(f.seal!.reason)})` : ''}` : '';
-    checks[0] = { state: 'fail', detail: `the follower is behind: lag ${f.lag_ms ?? 0} ms, queue ${f.queue_depth ?? 0}, coverage watermark ${f.coverage_watermark?.valid === false ? `invalid${why ? ` (${why})` : ''}` : 'valid'}${seal}` };
+    const state = code(f.state);
+    checks[0] = { state: 'fail', detail: `the follower is ${state === 'following' || state === 'behind' || state === 'invalid' ? 'behind' : `not following (state ${state ?? 'unknown'})`}: lag ${f.lag_ms ?? 0} ms, queue ${f.queue_depth ?? 0}, coverage watermark ${f.coverage_watermark?.valid === false ? `invalid${why ? ` (${why})` : ''}` : 'valid'}${seal}` };
   }
+  checks[0] = { ...checks[0]!, lines: [shadowMinLine(inForce, now)] };
   const criteria = CRITERIA.map((c, i) => ({ ...c, state: checks[i]!.state, detail: checks[i]!.detail, gating: c.n !== 8, ...(checks[i]!.lines ? { lines: checks[i]!.lines } : {}) }));
   const ready = criteria.every(c => !c.gating || c.state === 'pass');
   let reason: SwapRefusalReason | null = null;

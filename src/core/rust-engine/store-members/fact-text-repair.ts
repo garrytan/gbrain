@@ -10,7 +10,7 @@
  * index.ts spreads the whole module into STORE_MEMBERS, so every export is served. Helpers stay unexported.
  */
 import type { BrainEngine } from '../../engine.ts';
-import { refuseMember, storeCall, type StoreMember } from './common.ts';
+import { assertStoreSerializedTransactions, refuseMember, storeCall, type StoreMember } from './common.ts';
 
 type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
 
@@ -46,8 +46,13 @@ export const listUnexpiredFactIds: Member<'listUnexpiredFactIds'> = async (brain
   return rows.map(Number);
 };
 
-export const lockFactRows: Member<'lockFactRows'> = async (_brain, _sourceId, ids) => {
+export const lockFactRows: Member<'lockFactRows'> = async (brain, _sourceId, ids) => {
+  // The FOR UPDATE is skipped while explicit transactions hold the writer (`serialized_transactions`).
+  assertStoreSerializedTransactions(brain, 'lockFactRows');
   wholeIds('lockFactRows', ids);
+  // Multi-user mode: the FOR UPDATE becomes a read of each fact row, so a fact changed before the commit refuses it and the
+  // transaction runs again. Single-user mode reads nothing, as before.
+  if (brain.multiuser === true) await storeCall({ member: 'lockFactRows' }, () => brain.listUnexpiredFactIds({ ids: [...ids] }));
 };
 
 export const expireFactWithNote: Member<'expireFactWithNote'> = async (brain, sourceId, id, note) => {
