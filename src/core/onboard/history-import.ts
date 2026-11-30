@@ -425,6 +425,6 @@ export async function runOnboardImport(engine: BrainEngine, opts: {
   }
 }
 
-const emptyOutcome = (): Omit<ImportOutcome, 'projects' | 'links' | 'write_mode'> => ({
+const emptyOutcome = (): Omit<ImportOutcome, 'projects' | 'links' | 'write_mode' | 'slugs'> => ({
   sessions_imported: 0, days_written: 0, days_unchanged: 0, days_accepted: 0, held: [], errors: [], archive_errors: 0, deferred_sessions: 0, receipts: [], stopped_at_deadline: false, lock_retries: 0,
 });
