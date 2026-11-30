@@ -13,7 +13,8 @@
  *   class_below_minimum  a declared class has fewer than `minPerClass` reference items. Kappa is still computed for
  *                        the report, but the result can't pass a gate.
  *
- * Gate with `passesKappa`, which is false on any refusal.
+ * Gate with `passesKappa`, which is false on any refusal and counts a kappa within 1e-9 of the bar as at it, so
+ * floating-point error never fails a kappa that is exactly the bar.
  */
 
 export type KappaRefusal = 'empty' | 'length_mismatch' | 'unknown_label' | 'single_class' | 'class_below_minimum';
@@ -101,4 +102,4 @@ export function weightedKappa<T>(a: readonly T[], b: readonly T[], scale: readon
 }
 
 /** True only for a kappa with no refusal at or above `min`. */
-export const passesKappa = (r: Pick<KappaResult<unknown>, 'kappa' | 'refusal'>, min: number): boolean => r.refusal === null && r.kappa !== null && r.kappa >= min;
+export const passesKappa = (r: Pick<KappaResult<unknown>, 'kappa' | 'refusal'>, min: number): boolean => r.refusal === null && r.kappa !== null && r.kappa >= min - 1e-9;
