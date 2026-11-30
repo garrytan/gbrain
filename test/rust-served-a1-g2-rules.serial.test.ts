@@ -437,7 +437,7 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g2 rules of t
     expect({ cancelled: outcome.code !== 'ok', invoked }).toEqual({ cancelled: true, invoked: 0 });
   });
 
-  test('a held-transaction call that reuses a running call\'s id is refused, and the running call still stops on a cancel or a close', async () => {
+  test('a call that reuses the id of a running held-transaction call is refused, and the running call still stops on a cancel or a close', async () => {
     const long = Array.from({ length: 64 }, (_, i) => `notes/${String(i).padStart(3, '0')}-`.padEnd(4096, 'x'));
     const seen: Record<string, unknown> = {};
     for (const end of ['cancel', 'close'] as const) {
@@ -466,19 +466,24 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g2 rules of t
         p.send(frame);
         const dup = await withTimeout(p.next(), 2000);
         const dupError: { code?: string; reason?: string } = typeof dup === 'string' ? { code: dup } : dup.ok === false ? errorOf(dup) : { code: 'ok' };
+        // An ordinary call frame that reuses the id is refused the same way.
+        p.send({ ...frame, txn: undefined, req: undefined });
+        const plain = await withTimeout(p.next(), 2000);
+        const plainError: { code?: string; reason?: string } = typeof plain === 'string' ? { code: plain } : plain.ok === false ? errorOf(plain) : { code: 'ok' };
         if (end === 'cancel') p.send({ t: 'cancel', id: 7 }); else p.socket.destroy();
         await Bun.sleep(50);
         release();
         // A call that kept its controller stops before its next batch; one that lost it reads them all.
         await Bun.sleep(300);
-        seen[end] = { dup: `${dupError.code}:${dupError.reason}`, calls };
+        seen[end] = { dup: `${dupError.code}:${dupError.reason}`, plain: `${plainError.code}:${plainError.reason}`, calls };
       } finally {
         release();
         spy.mockRestore();
         p.socket.destroy();
       }
     }
-    expect(seen).toEqual({ cancel: { dup: 'owner_ipc_protocol:duplicate_id', calls: 1 }, close: { dup: 'owner_ipc_protocol:duplicate_id', calls: 1 } });
+    const refused = { dup: 'owner_ipc_protocol:duplicate_id', plain: 'owner_ipc_protocol:duplicate_id', calls: 1 };
+    expect(seen).toEqual({ cancel: refused, close: refused });
   });
 
   test('a call in a transaction the caller holds whose deadline passes while its store opens never runs', async () => {
