@@ -5,3 +5,5 @@
 - `gbrain propose accept` (and `propose_decide`) names the installed skill the listing named for the job in the first-unit brief (`brief.skill`, printed as "Do it with: skill ..."), and its heading now says only the acceptance was saved and no work has started, instead of "accepting sent, wrote and changed nothing".
 - The brief marks a command that holds placeholders, such as the `repeat_task` scaffold command, as "Command (replace each <...> first)", so it is not pasted into a shell as is.
 - The job proposals guide gives the full `gbrain skills index build` command (it needs `--catalog`) for rebuilding the skill index after adding `gbrain_jobs`.
+
+<!-- behavior-change: skillify_dry_run_no_folder_gst4184 -->
