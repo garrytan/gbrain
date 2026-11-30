@@ -392,9 +392,11 @@ impl Store {
     /// `countPagesDueForMentionsAt(q)`: the count of `count_pages_due_for_mentions` and the clock
     /// reading taken just before the read it counts in. A status write that saves the count passes the
     /// reading as `counted_at`, so a page written after the count is never older than the saved bound.
+    /// The reading is `Env::clock_micros`, the time of the statement as Postgres's
+    /// `statement_timestamp()` is: inside a transaction-bound store `now_micros` is the transaction's
+    /// start, which can be long before the count.
     pub fn count_pages_due_for_mentions_at(&self, q: &MentionDueQuery) -> Result<MentionDueCount> {
-        let counted_at = crate::env::transaction_clock::transaction_now()
-            .unwrap_or_else(|| self.env.now_micros());
+        let counted_at = self.env.clock_micros();
         let read = self.read()?;
         let mut n = 0u64;
         for p in all_pages(&*read)? {
