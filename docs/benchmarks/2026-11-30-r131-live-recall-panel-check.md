@@ -34,14 +34,14 @@ The preregistered bar was kappa of at least 0.6 on at least 100 counted answers.
 
 ## How it ran
 
-The answers come from Garry Tan's notes, so the run happened on the machine that holds phase 2's run directory, and only the counts and kappa in this folder left it: no question, answer, gold text, item id, page name or vote reason is published. A 10-answer pilot ran first, read no judge verdicts and had no failed vote; the full run then labelled the other 90 answers. The first launch of the full run was refused before any request because its run budget was larger than what the paid window had left after the pilot; it was relaunched with a smaller run budget at the same commit. Both runs are at runner commit `98d18c649`, attested in each report.
+The answers come from Garry Tan's notes, so the run happened on the machine that holds phase 2's run directory, and only the counts and kappa in this folder left it: no question, answer, gold text, item id, page name or vote reason is published. A 10-answer pilot ran first and had no failed vote; the draw loads the judge's verdicts, but the pilot neither compares labels with them nor reports them, and no voter sees them; the full run then labelled the other 90 answers. The first launch of the full run was refused before any request because its run budget was larger than what the paid window had left after the pilot; it was relaunched with a smaller run budget at the same commit. Both runs are at runner commit `98d18c649`, attested in each report.
 
 Runner [eval/runner/live-recall/panel-check.ts](../../eval/runner/live-recall/panel-check.ts); label run [eval/runner/stats/panel-run.ts](../../eval/runner/stats/panel-run.ts); panel module [eval/runner/stats/panel.ts](../../eval/runner/stats/panel.ts); kappa [eval/runner/stats/agreement.ts](../../eval/runner/stats/agreement.ts). Without keys, `bun test test/eval/live-recall-panel-check.test.ts` runs it end to end against a local fake. Tracking issue GST-4259.
 
 Files in [2026-11-30-r131-live-recall-panel-check/](2026-11-30-r131-live-recall-panel-check/):
 
 - `summary.json`: the full run's report: the check, the agreement table, kappa per answering model, failed votes and token usage per voter.
-- `pilot-summary.json`: the pilot's report, which read no judge verdicts.
+- `pilot-summary.json`: the pilot's report, which compares nothing with the judge's verdicts.
 
 Both are the reports the runner wrote on that machine, with three things removed before publishing: the paid window's spending limit, the ledger's spend totals, and the check's `disclosure` line, which the runner writes on every report and which states a passed check's wording. Nothing else changed.
 
