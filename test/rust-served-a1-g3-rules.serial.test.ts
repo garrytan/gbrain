@@ -19,13 +19,14 @@
  *      pages, whatever page policy the client sent;
  *    - the entity anchored pages read answers nothing for an entity page the caller may not read, and lists only
  *      anchored pages the caller may read;
- *    - the belief history read answers a row the caller may not read as its id alone, so the caller still pages on
- *      the rows it was sent, and nothing of a source outside the grant;
+ *    - the belief history read sends only rows the caller may read (not their ids), a slug or a subject key that names
+ *      only unreadable events answers as a missing one with every time window and cursor, the caller's own reader still
+ *      pages through every row it may read, and nothing of a source outside the grant is answered;
  *    - on a brain whose operator relaxed privacy for remote reads, the reads answer as in process: a private page
  *      reads, and the grant still holds;
  *    - a cancelled call stops before it reads a batch of pages for the caller.
  * 2. Fails on: a server that answers a slug, a title, an alias, a prefix, a seed, a name variant, an anchored page, a
- *    directory or a belief row of a private page; that lets a private page take one of the two places of a limited
+ *    directory or a belief row (or the id of one) of a private page; that lets a private page take one of the two places of a limited
  *    read; that reads a page of a source outside the grant; that answers a call with no claim; that sends an unbounded
  *    slug list to a limited read; or that keeps reading for a cancelled call.
  * 3. Seam: none below the engine (a real owner, a real v3 listener, a real served client, raw calls through the served
@@ -110,10 +111,6 @@ const anchored: Pick = v => {
   const found = v as { entity: { title: string | null } | null; pages: Array<{ id: number }> };
   const slugs = Object.fromEntries(Object.entries(ids).map(([slug, id]) => [id, slug]));
   return { entity: found.entity?.title ?? null, pages: found.pages.map(p => slugs[p.id] ?? `id:${p.id}`).sort() };
-};
-const beliefs: Pick = v => {
-  const rows = v as Row[];
-  return { ids: rows.map(r => Number(r.id)), slugs: rows.map(r => r.slug).filter(Boolean).sort(), values: rows.filter(r => r.value !== null && r.value !== undefined).length };
 };
 
 for (const route of ['env', 'config'] as const) describeAddon(`the g3 rules of the served argument scope (${route} route)`, () => {
@@ -340,21 +337,63 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g3 rules of t
     });
   });
 
-  test('the belief history read answers a row the caller may not read as its id alone, on both routes', async () => {
-    const spec = { sourceId: 'default', slug: null, subjectKey: null, afterId: 0, limit: 100, recordedAfter: null, recordedUntil: null, subjectKeys: null, beforeId: null, descending: false };
-    const all = (await owner.readBeliefHistoryRows(spec as never)).map(r => Number(r.id));
-    // Coverage events, the baselines of private pages and of the soft-deleted page are among them.
-    expect(all.length).toBeGreaterThan(5);
-    const answers = await both('readBeliefHistoryRows', [spec], WIDE, beliefs);
-    expect(answers).toEqual(twice({ ids: all, slugs: ['notes/alice-meeting', ALICE], values: 2 }));
+  test('the belief history read sends only rows the caller may read, and a page it may not read answers as a missing page, on both routes', async () => {
+    const spec = (over: Row = {}) => ({ sourceId: 'default', slug: null, subjectKey: null, afterId: 0, limit: 100, recordedAfter: null, recordedUntil: null, subjectKeys: null, beforeId: null, descending: false, ...over });
+    const raw = (await owner.readBeliefHistoryRows(spec() as never)) as Row[];
+    const allowed = (await readBeliefHistoryPage(owner, { sourceId: 'default', remote: true })).rows.map(r => Number(r.id));
+    // Coverage events, the baselines of private pages and of the soft-deleted page are among the raw rows; the caller may read two.
+    expect(raw.length).toBeGreaterThan(allowed.length + 3);
+    expect(allowed).toHaveLength(2);
+    const hidden = raw.filter(r => !allowed.includes(Number(r.id)));
+    const rowsOf = (v: unknown) => v as Row[];
+    // The whole raw rows of readable events cross, and no row of an unreadable one in any shape: not its id, not a stub.
+    const shapes = (v: unknown) => rowsOf(v).map(r => ({ id: Number(r.id), keys: Object.keys(r).sort(), subject: r.subject_key !== null && r.subject_key !== undefined, slug: typeof r.slug }));
+    const wanted = raw.filter(r => allowed.includes(Number(r.id))).map(r => ({ id: Number(r.id), keys: Object.keys(r).sort(), subject: true, slug: 'string' }));
+    expect(await both('readBeliefHistoryRows', [spec()], WIDE, shapes)).toEqual(twice(wanted));
+    const hiddenIds = new Set(hidden.map(r => Number(r.id)));
+    expect(await both('readBeliefHistoryRows', [spec()], WIDE, v => rowsOf(v).filter(r => hiddenIds.has(Number(r.id))).length)).toEqual(twice(0));
+    // A slug, a subject key and a time window that name only unreadable events answer as ones that name nothing.
+    const now = Date.now();
+    const windows: Array<[string, Row]> = [
+      ['plain', {}], ['after an hour ago', { recordedAfter: new Date(now - 3_600_000).toISOString() }], ['until next hour', { recordedUntil: new Date(now + 3_600_000).toISOString() }],
+      ['a window around the seed', { recordedAfter: new Date(now - 3_600_000).toISOString(), recordedUntil: new Date(now + 3_600_000).toISOString() }],
+      ['a window long before', { recordedAfter: '2000-01-01T00:00:00Z', recordedUntil: '2001-01-01T00:00:00Z' }],
+      ['a cursor', { afterId: 1 }], ['a cursor of one row', { afterId: 0, limit: 1 }], ['newest first', { descending: true, beforeId: 1_000_000 }], ['newest first, one row', { descending: true, beforeId: 1_000_000, limit: 1 }],
+    ];
+    const missing: Record<string, unknown> = {};
+    for (const [name, over] of windows) missing[name] = await both('readBeliefHistoryRows', [spec({ ...over, slug: 'no/such-page' })], WIDE, same);
+    expect(missing).toEqual(Object.fromEntries(windows.map(([name]) => [name, twice([])])));
+    for (const slug of ['notes/hush', 'people/eve', 'people/alice-hush', 'notes/gone-hush']) {
+      const asked: Record<string, unknown> = {};
+      for (const [name, over] of windows) asked[name] = await both('readBeliefHistoryRows', [spec({ ...over, slug })], WIDE, same);
+      expect({ slug, asked }).toEqual({ slug, asked: missing });
+    }
+    const hiddenKey = String(hidden.find(r => r.slug === 'notes/hush')?.subject_key ?? hidden[0]!.subject_key);
+    for (const over of [{ subjectKey: hiddenKey }, { subjectKeys: [hiddenKey] }, { subjectKeys: [hiddenKey], limit: 1 }, { subjectKey: hiddenKey, descending: true, beforeId: 1_000_000, limit: 1 }]) {
+      expect({ over, a: await both('readBeliefHistoryRows', [spec(over)], WIDE, same) }).toEqual({ over, a: twice([]) });
+    }
+    // A readable page keeps its history, and a page of another granted source answers its own.
+    expect(await both('readBeliefHistoryRows', [spec({ slug: ALICE })], WIDE, v => rowsOf(v).map(r => r.slug))).toEqual(twice([ALICE]));
+    expect(await both('readBeliefHistoryRows', [spec({ sourceId: 'team' })], WIDE, v => rowsOf(v).map(r => r.slug))).toEqual(twice([BOB]));
     expect({
-      outside: await both('readBeliefHistoryRows', [{ ...spec, sourceId: 'team' }], BOUND_DEFAULT, same),
-      none: await both('readBeliefHistoryRows', [spec], null, same),
-      'source of the grant': await both('readBeliefHistoryRows', [{ ...spec, sourceId: 'team' }], WIDE, beliefs).then(a => (a.frame as { slugs: string[] }).slugs),
-    }).toEqual({ outside: twice([]), none: twice([]), 'source of the grant': [BOB] });
-    // The caller's own history reader pages on what it was sent: no id is missing from its scan.
-    const page = await asCaller(() => readBeliefHistoryPage(client, { sourceId: 'default', remote: true }), WIDE);
-    expect({ rows: page.rows.map(r => r.slug).sort(), scanned: page.scanned, last: page.lastScannedId }).toEqual({ rows: ['notes/alice-meeting', ALICE], scanned: all.length, last: all.at(-1) ?? null });
+      outside: await both('readBeliefHistoryRows', [spec({ sourceId: 'team' })], BOUND_DEFAULT, same),
+      none: await both('readBeliefHistoryRows', [spec()], null, same),
+      'a page of a source outside the grant': await both('readBeliefHistoryRows', [spec({ sourceId: 'team', slug: BOB })], BOUND_DEFAULT, same),
+    }).toEqual({ outside: twice([]), none: twice([]), 'a page of a source outside the grant': twice([]) });
+    // The caller's own history reader pages on what it was sent, however small its pages: it reads every row it may read.
+    for (const limit of [1, 2, 100]) {
+      for (const descending of [false, true]) {
+        const seen: number[] = [];
+        let cursor: number | undefined;
+        for (let pages = 0; pages < 20; pages += 1) {
+          const page = await asCaller(() => readBeliefHistoryPage(client, { sourceId: 'default', remote: true, limit, descending, ...(descending ? { beforeId: cursor } : { afterId: cursor ?? 0 }) }), WIDE);
+          seen.push(...page.rows.map(r => Number(r.id)));
+          if (page.lastScannedId === null || page.scanned < limit) break;
+          cursor = page.lastScannedId;
+        }
+        expect({ limit, descending, seen: [...seen].sort((x, y) => x - y) }).toEqual({ limit, descending, seen: allowed });
+      }
+    }
   });
 
   test('the limited slug reads take at most 64 slugs of at most 4096 bytes, on both routes', async () => {
