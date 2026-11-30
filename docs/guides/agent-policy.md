@@ -133,7 +133,7 @@ In `enforced` mode, gbrain also gates outside actions your agent runs through it
 | Codex | `PreToolUse` and `PostToolUse` in `~/.codex/hooks.json`, trusted in `config.toml` | blocks the call with the reason | blocks too (Codex cannot ask); the reason starts with `policy_ask` |
 | OpenClaw | `before_tool_call` and `after_tool_call` in gbrain's OpenClaw plugin | blocks the call | OpenClaw's approval request |
 
-Which calls count comes from the tool map (`policy.tool_map`, owner-approved like the policy). The shipped map covers gbrain's own irreversible shell commands (`gbrain delete --purge`, `gbrain purge-deleted`, `gbrain jobs submit purge`) and well-known send, spend and publish MCP tools; gbrain's own MCP tools are gated where they run, not by the hook. A small shell prefilter reads each call first and starts gbrain only for a mapped tool, so `ls` or `git status` costs one shell and gets no answer. A shell command the map does not name (`curl`, `gh`) is not classified.
+Which calls count comes from the tool map (`policy.tool_map`, owner-approved like the policy). The shipped map covers gbrain's own irreversible shell commands (`gbrain delete --purge`, `gbrain pages purge-deleted`, `gbrain jobs submit purge`) and well-known send, spend and publish MCP tools; gbrain's own MCP tools are gated where they run, not by the hook. A small shell prefilter reads each call first and starts gbrain only for a mapped tool, so `ls` or `git status` costs one shell and gets no answer. A shell command the map does not name (`curl`, `gh`) is not classified.
 
 The hook never says allow: it refuses, asks, or stays silent and leaves the call to the harness's own approvals. In `advisory` and `host` mode it stays silent.
 
