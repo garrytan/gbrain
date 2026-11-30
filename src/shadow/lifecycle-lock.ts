@@ -3,7 +3,7 @@
  * `seed` (with `--restart` and `--reseed`), `start --yes` and both `stop` modes take it before the drill lock and the
  * store lock, so two lifecycle commands never interleave.
  *
- * Every taker owns one file of its own, `<brain>.lifecycle.lock.h-<pid>-<random token>` (0600, holding
+ * Every attempt of a taker publishes one file of its own, `<brain>.lifecycle.lock.h-<pid>-<random token>` (0600, holding
  * `{pid, phase, started_at}`, written complete and renamed into place). Names are never reused, so a taker only ever
  * deletes its own file or the file of a holder whose process is gone, and that deletion cannot hit a replacement. To take
  * the lock a process creates its file, then lists the others: it holds the lock when no other file belongs to a live
@@ -20,6 +20,8 @@ import { basename, dirname, join } from 'node:path';
 
 export interface LifecycleHolder { pid: number; phase: string; started_at: string }
 export type LifecycleLock = { ok: true; release(): void } | { ok: false; holder: LifecycleHolder | null };
+/** Test seams: called with a holder file's path after this taker publishes it, reads another's age, or removes another's. */
+export interface LifecycleLockFaults { published?(file: string): void; aged?(file: string): void; removing?(file: string): void }
 
 /** A file another taker is still writing, or a torn one, is not stale for this long. */
 const UNREADABLE_GRACE_MS = 10_000;
@@ -33,12 +35,14 @@ export function lifecycleLockPath(dir: string): string {
 
 const HOLDER_PREFIX = '.h-';
 
-function readHolder(path: string): LifecycleHolder | null {
+/** The holder a lock file names; null when it is torn or malformed; 'gone' when it no longer exists. */
+function readHolder(path: string): LifecycleHolder | null | 'gone' {
   try {
     const h = JSON.parse(readFileSync(path, 'utf8')) as LifecycleHolder;
     return Number.isInteger(h?.pid) && h.pid > 0 && typeof h.phase === 'string' && typeof h.started_at === 'string' ? h : null;
-  } catch (e) { // silent-read-ok: a lock file gone or torn names no holder; the caller judges it by the file's age
-    if (e instanceof SyntaxError || (e as NodeJS.ErrnoException)?.code === 'ENOENT') return null;
+  } catch (e) { // silent-read-ok: a torn lock file names no holder; the caller judges it by the file's age
+    if ((e as NodeJS.ErrnoException)?.code === 'ENOENT') return 'gone';
+    if (e instanceof SyntaxError) return null;
     throw e;
   }
 }
@@ -61,7 +65,7 @@ function ageOf(path: string): number | null {
 }
 
 /** What stands in the way (a holder of the one-file lock of an older build counts too): another live holder's file (with its age), or null when every other file is gone or dead. Dead files are removed. */
-function blocker(path: string, mine: string): { holder: LifecycleHolder | null; age: number } | null {
+function blocker(path: string, mine: string, faults?: LifecycleLockFaults): { holder: LifecycleHolder | null; age: number } | null {
   const parent = dirname(path);
   const prefix = `${basename(path)}${HOLDER_PREFIX}`;
   let names: string[];
@@ -74,30 +78,36 @@ function blocker(path: string, mine: string): { holder: LifecycleHolder | null; 
     const file = join(parent, n);
     const age = ageOf(file);
     if (age === null) continue; // released while we looked
+    faults?.aged?.(file);
     const holder = readHolder(file);
+    // Withdrawn while we looked: the age read before is not this name's any more (never judge a later file by it).
+    if (holder === 'gone') continue;
     const live = holder ? alive(holder.pid) : age < UNREADABLE_GRACE_MS;
     if (live) { found ??= { holder, age }; continue; }
+    faults?.removing?.(file);
     try { unlinkSync(file); } catch { /* another taker removed this dead file first */ }
   }
   return found;
 }
 
 /** Takes the lock for `phase`, or returns the live holder. Never waits for a holder. */
-export function takeLifecycleLock(dir: string, phase: string, now: Date = new Date()): LifecycleLock {
+export function takeLifecycleLock(dir: string, phase: string, now: Date = new Date(), faults?: LifecycleLockFaults): LifecycleLock {
   const path = lifecycleLockPath(dir);
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const me: LifecycleHolder = { pid: process.pid, phase, started_at: now.toISOString() };
-  const id = `${process.pid}-${randomBytes(8).toString('hex')}`;
-  const mine = `${basename(path)}${HOLDER_PREFIX}${id}`;
-  const file = join(dirname(path), mine);
-  const tmp = join(dirname(path), `${basename(path)}.w-${id}`);
-  const withdraw = (): void => { try { unlinkSync(file); } catch { /* already gone */ } };
   let last: { holder: LifecycleHolder | null; age: number } | null = null;
   for (let attempt = 0; attempt < RETRIES; attempt++) {
+    // A new name for every attempt, so a taker that judged an earlier attempt's file can never remove this one.
+    const id = `${process.pid}-${randomBytes(8).toString('hex')}`;
+    const mine = `${basename(path)}${HOLDER_PREFIX}${id}`;
+    const file = join(dirname(path), mine);
+    const tmp = join(dirname(path), `${basename(path)}.w-${id}`);
+    const withdraw = (): void => { try { unlinkSync(file); } catch { /* already gone */ } };
     const fd = openSync(tmp, 'wx', 0o600);
     try { writeSync(fd, JSON.stringify(me)); } finally { closeSync(fd); }
     renameSync(tmp, file);
-    last = blocker(path, mine);
+    faults?.published?.(file);
+    last = blocker(path, mine, faults);
     if (last === null) {
       return { ok: true, release: withdraw };
     }
