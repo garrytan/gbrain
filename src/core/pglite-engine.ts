@@ -1299,7 +1299,7 @@ export class PGLiteEngine implements BrainEngine {
     if (!work || !statements) throw new Error('PGLite not connected. Call connect() first.');
     statements.refuseReentry(); statements.refuseOutOfOrder();
     const guard = this._checkpointGuard ??= new PgliteCheckpointGuard();
-    return work.admit(raw => guard.runOutermost(sql => raw.query(sql), () => statements.reserve(fn)));
+    return work.admit(raw => guard.runOutermost(sql => raw.query(sql), () => statements.reserve(fn), () => raw.isInTransaction()));
   }
 
   async transaction<T>(fn: (engine: BrainEngine) => Promise<T>, opts?: TransactionOptions): Promise<T> {
@@ -1317,7 +1317,7 @@ export class PGLiteEngine implements BrainEngine {
     if (this._pageTransaction || !this._dbWork) return run();
     this._statements?.refuseReentry(); this._statements?.refuseOutOfOrder(); // the guard below queues behind a held reservation
     const guard = this._checkpointGuard ??= new PgliteCheckpointGuard();
-    return this._dbWork.admit(db => guard.runOutermost(sql => db.query(sql), () => run(db)));
+    return this._dbWork.admit(db => guard.runOutermost(sql => db.query(sql), () => run(db), () => db.isInTransaction()));
   }
 
   async transactionDirect<T>(fn: (engine: BrainEngine) => Promise<T>, opts?: TransactionOptions): Promise<T> {

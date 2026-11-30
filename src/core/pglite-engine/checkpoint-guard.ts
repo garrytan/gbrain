@@ -64,15 +64,18 @@ export class PgliteCheckpointGuard {
   /**
    * PGLite already runs one transaction at a time; queuing the probe with its
    * transaction makes each outermost transaction see the WAL its predecessors
-   * wrote, so concurrent callers cannot all pass one stale probe.
+   * wrote, so concurrent callers cannot all pass one stale probe. `inTransaction`:
+   * a caller's own BEGIN is already open when this turn comes, so the probe is
+   * skipped: it would run inside that transaction (failing a later SET
+   * TRANSACTION ISOLATION LEVEL with 25001), and a CHECKPOINT cannot run there.
    */
-  async runOutermost<T>(query: Query, transaction: () => Promise<T>): Promise<T> {
+  async runOutermost<T>(query: Query, transaction: () => Promise<T>, inTransaction: () => boolean = () => false): Promise<T> {
     const prior = this.tail;
     const turn = Promise.withResolvers<void>();
     this.tail = turn.promise;
     try {
       await prior;
-      await this.beforeOutermostTransaction(this.override ?? query);
+      if (!inTransaction()) await this.beforeOutermostTransaction(this.override ?? query);
       return await transaction();
     } finally { turn.resolve(); }
   }
@@ -166,6 +169,6 @@ export function guardedHandle(db: PGlite, guard: PgliteCheckpointGuard, enter: (
       ? guard.runStatement(q => db.query(q), () => db.query(sql, params))
       : db.query(sql, params)) as PGlite['query'],
     // `enter` refuses before the guard queue, which waits behind a held reservation (PGLiteEngine.withReservedConnection).
-    transaction: (async fn => { enter(); return guard.runOutermost(q => db.query(q), () => db.transaction(fn)); }) as PGlite['transaction'],
+    transaction: (async fn => { enter(); return guard.runOutermost(q => db.query(q), () => db.transaction(fn), () => db.isInTransaction()); }) as PGlite['transaction'],
   };
 }

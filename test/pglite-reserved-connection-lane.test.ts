@@ -29,7 +29,9 @@
  *    queues behind it, when a checkpoint requested during a batch runs inside
  *    it, deadlocks, or loses its writes, when a write queued behind a batch
  *    skips the WAL probe a write outside one gets, or when disconnect() from
- *    inside a callback waits out the close deadline instead of being refused.
+ *    inside a callback waits out the close deadline instead of being refused,
+ *    or when a snapshot transaction opened after an engine-level BEGIN fails
+ *    with 25001 because the WAL probe ran inside the open transaction first.
  * 3. Existing coverage (engine-parity lifecycle, backfill-base) runs one caller
  *    at a time, so it never interleaves a second caller into an open batch.
  * 4. No production seam: plain PGLiteEngine on a file-backed brain; the
@@ -497,5 +499,23 @@ describe('PGLite withReservedConnection holds the single connection for the whol
     } finally {
       await lonely.disconnect().catch(() => {});
     }
+  });
+
+  test('a snapshot transaction opened after an engine-level BEGIN can still set its isolation level when no WAL probe is fresh', async () => {
+    const inner = engine as unknown as { _checkpointGuard: PgliteCheckpointGuard | undefined };
+    // A guard that has never probed: its probe would run inside the caller's open transaction, before the SET.
+    inner._checkpointGuard = new PgliteCheckpointGuard(undefined, () => undefined);
+    await engine.executeRaw('BEGIN');
+    let outcome = '';
+    try {
+      outcome = await bounded(engine.transaction(async tx => {
+        await tx.executeRaw('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
+        return tx.executeRaw('SELECT 1 AS one');
+      }));
+    } finally {
+      await engine.executeRaw('ROLLBACK').catch(() => {});
+      inner._checkpointGuard = undefined;
+    }
+    expect(outcome).toBe('resolved');
   });
 });
