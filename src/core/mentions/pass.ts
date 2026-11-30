@@ -166,6 +166,7 @@ export async function countIndexDuePages(engine: Pick<BrainEngine, 'countPagesDu
  * (`countedAt`, `statement_timestamp()` read in that statement, so no write can fall between them). The row's
  * `counted_at` is `countedAt` less `MENTION_COUNT_MARGIN_SECONDS`.
  */
+// READ COMMITTED only: under REPEATABLE READ the saved cutoff can be newer than the snapshot.
 export async function countIndexDuePagesAt(engine: Pick<BrainEngine, 'countPagesDueForMentionsAt'>, sourceId: string, types: string[]): Promise<IndexDueCount> {
   const { n, countedAt } = await engine.countPagesDueForMentionsAt({ sourceId, mentionVersion: MENTION_EXTRACTOR_VERSION,
     aliases: { types, version: ALIAS_DERIVATION_VERSION } });

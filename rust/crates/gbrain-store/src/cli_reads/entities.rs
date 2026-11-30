@@ -441,6 +441,7 @@ impl Store {
     /// The reading is `Env::clock_micros`, the time of the statement as Postgres's
     /// `statement_timestamp()` is: inside a transaction-bound store `now_micros` is the transaction's
     /// start, which can be long before the count.
+    // READ COMMITTED only: under REPEATABLE READ the saved cutoff can be newer than the snapshot.
     pub fn count_pages_due_for_mentions_at(&self, q: &MentionDueQuery) -> Result<MentionDueCount> {
         let counted_at = self.env.clock_micros();
         let read = self.read()?;
