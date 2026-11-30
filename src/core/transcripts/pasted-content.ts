@@ -55,11 +55,13 @@ function findClose(text: string, from: number): [number, number] | null {
  * Split one turn's text into what the user typed and the paste blocks
  * (`<pasted_content …>…</pasted_content …>`, plus an unclosed harness-shaped
  * tail). Each removed block leaves one space in `text` so the words around it
- * never merge; `blocks` holds each block's inner text, tags excluded. A
- * malformed tag is left as text.
+ * never merge; `blocks` holds each closed block's inner text, tags excluded,
+ * and `tail` the inner text of an unclosed harness-shaped tail (a paste cut
+ * off by the end of the text, so never a whole block), else null. A malformed
+ * tag is left as text.
  */
-export function splitPastedContent(text: string): { text: string; blocks: string[] } {
-  if (!text.includes(OPEN)) return { text, blocks: [] };
+export function splitPastedContent(text: string): { text: string; blocks: string[]; tail: string | null } {
+  if (!text.includes(OPEN)) return { text, blocks: [], tail: null };
   let out = '';
   let pos = 0;
   const blocks: string[] = [];
@@ -79,14 +81,23 @@ export function splitPastedContent(text: string): { text: string; blocks: string
       continue;
     }
     if (HARNESS_OPEN_RE.test(text.slice(at, openEnd))) {
-      out += text.slice(pos, at) + ' ';
-      blocks.push(text.slice(openEnd));
-      pos = text.length;
-      break;
+      return { text: out + text.slice(pos, at) + ' ', blocks, tail: text.slice(openEnd) };
     }
     at = text.indexOf(OPEN, openEnd);
   }
-  return { text: out + text.slice(pos), blocks };
+  return { text: out + text.slice(pos), blocks, tail: null };
+}
+
+/**
+ * Where text that starts inside a paste (the later piece of a paste split
+ * across rendered blocks) leaves it: the index just past the first closing
+ * tag that comes before any opening tag, or -1 when there is none.
+ */
+export function pasteContinuationEnd(text: string): number {
+  const close = findClose(text, 0);
+  if (!close) return -1;
+  const open = text.indexOf(OPEN);
+  return open >= 0 && open < close[0] ? -1 : close[1];
 }
 
 /**
@@ -95,7 +106,7 @@ export function splitPastedContent(text: string): { text: string; blocks: string
  */
 export function stripPastedContent(text: string): { text: string; stripped: number } {
   const r = splitPastedContent(text);
-  return { text: r.text, stripped: r.blocks.length };
+  return { text: r.text, stripped: r.blocks.length + (r.tail === null ? 0 : 1) };
 }
 
 /** True when the text held at least one paste block and nothing else. */

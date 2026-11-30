@@ -27,7 +27,9 @@ import type { BrainEngine } from '../engine.ts';
 import { BULK_CATEGORY_LABELS } from '../google/gmail-categories.ts';
 import { boundedBodyPrefixSql } from '../page-window/bounded-lead.ts';
 import { BOUNDED_PREFIX_BYTES } from '../page-window/document.ts';
-import { splitPastedContent } from '../transcripts/pasted-content.ts';
+import { MESSAGE_ANCHOR_RE } from '../outside-content.ts';
+import { pasteContinuationEnd, splitPastedContent } from '../transcripts/pasted-content.ts';
+import { readSpeakerOwners } from '../identity/speaker-owner.ts';
 import { privatePagesFilterForCaller } from '../search/private-visibility.ts';
 import { estimateFor, nextWeekMinutes, readEstimateSettings, type Estimate, type EstimateSettings } from './propose-estimate.ts';
 import { quoteTitle, decideProposal, firstSessionStatus, proposalDecisions, readProposalCache, writeProposalCache, type ProposalDecision, type ProposalState, type StoppedBy } from './first-session.ts';
@@ -71,7 +73,7 @@ export const CORE_COMMAND: Record<ProposeSignal, string> = {
   meeting_prep: 'gbrain query "what do I need before <meeting title>"',
   repeat_question: 'gbrain remember "<the answer>" --provenance "<where it was answered>"',
   bulk_senders: 'gbrain loops mute sender <email> --dry-run',
-  repeat_task: 'gbrain skillify scaffold <name>',
+  repeat_task: 'gbrain skillify scaffold <name> --description "<what the task does>" --dry-run',
   repasted_context: 'gbrain get <a page from the brief>',
 };
 
@@ -256,35 +258,62 @@ async function bulkSenders(engine: BrainEngine, scope: Scope, vis: Vis, since: D
 }
 
 const STOP = new Set(['the', 'and', 'for', 'you', 'can', 'how', 'what', 'where', 'when', 'why', 'who', 'does', 'did', 'this', 'that', 'with', 'are', 'was', 'our', 'your', 'one', 'quick', 'please', 'there', 'have', 'has', 'should', 'would', 'could', 'which', 'any', 'into', 'from', 'about', 'tell']);
-const ANCHOR = /^\*\*([^*\n]{1,80})\*\* \([^)\n]{0,40}\): (.*)$/;
 
 /** Harness bookkeeping inside a user turn (slash-command records, hook and reminder blocks): never the owner's words. */
 const INJECTED = /<(system-reminder|user-prompt-submit-hook|local-command-stdout|local-command-stderr|command-name|command-message|command-args)>[\s\S]*?<\/\1>/g;
 const SLASH_COMMAND = /^\/[a-z][\w:-]*(?:\s|$)/i;
 
+export interface OwnerMessage { text: string; pastes: string[] }
+/** Where a page's last message stopped: its anchor, and whether it stopped inside a paste the renderer split across pages. */
+export interface PasteCarry { anchor: string; inPaste: boolean }
+
 /**
- * The owner's messages in one archived conversation page, in order: each message's anchor line and the lines after it
- * up to the next anchor, harness bookkeeping removed, with what the owner typed (`text`) apart from the blocks they
- * pasted (`pastes`). A slash command, or a message with nothing left, is skipped.
+ * The owner's messages in one archived conversation page, in order, read with the archive's own message anchor
+ * (MESSAGE_ANCHOR_RE on the line as written, so a quoted or indented anchor-like line is message text). The renderer
+ * splits a long message into blocks that repeat its anchor; a block that ends inside a paste and the next block with
+ * the same anchor are one message again.
+ * Harness bookkeeping is removed, and what the owner typed (`text`) is kept apart from the closed blocks they pasted
+ * (`pastes`): a paste cut off at the end of the text is never a whole block, and text that continues a paste begun on
+ * an earlier page (`carry`) or before an orphan closing tag is paste, not the owner's words. A slash command, or a
+ * message with nothing left, is skipped.
  */
-export function ownerMessages(body: string, ownerLabel: string | null): Array<{ text: string; pastes: string[] }> {
-  const label = ownerLabel ?? 'User';
-  const out: Array<{ text: string; pastes: string[] }> = [];
-  let cur: string[] | null = null;
-  const flush = () => {
-    if (!cur) return;
-    const split = splitPastedContent(cur.join('\n').replace(INJECTED, ' '));
+export function ownerMessagesWithCarry(body: string, ownerLabel: string, carry: PasteCarry | null = null): { messages: OwnerMessage[]; carry: PasteCarry | null } {
+  const blocks: Array<{ anchor: string; owner: boolean; lines: string[] }> = [];
+  for (const line of body.split('\n')) {
+    const m = MESSAGE_ANCHOR_RE.exec(line);
+    if (!m) { blocks[blocks.length - 1]?.lines.push(line); continue; }
+    const text = m[6] ?? '';
+    blocks.push({ anchor: line.slice(0, line.length - text.length).trimEnd(), owner: m[1]!.trim() === ownerLabel, lines: [text] });
+  }
+  // A block that ends inside a paste and is followed by a block with the same anchor is one message the renderer split.
+  const messages: Array<{ anchor: string; owner: boolean; raw: string; first: boolean }> = [];
+  blocks.forEach((b, i) => {
+    const raw = b.lines.join('\n').replace(/\n+$/, '').replace(INJECTED, ' ');
+    const last = messages[messages.length - 1];
+    if (last && last.anchor === b.anchor && splitPastedContent(last.raw).tail !== null) last.raw += `\n${raw}`;
+    else messages.push({ anchor: b.anchor, owner: b.owner, raw, first: i === 0 });
+  });
+  const out: OwnerMessage[] = [];
+  let inPaste = false;
+  for (const msg of messages) {
+    let raw = msg.raw;
+    const continues = msg.first && carry?.inPaste === true && carry.anchor === msg.anchor;
+    const end = pasteContinuationEnd(raw);
+    if (continues && end < 0) { inPaste = true; continue; }
+    if (end >= 0) raw = raw.slice(end);
+    const split = splitPastedContent(raw);
+    inPaste = split.tail !== null;
+    if (!msg.owner) continue;
     const text = split.text.trim();
     if ((text || split.blocks.length) && !SLASH_COMMAND.test(text)) out.push({ text, pastes: split.blocks });
-    cur = null;
-  };
-  for (const line of body.split('\n')) {
-    const m = ANCHOR.exec(line.trim());
-    if (m) { flush(); cur = m[1]!.trim() === label ? [m[2]!] : null; }
-    else cur?.push(line);
   }
-  flush();
-  return out;
+  const last = messages[messages.length - 1];
+  return { messages: out, carry: last ? { anchor: last.anchor, inPaste } : carry };
+}
+
+/** The owner's messages in one page read on its own (see ownerMessagesWithCarry). */
+export function ownerMessages(body: string, ownerLabel: string): OwnerMessage[] {
+  return ownerMessagesWithCarry(body, ownerLabel).messages;
 }
 
 const wordKey = (s: string) => [...new Set(s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').split(' ').filter(w => w.length >= 3 && !STOP.has(w)))].sort();
@@ -302,13 +331,13 @@ function messageQuestionKeys(text: string): string[] {
 }
 
 /** The owner's questions in one archived conversation page, each as a normalized word key. */
-export function questionKeys(body: string, ownerLabel: string | null): string[] {
+export function questionKeys(body: string, ownerLabel: string): string[] {
   return [...new Set(ownerMessages(body, ownerLabel).flatMap(m => messageQuestionKeys(m.text)))];
 }
 
-/** An opening request as a normalized word key: its first sentence, not a question (that is repeat_question's), 4 to 16 words. */
+/** An opening request as a normalized word key: the first sentence of the whole message, not a question (that is repeat_question's), 4 to 16 words. */
 export function taskKey(text: string): string | null {
-  const first = sentences(text.split('\n')[0] ?? '')[0] ?? '';
+  const first = sentences(text)[0] ?? '';
   if (first.endsWith('?') || first.length < 12 || first.length > 300) return null;
   const words = wordKey(first);
   return words.length >= 4 && words.length <= 16 ? words.join(' ') : null;
@@ -326,17 +355,19 @@ export interface TranscriptHit { conversations: Map<string, Cite>; harnesses: Se
 export interface TranscriptSignals { conversations: number; repeat_question: TranscriptHit[]; repeat_task: TranscriptHit[]; repasted_context: TranscriptHit[] }
 
 /**
- * The three conversation signals in one pass over archived day pages. A conversation is its harness and conversation
- * key (a page without one is its own conversation); its opening request is the first owner message with text on its
- * earliest page read, so a conversation that began before the window opens with its first message inside it.
+ * The three conversation signals in one pass over archived day pages whose owner label the caller verified
+ * (`owner_label` null: speaker-unknown, so the page is not read). A conversation is its harness and conversation key
+ * across every source (the same history archived into two sources is one conversation; a page without a key is its
+ * own); its opening request is the first owner message with text on its earliest page read, so a conversation that
+ * began before the window opens with its first message inside it.
  */
 export function transcriptSignals(rows: readonly ConversationRow[]): TranscriptSignals {
   const convs = new Map<string, { harness: string; rows: ConversationRow[] }>();
   for (const r of rows) {
-    if (!r.harness) continue;
-    const key = `${r.source_id}/${r.harness}/${r.conversation ?? r.slug}`;
+    if (!r.harness || !r.owner_label) continue;
+    const key = r.conversation ? `${r.harness}/${r.conversation}` : `${r.source_id}/${r.harness}/${r.slug}`;
     const c = convs.get(key) ?? { harness: r.harness, rows: [] };
-    c.rows.push(r);
+    if (!c.rows.some(x => x.slug === r.slug && x.day === r.day)) c.rows.push(r);
     convs.set(key, c);
   }
   const maps = { repeat_question: new Map<string, TranscriptHit>(), repeat_task: new Map<string, TranscriptHit>(), repasted_context: new Map<string, TranscriptHit>() };
@@ -349,9 +380,12 @@ export function transcriptSignals(rows: readonly ConversationRow[]): TranscriptS
   for (const [conv, c] of convs) {
     const ordered = [...c.rows].sort((a, b) => (a.day ?? '').localeCompare(b.day ?? '') || a.slug.localeCompare(b.slug));
     let opened = false;
+    let carry: PasteCarry | null = null;
     for (const r of ordered) {
       const cite = { source_id: r.source_id, slug: r.slug };
-      for (const m of ownerMessages(r.body ?? '', r.owner_label)) {
+      const read = ownerMessagesWithCarry(r.body ?? '', r.owner_label!, carry);
+      carry = read.carry;
+      for (const m of read.messages) {
         if (!opened && m.text) {
           opened = true;
           const k = taskKey(m.text);
@@ -370,26 +404,29 @@ export function transcriptSignals(rows: readonly ConversationRow[]): TranscriptS
   };
 }
 
-/** The archived conversation pages in the window, newest day first, within the row and byte ceilings; `capped` when either cut the read or a body was clipped. */
+/**
+ * The archived conversation pages in the window, newest day first, within the row ceiling and, in SQL, the byte
+ * ceiling (rows past it never leave the database); `capped` when either cut the read or a body was clipped. Only a
+ * page whose speaker_owner marker is trusted (written by a trusted importer for the source's member) is read as the
+ * owner's; every other page is speaker-unknown and skipped.
+ */
 async function readTranscripts(engine: BrainEngine, scope: Scope, vis: Vis, since: Date): Promise<{ signals: TranscriptSignals; capped: boolean }> {
-  const rows = await engine.executeRaw<ConversationRow>(
-    `SELECT p.source_id, p.slug, p.frontmatter->'transcript_archive'->>'harness' AS harness,
-            p.frontmatter->'transcript_archive'->>'conversation_key_hash' AS conversation, p.frontmatter->'transcript_archive'->>'day' AS day,
-            p.frontmatter->'speaker_owner'->>'label' AS owner_label, ${boundedBodyPrefixSql('p')} AS body
-       FROM pages p
-      WHERE p.type = 'conversation' AND p.deleted_at IS NULL AND ${srcSql('p', 1)} AND ${visSql(vis, 'p')}
-        AND p.frontmatter->'transcript_archive'->>'day' >= $2
-      ORDER BY p.frontmatter->'transcript_archive'->>'day' DESC, p.slug LIMIT ${CONVERSATION_CAP}`, [srcParam(scope), since.toISOString().slice(0, 10)]);
-  let capped = rows.length >= CONVERSATION_CAP;
-  let bytes = 0;
-  const kept: ConversationRow[] = [];
-  for (const r of rows) {
-    const body = r.body ?? '';
-    bytes += Buffer.byteLength(body, 'utf8');
-    if (bytes > TRANSCRIPT_BYTES_CAP) { capped = true; break; }
-    if (body.length >= BOUNDED_PREFIX_BYTES) capped = true;
-    kept.push(r);
-  }
+  const rows = await engine.executeRaw<Omit<ConversationRow, 'owner_label'> & { total: number | string; clipped: boolean }>(
+    `SELECT source_id, slug, harness, conversation, day, body, total, clipped FROM (
+       SELECT q.*, sum(octet_length(q.body)) OVER (ORDER BY q.day DESC, q.slug, q.source_id ROWS UNBOUNDED PRECEDING) AS running,
+              count(*) OVER () AS total, char_length(q.body) >= ${BOUNDED_PREFIX_BYTES} AS clipped
+         FROM (SELECT p.source_id, p.slug, p.frontmatter->'transcript_archive'->>'harness' AS harness,
+                      p.frontmatter->'transcript_archive'->>'conversation_key_hash' AS conversation, p.frontmatter->'transcript_archive'->>'day' AS day,
+                      coalesce(${boundedBodyPrefixSql('p')}, '') AS body
+                 FROM pages p
+                WHERE p.type = 'conversation' AND p.deleted_at IS NULL AND ${srcSql('p', 1)} AND ${visSql(vis, 'p')}
+                  AND p.frontmatter->'transcript_archive'->>'day' >= $2
+                ORDER BY p.frontmatter->'transcript_archive'->>'day' DESC, p.slug, p.source_id LIMIT ${CONVERSATION_CAP}) q) w
+      WHERE running <= $3 ORDER BY day DESC, slug, source_id`, [srcParam(scope), since.toISOString().slice(0, 10), TRANSCRIPT_BYTES_CAP]);
+  const total = Number(rows[0]?.total ?? 0);
+  const capped = total >= CONVERSATION_CAP || rows.length < total || rows.some(r => r.clipped);
+  const owners = new Map((await readSpeakerOwners(engine, rows)).filter(o => o.status === 'trusted').map(o => [`${o.source_id}\u0000${o.slug}`, o.marker!.label]));
+  const kept = rows.map(r => ({ source_id: r.source_id, slug: r.slug, harness: r.harness, conversation: r.conversation, day: r.day, body: r.body, owner_label: owners.get(`${r.source_id}\u0000${r.slug}`) ?? null }));
   return { signals: transcriptSignals(kept), capped };
 }
 
@@ -571,12 +608,13 @@ export const PROPOSAL_CACHE_MAX_AGE_MS = 3 * 86_400_000;
  * while the suggestion is armed, off the session-start path: after a Google sync, and on `gbrain propose`, which
  * passes the jobs it already found. Only the signal and its count-only sentence are stored.
  */
-export async function refreshProposalCache(engine: BrainEngine, opts: { now?: Date; jobs?: ProposedJob[] } = {}): Promise<{ signal: ProposeSignal; sentence: string } | null | 'not_armed'> {
+export async function refreshProposalCache(engine: BrainEngine, opts: { now?: Date; result?: Pick<ProposeResult, 'jobs' | 'more'> } = {}): Promise<{ signal: ProposeSignal; sentence: string } | null | 'not_armed'> {
   const now = opts.now ?? new Date();
   if ((await firstSessionStatus(engine, { now })).state !== 'armed') return 'not_armed';
   const decisions = await proposalDecisions(engine);
-  // The same ranking as gbrain propose; undecided jobs are picked before any cap.
-  const ranked = opts.jobs ?? (await proposeJobs(engine, { now, maxJobs: PROPOSE_SIGNALS.length })).jobs;
+  // The same ranking as gbrain propose; undecided jobs are picked before any cap, so a listing cut by the display cap
+  // (jobs past it in `more`) is found again whole.
+  const ranked = opts.result && !opts.result.more.length ? opts.result.jobs : (await proposeJobs(engine, { now, maxJobs: PROPOSE_SIGNALS.length })).jobs;
   const jobs = ranked.filter(j => !decisions[j.signal]).map(j => ({ signal: j.signal, sentence: j.sentence }));
   await writeProposalCache(engine, jobs, now);
   return jobs[0] ?? null;

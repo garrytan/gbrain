@@ -56,9 +56,9 @@ async function resolverHome(): Promise<string> {
   return home;
 }
 
-async function page(engine: BrainEngine, slug: string, fm: Record<string, unknown>, body: string, sourceId = 'default') {
+async function page(engine: BrainEngine, slug: string, fm: Record<string, unknown>, body: string, sourceId = 'default', ingested_via?: string) {
   const yaml = Object.entries(fm).map(([k, v]) => `${k}: ${JSON.stringify(v)}`).join('\n');
-  await importFromContent(engine, slug, `---\n${yaml}\n---\n${body}\n`, { sourceId, noEmbed: true });
+  await importFromContent(engine, slug, `---\n${yaml}\n---\n${body}\n`, { sourceId, noEmbed: true, ...(ingested_via ? { ingested_via } : {}) });
 }
 
 async function seed(engine: BrainEngine) {
@@ -88,10 +88,11 @@ async function seed(engine: BrainEngine) {
   for (const d of [-1, -2, -3]) await mail(`email/alice-${-d}`, 'alice@acme-example.com', ['INBOX'], d);
   await mail('email/to-alice', 'me@example.com', ['SENT'], -20, ['me@example.com', 'alice@acme-example.com']);
   await mail('email/old-news', 'old@acme-example.com', ['INBOX', 'CATEGORY_PROMOTIONS'], -60);
-  // 5. The same question in Claude Code and Codex; a decoy asked in one harness only.
+  // 5. The same question in Claude Code and Codex; a decoy asked in one harness only. The archive (a trusted importer)
+  //    wrote the pages, so their speaker_owner marker is honored.
   const convo = (slug: string, harness: string, d: string, lines: string[]) =>
-    page(engine, slug, { type: 'conversation', title: `${harness} chat ${d}`, date: d, transcript_archive: { layout: 'day', harness, day: d }, speaker_owner: { label: 'User', basis: 'harness_role', turns: lines.length } },
-      lines.map(l => `**User** (${d} 10:00): ${l}`).join('\n\n'));
+    page(engine, slug, { type: 'conversation', title: `${harness} chat ${d}`, date: d, transcript_archive: { layout: 'day', harness, day: d }, speaker_owner: { label: 'User', basis: 'session_user', turns: lines.length } },
+      lines.map(l => `**User** (${d} 10:00): ${l}`).join('\n\n'), 'default', 'cli:transcripts-archive');
   await convo('conversations/cc-1', 'claude-code', day(-2).slice(0, 10), ['How do I rotate the staging database password?', 'Thanks.']);
   await convo('conversations/cx-1', 'codex', day(-1).slice(0, 10), ['Quick one: how do I rotate the staging database password?']);
   await convo('conversations/cc-2', 'claude-code', day(-1).slice(0, 10), ['Where does the deploy log for acme live?']);
@@ -291,6 +292,17 @@ describe('gbrain propose (repo-less PGLite)', () => {
       expect(text).not.toContain('people are waiting on you');
       expect(text).not.toContain('owe a reply');
       expect(text).toContain('in more than one agent');
+    });
+
+    test('a listing cut by the display cap is found again whole, so answered top jobs never empty the cache', async () => {
+      await freshInstall();
+      await engine.executeRaw(`UPDATE sources SET last_sync_at = now() WHERE id = 'mail'`, []);
+      const listed = await proposeJobs(engine, { days: 7, now: NOW, resolver: { home }, maxJobs: 2 });
+      expect(listed.more.length).toBeGreaterThan(0);
+      for (const j of listed.jobs) await setProposalDecision(engine, { signal: j.signal, decision: 'declined', by: 'cli', now: NOW });
+      const top = await refreshProposalCache(engine, { now: NOW, result: listed });
+      expect(top).toMatchObject({ signal: listed.more[0]!.signal });
+      expect(await refreshProposalCache(engine, { now: NOW, result: { jobs: [], more: [] } })).toBeNull();
     });
 
     test('session start runs no detector: the section reads only the cached job', async () => {

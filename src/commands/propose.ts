@@ -96,7 +96,7 @@ export async function runPropose(engine: BrainEngine, args: string[]): Promise<v
       exitCliError(t.code === 'invalid_params' ? usageError(t.message, t.suggestion) : opError(t.code, t.message, t.suggestion), 'propose', { json });
       return;
     }
-    const r = await answerProposal(engine, { signal: t.signal, decision: sub === 'accept' ? 'accepted' : 'declined', by: 'cli', rank: t.rank, days: t.days, estimate: t.estimate, items: t.items }).catch(e => {
+    const r = await answerProposal(engine, { signal: t.signal, decision: sub === 'accept' ? 'accepted' : 'declined', by: 'cli', rank: t.rank, days: t.days, estimate: t.estimate, items: t.items, count: t.count }).catch(e => {
       if (!(e instanceof ProposeOfferChanged)) throw e;
       return exitCliError(opError('propose_list_changed', e.message, e.why === 'off' ? `Choose another job, or take ${t.signal} out of propose.signals.off and run gbrain propose --days ${t.days} again.` : `Run gbrain propose --days ${t.days} and choose again.`), 'propose', { json });
     });
@@ -122,7 +122,7 @@ export async function runPropose(engine: BrainEngine, args: string[]): Promise<v
   if (rawRate !== undefined && rate === null) exitCliError(usageError('--hourly-usd needs a number of dollars above 0 and at most 10000.', 'For example gbrain propose --hourly-usd 150.'), 'propose', { json });
   const settings = await readEstimateSettings(engine, PROPOSE_SIGNALS, { hourlyUsd: rate, noUsd });
   const r = await proposeJobs(engine, { days: clampDays(days), settings, examples: args.includes('--examples') });
-  if (r.days === PROPOSE_DEFAULT_DAYS) await refreshProposalCache(engine, { jobs: r.jobs }).catch(() => null); // silent-read-ok: the session-start cache is optional
+  if (r.days === PROPOSE_DEFAULT_DAYS) await refreshProposalCache(engine, { result: r }).catch(() => null); // silent-read-ok: the session-start cache is optional
   const listId = await recordProposeList(engine, r);
   for (const ig of r.settings_ignored) console.error(`[gbrain notice propose_config_ignored] ${ig.key} holds ${JSON.stringify(ig.value)}, which is out of range, so the default stood. Fix: gbrain config set ${ig.key} <value> (or unset it).`);
   if (json) { console.log(JSON.stringify({ ...r, list_id: listId }, null, 2)); return; }

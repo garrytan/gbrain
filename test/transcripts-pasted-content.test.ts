@@ -14,6 +14,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   isPasteOnly,
+  pasteContinuationEnd,
   splitPastedContent,
   stripPastedContent,
   stripPastedContentFromCorpus,
@@ -76,10 +77,18 @@ describe('splitPastedContent — the blocks the strip removes', () => {
     expect(blocks[0]).not.toContain(OWN_WORDS);
   });
 
-  test('an unclosed harness-shaped tail is a block; text without a paste has none', () => {
-    const { blocks } = splitPastedContent('I moved the sync to Tuesdays. <pasted_content id="7">\nthird party text');
-    expect(blocks).toEqual(['\nthird party text']);
-    expect(splitPastedContent('plain words only')).toEqual({ text: 'plain words only', blocks: [] });
+  test('an unclosed harness-shaped tail is the tail, never a whole block; text without a paste has neither', () => {
+    const { blocks, tail } = splitPastedContent('I moved the sync to Tuesdays. <pasted_content id="7">\nthird party text');
+    expect({ blocks, tail }).toEqual({ blocks: [], tail: '\nthird party text' });
+    expect(splitPastedContent('plain words only')).toEqual({ text: 'plain words only', blocks: [], tail: null });
+    expect(stripPastedContent('I moved the sync to Tuesdays. <pasted_content id="7">\nthird party text').stripped).toBe(1);
+  });
+
+  test('text that starts inside a paste leaves it after the first closing tag that comes before any opening', () => {
+    const t = 'rest of the paste\n</pasted_content id="7">\nThanks.';
+    expect(t.slice(pasteContinuationEnd(t))).toBe('\nThanks.');
+    expect(pasteContinuationEnd('<pasted_content id="1">\nx\n</pasted_content id="1">')).toBe(-1);
+    expect(pasteContinuationEnd('no tags here')).toBe(-1);
   });
 });
 

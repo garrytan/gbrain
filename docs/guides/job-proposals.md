@@ -35,11 +35,17 @@ gbrain config set propose.minutes_per_unit.<signal> <minutes>; see dollars with 
 | `repeat_task` | The same opening request (its first sentence, at least 4 words, not a question) in three or more conversations | the conversation archive |
 | `repasted_context` | The same pasted block of 200 or more characters in two or more conversations (Claude Code marks pastes; other agents' sessions have none to find) | the conversation archive |
 
-The three conversation signals share one bounded read of the archive and count conversations, not day pages: a
-conversation that runs over several days counts once. They read only the messages the archive labels as yours, skip
-slash commands and the harness's own bookkeeping, and compare words or pasted text without saving any of it. Accepting
-`repasted_context` returns pages to read, not a command that saves the paste: keep any page you save from it in the
-conversations' own source, so nobody who cannot read them can read it. A conversation that began before
+The three conversation signals share one bounded read of the archive (at most 8 MiB of page text leaves the database)
+and count conversations, not day pages: a conversation that runs over several days counts once, and so does one
+archived into two sources. They read only pages whose speaker marker the archive wrote for you and gbrain trusts, so a
+headless or scripted session the importer could not tie to you is read as nobody's. On those pages they read only your
+messages, skip slash commands and the harness's own bookkeeping, and treat pasted text as paste even when the archive
+split a long message across blocks or pages. A paste cut off before its closing tag never counts as a repeat, and
+nothing is saved. `repeat_task` suggests `gbrain skillify scaffold <name> --description "<what the task does>"
+--dry-run`, a preview that writes nothing. Accepting
+`repasted_context` returns pages to read, not a command that saves the paste. A page saved from it must have readers no
+broader than those of every conversation it came from (`readable_by` is set per page, so the same source is not
+enough); when that cannot be shown, leave it as a draft. A conversation that began before
 the window opens with its first message inside it. The sentences for `repeat_task` and `repasted_context` also say how
 many conversations were read.
 

@@ -1,10 +1,17 @@
-import { describe, expect, test, beforeAll, afterAll } from 'bun:test';
+import { describe, expect, test, beforeAll, afterAll, spyOn } from 'bun:test';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { importFromContent } from '../src/core/import-file.ts';
 import { __resetPrivateVisibilityCacheForTests } from '../src/core/search/private-visibility.ts';
-import { CORE_COMMAND, ownerMessages, pasteKey, proposeJobs, taskKey, transcriptSignals, type ConversationRow, type TranscriptHit } from '../src/core/onboard/propose.ts';
-import { answerProposal } from '../src/core/onboard/propose-accept.ts';
+import { CORE_COMMAND, ownerMessages, ownerMessagesWithCarry, pasteKey, proposeJobs, taskKey, transcriptSignals, type ConversationRow, type TranscriptHit } from '../src/core/onboard/propose.ts';
+import { answerProposal, resolveProposeTarget } from '../src/core/onboard/propose-accept.ts';
+import { FIRST_SESSION_KEY, writeProposeListReceipt } from '../src/core/onboard/first-session.ts';
+import { ARCHIVE_TIMEZONE_KEY, runTranscriptArchive, setArchiveEnabled } from '../src/core/transcripts/archive.ts';
+import { conversation, staticReader, type Turn } from './helpers/transcript-archive.ts';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
 
 const NOW = new Date('2026-11-20T12:00:00.000Z');
 const DAY = '2026-11-18';
@@ -134,36 +141,100 @@ describe('precision bar (synthetic fixtures with near misses)', () => {
   });
 });
 
-describe('the transcript jobs end to end (repo-less PGLite)', () => {
-  let engine: BrainEngine;
-  const page = async (slug: string, harness: string, conversation: string, day: string, lines: string[]) => {
-    const fm = { type: 'conversation', title: `${harness} chat ${day}`, date: day, transcript_archive: { layout: 'day', harness, day, conversation_key_hash: conversation }, speaker_owner: { label: 'User', basis: 'harness_role', turns: lines.length } };
-    const yaml = Object.entries(fm).map(([k, v]) => `${k}: ${JSON.stringify(v)}`).join('\n');
-    await importFromContent(engine, slug, `---\n${yaml}\n---\n${lines.map(l => user(l, day)).join('\n\n')}\n`, { sourceId: 'default', noEmbed: true });
-  };
+describe('owner messages read the archive as it was written', () => {
+  test('an indented or quoted anchor-like line inside a reply stays in that reply, and an anchor with an empty first line keeps the next speaker apart', () => {
+    const body = [
+      assistant('Here is the earlier chat you asked about:\n  **User** (2026-11-18 9:00): Rewrite the whole billing module in rust today.'),
+      `**User** (${DAY} 10:02): \nShip the docs update for the acme-example site.`,
+      assistant('Shipped.'),
+    ].join('\n\n');
+    expect(ownerMessages(body, 'User').map(m => m.text)).toEqual(['Ship the docs update for the acme-example site.']);
+  });
+
+  test('blocks the renderer split from one long message are one message again, so a paste across them is never the owner\'s words', () => {
+    const lines = Array.from({ length: 40 }, (_, i) => `log line ${i}: why did the worker restart at step ${i}?`);
+    const fragment = (t: string) => `**User** (${DAY} 10:00): ${t}`;
+    const body = [fragment(`Here:\n<pasted_content id="4">\n${lines.slice(0, 20).join('\n')}`), fragment(`${lines.slice(20).join('\n')}\n</pasted_content id="4">\nThanks.`)].join('\n\n');
+    const [m] = ownerMessages(body, 'User');
+    expect(m!.text.replace(/\s+/g, ' ')).toBe('Here: Thanks.');
+    expect(m!.pastes).toHaveLength(1);
+  });
+
+  test('a paste the renderer carried onto the next page continues as paste there, up to its closing tag', () => {
+    const anchor = `**User** (${DAY} 10:00): `;
+    const first = ownerMessagesWithCarry(`${anchor}Here:\n<pasted_content id="4">\nwhy did the worker restart?`, 'User');
+    expect(first.messages.map(m => m.text)).toEqual(['Here:']);
+    const middle = ownerMessagesWithCarry(`${anchor}why did the cache miss again?`, 'User', first.carry);
+    expect(middle.messages).toEqual([]);
+    const last = ownerMessagesWithCarry(`${anchor}why is the queue stuck?\n</pasted_content id="4">\nThanks for looking.`, 'User', middle.carry);
+    expect(last.messages.map(m => m.text)).toEqual(['Thanks for looking.']);
+  });
+
+  test('a paste cut off before its closing tag is never evidence of a repeated paste', () => {
+    // Two different long pastes whose visible parts match, because the read clipped both before they differ.
+    const clipped = `<pasted_content id="2">\n${'Shared opening of a long log. '.repeat(20)}`;
+    const rows = [0, 1].map(i => row(`conversations/cut-${i}`, [user(`Look:\n${clipped}`)], { conversation: `cut-${i}` }));
+    expect(transcriptSignals(rows).repasted_context).toHaveLength(0);
+  });
+
+  test('a task key reads the whole opening message: a wrapped request keeps its words, and a question on its second line is a question', () => {
+    expect(taskKey('Fix the flaky upload tests\nin the acme-example web repo.')).toBe(taskKey('Fix the flaky upload tests in the acme-example web repo.'));
+    expect(taskKey('Fix the flaky upload tests\nin the acme-example web repo, or should we drop them?')).toBeNull();
+    expect(taskKey('Update the release notes\nfor the mobile build.')).not.toBe(taskKey('Update the release notes\nfor the billing service.'));
+  });
+
+  test('a page with no verified owner is read as nobody\'s', () => {
+    const rows = [0, 1, 2].map(i => row(`conversations/x-${i}`, [user('Run the nightly export job for acme-example now.')], { conversation: `x-${i}`, owner_label: null }));
+    expect(transcriptSignals(rows)).toMatchObject({ conversations: 0, repeat_task: [] });
+  });
+
+  test('the same conversation archived into two sources is one conversation', () => {
+    const block = 'Deploy runbook for acme-example: drain the queue, run the migrations, restart the workers, then watch the dashboard for ten minutes before you announce the release in the team channel.';
+    const rows = ['source-a', 'source-b'].map(s => ({ ...row('conversations/c-1', [user(`Use:\n${paste(block)}`)], { conversation: 'hash-1' }), source_id: s }));
+    expect(transcriptSignals(rows)).toMatchObject({ conversations: 1, repasted_context: [] });
+  });
+});
+
+describe('the transcript jobs end to end (repo-less PGLite, written by the real archive)', () => {
+  let engine: PGLiteEngine;
   const block = 'Release checklist for acme-example: run the migrations on staging first, confirm the smoke suite passes, tag the release, post the changelog link in the team channel, then watch the error dashboard for thirty minutes.';
+  const at = (d: string, m: number) => `${d}T10:${String(m).padStart(2, '0')}:00.000Z`;
+  const owned = (key: string, turns: Turn[]) => {
+    const c = conversation('claude-code', key, turns);
+    return { ...c, session: { ...c.session, meta: { ...c.session.meta, ownerBasis: 'session_user' as const } } };
+  };
+  const bigPaste = Array.from({ length: 1500 }, (_, i) => `trace ${i}: why did the acme-example worker restart during step ${i}?`).join('\n');
   beforeAll(async () => {
     engine = new PGLiteEngine();
-    await engine.connect({ engine: 'pglite' } as never);
+    await engine.connect({});
     await engine.initSchema();
     __resetPrivateVisibilityCacheForTests();
-    await page('conversations/a', 'claude-code', 'c-a', '2026-11-17', ['Fix the flaky upload tests in the acme-example web repo.']);
-    await page('conversations/b', 'codex', 'c-b', '2026-11-18', ['please fix the flaky upload tests in the acme-example web repo']);
-    await page('conversations/c', 'claude-code', 'c-c', '2026-11-19', ['Fix the flaky upload tests in the acme-example web repo!', `And the release steps:\n${paste(block)}`]);
-    await page('conversations/d', 'claude-code', 'c-d', '2026-11-19', [`Ship it with this:\n${paste(block, 5)}`]);
-    // The same conversation on a second day: one more page, not one more conversation.
-    await page('conversations/d-2', 'claude-code', 'c-d', '2026-11-20', [`Ship it with this:\n${paste(block, 6)}`]);
-  }, 120_000);
+    await engine.setConfig(ARCHIVE_TIMEZONE_KEY, 'UTC');
+    await setArchiveEnabled(engine, true);
+    const convs = [
+      owned('c-a', [['user', at('2026-11-18', 5), 'Fix the flaky upload tests in the acme-example web repo.'], ['assistant', at('2026-11-18', 6), 'Done.']]),
+      owned('c-b', [['user', at('2026-11-18', 0), 'please fix the flaky upload tests in the acme-example web repo'], ['assistant', at('2026-11-18', 1), 'Done.']]),
+      owned('c-c', [['user', at('2026-11-19', 0), 'Fix the flaky upload tests in the acme-example web repo!'], ['user', at('2026-11-19', 2), `And the release steps:\n${paste(block)}`]]),
+      // The same conversation on a second day: one more page, not one more conversation.
+      owned('c-d', [['user', at('2026-11-19', 3), `Ship it with this:\n${paste(block, 5)}`], ['user', at('2026-11-20', 4), `Ship it with this:\n${paste(block, 6)}`]]),
+      // A headless run the importer could not tie to the owner: the same request, never the owner's.
+      ...['h-1', 'h-2', 'h-3'].map((k, i) => conversation('claude-code', k, [['user', at('2026-11-18', 10 + i), 'Run the nightly export job for the acme-example billing team.'], ['assistant', at('2026-11-18', 20 + i), 'Exported.']])),
+      // One huge paste the renderer splits across parts, in three conversations: its lines are never an opening request or a question.
+      ...['p-1', 'p-2', 'p-3'].map((k, i) => owned(k, [['user', at('2026-11-19', 30 + i), `<pasted_content id="9">\n${bigPaste}\n</pasted_content id="9">\nThanks.`], ['assistant', at('2026-11-19', 40 + i), 'Looked.']])),
+    ];
+    await runTranscriptArchive(engine, { mode: 'run', readers: [staticReader('claude-code', () => convs)], now: NOW });
+  }, 240_000);
   afterAll(async () => { await engine.disconnect(); });
 
   test('both jobs are found with counts, the conversations read, cited pages and an estimate, and no page text', async () => {
     const r = await proposeJobs(engine, { days: 7, now: NOW, maxJobs: 7 });
     const by = Object.fromEntries(r.jobs.map(j => [j.signal, j]));
     expect(by.repeat_task).toMatchObject({ count: 1, estimate: { units: 2, kind: 'weekly' } });
-    expect(by.repeat_task.sentence).toBe('You started 1 task the same way in 3 or more of the 4 conversations read; a saved skill could do it for you.');
+    expect(by.repeat_task.sentence).toBe('You started 1 task the same way in 3 or more of the 7 conversations read; a saved skill could do it for you.');
     expect(by.repasted_context).toMatchObject({ count: 1, estimate: { units: 1 } });
-    expect(by.repasted_context.cites.map(c => c.slug).sort()).toEqual(['conversations/c', 'conversations/d']);
-    expect(JSON.stringify(r)).not.toMatch(/checklist|flaky|migrations/i);
+    expect(by.repasted_context.cites).toHaveLength(2);
+    expect(by.repeat_question).toBeUndefined();
+    expect(JSON.stringify(r)).not.toMatch(/checklist|flaky|migrations|nightly|trace/i);
   });
 
   test('accepting either job returns a first-unit brief of page references with its preview action', async () => {
@@ -175,6 +246,7 @@ describe('the transcript jobs end to end (repo-less PGLite)', () => {
       for (const item of a.brief!.items) expect(Object.keys(item).sort()).toEqual(['slug', 'source_id']);
       expect(JSON.stringify(a.brief)).not.toMatch(/checklist|flaky|migrations/i);
     }
+    expect((await answerProposal(engine, { signal: 'repasted_context', decision: 'accepted', by: 'cli', now: NOW })).brief!.action).toMatch(/readable_by/);
   });
 
   test('a decision on either job comes back on the listed job, and a later answer replaces it', async () => {
@@ -187,8 +259,67 @@ describe('the transcript jobs end to end (repo-less PGLite)', () => {
     }
   });
 
+  test('a job listed past the display cap is bound to its listed count: turned off or changed since, the accept records nothing', async () => {
+    await engine.executeRaw('DELETE FROM config WHERE key = $1', [FIRST_SESSION_KEY]);
+    const filler = ['waiting_on_you', 'owe_reply', 'meeting_prep', 'repeat_question', 'bulk_senders'].map(signal => ({ signal, estimate: null, items: null }));
+    const list = async (count: number) => {
+      await writeProposeListReceipt(engine, { list_id: 'ab12cd34', at: NOW.toISOString(), days: 7, entries: [...filler, { signal: 'repasted_context', estimate: null, items: null, count }] });
+      const t = await resolveProposeTarget(engine, '6', 'repasted_context@ab12cd34', NOW);
+      if (!t.ok) throw new Error(t.message);
+      return answerProposal(engine, { signal: t.signal, decision: 'accepted', by: 'cli', rank: t.rank, days: t.days, estimate: t.estimate, items: t.items, count: t.count, now: NOW });
+    };
+    await expect(list(2)).rejects.toMatchObject({ why: 'count' });
+    await engine.setConfig('propose.signals.off', 'repasted_context');
+    await expect(list(1)).rejects.toMatchObject({ why: 'off' });
+    await engine.executeRaw('DELETE FROM config WHERE key = $1', ['propose.signals.off']);
+    expect((await list(1)).verified).toBe(true);
+  });
+
   test('the repasted_context command only reads: it never writes the paste or puts it in a shell argument', () => {
     expect(CORE_COMMAND.repasted_context).toBe('gbrain get <a page from the brief>');
     expect(CORE_COMMAND.repasted_context).not.toMatch(/"|--|capture|remember/);
+  });
+
+  test('the repeat_task command runs as printed, as a preview that writes nothing', () => {
+    const home = mkdtempSync(join(tmpdir(), 'propose-skillify-'));
+    try {
+      mkdirSync(join(home, 'skills'));
+      writeFileSync(join(home, 'skills', 'RESOLVER.md'), '# Resolver\n');
+      const argv = CORE_COMMAND.repeat_task.replace('<name>', 'upload-test-fixer').replace('<what the task does>', 'Fixes the flaky upload tests').split(/ (?=(?:[^"]*"[^"]*")*[^"]*$)/).map(a => a.replace(/^"|"$/g, '')).slice(1);
+      const r = spawnSync('bun', ['run', join(import.meta.dir, '..', 'src', 'cli.ts'), ...argv, '--skills-dir', join(home, 'skills')], { cwd: home, encoding: 'utf8', env: { ...process.env, GBRAIN_HOME: home } });
+      expect(r.status).toBe(0);
+      expect(r.stdout).toContain('--dry-run');
+      expect(existsSync(join(home, 'skills', 'upload-test-fixer'))).toBe(false);
+    } finally { rmSync(home, { recursive: true, force: true }); }
+  }, 60_000);
+});
+
+describe('the read stays inside its byte budget', () => {
+  let engine: PGLiteEngine;
+  beforeAll(async () => {
+    engine = new PGLiteEngine();
+    await engine.connect({});
+    await engine.initSchema();
+    const body = `**User** (${DAY} 10:00): ${'x'.repeat(60 * 1024)}`;
+    for (let i = 0; i < 150; i++) {
+      await importFromContent(engine, `conversations/big-${String(i).padStart(3, '0')}`, `---\ntype: conversation\ntitle: big ${i}\ntranscript_archive: {"layout":"day","harness":"claude-code","day":"${DAY}","conversation_key_hash":"big-${i}"}\n---\n${body}\n`, { sourceId: 'default', noEmbed: true });
+    }
+  }, 600_000);
+  afterAll(async () => { await engine.disconnect(); });
+
+  test('rows past the byte ceiling never leave the database', async () => {
+    let bodyBytes = 0;
+    const raw = engine.executeRaw.bind(engine);
+    const spy = spyOn(engine, 'executeRaw').mockImplementation((async (sql: string, params?: unknown[]) => {
+      const rows = await raw(sql, params);
+      if (/transcript_archive/.test(sql)) for (const r of rows as Array<{ body?: string }>) bodyBytes += Buffer.byteLength(r.body ?? '', 'utf8');
+      return rows;
+    }) as never);
+    try {
+      const r = await proposeJobs(engine, { days: 7, now: NOW, maxJobs: 7 });
+      expect(bodyBytes).toBeGreaterThan(0);
+      expect(bodyBytes).toBeLessThanOrEqual(8 * 1024 * 1024);
+      expect(r.jobs.filter(j => j.signal === 'repeat_task')).toEqual([]);
+    } finally { spy.mockRestore(); }
   });
 });
