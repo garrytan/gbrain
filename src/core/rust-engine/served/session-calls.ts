@@ -18,6 +18,7 @@ import { decodeError, decodeValue, encodeValue, type Wire } from '../owner-ipc/c
 import { OWNER_IPC_ROUTES, ownerCallTimeout, ownerIpcRefusal, ownerMemberOnlyReads } from '../owner-ipc/routes.ts';
 import { withCallerAccess, withoutCallerAccess, type CallerAccess } from '../../search/private-visibility.ts';
 import { heldRowHook } from '../owner-ipc/held-row.ts';
+import { setDeadlineTimer } from '../owner-ipc/timer.ts';
 import { runAsOwnerClientCall } from '../fence-dispatch.ts';
 import { SERVED_TXN_CONFLICT_REASON, servedCallbackTimeout, servedProtocol, servedTransactionConflict, servedTransactionDeadline } from './errors.ts';
 import { newTransactionRerun, noteLostConflict, OPTIMISTIC_TRANSACTION_RETRIES, withTransactionRerun, type TransactionRerun } from '../optimistic-transaction.ts';
@@ -158,55 +159,58 @@ export function sessionCalls(ctx: SessionCallsContext) {
       }
       access = decodedAccess as CallerAccess;
     }
-    let method: unknown;
-    let self: unknown = open.engine;
-    try {
-      // `<member>.<method>`: a method of the store a member returns (served/engine.ts STORE_RETURNING_MEMBERS).
-      const dot = member.indexOf('.');
-      if (member.startsWith('brain.')) {
-        // A store method on the transaction's own store (served/store-returning.ts SERVED_BRAIN_METHODS).
-        const name = member.slice(6);
-        if (!servedBrainMethod(name)) throw ownerIpcRefusal(member, 'it is not a store method a client may call');
-        self = (await (open.engine as unknown as { storeFor(m: string): Promise<{ brain: Record<string, unknown> }> }).storeFor(name)).brain;
-        method = (self as Record<string, unknown>)[name];
-      } else if (dot > 0 && STORE_MEMBERS_RETURNING.has(member.slice(0, dot))) {
-        self = await (open.engine as unknown as Record<string, () => Promise<Record<string, unknown>>>)[member.slice(0, dot)]!();
-        const name = member.slice(dot + 1);
-        method = Object.hasOwn(self as object, name) ? (self as Record<string, unknown>)[name] : undefined;
-      } else if (Object.hasOwn(OWNER_IPC_ROUTES, member) && (OWNER_IPC_ROUTES as Record<string, string>)[member] === 'forward') {
-        // The same per-member policy as an ordinary call frame (served/remote-member-policy.ts), on the transaction handle.
-        const raw = (open.engine as unknown as Record<string, unknown>)[member];
-        method = typeof raw === 'function' ? remoteMemberPolicy(open.engine, member, raw as (...a: unknown[]) => Promise<unknown>) : raw;
-      } else throw ownerIpcRefusal(member, 'it is not sent across the owner socket');
-    } catch (error) { replyDirect(id, member, error); return; }
-    if (typeof method !== 'function') { replyDirect(id, member, ownerIpcRefusal(member, 'it is not a member of the transaction handle')); return; }
-    const fake: ServedCall = { id, member, write: !ownerMemberOnlyReads(member), done: false, reply: f => { fake.done = true; writeFrame(f, member); } };
-    let decoded: unknown;
-    try {
-      decoded = decodeValue(args, { onFunction: wire => rebuildFunction(wire, fake), onTxRef: wire => txns.get(String(wire.id))?.engine });
-    } catch (error) { replyDirect(id, member, error); return; }
-    if (!Array.isArray(decoded)) { replyDirect(id, member, servedProtocol('frame_malformed', 'reason=args')); return; }
-    const invoke = () => runAsOwnerClientCall(() => (method as (...a: unknown[]) => Promise<unknown>).apply(self, decoded as unknown[]));
-    const call = () => withMemberClaim(frameOpts.claim ?? null, () => access ? withCallerAccess(access, invoke) : withoutCallerAccess(invoke));
-    const run = inScope ? () => inScope(call) : call;
     // The call runs under its own request signal, as an ordinary call does (owner-ipc/server.ts), so work that checks it
-    // (throwIfRequestAborted) stops on a cancel frame, at the call's deadline, and when the connection closes.
+    // (throwIfRequestAborted) stops on a cancel frame, at the call's deadline, and when the connection closes. It is
+    // registered before the store is resolved, so a cancel that arrives meanwhile is kept, and the call never starts.
     const controller = new AbortController();
     txnCalls.set(id, controller);
     const ms = frameOpts.deadlineAt === undefined ? undefined : Math.max(0, frameOpts.deadlineAt - Date.now());
-    const deadline = ms === undefined ? undefined : setTimeout(() => controller.abort(ownerCallTimeout(member, ms, 'sent')), ms);
-    deadline?.unref?.();
-    try {
-      const value = await withRequestSignal(controller.signal, () => (remote ? withRemoteCaller(true, run) : run()));
-      writeFrame({ t: 'result', id, ok: true, value: encodeValue(value) }, member);
-    } catch (error) {
-      // A call the store refused `write_conflict` makes the client run the transaction again: keep the key for that rerun.
-      if (open.rerun && noteLostConflict(open.rerun.state, error)) open.rerun.lostInCall = true;
-      writeFrame({ t: 'result', id, ok: false, error: encodeErr(error) }, member);
-    } finally {
-      clearTimeout(deadline);
-      txnCalls.delete(id);
-    }
+    // A deadline timer that keeps a delay past 2^31 - 1 ms (owner-ipc/timer.ts), as the ordinary route's does.
+    const deadline = ms === undefined ? undefined : setDeadlineTimer(() => controller.abort(ownerCallTimeout(member, ms, 'sent')), ms, { unref: true });
+    const runRegistered = async (): Promise<void> => {
+      let method: unknown;
+      let self: unknown = open.engine;
+      try {
+        // `<member>.<method>`: a method of the store a member returns (served/engine.ts STORE_RETURNING_MEMBERS).
+        const dot = member.indexOf('.');
+        if (member.startsWith('brain.')) {
+          // A store method on the transaction's own store (served/store-returning.ts SERVED_BRAIN_METHODS).
+          const name = member.slice(6);
+          if (!servedBrainMethod(name)) throw ownerIpcRefusal(member, 'it is not a store method a client may call');
+          self = (await (open.engine as unknown as { storeFor(m: string): Promise<{ brain: Record<string, unknown> }> }).storeFor(name)).brain;
+          method = (self as Record<string, unknown>)[name];
+        } else if (dot > 0 && STORE_MEMBERS_RETURNING.has(member.slice(0, dot))) {
+          self = await (open.engine as unknown as Record<string, () => Promise<Record<string, unknown>>>)[member.slice(0, dot)]!();
+          const name = member.slice(dot + 1);
+          method = Object.hasOwn(self as object, name) ? (self as Record<string, unknown>)[name] : undefined;
+        } else if (Object.hasOwn(OWNER_IPC_ROUTES, member) && (OWNER_IPC_ROUTES as Record<string, string>)[member] === 'forward') {
+          // The same per-member policy as an ordinary call frame (served/remote-member-policy.ts), on the transaction handle.
+          const raw = (open.engine as unknown as Record<string, unknown>)[member];
+          method = typeof raw === 'function' ? remoteMemberPolicy(open.engine, member, raw as (...a: unknown[]) => Promise<unknown>) : raw;
+        } else throw ownerIpcRefusal(member, 'it is not sent across the owner socket');
+      } catch (error) { replyDirect(id, member, error); return; }
+      if (typeof method !== 'function') { replyDirect(id, member, ownerIpcRefusal(member, 'it is not a member of the transaction handle')); return; }
+      const fake: ServedCall = { id, member, write: !ownerMemberOnlyReads(member), done: false, reply: f => { fake.done = true; writeFrame(f, member); } };
+      let decoded: unknown;
+      try {
+        decoded = decodeValue(args, { onFunction: wire => rebuildFunction(wire, fake), onTxRef: wire => txns.get(String(wire.id))?.engine });
+      } catch (error) { replyDirect(id, member, error); return; }
+      if (!Array.isArray(decoded)) { replyDirect(id, member, servedProtocol('frame_malformed', 'reason=args')); return; }
+      const invoke = () => runAsOwnerClientCall(() => (method as (...a: unknown[]) => Promise<unknown>).apply(self, decoded as unknown[]));
+      const call = () => withMemberClaim(frameOpts.claim ?? null, () => access ? withCallerAccess(access, invoke) : withoutCallerAccess(invoke));
+      const run = inScope ? () => inScope(call) : call;
+      // A call cancelled, closed or past its deadline while its store was resolved ends without running.
+      if (controller.signal.aborted) { replyDirect(id, member, controller.signal.reason); return; }
+      try {
+        const value = await withRequestSignal(controller.signal, () => (remote ? withRemoteCaller(true, run) : run()));
+        writeFrame({ t: 'result', id, ok: true, value: encodeValue(value) }, member);
+      } catch (error) {
+        // A call the store refused `write_conflict` makes the client run the transaction again: keep the key for that rerun.
+        if (open.rerun && noteLostConflict(open.rerun.state, error)) open.rerun.lostInCall = true;
+        writeFrame({ t: 'result', id, ok: false, error: encodeErr(error) }, member);
+      }
+    };
+    try { await runRegistered(); } finally { deadline?.clear(); txnCalls.delete(id); }
   };
 
   /** A cancel frame for a call running in a transaction the client holds: its request signal aborts. */
