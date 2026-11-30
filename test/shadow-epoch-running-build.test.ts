@@ -91,7 +91,7 @@ describe('an evidence epoch an older build opened is no evidence for this build'
     expect(shadowDays(doc).state).toBe('missing');
   });
 
-  test('a version-27 manifest gives no shadow-day count and no epoch at version 53', async () => {
+  test('a version-27 manifest gives no shadow-day count and no epoch at version 54', async () => {
     const { dir } = shadowWith({ ...RUNNING, adapter_version: V27 }, 0);
     const doc = await statusOf(dir);
     expect(doc.epoch_id ?? null).toBeNull();
