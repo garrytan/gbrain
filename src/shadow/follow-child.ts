@@ -172,6 +172,8 @@ export class FollowChild {
   private lastWrite = 0;
   private fullAt: number | null = null;
   private readonly dirty = new Map<string, number>();
+  /** Counts every relation marked dirty, ever: a read that sees it move overlapped a dirty spell, even one a pass already repaired. */
+  private dirtyMarkCount = 0;
   /** Relation-level marks not yet settled by a pass: the earliest commit time and how many. A pass that settles them adds one lag sample each, measured from that earliest commit (so a deferred write is never faster in the histogram than it was). */
   private readonly deferred = new Map<string, { first: number; n: number }>();
   /** Whether this child owned the store when it last looked: a false-to-true change is a promotion (`owner()`). */
@@ -276,7 +278,7 @@ export class FollowChild {
     this.foreignOffset = size;
     this.continuity = seal.continuity;
     this.fullAt = typeof seal.full_at === 'number' ? seal.full_at : null;
-    for (const [relation, at] of Object.entries(seal.dirty ?? {})) if (typeof at === 'number') this.dirty.set(relation, at);
+    for (const [relation, at] of Object.entries(seal.dirty ?? {})) if (typeof at === 'number') { this.dirty.set(relation, at); this.dirtyMarkCount++; }
     this.pendingSeal = { db_at: seal.db_at ?? null, watermark: { ...seal.watermark } };
     this.provisionalAt = this.now();
     this.changes++;
@@ -389,6 +391,9 @@ export class FollowChild {
 
   /** True while a relation is dirty: the store differs from the primary on it until a pass repairs it (evidence for a `stale` comparison, reason `relation_dirty`). */
   dirtyNow(): boolean { return this.dirty.size > 0; }
+
+  /** How many relation dirty marks this follower has made so far (dirtyMarkCount). */
+  dirtyMarks(): number { return this.dirtyMarkCount; }
 
   /**
    * The barrier's answer, handed out by the `barrier` call: the child has applied every apply line before it and the
@@ -504,6 +509,7 @@ export class FollowChild {
     if (!this.owner()) { this.noteForeign(reason); return; }
     if (relation) {
       this.dirty.set(relation, Math.max(this.dirty.get(relation) ?? 0, until));
+      this.dirtyMarkCount++;
       const at = Math.min(committed ?? until, until);
       const mark = this.deferred.get(relation);
       if (mark) { mark.first = Math.min(mark.first, at); mark.n++; } else this.deferred.set(relation, { first: at, n: 1 });

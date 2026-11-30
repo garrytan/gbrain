@@ -4,12 +4,14 @@
  * Protects: a shadow child that dies before it signs out (its rows in memory are lost) leaves a writer record, and status
  * then leaves reads, search and privacy out, so readiness reads criteria 2 to 6 as missing; a final flush that fails writes
  * the loss record; when the loss record cannot be written either, the child exits at once and leaves its writer record; a
- * clean end removes the record and the evidence counts as before; a write that stops short and a cut-off last line are loss
+ * clean end removes the record (after the ledger folder is synced) and the evidence counts as before, and so does a
+ * service stop; a child that can write neither record compares nothing; a writer record carries its process's start
+ * time and boot, so a process id given again reads dead; a write that stops short and a cut-off last line are loss
  * too. Fake engines and stores, no Rust addon. The killed-child tests run the child in a real subprocess.
  */
 import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync, writeSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync, writeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -17,7 +19,8 @@ import { evaluateReadiness } from '../src/core/engine-swap/readiness.ts';
 import { runShadowChild, type ShadowChildDeps } from '../src/shadow/child.ts';
 import { encodeValue } from '../src/shadow/codec.ts';
 import * as integrity from '../src/shadow/evidence-integrity.ts';
-import { appendWhole, markEvidenceMissing, openWriter, readEvidenceIntegrity } from '../src/shadow/evidence-integrity.ts';
+import { appendWhole, markEvidenceMissing, openWriter, processIdentity, readEvidenceIntegrity, writerAlive } from '../src/shadow/evidence-integrity.ts';
+import * as durable from '../src/core/fs-durable.ts';
 import { createEvidenceWriter } from '../src/shadow/evidence-writer.ts';
 import { buildEvidenceStatus, renderEvidenceStatus } from '../src/shadow/evidence.ts';
 import { readEpochRaw } from '../src/shadow/evidence-epoch.ts';
@@ -31,7 +34,7 @@ const dirs: string[] = [];
 const procs: ChildProcess[] = [];
 afterEach(() => {
   for (const p of procs.splice(0)) { try { p.kill('SIGKILL'); } catch { /* gone */ } }
-  for (const d of dirs.splice(0)) { try { chmodSync(join(d, 'evidence'), 0o700); } catch { /* absent */ } rmSync(d, { recursive: true, force: true }); }
+  for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
 });
 const tmp = (): string => { const d = mkdtempSync(join(tmpdir(), 'gbrain-shadow-missing-')); dirs.push(d); return d; };
 const SEED = { version: 1, seed_id: 'seed-1', started_at: '2026-01-01T00:00:00.000Z', finished_at: '2026-01-01T00:01:00.000Z', unseeded_gap_rows_total: 0, unseeded_gap_rows: {}, relations: {}, digests: true } as unknown as SeedRecord;
@@ -60,14 +63,27 @@ const criteria2to6 = (s: ReturnType<typeof buildEvidenceStatus>) => {
   return evaluateReadiness(doc as never, new Date('2026-12-01T00:00:00Z')).criteria.filter((c) => c.n >= 2 && c.n <= 6);
 };
 
-/** A shadow child in its own process, reading the read lines the test writes to its stdin. */
-function childProcess(dir: string): { proc: ChildProcess; exited: Promise<number | null>; send: (line: string) => void; end: () => void } {
+/**
+ * Makes nothing writable under the evidence folder, for root too (a mode bit does not stop root): the folder moves aside
+ * and a plain file takes its name. The returned function puts the folder back.
+ */
+const blockEvidence = (dir: string): (() => void) => {
+  const path = join(dir, 'evidence');
+  const aside = `${path}.aside`;
+  if (existsSync(path)) renameSync(path, aside);
+  writeFileSync(path, 'not a folder');
+  return () => { rmSync(path, { force: true }); if (existsSync(aside)) renameSync(aside, path); };
+};
+
+/** A shadow child in its own process, reading the read lines the test writes to its stdin. `signals` installs the CLI's termination handlers. */
+function childProcess(dir: string, o: { flushMs?: number; signals?: boolean } = {}): { proc: ChildProcess; exited: Promise<number | null>; send: (line: string) => void; end: () => void } {
   const file = join(tmp(), 'child.ts');
   const src = (p: string) => JSON.stringify(join(import.meta.dir, '..', 'src', 'shadow', p));
+  const cleanup = JSON.stringify(join(import.meta.dir, '..', 'src', 'core', 'process-cleanup.ts'));
   writeFileSync(file, `import { runShadowChild } from ${src('child.ts')};
-const [dir] = process.argv.slice(2);
+${o.signals ? `import { installSignalHandlers } from ${cleanup};\ninstallSignalHandlers();\n` : ''}const [dir] = process.argv.slice(2);
 const n = await runShadowChild(dir!, {
-  input: process.stdin, writeControl: () => {}, flushMs: 20, heartbeatMs: 60000, childId: 'k1',
+  input: process.stdin, writeControl: () => {}, flushMs: ${o.flushMs ?? 20}, heartbeatMs: 60000, childId: 'k1',
   loadAddon: async () => ({ ok: true, addon: { target: 'linux-x64-glibc', engineAbi: 1, engineBuild: 'b1', catalogVersion: 3 } }) as never,
   addonSha256: () => 'a'.repeat(64), capabilities: () => ['search', 'pages'], readinessPolicyHash: () => 'p1',
   openEngine: () => ({ async connect() {}, async disconnect() {}, getPage: async (slug: string) => ({ slug }) }) as never,
@@ -117,14 +133,67 @@ describe('a child that dies before it signs out', () => {
     c.send(read('a', DAY1));
     await until(() => ledgerText(dir).includes('"getPage"') && writerRecords(dir).length === 1);
     mkdirSync(join(dir, 'ledger', '2026-11-24.jsonl')); // the next day's append fails (EISDIR)
-    chmodSync(join(dir, 'evidence'), 0o500); // and so does the loss record
+    const unblock = blockEvidence(dir); // and so does the loss record
     c.send(read('b', DAY2));
     const code = await Promise.race([c.exited, new Promise<'alive'>((r) => setTimeout(() => r('alive'), 10_000))]);
     expect(code).toBe(1); // before the fix: still running, the row silently gone
-    chmodSync(join(dir, 'evidence'), 0o700);
+    unblock();
     expect(writerRecords(dir)).toHaveLength(1);
     expect(status(dir).evidence?.evidence_missing).toEqual({ reason: 'writer_interrupted', durable: true });
   }, 30_000);
+
+  test('a service stop (SIGTERM) appends the rows held in memory and removes the writer record: the rows count', async () => {
+    const dir = seeded();
+    const c = childProcess(dir, { flushMs: 600_000, signals: true }); // no timed flush: the row is only in memory when the signal comes
+    c.send(read('a', DAY1));
+    await until(() => writerRecords(dir).length === 1);
+    await new Promise((r) => setTimeout(r, 200)); // the comparison is held
+    expect(ledgerText(dir)).not.toContain('"getPage"');
+    c.proc.kill('SIGTERM');
+    expect(await c.exited).toBe(143);
+    expect(writerRecords(dir)).toEqual([]); // before the fix: the record stayed, and every routine restart forced a reseed
+    const s = status(dir);
+    expect(s.evidence?.evidence_missing).toBeUndefined();
+    expect(s.reads?.ops).toEqual([{ op: 'getPage', successful: 1, minimum: expect.any(Number) }]);
+  }, 30_000);
+
+  test('when neither the writer record nor the loss record can be written, the child exits before it compares anything', async () => {
+    const dir = seeded();
+    const fail = () => { throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' }); }; // a full disk: the epoch was written, nothing after it can be
+    const spies = [spyOn(integrity, 'openWriter').mockImplementation(fail), spyOn(integrity, 'markEvidenceMissing').mockImplementation(fail)];
+    const codes: number[] = []; const rows: ShadowLedgerRow[] = [];
+    try {
+      const input = new PassThrough();
+      const done = runShadowChild(dir, { input, writeControl: () => {}, ...BASE, flushMs: 600_000, openEngine: engine, exit: (code) => { codes.push(code); }, onRow: (row) => { rows.push(row); } });
+      input.write(read('a', DAY1));
+      input.end();
+      await done;
+    } finally { for (const spy of spies) spy.mockRestore(); }
+    expect(codes[0]).toBe(1);
+    expect(rows).toEqual([]); // before the fix: the comparison ran and its row was held, then lost with no record on disk
+  });
+});
+
+describe('the writer record identifies its process', () => {
+  test('a writer record whose process start time or boot is another process\'s reads as an interrupted writer', () => {
+    const dir = tmp();
+    openWriter(dir, 'e1'); // this process
+    expect(readEvidenceIntegrity(dir, 'e1')).toEqual({ intact: true });
+    const mine = processIdentity(process.pid);
+    if (mine.start === undefined) return; // no /proc here: the process id alone decides
+    const other = (start: string | undefined, boot: string | undefined) => (pid: number, rec: Record<string, unknown>) => writerAlive(pid, rec, () => ({ start, boot_id: boot }));
+    expect(readEvidenceIntegrity(dir, 'e1', other(`${mine.start}1`, mine.boot_id))).toEqual({ intact: false, reason: 'writer_interrupted' }); // the id was given again: before the fix, a live writer
+    expect(readEvidenceIntegrity(dir, 'e1', other(mine.start, 'another-boot'))).toEqual({ intact: false, reason: 'writer_interrupted' });
+    expect(readEvidenceIntegrity(dir, 'e1', other(undefined, undefined))).toEqual({ intact: true }); // the system shows neither now: the process id decides
+  });
+
+  test('processIdentity reads the start time after a command name that holds spaces and brackets', () => {
+    const fields = ['S', ...Array.from({ length: 18 }, (_, i) => String(i)), '987654', '0'];
+    const stat = `4242 (a (b) c) ${fields.join(' ')}`;
+    const read = (path: string) => (path.endsWith('boot_id') ? 'f00dfeed-0000-4000-8000-000000000001\n' : path === '/proc/4242/stat' ? stat : null);
+    expect(processIdentity(4242, read)).toEqual({ boot_id: 'f00dfeed-0000-4000-8000-000000000001', start: '987654' });
+    expect(processIdentity(4242, () => null)).toEqual({});
+  });
 });
 
 describe('a failed append', () => {
@@ -214,6 +283,20 @@ describe('the integrity records', () => {
     markEvidenceMissing(dir, 'e1', 'append_failed:enospc');
     markEvidenceMissing(dir, 'e1', 'writer_open_failed'); // the first reason is kept
     expect(readEvidenceIntegrity(dir, 'e1')).toEqual({ intact: false, reason: 'append_failed:enospc' });
+  });
+
+  test('a clean end syncs the ledger folder before it removes the writer record', () => {
+    const dir = seeded();
+    const order: string[] = [];
+    const spy = spyOn(durable, 'flushDirectory').mockImplementation((path: string) => { order.push(`${path === join(dir, 'ledger') ? 'ledger' : path === dir ? 'shadow' : 'other'}:${writerRecords(dir).length}`); });
+    try {
+      const w = createEvidenceWriter({ dir, now: () => DAY1 });
+      w.push(row('e1'));
+      w.finish();
+    } finally { spy.mockRestore(); }
+    expect(writerRecords(dir)).toEqual([]);
+    expect(order).toContain('ledger:1'); // before the fix: the new day file's folder entry was never synced while the record stood
+    expect(order).toContain('shadow:1');
   });
 
   test('the records are never written into a shadow directory that is gone, and a late append there writes nothing', () => {

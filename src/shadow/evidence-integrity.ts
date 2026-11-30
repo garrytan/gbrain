@@ -11,8 +11,10 @@
  * writer record. Status then leaves every read, search and privacy count of the epoch out (evidence.ts), so criteria 2
  * to 6 read missing until a reseed opens a new epoch. Neither record is ever removed by a reader.
  *
- * Known limit: a process id the system gives again to an unrelated process makes a dead writer look alive, the same
- * limit the write comparisons' liveness check has (write-compare.ts `running`).
+ * A writer record also carries the boot id and the process start time where the system shows them (Linux /proc). A
+ * process id the system gives again to an unrelated process, after a restart or a reboot, then reads as a dead writer.
+ * Known limit: where the system shows neither, the process id alone decides, the same limit the write comparisons'
+ * liveness check has (write-compare.ts `running`).
  */
 import { randomBytes } from 'node:crypto';
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync, writeSync } from 'node:fs';
@@ -35,7 +37,35 @@ const evidenceDir = (dir: string): string => join(dir, 'evidence');
 export const lossRecordPath = (dir: string, epoch: string): string => join(evidenceDir(dir), `evidence-missing.${epoch}.json`);
 
 /** Process liveness, as the write comparisons read it: EPERM is a live process of another user. */
-export const writerAlive = (pid: number): boolean => { try { process.kill(pid, 0); return true; } catch (e) { return (e as NodeJS.ErrnoException).code === 'EPERM'; } };
+const pidAlive = (pid: number): boolean => { try { process.kill(pid, 0); return true; } catch (e) { return (e as NodeJS.ErrnoException).code === 'EPERM'; } };
+
+/** The identity of a process beyond its id: this boot, and the process's start time in clock ticks since boot. Fields the system does not show are absent. */
+export interface ProcessIdentity { boot_id?: string; start?: string }
+
+const readProc = (path: string): string | null => { try { return readFileSync(path, 'utf8'); } catch { return null; } }; // silent-read-ok: no /proc (macOS, Windows) leaves the field absent; the process id alone then decides
+
+/** Reads `pid`'s identity (Linux /proc). Field 22 of /proc/<pid>/stat is the start time; the command name before it can hold spaces and brackets. */
+export function processIdentity(pid: number, read: (path: string) => string | null = readProc): ProcessIdentity {
+  const out: ProcessIdentity = {};
+  const boot = read('/proc/sys/kernel/random/boot_id')?.trim();
+  if (boot && /^[0-9a-f-]{8,64}$/i.test(boot)) out.boot_id = boot;
+  const stat = read(`/proc/${pid}/stat`);
+  const fields = stat ? stat.slice(stat.lastIndexOf(')') + 2).split(' ') : [];
+  if (fields.length > 19 && /^\d+$/.test(fields[19]!)) out.start = fields[19];
+  return out;
+}
+
+/**
+ * Whether the writer of a record is alive: its process id is in use, and the record's boot id and start time, where it
+ * has them and the system shows them now, are the running process's. Another boot, or another start time, is another process.
+ */
+export const writerAlive = (pid: number, rec: Record<string, unknown> = {}, identity: (pid: number) => ProcessIdentity = processIdentity): boolean => {
+  if (!pidAlive(pid)) return false;
+  const now = identity(pid);
+  if (typeof rec.boot_id === 'string' && now.boot_id !== undefined && rec.boot_id !== now.boot_id) return false;
+  if (typeof rec.start === 'string' && now.start !== undefined && rec.start !== now.start) return false;
+  return true;
+};
 
 type WriteSome = (fd: number, buf: Buffer, offset: number, length: number) => number;
 const writeSome: WriteSome = (fd, buf, offset, length) => writeSync(fd, buf, offset, length);
@@ -72,7 +102,7 @@ function publish(dir: string, path: string, body: Record<string, unknown>): void
 export function openWriter(dir: string, epoch: string, pid: number = process.pid, now: number = Date.now()): string {
   if (!SAFE.test(epoch)) throw coded('epoch_id_invalid');
   const path = join(evidenceDir(dir), `writer.${epoch}.${pid}.${randomBytes(4).toString('hex')}.json`);
-  publish(dir, path, { version: 1, epoch_id: epoch, pid, opened_at: new Date(now).toISOString() });
+  publish(dir, path, { version: 1, epoch_id: epoch, pid, opened_at: new Date(now).toISOString(), ...processIdentity(pid) });
   return path;
 }
 
@@ -101,7 +131,7 @@ function readRecord(path: string): Record<string, unknown> | null {
  * Whether the epoch's ledger is whole: no loss record, no record that cannot be read, and no writer record whose
  * process is gone. A live writer is normal (its rows in memory are in flight). No evidence folder is whole.
  */
-export function readEvidenceIntegrity(dir: string, epoch: string, alive: (pid: number) => boolean = writerAlive): EvidenceIntegrity {
+export function readEvidenceIntegrity(dir: string, epoch: string, alive: (pid: number, rec: Record<string, unknown>) => boolean = writerAlive): EvidenceIntegrity {
   const root = evidenceDir(dir);
   if (!existsSync(root)) return { intact: true };
   let names: string[];
@@ -116,7 +146,7 @@ export function readEvidenceIntegrity(dir: string, epoch: string, alive: (pid: n
     const m = /^(\d+)\.[0-9a-f]+\.json$/.exec(name.slice(prefix.length));
     const rec = m ? readRecord(join(root, name)) : null;
     if (!m || !rec || rec.epoch_id !== epoch || rec.pid !== Number(m[1])) return { intact: false, reason: 'integrity_record_unreadable' };
-    if (!alive(Number(m[1]))) return { intact: false, reason: 'writer_interrupted' };
+    if (!alive(Number(m[1]), rec)) return { intact: false, reason: 'writer_interrupted' };
   }
   return { intact: true };
 }

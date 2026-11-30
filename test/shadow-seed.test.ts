@@ -13,7 +13,7 @@
  * (GBRAIN_TEST_RUST_ADDON_REQUIRED=1 makes a missing addon an error). Postgres: test/e2e/shadow-seed.test.ts.
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
@@ -346,6 +346,26 @@ describe('gbrain engine shadow seed', () => {
       expect(existsSync(join(dir, 'retired', retired[0]!, 'seed.json'))).toBe(true);
       expect(readSeedRecord(dir)?.seed_id).not.toBe(rec.seed_id);
       await expectSeedReadParity(primary, addon!, join(dir, 'store'));
+    });
+  });
+
+  withAddon('--reseed --yes moves a ledger day file that cannot be read whole aside, so the new epoch\'s evidence can count; whole files stay', async () => {
+    await fill();
+    await inHome(async (dir, deps) => {
+      expect(await runEngineShadow(['seed'], { ...deps, ...capture().deps })).toBe(0);
+      const ledger = join(dir, 'ledger');
+      mkdirSync(ledger, { recursive: true });
+      const row = (epoch: string) => JSON.stringify({ ts: '2026-11-28T00:00:00.000Z', op: 'getPage', outcome: 'match', epoch_id: epoch, primary_ms: 1, rust_ms: 1, primary_rows: 1, rust_rows: 1 });
+      writeFileSync(join(ledger, '2026-11-28.jsonl'), `${row('old')}\n`);
+      writeFileSync(join(ledger, '2026-11-29.jsonl'), `${row('old')}\n${row('old').slice(0, 20)}`); // the retired generation's child died mid-write
+      writeFileSync(join(ledger, '2026-11-30.jsonl'), `${row('old')}\n{not json\n`);
+      const reseed = capture();
+      expect(await runEngineShadow(['seed', '--reseed', '--yes'], { ...deps, ...reseed.deps })).toBe(0);
+      const retired = readdirSync(join(dir, 'retired'));
+      expect(readdirSync(ledger)).toEqual(['2026-11-28.jsonl']); // before the fix: the torn file stayed, and the new epoch read it (from the day before it started) as ledger_tail_cut
+      expect(readdirSync(join(dir, 'retired', retired[0]!, 'ledger')).sort()).toEqual(['2026-11-29.jsonl', '2026-11-30.jsonl']);
+      expect(readFileSync(join(dir, 'retired', retired[0]!, 'ledger', '2026-11-29.jsonl'), 'utf8')).toBe(`${row('old')}\n${row('old').slice(0, 20)}`); // moved, never changed
+      expect(reseed.err.join('\n')).toContain('any ledger day file that could not be read whole');
     });
   });
 

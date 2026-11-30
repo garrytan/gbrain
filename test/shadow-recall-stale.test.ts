@@ -34,8 +34,11 @@ const ledger = (dir: string): Array<Record<string, unknown>> => {
   try { return readdirSync(join(dir, 'ledger')).flatMap((n) => readFileSync(join(dir, 'ledger', n), 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l))); } catch { return []; }
 };
 
-/** Runs one child over `lines`; Rust answers `rust`. Returns the recall references the child asked for and its ledger rows. */
-async function run(lines: string[], rust: unknown[]): Promise<{ recallAsks: number; rows: Array<Record<string, unknown>> }> {
+/**
+ * Runs one child over `lines`; Rust answers `rust`. Returns the recall references the child asked for and its ledger rows.
+ * `during` runs while the Rust call is in flight, with a way to write lines to the child.
+ */
+async function run(lines: string[], rust: unknown[], during?: (send: (line: string) => void) => Promise<void>): Promise<{ recallAsks: number; rows: Array<Record<string, unknown>> }> {
   const dir = mkdtempSync(join(tmpdir(), 'gbrain-shadow-recall-stale-'));
   dirs.push(dir);
   writeSeedRecord(dir, SEED);
@@ -47,7 +50,7 @@ async function run(lines: string[], rust: unknown[]): Promise<{ recallAsks: numb
     if (msg.kind === 'vector') recallAsks++;
     if (!input.writableEnded) input.write(JSON.stringify({ t: 'answer', id: msg.id, session: msg.session, ok: false, error: { code: 'busy' } }) + '\n');
   };
-  const done = runShadowChild(dir, { input, writeControl, ...BASE, openEngine: () => ({ async connect() {}, async disconnect() {}, searchVector: async () => rust }) as never });
+  const done = runShadowChild(dir, { input, writeControl, ...BASE, openEngine: () => ({ async connect() {}, async disconnect() {}, storeFor: async () => ({}), searchVector: async () => { await during?.((l) => input.write(l)); return rust; } }) as never }); // the follow store answers the reconcile pass's watermark call, which needs no store method
   for (const l of lines) input.write(l);
   for (let i = 0; i < 500 && ledger(dir).filter((r) => r.op === 'searchVector').length === 0; i++) await tick();
   for (let i = 0; i < 50; i++) await tick(); // the recall ask, when there is one, is sent right after the comparison
@@ -77,5 +80,16 @@ describe('recall scoring of stale vector reads', () => {
       expect(r.rows).toHaveLength(1);
       expect(r.recallAsks).toBe(0); // before the fix: 1
     }
+  });
+
+  test('a read during which a relation was marked dirty and then repaired is no recall sample', async () => {
+    const r = await run([vectorRead()], hits(['a', 'b', 'c']), async (send) => {
+      send(DIRTY); // a write the follower had not applied lands while the Rust search runs
+      for (let i = 0; i < 20; i++) await tick();
+      send(JSON.stringify({ t: 'rpc', id: 7, method: 'watermark', args: { valid: true, since: Date.now() + 1_000 } }) + '\n'); // and a pass settles it before the answer returns
+      for (let i = 0; i < 20; i++) await tick();
+    });
+    expect(r.rows).toHaveLength(1);
+    expect(r.recallAsks).toBe(0); // before the fix: 1, the relation read clean again by the time the answers were compared
   });
 });

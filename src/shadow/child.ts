@@ -29,6 +29,7 @@ import { buildEpochInputs } from './epoch-inputs.ts';
 import { exactnessArm, qualifyMismatch } from './exactness.ts';
 import { FollowChild, type FollowEvent, type FollowStore } from './follow-child.ts';
 import { createEvidenceWriter } from './evidence-writer.ts';
+import { registerCleanup } from '../core/process-cleanup.ts';
 import { appendFault, writeSummaryFile, type ShadowLedgerRow, type ShadowSummaryFile } from './ledger.ts';
 import { newMirrorCounters, type MirrorCounters } from './mirror.ts';
 import { createWriteComparer } from './write-compare-child.ts';
@@ -383,6 +384,8 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
   // Finished comparisons reach disk within a couple of seconds even when no more reads arrive; a kill loses at most that window, and the writer record it leaves makes the epoch read missing (evidence-writer.ts).
   const ledger = createEvidenceWriter({ dir: shadowDir, now, flushMs: deps.flushMs, exit: deps.exit, afterFlush: () => { summary.updated_at = new Date(now()).toISOString(); writeSummaryFile(shadowDir, summary); } });
   const flush = ledger.flush;
+  // A termination signal (a service stop signals the whole process group) runs the cleanup pass, then exits: the rows held so far are appended and the writer records go, as at the exit deadline below. A read still in flight is not compared.
+  const releaseSignalEnd = registerCleanup('shadow-evidence', async () => { ledger.finish(); });
 
   const record = (event: ReadEvent, c: Classification, rustMs: number | null, rustRows: number | null, rerun?: string, privacyOpen = false): void => {
     const ts = new Date(event.at || now()).toISOString();
@@ -399,15 +402,16 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
       rust_ms: rustMs === null ? null : Math.round(rustMs * 1000) / 1000,
       primary_rows: rowCount(event.result), rust_rows: rustRows,
     };
-    ledger.push(row);
-    try { deps.onRow?.(row); } catch { /* a test seam */ }
-    if (rerun !== 'pending') handled++;
-    if (rerun === 'pending' || (row.private_read === true && c.reason === 'relation_dirty')) flush(true); // the unresolved row is on disk before anything else can happen to this child, and so is a private read set aside while a relation is dirty: its privacy question stays open, and a crash must not lose the only row that says so
+    // A privacy divergence is written down (the fault line, another file) and the parent told before the row is held: a ledger write that ends this child cannot take the pause with it.
     if (c.outcome === 'privacy_diverged' && !paused) {
       paused = true;
       try { appendFault(shadowDir, { ts, kind: 'privacy_pause', detail: `op=${event.op} reason=${c.reason ?? 'unknown'}`, ...(curEpoch() ? { epoch_id: curEpoch()! } : {}) }); } catch { /* disk */ }
       try { deps.writeControl('{"t":"pause","reason":"privacy_diverged"}\n'); } catch { /* parent gone */ }
     }
+    ledger.push(row);
+    try { deps.onRow?.(row); } catch { /* a test seam */ }
+    if (rerun !== 'pending') handled++;
+    if (rerun === 'pending' || (row.private_read === true && c.reason === 'relation_dirty')) flush(true); // the unresolved row is on disk before anything else can happen to this child, and so is a private read set aside while a relation is dirty: its privacy question stays open, and a crash must not lose the only row that says so
     flush(false);
   };
 
@@ -533,11 +537,15 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
     const fn = engine[event.op];
     if (typeof fn !== 'function') { record(event, { outcome: 'capability_missing', reason: 'not_a_member' }, null, null); return; }
     if (stalled.size >= SHADOW_CHILD_STALL_LIMIT) { record(event, { outcome: 'timeout', reason: 'stalled' }, null, null); return; }
+    // The epoch's writer record (or its loss record) is durable before anything is compared: a comparison whose row could be lost with neither record on disk is never made.
+    if (!ledger.open(curEpoch())) return;
     const started = performance.now();
     // Stale needs evidence: committed work older than this read that the follower had not applied, when the read
     // started or when it was compared, or that the serving process had not yet sent (`behind`).
     const capturedAt = event.at || now();
     let lagged = event.behind === true || follow.pendingBefore(capturedAt);
+    // A relation dirty when the read starts, or marked dirty while it runs (even when a pass repairs it before the answer returns), makes the read no recall sample.
+    const dirtyAtStart = follow.dirtyNow(); const marksAtStart = follow.dirtyMarks();
     try {
       const args = decodeValue(event.args) as unknown[]; // inside the try: one malformed event is recorded, never a wedged loop
       let call!: Promise<unknown>;
@@ -553,7 +561,7 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
       // A relation dirty when the answers are compared: the store differs on it until a pass repairs it, so a mismatch is stale and never compared (a rerun could not settle it: its barrier refuses while the watermark is invalid). It wins over lag: a lagged stale row counts as compared.
       const first = { open: false }; const dirty = follow.dirtyNow();
       const c = await judge(event.op, event.args, event.result, encoded, event.sid, 'sample', capturedAt, dirty ? 'relation_dirty' : lagged, first);
-      if (!lagged && !dirty && !follow.dirtyNow()) scoreRecallLater(event, args, encoded); // a lagged or dirty read is no recall sample: the stores differed
+      if (!lagged && !dirty && !dirtyAtStart && !follow.dirtyNow() && follow.dirtyMarks() === marksAtStart) scoreRecallLater(event, args, encoded); // a lagged or dirty read is no recall sample: the stores differed
       const task: RerunTask = { event, args, c, rustMs, rows: rowCount(encoded), first: { open: first.open, rust: encoded, at: capturedAt } };
       if (c.outcome !== 'inconclusive') record(event, c, rustMs, task.rows);
       else if (!curEpoch()) record(event, c, rustMs, task.rows, 'skipped:no_epoch');
@@ -616,6 +624,7 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
   clearInterval(lineFlusher);
   clearInterval(obligationPass);
   ledger.finish(); // a clean end: the final append, then the writer records go (evidence-writer.ts); runShadowChild throwing leaves them, and the epoch reads missing
+  releaseSignalEnd();
   if (engine) { try { await engine.disconnect(); } catch { /* exiting anyway */ } }
   return handled;
 }

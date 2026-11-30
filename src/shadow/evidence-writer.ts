@@ -13,9 +13,9 @@
  * adds one more open check (fail closed); a compared row written twice would count twice, so it is never kept.
  */
 import { existsSync } from 'node:fs';
-import { flushFile } from '../core/fs-durable.ts';
+import { flushDirectory, flushFile } from '../core/fs-durable.ts';
 import { appendFailure, closeWriter, markEvidenceMissing, openWriter } from './evidence-integrity.ts';
-import { appendLedgerRows, type ShadowLedgerRow } from './ledger.ts';
+import { appendLedgerRows, ledgerDir, type ShadowLedgerRow } from './ledger.ts';
 
 /** Private relation_dirty rows kept across failed appends, at most. */
 export const SHADOW_PRIVATE_DIRTY_HOLD_ROWS = 1_000;
@@ -32,6 +32,12 @@ export interface EvidenceWriterOptions {
 }
 
 export interface EvidenceWriter {
+  /**
+   * Makes `epoch`'s writer record durable, or its loss record when the writer record cannot be written. Called before a
+   * comparison starts: false when neither could be written (the process is then ended through `exit`), so nothing is compared
+   * that could be lost unrecorded. True for no epoch (its rows count nowhere) and for a shadow directory that is gone.
+   */
+  open(epoch: string | null): boolean;
   /** Holds a row for the next flush. Its epoch's writer record is made durable first. */
   push(row: ShadowLedgerRow): void;
   /** Appends the held rows: always when `force`, else once 50 are held or 2 s passed since the last flush. */
@@ -82,15 +88,19 @@ export function createEvidenceWriter(o: EvidenceWriterOptions): EvidenceWriter {
   const timer = setInterval(() => { if (rows.length || held.length) flush(true); }, o.flushMs ?? 2_000);
   (timer as { unref?: () => void }).unref?.();
 
+  const open = (epoch: string | null | undefined): boolean => {
+    if (!epoch || writers.has(epoch) || !existsSync(o.dir)) return !lost;
+    try { writers.set(epoch, openWriter(o.dir, epoch)); } catch {
+      writers.set(epoch, ''); // tried once: the loss record below stands for the epoch
+      lose([epoch], 'writer_open_failed');
+    }
+    return !lost;
+  };
+
   return {
+    open,
     push(row) {
-      const epoch = row.epoch_id;
-      if (epoch && !writers.has(epoch) && existsSync(o.dir)) {
-        try { writers.set(epoch, openWriter(o.dir, epoch)); } catch {
-          writers.set(epoch, ''); // tried once: the loss record below stands for the epoch
-          lose([epoch], 'writer_open_failed');
-        }
-      }
+      open(row.epoch_id);
       rows.push(row);
     },
     flush,
@@ -100,9 +110,11 @@ export function createEvidenceWriter(o: EvidenceWriterOptions): EvidenceWriter {
       if (lost || rows.length > 0 || held.length > 0 || !existsSync(o.dir)) return; // an unclean end: the records stay and the epoch reads missing
       try {
         for (const p of written) if (existsSync(p)) flushFile(p);
+        // A day file this child created is durable only once its folder is: the folder entries (and the ledger folder's own entry, when this child made it) are synced before any writer record goes.
+        if (written.size > 0) { flushDirectory(ledgerDir(o.dir)); flushDirectory(o.dir); }
         for (const p of writers.values()) if (p) closeWriter(o.dir, p);
         writers.clear(); // a row pushed after this end (an in-process caller) opens a new record
-      } catch { /* a record that stays reads as an interrupted writer: missing, never whole */ }
+      } catch { /* a record that stays reads as an interrupted writer: missing, never whole */ } // silent-read-ok: a failed sync leaves the writer record, which reads as missing evidence, never as whole
     },
   };
 }

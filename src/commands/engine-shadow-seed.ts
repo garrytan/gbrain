@@ -5,7 +5,7 @@
  * deleted), Ctrl-C, and the rendering of a finished seed or a typed stop (stderr ends with the fix; `--json` prints one
  * value). Nothing here writes to the brain database.
  */
-import { appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, renameSync, rmSync } from 'node:fs';
+import { appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { shellQuote } from '../core/agent-output.ts';
@@ -31,6 +31,7 @@ import { readSeedIncomplete, readSeedProgress, removeSeedIncomplete, removeSeedP
 import { DEFAULT_SEED_BUDGET_MS, MAX_SEED_BATCH_ROWS, parseSeedBudgetMs, readSeedRecord, SEED_BUDGET_ENV, seedRecordPath } from '../shadow/seed.ts';
 import { finishedSeedState } from '../shadow/status-document.ts';
 import { readShadowState } from '../shadow/state.ts';
+import { ledgerDir, readLedgerDay } from '../shadow/ledger.ts';
 
 export type SeedStore = PieceTarget & { close(): Promise<void> };
 
@@ -507,7 +508,7 @@ class SeedRun {
   }
 
   /**
-   * `--reseed --yes`: seed.json, the finished store and any progress file or marker move to `retired/<timestamp>/`, holding
+   * `--reseed --yes`: seed.json, the finished store, any progress file or marker and any damaged ledger day file move to `retired/<timestamp>/`, holding
    * the store's lock; nothing is deleted. A generation marker naming that directory is written before seed.json moves, so
    * a stop between the moves reads as a partial seed (`start` refuses it, a rerun of `--reseed --yes` finishes the move
    * into the same directory) instead of a store with no completion record.
@@ -544,6 +545,7 @@ class SeedRun {
           return false;
         }
         begin();
+        retireDamagedLedger(dir, to);
         // seed.json first: a stop between the two moves leaves a store with no completion record, and the marker above says so.
         if (existsSync(seedRecordPath(dir))) renameSync(seedRecordPath(dir), join(to, 'seed.json'));
         renameSync(this.storePath, join(to, 'store'));
@@ -552,6 +554,7 @@ class SeedRun {
       }
     } else if (existsSync(seedRecordPath(dir))) {
       begin();
+      retireDamagedLedger(dir, to);
       renameSync(seedRecordPath(dir), join(to, 'seed.json'));
     }
     // A crash after seed.json became durable can leave the generation's progress file beside it; it belongs to the
@@ -559,8 +562,29 @@ class SeedRun {
     for (const leftover of [seedProgressPath(dir), seedIncompletePath(dir)]) {
       if (existsSync(leftover)) renameSync(leftover, join(to, basename(leftover)));
     }
-    this.err(`engine shadow: --reseed moved the finished store, seed.json and any progress file or marker left beside them to ${to}/ and deleted nothing. To free that space later: ${shellQuote(['rm', '-r', to])}`);
+    this.err(`engine shadow: --reseed moved the finished store, seed.json, any progress file or marker left beside them and any ledger day file that could not be read whole to ${to}/ and deleted nothing. To free that space later: ${shellQuote(['rm', '-r', to])}`);
     return true;
+  }
+}
+
+/**
+ * Moves every ledger day file that cannot be read whole (a cut-off last line, or a line that is not JSON) into
+ * `<to>/ledger/`. The new epoch reads the day files from the day before it starts, and one damaged line in a file it
+ * shares with the retired generation would keep its reads, search and privacy evidence missing: a reseed must recover.
+ * Whole files stay (their rows name the epoch they belong to). Called with no shadow child running (shadow mode off, the
+ * store's lock held, or no store at all); a rerun after a stop moves what is still there.
+ */
+function retireDamagedLedger(dir: string, to: string): void {
+  const from = ledgerDir(dir);
+  let names: string[];
+  try { names = readdirSync(from).filter((n) => /^\d{4}-\d{2}-\d{2}\.jsonl$/.test(n)); } catch { return; } // silent-read-ok: no ledger folder, nothing to move
+  for (const name of names) {
+    const rows = readLedgerDay(join(from, name));
+    if (Array.isArray(rows)) continue;
+    mkdirSync(join(to, 'ledger'), { recursive: true, mode: 0o700 });
+    let target = join(to, 'ledger', name);
+    for (let n = 1; existsSync(target); n++) target = join(to, 'ledger', `${name}.${n}`); // never over an earlier copy
+    renameSync(join(from, name), target);
   }
 }
 
