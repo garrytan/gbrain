@@ -3551,6 +3551,18 @@
           },
           {
             "category": "brain",
+            "details": {
+              "enforcement": "advisory",
+              "path": "<home>/.gbrain/policy/served.json",
+              "state": "missing"
+            },
+            "elapsed_ms": "<volatile>",
+            "message": "No served.json yet; nothing is enforced, so the policy hooks stay silent.",
+            "name": "policy_served_mismatch",
+            "status": "ok"
+          },
+          {
+            "category": "brain",
             "elapsed_ms": "<volatile>",
             "message": "No confirmed standing rules to check (gbrain correct saves one).",
             "name": "rules_regression",
@@ -9294,6 +9306,18 @@
             "elapsed_ms": "<volatile>",
             "message": "No agent policy is set; policy_check answers none (gbrain policy init sets one).",
             "name": "policy_valid",
+            "status": "ok"
+          },
+          {
+            "category": "brain",
+            "details": {
+              "enforcement": "advisory",
+              "path": "<home>/.gbrain/policy/served.json",
+              "state": "missing"
+            },
+            "elapsed_ms": "<volatile>",
+            "message": "No served.json yet; nothing is enforced, so the policy hooks stay silent.",
+            "name": "policy_served_mismatch",
             "status": "ok"
           },
           {

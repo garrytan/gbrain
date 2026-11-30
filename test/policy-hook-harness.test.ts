@@ -1,0 +1,226 @@
+/**
+ * The enforcing pre/post tool hooks on each harness (GST-4183 PR 3c-B, plan R2-I): the shell prefilter that keeps an
+ * ordinary tool call from starting gbrain, the Claude Code and Codex writers (one PreToolUse and one PostToolUse group,
+ * Codex trust that survives a tool-map change), the output each harness reads, and OpenClaw's before_tool_call gate in
+ * the generated plugin.
+ */
+import { afterAll, describe, expect, test } from 'bun:test';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync, chmodSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { inspectPolicyHook, POLICY_HOOK_MARKER, prefilterScript, removePolicyHook, syncPolicyHook, type PolicyHookPaths } from '../src/core/setup/policy-hook.ts';
+import { readCodexTomlTable, removeCodexTomlTable } from '../src/core/bootstrap/codex-toml.ts';
+import { codexHookTrustHash } from '../src/core/bootstrap/codex-hooks.ts';
+import { renderHookOutput, timeoutAnswer } from '../src/core/policy/hook.ts';
+import { openclawSkillLoaderJs } from '../src/core/setup/openclaw-skill-plugin-code.ts';
+
+const roots: string[] = [];
+afterAll(() => { for (const r of roots) rmSync(r, { recursive: true, force: true }); });
+function root(): string { const r = mkdtempSync(join(tmpdir(), 'gbrain-policy-hook-')); roots.push(r); return r; }
+
+const BIN = '/usr/local/bin/gbrain';
+const bash = (command: string) => ({ session_id: 's1', hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, tool_use_id: 'tu-1' });
+
+/** Run the prefilter with a stand-in for gbrain that prints RAN and the input it got. map: text, null (no file) or undefined (leave). */
+function prefilter(dir: string, input: unknown, map?: string | null): string {
+  const script = join(dir, 'prefilter.sh');
+  writeFileSync(script, prefilterScript());
+  const mapFile = join(dir, 'prefilter.tsv');
+  if (map === null) rmSync(mapFile, { force: true });
+  else if (map !== undefined) writeFileSync(mapFile, map);
+  const r = Bun.spawnSync(['/bin/sh', script, mapFile, '/bin/sh', '-c', 'printf RAN:; cat'], { stdin: Buffer.from(JSON.stringify(input)) });
+  expect(r.exitCode).toBe(0);
+  return r.stdout.toString();
+}
+
+describe('the shell prefilter', () => {
+  test('an ordinary Bash call stays silent while gbrain delete --purge reaches gbrain', () => {
+    const d = root();
+    expect(prefilter(d, bash('ls -la'), null)).toBe('');
+    expect(prefilter(d, bash('git status'), null)).toBe('');
+    const purge = bash('gbrain delete people/alice-example --purge');
+    expect(prefilter(d, purge, null)).toBe('RAN:' + JSON.stringify(purge));
+  });
+
+  test('matches mapped MCP globs, ignores a tool_name inside the tool input, and an empty map runs nothing', () => {
+    const d = root();
+    const send = { tool_name: 'mcp__mail__send_email', tool_input: { to: 'alice@example.com' } };
+    expect(prefilter(d, send, null)).toStartWith('RAN:');
+    expect(prefilter(d, { tool_name: 'mcp__mail__list_drafts', tool_input: {} }, null)).toBe('');
+    expect(prefilter(d, { tool_name: 'Read', tool_input: { note: '"tool_name":"Bash" gbrain delete x --purge' } }, null)).toBe('');
+    expect(prefilter(d, send, '')).toBe('');
+  });
+
+  test('the published map replaces the shipped default', () => {
+    const d = root();
+    expect(prefilter(d, { tool_name: 'mcp__shop__buy_now', tool_input: {} }, 'mcp__*__buy_*\t\n')).toStartWith('RAN:');
+    expect(prefilter(d, bash('gbrain delete x --purge'), 'mcp__*__buy_*\t\n')).toBe('');
+    expect(prefilter(d, { tool_name: 'exec', tool_input: { command: 'gbrain purge-deleted' } }, 'exec\tgbrain\n')).toStartWith('RAN:');
+    expect(prefilter(d, { tool_name: 'exec', tool_input: { command: 'make test' } }, 'exec\tgbrain\n')).toBe('');
+  });
+});
+
+function paths(r: string): Required<PolicyHookPaths> {
+  return { claudeSettings: join(r, 'claude', 'settings.json'), codexHooks: join(r, 'codex', 'hooks.json'), codexConfig: join(r, 'codex', 'config.toml'), hookLauncher: join(r, 'launcher', 'gbrain-hook'), policyDir: join(r, 'gbrain', 'policy') };
+}
+
+describe('Claude Code writer', () => {
+  test('adds one marked PreToolUse and PostToolUse group beside foreign hooks, keeps on a re-run, removes only its own', () => {
+    const r = root();
+    const p = paths(r);
+    mkdirSync(join(r, 'claude'), { recursive: true });
+    const foreign = { matcher: 'Bash', hooks: [{ type: 'command', command: '/usr/bin/true' }] };
+    writeFileSync(p.claudeSettings, JSON.stringify({ model: 'opus', hooks: { PreToolUse: [foreign] } }));
+    const first = syncPolicyHook({ harness: 'claude-code', gbrainBin: BIN, paths: p, rerun: 'gbrain policy setup --harness claude-code' });
+    expect(first).toMatchObject({ action: 'write', restart: true });
+    const doc = JSON.parse(readFileSync(p.claudeSettings, 'utf8'));
+    expect(doc.model).toBe('opus');
+    expect(doc.hooks.PreToolUse).toHaveLength(2);
+    expect(doc.hooks.PreToolUse[0]).toEqual(foreign);
+    for (const [event, sub] of [['PreToolUse', 'pre-tool'], ['PostToolUse', 'post-tool']] as const) {
+      const g = doc.hooks[event].at(-1);
+      expect(g.matcher).toBeUndefined();
+      expect(g.hooks[0]._gbrain).toBe(POLICY_HOOK_MARKER);
+      expect(g.hooks[0].command).toContain('GBRAIN_HOOK_LANE=policy /bin/sh ' + join(p.policyDir, 'prefilter.sh') + ' ' + join(p.policyDir, 'prefilter.tsv'));
+      expect(g.hooks[0].command).toEndWith(BIN + ' hook ' + sub + ' --harness claude-code');
+    }
+    expect((statSync(join(p.policyDir, 'prefilter.sh')).mode & 0o777).toString(8)).toBe('700');
+    expect(inspectPolicyHook('claude-code', p).state).toBe('active');
+    expect(syncPolicyHook({ harness: 'claude-code', gbrainBin: BIN, paths: p, rerun: 'x' })).toMatchObject({ action: 'keep', restart: false });
+    expect(removePolicyHook({ harness: 'claude-code', paths: p })).toMatchObject({ action: 'remove', restart: true });
+    expect(JSON.parse(readFileSync(p.claudeSettings, 'utf8')).hooks).toEqual({ PreToolUse: [foreign] });
+    expect(inspectPolicyHook('claude-code', p).state).toBe('missing');
+  });
+
+  test('a settings file that does not parse is left untouched and the outcome names the command', () => {
+    const r = root();
+    const p = paths(r);
+    mkdirSync(join(r, 'claude'), { recursive: true });
+    writeFileSync(p.claudeSettings, '{ not json');
+    expect(syncPolicyHook({ harness: 'claude-code', gbrainBin: BIN, paths: p, rerun: 'gbrain policy setup --harness claude-code' })).toMatchObject({ action: 'print', next: 'gbrain policy setup --harness claude-code' });
+    expect(readFileSync(p.claudeSettings, 'utf8')).toBe('{ not json');
+    expect(inspectPolicyHook('claude-code', p).state).toBe('unreadable');
+    expect(syncPolicyHook({ harness: 'claude-code', gbrainBin: 'gbrain', paths: p, rerun: 'x' }).action).toBe('print');
+  });
+});
+
+describe('Codex writer', () => {
+  test('writes both groups with trust entries; a tool-map change keeps the hook trusted; a dropped trust reads needs_retrust', () => {
+    const r = root();
+    const p = paths(r);
+    expect(syncPolicyHook({ harness: 'codex', gbrainBin: BIN, paths: p, rerun: 'x' })).toMatchObject({ action: 'write', restart: true });
+    const hooks = JSON.parse(readFileSync(p.codexHooks, 'utf8')).hooks;
+    for (const [event, state] of [['PreToolUse', 'pre_tool_use'], ['PostToolUse', 'post_tool_use']] as const) {
+      const h = hooks[event][0].hooks[0];
+      expect(h._gbrain).toBeUndefined();
+      expect(h.command).toEndWith('--harness codex');
+      const t = readCodexTomlTable(p.codexConfig, ['hooks', 'state', p.codexHooks + ':' + state + ':0:0']) as { trusted_hash: string };
+      expect(t.trusted_hash).toBe(codexHookTrustHash(state, h.command, 5));
+    }
+    expect(inspectPolicyHook('codex', p).state).toBe('active');
+    writeFileSync(join(p.policyDir, 'prefilter.tsv'), 'mcp__*__buy_*\t\n');
+    expect(inspectPolicyHook('codex', p).state).toBe('active');
+    expect(syncPolicyHook({ harness: 'codex', gbrainBin: BIN, paths: p, rerun: 'x' }).action).toBe('keep');
+    removeCodexTomlTable(p.codexConfig, ['hooks', 'state', p.codexHooks + ':pre_tool_use:0:0']);
+    expect(inspectPolicyHook('codex', p)).toMatchObject({ state: 'needs_retrust' });
+    expect(syncPolicyHook({ harness: 'codex', gbrainBin: BIN, paths: p, rerun: 'x' }).action).toBe('write');
+    expect(inspectPolicyHook('codex', p).state).toBe('active');
+    expect(removePolicyHook({ harness: 'codex', paths: p }).action).toBe('remove');
+    expect(readCodexTomlTable(p.codexConfig, ['hooks', 'state', p.codexHooks + ':post_tool_use:0:0'])).toBeUndefined();
+    expect(inspectPolicyHook('codex', p).state).toBe('missing');
+  });
+});
+
+describe('hook output per harness', () => {
+  const deny = { decision: 'deny' as const, code: 'policy_denied' as const, reason: 'policy_denied: the owner denies purges' };
+  const ask = { decision: 'ask' as const, code: 'policy_ask' as const, reason: 'policy_ask: the owner asks first' };
+  test('Claude Code gets its permission decision; Codex turns ask into deny; OpenClaw gets the gbrain_policy envelope', () => {
+    expect(JSON.parse(renderHookOutput('claude-code', 'pre', ask).stdout)).toEqual({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask', permissionDecisionReason: ask.reason } });
+    expect(JSON.parse(renderHookOutput('claude-code', 'pre', deny).stdout).hookSpecificOutput.permissionDecision).toBe('deny');
+    const codex = JSON.parse(renderHookOutput('codex', 'pre', ask).stdout).hookSpecificOutput;
+    expect(codex.permissionDecision).toBe('deny');
+    expect(codex.permissionDecisionReason).toStartWith('policy_ask:');
+    expect(JSON.parse(renderHookOutput('openclaw', 'pre', deny).stdout)).toEqual({ gbrain_policy: 1, decision: 'deny', code: 'policy_denied', reason: deny.reason });
+    for (const h of ['claude-code', 'codex'] as const) {
+      expect(renderHookOutput(h, 'pre', { decision: 'none' })).toEqual({ stdout: '', exit: 0 });
+      expect(renderHookOutput(h, 'post', deny)).toEqual({ stdout: '', exit: 0 });
+    }
+    const late = timeoutAnswer();
+    expect(late).toMatchObject({ decision: 'ask', code: 'policy_hook_timeout' });
+    expect(JSON.parse(renderHookOutput('codex', 'pre', late).stdout).hookSpecificOutput.permissionDecision).toBe('deny');
+  });
+});
+
+const NODE = Bun.which('node');
+
+describe.skipIf(!NODE)('OpenClaw before_tool_call', () => {
+  /** Load the generated plugin under Node with gbrain replaced by a script that logs its argv and stdin and prints answer. */
+  function drive(r: string, answer: string | null, calls: Array<[string, unknown]>): { out: unknown[]; log: string[] } {
+    const home = join(r, 'gbrain');
+    const plugin = join(r, 'plugin');
+    mkdirSync(plugin, { recursive: true });
+    mkdirSync(join(home, 'logs'), { recursive: true });
+    const bin = join(r, 'fake-gbrain');
+    const log = join(r, 'calls.log');
+    writeFileSync(bin, '#!/bin/sh\necho "$1 $2 $3 $4 $(cat)" >> ' + log + '\n' + (answer === null ? 'exit 1\n' : "printf '%s\\n' '" + answer + "'\n"));
+    chmodSync(bin, 0o755);
+    writeFileSync(join(plugin, 'index.mjs'), openclawSkillLoaderJs({ home, libDir: join(home, 'lib'), statePath: join(home, 'state.json'), logDir: join(home, 'logs'), gbrainBin: bin, gbrainHomeEnv: null }));
+    const script = join(r, 'drive.mjs');
+    writeFileSync(script, [
+      "import { pathToFileURL } from 'node:url';",
+      'const [entry, callsJson] = process.argv.slice(2);',
+      'const m = (await import(pathToFileURL(entry).href)).default;',
+      'const h = {};',
+      'm.register({ on: (e, f) => { h[e] = f; } });',
+      'const out = [];',
+      'for (const [kind, event] of JSON.parse(callsJson)) {',
+      "  if (kind === 'before') out.push((await h.before_tool_call(event, { sessionId: 's1', agentId: 'main' })) ?? null);",
+      "  else { h.after_tool_call(event, { sessionId: 's1', agentId: 'main' }); await new Promise((r) => setTimeout(r, 400)); out.push('after'); }",
+      '}',
+      'console.log(JSON.stringify(out));',
+      'process.exit(0);',
+    ].join('\n'));
+    const res = Bun.spawnSync([NODE!, script, join(plugin, 'index.mjs'), JSON.stringify(calls)], { env: { PATH: process.env.PATH ?? '', HOME: r }, stdout: 'pipe', stderr: 'pipe', timeout: 30_000 });
+    const text = res.stdout.toString().trim().split('\n').at(-1) ?? '';
+    let out: unknown[];
+    try { out = JSON.parse(text); } catch { throw new Error('drive failed: ' + res.stderr.toString() + text); }
+    return { out, log: existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n') : [] };
+  }
+  const exec = (command: string, id = 'call-1') => ({ toolName: 'exec', params: { command }, toolCallId: id });
+  const publish = (r: string, map: string) => { mkdirSync(join(r, 'gbrain', 'policy'), { recursive: true }); writeFileSync(join(r, 'gbrain', 'policy', 'served.json'), '{}'); writeFileSync(join(r, 'gbrain', 'policy', 'prefilter.tsv'), map); };
+
+  test('nothing published: no tool call starts gbrain', () => {
+    const r = root();
+    const got = drive(r, '{"gbrain_policy":1,"decision":"deny"}', [['before', exec('gbrain delete x --purge')]]);
+    expect(got.out).toEqual([null]);
+    expect(got.log).toEqual([]);
+  });
+
+  test('deny blocks, ask asks for approval, an unmapped call is silent, and the post hook settles the gated call', () => {
+    const r = root();
+    publish(r, 'exec\tgbrain\n');
+    const denied = drive(r, '{"gbrain_policy":1,"decision":"deny","code":"policy_denied","reason":"policy_denied: no purges"}', [['before', exec('ls')], ['before', exec('gbrain delete x --purge')], ['after', exec('gbrain delete x --purge')]]);
+    expect(denied.out).toEqual([null, { block: true, blockReason: 'policy_denied: no purges' }, 'after']);
+    expect(denied.log).toHaveLength(2);
+    expect(denied.log[0]).toStartWith('hook pre-tool --harness openclaw {');
+    expect(JSON.parse(denied.log[0]!.slice('hook pre-tool --harness openclaw '.length))).toMatchObject({ hook_event_name: 'PreToolUse', tool_name: 'exec', tool_input: { command: 'gbrain delete x --purge' }, tool_use_id: 'call-1', session_id: 's1' });
+    expect(denied.log[1]).toStartWith('hook post-tool --harness openclaw {');
+    const r2 = root();
+    publish(r2, 'exec\tgbrain\n');
+    const ask = drive(r2, '{"gbrain_policy":1,"decision":"ask","code":"policy_ask","reason":"policy_ask: ask first"}', [['before', exec('gbrain delete y --purge', 'call-2')]]);
+    expect(ask.out).toEqual([{ requireApproval: { title: 'GBrain agent policy', description: 'policy_ask: ask first', severity: 'warning' } }]);
+  });
+
+  test('gbrain failing on an enforced brain blocks; an empty map (enforcement off) starts nothing', () => {
+    const r = root();
+    publish(r, 'exec\tgbrain\n');
+    const failed = drive(r, null, [['before', exec('gbrain delete x --purge')]]);
+    expect((failed.out[0] as { block: boolean; blockReason: string }).block).toBe(true);
+    expect((failed.out[0] as { blockReason: string }).blockReason).toStartWith('policy_hook_timeout:');
+    const off = root();
+    publish(off, '');
+    const quiet = drive(off, '{"gbrain_policy":1,"decision":"deny"}', [['before', exec('gbrain delete x --purge')]]);
+    expect(quiet.out).toEqual([null]);
+    expect(quiet.log).toEqual([]);
+  });
+});

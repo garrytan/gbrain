@@ -311,7 +311,7 @@ export function defineFollowScenarios(ctx: FollowScenarioContext): void {
       } finally { await r.close(); }
     }, 90_000);
 
-    test('a full pass stopped after a failed fact check leaves the fact for the resumed pass, which repairs and checks it before coverage returns', async () => {
+    test('a full pass stopped after a failed fact check leaves the fact for the resumed pass, which repairs and checks it, and a fresh full pass then brings coverage back', async () => {
       const dirtied: string[] = [];
       const r = await rig({ dirty: (relation) => dirtied.push(relation) });
       const base = openReadSource(ctx.primary(), { pauseMs: 0 });
@@ -351,10 +351,22 @@ export function defineFollowScenarios(ctx: FollowScenarioContext): void {
         refuse = false;
         const resumed = await new Reconciler({ dir: r.dir, reads: base, rpc: r.rpc, follower: r.follower, intervalRows: 2 }).run('full', undefined, { resume: true });
         expect(resumed.id).toBe(stopped.id);
-        expect(resumed.error).toBeUndefined();
+        // The resumed pass repairs and checks the fact but ends with `restore_invalid`: the failed check marked `facts` dirty (reason
+        // `fact_fingerprint_failed`) after this pass started, so the child answers the watermark restore as invalid, and a pass that
+        // does not restore coverage reports the child's answer as its error (the restore code rule from master, #10730).
+        expect(resumed.error).toBe('restore_invalid');
         expect(asked.length).toBe(3);
         expect(resumed.repaired_by_relation.facts ?? 0).toBeGreaterThanOrEqual(1);
         expect(status(r).fingerprints.checked_rows).toBeGreaterThanOrEqual(1);
+        expect(status(r).fingerprints.mismatches).toBe(0);
+        // The failed check took coverage away when it failed, after this pass started, and a pass settles only what was marked
+        // before it started: the resumed pass repaired and checked the fact but cannot restore coverage. A fresh pass can.
+        expect(status(r).follower.coverage_watermark.valid).toBe(false);
+        // A resumed pass that restored nothing is not a clean pass: the clean streak is not counted for it.
+        expect(status(r).reconcile.consecutive_clean_full_passes).toBe(0);
+        await tick();
+        const fresh = await r.reconciler.run('full');
+        expect(fresh.error).toBeUndefined();
         expect(status(r).fingerprints.mismatches).toBe(0);
         expect(status(r).follower.coverage_watermark.valid).toBe(true);
       } finally { await base.close(); await r.close(); }
@@ -436,6 +448,114 @@ export function defineFollowScenarios(ctx: FollowScenarioContext): void {
         await new Promise((resolve) => setTimeout(resolve, 300));
         expect(readPasses(r.dir).length).toBe(count);
       } finally { await r.close(); }
+    }, 90_000);
+
+    // A fact written straight to the primary, behind the follower, leaves coverage valid while the store lacks it. A full pass
+    // finds its interval different, then the fact check fails before the follow child runs it, so the child cannot say the
+    // stale facts are not covered: only the reconciler can.
+    test('a full pass whose fact check cannot read the primary\'s fingerprints takes coverage away until a later full pass repairs and checks the fact', async () => {
+      const r = await rig();
+      try {
+        await ctx.primary().insertFact({ fact: 'Hugo files expenses biweekly.', entity_slug: 'people/alice-example', source: 'mcp:remember' }, { source_id: 'default' });
+        await tick();
+        expect(status(r).follower.coverage_watermark.valid).toBe(true);
+        const refusing = spyOn(fingerprints, 'sqlFingerprints').mockRejectedValue(Object.assign(new Error('refused'), { code: 'fp_read_refused' }));
+        try {
+          expect((await r.reconciler.run('full')).error).toBe('fact_fingerprint:fp_read_refused');
+        } finally { refusing.mockRestore(); }
+        expect(status(r).follower.coverage_watermark).toMatchObject({ valid: false, invalidated_reason: 'fact_fingerprint_failed' });
+        await tick();
+        const again = await r.reconciler.run('full');
+        expect(again.error).toBeUndefined();
+        expect(again.repaired_by_relation.facts ?? 0).toBeGreaterThanOrEqual(1);
+        expect(status(r).fingerprints.checked_rows).toBeGreaterThanOrEqual(1);
+        expect(status(r).follower.coverage_watermark.valid).toBe(true);
+      } finally { await r.close(); }
+    }, 90_000);
+
+    test('a full pass whose fact check call times out before the child answers takes coverage away until a later full pass repairs and checks the fact', async () => {
+      const r = await rig();
+      try {
+        await ctx.primary().insertFact({ fact: 'Iris renews licences yearly.', entity_slug: 'people/alice-example', source: 'mcp:remember' }, { source_id: 'default' });
+        await tick();
+        expect(status(r).follower.coverage_watermark.valid).toBe(true);
+        const base = openReadSource(ctx.primary(), { pauseMs: 0 });
+        try {
+          // The call never reaches the child, as a call the supervisor gave up on after its timeout.
+          const timingOut = async <T>(method: string, args?: Record<string, unknown>): Promise<T> => {
+            if (method === 'factCheck') throw new Error('timeout');
+            return r.rpc<T>(method, args);
+          };
+          const lost = await new Reconciler({ dir: r.dir, reads: base, rpc: timingOut, follower: r.follower }).run('full');
+          expect(lost.error).toBe('fact_fingerprint:failed');
+        } finally { await base.close(); }
+        expect(status(r).follower.coverage_watermark).toMatchObject({ valid: false, invalidated_reason: 'fact_fingerprint_failed' });
+        await tick();
+        const again = await r.reconciler.run('full');
+        expect(again.error).toBeUndefined();
+        expect(again.repaired_by_relation.facts ?? 0).toBeGreaterThanOrEqual(1);
+        expect(status(r).follower.coverage_watermark.valid).toBe(true);
+      } finally { await r.close(); }
+    }, 90_000);
+
+    test('a fact check the child accepts but never finishes takes coverage away when the call times out', async () => {
+      const r = await rig();
+      let release!: () => void;
+      const hung = new Promise<void>((resolve) => { release = resolve; });
+      try {
+        await ctx.primary().insertFact({ fact: 'Alice audits vendors quarterly.', entity_slug: 'people/alice-example', source: 'mcp:remember' }, { source_id: 'default' });
+        await tick();
+        expect(status(r).follower.coverage_watermark.valid).toBe(true);
+        const original = r.store.factFingerprints.bind(r.store);
+        const stalled = spyOn(r.store, 'factFingerprints').mockImplementation(async (...args: Parameters<typeof original>) => { await hung; return original(...args); });
+        const base = openReadSource(ctx.primary(), { pauseMs: 0 });
+        try {
+          // The supervisor's request(): the pending handler is dropped and the caller gets 'timeout', the child keeps going. 1 ms stands for 1 s here.
+          const supervised = <T>(method: string, args?: Record<string, unknown>, timeoutMs = 60_000): Promise<T> => Promise.race([
+            r.rpc<T>(method, args),
+            new Promise<T>((_, reject) => setTimeout(() => reject(new Error('timeout')), timeoutMs / 1000)),
+          ]);
+          const lost = await new Reconciler({ dir: r.dir, reads: base, rpc: supervised, follower: r.follower }).run('full');
+          expect(lost.error).toContain('timeout');
+          expect(status(r).follower.coverage_watermark).toMatchObject({ valid: false, invalidated_reason: 'fact_fingerprint_failed' });
+        } finally { await base.close(); release(); stalled.mockRestore(); }
+        await r.settle();
+        await tick();
+        const again = await r.reconciler.run('full');
+        expect(again.error).toBeUndefined();
+        expect(status(r).follower.coverage_watermark.valid).toBe(true);
+      } finally { release(); await r.close(); }
+    }, 90_000);
+
+    test('a fact check stuck acquiring the Rust store still has its dirty mark applied when the call times out', async () => {
+      const r = await rig();
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      let stuck = false;
+      const o = (r.child as unknown as { o: { store: () => Promise<unknown> } }).o;
+      const acquire = o.store;
+      o.store = () => (stuck ? gate.then(acquire) : acquire());
+      try {
+        await ctx.primary().insertFact({ fact: 'Alice audits vendors quarterly.', entity_slug: 'people/alice-example', source: 'mcp:remember' }, { source_id: 'default' });
+        await tick();
+        expect(status(r).follower.coverage_watermark.valid).toBe(true);
+        const base = openReadSource(ctx.primary(), { pauseMs: 0 });
+        try {
+          // The supervisor's request(): the pending handler is dropped and the caller gets 'timeout', the child keeps going. 1 ms stands for 1 s here.
+          const supervised = <T>(method: string, args?: Record<string, unknown>, timeoutMs = 60_000): Promise<T> => {
+            if (method === 'factCheck') stuck = true; // from the fact check on, acquiring the store never returns
+            return Promise.race([r.rpc<T>(method, args), new Promise<T>((_, reject) => setTimeout(() => reject(new Error('timeout')), timeoutMs / 1000))]);
+          };
+          const lost = await new Reconciler({ dir: r.dir, reads: base, rpc: supervised, follower: r.follower }).run('full');
+          expect(lost.error).toContain('timeout');
+          expect(status(r).follower.coverage_watermark).toMatchObject({ valid: false, invalidated_reason: 'fact_fingerprint_failed' });
+        } finally { await base.close(); stuck = false; release(); }
+        await r.settle();
+        await tick();
+        const again = await r.reconciler.run('full');
+        expect(again.error).toBeUndefined();
+        expect(status(r).follower.coverage_watermark.valid).toBe(true);
+      } finally { release(); await r.close(); }
     }, 90_000);
 
     test('a primary that gains the fingerprint functions while the reconciler runs has the next facts it repairs checked', async () => {

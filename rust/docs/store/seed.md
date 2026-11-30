@@ -134,7 +134,7 @@ keyset batches in key order. The relations come in groups, each in its own file 
 | `slug_rename_history` | the old-to-new pair | alias rows are not touched |
 | `fact_withdrawals` | the withdrawal, with the primary's `fact_hash` and `withdrawn_at` | the hash is not computed again |
 | `page_purges` | the purge tombstone (slug, request id, time) | |
-| `oauth_clients` | the spend columns: client id, name, scope, bound tools, daily budget, `deleted_at` | every other column is reported as unmapped (the store keeps no credentials yet) |
+| `oauth_clients` | the spend columns: client id, name, scope, bound tools, daily budget, `deleted_at`; and the member binding `member_id`, which `whoami`'s `shared` and `listUnboundClientIds` read | every other column is reported as unmapped (the store keeps no credentials yet). A store seeded before the binding was kept holds its clients unbound; seed it again to carry the bindings. A seeded store that finds no other holder answers `hasNonOwnerAccessHolder` with `invalid_state` (whoami's `shared` reads null); a holder it finds answers true: the seed copies no `access_members`, so it cannot tell |
 | `page_versions` | the snapshot, its tier and origin, change reason and body reference | the version id and `snapshot_at` are kept |
 | `files` | the file, its page index entry | a path held by another id is `constraint_violation` |
 | `raw_data` | the raw data of a page and source | the serial `id` is not kept; `fetched_at` is kept |

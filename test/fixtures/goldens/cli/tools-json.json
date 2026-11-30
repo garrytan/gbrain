@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 345642,
-    "stdoutSha256": "6136d077d3d91f3c8c93d8ed2caf265c3f64c3943201df48956b995676005003",
+    "stdoutBytes": 346125,
+    "stdoutSha256": "376a7234344dbb939338d99e11ce4524e0d23055496b620757a6c5ac0a895582",
     "toolNames": [
       "remember",
       "entity",
@@ -5139,6 +5139,7 @@
           "status": "string?",
           "summary": "string?",
           "supersedes": "string?",
+          "tool_use_id": "string?",
           "verb": "string"
         },
         "required_scopes": [],
@@ -5261,6 +5262,10 @@
             },
             "supersedes": {
               "description": "The action_id this entry corrects.",
+              "type": "string"
+            },
+            "tool_use_id": {
+              "description": "The harness tool call this records; a done record replaces what gbrain's policy hook recorded for that call and counts at least the amount the hook held.",
               "type": "string"
             },
             "verb": {
@@ -10704,7 +10709,7 @@
         "scope": "write"
       },
       {
-        "description": "Up to five jobs your agent could take on, found in data already in the brain with no model call and ranked by estimated minutes saved in the next 7 days: people waiting on the user, threads they owe a reply, recurring meetings with no prep page, bulk senders they never wrote to, and the same question asked in two agents. Each job has a rank, a count, the pages it rests on, a sentence, an estimate with its arithmetic (an assumption, never summed across jobs; dollars only from the owner's own rate) and the installed skill or gbrain command that does it. The owner only. Offer one job at a time; propose_decide records the user's yes or no, given the job's offer id so it binds to the job as offered. An empty result carries empty.fix: what to run or tell the user.",
+        "description": "Up to five jobs your agent could take on, found in data already in the brain with no model call and ranked by estimated minutes saved in the next 7 days: people waiting on the user, threads they owe a reply, recurring meetings with no prep page, bulk senders they never wrote to, the same question asked in two agents, a task started the same way in three conversations, and context pasted into two. Each job has a rank, a count, the pages it rests on, a sentence, an estimate with its arithmetic (an assumption, never summed across jobs; dollars only from the owner's own rate) and the installed skill or gbrain command that does it; a skill that declares the job (gbrain_jobs) carries its own job line and minutes, which are its estimate and never rank the job. The owner only. Offer one job at a time; propose_decide records the user's yes or no, given the job's offer id so it binds to the job as offered. An empty result carries empty.fix: what to run or tell the user.",
         "idempotent": true,
         "local_only": false,
         "mutating": false,

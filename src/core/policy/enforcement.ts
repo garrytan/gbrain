@@ -41,7 +41,7 @@ export interface EnforcementRead {
 
 export async function readEnforcement(engine: Pick<BrainEngine, 'getConfig'>): Promise<EnforcementRead> {
   const raw = await engine.getConfig(POLICY_ENFORCEMENT_KEY);
-  if (!raw) return { mode: 'advisory', proof: null, unverified: null };
+  if (raw === null || raw === undefined) return { mode: 'advisory', proof: null, unverified: null };
   let stored: Partial<StoredEnforcement> | null = null;
   try { stored = JSON.parse(raw) as Partial<StoredEnforcement>; } catch { stored = null; } // silent-read-ok: an unreadable record is reported unverified below and fails closed
   const claimed = stored && (ENFORCEMENT_MODES as readonly unknown[]).includes(stored.mode) ? stored.mode! : null;

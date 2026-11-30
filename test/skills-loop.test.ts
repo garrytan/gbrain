@@ -701,12 +701,84 @@ describe('evolve, diff, undo and versions', () => {
     expect([...new Set(kept.map(v => v.inventory_sha256))]).toEqual(['a', 'b', 'c', 'd']);
   });
 
-  test('the ring keeps the newest ' + VERSIONS_KEEP + ' versions and drops ones older than 90 days, except the newest', () => {
+  test('the ring keeps the newest ' + VERSIONS_KEEP + ' versions and drops ones older than 90 days, except the newest two', () => {
     const now = new Date('2026-12-01T00:00:00Z');
     const e = (i: number, daysAgo: number): VersionEntry => ({ at: new Date(now.getTime() - daysAgo * 86_400_000).toISOString(), event: 'activated', dir: '/x', inventory_sha256: 'v' + i, skill_md_sha256: null, files: [] });
     const many = Array.from({ length: 25 }, (_, i) => e(i, 25 - i));
     expect(pruneVersions(many, now).map(v => v.inventory_sha256)).toEqual(many.slice(5).map(v => v.inventory_sha256));
-    expect(pruneVersions([e(1, 200), e(2, 100), e(3, 95)], now).map(v => v.inventory_sha256)).toEqual(['v3']);
-    expect(pruneVersions([e(1, 200), e(2, 10)], now).map(v => v.inventory_sha256)).toEqual(['v2']);
+    expect(pruneVersions([e(1, 200), e(2, 100), e(3, 95)], now).map(v => v.inventory_sha256)).toEqual(['v2', 'v3']);
+    expect(pruneVersions([e(1, 200), e(2, 100), e(3, 10)], now).map(v => v.inventory_sha256)).toEqual(['v2', 'v3']);
+    expect(pruneVersions([e(1, 200), e(2, 10)], now).map(v => v.inventory_sha256)).toEqual(['v1', 'v2']);
+  });
+
+  test('a write keeps the version it replaced, even one first stored more than 90 days ago', () => {
+    const now = new Date('2026-12-01T00:00:00Z');
+    const e = (v: string, daysAgo: number, event: VersionEntry['event']): VersionEntry => ({ at: new Date(now.getTime() - daysAgo * 86_400_000).toISOString(), event, dir: '/x', inventory_sha256: v, skill_md_sha256: null, files: [] });
+    const undo = pruneVersions([e('v1', 200, 'evolve-base'), e('v2', 100, 'activated'), e('v1', 0, 'restored')], now);
+    expect(undo.map(v => v.inventory_sha256)).toEqual(['v2', 'v1']);
+    const reactivate = pruneVersions([e('v1', 100, 'evolve-base'), e('v3', 0, 'activated')], now);
+    expect(reactivate.map(v => v.inventory_sha256)).toEqual(['v1', 'v3']);
+    expect(undoTarget(reactivate, 'v3')?.inventory_sha256).toBe('v1');
+  });
+
+  test('a live skill whose skillopt is a symlink is still refused, and nothing is written through it', () => {
+    const { root, env, userSkills } = sandbox();
+    const dir = ['--skills-dir', userSkills, '--json'];
+    cli(env, ['skills', 'activate', skill(join(root, 'drafts'), 'study-plan', 'Plan study sessions for an exam', ['study plan'], 'One.', ['help me revise for the exam', 'make a revision timetable', 'what should I study tonight']), ...dir], root);
+    const outside = join(root, 'outside');
+    mkdirSync(outside);
+    symlinkSync(outside, join(userSkills, 'study-plan', 'skillopt'));
+    expect(cli(env, ['skills', 'evolve', 'study-plan', ...dir], root).code).not.toBe(0);
+    expect(readFileSync(join(userSkills, 'study-plan', 'SKILL.md'), 'utf8')).toContain('One.');
+  });
+
+  test('a symlink nested inside the live skillopt/ is refused too', () => {
+    const { root, env, userSkills } = sandbox();
+    const dir = ['--skills-dir', userSkills, '--json'];
+    cli(env, ['skills', 'activate', skill(join(root, 'drafts'), 'study-plan', 'Plan study sessions for an exam', ['study plan'], 'One.', ['help me revise for the exam', 'make a revision timetable', 'what should I study tonight']), ...dir], root);
+    const ev = j(cli(env, ['skills', 'evolve', 'study-plan', ...dir], root));
+    const md = join(ev.draft, 'SKILL.md');
+    writeFileSync(md, readFileSync(md, 'utf8').replace('One.', 'Two.'));
+    const outside = join(root, 'outside');
+    mkdirSync(outside);
+    mkdirSync(join(userSkills, 'study-plan', 'skillopt'));
+    symlinkSync(outside, join(userSkills, 'study-plan', 'skillopt', 'sub'));
+    const r = cli(env, ['skills', 'activate', 'study-plan', ...dir], root);
+    expect(r.code).not.toBe(0);
+    expect(r.out + r.err).toContain('symlink');
+    expect(readFileSync(join(userSkills, 'study-plan', 'SKILL.md'), 'utf8')).toContain('One.');
+  });
+
+  test('draft files under any spelling of skillopt/ are never written into the live skill', () => {
+    const { root, env, userSkills } = sandbox();
+    const dir = ['--skills-dir', userSkills, '--json'];
+    cli(env, ['skills', 'activate', skill(join(root, 'drafts'), 'study-plan', 'Plan study sessions for an exam', ['study plan'], 'One.', ['help me revise for the exam', 'make a revision timetable', 'what should I study tonight']), ...dir], root);
+    const ev = j(cli(env, ['skills', 'evolve', 'study-plan', ...dir], root));
+    const md = join(ev.draft, 'SKILL.md');
+    writeFileSync(md, readFileSync(md, 'utf8').replace('One.', 'Two.'));
+    mkdirSync(join(ev.draft, 'SkillOpt', 'sub'), { recursive: true });
+    writeFileSync(join(ev.draft, 'SkillOpt', 'sub', 'x.md'), 'planted');
+    expect(cli(env, ['skills', 'activate', 'study-plan', ...dir], root).code).toBe(0);
+    expect(readFileSync(join(userSkills, 'study-plan', 'SKILL.md'), 'utf8')).toContain('Two.');
+    expect(existsSync(join(userSkills, 'study-plan', 'SkillOpt'))).toBe(false);
+  });
+
+  test('a live skill with a large skillopt/ history can still be evolved, activated and undone', () => {
+    const { root, env, userSkills } = sandbox();
+    const dir = ['--skills-dir', userSkills, '--json'];
+    cli(env, ['skills', 'activate', skill(join(root, 'drafts'), 'study-plan', 'Plan study sessions for an exam', ['study plan'], 'One.', ['help me revise for the exam', 'make a revision timetable', 'what should I study tonight']), ...dir], root);
+    const live = join(userSkills, 'study-plan');
+    mkdirSync(join(live, 'skillopt', 'fleet', 'm', 'staging', 'study-plan'), { recursive: true });
+    for (let i = 0; i < 70; i++) writeFileSync(join(live, 'skillopt', 'checkpoint-' + i + '.json'), '{}');
+    writeFileSync(join(live, 'skillopt', 'fleet', 'm', 'staging', 'study-plan', 'SKILL.md'), 'staged');
+    const ev = cli(env, ['skills', 'evolve', 'study-plan', ...dir], root);
+    expect(ev.code).toBe(0);
+    const md = join(j(ev).draft, 'SKILL.md');
+    writeFileSync(md, readFileSync(md, 'utf8').replace('One.', 'Two.'));
+    expect(cli(env, ['skills', 'activate', 'study-plan', ...dir], root).code).toBe(0);
+    expect(j(cli(env, ['skills', 'versions', 'study-plan', ...dir], root)).versions.length).toBeGreaterThanOrEqual(2);
+    expect(cli(env, ['skills', 'undo', 'study-plan', ...dir], root).code).toBe(0);
+    expect(readFileSync(join(live, 'SKILL.md'), 'utf8')).toContain('One.');
+    expect(existsSync(join(live, 'skillopt', 'checkpoint-69.json'))).toBe(true);
   });
 });

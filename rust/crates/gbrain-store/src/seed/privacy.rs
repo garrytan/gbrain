@@ -155,7 +155,9 @@ static OAUTH_CLIENTS: Relation = Relation {
         ("bound_tools", Kept),
         ("budget_usd_per_day", Kept),
         ("deleted_at", Kept),
-        // The store keeps only the spend columns of a client.
+        // `whoami`'s `shared` and `listUnboundClientIds` read the member binding.
+        ("member_id", Kept),
+        // The store keeps only the spend columns and the member binding of a client.
         ("client_secret_hash", Unmapped(None)),
         ("redirect_uris", Unmapped(None)),
         ("grant_types", Unmapped(Some("{client_credentials}"))),
@@ -188,7 +190,6 @@ static OAUTH_CLIENTS: Relation = Relation {
         ("attest_actor", Unmapped(None)),
         ("attest_ops", Unmapped(None)),
         ("attest_sources", Unmapped(None)),
-        ("member_id", Unmapped(None)),
         ("may_act_for", Unmapped(None)),
         ("read_shared_revision", Unmapped(None)),
     ],
@@ -205,7 +206,7 @@ fn import_oauth_client(tx: &mut dyn KvWrite, row: &Row, _: &mut Losses) -> Resul
         ),
         row.text_array("bound_tools")?,
         row.f64("budget_usd_per_day")?,
-        row.ts("deleted_at")?,
+        (row.ts("deleted_at")?, row.text("member_id")),
     )?))
 }
 

@@ -630,7 +630,13 @@ export class Reconciler {
         const from = cursor?.relation === rp.relation ? cursor : null;
         cursor = null;
         const factFailuresBefore = this.factCheckFailures;
-        const displaced = await this.relation(rp, read, validAtStart, rec, from, (lo, after, displaced) => save({ relation: rp.relation, lo, after, displaced }), () => { countsSaved = false; save(lastCursor); });
+        // A failed fact check leaves the interval unrewritten, so the child is told at once that the facts are not covered. It
+        // may never have seen the failure (the primary's fingerprint read failed, or the call timed out), so the child's own
+        // note of a failed check cannot be what keeps coverage honest. `at` is as for the marks above: a later pass settles it.
+        const factsUnchecked = async (): Promise<void> => {
+          try { await this.o.rpc('relationDirty', { relation: rp.relation, reason: 'fact_fingerprint_failed', at: passStart - 1 }, 30_000); } catch { /* the child may be unreachable too */ } // silent-read-ok: the pass error already names the failed check
+        };
+        const displaced = await this.relation(rp, read, validAtStart, rec, from, (lo, after, displaced) => save({ relation: rp.relation, lo, after, displaced }), () => { countsSaved = false; save(lastCursor); }, factsUnchecked);
         // The marks turned unreadable after the check above: the interval that saw it replaced nothing.
         if (displaced === null) { await unreadable(); continue; }
         // The held flag is a catalog comment no row shows, so no digest above sees it: a pass over the marks or the sources
@@ -775,7 +781,7 @@ export class Reconciler {
   private async relation(
     rp: SeedRelationPlan, read: DigestPlan, validAtStart: boolean, rec: PassRecord,
     from: { lo: string; after: string[]; displaced: number } | null = null, onInterval?: (lo: string, after: string[], displaced: number) => void,
-    onRepaired?: () => void,
+    onRepaired?: () => void, onFactCheckFailed?: () => Promise<void>,
   ): Promise<number | null> {
     const size = this.o.intervalRows ?? RECONCILE_INTERVAL_ROWS;
     const marks = rp.relation === 'owner_only_marks';
@@ -791,7 +797,11 @@ export class Reconciler {
       if (interval === null) return null; // the marks turned unreadable after the check above: the interval that saw it replaced nothing
       const { rows, hi, result } = interval;
       displaced += result.displaced;
-      if (result.fingerprintError) { rec.error ??= result.fingerprintError; this.factCheckFailures++; checkFailed = true; }
+      if (result.fingerprintError) {
+        rec.error ??= result.fingerprintError; this.factCheckFailures++;
+        if (!checkFailed) await onFactCheckFailed?.(); // once per walk of the relation: one failed check is one mark
+        checkFailed = true;
+      }
       if (result.repaired) {
         rec.repaired_rows += result.repaired;
         rec.repaired_by_relation[rp.relation] = (rec.repaired_by_relation[rp.relation] ?? 0) + result.repaired;

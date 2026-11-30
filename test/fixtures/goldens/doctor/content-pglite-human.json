@@ -249,6 +249,7 @@
       "  [OK] first_session_suggestion: The first-session suggestion is off: this brain was not created by a gbrain setup run (an upgrade, a restored or imported brain, or an older install), so there is no first session to suggest for. Details: gbrain onboarding status.",
       "  [OK] memory_proposals_pending: No memory proposals await the owner.",
       "  [OK] policy_valid: No agent policy is set; policy_check answers none (gbrain policy init sets one).",
+      "  [OK] policy_served_mismatch: No served.json yet; nothing is enforced, so the policy hooks stay silent.",
       "  [OK] rules_regression: No confirmed standing rules to check (gbrain correct saves one).",
       "  [OK] unlinked_facts: No active facts yet; nothing to link.",
       "  [OK] edge_validity: relationships: none yet; read policy on; contradiction mode propose (default)",
