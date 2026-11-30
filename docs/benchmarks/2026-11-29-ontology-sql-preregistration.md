@@ -293,7 +293,50 @@ Nothing yet.
 
 ## Amendments
 
-None yet.
+### 2026-11-29, before any paid request: newest gbrain, harness fixes from the review, and BEAVER left out
+
+1. **gbrain build.** gbrain v0.60.787.0 (`3174db8e7`) became the newest release on master after this file was written,
+   so every gbrain cell runs on it instead of v0.60.786.0. It is one release and 11 commits later, mostly in the Rust
+   engine and docs; PGLite, the engine these cells use, did not change. The build freezes when the first counted gbrain
+   cell starts.
+2. **Resent particle-1 requests.** This replaces "NeMo Gym's client retries rate limits and 503s for up to an hour; the
+   proxy never retries but meters each retried request". NeMo Gym's client and Auto-Ontology's own model calls still
+   resend failed requests (their retry counts are fixed in NVIDIA's code), and the proxy meters every resent request.
+   For particle-1, the proxy now refuses a request whose body is byte-identical to one still in flight, or to one that
+   failed in a way not proven to happen before sending (HTTP 409, `mpw_particle_resend_refused`, nothing sent), so a
+   particle-1 request that may have been billed is never sent twice. Gym runs with `NEMO_GYM_MAX_ROLLOUT_ATTEMPTS=1`.
+3. **Retry in NVIDIA's arms.** C1 and AO follow the same named rule as the agent arms: a question whose first attempt
+   failed in transport or in the harness runs once more as a second Gym run on just those questions (attempt 2), except
+   on particle-1. Each run of NVIDIA's harness holds exactly the questions it was given (a task-id list, joined to
+   NVIDIA's task file on database and question text), so the WWI pilot runs only the 11 leaked questions.
+4. **AO in the BIRD no-evidence run** is wired: its task file is built by NVIDIA's own `build_records` with
+   `evidence=False`, which NVIDIA's command line offers only for BEAVER. NVIDIA's source still runs unpatched.
+5. **BEAVER is left out.** Its data is gated behind a Hugging Face token this run does not have, and NVIDIA's arms would
+   also need MySQL wiring, so BEAVER is left out of every arm and reported as left out (R111). Nothing else changes: it
+   was never in the pooled endpoint.
+6. **Frozen manifest and the interim schedule.** Before the first counted cell, `stats.ts manifest` writes the planned
+   questions of each pooled dataset, the planned cells, and the interim half: for each dataset, the first half (rounded
+   down) of its questions in an order shuffled with a recorded seed, so the look is stratified by dataset. The manifest's
+   SHA-256 and seed go under "Recorded before cells". The confirmatory cell (claude-opus-5-5, with evidence) runs its
+   interim lists first. The interim look reads exactly those questions, takes its planned final size from the manifest,
+   and refuses to run without it or with any other question scored. The final analysis refuses a cell, arm or question
+   outside the manifest and a planned unit with no scored row. A report made without the manifest says it is not a
+   counted verdict.
+7. **Cost per correct answer.** Each paid run is one arm and writes the metering proxy's spend (every attempt and every
+   request label, gbrain's Voyage requests included) beside its predictions. Cost per correct answer is that spend over
+   correct answers among every scored question it paid for: WWI's 11 leaked questions are included, since they were
+   paid for. Each dataset's Auto-Ontology build is spread evenly over the AO rows of every reader model and evidence
+   condition that reused it. A dataset with scored rows but no spend record makes that cost unknown.
+8. **Database outages.** When a database connection fails or breaks while `score.py` runs, it refuses and writes
+   nothing (`OSQL_SCORE_DATABASE_UNAVAILABLE`), so no answer is marked wrong because a database was down; the pass is
+   rerun once the database is back.
+9. **Paid windows, resumes and budget stops.** Both runners refuse a paid run without the granted paid window. The agent
+   runner resumes only the same cell (dataset, arm, model, evidence condition, seed, task selection and settings),
+   continues attempt numbers from earlier attempts, and records a gbrain unit that was running when the run paused on a
+   budget refusal as budget-refused; its receipt is publishable only when every planned unit finished. A run of
+   NVIDIA's arms in which the proxy refused any request on the budget is not scored and is rerun into a fresh output.
+10. **Auto-Ontology as shipped.** Its rows carry the label `as-shipped` and stay out of every analysis set, health gate
+   and contrast; they are reported in their own descriptive table.
 
 ## Disclosures
 
