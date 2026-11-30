@@ -4,10 +4,13 @@
  * A brain's tables resolve through `search_path`, and the effective path depends on state that changes without the connection
  * changing: a role or database setting, and USAGE on each schema (a schema the login may not use is skipped). So a check made
  * once, when the brain opens, does not bind the statements that run later, possibly on other pooled connections. A run that has
- * an approved identity reads through these helpers instead: each transaction that reads or writes the primary first pins
+ * an approved identity reads through these helpers instead: each transaction that reads or writes the primary pins
  * `search_path` to the approved resolved list (`SET LOCAL`, so it holds behind a transaction-mode pooler and ends with the
- * transaction), then confirms that the pinned path still resolves to the approved schemas. A schema granted or revoked after the
- * plan can no longer change which tables a statement of the run reads: it refuses with `brain_changed`.
+ * transaction) and confirms that the pinned path resolves to the approved schemas. A schema granted or revoked after the plan
+ * can no longer change which tables a statement of the run reads: it refuses with `brain_changed`. A pin keeps the path text, not
+ * the schemas usable, so a transaction that runs a caller's statements confirms again before it commits, and one whose statements
+ * failed is checked again outside it: a schema revoked while it ran rolls it back with `brain_changed`. A revoke undone by a grant
+ * before that last check is not seen.
  * A brain that is not on PostgreSQL has no identity (null) and none of this runs.
  */
 import type { BrainEngine } from '../core/engine.ts';
@@ -50,7 +53,7 @@ export async function pinSearchPath(run: MarksQuery, approved: SchemaIdentity): 
 
 /**
  * Refuses (`brain_changed`) unless the path the transaction pinned resolves to the approved schema and the approved list: a
- * schema of the list that has become unusable, or has gone, shows here. Its one statement is the transaction's first query.
+ * schema of the list that has become unusable, or has gone, shows here. Its one statement is a query.
  */
 export async function confirmSchema(run: MarksQuery, approved: SchemaIdentity): Promise<void> {
   const now = await readSchemaIdentity(run);
@@ -76,16 +79,40 @@ export async function inApprovedSchema<T>(engine: BrainEngine, approved: SchemaI
 
 /**
  * `engine` with every statement and transaction held to the approved schema, for code that opens its own transactions on the
- * primary (the writer hooks): each `executeRaw` runs as one transaction of its own and each `transaction` starts with the pin and
- * the check. Everything else passes through. With no identity the engine is returned as it is.
+ * primary (the writer hooks, the seed's pieces): each `executeRaw` runs as one transaction of its own, checked before and after its
+ * statement. A `transaction` is checked in a short read-only transaction of its own, then pins the path as its only statement
+ * before `fn` (a `SET LOCAL` takes no snapshot, so `fn`'s first statement, such as a piece's table locks, still fixes the
+ * snapshot of a repeatable read transaction), and is checked again before it commits. Everything else passes through. With no
+ * identity the engine is returned as it is.
  */
 export function bindEngineToSchema(engine: BrainEngine, approved: SchemaIdentity | null): BrainEngine {
   if (!approved) return engine;
+  // A statement the server refused (a SQLSTATE that is not a cancel or a lost connection) may have been refused because a schema
+  // of the list stopped being usable: that is reported instead. The check's own failure leaves the first error as it is.
+  const recheck = async (e: unknown, target: BrainEngine): Promise<never> => {
+    const code = (e as { code?: unknown } | null)?.code;
+    if (typeof code === 'string' && /^[0-9A-Z]{5}$/.test(code) && !/^(57|08)/.test(code)) {
+      try { await inApprovedSchema(target, approved, async () => undefined); } catch (r) { if ((r as { code?: unknown } | null)?.code === 'brain_changed') throw r; }
+    }
+    throw e;
+  };
   return new Proxy(engine, {
     get(target, prop) {
-      if (prop === 'executeRaw') return (sql: string, params?: unknown[]) => target.transaction(async tx => { await approveSchema(queryOf(tx), approved); return queryOf(tx)(sql, params ?? []); });
-      if (prop === 'transaction') return (fn: (tx: BrainEngine) => Promise<unknown>, opts?: Parameters<BrainEngine['transaction']>[1]) =>
-        target.transaction(async tx => { await approveSchema(queryOf(tx), approved); return fn(tx); }, opts);
+      if (prop === 'executeRaw') return (sql: string, params?: unknown[]) => target.transaction(async tx => {
+        await approveSchema(queryOf(tx), approved);
+        const rows = await queryOf(tx)(sql, params ?? []);
+        await confirmSchema(queryOf(tx), approved);
+        return rows;
+      }).catch(e => recheck(e, target));
+      if (prop === 'transaction') return async (fn: (tx: BrainEngine) => Promise<unknown>, opts?: Parameters<BrainEngine['transaction']>[1]) => {
+        await inApprovedSchema(target, approved, async () => undefined);
+        return target.transaction(async tx => {
+          await pinSearchPath(queryOf(tx), approved);
+          const value = await fn(tx);
+          await confirmSchema(queryOf(tx), approved);
+          return value;
+        }, opts).catch(e => recheck(e, target));
+      };
       const value = Reflect.get(target, prop, target) as unknown;
       // A fixed own property (neither configurable nor writable) must be returned as it is: a proxy may not report another value for it.
       const own = Reflect.getOwnPropertyDescriptor(target, prop);

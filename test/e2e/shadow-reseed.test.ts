@@ -29,6 +29,7 @@ import { readSeedRecord } from '../../src/shadow/seed.ts';
 import { readShadowState } from '../../src/shadow/state.ts';
 import { expectFinishedSeed, inSeedHome, runSeedCommand, steppingBudget, type SeedBudgetCase } from '../helpers/shadow-seed-budget.ts';
 import { fillSeedFixture } from '../helpers/shadow-seed-fixture.ts';
+import { bindEngineToSchema, readSchemaIdentity } from '../../src/shadow/schema-bound.ts';
 
 const TARGET = detectAddonTarget();
 const BUILT = join(import.meta.dir, '..', '..', 'rust', 'target', 'addon', `gbrain_engine.${TARGET ?? 'unsupported'}.node`);
@@ -376,6 +377,79 @@ d('gbrain engine shadow reseed on Postgres', () => {
   withAddon('a schema of the approved list that stops being usable while the seed waits for the new store refuses with brain_changed and copies no row', async () => {
     await reseedWhileSchemaChanges(true, 'revoke');
   }, 180_000);
+
+  const BOUND_LOGIN = 'gbrain_bound_schema_login';
+
+  /**
+   * A login (not a superuser) whose path is `brain_b, public`, with USAGE on both, a `probe_rows` table in each that it may
+   * read and write, and repeatable read as its default isolation (as a pooled login may have). The engine the reseed's seed
+   * and writer hooks run on is this login held to the schemas it resolves to now (`bindEngineToSchema`).
+   */
+  async function boundLogin(): Promise<{ bound: BrainEngine; revoke: () => Promise<void>; drop: () => Promise<void> }> {
+    const [{ name }] = await engine.executeRaw<{ name: string }>('SELECT current_database() AS name');
+    await engine.executeRaw('CREATE SCHEMA IF NOT EXISTS brain_b');
+    await engine.executeRaw('CREATE TABLE public.probe_rows (id int)');
+    await engine.executeRaw('CREATE TABLE brain_b.probe_rows (id int)');
+    // The brain turns row security on for each new table; the probe tables carry no policy, so it is turned off again here.
+    for (const t of ['public.probe_rows', 'brain_b.probe_rows']) await engine.executeRaw(`ALTER TABLE ${t} DISABLE ROW LEVEL SECURITY`);
+    await engine.executeRaw(`DROP ROLE IF EXISTS ${BOUND_LOGIN}`);
+    await engine.executeRaw(`CREATE ROLE ${BOUND_LOGIN} LOGIN PASSWORD 'shadow-example' NOSUPERUSER`);
+    for (const g of ['USAGE ON SCHEMA public', 'USAGE ON SCHEMA brain_b', 'SELECT ON ALL TABLES IN SCHEMA public', 'EXECUTE ON ALL FUNCTIONS IN SCHEMA public', 'SELECT, INSERT ON public.probe_rows', 'SELECT, INSERT ON brain_b.probe_rows']) {
+      await engine.executeRaw(`GRANT ${g} TO ${BOUND_LOGIN}`);
+    }
+    await engine.executeRaw(`ALTER ROLE ${BOUND_LOGIN} SET search_path = brain_b, public`);
+    await engine.executeRaw(`ALTER ROLE ${BOUND_LOGIN} SET default_transaction_isolation = 'repeatable read'`);
+    const url = new URL(process.env.DATABASE_URL!);
+    url.pathname = `/${name}`; url.username = BOUND_LOGIN; url.password = 'shadow-example';
+    const reader = new PostgresEngine();
+    await reader.connect({ engine: 'postgres', database_url: url.toString(), poolSize: 2 } as never);
+    const identity = await readSchemaIdentity((sql, params) => reader.executeRaw<Record<string, unknown>>(sql, params ?? []));
+    expect(identity.schemas).toEqual(['brain_b', 'public']);
+    return {
+      bound: bindEngineToSchema(reader, identity),
+      revoke: async () => { await engine.executeRaw(`REVOKE USAGE ON SCHEMA brain_b FROM ${BOUND_LOGIN}`); },
+      drop: async () => {
+        await reader.disconnect().catch(() => undefined);
+        await engine.executeRaw(`DROP OWNED BY ${BOUND_LOGIN}`);
+        await engine.executeRaw(`DROP ROLE IF EXISTS ${BOUND_LOGIN}`);
+      },
+    };
+  }
+
+  // Fails on the unfixed code: the bound transaction ran its schema check (a query) before the caller's first statement, so under
+  // a repeatable read default the snapshot was fixed before the piece's locks. A policy committed between the check and the locks
+  // then filtered the rows while the piece's reads-complete test still read the old policy.
+  test('a transaction held to the approved schema takes no snapshot before its own first statement', async () => {
+    const { bound, drop } = await boundLogin();
+    try {
+      const seen = await bound.transaction(async tx => {
+        await engine.executeRaw('INSERT INTO brain_b.probe_rows VALUES (1)'); // committed after the transaction began, before its first statement
+        const [row] = await tx.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM probe_rows');
+        return row!.n;
+      });
+      expect(seen).toBe(1);
+    } finally {
+      await drop();
+    }
+  }, 60_000);
+
+  // Fails on the unfixed code: the schema was checked only before the caller's statements, so USAGE on brain_b revoked while the
+  // transaction waited (a writer hook waits for its advisory lock) sent its unqualified statements to public and they committed.
+  test('an approved schema that stops being usable during a transaction held to it refuses with brain_changed and writes nothing', async () => {
+    const { bound, revoke, drop } = await boundLogin();
+    try {
+      let refused: unknown = null;
+      await bound.transaction(async tx => {
+        await revoke();
+        await tx.executeRaw('INSERT INTO probe_rows VALUES (2)');
+      }).catch(e => { refused = e; });
+      expect(`${(refused as { code?: string } | null)?.code}: ${(refused as Error | null)?.message}`).toStartWith('brain_changed: ');
+      expect((await engine.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM public.probe_rows'))[0]!.n).toBe(0);
+      expect((await engine.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM brain_b.probe_rows'))[0]!.n).toBe(0);
+    } finally {
+      await drop();
+    }
+  }, 60_000);
 
   withAddon('a store another process holds (a real open handle) refuses with store_held and moves nothing', async () => {
     const c = reseedCase();
