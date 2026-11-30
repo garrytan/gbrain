@@ -150,6 +150,12 @@ async function editRules(engine: BrainEngine, scope: PolicyScope): Promise<Polic
   }
 }
 
+/** After a change the harness hooks read, served.json is published again (policy/served.ts); a failure is named, never fatal. */
+async function republish(engine: BrainEngine): Promise<void> {
+  const published = await (await import('../core/policy/served.ts')).tryPublishServedPolicy(engine);
+  if (!published.ok) process.stderr.write(`${published.code}: the harness hooks still read the previous policy (${published.message}). Run gbrain policy show to check it, or start gbrain serve, which publishes it again.\n`);
+}
+
 export async function runPolicy(engine: BrainEngine, args: string[]): Promise<void> {
   const [sub, ...rest] = args;
   const json = rest.includes('--json');
@@ -168,6 +174,7 @@ export async function runPolicy(engine: BrainEngine, args: string[]): Promise<vo
         const served = await resolvePolicy(engine, scope);
         const layered = layerPreset(preset, served.approval);
         const result = await applyPolicyChange(engine, { scope, rules: layered.rules, preset: layered.preset, narrowingOnly: true, change: `set to the ${preset.name} preset${layered.user ? ` with ${layered.user} user rule(s) kept` : ''}` });
+        await republish(engine);
         out(result, result.status === 'unchanged' ? `The ${scope} policy already is ${preset.name}.`
           : `The ${scope} policy is now ${preset.name} (revision ${result.revision})${result.proof.method === 'narrowing_only' ? ', applied without a code because it only narrows what agents may do' : ''}.`);
         return;
@@ -177,6 +184,7 @@ export async function runPolicy(engine: BrainEngine, args: string[]): Promise<vo
         const r = ruleFromArgs(sub, rest);
         const rules = [...(await startingRules(engine, scope)).filter(x => x.id !== r.id), r];
         const result = await applyPolicyChange(engine, { scope, rules, change: describeRule(r), preset: keptPreset((await resolvePolicy(engine, scope)).approval, r.id) });
+        await republish(engine);
         out(result, result.status === 'unchanged' ? 'No change: that rule is already in force.' : `Rule in force: ${describeRule(r)} (revision ${result.revision}).`);
         return;
       }
@@ -184,6 +192,7 @@ export async function runPolicy(engine: BrainEngine, args: string[]): Promise<vo
         const scope = scopeOf(rest);
         const rules = await editRules(engine, scope);
         const result = await applyPolicyChange(engine, { scope, rules, change: `edited (${rules.length} rules)` });
+        await republish(engine);
         out(result, result.status === 'unchanged' ? 'No change.' : `Saved and approved revision ${result.revision}.`);
         return;
       }
@@ -191,6 +200,7 @@ export async function runPolicy(engine: BrainEngine, args: string[]): Promise<vo
         const revision = rest.find(a => !a.startsWith('-') && a !== flag(rest, '--scope'));
         if (!revision) throw opError('invalid_params', 'accept needs a revision.', 'Run gbrain policy show to see the revision, then gbrain policy accept <revision>.');
         const result = await acceptRevision(engine, scopeOf(rest), revision);
+        await republish(engine);
         out(result, `Approved revision ${result.revision}; agents are served it now.`);
         return;
       }
@@ -240,6 +250,7 @@ export async function runPolicy(engine: BrainEngine, args: string[]): Promise<vo
         const mode = parseEnforcementMode(rest.find(a => !a.startsWith('-')));
         if (!mode) throw opError('invalid_params', 'enforce needs a mode.', `Run gbrain policy enforce ${ENFORCEMENT_MODES.join('|')} (on and off are aliases for enforced and advisory).`);
         const result = await setEnforcement(engine, mode);
+        await republish(engine);
         out(result, result.status === 'unchanged' ? `Enforcement already is ${mode}.` : `Enforcement is now ${describeMode(mode)}`);
         return;
       }

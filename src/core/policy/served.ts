@@ -49,8 +49,14 @@ export const policyDir = (home = resolveGbrainHome()): string => join(home, 'pol
 export const servedPath = (home?: string): string => join(policyDir(home), 'served.json');
 export const prefilterPath = (home?: string): string => join(policyDir(home), 'prefilter.tsv');
 
-export async function buildServedSnapshot(engine: BrainEngine, now = new Date()): Promise<ServedSnapshot> {
-  const [served, enforcement, map, brain] = await Promise.all([Promise.all(POLICY_SCOPES.map(s => resolvePolicy(engine, s))), readEnforcement(engine), readToolMap(engine), readBrainRef(engine)]);
+/**
+ * One generation of the served policy, projected to the scopes its reader may see (R2-F): the local hook reads both, and a
+ * hosted fetch for a member carries only the company policy, so owner rules never reach a member's file.
+ */
+export async function buildServedSnapshot(engine: BrainEngine, opts: { now?: Date; scopes?: readonly PolicyScope[] } = {}): Promise<ServedSnapshot> {
+  const now = opts.now ?? new Date();
+  const scopes = POLICY_SCOPES.filter(s => !opts.scopes || opts.scopes.includes(s));
+  const [served, enforcement, map, brain] = await Promise.all([Promise.all(scopes.map(s => resolvePolicy(engine, s))), readEnforcement(engine), readToolMap(engine), readBrainRef(engine)]);
   const body = {
     brain, enforcement: { mode: enforcement.mode, unverified: enforcement.unverified !== null },
     scopes: served.map(p => ({ scope: p.scope, state: p.state, revision: p.served_revision, digest: p.approval?.digest ?? null, authoritative: p.authoritative, rules: p.authoritative ? p.rules : [] })),
@@ -69,7 +75,7 @@ function writeAtomic(path: string, text: string): void {
 
 /** Write served.json and the prefilter list. Throws on failure; callers report policy_publication_failed. */
 export async function publishServedPolicy(engine: BrainEngine, opts: { home?: string; now?: Date } = {}): Promise<{ path: string; generation: string; snapshot: ServedSnapshot }> {
-  const snapshot = await buildServedSnapshot(engine, opts.now);
+  const snapshot = await buildServedSnapshot(engine, { now: opts.now });
   const dir = policyDir(opts.home);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   chmodSync(dir, 0o700);
@@ -82,6 +88,29 @@ export async function publishServedPolicy(engine: BrainEngine, opts: { home?: st
 export async function tryPublishServedPolicy(engine: BrainEngine, opts: { home?: string; now?: Date } = {}): Promise<{ ok: true; generation: string } | { ok: false; code: 'policy_publication_failed'; message: string }> {
   try { return { ok: true, generation: (await publishServedPolicy(engine, opts)).generation }; }
   catch (e) { return { ok: false, code: 'policy_publication_failed', message: e instanceof Error ? e.message : String(e) }; }
+}
+
+/**
+ * gbrain serve keeps served.json current: at startup and every SERVED_REFRESH_MS, it compares the file with the approvals
+ * (R2-O, out of band: a difference means another writer changed the file or the policy changed elsewhere), logs
+ * policy_served_mismatch with what differed, and publishes again. Never throws; unref'd.
+ */
+export function startServedPublisher(engine: BrainEngine, opts: { home?: string; everyMs?: number; log?: (line: string) => void } = {}): { stop: () => void; tick: () => Promise<void> } {
+  const log = opts.log ?? ((line: string) => process.stderr.write(line + '\n'));
+  let stopped = false;
+  const tick = async () => {
+    if (stopped) return;
+    try {
+      const check = await servedMismatch(engine, opts.home);
+      if (check.state === 'mismatch') log('[policy] policy_served_mismatch: served.json differs from the approved policy in ' + check.differs.join(', ') + '; publishing it again');
+    } catch { /* the publish below reports */ }
+    const published = await tryPublishServedPolicy(engine, { home: opts.home });
+    if (!published.ok) log('[policy] ' + published.code + ': ' + published.message);
+  };
+  void tick();
+  const timer = setInterval(() => { void tick(); }, opts.everyMs ?? SERVED_REFRESH_MS);
+  (timer as { unref?: () => void }).unref?.();
+  return { stop: () => { stopped = true; clearInterval(timer); }, tick };
 }
 
 export type ServedRead =
@@ -126,14 +155,14 @@ export function readServedFile(home?: string, now = Date.now()): ServedRead {
 /** Out-of-band tamper and drift check (serve and doctor): what differs between the file and the approvals now. */
 export async function servedMismatch(engine: BrainEngine, home?: string): Promise<{ state: ServedRead['state'] | 'mismatch'; differs: string[] }> {
   const read = readServedFile(home);
-  if (read.state === 'missing' || read.state === 'malformed') return { state: read.state, differs: [] };
+  if (!('snapshot' in read)) return { state: read.state, differs: [] };
   const want = await buildServedSnapshot(engine);
   const have = read.snapshot;
   const differs: string[] = [];
   if (have.brain !== want.brain) differs.push('brain');
   if (have.enforcement.mode !== want.enforcement.mode) differs.push('enforcement');
   for (const w of want.scopes) {
-    const h = have.scopes.find(x => x.scope === w.scope);
+    const h = have.scopes.find((x: ServedScope) => x.scope === w.scope);
     if (!h || h.digest !== w.digest || h.revision !== w.revision || JSON.stringify(h.rules) !== JSON.stringify(w.rules)) differs.push(`${w.scope} policy`);
   }
   if (toolMapDigest(have.tool_map) !== toolMapDigest(want.tool_map)) differs.push('tool_map');
