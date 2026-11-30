@@ -90,6 +90,8 @@ export class ShadowFollower implements InvalidationSink {
    * Only the front is ever queued, so the child gets batches in the order their writes were sent, and never certifies a time past a write it has not seen.
    */
   private readonly waiting: Seat[] = [];
+  /** Committed writes with no seat in `waiting` (none was free, or theirs timed out) whose read has not published yet: still held here. */
+  private readonly unread = new Map<Seat, { done: Promise<void>; release: () => void }>();
   /** Seats taken so far (`pend`): `quietSince` compares it. */
   private pends = 0;
   private readonly queue: InvalidationBatch[] = [];
@@ -127,6 +129,7 @@ export class ShadowFollower implements InvalidationSink {
         // A committed write whose read has not run: its items are not known yet, so it is recorded whatever it touched.
         else if (seat.committedAt !== undefined && !seat.noted) { seat.noted = true; this.lostAfterClose([{ kind: 'invalid', reason: 'unread_at_close' }], 'held_at_close'); }
       }
+      for (const seat of this.unread.keys()) if (!seat.noted) { seat.noted = true; this.lostAfterClose([{ kind: 'invalid', reason: 'unread_at_close' }], 'held_at_close'); }
     } catch { /* the follower never fails a write */ }
   }
 
@@ -172,7 +175,7 @@ export class ShadowFollower implements InvalidationSink {
    */
   inFlight(): boolean {
     return this.queue.some((b) => this.followed(b)) || (this.current !== null && this.followed(this.current))
-      || this.waiting.some((w) => (w.batch ? this.followed(w.batch) : w.committedAt !== undefined));
+      || this.waiting.some((w) => (w.batch ? this.followed(w.batch) : w.committedAt !== undefined)) || this.unread.size > 0;
   }
 
   /** The batch can change a row the child follows: an `invalid` item, or a relation in the seed plan (any relation while the plan is unknown). */
@@ -215,9 +218,10 @@ export class ShadowFollower implements InvalidationSink {
           bump(items);
           noteIfClosed(items);
           this.publishBehindSeats(out({ seq: nextSeq(), committed_at: committedAt, items: mergeItems(items) }));
+          this.dropUnread(seat);
         } catch { /* the follower never fails a write */ }
       };
-      return Object.assign(fillNoSeat, { committed });
+      return Object.assign(fillNoSeat, { committed: (at?: number) => { committed(at); try { if (!done) this.holdUnread(seat); } catch { /* the follower never fails a write */ } } });
     }
     let release!: () => void;
     seat.done = new Promise<void>((resolve) => { release = resolve; });
@@ -236,6 +240,7 @@ export class ShadowFollower implements InvalidationSink {
           bump(items);
           noteIfClosed(items);
           this.publishBehindSeats(out({ seq: nextSeq(), committed_at: committedAt, items: mergeItems(items) }));
+          this.dropUnread(seat);
           return;
         }
         clearTimeout(timer);
@@ -250,17 +255,35 @@ export class ShadowFollower implements InvalidationSink {
       try {
         if (seat.batch) return;
         timedOut = true;
+        if (seat.committedAt !== undefined) this.holdUnread(seat);
         seat.batch = { seq, committed_at: Date.now(), items: [{ kind: 'invalid', reason: 'pend_timeout' }] };
         release();
         this.sendSeated();
       } catch { /* the follower never fails a write */ }
     }, PEND_TIMEOUT_MS);
     (timer as { unref?: () => void }).unref?.();
-    return Object.assign(fill, { committed });
+    return Object.assign(fill, { committed: (at?: number) => { committed(at); try { if (timedOut && !late) this.holdUnread(seat); } catch { /* the follower never fails a write */ } } });
+  }
+
+  /** Holds a committed write that has no seat in `waiting` until its read publishes (`dropUnread`). It gets no timer: its fill always comes, with its rows or the failed-read fallback. */
+  private holdUnread(seat: Seat): void {
+    if (this.unread.has(seat)) return;
+    let release!: () => void;
+    const done = new Promise<void>((resolve) => { release = resolve; });
+    this.unread.set(seat, { done, release });
+    this.sendDepth();
+  }
+
+  private dropUnread(seat: Seat): void {
+    const held = this.unread.get(seat);
+    if (!held) return;
+    this.unread.delete(seat);
+    held.release();
+    this.sendDepth();
   }
 
   /** What still waits to reach the child: queued batches, open seats and the batches behind them. The child's status counts it (`queue_depth`). */
-  private backlog(): number { return this.queue.length + this.waiting.length; }
+  private backlog(): number { return this.queue.length + this.waiting.length + this.unread.size; }
 
   /**
    * The earliest commit time still held here, or null: a queued batch, the batch being read and sent, a batch behind a seat, or a seat whose call committed.
@@ -273,6 +296,7 @@ export class ShadowFollower implements InvalidationSink {
     for (const b of this.queue) from = Math.min(from, b.committed_at);
     if (this.current && !sentAll) from = Math.min(from, this.current.committed_at);
     for (const w of this.waiting) from = Math.min(from, w.batch?.committed_at ?? w.committedAt ?? Infinity);
+    for (const w of this.unread.keys()) from = Math.min(from, w.committedAt ?? Infinity);
     return Number.isFinite(from) ? from : null;
   }
 
@@ -294,14 +318,14 @@ export class ShadowFollower implements InvalidationSink {
   }
 
   /** Nothing published is still queued or being read and sent, no sent write waits to publish, and no lost send waits to be reported as an invalidation. */
-  idle(): boolean { return this.queue.length === 0 && this.draining === null && this.waiting.length === 0 && this.pendingInvalid === null; }
+  idle(): boolean { return this.queue.length === 0 && this.draining === null && this.waiting.length === 0 && this.unread.size === 0 && this.pendingInvalid === null; }
 
   /** Why `idle()` cannot become true by waiting: a lost send is waiting to be reported with the next batch, and none is queued or pending. */
-  blocked(): string | null { return this.queue.length === 0 && this.draining === null && this.waiting.length === 0 ? this.pendingInvalid : null; }
+  blocked(): string | null { return this.queue.length === 0 && this.draining === null && this.waiting.length === 0 && this.unread.size === 0 ? this.pendingInvalid : null; }
 
   /** Resolves when every sent write has published and everything published so far has been read and sent (or shed). */
   async settle(): Promise<void> {
-    await Promise.all(this.waiting.map((w) => w.done)); // the writes sent so far, not later ones: a steady stream of writes cannot hold this forever
+    await Promise.all([...this.waiting.map((w) => w.done), ...[...this.unread.values()].map((u) => u.done)]); // the writes sent so far, not later ones: a steady stream of writes cannot hold this forever
     while (this.draining) await this.draining;
   }
 

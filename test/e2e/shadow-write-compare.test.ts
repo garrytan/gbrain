@@ -212,10 +212,26 @@ const ACME = 'companies/acme-example';
   test('#4b a same-process write that lands inside a sample read-back marks that sample moved: it stays uncomparable and is never compared wrong', async () => {
     // The old interleaving of #4 (ruling EMBER-lane12-10690wc4:0128-PST): the batch's write seat counts as a possible move when it commits, so a second
     // write while the batch's sample is read back moves the counter past the write's own batch. The verdict is the conservative one: moved, not compared.
+    // The batch's read-back (boundedReadBack: a transaction that sets REPEATABLE READ and, unlike a preimage read, runs no `shadow write preimage` statement) is held open until the second call has rejected,
+    // so that call always lands inside it (outside-voice p9 finding 9).
+    const proto = Object.getPrototypeOf(primary());
+    const realRaw = proto.executeRaw as (q: string, p?: unknown[]) => Promise<unknown>;
+    const realBegin = primary().transaction as (this: unknown, fn: (tx: BrainEngine) => unknown, opts?: unknown) => Promise<unknown>;
+    const repeatable = new WeakSet<object>(); const preimages = new WeakSet<object>();
+    let held = false; let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const raw = spyOn(proto, 'executeRaw').mockImplementation(function (this: object, q: string, p?: unknown[]) { if (q.startsWith('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ')) repeatable.add(this); if (q.includes('shadow write preimage')) preimages.add(this); return realRaw.call(this, q, p); } as never);
+    const begin = spyOn(primary(), 'transaction').mockImplementation(async function (this: unknown, fn: (tx: BrainEngine) => unknown, opts?: unknown) {
+      return realBegin.call(this, async (tx: BrainEngine) => { const out = await fn(tx); if (!held && repeatable.has(tx) && !preimages.has(tx)) { held = true; await gate; } return out; }, opts);
+    } as never);
     const { inbox, wrapped } = prod();
-    expect(await wrapped.addLinksBatch([{ from_slug: 'people/ghost-a-example', to_slug: 'people/ghost-b-example', link_type: 'knows', context: 'never met' }] as never)).toBe(0);
-    await expect(wrapped.addLink(ALICE, 'people/ghost-example', 'ghost', 'knows')).rejects.toThrow();
-    await until(() => inbox.length >= 2);
+    try {
+      expect(await wrapped.addLinksBatch([{ from_slug: 'people/ghost-a-example', to_slug: 'people/ghost-b-example', link_type: 'knows', context: 'never met' }] as never)).toBe(0);
+      await expect(wrapped.addLink(ALICE, 'people/ghost-example', 'ghost', 'knows')).rejects.toThrow();
+      await until(() => held); // the batch's read-back is open, and the second call has already rejected
+      release();
+      await until(() => inbox.length >= 2);
+    } finally { release(); begin.mockRestore(); raw.mockRestore(); }
     const tally = await compare(inbox);
     expect({ comparable: tally.comparable, unexplained_difference: tally.unexplained_difference }).toEqual({ comparable: 0, unexplained_difference: 0 });
     expect(tally.uncomparable_by_reason).toMatchObject({ moved: 1, primary_write_failed: 1 });

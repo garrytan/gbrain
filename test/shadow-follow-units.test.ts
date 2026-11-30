@@ -1647,3 +1647,90 @@ describe('the coverage watermark and commits still on the serving side', () => {
     expect(Date.parse(readFollowerFile(dir)!.watermark.through!)).toBe(3_000); // both applied: the watermark moves on
   });
 });
+
+describe('a committed write with no seat to wait in', () => {
+  const PLAN = { relations: [{ relation: 'pages', key: ['id'] }, { relation: 'config', key: ['key'] }], carried: [], not_copied: [], gap_columns: [] };
+  const rig = () => {
+    const lost: string[] = [];
+    const f = new ShadowFollower({ reads: { pauseMs: 0, read: async () => { throw new Error('no reads'); }, close: async () => {} } as never, send: () => true, rpc: async () => PLAN as never, onLost: (r) => lost.push(r) });
+    return { f, lost };
+  };
+  const pages: Invalidation[] = [{ kind: 'relation', relation: 'pages', reason: 'pre_read_busy' }];
+  /** The serving process's clean close (attach.ts): a bounded settle, `close()`, and a seal only when it settled and the follower is idle. */
+  const closeLikeAttach = async (f: ShadowFollower): Promise<boolean> => {
+    const settled = await Promise.race([f.settle().then(() => true), new Promise<boolean>((r) => setTimeout(() => r(false), 100))]);
+    f.close();
+    return settled && f.idle();
+  };
+  const planRead = async (f: ShadowFollower): Promise<void> => { f.pend([])([], 1); await f.settle(); };
+  const expectHeldAtClose = async (f: ShadowFollower, lost: string[], fill: (items: readonly Invalidation[], at: number) => void, at: number): Promise<void> => {
+    expect(f.inFlight()).toBe(true);
+    expect(f.idle()).toBe(false);
+    expect(await closeLikeAttach(f)).toBe(false); // no seal while a committed write is unread
+    expect(lost).toEqual(['held_at_close']);
+    fill(pages, at); // its read ends after the close: recorded once, already
+    await f.settle();
+    expect(f.idle()).toBe(true);
+    expect(lost).toEqual(['held_at_close']);
+  };
+
+  test('a write that got no seat (every seat open) and committed is held until its read publishes: a clean close does not seal, and records it as held at close', async () => {
+    const { f, lost } = rig();
+    await planRead(f);
+    const seats = Array.from({ length: FOLLOW_QUEUE_BOUND }, () => f.pend([]));
+    const over = f.pend(pages);
+    for (const s of seats) s([], 2);
+    await f.settle();
+    over.committed!(3_000);
+    await expectHeldAtClose(f, lost, over, 3_000);
+  });
+
+  test('a write that committed after its seat timed out is held until its read publishes', async () => {
+    const { f, lost } = rig();
+    await planRead(f);
+    jest.useFakeTimers();
+    let fill!: ReturnType<ShadowFollower['pend']>;
+    try { fill = f.pend(pages); jest.advanceTimersByTime(PEND_TIMEOUT_MS + 1); } finally { jest.useRealTimers(); }
+    await f.settle();
+    fill.committed!(5_000);
+    await expectHeldAtClose(f, lost, fill, 5_000);
+  });
+
+  test('a write that committed and whose seat then timed out is held until its read publishes', async () => {
+    const { f, lost } = rig();
+    await planRead(f);
+    jest.useFakeTimers();
+    let fill!: ReturnType<ShadowFollower['pend']>;
+    try { fill = f.pend(pages); fill.committed!(4_000); jest.advanceTimersByTime(PEND_TIMEOUT_MS + 1); } finally { jest.useRealTimers(); }
+    await expectHeldAtClose(f, lost, fill, 4_000);
+  });
+});
+
+describe('a hold release that arrives while an invalidation is still queued', () => {
+  /** Lines in the order the serving process sends them: a write that committed at 13_000 applied while one at 12_000 still held, then that write's mark. */
+  const start = async () => {
+    const dir = tmp();
+    writeSeedRecord(dir, SEED);
+    const { child, lines } = childOn(dir, {}, true, () => 10_000);
+    child.handle(rpc(1, 'watermark', { since: 10_500 }));
+    child.handle(apply(13_000, { queued: 1, held_from: 12_000 }));
+    child.handle(rpc(2, 'state'));
+    child.handle({ t: 'watermark', valid: false, reason: 'relation_dirty', relation: 'links', committed_at: 12_000 });
+    return { child, lines };
+  };
+  const through = (lines: Array<Record<string, unknown>>, id: number): number => Date.parse((lines.find((l) => l.id === id)!.value as { through: string }).through);
+
+  test('a depth line that releases the hold does not let a state asked before the mark ran claim coverage past the write it marks', async () => {
+    const { child, lines } = await start();
+    child.handle({ t: 'depth', queued: 0, held_from: null });
+    await child.pending();
+    expect(through(lines, 2)).toBeLessThan(12_000);
+  });
+
+  test('an apply line with nothing held does the same', async () => {
+    const { child, lines } = await start();
+    child.handle(apply(14_000, { seq: 3, generation: 2, queued: 0, held_from: null }));
+    await child.pending();
+    expect(through(lines, 2)).toBeLessThan(12_000);
+  });
+});

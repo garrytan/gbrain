@@ -203,6 +203,8 @@ export class FollowChild {
    */
   private servingFrom = Infinity;
   private readonly waiting: number[] = [];
+  /** Invalidation lines queued in `chain` and not yet run: a hold release (`servingFrom`) taken at arrival must not carry `through` past the write one marks. */
+  private marksQueued = 0;
   /** The latest commit time of a batch this session applied. With `waiting`, it bounds how far the watermark may move (`advanceThrough`). */
   private appliedThrough = -Infinity;
   private lastWrite = 0;
@@ -417,7 +419,9 @@ export class FollowChild {
     const apply = event.t === 'apply';
     if (apply && this.depth >= FOLLOW_CHILD_QUEUE_BOUND) { this.invalidate('child_queue_full'); return; }
     if (apply) { this.depth++; this.servingQueued = event.queued ?? 0; this.servingFrom = event.held_from ?? Infinity; this.waiting.push(event.committed_at); }
-    this.chain = this.chain.then(() => this.run(event)).catch(() => { /* run never throws */ }).finally(() => { if (apply) this.depth--; });
+    const mark = event.t === 'watermark';
+    if (mark) this.marksQueued++;
+    this.chain = this.chain.then(() => this.run(event)).catch(() => { /* run never throws */ }).finally(() => { if (apply) this.depth--; if (mark) this.marksQueued--; });
   }
 
   /** True while the follower holds committed work, older than `ms`, that it has not applied (evidence for a `stale` comparison). */
@@ -694,7 +698,7 @@ export class FollowChild {
   private advanceThrough(committedAt: number): void {
     const w = this.file!.watermark;
     this.appliedThrough = Math.max(this.appliedThrough, committedAt);
-    if (!w.valid) return;
+    if (!w.valid || this.marksQueued > 0) return; // a queued mark may name a write the serving side no longer holds: it runs first
     const queued = this.waiting.length ? Math.min(...this.waiting) : Infinity;
     const reach = Math.min(this.appliedThrough, queued - 1, this.servingFrom - 1);
     const current = w.through === null ? -Infinity : Date.parse(w.through);
