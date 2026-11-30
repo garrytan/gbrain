@@ -78,6 +78,7 @@ import { isOwnerOnlySourceConfig, OWNER_ONLY_FLAG } from '../../access/owner-onl
 import { opError } from '../../ops/contract.ts';
 import { throwIfRequestAborted } from '../../request-signal.ts';
 import { remoteVisibleBeliefRows, type RemoteBeliefRowFields } from '../../belief/history.ts';
+import { readVisibleBeliefHistory } from './remote-belief-history.ts';
 import type { BrainEngine } from '../../engine.ts';
 
 type Member = (...args: unknown[]) => Promise<unknown>;
@@ -413,9 +414,6 @@ const onePage: ArgScope = async (engine, grant, [sourceId, slug, ...rest]) => {
   const ref = { source_id: sourceId, slug };
   return (await readableRefKeys(engine, grant, [ref])).has(refKey(ref)) ? run(sourceId, slug, ...rest) : empty(null);
 };
-
-/** A belief history row the caller may not read, as the owner answers it: its id (the caller pages on ids) and nothing else. */
-const hiddenBeliefRow = (row: Raw): Raw => ({ ...Object.fromEntries(Object.keys(row).map(key => [key, null])), id: row.id, visibility: 'private', later_private: true });
 
 /** The principal kinds a remote caller writes as (served/remote-claim.ts claimedPrincipal). */
 const REMOTE_PRINCIPAL_KINDS: readonly string[] = ['oauth_client', 'legacy_token'];
@@ -757,18 +755,21 @@ const ARG_SCOPES: Readonly<Record<string, ArgScope>> = {
   // The caller-scoped form of the same read (excludePrivate: the page policy the call is under).
   listNameVariantCandidates: async (engine, grant, [sourceId, q], { floor }) =>
     (typeof sourceId === 'string' && grant.has(sourceId) ? empty(await engine.listVisibleNameVariantCandidates(sourceId, q as never, { excludePrivate: hidePrivate(undefined, floor) })) : empty([])),
-  // A history page is read by id cursor and the caller pages on `scanned` and the last id of the rows it was sent, so a row
-  // the caller may not read crosses as its id alone (hiddenBeliefRow), never dropped. The remote rule is
-  // belief/history.ts remoteVisibleBeliefRows; the take holders a caller may read are `world` only.
-  readBeliefHistoryRows: (engine, grant, [spec, ...rest]) =>
-    (typeof obj(spec).sourceId === 'string' && grant.has(obj(spec).sourceId as string)
-      ? { args: [spec, ...rest], mapAnswer: async (answer: unknown) => {
-        if (!Array.isArray(answer) || answer.length === 0) return answer;
-        const rows = answer as Array<Raw & RemoteBeliefRowFields>;
-        const shown = new Set(await remoteVisibleBeliefRows(engine, rows, ['world']));
-        return rows.map(row => (shown.has(row) ? row : hiddenBeliefRow(row)));
-      } }
-      : empty([])),
+  // The caller's history reader pages on the rows it was sent, so the server owns the continuation (remote-belief-history.ts):
+  // a row the caller may not read is skipped inside the read, and a slug that names a page it may not read, or a source outside
+  // its grant, answers as a page with no history does. The remote rule is belief/history.ts remoteVisibleBeliefRows; the take
+  // holders a caller may read are `world` only.
+  readBeliefHistoryRows: async (engine, grant, [spec]) => {
+    const asked = obj(spec);
+    if (typeof asked.sourceId !== 'string' || !grant.has(asked.sourceId)) return empty([]);
+    if (asked.slug !== null && asked.slug !== undefined) {
+      if (typeof asked.slug !== 'string' || Buffer.byteLength(asked.slug, 'utf8') > MAX_SLUG_BYTES) return empty([]);
+      const page = { source_id: asked.sourceId, slug: asked.slug };
+      if (!(await readableRefKeys(engine, grant, [page])).has(refKey(page))) return empty([]);
+    }
+    return empty(await readVisibleBeliefHistory(batchSpec => engine.readBeliefHistoryRows(batchSpec as never),
+      async rows => remoteVisibleBeliefRows(engine, rows as Array<Raw & RemoteBeliefRowFields>, ['world']), asked));
+  },
   scanExactBatch: (_e, grant, [opts, ...rest], { floor }) => {
     const o = obj(opts);
     const s = narrowSources(o, grant);

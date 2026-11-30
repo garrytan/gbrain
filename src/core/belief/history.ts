@@ -20,7 +20,8 @@
  * the source's current incarnation is read: a removed and re-added source
  * inherits no history.
  * A brain server answers a remote caller's raw `readBeliefHistoryRows` with the same rule (`remoteVisibleBeliefRows`, take
- * holder `world`): a row it hides crosses as its id alone, so the paging below still sees every scanned id.
+ * holder `world`) applied inside the read: a row it hides is not sent, and the continuation is the server's
+ * (served/remote-belief-history.ts), so the paging below needs no row it may not read.
  */
 import type { BrainEngine } from '../engine.ts';
 
@@ -58,14 +59,22 @@ export async function readBeliefHistory(engine: BrainEngine, q: BeliefHistoryQue
  * `rows.length`.
  */
 export async function readBeliefHistoryPage(engine: BrainEngine, q: BeliefHistoryQuery): Promise<{ rows: BeliefHistoryRow[]; scanned: number; lastScannedId: number | null }> {
-  const rows = await engine.readBeliefHistoryRows({
-    sourceId: q.sourceId, slug: q.slug ?? null, subjectKey: q.subjectKey ?? null, afterId: q.afterId ?? 0, limit: Math.min(Math.max(q.limit ?? 1000, 1), 10_000),
+  const limit = Math.min(Math.max(q.limit ?? 1000, 1), 10_000);
+  const raw = await engine.readBeliefHistoryRows({
+    sourceId: q.sourceId, slug: q.slug ?? null, subjectKey: q.subjectKey ?? null, afterId: q.afterId ?? 0, limit,
     recordedAfter: q.recordedAfter ?? null, recordedUntil: q.recordedUntil ?? null, subjectKeys: q.subjectKeys ?? null, beforeId: q.beforeId ?? null,
     descending: q.descending === true,
-  }) as unknown as Array<BeliefHistoryRow & { stream_visible: boolean | null; later_private: boolean; take_holder: string | null }>;
+  }) as unknown as Array<BeliefHistoryRow & { stream_visible: boolean | null; later_private: boolean; take_holder: string | null } & { continuation?: true }>;
+  // A brain server that read past a long run of rows this caller may not read ends its answer with a marker that holds the last
+  // id it read and nothing else (served/remote-belief-history.ts): the page was full, and the next one starts there.
+  const marker = raw.at(-1)?.continuation === true ? raw.at(-1)! : null;
+  const rows = marker ? raw.slice(0, -1) : raw;
   const json = (v: unknown) => typeof v === 'string' ? JSON.parse(v) : v;
   const out = rows.map(r => ({ ...r, id: Number(r.id), value: json(r.value) as BeliefHistoryRow['value'], cause: json(r.cause) as BeliefHistoryRow['cause'] }));
-  const page = (kept: typeof out) => ({ rows: kept.map(({ stream_visible: _, later_private: __, take_holder: ___, ...row }) => row), scanned: out.length, lastScannedId: out.at(-1)?.id ?? null });
+  const page = (kept: typeof out) => ({
+    rows: kept.map(({ stream_visible: _, later_private: __, take_holder: ___, continuation: ____, ...row }) => row),
+    scanned: marker ? limit : out.length, lastScannedId: marker ? Number(marker.id) : out.at(-1)?.id ?? null,
+  });
   if (!q.remote) return page(out);
   return page(await remoteVisibleBeliefRows(engine, out, q.takesHolders ?? ['world']));
 }
