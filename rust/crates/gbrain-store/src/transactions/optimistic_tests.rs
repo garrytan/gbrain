@@ -908,3 +908,59 @@ fn a_lease_record_that_moved_after_the_check_refuses_the_optimistic_commit() {
     );
     assert_eq!(get(&s, b"ylease").as_deref(), Some(&b"epoch=3"[..]));
 }
+
+/// An optimistic transaction's counter calls combine as the calls one after the other, inside one
+/// statement and across statements and a savepoint: 1, then -2 (removed), then +1 leaves 1. Every
+/// pair of calls on every start, for the transaction's own read, its admission and the commit.
+#[test]
+fn counter_calls_in_a_transaction_match_the_calls_one_after_the_other() {
+    use crate::test_support::{CounterCall, counter_reference};
+    let s = mu_store();
+    // The example, across a savepoint: 1, then -2 (the record goes), then +1 leaves 1.
+    s.write(|w| w.put(b"ycount", &1i64.to_le_bytes())).unwrap();
+    let t = s.begin_bound(optimistic()).unwrap();
+    t.write(|w| w.add_i64_or_remove(b"ycount", -2)).unwrap();
+    let depth = t.savepoint().unwrap();
+    t.write(|w| w.add_i64(b"ycount", 1)).unwrap();
+    t.release_savepoint(depth).unwrap();
+    t.commit_transaction().unwrap();
+    assert_eq!(counter(&s, b"ycount"), 1, "1, then -2, then +1");
+    for start in [None, Some(-1), Some(0), Some(1), Some(2)] {
+        for first in CounterCall::ALL {
+            for second in CounterCall::ALL {
+                let want = counter_reference(start, &[first, second]);
+                for split in [false, true] {
+                    let case = format!("start {start:?}, {first:?} then {second:?}, split {split}");
+                    s.write(|w| match start {
+                        Some(v) => w.put(b"ycount", &v.to_le_bytes()),
+                        None => w.delete(b"ycount"),
+                    })
+                    .unwrap();
+                    let t = s.begin_bound(optimistic()).unwrap();
+                    if split {
+                        t.write(|w| first.run(w, b"ycount")).unwrap();
+                        let depth = t.savepoint().unwrap();
+                        t.write(|w| second.run(w, b"ycount")).unwrap();
+                        let read = t.write(|w| w.get(b"ycount")).unwrap();
+                        let read = read.map(|v| i64::from_le_bytes(v.try_into().unwrap()));
+                        assert_eq!(read, want, "read in the savepoint: {case}");
+                        t.release_savepoint(depth).unwrap();
+                    } else {
+                        t.write(|w| {
+                            first.run(w, b"ycount")?;
+                            second.run(w, b"ycount")
+                        })
+                        .unwrap();
+                    }
+                    let seen = want.unwrap_or(0);
+                    let admitted = t.write(|w| w.counter_below(b"ycount", 1)).unwrap();
+                    assert_eq!(admitted, (seen >= 1).then_some(seen), "admission: {case}");
+                    t.commit_transaction().unwrap();
+                    let after =
+                        get(&s, b"ycount").map(|v| i64::from_le_bytes(v.try_into().unwrap()));
+                    assert_eq!(after, want, "commit: {case}");
+                }
+            }
+        }
+    }
+}

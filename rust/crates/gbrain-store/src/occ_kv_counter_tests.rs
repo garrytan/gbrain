@@ -468,3 +468,80 @@ fn the_wait_guard_deadline_ends_an_admission_wait() {
     assert!(start.elapsed() < std::time::Duration::from_secs(1));
     drop(holder);
 }
+
+fn seed_counter(kv: &OccKv, start: Option<i64>) {
+    let mut seed = kv.begin_write().unwrap();
+    match start {
+        Some(v) => seed.put(COUNT, &v.to_le_bytes()).unwrap(),
+        None => seed.delete(COUNT).unwrap(),
+    }
+    seed.commit().unwrap();
+}
+
+/// One writer's adds and add-or-removes of one counter, combined into one pending operation, leave
+/// what the calls leave one after the other: an add after an add-or-remove that took the counter to
+/// zero or below starts from the removed record (1, then -2, then +1 leaves 1, not a removed
+/// record). Every sequence of up to three calls on every start, for the writer's own read, its
+/// admission and the committed value.
+#[test]
+fn combined_counter_calls_match_the_calls_one_after_the_other() {
+    use crate::test_support::{CounterCall, counter_reference};
+    let mut sequences: Vec<Vec<CounterCall>> = CounterCall::ALL.iter().map(|c| vec![*c]).collect();
+    for _ in 0..2 {
+        let longer: Vec<Vec<CounterCall>> = sequences
+            .iter()
+            .filter(|s| s.len() == sequences.last().unwrap().len())
+            .flat_map(|s| {
+                CounterCall::ALL.iter().map(move |c| {
+                    let mut s = s.clone();
+                    s.push(*c);
+                    s
+                })
+            })
+            .collect();
+        sequences.extend(longer);
+    }
+    let kv = crate::test_support::occ_kv();
+    // The example: 1, then -2 (the record goes), then +1 leaves 1.
+    seed_counter(&kv, Some(1));
+    let mut w = kv.begin_write().unwrap();
+    w.add_i64_or_remove(COUNT, -2).unwrap();
+    w.add_i64(COUNT, 1).unwrap();
+    w.commit().unwrap();
+    assert_eq!(le(&kv, COUNT), Some(1), "1, then -2, then +1");
+    for start in [None, Some(-1), Some(0), Some(1), Some(2)] {
+        for calls in &sequences {
+            let want = counter_reference(start, calls);
+            let seen = want.unwrap_or(0);
+            for cap in [1, 2] {
+                seed_counter(&kv, start);
+                let mut w = kv.begin_write().unwrap();
+                for call in calls {
+                    call.run(&mut *w, COUNT).unwrap();
+                }
+                let admitted = w.counter_below(COUNT, cap).unwrap();
+                assert_eq!(
+                    admitted,
+                    (seen >= cap).then_some(seen),
+                    "start {start:?}, calls {calls:?}, cap {cap}"
+                );
+            }
+            seed_counter(&kv, start);
+            let mut w = kv.begin_write().unwrap();
+            for call in calls {
+                call.run(&mut *w, COUNT).unwrap();
+            }
+            let read = w
+                .get(COUNT)
+                .unwrap()
+                .map(|v| i64::from_le_bytes(v.try_into().unwrap()));
+            assert_eq!(read, want, "read: start {start:?}, calls {calls:?}");
+            w.commit().unwrap();
+            assert_eq!(
+                le(&kv, COUNT),
+                want,
+                "commit: start {start:?}, calls {calls:?}"
+            );
+        }
+    }
+}
