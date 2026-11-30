@@ -63,11 +63,13 @@
 //! A statement of a transaction publishes on the statement's success, before the transaction
 //! commits, so a later rollback of the transaction or of a savepoint can undo a step whose cursor
 //! the hint kept. The hint then keeps, per such statement, the cursor and waiting list from before
-//! its step and one key the step wrote last (a retired document's pending key, which must be
-//! absent, or a posting key with its value). The next step first checks the newest kept key: when
-//! the store no longer holds it, a rollback undid that step, so the hint goes back to the cursor
-//! from before it and checks the one before. A rollback drops the newest statements first, so the
-//! newest key that holds marks where the kept work ends. A step of another transaction, or of a
+//! its step and the keys that show the step: the last posting key it put, with its value, and the
+//! pending key of each document it retired, which must be absent. (A document the statement itself
+//! staged had no pending key before the statement either, so its absence alone shows nothing; the
+//! posting key, or another retirement, does.) The next step first checks the newest statement's
+//! keys: when the store no longer holds one of them, a rollback undid that step, so the hint goes
+//! back to the cursor from before it and checks the statement before. A rollback drops the newest
+//! statements first, so the newest statement whose keys hold marks where the kept work ends. A step of another transaction, or of a
 //! write of its own, drops what is kept after that check: the transaction behind it ended, and the
 //! check found its work in place. At most [`UNCONFIRMED_LIMIT`] statements are kept; past that the
 //! oldest two merge into one, which can only send the walk back further than needed.
@@ -103,8 +105,8 @@ const DROP_COST: usize = 2;
 /// docs).
 const UNCONFIRMED_LIMIT: usize = 1_024;
 
-/// The last key a step wrote and the value it left: `None` for a retired document's pending key,
-/// which the step deleted.
+/// A key a step wrote and the value it left: `None` for a retired document's pending key, which
+/// the step deleted.
 type Evidence = (Vec<u8>, Option<Vec<u8>>);
 
 /// One write attempt's ticket, and the transaction its statement runs in (0: a write of its own).
@@ -122,15 +124,15 @@ pub(crate) fn transaction_number() -> u64 {
 
 /// What a step proposes for the write of its ticket: the next cursor, the waiting list and the
 /// evidence.
-type Proposed = (Ticket, Option<Cursor>, Vec<Vec<u8>>, Option<Evidence>);
+type Proposed = (Ticket, Option<Cursor>, Vec<Vec<u8>>, Vec<Evidence>);
 
 /// A published step of a transaction's statement that the transaction has not yet committed.
 struct Unconfirmed {
     transaction: u64,
     /// The cursor and waiting list before the step.
     before: (Option<Cursor>, Vec<Vec<u8>>),
-    /// The last key the step wrote.
-    evidence: Evidence,
+    /// The last posting key the step put and the pending key of each document it retired.
+    evidence: Vec<Evidence>,
 }
 
 /// One pending record, decoded: its bytes (the cache's check), its postings in stored order and
@@ -215,9 +217,7 @@ impl Hint {
         if st.proposed.as_ref().is_some_and(|(t, ..)| *t == ticket)
             && let Some((_, cursor, waiting, evidence)) = st.proposed.take()
         {
-            if ticket.transaction != 0
-                && let Some(evidence) = evidence
-            {
+            if ticket.transaction != 0 && !evidence.is_empty() {
                 let before = (st.cursor.take(), std::mem::take(&mut st.waiting));
                 st.unconfirmed.push(Unconfirmed {
                     transaction: ticket.transaction,
@@ -367,11 +367,16 @@ pub(crate) fn step(w: &mut dyn KvWrite, hint: &Hint, ticket: Ticket) -> Result<S
             &mut last_put,
         )?;
     }
-    let mut evidence: Option<Evidence> = last_put.map(|(i, at)| {
+    // The last posting key the walk put, and below the pending key of each retired document: a
+    // rollback of the step changes the posting key back, and gives back each pending record that
+    // existed before the statement. A document the statement itself staged has no pending key
+    // before the statement either, so its retirement alone cannot show a rollback.
+    let mut evidence: Vec<Evidence> = Vec::new();
+    if let Some((i, at)) = last_put {
         let d = &docs[i].decoded;
         let (key, p) = &d.order[at];
-        (key.clone(), Some(d.postings[*p].value.clone()))
-    });
+        evidence.push((key.clone(), Some(d.postings[*p].value.clone())));
+    }
     let mut units = spent.posting_puts;
     candidates.sort_unstable();
     candidates.dedup();
@@ -392,7 +397,7 @@ pub(crate) fn step(w: &mut dyn KvWrite, hint: &Hint, ticket: Ticket) -> Result<S
             spent.forward_puts += 1;
         }
         drop_pending(w, &d.pending)?;
-        evidence = Some((d.pending.clone(), None));
+        evidence.push((d.pending.clone(), None));
         spent.retired += 1;
     }
     spent.units = units;
@@ -458,13 +463,19 @@ fn walk(
 }
 
 /// Undoes the hint's record of steps a rollback took back, before the step of `ticket` (see the
-/// module docs): while the newest kept statement's last key is not as its step left it, go back to
+/// module docs): while a key the newest kept statement's step wrote is not as it left it, go back to
 /// the cursor and waiting list from before that step. Then a step of another transaction, or of a
 /// write of its own, drops what is kept.
 fn reconcile(read: &dyn KvWrite, st: &mut State, ticket: Ticket) -> Result<()> {
     while let Some(u) = st.unconfirmed.last() {
-        let (key, value) = &u.evidence;
-        if read.get(key)?.as_deref() == value.as_deref() {
+        let mut kept = true;
+        for (key, value) in &u.evidence {
+            if read.get(key)?.as_deref() != value.as_deref() {
+                kept = false;
+                break;
+            }
+        }
+        if kept {
             break;
         }
         let u = st.unconfirmed.pop().expect("a last entry");
