@@ -254,6 +254,17 @@ fn historical_by_build(c: &Columns, r: &Request, rules: &TerminalRules) -> bool 
                 || c.intent_kind.as_deref() == Some("managed_grandfather")))
 }
 
+/// GST-3450: the intent kinds of a managed-sync page import or delete, which a later committed write of the page settles.
+const SYNC_PAGE_WRITE_KINDS: [&str; 2] = ["managed_sync_import", "managed_sync_delete"];
+/// GST-3450: the caller operations that publish or remove a page's content (`PAGE_CONTENT_WRITES` of supersession-sql.ts).
+const SYNC_PAGE_CONTENT_WRITES: [&str; 5] = [
+    "put_page",
+    "edit_page",
+    "append_page",
+    "delete_page",
+    "purge_page",
+];
+
 /// The requests by `(source, slug)` and by `(principal, request id)`, for the supersession reads.
 struct Journal<'a> {
     by_page: HashMap<(&'a str, &'a str), Vec<&'a Request>>,
@@ -328,6 +339,16 @@ impl<'a> Journal<'a> {
                 && c.intent
                     .as_object()
                     .is_some_and(|o| !o.contains_key("kind")))
+            || (r.operation == "submit_job"
+                && committed
+                && (SYNC_PAGE_CONTENT_WRITES.contains(&c.operation.as_str())
+                    || (c.operation == "submit_job"
+                        && c.extra.get("worktree_id").and_then(Value::as_str).is_some()
+                        && (r.slug != "__managed_sync_checkpoint__"
+                            || intent_kind(c)
+                                .as_deref()
+                                .is_some_and(|k| SYNC_PAGE_WRITE_KINDS.contains(&k)))))
+                && r_kind.is_some_and(|k| SYNC_PAGE_WRITE_KINDS.contains(&k)))
             || self.connector_retry(r, c, r_kind, rules)
     }
 
@@ -447,6 +468,8 @@ struct Receipt<'a> {
     r: &'a Request,
     in_window: bool,
     resolved: bool,
+    /// A committed later write replaced it, or its sync pass was superseded: the 24 hour and daily counts leave it out.
+    settled: bool,
     historical_build: bool,
 }
 
@@ -466,12 +489,16 @@ impl Totals {
                     .push((r.sequence, r.request_id.clone(), r.slug.clone()));
             }
         }
-        if terminal && ended > now - DAY_US {
+        if terminal && !row.settled && ended > now - DAY_US {
             self.n_24h += 1;
         }
         for (i, day) in self.days.iter_mut().enumerate() {
             let i = i as i64;
-            if terminal && ended <= now - (i + 1) * DAY_US && ended > now - (i + 2) * DAY_US {
+            if terminal
+                && !row.settled
+                && ended <= now - (i + 1) * DAY_US
+                && ended > now - (i + 2) * DAY_US
+            {
                 *day += 1;
             }
         }
@@ -546,13 +573,20 @@ impl Store {
                 continue;
             }
             let c = columns(r, &q.rules);
-            let resolved = !c.has_recovery
-                && (!journal.superseding(r, &q.rules).is_empty()
-                    || r.error_code.as_deref() == Some(q.rules.sync_pass_superseded.as_str()));
+            let superseding = if c.has_recovery {
+                Vec::new()
+            } else {
+                journal.superseding(r, &q.rules)
+            };
+            let pass_superseded = !c.has_recovery
+                && r.error_code.as_deref() == Some(q.rules.sync_pass_superseded.as_str());
+            let resolved = !superseding.is_empty() || pass_superseded;
+            let settled = superseding.iter().any(|c| c.state == "committed") || pass_superseded;
             let receipt = Receipt {
                 r,
                 in_window: c.has_recovery || ended > now - q.window_days.saturating_mul(DAY_US),
                 resolved,
+                settled,
                 historical_build: historical_by_build(&c, r, &q.rules),
             };
             let key = Key {

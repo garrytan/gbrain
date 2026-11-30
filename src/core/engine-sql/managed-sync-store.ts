@@ -15,6 +15,7 @@
  * view of one (a test double, a bounded read view) runs the same text.
  */
 import type { BrainEngine } from '../engine.ts';
+import { CONNECTOR_SYNC_STATEMENTS } from './managed-connector-statements.ts';
 import { KERNEL_PAGE_BY_ID_SQL, KERNEL_PAGE_BY_ID_UNMANIFESTED_SQL, KERNEL_PAGES_BY_SLUG_SQL, KERNEL_PAGES_BY_SLUG_UNMANIFESTED_SQL, REFUSED_CHECKPOINT_SQL, UNFINISHED_PAGE_REQUEST_SQL } from '../persistence/sync-run-sql.ts';
 
 /** A statement: `read` leaves the rows alone, `write` may change them (its `RETURNING` rows come back as rows). */
@@ -117,7 +118,7 @@ export const SYNC_STATEMENTS = {
         WHERE m.op='managed-sync-manifest' AND m.fingerprint=ANY($1::text[]) AND e->>'action'='import' AND e->>'slug' IS NOT NULL
         UNION SELECT r.slug FROM persistence_requests r, jsonb_to_recordset($2::text::jsonb) AS p(run_id text, since timestamptz, at timestamptz)
         WHERE r.recovery IS NULL AND NOT r.compacted AND r.state='committed' AND r.completed_at BETWEEN p.since AND p.at AND r.source_id=$3
-          AND r.intent->>'passId'=p.run_id AND r.intent->>'kind'='managed_sync_import') imported LIMIT 1001` },
+          AND r.intent ? 'passId' AND r.intent->>'passId'=p.run_id AND r.intent->>'kind'='managed_sync_import') imported LIMIT 1001` },
   pass_cost_insert: { kind: 'write', sql: 'INSERT INTO op_checkpoints(op,fingerprint,completed_keys,updated_at) VALUES($1,$2,jsonb_build_array($3::text::jsonb),now()) ON CONFLICT (op,fingerprint) DO NOTHING' },
   ghost_report_read: { kind: 'read', sql: 'SELECT completed_keys AS report, false AS claimed FROM op_checkpoints WHERE op=$1 AND fingerprint=$2' },
   ghost_report_claim: { kind: 'write', sql: `WITH prior AS (SELECT completed_keys FROM op_checkpoints WHERE op=$1 AND fingerprint=$2),
@@ -418,6 +419,8 @@ export const SYNC_STATEMENTS = {
          AND (e.state IN ('queued','running','recovering') OR e.recovery IS NOT NULL) ORDER BY e.sequence LIMIT 1) h ON r.worktree_id IS NOT NULL
        WHERE r.id = $1::uuid` },
   refused_checkpoint: { kind: 'read', sql: REFUSED_CHECKPOINT_SQL },
+  // The managed connector sync's statements (managed-connector-statements.ts, row 74).
+  ...CONNECTOR_SYNC_STATEMENTS,
 } as const satisfies Record<string, SyncStatement>;
 
 export type SyncStatementName = keyof typeof SYNC_STATEMENTS;

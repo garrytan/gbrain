@@ -19,6 +19,8 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { boundedReads, PreparationDeadlineError } from '../src/core/persistence/bounded-reads.ts';
 import { startClaimPhase } from '../src/core/persistence/claim-phase.ts';
+import { isMirrorOnlyPage } from '../src/core/persistence/mirror-read-only.ts';
+import { isUnboundSourcePage } from '../src/core/persistence/unbound-source.ts';
 import { makeFakeSql, type FakeSql } from './helpers/fake-postgres-sql.ts';
 import { KEYWORD_STATEMENT_TIMEOUT_CONFIG_SQL } from '../src/core/postgres-engine/keyword-statement-timeout.ts';
 
@@ -38,6 +40,11 @@ const members: ReadonlyArray<readonly [string, string, (e: BrainEngine) => Promi
   ['readCredentialMemberId', 'SELECT member_id FROM oauth_clients WHERE client_id = $1', e => e.readCredentialMemberId({ kind: 'client', id: 'client-1' })],
   ['readLinkedMember', 'FROM access_member_links l JOIN access_members m', e => e.readLinkedMember('qm', 'person-1')],
   ['getAllConfig', 'SELECT key, value FROM config', e => e.getAllConfig()],
+  // The recorded-origin census a removal prepares with (persistence/file-claims.ts findLiveFileClaimants, row 61a).
+  ['readSourceMaxPageId', 'SELECT max(id) AS id FROM pages WHERE source_id=$1', e => e.readSourceMaxPageId('default')],
+  // The database-only marker pageOwnsNoFile reads (isMirrorOnlyPage, isUnboundSourcePage, isOriginTwinPage); row 64.
+  ['readPageDatabaseOnlyReason', 'SELECT database_only_reason FROM pages WHERE source_id=$1 AND slug=$2', e => e.readPageDatabaseOnlyReason('default', 'a')],
+  ['listFileClaimCandidates', 'SELECT id,slug,source_path,source_uri FROM pages WHERE source_id=$1', e => e.listFileClaimCandidates({ sourceId: 'default', pageId: 1, afterId: 0, maxId: 10, fileName: 'a.md', uriNames: ['a.md'], win32: false })],
   ['listConfigKeys', 'SELECT key FROM config WHERE key LIKE', e => e.listConfigKeys('a.')],
   ['readPageSnapshot', 'WITH chosen AS (', e => e.readPageSnapshot('a', { sourceId: 'default' })],
   ['getPage', 'WITH chosen AS (', e => e.getPage('a', { sourceId: 'default' })],
@@ -190,6 +197,34 @@ describe('a store a preparer opens through its bounded view keeps the preparatio
       // It ends as the raw statement did through the view's `executeRaw`: rejected at the abort, not left pending.
       expect(outcome === reason || (outcome as Error).name === 'AbortError').toBe(true);
       expect(clock.lastSql?.label).toContain('persistence_requests');
+    });
+  }
+});
+
+describe('the page database-only checks keep the preparation deadline through the page preparer view (Postgres, row 64)', () => {
+  // isMirrorOnlyPage and isUnboundSourcePage read the page's marker through the typed readPageDatabaseOnlyReason, which
+  // replaced their raw statement on the bounded view; the page preparer's plain view (no engineReads) still bounds it.
+  const mark = 'SELECT database_only_reason FROM pages WHERE source_id=$1 AND slug=$2';
+  const checks = [['isMirrorOnlyPage', isMirrorOnlyPage], ['isUnboundSourcePage', isUnboundSourcePage]] as const;
+  for (const [name, check] of checks) {
+    test(`${name} past the budget is refused before its statement is sent`, async () => {
+      const fake = makeFakeSql();
+      const reads = boundedReads(fakeEngine(fake), startClaimPhase(Date.now() - 2_000, undefined, 1_000));
+      const error = await check(reads, 'default', 'a').then(() => null, (e: unknown) => e);
+      expect(error).toBeInstanceOf(PreparationDeadlineError);
+      expect(fake.statements().filter(s => s.text.includes(mark))).toEqual([]);
+    });
+
+    test(`${name} stalled on its connection ends at the clock's abort, labelled with the typed read`, async () => {
+      const fake = makeFakeSql(stmt => (stmt.text.includes(mark) ? never() : undefined));
+      const controller = new AbortController();
+      const reason = { code: 'preparation_deadline' };
+      const clock = startClaimPhase(Date.now(), controller.signal, 60_000);
+      const call = check(boundedReads(fakeEngine(fake), clock), 'default', 'a');
+      setTimeout(() => controller.abort(reason), 20);
+      const outcome = await Promise.race([call.then(() => 'resolved', (error: unknown) => error), Bun.sleep(1_000).then(() => 'still pending')]);
+      expect(outcome).toBe(reason);
+      expect(clock.lastSql?.label).toBe('SELECT readPageDatabaseOnlyReason');
     });
   }
 });
