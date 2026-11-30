@@ -58,7 +58,8 @@ Markdown.
 
 Pinned by `older_build_tests` in `crates/gbrain-store/src/lib.rs`: a format-3 brain opened by a build
 that knows `[1, 2]`, and the next format against every build from format 1 on, with and without
-`FORMAT`, compare every file byte for byte before and after the refused open.
+`FORMAT`, compare every file byte for byte before and after the refused open. A build that lists
+formats 1 to 7 refuses a format-20 brain the same way (`format.rs`, `lib.rs`).
 
 There is no downgrade: an older build cannot open a newer brain. `gbrain export` does not run on a
 Rust brain yet (it needs `executeRaw`), so the only way back today is to import the original Markdown
