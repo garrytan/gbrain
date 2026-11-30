@@ -6517,7 +6517,7 @@
           "error?: string | undefined",
           "fence_issues?: FenceIssueWire[] | undefined",
           "fences_normalized?: FenceFix[] | undefined",
-          "flag_reason?: \"markup_heavy\" | \"oversized\" | \"instruction_like\" | undefined",
+          "flag_reason?: \"oversized\" | \"markup_heavy\" | \"instruction_like\" | undefined",
           "flagged?: boolean | undefined",
           "frontmatter_recovery?: { quoted: boolean; comment_value: boolean; } | undefined",
           "gate?: WriteGateAssessment | undefined",
