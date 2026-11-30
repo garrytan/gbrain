@@ -33,7 +33,6 @@ export const help: CliHelpSpec = {
   examples: [
     'gbrain onboard --json',
     'gbrain onboard --auto --max-usd 5',
-    'gbrain onboard --history --json',
     'gbrain onboard --propose',
     'gbrain onboard --propose --import-history --yes --json',
   ],
