@@ -217,7 +217,7 @@ Every non-localOnly operation on the MCP surface: 202 tools across 33 areas. **S
 | `onboarding_off` | Turn the first-session suggestion off for this install (the owner only). | write |  |  |
 | `onboarding_status` | Whether the first-session suggestion is armed on this brain, and why not when it is off: not_new_install, not_personal, window_expired, sessions_exhausted or stopped. | read |  |  |
 | `propose_decide` | Record the user's answer to one proposed job (the owner only): accepted or declined, by signal. | write |  |  |
-| `propose_jobs` | Up to five jobs your agent could take on, found in data already in the brain with no model call and ranked by estimated minutes saved in the next 7 days: people waiting on the user, threads they owe a reply, recurring meetings with no prep page, bulk senders they never wrote to, and the same question asked in two agents. | read |  |  |
+| `propose_jobs` | Up to five jobs your agent could take on, found in data already in the brain with no model call and ranked by estimated minutes saved in the next 7 days: people waiting on the user, threads they owe a reply, recurring meetings with no prep page, bulk senders they never wrote to, the same question asked in two agents, a task started the same way in three conversations, and context pasted into two. | read |  |  |
 
 ## ontology
 

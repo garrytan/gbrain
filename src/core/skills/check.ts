@@ -15,7 +15,8 @@ import { isUtf8 } from 'node:buffer';
 import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve as resolvePath, sep } from 'node:path';
-import { parseSkillDoc, yamlFields } from './resolver/frontmatter.ts';
+import { parseSkillDoc, parseSkillJobs, yamlFields } from './resolver/frontmatter.ts';
+import { PROPOSE_SIGNALS } from '../onboard/propose-signals.ts';
 import { scanText } from '../secret-scan.ts';
 import { loadWorkspaceAllowlist } from '../secret-scan.ts';
 import { buildSkillIndex, resolveSkills, type TurnOutput } from './resolver/index.ts';
@@ -129,6 +130,9 @@ function lintSkill(dir: string, files: readonly InventoryFile[], contents: Map<s
   const triggers = parseSkillDoc(text).triggers;
   if (triggers.length === 0) lint.push({ code: 'skill_triggers_missing', level: 'warn', message: 'No triggers; the skill can only be found by its description.' });
   if (/\bTODO\b/.test(description) || triggers.some(t => /\bTODO\b/.test(t))) lint.push({ code: 'skill_placeholder_left', level: 'error', message: 'A TODO placeholder is left in the description or triggers.' });
+  const declared = parseSkillJobs(fm.gbrain_jobs);
+  for (const p of declared.problems) lint.push({ code: 'skill_jobs_invalid', level: 'warn', message: p + ' gbrain propose ignores that entry.' });
+  for (const j of declared.jobs) if (!(PROPOSE_SIGNALS as readonly string[]).includes(j.signal)) lint.push({ code: 'skill_jobs_unknown_signal', level: 'warn', message: 'gbrain_jobs names the signal "' + j.signal + '", which this gbrain does not know (it knows ' + PROPOSE_SIGNALS.join(', ') + '); gbrain propose ignores it.' });
   return { lint, name, triggers, text };
 }
 
