@@ -249,4 +249,19 @@ describe('the at_risk digest', () => {
       for (const prefix of ['household/deadlines/narrowed-', 'household/deadlines/chats-']) await drop(prefix);
     }
   }, 120_000);
+
+  test('a shared record whose subject became a child after it was written is still shown to the owner, marked [DM only]', async () => {
+    await local('household_add', { kind: 'deadline', title: 'Swim lesson form', due: '2026-12-02', about: ['people/sam-example'], about_role: 'adult' });
+    const before = (await atRiskOwnerSection(engine, 'default'))!.text.split('\n').find(l => l.includes('swim-lesson-form')) ?? '';
+    expect(before).toContain('Swim lesson form');
+    expect(before).not.toContain('[DM only]');
+    await engine.executeRaw("UPDATE pages SET frontmatter = frontmatter || '{\"household_role\": \"child\"}'::jsonb WHERE slug = 'people/sam-example'");
+    try {
+      const after = (await atRiskOwnerSection(engine, 'default'))!.text.split('\n').find(l => l.includes('swim-lesson-form')) ?? '';
+      expect(after).toContain('Swim lesson form');
+      expect(after).toEndWith('[DM only]');
+    } finally {
+      await engine.executeRaw("DELETE FROM pages WHERE slug IN ('household/deadlines/swim-lesson-form', 'people/sam-example')");
+    }
+  }, 120_000);
 });

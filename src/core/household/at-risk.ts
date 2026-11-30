@@ -21,7 +21,9 @@
  * still returns it, labelled. A digest that cannot be checked (a cache that could not be rebuilt, past the scan cap, or
  * with more items than one read checks) is never shown as a count: it renders as incomplete with the call that answers
  * it. Lines a family chat cannot read (adults only, a team's, or readers narrowed below the chats group) carry a
- * [DM only] mark, so an agent never volunteers them in a group chat; the owner's own callers still get every line.
+ * [DM only] mark, so an agent never volunteers them in a group chat; the owner's own callers still get every line, and a
+ * record whose stored placement is wider than the table now says (a subject became a child) is marked rather than left
+ * out for them, while a remote caller does not get it until gbrain household replace rewrites it.
  */
 import type { BrainEngine } from '../engine.ts';
 import type { OperationContext } from '../ops/contract.ts';
@@ -175,8 +177,10 @@ export async function atRiskDigest(engine: BrainEngine, opts: DigestOptions): Pr
       verified.push(read.record);
       stored.set(`${c.source_id}:${page.slug}`, fm);
     }
-    const stale = opts.allow && verified.length ? new Set(await stalePlacements(engine, verified, stored)) : new Set<string>();
-    const ranked = rankAssessments(items.filter(i => !stale.has(`${i.source_id}:${i.slug}`))) as AtRiskItem[];
+    const stale = verified.length ? new Set(await stalePlacements(engine, verified, stored)) : new Set<string>();
+    const placed = opts.allow ? items.filter(i => !stale.has(`${i.source_id}:${i.slug}`))
+      : items.map(i => (stale.has(`${i.source_id}:${i.slug}`) ? { ...i, dm_only: true } : i));
+    const ranked = rankAssessments(placed) as AtRiskItem[];
     return { state: 'complete', items: ranked, counts: { overdue: ranked.filter(i => i.state === 'overdue').length, at_risk: ranked.filter(i => i.state === 'at_risk').length }, as_of: asOf, computed_at: set.computed_at };
   } catch { // capability-refusal-ok: any failed read, a refusal included, answers the typed incomplete marker (at_risk_read_failed), never an all-clear
     return { state: 'incomplete', code: 'at_risk_read_failed', as_of: asOf };
