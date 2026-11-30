@@ -798,6 +798,79 @@ export function defineFollowScenarios(ctx: FollowScenarioContext): void {
       } finally { await base.close(); await r.close(); }
     }, 90_000);
 
+    // A close that arrives while the watermark restore is pending (the read source then refuses, and the supervisor rejects
+    // the restore call as child_unavailable) is no failed restore. The walk is done, so the pass is a stopped one: no
+    // `restore_failed` record, no end to the clean streak when it saw nothing, and a resume point that says the walk is
+    // complete, so the next process repeats only the restore for the same pass start.
+    const restoreCutByClose = async (r: FollowRig, base: ReturnType<typeof openReadSource>) => {
+      let small: Reconciler;
+      let restores = 0;
+      const stopping = async <T>(method: string, args?: Record<string, unknown>): Promise<T> => {
+        if (method === 'watermark') { restores++; small.stop(); throw Object.assign(new Error('the follow child is not available'), { code: 'child_unavailable' }); }
+        return r.rpc<T>(method, args);
+      };
+      small = new Reconciler({ dir: r.dir, reads: base, rpc: stopping, follower: r.follower, intervalRows: 2 });
+      const stopped = await small.run('full', undefined, { resume: true });
+      expect(restores).toBe(1);
+      return stopped;
+    };
+
+    test('a close that arrives while the watermark restore is pending is a stopped pass: no failed restore, the clean streak stays, and the next process repeats only the restore', async () => {
+      const r = await rig();
+      const base = openReadSource(ctx.primary(), { pauseMs: 0 });
+      try {
+        const before = status(r).reconcile.consecutive_clean_full_passes;
+        const beforeAt = status(r).reconcile.last_clean_full_pass_at;
+        const passes = readPasses(r.dir).length;
+        expect(before).toBeGreaterThanOrEqual(1);
+        const stopped = await restoreCutByClose(r, base);
+        expect(stopped.error).toBe('stopped');
+        expect(readPasses(r.dir).filter((p) => p.error === 'restore_failed')).toHaveLength(0);
+        expect(readPasses(r.dir)).toHaveLength(passes);
+        expect(status(r).reconcile.consecutive_clean_full_passes).toBe(before);
+        expect(status(r).reconcile.last_clean_full_pass_at).toBe(beforeAt);
+        const file = join(r.dir, 'reconcile', 'progress.json');
+        expect(existsSync(file)).toBe(true);
+        const progress = JSON.parse(readFileSync(file, 'utf8')) as { id: string; pass_start: number; walk_complete?: boolean };
+        expect(progress.id).toBe(stopped.id);
+        expect(progress.walk_complete).toBe(true);
+        // The next process walks nothing and asks for the restore of the original pass start.
+        const calls: string[] = [];
+        let since: unknown = null;
+        const counting = async <T>(method: string, args?: Record<string, unknown>): Promise<T> => {
+          calls.push(method);
+          if (method === 'watermark') since = args?.since;
+          return r.rpc<T>(method, args);
+        };
+        const resumed = await new Reconciler({ dir: r.dir, reads: base, rpc: counting, follower: r.follower, intervalRows: 2 }).run('full', undefined, { resume: true });
+        expect(resumed.error).toBeUndefined();
+        expect(resumed.id).toBe(stopped.id);
+        expect(resumed.started_at).toBe(stopped.started_at);
+        expect(calls.filter((m) => m === 'relationDigest' || m === 'replaceInterval')).toHaveLength(0);
+        expect(calls.filter((m) => m === 'watermark')).toHaveLength(1);
+        expect(since).toBe(progress.pass_start);
+        expect(existsSync(file)).toBe(false);
+        expect(status(r).reconcile.consecutive_clean_full_passes).toBe(before + 1);
+        expect(status(r).reconcile.last_clean_full_pass_at).toBe(resumed.finished_at);
+      } finally { await base.close(); await r.close(); }
+    }, 90_000);
+
+    test('a close during the watermark restore of a pass that repaired a row goes on record as stopped, not as a failed restore', async () => {
+      const r = await rig();
+      const base = openReadSource(ctx.primary(), { pauseMs: 0 });
+      try {
+        await ctx.primary().executeRaw(`UPDATE pages SET title = 'Changed Before The Restore' WHERE id = (SELECT max(id) FROM pages)`);
+        const stopped = await restoreCutByClose(r, base);
+        expect(stopped.error).toBe('stopped');
+        expect(stopped.repaired_rows).toBeGreaterThanOrEqual(1);
+        const rows = readPasses(r.dir).filter((p) => p.id === stopped.id);
+        expect(rows).toHaveLength(1);
+        expect(rows[0]!.error).toBe('stopped');
+        expect(readPasses(r.dir).filter((p) => p.error === 'restore_failed')).toHaveLength(0);
+        expect(status(r).reconcile.consecutive_clean_full_passes).toBe(0);
+      } finally { await base.close(); await r.close(); }
+    }, 90_000);
+
     // Hole 1 (strict basis): a full pass reads the basis (the counters the follower's state will be proven from) before it
     // starts, keeps it in its resume point, and hands it to the serving process only once its watermark is restored. The
     // options are passed untyped, so a build without them fails on the assertions.
@@ -1308,7 +1381,7 @@ export function defineFollowScenarios(ctx: FollowScenarioContext): void {
       } };
       try {
         const pass = await new Reconciler({ dir: r.dir, reads, rpc: r.rpc, follower: r.follower }).run('full');
-        expect(pass.error).toBeUndefined();
+        expect(pass.error).toBe('restore_invalid'); // the delete dirtied a relation after the pass started, so the child refused the restore
         expect(stale).toBe(false);
         // The delete is relation-level and came after the pass started: the pass cannot cover it, and the next one removes the row.
         expect(status(r).follower.coverage_watermark).toMatchObject({ valid: false, invalidated_reason: 'relation_dirty' });
@@ -1317,6 +1390,206 @@ export function defineFollowScenarios(ctx: FollowScenarioContext): void {
         expect(await r.rust.getPage('people/alice-example')).toBeNull();
         expect(status(r).follower.coverage_watermark.valid).toBe(true);
         expect((await r.reconciler.run('full')).repaired_rows).toBe(0);
+      } finally { await base.close(); await r.close(); }
+    }, 90_000);
+
+    // The row-gone race: an interval of a relation that hangs off pages is read, then its page is deleted on the primary and
+    // followed into the store, and only then is the interval written. The store refuses rows whose page is gone (the
+    // whole write rolls back), and that refusal ends the pass. These scenarios pin what the pass does about it.
+    // The no-delay follower takes a plain delete by slug as a table-level recheck (the page is gone before its id can be
+    // read), so a plain delete no longer reaches the store mid-pass: `resave` saves the page again at its slug, and the
+    // store then displaces the old page and its rows, which is the path that still makes the store refuse.
+    describe('a page deleted between the read of an interval and its write', () => {
+      async function raced(opts: { deleteOnce: boolean; failEvery?: boolean; invalidateWhole?: boolean; resave?: boolean }) {
+        const r = await rig();
+        const base = openReadSource(ctx.primary(), { pauseMs: 0 });
+        const writes: Array<{ relation: string; generation: number; rows: number }> = [];
+        const calls: string[] = [];
+        let reads = 0;
+        let deleted = false;
+        const rpc = async <T>(method: string, args?: Record<string, unknown>): Promise<T> => {
+          calls.push(method);
+          if (method === 'relationDigest' && args?.relation === 'tags' && opts.deleteOnce && !deleted) {
+            // The tags interval was read just before this call: its page goes now, and the store has applied that before the write.
+            deleted = true;
+            await r.wrapped.deletePage('people/alice-example');
+            if (opts.resave) await r.wrapped.putPage('people/alice-example', PERSON('Alice Example'));
+            await r.settle();
+            // A write the follower could not carry (as a full queue loses one) invalidates the whole watermark during the pass.
+            if (opts.invalidateWhole) r.follower.invalidate('queue_overflow');
+          }
+          if (method === 'replaceInterval' && args?.relation === 'tags') {
+            writes.push({ relation: 'tags', generation: args.generation as number, rows: (args.rows as unknown[]).length });
+            if (opts.failEvery) throw Object.assign(new Error('page_not_found: the page of a tags row is not in the store'), { code: 'page_not_found' });
+          }
+          return r.rpc<T>(method, args);
+        };
+        const counting = { pauseMs: 0, close: () => base.close(), read: <T>(fn: Parameters<typeof base.read<T>>[0]): Promise<T> => { reads++; return base.read(fn); } };
+        const reconciler = new Reconciler({ dir: r.dir, reads: counting, rpc, follower: r.follower });
+        return { r, base, writes, calls, reads: () => reads, reconciler };
+      }
+
+      test('the interval is read again with a newer generation and written again, and the pass does not fail', async () => {
+        const { r, base, writes, reconciler } = await raced({ deleteOnce: true, resave: true });
+        try {
+          const pass = await reconciler.run('full');
+          expect(pass.error).toBe('restore_invalid'); // the pass itself did not fail; the child refused its restore (the delete dirtied a relation after it started)
+          // The first write carried alice's tag (read before the delete); the retry read the interval fresh, so it has none.
+          expect(writes.length).toBe(2);
+          expect(writes[0]!.rows).toBe(1);
+          expect(writes[1]!.rows).toBe(0);
+          expect(writes[1]!.generation).toBeGreaterThan(writes[0]!.generation);
+          expect((await r.rust.getPage('people/alice-example'))?.id).toBe((await ctx.primary().getPage('people/alice-example'))!.id); // the page saved again, not the old one
+          // The delete itself invalidated relations while this pass ran, so this pass restores nothing (it started before them);
+          // a full pass that follows finds the store equal and restores the watermark.
+          expect((await r.reconciler.run('full')).repaired_rows).toBe(0);
+          expect((await r.rpc<{ valid: boolean }>('state')).valid).toBe(true);
+        } finally { await base.close(); await r.close(); }
+      }, 90_000);
+
+      test('a dirty pass for one relation survives the same race: the interval is read again and written again, and the pass does not fail', async () => {
+        const { r, base, writes, reconciler } = await raced({ deleteOnce: true, failEvery: false, resave: true });
+        try {
+          const pass = await reconciler.run('dirty', ['tags']);
+          expect(pass.error).toBeUndefined();
+          expect(writes.length).toBe(2);
+          expect(writes[1]!.generation).toBeGreaterThan(writes[0]!.generation);
+        } finally { await base.close(); await r.close(); }
+      }, 90_000);
+
+      test('a plain delete mid-pass no longer reaches the store before the write: no refusal, one write, and the next pass clears the page', async () => {
+        const { r, base, writes, reconciler } = await raced({ deleteOnce: true });
+        try {
+          const pass = await reconciler.run('full');
+          expect(pass.error ?? '').not.toContain('page_not_found');
+          expect(writes.length).toBe(1); // the store still held the page, so it took the interval read before the delete
+          expect(await r.rust.getPage('people/alice-example')).not.toBeNull(); // the delete is a table-level recheck, not yet run
+          // The recheck: the pass that follows removes the page and its tags, and the one after it finds nothing left to repair.
+          expect((await r.reconciler.run('full')).error).toBeUndefined();
+          expect(await r.rust.getPage('people/alice-example')).toBeNull();
+          expect(await r.rust.getTags('people/alice-example')).toEqual([]);
+          const after = await r.reconciler.run('full');
+          expect(after.repaired_rows).toBe(0);
+          expect(after.follower_misses).toBe(0);
+          expect((await r.rpc<{ valid: boolean }>('state')).valid).toBe(true);
+        } finally { await base.close(); await r.close(); }
+      }, 90_000);
+
+      test('a store that keeps refusing is tried the bounded number of times (one write and three re-reads), and then the pass fails as before', async () => {
+        const { r, base, writes, calls, reconciler } = await raced({ deleteOnce: false, failEvery: true });
+        try {
+          const pass = await reconciler.run('full');
+          expect(writes.length).toBe(4);
+          expect(new Set(writes.map((w) => w.generation)).size).toBe(4); // each attempt is a fresh read
+          expect(pass.error).toContain('page_not_found');
+          // A failed pass restores nothing: it never asks the store to mark the watermark valid.
+          expect(calls.includes('watermark')).toBe(false);
+        } finally { await base.close(); await r.close(); }
+      }, 90_000);
+
+      test('an error that is not a missing page is not retried', async () => {
+        const { r, base, writes, reconciler } = await raced({ deleteOnce: false, failEvery: true });
+        try {
+          const failing = new Reconciler({
+            dir: r.dir, reads: { pauseMs: 0, close: () => base.close(), read: (fn) => base.read(fn) }, follower: r.follower,
+            rpc: async <T>(method: string, args?: Record<string, unknown>): Promise<T> => {
+              if (method === 'replaceInterval' && args?.relation === 'tags') { writes.push({ relation: 'tags', generation: args.generation as number, rows: 0 }); throw Object.assign(new Error('disk full'), { code: 'store_io' }); }
+              return r.rpc<T>(method, args);
+            },
+          });
+          const before = writes.length;
+          const pass = await failing.run('full');
+          expect(writes.length - before).toBe(1);
+          expect(pass.error).toContain('store_io');
+        } finally { await base.close(); await r.close(); }
+      }, 90_000);
+
+      // The retry timer is the reconciler's own (a serving process has one); the test takes the two timers a started reconciler
+      // sets (its first check, and the retry) out of real time and fires the retry itself, so no pass is started by hand.
+      function takeTimers() {
+        const real = { set: globalThis.setTimeout, clear: globalThis.clearTimeout };
+        const held = new Map<unknown, { ms: number; by: string; fire: () => void }>();
+        const set = spyOn(globalThis, 'setTimeout').mockImplementation(((fn: () => void, ms?: number, ...rest: unknown[]) => {
+          const by = /planFullRetry|startNightly/.exec(new Error().stack ?? '')?.[0];
+          if (!by) return real.set(fn, ms, ...rest);
+          const handle = real.set(() => undefined, 2 ** 30);
+          (handle as { unref?: () => void }).unref?.();
+          held.set(handle, { ms: ms ?? 0, by, fire: fn });
+          return handle;
+        }) as never);
+        const clear = spyOn(globalThis, 'clearTimeout').mockImplementation(((handle: never) => { held.delete(handle); real.clear(handle); }) as never);
+        return {
+          retries: () => [...held.values()].filter((t) => t.by === 'planFullRetry').map((t) => t.ms),
+          fireRetry: () => { const [handle, t] = [...held].find(([, t]) => t.by === 'planFullRetry')!; held.delete(handle); t.fire(); },
+          release: () => { set.mockRestore(); clear.mockRestore(); },
+        };
+      }
+
+      test('a delete during a repair ends with the shadow valid, without anyone starting a pass: the pass that saw it armed a retry, and the retry restores the watermark', async () => {
+        const { r, base, reconciler } = await raced({ deleteOnce: true });
+        const timers = takeTimers();
+        try {
+          reconciler.startNightly();
+          expect((await reconciler.run('full')).error).toBe('restore_invalid');
+          // The delete dirtied a relation after this pass started, so the child refused its restore: the shadow is invalid.
+          expect((await r.rpc<{ valid: boolean }>('state')).valid).toBe(false);
+          expect(timers.retries()).toEqual([60_000]);
+          await tick();
+          timers.fireRetry();
+          await reconciler.idle(60_000);
+          expect((await r.rpc<{ valid: boolean }>('state')).valid).toBe(true);
+          expect(timers.retries()).toEqual([]); // the retry ended clean, so none is set
+        } finally { timers.release(); reconciler.stop(); await base.close(); await r.close(); }
+      }, 90_000);
+
+      test('a delete during a repair and another write the follower could not carry: the pass restores nothing, a retry is armed anyway, and it ends valid', async () => {
+        const { r, base, reconciler } = await raced({ deleteOnce: true, invalidateWhole: true });
+        const timers = takeTimers();
+        try {
+          reconciler.startNightly();
+          const pass = await reconciler.run('full');
+          expect(pass.error).toBe('restore_invalidated');
+          expect((await r.rpc<{ valid: boolean }>('state')).valid).toBe(false);
+          expect(timers.retries()).toEqual([60_000]);
+          await tick();
+          timers.fireRetry();
+          await reconciler.idle(60_000);
+          expect((await r.rpc<{ valid: boolean }>('state')).valid).toBe(true);
+        } finally { timers.release(); reconciler.stop(); await base.close(); await r.close(); }
+      }, 90_000);
+    });
+
+    // A failed full pass is put on record and its resume point removed, so the retry that follows it is a fresh pass even when it asks to resume.
+    test('a full pass that fails partway leaves no resume point, so its retry walks the whole brain again', async () => {
+      const r = await rig();
+      const base = openReadSource(ctx.primary(), { pauseMs: 0 });
+      try {
+        let digests = 0;
+        const failing = new Reconciler({
+          dir: r.dir, reads: base, follower: r.follower, intervalRows: 2,
+          rpc: async <T>(method: string, args?: Record<string, unknown>): Promise<T> => {
+            if (method === 'relationDigest' && ++digests === 3) throw Object.assign(new Error('disk full'), { code: 'store_io' });
+            return r.rpc<T>(method, args);
+          },
+        });
+        const passes = readPasses(r.dir).length;
+        const failed = await failing.run('full', undefined, { resume: true });
+        expect(failed.error).toContain('store_io');
+        expect(readPasses(r.dir)).toHaveLength(passes + 1);
+        expect(existsSync(join(r.dir, 'reconcile', 'progress.json'))).toBe(false);
+        let retryDigests = 0;
+        let firstLo: unknown = 'unset';
+        const retry = await new Reconciler({
+          dir: r.dir, reads: base, follower: r.follower, intervalRows: 2,
+          rpc: async <T>(method: string, args?: Record<string, unknown>): Promise<T> => {
+            if (method === 'relationDigest' && ++retryDigests === 1) firstLo = args?.lo;
+            return r.rpc<T>(method, args);
+          },
+        }).run('full', undefined, { resume: true });
+        expect(retry.error).toBeUndefined();
+        expect(retry.id).not.toBe(failed.id); // a resumed pass keeps the id of the one it continues
+        expect(firstLo).toBeNull(); // it starts at the beginning of the first relation
+        expect(retryDigests).toBeGreaterThan(3); // and reads more than the three intervals the failed pass got through
       } finally { await base.close(); await r.close(); }
     }, 90_000);
 
@@ -1376,6 +1649,74 @@ export function defineFollowScenarios(ctx: FollowScenarioContext): void {
         const pass = await r.reconciler.run('full');
         expect(pass.repaired_rows).toBe(0);
       } finally { await r.close(); }
+    }, 90_000);
+
+    // Readiness asks for three consecutive clean full passes. A full pass whose rewrite moved rows aside restored nothing, so it
+    // must not count, and the one after it that moves none is the first clean one.
+    test('a full pass whose rewrite displaced rows is not a clean pass: it ends with restore_displaced, and the next one is the first clean pass', async () => {
+      const r = await rig();
+      const base = openReadSource(ctx.primary(), { pauseMs: 0 });
+      const rpc = async <T>(method: string, args?: Record<string, unknown>): Promise<T> => {
+        const out = await r.rpc<T>(method, args);
+        return method === 'replaceInterval' && args?.relation === 'tags' ? { ...(out as object), displaced: 1 } as T : out;
+      };
+      try {
+        const pass = await new Reconciler({ dir: r.dir, reads: base, rpc, follower: r.follower }).run('full');
+        expect(status(r).reconcile).toMatchObject({ state: 'error', consecutive_clean_full_passes: 0 });
+        expect(pass.error).toBe('restore_displaced');
+        await tick();
+        expect((await r.reconciler.run('full')).error).toBeUndefined();
+        expect(status(r).reconcile).toMatchObject({ state: 'ok', consecutive_clean_full_passes: 1 });
+      } finally { await base.close(); await r.close(); }
+    }, 90_000);
+
+    // The same rule across a restart: rows displaced in a relation that was already checkpointed are not seen again by the
+    // process that finishes the pass, so the resume point must carry that they were displaced.
+    async function stoppedAfterDisplacing(r: FollowRig, base: ReturnType<typeof openReadSource>) {
+      let displaced = false;
+      let small!: Reconciler;
+      const rpc = async <T>(method: string, args?: Record<string, unknown>): Promise<T> => {
+        if (displaced && method === 'relationDigest' && args?.relation !== 'tags') small.stop(); // the tags relation is done and checkpointed
+        const out = await r.rpc<T>(method, args);
+        if (method === 'replaceInterval' && args?.relation === 'tags') { displaced = true; return { ...(out as object), displaced: 1 } as T; }
+        return out;
+      };
+      small = new Reconciler({ dir: r.dir, reads: base, rpc, follower: r.follower, intervalRows: 2 });
+      const stopped = await small.run('full', undefined, { resume: true });
+      const file = join(r.dir, 'reconcile', 'progress.json');
+      return { stopped, file, progress: JSON.parse(readFileSync(file, 'utf8')) as { done: string[]; verified: boolean; displaced?: boolean } & Record<string, unknown> };
+    }
+
+    test('a full pass that displaced rows, was stopped after that relation was checkpointed and then resumed, is not a clean pass', async () => {
+      const r = await rig();
+      const base = openReadSource(ctx.primary(), { pauseMs: 0 });
+      try {
+        const { stopped, progress } = await stoppedAfterDisplacing(r, base);
+        expect(stopped.error).toBe('stopped');
+        expect(progress.done).toContain('tags');
+        expect(progress.verified).toBe(false);
+        const resumed = await new Reconciler({ dir: r.dir, reads: base, rpc: r.rpc, follower: r.follower, intervalRows: 2 }).run('full', undefined, { resume: true });
+        expect(resumed.id).toBe(stopped.id);
+        expect(status(r).reconcile).toMatchObject({ state: 'error', consecutive_clean_full_passes: 0 });
+        expect(resumed.error).toBe('restore_displaced');
+        expect(progress.displaced).toBe(true);
+      } finally { await base.close(); await r.close(); }
+    }, 90_000);
+
+    // A resume point written before the field existed cannot say whether rows were displaced, so it is not continued: the
+    // pass starts again from the beginning and is counted only for what it verifies itself.
+    test('a resume point written without the displaced field is not continued: the pass walks the whole brain again', async () => {
+      const r = await rig();
+      const base = openReadSource(ctx.primary(), { pauseMs: 0 });
+      try {
+        const { stopped, file, progress } = await stoppedAfterDisplacing(r, base);
+        const { displaced: _dropped, ...older } = progress;
+        writeFileSync(file, JSON.stringify(older));
+        const next = await new Reconciler({ dir: r.dir, reads: base, rpc: r.rpc, follower: r.follower, intervalRows: 2 }).run('full', undefined, { resume: true });
+        expect(next.id).not.toBe(stopped.id);
+        expect(next.error).toBeUndefined();
+        expect(status(r).reconcile.consecutive_clean_full_passes).toBeGreaterThanOrEqual(1);
+      } finally { await base.close(); await r.close(); }
     }, 90_000);
   });
 

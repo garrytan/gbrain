@@ -196,6 +196,7 @@ const ACME = 'companies/acme-example';
   test('#4 a link add none of whose links has both ends in the copy writes nothing on either side and is never comparable', async () => {
     const { inbox, wrapped } = prod();
     expect(await wrapped.addLinksBatch([{ from_slug: 'people/ghost-a-example', to_slug: 'people/ghost-b-example', link_type: 'knows', context: 'never met' }] as never)).toBe(0);
+    await until(() => inbox.length >= 1); // the batch's sample is read back before the next write, so that write cannot land inside its read-back
     await expect(wrapped.addLink(ALICE, 'people/ghost-example', 'ghost', 'knows')).rejects.toThrow();
     await until(() => inbox.length >= 2);
     const tally = await compare(inbox);
@@ -206,6 +207,18 @@ const ACME = 'companies/acme-example';
     expect(await real.wrapped.addLinksBatch([{ from_slug: ALICE, to_slug: ACME, link_type: 'knows', context: 'real' }, { from_slug: ALICE, to_slug: 'people/ghost-example', link_type: 'knows', context: 'ghost' }] as never)).toBe(1);
     await until(() => real.inbox.length >= 1);
     expect((await compare(real.inbox)).comparable).toBe(1);
+  }, 120_000);
+
+  test('#4b a same-process write that lands inside a sample read-back marks that sample moved: it stays uncomparable and is never compared wrong', async () => {
+    // The old interleaving of #4 (ruling EMBER-lane12-10690wc4:0128-PST): the batch's write seat counts as a possible move when it commits, so a second
+    // write while the batch's sample is read back moves the counter past the write's own batch. The verdict is the conservative one: moved, not compared.
+    const { inbox, wrapped } = prod();
+    expect(await wrapped.addLinksBatch([{ from_slug: 'people/ghost-a-example', to_slug: 'people/ghost-b-example', link_type: 'knows', context: 'never met' }] as never)).toBe(0);
+    await expect(wrapped.addLink(ALICE, 'people/ghost-example', 'ghost', 'knows')).rejects.toThrow();
+    await until(() => inbox.length >= 2);
+    const tally = await compare(inbox);
+    expect({ comparable: tally.comparable, unexplained_difference: tally.unexplained_difference }).toEqual({ comparable: 0, unexplained_difference: 0 });
+    expect(tally.uncomparable_by_reason).toMatchObject({ moved: 1, primary_write_failed: 1 });
   }, 120_000);
 
   test('#5 a link removal that names an end in another case or a null link source removes nothing and is never comparable', async () => {

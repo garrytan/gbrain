@@ -21,7 +21,7 @@ const HAS_XZ = process.platform === 'darwin' || Bun.which('xz') !== null;
 const FAKE_GBRAIN = `#!/bin/sh
 echo "run $*" >> "$FAKE_LOG"
 case "$1" in
-  --version) echo "gbrain \${FAKE_VERSION:-9.9.9.1}" ;;
+  --version) if [ -n "\${FAKE_INSTALLED_AT:-}" ] && [ "$0" = "\${FAKE_INSTALLED_AT:-}" ]; then echo "gbrain \${FAKE_INSTALLED_VERSION:-}"; else echo "gbrain \${FAKE_VERSION:-9.9.9.1}"; fi ;;
   init) mkdir -p "$HOME/.gbrain" && echo '{"engine":"pglite","database_path":"brain.pglite"}' > "$HOME/.gbrain/config.json"
     case "$*" in
       *--json*) echo '{"phase":"search_mode_picker","mode":"conservative"}'; printf '{\n  "status": "success",\n  "notices": [{"code": "first_run_decisions"}]\n}\n' ;;
@@ -35,7 +35,7 @@ esac
 
 const sha = (b: Buffer | string) => createHash('sha256').update(b).digest('hex');
 
-type Mode = { archive: boolean; raw: boolean; attest: 'ok' | 'reordered' | 'wrong-builder' | 'wrong-digest' | 'none' | 'rate-limited'; refuseToken?: boolean };
+type Mode = { archive: boolean; raw: boolean; attest: 'ok' | 'reordered' | 'wrong-builder' | 'wrong-digest' | 'none' | 'rate-limited'; refuseToken?: boolean; latestTag?: string; knownBad?: string[] };
 let mode: Mode;
 let root: string;
 let files: Record<string, Buffer>;
@@ -77,7 +77,9 @@ beforeAll(() => {
     hostname: '127.0.0.1',
     fetch(req) {
       const path = new URL(req.url).pathname;
-      if (path === '/releases/latest') return new Response(null, { status: 302, headers: { Location: `/releases/tag/${TAG}` } });
+      if (path === '/releases/latest') return new Response(null, { status: 302, headers: { Location: `/releases/tag/${mode.latestTag ?? TAG}` } });
+      if (path === '/stable/VERSION') return new Response(`${TAG.slice(1)}\n`);
+      if (path === '/stable-record/stable.json') return mode.knownBad ? Response.json({ version: TAG.slice(1), known_bad: mode.knownBad }) : new Response('Not Found', { status: 404 });
       if (path.startsWith('/releases/tag/')) return new Response('ok');
       const dl = path.match(/^\/releases\/download\/([^/]+)\/(.+)$/);
       if (dl) {
@@ -122,6 +124,8 @@ function envFor(home: string, extra: Record<string, string> = {}, path?: string)
     FAKE_LOG: join(home, 'fake.log'),
     NO_PROXY: '127.0.0.1',
     GBRAIN_INSTALL_RELEASES_URL: `http://127.0.0.1:${server.port}/releases`,
+    GBRAIN_INSTALL_STABLE_URL: `http://127.0.0.1:${server.port}/stable`,
+    GBRAIN_INSTALL_STABLE_RECORD_URL: `http://127.0.0.1:${server.port}/stable-record/stable.json`,
     GBRAIN_INSTALL_ATTESTATION_API: `http://127.0.0.1:${server.port}/attest`,
     ...extra,
   };
@@ -206,6 +210,42 @@ describe.skipIf(TARGET === null)('scripts/install.sh', () => {
     const r = await run(['--json', '--no-init'], { env: { GH_TOKEN: 'not-a-real-token', GBRAIN_INSTALL_ATTESTATION_API: ['http://127.0.0.1:1', `127.0.0.1:${server.port}/attest`].join('@') } });
     expect(r.code).toBe(0);
     expect(bearerCalls - before).toBe(0);
+  });
+
+  test('the version comes from the stable ref, not from GitHub\'s Latest badge', async () => {
+    mode = { archive: false, raw: true, attest: 'ok', latestTag: 'v9.9.9.99' };
+    const r = await run(['--json', '--no-init']);
+    expect(r.code).toBe(0);
+    expect(r.doc).toMatchObject({ ok: true, version: '9.9.9.1', via: 'raw' });
+  });
+
+  test('a newer attested binary already installed is kept, not downgraded to stable', async () => {
+    mode = { archive: false, raw: true, attest: 'ok' };
+    const first = await run(['--json', '--no-init']);
+    expect(first.code).toBe(0);
+    const again = await sh(['bash', SCRIPT, '--prefix', join(first.home, 'bin'), '--json', '--no-init'], envFor(first.home, { FAKE_VERSION: '9.9.10.0' }));
+    expect(again.code).toBe(0);
+    expect(JSON.parse(again.stdout.trim())).toMatchObject({ ok: true, version: '9.9.10.0', via: 'existing' });
+  });
+
+  test('an older attested binary already installed is replaced by the stable release', async () => {
+    mode = { archive: false, raw: true, attest: 'ok' };
+    const first = await run(['--json', '--no-init']);
+    expect(first.code).toBe(0);
+    const bin = join(first.home, 'bin', 'gbrain');
+    const again = await sh(['bash', SCRIPT, '--prefix', join(first.home, 'bin'), '--json', '--no-init'], envFor(first.home, { FAKE_INSTALLED_AT: bin, FAKE_INSTALLED_VERSION: '9.9.8.0' }));
+    expect(again.code).toBe(0);
+    expect(JSON.parse(again.stdout.trim())).toMatchObject({ ok: true, version: '9.9.9.1', via: 'raw' });
+  });
+
+  test('a newer installed build the stable record lists as known bad is replaced by the stable release', async () => {
+    mode = { archive: false, raw: true, attest: 'ok', knownBad: ['9.9.10.0'] };
+    const first = await run(['--json', '--no-init']);
+    expect(first.code).toBe(0);
+    const bin = join(first.home, 'bin', 'gbrain');
+    const again = await sh(['bash', SCRIPT, '--prefix', join(first.home, 'bin'), '--json', '--no-init'], envFor(first.home, { FAKE_INSTALLED_AT: bin, FAKE_INSTALLED_VERSION: '9.9.10.0' }));
+    expect(again.code).toBe(0);
+    expect(JSON.parse(again.stdout.trim())).toMatchObject({ ok: true, version: '9.9.9.1', via: 'raw' });
   });
 
   test('a directory where the binary belongs is refused, and nothing is moved into it', async () => {

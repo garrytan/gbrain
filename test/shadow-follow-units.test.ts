@@ -23,6 +23,7 @@ import { openReadSource } from '../src/shadow/read-pool.ts';
 import { FOLLOW_QUEUE_BOUND, PEND_TIMEOUT_MS, ShadowFollower } from '../src/shadow/follower.ts';
 import { nextSeq, type Invalidation } from '../src/shadow/invalidations.ts';
 import { Reconciler } from '../src/shadow/reconcile.ts';
+import * as reconcileModule from '../src/shadow/reconcile.ts';
 import { writeSeedRecord, type SeedRecord } from '../src/shadow/seed.ts';
 import { SHADOW_STATE_VERSION, shadowBrainKey, shadowDirFor, writeShadowState, type ShadowState } from '../src/shadow/state.ts';
 import { ShadowSupervisor } from '../src/shadow/supervisor.ts';
@@ -421,6 +422,372 @@ describe('reconciler schedule', () => {
       await flush();
       expect(second.calls).toEqual([]);
     } finally { jest.useRealTimers(); }
+  });
+  describe('a failed full pass', () => {
+    // A pass that fails (the primary or the store refused a call) leaves the watermark invalid. The hourly check
+    // (`INVALID_RETRY_MS`) is too slow for a failure that is usually a one-off, so the next full pass comes sooner.
+    async function failing() {
+      const dir = tmp();
+      const seedPlans: number[] = [];
+      const rpc = (async (method: string) => {
+        if (method === 'state') return { valid: false, through: null, invalidated_reason: 'not_reconciled' };
+        seedPlans.push(Date.now());
+        throw Object.assign(new Error('the store refused'), { code: 'test_refused' });
+      }) as never;
+      const reconciler = new Reconciler({ dir, rpc, reads: { pauseMs: 0, read: async () => { throw new Error('no reads'); }, close: async () => undefined } });
+      reconciler.startNightly();
+      return { seedPlans, reconciler, dir };
+    }
+    const settle = async () => { for (let i = 0; i < 200; i++) await Promise.resolve(); };
+    const advance = async (ms: number) => { jest.advanceTimersByTime(ms); await settle(); };
+
+    test('is tried again after a minute, then after two, four and eight, and never less often than every 15 minutes', async () => {
+      jest.useFakeTimers();
+      try {
+        const { seedPlans, reconciler } = await failing();
+        // The first check at five seconds runs a full pass (the watermark is invalid) and it fails: that is attempt 1.
+        await advance(6_000);
+        expect(seedPlans.length).toBe(1);
+        for (const [attempt, delayMs] of [[2, 60_000], [3, 120_000], [4, 240_000], [5, 480_000], [6, 900_000], [7, 900_000]] as const) {
+          await advance(delayMs - 2_000); // the test clock is 1 s past the end of the last attempt, so this stops 1 s before the retry
+          expect({ attempt, tooSoon: seedPlans.length }).toEqual({ attempt, tooSoon: attempt - 1 });
+          await advance(2_000);
+          expect({ attempt, tried: seedPlans.length }).toEqual({ attempt, tried: attempt });
+        }
+        reconciler.stop();
+      } finally { jest.useRealTimers(); }
+    });
+
+    test('is not tried again once the reconciler is stopped', async () => {
+      jest.useFakeTimers();
+      try {
+        const { seedPlans, reconciler } = await failing();
+        await advance(6_000);
+        expect(seedPlans.length).toBe(1);
+        reconciler.stop();
+        await advance(30 * 60_000);
+        expect(seedPlans.length).toBe(1);
+      } finally { jest.useRealTimers(); }
+    });
+  });
+
+  // Which full passes are tried again: decided from the pass's outcome (retry eligibility), through the real reconciler
+  // with a store and a primary that answer for a pass with no relations.
+  describe('which full passes are tried again', () => {
+    type Mode = { allocator?: 'throws'; probe?: 'throws'; watermark?: 'valid' | 'invalid' | 'throws' };
+    async function walking(mode: Mode, opts: { startNightly?: boolean } = {}) {
+      const dir = tmp();
+      const starts: number[] = [];
+      const m: Mode = { ...mode };
+      const rpc = (async (method: string) => {
+        if (method === 'state') return { valid: false, through: null, invalidated_reason: 'not_reconciled', continuity: null };
+        if (method === 'seedPlan') { starts.push(Date.now()); return { relations: [], carried: [], not_copied: [], gap_columns: [] }; }
+        if (method === 'allocatorCheck') { if (m.allocator === 'throws') throw Object.assign(new Error('x'), { code: 'allocator_down' }); return []; }
+        if (method === 'watermark') {
+          if (m.watermark === 'throws') throw Object.assign(new Error('timed out'), { code: 'rpc_timeout' });
+          return { valid: m.watermark !== 'invalid', through: null, invalidated_reason: m.watermark === 'invalid' ? 'relation_dirty' : null };
+        }
+        return null;
+      }) as never;
+      const reads = {
+        pauseMs: 0, close: async () => undefined,
+        // The primary has no tables, and its probe query fails when asked to.
+        read: async (fn: (tx: unknown, query: unknown) => Promise<unknown>) => fn({ executeRaw: async () => { if (m.probe === 'throws') throw new Error('primary down'); return [{ n: '0' }]; } }, async () => []),
+      } as never;
+      const reconciler = new Reconciler({ dir, rpc, reads });
+      if (opts.startNightly !== false) reconciler.startNightly();
+      return { starts, reconciler, mode: m, dir };
+    }
+    const settle = async () => { for (let i = 0; i < 200; i++) await Promise.resolve(); };
+    const advance = async (ms: number) => { jest.advanceTimersByTime(ms); await settle(); };
+    const cases: Array<[string, Mode, boolean]> = [
+      ['an allocator check that fails', { allocator: 'throws' }, true],
+      ['a probe that fails', { probe: 'throws' }, true],
+      ['a restore the child acknowledged as invalid', { watermark: 'invalid' }, true],
+      ['a restore that timed out', { watermark: 'throws' }, true],
+      ['a pass that ended clean and restored the watermark', {}, false],
+    ];
+    for (const [what, mode, retried] of cases) {
+      test(`${what} ${retried ? 'is tried again after a minute' : 'is not tried again'}`, async () => {
+        jest.useFakeTimers();
+        try {
+          const { starts, reconciler } = await walking(mode);
+          await advance(6_000);
+          expect(starts.length).toBe(1);
+          await advance(58_000); // 64 s: the pass ended at 5 s, its retry is due at 65 s
+          expect(starts.length).toBe(1);
+          await advance(2_000);
+          expect(starts.length).toBe(retried ? 2 : 1);
+          if (!retried) { await advance(14 * 60_000); expect(starts.length).toBe(1); }
+          reconciler.stop();
+        } finally { jest.useRealTimers(); }
+      });
+    }
+
+    test('a pass that then ends clean ends the run: the delay starts again at a minute, not where the doubling had reached', async () => {
+      jest.useFakeTimers();
+      try {
+        const { starts, reconciler, mode } = await walking({ allocator: 'throws' });
+        await advance(6_000); // attempt 1 fails at 5 s; attempt 2 at 65 s fails; attempt 3 at 185 s will be clean
+        await advance(60_000);
+        expect(starts.length).toBe(2);
+        mode.allocator = undefined;
+        await advance(120_000);
+        expect(starts.length).toBe(3);
+        await advance(30 * 60_000); // clean: nothing more is scheduled
+        expect(starts.length).toBe(3);
+        // A later failure (the nightly full pass, 24 h on) starts over at one minute, not at four.
+        mode.allocator = 'throws';
+        await advance(24 * 3_600_000);
+        const before = starts.length;
+        expect(before).toBeGreaterThan(3);
+        await advance(59_000);
+        expect(starts.length).toBe(before);
+        await advance(2_000 + 14 * 60_000); // the 15-minute tick can also start one: count only that a retry follows within the minute
+        expect(starts.length).toBeGreaterThan(before);
+        reconciler.stop();
+      } finally { jest.useRealTimers(); }
+    });
+
+    test('a full pass started by anyone else takes the pending retry over: the old timer does not start another pass, and a new one is set from the new pass\'s own outcome', async () => {
+      jest.useFakeTimers();
+      try {
+        const { starts, reconciler } = await walking({ allocator: 'throws' });
+        await advance(6_000); // attempt 1 failed at 5 s; its retry was due at 65 s
+        expect(starts.length).toBe(1);
+        const manual = await reconciler.run('full', undefined, { resume: false }); // at 6 s: fails too, so the next delay is two minutes
+        expect(manual.error).toContain('allocator_check');
+        expect(starts.length).toBe(2);
+        await advance(94_000); // 100 s: past the old retry time, short of the new one (6 s + 120 s)
+        expect(starts.length).toBe(2);
+        await advance(27_000); // 127 s
+        expect(starts.length).toBe(3);
+        reconciler.stop();
+      } finally { jest.useRealTimers(); }
+    });
+
+    test('stop() while a retry is pending cancels it, and a reconciler that never started its timers sets none', async () => {
+      jest.useFakeTimers();
+      try {
+        const { starts, reconciler } = await walking({ allocator: 'throws' });
+        await advance(6_000);
+        expect(starts.length).toBe(1);
+        reconciler.stop();
+        await advance(30 * 60_000);
+        expect(starts.length).toBe(1);
+        const oneShot = await walking({ allocator: 'throws' }, { startNightly: false });
+        const pass = await oneShot.reconciler.run('full');
+        expect(pass.error).toContain('allocator_check:allocator_down');
+        await advance(30 * 60_000);
+        expect(oneShot.starts.length).toBe(1);
+      } finally { jest.useRealTimers(); }
+    });
+  });
+
+  // Which full passes get a retry is one rule (`retryEligible`). It is read as a table, through a namespace import so this file
+  // still loads on a tree that does not export it.
+  describe('the retry eligibility rule', () => {
+    const eligible = (kind: 'full' | 'dirty', error: string | undefined, restored: string): boolean =>
+      (reconcileModule as unknown as { retryEligible: (rec: unknown, restored: string) => boolean }).retryEligible({ kind, error }, restored);
+    const table: Array<[string, 'full' | 'dirty', string | undefined, string, boolean]> = [
+      ['a clean full pass whose restore was acknowledged valid', 'full', undefined, 'valid', false],
+      ['a full pass whose restore the child acknowledged as invalid', 'full', undefined, 'invalid', true],
+      ['a full pass whose restore call failed', 'full', undefined, 'failed', true],
+      ['a full pass that was invalidated while it ran, so its restore was not asked for', 'full', undefined, 'invalidated', true],
+      ['a full pass whose restore was not asked for, with no other reason', 'full', undefined, 'skipped', false],
+      ['a full pass with a failed repair', 'full', 'page_not_found: x', 'skipped', true],
+      ['a full pass with a failed allocator check', 'full', 'allocator_check:down', 'valid', true],
+      ['a full pass with a failed probe', 'full', 'probe:failed', 'valid', true],
+      ['a full pass stopped by a close', 'full', 'stopped', 'skipped', false],
+      ['a full pass stopped by a close, whatever the restore', 'full', 'stopped', 'failed', false],
+      ['a dirty pass that failed', 'dirty', 'page_not_found: x', 'skipped', false],
+      ['a dirty pass whose restore the child refused', 'dirty', undefined, 'invalid', false],
+    ];
+    for (const [what, kind, error, restored, expected] of table) {
+      test(`${what} is ${expected ? '' : 'not '}tried again`, () => { expect(eligible(kind, error, restored)).toBe(expected); });
+    }
+  });
+
+  // Full passes that overlap: one queued behind another (the 15-minute tick, a first check, a retry) is a successor, and it
+  // takes the retry over. A retry that the earlier pass sets after the successor was queued must not outlive it.
+  describe('a full pass queued behind another', () => {
+    type Step = { gate?: Promise<void>; fail?: boolean };
+    async function scripted(steps: Step[]) {
+      const dir = tmp();
+      const starts: number[] = [];
+      const rpc = (async (method: string) => {
+        if (method === 'state') return { valid: false, through: null, invalidated_reason: 'not_reconciled', continuity: null };
+        if (method === 'seedPlan') {
+          const step = steps[starts.length] ?? {};
+          starts.push(Date.now());
+          if (step.gate) await step.gate;
+          if (step.fail) throw Object.assign(new Error('the store refused'), { code: 'test_refused' });
+          return { relations: [], carried: [], not_copied: [], gap_columns: [] };
+        }
+        if (method === 'watermark') return { valid: true, through: null, invalidated_reason: null };
+        return method === 'allocatorCheck' ? [] : null;
+      }) as never;
+      const reads = { pauseMs: 0, close: async () => undefined, read: async (fn: (tx: unknown, query: unknown) => Promise<unknown>) => fn({ executeRaw: async () => [{ n: '0' }] }, async () => []) } as never;
+      const reconciler = new Reconciler({ dir, rpc, reads });
+      reconciler.startNightly();
+      return { starts, reconciler };
+    }
+    const settle = async () => { for (let i = 0; i < 200; i++) await Promise.resolve(); };
+    const advance = async (ms: number) => { jest.advanceTimersByTime(ms); await settle(); };
+    const gate = () => { let open!: () => void; const wait = new Promise<void>((resolve) => { open = resolve; }); return { wait, open }; };
+
+    // The first full pass is slow (held at its start). The 15-minute tick finds no full pass on record and queues a second.
+    // The first then fails, and the second ends clean: the first's failure must not leave a retry behind.
+    test('a successor that ends clean leaves no retry behind from the pass it waited for', async () => {
+      jest.useFakeTimers();
+      try {
+        const first = gate();
+        const { starts, reconciler } = await scripted([{ gate: first.wait, fail: true }, {}]);
+        await advance(6_000);
+        expect(starts.length).toBe(1);
+        await advance(15 * 60_000); // the tick queues the second pass behind the first
+        expect(starts.length).toBe(1);
+        first.open();
+        await settle();
+        expect(starts.length).toBe(2); // the second ran and restored the watermark
+        await advance(2 * 60_000); // past the first pass's would-be retry
+        expect(starts.length).toBe(2);
+        reconciler.stop();
+      } finally { jest.useRealTimers(); }
+    });
+
+    // The same, but the successor is still running when the stale retry would fire: it must not queue a third pass behind it.
+    test('a successor still running past the failed pass\'s retry deadline has no third pass queued behind it', async () => {
+      jest.useFakeTimers();
+      try {
+        const first = gate();
+        const second = gate();
+        const { starts, reconciler } = await scripted([{ gate: first.wait, fail: true }, { gate: second.wait }, {}]);
+        await advance(6_000);
+        await advance(15 * 60_000);
+        first.open();
+        await settle();
+        expect(starts.length).toBe(2); // the second is running, held
+        await advance(2 * 60_000); // the stale retry's moment passes while the second runs
+        second.open();
+        await settle();
+        await advance(2 * 60_000);
+        expect(starts.length).toBe(2); // nothing ran after the second ended clean
+        reconciler.stop();
+      } finally { jest.useRealTimers(); }
+    });
+
+    // A pass queued over a pending retry takes it over, and while it is held the old deadline passes with nothing started.
+    test('a full pass held over a pending retry takes it over: the old deadline passes and no second pass starts', async () => {
+      jest.useFakeTimers();
+      try {
+        const held = gate();
+        const { starts, reconciler } = await scripted([{ fail: true }, { gate: held.wait, fail: true }, {}]);
+        await advance(6_000); // fails at 5 s: its retry is due at 65 s
+        expect(starts.length).toBe(1);
+        const manual = reconciler.run('full', undefined, { resume: false }); // queued at 6 s, held at its start
+        await settle();
+        expect(starts.length).toBe(2);
+        await advance(10 * 60_000); // far past 65 s
+        expect(starts.length).toBe(2);
+        held.open();
+        expect((await manual).error).toContain('test_refused'); // the second failure in a row: its own retry is two minutes on, nothing is left over from before
+        await advance(118_000);
+        expect(starts.length).toBe(2);
+        await advance(3_000);
+        expect(starts.length).toBe(3);
+        reconciler.stop();
+      } finally { jest.useRealTimers(); }
+    });
+  });
+
+  // Readiness asks for three consecutive clean full passes. A pass whose coverage restore was refused restored nothing, so it
+  // is not a clean pass, and the retries that follow it must not make it look like one.
+  describe('the clean streak after refused restores', () => {
+    const settle = async () => { for (let i = 0; i < 300; i++) await Promise.resolve(); };
+    function refusing(answers: Array<'invalid' | 'valid'>) {
+      const dir = tmp();
+      const starts: number[] = [];
+      const rpc = (async (method: string) => {
+        if (method === 'state') return { valid: false, through: null, invalidated_reason: 'not_reconciled', continuity: null };
+        if (method === 'seedPlan') { starts.push(Date.now()); return { relations: [], carried: [], not_copied: [], gap_columns: [] }; }
+        if (method === 'watermark') { const a = answers[starts.length - 1]!; return { valid: a === 'valid', through: null, invalidated_reason: a === 'valid' ? null : 'relation_dirty' }; }
+        return method === 'allocatorCheck' ? [] : null;
+      }) as never;
+      const reads = { pauseMs: 0, close: async () => undefined, read: async (fn: (tx: unknown, query: unknown) => Promise<unknown>) => fn({ executeRaw: async () => [{ n: '0' }] }, async () => []) } as never;
+      const reconciler = new Reconciler({ dir, rpc, reads });
+      reconciler.startNightly();
+      return { dir, starts, reconciler };
+    }
+    const reconcile = (dir: string) => buildFollowStatus(dir, null).reconcile;
+
+    test('two refused restores and one good retry, through the real timers, leave one clean full pass and not three', async () => {
+      jest.useFakeTimers();
+      try {
+        const { dir, starts, reconciler } = refusing(['invalid', 'invalid', 'valid']);
+        const t0 = Date.now();
+        for (let second = 0; second < 600 && starts.length < 3; second++) { jest.advanceTimersByTime(1_000); await settle(); }
+        await settle();
+        expect(starts.length).toBe(3);
+        expect(Math.round((Date.now() - t0) / 1_000)).toBe(185); // the first check at 5 s, retries a minute and two minutes on
+        expect(reconcile(dir).consecutive_clean_full_passes).toBe(1);
+        reconciler.stop();
+      } finally { jest.useRealTimers(); }
+    });
+
+    test('a pass whose restore was refused shows reconcile state error and no clean pass; the next good one shows ok and one', async () => {
+      jest.useFakeTimers();
+      try {
+        const { dir, starts, reconciler } = refusing(['invalid', 'valid']);
+        jest.advanceTimersByTime(6_000);
+        await settle();
+        expect(starts.length).toBe(1);
+        expect(reconcile(dir)).toMatchObject({ state: 'error', consecutive_clean_full_passes: 0 });
+        jest.advanceTimersByTime(60_000);
+        await settle();
+        expect(starts.length).toBe(2);
+        expect(reconcile(dir)).toMatchObject({ state: 'ok', consecutive_clean_full_passes: 1 });
+        reconciler.stop();
+      } finally { jest.useRealTimers(); }
+    });
+  });
+
+  // A retry's delay starts again at a minute after a clean pass: exactly a minute, so a delay that kept doubling would fail.
+  describe('the retry delay after a clean pass', () => {
+    test('is a minute again, not where the doubling had reached', async () => {
+      jest.useFakeTimers();
+      try {
+        const dir = tmp();
+        const starts: number[] = [];
+        let refuse = true;
+        const rpc = (async (method: string) => {
+          if (method === 'state') return { valid: false, through: null, invalidated_reason: 'not_reconciled', continuity: null };
+          if (method === 'seedPlan') { starts.push(Date.now()); if (refuse) throw Object.assign(new Error('refused'), { code: 'test_refused' }); return { relations: [], carried: [], not_copied: [], gap_columns: [] }; }
+          if (method === 'watermark') return { valid: true, through: null, invalidated_reason: null };
+          return method === 'allocatorCheck' ? [] : null;
+        }) as never;
+        const reads = { pauseMs: 0, close: async () => undefined, read: async (fn: (tx: unknown, query: unknown) => Promise<unknown>) => fn({ executeRaw: async () => [{ n: '0' }] }, async () => []) } as never;
+        const reconciler = new Reconciler({ dir, rpc, reads });
+        reconciler.startNightly();
+        const settle = async () => { for (let i = 0; i < 200; i++) await Promise.resolve(); };
+        const advance = async (ms: number) => { jest.advanceTimersByTime(ms); await settle(); };
+        await advance(6_000); // fails at 5 s; again at 65 s (delay 2 min), again at 185 s (delay 4 min)
+        await advance(60_000 + 120_000);
+        expect(starts.length).toBe(3);
+        refuse = false;
+        await advance(240_000); // the fourth is clean: the run of failures ends
+        expect(starts.length).toBe(4);
+        refuse = true;
+        const failed = await reconciler.run('full'); // a fresh failure, 1 s past the clean pass: the delay is a minute, not 8
+        expect(failed.error).toContain('test_refused');
+        expect(starts.length).toBe(5);
+        await advance(59_000);
+        expect(starts.length).toBe(5);
+        await advance(2_000);
+        expect(starts.length).toBe(6);
+        reconciler.stop();
+      } finally { jest.useRealTimers(); }
+    });
   });
 });
 
