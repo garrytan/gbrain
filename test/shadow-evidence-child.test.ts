@@ -897,6 +897,35 @@ describe('the store open: heartbeats and its own deadline', () => {
     expect(exits).toHaveLength(1);
   });
 
+  test('A2: parent exit still starts the deadline after early input has filled its buffer and the child stopped reading (the end of input stays unread behind the buffered bytes)', async () => {
+    const dir = seeded();
+    const exits: Array<{ code: number; at: number }> = [];
+    let finishOpen = (): void => {}; let disconnected = 0; let served = 0; let parentUp = true;
+    const input = new PassThrough();
+    const started = performance.now();
+    const done = runShadowChild(dir, {
+      input, writeControl: () => {}, ...BASE, heartbeatMs: 20, openDeadlineMs: 5_000, exitDeadlineMs: 35, parentPollMs: 10, parentGone: () => !parentUp,
+      exit: (c) => { exits.push({ code: c, at: performance.now() - started }); },
+      openEngine: () => ({ connect: () => new Promise<void>((r) => { finishOpen = r; }), disconnect: async () => { disconnected++; }, getPage: async () => { served++; return { slug: 'a' }; } }) as never,
+    });
+    try {
+      const line = read('getPage', ['a'], { slug: 'a', pad: 'x'.repeat(100_000) });
+      for (let i = 0; i < 90; i++) { input.write(line); if (i % 10 === 9) await tick(); } // about 9 MB offered: twice the early-input limit, so the child pauses and bytes stay unread
+      input.end(); parentUp = false; // the parent closes its pipe (and is gone) while the store is still opening
+      // gstack-timing-ok: the contract is that the exit comes at the shutdown deadline, not at the end of a long open; the open is held until the test releases it, so only the 35 ms deadline can end the child
+      await sleep(400);
+      expect(exits.map((e) => e.code)).toEqual([OPEN_TIMEOUT]);
+      expect(exits[0]!.at).toBeLessThan(350);
+    } finally {
+      finishOpen(); // the open ends late: the child closes the store and serves nothing
+    }
+    await done;
+    expect(disconnected).toBe(1);
+    expect(served).toBe(0); // the queued input was never served
+    expect(ledgerRows(dir)).toEqual([]);
+    expect(exits).toHaveLength(1);
+  });
+
   test('the signal does not need the fault file: an unwritable shadow directory still ends the child with the reserved status', async () => {
     const dir = seeded();
     rmSync(join(dir, 'faults.jsonl'), { force: true });

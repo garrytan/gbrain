@@ -77,6 +77,13 @@ export interface ShadowChildDeps {
   /** Set by the process entry: called with 0 at the exit deadline. In-process callers leave it unset and get no deadline. */
   exit?: (code: number) => void;
   exitDeadlineMs?: number;
+  /**
+   * Whether the serving process that started this child is gone (default: this process's parent pid changed since the child started, which Linux and Bun do when the parent exits).
+   * Polled while the store opens: once the child stops reading input (`SHADOW_CHILD_EARLY_INPUT_BYTES`), the end of the pipe sits unread behind the buffered bytes and cannot say the parent left. Needs `exit`.
+   */
+  parentGone?: () => boolean;
+  /** How often `parentGone` is asked during the open (default 1 s): a seam for tests. */
+  parentPollMs?: number;
   /** How long the Rust store may take to open (default `SHADOW_CHILD_OPEN_DEADLINE_MS`, hours: a repair of a large store is slow) before the child exits with `SHADOW_CHILD_EXIT_OPEN_TIMEOUT`. Needs `exit`. */
   openDeadlineMs?: number;
   flushMs?: number;
@@ -386,10 +393,18 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
   rl.once('close', () => { inputEnded = true; onInputEnd(); });
   let orphaned = false;
   let orphanTimer: ReturnType<typeof setTimeout> | null = null;
+  let parentWatch: ReturnType<typeof setInterval> | null = null;
   if (deps.exit) {
-    onInputEnd = () => { orphanTimer = setTimeout(() => { orphaned = true; deps.exit!(SHADOW_CHILD_EXIT_OPEN_TIMEOUT); }, deps.exitDeadlineMs ?? SHADOW_CHILD_EXIT_DEADLINE_MS); };
+    // The parent leaving is told two ways: the end of input, and the parent pid. The end of input cannot be seen once the child has stopped reading (`rl.pause()` above): the pipe's end sits unread behind the buffered bytes, and
+    // readline emits no `close` until reading resumes, which only the end of the open brings about. The shutdown deadline starts from whichever comes first.
+    const armOrphan = (): void => { if (orphanTimer) return; orphanTimer = setTimeout(() => { orphaned = true; deps.exit!(SHADOW_CHILD_EXIT_OPEN_TIMEOUT); }, deps.exitDeadlineMs ?? SHADOW_CHILD_EXIT_DEADLINE_MS); };
+    onInputEnd = armOrphan;
+    const parentPid = process.ppid;
+    const parentGone = deps.parentGone ?? ((): boolean => process.ppid !== parentPid);
+    parentWatch = setInterval(() => { try { if (parentGone()) armOrphan(); } catch { /* cannot tell: the end of input and the open deadline still apply */ } }, deps.parentPollMs ?? 1_000);
   }
-  const opened = await openWithHeartbeat(() => openRustStore(shadowDir, deps, load, deleted, recordRustError), deps);
+  let opened: OpenedStore;
+  try { opened = await openWithHeartbeat(() => openRustStore(shadowDir, deps, load, deleted, recordRustError), deps); } finally { if (parentWatch) clearInterval(parentWatch); }
   onInputEnd = () => {}; if (orphanTimer) { clearTimeout(orphanTimer); orphanTimer = null; }
   if (orphaned) { await opened.engine?.disconnect().catch(() => {}); return 0; } // the open ended after the child gave up at its shutdown deadline: it serves nothing
   if (opened.openTimedOut) { deps.exit?.(SHADOW_CHILD_EXIT_OPEN_TIMEOUT); return 0; } // the exit status is the signal: it needs no pipe and no file
