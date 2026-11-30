@@ -125,8 +125,8 @@ exists, every
 write handle chain in `lib.rs` `write_chain`): `K` chunk records mark the chunk; `P` page records mark the page, with
 the record stored before the statement's first write of the key; `M page_search_timeline/<id>`, `b 0x05 page_id` and
 `E page_id ...` mark the page. Other keys mark nothing. The flush at the end of each OCC attempt or bound statement
-resolves the touched set and stages each touched document's postings through the inner handle
-(`keyword/index.rs` `stage_chunk`, `stage_page`; pending records below). The wrapper forwards `allocate`, `raise_counter`, `add_i64` and
+resolves the touched set, stages each touched document's postings through the inner handle
+(`keyword/index.rs` `stage_chunk`, `stage_page`; pending records below) and runs the store's upkeep (below). The wrapper forwards `allocate`, `raise_counter`, `add_i64` and
 `counter_below`, and so must every wrapper inside it.
 
 The postings (`keyword/index.rs`, numbers big-endian, `len` two bytes):
@@ -152,14 +152,47 @@ document's pending record, unless the document's effective postings already equa
 pending count for a new record. Only a write that adds terms or changes positions stages. A write that removes a term
 the stored postings hold (an edit, a purge, a delete) writes the document's postings at once and drops its pending
 record, so no removed text stays in a live keyword record. A document with more than 512 postings
-(`STAGE_MAX_POSTINGS`, which keeps what a read decodes to at most 64 pending records of 512 postings) is not staged
+(`STAGE_MAX_POSTINGS`, which keeps what a read decodes to at most 512 pending records of 512 postings) is not staged
 either: its write goes to the postings at once. A document's effective postings are its pending set when it has one, else its
-postings. The write that brings the count to 64 also folds every pending record into the postings and forward
-records (a reindex, as above) and deletes the pending records, in the same transaction. Every reader of the postings
-(`Postings::read`, the basename and title-trigram reads) drops the pending documents from the posting lists and adds
-their pending entries, so each member answers exactly as when every write rewrote its postings. A build batch writes a
-document's postings directly and drops its pending record. `verify` checks a pending document's set against the set
-rebuilt from its records, and the pending count against the number of pending records.
+postings. Every reader of the postings (`Postings::read`, the basename and title-trigram reads) drops the pending
+documents from the posting lists, ignores their forward records and adds their pending entries, so each member answers
+exactly as when every write rewrote its postings. A build batch writes a document's postings directly and drops its
+pending record. `verify` checks a pending document's set against the set rebuilt from its records, and the pending count
+against the number of pending records.
+
+What moves the pending records into the postings depends on the store (`lib.rs` `write_under` picks the
+`keyword::Upkeep` of each write; `Kv::occ_stats` is `Some` only on the concurrent-writes store):
+
+- One writer, a write with its own commit: the flush runs one pre-fold step (`keyword/prefold.rs`) after it stages.
+  The step walks the posting keys of every pending document together, in key order, from the store's cursor. For each
+  key it reads the stored value and puts the pending value when they differ. Forward records are not written during
+  the walk. A step visits at most `ceil(pending entries / 128)` keys (`PREFOLD_SLICES`; at least 16, at most 8,192)
+  and spends at most 256 units in the commit (`PREFOLD_BUDGET`: 1 per key put, and for a retirement 1 plus 1 per
+  started 4 KB of the forward record plus 2). A document retires when every one of its posting keys holds its pending
+  value: its full forward record is put and its pending record dropped (`drop_pending`). The cursor and a decode cache
+  live in the `Store` (`PrefoldHint`); the cache is checked byte for byte against the records the write reads, the
+  cursor is kept only when the write commits, and both are dropped when a write fails, so they cost time, never a
+  result. Nothing folds every pending record at once. When 512 records are pending (`SW_PENDING_LIMIT`), a document
+  with no pending record writes its postings at once; so does a document whose forward record put alone would cost
+  more than half the budget.
+- One writer, a statement of an explicit transaction (a bulk import): every document the statement touches writes its
+  postings at once and drops its pending record (`STATEMENT_LIMIT`), and no step runs, because the statements share
+  one commit. A rolled-back transaction leaves no key.
+- Concurrent writers: the write that brings the count to 64 (`FOLD_AT`) folds every pending record into the postings
+  and forward records (a reindex, as above) and deletes the pending records, in the same transaction. A brain opened
+  this way after one-writer use may hold up to 512 pending records and folds them on its first write.
+
+A pending document's posting keys are the terms its forward record lists plus the pending terms a step put early.
+Readers ignore them while the pending record exists. Whatever replaces or drops a pending record (an edit, a purge, a
+delete, a direct write, a rebuild) first deletes the keys of terms that neither the forward record nor the new postings
+hold (`pending::clear_prefolded`), so no stale key remains. This is store format 19; a build that stops at format 14
+refuses the brain.
+
+Why: a fold of 64 wide documents wrote about 2,300 scattered 4 KB pages in one commit, and on a disk that limits random
+writes its sync took over a second. A walk in key order puts keys that share leaves. A slice per step, not the full
+budget, lets the pending set grow dense enough that neighbouring keys share leaves: a walk that spent the full budget
+on every step kept the set sparse and wrote about 190 pages per save. A crash or a failed write loses the step with
+the write.
 
 The postings serve a read when the state in its snapshot is complete and of `INDEX_VERSION`, and
 `GBRAIN_RUST_KEYWORD_SCAN=1` is not set. A member reads the postings of every lexeme of its match, rank and phrase
