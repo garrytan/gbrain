@@ -30,6 +30,9 @@
  *      connection; a call in a held transaction or a transaction frame that reuses the id of a running ordinary call,
  *      and a transaction frame that reuses the id of a held-transaction call sent before it in the same write, are
  *      refused the same way;
+ *    - a client that reuses a live call id in every shape (a held-transaction call, an ordinary call, a replay, an attach,
+ *      a transaction frame, frames in one write) changes no call, result or data of another client, and the server
+ *      stays up (the class boundary of the id-reuse residuals);
  *    - the backlinks target check refuses a slug of more than 4096 bytes, reads a repeated source once, and reads its
  *      pages at most 1024 refs and 1 MiB of slugs at a time, stopping when the call is cancelled;
  *    - the page policy is the brain's remote read policy for the caller, or stricter when the client asks: on a brain
@@ -45,7 +48,8 @@
  *    held-transaction call with a far deadline at once; that runs a held-transaction call cancelled, or past its deadline,
  *    before it started; or that lets a reused call id (a call, a replay or a transaction frame) answer for a running
  *    held-transaction call or take its cancel (a transaction frame in the same write as the call too), or a
- *    held-transaction call reuse a running ordinary call's id.
+ *    held-transaction call reuse a running ordinary call's id; or that lets one client's reused id reach another
+ *    client's calls, results or data, or stop the server.
  * 3. Seam: none below the engine (a real owner, a real v3 listener, a real served client, raw frames through the served
  *    client); the local answers are the owner's own calls.
  */
@@ -566,6 +570,99 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g2 rules of t
       spy.mockRestore();
       p.socket.destroy();
     }
+  });
+
+  test('a client that reuses a live call id in every shape changes nothing for another client, and the server stays up', async () => {
+    const long = Array.from({ length: 64 }, (_, i) => `notes/${String(i).padStart(3, '0')}-`.padEnd(4096, 'x'));
+    const yA = `notes/y-${route}-a`, yB = `notes/y-${route}-b`;
+    // Client Y: the served client, its own writes and reads, before, while and after client X misbehaves.
+    const yRead = async () => {
+      const pages = await Promise.all([yA, yB].map(slug => client.getPage(slug, { sourceId: 'default' })));
+      const inTxn = await client.transaction(async tx => (await tx.getPage(yA, { sourceId: 'default' }))?.compiled_truth ?? null);
+      return { pages: pages.map(page => page ? `${page.slug}:${page.compiled_truth}` : null), inTxn };
+    };
+    await client.putPage(yA, NOTE('Y a', 'Y text a.'), { sourceId: 'default' });
+    const before = await yRead();
+    let armed = false;
+    let release!: () => void;
+    const gate = new Promise<void>(r => { release = r; });
+    let held = 0;
+    let entered!: () => void;
+    const paused = new Promise<void>(r => { entered = r; });
+    const orig = owner.readCallerPageAccess.bind(owner);
+    const spy = spyOn(owner, 'readCallerPageAccess').mockImplementation((async (...args: Parameters<RustEngine['readCallerPageAccess']>) => {
+      const answer = await orig(...args);
+      if (armed) { if (++held === 2) entered(); await gate; }
+      return answer;
+    }) as never);
+    const x = await rawPeer();
+    let during: unknown;
+    let reused: Record<string, string> = {};
+    let ended: string[] = [];
+    try {
+      x.send({ t: 'hello', v: 3, version: 3, caps: ['txn', 'request_ids'], auth: { scheme: 'bearer', token: TOKEN } });
+      expect((await x.next()).t).toBe('hello');
+      // A read-only transaction: client X holds no writer, so client Y's writes are not held back by design.
+      x.send({ t: 'txn', id: 1, op: 'begin', read_only: true });
+      const ref = (await x.next()).value as string;
+      const req = crypto.randomUUID(), running = crypto.randomUUID();
+      const small = encodeValue([['notes/open'], { sourceIds: ['default'] }]);
+      const stored = { t: 'call', id: 3, member: 'readPrivateOnlySlugs', args: small, req, remote: true, access: encodeValue(WORLD), claim: BULK_CLAIM };
+      x.send(stored);
+      expect((await x.next()).id).toBe(3);
+      const probe = { t: 'call', id: 7, member: 'readPrivateOnlySlugs', args: encodeValue([long, { sourceIds: ['default', ...BULK] }]),
+        remote: true, txn: ref, access: encodeValue(WORLD), claim: BULK_CLAIM };
+      // A held-transaction call (id 7) and an ordinary call with a request id (id 9), both paused in their first batch.
+      armed = true;
+      x.send(probe);
+      x.send({ ...probe, id: 9, txn: undefined, req: running });
+      await paused;
+      const answerTo = async (sent: object) => {
+        x.send(sent);
+        const got = await withTimeout(x.next(), 2000);
+        const error: { code?: string; reason?: string } = typeof got === 'string' ? { code: got } : got.ok === false ? errorOf(got) : { code: 'ok' };
+        return `${error.code}:${error.reason}`;
+      };
+      reused = {
+        heldTxnCall: await answerTo(probe),
+        ordinaryCall: await answerTo({ ...probe, txn: undefined }),
+        replay: await answerTo({ ...stored, id: 7 }),
+        attach: await answerTo({ ...probe, id: 7, txn: undefined, req: running }),
+        txnFrame: await answerTo({ t: 'txn', id: 7, op: 'rollback', txn: 'no-such-transaction' }),
+        heldTxnOnOrdinary: await answerTo({ ...probe, id: 9 }),
+        txnFrameOnOrdinary: await answerTo({ t: 'txn', id: 9, op: 'begin', txn: ref }),
+      };
+      // Frames in one write: a held-transaction call and a transaction frame with its id.
+      x.socket.write(Buffer.concat([encodeLengthFrame({ ...probe, id: 21 })!, encodeLengthFrame({ t: 'txn', id: 21, op: 'begin', txn: ref })!]));
+      reused.oneWrite = await withTimeout(x.next(), 2000).then(got => typeof got === 'string' ? got : got.ok === false ? `${errorOf(got).code}:${errorOf(got).reason}` : 'ok');
+      // Client Y works while client X's calls are paused and its reused ids were refused.
+      await client.putPage(yB, NOTE('Y b', 'Y text b.'), { sourceId: 'default' });
+      during = await yRead();
+      release();
+      for (let i = 0; i < 3; i++) {
+        const got = await withTimeout(x.next(), 10_000);
+        ended.push(typeof got === 'string' ? got : `${got.id}:${got.ok === false ? errorOf(got).code : 'ok'}`);
+      }
+    } finally {
+      release();
+      spy.mockRestore();
+      x.socket.destroy();
+    }
+    const after = await yRead();
+    // The server stays up: a new connection is answered.
+    const z = await rawPeer();
+    let zHello: unknown;
+    try {
+      z.send({ t: 'hello', v: 3, version: 3, caps: [], auth: { scheme: 'bearer', token: TOKEN } });
+      zHello = (await withTimeout(z.next(), 5000) as Record<string, unknown>).t;
+    } finally { z.socket.destroy(); }
+    const dup = 'owner_ipc_protocol:duplicate_id';
+    const withB = { pages: [`${yA}:Y text a.`, `${yB}:Y text b.`], inTxn: 'Y text a.' };
+    expect({ before, during, after, reused, ended: ended.sort(), zHello }).toEqual({
+      before: { pages: [`${yA}:Y text a.`, null], inTxn: 'Y text a.' }, during: withB, after: withB,
+      reused: { heldTxnCall: dup, ordinaryCall: dup, replay: dup, attach: dup, txnFrame: dup, heldTxnOnOrdinary: dup, txnFrameOnOrdinary: dup, oneWrite: dup },
+      ended: ['21:ok', '7:ok', '9:ok'], zHello: 'hello',
+    });
   });
 
   test('a call in a transaction the caller holds whose deadline passes while its store opens never runs', async () => {
