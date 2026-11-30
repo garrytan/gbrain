@@ -116,7 +116,8 @@ function readBase(file: string): string | null {
   let fd: number;
   try { fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)); } catch { return null; }
   try {
-    if (!fstatSync(fd).isFile()) return null;
+    const st = fstatSync(fd);
+    if (!st.isFile() || st.size > 80) return null;
     const buf = Buffer.alloc(80);
     const s = buf.subarray(0, readSync(fd, buf, 0, buf.length, 0)).toString('utf8').trim();
     return /^[0-9a-f]{64}$/.test(s) ? s : null;
@@ -181,7 +182,10 @@ export async function runSkillsLoop(args: string[]): Promise<void> {
       const expectLiveFor = (name: string) => {
         const dest = join(sd.dir, name);
         if (!existsSync(dest) || !base || !ownDraft(name)) return null;
-        return versionsAt(name, dest).reverse().find(e => (e.event === 'evolve-base' || e.event === 'activated') && (e.inventory_sha256 === base || inventoryHash(e.files) === base))?.inventory_sha256 ?? null;
+        const kept = versionsAt(name, dest).filter(e => e.event === 'evolve-base' || e.event === 'activated');
+        if (kept.some(e => e.inventory_sha256 === base)) return base;
+        const legacy = new Set(kept.filter(e => inventoryHash(e.files) === base).map(e => e.inventory_sha256));
+        return legacy.size === 1 ? [...legacy][0]! : null;
       };
       let w: ReturnType<typeof afterWrite> = { recorded: false, cursor: null, notes: [] };
       const r = await activateDraft(arg, { skillsDir: sd.dir, harness, env: process.env, expectLiveFor, lock: name => lockSkill(name, process.env), onPlaced: p => {
@@ -205,18 +209,20 @@ export async function runSkillsLoop(args: string[]): Promise<void> {
       const paths = [...new Set([...before.keys(), ...after.keys()])].filter(p => !isOptimizerPath(p)).sort();
       const echoValues: EchoDictionary = new Map();
       const plans = paths.map(p => [before, after].map(m => m.has(p) ? planRedaction(m.get(p)!.toString('utf8'), { echoValues }) : null));
-      const exec = (dir: string | null, m: Map<string, Buffer>, p: string) => !!dir && m.has(p) && (statSync(join(dir, p)).mode & 0o111) !== 0;
+      const pathPlans = paths.map(p => planRedaction(p, { echoValues }));
+      const execBits = (dir: string | null, m: Map<string, Buffer>, p: string) => dir && m.has(p) ? statSync(join(dir, p)).mode & 0o111 : 0;
       const lines = (s: string) => s.split('\n').length;
       const files = paths.flatMap((p, i) => {
         const both = before.has(p) && after.has(p);
         const same = both && before.get(p)!.equals(after.get(p)!);
-        const modeChange = both && exec(liveDir, before, p) !== exec(draft, after, p);
+        const [liveBits, draftBits] = [execBits(liveDir, before, p), execBits(draft, after, p)];
+        const modeChange = both && liveBits !== draftBits;
         if (same && !modeChange) return [];
+        const shown = applyRedaction(pathPlans[i]!);
         const [a, b] = plans[i]!.map(r => r ? applyRedaction(r) : '') as [string, string];
         const status = !before.has(p) ? 'added' : !after.has(p) ? 'removed' : same ? 'mode' : 'changed';
-        const text = same ? '' : lines(a) * lines(b) > DIFF_MAX_CELLS ? status + ' ' + p + ' (' + lines(a) + ' to ' + lines(b) + ' lines, too many to compare line by line)\n' : unifiedDiff(a, b, { oldPath: 'live/' + p, newPath: 'draft/' + p });
-        const executable = exec(draft, after, p);
-        return [{ path: p, status, diff: text + (modeChange ? 'mode ' + p + ': ' + (executable ? 'becomes executable' : 'no longer executable') + '\n' : ''), ...(modeChange ? { executable } : {}) }];
+        const text = same ? '' : lines(a) * lines(b) > DIFF_MAX_CELLS ? status + ' ' + shown + ' (' + lines(a) + ' to ' + lines(b) + ' lines, too many to compare line by line)\n' : unifiedDiff(a, b, { oldPath: 'live/' + shown, newPath: 'draft/' + shown });
+        return [{ path: shown, status, diff: text + (modeChange ? 'mode ' + shown + ': execute bits ' + liveBits.toString(8) + ' -> ' + draftBits.toString(8) + '\n' : ''), ...(modeChange ? { executable: draftBits !== 0 } : {}) }];
       });
       out({ schema_version: 1, name, draft, live_dir: dest, live: existsSync(dest), files }, json, files.length ? files.map(f => f.diff || f.status + ' ' + f.path + '\n').join('') : 'No changes between the draft and the live ' + name + '.');
       return;
@@ -232,22 +238,25 @@ export async function runSkillsLoop(args: string[]): Promise<void> {
     }
     if (sub === 'evolve') {
       refuseLinked(dest);
-      if (!existsSync(join(dest, 'SKILL.md'))) throw new SkillCheckError('skill_version_not_found', 'No live skill named ' + name + ' in ' + sd.dir + '.', 'Pass the folder that holds it with --skills-dir, or start a new skill with gbrain skills draft ' + name + '.');
-      const draft = join(draftsRoot(process.env), name);
-      const liveHash = liveHashOf(dest);
-      const activated = existsSync(draft) && versionHash(withModes(draft, skillInventory(draft, { live: true }).files)) === liveHash;
-      if (existsSync(draft) && !activated) throw new SkillCheckError('skill_draft_exists', 'A draft named ' + name + ' already exists at ' + draft + ' and differs from the live skill.', 'Finish it (gbrain skills diff ' + name + ', then activate), or remove it first: rm -r ' + draft);
-      mkdirSync(dirname(draft), { recursive: true, mode: 0o700 });
-      if (!activated) try { mkdirSync(draft, { mode: 0o700 }); } catch (e) { if ((e as NodeJS.ErrnoException).code === 'EEXIST') throw new SkillCheckError('skill_draft_exists', 'A draft named ' + name + ' already exists at ' + draft + '.', 'Finish it (gbrain skills diff ' + name + ', then activate), or remove it first: rm -r ' + draft); throw e; }
-      let base: VersionEntry;
-      try { base = snapshotSkill(name, realpathSync(dest), 'evolve-base', process.env); }
-      catch (e) { if (!activated) rmSync(draft, { recursive: true, force: true }); throw e; }
-      if (!activated) {
-        for (const f of versionFiles(name, base, process.env)) { mkdirSync(dirname(join(draft, f.path)), { recursive: true, mode: 0o700 }); writeFileSync(join(draft, f.path), f.data, { mode: f.mode }); chmodSync(join(draft, f.path), f.mode); }
-        writeFileSync(join(draft, EXAMPLES_FILE), JSON.stringify({ examples: ['TODO: a request worded differently from the triggers', 'TODO: another', 'TODO: a third'] }, null, 2) + '\n', { mode: 0o600 });
-      }
-      writeBase(join(draft, EVOLVE_BASE_FILE), base.inventory_sha256);
-      out({ schema_version: 1, name, draft, live_dir: dest, base_version: base.inventory_sha256 }, json, 'Draft of the live ' + name + ' at ' + draft + '. Edit it, then: gbrain skills diff ' + name + ', gbrain skills check ' + name + ', gbrain skills activate ' + name);
+      const held = lockSkill(name, process.env);
+      try {
+        if (!existsSync(join(dest, 'SKILL.md'))) throw new SkillCheckError('skill_version_not_found', 'No live skill named ' + name + ' in ' + sd.dir + '.', 'Pass the folder that holds it with --skills-dir, or start a new skill with gbrain skills draft ' + name + '.');
+        const draft = join(draftsRoot(process.env), name);
+        const liveHash = liveHashOf(dest);
+        const activated = existsSync(draft) && versionHash(withModes(draft, skillInventory(draft, { live: true }).files)) === liveHash;
+        if (existsSync(draft) && !activated) throw new SkillCheckError('skill_draft_exists', 'A draft named ' + name + ' already exists at ' + draft + ' and differs from the live skill.', 'Finish it (gbrain skills diff ' + name + ', then activate), or remove it first: rm -r ' + draft);
+        mkdirSync(dirname(draft), { recursive: true, mode: 0o700 });
+        if (!activated) try { mkdirSync(draft, { mode: 0o700 }); } catch (e) { if ((e as NodeJS.ErrnoException).code === 'EEXIST') throw new SkillCheckError('skill_draft_exists', 'A draft named ' + name + ' already exists at ' + draft + '.', 'Finish it (gbrain skills diff ' + name + ', then activate), or remove it first: rm -r ' + draft); throw e; }
+        let base: VersionEntry;
+        try { base = snapshotSkill(name, realpathSync(dest), 'evolve-base', process.env); }
+        catch (e) { if (!activated) rmSync(draft, { recursive: true, force: true }); throw e; }
+        if (!activated) {
+          for (const f of versionFiles(name, base, process.env)) { mkdirSync(dirname(join(draft, f.path)), { recursive: true, mode: 0o700 }); writeFileSync(join(draft, f.path), f.data, { mode: f.mode }); chmodSync(join(draft, f.path), f.mode); }
+          writeFileSync(join(draft, EXAMPLES_FILE), JSON.stringify({ examples: ['TODO: a request worded differently from the triggers', 'TODO: another', 'TODO: a third'] }, null, 2) + '\n', { mode: 0o600 });
+        }
+        writeBase(join(draft, EVOLVE_BASE_FILE), base.inventory_sha256);
+        out({ schema_version: 1, name, draft, live_dir: dest, base_version: base.inventory_sha256 }, json, 'Draft of the live ' + name + ' at ' + draft + '. Edit it, then: gbrain skills diff ' + name + ', gbrain skills check ' + name + ', gbrain skills activate ' + name);
+      } finally { held.release(); }
       return;
     }
     const to = vals['--to']?.[0];
@@ -260,7 +269,7 @@ export async function runSkillsLoop(args: string[]): Promise<void> {
       const known = entries.at(-1);
       const handEdit = !!(live && known && live !== known.inventory_sha256);
       if (handEdit && !flags.has('--force')) throw new SkillCheckError('skill_activate_conflict', name + ' at ' + dest + ' was changed by hand after gbrain last wrote it (live version ' + short(live) + ').', 'Pass --force to keep the hand edit in the undo history and restore anyway; gbrain skills versions ' + name + ' lists what is kept.');
-      const target = to ? [...entries].reverse().find(e => e.inventory_sha256.startsWith(to)) : undoTarget(entries, live);
+      const target = to ? [...entries].reverse().find(e => e.inventory_sha256.startsWith(to)) ?? [...entries].reverse().find(e => inventoryHash(e.files).startsWith(to)) : undoTarget(entries, live);
       if (!target) throw new SkillCheckError('skill_version_not_found', to ? 'No kept version of ' + name + ' starts with ' + to + '.' : 'gbrain has no earlier version of ' + name + ' in ' + sd.dir + '.', 'gbrain skills versions ' + name + ' lists the versions kept.');
       if (target.inventory_sha256 === live) throw new SkillCheckError('skill_version_not_found', 'Version ' + short(live) + ' of ' + name + ' is already live.', 'Pick another version from gbrain skills versions ' + name + '.');
       const files = versionFiles(name, target, process.env);

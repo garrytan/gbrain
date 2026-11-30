@@ -105,38 +105,54 @@ function replaceInPlace(staging: string, target: string, files: string[], rnd: s
     const st = lst(join(target, p));
     if (st?.isFile() && st.nlink > 1) throw new SkillCheckError('skill_activate_conflict', join(target, p) + ' has another hard link, so replacing it would leave the other copy behind.', 'Replace the hard link with a plain copy of the file, then activate again.');
   }
-  const pruneEmpty = (full: string) => { for (let d = dirname(full); d.startsWith(target + sep); d = dirname(d)) try { rmdirSync(d); } catch { return; } };
+  const pruned: { path: string; mode: number }[] = [];
+  const pruneEmpty = (full: string, record: boolean) => {
+    for (let d = dirname(full); d.startsWith(target + sep); d = dirname(d)) {
+      const mode = lst(d)?.mode ?? 0;
+      try { rmdirSync(d); } catch { return; }
+      if (record) pruned.push({ path: d, mode: mode & 0o777 });
+    }
+  };
   const clearEmptyFolder = (full: string) => {
     if (!lst(full)?.isDirectory()) return;
     try { rmdirSync(full); } catch { throw new SkillCheckError('skill_activate_conflict', full + ' is a folder that still holds files, so the version\'s file of that name cannot go there.', 'Move what is in ' + full + ' aside, then run the command again.'); }
   };
-  const backups: { path: string; data: Buffer | null; mode: number }[] = [];
+  const dropped: { path: string; data: Buffer; mode: number }[] = [];
+  const written: { path: string; data: Buffer | null; mode: number }[] = [];
   try {
     for (const p of drop) {
       const full = join(target, p);
-      backups.push({ path: full, data: readFileSync(full), mode: statSync(full).mode & 0o777 });
+      dropped.push({ path: full, data: readFileSync(full), mode: statSync(full).mode & 0o777 });
       rmSync(full);
-      pruneEmpty(full);
+      pruneEmpty(full, true);
     }
     for (const p of files) {
       const full = join(target, p);
       clearEmptyFolder(full);
       const st = lst(full)?.isFile() ? statSync(full) : null;
-      backups.push({ path: full, data: st ? readFileSync(full) : null, mode: st ? st.mode & 0o777 : 0 });
+      written.push({ path: full, data: st ? readFileSync(full) : null, mode: st ? st.mode & 0o777 : 0 });
       mkdirSync(dirname(full), { recursive: true });
       const tmpFile = join(dirname(full), '.' + basename(full) + '.gbrain-tmp-' + rnd);
-      copyFileSync(join(staging, p), tmpFile);
-      chmodSync(tmpFile, statSync(join(staging, p)).mode & 0o777);
-      renameSync(tmpFile, full);
+      try {
+        copyFileSync(join(staging, p), tmpFile);
+        chmodSync(tmpFile, statSync(join(staging, p)).mode & 0o777);
+        renameSync(tmpFile, full);
+      } catch (e) { rmSync(tmpFile, { force: true }); throw e; }
     }
   } catch (e) {
-    for (const b of backups.reverse()) {
-      if (b.data === null) { rmSync(b.path, { force: true }); pruneEmpty(b.path); continue; }
+    const step = (f: () => void) => { try { f(); } catch { /* keep restoring; the first error is the one reported */ } };
+    for (const b of written.reverse()) step(() => {
+      if (b.data === null) { rmSync(b.path, { force: true }); pruneEmpty(b.path, false); return; }
+      writeFileSync(b.path, b.data, { mode: b.mode });
+      chmodSync(b.path, b.mode);
+    });
+    for (const d of pruned.reverse()) step(() => { mkdirSync(d.path, { mode: d.mode }); chmodSync(d.path, d.mode); });
+    for (const b of dropped.reverse()) step(() => {
       mkdirSync(dirname(b.path), { recursive: true });
       clearEmptyFolder(b.path);
       writeFileSync(b.path, b.data, { mode: b.mode });
       chmodSync(b.path, b.mode);
-    }
+    });
     throw e;
   }
 }

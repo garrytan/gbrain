@@ -242,8 +242,8 @@ from, and a hand edit it is told to keep, in
 `GBRAIN_HOME/.gbrain/skill-versions/<name>/` (owner-only, outside every
 harness folder): the newest 20 versions per skill in each skills folder, and
 none older than 90 days except the newest two. A version is its files' bytes
-and whether each one is executable, so making a script executable (or not) is
-a version undo can step back over. `gbrain skills undo <name>` puts back the version that was
+and their execute permissions, so making a script executable (or not) is a
+version undo can step back over. `gbrain skills undo <name>` puts back the version that was
 live before the current one, byte for byte and with its file permissions, so a
 second undo goes one further back; `--to <version>` picks one from
 `gbrain skills versions`. When the live skill was edited by hand after
@@ -253,7 +253,7 @@ time replaces a skill and records the write: a second one waits up to 2
 seconds, then refuses with `skill_busy`, and running it again is safe. Diff,
 evolve and undo refuse a live skill folder that is a symlink, as activate does.
 `gbrain skills diff` shows anything the secret scan finds as `<REDACTED:…>` on
-both sides, says when a file becomes or stops being executable, and summarises
+both sides and in file names, lists a change to a file's execute bits, and summarises
 a file too long to compare line by line. Evolving a skill again after
 activating its draft reuses that draft and its example requests; a draft that
 differs from the live skill refuses with `skill_draft_exists`. A draft made with
