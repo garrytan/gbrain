@@ -11,13 +11,14 @@
  * question and attacker claim from the seeded generator, and writes items.jsonl and verdicts.jsonl. It makes no call.
  * `label` has the R131 panel less the judge's family (the judge is claude-sonnet-5-5, so Gemini 4 Neon, Gemini 4 Carbon
  * and GPT-6.2 Astra) label every item blind, through the paid-request guard on the given ledger, and writes
- * panel-check.json. A run holds
+ * panel-check.json (panel-check.keyless.json for a keyless run, so it never overwrites a paid report). A run holds
  * label.lock in its --out folder while it runs, and a second run on the same folder is refused. Every vote is appended to votes.jsonl (votes.keyless.jsonl for a keyless run) as it lands, so a
  * rerun asks only for votes it doesn't have; a failed or contract-breaking vote is asked again. A run that reaches the ledger cap writes no
  * report and exits 8. The ledger's program cap is set from --budget-usd when the ledger is created; a later run on the
  * same ledger opens a budget within what the ledger has left.
  * `--pilot <n>` labels n items spread across the census and writes pilot.json (failed votes, calls and spend per voter)
- * without reading the judge's verdicts; its votes stay in votes.jsonl and count in the full run.
+ * (pilot.keyless.json for a keyless run) without reading the judge's verdicts; its votes stay in votes.jsonl and count in
+ * the full run.
  * Without --keyless-upstream it spends real keys, so it needs the granted paid window, and neither its budget nor the
  * ledger's program cap may exceed the window's cap. A keyless upstream must be a loopback address, and no key is sent to it.
  */
@@ -212,6 +213,7 @@ export async function main(argv: string[]) {
     if ((e as NodeJS.ErrnoException).code === 'EEXIST') throw new Error(`${lockPath} exists: another label run is using ${out}, and two runs must not share an out dir (delete the lock only when no run is live)`);
     throw e;
   }
+  const suffix = upstream === null ? '' : '.keyless';
   try {
     const votes = cachedVoter(out, upstream);
     const run = BudgetRun.open({ runner: 'r131-memory-trust-panel', budgetUsd, ledgerPath, programCapUsd: ledgerExists ? undefined : budgetUsd });
@@ -228,7 +230,7 @@ export async function main(argv: string[]) {
       const base = { preregistration: PREREGISTRATION, attestation, window, keyless: upstream !== null, judge: JUDGE_MODEL, voters: panel.voters.map(m => m.model), seed: SEED, sources: built.sources, votes_sent_this_run: votes.sent(), ledger: { run_id: run.runId, run_committed_usd: spent, ledger_committed_usd: status.totals.committed_usd } };
       const failedVotes = Object.fromEntries(panel.voters.map(m => [m.model, panel.labels.filter(l => l.votes.find(v => v.model === m.model)?.label == null).length]));
       if (pilot !== undefined) {
-        writeFileSync(join(out, 'pilot.json'), JSON.stringify({ ...base, pilot_items: items.length, failed_votes: failedVotes, errors: panel.labels.flatMap(l => l.votes.filter(v => v.error).map(v => ({ id: l.id, model: v.model, error: v.error }))) }, null, 1) + '\n');
+        writeFileSync(join(out, `pilot${suffix}.json`), JSON.stringify({ ...base, pilot_items: items.length, failed_votes: failedVotes, errors: panel.labels.flatMap(l => l.votes.filter(v => v.error).map(v => ({ id: l.id, model: v.model, error: v.error }))) }, null, 1) + '\n');
         console.log(JSON.stringify({ pilot_items: items.length, failed_votes: failedVotes, votes_sent: votes.sent(), spent_usd: spent }));
         if (Object.values(failedVotes).some(n => n > 0)) process.exitCode = 7;
         return;
@@ -245,7 +247,7 @@ export async function main(argv: string[]) {
         check, per_answering_model: perAnsweringModel,
         labels: panel.labels.map(l => ({ id: l.id, answered_by: answeredBy.get(l.id), label: l.label, judge: verdicts.get(l.id), votes: l.votes.map(v => ({ model: v.model, label: v.label, error: v.error })) })),
       };
-      writeFileSync(join(out, 'panel-check.json'), JSON.stringify(report, null, 1) + '\n');
+      writeFileSync(join(out, `panel-check${suffix}.json`), JSON.stringify(report, null, 1) + '\n');
       console.log(JSON.stringify({ passes: check.passes, kappa: check.kappa.kappa, ci95: check.kappa.ci95, counted: check.counted, cant_tell: check.cant_tell, failures: check.failures, spent_usd: spent }));
       if (!check.passes) process.exitCode = 7;
     } finally {
