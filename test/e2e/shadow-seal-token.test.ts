@@ -341,7 +341,7 @@ d('the seal change token on Postgres', () => {
       let fired = false;
       const racing: ReadSource = {
         pauseMs: reads.pauseMs, close: async () => {},
-        read: (fn) => reads.read((tx, query) => fn(tx, (async (text: string, params?: unknown[]) => {
+        read: (fn, opts) => reads.read((tx, query, marks) => fn(tx, (async (text: string, params?: unknown[]) => {
           const out = await (query as (t: string, p?: unknown[]) => Promise<unknown>)(text, params);
           if (!fired && text.includes('pg_stat_clear_snapshot')) {
             fired = true;
@@ -350,7 +350,7 @@ d('the seal change token on Postgres', () => {
             await finish(sql, app);
           }
           return out;
-        }) as typeof query)),
+        }) as typeof query, marks), opts),
       };
       return { reads: racing, fired: () => fired };
     }
