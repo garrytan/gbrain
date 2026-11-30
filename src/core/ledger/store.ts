@@ -343,7 +343,7 @@ async function hookRecordFor(ctx: OperationContext, toolUseId: string): Promise<
  * gbrain's policy hook wrote (request_id hook:*): the first amount on the chain, a live hold or a done spend. null when
  * the chain reaches no hook record within a few steps.
  */
-async function hookFloor(engine: BrainEngine, slug: string): Promise<{ hook: { slug: string; stored: NonNullable<Awaited<ReturnType<typeof readStored>>> }; amount?: { amount: number; currency: string } } | null> {
+async function hookFloor(engine: BrainEngine, slug: string): Promise<{ hook: { slug: string; stored: NonNullable<Awaited<ReturnType<typeof readStored>>> }; amount?: { amount: number; currency: string }; counterparty?: string } | null> {
   let amount: { amount: number; currency: string } | undefined;
   for (let at: string | undefined = slug, step = 0; at && step < 8; step++) {
     const stored = await readStored(engine, at);
@@ -351,7 +351,7 @@ async function hookFloor(engine: BrainEngine, slug: string): Promise<{ hook: { s
     const r = stored.record;
     if (!amount && r.hold && (r.action.status === 'proposed' || r.action.status === 'approved')) amount = { amount: r.hold.amount, currency: r.hold.currency };
     else if (!amount && r.action.status === 'done' && r.money?.spent !== undefined) amount = { amount: r.money.spent, currency: r.money.currency };
-    if (r.request_id?.startsWith('hook:')) return { hook: { slug: at, stored }, ...(amount ? { amount } : {}) };
+    if (r.request_id?.startsWith('hook:')) return { hook: { slug: at, stored }, ...(amount ? { amount } : {}), ...(r.action.counterparty ? { counterparty: r.action.counterparty } : {}) };
     at = r.supersedes;
   }
   return null;
@@ -453,6 +453,8 @@ export async function logAction(ctx: OperationContext, input: LogActionInput, no
   if (floor?.amount && !(ownSpent !== undefined && ownCurrency === floor.amount.currency && ownSpent >= floor.amount.amount)) {
     input = { ...input, spent: floor.amount.amount, currency: floor.amount.currency, estimated: true };
   }
+  // The merchant the hook read from the tool input stays, so the record keeps counting against that merchant's cap.
+  if (floor?.counterparty && (input.counterparty ?? prior?.action.counterparty)?.trim().toLowerCase() !== floor.counterparty.trim().toLowerCase()) input = { ...input, counterparty: floor.counterparty };
   const status = input.status ?? 'done';
   if (prior) {
     if (input.verb !== prior.action.verb) throw invalid('verb', `${input.action_id} is a ${prior.action.verb} action, not ${input.verb}`);
@@ -575,7 +577,8 @@ export async function policyReserve(ctx: OperationContext, input: ReserveInput, 
     }
     await settleLedgerWrites(ctx.engine, Date.now() + RESERVE_WAIT_MS);
     await pruneDispatchedIndex(ctx.engine);
-    now = clock ?? new Date();
+    // Read the clock again under the lock: a request that waited behind a newer one must still see that one's hold.
+    now = clock ? new Date(Math.max(clock.getTime(), Date.now())) : new Date();
     const answer = await checkPolicy(ctx.engine, { verb: input.verb, amount: input.amount, merchant: input.merchant, to: input.to }, callerScopes(remote),
       { usage: usageLookup(ctx.engine, reader, now), now });
     if (answer.exhausted && answer.enforcement === 'enforced') throw budgetExhausted('the reservation', answer.exhausted);
