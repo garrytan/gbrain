@@ -7,6 +7,7 @@
  * same profile as the same caller, or refuses.
  */
 import { batches, batchParams, batchRequestId, type ImportItem, type ImportPlan, type ImportTarget } from './import.ts';
+import type { ProfilePreset } from './export.ts';
 
 /** One tool call on the brain the import writes: in process for a local brain, over MCP on a thin client. */
 export type ImportCall = (tool: string, params: Record<string, unknown>) => Promise<Record<string, unknown>>;
@@ -22,7 +23,12 @@ export interface ImportBatchReceipt {
 export interface ImportReceipt {
   schema: 1;
   preview: string;
+  /** The file read; for piped input, the private copy the preview kept (see input). */
   file: string;
+  /** Set when the text came on stdin: file is then the preview's private copy of it. */
+  input?: 'stdin';
+  /** The product --from named; part of the preview hash. */
+  preset?: ProfilePreset;
   format: ImportPlan['format'];
   content_sha256: string;
   target: ImportTarget;
@@ -30,8 +36,8 @@ export interface ImportReceipt {
   batches: ImportBatchReceipt[];
 }
 
-export function newReceipt(plan: ImportPlan, hash: string, file: string, target: ImportTarget, provenance: string): ImportReceipt {
-  return { schema: 1, preview: hash, file, format: plan.format, content_sha256: plan.content_sha256, target, provenance,
+export function newReceipt(plan: ImportPlan, hash: string, file: string, target: ImportTarget, provenance: string, from: { preset?: ProfilePreset; input?: 'stdin' } = {}): ImportReceipt {
+  return { schema: 1, preview: hash, file, ...(from.input ? { input: from.input } : {}), ...(from.preset ? { preset: from.preset } : {}), format: plan.format, content_sha256: plan.content_sha256, target, provenance,
     batches: batches(plan).map((_, index) => ({ index, request_id: batchRequestId(hash, index), state: 'not_started', items: [] })) };
 }
 
@@ -98,10 +104,13 @@ function childReceipts(items: ImportItem[], out: Record<string, unknown>): Impor
   });
 }
 
+/** Codes a batch dry run refuses one item with (`items[N]: …`); an older brain refuses a facet it does not know this way. */
+const ITEM_REFUSALS = new Set(['invalid_params', 'profile_facet_unknown', 'profile_metric_reserved']);
+
 /**
  * Brings the receipt forward: polls pending items, then sends each batch never sent, saving the receipt after every
  * step. Stops at the first batch the brain refuses as a whole (its error is on the batch; later batches stay
- * not_started for a resume). A batch refused for one of its items (invalid_params or a write-gate hold naming items[N]) records that line
+ * not_started for a resume). A batch refused for one of its items (invalid_params, an unknown facet or a write-gate hold naming items[N]) records that line
  * as failed and sends the rest of the batch again under its own request id, so one bad line costs only itself; after a
  * hold the rest go one line at a time.
  * Returns the receipt.
@@ -129,7 +138,7 @@ export async function runImport(plan: ImportPlan, receipt: ImportReceipt, call: 
       } catch (e) {
         const error = errorOf(e);
         const hold = held(error.message);
-        const named = error.code === 'invalid_params' || hold ? /\bitems\[(\d+)\]/.exec(error.message) : null;
+        const named = ITEM_REFUSALS.has(error.code) || hold ? /\bitems\[(\d+)\]/.exec(error.message) : null;
         const bad = named ? Number(named[1]) : -1;
         if (bad < 0 || bad >= group.length) {
           if (refused.length || sent.length) batch.items = [...refused, ...sent].sort((a, b) => a.line - b.line);

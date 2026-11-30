@@ -11,6 +11,7 @@ autopilot: --force --inject-bootstrap --inline --install --interval --json --no-
 backfill: 
 backlinks: --all --all-sources --as-of --cursor --group --limit --slug --source-id --status --type
 backup: 
+batch: 
 beliefs: 
 bench: 
 book-mirror: 
@@ -27,6 +28,7 @@ check-backlinks:
 check-resolvable: 
 check-update: 
 chronicle-backfill: --dated-since --dry-run --limit --max-usd --recent --since --yes
+claims: 
 claw-test: 
 code-callees: 
 code-callers: 
@@ -36,9 +38,10 @@ compile-context:
 config: 
 connect: 
 connectors: 
-context-pack: --budget-tokens --counterparty --entities --entity-refs --include-private --include-quarantined --intent --min-trust --prefer-source-id --session-id --since --source-id
+context-pack: --budget-tokens --counterparty --entities --entity-refs --include-private --include-quarantined --include-rules --intent --min-trust --prefer-source-id --profile --session-id --since --source-id
 conversation-parser: 
 core: 
+correct: 
 creds: 
 day: --date --limit --narrative --week
 db-repair: 
@@ -90,6 +93,7 @@ guests:
 health: 
 history: --diff --include-body --known-as-of --limit --slug --source-id
 hook: 
+household: 
 identity: 
 import: --allow-noncanonical-root --calls --fresh --include-gitignored --json --log-noop --no-embed --prefix --source --source-id --workers
 init: 
@@ -99,7 +103,10 @@ jobs:
 join-brain: --adapter --follow-policy
 last-seen: --asof --entity
 learned: --limit --since --stats
+learned-keep: --ids
+learned-undo: --ids --reason
 leave-brain: --enrollment-epoch --installation-id
+ledger: 
 link: --context --from --link-source --link-type --request-id --to --valid-from --valid-until
 link-add: --context --from --link-source --link-type --request-id --to --valid-from --valid-until
 link-rm: --from --link-source --link-type --request-id --to
@@ -120,6 +127,7 @@ notability-eval:
 notices: 
 on-this-day: --date --limit
 onboard: --auto --check --explain --history --json --max-usd --target-score
+onboarding: 
 ontology: --asof --entity --include-quarantined --min-confidence
 ontology-add: --confidence --dimension --entity --source --valid-from --valid-to --value --visibility
 ontology-contradictions: --min-confidence
@@ -127,10 +135,14 @@ ontology-dimensions:
 orient: --days --entities --limit
 orphans: 
 pages: 
+people: 
 pglite-repair: 
+policy: 
 post-upgrade: 
 pricing: 
+profile: 
 projections: 
+propose: 
 protocol: 
 providers: 
 prune-skill-revisions: --source-id
@@ -150,7 +162,7 @@ reindex-code:
 reindex-frontmatter: 
 reindex-search-vector: 
 reinit-pglite: 
-remember: --claim-metric --claim-period --claim-unit --claim-value --content-origin --entity --expected-revision --fact --force --infer-entity --items --kind --provenance --replaces --request-id --share --source-id --ttl --valid-from --visibility
+remember: --claim-metric --claim-period --claim-unit --claim-value --content-origin --entity --expected-revision --facet --fact --force --infer-entity --items --kind --provenance --replaces --request-id --share --source-id --ttl --valid-from --visibility
 remote: 
 repair: 
 repair-jsonb: 
@@ -162,6 +174,7 @@ retain-skill-revision: --hours --name --pack-id --revision --source-id --source-
 retrieval-upgrade: 
 revert: --expected-revision --force --reason --request-id --slug --source-id --version-id
 routing-eval: 
+rules: 
 salience: 
 schema: 
 search: --cursor --fields --limit --match --min-trust --mode --offset --query --recency --return-unit --return-window --salience --snippet-chars --source-id --source-ids --token-budget --types --where
@@ -190,7 +203,7 @@ skills index build:
 skills index remove: 
 skills index status: 
 skills library: --json --out
-skills pin: --catalog --json --line
+skills pin: --brief --catalog --class --every-turn --json --line
 skills pin add: 
 skills pin list: 
 skills pin remove: 
@@ -216,6 +229,7 @@ takes-calibration: --bucket-size --holder
 takes-list: --active --holder --kind --limit --min-trust --offset --page-slug --resolved --sort-by
 takes-scorecard: --domain-prefix --group-by --holder --min-n --since --until
 takes-search: --limit --min-trust --query
+telemetry: 
 think: 
 timeline: --after --before --limit --min-trust --since --slug --source-id --source-ids --until
 timeline-add: --date --detail --expected-revision --force --request-id --slug --source --summary
@@ -224,6 +238,7 @@ trust:
 unlink: --from --link-source --link-type --request-id --to
 untag: --expected-revision --force --request-id --slug --tag
 upgrade: 
+value: 
 volunteer-context: --days --max-pages --min-confidence --min-trust --prior-context --session-id --source-ids --stats --turn --window
 waiting: 
 wakeshift: 

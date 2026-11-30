@@ -1169,8 +1169,9 @@ brain as broken. A failed probe returns a classified diagnosis (reason +
 remediation), not a raw error.
 
 A probe that reaches the brain also prints `brain_ref` (JSON `probe.brain_ref`, human line `Ref:`): a 16-character
-one-way digest of the brain's persistence identity (`persistence_brain.brain_id`), which a reviewed policy uses to
-name one brain, such as the engine swap's dated readiness override. The digest cannot be turned back into the
+one-way digest of the brain's persistence identity (`persistence_brain.brain_id`), which a reviewed policy can use to
+name one brain. The engine swap's dated readiness override names no brain (its `brain_ref` is null, so it covers every
+brain without managed storage), and the swap plan reads no brain identity. The digest cannot be turned back into the
 identity, and the command never prints the identity itself. While `gbrain serve` holds a PGLite brain, the probe
 reads the reference that serve recorded at start and after each reconnect (`<data dir>.gbrain-brain-ref.json`, 0600, holding the reference and
 a digest of the serve's lock token, never the identity); a file another lock holder wrote is refused
@@ -1668,6 +1669,15 @@ that reserved connection, the statement settles client-side, and the next tick
 runs. The connection end is not reported as `storage_error`; doctor's
 `persistence_session_timeouts` names a transaction-mode URL, and the
 session-mode URL of the same pooler (Supabase: port 5432) avoids the class.
+`reason=schema_migration` means a tick statement waited on another gbrain
+process that holds the schema migration lock, usually the first process of a new
+version replaying the schema after an upgrade. Its table locks can make a tick
+statement miss its deadline or lose a Postgres deadlock (`40P01`). That is no
+consumer error: nothing is recorded, the line prints at most once a minute, and
+the consumer backs off (doubling up to its idle delay) until the migration
+commits. A deadlock counts only when Postgres names a session holding DDL locks
+in it, so a deadlock with an ordinary session during a migration is still
+reported under its SQLSTATE.
 `phase=preparation` lines name a write whose preparation ran past its budget:
 `reason=deadline_exceeded` (the claim is released with `blocked_reason`
 `preparation_deadline` and one attempt is counted; the budget is
@@ -1815,11 +1825,11 @@ that is not connected refuses `engine_closed`. These members run on the store (`
 - Pages: `getPage`, `readPageSnapshot`, `putPage`, `deletePage`, `softDeletePage`, `restorePage`, `listPages`,
   `resolveSlugs`. A stale `expectedRevision` refuses with `PageRevisionConflictError`, as on PGLite.
 - Versions, chunks and timeline: `createVersion`, `getVersions`, `revertToVersion`, `upsertChunks`, `sealChunks`,
-  `getChunks`, `getChunkPage`, `getChunkWindows`, `countChunklessPagesWithContent`, `listChunklessPagesWithContent`,
+  `setChunkerVersion`, `getChunks`, `getChunkPage`, `getChunkWindows`, `countChunklessPagesWithContent`, `listChunklessPagesWithContent`,
   `deleteChunks`, `addTimelineEntry`, `addTimelineEntriesBatch`, `getTimeline`, `getTimelineForDate`, `getSince`,
   `getOnThisDay`, `getLastSeen` and `upsertEventProjection`. `page_versions` is reported. `timeline` is not, because
   `removeTimelineRows`, `updateTimelineDetails`, `readRowTrustRows`, `listStoredTimelineRowsOrdered` and
-  `deleteTimelineRows` still refuse. `chunks` stays unreported, because `deleteChunksExcept`, `setChunkerVersion`, `writeTextProjectionSeal`, `moveChunkIndexes` and
+  `deleteTimelineRows` still refuse. `chunks` stays unreported, because `deleteChunksExcept`, `writeTextProjectionSeal`, `moveChunkIndexes` and
   `getChunkReuseRows` still refuse. Reads: `rust/docs/store/chunk_queries.md` and `timeline_queries.md`.
 - Links and graph: `addLink`, `addLinksBatch`, `removeLink`, `getLinks`, `getBacklinks`, `traverseGraph`,
   `traversePaths`, `traversePathsDetailed`, and the link reads in `rust/docs/store/link_queries.md` (`getBacklinkCounts`,
@@ -2164,10 +2174,11 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
   described this way the whole transaction is published relation-level, so a row whose parent row sits in a table
   awaiting its recheck (a tag of a page the same transaction created) is not applied ahead of it. With write sampling off, no shadow read runs in
   a savepoint beside the transaction's statements, so none can undo one of them or hold a call while its caller changes
-  the values; with write sampling on, the sampler's own savepoint read can still hold a call. The
-  transaction's end waits at most 2 seconds for calls it started and did not await. A statement sent
+  the values. With write sampling on, a sampled write inside a transaction is counted `uncomparable` (`in_transaction`)
+  at its call and is not compared: the sampler reads nothing in the transaction, holds no statement and waits for
+  nothing at its end, so the transaction runs and ends as it would without the shadow. A statement sent
   on the transaction's driver handle (`tx.sql` as a tagged template or `unsafe`, `tx.db.query`, `tx.db.exec`, or on
-  PGLite the `tx.db.sql` template) goes through the lane and the follower as `executeRaw` does, however it is started
+  PGLite the `tx.db.sql` template) goes through the sampler and the follower as `executeRaw` does, however it is started
   (awaited, `execute()`, `forEach()` or a cursor), as the text the driver sends. A structural value the shadow cannot
   render makes that write an invalidation, and `describe()` counts as a read. Such a write is followed; when it is
   sampled it counts as `capability_missing` under the first table it writes (the `raw_sql` family only when its text cannot be read) and is not compared. The handle's other members
@@ -2330,7 +2341,8 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
   finished, if it was clean; `null` otherwise), `next_full_pass_due` (24 hours after the newest full pass finished, or
   its finish time when it was stopped: due at once); `fingerprints` (`checked_rows`,
   `mismatches`, `relation_level_fact_writes`: fact writes followed relation-level, which the follower does not fingerprint; the
-  reconcile pass that repairs their rows fingerprint-checks them into `checked_rows` and `mismatches`, and criterion 7 reads no evidence while they are counted and `checked_rows` is 0; and a `probe`, described below); `allocators`;
+  reconcile pass that repairs their rows fingerprint-checks them into `checked_rows` and `mismatches`; criterion 7 reads no
+  evidence while `checked_rows` is 0, and names these writes when they are counted; and a `probe`, described below); `allocators`;
   `seed`; `primary_refreshes` (`nonterminal_rows`: primary `gbrain sources refresh` rows that are neither completed nor
   aborted, counted by the last full pass, with its `checked_at`; `null` before one; a swap must drain them first, and
   this is a reading, not the swap's own check); and `write_comparisons` (the pilot page and link writes only; `capability_missing` until a comparison has a verdict (`comparable` or `unexplained_difference`), and while any replay has none or a sample owed to a session is not yet settled, `outstanding_sessions`, and for the rest of the epoch once a write window is lost in a crash, `write_windows_lost`). The
