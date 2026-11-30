@@ -107,7 +107,7 @@ export interface SeedRecord {
   digests?: true;
 }
 
-export const RESEED_STEPS = 'gbrain engine shadow stop --delete (deletes the store, ledger and reports), then gbrain engine shadow seed, then gbrain engine shadow start --plan, then gbrain engine shadow start --yes --expect <plan_hash> to turn shadow mode on again';
+export const RESEED_STEPS = 'gbrain engine shadow reseed --plan (it prints the steps and a plan_hash), then gbrain engine shadow reseed --yes --expect <plan_hash> (the old store is moved aside, never deleted, and shadow mode is turned on again if it was on)';
 
 export interface SeedOptions {
   primaryEngine: string;

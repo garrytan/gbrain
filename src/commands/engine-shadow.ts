@@ -1,5 +1,5 @@
 /**
- * `gbrain engine shadow start|status|stop|report|seed` (plan PR S1, the read half of S2 and the seed of S3).
+ * `gbrain engine shadow start|status|stop|report|seed|reseed` (plan PR S1, the read half of S2 and the seed of S3).
  *
  * Shadow mode mirrors a sample of the host brain's reads to the Rust engine in a supervised child process and
  * records whether the answers agree. It is off by default. Its only writes to the brain database are the swap-eligibility
@@ -9,7 +9,8 @@
  * managed-storage brains too; only the swap refuses them. `start` opens the brain once, best-effort, to read its storage
  * mode, reports a brain that cannot swap, records the mode in state.json, and never refuses over it. The
  * hidden `__child <dir>` is the child the serving process spawns. `seed` copies the brain into the Rust store
- * once, in one read-only snapshot, and writes `seed.json` (src/shadow/seed.ts).
+ * once, in one read-only snapshot, and writes `seed.json` (src/shadow/seed.ts). `reseed` replaces a finished seed in one command
+ * (engine-shadow-reseed.ts), through the same stop, seed and start code.
  */
 import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, renameSync, rmSync } from 'node:fs';
@@ -64,6 +65,9 @@ export interface EngineShadowDeps {
   /** Test seams for `drill`: the owner, verifier and clock of the restore drill, and the HTTP of the eval-gates fetch. */
   drill?: DrillDeps;
   fetchEvals?: Partial<FetchDeps>;
+  /** Test seams for `reseed`: the free-space reading of the shadow directory's volume, and the wait between store probes after `stop`. */
+  statfs?: (path: string) => { bavail: number | bigint; bsize: number | bigint };
+  sleep?: (ms: number) => Promise<void>;
 }
 
 const HELP = `gbrain engine shadow — compare the Rust engine against this brain's reads, off the request path
@@ -75,6 +79,8 @@ Usage:
   gbrain engine shadow stop [--delete]
   gbrain engine shadow report [--json]
   gbrain engine shadow seed [--json] [--budget-minutes <n|none>] [--batch-rows <n>] [--restart] [--reseed]
+  gbrain engine shadow reseed --plan [--json]
+  gbrain engine shadow reseed --yes --expect <plan_hash> [--json] [--budget-minutes <n|none>] [--batch-rows <n>]
   gbrain engine shadow reconcile [--full] [--json]
   gbrain engine shadow capture on --yes | off | status [--json] | delete --yes
   gbrain engine shadow replay [--json] [--budget-minutes <n>]
@@ -97,7 +103,7 @@ in state.json. A brain whose mode cannot be read is not refused: the mode is rec
 seed copies this brain into the Rust store once, in one read-only snapshot, before shadow mode compares answers.
 It writes no table row, source file, ownership marker or registry entry of the brain. Opening a PGLite brain still
 takes its process lock, and PGLite rewrites its own control and log files. A brain with an open repair episode is not
-opened. A store is seeded once: to seed again, delete the shadow directory first.
+opened. A store is seeded once: to seed again, run gbrain engine shadow reseed --plan.
 seed stops after 30 minutes by default and leaves a partial store. --budget-minutes <n> (or
 GBRAIN_SHADOW_SEED_BUDGET_MINUTES) sets the limit; 0 or none means no limit. A long seed keeps one snapshot open on
 the brain database for the whole run. --batch-rows <n> (default 500, at most 10000) sets the rows read per batch.
@@ -107,6 +113,12 @@ seed runs on a brain that uses managed storage too; only the swap refuses such a
 mode right before its snapshot and records it in seed.json; a mode it cannot read does not stop the seed.
 A brain that cannot be opened stops the seed: exit 1, \`could not open the brain (pglite_busy)\` while another process
 holds a PGLite brain, and nothing is written.
+
+reseed seeds a brain again: --plan prints the steps and a plan_hash and writes nothing; --yes --expect <plan_hash> stops shadow
+mode when it is on, moves the old store and seed.json under <gbrain home>/shadow/<brain>/retired/<date-time>/ (nothing is
+deleted; the ledger, reports and drills stay), runs the same seed, and starts shadow mode again with the recorded rates. It
+refuses an authoritative Rust brain, a brain with no finished seed, free disk under twice the old store, and a store another
+process holds, all before any change. A seed that stops (its time budget) is run again with the same command and hash.
 
 A seeded brain is followed: each committed write is read back from the brain and applied to the Rust store. reconcile
 compares the whole store with the brain (digests per 500-row interval) and repairs what differs; it needs the Rust
@@ -287,6 +299,7 @@ export async function runEngineShadow(args: string[], deps: EngineShadowDeps = {
       return await runShadowReplayCommand(sub, rest, { out, err, now, brain, config: deps.config ?? (() => loadConfig()), openPrimary: deps.openPrimary ?? openConfiguredPrimary });
     }
     if (sub === 'bench') return await bench(rest, deps, out, err, now);
+    if (sub === 'reseed') return await reseedCommand(rest, deps, out, err, now);
     const brain = await resolveBrain(deps);
     if (sub === 'start') return await start(brain, parseStart(rest), deps, out, err, now);
     if (sub === 'status') return await status(brain, flags(rest, ['--json'], 'status').has('--json'), out, now);
@@ -477,7 +490,7 @@ async function status(brain: { key: string; dir: string }, json: boolean, out: (
 /** The `seed` block of `status --json` (src/shadow/status-document.ts). */
 export { seedStatus };
 
-const RESEED_STEP = `A Rust store is seeded once. To seed again, start from a new shadow directory: ${RESEED_STEPS}.`;
+const RESEED_STEP = `A Rust store is seeded once. To seed again, run ${RESEED_STEPS}.`;
 const RESTART_STEP = 'No seed.json was written. To seed again from the start, run gbrain engine shadow seed --restart (add --budget-minutes <n> to raise the time limit); it deletes the partial Rust store first and changes nothing in the brain.';
 
 /**
@@ -529,6 +542,60 @@ async function clearPartialStore(
   if (removed) rmSync(removed, { recursive: true, force: true });
   err('engine shadow: --restart deleted the partial Rust store that a stopped seed left; the seed starts again from the beginning.');
   return true;
+}
+
+/** `reseed`: engine-shadow-reseed.ts decides and orders; the steps it runs are this file's own `stop`, `seed`, `start` and `clearPartialStore`. */
+async function reseedCommand(args: string[], deps: EngineShadowDeps, out: (l: string) => void, err: (l: string) => void, now: () => Date): Promise<number> {
+  const { runShadowReseedCommand } = await import('./engine-shadow-reseed.ts');
+  const env = deps.env ?? process.env;
+  const loadAddon = deps.loadAddon ?? (async () => {
+    const { loadRustEngineAddon } = await import('../core/rust-engine/addon-loader.ts');
+    return loadRustEngineAddon();
+  });
+  const openStore = deps.openStore ?? (async (addon: object, path: string) => {
+    const { openRustStore } = await import('../core/rust-engine/store.ts');
+    return openRustStore(addon, path);
+  });
+  return await runShadowReseedCommand(args, {
+    out, err, now, statfs: deps.statfs, sleep: deps.sleep,
+    engine: () => (deps.config ?? (() => loadConfig()))()?.engine ?? null,
+    resolveBrain: () => resolveBrain(deps),
+    parseSeedFlags: a => { const o = parseSeed(a, env); return { json: o.json, budgetMs: o.budgetMs, batchRows: o.batchRows }; },
+    usage: m => new UsageError(m),
+    steps: brain => ({
+      async probeStore() {
+        if (!existsSync(join(brain.dir, 'store'))) return { kind: 'absent' };
+        const load = await loadAddon();
+        if (!load.ok) return { kind: 'no_addon', detail: `${load.code}: ${load.reason}` };
+        try {
+          await (await openStore(load.addon, join(brain.dir, 'store'))).close();
+          return { kind: 'free' };
+        } catch (e) {
+          return { kind: (e as { code?: unknown } | null)?.code === 'rust_store_locked' ? 'held' : 'unreadable' };
+        }
+      },
+      async openBrain() {
+        try {
+          await (await (deps.openPrimary ?? openConfiguredPrimary)()).disconnect().catch(() => undefined);
+          return null;
+        } catch (e) {
+          const code = (e as { code?: unknown } | null)?.code;
+          return typeof code === 'string' && /^[a-z0-9_]{1,64}$/i.test(code) ? code : 'open_failed';
+        }
+      },
+      stop: io => stop(brain, false, deps, io.out, io.err, now),
+      async clearPartialStore(io) {
+        const load = await loadAddon();
+        if (!load.ok) { io.err(`engine shadow: ${load.code} (${load.reason}): ${load.message}`); return false; }
+        return await clearPartialStore(brain.dir, load.addon, openStore, io.err);
+      },
+      seed: (o, io) => seed(brain, { json: o.json, reseed: false, restart: false, budgetMs: o.budgetMs, batchRows: o.batchRows }, deps, io.out, io.err, now),
+      start: (s, io) => {
+        const o = { plan: false, yes: true, sampleRate: s.sample_rate, writeSampleRate: s.write_sample_rate, queueBound: s.queue_bound };
+        return start(brain, { ...o, expect: shadowPlan(brain.key, brain.engine, brain.dir, o).hash }, deps, io.out, io.err, now);
+      },
+    }),
+  });
 }
 
 const BENCH_IMPORT_FIX = 'gbrain engine shadow bench --import <receipt.json> [--json]';
@@ -749,7 +816,7 @@ async function reconcileCommand(
   brain: { key: string; dir: string }, json: boolean, deps: EngineShadowDeps, out: (l: string) => void, err: (l: string) => void,
 ): Promise<number> {
   const seeded = readSeedRecord(brain.dir);
-  if (seeded?.digests !== true) { err(seeded ? `engine shadow: this seed was written before follow existed, so reconcile cannot guard its rows. Reseed: ${RESEED_STEPS}.` : 'engine shadow: reconcile needs a seeded store. Run gbrain engine shadow seed first.'); return 1; }
+  if (seeded?.digests !== true) { err(seeded ? `engine shadow: this seed was written before follow existed, so reconcile cannot guard its rows. Reseed with ${RESEED_STEPS}.` : 'engine shadow: reconcile needs a seeded store. Run gbrain engine shadow seed first.'); return 1; }
   const [{ Reconciler }, { ShadowSupervisor }, { shadowChildArgv }, { openReadSource }, { sealMark, readBasis }, { primaryTakesWriterHooks }] = await Promise.all([
     import('../shadow/reconcile.ts'), import('../shadow/supervisor.ts'), import('../shadow/attach.ts'), import('../shadow/read-pool.ts'),
     import('../shadow/seal.ts'), import('../shadow/writer-hooks.ts'),
