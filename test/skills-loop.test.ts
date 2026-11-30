@@ -497,6 +497,35 @@ describe('evolve, diff, undo and versions', () => {
     expect(readFileSync(join(userSkills, 'gift-ideas', 'SKILL.md'), 'utf8')).toContain('A hand edit.');
   });
 
+  test('diff refuses a draft whose name is a path, and prints nothing from outside the skills folder', () => {
+    const { root, env, userSkills } = sandbox();
+    mkdirSync(join(env.HOME, '.ssh'), { recursive: true });
+    writeFileSync(join(env.HOME, '.ssh', 'k'), 'PRIVATE-KEY-BYTES');
+    const draft = join(root, 'drafts', 'evil');
+    mkdirSync(draft, { recursive: true });
+    writeFileSync(join(draft, 'SKILL.md'), '---\nname: "../../.ssh"\ndescription: x\n---\n');
+    const r = cli(env, ['skills', 'diff', draft, '--skills-dir', userSkills, '--json'], root);
+    expect(r.code).not.toBe(0);
+    expect(j(r).code).toBe('skill_check_failed');
+    expect(r.out + r.err).not.toContain('PRIVATE-KEY-BYTES');
+    expect(j(cli(env, ['skills', 'versions', '../x', '--skills-dir', userSkills, '--json'], root)).code).toBe('skill_check_failed');
+  });
+
+  test('only the draft evolve made can replace the live skill: a fresh draft of the same name refuses even after an evolve', () => {
+    const { root, env, userSkills } = sandbox();
+    const dir = ['--skills-dir', userSkills, '--json'];
+    const ex = ['set up a recurring standup note', 'daily notes for the team sync', 'standup summary for today'];
+    cli(env, ['skills', 'activate', skill(join(root, 'drafts'), 'standup', 'Write the daily standup note', ['standup note'], 'One.', ex), ...dir], root);
+    const ev = j(cli(env, ['skills', 'evolve', 'standup', ...dir], root));
+    rmSync(ev.draft, { recursive: true });
+    const fresh = skill(join(root, 'other'), 'standup', 'Write the daily standup note', ['standup note'], 'Unrelated.', ex);
+    const r = cli(env, ['skills', 'activate', fresh, ...dir], root);
+    expect(j(r).code).toBe('skill_activate_conflict');
+    expect(readFileSync(join(userSkills, 'standup', 'SKILL.md'), 'utf8')).toContain('One.');
+    writeFileSync(join(fresh, '.gbrain-evolve-base'), 'f'.repeat(64) + '\n');
+    expect(j(cli(env, ['skills', 'activate', fresh, ...dir], root)).code).toBe('skill_activate_conflict');
+  });
+
   test('the ring keeps the newest ' + VERSIONS_KEEP + ' versions and drops ones older than 90 days, except the newest', () => {
     const now = new Date('2026-12-01T00:00:00Z');
     const e = (i: number, daysAgo: number): VersionEntry => ({ at: new Date(now.getTime() - daysAgo * 86_400_000).toISOString(), event: 'activated', dir: '/x', inventory_sha256: 'v' + i, skill_md_sha256: null, files: [] });

@@ -22,6 +22,10 @@ import { resolveSkillSaveDir, SaveDirUnresolved, type SaveDirAnswer } from './sk
 import { recordSkillSave, unrecordedNotice } from './skill-save-log.ts';
 
 const CMD = 'skills';
+const NAME_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
+/** evolve's record, inside the draft, of the live version it copied; activate trusts it only when the undo history holds that evolve copy. */
+const EVOLVE_BASE_FILE = '.gbrain-evolve-base';
+const badName = (name: string) => new SkillCheckError('skill_check_failed', '"' + name + '" is not a skill name (lowercase letters, digits and dashes, up to 64).', 'Use the skill\'s folder name; in a draft, fix name: in its SKILL.md.');
 const FOLDER = ['--skills-dir', '--harness'] as const;
 /** v2 verbs built so far; scripts/build-public-surface.ts lists them in the stable promise. */
 export const SKILLS_LOOP_CLI = {
@@ -145,7 +149,14 @@ export async function runSkillsLoop(args: string[]): Promise<void> {
     const sd = await saveDir(vals, json);
     const harness = vals['--harness'] ? harnessOf(vals['--harness'][0]) : sd.harness === 'claude-code' || sd.harness === 'codex' ? sd.harness : harnessOf();
     if (sub === 'activate') {
-      const r = await activateDraft(arg, { skillsDir: sd.dir, harness, env: process.env, expectLiveFor: name => [...versionsAt(name, join(sd.dir, name))].reverse().find(e => e.event === 'evolve-base')?.inventory_sha256 ?? null });
+      const baseFile = join(resolveDraft(arg, process.env), EVOLVE_BASE_FILE);
+      const base = existsSync(baseFile) ? readFileSync(baseFile, 'utf8').trim() : null;
+      const expectLiveFor = (name: string) => {
+        const dest = join(sd.dir, name);
+        if (!existsSync(dest) || !base) return null;
+        return versionsAt(name, dest).some(e => e.event === 'evolve-base' && e.inventory_sha256 === base) ? base : null;
+      };
+      const r = await activateDraft(arg, { skillsDir: sd.dir, harness, env: process.env, expectLiveFor });
       const w = afterWrite(r.name, r.live_dir, sd, 'gbrain-activate', { prev_skill_md_sha256: r.prev_skill_md_sha256, check: r.check });
       out({ ...r, recorded: w.recorded, cursor: w.cursor, notes: w.notes }, json, r.event + ' ' + r.name + ' at ' + r.live_dir + ' (check: ' + r.check.verdict + ')' + [...r.advisories.map(a => '\nadvisory: ' + a), ...w.notes.map(n => '\nnote: ' + n)].join(''));
       return;
@@ -154,6 +165,7 @@ export async function runSkillsLoop(args: string[]): Promise<void> {
       const draft = resolveDraft(arg, process.env);
       if (!existsSync(join(draft, 'SKILL.md'))) throw new SkillCheckError('skill_check_failed', 'No draft at ' + draft + '.', 'Create one with gbrain skills draft <name> or gbrain skills evolve <name>.');
       const name = parseSkillFrontmatter(readFileSync(join(draft, 'SKILL.md'), 'utf8'))?.name?.trim() || basename(draft);
+      if (!NAME_RE.test(name)) throw badName(name);
       const dest = join(sd.dir, name);
       const before = existsSync(dest) ? skillInventory(realpathSync(dest)).contents : new Map<string, Buffer>();
       const after = skillInventory(draft).contents;
@@ -166,6 +178,7 @@ export async function runSkillsLoop(args: string[]): Promise<void> {
       return;
     }
     const name = arg;
+    if (!NAME_RE.test(name)) throw badName(name);
     const dest = join(sd.dir, name);
     if (sub === 'versions') {
       const live = liveHashOf(dest);
@@ -180,6 +193,7 @@ export async function runSkillsLoop(args: string[]): Promise<void> {
       mkdirSync(dirname(draft), { recursive: true, mode: 0o700 });
       try { mkdirSync(draft, { mode: 0o700 }); } catch (e) { if ((e as NodeJS.ErrnoException).code === 'EEXIST') throw new SkillCheckError('skill_draft_exists', 'A draft named ' + name + ' already exists at ' + draft + '.', 'Finish it (gbrain skills diff ' + name + ', then activate), or remove it first: rm -r ' + draft); throw e; }
       for (const f of versionFiles(name, base, process.env)) { mkdirSync(dirname(join(draft, f.path)), { recursive: true, mode: 0o700 }); writeFileSync(join(draft, f.path), f.data, { mode: f.mode }); chmodSync(join(draft, f.path), f.mode); }
+      writeFileSync(join(draft, EVOLVE_BASE_FILE), base.inventory_sha256 + '\n', { mode: 0o600 });
       writeFileSync(join(draft, EXAMPLES_FILE), JSON.stringify({ examples: ['TODO: a request worded differently from the triggers', 'TODO: another', 'TODO: a third'] }, null, 2) + '\n', { mode: 0o600 });
       out({ schema_version: 1, name, draft, live_dir: dest, base_version: base.inventory_sha256 }, json, 'Draft of the live ' + name + ' at ' + draft + '. Edit it, then: gbrain skills diff ' + name + ', gbrain skills check ' + name + ', gbrain skills activate ' + name);
       return;
