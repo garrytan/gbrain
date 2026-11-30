@@ -148,7 +148,8 @@ function newReader(primary: BrainEngine): CaptureReader {
     try {
       const [row] = await own.executeRaw<{ snap: string; generation: string | null; trig: string; present: number }>(TICK_SQL, [TRIGGER_NAMES, [...CAPTURED_RELATIONS]]);
       latest = { snap: row!.snap, generation: row!.generation ?? null, trig: row!.trig ?? '', intact: isIntact(row!.trig ?? '', Number(row!.present)), at: performance.now() };
-    } catch {
+      // capability-refusal-ok: the reader's own engine is always the Postgres primary, which raises no engine capability refusal
+    } catch { // silent-read-ok: the reader engine is the Postgres primary (no Rust refusal); the fallback mark has no generation, so a sample in it is uncomparable, never a quiet pass
       // No capture tables (never installed, or being dropped): a mark with no generation, so a sample in it is capture_unavailable.
       const [row] = await own.executeRaw<{ snap: string }>(BARE_TICK_SQL);
       latest = { snap: row!.snap, generation: null, trig: '', intact: false, at: performance.now() };
@@ -175,7 +176,8 @@ function newReader(primary: BrainEngine): CaptureReader {
           top AS (SELECT xid FROM d ORDER BY xid DESC LIMIT 1)
           UPDATE ${CAPTURE_STATE} s SET floor_xid = top.xid FROM top WHERE s.floor_xid IS NULL OR s.floor_xid < top.xid`);
       }
-    }).catch(() => undefined); // a purge that fails leaves the rows for the next one
+      // capability-refusal-ok: the purge runs on the reader's own Postgres pool, which raises no engine capability refusal
+    }).catch(() => undefined); // silent-read-ok: a purge that fails leaves the rows for the next one; it decides no sample
   };
 
   const remember = (xid: string, doneAt: number): void => {
@@ -366,7 +368,7 @@ async function compareOne(tx: BrainEngine, q: Q, job: CaptureJob, item: Captured
     try {
       const again = await reads.readPreimage(tx, op, [...targets, ...pre.pages.map((p) => ({ source: p.source_id ?? 'default', slug: p.slug ?? '' }))], undefined, tx, new Set(), true);
       outside = movedOutsideFootprint(op, seen, pre, again, targets);
-    } catch { /* unreadable: never a quiet pass */ }
+    } catch { /* silent-read-ok: unreadable leaves outside true, so the sample is uncomparable or moved, never a quiet pass */ }
     if (outside) {
       if (job.inTransaction) return uncomparable(op, 'in_transaction_other_write');
       moved = true;
