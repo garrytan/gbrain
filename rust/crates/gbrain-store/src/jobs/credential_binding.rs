@@ -19,6 +19,7 @@ use super::oauth_clients::{all_clients, any_client, load_client, put_client};
 use super::*;
 use crate::access_members::any_member;
 use crate::env::transaction_clock;
+use crate::error::INVALID_STATE;
 
 /// Which credential a binding names: an access token (by id text) or an OAuth client (by client_id).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -283,8 +284,19 @@ impl Store {
     /// or an undeleted OAuth client bound to a member other than `owner`. An empty `owner` counts every enabled member.
     /// Token expiry plays no part, as in the statement. One read snapshot answers all three, and each scan stops at
     /// its first match (the statement's `LIMIT 1`).
+    ///
+    /// A seeded store (it holds the seed manifest) refuses with `invalid_state`, and whoami then reports `shared` as
+    /// unknown (null). The seed does not copy `access_members` (a gap), and a store seeded by an older build lost each
+    /// app's `member_id`, so such a store cannot tell a shared brain from an unshared one.
     pub fn has_non_owner_access_holder(&self, owner: &str) -> Result<bool> {
         let read = self.read()?;
+        if read.get(&keys::meta(crate::seed::MANIFEST))?.is_some() {
+            return Err(StoreError::new(
+                INVALID_STATE,
+                "this store was seeded from another engine and the seed does not copy access members, so it cannot \
+                 say whether anyone besides the owner holds access",
+            ));
+        }
         let other = |m: &Option<String>| m.as_deref().is_some_and(|m| m != owner);
         Ok(any_member(&*read, |m| {
             m.disabled_at_us.is_none() && m.tombstoned_at_us.is_none() && m.id != owner
