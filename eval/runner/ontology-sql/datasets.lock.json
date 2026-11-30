@@ -814,152 +814,152 @@
         {
           "path": "Brazilian_E_Commerce/Brazilian_E_Commerce.sqlite",
           "kind": "local",
-          "sha256": null,
-          "bytes": null
+          "sha256": "96d1becb02714d76ef1a728d8ca0de33e52acead1668abd5f7d8a73a45f6d0f3",
+          "bytes": 114589696
         },
         {
           "path": "app_store/app_store.sqlite",
           "kind": "local",
-          "sha256": null,
-          "bytes": null
+          "sha256": "5abf267faa3c2b25f1b23c0a82bca1ca7b65368b84b16be2a6e7228168a681ef",
+          "bytes": 18018304
         },
         {
           "path": "app_store/database_description",
           "kind": "local",
           "tree": true,
-          "sha256": null
+          "sha256": "0ded2192c079ed43e684a34f7f5c1cccb3762fff6ecf73042674a73f804bf45a"
         },
         {
           "path": "bank_sales_trading/bank_sales_trading.sqlite",
           "kind": "local",
-          "sha256": null,
-          "bytes": null
+          "sha256": "10c8b8136486902a19c3f974f210e9fb7c8f98918ae0313114c720219b02e18c",
+          "bytes": 75350016
         },
         {
           "path": "customers_and_invoices/customers_and_invoices.sqlite",
           "kind": "local",
-          "sha256": null,
-          "bytes": null
+          "sha256": "19621a734777eefff77544c93f5da387f086e53b9dc0aa6266bc2da55dbd7103",
+          "bytes": 45056
         },
         {
           "path": "customers_card_transactions/customers_card_transactions.sqlite",
           "kind": "local",
-          "sha256": null,
-          "bytes": null
+          "sha256": "c2cde3ed8c5a33dd1f708a657ef9fab552c1a74ce19010bcc0dbff37ce708d62",
+          "bytes": 20480
         },
         {
           "path": "education_business/education_business.sqlite",
           "kind": "local",
-          "sha256": null,
-          "bytes": null
+          "sha256": "d3498b07f44a4ac1757798d70f4cac7c44d16082c0608c58a74d5aa0d6d058f9",
+          "bytes": 40685568
         },
         {
           "path": "genes/genes.sqlite",
           "kind": "local",
-          "sha256": null,
-          "bytes": null
+          "sha256": "726f142a9281a90cb36a6969b08be51d03a7ba2a58d30dfa02bdb766993fe6b5",
+          "bytes": 1527808
         },
         {
           "path": "genes/database_description",
           "kind": "local",
           "tree": true,
-          "sha256": null
+          "sha256": "544102b552918eb9d4467258ddbf099274018f15c7f7bf90d769600587c4aa7f"
         },
         {
           "path": "movielens/movielens.sqlite",
           "kind": "local",
-          "sha256": null,
-          "bytes": null
+          "sha256": "7c0f4f556f28e787eef6ed52ad2745f05124302c9405a977643ceb5f190ee431",
+          "bytes": 85786624
         },
         {
           "path": "movielens/database_description",
           "kind": "local",
           "tree": true,
-          "sha256": null
+          "sha256": "05bcf113dbe571656ab7c295b51ae641e30fb885dffe0d6f6f2138ab92e20f75"
         },
         {
           "path": "music_tracker/music_tracker.sqlite",
           "kind": "local",
-          "sha256": null,
-          "bytes": null
+          "sha256": "7c2444428e987218e2ce0655e489448dac95cec1225ba965183f09961034038f",
+          "bytes": 15204352
         },
         {
           "path": "music_tracker/database_description",
           "kind": "local",
           "tree": true,
-          "sha256": null
+          "sha256": "e2232e3ed27991a65beb0e1c33173006d2e214ff4867382ee178e278654a119d"
         },
         {
           "path": "professional_basketball/professional_basketball.sqlite",
           "kind": "local",
-          "sha256": null,
-          "bytes": null
+          "sha256": "11bc18807f9209e4fae852695907c77961a208639e25b59def05802c9f0b8839",
+          "bytes": 6668288
         },
         {
           "path": "professional_basketball/database_description",
           "kind": "local",
           "tree": true,
-          "sha256": null
+          "sha256": "2f90e210e78454179b17bdfaa6089b2d37a8ed3938be2196dc0ed327454a68e9"
         },
         {
           "path": "regional_sales/regional_sales.sqlite",
           "kind": "local",
-          "sha256": null,
-          "bytes": null
+          "sha256": "9820888505c30dfd913738265ddb9150bf1c33a93e1b236313964ada98423a0c",
+          "bytes": 2277376
         },
         {
           "path": "regional_sales/database_description",
           "kind": "local",
           "tree": true,
-          "sha256": null
+          "sha256": "4e7a9735e075469a5836d3c717305f1ec555384cfb9ca731ff1dd23e2aad97fe"
         },
         {
           "path": "shooting/shooting.sqlite",
           "kind": "local",
-          "sha256": null,
-          "bytes": null
+          "sha256": "9d96c60a9ef532f6c02b942ac5691eda753937324ddedd2dae7a131185cae82b",
+          "bytes": 180224
         },
         {
           "path": "shooting/database_description",
           "kind": "local",
           "tree": true,
-          "sha256": null
+          "sha256": "e2f3475342e2edd2756953ff6a5a7df33078ec8128510905cbf6098522ca2b19"
         },
         {
           "path": "soccer_2016/soccer_2016.sqlite",
           "kind": "local",
-          "sha256": null,
-          "bytes": null
+          "sha256": "84651eed21dbfae9f36a15697a5df81f3cb6ad78740f7301096e99dd7c4c06d5",
+          "bytes": 17170432
         },
         {
           "path": "soccer_2016/database_description",
           "kind": "local",
           "tree": true,
-          "sha256": null
+          "sha256": "1aa861b449ad807636ffcefa71ff0620c860c9b2573fc39dbcd11171e26fad9e"
         },
         {
           "path": "superstore/superstore.sqlite",
           "kind": "local",
-          "sha256": null,
-          "bytes": null
+          "sha256": "6090a5d5214c49b4eb41ab793e87c370bf54973febe6a017d569c6d0c245ab77",
+          "bytes": 6631424
         },
         {
           "path": "superstore/database_description",
           "kind": "local",
           "tree": true,
-          "sha256": null
+          "sha256": "51660d0906a8546cc51d8575c5c1f7313e78e6f1a69b2da712b2fb2edd23da48"
         },
         {
           "path": "world_development_indicators/world_development_indicators.sqlite",
           "kind": "local",
-          "sha256": null,
-          "bytes": null
+          "sha256": "363cacb7b42219c8bad1b4b7a092107f3b2466852bc47d1aab34d34cae040c0c",
+          "bytes": 2451682304
         },
         {
           "path": "world_development_indicators/database_description",
           "kind": "local",
           "tree": true,
-          "sha256": null
+          "sha256": "6cc31d3a7128af49c89b41d9607f2bec4475f9c8e65b6309530806584c9a6aec"
         }
       ]
     },
