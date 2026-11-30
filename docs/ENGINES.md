@@ -2212,7 +2212,8 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
   more: the child stays invalid (`seal_confirm_pending`) until that second read is quiet and the serving process sends
   `commitSeal`, and a failure withdraws it (`revokeSeal`: invalid again, full obligation). A commit that was sent but
   not acknowledged is withdrawn (`seal_commit_unacknowledged`); a commit the child cannot match to its confirmation
-  drops the seal (`seal_commit_mismatch`), and so does a commit whose settings digest the store no longer matches, or cannot be read again (`config_changed`). A confirmation that was sent but not
+  drops the seal (`seal_commit_mismatch`), and so does a commit whose settings digest the store no longer matches, or cannot be read again (`config_changed`). After a commit the child took, the serving process compares the database settings with the copy's once more in
+  a fresh snapshot, and a difference or failed read withdraws it (`revokeSeal`, `config_differs`). A confirmation that was sent but not
   acknowledged is withdrawn too (`seal_confirm_unacknowledged`): a timeout does not cancel what is already in the pipe.
   Every withdrawal first appends a `seal_revoked:<reason>` line to `follower-invalidations.jsonl`, which the child reads
   on its own (and always before its last write at close and before a refused seal), then sends `revokeSeal`: one try at once,

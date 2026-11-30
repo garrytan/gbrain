@@ -49,7 +49,9 @@
  * serving process sends `commitSeal` and only that makes the child valid; a write that began in between makes it send
  * `revokeSeal` instead, which invalidates the watermark again with a full obligation (follow-child.ts). A commit that
  * was sent but not acknowledged is revoked (`seal_commit_unacknowledged`); a commit the child cannot match to the
- * confirmation it holds drops the seal (`seal_commit_mismatch`).
+ * confirmation it holds drops the seal (`seal_commit_mismatch`). After a commit the child took, the settings are
+ * compared once more in a fresh snapshot (`settingsMovedSince`), since a setting committed between the second read and
+ * the commit is in neither read; a difference or a failed read revokes the committed seal.
  * The `config` counter is not counted (`SEAL_BOOKKEEPING_RELATIONS`: every session writes its own notes there), but `config`
  * also holds real settings (the access settings, for one). So the last check at close and at the next start compares every
  * `config` row of the database, read in a snapshot opened after the check's activity read (a setting committed by a connection
@@ -555,8 +557,28 @@ export async function confirmSeal(d: SealDeps): Promise<SealConfirmOutcome> {
     return revoke(d, SEAL_COMMIT_UNACKNOWLEDGED); // a lost answer does not prove the child did not apply it
   }
   if (committed?.confirmed !== true) return SETTLED; // refused: the child dropped the seal and kept its own obligation
+  // A setting committed after the second read and before the commit is in neither read: check once more, now committed.
+  const moved = await settingsMovedSince(d);
+  if (moved !== null) return revoke(d, moved);
   // Committed: the child is valid from the carried token, which is the previous session's own basis.
   return { doubt: null, basis: pending.db_at ?? null };
+}
+
+/**
+ * The settings check once more, after a commit: the copy's two answers, then every `config` row of the database in a
+ * fresh snapshot (`configDiffersAfter`). A setting a connection committed after the second confirmation read and before
+ * the commit is in neither of the checks' reads, and the child's commit re-read compares the store only with what that
+ * read saw, not with the database. A difference that is still there after one settle (this process's own setting
+ * write the follower had not yet sent) returns `config_differs`; a read that fails or times out returns its reason. The
+ * caller revokes on either, so the watermark goes invalid with a full obligation. `null`: the settings match.
+ */
+async function settingsMovedSince(d: SealDeps): Promise<string | null> {
+  const once = (): Promise<string | null> => bounded(
+    copyConfigDigest(d).then((copy) => configDiffersAfter(d, copy)).then((differs) => (differs ? CONFIG_DIFFERS : null), (error: unknown) => failedReason(error)),
+    'read_timeout',
+  );
+  const moved = await once();
+  return moved !== CONFIG_DIFFERS || !d.settle ? moved : d.settle().then(once);
 }
 
 /**

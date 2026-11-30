@@ -302,7 +302,11 @@ a child that does not answer refuses as `read_failed`. The copy lists its settin
 store that cannot list them, or a list that moved in between, refuses as `config_unreadable` (not `read_failed`). The seal's commit carries the settings digest its last check
 compared, and the copy reads its settings once more before it takes the commit: a setting that moved in between
 refuses the commit (`config_changed`; so does a copy that cannot read them then), and the seal is dropped with the
-session's own full obligation kept.
+session's own full obligation kept. After a commit the copy took, the serving process compares every brain setting
+with the copy's settings once more, in a new snapshot: a setting written in the database after the last check and
+before the commit is caught there, and any difference or failed read withdraws the seal (`config_differs`), so the
+watermark goes invalid with a full obligation. A setting written after that last read is not caught, the same as a
+write to any other table after a check.
 
 A serving process closing with unrepaired relations waits up to 2 seconds for one last repair pass before it stops, so a
 close can take up to 2 s longer. On PGLite the drain gets at most the configured close timeout (`GBRAIN_PGLITE_CLOSE_TIMEOUT_MS`, 5 s by default) minus elapsed close time and a 2.5 s reserve for the pipe flush and database close, never less than zero or more than 2 s. A drain with no time left starts no repair pass: the relations it took stay owed

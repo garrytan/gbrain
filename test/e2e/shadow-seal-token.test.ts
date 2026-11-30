@@ -434,6 +434,42 @@ d('the seal change token on Postgres', () => {
       expect(await quietSince(deps(), basis)).toEqual({ ok: false, reason: 'config_differs' });
     }, 60_000);
 
+    // A setting that a connection commits after the second confirmation read and before the commit is in neither read:
+    // the copy never applied it, and the child's commit re-read compares the store with itself. So after the commit the
+    // serving process reads the database's settings once more, in a fresh snapshot, against the copy's answers asked
+    // just before, and revokes the committed seal on any difference (invalid, with a full obligation).
+    describe('a setting written after the second confirmation read and before the commit', () => {
+      /** The seeded setting, the basis and the copy as it stands; `write` runs from a connection that is gone before the commit returns. */
+      async function confirmOver(write: string): Promise<{ basis: string; outcome: Awaited<ReturnType<typeof confirmSeal>>; calls: Array<{ method: string; args: Record<string, unknown> }> }> {
+        await engine.executeRaw(setting);
+        const basis = (await readBasis())!;
+        await copyNow();
+        const { calls, rpc } = fakeRpc(basis, undefined, async () => {
+          const sql = connection('psql-config-before-commit');
+          await sql.unsafe(write);
+          await finish(sql, 'psql-config-before-commit');
+        });
+        const outcome = await confirmSeal({ ...deps(), rpc });
+        return { basis, outcome, calls };
+      }
+
+      test('a changed value revokes the committed seal (config_differs)', async () => {
+        const { basis, outcome, calls } = await confirmOver("UPDATE config SET value = 'mallory' WHERE key = 'access.owner_member'");
+        expect(await configDigestNow()).not.toEqual(copy!); // the test cannot pass for the wrong reason: the copy never applied it
+        expect(calls.map((c) => c.method)).toEqual(['state', 'confirmSeal', 'commitSeal', 'revokeSeal']);
+        expect(calls[3]!.args).toEqual({ reason: 'config_differs' });
+        expect(outcome).toEqual({ doubt: null }); // revoked and acknowledged: no basis is carried
+        expect(await quietSince(deps(), basis)).toEqual({ ok: false, reason: 'config_differs' });
+      }, 60_000);
+
+      test('control: the same write with no settings difference keeps the commit (no revoke)', async () => {
+        const { basis, outcome, calls } = await confirmOver("UPDATE config SET value = 'alice' WHERE key = 'access.owner_member'");
+        expect(await configDigestNow()).toEqual(copy!); // a write ran, and the settings still match the copy
+        expect(calls.map((c) => c.method)).toEqual(['state', 'confirmSeal', 'commitSeal']);
+        expect(outcome).toEqual({ doubt: null, basis });
+      }, 60_000);
+    });
+
     // The serving process writes a setting of its own at start (the persistence consumer's compaction record). Its follower
     // has not sent that write to the copy when the next session's confirmation reads the copy, so the two differ for a moment.
     describe('a setting this process wrote that the copy has not applied yet', () => {
