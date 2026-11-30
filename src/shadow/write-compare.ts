@@ -648,6 +648,30 @@ export function recordLost(dir: string, epoch: string, reason: string, n = 1, se
   if (!Number.isInteger(n) || n < 1 || n > MAX_LOST_PER_RECORD) return false; // one append stands for exactly n samples: a larger count is `recordLostCount`'s (it splits it), never cut here
   try { appendLostLines(dir, epoch, reason, n, session); flushLostFile(dir); return true; } catch { return false; } // silent-read-ok: false is the answer, never a pass: the sampler then carries the count on its next line
 }
+/** Lost-line files whose append landed but whose flush failed: each is flushed again on a backoff timer (0.1 s doubling to 5 s) until it takes or its directory is gone. */
+const unflushedLost = new Set<string>(); let lostFlushTimer: ReturnType<typeof setTimeout> | null = null; let lostFlushDelay = 100;
+function retryLostFlush(): void {
+  if (lostFlushTimer || unflushedLost.size === 0) return;
+  lostFlushTimer = setTimeout(() => {
+    lostFlushTimer = null;
+    for (const dir of [...unflushedLost]) {
+      try { flushLostFile(dir); unflushedLost.delete(dir); } catch (e) { if ((e as NodeJS.ErrnoException).code === 'ENOENT') unflushedLost.delete(dir); } // silent-read-ok: a failed flush stays queued and is tried again; a removed shadow directory has nothing left to flush
+    }
+    lostFlushDelay = unflushedLost.size ? Math.min(lostFlushDelay * 2, 5_000) : 100;
+    retryLostFlush();
+  }, lostFlushDelay);
+  (lostFlushTimer as { unref?: () => void }).unref?.();
+}
+/**
+ * The serving process's lost line for one sample it could not send (the write sampler's `lost`). As `recordLost`, except once the append has put the line in the file it is the sample's record: true even when the flush that follows fails,
+ * because the owner folds the line from the file either way, and handing the sample to another route (the next line's count, an owed record, a second append) would count it twice. The failed flush is retried until it takes; a machine
+ * crash before then can drop the line (counted too low, never twice). False only when the append failed: the line is not in the file.
+ */
+export function recordSampleLost(dir: string, epoch: string, reason: string): boolean {
+  try { appendLostLines(dir, epoch, reason, 1, ''); } catch { return false; } // silent-read-ok: false is the answer, never a pass: the sampler then owes the sample another way
+  try { flushLostFile(dir); } catch { unflushedLost.add(dir); retryLostFlush(); } // silent-read-ok: the line is in the file and is retried for durability; it is never written twice
+  return true;
+}
 /** Records `n` lost samples in appends of at most `MAX_LOST_PER_RECORD`; returns how many were recorded (all of them, or the ones before the first append that failed), so a caller keeps exactly the remainder. */
 export function recordLostCount(dir: string, epoch: string, reason: string, n: number, session = ''): number {
   let done = 0;

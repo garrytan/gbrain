@@ -26,7 +26,7 @@ import { ShadowSupervisor, type ShadowSupervisorOptions } from './supervisor.ts'
 import { appendUsage } from './usage.ts';
 import { wrapShadowEngine } from './wrapper.ts';
 import { createWriteSampler } from './write-capture.ts';
-import { recordLost } from './write-compare.ts';
+import { recordSampleLost } from './write-compare.ts';
 import { WRITE_PROTOCOL, WriterObserver, type WriterIdentity } from './writer-observations.ts';
 import { ensureWriterHooks, primaryTakesWriterHooks } from './writer-hooks.ts';
 import { ensureCaptureHooks } from './capture-hooks.ts';
@@ -225,16 +225,19 @@ export function attachShadowParts<E extends BrainEngine>(engine: E, dir: string,
   // Write comparisons need the seeded store's epoch to count under (a brain that was never seeded samples no writes), a recorder for their outcomes (the child's locked tally) and a read the
   // serving process can bound: Postgres stops it with a server-side statement timeout; PGLite has one connection and a running statement cannot be cancelled, so a PGLite brain samples no writes.
   // A sample the pipe refuses, or a read-back left running at disconnect, is recorded for the owner child to count `uncomparable`: one line appended without a lock to this process's own file (this process never
-  // writes the tally, whose lock could stall a write; see recordLost). With no epoch yet there is nothing to count under: the count then rides on the next line the child accepts, as it always did.
+  // writes the tally, whose lock could stall a write; see recordLost). With no epoch yet there is no lost line to write: the count is owed in a record of its own instead (samplerLossHooks).
   const sampling = reads && deps.recordsWriteComparisons && hasCapability(engine, 'postgres_admin');
   const writes = sampling ? createWriteSampler({ rate: writeSampleRate(state), random: deps.random, send: (line, token) => supervisor.send(line, token), reserve: () => supervisor.reserve(), release: (token) => supervisor.release(token), generation: writeGeneration(follower), active: () => supervisor.active(), owe: (n) => supervisor.owe(n), ...samplerLossHooks(dir, supervisor) }) : undefined;
   void writes?.prepare(engine).catch(() => undefined); // the capture reader's first tick: a write before it is capture_unbounded
   return { engine: wrapShadowEngine(engine, sink, { sampleRate: state.sample_rate, random: deps.random, follow, onCommittedWrite, writes }), queue, supervisor, follower, reconciler, observer, lsnWatch: watch };
 }
 
-/** The sampler's two ways to write down a sample it could not send: a lost line under the current epoch (`lost`), or else an owed record (`refuse`, supervisor.ts `oweRefused`). */
+/**
+ * The sampler's two ways to write down a sample it could not send: a lost line under the current epoch (`lost`), or else an owed record (`refuse`, supervisor.ts `oweRefused`). The owed record needs no epoch and no running worker, so a sample
+ * refused before the first worker opened an epoch, or as its send found shadow mode turned off, is owed durably and the next owner worker books it (`receipt_orphaned`); it never waits in memory for a line that may not come.
+ */
 export function samplerLossHooks(dir: string, supervisor: Pick<ShadowSupervisor, 'oweRefused'>): { refuse: (n: number) => boolean; lost: (reason: string) => boolean } {
-  return { refuse: (n) => !!readEpochRaw(dir) && supervisor.oweRefused(n), lost: (reason) => { const epoch = readEpochRaw(dir)?.epoch_id; return epoch !== undefined && recordLost(dir, epoch, reason); } };
+  return { refuse: (n) => supervisor.oweRefused(n), lost: (reason) => { const epoch = readEpochRaw(dir)?.epoch_id; return epoch !== undefined && recordSampleLost(dir, epoch, reason); } };
 }
 
 /** The write sampler's count of this process's writes that can change a compared row (follower.pageLinkWrites, not every batch: `published` stays what the stable rerun in checks.ts reads). */

@@ -296,11 +296,11 @@ export class ShadowSupervisor implements MirrorTransport {
   }
 
   /**
-   * Makes `n` refused samples owed whose refusal could not be written down (the sampler's lost-line append failed): with a running worker that is `owe(n)`; with none (backoff, a failed spawn) they become a kept record of a session of their own (closed, child gone), published
+   * Makes `n` refused samples owed whose refusal could not be written down (the sampler's lost-line append failed, or there is no epoch to write it under): with a running worker that is `owe(n)`; with none (backoff, a failed spawn, mirroring turned off) they become a kept record of a session of their own (closed, child gone), published
    * under the tally lock like any record and marked while it cannot be, so no refused sample lives only in memory. The next owner worker books them once, as `receipt_orphaned`.
    */
   oweRefused(n: number): boolean {
-    if (!Number.isInteger(n) || n < 1 || this.disabledReason) return false;
+    if (!Number.isInteger(n) || n < 1) return false; // mirroring that is off (a stop the send found) still owes the samples it refused: the record is published like any kept one
     if (this.session && this.child) return this.owe(n);
     const session = this.refusal ||= `r${randomBytes(8).toString('hex')}`;
     const key = sessionKey(session);
