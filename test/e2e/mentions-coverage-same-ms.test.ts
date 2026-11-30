@@ -44,7 +44,8 @@ describePg('a page written in the same millisecond as the count (Postgres)', () 
     engine = await setupDB();
     await engine.setConfig('schema_pack', 'gbrain-base-v2');
   }, 120_000);
-  afterAll(async () => { await teardownDB(); });
+  // setupDB keeps mention_index_status, so clear this suite's rows before the next suite counts coverage.
+  afterAll(async () => { await resetMentionBrain(engine); await teardownDB(); });
   beforeEach(async () => { await resetMentionBrain(engine); });
 
   test('written 0.4 ms before the count: counted once, in the saved count', async () => {
