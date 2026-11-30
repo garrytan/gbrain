@@ -1,4 +1,6 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { protocol, types, type PGlite, type Results, type Transaction } from '@electric-sql/pglite';
+import type { ReservedConnection } from './engine.ts';
 
 type Field = { name: string; dataTypeID: number };
 type BackendMessage = { name: string; dataTypeIDs?: number[]; fields?: (Field | string | null)[]; text?: string };
@@ -32,6 +34,21 @@ const SHAPE_CHANGING = /^\s*(?:ALTER|CREATE|DROP|DO|DISCARD|DEALLOCATE|ANALYZE|V
 const TRANSACTION_CONTROL = /^\s*(?:BEGIN|COMMIT|END|ROLLBACK|SAVEPOINT|RELEASE)\b/i;
 /** Plan-cache errors that a fresh Parse resolves: changed result type, missing statement. */
 const STALE_STATEMENT = new Set(['0A000', '26000']);
+
+/** Raised when a withReservedConnection callback calls its engine instead of `conn`: that call would wait for the callback itself and never return. */
+export class PgliteReservedReentryError extends Error {
+  readonly code = 'pglite_reserved_reentry';
+  constructor() {
+    super('PGLite withReservedConnection: the callback called the engine while it holds the only connection; '
+      + 'that call would wait for the callback itself and never return. Run the statement on the `conn` the callback receives.');
+    this.name = 'PgliteReservedReentryError';
+  }
+}
+
+/** The reservation whose callback is running (the async context it started); `held` ends with the callback. */
+const reservations = new AsyncLocalStorage<{ cache: PgliteStatementCache; held: boolean }>();
+/** The handle methods that wait for PGlite's transaction mutex, which a reservation holds. */
+const MUTEX_ENTRY = new Set<string | symbol>(['query', 'exec', 'transaction', 'runExclusive']);
 
 /** PGlite's parseResults for one statement, with parsers resolved once per prepared statement. */
 function results(columns: Column[], messages: BackendMessage[]): Results {
@@ -83,6 +100,7 @@ export class PgliteStatementCache {
     const exec = handle.exec.bind(handle);
     return new Proxy(handle, {
       get: (target, key) => {
+        if (!inTransaction && MUTEX_ENTRY.has(key) && this.reentered()) return () => Promise.reject(new PgliteReservedReentryError());
         // An instance override (test seams, wrappers) owns the call; the
         // cache still serves whatever it delegates to through this proxy.
         if (!inTransaction && (key === 'query' || key === 'exec') && Object.hasOwn(target, key)) {
@@ -138,6 +156,63 @@ export class PgliteStatementCache {
     return db._runExclusiveTransaction(run);
   }
 
+  /**
+   * PGLite's withReservedConnection. With one connection, reserving it means
+   * holding it: callers send their own BEGIN ... COMMIT on `conn` (the backfill
+   * batch writer), so no other caller's statement may run until `fn` settles,
+   * or it would land inside that transaction (an error there aborts it, and
+   * the caller's COMMIT then reports success after a rollback; a ROLLBACK
+   * would undo the other caller's write). `fn` holds PGlite's transaction
+   * mutex, the lane every other `query`, `exec` and `transaction` waits on;
+   * its statements take only the query mutex. `fn` must use only `conn`: a
+   * call into the engine from `fn` would wait for `fn` itself, so it is
+   * refused with PgliteReservedReentryError (refuseReentry, attach).
+   */
+  async reserve<T>(fn: (conn: ReservedConnection) => Promise<T>): Promise<T> {
+    const db = this.db as ExclusiveDatabase;
+    await db._checkReady();
+    const executeRaw = <R,>(sql: string, params?: unknown[]) => db._runExclusiveQuery(async () => {
+      const result = await this.reservedStatement(sql, params ?? []);
+      await db.syncToFs();
+      return result.rows as R[];
+    });
+    const reservation = { cache: this, held: true };
+    try { return await db._runExclusiveTransaction(() => reservations.run(reservation, () => fn({ executeRaw }))); }
+    finally { reservation.held = false; }
+  }
+
+  /** Throws PgliteReservedReentryError when called from a running reservation's callback (callers that queue before reaching the handle). */
+  refuseReentry(): void {
+    if (this.reentered()) throw new PgliteReservedReentryError();
+  }
+
+  private reentered(): boolean {
+    const reservation = reservations.getStore();
+    return reservation !== undefined && reservation.held && reservation.cache === this;
+  }
+
+  /** One statement on the reserved lane: the cached path for SQL seen before, else an unnamed statement (what PGlite's query() sends). */
+  private async reservedStatement(sql: string, params: unknown[]): Promise<Results> {
+    if (SHAPE_CHANGING.test(sql)) { this.clear(); return this.executeUnnamed(sql, params); }
+    if (!this.statements.has(sql) && !this.seen.has(sql)) {
+      if (this.seen.size >= this.capacity * 4) this.seen.clear();
+      this.seen.add(sql);
+      return this.executeUnnamed(sql, params);
+    }
+    try { return await this.execute(sql, params); }
+    catch (error) {
+      if (!STALE_STATEMENT.has(String((error as { code?: unknown }).code))) throw error;
+      // Inside the caller's own transaction the error has already aborted it: report it, as a transaction handle does.
+      this.forget(sql);
+      throw error;
+    }
+  }
+
+  private async executeUnnamed(sql: string, params: unknown[]): Promise<Results> {
+    const statement = await this.describe('', sql, []);
+    return this.run(statement, sql, params);
+  }
+
   private forget(sql: string): void {
     const statement = this.statements.get(sql);
     if (!statement) return;
@@ -153,22 +228,30 @@ export class PgliteStatementCache {
       return cached;
     }
     if (this.statements.size >= this.capacity) this.forget(this.statements.keys().next().value!);
-    const name = `gbrain_s${++this.next}`;
-    const parts = this.retired.splice(0).map(retired => serialize.close({ type: 'S', name: retired }));
-    parts.push(serialize.parse({ name, text: sql }), serialize.describe({ type: 'S', name }), serialize.sync());
-    const { messages } = await this.protocol(concat(parts), sql, []);
-    const parsers = this.db.parsers as unknown as Record<number, Parser>;
-    const fields = (messages.find(message => message.name === 'rowDescription')?.fields ?? []) as Field[];
-    const statement = { name,
-      paramTypes: messages.find(message => message.name === 'parameterDescription')?.dataTypeIDs ?? [],
-      columns: fields.map(({ name: column, dataTypeID }) => ({ name: column, dataTypeID,
-        parse: parsers[dataTypeID] ?? defaultParsers[dataTypeID] })) };
+    const statement = await this.describe(`gbrain_s${++this.next}`, sql, this.retired.splice(0));
     this.statements.set(sql, statement);
     return statement;
   }
 
+  /** Parses `sql` as statement `name` ('' is the unnamed statement) and reads its parameter and result types; closes `retired` first. */
+  private async describe(name: string, sql: string, retired: string[]): Promise<Statement> {
+    const parts = retired.map(old => serialize.close({ type: 'S', name: old }));
+    parts.push(serialize.parse({ name, text: sql }), serialize.describe({ type: 'S', name }), serialize.sync());
+    const { messages } = await this.protocol(concat(parts), sql, []);
+    const parsers = this.db.parsers as unknown as Record<number, Parser>;
+    const fields = (messages.find(message => message.name === 'rowDescription')?.fields ?? []) as Field[];
+    return { name,
+      paramTypes: messages.find(message => message.name === 'parameterDescription')?.dataTypeIDs ?? [],
+      columns: fields.map(({ name: column, dataTypeID }) => ({ name: column, dataTypeID,
+        parse: parsers[dataTypeID] ?? defaultParsers[dataTypeID] })) };
+  }
+
   private async execute(sql: string, params: unknown[]): Promise<Results> {
-    const statement = await this.prepare(sql);
+    return this.run(await this.prepare(sql), sql, params);
+  }
+
+  /** Binds and executes a parsed statement. */
+  private async run(statement: Statement, sql: string, params: unknown[]): Promise<Results> {
     const serializers = this.db.serializers;
     const values = params.map((param, index) => {
       if (param === null || param === undefined) return null;
