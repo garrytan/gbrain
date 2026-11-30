@@ -306,7 +306,9 @@ export class ShadowSupervisor implements MirrorTransport {
     const key = sessionKey(session);
     const entry: Kept = this.kept.get(key) ?? { rec: { v: 1, session, serving_pid: process.pid, owed: 0, closed: true, child_exited: true }, marked: false };
     entry.rec!.owed += n; this.kept.set(key, entry);
-    this.holdForExit(); this.armKept(true);
+    // On disk before this returns (a hard exit runs no timer): the session's pending marker blocks status until the record is published, or else the record now.
+    if (!(entry.marked ||= this.markPending(session))) this.tickKept();
+    if (this.kept.size) { this.holdForExit(); this.armKept(true); }
     return true;
   }
 
