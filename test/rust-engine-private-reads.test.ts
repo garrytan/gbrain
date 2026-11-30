@@ -546,19 +546,26 @@ describe('a page with a withdrawal or a purge: the Rust brain does not overlay t
     } finally { rig.cleanup(); }
   });
 
-  // The probe for the read without excludePrivate (served on master too): the overlay changes the primary's text and not
-  // the store's, so the two answers differ and the sample is never a match. The gap shows as a difference, never as a
-  // false match.
+  // The probe for the read without excludePrivate: the Rust getPage overlays the page's withdrawals and the source's `*`
+  // purges as PGLite does (store-members/pages.ts, page-withdrawals.ts), so a plain read never shows withdrawn or purged
+  // text as a live claim and the two answers are the same: the sample is a match. Only the excludePrivate read refuses (the tests above).
+  const GONE: Record<string, string> = { [WITHDRAWN]: 'Withdrawn world claim', [PURGED]: 'Globally purged claim' };
   for (const slug of [WITHDRAWN, PURGED]) {
-    withAddon(`a sample without excludePrivate of ${slug} differs, never a match`, async () => {
-      expect((await primary3.getPage(slug))!.compiled_truth).not.toBe((await rust3.getPage(slug))!.compiled_truth);
+    withAddon(`a sample without excludePrivate of ${slug} matches, with no withdrawn or purged text`, async () => {
+      const primaryText = (await primary3.getPage(slug))!.compiled_truth;
+      const rustText = (await rust3.getPage(slug))!.compiled_truth;
+      expect(rustText).toBe(primaryText);
+      // A withdrawal keeps its row struck out ("~~claim~~ ... forgotten: memory withdrawn"); a purge drops the row.
+      expect(rustText).not.toContain(`| ${GONE[slug]!} |`);
+      if (slug === WITHDRAWN) expect(rustText).toContain(`~~${GONE[slug]!}~~`);
+      else expect(rustText).not.toContain(GONE[slug]!);
+      expect(rustText).toContain(slug === WITHDRAWN ? 'Kept world claim' : 'Kept claim two');
       const rig = await startRig({ primary: primary3, isolatedChild: true });
       try {
         rig.rust.getPage = (...args: unknown[]) => (rust3.getPage as (...a: unknown[]) => unknown)(...args);
         await rig.engine.getPage(slug);
         const [row] = await rig.finish(1);
-        expect(row).toMatchObject({ op: 'getPage', mismatch: 'diff' });
-        expect(row!.outcome).not.toBe('match');
+        expect(row).toMatchObject({ op: 'getPage', outcome: 'match' });
       } finally { rig.cleanup(); }
     });
   }
