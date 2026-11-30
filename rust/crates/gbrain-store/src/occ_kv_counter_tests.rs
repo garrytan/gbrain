@@ -816,8 +816,14 @@ fn a_refusal_over_another_encoding_that_waited_for_a_holder_is_a_conflict() {
     let mut w = kv.begin_write().unwrap();
     w.raise_counter(COUNT, 0).unwrap();
     std::thread::scope(|sc| {
+        let kv = &kv;
         sc.spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(50));
+            // The holder commits only once the admission is in its wait, so the admission cannot
+            // start after the key is free and refuse from its snapshot without waiting.
+            let start = std::time::Instant::now();
+            while kv.waits_started() == 0 && start.elapsed() < std::time::Duration::from_secs(5) {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
             holder.put(COUNT, &5i64.to_le_bytes()).unwrap();
             holder.commit().unwrap();
         });
@@ -855,4 +861,118 @@ fn a_retry_that_reaches_a_free_key_after_its_deadline_does_not_take_it() {
     });
     assert_eq!(got, Some(crate::error::TIMEOUT));
     assert!(!kv.shared.locks.busy_key(COUNT));
+}
+
+/// An admission held up on the key table past its deadline does not go on when it finally gets
+/// the table and finds the key free: the holder released it only after the deadline (here the
+/// test stands in for the holder, under the table lock).
+#[test]
+fn an_admission_that_reaches_the_table_after_its_deadline_does_not_go_on() {
+    let kv = crate::test_support::occ_kv();
+    let locks = &kv.shared.locks;
+    let mut table = locks.table.lock().unwrap();
+    table.held.insert(COUNT.to_vec(), u64::MAX);
+    locks
+        .count
+        .fetch_add(1, std::sync::atomic::Ordering::Release);
+    locks
+        .busy
+        .fetch_add(1, std::sync::atomic::Ordering::Release);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let got = std::thread::scope(|sc| {
+        let admission = sc.spawn(move || {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(50);
+            tx.send(deadline).unwrap();
+            locks
+                .wait_free(COUNT, Some(deadline), None)
+                .map_err(|e| e.code)
+        });
+        let deadline = rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        std::thread::sleep(
+            (deadline + std::time::Duration::from_millis(100))
+                .saturating_duration_since(std::time::Instant::now()),
+        );
+        table.held.remove(COUNT);
+        locks
+            .count
+            .fetch_sub(1, std::sync::atomic::Ordering::Release);
+        locks
+            .busy
+            .fetch_sub(1, std::sync::atomic::Ordering::Release);
+        drop(table);
+        admission.join().unwrap()
+    });
+    assert_eq!(got, Err(crate::error::TIMEOUT));
+}
+
+/// The give-up path checks the deadline too: an admission whose wait guard already answers true
+/// and that reaches the key table only after its deadline (another key is busy, so it must look)
+/// does not go on, even though its own key is free.
+#[test]
+fn a_guarded_admission_that_reaches_the_table_after_its_deadline_does_not_go_on() {
+    let kv = crate::test_support::occ_kv();
+    let mut seed = kv.begin_write().unwrap();
+    seed.add_i64(COUNT, 3).unwrap();
+    seed.commit().unwrap();
+    let other = kv.begin_write_locked(&locked(b"another key")).unwrap();
+    let table = kv.shared.locks.table.lock().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let got = std::thread::scope(|sc| {
+        let kv = &kv;
+        let admission = sc.spawn(move || {
+            let mut w = kv.begin_write().unwrap();
+            w.set_key_wait_guard(std::sync::Arc::new(|| true), None);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(50);
+            tx.send(deadline).unwrap();
+            crate::call_context::with_deadline(Some(deadline), || w.counter_below(COUNT, 64))
+                .map_err(|e| e.code)
+        });
+        let deadline = rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        std::thread::sleep(
+            (deadline + std::time::Duration::from_millis(100))
+                .saturating_duration_since(std::time::Instant::now()),
+        );
+        drop(table);
+        admission.join().unwrap()
+    });
+    drop(other);
+    assert_eq!(got, Err(crate::error::TIMEOUT));
+}
+
+/// In an optimistic transaction (it has a wait guard) an admission wait that ends at the call's
+/// own deadline, earlier than the transaction's or with none, ends `timeout`, not
+/// `write_conflict`: a conflict would run the transaction again, and the rerun would queue for the
+/// key under the transaction's deadline only, waiting past the statement's.
+#[test]
+fn a_guarded_admission_wait_that_reaches_the_call_deadline_first_ends_timeout() {
+    let kv = crate::test_support::occ_kv();
+    let mut seed = kv.begin_write().unwrap();
+    seed.add_i64(COUNT, 3).unwrap();
+    seed.commit().unwrap();
+    let holder = kv.begin_write_locked(&locked(COUNT)).unwrap();
+    for txn_deadline in [None, Some(std::time::Duration::from_secs(30))] {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let got = std::thread::scope(|sc| {
+            let kv = &kv;
+            let admission = sc.spawn(move || {
+                let mut w = kv.begin_write().unwrap();
+                let now = std::time::Instant::now();
+                w.set_key_wait_guard(std::sync::Arc::new(|| false), txn_deadline.map(|d| now + d));
+                let call = now + std::time::Duration::from_millis(100);
+                let got =
+                    crate::call_context::with_deadline(Some(call), || w.counter_below(COUNT, 64));
+                let _ = tx.send(());
+                got.map_err(|e| e.code)
+            });
+            let ended = rx.recv_timeout(std::time::Duration::from_secs(5));
+            assert!(ended.is_ok(), "the wait went on past the call's deadline");
+            admission.join().unwrap()
+        });
+        assert_eq!(
+            got,
+            Err(crate::error::TIMEOUT),
+            "transaction deadline {txn_deadline:?}"
+        );
+    }
+    drop(holder);
 }
