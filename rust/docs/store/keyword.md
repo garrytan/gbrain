@@ -138,7 +138,7 @@ The postings (`keyword/index.rs`, numbers big-endian, `len` two bytes):
 | `R 0x03 len trigram page_id` | empty: one raw pg_trgm trigram of the page's title (`trgm.rs`, CRC-compacted for multibyte characters), soft-deleted pages included |
 | `R 0x04 len basename page_id` | empty: the page's slug basename, for the handle arm (a basename over 65,535 bytes has none) |
 | `R 0x05 page_id chunk_index`, `R 0x06 page_id` | the forward record: the postings the document owns, `kind(1) len(2) text` each |
-| `R 0x07 page_id chunk_index`, `R 0x08 page_id` | a pending record (store format 13): the document's whole posting set as the last write left it, `kind(1) len(2) text vlen(2) value` each; a write that removes a term, or leaves the document with more than 512 postings, writes the postings instead |
+| `R 0x07 page_id chunk_index`, `R 0x08 page_id` | a pending record (store format 13): the document's whole posting set as the last write left it, `kind(1) len(2) text vlen(2) value` each; a write that removes a term, or leaves the document with more than 512 postings (on a store with one writer, a record over 32 KiB), writes the postings instead |
 | `R 0x09` | the pending count: how many pending records exist (an `add_i64` counter) |
 | `R 0x0A` | the pre-fold cursor: the posting key after which the next pre-fold step starts (store format 19); absent when the walk starts at the first pending entry |
 
@@ -154,7 +154,9 @@ pending count for a new record. Only a write that adds terms or changes position
 the stored postings hold (an edit, a purge, a delete) writes the document's postings at once and drops its pending
 record, so no removed text stays in a live keyword record. A document with more than 512 postings
 (`STAGE_MAX_POSTINGS`, which keeps what a read decodes to at most 512 pending records of 512 postings) is not staged
-either: its write goes to the postings at once. A document's effective postings are its pending set when it has one, else its
+either: its write goes to the postings at once. On a store with one writer neither is a document whose pending record
+would be over 32 KiB (`STAGE_MAX_BYTES`), so the pre-fold's decode cache, which keeps each pending record three times,
+holds about 50 MiB at most with 512 records pending. A document's effective postings are its pending set when it has one, else its
 postings. Every reader of the postings (`Postings::read`, the basename and title-trigram reads) drops the pending
 documents from the posting lists, ignores their forward records and adds their pending entries, so each member answers
 exactly as when every write rewrote its postings. A build batch writes a document's postings directly and drops its
@@ -182,8 +184,8 @@ What moves the pending records into the postings depends on the store (`lib.rs` 
   decode cache and the waiting retirements (`PrefoldHint`); the cache is checked byte for byte against the records
   the write reads, each waiting retirement is checked against the record before it runs, and both are dropped when
   a write fails, so they cost time, never a result. Nothing folds every pending record at once. When 512 records are pending (`SW_PENDING_LIMIT`), a document
-  with no pending record writes its postings at once; so does a document whose forward record put alone would cost
-  more than half the budget.
+  with no pending record writes its postings at once; so does a document whose pending record would be over 32 KiB,
+  so a retirement costs at most 10 units.
   A statement's step is part of the statement's writes, cursor record included, so a rolled-back statement,
   savepoint or transaction loses it and leaves no key; the next step starts from the cursor as it was before the
   statement and redoes the undone work at once.

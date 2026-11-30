@@ -65,6 +65,11 @@
 //! 1 MB, which a store with concurrent writers can stage) leaves the walk nothing, so its step
 //! puts no posting and retires that document alone; no other step goes over the budget.
 //!
+//! The [`Hint`]'s cache keeps each pending record three times (its bytes, its decoded postings
+//! and its sorted posting keys). A store with one writer stages no record over
+//! `pending::STAGE_MAX_BYTES` (32 KiB), so with `pending::SW_PENDING_LIMIT` records pending the
+//! cache holds about 50 MiB of text at most; a wider document writes its postings at once.
+//!
 //! The [`Hint`] is a cache only. Its decoded sets are checked byte for byte against what the
 //! write reads and its waiting retirements are checked key by key: a stale hint costs time, never
 //! a result. `Store::write` publishes what a step proposes only after the write's commit

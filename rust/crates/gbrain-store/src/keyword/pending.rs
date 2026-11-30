@@ -61,6 +61,11 @@ pub(crate) const SW_PENDING_LIMIT: i64 = 512;
 /// read decodes at most `SW_PENDING_LIMIT` x this many pending postings.
 pub(crate) const STAGE_MAX_POSTINGS: usize = 512;
 
+/// The most bytes a store with one writer stages for one document (its encoded pending record);
+/// a larger document writes its postings at once, so the pre-fold's decode cache (`prefold.rs`)
+/// holds at most `SW_PENDING_LIMIT` records of this size, about 16 MiB of record bytes.
+pub(crate) const STAGE_MAX_BYTES: usize = 32 * 1024;
+
 #[cfg(test)]
 thread_local! {
     /// Tests set the fold threshold (1: every write folds, as before format 13). While it is set
@@ -131,8 +136,8 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Vec<Posting>> {
 /// effective postings already are `new`. A document that loses a term its stored postings hold
 /// (an edit, a purge, a delete) has its postings written at once instead and its pending record
 /// dropped, so a purge leaves none of the removed text in a live record. With a `limit`, a
-/// document that has no pending record while `limit` records are pending, or whose forward
-/// record could not be written within half a pre-fold budget, writes its postings at once too.
+/// document that has no pending record while `limit` records are pending, or whose pending
+/// record would be over `STAGE_MAX_BYTES`, writes its postings at once too.
 pub(super) fn stage(
     w: &mut dyn KvWrite,
     forward: &[u8],
@@ -143,17 +148,17 @@ pub(super) fn stage(
 ) -> Result<()> {
     // A document that loses a term (an edit, a purge, a delete) has its postings written at once,
     // so no removed text stays in a live record until the next fold; so has a document with more
-    // than `STAGE_MAX_POSTINGS` postings, which bounds what a read decodes. Only additions and
-    // changed positions of a document that size are staged.
+    // than `STAGE_MAX_POSTINGS` postings, which bounds what a read decodes, and, with a `limit`, a
+    // document whose pending record would be over `STAGE_MAX_BYTES`, which bounds what the
+    // pre-fold caches (its forward record, never longer, then costs a step at most 10 units).
+    // Only additions and changed positions of a document that size are staged.
     let folded = folded_terms(&*w, forward)?;
     let kept: std::collections::BTreeSet<(u8, &[u8])> =
         new.iter().map(|p| (p.kind, &p.term[..])).collect();
-    let too_wide = limit.is_some()
-        && super::index::forward_put_cost(super::index::encode_forward(&new).len())
-            > super::prefold::PREFOLD_BUDGET / 2;
+    let encoded = encode(&new);
     if new.is_empty()
         || new.len() > STAGE_MAX_POSTINGS
-        || too_wide
+        || (limit.is_some() && encoded.len() > STAGE_MAX_BYTES)
         || folded.iter().any(|(k, t)| !kept.contains(&(*k, &t[..])))
     {
         forget_cursor_of(w, doc, &kept)?;
@@ -166,7 +171,7 @@ pub(super) fn stage(
             if decode(&bytes)? != new {
                 forget_cursor_of(w, doc, &kept)?;
                 clear_prefolded(w, &folded, pending, doc, &kept)?;
-                w.put(pending, &encode(&new))?;
+                w.put(pending, &encoded)?;
             }
         }
         None => {
@@ -177,7 +182,7 @@ pub(super) fn stage(
                 {
                     return replace_postings(w, forward, doc, new);
                 }
-                w.put(pending, &encode(&new))?;
+                w.put(pending, &encoded)?;
                 w.add_i64(&keys::keyword_pending_count(), 1)?;
             }
         }
