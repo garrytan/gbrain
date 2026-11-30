@@ -2316,10 +2316,23 @@ describe.skipIf(!NODE)('GST-4377: gbrain setup openclaw --send-guard', () => {
     expect(readFileSync(statePath(b), 'utf8')).toBe(before);
     expect(existsSync(optin)).toBe(true);
     expect(existsSync(index)).toBe(true);
+    for (const extra of [['--dry-run'], ['--skill-loading', 'spring']]) {
+      const r = await setup(b, extra[0] === '--dry-run' ? ['--skill-loading', 'off', '--dry-run'] : extra);
+      expectExit(r, 3);
+      expect(r.stdout + r.stderr).toContain('skill_resolver_send_guard_set');
+    }
+    const unset = readState(b);
+    delete unset.agents.main.send_guard;
+    writeFileSync(statePath(b), JSON.stringify(unset));
+    expectExit(await setup(b, ['--skill-loading', 'off']), 3);
+    expect(existsSync(index)).toBe(true);
+    writeFileSync(statePath(b), before);
 
     rmSync(statePath(b));
     expect((await status()).agents).toEqual([expect.objectContaining({ id: 'main', send_guard: null, effective: 'ask', effective_reason: 'send_guard_state_missing' })]);
+    expectExit(await setup(b, ['--skill-loading', 'resolve', '--send-guard', 'ask']), 0);
     expectExit(await setup(b, ['--remove']), 0);
+    expect(existsSync(statePath(b))).toBe(false);
     expect(existsSync(optin)).toBe(false);
   });
 });

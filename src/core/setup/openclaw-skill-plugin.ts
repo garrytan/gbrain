@@ -55,7 +55,7 @@ import { openclawPluginRegistered, runOpenclawCli } from './openclaw-turn-plugin
 import { acquireNativeLockSync } from '../persistence/native-lock.ts';
 import { catalogSkillPaths, pinnedBlockFor, type PinClass } from './skill-pins.ts';
 import { readResolverConfig } from './skill-resolver-config.ts';
-import { recordSendGuardOptin, removeSendGuardOptin, SEND_GUARD_LIST_PIN, SEND_GUARD_PLUGIN_VERSION, sendGuardConfigured, sendGuardEntry, sendGuardFix, sendGuardReinstall, type SendGuardAgentFields, type SendGuardTuning } from './openclaw-send-guard.ts';
+import { effectiveSendGuard, readSendGuardOptin, recordSendGuardOptin, removeSendGuardOptin, SEND_GUARD_LIST_PIN, SEND_GUARD_PLUGIN_VERSION, sendGuardConfigured, sendGuardEntry, sendGuardFix, sendGuardReinstall, type SendGuardAgentFields, type SendGuardTuning } from './openclaw-send-guard.ts';
 import { laneTurnSettings } from '../skills/resolver/config.ts';
 
 export const OPENCLAW_SKILL_PLUGIN_ID = 'gbrain-skill-resolver';
@@ -830,7 +830,7 @@ function renderOpenclawPins(home: string): string[] {
  * unlink, so a setup that turns another agent on meanwhile either lands
  * first and keeps the plugin, or waits and installs it again.
  */
-export function removeOpenclawSkillPlugin(opts: { home: string; agents: string[] | null; dryRun: boolean; deps?: OpenclawSkillDeps }): OpenclawSkillResult | null {
+export function removeOpenclawSkillPlugin(opts: { home: string; agents: string[] | null; dryRun: boolean; remove?: boolean; deps?: OpenclawSkillDeps }): OpenclawSkillResult | null {
   const dir = openclawSkillPluginDir();
   const prior = readOpenclawSkillState(opts.home);
   if (!prior && !existsSync(dir)) return null;
@@ -840,7 +840,7 @@ export function removeOpenclawSkillPlugin(opts: { home: string; agents: string[]
     ?? { mode: 'off', steps: [], agents: [], notes: [], error: { code: 'skill_resolver_setup_incomplete', message: `Another gbrain setup openclaw run held ${statePath}.lock for more than 10 seconds, so the state was not changed.`, recovery: 'partial: nothing was written; run the same command again once the other run finishes' } };
 }
 
-function turnOpenclawSkillOff(opts: { home: string; agents: string[] | null; dryRun: boolean; deps?: OpenclawSkillDeps }, state: OpenclawSkillState | null, dir: string): OpenclawSkillResult {
+function turnOpenclawSkillOff(opts: { home: string; agents: string[] | null; dryRun: boolean; remove?: boolean; deps?: OpenclawSkillDeps }, state: OpenclawSkillState | null, dir: string): OpenclawSkillResult {
   const out: OpenclawSkillResult = { mode: 'off', steps: [], agents: [], notes: [] };
   const agents = { ...(state?.agents ?? {}) };
   for (const id of opts.agents ?? Object.keys(agents)) {
@@ -848,8 +848,9 @@ function turnOpenclawSkillOff(opts: { home: string; agents: string[] | null; dry
   }
   const writeOff = () => atomicWriteTextFile(openclawSkillStatePath(opts.home), `${JSON.stringify({ ...state!, agents }, null, 2)}\n`, { freshMode: 0o600 });
   const anyOn = Object.values(agents).some((a) => a.mode !== 'off');
-  const guarded = Object.entries(agents).filter(([, a]) => a.send_guard !== undefined && a.send_guard !== 'off').map(([id]) => id);
-  if (state && !anyOn && guarded.length) {
+  const optin = opts.remove || anyOn ? null : readSendGuardOptin(opts.home);
+  const guarded = opts.remove || anyOn ? [] : Object.entries(agents).filter(([id, a]) => effectiveSendGuard(a.send_guard, optin === 'unreadable' || !!optin?.has(id)).mode !== 'off').map(([id]) => id);
+  if (state && guarded.length) {
     return { mode: 'off', steps: [], agents: [], notes: [], error: { code: 'skill_resolver_send_guard_set', message: `Turning the resolver off here leaves no agent with it on, which would uninstall the plugin and with it the send guard set for ${guarded.join(', ')}, so nothing was written.`, commands: guarded.map((id) => sendGuardFix(id, 'off')), recovery: `nothing changed: turn the guard off first (${guarded.map((id) => sendGuardFix(id, 'off')).join('; ')}), then run this command again, or use --remove to take everything out` } };
   }
   if (state && anyOn) {

@@ -1155,7 +1155,7 @@ async function openclawSkillFor(flags: SetupFlags, refreshOnly = false): Promise
   const home = configDir();
   const agents = flags.agents ?? null;
   if (flags.skillResolver === 'off' || (flags.remove && flags.skillResolver === undefined)) {
-    return removeOpenclawSkillPlugin({ home, agents: Array.isArray(agents) ? agents : null, dryRun: flags.dryRun });
+    return removeOpenclawSkillPlugin({ home, agents: Array.isArray(agents) ? agents : null, dryRun: flags.dryRun, remove: flags.skillResolver !== 'off' });
   }
   if (flags.skillResolver === undefined && !readOpenclawSkillState(home)) return null;
   return syncOpenclawSkillPlugin({ mode: flags.skillResolver === 'on' ? 'live' : flags.skillResolver === 'shadow' ? 'shadow' : null, agents, home,

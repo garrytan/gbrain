@@ -168,6 +168,7 @@ describe.skipIf(!NODE)('the send guard under Node', () => {
     expect(bare.out.map((o) => o?.requireApproval !== undefined)).toEqual([true, true]);
     expect(bare.logs).toEqual([expect.objectContaining({ tool: 'message', class: 'send', decision: 'asked' }), expect.objectContaining({ tool: 'message', class: 'send', decision: 'asked' })]);
     expect(bare.logs[0]).not.toHaveProperty('action');
+    expect(JSON.stringify(bare.out.map((o) => [o.requireApproval.title, o.requireApproval.description]))).not.toContain('null');
   });
 
   test('ask: a listed call returns requireApproval within the gateway\'s bounds, with no secret or whole body, and logs metadata only', () => {

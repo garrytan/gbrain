@@ -429,14 +429,14 @@ function guardApproval(c, call, ctx, g, why, line) {
     : guardStrings([].concat(guardStrings(p.to), guardStrings(p.cc), guardStrings(p.bcc), guardStrings(p.recipient), guardStrings(p.recipients), guardStrings(p.email), guardStrings(p.channel), guardStrings(p.target), guardStrings(p.phone)));
   const where = c.tool === 'message' ? guardClip(p.channel || req.channel || 'this channel', 40) : '';
   const target = recipients.length ? recipients.slice(0, 2).join(', ') + (recipients.length > 2 ? ' +' + (recipients.length - 2) : '') : where;
-  const action = c.tool === 'message' ? 'message ' + c.action : c.name;
+  const action = c.tool === 'message' ? 'message ' + (c.action || 'send') : c.name;
   const title = guardClip(SEND_GUARD_VERB[c.cls] + ': ' + action + (target ? ' to ' + target : ''), 80);
   const preview = [p.message, p.text, p.body, p.content, p.caption, p.status].find((x) => typeof x === 'string' && x.trim());
   const amount = p.amount !== undefined && /^-?\d+(\.\d+)?$/.test(String(p.amount)) ? String(p.amount) : null;
   const currency = typeof p.currency === 'string' && /^[A-Za-z]{3,12}$/.test(p.currency) ? p.currency.toUpperCase() : null;
   const merchant = [p.merchant, p.payee, p.vendor].find((x) => typeof x === 'string' && x.trim());
   const parts = ['GBrain send guard (' + g.mode + ') on agent ' + guardClip(line.agent, 40) + ': ' + why + '.'];
-  if (c.tool === 'message') parts.push('Message action ' + c.action + ' on ' + where + '.');
+  if (c.tool === 'message') parts.push('Message action ' + (c.action || 'send (none named)') + ' on ' + where + '.');
   else parts.push('Tool ' + c.name + ' (' + c.cls + ').');
   if (recipients.length) parts.push('To: ' + recipients.slice(0, 5).join(', ') + (recipients.length > 5 ? ' and ' + (recipients.length - 5) + ' more' : '') + '.');
   if (typeof p.subject === 'string' && p.subject.trim()) parts.push('Subject: "' + guardClip(p.subject, 80) + '".');
