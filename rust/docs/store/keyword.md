@@ -163,7 +163,8 @@ against the number of pending records.
 What moves the pending records into the postings depends on the store (`lib.rs` `write_under` picks the
 `keyword::Upkeep` of each write; `Kv::occ_stats` is `Some` only on the concurrent-writes store):
 
-- One writer, a write with its own commit: the flush runs one pre-fold step (`keyword/prefold.rs`) after it stages.
+- One writer, a write with its own commit or a statement of an explicit transaction (every save the TypeScript import
+  makes, and a bulk import): the flush runs one pre-fold step (`keyword/prefold.rs`) after it stages.
   The step walks the posting keys of every pending document together, in key order, from the store's cursor. For each
   key it reads the stored value and puts the pending value when they differ. Forward records are not written during
   the walk. A step visits at most `ceil(pending entries / 128)` keys (`PREFOLD_SLICES`; at least 16, at most 8,192)
@@ -171,13 +172,15 @@ What moves the pending records into the postings depends on the store (`lib.rs` 
   started 4 KB of the forward record plus 2). A document retires when every one of its posting keys holds its pending
   value: its full forward record is put and its pending record dropped (`drop_pending`). The cursor and a decode cache
   live in the `Store` (`PrefoldHint`); the cache is checked byte for byte against the records the write reads, the
-  cursor is kept only when the write commits, and both are dropped when a write fails, so they cost time, never a
+  cursor is kept only when the write or statement succeeds, and both are dropped when a write fails, so they cost time, never a
   result. Nothing folds every pending record at once. When 512 records are pending (`SW_PENDING_LIMIT`), a document
   with no pending record writes its postings at once; so does a document whose forward record put alone would cost
   more than half the budget.
-- One writer, a statement of an explicit transaction (a bulk import): every document the statement touches writes its
-  postings at once and drops its pending record (`STATEMENT_LIMIT`), and no step runs, because the statements share
-  one commit. A rolled-back transaction leaves no key.
+  A statement's step is part of the statement's writes, so a rolled-back statement, savepoint or transaction loses it
+  and leaves no key. The statement's store shares the hint, which takes the step's cursor when the statement succeeds,
+  before the transaction commits. So the hint also keeps, per such statement, the cursor from before its step and the
+  last key the step wrote; the next step checks that key and, when a rollback removed it, goes back to that cursor, so
+  the walk redoes the undone work at once (at most 1,024 statements are kept; past that the oldest two merge).
 - Concurrent writers: the write that brings the count to 64 (`FOLD_AT`) folds every pending record into the postings
   and forward records (a reindex, as above) and deletes the pending records, in the same transaction. A brain opened
   this way after one-writer use may hold up to 512 pending records and folds them on its first write.

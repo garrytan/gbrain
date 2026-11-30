@@ -27,9 +27,9 @@
 //!
 //! The flush stages the postings of each touched document as one pending record (`pending.rs`,
 //! store format 13) through the inner handle, then runs the store's [`Upkeep`]: one pre-fold step
-//! on a store with one writer (`prefold.rs`), nothing in a statement of an explicit transaction
-//! there, or a fold of every pending record once enough are pending on a store with concurrent
-//! writers. The postings never mark a document themselves. While the index is off the wrapper
+//! on a store with one writer, in a write of its own or a statement of an explicit transaction
+//! (`prefold.rs`), or a fold of every pending record once enough are pending on a store with
+//! concurrent writers. The postings never mark a document themselves. While the index is off the wrapper
 //! reads nothing and tracks nothing.
 
 use crate::error::{INVALID_STATE, Result, StoreError};
