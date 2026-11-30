@@ -6418,7 +6418,7 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
   no pass (closing is not a failed pass, so the count of trailing clean full passes is kept) and the next session with
   the same continuity, seed and evidence epoch finishes that pass instead of starting over; a resume point an older build
   wrote, without the flag that records displaced rows, is not continued, and that pass starts again from the beginning.
-  A close that arrives while the final watermark restore is pending counts the same way: the progress then says the walk is complete (`walk_complete`), and the next session asks only for the restore of that pass's own start, with no new walk.
+  A close that arrives while the final watermark restore is pending counts the same way, and the progress then says the walk is complete (`walk_complete`), and the next session walks no relation again; it runs the closing checks (the allocator check and the probe) once more and asks for the restore of that pass's own start.
   The exception is a stopped part that repaired rows or found follower misses, and it is recorded at once as a full pass with error `stopped`, so the
   repair is on record even if the next pass starts fresh, and the next full pass is then due. If that record cannot be
   written, the progress keeps the counts: status and writer coverage count them as that stopped pass, and the next full
