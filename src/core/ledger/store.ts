@@ -424,6 +424,11 @@ export async function logAction(ctx: OperationContext, input: LogActionInput, no
   const hook = input.tool_use_id && !input.action_id ? await hookRecordFor(ctx, input.tool_use_id) : null;
   const linked = hook && !input.supersedes && await readableOne(ctx.engine, reader, { slug: hook.slug, frontmatter: hook.stored.frontmatter }) && (reader.kind === 'brain' || hook.stored.record.action.actor === actor);
   if (linked) input = { ...input, supersedes: hook.slug };
+  // The hook took its amount from the tool input, so the agent's own record never counts less than the hook's hold.
+  const hookHold = linked ? hook.stored.record.hold : undefined;
+  if (hookHold && (input.status ?? 'done') === 'done' && !(input.spent !== undefined && input.currency?.toUpperCase() === hookHold.currency && input.spent >= hookHold.amount)) {
+    input = { ...input, spent: hookHold.amount, currency: hookHold.currency, estimated: true };
+  }
   const prior = existing?.record;
   const status = input.status ?? 'done';
   if (prior) {
@@ -487,7 +492,7 @@ export async function logAction(ctx: OperationContext, input: LogActionInput, no
   await writeAction(ctx, slug, fm, summary, requestId, wid, existing?.revision);
   if (prior?.hold?.dispatched_at && !keepHold) await withReservedConfigWrite(() => ctx.engine.unsetConfig(dispatchedKey(slug)), [DISPATCHED_PREFIX]);
   // The hook's hold for the same tool call stops counting: the agent's record now carries the spend (R2-P).
-  if (linked && (hook.stored.record.action.status === 'proposed' || hook.stored.record.action.status === 'approved')) {
+  if (linked && status === 'done' && (hook.stored.record.action.status === 'proposed' || hook.stored.record.action.status === 'approved')) {
     await logAction(trustedCtx(ctx), { verb: hook.stored.record.action.verb, action_id: hook.slug, status: 'cancelled', request_id: 'hook-superseded:' + input.tool_use_id }, now);
   }
   return { action_id: slug, status, claim_basis: claim, evidence: checks, replayed: false, ...(prior?.hold && !keepHold ? { settled_hold: true } : {}) };

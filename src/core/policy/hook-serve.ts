@@ -6,10 +6,12 @@
  * pre: outside enforced mode, or for a call the map does not name, no opinion. A cap the amount would pass refuses
  * policy_budget_exhausted; a deny refuses policy_denied; an answer that needs the owner's approval asks (policy_ask).
  * Only an allow that needs no approval gets no opinion, and for a spend with an amount the hook is the one reservation
- * owner for that tool call (R2-R): it holds the amount with request_id hook:<tool_use_id>, marked dispatched, before
- * answering. Without a tool_use_id nothing could settle the hold, so it is held undispatched and ages out on time.
+ * owner for that tool call (R2-R): it holds the amount with request_id hook:<tool_use_id> before answering. The hold is
+ * not marked dispatched: the harness can still decline or fail the call, and then no post arrives, so a hold nothing
+ * settles ages out after HOLD_TTL_MS instead of counting forever.
  *
- * post (R2-P): the call ran (or failed). The reservation for that tool_use_id is settled done or failed; a call that
+ * post (R2-P): the call ran (or failed). The reservation for that tool_use_id is settled done or failed whatever the mode
+ * and map say now, since they may have changed after pre; otherwise, for a mapped call in enforced mode, a call that
  * held nothing is recorded as an estimated done action, so the ledger holds each outside action exactly once. When the
  * agent already logged it with log_action tool_use_id, the hook's record was cancelled then and post leaves it alone.
  */
@@ -41,6 +43,10 @@ function summaryOf(req: PolicyHookRequest, m: MappedCall): string {
 export async function policyHookOnServe(engine: BrainEngine, config: GBrainConfig | null, req: PolicyHookRequest, now = new Date()): Promise<PolicyHookResponse> {
   const problem = policyHookRequestProblem(req);
   if (problem) return { ok: false, protocol: 2, error: problem };
+  if (req.phase === 'post' && req.tool_use_id) {
+    const settled = await settleHookHold(trustedCtx(engine, config), req.tool_use_id, !!req.failed, now);
+    if (settled) return settled;
+  }
   const enforcement = await readEnforcement(engine);
   if (enforcement.mode !== 'enforced') return answer('none');
   const m = matchToolCall((await readToolMap(engine)).entries, req.tool, req.input);
@@ -65,7 +71,7 @@ async function preTool(ctx: OperationContext, req: PolicyHookRequest, m: MappedC
   if (verb !== 'spend' || !m.effect.amount) return answer('none', { verb });
   try {
     const held = await policyReserve(ctx, { verb, amount: m.effect.amount, ...(m.effect.merchant ? { merchant: m.effect.merchant } : {}), summary: summaryOf(req, m), harness: req.harness,
-      ...(req.tool_use_id ? { request_id: hookRequestId(req.tool_use_id), dispatch: true } : {}) }, now);
+      ...(req.tool_use_id ? { request_id: hookRequestId(req.tool_use_id) } : {}) }, now);
     if (held.decision === 'deny') return denied();
     if (held.requires_approval || held.decision !== 'allow') return asks(held.reason);
     return answer('none', { verb, ...(held.reservation ? { action_id: held.reservation.action_id } : {}) });
@@ -76,17 +82,19 @@ async function preTool(ctx: OperationContext, req: PolicyHookRequest, m: MappedC
   }
 }
 
+async function settleHookHold(ctx: OperationContext, toolUseId: string, failed: boolean, now: Date): Promise<PolicyHookResponse | null> {
+  let prior: Awaited<ReturnType<typeof getLedgerAction>> | null = null;
+  try { prior = await getLedgerAction(ctx, { request_id: hookRequestId(toolUseId) }); }
+  catch (e) { if (!(e instanceof OperationError && e.code === 'ledger_action_not_found')) throw e; }
+  if (!prior) return null;
+  if (prior.status !== 'proposed' && prior.status !== 'approved') return answer('none', { verb: prior.verb, action_id: prior.action_id });
+  const settled = await logAction(ctx, { verb: prior.verb, action_id: prior.action_id, status: failed ? 'failed' : 'done', request_id: 'hook-settle:' + toolUseId }, now);
+  return answer('none', { verb: prior.verb, action_id: settled.action_id });
+}
+
 async function postTool(ctx: OperationContext, req: PolicyHookRequest, m: MappedCall, now: Date): Promise<PolicyHookResponse> {
   if (!req.tool_use_id) return answer('none', { verb: m.effect.verb });
   const status = req.failed ? 'failed' as const : 'done' as const;
-  let prior: Awaited<ReturnType<typeof getLedgerAction>> | null = null;
-  try { prior = await getLedgerAction(ctx, { request_id: hookRequestId(req.tool_use_id) }); }
-  catch (e) { if (!(e instanceof OperationError && e.code === 'ledger_action_not_found')) throw e; }
-  if (prior) {
-    if (prior.status !== 'proposed' && prior.status !== 'approved') return answer('none', { verb: m.effect.verb, action_id: prior.action_id });
-    const settled = await logAction(ctx, { verb: m.effect.verb, action_id: prior.action_id, status, request_id: 'hook-settle:' + req.tool_use_id }, now);
-    return answer('none', { verb: m.effect.verb, action_id: settled.action_id });
-  }
   const amount = m.effect.amount;
   const recorded = await logAction(ctx, { verb: m.effect.verb, status, summary: summaryOf(req, m), harness: req.harness, request_id: hookRequestId(req.tool_use_id),
     ...(m.effect.merchant ? { counterparty: m.effect.merchant } : {}),

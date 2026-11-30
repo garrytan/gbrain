@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 345814,
-    "stdoutSha256": "98281b43f1bf7dec17c51249a598448a3320470c88b444225740ab315a6ebfce",
+    "stdoutBytes": 345870,
+    "stdoutSha256": "3f17f9bc26b99502f5633310a83aba5bc7c13d178fdb319152459ba4102df0fa",
     "toolNames": [
       "remember",
       "entity",
@@ -5265,7 +5265,7 @@
               "type": "string"
             },
             "tool_use_id": {
-              "description": "The harness tool call this records; it replaces what gbrain's policy hook recorded for that call.",
+              "description": "The harness tool call this records; a done record replaces what gbrain's policy hook recorded for that call and counts at least the amount the hook held.",
               "type": "string"
             },
             "verb": {

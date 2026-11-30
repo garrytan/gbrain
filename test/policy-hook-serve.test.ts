@@ -23,7 +23,7 @@ import { setEnforcement } from '../src/core/policy/enforcement.ts';
 import { applyPolicyChange } from '../src/core/policy/store.ts';
 import { checkPolicy } from '../src/core/policy/check.ts';
 import type { TerminalProbe } from '../src/core/policy/authority.ts';
-import { getLedgerAction, ledgerReader, logAction, usageLookup } from '../src/core/ledger/store.ts';
+import { HOLD_TTL_MS, getLedgerAction, ledgerReader, logAction, usageLookup } from '../src/core/ledger/store.ts';
 import { hookRequestId, policyHookOnServe } from '../src/core/policy/hook-serve.ts';
 import { decideFromFile } from '../src/core/policy/hook.ts';
 import { publishServedPolicy, readServedFile, servedMismatch, servedPath } from '../src/core/policy/served.ts';
@@ -60,7 +60,7 @@ for (const kind of testBackends()) describe('policy hook on serve (' + kind + ',
     await applyPolicyChange(engine, { scope: 'owner', change: 'test', probe: owner, rules: [
       { id: 'no-purge', verb: 'delete', decision: 'deny' },
       { id: 'send-ask', verb: 'send', decision: 'ask' },
-      ...['m-ok', 'm-fail', 'm-agent', 'm-post'].map(m => ({ id: m, verb: 'spend', decision: 'allow', merchant: m, limit: { amount: 8, currency: 'USD' }, window: 'day', approval: 'none' }) as PolicyRule),
+      ...['m-ok', 'm-fail', 'm-agent', 'm-post', 'm-lost', 'm-flip', 'm-under', 'm-under-2'].map(m => ({ id: m, verb: 'spend', decision: 'allow', merchant: m, limit: { amount: 8, currency: 'USD' }, window: 'day', approval: 'none' }) as PolicyRule),
     ] });
   }, 120_000);
   afterAll(async () => { await close?.(); }, 60_000);
@@ -117,6 +117,34 @@ for (const kind of testBackends()) describe('policy hook on serve (' + kind + ',
     await post('t-post', 'm-post');
     await agentLog('t-post', 'm-post');
     await countedOnce('m-post');
+  });
+
+  test('the agent cannot shrink the hook-held spend by logging less, nothing, or a failure with tool_use_id', async () => {
+    await pre('t-under', 'm-under');
+    await post('t-under', 'm-under');
+    await countedOnce('m-under');
+    await pre('t-under-2', 'm-under-2');
+    await logAction(localCtx(engine), { verb: 'spend', status: 'failed', counterparty: 'm-under-2', summary: 'Bought one item', tool_use_id: 't-under-2', request_id: randomUUID() });
+    expect(['proposed', 'approved']).toContain((await getLedgerAction(localCtx(engine), { request_id: hookRequestId('t-under-2') })).status);
+    await post('t-under-2', 'm-under-2');
+    await countedOnce('m-under-2');
+  });
+
+  test('a spend the harness then declines, so no post arrives, stops counting when its hold expires', async () => {
+    expect((await pre('t-lost', 'm-lost')).decision).toBe('none');
+    expect(await exhausted('m-lost', 4)).toBe(true);
+    const later = new Date(Date.now() + HOLD_TTL_MS + 60_000);
+    const again = await policyHookOnServe(engine, null, req('pre', 'mcp__shop__purchase_item', buy('m-lost', 5), { tool_use_id: 't-lost-2' }), later);
+    expect(again.decision).toBe('none');
+  });
+
+  test('post settles the hook hold even after enforcement flipped to advisory between pre and post', async () => {
+    await pre('t-flip', 'm-flip');
+    await setEnforcement(engine, 'advisory', { probe: owner });
+    await post('t-flip', 'm-flip');
+    await setEnforcement(engine, 'enforced', { probe: owner });
+    expect((await getLedgerAction(localCtx(engine), { request_id: hookRequestId('t-flip') })).status).toBe('done');
+    await countedOnce('m-flip');
   });
 
   test('served.json round-trips, refuses a loose mode, goes stale, and a hand edit reads as a mismatch', async () => {

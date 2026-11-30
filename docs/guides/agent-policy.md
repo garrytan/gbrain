@@ -125,7 +125,7 @@ The `capabilities` tool answers, for each op name: whether this gbrain build ser
 
 ## Harness hooks
 
-In `enforced` mode, gbrain also gates outside actions your agent runs through its harness's own tools: a send, spend or publish MCP tool from another server, or a shell command such as `gbrain delete --purge`. A pre-tool hook asks gbrain before the call and a post-tool hook records it after, so a spend counts once in the budget whether it succeeds, fails or the agent also logs it (`log_action` with `tool_use_id`).
+In `enforced` mode, gbrain also gates outside actions your agent runs through its harness's own tools: a send, spend or publish MCP tool from another server, or a shell command such as `gbrain delete --purge`. A pre-tool hook asks gbrain before the call and a post-tool hook records it after, so a spend counts once in the budget whether it succeeds, fails or the agent also logs it (`log_action` with `tool_use_id`, which counts at least the amount the hook held). A spend the harness declines after gbrain let it through, so no post-tool hook arrives, stops counting when its hold expires after 24 hours.
 
 | Harness | Where the hook lives | Deny | Ask |
 |---|---|---|---|
