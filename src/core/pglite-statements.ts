@@ -92,7 +92,7 @@ export class PgliteReservationOrderError extends Error {
 export class PgliteReservationCallerTransactionError extends Error {
   readonly code = 'pglite_reservation_caller_transaction';
   constructor() {
-    super('PGLite withReservedConnection: the callback sent BEGIN, COMMIT, ROLLBACK, SAVEPOINT or RELEASE on `conn` while its caller\'s own transaction '
+    super('PGLite withReservedConnection: the callback sent transaction control (BEGIN, START TRANSACTION, COMMIT, END, ROLLBACK, ABORT, SAVEPOINT, RELEASE or PREPARE TRANSACTION) on `conn` while its caller\'s own transaction '
       + '(an engine-level BEGIN, or engine.transaction()) is open; it would end or split that transaction. Reads and writes on `conn` run inside the caller\'s transaction: '
       + 'leave transaction control to the caller, or start the reservation outside the caller\'s transaction.');
     this.name = 'PgliteReservationCallerTransactionError';
