@@ -29,7 +29,7 @@ import { join } from 'node:path';
 import type { BrainEngine } from '../core/engine.ts';
 import { rethrowCapabilityRefusal } from '../core/engine-capability-refusal.ts';
 
-import { CAPTURE_GAPS, CAPTURE_IMAGES } from '../core/persistence/capture-scrub.ts';
+import { CAPTURE_COMMENT, CAPTURE_GAPS, CAPTURE_IMAGES } from '../core/persistence/capture-scrub.ts';
 
 export { CAPTURE_GAPS, CAPTURE_IMAGES, scrubCapturedPages } from '../core/persistence/capture-scrub.ts';
 export const CAPTURE_STATE = 'engine_shadow_capture_state';
@@ -41,7 +41,6 @@ export const CAPTURE_FUNCTION = 'gbrain_shadow_capture';
 /** The insert-only policy on the image and gap tables: any role with INSERT may record a capture there, and no role but the owner (or one that bypasses row-level security) reads a row back. */
 export const CAPTURE_POLICY = 'gbrain_shadow_capture_insert';
 /** The capture's own tables carry this comment (CAPTURE_TABLES_SQL): a table of the same name without it is not the capture's, and is never adopted or dropped. */
-const CAPTURE_COMMENT = 'GBRAIN:RLS_EXEMPT reason=shadow write capture';
 /** Captures per transaction before the 'C' marker; with the marker, the capture adds at most this plus one subtransaction to a transaction (Condition C: 64). */
 export const CAPTURE_STATEMENT_BUDGET = 32;
 /** Oldest server: xid8, pg_current_xact_id, pg_current_snapshot and pg_visible_in_snapshot. */

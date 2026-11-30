@@ -2122,8 +2122,9 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
   page bodies deletes those pages' images the same way, deleting a source and a managed source purge delete the images of
   every page of that source (the purge's last transaction sweeps the whole source, so a page deleted before the purge,
   by a plain `DELETE` or an earlier batch, loses its images too), and a `stop` that drops the
-  tables while a purge waits on them fails that purge once (run it again). Every page purge, shadow mode on or off, costs
-  one catalog read to look for the capture.
+  tables while a purge waits on them fails that purge once (run it again). A purge sweeps only tables that carry the
+  capture's own comment, so an application table that only shares a capture table's name is never touched. Every page
+  purge, shadow mode on or off, costs one catalog read to look for the capture.
   The trim runs only while some gbrain process with shadow mode on and a write sample rate above 0 is attached (it
   trims on its first read, then once a minute): writes from other programs grow the table until one runs. The capture is
   installed only at a write sample rate above 0 on a seeded store; any other `start` removes a capture the database has

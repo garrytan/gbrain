@@ -362,6 +362,22 @@ const roleName = (tag: string): string => `pgcap_${tag}_${process.pid}_${Math.fl
     } finally { await e.executeRaw(`DROP TABLE IF EXISTS ${CAPTURE_GAPS}`); }
   }, 120_000);
 
+  test('a purge never sweeps application tables that only share the capture tables\' names', async () => {
+    const e = clone!.engine;
+    const slug = 'notes/capture-foreign-purge';
+    await e.executeRaw(`CREATE TABLE ${CAPTURE_IMAGES} (op text, rel text, key text, alt text[], note text)`);
+    await e.executeRaw(`CREATE TABLE ${CAPTURE_GAPS} (code text)`);
+    try {
+      await e.putPage(slug, page('a page to purge'));
+      const [{ id }] = await e.executeRaw<{ id: number }>(`SELECT id FROM pages WHERE slug = $1`, [slug]) as [{ id: number }];
+      await e.executeRaw(`INSERT INTO ${CAPTURE_IMAGES} (op, rel, key, alt, note) VALUES ('D', 'pages', $1, ARRAY['default' || chr(31) || $2], 'kept')`, [String(id), slug]);
+      await e.transaction(async (tx) => { await deletePageWithSegments(tx as never, 'default', slug, Number(id)); });
+      const [rows] = await e.executeRaw<{ images: number; gaps: number; page: number }>(`SELECT (SELECT count(*)::int FROM ${CAPTURE_IMAGES} WHERE note = 'kept') AS images,
+        (SELECT count(*)::int FROM ${CAPTURE_GAPS}) AS gaps, (SELECT count(*)::int FROM pages WHERE slug = $1) AS page`, [slug]);
+      expect({ images: Number(rows!.images), gaps: Number(rows!.gaps), page: Number(rows!.page) }).toEqual({ images: 1, gaps: 0, page: 0 });
+    } finally { await e.executeRaw(`DROP TABLE IF EXISTS ${CAPTURE_IMAGES}`); await e.executeRaw(`DROP TABLE IF EXISTS ${CAPTURE_GAPS}`); }
+  }, 120_000);
+
   test('a brain in another schema captures into its own side tables, never into public ones', async () => {
     const e = clone!.engine;
     const schema = `pgcap_s_${process.pid}`;
