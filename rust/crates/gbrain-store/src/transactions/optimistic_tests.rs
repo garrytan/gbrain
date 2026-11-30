@@ -597,6 +597,35 @@ fn the_deadline_ends_statements_and_the_commit_with_timeout() {
     assert_eq!(get(&s, b"ya"), None);
 }
 
+/// F-L1-deadline: a page-key wait ends at the deadline of the call it runs in when that comes
+/// before the transaction's own (multi-user: the owner runs a client's call under its
+/// `deadline_at`). It ends `timeout` reason `key_wait`, takes nothing, and the holder keeps the key.
+#[test]
+fn a_page_key_wait_ends_at_the_call_deadline_before_the_transaction_deadline() {
+    let s = mu_store();
+    let flights = s.single_flight_table();
+    let holder = s.begin_bound(optimistic()).unwrap();
+    holder.hold_page_keys(&[page("p")], false).unwrap();
+    let owner = flights.holder(&held("p")).expect("held");
+    let waiter = s.begin_bound(with_deadline(3_000)).unwrap();
+    let start = Instant::now();
+    let got = crate::call_context::with_deadline(Some(start + Duration::from_millis(150)), || {
+        waiter.hold_page_keys(&[page("p")], false)
+    });
+    let waited = start.elapsed();
+    let err = got.unwrap_err();
+    assert_eq!(err.code, TIMEOUT);
+    assert!(err.message.starts_with("key_wait: "), "{}", err.message);
+    assert!(
+        waited >= Duration::from_millis(150) && waited < Duration::from_millis(1_500),
+        "the wait took {waited:?}, not the 150 ms call deadline"
+    );
+    assert_eq!(flights.holder(&held("p")), Some(owner));
+    waiter.rollback_transaction().unwrap();
+    holder.commit_transaction().unwrap();
+    assert_eq!(flights.holder(&held("p")), None);
+}
+
 /// C15: single flight holds only its keys, sorted, never two holders, released at commit and abort.
 #[test]
 fn c15_single_flight_holds_its_keys_until_commit_or_abort() {

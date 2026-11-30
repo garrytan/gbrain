@@ -11,9 +11,12 @@
  *
  * 1. Protects: in multi-user mode the owner runs a call's store work under the frame's `deadline_at`: an owner-socket
  *    call frame and fn frame, a statement of a served transaction, and a store method (`brain.*`) of a served
- *    transaction. In single-user mode the owner installs no store deadline.
+ *    transaction; a served-transaction statement that waits for a page key a younger transaction holds is answered
+ *    `timeout` reason `key_wait` by its deadline (plus a stated margin), its callback does not run again, and nothing
+ *    of it commits. In single-user mode no store handle takes a deadline (owner socket and in process).
  * 2. Fails on: an owner that sets only its reply timer from `deadline_at` (the store handle never takes the deadline);
- *    served `brain.*` methods that use the transaction's store with no deadline.
+ *    served `brain.*` methods that use the transaction's store with no deadline; a page-key wait (the store's single-flight
+ *    table) that reads only the transaction's deadline, so the served statement waits until the holder lets go.
  * 3. Existing coverage: rust-engine-multiuser-transactions.serial.test.ts checks the in-process statement deadline;
  *    rust-served-wire.test.ts and rust-served-review.test.ts check the owner's reply timer against fakes.
  * 4. Seam: none below the engine: a real owner, its owner socket, a real listener and real served clients. The store
@@ -46,6 +49,13 @@ const TOKEN = 'served-native-deadline-owner-token';
 const page = (title: string) => ({ type: 'note', title, compiled_truth: `${title} body.`, timeline: '' }) as never;
 const wholePage = (title: string) => `---\ntitle: ${title}\ntype: note\n---\nSent whole to the owner.\n`;
 const statement = <T>(deadlineAt: number, run: () => Promise<T>) => withStatementDeadline({ startedAt: Date.now(), deadlineAt, expired: false }, run);
+
+/** A promise and the function that settles it. */
+function gate(): { wait: Promise<void>; open: () => void } {
+  let open!: () => void;
+  const wait = new Promise<void>((resolve) => { open = resolve; });
+  return { wait, open };
+}
 
 /** Records every deadline a store handle is given (the real `withDeadline` still runs). */
 function recordDeadlines(addon: RustAddon): { seen: number[]; restore: () => void } {
@@ -146,6 +156,48 @@ describeAddon('a multi-user owner runs the store work under the caller\'s deadli
     });
     expect(recorder.seen).toContain(deadlineAt);
   });
+
+  /** How long after its deadline_at the waiting statement may still be answered (the store's 2 ms polls, the wire and the rollback). */
+  const ANSWER_MARGIN_MS = 1_000;
+
+  test('(6) a served-transaction statement waiting on a key a younger transaction holds ends timeout key_wait at its deadline; no rerun, nothing kept', async () => {
+    const client = await servedClient();
+    const key = { sourceId: 'default', slug: 'notes/held' };
+    const olderOpen = gate();
+    const youngerHolds = gate();
+    const release = gate();
+    let runs = 0;
+    let deadlineAt = 0;
+    let answeredAt = 0;
+    const older = client.transaction(async (tx) => {
+      runs++;
+      await tx.putPage('notes/older-wrote', page('Older wrote'));
+      olderOpen.open();
+      await youngerHolds.wait;
+      deadlineAt = Date.now() + 500;
+      try {
+        await statement(deadlineAt, () => tx.lockPageKeys([key]));
+      } finally { answeredAt = Date.now(); }
+    }).then(() => null, (e: unknown) => e as { code?: unknown; reason?: unknown; message?: string });
+    await olderOpen.wait;
+    const younger = owner.transaction(async (tx) => {
+      await tx.lockPageKeys([key]);
+      await tx.putPage('notes/held', page('Younger held'));
+      youngerHolds.open();
+      await release.wait;
+    });
+    let err: { code?: unknown; reason?: unknown; message?: string } | null;
+    try {
+      err = await Promise.race([older, new Promise<{ code: string; reason: string }>((resolve) => setTimeout(() => resolve({ code: 'test_hung', reason: 'none' }), 10_000))]);
+    } finally { release.open(); }
+    await younger;
+    expect({ code: err?.code, reason: err?.reason, runs }).toEqual({ code: 'timeout', reason: 'key_wait', runs: 1 });
+    // Answered by its deadline plus the margin, not when the holder let go (the guard above: 10 s).
+    expect(answeredAt - deadlineAt).toBeGreaterThanOrEqual(-50);
+    expect(answeredAt - deadlineAt).toBeLessThanOrEqual(ANSWER_MARGIN_MS);
+    expect(await owner.getPage('notes/older-wrote')).toBeNull();
+    expect((await owner.getPage('notes/held'))?.title).toBe('Younger held');
+  }, 30_000);
 });
 
 describeAddon('a single-user owner installs no store deadline', () => {
@@ -172,5 +224,15 @@ describeAddon('a single-user owner installs no store deadline', () => {
       expect(recorder.seen).toEqual([]);
       expect((await owner.getPage('notes/single-user'))?.title).toBe('Single user');
     } finally { close(); }
+  });
+
+  test('(7) an in-process transaction statement under a statement deadline: the store handle takes no deadline', async () => {
+    recorder = recordDeadlines(await loadRustArmAddon());
+    await owner.transaction(async (tx) => {
+      await statement(Date.now() + 20_000, () => tx.lockPageKeys([{ sourceId: 'default', slug: 'notes/single-locked' }]));
+      await statement(Date.now() + 20_000, () => tx.putPage('notes/single-locked', page('Single locked')));
+    });
+    expect(recorder.seen).toEqual([]);
+    expect((await owner.getPage('notes/single-locked'))?.title).toBe('Single locked');
   });
 });
