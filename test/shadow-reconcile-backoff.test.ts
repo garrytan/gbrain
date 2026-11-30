@@ -226,3 +226,47 @@ describe('a call after `state` that finds no child waits too, and a failed resto
     expect(calls.length).toBe(first);
   });
 });
+
+describe('repeated timeouts after `state` answered double the wait, and an acknowledged restore starts it over', () => {
+  /** State and seedPlan answer unless `failing` names the call; `watermark` follows `watermarkScript` (an error to throw, or 'ok'). */
+  const harness = (failing: 'seedPlan' | 'watermark', watermarkScript: Array<'timeout' | 'ok'> = []) => {
+    const dir = tmp();
+    const states: number[] = [];
+    const rpc = (async (method: string) => {
+      if (method === 'state') { states.push(Date.now()); return { valid: false, through: null, invalidated_reason: 'relation_dirty' }; }
+      if (method === 'seedPlan') { if (failing === 'seedPlan') throw new Error('timeout'); return planOf(['pages']); }
+      if (method === 'watermark') { if ((watermarkScript.shift() ?? 'timeout') === 'timeout') throw new Error('timeout'); return {}; }
+      throw new Error(`unexpected ${method}`);
+    }) as never;
+    return { dir, states, r: new Reconciler({ dir, rpc, reads: READS }) };
+  };
+  const gapsOf = (states: number[]): number[] => states.slice(1).map((at, i) => at - states[i]!);
+  const near = (gap: number, wait: number): boolean => gap >= wait && gap <= wait + 100;
+
+  test.each([['watermark'], ['seedPlan']] as const)('a %s that times out on every pass waits 1 s, 2 s, 4 s, 8 s between passes', async (failing) => {
+    jest.useFakeTimers();
+    const { states, r } = harness(failing);
+    try {
+      r.markDirty('pages');
+      await advance(2_100 + 1_000 + 2_000 + 4_000 + 8_000 + 500);
+      expect(states.length).toBeGreaterThanOrEqual(5);
+      expect(gapsOf(states).slice(0, 4).map((gap, i) => ({ i, ok: near(gap, 1_000 * 2 ** i) }))).toEqual([0, 1, 2, 3].map((i) => ({ i, ok: true })));
+    } finally { r.stop(); await r.idle(1_000); }
+  });
+
+  test('a restore the child acknowledged starts the wait over at 1 s', async () => {
+    jest.useFakeTimers();
+    const { states, r } = harness('watermark', ['timeout', 'timeout', 'ok', 'timeout', 'ok']);
+    try {
+      r.markDirty('pages');
+      await advance(2_100 + 1_000 + 2_000 + 500);
+      expect(states.length).toBe(3);
+      await advance(10_000);
+      r.markDirty('pages');
+      await advance(2_100 + 1_000 + 500);
+      expect(states.length).toBe(5);
+      const gaps = gapsOf(states);
+      expect({ first: near(gaps[0]!, 1_000), second: near(gaps[1]!, 2_000), afterAck: near(gaps[3]!, 1_000) }).toEqual({ first: true, second: true, afterAck: true });
+    } finally { r.stop(); await r.idle(1_000); }
+  });
+});
