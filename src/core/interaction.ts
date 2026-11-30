@@ -9,6 +9,7 @@
  * `src/core/confirm-prompt.ts` re-export them for one release.
  */
 
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { fstatSync, readFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { PAGE_MAX_BYTES } from './page-size-policy.ts';
@@ -37,14 +38,25 @@ const AGENT_CHILD_MARKER_VARS = ['GBRAIN_JOB_CHILD', 'GBRAIN_JOB_CHILD_CLI', 'GB
  * OPENCLAW_* variable an agent harness sets in its children, and gbrain's own agent children.
  * A marker can only add a refusal; its absence never proves the owner is at the keyboard.
  */
-export function ownerWriteAgentMarker(env: NodeJS.ProcessEnv = process.env): string | null {
+export function ownerWriteAgentMarker(given?: NodeJS.ProcessEnv): string | null {
+  const env = given ?? process.env;
   const direct = agentProcessMarker(env);
   if (direct) return direct;
   for (const k of AGENT_CHILD_MARKER_VARS) if (env[k]) return k;
   for (const k of Object.keys(env).sort()) {
     if (env[k] && !HUMAN_SHELL_VARS.has(k) && (k.startsWith('CODEX_') || k.startsWith('OPENCLAW_'))) return k;
   }
-  return null;
+  return given === undefined ? delegatedAgentMarker.getStore() ?? null : null;
+}
+
+const delegatedAgentMarker = new AsyncLocalStorage<string>();
+
+/**
+ * GST-4183: a resident owner (gbrain serve) runs a call its local CLI delegated under that CLI's agent marker, so the
+ * agent policy guard and every owner-only check see the calling agent, not the serve's own environment.
+ */
+export function withDelegatedAgentMarker<T>(marker: string | undefined, fn: () => T): T {
+  return marker ? delegatedAgentMarker.run(marker, fn) : fn();
 }
 
 const truthy = (v: string | undefined) => v !== undefined && v !== '' && v !== '0' && v.toLowerCase() !== 'false';

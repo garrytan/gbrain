@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 337154,
-    "stdoutSha256": "215c4ea52548c8d82b50d305086b970af5fb4c38bdee93b6956a00bc8ce27d3c",
+    "stdoutBytes": 343667,
+    "stdoutSha256": "911625e2f813ddc30772dfa8a47a8c25f82701b6f5f3d0f24840464a38ad640a",
     "toolNames": [
       "remember",
       "entity",
@@ -107,6 +107,8 @@
       "capabilities",
       "log_action",
       "ledger",
+      "get_action",
+      "ledger_entries",
       "policy_reserve",
       "submit_job",
       "get_job",
@@ -216,6 +218,7 @@
       "household_add",
       "household_mark",
       "household_replace",
+      "at_risk",
       "questions_pin",
       "questions_list",
       "questions_status",
@@ -297,7 +300,7 @@
               "type": "string"
             },
             "facet": {
-              "description": "Profile facet (diet, allergy, size.shoe, brand, style, constraint, schedule, household, other); no entity: your own profile.",
+              "description": "Profile facet (diet, allergy, size.shoe, brand, style, constraint, schedule, household, instruction, other); no entity: your own profile.",
               "type": "string"
             },
             "fact": {
@@ -781,6 +784,7 @@
         "mutating": true,
         "name": "delete_page",
         "parameters": {
+          "approval_id": "string?",
           "expected_revision": "string?",
           "force": "boolean?",
           "purge": "boolean?",
@@ -791,6 +795,10 @@
         "required_scopes": [],
         "schema": {
           "properties": {
+            "approval_id": {
+              "description": "After policy_approval_required and the owner's approval: the approval id, on the same call.",
+              "type": "string"
+            },
             "expected_revision": {
               "description": "Revision read; required unless force.",
               "type": "string"
@@ -965,12 +973,17 @@
         "mutating": true,
         "name": "purge_deleted_pages",
         "parameters": {
+          "approval_id": "string?",
           "older_than_hours": "number?",
           "yes": "boolean?"
         },
         "required_scopes": [],
         "schema": {
           "properties": {
+            "approval_id": {
+              "description": "After policy_approval_required and the owner's approval: the approval id, on the same call.",
+              "type": "string"
+            },
             "older_than_hours": {
               "description": "Age cutoff in hours. Default 72.",
               "type": "number"
@@ -4946,7 +4959,7 @@
         "scope": "write"
       },
       {
-        "description": "Before you send, spend, delete, sign up, call or publish on the user's behalf outside this brain, ask whether the user's agent policy allows it. Advisory: allow, ask, deny or none (no policy), with requires_approval and any day, week or month budget left. To hold budget for a spend, call policy_reserve instead.",
+        "description": "Before an outside action for the user (send, spend, delete, sign up, call, publish), ask if their agent policy allows it: allow, ask, deny or none. Ask the user first when requires_approval is true. To hold a spend, call policy_reserve.",
         "idempotent": true,
         "local_only": false,
         "mutating": false,
@@ -5013,7 +5026,7 @@
         "scope": "read"
       },
       {
-        "description": "The user's agent policy rules that apply to you, as rows, with its state and revision. Advisory; call policy_check for one action.",
+        "description": "The user's agent policy rules that apply to you, as rows, with its state, revision and enforcement mode; call policy_check for one action.",
         "idempotent": true,
         "local_only": false,
         "mutating": false,
@@ -5053,7 +5066,7 @@
         "scope": "read"
       },
       {
-        "description": "After you act on the user's behalf outside this brain (send, spend, cancel, sign up...), record it. An amount needs evidence (the slug of a saved page that shows it) or estimated: true. Pass action_id to settle a policy_reserve hold or move a proposed action on. Keep request_id and retry with the same arguments.",
+        "description": "After you act for the user outside this brain (send, spend, cancel...), record it. An amount needs evidence (a page slug showing it) or estimated: true. action_id settles a policy_reserve hold. Retry with the same request_id.",
         "idempotent": true,
         "local_only": false,
         "mutating": true,
@@ -5070,6 +5083,7 @@
           "evidence": "array?",
           "harness": "string?",
           "minutes_saved": "number?",
+          "owner_only": "boolean?",
           "policy_revision": "string?",
           "purpose": "string?",
           "request_id": "string?",
@@ -5085,7 +5099,7 @@
         "schema": {
           "properties": {
             "action_id": {
-              "description": "An action you logged or reserved, to move it on (settles a hold).",
+              "description": "An action you logged or reserved, to move on.",
               "type": "string"
             },
             "approval_by": {
@@ -5110,7 +5124,7 @@
               "type": "number"
             },
             "counterparty": {
-              "description": "The merchant, service or person on the other side.",
+              "description": "Merchant, service or person.",
               "type": "string"
             },
             "currency": {
@@ -5118,11 +5132,11 @@
               "type": "string"
             },
             "estimated": {
-              "description": "true when the amount is an estimate with no evidence.",
+              "description": "The amount is an estimate.",
               "type": "boolean"
             },
             "evidence": {
-              "description": "Refs to evidence: a page slug (counts as evidence when you can read it) or a URL.",
+              "description": "Page slugs (evidence when readable) or URLs.",
               "items": {
                 "additionalProperties": false,
                 "properties": {
@@ -5143,8 +5157,12 @@
               "type": "string"
             },
             "minutes_saved": {
-              "description": "Estimated minutes saved (recorded, never totalled).",
+              "description": "Minutes saved; an estimate until the user confirms it.",
               "type": "number"
+            },
+            "owner_only": {
+              "description": "Readable by the owner member only.",
+              "type": "boolean"
             },
             "policy_revision": {
               "description": "The policy revision policy_check returned.",
@@ -5167,7 +5185,7 @@
               "type": "number"
             },
             "saved_period": {
-              "description": "one_time, monthly or yearly (never annualized).",
+              "description": "Never annualized.",
               "enum": [
                 "one_time",
                 "monthly",
@@ -5192,7 +5210,7 @@
               "type": "string"
             },
             "summary": {
-              "description": "What was done, at most 200 characters (required for a new action).",
+              "description": "What was done (≤200 chars; required when new).",
               "type": "string"
             },
             "supersedes": {
@@ -5229,7 +5247,7 @@
         "scope": "write"
       },
       {
-        "description": "Totals of the outside actions you can read for a window: spent and saved per currency, split by evidenced, user_confirmed and estimated, by verb and by counterparty, plus live budget holds. Computed by gbrain; a window too large to read returns state partial and the narrower call.",
+        "description": "Totals of the outside actions you can read for a window: minutes saved (confirmed by the user vs estimated), spent and saved per currency split by evidenced, user_confirmed and estimated, by verb and by counterparty, plus live budget holds. Computed by gbrain; a window too large to read returns state partial and the narrower call.",
         "idempotent": true,
         "local_only": false,
         "mutating": false,
@@ -5278,6 +5296,110 @@
         "scope": "read"
       },
       {
+        "description": "Read one logged action by action_id or by the request_id you sent. After a lost response, call this instead of acting again.",
+        "idempotent": true,
+        "local_only": false,
+        "mutating": false,
+        "name": "get_action",
+        "parameters": {
+          "action_id": "string?",
+          "request_id": "string?"
+        },
+        "required_scopes": [],
+        "schema": {
+          "properties": {
+            "action_id": {
+              "description": "actions/YYYY/MM/<id>.",
+              "type": "string"
+            },
+            "request_id": {
+              "description": "The request_id you sent.",
+              "type": "string"
+            }
+          },
+          "required": [],
+          "type": "object"
+        },
+        "scope": "read"
+      },
+      {
+        "description": "List the outside actions you can read in a window, newest first: verb, status, amounts, minutes saved, claim basis and approval per action. Filter by verb, status, counterparty or harness; pass next_cursor back for the next page. A window too large to read returns state partial and the narrower call.",
+        "idempotent": true,
+        "local_only": false,
+        "mutating": false,
+        "name": "ledger_entries",
+        "parameters": {
+          "counterparty": "string?",
+          "cursor": "string?",
+          "harness": "string?",
+          "limit": "number?",
+          "since": "string?",
+          "status": "string?",
+          "verb": "string?"
+        },
+        "required_scopes": [],
+        "schema": {
+          "properties": {
+            "counterparty": {
+              "description": "Only this counterparty.",
+              "type": "string"
+            },
+            "cursor": {
+              "description": "next_cursor from the previous page, sent with the same filters.",
+              "type": "string"
+            },
+            "harness": {
+              "description": "Only actions this agent or harness logged.",
+              "type": "string"
+            },
+            "limit": {
+              "description": "Entries per page, 1 to 200 (default 50).",
+              "type": "number"
+            },
+            "since": {
+              "description": "Start: <n>d (default 30d) or an ISO date, at most 3660 days back.",
+              "type": "string"
+            },
+            "status": {
+              "description": "Only this status.",
+              "enum": [
+                "proposed",
+                "approved",
+                "done",
+                "failed",
+                "cancelled",
+                "reversed"
+              ],
+              "type": "string"
+            },
+            "verb": {
+              "description": "Only this verb.",
+              "enum": [
+                "send",
+                "publish",
+                "spend",
+                "delete",
+                "sign_up",
+                "call",
+                "book",
+                "cancel",
+                "dispute",
+                "submit",
+                "return",
+                "use",
+                "renew",
+                "remind",
+                "other"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [],
+          "type": "object"
+        },
+        "scope": "read"
+      },
+      {
         "description": "Before a spend, check the agent policy with its day, week and month budgets and hold the amount for 24 hours, in one step, so two agents cannot both use the last of a budget. Returns the policy_check answer and the reservation; settle it with log_action {action_id, status: \"done\", spent} after you act (with no amount the held amount is recorded as an estimate). A deny holds nothing.",
         "idempotent": true,
         "local_only": false,
@@ -5288,6 +5410,7 @@
           "currency": "string",
           "harness": "string?",
           "merchant": "string?",
+          "owner_only": "boolean?",
           "purpose": "string?",
           "request_id": "string?",
           "summary": "string",
@@ -5312,6 +5435,10 @@
             "merchant": {
               "description": "Merchant or service, when a rule may name it.",
               "type": "string"
+            },
+            "owner_only": {
+              "description": "Label the hold readable by the owner member only.",
+              "type": "boolean"
             },
             "purpose": {
               "description": "For spend: buy or pay.",
@@ -8093,6 +8220,7 @@
         "mutating": false,
         "name": "context_pack",
         "parameters": {
+          "at_risk": "boolean?",
           "budget_tokens": "number?",
           "counterparty": "string?",
           "entities": "string?",
@@ -8111,6 +8239,10 @@
         "required_scopes": [],
         "schema": {
           "properties": {
+            "at_risk": {
+              "description": "true: add what needs you this week at home and on your teams (at_risk field).",
+              "type": "boolean"
+            },
             "budget_tokens": {
               "description": "Token budget; cards pack first.",
               "type": "number"
@@ -9790,7 +9922,8 @@
                   "deadline",
                   "appointment",
                   "return",
-                  "credit"
+                  "credit",
+                  "renewal"
                 ],
                 "type": "string"
               },
@@ -9815,7 +9948,7 @@
         "scope": "read"
       },
       {
-        "description": "Add one household record (supply, birthday, bill, deadline, appointment, return or credit). The placement table picks its folder and who may read it; a record about a child is adults only. Refuses full account or card numbers.",
+        "description": "Add one household or team record (supply, birthday, bill, deadline, appointment, return, credit or renewal). The placement table picks its folder and who may read it; a record about a child is adults only, and a team record (team) is read by that team. Refuses full account or card numbers.",
         "idempotent": false,
         "local_only": false,
         "mutating": true,
@@ -9826,6 +9959,7 @@
           "amount": "number?",
           "audience": "string?",
           "cadence": "string?",
+          "cancel_by": "string?",
           "child": "boolean?",
           "currency": "string?",
           "due": "string?",
@@ -9839,10 +9973,12 @@
           "proposed_note": "string?",
           "proposed_verb": "string?",
           "recurs": "string?",
+          "renews_on": "string?",
           "request_id": "string?",
           "school": "boolean?",
           "slug": "string?",
           "source_id": "string?",
+          "team": "string?",
           "title": "string"
         },
         "required_scopes": [],
@@ -9872,14 +10008,19 @@
               "type": "number"
             },
             "audience": {
-              "description": "Keep this record to adults even when its kind is shared.",
+              "description": "adults: keep it to adults even when its kind is shared; team: a team record (needs team).",
               "enum": [
-                "adults"
+                "adults",
+                "team"
               ],
               "type": "string"
             },
             "cadence": {
               "description": "Supply or appointment cadence, e.g. 30d, 6m.",
+              "type": "string"
+            },
+            "cancel_by": {
+              "description": "Renewal: the last day to cancel (YYYY-MM-DD); same as due.",
               "type": "string"
             },
             "child": {
@@ -9891,7 +10032,7 @@
               "type": "string"
             },
             "due": {
-              "description": "Due date YYYY-MM-DD (bill, deadline, return, credit; a booked appointment).",
+              "description": "Due date YYYY-MM-DD (bill, deadline, return, credit; a booked appointment; a renewal's cancel-by date).",
               "type": "string"
             },
             "gift": {
@@ -9917,7 +10058,8 @@
                 "deadline",
                 "appointment",
                 "return",
-                "credit"
+                "credit",
+                "renewal"
               ],
               "type": "string"
             },
@@ -9956,6 +10098,10 @@
               ],
               "type": "string"
             },
+            "renews_on": {
+              "description": "Renewal: the day it renews (YYYY-MM-DD).",
+              "type": "string"
+            },
             "request_id": {
               "description": "Idempotency key for a retry.",
               "type": "string"
@@ -9970,6 +10116,10 @@
             },
             "source_id": {
               "description": "Write source.",
+              "type": "string"
+            },
+            "team": {
+              "description": "Team record: the team's access group id (implies audience team).",
               "type": "string"
             },
             "title": {
@@ -10020,6 +10170,8 @@
                 "gift_ideas",
                 "gift_bought",
                 "given",
+                "renewed",
+                "cancelled",
                 "skip",
                 "pause",
                 "resume",
@@ -10098,6 +10250,86 @@
           "type": "object"
         },
         "scope": "write"
+      },
+      {
+        "description": "What needs the user this week at home and on their teams (bills, renewals, deadlines, invoices), overdue or at risk first, each with a reason and a proposed action. Never pay, renew, cancel or send without the user's yes.",
+        "idempotent": true,
+        "local_only": false,
+        "mutating": false,
+        "name": "at_risk",
+        "parameters": {
+          "as_of": "string?",
+          "audience": "string?",
+          "include": "string?",
+          "kinds": "array?",
+          "limit": "number?",
+          "source_id": "string?",
+          "team": "string?",
+          "window_days": "number?"
+        },
+        "required_scopes": [],
+        "schema": {
+          "properties": {
+            "as_of": {
+              "description": "YYYY-MM-DD (default today).",
+              "type": "string"
+            },
+            "audience": {
+              "description": "home, team or all (default all).",
+              "enum": [
+                "home",
+                "team",
+                "all"
+              ],
+              "type": "string"
+            },
+            "include": {
+              "description": "at_risk, due or all (default due).",
+              "enum": [
+                "at_risk",
+                "due",
+                "all"
+              ],
+              "type": "string"
+            },
+            "kinds": {
+              "description": "Only these kinds.",
+              "items": {
+                "enum": [
+                  "supply",
+                  "birthday",
+                  "bill",
+                  "deadline",
+                  "appointment",
+                  "return",
+                  "credit",
+                  "renewal"
+                ],
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "limit": {
+              "description": "Max items (default 20, max 100).",
+              "type": "number"
+            },
+            "source_id": {
+              "description": "One source.",
+              "type": "string"
+            },
+            "team": {
+              "description": "Only this team (an access group id).",
+              "type": "string"
+            },
+            "window_days": {
+              "description": "Days ahead (default 7).",
+              "type": "number"
+            }
+          },
+          "required": [],
+          "type": "object"
+        },
+        "scope": "read"
       },
       {
         "description": "Pin a question: gbrain keeps a cited answer current from your notes and flags sentences whose evidence changed. Idempotent. Pins made over MCP stay inactive (paid refresh) until the owner activates them; returns the first answer when a key and consent exist, else awaiting_refresh with next_action.",

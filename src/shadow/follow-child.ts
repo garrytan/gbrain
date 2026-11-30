@@ -5,7 +5,9 @@
  * fingerprint totals and the probe and allocator results. Every number is an EPOCH total (one epoch is one seed).
  *
  * Coverage watermark. Valid means: every committed primary write up to `through` is in the store, or a reconcile
- * pass has proven it. The first reason it went invalid is kept. The child holds the obligations behind an invalid
+ * pass has proven it. Batches are applied in the order they were called, but their commit times can be out of that
+ * order, so an apply moves `through` only up to the latest commit time applied, kept below the earliest batch still
+ * queued, and never back. The first reason it went invalid is kept. The child holds the obligations behind an invalid
  * watermark: `fullAt` (something that only a full pass can prove: the time of the last such invalidation) and `dirty`
  * (relations a pass for just those relations repairs, with the time each was last marked). A restore names the time
  * its pass started: it settles an obligation only when that is older than the pass, and the watermark is valid again
@@ -35,7 +37,7 @@ import { readSeedRecord } from './seed.ts';
 import { readShadowState } from './state.ts';
 
 /** The store calls the follower makes; RustStore has them all. */
-export type FollowStore = Pick<RustStore, 'replaceRelationRows' | 'replaceInterval' | 'relationDigest' | 'relationEntries' | 'allocatorCheck' | 'factFingerprints' | 'seedPlan'>;
+export type FollowStore = Pick<RustStore, 'replaceRelationRows' | 'replaceInterval' | 'relationDigest' | 'relationEntries' | 'allocatorCheck' | 'factFingerprints' | 'seedPlan' | 'holdOwnerOnly'>;
 
 export const FOLLOW_CHILD_QUEUE_BOUND = 1024;
 const WRITE_EVERY_MS = 1_000;
@@ -111,6 +113,8 @@ interface ApplyEvent {
   t: 'apply'; seq: number; committed_at: number; relation: string; generation: number; queued?: number;
   keys: Parameters<RustStore['replaceRelationRows']>[3]; rows: Record<string, string | null>[];
   digests: Parameters<RustStore['replaceRelationRows']>[5]; fp?: (FingerprintPair | null)[];
+  /** The primary's owner-only held flag was set when the serving process read these rows. */
+  held?: boolean;
 }
 export type FollowEvent = ApplyEvent
   | { t: 'watermark'; valid: false; reason: string; relation?: string; committed_at?: number }
@@ -163,6 +167,8 @@ export class FollowChild {
   private depth = 0;
   private servingQueued = 0;
   private readonly waiting: number[] = [];
+  /** The latest commit time of a batch this session applied. With `waiting`, it bounds how far the watermark may move (`advanceThrough`). */
+  private appliedThrough = -Infinity;
   private lastWrite = 0;
   private fullAt: number | null = null;
   private readonly dirty = new Map<string, number>();
@@ -381,6 +387,9 @@ export class FollowChild {
   /** True while the follower holds committed work, older than `ms`, that it has not applied (evidence for a `stale` comparison). */
   pendingBefore(ms: number): boolean { return this.waiting.some((committed) => committed < ms); }
 
+  /** True while a relation is dirty: the store differs from the primary on it until a pass repairs it (evidence for a `stale` comparison, reason `relation_dirty`). */
+  dirtyNow(): boolean { return this.dirty.size > 0; }
+
   /**
    * The barrier's answer, handed out by the `barrier` call: the child has applied every apply line before it and the
    * coverage watermark is valid. Returns the change count to hold the read to, or throws (`watermark_invalid`).
@@ -587,10 +596,14 @@ export class FollowChild {
     this.changes++;
     this.readForeign();
     const store = this.owner() ? await this.o.store() : null;
-    const done = (): void => { const i = this.waiting.indexOf(e.committed_at); if (i >= 0) this.waiting.splice(i, 1); };
+    let removed = false;
+    const done = (): void => { if (removed) return; removed = true; const i = this.waiting.indexOf(e.committed_at); if (i >= 0) this.waiting.splice(i, 1); };
     if (!file || !store) { done(); this.invalidate(`apply_failed:${this.owner() ? 'addon_unavailable' : 'not_owner'}`); return; }
     let boundary = 'apply';
     try {
+      // Held first: the flag is sticky and the primary already holds, so a stop between the two calls leaves the store
+      // held, never an owner-only row stored without it.
+      if (e.held) await store.holdOwnerOnly(file.seed_id);
       // The fingerprint check comes first: a mismatch is on disk, durably, before the row and its digest are committed.
       // When that write fails nothing is committed, so the store keeps a digest that differs from the primary, and the
       // relation is queued for a dirty pass that repairs the row and checks its fact again (reconcile.ts `checkFacts`).
@@ -615,11 +628,27 @@ export class FollowChild {
       if (result.displaced > 0) this.relationDisplaced(e.relation);
       const at = this.now();
       this.sampleLag(at, at - e.committed_at);
-      if (file.watermark.valid) file.watermark.through = new Date(e.committed_at).toISOString();
+      done(); // off the queue before the watermark moves: what is still queued bounds it
+      this.advanceThrough(e.committed_at);
     } catch (error) {
       this.o.onRustError?.(boundary, error);
       this.invalidate(`apply_failed:${errorCode(error)}`);
     } finally { done(); }
+  }
+
+  /**
+   * Moves a valid watermark after an apply. A batch called later can carry an earlier commit time (commits finish out of
+   * call order), so a write up to the latest applied commit time may still be queued: `through` stops 1 ms before the
+   * earliest batch still queued, and it never moves back (a restore or an earlier apply may already claim a later time).
+   */
+  private advanceThrough(committedAt: number): void {
+    const w = this.file!.watermark;
+    this.appliedThrough = Math.max(this.appliedThrough, committedAt);
+    if (!w.valid) return;
+    const queued = this.waiting.length ? Math.min(...this.waiting) : Infinity;
+    const reach = Math.min(this.appliedThrough, queued - 1);
+    const current = w.through === null ? -Infinity : Date.parse(w.through);
+    if (Number.isFinite(reach) && (!Number.isFinite(current) || reach > current)) w.through = new Date(reach).toISOString();
   }
 
   private async rpc(e: Extract<FollowEvent, { t: 'rpc' }>): Promise<void> {
@@ -656,6 +685,20 @@ export class FollowChild {
         file.applied_rows += result.upserted + result.deleted;
         if (result.displaced > 0) this.relationDisplaced(a.relation as string);
         return result;
+      }
+      case 'relationDirty': {
+        // The serving process found a relation it could not verify (owner-only marks it cannot read in full): dirty here
+        // until a pass that reads it in full restores it. `at` is just before the start of the pass that found it, so a
+        // resumed run of that pass, which reads the relation again, can settle it; never later than now.
+        const reason = typeof a.reason === 'string' && /^[A-Za-z0-9_.:-]{1,64}$/.test(a.reason) ? a.reason : 'relation_dirty';
+        const at = typeof a.at === 'number' && Number.isFinite(a.at) ? Math.min(a.at, this.now()) : this.now();
+        this.invalidate(reason, a.relation as string, at);
+        return { ...file.watermark };
+      }
+      case 'holdOwnerOnly': {
+        const wrote = await store.holdOwnerOnly(id);
+        if (wrote) this.changes++;
+        return wrote;
       }
       case 'allocatorCheck': {
         const checks = await store.allocatorCheck(id, a.primaryMax as Record<string, string | null>);

@@ -528,6 +528,7 @@ src/core/ingestion/sources/markdown-greenfield.ts	fs_import	1	W7: filesystem bou
 src/core/init-embed-check.ts	process_env	1	W6: settings plane out of the core
 src/core/interaction.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/interaction.ts	process_env	4	W6: settings plane out of the core; +1 GST-3824 L1: ownerWriteAgentMarker default env
+src/core/interaction.ts	als_store	1	GST-4183: a resident owner runs a delegated local CLI call under that caller's agent marker (withDelegatedAgentMarker)
 src/core/last-retrieved.ts	module_collection	2	W6: per-engine state, or mark as a constant table
 src/core/ledger/store.ts	module_collection	1	W6: per-engine state (GST-3824 L2: one in-process reservation queue per engine, so concurrent policy_reserve calls in one process wait for the ledger lock instead of failing it)
 src/core/link-extraction.ts	process_env	2	W6: settings plane out of the core
@@ -634,6 +635,8 @@ src/core/ops/files.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/ops/schema-packs.ts	fs_import	2	W7: filesystem boundary moves to the local app
 src/core/ops/skillopt.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/ops/slug-params.ts	als_store	1	W2: engine scope (decision E) replaces ad hoc async context (carries the spellings a read was offered to the handler, per call)
+src/core/page-state/transactions.ts	als_store	1	the nested-transaction gate finds which nested transaction a statement sent through an enclosing handle comes from; the gate state itself passes down the handle chain; per-transaction async context, not a setting
+src/core/page-state/transactions.ts	fs_import	1	the transaction handle's file() reads its SQL file itself so the nested-transaction gate can hold the send; the caller names the file, not world state
 src/core/people/access.ts	process_env	1	W6: the enforced-member refusal reads GBRAIN_ENFORCED_MEMBER (as cli/enforced-member.ts does); it moves out with the settings plane
 src/core/repair/slug-spelling.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/utils.ts	als_store	1	the one stored spelling a write on an existing page may keep (withStoredSlug): a scope per call, not a global; goes when persistence requests carry the key explicitly
@@ -948,6 +951,7 @@ src/core/runtime-build.ts	fs_import	1	W7: filesystem boundary moves to the local
 src/core/runtime-version.ts	process_global	2	W7: process-wide effects move to src/cli
 src/core/rust-engine.ts	als_store	3	Rust engine, three stores. (1) transactions: the async context tells a call made from inside the engine's own transaction(fn) (refused as transaction_reentry, it would wait forever for the writer) from an outside call (waits at the writer gate); stays until engine scope (decision E) carries the open transaction (2) owner election: a private probe store proves the MessagePort listener runs in the empty async context before the election and owner server take that context, so no caller authority, remote mark or signal leaks into the owner (W2: engine scope replaces ad hoc async context) (3) transaction call number: a root transaction() call is counted before its first await and the count rides the async context to where its writer opens, so disconnect bounds exactly the transactions called before it began; a per-call value, not a setting, so engine settings cannot carry it; stays until engine scope (decision E) carries the open transaction
 src/core/rust-engine/addon-install.ts	fs_import	1	Rust engine addon install: stages, checks and renames the release addon and its manifest under GBRAIN_HOME/engines/rust (gbrain engine install rust and post-upgrade only); stays with the addon loader until the Rust engine storage settles (plan PR 22)
+src/core/rust-engine/addon-loader.ts	module_collection	1	Rust engine addon: the paths this process has dlopened and each file's identity at its first open; process-wide because loaded native code is; stays until the Rust engine's own storage settles (plan PR 8)
 src/core/rust-engine/addon-loader.ts	fs_import	1	Rust engine addon: reads the cached manifest and checks the cached addon file under GBRAIN_HOME/engines/rust (writes nothing); stays until the Rust engine's own storage settles (plan PR 8)
 src/core/rust-engine/addon-loader.ts	process_env	1	Rust engine addon: the default deps read GBRAIN_RUST_ENGINE_ADDON once; every other path takes env from the deps; stays until the Rust engine's own storage settles (plan PR 8)
 src/core/rust-engine/owner-ipc/client.ts	fs_import	1	Rust owner IPC: lstat of the owner socket file and its directory before connecting (socket owner and mode check); the socket is a filesystem object, so this stays with the local app (W7)

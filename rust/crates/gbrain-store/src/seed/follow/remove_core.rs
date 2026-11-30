@@ -306,10 +306,12 @@ fn remove_take(tx: &mut dyn KvWrite, id: &Identity, mode: Mode) -> Result<bool> 
 }
 
 fn remove_mark(tx: &mut dyn KvWrite, id: &Identity, _: Mode) -> Result<bool> {
-    if need!(id, "row_table") != "pages" {
-        return Ok(false);
+    match need!(id, "row_table") {
+        "pages" => crate::owner_only_marks::remove_mark(tx, need!(id, "row_id", u64)),
+        // The row id of a global mark is a name, not a number.
+        "*" => crate::owner_only_marks::remove_global_mark(tx, need!(id, "row_id")),
+        _ => Ok(false),
     }
-    crate::owner_only_marks::remove_mark(tx, need!(id, "row_id", u64))
 }
 
 fn remove_rename(tx: &mut dyn KvWrite, id: &Identity, _: Mode) -> Result<bool> {

@@ -12,13 +12,13 @@ import { capText, dateOfDay, dayNumber, occurrence, strictDate, type GiftState, 
 export type HouseholdState = 'overdue' | 'at_risk' | 'upcoming' | 'ok' | 'unknown';
 
 /** Per-kind lead defaults in days: how early a record turns at_risk. */
-export const LEAD_DEFAULTS: Readonly<Record<HouseholdKind, number>> = { supply: 5, appointment: 21, bill: 5, deadline: 7, return: 3, credit: 14, birthday: 14 };
-const KIND_WEIGHT: Readonly<Record<HouseholdKind, number>> = { bill: 6, deadline: 5, return: 5, credit: 4, appointment: 3, supply: 2, birthday: 2 };
+export const LEAD_DEFAULTS: Readonly<Record<HouseholdKind, number>> = { supply: 5, appointment: 21, bill: 5, deadline: 7, return: 3, credit: 14, birthday: 14, renewal: 7 };
+const KIND_WEIGHT: Readonly<Record<HouseholdKind, number>> = { bill: 6, deadline: 5, return: 5, renewal: 5, credit: 4, appointment: 3, supply: 2, birthday: 2 };
 const STATE_SCORE: Readonly<Record<HouseholdState, number>> = { overdue: 50, at_risk: 30, upcoming: 10, ok: 0, unknown: 0 };
 const DEFAULT_ACTION: Readonly<Record<HouseholdKind, { verb: AgentVerb; purpose?: SpendPurpose; what: string }>> = {
   supply: { verb: 'spend', purpose: 'buy', what: 'Buy' }, bill: { verb: 'spend', purpose: 'pay', what: 'Pay' },
   deadline: { verb: 'submit', what: 'Submit' }, appointment: { verb: 'book', what: 'Book' }, return: { verb: 'return', what: 'Return' },
-  credit: { verb: 'use', what: 'Use' }, birthday: { verb: 'spend', purpose: 'buy', what: 'Buy a gift for' },
+  credit: { verb: 'use', what: 'Use' }, birthday: { verb: 'spend', purpose: 'buy', what: 'Buy a gift for' }, renewal: { verb: 'renew', what: 'Keep or cancel' },
 };
 
 /** What a policy says about a proposed action (L1's policy_check), shown beside the approval flag and never replacing it. */
@@ -98,6 +98,10 @@ function reasonFor(r: HouseholdRecord, state: HouseholdState, next: string | nul
     return `${t} ${on}${gift === 'none' ? ', and no gift is planned yet' : gift === 'ideas' ? ', and the gift is still only ideas' : `; the gift is ${gift}`}.`;
   }
   if (r.kind === 'supply' && r.last_done) return `${t} ${when}; last bought ${r.last_done}.`;
+  if (r.kind === 'renewal') {
+    const by = days < 0 ? `could be cancelled until ${next} (${-days} day${days === -1 ? '' : 's'} ago)` : days === 0 ? `can be cancelled until today (${next})` : `can be cancelled until ${next}, in ${days} day${days === 1 ? '' : 's'}`;
+    return `${t} ${by}${r.renews_on && r.renews_on >= next ? `; it renews on ${r.renews_on}` : ''}.`;
+  }
   return `${t} ${when}.`;
 }
 
@@ -127,7 +131,7 @@ export function assessHouseholdRecord(r: HouseholdRecord, asOf: string, opts: { 
     const note = r.proposed_action?.note;
     proposed = {
       verb, purpose, item_slug: r.slug,
-      summary: capText(note ? note : `${verb === fallback.verb ? fallback.what : verb} ${r.title}${r.amount ? ` (${r.amount.value} ${r.amount.currency})` : ''}`)!,
+      summary: capText(note ? note : `${verb === fallback.verb ? fallback.what : verb} ${r.title}${r.amount ? ` (${r.amount.value} ${r.amount.currency})` : ''}${r.kind === 'renewal' && verb === fallback.verb ? ` by ${next}` : ''}`)!,
       requires_approval: true,
       policy_advice: opts.advice?.({ verb, purpose, amount: r.amount }) ?? null,
       after: dateOfDay(Math.max(dayNumber(asOf), dayNumber(next) - lead)),

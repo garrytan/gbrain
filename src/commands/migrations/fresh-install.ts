@@ -5,8 +5,9 @@
  * migration that declares `fresh_install_noop: true` has nothing to do there:
  * init records it complete with `fresh_install: true` and the creating
  * version. Every other registered migration stays unrun and lists as
- * `pending_fresh_install` (src/core/migration-ledger.ts), which
- * `gbrain apply-migrations --yes` completes. Called once by init, only when
+ * `pending_fresh_install` (src/core/migration-ledger.ts); init's first-run
+ * step finishes those with setup's policy (src/commands/setup-migrations.ts),
+ * and `gbrain apply-migrations --yes` completes whatever is left. Called once by init, only when
  * the database was created by this init (never on re-init of an existing one).
  */
 
@@ -18,9 +19,9 @@ import { migrations } from './index.ts';
 /** The command that finishes the setup migrations init leaves pending (no service installed). */
 export const FINISH_SETUP_ARGV = ['gbrain', 'apply-migrations', '--yes', '--no-autopilot-install'] as const;
 export const FINISH_SETUP_COMMAND = FINISH_SETUP_ARGV.join(' ');
-/** `gbrain setup`'s machine-readable run of it, optionally limited to one migration. */
-export function setupMigrationsArgv(launcher: string, version?: string): string[] {
-  return [launcher, ...FINISH_SETUP_ARGV.slice(1), '--json', ...(version ? ['--migration', version] : [])];
+/** The machine-readable run of it through `cli` (the gbrain command and its leading arguments), optionally limited to one migration. */
+export function setupMigrationsArgv(cli: readonly string[], version?: string): string[] {
+  return [...cli, ...FINISH_SETUP_ARGV.slice(1), '--json', ...(version ? ['--migration', version] : [])];
 }
 
 export interface FreshInstallStamp {
@@ -49,13 +50,18 @@ export function stampFreshInstallMigrations(installed: string = VERSION.replace(
   return receipt;
 }
 
-/** The init seam: stamp, then print one line. Fail-open: an unwritable ledger leaves every migration pending, which apply-migrations still completes. */
+/** What this process's `gbrain init` stamped on the brain it created; read once by init's first-run step (init-first-value.ts). */
+let lastStamp: FreshInstallStamp | null = null;
+export function takeFreshInstallStamp(): FreshInstallStamp | null {
+  const stamp = lastStamp;
+  lastStamp = null;
+  return stamp;
+}
+
+/** The init seam: stamp, and leave the receipt for init's first-run step, which finishes the rest and prints one line. Fail-open: an unwritable ledger leaves every migration pending, which apply-migrations still completes. */
 export function recordFreshInstallMigrations(): void {
   try {
-    const receipt = stampFreshInstallMigrations();
-    const pending = receipt.pending_fresh_install;
-    console.error(`[init] Migrations: ${receipt.stamped.length} recorded as not needed on a new brain; `
-      + (pending.length ? `${pending.length} setup migration(s) pending (${pending.join(', ')}). Finish setup: ${FINISH_SETUP_COMMAND}` : 'none pending.'));
+    lastStamp = stampFreshInstallMigrations();
   } catch (error) {
     console.error(`[init] Migrations: could not record fresh-install migrations (${error instanceof Error ? error.message : String(error)}); all list as pending. Finish setup: ${FINISH_SETUP_COMMAND}`);
   }

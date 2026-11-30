@@ -49,6 +49,7 @@ export const RUNTIME_READER_CONFIG_KEYS: readonly string[] = [
   'transcripts.archive.backfill_days_per_run', 'transcripts.archive.run_window_days', 'transcripts.archive.quiet_minutes', // transcripts/archive.ts: days one backfill run writes, days a run re-reads, and minutes of quiet before an open day embeds
   'transcripts.archive.maintenance_floor_min', 'transcripts.archive.stale_days', // transcripts/archive-maintenance.ts (GST-2768 PR 3): minutes between maintenance-pass archive runs (360) and days behind before doctor transcript_archive_freshness warns (2)
   'proposals.retention_days', 'proposals.max_payload_chars', 'proposals.max_reason_chars', // persistence/memory-proposals.ts: closed-row retention (30 d), payload (1,000) and deny-reason (500) character caps
+  'ledger.owner_only', // ledger/store.ts (GST-4183): true or on labels every owner ledger entry for the owner member only, default off
   'value.hourly_usd', 'propose.signals.off', // onboard/propose-estimate.ts: the owner's own hourly rate in USD (0 < rate <= 10000; no default, so no dollars) and signals gbrain propose skips (comma list)
   ...PROPOSE_SIGNALS.map(s => `propose.minutes_per_unit.${s}`), // onboard/propose-estimate.ts: minutes one unit of that job saves (0 < m <= 120; default MINUTES_PER_UNIT)
 ];

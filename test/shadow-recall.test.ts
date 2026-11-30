@@ -21,6 +21,9 @@ import { appendFault, appendLedgerRows, type ShadowLedgerRow } from '../src/shad
 import { shadowStatusDocument } from '../src/shadow/status-document.ts';
 import { RERUN_ATTEMPTS, RERUN_BACKOFF_JITTER, RERUN_BACKOFF_MS, RERUN_BACKOFF_TOTAL_MS, rerunBackoffMs, scoreWithReruns } from '../src/shadow/child.ts';
 import { appendRecall, firstTenKeys, IntervalGate, readEpochRecall, recallEligible, RECALL_REFERENCE_LIMIT, scoreRecall, type RankedKey } from '../src/shadow/recall.ts';
+import { manifestIsRunningBuild } from './helpers/shadow-epoch-running.ts';
+
+manifestIsRunningBuild();
 
 const dirs: string[] = [];
 afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
@@ -46,6 +49,7 @@ describe('scoring', () => {
     expect(scoreRecall(ref(12), rows(ids(0, 10)), rows([...ids(0, 9), 'c11']))).toMatchObject({ vector: 0.9, primary: 1, ref_size: 10 }); // pregate-literal: SHADOW_ADAPTER_VERSION=10 an unrelated 10 (a count or size), not the adapter version
   });
   test('the wrong filter, an under-filled answer and an under-filled reference', () => {
+    // pregate-literal: SHADOW_ADAPTER_VERSION=12 a reference set size, not the adapter version
     // pregate-literal: SHADOW_ADAPTER_VERSION=20 an id range bound beside a reference set size, not the adapter version
     expect(scoreRecall(ref(12), rows(ids(0, 10)), rows(ids(20, 30)))).toMatchObject({ vector: 0, primary: 1 }); // all outside the reference // pregate-literal: SHADOW_ADAPTER_VERSION=10 an unrelated 10 (a count or size), not the adapter version
     // pregate-literal: SHADOW_ADAPTER_VERSION=12 a reference set size, not the adapter version
@@ -370,6 +374,16 @@ describe('a read made under excludePrivate is unsettled by default', () => {
       priv(e, 'inconclusive', { mismatch: 'diff', rerun: 'pending', sid: 'done.1' }), priv(e, 'diff', { reason: 'rerun_differs', rerun: 'differed', sid: 'done.1' }), // a pending row replaced by its completion row
     ]);
     expect(r).toEqual({ unsettled: 0, diverged: 1 });
+  });
+
+  test('a mismatch of such a read taken while a relation was dirty (stale, reason relation_dirty) leaves the privacy question open: the store was known to differ, so it settles nothing', () => {
+    // The child judges privacy before it turns a mismatch stale, so only a clean verdict reaches this row; the row still proves no
+    // compared answer, and a check that could not identify every row also says clean (child-checks.ts privacyVerdict, complete false).
+    expect(unsettled((e) => [priv(e, 'stale', { reason: 'relation_dirty', mismatch: 'diff' })])).toEqual({ unsettled: 1, diverged: undefined });
+    expect(unsettled((e) => [priv(e, 'stale', { reason: 'relation_dirty', mismatch: 'order_diff' })])).toEqual({ unsettled: 1, diverged: undefined });
+    // A completed rerun still settles it, as for every outcome; the same row without the private-read marker opens nothing.
+    expect(unsettled((e) => [priv(e, 'stale', { reason: 'relation_dirty', mismatch: 'diff', rerun: 'matched', sid: 'd.1' })])).toEqual({ unsettled: 0, diverged: 0 });
+    expect(unsettled((e) => [row(e, 'getStats', 'stale', { reason: 'relation_dirty', mismatch: 'diff' })])).toEqual({ unsettled: 0, diverged: 0 });
   });
 
   test('a brain with no excludePrivate reads never reads as unsettled: its skipped, pending and timed-out rows are about other things, and status, report and the readiness verdict stay as they were', async () => {
