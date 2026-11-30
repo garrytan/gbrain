@@ -121,6 +121,8 @@ export const STARTER_OPS: ReadonlySet<string> = new Set([
   'correct',
   // Value ledger (GST-4183): read one action back by action_id or request_id, the reconciliation step after a lost response (read-only, a direct literal).
   'get_action',
+  // Three-features PR 3b (decision F): ask the agent policy before an outside action, and record it after (direct literals, so subagents gain nothing).
+  'policy_check', 'log_action',
 ]);
 
 /**
