@@ -21,6 +21,10 @@
 - A remote page read on a served Rust brain no longer suggests a near-match slug whose page the caller may not read or that lies outside its grant.
 - A remote write on a served Rust brain is refused for a source outside the caller's grant, and always runs the full page check within the grant.
 - On a served Rust brain that hides private pages, a credential bound to the brain owner can list its pinned questions again, as it can in process.
+- A remote call on a served Rust brain that carries no member claim, or names no source in its grant, now reads nothing and gets the answer for a scope with no readable source. The "no readable source" notice is no longer hidden from it.
+- A remote read on a served Rust brain now reads the sources the caller named that are in its grant, instead of the whole grant. An empty source list reads nothing.
+- A remote read by page id on a served Rust brain is refused for a page outside the caller's sources, even when the page itself is readable.
+- On a served Rust brain whose operator lets remote callers read private pages, remote reads now show those pages as they do in process.
 
 ### Changed
 - Four reads are now refused for remote callers: `getPageTimestamps`, `getTakeEmbeddings`, `resolveSlugWithAliasDetailed` and `searchKeywordChunks`. Local callers keep the read treatment they had for these reads.

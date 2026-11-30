@@ -13,7 +13,7 @@
  *      unscoped-read probe answers "nothing readable" (true), and a page read answers no page;
  *    - a source argument is narrowed to the grant, never replaced by it: the unscoped-read probe judges the sources the
  *      caller named (a granted source with no page is not readable), an empty source list on an open loop list reads no
- *      loop, as it does in process, and a list left out reads the grant;
+ *      loop, and a list left out reads the grant;
  *    - a page-id read refuses a page in a source outside the claim's grant even when the page policy lets the caller read
  *      it, except a default-source page for a caller with no allowlist (the core block a bound caller reads in process);
  *    - the page policy is the brain's remote read policy for the caller, or stricter when the client asks: on a brain
@@ -94,7 +94,7 @@ const BOUND_TEAM = claim('team', null);
 /** A caller whose allowlist leaves `default` out. */
 const TEAM_LIST = claim('team', ['team', 'spare']);
 const PROBE_OPTS = { facts: false, excludePrivate: true };
-const VARIANTS = { types: ['note'], slugPatterns: [], probes: ['open', 'secret'], limit: 20 };
+const VARIANTS = { types: ['note'], slugPatterns: [], probes: ['%open%', '%secret%'], limit: 20 };
 const SLUGS = ['notes/open', 'notes/secret'];
 
 for (const route of ['env', 'config'] as const) describeAddon(`the g2 rules of the served argument scope (${route} route)`, () => {
@@ -150,13 +150,9 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g2 rules of t
   });
 
   test('a source argument is narrowed to the grant, never replaced by it, on both routes', async () => {
-    const local = {
-      spare: await owner.readSourcesNotReadable(['spare'], PROBE_OPTS),
-      none: field('source_id')(await owner.listOpenLoops({ sourceIds: [] })),
-    };
-    // The local answers are the in-process ones the remote caller must match: a source with no page reads nothing, and an
-    // empty source list reads no loop.
-    expect(local).toEqual({ spare: true, none: [] });
+    // The local answer the remote caller must match: a granted source with no page reads nothing while others hold pages.
+    const local = { spare: await owner.readSourcesNotReadable(['spare'], PROBE_OPTS) };
+    expect(local).toEqual({ spare: true });
     expect({
       'probe of a granted source with no page': await both('readSourcesNotReadable', [['spare'], PROBE_OPTS], WIDE, same),
       'probe of a source outside the grant': await both('readSourcesNotReadable', [['nowhere'], PROBE_OPTS], WIDE, same),
@@ -168,7 +164,9 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g2 rules of t
       'probe of a granted source with no page': twice(local.spare),
       'probe of a source outside the grant': twice(true),
       'probe of a granted source with a page': twice(false),
-      'loops of an empty source list': twice(local.none),
+      // The closed answer. The store itself reads an empty list as every source (open-loops.ts); the open_loops op never
+      // sends one, so a served caller that does reads no loop.
+      'loops of an empty source list': twice([]),
       'loops of a list partly outside the grant': twice(['team']),
       'loops with the list left out': twice(['default', 'team']),
     });

@@ -10,7 +10,8 @@
  *
  * The stamp feeds ranking and sampling (search stale-bias, brainstorm sampling, volunteered context), so a forged stamp
  * could move what other callers see. The brain server therefore stamps only page ids the caller may read: it resolves each
- * id to its page and checks it against the caller's read scope (persistence/page-visibility.ts remotePageAccess, under the
+ * id to its page and checks it against the caller's read scope: its page must be in the source grant of the call's member claim
+ * (remote-arg-scope.ts pageIdGrant) and readable to the caller (persistence/page-visibility.ts remotePageAccess, under the
  * caller's access record and remote mark, which the served session set for this call). One id that names no page the
  * caller may read refuses the whole call with `permission_denied`, and nothing is stamped. The same page-id pre-check guards
  * the reads keyed by page ids the client chose (PAGE_ID_GUARDS), with reason `read_out_of_scope`. The guest marks read
@@ -31,7 +32,7 @@ import { isRemoteCaller } from '../../remote-caller.ts';
 import type { BrainEngine } from '../../engine.ts';
 import { retrievalEventPolicy } from './retrieval-event-policy.ts';
 import { nextReadablePage } from './remote-scan-guard.ts';
-import { remoteArgScope, type CallRoute } from './remote-arg-scope.ts';
+import { pageIdGrant, remoteArgScope, type CallRoute } from './remote-arg-scope.ts';
 
 type Member = (...args: unknown[]) => Promise<unknown>;
 /** The page ids one call names, read from its arguments; a value that is not a list of safe integers is refused. */
@@ -83,7 +84,10 @@ export function remoteMemberPolicy(engine: object, member: string, method: Membe
     if (!ids.every(id => typeof id === 'number' && Number.isSafeInteger(id))) throw refused(member, guard, ids.length, 'an id is not a page id');
     if (ids.length === 0) return plain(...args);
     const typed = engine as BrainEngine;
-    const refs = await typed.listPageRefsByIds([...new Set(ids as number[])]);
+    // A page outside the claim's grant is refused even when the page policy lets the caller read it (pageIdGrant: the
+    // default core block counts for a caller with no allowlist; a call with no claim reads no page).
+    const grant = pageIdGrant();
+    const refs = (await typed.listPageRefsByIds([...new Set(ids as number[])])).filter(r => grant.has(r.source_id));
     const { remotePageAccess } = await import('../../persistence/page-visibility.ts');
     const { readable } = await remotePageAccess(typed, refs.map(r => ({ source_id: r.source_id, slug: r.slug })));
     const allowed = new Set(refs.filter(r => readable.has(`${r.source_id}\u0000${r.slug}`)).map(r => Number(r.id)));
@@ -103,7 +107,7 @@ export function remoteMemberPolicy(engine: object, member: string, method: Membe
 async function readableDeleted(engine: BrainEngine, ids: number[]): Promise<number[]> {
   if (ids.length === 0) return [];
   const scoped = remoteArgScope(engine, 'readGuestRefPages', (...args) => engine.readGuestRefPages(...(args as Parameters<BrainEngine['readGuestRefPages']>)), () => true)!;
-  return ((await scoped([...new Set(ids)], [], true)) as Array<{ id: number | string }>).map(r => Number(r.id));
+  return ((await scoped([...new Set(ids)], [], false)) as Array<{ id: number | string }>).map(r => Number(r.id));
 }
 
 /**

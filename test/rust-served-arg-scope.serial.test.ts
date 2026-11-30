@@ -164,7 +164,8 @@ function cases(): ReadonlyArray<[string, string, unknown[], ((v: unknown) => unk
     ['readReferrerRecordCandidates: unreadable referrers', 'readReferrerRecordCandidates', [{ sources: ['default', 'team'], slugs: ['notes/open', 'people/eve'], indexes: [0, 1] }, { referrerSources: ['default', 'team'], ...REFERRER, perTarget: 10, recordTypes: ['note'] }], field('i', 'slug'), []],
     ['readSiblingGroupRows: a private page', 'readSiblingGroupRows', ['default', ['notes/secret', 'notes/open'], {}], field('slug'), ['notes/open']],
     ['readSiblingGroupRows: a source outside the grant', 'readSiblingGroupRows', ['team', ['notes/team'], {}], field('slug'), []],
-    ['readSourcesNotReadable: sources the client named', 'readSourcesNotReadable', [['nowhere'], { facts: false, excludePrivate: false }], undefined, false],
+    // A named source outside the grant is dropped; with none left the probe gives the closed answer, nothing readable.
+    ['readSourcesNotReadable: sources the client named', 'readSourcesNotReadable', [['nowhere'], { facts: false, excludePrivate: false }], undefined, true],
     // A batch row names every page in scope, matched or not; the readable pages of `default` are these four.
     ['scanExactBatch: no sources and no page policy', 'scanExactBatch', [{ phrase: 'text', excludeSlugPrefixes: [], excludePrivate: false, remote: false }, 0, 50, 5000], field('slug'), ['notes/open', 'notes/alice', 'people/eve', 'notes/core-open', 'companies/acme-example']],
     ['scanExactBatch: a source outside the grant', 'scanExactBatch', [{ phrase: 'text', excludeSlugPrefixes: [], excludePrivate: false, remote: false, sourceIds: ['team'] }, 0, 50, 5000], field('slug'), []],
@@ -180,7 +181,8 @@ const NO_CLAIM: ReadonlyArray<[string, unknown[], unknown]> = [
   ['listCorePageRows', [{ limit: 10, excludePrivate: true }], []],
   ['listCorePageRows', [{ limit: 10, sourceIds: ['default'], excludePrivate: true }], []],
   ['listReadablePageSlugs', ['default', ['notes/open'], { excludePrivate: true }, 10], []],
-  ['readSourcesNotReadable', [['nowhere'], { facts: false, excludePrivate: true }], false],
+  // The closed answer: nothing readable, so the client still shows its sources_not_readable notice.
+  ['readSourcesNotReadable', [['nowhere'], { facts: false, excludePrivate: true }], true],
   ['readPageHiddenFromCaller', ['default', 'notes/open', { policy: 'read' }], true],
   ['listRelationshipNoteRows', [[{ source_id: 'default', slug: 'notes/open' }], { excludePrivate: true }], []],
 ];

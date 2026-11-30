@@ -571,15 +571,33 @@ Slice g1 also fixed these (coordinator rulings EMBER-L3:0912-PST and EMBER-L3-g1
   candidates still tell a write whether a hidden page holds the identity, as a write refusal does in process; and the
   forced bits make the write path run extra page lookups over the wire. No pending row is left; the lock machinery in
   `test/rust-served-a1-lock.test.ts` still refuses one if it comes back.
-- Residual (fail-closed while the A1 lock holds): `PAGE_ID_GUARDS` check the caller's page policy, not the claim's
-  source grant, so a readable page id in a source outside the grant passes the guard. Only the owner is admitted while
-  a1-arg-guards.tsv has rows; slice g2 adds the grant check and keeps the default-source exception of the core block.
+- Slice g2 (coordinator rulings EMBER-L3-noclaim and EMBER-L3-served-findings) sets four rules for every member of
+  `ARG_SCOPES` (`test/rust-served-a1-g2-rules.serial.test.ts`, both routes):
+  - The closed answer. A call with no member claim, or whose argument ∩ grant is empty, reads nothing and gets the
+    answer of a scope with no readable source, which never says a page exists or is readable. `readSourcesNotReadable`
+    answers true ("nothing readable") with no read, `getPage` no page, `readPageHiddenFromCaller` hidden, and the other
+    members no rows, a zero count or every probe false. The principal reads, the write visibility probe and the
+    owner-only source config refuse instead.
+  - Argument ∩ grant. The grant narrows the sources the caller named and never replaces them. An empty source list
+    stays empty (the closed answer), and only a list left out (or null) is the grant. `readSourcesNotReadable` judges
+    the caller's readable sources ∩ grant. The store reads an empty open-loop source list as every source; the
+    `open_loops` op never sends one, and a served caller that does reads no loop.
+  - Page ids in the grant. `PAGE_ID_GUARDS` also refuse a page outside the claim's source grant
+    (served/remote-arg-scope.ts `pageIdGrant`), even when the page policy lets the caller read it. A claim with no
+    allowlist also reads the default source, the core-block exception of `listCorePageRows`. A call with no claim reads
+    no page id.
+  - The brain's remote read policy. A member's page privacy flag is true when the client sent true, else
+    `resolveExcludePrivatePages(engine, true)` for the caller, resolved once per call. A call is never looser than the
+    brain's policy or the client's own flag. On a brain whose operator relaxed privacy for remote reads (and that holds
+    no member-access restriction), a private page reads as in process, not less.
+  - Residual: the guest ref pages' re-derive marks and the second page read run after the member's read, as a check,
+    not in one store snapshot with it.
 
 The lock also holds while any member of `OWNER_IPC_REMOTE_HAND_READS` (the hand reads, which a remote caller sends with
 arguments it chose) has no class in `test/fixtures/served-member-lists/a1-hand-reads.tsv`. A class needs its evidence:
-- `server-pinned`: a server guard sets the member's scope. `getPage` reads under the brain's own privacy flag and the
-  source grant of the call's claim (its allowlist, else its scalar source; a call with no claim reads nothing), whatever
-  the client sent (served/remote-arg-scope.ts).
+- `server-pinned`: a server guard sets the member's scope. `getPage` reads under the brain's remote read policy (or
+  stricter when the client asks) and the sources the caller named ∩ the source grant of the call's claim (its allowlist,
+  else its scalar source; a call with no claim reads nothing) (served/remote-arg-scope.ts).
 - `denied`: the member left the hand list for `OWNER_IPC_REMOTE_DENY`. `getAllConfig` (the whole config table, owner
   token keys included) and thirteen other hand reads that no remote operation reaches are denied, among them
   `getPageTimestamps`, `getTakeEmbeddings`, `resolveSlugWithAliasDetailed` and `searchKeywordChunks`

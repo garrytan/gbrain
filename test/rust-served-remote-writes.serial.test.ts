@@ -70,6 +70,10 @@ type Conn = {
 };
 const codeOf = (p: Promise<unknown>) => p.then(() => 'ok', (e: unknown) => String((e as { code?: string }).code ?? (e as Error).message));
 const worldOnly = <T>(fn: () => Promise<T>) => withRemoteCaller(true, () => withCallerAccess({ identity: [], audience: null, audienceIdentities: [] }, fn));
+/** A remote caller's member claim: the scalar grant `default` with no allowlist. A remote call with no claim reads no page. */
+const PAGE_READER = { clientId: 'client-a', sourceId: 'default', allowedSources: null };
+const worldReader = <T>(fn: () => Promise<T>) => withMemberClaim(PAGE_READER, () => worldOnly(fn));
+const asReader = <T>(fn: () => Promise<T>) => withMemberClaim(PAGE_READER, () => withRemoteCaller(true, fn));
 const stampOf = async (slug: string) => {
   const rows = await owner.listPrefixSampledPages({ prefixes: [slug] });
   if (!rows.some(r => r.slug === slug)) throw new Error(`the stamp read found no row for ${slug}`);
@@ -147,10 +151,13 @@ describeAddon('remote writes over the served wire', () => {
     const open = (await owner.getPage('notes/open'))!.id as number;
     const secret = (await owner.getPage('notes/secret'))!.id as number;
     expect(await stampOf('notes/secret')).toBeNull();
-    const forged = await codeOf(worldOnly(() => client.bumpPageRetrievals([open, secret])));
+    const forged = await codeOf(worldReader(() => client.bumpPageRetrievals([open, secret])));
     expect(forged).toBe('permission_denied');
     expect({ open: await stampOf('notes/open'), secret: await stampOf('notes/secret') }).toEqual({ open: null, secret: null });
-    expect(await codeOf(worldOnly(() => client.bumpPageRetrievals([open])))).toBe('ok');
+    // The same readable id with no member claim is refused: a remote call with no claim reads and stamps no page.
+    expect(await codeOf(worldOnly(() => client.bumpPageRetrievals([open])))).toBe('permission_denied');
+    expect(await stampOf('notes/open')).toBeNull();
+    expect(await codeOf(worldReader(() => client.bumpPageRetrievals([open])))).toBe('ok');
     expect(await stampOf('notes/open')).not.toBeNull();
     expect(await stampOf('notes/secret')).toBeNull();
   });
@@ -162,7 +169,7 @@ describeAddon('remote writes over the served wire', () => {
     const ref = String(await conn.txn('begin', {}));
     let inside = '';
     try {
-      inside = await codeOf(worldOnly(() => conn.request('call', 'bumpPageRetrievals', [[secret]], { txn: ref })));
+      inside = await codeOf(worldReader(() => conn.request('call', 'bumpPageRetrievals', [[secret]], { txn: ref })));
     } finally {
       await conn.txn('commit', { txn: ref }).catch(() => conn.txn('rollback', { txn: ref }).catch(() => undefined));
     }
@@ -422,8 +429,8 @@ describeAddon('remote writes over the served wire', () => {
     const secret = (await owner.getPage('notes/secret'))!.id as number;
     const codes: Record<string, string> = {};
     for (const [member, args] of SEGMENTED_READS) {
-      codes[`${member}:secret`] = await codeOf(worldOnly(() => conn.request('call', member, args(secret))));
-      codes[`${member}:open`] = await codeOf(worldOnly(() => conn.request('call', member, args(open))));
+      codes[`${member}:secret`] = await codeOf(worldReader(() => conn.request('call', member, args(secret))));
+      codes[`${member}:open`] = await codeOf(worldReader(() => conn.request('call', member, args(open))));
     }
     expect(codes).toEqual({
       'readSegmentedPageHead:secret': 'permission_denied', 'readSegmentedPageHead:open': 'ok',
@@ -439,8 +446,8 @@ describeAddon('remote writes over the served wire', () => {
     const codes: Record<string, string> = {};
     try {
       for (const [member, args] of SEGMENTED_READS) {
-        codes[`${member}:secret`] = await codeOf(worldOnly(() => conn.request('call', member, args(secret), { txn: ref })));
-        codes[`${member}:open`] = await codeOf(worldOnly(() => conn.request('call', member, args(open), { txn: ref })));
+        codes[`${member}:secret`] = await codeOf(worldReader(() => conn.request('call', member, args(secret), { txn: ref })));
+        codes[`${member}:open`] = await codeOf(worldReader(() => conn.request('call', member, args(open), { txn: ref })));
       }
     } finally {
       await conn.txn('commit', { txn: ref }).catch(() => conn.txn('rollback', { txn: ref }).catch(() => undefined));
@@ -454,12 +461,12 @@ describeAddon('remote writes over the served wire', () => {
   /** The member sent as a remote caller on an ordinary frame and inside a transaction the caller holds. */
   const sendMember = async (member: string, args: unknown[]) => {
     const conn = servedConnectionOf(client) as unknown as Conn;
-    const plain = await withRemoteCaller(true, () => conn.request('call', member, args)).then(v => ({ code: 'ok', value: v }), (e: { code?: string; message?: string; reason?: string; detail?: string }) => ({ code: e.code ?? String(e.message), value: `${e.reason ?? ''} ${e.detail ?? ''}` }));
-    const ref = await withRemoteCaller(true, () => conn.txn('begin', {})) as string;
+    const plain = await asReader(() => conn.request('call', member, args)).then(v => ({ code: 'ok', value: v }), (e: { code?: string; message?: string; reason?: string; detail?: string }) => ({ code: e.code ?? String(e.message), value: `${e.reason ?? ''} ${e.detail ?? ''}` }));
+    const ref = await asReader(() => conn.txn('begin', {})) as string;
     try {
-      const held = await withRemoteCaller(true, () => conn.request('call', member, args, { txn: ref })).then(v => ({ code: 'ok', value: v }), (e: { code?: string; message?: string; reason?: string; detail?: string }) => ({ code: e.code ?? String(e.message), value: `${e.reason ?? ''} ${e.detail ?? ''}` }));
+      const held = await asReader(() => conn.request('call', member, args, { txn: ref })).then(v => ({ code: 'ok', value: v }), (e: { code?: string; message?: string; reason?: string; detail?: string }) => ({ code: e.code ?? String(e.message), value: `${e.reason ?? ''} ${e.detail ?? ''}` }));
       return { plain, held };
-    } finally { await withRemoteCaller(true, () => conn.txn('rollback', { txn: ref })).catch(() => undefined); }
+    } finally { await asReader(() => conn.txn('rollback', { txn: ref })).catch(() => undefined); }
   };
   const codes = (r: { plain: { code: string }; held: { code: string } }) => [r.plain.code, r.held.code];
 
@@ -541,20 +548,20 @@ describeAddon('remote writes over the served wire', () => {
     const secret = (await owner.getPage('notes/secret'))!.id as number;
     const reasonOf = (p: Promise<unknown>) => p.then(() => 'ok', (e: unknown) => `${(e as { code?: string }).code}/${(e as { reason?: string }).reason}`);
     const plain = {
-      dates: await reasonOf(worldOnly(() => client.readPageDateFieldsByIds([open, secret]))),
-      datesOpen: await reasonOf(worldOnly(() => client.readPageDateFieldsByIds([open]))),
-      guests: await reasonOf(worldOnly(() => client.readGuestMarks([open, secret]))),
-      guestsOpen: await reasonOf(worldOnly(() => client.readGuestMarks([open]))),
+      dates: await reasonOf(worldReader(() => client.readPageDateFieldsByIds([open, secret]))),
+      datesOpen: await reasonOf(worldReader(() => client.readPageDateFieldsByIds([open]))),
+      guests: await reasonOf(worldReader(() => client.readGuestMarks([open, secret]))),
+      guestsOpen: await reasonOf(worldReader(() => client.readGuestMarks([open]))),
     };
     expect(plain).toEqual({ dates: 'permission_denied/read_out_of_scope', datesOpen: 'ok', guests: 'permission_denied/read_out_of_scope', guestsOpen: 'ok' });
     const ref = String(await conn.txn('begin', {}));
     let held: Record<string, string> = {};
     try {
       held = {
-        dates: await reasonOf(worldOnly(() => conn.request('call', 'readPageDateFieldsByIds', [[open, secret]], { txn: ref }))),
-        datesOpen: await reasonOf(worldOnly(() => conn.request('call', 'readPageDateFieldsByIds', [[open]], { txn: ref }))),
-        guests: await reasonOf(worldOnly(() => conn.request('call', 'readGuestMarks', [[open, secret]], { txn: ref }))),
-        guestsOpen: await reasonOf(worldOnly(() => conn.request('call', 'readGuestMarks', [[open]], { txn: ref }))),
+        dates: await reasonOf(worldReader(() => conn.request('call', 'readPageDateFieldsByIds', [[open, secret]], { txn: ref }))),
+        datesOpen: await reasonOf(worldReader(() => conn.request('call', 'readPageDateFieldsByIds', [[open]], { txn: ref }))),
+        guests: await reasonOf(worldReader(() => conn.request('call', 'readGuestMarks', [[open, secret]], { txn: ref }))),
+        guestsOpen: await reasonOf(worldReader(() => conn.request('call', 'readGuestMarks', [[open]], { txn: ref }))),
       };
     } finally {
       await conn.txn('commit', { txn: ref }).catch(() => conn.txn('rollback', { txn: ref }).catch(() => undefined));
