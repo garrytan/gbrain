@@ -125,6 +125,16 @@ describe('the Q1 VM file set', () => {
     expect(ship(relative(ROOT, BG1_DEV_ROOT))).toBe(true);
   }, 60_000);
 
+  // Value: protects=every Q1 VM has the scripts its shipped shell scripts run (bootstrap.sh setup runs eval/systems/install-ripgrep.sh); fails_when=a shipped .sh names `bash <repo path>.sh` that is not under executes or Q1_VM_PATHS; why_new=the static-import check above never follows shell calls; seam=none; no_claim=only literal `bash <path>.sh` calls
+  test('every repository script a shipped shell script runs with bash is shipped too', () => {
+    const ship = under([...EXECUTES, ...Q1_VM_PATHS]);
+    const tracked = execFileSync('git', ['-C', ROOT, 'ls-files', '--', ':(glob)**/*.sh'], { encoding: 'utf8' }).split('\n').filter(f => f && ship(f));
+    expect(tracked).toContain('eval/systems/bootstrap.sh');
+    const called = [...new Set(tracked.flatMap(f => [...readFileSync(join(ROOT, f), 'utf8').matchAll(/\bbash ((?:eval|scripts)\/[\w./-]+\.sh)\b/g)].map(m => m[1]!)))];
+    expect(called).toContain('eval/systems/install-ripgrep.sh');
+    expect(called.filter(f => !ship(f))).toEqual([]);
+  });
+
   // Value: protects=the campaign hash describes what runs on the VM; fails_when=a file the campaign tree hashes arrives with other bytes or not at all, or the pack carries .git, benchmark docs, or anything outside executes and Q1_VM_PATHS, or passes 34 MB; why_new=GST-2280 size target and hash match; seam=a sparse clone of HEAD stands in for the launching checkout; no_claim=committed files only
   test('packing this repository for a Q1 cell sends exactly the files the campaign tree hashes, with the same blob ids, in under 34 MB', () => {
     const ship = [...EXECUTES, ...Q1_VM_PATHS];

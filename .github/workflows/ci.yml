@@ -240,9 +240,11 @@ jobs:
       # never from apt: on 2026-11-30 runners could not reach archive.ubuntu.com
       # and every test job failed at this step. A failed download or a hash
       # mismatch fails the step; there is no apt fallback. The hash is the one
-      # the release publishes beside the archive. 14.1.1 stays on the 14.1 line
-      # the eval hosts install from apt (receipts record ripgrep 14.1.0), so CI
-      # tests the file agent's grep on the ripgrep counted runs use.
+      # the release publishes beside the archive. Eval VM setup installs the
+      # same pin (eval/systems/install-ripgrep.sh, eval/runner/cat41/Dockerfile;
+      # test/eval/ripgrep-pin.test.ts keeps them equal), so CI tests the file
+      # agent's grep on the ripgrep counted runs use. Receipts from before
+      # 2026-11-30 record the apt build, ripgrep 14.1.0.
       - name: Install ripgrep (pinned release binary)
         timeout-minutes: 3
         env:
