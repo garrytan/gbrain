@@ -28,7 +28,7 @@ import { checkPolicy } from '../src/core/policy/check.ts';
 import type { TerminalProbe } from '../src/core/policy/authority.ts';
 import { HOLD_TTL_MS, getLedgerAction, ledgerReader, logAction, usageLookup } from '../src/core/ledger/store.ts';
 import { ASK_HOLD_MS, hookRequestId, policyHookOnServe } from '../src/core/policy/hook-serve.ts';
-import { DEFAULT_TOOL_MAP, matchToolCall } from '../src/core/policy/tool-map.ts';
+import { DEFAULT_TOOL_MAP, matchToolCall, setToolMap } from '../src/core/policy/tool-map.ts';
 import { decideFromFile } from '../src/core/policy/hook.ts';
 import { buildServedSnapshot, prefilterPath, publishServedPolicy, readServedFile, servedPath, writeServedSnapshot } from '../src/core/policy/served.ts';
 import { approveAction, claimApproval, createApprovalRequest, findApprovedRequest, pruneApprovalRecords, releaseClaim, readApprovalRequest, APPROVAL_PENDING_MS, APPROVAL_RETENTION_MS } from '../src/core/policy/approvals.ts';
@@ -117,7 +117,7 @@ for (const kind of testBackends()) describe('policy hooks part 2 on serve (' + k
       { id: 'm-ask', verb: 'spend', decision: 'ask', merchant: 'm-ask', limit: { amount: 8, currency: 'USD' }, window: 'day' } as PolicyRule,
       { id: 'm-open', verb: 'spend', decision: 'allow', merchant: 'm-open', approval: 'none' } as PolicyRule,
       { id: 'm-cx', verb: 'spend', decision: 'ask', merchant: 'm-cx', limit: { amount: 8, currency: 'USD' }, window: 'day' } as PolicyRule,
-      ...['m-pad', 'm-spool', 'm-late'].map(m => ({ id: m, verb: 'spend', decision: 'allow', merchant: m, limit: { amount: 8, currency: 'USD' }, window: 'day', approval: 'none' }) as PolicyRule),
+      ...['m-pad', 'm-spool', 'm-late', 'm-crash'].map(m => ({ id: m, verb: 'spend', decision: 'allow', merchant: m, limit: { amount: 8, currency: 'USD' }, window: 'day', approval: 'none' }) as PolicyRule),
     ] });
   }, 120_000);
   afterAll(async () => { await close?.(); }, 60_000);
@@ -238,6 +238,42 @@ for (const kind of testBackends()) describe('policy hooks part 2 on serve (' + k
     const ahead = { ...(await buildServedSnapshot(engine, { scopes: ['company'] })), written_at: new Date(Date.now() + 10 * 60_000).toISOString() };
     expect((await fetchHostedPolicy(thin, { home, call: async () => ahead })).ok).toBe(true);
     expect(readServedFile(home).state).toBe('ok');
+  });
+
+  test('a truncated input that two tool-map entries cover asks: the cut cannot tell which entry the full input matched', async () => {
+    const shellBuy = { id: 'shell-buy', tools: ['Bash'], verb: 'spend' as const, amount: '/amount', currency: '/currency', merchant: '/merchant', contains: 'shop', match: { pointer: '/command', words: [['shop', 'buy']] } };
+    await setEnforcement(engine, 'enforced', { probe: owner });
+    await setToolMap(engine, [shellBuy, ...DEFAULT_TOOL_MAP], { probe: owner });
+    try {
+      const cut = { command: 'gbrain delete x --purge', amount: 1, currency: 'USD', merchant: 'm-open' };
+      expect(await policyHookOnServe(engine, null, req('pre', 'Bash', cut, { tool_use_id: randomUUID() }))).toMatchObject({ decision: 'deny', code: 'policy_denied' });
+      const r = await policyHookOnServe(engine, null, req('pre', 'Bash', cut, { tool_use_id: randomUUID(), truncated: true }));
+      expect(r).toMatchObject({ decision: 'ask', code: 'policy_ask' });
+      expect(r.reason).toContain('too large');
+    } finally { await setToolMap(engine, [...DEFAULT_TOOL_MAP], { probe: owner }); }
+  });
+
+  test('a replay keeps the claimed spool file until its lines settle, and a crashed replay settles each spend once', async () => {
+    const home = tmp();
+    mkdirSync(join(home, 'policy'), { recursive: true, mode: 0o700 });
+    const line = (id: string) => JSON.stringify({ at: new Date().toISOString(), harness: 'claude-code', tool: BUY, input: buy('m-crash', 3), tool_use_id: id });
+    await policyHookOnServe(engine, null, req('pre', BUY, buy('m-crash', 3), { tool_use_id: 'crash-1' }));
+    await policyHookOnServe(engine, null, req('post', BUY, buy('m-crash', 3), { tool_use_id: 'crash-1' }));
+    await policyHookOnServe(engine, null, req('pre', BUY, buy('m-crash', 3), { tool_use_id: 'crash-2' }));
+    const leftover = join(home, 'policy', 'post-spool.999999.replaying');
+    writeFileSync(leftover, line('crash-1') + '\n' + line('crash-2') + '\n', { mode: 0o600 });
+    let durable = true;
+    const watched = new Proxy(engine, { get(t, k, rcv) {
+      const v = Reflect.get(t, k, rcv);
+      if (k !== 'getConfig' || typeof v !== 'function') return typeof v === 'function' ? v.bind(t) : v;
+      return (...a: unknown[]) => { durable &&= existsSync(leftover); return (v as (...x: unknown[]) => unknown).apply(t, a); };
+    } });
+    expect((await replayPostSpool(watched, null, home)).replayed).toBe(2);
+    expect(durable).toBe(true);
+    expect(existsSync(leftover)).toBe(false);
+    expect((await getLedgerAction(localCtx(engine), { request_id: hookRequestId('crash-2') })).status).toBe('done');
+    expect(await exhausted('m-crash', 2)).toBe(false);
+    expect(await exhausted('m-crash', 3)).toBe(true);
   });
 
   test('a post serve does not answer is spooled and settled once when serve replays it', async () => {

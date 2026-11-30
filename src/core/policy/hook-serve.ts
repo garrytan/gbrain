@@ -100,6 +100,7 @@ async function preTool(ctx: OperationContext, req: PolicyHookRequest, m: MappedC
   const first = refused(a);
   if (first) return first;
   if (a.decision === 'deny') return denied();
+  if (m.ambiguous) return asks('the tool input was too large to tell which tool-map entry it matches');
   if (verb === 'spend' && req.truncated && !m.effect.amount) return asks('the tool input was too large to read the amount from, so no budget can count it');
   const asked = a.requires_approval || a.decision !== 'allow';
   if (asked && req.harness === 'codex' && req.truncated) return answer('ask', { code: 'policy_ask', verb, reason: 'policy_ask: ' + a.reason + ' (' + describeEffect(m.effect)

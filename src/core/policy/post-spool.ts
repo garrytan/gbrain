@@ -8,8 +8,9 @@
  * the bounded input, the tool_use_id and when the call ended; never more than SPOOL_MAX_BYTES. gbrain serve replays it
  * on every publisher tick (served.ts): the file is renamed first, so two serves never replay one line twice, and each
  * line goes through the same post handler with the time it was spooled. The ledger keys every hook write by its
- * tool_use_id, so a line replayed twice (a crash between the replay and the unlink) still records the call once. A
- * line whose replay throws is put back for the next tick.
+ * tool_use_id, so a line replayed twice still records the call once: a claimed file is removed only after its lines are
+ * settled or put back, and a serve that dies mid-replay leaves it for the next tick. A line whose replay throws is put
+ * back for the next tick.
  */
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
@@ -51,11 +52,12 @@ export async function replayPostSpool(engine: BrainEngine, config: GBrainConfig 
   const files = readdirSync(dir).filter(f => /^post-spool\.\d+\.replaying$/.test(f) && (f === `post-spool.${process.pid}.replaying` || !pidAlive(Number(f.split('.')[1]))));
   const { policyHookOnServe } = await import('./hook-serve.ts');
   let replayed = 0;
-  const kept: SpooledPost[] = [];
+  let keptCount = 0;
   for (const f of files) {
     const path = join(dir, f);
+    const kept: SpooledPost[] = [];
     let text = '';
-    try { text = readFileSync(path, 'utf8'); rmSync(path, { force: true }); } catch { continue; } // silent-read-ok: a file another serve already took holds nothing for this one
+    try { text = readFileSync(path, 'utf8'); } catch { continue; } // silent-read-ok: a file another serve already took holds nothing for this one
     for (const line of text.split('\n').filter(Boolean)) {
       let e: SpooledPost;
       try { e = JSON.parse(line) as SpooledPost; } catch { continue; } // silent-read-ok: a torn line (a hook killed mid-append) holds no call to settle
@@ -67,9 +69,11 @@ export async function replayPostSpool(engine: BrainEngine, config: GBrainConfig 
         if (res.ok) replayed++;
       } catch { kept.push(e); }
     }
+    for (const e of kept) spoolPost(e, home);
+    rmSync(path, { force: true });
+    keptCount += kept.length;
   }
-  for (const e of kept) spoolPost(e, home);
-  return { replayed, kept: kept.length };
+  return { replayed, kept: keptCount };
 }
 
 function pidAlive(pid: number): boolean {

@@ -177,12 +177,13 @@ function amountOf(input: unknown, e: ToolMapEntry): PolicyLimit | undefined {
 /** gbrain's own MCP tools are enforced at dispatch, never by the hook. */
 export const isGbrainTool = (tool: string): boolean => /^mcp__gbrain[a-z0-9-]*__/i.test(tool);
 
-export interface MappedCall { entry: ToolMapEntry; effect: PolicyQuery }
+export interface MappedCall { entry: ToolMapEntry; effect: PolicyQuery; ambiguous?: true }
 
 /**
  * The first entry this call matches, with the effect extracted from its input; null when unmapped. `truncated`: the hook
  * cut long strings out of an input too large to send whole (hookInput), so an entry with an input matcher counts as
- * mapped, never as a miss.
+ * mapped, never as a miss; when more than one entry covers the tool, the first is returned marked `ambiguous`, since the
+ * cut cannot tell which entry the full input matched.
  */
 export function matchToolCall(entries: readonly ToolMapEntry[], tool: string, input: unknown, truncated = false): MappedCall | null {
   if (isGbrainTool(tool)) return null;
@@ -198,7 +199,8 @@ export function matchToolCall(entries: readonly ToolMapEntry[], tool: string, in
     }
     const merchant = entry.merchant ? pointerValue(input, entry.merchant) : undefined;
     const amount = amountOf(input, entry);
-    return { entry, effect: { verb: entry.verb, ...(amount ? { amount } : {}), ...(typeof merchant === 'string' && merchant.trim() ? { merchant: merchant.trim().slice(0, 200) } : {}) } };
+    const ambiguous = truncated && entries.filter(e => e.tools.some(g => globRegex(g).test(tool))).length > 1;
+    return { entry, effect: { verb: entry.verb, ...(amount ? { amount } : {}), ...(typeof merchant === 'string' && merchant.trim() ? { merchant: merchant.trim().slice(0, 200) } : {}) }, ...(ambiguous ? { ambiguous: true as const } : {}) };
   }
   return null;
 }
