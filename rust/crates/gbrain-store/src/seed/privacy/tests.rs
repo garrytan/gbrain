@@ -539,7 +539,7 @@ fn oauth_clients_keep_the_spend_columns_and_report_the_rest() {
 }
 
 #[test]
-fn an_oauth_client_keeps_its_member_binding_and_a_seeded_store_cannot_say_shared() {
+fn a_seeded_store_says_shared_only_from_a_holder_it_holds() {
     let s = crate::test_support::store();
     let r = import(
         &s,
@@ -555,7 +555,8 @@ fn an_oauth_client_keeps_its_member_binding_and_a_seeded_store_cannot_say_shared
     );
     assert_eq!((r.imported, r.unmapped_columns.len()), (2, 0));
     assert_eq!(s.list_unbound_client_ids().unwrap(), ["c-free"]);
-    // The seed copies no access members, so a seeded store cannot say whether the brain is shared: whoami reads null.
+    // The seed copies no access members, so a seeded store that finds no other holder cannot say whether the brain is
+    // shared: whoami reads null.
     let refused = s.has_non_owner_access_holder("owner-a").unwrap_err();
     assert_eq!(refused.code, crate::error::INVALID_STATE);
     import(
@@ -568,10 +569,10 @@ fn an_oauth_client_keeps_its_member_binding_and_a_seeded_store_cannot_say_shared
         ])],
     );
     assert_eq!(s.list_unbound_client_ids().unwrap(), ["c-free"]);
-    assert_eq!(
-        s.has_non_owner_access_holder("owner-a").unwrap_err().code,
-        crate::error::INVALID_STATE
-    );
+    // A live app bound to another member shows the brain is shared, whatever the seed left out.
+    assert!(s.has_non_owner_access_holder("owner-a").unwrap());
+    // With bob-example as owner, the app bound to owner-a is the other holder.
+    assert!(s.has_non_owner_access_holder("bob-example").unwrap());
     let nul = s.import_relation(
         SEED,
         "oauth_clients",
