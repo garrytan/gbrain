@@ -273,9 +273,9 @@ The shadow follower has lag, a queue, or an invalid coverage watermark. Wait, up
 shadow status; then report.
 
 The same reason covers a follower whose state (`follower.state` in `gbrain engine shadow status --json`) is anything
-but `following`, and criterion 1 names the state. Waiting does not help for two of them: `stopped` (shadow mode is off,
+but `following`, and criterion 1 names the state. Waiting does not help for three of them: `stopped` (shadow mode is off,
 or no live follower wrote its status in the last minute) needs the shadow running again, and `needs_reseed` (a seed
-without row digests) needs the reseed steps the status prints under `follower.action`.
+without row digests) needs the reseed steps the status prints under `follower.action`, and `not_seeded` (no seed yet) needs `gbrain engine shadow seed` first.
 
 When criterion 1's other checks pass, its detail names why the watermark is invalid and the last seal decision, as
 `engine shadow status` does (`coverage watermark: invalid (<reason>)`, `seal: <outcome> (<reason>)`). A short serving session that wrote to
