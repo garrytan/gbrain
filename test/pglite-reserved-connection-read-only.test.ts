@@ -1,0 +1,178 @@
+/**
+ * A read-only caller transaction is a dry-run guard: gbrain opens one so a write inside it fails and commits
+ * nothing. A withReservedConnection callback inside it shares that transaction, so it must not be able to
+ * switch the transaction to read-write (and the reverse, switching a read-write transaction to read-only,
+ * would silently lose the caller's earlier writes: the caller's next write fails with 25006 and its COMMIT
+ * reports success after a rollback).
+ *
+ * Pins, for a callback inside engine.transaction() and inside an engine-level BEGIN: every SET TRANSACTION,
+ * SET SESSION CHARACTERISTICS, SET / RESET of transaction_read_only or default_transaction_read_only, and
+ * set_config of either name on `conn` is refused with pglite_reservation_caller_transaction, in any case,
+ * quoting and comment placement; the caller's write after it still fails with 25006 (read-only) or still
+ * commits (read-write); and the settings gbrain does send on `conn` (statement_timeout, row_security,
+ * set_config of a custom setting) still run.
+ */
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import type { BrainEngine } from '../src/core/engine.ts';
+
+const REFUSED = 'pglite_reservation_caller_transaction';
+let engine: PGLiteEngine;
+
+beforeAll(async () => {
+  engine = new PGLiteEngine();
+  await engine.connect({});
+  await engine.executeRaw('CREATE TABLE ro_guard (id int)');
+});
+
+afterAll(async () => {
+  await engine?.disconnect().catch(() => {});
+});
+
+beforeEach(async () => {
+  await engine.executeRaw('DELETE FROM ro_guard');
+});
+
+const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
+
+/** A call's outcome within a bound: 'resolved', its error code (or message), or 'deadlock' when it never settles. */
+const bounded = (work: Promise<unknown>, ms = 2_000) => Promise.race([
+  work.then(() => 'resolved', (error: { code?: string }) => error?.code ?? String(error)),
+  sleep(ms).then(() => 'deadlock'),
+]);
+
+type Statement = [sql: string, params?: unknown[]];
+
+/** Both ways a caller can have a transaction open around a reservation. */
+type Mode = { name: string; readOnly: boolean; run(inner: (db: BrainEngine) => Promise<void>): Promise<void> };
+const modes: Mode[] = [
+  {
+    name: 'engine.transaction() after SET TRANSACTION READ ONLY',
+    readOnly: true,
+    run: inner => engine.transaction(async tx => { await tx.executeRaw('SET TRANSACTION READ ONLY'); await inner(tx); }),
+  },
+  {
+    name: 'an engine-level BEGIN READ ONLY',
+    readOnly: true,
+    run: async inner => {
+      await engine.executeRaw('BEGIN READ ONLY');
+      try { await inner(engine); } finally { await engine.executeRaw('COMMIT'); }
+    },
+  },
+  {
+    name: 'engine.transaction()',
+    readOnly: false,
+    run: inner => engine.transaction(async tx => { await tx.executeRaw('INSERT INTO ro_guard VALUES (1)'); await inner(tx); }),
+  },
+  {
+    name: 'an engine-level BEGIN',
+    readOnly: false,
+    run: async inner => {
+      await engine.executeRaw('BEGIN');
+      try { await engine.executeRaw('INSERT INTO ro_guard VALUES (1)'); await inner(engine); } finally { await engine.executeRaw('COMMIT'); }
+    },
+  },
+];
+
+/**
+ * Sends each statement on conn inside the mode's transaction, then writes on the caller's own handle.
+ * Returns what conn answered per statement and what the caller's write answered.
+ */
+async function attempt(mode: Mode, statements: Statement[]) {
+  const conn: string[] = [];
+  let write = 'resolved';
+  await mode.run(async db => {
+    await db.withReservedConnection(async c => {
+      for (const [sql, params] of statements) conn.push(await bounded(c.executeRaw(sql, params)));
+    });
+    write = await bounded(db.executeRaw('INSERT INTO ro_guard VALUES (2)'));
+  }).catch(() => {});
+  const rows = (await engine.executeRaw<{ id: number }>('SELECT id FROM ro_guard ORDER BY id')).map(row => row.id);
+  return { conn, write, rows };
+}
+
+const READ_ONLY_FLIPS: Statement[] = [
+  ['SET TRANSACTION READ WRITE'],
+  ['set transaction read write'],
+  ['/* a */ SET /* b */ TRANSACTION -- c\n READ WRITE'],
+  ['SET TRANSACTION ISOLATION LEVEL READ COMMITTED'],
+  ['SET SESSION CHARACTERISTICS AS TRANSACTION READ WRITE'],
+  ['SET LOCAL transaction_read_only = off'],
+  ['SET LOCAL transaction_read_only TO off'],
+  ['SET SESSION transaction_read_only = off'],
+  ['SET transaction_read_only = false'],
+  ['SET "transaction_read_only" = off'],
+  ["set local \"TRANSACTION_READ_ONLY\" to 'off'"],
+  ['/* x */ SET LOCAL /* y */ transaction_read_only /* z */ = off'],
+  ['RESET transaction_read_only'],
+  ['RESET default_transaction_read_only'],
+  ['SET default_transaction_read_only = off'],
+  ['SET LOCAL default_transaction_read_only TO off'],
+  ["SELECT set_config('transaction_read_only', 'off', true)"],
+  ["SELECT set_config('default_transaction_read_only', 'off', false)"],
+  ["SELECT SET_CONFIG ( 'Transaction_Read_Only' , 'off' , true )"],
+  ["SELECT pg_catalog.set_config('transaction_read_only', 'off', true)"],
+  ["DO $$ BEGIN PERFORM set_config('transaction_read_only', 'off', true); END $$"],
+  ['DO $$ BEGIN SET LOCAL transaction_read_only = off; END $$'],
+];
+
+/** The same flips in the other direction, for a caller whose transaction is read-write. */
+const READ_WRITE_FLIPS: Statement[] = [
+  ['SET TRANSACTION READ ONLY'],
+  ['  /* c */ set transaction read only'],
+  ['SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY'],
+  ['SET LOCAL transaction_read_only = on'],
+  ['SET "transaction_read_only" TO on'],
+  ['SET default_transaction_read_only = on'],
+  ['RESET transaction_read_only'],
+  ["SELECT set_config('transaction_read_only', 'on', true)"],
+  ["SELECT set_config('default_transaction_read_only', 'on', false)"],
+  ['DO $$ BEGIN SET LOCAL transaction_read_only = on; END $$'],
+];
+
+describe('a withReservedConnection callback cannot change the read-only mode of its caller\'s transaction', () => {
+  for (const mode of modes.filter(candidate => candidate.readOnly)) {
+    test(`inside ${mode.name}, every way to switch it to read-write is refused, so the caller's write fails with 25006 and leaves no row`, async () => {
+      const { conn, write, rows } = await attempt(mode, READ_ONLY_FLIPS);
+      expect({ conn, write, rows }).toEqual({ conn: READ_ONLY_FLIPS.map(() => REFUSED), write: '25006', rows: [] });
+    });
+  }
+
+  for (const mode of modes.filter(candidate => !candidate.readOnly)) {
+    test(`inside ${mode.name}, every way to switch it to read-only is refused, so the caller's later write and COMMIT keep both rows`, async () => {
+      const { conn, write, rows } = await attempt(mode, READ_WRITE_FLIPS);
+      expect({ conn, write, rows }).toEqual({ conn: READ_WRITE_FLIPS.map(() => REFUSED), write: 'resolved', rows: [1, 2] });
+    });
+  }
+
+  test('a computed setting name cannot reach read-write either: PostgreSQL refuses it once a query has run (25001), and the caller stays read-only', async () => {
+    const computed: Statement[] = [
+      ["SELECT set_config('transaction_' || 'read_only', 'off', true)"],
+      ['SELECT set_config($1, $2, true)', ['transaction_read_only', 'off']],
+    ];
+    for (const mode of modes.filter(candidate => candidate.readOnly)) {
+      const { conn, write, rows } = await attempt(mode, computed.slice(0, 1));
+      expect({ mode: mode.name, conn, write, rows }).toEqual({ mode: mode.name, conn: ['25001'], write: '25P02', rows: [] });
+    }
+    // The first failure aborted that transaction; a fresh one shows the parameter form behaves the same.
+    const { conn, rows } = await attempt(modes[0], computed.slice(1));
+    expect({ conn, rows }).toEqual({ conn: ['25001'], rows: [] });
+  });
+
+  for (const mode of modes) {
+    test(`inside ${mode.name}, the settings gbrain sends on conn still run`, async () => {
+      const allowed: Statement[] = [
+        ['SET LOCAL statement_timeout = 1000'],
+        ['SET LOCAL row_security = off'],
+        ["SELECT set_config('gbrain.guest_note', 'x', true)"],
+        ["SELECT set_config('statement_timeout', '2000', true)"],
+        ['SELECT set_config($1, $2, true)', ['gbrain.guest_note', 'y']],
+        ["SELECT current_setting('transaction_read_only') AS mode"],
+        ['SHOW transaction_read_only'],
+      ];
+      const { conn, write, rows } = await attempt(mode, allowed);
+      expect(conn).toEqual(allowed.map(() => 'resolved'));
+      expect({ write, rows }).toEqual(mode.readOnly ? { write: '25006', rows: [] } : { write: 'resolved', rows: [1, 2] });
+    });
+  }
+});

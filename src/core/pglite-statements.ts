@@ -89,13 +89,20 @@ export class PgliteReservationOrderError extends Error {
   }
 }
 
-/** Raised when a withReservedConnection callback that runs inside its caller's own transaction (an engine-level BEGIN, or engine.transaction()) sends transaction control on `conn`: a COMMIT or ROLLBACK there would end the caller's transaction, saving writes the caller later rolls back or undoing writes the caller later commits. */
+/**
+ * Raised when a withReservedConnection callback that runs inside its caller's own transaction (an engine-level BEGIN, or engine.transaction())
+ * sends transaction control on `conn` (a COMMIT or ROLLBACK there would end the caller's transaction, saving writes the caller later rolls back
+ * or undoing writes the caller later commits), or changes its mode: SET TRANSACTION, SET SESSION CHARACTERISTICS, or `transaction_read_only` /
+ * `default_transaction_read_only` through SET, RESET or set_config. A read-only transaction is a dry-run guard, and switching a read-write one to
+ * read-only fails the caller's next write and loses the earlier ones.
+ */
 export class PgliteReservationCallerTransactionError extends Error {
   readonly code = 'pglite_reservation_caller_transaction';
   constructor() {
-    super('PGLite withReservedConnection: the callback sent transaction control (BEGIN, START TRANSACTION, COMMIT, END, ROLLBACK, ABORT, SAVEPOINT, RELEASE or PREPARE TRANSACTION) on `conn` while its caller\'s own transaction '
-      + '(an engine-level BEGIN, or engine.transaction()) is open; it would end or split that transaction. Reads and writes on `conn` run inside the caller\'s transaction: '
-      + 'leave transaction control to the caller, or start the reservation outside the caller\'s transaction.');
+    super('PGLite withReservedConnection: the callback sent transaction control (BEGIN, START TRANSACTION, COMMIT, END, ROLLBACK, ABORT, SAVEPOINT, RELEASE or PREPARE TRANSACTION) '
+      + 'or changed the transaction\'s mode (SET TRANSACTION, SET SESSION CHARACTERISTICS, or transaction_read_only / default_transaction_read_only through SET, RESET or set_config) on `conn` while its caller\'s own transaction '
+      + '(an engine-level BEGIN, or engine.transaction()) is open; it would end or split that transaction, or switch it between read-only and read-write. Reads and writes on `conn` run inside the caller\'s transaction: '
+      + 'leave transaction control and mode to the caller, or start the reservation outside the caller\'s transaction.');
     this.name = 'PgliteReservationCallerTransactionError';
   }
 }
@@ -188,6 +195,47 @@ function isTransactionControl(sql: string): boolean {
   return TRANSACTION_CONTROL_KEYWORDS.has(first) || (first === 'PREPARE' && isPrepareTransaction(sql, next));
 }
 
+/** The ASCII-folded name of a SET / RESET parameter at `from` (a plain or double-quoted identifier; `""` is a quote inside one), and the index after it. */
+function settingNameAt(sql: string, from: number): [string, number] {
+  const start = skipTrivia(sql, from);
+  if (sql[start] !== '"') return keywordAt(sql, start);
+  let name = '';
+  let i = start + 1;
+  for (; i < sql.length; i++) {
+    if (sql[i] !== '"') name += sql[i];
+    else if (sql[i + 1] === '"') { name += '"'; i++; } else break;
+  }
+  return [name.replace(/[a-z]+/g, letters => letters.toUpperCase()), i + 1];
+}
+
+const READ_ONLY_SETTINGS = new Set(['TRANSACTION_READ_ONLY', 'DEFAULT_TRANSACTION_READ_ONLY']);
+
+/**
+ * A statement that could switch the open transaction between read-only and read-write, after any leading trivia:
+ * SET TRANSACTION, SET SESSION CHARACTERISTICS, SET or RESET of `transaction_read_only` or `default_transaction_read_only`
+ * (plain or quoted, any case), a statement naming either setting that calls set_config, and a DO block naming either
+ * (it can SET one inside its body). A SET whose name cannot be read is refused too. Other settings
+ * (statement_timeout, row_security, custom `gbrain.*` settings) are not mode changes.
+ */
+function changesTransactionMode(sql: string): boolean {
+  const [first, afterFirst] = keywordAt(sql, 0);
+  if (first === 'SET' || first === 'RESET') {
+    let [name, afterName] = settingNameAt(sql, afterFirst);
+    if (first === 'SET') {
+      if (name === 'TRANSACTION') return true;
+      if (name === 'LOCAL' || name === 'SESSION') {
+        const [next] = settingNameAt(sql, afterName);
+        if (name === 'SESSION' && next === 'CHARACTERISTICS') return true;
+        name = next;
+      }
+    }
+    return name === '' || READ_ONLY_SETTINGS.has(name);
+  }
+  // Any ASCII-folded spelling of either name contains this; PostgreSQL folds only ASCII letters.
+  if (!/transaction_read_only/i.test(sql)) return false;
+  return first === 'DO' || /set_config/i.test(sql);
+}
+
 /** A statement that ends a transaction, after any leading trivia: a stale-plan failure here has already ended it, so it is never retried. */
 function endsTransaction(sql: string): boolean {
   const [first, next] = keywordAt(sql, 0);
@@ -196,9 +244,9 @@ function endsTransaction(sql: string): boolean {
 
 type Execute = <R>(sql: string, params?: unknown[]) => Promise<R[]>;
 
-/** A reserved `conn` runner for a callback inside its caller's own transaction: reads and writes run in it, transaction control is refused. */
+/** A reserved `conn` runner for a callback inside its caller's own transaction: reads and writes run in it, transaction control and changes to its read-only mode are refused. */
 export function inCallerTransaction(execute: Execute): Execute {
-  return (sql, params) => isTransactionControl(sql) ? Promise.reject(new PgliteReservationCallerTransactionError()) : execute(sql, params);
+  return (sql, params) => isTransactionControl(sql) || changesTransactionMode(sql) ? Promise.reject(new PgliteReservationCallerTransactionError()) : execute(sql, params);
 }
 
 /**
@@ -374,7 +422,7 @@ export class PgliteStatementCache {
    * is rolled back before release (PgliteReservationOpenTransactionError); a
    * transaction already open when `fn` starts (an engine-level BEGIN) belongs
    * to its caller and is left alone: `fn`'s reads and writes run inside it, and
-   * transaction control on `conn` is refused (PgliteReservationCallerTransactionError).
+   * transaction control and changes to the transaction's read-only mode on `conn` are refused (PgliteReservationCallerTransactionError).
    * If that ROLLBACK fails, the engine refuses every later statement, including
    * ones already waiting for the connection (PgliteReservationCleanupError). Reservations nest
    * only in engine creation order (PgliteReservationOrderError), so two
