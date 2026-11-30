@@ -87,6 +87,9 @@ interface ScaffoldFlags {
   skillsDir: string | null;
 }
 
+/** Where a dry run with no skills folder shows the files it would write. */
+const UNRESOLVED_SKILLS_DIR = '<skills folder>';
+
 const HELP_SCAFFOLD = `gbrain skillify scaffold <name> [options]
 
 Create 5 scaffold files for a new skill:
@@ -196,19 +199,22 @@ export async function runSkillifyScaffold(args: string[]): Promise<void> {
     process.exit(2);
   }
 
-  // The folder: the same precedence as gbrain skills save-dir (src/commands/skill-save-dir.ts).
-  let target: SaveDirAnswer;
+  // The folder: the same precedence as gbrain skills save-dir (src/commands/skill-save-dir.ts). A dry run with no folder
+  // still previews the files, under a placeholder, and says how to name the folder.
+  let target: SaveDirAnswer | null = null;
+  let unresolved: SaveDirUnresolved | null = null;
   try {
     target = await resolveSkillSaveDir({ scaffold: true, ...(flags.skillsDir ? { skillsDir: flags.skillsDir } : {}) });
   } catch (e) {
-    if (e instanceof SaveDirUnresolved) {
-      writeCliError(e.error, 'skillify', { json: flags.json });
+    if (!(e instanceof SaveDirUnresolved)) exitCliError(e, 'skillify', { json: flags.json });
+    if (!flags.dryRun) {
+      writeCliError((e as SaveDirUnresolved).error, 'skillify', { json: flags.json });
       process.exit(2);
     }
-    exitCliError(e, 'skillify', { json: flags.json });
+    unresolved = e as SaveDirUnresolved;
   }
-  const skillsDir = target.dir;
-  if (target.scope === 'explicit' && target.loaded_by.length === 0 && !findResolverFile(skillsDir) && !findResolverFile(dirname(skillsDir))) {
+  const skillsDir = target?.dir ?? UNRESOLVED_SKILLS_DIR;
+  if (target && target.scope === 'explicit' && target.loaded_by.length === 0 && !findResolverFile(skillsDir) && !findResolverFile(dirname(skillsDir))) {
     const msg = RESOLVER_FILENAMES_LABEL + ' not found in ' + skillsDir + ' or its parent, and no harness loads skills from it. Create one, or pass a harness skills folder.';
     if (flags.json) {
       console.log(JSON.stringify({ ok: false, error: 'no_resolver', message: msg }, null, 2));
@@ -228,7 +234,7 @@ export async function runSkillifyScaffold(args: string[]): Promise<void> {
     mutating: flags.mutating,
   };
   try {
-    plan = planScaffold({ skillsDir, force: flags.force, projectLayout: target.project_layout, vars });
+    plan = planScaffold({ skillsDir, force: flags.force, projectLayout: target?.project_layout ?? false, vars });
   } catch (err) {
     if (err instanceof SkillifyScaffoldError) {
       if (flags.json) {
@@ -241,7 +247,7 @@ export async function runSkillifyScaffold(args: string[]): Promise<void> {
     throw err;
   }
 
-  if (target.project_layout && !plan.resolverFile) {
+  if (target?.project_layout && !plan.resolverFile) {
     const msg = `${RESOLVER_FILENAMES_LABEL} not found in ${skillsDir} or its parent. Create one before scaffolding skills.`;
     if (flags.json) {
       console.log(JSON.stringify({ ok: false, error: 'no_resolver', message: msg }, null, 2));
@@ -251,33 +257,35 @@ export async function runSkillifyScaffold(args: string[]): Promise<void> {
     process.exit(2);
   }
 
-  if (flags.dryRun) {
+  if (flags.dryRun || !target) {
     if (flags.json) {
       console.log(
         JSON.stringify(
           {
             ok: true,
             dryRun: true,
-            skillsDir,
-            scope: target.scope,
+            skillsDir: target?.dir ?? null,
+            scope: target?.scope ?? null,
             files: plan.files.map(f => ({ path: f.path, kind: f.kind })),
             resolverFile: plan.resolverFile,
             resolverAppendBytes: plan.resolverAppend?.length ?? 0,
-            skipped: plan.skipped,
+            skipped: target ? plan.skipped : [],
+            ...(unresolved ? { folder_unresolved: { code: unresolved.error.code, message: unresolved.error.message } } : {}),
           },
           null,
           2,
         ),
       );
     } else {
-      console.log(`skillify scaffold --dry-run (${plan.files.length} files in ${skillsDir}):`);
+      console.log(target ? `skillify scaffold --dry-run (${plan.files.length} files in ${skillsDir}):` : `skillify scaffold --dry-run (${plan.files.length} files; no skills folder found here, so they are shown under ${UNRESOLVED_SKILLS_DIR}):`);
       for (const f of plan.files) console.log(`  [${f.kind}] ${f.path}`);
       if (plan.resolverFile && plan.resolverAppend !== null) {
         console.log(`  [append] ${plan.resolverFile} (+${plan.resolverAppend.length} bytes)`);
       } else if (plan.resolverFile) {
         console.log(`  [skip] ${plan.resolverFile} (row already present — idempotent)`);
       }
-      for (const s of plan.skipped) console.log(`  [skip] ${s} (${skippedWhy(target)})`);
+      if (target) for (const s of plan.skipped) console.log(`  [skip] ${s} (${skippedWhy(target)})`);
+      else console.log(`${unresolved!.error.message}\nTo see the real paths and to write the skill, run this inside your agent (Claude Code, Codex, OpenClaw), or add --skills-dir <folder>.`);
     }
     process.exit(0);
   }

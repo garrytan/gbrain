@@ -1260,22 +1260,38 @@ describe('a timed-out call that is still queued is cancelled, and every call lea
     expect(records(dir).filter((r) => r.kind === 'rpc').map((r) => [r.id, r.outcome])).toEqual([[7, 'cancelled'], [8, 'ok']]);
   });
 
-  test('a relationDirty queued behind a slow apply is not dropped when its caller times out: coverage was valid and ends invalid', async () => {
+  test('a relationDirty sent behind a slow apply runs at once, and the queued/cancel accounting around it still holds: a read queued behind the same apply is cancelled, the veto is not', async () => {
+    // Merge of #10771 (relationDirty skips the queue) with the cancel tracking: drop the skip and the veto waits for the
+    // apply; drop the tracking and the timed-out read still runs and answers.
     const hold = gate();
-    const { child, lines, dir, clock } = make({ replaceRelationRows: async () => { await hold.wait; return RESULT; } });
+    const digests: string[] = [];
+    const { child, lines, dir, clock } = make({
+      replaceRelationRows: async () => { await hold.wait; return RESULT; },
+      relationDigest: async (_s, relation) => { digests.push(relation); return { rows: 0, digest: '' }; },
+    });
     child.handle(rpc(1, 'watermark', { since: clock.now() + 500 })); // a pass that started after this session restores coverage
     await child.close();
     expect(resp(lines, 1)[0]).toMatchObject({ ok: true, value: { valid: true } }); // coverage is valid before the veto
-    child.handle(apply(1));
+    child.handle(apply(1)); // holds the queue until the gate opens
+    child.handle(rpc(10, 'relationDigest', { relation: 'tags' })); // a read queued behind it
     child.handle(rpc(9, 'relationDirty', { relation: 'pages', reason: 'owner_only_marks_unreadable', at: clock.now() - 1 }));
-    expect(child.queuedRpcCount()).toBe(1);
-    clock.advance(40_000); // the caller's 30 s deadline passes while the apply runs
-    child.cancel(9);
+    expect(child.queuedRpcCount()).toBe(1); // only the read waits: the veto never entered the queue, so it leaves nothing to drain
+    for (let i = 0; i < 200 && resp(lines, 9).length === 0; i++) await new Promise((r) => setImmediate(r));
+    expect(resp(lines, 9)).toHaveLength(1); // answered while the apply still holds the queue
+    clock.advance(40_000); // the callers' 30 s deadline passes while the apply runs
+    child.cancel(10);
+    child.cancel(9); // already ran: ignored
     hold.open();
     await child.close();
-    expect(resp(lines, 9)).toHaveLength(1); // it ran and answered
+    expect(digests).toEqual([]); // the cancelled read never reached the store
+    expect(resp(lines, 10)).toEqual([]);
+    expect(resp(lines, 9)).toHaveLength(1);
+    expect(child.queuedRpcCount()).toBe(0);
     expect(readFollowerFile(dir)!.watermark).toMatchObject({ valid: false, invalidated_reason: 'owner_only_marks_unreadable' });
-    expect(records(dir).filter((r) => r.kind === 'rpc').map((r) => [r.id, r.outcome])).toEqual([[1, 'ok'], [9, 'ok']]);
+    const rpcs = records(dir).filter((r) => r.kind === 'rpc');
+    expect(rpcs.map((r) => [r.id, r.outcome])).toEqual([[1, 'ok'], [9, 'ok'], [10, 'cancelled']]);
+    expect(rpcs.find((r) => r.id === 9)!.wait_ms).toBe(0); // it did not wait behind the apply
+    expect(rpcs.find((r) => r.id === 10)!.wait_ms).toBe(40_000);
   });
 
   test('a monotonic veto or a recorded check is never cancelled in the queue, while a read is (a probe replaces the recorded probe, so it is not a read)', async () => {
@@ -1486,5 +1502,59 @@ describe('an exclusive read whose own wrapper timed out', () => {
     expect(await child.exclusive(stamp, async () => 'quick')).toBe('quick');
     const recs = readdirSync(join(dir, 'calls')).flatMap((n) => readFileSync(join(dir, 'calls', n), 'utf8').trim().split('\n').map((l) => JSON.parse(l) as Record<string, unknown>));
     expect(recs.filter((r) => r.kind === 'exclusive').map((r) => r.outcome)).toEqual(['error:timeout', 'ok']);
+  });
+});
+
+/**
+ * A fact check that fails must not leave coverage valid. A full pass can start with a valid watermark, find a facts
+ * interval that differs from the primary, and lose the fingerprint check of the facts it would repair. The interval is
+ * left unrewritten (reconcile.ts `interval`), so the store still holds the stale facts, and a watermark that stays valid
+ * over them lets watermark-gated reads accept those facts until some later pass repairs them.
+ *
+ * Protects: the user-visible outcome that reads gated on the coverage watermark stop trusting the store as soon as a
+ * fact check fails, and trust it again only after a pass that starts later settles the facts.
+ * Regression it catches: the factCheck error path that answers the failure but leaves `coverage_watermark.valid` true.
+ * Needs no production seam: it drives the follow child through its request channel against a fake store.
+ * Why the existing scenarios do not: their watermark is already invalid when the check fails (a table-level write
+ * dirtied it first), so they cannot tell an invalidation from one that was already there.
+ */
+describe('a failed fact fingerprint check', () => {
+  /** A child whose session started at 1_000, whose watermark a pass starting at 1_500 made valid, at clock 2_000. */
+  function coveredChild(dir: string, over: Partial<FollowStore>) {
+    writeSeedRecord(dir, SEED);
+    let clock = 1_000;
+    const made = childOn(dir, over, true, () => clock);
+    made.child.handle(rpc(1, 'watermark', { valid: true, since: 1_500 }));
+    clock = 2_000;
+    return { ...made, advance: (to: number) => { clock = to; } };
+  }
+  const watermarkOf = (dir: string) => buildFollowStatus(dir, STATE).follower.coverage_watermark;
+
+  test('invalidates coverage, so reads gated on the watermark stop accepting the stale facts, until a later pass settles them', async () => {
+    const dir = tmp();
+    const { child, lines, advance } = coveredChild(dir, { factFingerprints: async () => { throw Object.assign(new Error('refused'), { code: 'store_refused' }); } });
+    await child.close();
+    expect(watermarkOf(dir)).toMatchObject({ valid: true, invalidated_reason: null }); // the starting point: covered
+    child.handle(rpc(2, 'factCheck', { texts: ['Dana reviews budgets monthly.'], sql: [['a', 'b']] }));
+    await child.close();
+    expect(lines.at(-1)).toMatchObject({ t: 'resp', id: 2, ok: false, error: { code: 'store_refused' } }); // the check was lost, not answered
+    expect(watermarkOf(dir)).toMatchObject({ valid: false, invalidated_reason: 'fact_fingerprint_failed' });
+    // A pass that starts after the failed check repairs and checks the facts again: coverage returns only then.
+    advance(3_000);
+    child.handle(rpc(3, 'watermark', { valid: true, since: 1_800 })); // started before the failure: refused
+    await child.close();
+    expect(watermarkOf(dir).valid).toBe(false);
+    child.handle(rpc(4, 'watermark', { valid: true, since: 3_500 }));
+    await child.close();
+    expect(watermarkOf(dir)).toMatchObject({ valid: true, invalidated_reason: null });
+  });
+
+  test('leaves coverage valid when the check succeeds', async () => {
+    const dir = tmp();
+    const { child, lines } = coveredChild(dir, {});
+    child.handle(rpc(2, 'factCheck', { texts: ['Dana reviews budgets monthly.'], sql: [['a', 'b']] }));
+    await child.close();
+    expect(lines.at(-1)).toMatchObject({ t: 'resp', id: 2, ok: true, value: { checked: 1 } });
+    expect(watermarkOf(dir)).toMatchObject({ valid: true, invalidated_reason: null });
   });
 });

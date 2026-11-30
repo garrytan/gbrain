@@ -123,6 +123,24 @@ The limit: this is tamper-evident against agents writing through gbrain. It is n
 
 The `capabilities` tool answers, for each op name: whether this gbrain build serves it, whether this connection lists it and can call it, and the fix when it cannot. A tool that is callable but not in the tool list says so, with how to call it; it never asks for a new grant.
 
+## Harness hooks
+
+In `enforced` mode, gbrain also gates outside actions your agent runs through its harness's own tools (OpenClaw today, after `gbrain setup openclaw`; `gbrain policy setup` installs the Claude Code and Codex entries in the next release): a send, spend or publish MCP tool from another server, or a shell command such as `gbrain delete --purge`. A pre-tool hook asks gbrain before the call and a post-tool hook records it after, so a spend counts once in the budget whether it succeeds, fails or the agent also logs it (`log_action` with `tool_use_id`, which counts at least the amount the hook held). A spend whose post-tool hook never arrives (the harness declined the call, or `gbrain serve` was down when it finished) stops counting when its hold expires after 24 hours.
+
+| Harness | Where the hook lives | Deny | Ask |
+|---|---|---|---|
+| Claude Code | `PreToolUse` and `PostToolUse` in `~/.claude/settings.json` | blocks the call with the reason | Claude Code's permission prompt |
+| Codex | `PreToolUse` and `PostToolUse` in `~/.codex/hooks.json`, trusted in `config.toml` | blocks the call with the reason | blocks too (Codex cannot ask); the reason starts with `policy_ask` |
+| OpenClaw | `before_tool_call` and `after_tool_call` in gbrain's OpenClaw plugin | blocks the call | OpenClaw's approval request |
+
+Which calls count comes from the tool map (`policy.tool_map`, owner-approved like the policy). The shipped map covers gbrain's own irreversible shell commands (`gbrain delete --purge`, `gbrain pages purge-deleted`, `gbrain jobs submit purge`) and well-known send, spend and publish MCP tools; gbrain's own MCP tools are gated where they run, not by the hook. A small shell prefilter reads each call first and starts gbrain only for a mapped tool, so `ls` or `git status` costs one shell and gets no answer. A shell command the map does not name (`curl`, `gh`) is not classified.
+
+The hook never says allow: it refuses, asks, or stays silent and leaves the call to the harness's own approvals. In `advisory` and `host` mode it stays silent.
+
+**Where the answer comes from.** When `gbrain serve` is running, the hook asks it over the local socket, and serve reads the policy, the budgets and the approvals from the database right then. Without serve, the hook reads `<gbrain home>/policy/served.json`, a snapshot gbrain publishes after every policy change, at serve startup and every five minutes. It checks only that the file parses, belongs to you, is readable by you alone and is less than a day old on an enforced brain; anything it cannot trust asks (`policy_served_missing`, `policy_served_stale`), and it lets no mapped call through on its own, since it cannot check budgets or approvals.
+
+**What it does not protect against.** The hook guards against an agent acting past its policy, not against a program running as you. Anything that runs as your user can edit `served.json`, the prefilter's map or the harness's settings file, `GBRAIN_HOOKS=0` turns the policy hook off along with the other gbrain hooks, and a hook process that crashes fails open on Claude Code and Codex (OpenClaw's plugin blocks when gbrain cannot answer on an enforced brain). `gbrain serve` and `gbrain doctor` compare `served.json` with the approvals and report `policy_served_mismatch`; serve then publishes it again.
+
 ## Errors
 
 ### policy_confirm_required
@@ -166,3 +184,27 @@ The same code marks a stored enforcement mode that no longer verifies (`enforcem
 ### policy_revision_stale
 
 The revision you tried to approve is not the page's current one. `gbrain policy status` shows the pending revision to approve instead.
+
+### policy_ask
+
+In `enforced` mode, a rule asks before this action, so the harness policy hook asked you: Claude Code shows its permission prompt and OpenClaw its approval request. Codex cannot ask, so it blocks the call with a reason that starts with `policy_ask`; tell the agent to go ahead or change the rule.
+
+### policy_served_missing
+
+`gbrain serve` did not answer the hook and this machine has no `served.json` it can trust (missing, unreadable, readable by other users, or another user's), so the hook asked. Run `gbrain policy show` in your own terminal, which publishes it, or start `gbrain serve`.
+
+### policy_served_stale
+
+`gbrain serve` did not answer the hook and `served.json` is more than a day old on an enforced brain, so the hook asked. Run `gbrain policy show` or start `gbrain serve`.
+
+### policy_hook_timeout
+
+The hook did not answer within 3 seconds, so it asked (Codex and OpenClaw blocked the call). Run `gbrain doctor` to see what slowed it, then retry once.
+
+### policy_served_mismatch
+
+`served.json` differs from the approved policy: another program changed it, or the policy changed while `gbrain serve` was not running. `gbrain serve` publishes it again on its next refresh; `gbrain policy show` does it now.
+
+### policy_publication_failed
+
+The policy change was saved, but `served.json` could not be written, so a hook without `gbrain serve` still reads the previous snapshot. Fix what the message names (disk space, permissions on `<gbrain home>/policy`), then run `gbrain policy show`.
