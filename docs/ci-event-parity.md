@@ -135,6 +135,9 @@ macos=true`. The darwin `native-locks` cells are part of the
 leaves them out of a dispatch it prints `GSTACK_SKIP native-locks / <target> /
 Bun <version>` for each, and `gstack-pregate clear` counts that skip only when
 `changes` passed and the workflows and every file `changes` reads match master.
+So before it skips, `changes` fetches master, compares those files and runs
+the cells when any of them differs, whether the branch is behind master or
+the pull request edits one (a doc the job names, say).
 A darwin cell that ran and failed, or a skip without the line, still refuses.
 When a change needs a macOS result before landing, use the label or the
 dispatch input. A

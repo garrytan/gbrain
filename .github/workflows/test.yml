@@ -273,6 +273,32 @@ jobs:
               echo "reused run $SOURCE: macOS cells all passed: $passed"
             fi
           fi
+          # gstack-pregate counts a skip line only when the workflow, the profile's scripts and every repository path this job
+          # names (package.json too) match master byte for byte (gateInputsChanged, read from master's copies). A head that lacks
+          # master's copy of one, or edits one the scope lets through, runs the cells, so no line printed here is one it refuses.
+          if [ "$EVENT" = workflow_dispatch ] && [ "$macos" = skip ]; then
+            differs() {
+              local a b
+              a=$(git rev-parse --verify --quiet "origin/master:$1") || a=
+              b=$(git rev-parse --verify --quiet "HEAD:$1") || b=
+              [ "$a" != "$b" ] || [ -z "$a$2" ]
+            }
+            if git fetch --quiet --no-tags --depth=1 origin +refs/heads/master:refs/remotes/origin/master \
+              && required=$(git show origin/master:.gstack/pregate.json | jq -er '.run_profiles["native-locks.yml/native"].skippable.scripts[]') \
+              && named=$(git show origin/master:.github/workflows/test.yml \
+                | awk '/^jobs:/ { jobs = 1; next } /^[^[:space:]]/ { jobs = 0; gate = 0 } jobs && /^  [[:alnum:]_-]+:[[:space:]]*$/ { gate = $1 == "changes:" } gate' \
+                | grep -oE '[[:alnum:]_./-]+' | grep -E '/|\.(sh|ts|js|mjs|cjs|py|rb)$' | sed -E 's#^\.?/+##' | sort -u); then
+              for f in .github/workflows/test.yml $required; do
+                if differs "$f" ""; then echo "macOS cells run: $f differs from master"; macos=run; break; fi
+              done
+              for f in package.json $named; do
+                if [ "$macos" = skip ] && differs "$f" optional; then echo "macOS cells run: $f differs from master"; macos=run; fi
+              done
+            else
+              echo "macOS cells run: master's gate inputs could not be read"
+              macos=run
+            fi
+          fi
           echo "macOS cells: $macos"
           # The native-locks.yml/native pregate profile counts a dispatch's left-out darwin cell only with its line from this
           # job (.gstack/pregate.json skippable.dispatch); the names are the cells' exact job names.
