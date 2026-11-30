@@ -114,6 +114,30 @@ export async function runIMessageSync(engine: BrainEngine, sourceId: string, cfg
     async (managed, options) => options.dryRun ? connectorDryRunResult('iMessage', sourceId) : runIMessageSyncInner(engine, sourceId, cfg, options, managed, deps, await connectorSpeakerOwnerStamp(engine, sourceId)), pendingConnectorResult);
 }
 
+// The saved state is read before the helper call: the chat list's bound depends on every tracked chat's window.
+async function readSyncState(engine: BrainEngine, sourceId: string, managed: ManagedConnectorSync | null) {
+  const [source] = await engine.executeRaw<{ incarnation: string; local_path: string | null; config: Record<string, unknown> }>(
+    'SELECT incarnation::text AS incarnation,local_path,config FROM sources WHERE id=$1', [sourceId]);
+  const cursorKey = connectorDbCursorKey(sourceId, source.incarnation, connectorIdentity('imessage', source.config, source.local_path));
+  const state: IMessageState = managed ? { ...emptyState(), ...managed.state<IMessageState>(emptyState()) }
+    : { ...emptyState(), ...(await readConnectorDbCursor(engine, cursorKey)).state as IMessageState | null, owned: await readOwnedState(engine, sourceId, source.incarnation, 'imessage') };
+  return { source, cursorKey, state };
+}
+
+const chatWindow = (ch: Pick<IMessageChatState, 'committed_to' | 'window'>, cfg: IMessageSourceConfig, runStart: number) =>
+  openCoverageWindow(ch, { runStart, historyDays: cfg.historyDays, lookbackDays: cfg.lookbackDays, alignFrom: ms => slackAlignToDay(ms, cfg.timezone) });
+
+// The helper lists every chat active since this bound. With --full every chat uses the fresh window;
+// otherwise any older tracked window counts too, computed on copies so state is not opened.
+function earliestWindowStart(state: IMessageState, cfg: IMessageSourceConfig, runStart: number, full: boolean | undefined): string {
+  let earliest = chatWindow({ committed_to: null, window: null }, cfg, runStart).from;
+  if (!full) for (const { committed_to, window } of Object.values(state.chats)) {
+    const from = chatWindow({ committed_to, window }, cfg, runStart).from;
+    if (from < earliest) earliest = from;
+  }
+  return earliest;
+}
+
 async function runIMessageSyncInner(engine: BrainEngine, sourceId: string, cfg: IMessageSourceConfig, opts: SyncOpts,
   managed: ManagedConnectorSync | null, deps: IMessageSyncDeps, ownerStamp: SpeakerOwnerStamp | null): Promise<SyncResult> {
   const now = deps.now ?? Date.now;
@@ -125,19 +149,8 @@ async function runIMessageSyncInner(engine: BrainEngine, sourceId: string, cfg: 
   let unreachable: OperationError | null = null;
   let threads: IMessageThread[] = [];
   let complete = false;
-  const [source] = await engine.executeRaw<{ incarnation: string; local_path: string | null; config: Record<string, unknown> }>(
-    'SELECT incarnation::text AS incarnation,local_path,config FROM sources WHERE id=$1', [sourceId]);
-  const identity = connectorIdentity('imessage', source.config, source.local_path);
-  const cursorKey = connectorDbCursorKey(sourceId, source.incarnation, identity);
-  const state: IMessageState = managed ? { ...emptyState(), ...managed.state<IMessageState>(emptyState()) }
-    : { ...emptyState(), ...(await readConnectorDbCursor(engine, cursorKey)).state as IMessageState | null, owned: await readOwnedState(engine, sourceId, source.incarnation, 'imessage') };
-  const windowOf = (ch: Pick<IMessageChatState, 'committed_to' | 'window'>) => openCoverageWindow(ch, { runStart, historyDays: cfg.historyDays, lookbackDays: cfg.lookbackDays, alignFrom: ms => slackAlignToDay(ms, cfg.timezone) });
-  let activeSince = windowOf({ committed_to: null, window: null }).from;
-  // With --full every chat uses the fresh window. Otherwise, include any older tracked window without opening it in state.
-  if (!opts.full) for (const { committed_to, window } of Object.values(state.chats)) {
-    const from = windowOf({ committed_to, window }).from;
-    if (from < activeSince) activeSince = from;
-  }
+  const { source, cursorKey, state } = await readSyncState(engine, sourceId, managed);
+  const activeSince = earliestWindowStart(state, cfg, runStart, opts.full);
   try {
     if (!helper) {
       const port = await helperPort(engine);
@@ -264,7 +277,7 @@ async function runIMessageSyncInner(engine: BrainEngine, sourceId: string, cfg: 
   const syncChat = async (thread: IMessageThread | null, chatKey: string) => {
     const ch = state.chats[chatKey] ??= { committed_to: null, window: null, days: {} };
     if (opts.full) Object.assign(ch, { committed_to: null, window: null });
-    const window = windowOf(ch);
+    const window = chatWindow(ch, cfg, runStart);
     const from = Date.parse(window.from);
     const to = Date.parse(window.to);
     // A chat whose newest message is older than the window is not read: its days in the window have no messages. A chat
