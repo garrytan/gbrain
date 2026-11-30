@@ -34,7 +34,7 @@ export const SHADOW_SEED_CODES = {
     reasons: ['detached_store', 'identity_changed', 'identity_unavailable', 'incompatible_build', 'inventory', 'legacy_partial', 'store_ahead'],
     summary: 'The partial shadow seed does not match this brain, store or gbrain build, so it was not resumed and nothing was changed.',
     why: 'A resume is safe only against the same store directory, the same brain database (system identifier, database, schema, timeline), the same copy plan and addon build, and a store that holds exactly what the progress file says. `legacy_partial` is a partial store an older gbrain left with no progress file.',
-    suggestion: 'Supply the matching store, brain or gbrain build, or ask the owner whether to start over with gbrain engine shadow seed --restart (it deletes only the partial store).' },
+    suggestion: 'Run the seed again with the same store, the same brain and the same version of gbrain, or ask the owner whether to start over with gbrain engine shadow seed --restart (it deletes only the partial store).' },
   seed_progress_orphan: { class: 'caller', actor: 'user', reasons: ['orphan'],
     summary: 'The shadow seed found a progress file without its Rust store, or a partial-seed marker without its progress file, so it could not resume; nothing was changed.',
     suggestion: 'Ask the owner whether to start over with gbrain engine shadow seed --restart.' },

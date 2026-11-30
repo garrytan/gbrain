@@ -11,6 +11,7 @@
 import { afterAll, expect } from 'bun:test';
 import postgres from '#postgres';
 import { evidenceSuite, evTest } from '../helpers/seed-evidence.ts';
+import { assertSafeE2eDatabaseUrl } from '../helpers/db-guard.ts';
 import { probeFixture, withFixtureBuildLock } from '../../scripts/bench/shadow-seed-synthetic-fixture.ts';
 
 const adminUrl = process.env.DATABASE_URL ?? '';
@@ -21,6 +22,7 @@ const made: string[] = [];
 const uniq = (): string => `seedfx_lock_${process.pid}_${Math.random().toString(36).slice(2, 8)}`;
 
 async function admin<T>(fn: (sql: ReturnType<typeof postgres>) => Promise<T>): Promise<T> {
+  assertSafeE2eDatabaseUrl(adminUrl); // the cases create and drop databases through this connection, so it must be a test server
   const sql = postgres(adminUrl, { max: 1, onnotice: () => undefined, prepare: false });
   try { return await fn(sql); } finally { await sql.end().catch(() => undefined); }
 }
