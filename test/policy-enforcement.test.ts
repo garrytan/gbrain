@@ -520,7 +520,7 @@ for (const kind of testBackends()) describe('policy enforcement (' + kind + ', r
     // still answers; it answers null only when those typed reads fail too.
     expect((await op('whoami').handler(localCtx(noRawSql), {}) as { shared: boolean | null }).shared).toBe(false);
     const noTypedReads = new Proxy(noRawSql, { get(target, prop, receiver) {
-      if (prop === 'listActiveAccessMembers' || prop === 'listActiveAccessTokenRows' || prop === 'listActiveOauthClientRows') return async () => { throw capabilityMissing('access', String(prop)); };
+      if (prop === 'listActiveAccessMembers' || prop === 'listActiveAccessTokenRows' || prop === 'listActiveOauthClientRows') return async () => { throw capabilityMissing('access_control', String(prop)); };
       const value = Reflect.get(target, prop, receiver);
       return typeof value === 'function' ? value.bind(target) : value;
     } }) as BrainEngine;
