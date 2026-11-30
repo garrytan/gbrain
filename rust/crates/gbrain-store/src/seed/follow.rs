@@ -297,27 +297,55 @@ fn check_seed(read: &dyn KvRead, seed_id: &str) -> Result<SeedManifest> {
 /// so it stores the entry of a new one and drops the mark, and the entry then tells every later pass that the store
 /// matches the primary. This build stores every such mark it is given an entry for, and removes a mark with its entry,
 /// so on a store only it wrote every entry has its mark. A row id spelled other than its number (`'007'`) is skipped: its
-/// removal leaves the mark of the row it spells to the plain spelling (`owner_only_marks::mark_row_id`). Reads every entry
-/// of the marks, so it runs once per open (`owner_only_marks::check_mirror_at_open`), never per read.
+/// removal leaves the mark of the row it spells to the plain spelling (`owner_only_marks::mark_row_id`). The entries are
+/// read [`ROW_MARK_BATCH`] at a time and the check stops at the first batch that holds an entry with no mark, so the
+/// memory it takes does not grow with the marks the store keeps. It runs once per open
+/// (`owner_only_marks::check_mirror_at_open`), never per read.
 pub(crate) fn row_mark_dropped(read: &dyn KvRead) -> Result<bool> {
-    for (_, entry) in entries_in(read, "owner_only_marks", None, None, None)? {
-        let (Some(table), Some(row_id)) = (
-            entry.identity.get("row_table"),
-            entry.identity.get("row_id"),
-        ) else {
-            continue;
-        };
-        if !matches!(table.as_str(), "facts" | "takes" | "timeline_entries") {
-            continue;
+    row_mark_dropped_in_batches(read, ROW_MARK_BATCH)
+}
+
+/// The most mark entries [`row_mark_dropped`] holds at once. A scan cannot read other keys while it runs on every store
+/// backend, so each batch is collected first and its marks are looked up after the scan ends.
+const ROW_MARK_BATCH: usize = 512;
+
+pub(crate) fn row_mark_dropped_in_batches(read: &dyn KvRead, batch: usize) -> Result<bool> {
+    let relation = "owner_only_marks";
+    let end = prefix_end(&digest_prefix(relation)).unwrap_or_else(|| vec![0xFF; 64]);
+    let mut start = digest_key(relation, &[]);
+    loop {
+        let mut entries: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
+        read.scan(&start, &end, false, &mut |key, value| {
+            entries.push((key.to_vec(), value.to_vec()));
+            entries.len() < batch.max(1)
+        })?;
+        let full = entries.len() >= batch.max(1);
+        for (_, value) in &entries {
+            let entry = Entry::decode(value)?;
+            let (Some(table), Some(row_id)) = (
+                entry.identity.get("row_table"),
+                entry.identity.get("row_id"),
+            ) else {
+                continue;
+            };
+            if !matches!(table.as_str(), "facts" | "takes" | "timeline_entries") {
+                continue;
+            }
+            let Some(id) = crate::owner_only_marks::mark_row_id(row_id) else {
+                continue;
+            };
+            if !crate::owner_only_marks::is_row_marked(read, table, id)? {
+                return Ok(true);
+            }
         }
-        let Some(id) = crate::owner_only_marks::mark_row_id(row_id) else {
-            continue;
-        };
-        if !crate::owner_only_marks::is_row_marked(read, table, id)? {
-            return Ok(true);
+        match entries.pop() {
+            Some((mut last, _)) if full => {
+                last.push(0);
+                start = last;
+            }
+            _ => return Ok(false),
         }
     }
-    Ok(false)
 }
 
 fn check_seed_id(seed_id: &str) -> Result<()> {

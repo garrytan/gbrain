@@ -695,3 +695,58 @@ fn a_store_an_older_build_followed_refuses_when_first_opened_read_only() {
     assert!(gap.is_some());
     assert!(unchanged, "a read-only open changed a file");
 }
+
+/// A read that counts the entries its scans visit.
+struct CountingRead<'a> {
+    inner: &'a dyn crate::kv::KvRead,
+    visits: std::cell::Cell<usize>,
+}
+
+impl crate::kv::KvRead for CountingRead<'_> {
+    fn get(&self, key: &[u8]) -> crate::error::Result<Option<Vec<u8>>> {
+        self.inner.get(key)
+    }
+    fn scan(
+        &self,
+        start: &[u8],
+        end: &[u8],
+        reverse: bool,
+        f: &mut dyn FnMut(&[u8], &[u8]) -> bool,
+    ) -> crate::error::Result<()> {
+        self.inner.scan(start, end, reverse, &mut |k, v| {
+            self.visits.set(self.visits.get() + 1);
+            f(k, v)
+        })
+    }
+}
+
+/// The open-time check for a mark an older follow dropped reads the mark entries in batches and stops at the first batch
+/// with an entry that has no mark: it never holds every entry at once, so its memory does not grow with the marks the
+/// store keeps. With a batch of one it reads one entry here; a later dropped mark is still found across batches.
+#[test]
+fn the_dropped_mark_check_stops_at_the_first_entry_with_no_mark() {
+    let s = store();
+    seeded_with_row_marks(&s, "facts");
+    s.write(|tx| tx.delete(&row_mark("facts", 5))).unwrap();
+    let read = s.read().unwrap();
+    let counting = CountingRead {
+        inner: &*read,
+        visits: std::cell::Cell::new(0),
+    };
+    assert!(crate::seed::follow::row_mark_dropped_in_batches(&counting, 1).unwrap());
+    assert_eq!(counting.visits.get(), 1, "entries read before the answer");
+    drop(read);
+    s.write(|tx| {
+        tx.put(&row_mark("facts", 5), b"1")?;
+        tx.delete(&row_mark("facts", 7))
+    })
+    .unwrap();
+    let read = s.read().unwrap();
+    assert!(crate::seed::follow::row_mark_dropped_in_batches(&*read, 1).unwrap());
+    assert!(crate::seed::row_mark_dropped(&*read).unwrap());
+    drop(read);
+    s.write(|tx| tx.put(&row_mark("facts", 7), b"1")).unwrap();
+    let read = s.read().unwrap();
+    assert!(!crate::seed::follow::row_mark_dropped_in_batches(&*read, 1).unwrap());
+    assert!(!crate::seed::row_mark_dropped(&*read).unwrap());
+}
