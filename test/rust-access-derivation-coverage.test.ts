@@ -10,8 +10,9 @@
  *   - inside a function passed to `selfChecked`;
  *   - inside a function whose name ends in `Rendered` (the TypeScript side a `selfChecked` call compares with), or one
  *     of the builders themselves;
- * and on a call of a `...Rendered` function anywhere else than those places or the `if (!accessDerivationOn())` /
- * `if (!accessSelfCheckOn())` bypass that runs it with the switch off.
+ * and on a call of a `...Rendered` function anywhere else than those places, the `if (!accessDerivationOn())` /
+ * `if (!accessSelfCheckOn())` bypass that runs it with the switch off, or the exact unseeded-shadow bypass
+ * `if (!accessDerivationOn() || opts.unseeded)` (UNSEEDED_BYPASS).
  */
 import { describe, expect, test } from 'bun:test';
 import { readdirSync, readFileSync } from 'node:fs';
@@ -22,6 +23,13 @@ const DIR = join(import.meta.dir, '..', 'src', 'core', 'rust-engine', 'store-mem
 const BUILDERS = new Set(['pagePolicyFlags', 'factPolicyFlags', 'renderForStoreCaller', 'ownerOnlyFormIn', 'judgeWidenedCaller',
   'callerReadersPagePolicy', 'callerFoldersPagePolicy']);
 const BYPASS = /^!\s*(accessDerivationOn|accessSelfCheckOn)\(\)$/;
+/**
+ * The one other bypass: a store seeded without the primary's folder rules (a shadow's, `opts.unseeded`) is judged in
+ * TypeScript, never by the store's derivation, which does not know the store holds none of those rules
+ * (private-provenance.ts storePageTextPolicy). A principal session's store is seeded, so it never takes this branch.
+ * Only this exact text passes; `opts.unseeded` alone or beside another test stays flagged.
+ */
+const UNSEEDED_BYPASS = /^!\s*accessDerivationOn\(\)\s*\|\|\s*opts\.unseeded$/;
 
 function calleeName(call: ts.CallExpression): string | null {
   const e = call.expression;
@@ -40,7 +48,8 @@ function functionName(node: ts.Node): string | null {
 function allowed(node: ts.Node, sf: ts.SourceFile): boolean {
   for (let n: ts.Node | undefined = node.parent; n; n = n.parent) {
     if ((ts.isArrowFunction(n) || ts.isFunctionExpression(n)) && ts.isCallExpression(n.parent) && calleeName(n.parent) === 'selfChecked') return true;
-    if (ts.isIfStatement(n) && BYPASS.test(n.expression.getText(sf)) && !isInside(node, n.elseStatement)) return true;
+    if (ts.isIfStatement(n) && (BYPASS.test(n.expression.getText(sf)) || UNSEEDED_BYPASS.test(n.expression.getText(sf)))
+      && !isInside(node, n.elseStatement)) return true;
     const name = functionName(n);
     if (name && (name.endsWith('Rendered') || BUILDERS.has(name))) return true;
   }
@@ -78,6 +87,6 @@ describe('every store-member policy goes through the store derivation', () => {
   test('the scan sees a builder outside the derivation', () => {
     const dir = join(import.meta.dir, '..', 'test', 'fixtures', 'access-derivation-coverage');
     expect(policyBuildersOutsideDerivation(dir)).toEqual(['bad.ts:4 pagePolicyFlags', 'bad.ts:8 storeThingRendered', 'bad.ts:9 storeThingRendered',
-      'bad.ts:12 renderForStoreCaller', 'bad.ts:12 pagePolicyFlags']);
+      'bad.ts:12 renderForStoreCaller', 'bad.ts:12 pagePolicyFlags', 'bad.ts:16 storeThingRendered', 'bad.ts:17 storeThingRendered']);
   });
 });
