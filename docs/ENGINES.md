@@ -2426,7 +2426,10 @@ steps (`stop --delete`, `seed`, `start --plan`, `start --yes --expect`), and it 
   stopped again by the rerun, so it cannot block the new seed.
 - **One brain per run.** Every step opens the brain again (the check, stop, seed and start), and each open first checks that
   `config.json` still names the brain the plan was made for. A config that names another brain since the run began stops the run
-  (`brain_changed`); another brain is never opened, read or unhooked into this brain's shadow.
+  (`brain_changed`); another brain is never opened, read or unhooked into this brain's shadow. The brain key leaves out parts of a
+  connection URL (two PostgreSQL schemas of one database, which differ only in the URL's `search_path`, share one key and one shadow
+  directory), so the first open also pins the exact `engine`, `database_url` and `database_path` as strings, and a later open whose
+  config differs in any of them is `brain_changed` too. The pin is kept in memory only; the URL is never printed.
 - **The store path is closed between the renames.** The store's own lock lives inside `store/` and moves with it, so it cannot guard the
   vacant path between the two renames. A second lock does: `store-admission.lock` in the shadow directory. The reseed holds it from its
   last look at the store to the end of the `seed.json` move (it waits a few seconds for it; a shadow child holds it only for one open, and

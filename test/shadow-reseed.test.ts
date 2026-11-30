@@ -67,7 +67,7 @@ const withoutLockDir = (dir: string): Record<string, string> => { const s = snap
 interface Case {
   home: string;
   dir: string;
-  config: { engine: 'pglite' | 'rust'; database_path: string };
+  config: { engine: 'pglite' | 'rust' | 'postgres'; database_path?: string; database_url?: string };
   out: string[];
   err: string[];
   deps: EngineShadowDeps;
@@ -75,12 +75,14 @@ interface Case {
 }
 
 /** A shadow directory with a finished seed (id `old-seed`), an old store of one MiB, and shadow mode off unless `on`. */
-async function inCase(fn: (c: Case) => Promise<void>, o: { on?: boolean; seed?: boolean; store?: boolean; engine?: 'pglite' | 'rust' } = {}): Promise<void> {
+async function inCase(fn: (c: Case) => Promise<void>, o: { on?: boolean; seed?: boolean; store?: boolean; engine?: 'pglite' | 'rust'; databaseUrl?: string } = {}): Promise<void> {
   const home = mkdtempSync(join(tmpdir(), 'gbrain-reseed-'));
   homes.push(home);
   await withEnv({ GBRAIN_HOME: home, GBRAIN_SHADOW_SEED_BUDGET_MINUTES: undefined }, async () => {
-    const config = { engine: o.engine ?? 'pglite' as const, database_path: join(home, 'brain.pglite') };
-    const dir = shadowDirFor(shadowBrainKey({ engine: 'pglite', database_path: config.database_path })!);
+    const config: Case['config'] = o.databaseUrl
+      ? { engine: 'postgres', database_url: o.databaseUrl }
+      : { engine: o.engine ?? 'pglite', database_path: join(home, 'brain.pglite') };
+    const dir = shadowDirFor(shadowBrainKey({ engine: o.databaseUrl ? 'postgres' : 'pglite', database_path: config.database_path, database_url: config.database_url })!);
     mkdirSync(dir, { recursive: true });
     if (o.store !== false) { mkdirSync(join(dir, 'store')); writeFileSync(join(dir, 'store', 'records.redb'), Buffer.alloc(MIB, 7)); }
     if (o.seed !== false) writeSeedRecord(dir, seedRecord('old-seed'));
@@ -274,6 +276,30 @@ describe('gbrain engine shadow reseed opens only the brain it planned for (secon
       expect(opened).not.toContain(other);
       expect(c.err.join('\n')).toContain('brain_changed');
     }, { on: true });
+  });
+});
+
+describe('gbrain engine shadow reseed pins the exact connection it first opened', () => {
+  test('a connection URL that differs only in its search_path after the run began is never opened: brain_changed', async () => {
+    await inCase(async c => {
+      const first = 'postgres://user@db.internal:5432/brain';
+      const other = `${first}?options=-csearch_path%3Dother`;
+      const opened: Array<string | undefined> = [];
+      const openPrimary = async () => { opened.push(c.deps.config!()!.database_url); return fakePrimary(); };
+      expect(await c.run(['reseed', '--plan'], { openPrimary })).toBe(0);
+      const hash = planHashOf(c);
+      c.out.length = 0; c.err.length = 0;
+      opened.length = 0;
+      // Both URLs name the same shadow directory (the key ignores the query), so only the exact check can tell them apart.
+      expect(shadowBrainKey({ engine: 'postgres', database_url: other })).toBe(shadowBrainKey({ engine: 'postgres', database_url: first }));
+      const reseedAfterStep = (step: string) => { if (step === 'journal') c.config.database_url = other; };
+      const code = await c.run(['reseed', '--yes', '--expect', hash], { openPrimary, reseedAfterStep }).catch((e: unknown) => e);
+      expect(code).not.toBe(0);
+      expect(opened.length).toBeGreaterThan(0);
+      expect(opened).not.toContain(other);
+      expect(c.err.join('\n')).toContain('brain_changed');
+      expect(`${c.out.join('\n')}${c.err.join('\n')}`).not.toContain('db.internal');
+    }, { on: true, databaseUrl: 'postgres://user@db.internal:5432/brain' });
   });
 });
 

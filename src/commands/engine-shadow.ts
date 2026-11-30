@@ -571,15 +571,23 @@ async function reseedCommand(args: string[], deps: EngineShadowDeps, out: (l: st
 /**
  * A reseed runs for minutes and opens the brain at each step (the check, stop, seed, start), while config.json can change under
  * it. Every open checks that the config still names the brain the plan was made for; another brain is never opened, read or
- * unhooked into this brain's shadow (`brain_changed`).
+ * unhooked into this brain's shadow (`brain_changed`). The brain key leaves out parts of a connection URL (its query, so two
+ * schemas of one database share a key), so the first open also pins the exact engine, URL and path, and a later open whose
+ * config differs in any of them is refused. The pin stays in memory and is never printed: a URL can hold a password.
  */
 function bindPrimary(key: string, deps: EngineShadowDeps): EngineShadowDeps {
-  const open = deps.openPrimary ?? (() => openConfiguredPrimary(key));
+  let pinned: string | null = null;
+  const same = (config: ReturnType<NonNullable<EngineShadowDeps['config']>>): boolean => {
+    if (!config || shadowBrainKey(config) !== key) return false;
+    const exact = JSON.stringify([config.engine ?? null, config.database_url ?? null, config.database_path ?? null]);
+    pinned ??= exact;
+    return pinned === exact;
+  };
+  const open = deps.openPrimary ?? (() => openConfiguredPrimary(key, same));
   return {
     ...deps,
     openPrimary: async () => {
-      const config = (deps.config ?? (() => loadConfig()))();
-      if (!config || shadowBrainKey(config) !== key) throw brainChanged();
+      if (!same((deps.config ?? (() => loadConfig()))())) throw brainChanged();
       return await open();
     },
   };
@@ -902,12 +910,13 @@ async function reconcileCommand(
   }
 }
 
-async function openConfiguredPrimary(expectKey?: string): Promise<BrainEngine> {
+async function openConfiguredPrimary(expectKey?: string, sameBrain?: (cfg: NonNullable<ReturnType<typeof loadConfig>>) => boolean): Promise<BrainEngine> {
   const { toEngineConfig } = await import('../core/config.ts');
   const { constructEngine } = await import('../core/engine-construct.ts');
   const cfg = loadConfig();
   if (!cfg) throw new UsageError('No brain is configured here.');
   if (expectKey !== undefined && shadowBrainKey(cfg) !== expectKey) throw brainChanged();
+  if (sameBrain && !sameBrain(cfg)) throw brainChanged();
   const config = toEngineConfig(cfg);
   // PGLite runs initdb on a missing or uninitialized directory when it connects; a seed must not make a brain.
   if (!config.database_url && (!config.database_path || !existsSync(join(config.database_path, 'PG_VERSION')))) {
