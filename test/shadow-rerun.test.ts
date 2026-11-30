@@ -23,6 +23,10 @@ import { SampleRegistry } from '../src/shadow/samples.ts';
 import { FollowChild } from '../src/shadow/follow-child.ts';
 import { writeSeedRecord } from '../src/shadow/seed.ts';
 import { batch, gate, sample, SEED, sleep, startRig, until, type Rig, type RigOptions } from './helpers/shadow-stable-harness.ts';
+import { manifestIsRunningBuild } from './helpers/shadow-epoch-running.ts';
+
+// Two tests below read the evidence status, whose reader trusts only an epoch of the running build.
+manifestIsRunningBuild();
 
 let engine: PGLiteEngine;
 let dataDir: string;
@@ -80,9 +84,15 @@ describe('the barrier', () => {
   test('a batch that names several relations is applied in full before the barrier is acknowledged', async () => {
     const rig = await mismatching({ store: { seedPlan: async () => ({ relations: [{ relation: 'config', key: ['key'], removable: true }, { relation: 'pages', key: ['id'], removable: true }], carried: [], not_copied: [], gap_columns: [] }) as never } });
     await rig.settled();
-    pending(rig).publish(batch(1, [open(2), { kind: 'rows', relation: 'pages', selector: { id: '1' }, before_keys: [['1']] }]));
+    const rerunAsk = gate();
+    const supervisor = rig.attached.supervisor as unknown as { o: { onAsk: (a: Record<string, unknown>) => Promise<unknown> } };
+    const real = supervisor.o.onAsk;
+    supervisor.o.onAsk = async (ask) => { if (ask.kind === 'rerun') await rerunAsk.wait; return real(ask); }; // the sample compared while nothing was pending (a read sampled behind a write is stale)
     await sample(rig);
-    expect((await rows(rig))[0]).toMatchObject({ rerun: 'matched' });
+    await sleep(50);
+    pending(rig).publish(batch(1, [open(2), { kind: 'rows', relation: 'pages', selector: { id: '1' }, before_keys: [['1']] }]));
+    rerunAsk.open();
+    expect((await rows(rig))[0]).toMatchObject({ outcome: 'inconclusive', rerun: 'matched' });
     expect(rig.applied.map((a) => a.relation).sort()).toEqual(['config', 'pages']);
   });
 
