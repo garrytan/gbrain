@@ -790,6 +790,9 @@ member's direct-message session can keep it. Details:
 
 ## Step 9: Verify
 
+A new brain's `gbrain init` (or the `gbrain setup` that created it) already
+printed `Memory check: passed`: a save and recall on a throwaway check brain it
+then deleted, so the user's brain holds no test fact. Relay a failed check.
 For memory-only installs, run the install check from the
 [first-run protocol](docs/protocol/AGENT_OPERATOR_v1.md#first-run): the read-only
 smoke check `gbrain doctor --only harness_wiring --json` (it reads the

@@ -361,6 +361,21 @@ export function skipReason(file: string): string | null {
   if (external.length) return `every test skipped without ${external.join(', ')} (a credentialed external service no CI job holds); not stressed`;
   const owner = OWNING_WORKFLOWS.find(w => { const p = join(ROOT, '.github/workflows', w); return existsSync(p) && readFileSync(p, 'utf8').includes(file); });
   if (owner) return `every test skipped here: its prerequisite (agent binary or native target) comes from its owning job in .github/workflows/${owner}; not stressed`;
+  const lane = receiptLaneReason(file, text);
+  if (lane) return lane;
+  if (/process\.env\.GBRAIN_PGBOUNCER_URL/.test(text) && !process.env.GBRAIN_PGBOUNCER_URL) {
+    const workflow = readdirSync(join(ROOT, '.github/workflows')).map(w => `.github/workflows/${w}`).find(p => requiresPooler(file, p, workflowJobs));
+    if (workflow) return `every test skipped without the PgBouncer fixture (GBRAIN_PGBOUNCER_URL); its owning pooled job in ${workflow} requires it; not stressed`;
+    const scripts = existsSync(join(ROOT, 'scripts')) ? readdirSync(join(ROOT, 'scripts')).filter(s => s.endsWith('.sh')).map(s => `scripts/${s}`) : [];
+    const script = scripts.find(p => requiresPooler(file, p, scriptStatements));
+    if (script) return `every test skipped without the PgBouncer fixture (GBRAIN_PGBOUNCER_URL); its owning pooled runner ${script} requires it; not stressed`;
+  }
+  return null;
+}
+
+/** The strictest skip reason: the file's owning job requires its prerequisite (GBRAIN_TEST_REQUIRE_*), runs it through
+ *  run-with-receipt.sh and fails that lane on zero executed tests. Only this reason excuses a database arm that never connected. */
+function receiptLaneReason(file: string, text = readFileSync(join(ROOT, file), 'utf8')): string | null {
   const required = [...new Set([...text.matchAll(/process\.env\.(GBRAIN_TEST_REQUIRE_[A-Z0-9_]+)/g)].map(m => m[1]!))];
   const claims = (job: string) => {
     const lines = job.split('\n').filter(l => !l.trim().startsWith('#'));
@@ -376,15 +391,7 @@ export function skipReason(file: string): string | null {
     return !!lane && setsAll && lines.some(l => l.includes('scripts/require-executed-tests.ts') && l.trim().split(/\s+/).includes(lane));
   };
   const requiring = required.length ? readdirSync(join(ROOT, '.github/workflows')).find(w => workflowJobs(readFileSync(join(ROOT, '.github/workflows', w), 'utf8').split('\n')).some(claims)) : undefined;
-  if (requiring) return `every test skipped here: its owning job in .github/workflows/${requiring} supplies the prerequisite, runs it through run-with-receipt.sh with ${required.join(', ')} set, and fails that lane on zero executed tests; not stressed`;
-  if (/process\.env\.GBRAIN_PGBOUNCER_URL/.test(text) && !process.env.GBRAIN_PGBOUNCER_URL) {
-    const workflow = readdirSync(join(ROOT, '.github/workflows')).map(w => `.github/workflows/${w}`).find(p => requiresPooler(file, p, workflowJobs));
-    if (workflow) return `every test skipped without the PgBouncer fixture (GBRAIN_PGBOUNCER_URL); its owning pooled job in ${workflow} requires it; not stressed`;
-    const scripts = existsSync(join(ROOT, 'scripts')) ? readdirSync(join(ROOT, 'scripts')).filter(s => s.endsWith('.sh')).map(s => `scripts/${s}`) : [];
-    const script = scripts.find(p => requiresPooler(file, p, scriptStatements));
-    if (script) return `every test skipped without the PgBouncer fixture (GBRAIN_PGBOUNCER_URL); its owning pooled runner ${script} requires it; not stressed`;
-  }
-  return null;
+  return requiring ? `every test skipped here: its owning job in .github/workflows/${requiring} supplies the prerequisite, runs it through run-with-receipt.sh with ${required.join(', ')} set, and fails that lane on zero executed tests; not stressed` : null;
 }
 
 /** A workflow's jobs (each top-level key under `jobs:`, env included), so the pooler requirement must be on the job that runs the file. */
@@ -409,17 +416,19 @@ async function stressFile(ctx: RunContext, file: string, profile: Profile, first
   for (let index = first; index < first + count; index++) {
     const seed = seedBase + index - 1;
     const it = await runIteration(ctx, file, profile, index, seed, database);
-    if (!it.failures.length && database && it.databaseActivity === 0) {
+    // A file whose every test skips for a known reason is not stressed. On a database arm that never connected, only recorded
+    // skips plus a receipt-checked owning lane (the Rust addon its lane builds, say) explain it; anything else stays a failure.
+    const unconnected = database && it.databaseActivity === 0;
+    const allSkipped = !it.failures.length && index === first && it.executed === 0;
+    const reason = !allSkipped ? null : unconnected ? (it.skipped > 0 ? receiptLaneReason(file) : null) : skipReason(file);
+    if (reason) { result.status = 'not-stressed'; result.reason = reason; result.iterations.push(it); log(`  - ${file} ${reason}`); return result; }
+    if (!it.failures.length && unconnected) {
       it.failures.push({ test: '(file-level)', message: 'the PostgreSQL arm never connected: its fresh database served no transaction', signature: 'postgres arm executed no tests' });
     }
     if (!it.failures.length) {
       const ids = executedIdentities(it.receipt);
       if (index === first) {
-        if (it.executed === 0) {
-          const reason = skipReason(file);
-          if (reason) { result.status = 'not-stressed'; result.reason = reason; result.iterations.push(it); log(`  - ${file} ${reason}`); return result; }
-          it.failures.push({ test: '(file-level)', message: 'zero tests executed', signature: 'zero tests executed' });
-        }
+        if (it.executed === 0) it.failures.push({ test: '(file-level)', message: 'zero tests executed', signature: 'zero tests executed' });
         expected = ids;
       } else if (expected) {
         const seen = new Set(ids);
