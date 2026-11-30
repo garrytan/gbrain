@@ -205,7 +205,9 @@ export interface MemorySample {
 
 function procStatusKb(key: string): number | null {
   try {
-    const m = new RegExp(`^${key}:\\s+(\\d+) kB`, 'm').exec(readFileSync('/proc/self/status', 'utf8'));
+    // A fixed field name, read by line prefix (no regular expression built from text).
+    const line = readFileSync('/proc/self/status', 'utf8').split('\n').find((l) => l.startsWith(`${key}:`));
+    const m = line === undefined ? null : /^\s*(\d+) kB/.exec(line.slice(key.length + 1));
     return m ? Number(m[1]) * 1024 : null;
   } catch { return null; }
 }

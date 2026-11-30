@@ -103,7 +103,8 @@ interface CliRun { code: number; stdout: string; stderr: string; seconds: number
 function procRss(pid: number): { rss: number; hwm: number } | null {
   try {
     const s = readFileSync(`/proc/${pid}/status`, 'utf8');
-    const kb = (k: string): number => Number(new RegExp(`^${k}:\\s+(\\d+) kB`, 'm').exec(s)?.[1] ?? 0) * 1024;
+    // Fixed field names, read by line prefix (no regular expression built from text).
+    const kb = (k: string): number => Number(/^\s*(\d+) kB/.exec(s.split('\n').find((l) => l.startsWith(`${k}:`))?.slice(k.length + 1) ?? '')?.[1] ?? 0) * 1024;
     return { rss: kb('VmRSS'), hwm: kb('VmHWM') };
   } catch { return null; }
 }
