@@ -159,7 +159,7 @@ export async function applyPolicyChange(engine: BrainEngine, c: PolicyChange): P
   if (current.state === 'ok' && current.approval?.digest === digest) return { status: 'unchanged', revision: current.served_revision };
   if (c.narrowingOnly && (current.state === 'ok' || current.state === 'none')
     && isNarrowing(current.state === 'ok' ? current.rules : null, c.rules, await enforcementMode(engine))) {
-    const marker = ownerWriteAgentMarker(c.probe?.env ?? process.env);
+    const marker = ownerWriteAgentMarker(c.probe?.env);
     let by = 'owner';
     try { by = userInfo().username || by; } catch { /* no passwd entry */ }
     const proof: OwnerProof = { method: 'narrowing_only', at: new Date().toISOString(), digest, by: marker ? `${by} (agent session, ${marker})` : by };

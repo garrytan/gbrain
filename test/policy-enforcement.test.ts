@@ -71,17 +71,6 @@ function ownerEnv(): Record<string, string | undefined> {
   return cleared;
 }
 
-async function openEngine(kind: string): Promise<{ engine: BrainEngine; close: () => Promise<void> }> {
-  if (kind === 'postgres') {
-    const { engine, close } = await isolatedPersistencePostgres(process.env.DATABASE_URL!);
-    return { engine, close };
-  }
-  const engine = new PGLiteEngine();
-  await engine.connect({});
-  await engine.initSchema();
-  return { engine, close: () => engine.disconnect() };
-}
-
 async function putNote(engine: BrainEngine, slug: string): Promise<string> {
   await withEnv(ownerEnv(), () => op('put_page').handler(localCtx(engine), { slug, request_id: randomUUID(), content: '---\ntitle: ' + slug + '\ntype: note\n---\nA note to purge.' }));
   return (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!.revision;
@@ -185,7 +174,10 @@ describe('the narrowing comparator', () => {
 for (const kind of testBackends()) describe('policy enforcement (' + kind + ', repo-less, keyless)', () => {
   let engine: BrainEngine;
   let close: () => Promise<void>;
-  beforeAll(async () => { ({ engine, close } = await openEngine(kind)); }, 120_000);
+  beforeAll(async () => {
+    if (kind === 'postgres') ({ engine, close } = await isolatedPersistencePostgres(process.env.DATABASE_URL!));
+    else { const pglite = new PGLiteEngine(); await pglite.connect({}); await pglite.initSchema(); engine = pglite; close = () => pglite.disconnect(); }
+  }, 120_000);
   afterAll(async () => { await close?.(); }, 60_000);
 
   test('no policy: a remote policy_check asks first before a send, publish or delete; host mode leaves that to the host', async () => {
@@ -427,7 +419,10 @@ for (const kind of testBackends()) describe('policy enforcement (' + kind + ', r
 for (const kind of testBackends()) describe('whoami shared (' + kind + ')', () => {
   let engine: BrainEngine;
   let close: () => Promise<void>;
-  beforeAll(async () => { ({ engine, close } = await openEngine(kind)); }, 120_000);
+  beforeAll(async () => {
+    if (kind === 'postgres') ({ engine, close } = await isolatedPersistencePostgres(process.env.DATABASE_URL!));
+    else { const pglite = new PGLiteEngine(); await pglite.connect({}); await pglite.initSchema(); engine = pglite; close = () => pglite.disconnect(); }
+  }, 120_000);
   afterAll(async () => { await close?.(); }, 60_000);
 
   test('false on a brain only its owner uses, true once another member is enabled', async () => {
