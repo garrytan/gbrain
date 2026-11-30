@@ -27,9 +27,6 @@ import { writeSeedRecord } from '../../src/shadow/seed.ts';
 import { wrapShadowEngine } from '../../src/shadow/wrapper.ts';
 import { wrapShadowSibling } from '../../src/shadow/state.ts';
 import { completeWriteRow, insertPublicationEffects, lockPersistenceCounters } from '../../src/core/engine-sql/persistence-journal.ts';
-import { insertCanonicalTimelineRows, removeTimelineRows, updateTimelineDetails } from '../../src/core/engine-sql/timeline.ts';
-import { deleteTakeRows } from '../../src/core/engine-sql/takes.ts';
-import { deleteStalePageWriteGateReceipts } from '../../src/core/engine-sql/trust-write-gate.ts';
 import { sqlWrites } from '../../src/shadow/sql-writes.ts';
 import { sealImportedPage } from '../../src/core/engine-sql/write-guards.ts';
 import { renderFragment } from '../../src/core/engine-sql/fragment.ts';
@@ -1140,15 +1137,6 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
       for (const dialect of ['postgres', 'pglite'] as const) {
         expect(await record(dialect, (exec) => insertPublicationEffects(exec, { requestId: '00000000-0000-4000-8000-000000000000', revision: null, sourceId: 'default', sourceIncarnation: '00000000-0000-4000-8000-000000000001', worktreeId: null, effects: [{ kind: 'links', data: {} }] } as never))).toEqual([effects[0]!]);
       }
-      // A page write's own timeline rows, fence takes and stale page receipts: each member sends exactly its one mapped statement.
-      const one = (member: string) => [...JOURNAL_MEMBER_STATEMENTS.get(member)!];
-      for (const dialect of ['postgres', 'pglite'] as const) {
-        expect(await record(dialect, (exec) => removeTimelineRows(exec, 1, [{ id: 1, date: '2026-01-01', source: 's', summary: 'x', detail: '', removed: true }]))).toEqual(one('removeTimelineRows'));
-        expect(await record(dialect, (exec) => insertCanonicalTimelineRows(exec, 1, [{ date: '2026-01-01', source: 's', summary: 'x', detail: '' }]))).toEqual(one('insertCanonicalTimelineRows'));
-        expect(await record(dialect, (exec) => updateTimelineDetails(exec, 1, [{ id: 1, detail: 'a', next: 'b' }]))).toEqual(one('updateTimelineDetails'));
-        expect(await record(dialect, (exec) => deleteTakeRows(exec, 1, [1]))).toEqual(one('deleteTakeRows'));
-        expect(await record(dialect, (exec) => deleteStalePageWriteGateReceipts(exec, 'default', 'notes/x', null))).toEqual(one('deleteStalePageWriteGateReceipts'));
-      }
       // The links effect's transaction: its completion writes persistence_effects only; the others lock rows or set transaction-local settings and write nothing.
       const [completeEffect] = JOURNAL_MEMBER_STATEMENTS.get('completeEffectRow')!;
       const [limits] = JOURNAL_MEMBER_STATEMENTS.get('setEffectTransactionLimits')!;
@@ -1167,9 +1155,7 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
       }
       for (const name of ['setEffectTransactionLimits', 'declarePersistence', 'lockEffectGuard', 'lockEffectClaimRow']) expect(JOURNAL_MEMBER_STATEMENTS.get(name)!.flatMap((sql) => sqlWrites(sql))).toEqual([]); // they write nothing
       expect(sqlWrites(completeEffect!).map((w) => (w as { relation?: string }).relation)).toEqual(['persistence_effects']);
-      expect([...JOURNAL_MEMBER_STATEMENTS.keys()].sort()).toEqual(['completeEffectRow', 'completeWriteRow', 'declarePersistence', 'deleteStalePageWriteGateReceipts', 'deleteTakeRows',
-        'insertCanonicalTimelineRows', 'insertPublicationEffects', 'lockEffectClaimRow', 'lockEffectGuard', 'lockPersistenceCounters', 'removeTimelineRows', 'setEffectTransactionLimits',
-        'updateTimelineDetails']); // upsertWriteGateReceipt is not bookkeeping: it stays an ordinary write; deleteOwnedLinks deletes links, a real write
+      expect([...JOURNAL_MEMBER_STATEMENTS.keys()].sort()).toEqual(['completeEffectRow', 'completeWriteRow', 'declarePersistence', 'insertPublicationEffects', 'lockEffectClaimRow', 'lockEffectGuard', 'lockPersistenceCounters', 'setEffectTransactionLimits']); // upsertWriteGateReceipt is not bookkeeping: it stays an ordinary write; deleteOwnedLinks deletes links, a real write
     }, 30_000);
 
     test('insertPublicationEffects is bookkeeping only while its statement writes persistence_effects and nothing else: a statement that writes another table is an ordinary write', () => {
@@ -1438,6 +1424,20 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
       await sampleOf(inbox, 'addLinksBatch');
       expect(verdictsOf(inbox, 'addLinksBatch')).toEqual([['sample', undefined]]);
     }, 120_000);
+
+    test('the typed wanted-link write after a link write is never a match: replaceWantedLinkRows after addLinksBatch leaves the link sample uncomparable', async () => {
+      await ctx.reset(); await fillSeedFixture(primary());
+      const origin = await primary().getPage('people/alice-example');
+      const batch = [{ from_slug: 'people/alice-example', to_slug: 'companies/acme-example', link_type: 'mentions', context: 'x' }];
+      const { inbox, wrapped } = rig({ random: () => 0 });
+      await wrapped.transaction(async (tx) => {
+        await tx.addLinksBatch(batch);
+        await tx.replaceWantedLinkRows({ pageId: Number(origin!.id), sourceId: 'default' }, { producers: ['body'], rows: [] });
+      });
+      await sampleOf(inbox, 'addLinksBatch');
+      // The Rust brain runs the links effect's wanted rows through this member; the raw statements stay bookkeeping (above).
+      expect(verdictsOf(inbox, 'addLinksBatch')).toEqual([['uncomparable', 'in_transaction_later_write']]);
+    }, 60_000);
 
     test('a callback that throws at once, after starting a sampled link write that waits behind a slow call, rolls it back: nothing is sent after the ROLLBACK', async () => {
       for (const viaLane of ctx.kind === 'postgres' ? [true, false] : [false]) {
