@@ -385,7 +385,7 @@ export async function handleDbPlaneRoutedKeys(key: string, value: string): Promi
  * to change when the engine can't connect. Returns true when handled.
  */
 export async function tryRunConfigEngineFree(args: string[]): Promise<boolean> {
-  if (args[1]?.startsWith('skills.resolver.')) return runSkillResolverKey(args);
+  if (args[1]?.startsWith('skills.resolver.') || args[1] === 'skills.save_dir') return runSkillResolverKey(args);
   if (await (await import('./config/reserved-keys.ts')).runReservedConfigKey(args)) return true;
   if (args[0] !== 'set') return false;
   const key = args[1];
@@ -679,7 +679,7 @@ async function setFilePlaneKey(key: string, value: string, tail: string[]): Prom
  * refusal. Returns true when handled.
  */
 export async function tryRunConfigThinClient(args: string[]): Promise<boolean> {
-  if (args[1]?.startsWith('skills.resolver.')) return runSkillResolverKey(args);
+  if (args[1]?.startsWith('skills.resolver.') || args[1] === 'skills.save_dir') return runSkillResolverKey(args);
   const [action, key, ...rest] = args;
   if (!key || !key.startsWith(SELF_UPGRADE_KEY_PREFIX) || rest.some((a) => a.startsWith('-'))) return false;
   if (action === 'set' && rest.length === 1) {
