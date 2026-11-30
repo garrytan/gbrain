@@ -199,6 +199,14 @@ describe('known_names fails closed instead of answering a partial list', () => {
     expect((err as OperationError).reason).toBe('source_bound');
   });
 
+  test('a source holding only pages this caller cannot read does not trip source_bound, so the refusal reveals nothing hidden', async () => {
+    await engine.executeRaw("DELETE FROM pages WHERE source_id = 'source-b'");
+    await page('people/erin-example', 'Erin Example', { visibility: 'private' }, 'source-b');
+    const r = await withCallerAccess(singlePerson, () => run(ctx({ remote: true, transport: 'stdio', sourceId: 'source-a' })));
+    expect(r.complete).toBe(true);
+    expect(r.people!.map(p => p.slug)).not.toContain('people/erin-example');
+  });
+
   test('a pinned stdio connection whose binding admits every source holding pages answers the whole list', async () => {
     const r = await withCallerAccess(singlePerson, () => run(ctx({ remote: true, transport: 'stdio', sourceId: 'source-a',
       explicitReadBinding: { sourceId: 'source-a', via: '.gbrain-source', sourceIds: ['source-b'], optedOut: [] } } as never)));

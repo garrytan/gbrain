@@ -215,10 +215,15 @@ const known_names: Operation = {
       ? [scope.sourceId]
       : (await ctx.engine.listAllSources()).map(r => r.id).sort(codePointCompare));
     const scopeKey = scope.sourceIds ? [...scope.sourceIds].sort(codePointCompare) : scope.sourceId !== undefined ? [scope.sourceId] : ['*'];
-    // A source outside that default read that holds pages could hold anyone, so the read refuses rather than answer for part of the brain.
+    const eligibility = await resolveReadEligibility(ctx);
+    const policy = { ...(ctx.remote === false && !ctx.applyRemoteReadPolicy ? {} : await readPolicyOpts(ctx, scope)),
+      ...(eligibility.floor ? { minTrust: eligibility.floor } : {}), ...(eligibility.suppressFlagged ? { suppressFlagged: true } : {}) };
+    // A source outside that default read that holds pages this caller could read might hold anyone, so the read refuses
+    // rather than answer for part of the brain. Pages the caller cannot read never count, so the refusal reveals nothing hidden.
     if (ambient) {
       const reached = new Set(sourceIds);
-      if ((await ctx.engine.countPagesBy({})).bySourceType.some(r => r.pages > 0 && !reached.has(r.source_id))) {
+      const untrusted = { excludePrivate: policy.excludePrivate, minTrust: policy.minTrust, suppressFlagged: policy.suppressFlagged };
+      if ((await ctx.engine.countPagesBy({ untrusted })).bySourceType.some(r => r.pages > 0 && !reached.has(r.source_id))) {
         throw unavailable('source_bound', binding
           ? `This connection is bound to source ${binding.sourceId} (${binding.via}) and cannot read every source that holds pages, so the list would cover part of the brain.`
           : 'This connection reads only its default and federated sources by default and cannot read every source that holds pages, so the list would cover part of the brain.',
@@ -238,9 +243,6 @@ const known_names: Operation = {
     }
     const brainScope = createHash('sha256').update(JSON.stringify([KNOWN_NAMES_SCHEMA, brainId, partition, scopeKey, types ?? 'person'])).digest('hex');
 
-    const eligibility = await resolveReadEligibility(ctx);
-    const policy = { ...(ctx.remote === false && !ctx.applyRemoteReadPolicy ? {} : await readPolicyOpts(ctx, scope)),
-      ...(eligibility.floor ? { minTrust: eligibility.floor } : {}), ...(eligibility.suppressFlagged ? { suppressFlagged: true } : {}) };
     const rows = sourceIds.length ? await ctx.engine.listKnownNames({ sourceIds, types: filter, policy }) : [];
     const people = canonicalPeople(rows);
     // An unscoped remote connection whose readable sources hold nothing while other sources hold pages gets the
