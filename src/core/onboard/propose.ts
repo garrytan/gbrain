@@ -72,7 +72,7 @@ export const CORE_COMMAND: Record<ProposeSignal, string> = {
   repeat_question: 'gbrain remember "<the answer>" --provenance "<where it was answered>"',
   bulk_senders: 'gbrain loops mute sender <email> --dry-run',
   repeat_task: 'gbrain skillify scaffold <name>',
-  repasted_context: 'gbrain capture "<the context, once>"',
+  repasted_context: 'gbrain capture --stdin < <file holding the context>',
 };
 
 const plural = (n: number, one: string, many: string) => (n === 1 ? one : many);

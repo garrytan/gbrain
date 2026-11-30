@@ -3,7 +3,7 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { importFromContent } from '../src/core/import-file.ts';
 import { __resetPrivateVisibilityCacheForTests } from '../src/core/search/private-visibility.ts';
-import { ownerMessages, pasteKey, proposeJobs, taskKey, transcriptSignals, type ConversationRow, type TranscriptHit } from '../src/core/onboard/propose.ts';
+import { CORE_COMMAND, ownerMessages, pasteKey, proposeJobs, taskKey, transcriptSignals, type ConversationRow, type TranscriptHit } from '../src/core/onboard/propose.ts';
 import { answerProposal } from '../src/core/onboard/propose-accept.ts';
 
 const NOW = new Date('2026-11-20T12:00:00.000Z');
@@ -175,5 +175,20 @@ describe('the transcript jobs end to end (repo-less PGLite)', () => {
       for (const item of a.brief!.items) expect(Object.keys(item).sort()).toEqual(['slug', 'source_id']);
       expect(JSON.stringify(a.brief)).not.toMatch(/checklist|flaky|migrations/i);
     }
+  });
+
+  test('a decision on either job comes back on the listed job, and a later answer replaces it', async () => {
+    for (const signal of ['repeat_task', 'repasted_context'] as const) {
+      for (const decision of ['declined', 'accepted'] as const) {
+        await answerProposal(engine, { signal, decision, by: 'cli', now: NOW });
+        const job = (await proposeJobs(engine, { days: 7, now: NOW, maxJobs: 7 })).jobs.find(j => j.signal === signal);
+        expect(job?.decision).toBe(decision);
+      }
+    }
+  });
+
+  test('the save-it-once command takes the context as data on stdin, never inside a shell argument', () => {
+    expect(CORE_COMMAND.repasted_context).toBe('gbrain capture --stdin < <file holding the context>');
+    expect(CORE_COMMAND.repasted_context).not.toMatch(/"/);
   });
 });
