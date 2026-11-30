@@ -26,3 +26,7 @@
   instead of reading 0 tokens.
 - gbrain's BEAM arm cuts its delivered context to its 8,100-token budget before the reader sees it, dropping trailing
   pages and shortening the last one kept; the facts block is never cut, and each read records what was cut.
+- The harness metering proxy no longer refuses a particle-1 request because an identical one is still in flight: it
+  waits for that one to finish, then sends the second if the first was answered to a client still waiting for it, so
+  two different questions with the same text both get answers. A client's retry of a request it gave up on is still
+  never sent.

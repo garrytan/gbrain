@@ -500,20 +500,60 @@ describe('particle resend guard (ruling A on #674)', () => {
     expect(c.proxy.exhausted).toBe(false);
   });
 
-  test('an identical body that is still in flight is refused; after it succeeds the same body may go again', async () => {
+  test('an identical body that arrives while the first is in flight waits, and goes out once the first is answered (ruling A1)', async () => {
     const c = await cell();
     let release!: () => void;
     const gate = new Promise<void>(r => { release = r; });
     c.stub.respond('particle.chat', async () => { await gate; return undefined; });
     const slow = post(c, '/chat/completions', ask('q3'));
     await Bun.sleep(100);
-    const dup = await post(c, '/chat/completions', ask('q3'));
-    expect(dup.status).toBe(409);
+    const dup = post(c, '/chat/completions', ask('q3'));
+    await Bun.sleep(100);
+    expect(c.stub.hits.byPath['/particle/v1/chat/completions']).toBe(1);
     release();
     expect((await slow).status).toBe(200);
-    c.stub.respond('particle.chat', null);
-    expect((await post(c, '/chat/completions', ask('q3'))).status).toBe(200);
+    expect((await dup).status).toBe(200);
     expect(c.stub.hits.byPath['/particle/v1/chat/completions']).toBe(2);
+    expect(c.log().filter(l => l.status === 409)).toHaveLength(0);
+  });
+
+  test('a retry that arrives while the request its client gave up on is still in flight waits, and is refused once that one settles', async () => {
+    const c = await cell();
+    let release!: () => void;
+    const gate = new Promise<void>(r => { release = r; });
+    c.stub.respond('particle.chat', async () => { await gate; return undefined; });
+    const abort = new AbortController();
+    const gaveUp = post(c, '/chat/completions', ask('q8'), abort.signal).catch(() => null);
+    await Bun.sleep(100);
+    abort.abort();
+    await gaveUp;
+    const retry = post(c, '/chat/completions', ask('q8'));
+    await Bun.sleep(100);
+    release();
+    const res = await retry;
+    expect(res.status).toBe(409);
+    expect(await errorType(res)).toBe('mpw_particle_resend_refused');
+    expect(c.stub.hits.byPath['/particle/v1/chat/completions']).toBe(1);
+  });
+
+  test('an identical body whose client goes away while it waits is never sent', async () => {
+    const c = await cell();
+    let release!: () => void;
+    const gate = new Promise<void>(r => { release = r; });
+    c.stub.respond('particle.chat', async () => { await gate; return undefined; });
+    const slow = post(c, '/chat/completions', ask('q9'));
+    await Bun.sleep(100);
+    const abort = new AbortController();
+    const waiting = post(c, '/chat/completions', ask('q9'), abort.signal).catch(() => null);
+    await Bun.sleep(100);
+    abort.abort();
+    await waiting;
+    for (let i = 0; i < 50 && !c.log().some(l => l.status === 499); i++) await Bun.sleep(20);
+    release();
+    expect((await slow).status).toBe(200);
+    await Bun.sleep(100);
+    expect(c.stub.hits.byPath['/particle/v1/chat/completions']).toBe(1);
+    expect(c.log().filter(l => l.status === 499)).toHaveLength(1);
   });
 
   test('a 200 the client already gave up on still holds the body, so the client\'s retry is never sent', async () => {

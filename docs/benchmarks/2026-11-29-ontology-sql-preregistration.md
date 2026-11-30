@@ -404,6 +404,15 @@ build, then stopped on setup failures (R111). No counted cell has run. Its findi
    build, settings, retrieval calls and reader prompt are unchanged, and the arm is not exempted from the gate. The
    gbrain cell reruns its two pilot conversations at the commit that carries this item. If its p95 is still outside
    the band, the pilot stops there.
+8. **A repeated particle-1 question waits instead of being refused.** In the particle-1 pilot, NVIDIA's harness sent
+   C1's requests for FDABench's FDA0781 and FDA0783, two questions with the same text on the same database, as
+   byte-identical bodies 2.6 seconds apart. The harness proxy holds every particle-1 body it sends so that a client's
+   retry of a request Particle may have billed is never sent again, and it refused the second body as still in
+   flight. FDA0783's C1 row was recorded as a transport error. The rule stays, but an identical body that arrives while
+   the first is in flight now waits for it to settle. It goes out if the first was answered to a client still waiting
+   for it, and it is refused, as before, if the first failed in a way not proven to happen before sending or its
+   client had gone (a retry). claude-opus-5-5 and gpt-6.2-sol are unaffected: the hold applies to particle-1 only.
+   Every counted particle-1 cell runs at the commit that carries this item.
 
 The pilot continues at the commit that carries this amendment, under the same pilot window.
 

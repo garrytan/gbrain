@@ -40,12 +40,14 @@
  * LangChain helpers) retry 429, 5xx and dropped connections on their own, and
  * their retry counts are not settable from outside. So the proxy holds every
  * particle body it sends, keyed by the sha256 of the client's own bytes, until
- * it succeeds: an identical body that arrives while the first is in flight, or
- * after it failed in any way not proven to happen before sending (an upstream
- * 4xx or 5xx, `mpw_proxy_upstream_lost`, a stream that broke), is answered 409
+ * it succeeds: an identical body that arrives after the first failed in any way
+ * not proven to happen before sending (an upstream 4xx or 5xx,
+ * `mpw_proxy_upstream_lost`, a stream that broke) is answered 409
  * `mpw_particle_resend_refused` and nothing is sent (a 200 the client had already given up on counts as such a
  * failure, since the client's own retry would otherwise go out once the first request finished) (ruling A on #674; #287,
- * #293). A body whose send was proven never to leave (`mpw_proxy_upstream_unreachable`)
+ * #293). An identical body that arrives while the first is in flight waits for it to settle and then meets the same
+ * rule, so a different question with the same text (FDABench repeats some) goes out once the first was answered to a
+ * client still waiting for it (ruling A1, 2026-11-30). A body whose send was proven never to leave (`mpw_proxy_upstream_unreachable`)
  * is released, so that one may go again.
  *
  * Refusal messages never contain the substrings 429, 500, 502, 503, 504,
@@ -382,6 +384,9 @@ export async function startMeteringProxy(options: MeteringProxyOptions): Promise
   /** `slot.release` frees an Auto-Ontology provider slot; it runs when the request is logged, and again (a no-op) if handling throws. */
   /** Particle bodies by the sha256 of the client's bytes: in flight, or failed without proof that nothing was sent. */
   const particleHeld = new Map<string, 'in-flight' | 'failed'>();
+  /** Resolved when a particle body leaves 'in-flight', so an identical body that waits on it can go on. */
+  const particleSettled = new Map<string, PromiseWithResolvers<void>>();
+  const leaveInFlight = (key: string) => { particleSettled.get(key)?.resolve(); particleSettled.delete(key); };
 
   async function handle(req: Request, slot: { release: () => void }): Promise<Response> {
     const url = new URL(req.url);
@@ -417,7 +422,7 @@ export async function startMeteringProxy(options: MeteringProxyOptions): Promise
     };
     let resendKey: string | null = null, sent = false;
     const finish = (response: Response, patch: Partial<RequestLogLine> = {}) => {
-      if (resendKey && !sent && particleHeld.get(resendKey) === 'in-flight') particleHeld.delete(resendKey);
+      if (resendKey && !sent && particleHeld.get(resendKey) === 'in-flight') { particleHeld.delete(resendKey); leaveInFlight(resendKey); }
       record({ ...line, ...patch, status: response.status }); slot.release(); return response;
     };
 
@@ -436,15 +441,29 @@ export async function startMeteringProxy(options: MeteringProxyOptions): Promise
       return finish(errorResponse(401, 'mpw_proxy_no_key', `metering proxy: the launcher has no ${METERED_PROVIDERS[provider].keyEnv[0]} for ${provider}, so this cell cannot call it. Declare the key for the cell or use another provider.`),
         { error: 'no launcher key for provider' });
     }
-    const held = provider === 'particle' ? particleHeld.get(sha256(inbound)) : undefined;
+    const particleKey = provider === 'particle' ? sha256(inbound) : null;
+    for (let first; particleKey && (first = particleSettled.get(particleKey));) {
+      const gone = await new Promise<boolean>(resolve => {
+        if (req.signal.aborted) return resolve(true);
+        const onAbort = () => resolve(true);
+        req.signal.addEventListener('abort', onAbort, { once: true });
+        void first.promise.then(() => { req.signal.removeEventListener('abort', onAbort); resolve(false); });
+      });
+      if (gone) {
+        const message = 'metering proxy: the client went away while an identical particle body was in flight; nothing was sent upstream';
+        return finish(errorResponse(499, 'mpw_proxy_client_gone', message), { error: message });
+      }
+    }
+    const held = particleKey ? particleHeld.get(particleKey) : undefined;
     if (held) {
-      const message = `metering proxy refused a particle request whose exact body (${bodySha.slice(0, 12)}) ${held === 'failed' ? 'was already sent and failed in a way not proven to happen before sending' : 'is still in flight'}, because Particle may have billed it. Nothing was sent upstream. A particle body goes out again only after a failure proven to happen before sending (mpw_proxy_upstream_unreachable)`;
+      const message = `metering proxy refused a particle request whose exact body (${bodySha.slice(0, 12)}) was already sent and failed in a way not proven to happen before sending, or was answered after its client had gone, because Particle may have billed it. Nothing was sent upstream. A particle body goes out again only after a failure proven to happen before sending (mpw_proxy_upstream_unreachable)`;
       return finish(errorResponse(409, 'mpw_particle_resend_refused', message), { refused: true, error: message });
     }
-    if (provider === 'particle') { resendKey = sha256(inbound); particleHeld.set(resendKey, 'in-flight'); }
+    if (particleKey) { resendKey = particleKey; particleHeld.set(resendKey, 'in-flight'); particleSettled.set(resendKey, Promise.withResolvers<void>()); }
     const settleHeld = (outcome: 'ok' | 'failed' | 'never-sent') => {
       if (!resendKey) return;
       if (outcome === 'failed') particleHeld.set(resendKey, 'failed'); else particleHeld.delete(resendKey);
+      leaveInFlight(resendKey);
     };
     if (ao && aoGate) {
       try { slot.release = await aoGate.acquire(ao.provider, req.signal); } catch (error) {
