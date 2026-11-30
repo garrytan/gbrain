@@ -152,11 +152,14 @@ document's pending record, unless the document's effective postings already equa
 pending count for a new record. Only a write that adds terms or changes positions stages. A write that removes a term
 the stored postings hold (an edit, a purge, a delete) writes the document's postings at once and drops its pending
 record, so no removed text stays in a live keyword record. Dropping a pending record takes one off the count without reading it
-(`add_i64_or_remove`, which deletes the count record when it reaches 0), so writers of different documents never
-conflict on the count. A new record's add is an admission (`counter_below` under 64); only the write that reaches 64 reads
-the count and folds. When that fold lost and runs again holding the count, an admission waits for it to commit and does
-not take the count itself (`occ_kv.rs`, `counter_below`; inside an explicit transaction only while no other transaction
-waits for a page key it holds, see `transactions.md`), so the fold is not starved and other writers do not line up. A document with more than 512 postings
+(`add_i64_or_remove`, which deletes the count record when it reaches 0), so two such blind count updates from writers of
+different documents never conflict with each other. A new record's add is an admission (`counter_below` under 64); only the
+write that reaches 64 reads the count and folds. The fold is one key all writers share: while a fold that lost runs again
+holding the count, an admission waits for it to commit and does not take the count itself (`occ_kv.rs`, `counter_below`;
+inside an explicit transaction only while no other transaction waits for a page key it holds, and never past the
+transaction's deadline, see `transactions.md`), so the fold is not starved. The waiting writer's snapshot is then older
+than the fold's commit, so its own commit is refused with `write_conflict` and runs again on the new state: writers of
+different documents still wait for and retry behind a fold, and the retry count grows with the number of writers. A document with more than 512 postings
 (`STAGE_MAX_POSTINGS`, which keeps what a read decodes to at most 64 pending records of 512 postings) is not staged
 either: its write goes to the postings at once. A document's effective postings are its pending set when it has one, else its
 postings. The write that brings the count to 64 also folds every pending record into the postings and forward
