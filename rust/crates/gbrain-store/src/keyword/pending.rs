@@ -81,9 +81,8 @@ thread_local! {
 /// Whether a test set the fold threshold ([`FOLD_AT_OVERRIDE`]).
 pub(crate) fn fold_at_overridden() -> bool {
     #[cfg(test)]
-    if FOLD_AT_OVERRIDE.with(|f| f.get()).is_some() {
-        return true;
-    }
+    return FOLD_AT_OVERRIDE.with(|f| f.get()).is_some();
+    #[cfg(not(test))]
     false
 }
 

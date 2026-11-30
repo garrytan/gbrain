@@ -410,7 +410,7 @@ fn a_concurrent_open_of_a_format_8_directory_upgrades_it() {
 /// again: a record under the legacy tag in a brain at this build's format survives it.
 #[test]
 fn a_later_format_s_upgrade_does_not_run_the_legacy_delete_again() {
-    assert!(DROPPED_AT_FORMAT <= crate::FORMAT_VERSION);
+    const { assert!(DROPPED_AT_FORMAT <= crate::FORMAT_VERSION) };
     let kv = crate::test_support::mem_kv();
     let store = Store::open_kv(kv.clone(), env(), OpenOptions::default()).unwrap();
     let mut key = vec![keys::POSTING];
