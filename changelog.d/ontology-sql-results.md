@@ -20,3 +20,5 @@
 - The harness metering proxy adds the `anthropic-version` header when Auto-Ontology's requests leave it out, and
   `ao-arm.sh` installs the pinned NeMo Gym into each Gym server environment from a local wheel, and Auto-Ontology's
   migrations from the pinned checkout.
+- NVIDIA's C1 and Auto-Ontology arms now run FDABench-Lite questions that the dataset repeats on one database,
+  matching each to ours by question id instead of refusing.

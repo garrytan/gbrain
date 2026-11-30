@@ -152,6 +152,17 @@ describe('choosing what NVIDIA\'s harness runs (exception-14 notes on ao-arm.sh:
     expect(() => gymRowsFor([...gym, gym[0]!], [tasks[3]!])).toThrow(TaskJoinRefusal);
   });
 
+  test('FDABench\'s repeated question on one database joins by question id in both directions', () => {
+    const q = 'What is the percentage of the teams who had post season (playoff) were ranked number 1?';
+    const fda = (id: string): OsqlTask => ({ id, dataset: 'fdabench-lite', db_id: 'professional_basketball', question: q, evidence: null, gold_sql: 'SELECT 1', dialect: 'sqlite' });
+    const rows = ['FDA0805', 'FDA1418'].map(id => ({ task_id: 'fdabench-' + id, id, db_id: 'professional_basketball', question: q }));
+    expect(gymRowsFor(rows, [fda('fdabench-lite-FDA1418')]).map(r => r.task_id)).toEqual(['fdabench-FDA1418']);
+    const both = [fda('fdabench-lite-FDA0805'), fda('fdabench-lite-FDA1418')];
+    const out = gymRolloutsToPredictions([{ ...rows[1], extracted_sql: 'SELECT 2' }], null, both, { arm: 'C1', model: 'claude-opus-5-5', evidenceCondition: 'with-evidence' });
+    expect(out.map(p => [p.task_id, p.sql])).toEqual([['fdabench-lite-FDA1418', 'SELECT 2']]);
+    expect(() => gymRowsFor([...rows, rows[1]], [fda('fdabench-lite-FDA1418')])).toThrow(TaskJoinRefusal);
+  });
+
   test('a selected question with no rollout row and no dispatch record is a transport error, and is retried once', () => {
     const picked = selectTasks(tasks, ['wwi-1', 'wwi-3'], null);
     const first = gymRolloutsToPredictions([{ ...gym[1], extracted_sql: 'SELECT 2' }], null, picked, { arm: 'C1', model: 'claude-opus-5-5', evidenceCondition: 'no-evidence', variant: 'matched', allDispatched: true });

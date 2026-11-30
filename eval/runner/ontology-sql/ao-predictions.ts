@@ -13,8 +13,9 @@
  *   dispatched but no row                       transport_error (failed or never ran)
  *
  * Gym's task ids (`<dataset>-<question_id>`) are not ours, so each row is joined to our OsqlTask by db_id and the exact
- * question text. A row that matches no task, or more than one, refuses the whole conversion (OSQL_TASK_JOIN) rather
- * than guessing. Token counts come from the AO arm's agent_* fields (model_routing.py captured_usage) or the control
+ * question text. FDABench repeats some questions on one database under different ids, so a key that matches several
+ * narrows to the one whose question id matches (NVIDIA's `fdabench-FDA0805` and our `fdabench-lite-FDA0805`). A row
+ * that still matches no task, or more than one, refuses the whole conversion (OSQL_TASK_JOIN) rather than guessing. Token counts come from the AO arm's agent_* fields (model_routing.py captured_usage) or the control
  * arm's Responses usage; dollars stay null here, because the proxy's request log is the cost record.
  *
  * ao-arm.sh also uses it to choose what NVIDIA's harness runs: `select` keeps exactly the questions in our --tasks file
@@ -73,14 +74,23 @@ export function selectTasks(tasks: OsqlTask[], ids: string[] | null, limit: numb
   return limit === null ? out : out.slice(0, limit);
 }
 
+/** A task's own question id (`fdabench-lite-FDA0805` is FDA0805), and NVIDIA's for a row (`fdabench-FDA0805`, or its `id`). */
+const ourQuestionId = (t: OsqlTask) => t.id.slice(t.dataset.length + 1);
+const nvidiaQuestionId = (r: Record<string, any>) => (typeof r.task_id === 'string' && r.task_id.includes('-') ? r.task_id.slice(r.task_id.indexOf('-') + 1) : String(r.id ?? ''));
+
+/** Several matches on db_id and question (FDABench repeats questions under different ids) narrow to the one whose question id matches. */
+function narrow<T>(found: T[], same: (x: T) => boolean): T[] {
+  return found.length > 1 ? found.filter(same) : found;
+}
+
 /** NVIDIA's task rows for exactly these tasks, in task order; a task with no row, or more than one, refuses. */
 export function gymRowsFor(gymRows: Record<string, any>[], tasks: OsqlTask[]): Record<string, any>[] {
   const byKey = new Map<string, Record<string, any>[]>();
   for (const r of gymRows) byKey.set(key(r.db_id, r.question), [...(byKey.get(key(r.db_id, r.question)) ?? []), r]);
   const problems: string[] = [];
   const out = tasks.flatMap(t => {
-    const found = byKey.get(key(t.db_id, t.question)) ?? [];
-    if (found.length !== 1) { problems.push(`${t.id}: ${found.length} rows of NVIDIA's task file have db_id ${t.db_id} and this question`); return []; }
+    const found = narrow(byKey.get(key(t.db_id, t.question)) ?? [], r => nvidiaQuestionId(r) === ourQuestionId(t));
+    if (found.length !== 1) { problems.push(`${t.id}: ${found.length} rows of NVIDIA's task file have db_id ${t.db_id}, this question and its question id`); return []; }
     return found;
   });
   if (problems.length) throw new TaskJoinRefusal(problems);
@@ -118,7 +128,7 @@ export function gymRolloutsToPredictions(rows: Record<string, any>[], dispatched
   for (const t of tasks) byKey.set(key(t.db_id, t.question), [...(byKey.get(key(t.db_id, t.question)) ?? []), t]);
   const problems: string[] = [];
   const taskOf = (row: Record<string, any>) => {
-    const found = byKey.get(key(row.db_id, row.question)) ?? [];
+    const found = narrow(byKey.get(key(row.db_id, row.question)) ?? [], t => ourQuestionId(t) === nvidiaQuestionId(row));
     if (found.length !== 1) { problems.push(`${row.task_id ?? row.id}: ${found.length} tasks have db_id ${row.db_id} and this question`); return null; }
     return found[0];
   };

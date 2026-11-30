@@ -380,6 +380,11 @@ build, then stopped on setup failures (R111). No counted cell has run. Its findi
    server could not be installed. `ao-arm.sh` now builds the pinned Gym commit into a local wheel and points uv at
    it. Auto-Ontology's catalog migrations had been fetched from GitHub on first use, which failed twice in the pilot.
    They are now copied from the pinned Auto-Ontology checkout. The pins are unchanged and NVIDIA's code runs unpatched.
+5. **FDABench's repeated questions.** FDABench-Lite asks some questions more than once on the same database, under
+   different question ids (70 of its 169 rows fall in 24 such groups). NVIDIA's arms join each of their rows to ours by
+   database and question text, so these refused, and C1 and AO ran nothing on FDABench. A row that matches several
+   questions now narrows to the one with the same question id (NVIDIA's `fdabench-FDA0805` is our
+   `fdabench-lite-FDA0805`). Anything still ambiguous refuses, as before.
 
 The pilot continues at the commit that carries this amendment, under the same pilot window.
 
