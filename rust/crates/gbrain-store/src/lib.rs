@@ -128,7 +128,7 @@ use std::sync::{Arc, Mutex};
 
 pub use crate::env::{Env, SystemEnv};
 pub use crate::error::{Result, StoreError};
-pub use crate::format::{FORMAT_VERSION, FORMAT_VERSIONS, FormatRecord};
+pub use crate::format::{FORMAT_VERSION, FORMAT_VERSIONS, FormatRecord, SEEDED_FORMAT_VERSION};
 pub use crate::kv::{FileBackend, Kv, KvRead, KvWrite};
 
 /// The TypeScript schema version a fresh brain reports as `getConfig('version')`
@@ -364,11 +364,15 @@ impl Store {
         let (stored, created) = match stored {
             Some(stored) => {
                 format::check_version_in(stored.format_version, known)?;
-                let stored = if stored.format_version < FORMAT_VERSION {
+                // A native store below this build's format is upgraded to `FORMAT_VERSION`; a seeded store is not a step in
+                // that line (`format::SEEDED_FORMAT_VERSION`), and a native store that holds a seed record from an
+                // earlier build moves to the seeded number after the upgrade (`seed::mark_seeded_at_open`).
+                let stored = if format::needs_native_upgrade(stored.format_version) {
                     upgrade_format(&*kv)?
                 } else {
                     stored
                 };
+                let stored = seed::mark_seeded_at_open(&*kv, stored)?;
                 held_assumed = owner_only_marks::mark_native_at_open(&*kv)?;
                 mirror_dropped_assumed = owner_only_marks::check_mirror_at_open(&*kv)?;
                 (stored, false)
@@ -533,6 +537,14 @@ impl Store {
 
     pub fn brain_id(&self) -> String {
         self.info().brain_id
+    }
+
+    /// A seed call moved the committed store to the seeded-store number (`seed::publish_seeded_format`).
+    pub(crate) fn set_format_version(&self, version: u32) {
+        self.info
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .format_version = version;
     }
 
     /// A restore gave the committed store a fresh brain id (`restore_quarantine`).
@@ -721,13 +733,14 @@ pub const DEFAULT_WRITE_GATE_DETECTOR_VERSION: u32 = 2;
 /// (`keyword/index_build.rs`), 4 to 5 rewrites nothing (a take stored before its trust tier
 /// reads `unknown`), so a format-4 brain keeps its postings, and 5 to 6 carries over the records
 /// the v0.60.766.0 addon's shadow seed kept in other shapes (`seed/format_5.rs`). The format record is re-read inside the transaction:
-/// another handle on the same records may have upgraded the brain first.
+/// another handle on the same records may have upgraded the brain first. A seeded store (`SEEDED_FORMAT_VERSION`) is
+/// not upgraded: the seed moves a store to that number (`seed::mark_seeded_at_open`).
 fn upgrade_format(kv: &dyn Kv) -> Result<StoredFormat> {
     let mut tx = kv.begin_write_exclusive()?;
     let mut stored: StoredFormat = get_json(&*tx, &keys::meta("format"))?
         .ok_or_else(|| StoreError::new(error::STORE_CORRUPT, "the format record went missing"))?;
     format::check_version(stored.format_version)?;
-    if stored.format_version >= FORMAT_VERSION {
+    if !format::needs_native_upgrade(stored.format_version) {
         return Ok(stored);
     }
     if stored.format_version == 1 {
@@ -1159,10 +1172,10 @@ mod older_build_tests {
             assert_refused(&dir, &known, n + 1);
             let _ = fs::remove_dir_all(dir.parent().unwrap());
         }
-        // This build's own list is the case above with n = FORMAT_VERSION.
-        assert_eq!(
-            FORMAT_VERSIONS,
-            (1..=FORMAT_VERSION).collect::<Vec<_>>().as_slice()
-        );
+        // This build's own list is the case above with n = FORMAT_VERSION, then the seeded-store number, which no
+        // build of the native line knows (`format::SEEDED_FORMAT_VERSION`).
+        let mut own: Vec<u32> = (1..=FORMAT_VERSION).collect();
+        own.push(format::SEEDED_FORMAT_VERSION);
+        assert_eq!(FORMAT_VERSIONS, own.as_slice());
     }
 }

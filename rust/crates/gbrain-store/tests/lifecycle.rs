@@ -384,10 +384,16 @@ fn a_format_1_brain_is_upgraded_on_open_and_keeps_its_counts() {
 #[test]
 fn an_older_build_refuses_a_brain_in_the_new_format() {
     // What an older build does with this build's brains: `check_version` refuses any version it
-    // does not list. This build lists 1 to 4; the oldest one is 1.
-    assert_eq!(gbrain_store::FORMAT_VERSIONS, &[1, 2, 3, 4, 5, 6, 7]);
+    // does not list. This build lists the native line 1 to 7, then the seeded-store number 19; the oldest
+    // one is 1. The native number stays at 7: only a seeded store is written at 19.
+    assert_eq!(gbrain_store::FORMAT_VERSIONS, &[1, 2, 3, 4, 5, 6, 7, 19]);
     assert_eq!(gbrain_store::FORMAT_VERSIONS.first(), Some(&1));
-    assert_eq!(gbrain_store::FORMAT_VERSIONS.last(), Some(&FORMAT_VERSION));
+    assert_eq!(FORMAT_VERSION, 7);
+    assert_eq!(gbrain_store::SEEDED_FORMAT_VERSION, 19);
+    assert_eq!(
+        gbrain_store::FORMAT_VERSIONS.last(),
+        Some(&gbrain_store::SEEDED_FORMAT_VERSION)
+    );
 }
 
 /// Rewrites a closed brain the way store format 2 kept it: JSON projection jobs, the commit

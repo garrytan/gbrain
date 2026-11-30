@@ -29,6 +29,15 @@ moves aside under `retired/` and nothing is deleted), or `gbrain engine shadow s
 (the command refuses `--reseed` and a second seed with that step). A seed that stopped before `seed.json` was written is cleared by
 `gbrain engine shadow seed --restart`, which deletes the partial store and seeds again from the start.
 
+### The store format a seed writes
+
+A store the seed writes is at store format 19 (`SEEDED_FORMAT_VERSION`), not at the native 7. The same
+transaction that writes the manifest (or the owner-only hold) also moves the format record, and the call
+then rewrites `FORMAT` to match, so a build that does not list 19 refuses the store and cannot read it
+without the row marks the seed writes. A reseed into a new store directory writes 19 too. A store the
+previous build seeded at 7 is moved to 19 by the next writable open of this build; a read-only open
+leaves it at 7. A native brain, with no manifest, stays at 7. See `docs/store/format.md`.
+
 ### The owner-only held flag and a store seeded by older code
 
 SQL's held flag is a catalog comment on `owner_only_marks`, set by a trigger when a source gains an owner-only config or

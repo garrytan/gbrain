@@ -1,0 +1,414 @@
+//! The seeded-store format number (`format::SEEDED_FORMAT_VERSION`) against every path that reads or compares a store
+//! format: a native store stays at `FORMAT_VERSION`, a seed writes the seeded number, this build opens both, a store at
+//! any other number is refused, and an older native store upgrades to the native number, never to the seeded one.
+
+use super::*;
+use crate::format::{FORMAT_FILE, FORMAT_VERSION, FORMAT_VERSIONS, SEEDED_FORMAT_VERSION};
+use crate::kv::Kv;
+use crate::{OpenOptions, StoredFormat};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+fn fresh_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "gbrain-seeded-format-{name}-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    dir
+}
+
+fn open(dir: &Path) -> Store {
+    Store::open_dir(dir, OpenOptions::default()).unwrap()
+}
+
+fn config_row(key: &str, value: &str) -> SeedRow {
+    [("key", key), ("value", value)]
+        .iter()
+        .map(|(k, v)| ((*k).to_owned(), Some((*v).to_owned())))
+        .collect()
+}
+
+/// A closed shadow store with one imported row.
+fn seeded_dir(name: &str) -> PathBuf {
+    let dir = fresh_dir(name).join("brain");
+    let store = open(&dir);
+    store
+        .import_relation("seed-1", "config", vec![config_row("k", "v")])
+        .unwrap();
+    dir
+}
+
+/// The format number in `FORMAT` and in the record file's format record.
+fn numbers(dir: &Path) -> (u32, u32) {
+    let file = crate::format::read(dir).unwrap().unwrap().format_version;
+    let store = open_read_only(dir);
+    let stored = stored_format(&store);
+    (file, stored.format_version)
+}
+
+fn open_read_only(dir: &Path) -> Store {
+    Store::open_dir_read_only(dir).unwrap()
+}
+
+fn stored_format(store: &Store) -> StoredFormat {
+    get_json(&*store.read().unwrap(), &keys::meta("format"))
+        .unwrap()
+        .unwrap()
+}
+
+/// Writes `version` in `FORMAT` and in the format record of a closed store, as an older build or another branch left it.
+fn set_record(dir: &Path, version: u32) {
+    {
+        let store = open(dir);
+        store
+            .write(|tx| {
+                let mut stored: StoredFormat = get_json(&*tx, &keys::meta("format"))?.unwrap();
+                stored.format_version = version;
+                put_json(tx, &keys::meta("format"), &stored)
+            })
+            .unwrap();
+    }
+    let mut record = fs::read_to_string(dir.join(FORMAT_FILE)).unwrap();
+    let mut json: serde_json::Value = serde_json::from_str(&record).unwrap();
+    json["format_version"] = version.into();
+    record = serde_json::to_string_pretty(&json).unwrap();
+    fs::write(dir.join(FORMAT_FILE), record).unwrap();
+}
+
+/// Writes `version` into the record and `FORMAT` without opening the store through this build (which would move a
+/// seeded store at once): the store is closed, so the record file is edited through the key-value layer.
+fn set_record_raw(dir: &Path, version: u32) {
+    let kv = crate::redb_kv::RedbKv::open_path(&dir.join(crate::format::RECORDS_FILE)).unwrap();
+    let mut tx = kv.begin_write().unwrap();
+    let mut stored: StoredFormat = get_json(&*tx, &keys::meta("format")).unwrap().unwrap();
+    stored.format_version = version;
+    put_json(&mut *tx, &keys::meta("format"), &stored).unwrap();
+    tx.commit().unwrap();
+    drop(kv);
+    let mut json: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(dir.join(FORMAT_FILE)).unwrap()).unwrap();
+    json["format_version"] = version.into();
+    fs::write(
+        dir.join(FORMAT_FILE),
+        serde_json::to_string_pretty(&json).unwrap(),
+    )
+    .unwrap();
+}
+
+fn clean(dir: &Path) {
+    let _ = fs::remove_dir_all(dir.parent().unwrap());
+}
+
+#[test]
+fn the_numbers_are_pinned() {
+    assert_eq!(FORMAT_VERSION, 7, "a native store stays at format 7");
+    assert_eq!(
+        SEEDED_FORMAT_VERSION, 19,
+        "the number reserved for seeded stores"
+    );
+    assert_eq!(FORMAT_VERSIONS, &[1, 2, 3, 4, 5, 6, 7, 19]);
+    assert!(crate::format::is_seeded(19));
+    for native in 1..=7 {
+        assert!(!crate::format::is_seeded(native));
+        assert!(crate::format::needs_native_upgrade(native) == (native < 7));
+    }
+    assert!(
+        !crate::format::needs_native_upgrade(19),
+        "a seeded store is not a native store to upgrade"
+    );
+}
+
+#[test]
+fn a_native_store_is_made_and_stays_at_format_7() {
+    let dir = fresh_dir("native").join("brain");
+    let store = open(&dir);
+    assert_eq!(store.info().format_version, 7);
+    store
+        .write(|tx| tx.put(&keys::meta("test/native"), b"kept"))
+        .unwrap();
+    drop(store);
+    assert_eq!(numbers(&dir), (7, 7));
+    let again = open(&dir);
+    assert_eq!(again.info().format_version, 7);
+    assert!(!again.info().created);
+    drop(again);
+    assert_eq!(numbers(&dir), (7, 7));
+    clean(&dir);
+}
+
+#[test]
+fn a_seed_writes_the_seeded_number_in_the_record_in_format_and_in_the_open_handle() {
+    let dir = fresh_dir("seed").join("brain");
+    let store = open(&dir);
+    assert_eq!(
+        store.info().format_version,
+        7,
+        "a new store is native until a seed claims it"
+    );
+    let first = store
+        .import_relation("seed-1", "config", vec![config_row("k", "v")])
+        .unwrap();
+    assert_eq!(first.imported, 1);
+    assert_eq!(store.info().format_version, 19);
+    assert_eq!(stored_format(&store).format_version, 19);
+    assert_eq!(
+        crate::format::read(&dir).unwrap().unwrap().format_version,
+        19
+    );
+    // A retried batch and a later batch keep the number.
+    let retry = store
+        .import_relation("seed-1", "config", vec![config_row("k", "v")])
+        .unwrap();
+    assert_eq!(retry.skipped, 1);
+    store
+        .import_relation("seed-1", "config", vec![config_row("k2", "v2")])
+        .unwrap();
+    assert_eq!(store.info().format_version, 19);
+    drop(store);
+    // This build opens it as it is: not upgraded, not rewritten to the native number, not refused, not changed.
+    let before = fs::read(dir.join(FORMAT_FILE)).unwrap();
+    let again = open(&dir);
+    assert_eq!(again.info().format_version, 19);
+    assert!(!again.info().created);
+    assert_eq!(again.stored_seed_id().unwrap().as_deref(), Some("seed-1"));
+    drop(again);
+    assert_eq!(fs::read(dir.join(FORMAT_FILE)).unwrap(), before);
+    assert_eq!(numbers(&dir), (19, 19));
+    // A read-only open, the way a status read or a drill opens it, reads it too.
+    let read_only = open_read_only(&dir);
+    assert_eq!(read_only.info().format_version, 19);
+    clean(&dir);
+}
+
+#[test]
+fn the_owner_only_hold_record_alone_also_moves_a_store_to_the_seeded_number() {
+    let dir = fresh_dir("hold").join("brain");
+    let store = open(&dir);
+    assert!(store.seed_owner_only_held("seed-1").unwrap());
+    assert_eq!(store.info().format_version, 19);
+    drop(store);
+    assert_eq!(numbers(&dir), (19, 19));
+    clean(&dir);
+}
+
+#[test]
+fn a_reseed_into_a_new_store_is_written_at_the_seeded_number_too() {
+    for round in 0..2 {
+        let dir = fresh_dir(&format!("reseed-{round}")).join("brain");
+        let store = open(&dir);
+        store
+            .import_relation(
+                &format!("seed-{round}"),
+                "config",
+                vec![config_row("k", "v")],
+            )
+            .unwrap();
+        drop(store);
+        assert_eq!(numbers(&dir), (19, 19), "seed {round}");
+        clean(&dir);
+    }
+}
+
+#[test]
+fn a_follow_and_a_digest_pass_on_a_seeded_store_keep_the_number() {
+    let dir = fresh_dir("follow").join("brain");
+    let store = open(&dir);
+    let digest = |n: usize| DigestInput {
+        sort: format!("{n:016x}"),
+        digest: format!("{n:064x}"),
+    };
+    store
+        .import_relation_with_digests("seed-1", "config", vec![config_row("k", "v")], &[digest(1)])
+        .unwrap();
+    let key = KeyInput {
+        sort: format!("{:016x}", 2),
+        key: [("key".to_owned(), "k2".to_owned())].into_iter().collect(),
+    };
+    store
+        .replace_relation_rows(
+            "seed-1",
+            "config",
+            1,
+            &[key],
+            &[config_row("k2", "v2")],
+            &[digest(2)],
+        )
+        .unwrap();
+    store
+        .replace_interval(
+            "seed-1",
+            "config",
+            2,
+            None,
+            None,
+            &[config_row("k", "v")],
+            &[digest(1)],
+        )
+        .unwrap();
+    assert_eq!(store.info().format_version, 19);
+    drop(store);
+    assert_eq!(numbers(&dir), (19, 19));
+    clean(&dir);
+}
+
+#[test]
+fn a_store_at_a_number_this_build_does_not_know_is_refused_and_changes_no_byte() {
+    for unknown in [8, 9, 12, 14, 15, 17, 18, 20, 100] {
+        let dir = fresh_dir(&format!("unknown-{unknown}")).join("brain");
+        drop(open(&dir));
+        set_record(&dir, unknown);
+        for without_format_file in [false, true] {
+            if without_format_file {
+                fs::remove_file(dir.join(FORMAT_FILE)).unwrap();
+            }
+            let before: Vec<_> = ["records.redb", FORMAT_FILE]
+                .iter()
+                .map(|f| fs::read(dir.join(f)).ok())
+                .collect();
+            let error = Store::open_dir(&dir, OpenOptions::default())
+                .err()
+                .unwrap_or_else(|| panic!("format {unknown} must be refused"));
+            assert_eq!(error.code, crate::error::FORMAT_UNKNOWN, "format {unknown}");
+            assert!(
+                error.message.contains(&format!("store format {unknown},")),
+                "{}",
+                error.message
+            );
+            assert!(
+                error.message.contains("[1, 2, 3, 4, 5, 6, 7, 19]"),
+                "{}",
+                error.message
+            );
+            assert!(error.message.ends_with("nothing was changed"));
+            let after: Vec<_> = ["records.redb", FORMAT_FILE]
+                .iter()
+                .map(|f| fs::read(dir.join(f)).ok())
+                .collect();
+            assert_eq!(
+                before, after,
+                "format {unknown}: a refused open changed a file"
+            );
+            // The read-only open refuses it as well.
+            if !without_format_file {
+                let error = Store::open_dir_read_only(&dir).err().expect("read-only");
+                assert_eq!(error.code, crate::error::FORMAT_UNKNOWN, "format {unknown}");
+            }
+        }
+        clean(&dir);
+    }
+}
+
+#[test]
+fn a_number_between_the_native_line_and_the_seeded_number_reads_as_newer_not_older() {
+    let error = crate::format::check_version(18).unwrap_err();
+    assert!(error.message.contains("newer than"), "{}", error.message);
+    let error = crate::format::check_version(0).unwrap_err();
+    assert!(error.message.contains("older than"), "{}", error.message);
+    assert!(crate::format::check_version(19).is_ok());
+    assert!(crate::format::check_version(7).is_ok());
+}
+
+#[test]
+fn an_older_native_store_upgrades_to_the_native_number_not_the_seeded_one() {
+    for older in 1..FORMAT_VERSION {
+        let dir = fresh_dir(&format!("older-{older}")).join("brain");
+        drop(open(&dir));
+        set_record(&dir, older);
+        let store = open(&dir);
+        assert_eq!(store.info().format_version, 7, "format {older}");
+        drop(store);
+        assert_eq!(numbers(&dir), (7, 7), "format {older}");
+        clean(&dir);
+    }
+}
+
+#[test]
+fn a_native_store_at_the_current_number_is_not_rewritten_by_the_open() {
+    let dir = fresh_dir("native-open").join("brain");
+    drop(open(&dir));
+    let before = fs::read(dir.join(FORMAT_FILE)).unwrap();
+    for _ in 0..2 {
+        drop(open(&dir));
+        drop(open_read_only(&dir));
+    }
+    assert_eq!(fs::read(dir.join(FORMAT_FILE)).unwrap(), before);
+    assert_eq!(numbers(&dir), (7, 7));
+    clean(&dir);
+}
+
+#[test]
+fn a_store_the_previous_build_seeded_at_format_7_moves_to_the_seeded_number_when_this_build_opens_it()
+ {
+    let dir = seeded_dir("previous");
+    let kept = {
+        let store = open(&dir);
+        store
+            .import_relation("seed-1", "config", vec![config_row("k3", "v3")])
+            .unwrap();
+        // Its mark marker is this build's: the seed copied the owner-only marks.
+        store
+            .read()
+            .unwrap()
+            .get(&keys::meta(crate::owner_only_marks::MIRROR_MARKER))
+            .unwrap()
+    };
+    assert_eq!(kept.as_deref(), Some(&b"2"[..]));
+    // What the previous build wrote: the same records at the native number, with a seed record.
+    set_record_raw(&dir, 7);
+    assert_eq!(numbers(&dir), (7, 7));
+    // A read-only open reads it as it is and writes nothing.
+    let before = (
+        fs::read(dir.join(FORMAT_FILE)).unwrap(),
+        fs::read(dir.join(crate::format::RECORDS_FILE)).unwrap(),
+    );
+    let read_only = open_read_only(&dir);
+    assert_eq!(read_only.info().format_version, 7);
+    assert_eq!(
+        read_only.stored_seed_id().unwrap().as_deref(),
+        Some("seed-1")
+    );
+    drop(read_only);
+    assert_eq!(
+        before,
+        (
+            fs::read(dir.join(FORMAT_FILE)).unwrap(),
+            fs::read(dir.join(crate::format::RECORDS_FILE)).unwrap()
+        ),
+        "a read-only open changed a file"
+    );
+    // The writable open moves it, records and FORMAT together, and keeps every record.
+    let store = open(&dir);
+    assert_eq!(store.info().format_version, 19);
+    assert!(!store.info().created);
+    assert_eq!(store.stored_seed_id().unwrap().as_deref(), Some("seed-1"));
+    let config = store
+        .read()
+        .unwrap()
+        .get(&keys::text(keys::CONFIG, &["k3"]))
+        .unwrap();
+    assert_eq!(config.as_deref(), Some(&b"v3"[..]));
+    drop(store);
+    assert_eq!(numbers(&dir), (19, 19));
+    // A build before the row marks refuses it from now on.
+    let error = Store::open_dir_in(&dir, OpenOptions::default(), &[1, 2, 3, 4, 5, 6, 7])
+        .err()
+        .expect("refused");
+    assert_eq!(error.code, crate::error::FORMAT_UNKNOWN);
+    clean(&dir);
+}
+
+#[test]
+fn a_store_without_a_seed_record_is_never_moved_to_the_seeded_number() {
+    let dir = fresh_dir("no-seed").join("brain");
+    let store = open(&dir);
+    store
+        .write(|tx| tx.put(&keys::meta("test/native"), b"kept"))
+        .unwrap();
+    drop(store);
+    for _ in 0..2 {
+        assert_eq!(open(&dir).info().format_version, 7);
+    }
+    assert_eq!(numbers(&dir), (7, 7));
+    clean(&dir);
+}
