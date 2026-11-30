@@ -88,6 +88,14 @@ async function settleHookHold(ctx: OperationContext, toolUseId: string, failed: 
   catch (e) { if (!(e instanceof OperationError && e.code === 'ledger_action_not_found')) throw e; }
   if (!prior) return null;
   if (prior.status !== 'proposed' && prior.status !== 'approved') return answer('none', { verb: prior.verb, action_id: prior.action_id });
+  // A post that comes after the hold expired (a prompt approved the next day) still records the call: the expired hold
+  // cannot be settled, so it is cancelled and the spend is logged on its own.
+  if (!failed && prior.hold && !prior.hold.dispatched_at && Date.parse(prior.hold.expires_at) <= now.getTime()) {
+    await logAction(ctx, { verb: prior.verb, action_id: prior.action_id, status: 'cancelled', request_id: 'hook-settle:' + toolUseId }, now);
+    const late = await logAction(ctx, { verb: prior.verb, status: 'done', summary: prior.summary, request_id: 'hook-late:' + toolUseId, ...(prior.harness ? { harness: prior.harness } : {}),
+      ...(prior.counterparty ? { counterparty: prior.counterparty } : {}), spent: prior.hold.amount, currency: prior.hold.currency, estimated: true }, now);
+    return answer('none', { verb: prior.verb, action_id: late.action_id });
+  }
   const settled = await logAction(ctx, { verb: prior.verb, action_id: prior.action_id, status: failed ? 'failed' : 'done', request_id: 'hook-settle:' + toolUseId }, now);
   return answer('none', { verb: prior.verb, action_id: settled.action_id });
 }

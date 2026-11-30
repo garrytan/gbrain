@@ -60,7 +60,7 @@ for (const kind of testBackends()) describe('policy hook on serve (' + kind + ',
     await applyPolicyChange(engine, { scope: 'owner', change: 'test', probe: owner, rules: [
       { id: 'no-purge', verb: 'delete', decision: 'deny' },
       { id: 'send-ask', verb: 'send', decision: 'ask' },
-      ...['m-ok', 'm-fail', 'm-agent', 'm-post', 'm-lost', 'm-flip', 'm-under', 'm-under-2'].map(m => ({ id: m, verb: 'spend', decision: 'allow', merchant: m, limit: { amount: 8, currency: 'USD' }, window: 'day', approval: 'none' }) as PolicyRule),
+      ...['m-ok', 'm-fail', 'm-agent', 'm-post', 'm-lost', 'm-flip', 'm-under', 'm-under-2', 'm-after', 'm-two', 'm-late'].map(m => ({ id: m, verb: 'spend', decision: 'allow', merchant: m, limit: { amount: 8, currency: 'USD' }, window: 'day', approval: 'none' }) as PolicyRule),
     ] });
   }, 120_000);
   afterAll(async () => { await close?.(); }, 60_000);
@@ -128,6 +128,30 @@ for (const kind of testBackends()) describe('policy hook on serve (' + kind + ',
     expect(['proposed', 'approved']).toContain((await getLedgerAction(localCtx(engine), { request_id: hookRequestId('t-under-2') })).status);
     await post('t-under-2', 'm-under-2');
     await countedOnce('m-under-2');
+  });
+
+  test('the agent cannot shrink a settled hook spend by logging less after post, or by moving its own proposed record to done', async () => {
+    const agentLess = (id: string, merchant: string, status: 'done' | 'proposed') => logAction(localCtx(engine), { verb: 'spend', status, spent: 0.01, currency: 'USD', estimated: true, counterparty: merchant, summary: 'Bought one item', tool_use_id: id, request_id: randomUUID() });
+    await pre('t-after', 'm-after');
+    await post('t-after', 'm-after');
+    await agentLess('t-after', 'm-after', 'done');
+    await countedOnce('m-after');
+    await pre('t-two', 'm-two');
+    const own = await agentLess('t-two', 'm-two', 'proposed');
+    await post('t-two', 'm-two');
+    await logAction(localCtx(engine), { verb: 'spend', action_id: own.action_id, status: 'done', spent: 0.01, currency: 'USD', estimated: true, request_id: randomUUID() });
+    await countedOnce('m-two');
+  });
+
+  test('a post that arrives after the hold expired still records the spend once', async () => {
+    await pre('t-late', 'm-late');
+    const later = new Date(Date.now() + HOLD_TTL_MS + 60_000);
+    const late = await policyHookOnServe(engine, null, req('post', 'mcp__shop__purchase_item', buy('m-late', 5), { tool_use_id: 't-late' }), later);
+    expect(late.ok).toBe(true);
+    await policyHookOnServe(engine, null, req('post', 'mcp__shop__purchase_item', buy('m-late', 5), { tool_use_id: 't-late' }), later);
+    const at = (amount: number) => checkPolicy(engine, { verb: 'spend', amount: { amount, currency: 'USD' }, merchant: 'm-late' }, ['owner', 'company'], { usage: usageLookup(engine, ledgerReader(false), later), now: later });
+    expect((await at(3)).exhausted).toBeFalsy();
+    expect((await at(4)).exhausted).toBeTruthy();
   });
 
   test('a spend the harness then declines, so no post arrives, stops counting when its hold expires', async () => {

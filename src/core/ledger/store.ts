@@ -338,6 +338,25 @@ async function hookRecordFor(ctx: OperationContext, toolUseId: string): Promise<
   return slug && stored ? { slug, stored } : null;
 }
 
+/**
+ * The amount a done record replacing `slug` must at least carry when the supersedes chain from `slug` reaches a record
+ * gbrain's policy hook wrote (request_id hook:*): the first amount on the chain, a live hold or a done spend. null when
+ * the chain reaches no hook record within a few steps.
+ */
+async function hookFloor(engine: BrainEngine, slug: string): Promise<{ hook: { slug: string; stored: NonNullable<Awaited<ReturnType<typeof readStored>>> }; amount?: { amount: number; currency: string } } | null> {
+  let amount: { amount: number; currency: string } | undefined;
+  for (let at: string | undefined = slug, step = 0; at && step < 8; step++) {
+    const stored = await readStored(engine, at);
+    if (!stored) return null;
+    const r = stored.record;
+    if (!amount && r.hold && (r.action.status === 'proposed' || r.action.status === 'approved')) amount = { amount: r.hold.amount, currency: r.hold.currency };
+    else if (!amount && r.action.status === 'done' && r.money?.spent !== undefined) amount = { amount: r.money.spent, currency: r.money.currency };
+    if (r.request_id?.startsWith('hook:')) return { hook: { slug: at, stored }, ...(amount ? { amount } : {}) };
+    at = r.supersedes;
+  }
+  return null;
+}
+
 /** One fingerprint per call, request_id aside, so a retry that changed anything is told apart from a replay. */
 function requestHash(kind: string, input: object): string {
   const canonical = (v: unknown): unknown => Array.isArray(v) ? v.map(canonical)
@@ -424,12 +443,16 @@ export async function logAction(ctx: OperationContext, input: LogActionInput, no
   const hook = input.tool_use_id && !input.action_id ? await hookRecordFor(ctx, input.tool_use_id) : null;
   const linked = hook && !input.supersedes && await readableOne(ctx.engine, reader, { slug: hook.slug, frontmatter: hook.stored.frontmatter }) && (reader.kind === 'brain' || hook.stored.record.action.actor === actor);
   if (linked) input = { ...input, supersedes: hook.slug };
-  // The hook took its amount from the tool input, so the agent's own record never counts less than the hook's hold.
-  const hookHold = linked ? hook.stored.record.hold : undefined;
-  if (hookHold && (input.status ?? 'done') === 'done' && !(input.spent !== undefined && input.currency?.toUpperCase() === hookHold.currency && input.spent >= hookHold.amount)) {
-    input = { ...input, spent: hookHold.amount, currency: hookHold.currency, estimated: true };
-  }
   const prior = existing?.record;
+  // The hook took its amount from the tool input, so a done record that replaces a hook-recorded call, directly or
+  // through records that replaced it, never counts less than the hook did, whether it arrives before or after post.
+  const replaces = input.supersedes ?? prior?.supersedes;
+  const floor = replaces && (input.status ?? 'done') === 'done' ? await hookFloor(ctx.engine, replaces) : null;
+  const ownSpent = input.spent ?? (input.currency === undefined ? prior?.money?.spent : undefined);
+  const ownCurrency = (input.currency ?? (input.spent === undefined ? prior?.money?.currency : undefined))?.toUpperCase();
+  if (floor?.amount && !(ownSpent !== undefined && ownCurrency === floor.amount.currency && ownSpent >= floor.amount.amount)) {
+    input = { ...input, spent: floor.amount.amount, currency: floor.amount.currency, estimated: true };
+  }
   const status = input.status ?? 'done';
   if (prior) {
     if (input.verb !== prior.action.verb) throw invalid('verb', `${input.action_id} is a ${prior.action.verb} action, not ${input.verb}`);
@@ -492,8 +515,9 @@ export async function logAction(ctx: OperationContext, input: LogActionInput, no
   await writeAction(ctx, slug, fm, summary, requestId, wid, existing?.revision);
   if (prior?.hold?.dispatched_at && !keepHold) await withReservedConfigWrite(() => ctx.engine.unsetConfig(dispatchedKey(slug)), [DISPATCHED_PREFIX]);
   // The hook's hold for the same tool call stops counting: the agent's record now carries the spend (R2-P).
-  if (linked && status === 'done' && (hook.stored.record.action.status === 'proposed' || hook.stored.record.action.status === 'approved')) {
-    await logAction(trustedCtx(ctx), { verb: hook.stored.record.action.verb, action_id: hook.slug, status: 'cancelled', request_id: 'hook-superseded:' + input.tool_use_id }, now);
+  const hookRec = floor?.hook.stored.record;
+  if (hookRec && status === 'done' && (hookRec.action.status === 'proposed' || hookRec.action.status === 'approved')) {
+    await logAction(trustedCtx(ctx), { verb: hookRec.action.verb, action_id: floor!.hook.slug, status: 'cancelled', request_id: 'hook-superseded:' + hookRec.request_id!.slice(5) }, now);
   }
   return { action_id: slug, status, claim_basis: claim, evidence: checks, replayed: false, ...(prior?.hold && !keepHold ? { settled_hold: true } : {}) };
 }
