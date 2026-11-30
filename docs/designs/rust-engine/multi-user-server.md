@@ -568,7 +568,9 @@ Slice g1 also fixed these (coordinator rulings EMBER-L3:0912-PST and EMBER-L3-g1
   suggests no such slug. Before any read it refuses a list of more than 64 slugs (`too_many_slugs`; in process the
   list is get_page's few fuzzy candidates) and a slug of more than 4096 bytes (`slug_too_long`). It checks the (source,
   slug) pairs at most 1024 pairs and 1 MiB of slugs at a time, so a wide grant never makes the owner build every pair
-  at once or copy one long slug across a whole batch.
+  at once or copy one long slug across a whole batch. A source named twice is read once (each narrowed source list
+  names a source once), a probe whose pairs pass 64 MiB of slugs in all is refused (`probe_too_large`), and a cancelled
+  call stops before its next batch.
   `readWriteVisibilityProbe` refuses a source outside the grant (`source_not_granted`) and answers its two brain-wide
   bits (`any_labelled`, `owner_only_any`) as true, so the write path runs its full page check. Residuals: the identity
   candidates still tell a write whether a hidden page holds the identity, as a write refusal does in process; and the
