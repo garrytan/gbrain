@@ -123,6 +123,19 @@ describe('reservation tokens (B1 item 11)', () => {
     } finally { r.sup.stop(); }
   });
 
+  test('a reservation taken while a flush is pending (no window open) is durable before reserve returns: a crash right after it is booked, never silently gone (p3 ov#13)', () => {
+    const r = rig(60_000);
+    const lossLine = '{"t":"write","op":"putPage","outcome":"uncomparable","r":"readback_failed"}\n'; // a known loss: never waits in a window, so it schedules a flush for the next turn
+    expect(r.sup.send(lossLine)).toBe(true);
+    const token = r.sup.reserve(); // same turn: the scheduled flush has not run
+    expect(token).not.toBeNull();
+    const rec = r.owed();
+    expect(rec !== null && rec !== 'unreadable' && rec.owed >= 2).toBe(true); // the loss line and the reservation are both on disk before the write runs
+    // A hard kill now: no flush turn, no exit hook. The owner pass must book the reservation (and the loss line) as a named loss.
+    const booked = r.ownerPass();
+    expect(Object.values(booked).reduce((a, b) => a + b, 0)).toBeGreaterThanOrEqual(2);
+  });
+
   test('a refused reserved line stays owed (the child books it pipe_unflushed) and is never also counted send_shed', async () => {
     const r = rig();
     try {
