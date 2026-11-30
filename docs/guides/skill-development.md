@@ -228,9 +228,12 @@ It runs the draft's trigger phrases and example requests through gbrain's word r
 a temporary catalog of the draft plus the skill folders the harness loads (the
 built `<harness>-user` catalog's folders when there is one, else the harness
 defaults; `catalog: transient`). It also runs the phrases of the nearest installed skills, to see which
-ones the draft would take (`overlap[].stolen`). Secrets are found with gbrain's secret
+ones the draft would take (`overlap[].stolen`). Misses and taken phrases are
+named by number (`trigger 3`, `example 1`), never by their text. Secrets are found with gbrain's secret
 scanner, and the result gives the file, line and pattern but never the value; a
-`.gbrain-scan-allow` file in the skill folder accepts a known false positive.
+`.gbrain-scan-allow` file in your gbrain folder (`~/.gbrain`, or `$GBRAIN_HOME/.gbrain`)
+accepts a known false positive. One inside the skill folder is ignored, because the
+skill's author wrote it.
 Known person names are not checked yet (`privacy.names_source: unavailable`).
 Overlap stays advisory until a calibration run measures how often a refusal
 would be wrong. The draft is ranked inside the catalog it is checked against,

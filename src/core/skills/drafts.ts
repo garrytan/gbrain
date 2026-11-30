@@ -12,7 +12,7 @@
  * file from memory. Engine-free.
  */
 import { randomBytes } from 'node:crypto';
-import { accessSync, chmodSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { accessSync, chmodSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, resolve as resolvePath, sep } from 'node:path';
 import { assertManagedFilesystemWrite } from '../persistence/filesystem-guard.ts';
 import { resolverHome } from './resolver/paths.ts';
@@ -25,7 +25,7 @@ export const draftsRoot = (env: NodeJS.ProcessEnv) => join(resolverHome(env), 's
 
 export function draftTemplate(name: string, description: string): string {
   const title = name.split('-').filter(Boolean).map(w => w[0]!.toUpperCase() + w.slice(1)).join(' ');
-  return ['---', 'name: ' + name, 'description: ' + JSON.stringify(description || 'TODO: what this skill does and when to use it, in one or two sentences.'), 'triggers:', '  - "TODO: a phrase the user says"', '---', '', '# ' + title, '', '## When to use', '', '## Steps', '', '1. ', '', '## Done when', '', ''].join('\n');
+  return ['---', 'name: ' + JSON.stringify(name), 'description: ' + JSON.stringify(description || 'TODO: what this skill does and when to use it, in one or two sentences.'), 'triggers:', '  - "TODO: a phrase the user says"', '---', '', '# ' + title, '', '## When to use', '', '## Steps', '', '1. ', '', '## Done when', '', ''].join('\n');
 }
 
 export function createDraft(name: string, opts: { description?: string; env: NodeJS.ProcessEnv }): { dir: string; files: string[] } {
@@ -76,6 +76,17 @@ function assertWritableSkillsDir(skillsDir: string): string {
   if (managed(real)) throw new SkillCheckError('skill_managed_readonly', real + ' is managed by a plugin, marketplace or package; gbrain never writes there.', 'Save into your own skills folder instead (--skills-dir).');
   try { accessSync(real, constants.W_OK); } catch { throw new SkillCheckError('skill_managed_readonly', real + ' is not writable by you.', 'Save into a skills folder you own (--skills-dir).'); }
   return real;
+}
+
+/** A new skill: reserve the folder with an exclusive mkdir, then rename the staging folder over that empty reservation; a folder another writer made or filled meanwhile is a conflict. */
+export function placeNewSkillFolder(staging: string, target: string): void {
+  const appeared = () => new SkillCheckError('skill_activate_conflict', target + ' appeared while the skill was being activated.', 'Look at what is in ' + target + ', then activate again under another name or with gbrain skills evolve.');
+  try { mkdirSync(target); } catch (e) { if ((e as NodeJS.ErrnoException).code === 'EEXIST') throw appeared(); throw e; }
+  try { renameSync(staging, target); } catch (e) {
+    try { rmdirSync(target); } catch { /* another writer's files stay */ }
+    if (['ENOTEMPTY', 'EEXIST'].includes((e as NodeJS.ErrnoException).code ?? '')) throw appeared();
+    throw e;
+  }
 }
 
 /**
@@ -162,7 +173,7 @@ export async function activateDraft(draftArg: string, opts: { skillsDir: string;
     }
     if (inventoryHash(skillInventory(staging).files) !== receipt.inventory_sha256) throw new SkillCheckError('skill_activate_conflict', 'The draft changed while it was being copied.', 'Run gbrain skills activate again.');
     if (exists) replaceInPlace(staging, target, receipt.inventory.map(f => f.path), rnd);
-    else renameSync(staging, target);
+    else placeNewSkillFolder(staging, target);
   } finally {
     rmSync(staging, { recursive: true, force: true });
   }

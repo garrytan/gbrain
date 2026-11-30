@@ -18,7 +18,8 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { routeCommand } from '../src/cli/command-route.ts';
 import { checkSkill, inventoryHash, skillInventory } from '../src/core/skills/check.ts';
-import { activateDraft, createDraft } from '../src/core/skills/drafts.ts';
+import { activateDraft, createDraft, placeNewSkillFolder } from '../src/core/skills/drafts.ts';
+import { createHash } from 'node:crypto';
 
 const ROOT = resolve(import.meta.dir, '..');
 const dirs: string[] = [];
@@ -106,6 +107,33 @@ describe('check', () => {
     expect(r.verdict).toBe('fail');
     expect(r.privacy.secrets.length).toBeGreaterThan(0);
     expect(JSON.stringify(r)).not.toContain(planted);
+  });
+
+  test('a scan allowlist inside the skill folder is ignored; only the operator allowlist under GBRAIN_HOME accepts a finding', async () => {
+    const { root, env } = sandbox();
+    const planted = ['sk', 'proj', 'Z9y8X7w6V5u4T3s2R1q0P9o8N7m6L5k4J3i2H1g0F9e8D7c6'].join('-');
+    const allow = 'sha256:' + createHash('sha256').update(planted).digest('hex') + '\n';
+    const draft = skill(join(root, 'drafts'), 'api-ping', 'Ping the vendor API', ['vendor ping'], 'Use key ' + planted + ' in the header.');
+    writeFileSync(join(draft, '.gbrain-scan-allow'), allow);
+    const home = join(env.GBRAIN_HOME, '.gbrain');
+    const r = await checkSkill(draft, { harness: null, env, home });
+    expect(r.privacy.secrets.length).toBeGreaterThan(0);
+    expect(r.verdict).toBe('fail');
+    mkdirSync(home, { recursive: true });
+    writeFileSync(join(home, '.gbrain-scan-allow'), allow);
+    expect((await checkSkill(draft, { harness: null, env, home })).privacy.secrets).toEqual([]);
+  });
+
+  test('routing misses and taken phrases are reported by number, never as the request or phrase text', async () => {
+    const { root, env, userSkills } = sandbox();
+    for (const [n, d, t] of INSTALLED) skill(userSkills, n, d, t);
+    const draft = skill(join(root, 'drafts'), 'meeting-brief', 'Prepare a brief before a meeting with attendees and agenda', ['prep for my meeting', 'meeting brief', 'zqxj wobble frump'], 'Brief.', ['quokka lantern harmonica', 'get me ready for the 3pm', 'what should I know before my call']);
+    const r = await checkSkill(draft, { harness: 'claude-code', env, home: join(env.GBRAIN_HOME, '.gbrain') });
+    expect(r.routing.misses.length).toBeGreaterThan(0);
+    for (const m of r.routing.misses) expect(m).toMatch(/^(trigger|example) \d+$/);
+    for (const o of r.overlap) for (const s of o.stolen) expect(s).toMatch(/^trigger \d+$/);
+    const text = JSON.stringify(r);
+    for (const phrase of ['zqxj wobble frump', 'quokka lantern harmonica', ...INSTALLED[0]![2]]) expect(text).not.toContain(phrase);
   });
 
   test('a fresh draft fails on its placeholders until they are filled in', async () => {
@@ -256,7 +284,7 @@ describe('activate', () => {
   test('a draft name with doubled dashes gets a template, and a second create refuses cleanly', () => {
     const { env } = sandbox();
     const d = createDraft('a--b', { env });
-    expect(readFileSync(join(d.dir, 'SKILL.md'), 'utf8')).toContain('name: a--b');
+    expect(readFileSync(join(d.dir, 'SKILL.md'), 'utf8')).toContain('name: "a--b"');
     expect(() => createDraft('a--b', { env })).toThrow(/already exists/);
   });
 
@@ -352,6 +380,30 @@ describe('activate', () => {
     await activateDraft(draft, { skillsDir: userSkills, env, expectLive: inventoryHash(skillInventory(live).files) });
     expect(readFileSync(join(live, 'scripts', 'run.sh'), 'utf8')).toContain('echo y');
     expect(statSync(join(live, 'scripts', 'run.sh')).mode & 0o777).toBe(0o755);
+  });
+
+  test('a skill folder that appears at the destination during activation is a conflict, never replaced', () => {
+    const { root, userSkills } = sandbox();
+    const staging = join(userSkills, '.r-skill.gbrain-staging-test');
+    mkdirSync(staging);
+    writeFileSync(join(staging, 'SKILL.md'), 'staged');
+    const dest = join(userSkills, 'r-skill');
+    mkdirSync(dest);
+    expect(() => placeNewSkillFolder(staging, dest)).toThrow(expect.objectContaining({ code: 'skill_activate_conflict' }));
+    expect(existsSync(join(dest, 'SKILL.md'))).toBe(false);
+    expect(existsSync(dest)).toBe(true);
+    rmSync(dest, { recursive: true });
+    placeNewSkillFolder(staging, dest);
+    expect(readFileSync(join(dest, 'SKILL.md'), 'utf8')).toBe('staged');
+    expect(existsSync(join(root, 'never'))).toBe(false);
+  });
+
+  test('a digit-only draft name stays a name: the template quotes it so the check reads a string', async () => {
+    const { env } = sandbox();
+    const { dir } = createDraft('2026', { env });
+    const r = await checkSkill(dir, { harness: null, env, home: join(env.GBRAIN_HOME, '.gbrain') });
+    expect(r.name).toBe('2026');
+    expect(r.lint.map(l => l.code)).not.toContain('skill_name_invalid');
   });
 
   test('the CLI refuses activate without an absolute folder (usage error, exit 2)', () => {
