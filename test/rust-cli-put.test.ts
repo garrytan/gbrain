@@ -256,6 +256,11 @@ describe('gbrain put of a note that wikilinks a stored page, on a brain with no 
   }, 240_000);
 
   test.skipIf(!HAVE_ADDON)('Rust: the same answers and the same stored link as PGLite', () => {
-    expect(putWithWikilink('rust', token)).toEqual(pgliteBaseline());
+    const baseline = pgliteBaseline();
+    // Well inside the persistence deadline (35 s per put): a derived-link write that waits for itself on the
+    // transaction clone holds each put until that deadline and leaves it queued (rust-engine-derived-links-on-clone).
+    const started = Date.now();
+    expect(putWithWikilink('rust', token)).toEqual(baseline);
+    expect(Date.now() - started).toBeLessThan(60_000);
   }, 240_000);
 });
