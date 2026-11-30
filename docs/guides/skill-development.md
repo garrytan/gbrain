@@ -164,6 +164,106 @@ fields; `schema_version` changes only on a breaking change. Schemas:
 [skill-save-dir.v1.json](../schemas/skill-save-dir.v1.json) and
 [skill-saves.v1.json](../schemas/skill-saves.v1.json).
 
+## Check a skill before it goes live
+
+A skill loads into every session of the harness that has it, so test it
+before you save it, change it with a diff you can read, and undo a change
+that made it worse. None of these commands needs a brain, a key or a
+repository.
+
+```bash
+gbrain skills draft weekly-report                 # a draft outside every harness folder
+# edit ~/.gbrain/skill-drafts/weekly-report/SKILL.md, and write 3-5 example
+# requests in .gbrain-examples.json, worded differently from the triggers
+gbrain skills check weekly-report --harness claude-code --json
+gbrain skills activate weekly-report --skills-dir ~/.claude/skills --json
+
+gbrain skills evolve weekly-report --skills-dir ~/.claude/skills   # a draft copy of the live skill
+# edit ~/.gbrain/skill-drafts/weekly-report/
+gbrain skills diff weekly-report --skills-dir ~/.claude/skills      # what activate would change
+gbrain skills activate weekly-report --skills-dir ~/.claude/skills  # replaces the live skill
+gbrain skills undo weekly-report --skills-dir ~/.claude/skills      # puts the previous version back
+gbrain skills versions weekly-report --skills-dir ~/.claude/skills --json
+```
+
+Without `--skills-dir`, activate, evolve, diff, undo and versions use the folder
+`gbrain skills save-dir` prints (see [Where agent-saved skills go](#where-agent-saved-skills-go));
+for an OpenClaw agent, pass `--harness openclaw --agent <id>` as you would to save-dir.
+A live skill's version leaves out its `skillopt/` folder, which activate and undo
+never touch.
+
+`check` reports a verdict:
+
+- `pass`: the skill passed every check.
+- `advisory`: it routes weakly or overlaps a skill you already have. You can still activate it, but read the advisory first.
+- `fail`: it has a lint error, a placeholder or a secret. Activate refuses it.
+
+`check` exits 0 on `pass` and `advisory` and 1 on `fail`. With `--json` it prints
+the same full result document on stdout in all three cases, so read `verdict`
+rather than the exit code alone. It exits 2 only for a usage error.
+
+It runs the draft's trigger phrases and example requests through gbrain's word ranker, over
+a temporary catalog of the draft plus the skill folders the harness loads (the
+built `<harness>-user` catalog's folders when there is one, else the harness
+defaults; `catalog: transient`). It also runs the phrases of the nearest installed skills, to see which
+ones the draft would take (`overlap[].stolen`). Misses and taken phrases are
+named by number (`trigger 3`, `example 1`), never by their text. Secrets are found with gbrain's secret
+scanner, and the result gives the file, line and pattern but never the value; a
+`.gbrain-scan-allow` file in your gbrain folder (`~/.gbrain`, or `$GBRAIN_HOME/.gbrain`)
+accepts a known false positive. One inside the skill folder is ignored, because the
+skill's author wrote it.
+Known person names are not checked yet (`privacy.names_source: unavailable`).
+Overlap stays advisory until a calibration run measures how often a refusal
+would be wrong. The draft is ranked inside the catalog it is checked against,
+so a draft whose name or phrases repeat a live skill's can rank differently
+once it is live and the old skill shares the index; overlap is reported for
+that reason.
+
+`activate` always runs the check again (a receipt left in the draft folder is never
+trusted) and refuses a failing draft. It copies only the files that check read
+(never the dot files), keeping a script's executable bit and an owner-only file's
+mode, into a staging folder
+beside the destination, then renames that folder into place; a folder that
+appears at the destination meanwhile is a conflict, never replaced. It refuses
+to write into a plugin or marketplace folder, a managed brain checkout, or a
+folder you cannot write. A name that is already live is replaced only from a
+draft `gbrain skills evolve` made in `GBRAIN_HOME/.gbrain/skill-drafts/<name>/`,
+and only while the live skill still matches the copy evolve took or the version
+that draft last put live, so the draft can be edited and activated again. Replacing rewrites each checked file over the live one (a
+temporary file, then a rename), removes the files the new version dropped,
+leaves the folder's dot files and `skillopt/` history alone, refuses a live
+folder that holds a symlink or a hard-linked file, and restores every file it
+touched if it fails part way. Each activation and undo writes one line to the
+save log (saver `gbrain-activate` or `gbrain-undo`, with the replaced SKILL.md's
+`prev_skill_md_sha256` and the check's verdict).
+
+**Undo.** gbrain keeps every version it puts live, the copy `evolve` starts
+from, and a hand edit it is told to keep, in
+`GBRAIN_HOME/.gbrain/skill-versions/<name>/` (owner-only, outside every
+harness folder): the newest 20 versions per skill, and none older than 90 days
+except the newest. `gbrain skills undo <name>` puts back the version that was
+live before the current one, byte for byte and with its file permissions, so a
+second undo goes one further back; `--to <version>` picks one from
+`gbrain skills versions`. When the live skill was edited by hand after
+gbrain last wrote it, undo refuses and names the live version; `--force` keeps
+that hand edit as a version first, so it can be restored too. One gbrain at a
+time replaces a skill: a second one waits up to 2 seconds, then refuses with
+`skill_activate_conflict`. Diff, evolve and undo refuse a live skill folder that
+is a symlink, as activate does. Evolving a skill again after activating its
+draft reuses that draft and its example requests; a draft that differs from the
+live skill refuses with `skill_draft_exists`.
+
+### Errors
+
+| Code | Exit | What to do |
+|---|---|---|
+| <a id="skills_subcommand_unavailable"></a>`skills_subcommand_unavailable` | 2 | That subcommand comes in a later release: `gbrain upgrade` |
+| <a id="skill_check_failed"></a>`skill_check_failed` | 1 | Fix what `gbrain skills check <draft> --json` lists under `lint` and `privacy` |
+| <a id="skill_activate_conflict"></a>`skill_activate_conflict` | 1 | A skill by that name is already live, or the live skill changed after the draft was made or after gbrain last wrote it: draft from the live copy with `gbrain skills evolve`, or pass `--force` to undo |
+| <a id="skill_version_not_found"></a>`skill_version_not_found` | 1 | No live skill by that name in the folder, or no kept version to restore: `gbrain skills versions <name>` |
+| <a id="skill_managed_readonly"></a>`skill_managed_readonly` | 1 | Save into a skills folder you own |
+| <a id="skill_draft_exists"></a>`skill_draft_exists` | 1 | Edit or remove the existing draft, or pick a valid name |
+
 ## Tricky Spots
 
 1. **MECE violations compound silently.** Two skills that both create
@@ -198,65 +298,3 @@ fields; `schema_version` changes only on a breaking change. Schemas:
 ---
 
 *Part of the [GBrain Skillpack](../GBRAIN_SKILLPACK.md).*
-
-
-## Check a skill before it goes live
-
-A skill loads into every session of the harness that has it, so test it
-before you save it. Three commands do this. None of them needs a brain, a key or a
-repository.
-
-```bash
-gbrain skills draft weekly-report                 # a draft outside every harness folder
-# edit ~/.gbrain/skill-drafts/weekly-report/SKILL.md, and write 3-5 example
-# requests in .gbrain-examples.json, worded differently from the triggers
-gbrain skills check weekly-report --harness claude-code --json
-gbrain skills activate weekly-report --skills-dir ~/.claude/skills --json
-```
-
-`check` reports a verdict:
-
-- `pass`: the skill passed every check.
-- `advisory`: it routes weakly or overlaps a skill you already have. You can still activate it, but read the advisory first.
-- `fail`: it has a lint error, a placeholder or a secret. Activate refuses it.
-
-`check` exits 0 on `pass` and `advisory` and 1 on `fail`. With `--json` it prints
-the same full result document on stdout in all three cases, so read `verdict`
-rather than the exit code alone. It exits 2 only for a usage error.
-
-It runs the draft's trigger phrases and example requests through gbrain's word ranker, over
-a temporary catalog of the draft plus the skill folders the harness loads (the
-built `<harness>-user` catalog's folders when there is one, else the harness
-defaults; `catalog: transient`). It also runs the phrases of the nearest installed skills, to see which
-ones the draft would take (`overlap[].stolen`). Secrets are found with gbrain's secret
-scanner, and the result gives the file, line and pattern but never the value; a
-`.gbrain-scan-allow` file in the skill folder accepts a known false positive.
-Known person names are not checked yet (`privacy.names_source: unavailable`).
-Overlap stays advisory until a calibration run measures how often a refusal
-would be wrong. The draft is ranked inside the catalog it is checked against,
-so a draft whose name or phrases repeat a live skill's can rank differently
-once it is live and the old skill shares the index; overlap is reported for
-that reason.
-
-`activate` always runs the check again (a receipt left in the draft folder is never
-trusted) and refuses a failing draft. It copies only the files that check read
-(never the dot files) into a staging folder beside the destination, then renames
-that folder into place. It refuses to write into a plugin or marketplace folder,
-or into a folder you cannot write, and it refuses a name that is already live:
-replacing a live skill comes with `gbrain skills evolve` in a later release.
-That replace path is already built and tested: it rewrites each checked file
-over the live one (a temporary file, then a rename), removes the files the new
-version dropped, leaves the folder's dot files and `skillopt/` history alone, refuses
-a live folder that holds a symlink or a hard-linked file, restores every file it
-touched if it fails part way, and keeps a symlinked skill folder a link when asked
-to write through it.
-
-### Errors
-
-| Code | Exit | What to do |
-|---|---|---|
-| <a id="skills_subcommand_unavailable"></a>`skills_subcommand_unavailable` | 2 | That subcommand comes in a later release: `gbrain upgrade` |
-| <a id="skill_check_failed"></a>`skill_check_failed` | 1 | Fix what `gbrain skills check <draft> --json` lists under `lint` and `privacy` |
-| <a id="skill_activate_conflict"></a>`skill_activate_conflict` | 1 | A skill by that name is already live, or the live skill changed after the draft was made: save the draft under another name |
-| <a id="skill_managed_readonly"></a>`skill_managed_readonly` | 1 | Save into a skills folder you own |
-| <a id="skill_draft_exists"></a>`skill_draft_exists` | 1 | Edit or remove the existing draft, or pick a valid name |
