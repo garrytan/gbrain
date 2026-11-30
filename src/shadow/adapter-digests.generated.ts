@@ -7,7 +7,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["members.ts", "8ea5a64949b79fd254abbac3e9941c66d9ae7a9eea657ccb38934363c3e4f90f"],
 
-  ["members/access.ts", "13ce37fe88092743c4b7f5cd01449fd8c9d6a407801cb856a0331dc975b22c4d"],
+  ["members/access.ts", "21218e9dc9567ec9aaae5377851831675307b7518a9d2394f31b378a473aa22f"],
 
   ["members/content.ts", "6ba2e097f1cf8bd5f948ab349850cb35d40e44928a49646657ff409606544f13"],
 
@@ -28,6 +28,8 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
   ["store-codec.ts", "dca5860d780151219d1c0f00ce42d0ed2845f9d84f4b2a5194e76b2ce0c8b9a5"],
 
   ["store-errors.ts", "a7025f8aff25fd3539a1a553f51b822530f85bbb0b76fd96bbe9fe96260aea1f"],
+
+  ["store-members/access.ts", "dac4bfbdeed0756fbd2fe94f63aae53c4e12bf316907d277e427accbc522140f"],
 
   ["store-members/aliases.ts", "ee86c3b6edabb6813fc556d3a3ca76a14c6afff4cf10c73a6e41d6aae29ce2e4"],
 
@@ -71,7 +73,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/import-members.ts", "eece86f6a955632980c2eb32f5ad074c2f2bb698101134ce9a320c80d4734c59"],
 
-  ["store-members/index.ts", "370d81acd0975b3c94cb90bb96ea1a3725ba5f69ccc1e7f8b1c3b1085b85d935"],
+  ["store-members/index.ts", "cc849ef5ac0d8fb61ff1eca69c8060087759427edcc2f491bbdc4a09c531e3f2"],
 
   ["store-members/jobs-health.ts", "cef996824591ff1640b320957632ccba8d3a0ad6d2c0b5fa861359cf3696374a"],
 

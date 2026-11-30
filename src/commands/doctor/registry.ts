@@ -130,6 +130,7 @@ import { learningNoteEntry } from './checks/learning-note.ts';
 import { firstSessionSuggestionEntry } from './checks/first-session-suggestion.ts';
 import { memoryProposalsEntry } from './checks/memory-proposals.ts';
 import { policyValidEntry } from './checks/policy-valid.ts';
+import { policyServedEntry } from './checks/policy-served.ts';
 import { rulesRegressionEntry } from './checks/rules-regression.ts';
 import { supersessionCalibrationEntry } from './checks/supersession-calibration.ts';
 import { factAdmissionFloorsEntry } from './checks/fact-admission-floors.ts';
@@ -350,6 +351,7 @@ export const DOCTOR_CHECK_REGISTRY: readonly DoctorEntry[] = [
   firstSessionSuggestionEntry,
   memoryProposalsEntry,
   policyValidEntry,
+  policyServedEntry,
   rulesRegressionEntry,
   unlinkedFactsEntry,
   edgeValidityEntry,

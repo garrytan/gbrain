@@ -44,6 +44,7 @@ const log_action: Operation = {
     policy_revision: { type: 'string', description: 'The policy revision policy_check returned.', fullSurfaceOnly: true },
     cost_usd: { type: 'number', description: 'What the agent run cost, as reported by the harness.', fullSurfaceOnly: true },
     supersedes: { type: 'string', description: 'The action_id this entry corrects.', fullSurfaceOnly: true },
+    tool_use_id: { type: 'string', description: 'The harness tool call this records; a done record replaces what gbrain\'s policy hook recorded for that call and counts at least the amount the hook held.', fullSurfaceOnly: true },
     action_id: { type: 'string', description: 'An action you logged or reserved, to move on.' },
     request_id: { type: 'string', description: 'A UUID; reuse it only to replay the same call.' },
     owner_only: { type: 'boolean', description: 'Readable by the owner member only.', fullSurfaceOnly: true },
@@ -65,6 +66,7 @@ const log_action: Operation = {
       saved_period: p.saved_period as LogActionInput['saved_period'], estimated: typeof p.estimated === 'boolean' ? p.estimated : undefined,
       minutes_saved: num(p.minutes_saved), evidence, approval_by: p.approval_by as LogActionInput['approval_by'], approval_rule: str(p.approval_rule),
       policy_revision: str(p.policy_revision), cost_usd: num(p.cost_usd), supersedes: str(p.supersedes), action_id: str(p.action_id), request_id: str(p.request_id),
+      tool_use_id: str(p.tool_use_id)?.slice(0, 200),
       ...(p.owner_only === true ? { owner_only: true } : {}),
     });
   },

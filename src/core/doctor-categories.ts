@@ -286,6 +286,8 @@ export const BRAIN_CHECK_NAMES: ReadonlySet<string> = new Set([
   'memory_proposals_pending',
   // L1: the owner and company agent policies' state (doctor/checks/policy-valid.ts).
   'policy_valid',
+  // GST-4183 3c-B: served.json against the approvals, the policy hooks' file fallback (doctor/checks/policy-served.ts).
+  'policy_served_mismatch',
   // C2: confirmed standing rules whose keyless checks fail (doctor/checks/rules-regression.ts).
   'rules_regression',
   // #7160: title-prefixed person pages that likely duplicate an unprefixed page (preview only).

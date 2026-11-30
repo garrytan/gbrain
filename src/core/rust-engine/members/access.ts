@@ -6,6 +6,8 @@ export const ACCESS_MEMBERS = {
   readLiveMember: 'access_control',
   readFolderAccess: 'access_control',
   hasLabelledOnlyMember: 'access_control',
+  // Served by the store (store-members/access.ts); whoami's `shared`.
+  hasNonOwnerAccessHolder: 'access_control',
   readMayActFor: 'access_control',
   readAudiencePrincipals: 'access_control',
   readAccessMembers: 'access_control',
