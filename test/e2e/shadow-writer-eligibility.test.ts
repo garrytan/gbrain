@@ -348,7 +348,9 @@ d('writer observations on Postgres', () => {
     expect((await readWriterEvidence(engine, new Date(Date.now() - 7 * 86_400_000), false, WRITER_HOOK_TRIGGER, WRITER_EVIDENCE_TABLES, undefined, new Date(Date.now() - 14 * 86_400_000))).coverage_gap_last_seen).toBeNull();
   }, 60_000);
 
-  // Criterion 5 from the evidence this read returns, at a fixed time after the opt-in override (a 14-day window that opens 2026-11-27T00:00Z).
+  // Criterion 5 from the evidence this read returns, at a fixed time under the 14-day default (a window that opens 2026-11-27T00:00Z).
+  // The opt-in override is left out: its end date moves with each ruling, and these dated cases need the 14-day window.
+  const DEFAULT_ONLY = { ...READINESS_POLICY, overrides: [] };
   const AT = new Date('2026-12-10T12:00:00Z');
   const evidenceAt = (hooked: boolean) => readWriterEvidence(engine, new Date(AT.getTime() - 7 * 86_400_000), hooked, WRITER_HOOK_TRIGGER, WRITER_EVIDENCE_TABLES, undefined, new Date(AT.getTime() - 14 * 86_400_000 - 600_000));
   /** 10 qualifying writes on each counted day since `firstSeen` (a bar of 140), and 140 compared writes with no difference. */
@@ -359,7 +361,7 @@ d('writer observations on Postgres', () => {
     const comparable = Math.max(100, Math.round(14 * (10 * days) / Math.min(14, Math.max(1, Math.ceil((AT.getTime() - firstSeen.getTime()) / 86_400_000)))));
     const doc = { write_comparisons: { state: 'measured', sample_rate: 1, comparable, unexplained_difference: 0, uncomparable: 0, capability_missing: 0,
       qualifying_writes: { by_day, first_seen: firstSeen.toISOString() } }, eligibility: ev } as unknown as ShadowStatus;
-    return evaluateReadiness(doc, AT, policyInForce(READINESS_POLICY, null, AT, { managed: false })).criteria.find(c => c.n === 5)!;
+    return evaluateReadiness(doc, AT, policyInForce(DEFAULT_ONLY, null, AT, { managed: false })).criteria.find(c => c.n === 5)!;
   };
 
   test('an old writer the evidence names is not an unclaimed one: once this version counted after it, the write bar opens', async () => {
