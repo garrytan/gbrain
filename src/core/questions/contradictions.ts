@@ -16,7 +16,7 @@
 import type { BrainEngine } from '../engine.ts';
 import type { PinRow } from './store.ts';
 import { PINNED_QUESTION_MARKER } from './identity.ts';
-import { entityNames, mentionsValue, pageParagraphs, paragraphAnchor, textClaims, valuesAgree, type TextClaim } from '../paragraphs.ts';
+import { entityNames, mentionsValue, pageParagraphs, paragraphAnchor, textClaims, type TextClaim } from '../paragraphs.ts';
 import { quarantineFilterFragment, quarantinedProvenanceFilterFragment } from '../quarantine.ts';
 import { privateFactFilterForReader, privatePagesFilterForCaller } from '../search/private-visibility.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
@@ -141,7 +141,7 @@ export async function findContradictions(engine: BrainEngine, pin: Pick<PinRow, 
     for (const e of entities.filter(e => pin.scope_entity || s.cited.some(c => c.page_slug === e.slug || c.fact_entity === e.slug))) {
       const known = new Map<string, Set<string>>();
       for (const claim of templates.flatMap(t => textClaims(t, e.names))) known.set(claim.attribute, (known.get(claim.attribute) ?? new Set()).add(claim.value));
-      const disagrees = (claim: TextClaim) => known.has(claim.attribute) && ![...known.get(claim.attribute)!].some(v => valuesAgree(v, claim.value)) && !mentionsValue(s.text, claim.display);
+      const disagrees = (claim: TextClaim) => known.has(claim.attribute) && !known.get(claim.attribute)!.has(claim.value) && !mentionsValue(s.text, claim.display);
       for (const { page, para } of candidateParagraphs) {
         if (cited.has(`${page.id}|${para.id}`)) continue;
         for (const claim of textClaims(para.text, e.names).filter(disagrees)) {
@@ -151,7 +151,7 @@ export async function findContradictions(engine: BrainEngine, pin: Pick<PinRow, 
       }
       for (const f of facts.filter(f => f.entity_slug === e.slug && !citedFacts.has(f.fact))) {
         const typedHit = typedOf({ dimension: f.dimension, dimension_value: f.value, claim_key: f.claim_key, claim_value: f.claim_value })
-          .find(t => typed.some(k => k.key === t.key && !valuesAgree(k.value, t.value)) && !mentionsValue(s.text, t.value));
+          .find(t => typed.some(k => k.key === t.key && k.value !== t.value) && !mentionsValue(s.text, t.value));
         const textHit = textClaims(f.fact, e.names).find(disagrees);
         const hit = typedHit ? { attribute: typedHit.key, value: typedHit.value } : textHit ? { attribute: textHit.attribute, value: textHit.display } : null;
         if (hit) add({ kind: 'fact', source_id: pin.source_id, page_slug: f.source_markdown_slug, paragraph_id: null, anchor: null, fact_id: Number(f.id),

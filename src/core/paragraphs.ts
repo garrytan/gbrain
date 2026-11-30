@@ -82,7 +82,9 @@ const STOP = new Set(('a an the is are was were be been being has have had do do
   + 'before since until all some any each every both either neither more most less very just only').split(' '));
 const CALENDAR = new Set(('january february march april may june july august september october november december jan feb mar apr jun jul aug '
   + 'sep sept oct nov dec monday tuesday wednesday thursday friday saturday sunday').split(' '));
-const TOKEN = /[\p{L}\p{N}](?:[\p{L}\p{N}'’&.-]*[\p{L}\p{N}])?/gu;
+const TOKEN = /[\p{L}\p{N}](?:(?:[\p{L}\p{N}'’&.-]|(?<=\p{N}),(?=\p{N}))*[\p{L}\p{N}])?/gu;
+const VALUE_BREAK = /[,()[\]:;]/;
+const joinDigitGroups = (t: string) => t.replace(/(?<=\p{N}),(?=\p{N})/gu, '');
 const SENTENCE_END = /(?<=[.!?;])\s+/;
 const MAX_VALUE_TOKENS = 5;
 
@@ -94,7 +96,7 @@ function stripMarkdown(text: string): string {
     .replace(/[*_`~>|]+/g, ' ');
 }
 
-const words = (s: string): string[] => [...s.toLowerCase().matchAll(TOKEN)].map(m => m[0]);
+const words = (s: string): string[] => [...s.toLowerCase().matchAll(TOKEN)].map(m => joinDigitGroups(m[0]));
 
 /** The names an entity goes by: its title, its slug's last segment (also with spaces for dashes), and aliases. */
 export function entityNames(slug: string, title?: string | null, aliases: unknown = []): string[] {
@@ -103,11 +105,13 @@ export function entityNames(slug: string, title?: string | null, aliases: unknow
   return [...new Set([title ?? '', tail, tail.replace(/[-_]+/g, ' '), ...extra].map(n => n.trim()).filter(n => n.length >= 3))];
 }
 
-interface Tok { raw: string; lower: string; value: boolean; entity: boolean }
+interface Tok { raw: string; lower: string; value: boolean; entity: boolean; breakAfter: boolean }
 
 function tokens(sentence: string, nameSeqs: string[][]): Tok[] {
-  const raw = [...sentence.matchAll(TOKEN)].map(m => m[0]);
-  const lower = raw.map(t => t.toLowerCase());
+  const matches = [...sentence.matchAll(TOKEN)];
+  const raw = matches.map(m => m[0]);
+  const lower = raw.map(t => joinDigitGroups(t.toLowerCase()));
+  const breakAfter = matches.map((m, i) => VALUE_BREAK.test(sentence.slice(m.index! + m[0].length, matches[i + 1]?.index ?? sentence.length)));
   const entity = new Array<boolean>(raw.length).fill(false);
   for (const seq of nameSeqs) {
     for (let i = 0; i + seq.length <= lower.length; i++) {
@@ -116,7 +120,7 @@ function tokens(sentence: string, nameSeqs: string[][]): Tok[] {
   }
   return raw.map((t, i) => {
     const valueLike = (/^\p{Lu}/u.test(t) || /\d/.test(t)) && !CALENDAR.has(lower[i]!) && !(i === 0 && STOP.has(lower[i]!));
-    return { raw: t, lower: lower[i]!, value: valueLike && !entity[i], entity: entity[i]! };
+    return { raw: t, lower: lower[i]!, value: valueLike && !entity[i], entity: entity[i]!, breakAfter: breakAfter[i]! };
   });
 }
 
@@ -136,7 +140,7 @@ export function textClaims(text: string, names: readonly string[]): TextClaim[] 
     for (let k = 0; k < seq.length; k++) {
       if (!seq[k]!.value || seq[k - 1]?.value) continue;
       let end = k;
-      while (end + 1 < seq.length && seq[end + 1]!.value) end++;
+      while (end + 1 < seq.length && seq[end + 1]!.value && !seq[end]!.breakAfter) end++;
       if (end - k + 1 > MAX_VALUE_TOKENS) continue;
       const ctx: Tok[] = [];
       for (let j = k - 1; j >= 0 && j >= k - 5 && !seq[j]!.value; j--) {
@@ -159,17 +163,6 @@ export function textClaims(text: string, names: readonly string[]): TextClaim[] 
     }
   }
   return out;
-}
-
-/**
- * True when two claim values (lowercase word runs) name the same thing: equal once digit groups are joined (`1 200` is
- * `1200`), or one run inside the other (`paris france` restates `paris`).
- */
-export function valuesAgree(a: string, b: string): boolean {
-  const join = (v: string) => ` ${v.replace(/(\d) (?=\d{3}(?!\d))/g, '$1')} `;
-  const x = join(a);
-  const y = join(b);
-  return x.includes(y) || y.includes(x);
 }
 
 /** True when `text` names `value` as a word run (used to skip a claim the answer already states). */

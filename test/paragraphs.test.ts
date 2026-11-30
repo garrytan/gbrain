@@ -7,7 +7,7 @@
  * attribute different values disagree while unrelated sentences, other entities and dates yield nothing.
  */
 import { describe, expect, test } from 'bun:test';
-import { entityNames, mentionsValue, pageParagraphs, paragraphAnchor, paragraphId, textClaims, valuesAgree } from '../src/core/paragraphs.ts';
+import { entityNames, mentionsValue, pageParagraphs, paragraphAnchor, paragraphId, textClaims } from '../src/core/paragraphs.ts';
 
 const BODY = '# Acme example\n\nAcme example builds widgets in Lisbon.\n\nThe flagship product of Acme example is the Vexo Mark 3.\n';
 
@@ -61,12 +61,14 @@ describe('textClaims', () => {
     expect(mentionsValue('It builds widgets in Portogruaro.', 'Porto')).toBe(false);
   });
 
-  test('valuesAgree joins digit groups and accepts a value restated with more words', () => {
-    expect(valuesAgree('1 200', '1200')).toBe(true);
-    expect(valuesAgree('lisbon portugal', 'lisbon')).toBe(true);
-    expect(valuesAgree('lisbon', 'lisbon portugal')).toBe(true);
-    expect(valuesAgree('120', '1 200')).toBe(false);
-    expect(valuesAgree('porto', 'portogruaro')).toBe(false);
-    expect(valuesAgree('porto', 'lisbon')).toBe(false);
+  test('a value ends at a comma or bracket, and digit groups join', () => {
+    const names = ['Acme example'];
+    const value = (t: string) => textClaims(t, names).map(c => c.value);
+    expect(value('Acme example builds widgets in Lisbon, Portugal.')).toEqual(['lisbon']);
+    expect(value('Acme example builds widgets in Lisbon (Portugal).')).toEqual(['lisbon']);
+    expect(value('Acme example builds widgets in New York.')).toEqual(['new york']);
+    expect(value('The flagship product of Acme example is the Vexo Mark 3 Pro.')).toEqual(['vexo mark 3 pro']);
+    expect(value('Acme example employs 1,200 people.')).toEqual(['1200']);
+    expect(mentionsValue('It employs 1,200 people.', '1200')).toBe(true);
   });
 });

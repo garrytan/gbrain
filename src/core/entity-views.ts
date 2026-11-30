@@ -15,7 +15,7 @@
  */
 import type { BrainEngine } from './engine.ts';
 import { PINNED_QUESTION_MARKER } from './questions/identity.ts';
-import { entityNames, normalizeParagraph, pageParagraphs, paragraphAnchor, textClaims, valuesAgree, QUOTE_CHARS } from './paragraphs.ts';
+import { entityNames, normalizeParagraph, pageParagraphs, paragraphAnchor, textClaims, QUOTE_CHARS } from './paragraphs.ts';
 import { claimKeySql } from './questions/contradictions.ts';
 import { quarantineFilterFragment, quarantinedProvenanceFilterFragment } from './quarantine.ts';
 import { privateFactFilterForReader, privatePagesFilterForCaller, privateTimelineEventFilterForCaller } from './search/private-visibility.ts';
@@ -117,9 +117,8 @@ export async function entityConflicts(engine: BrainEngine, slug: string, o: View
   const add = (kind: EntityConflict['kind'], attribute: string, key: string, display: string, changeCue: boolean, citation: ViewCitation) => {
     const group = groups.get(attribute) ?? { kind, values: new Map<string, ConflictValue>() };
     groups.set(attribute, group);
-    const same = [...group.values.keys()].find(k => valuesAgree(k, key)) ?? key;
-    const v = group.values.get(same) ?? { value: display, newest_event_ts: null, change_cue: false, citations: [] };
-    group.values.set(same, v);
+    const v = group.values.get(key) ?? { value: display, newest_event_ts: null, change_cue: false, citations: [] };
+    group.values.set(key, v);
     v.change_cue ||= changeCue;
     if (citation.event_ts && (!v.newest_event_ts || citation.event_ts > v.newest_event_ts)) v.newest_event_ts = citation.event_ts;
     if (!v.citations.some(c => c.anchor === citation.anchor && c.fact_id === citation.fact_id)) v.citations.push(citation);
