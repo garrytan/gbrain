@@ -43,6 +43,7 @@ test('a stalled suggestion read for an unknown --source ends by the doctor deadl
   const statements: string[] = [];
   let answered = false;
   let armedAt: number | null = null;
+  let enteredAt: number | null = null;
   let deadlineAt = Date.now() + HANG_MS;
   const scope: StatementDeadline = {
     startedAt: Date.now(),
@@ -60,6 +61,7 @@ test('a stalled suggestion read for an unknown --source ends by the doctor deadl
       return Bun.sleep(EXISTENCE_ANSWER_MS).then(() => { answered = true; return []; });
     }
     setSystemTime(); // the stalled read is in: the deadline's clock runs from here
+    enteredAt ??= Date.now();
     return never();
   });
   const reserve = fake.sql.reserve;
@@ -82,7 +84,9 @@ test('a stalled suggestion read for an unknown --source ends by the doctor deadl
   const endedAt = Date.now();
   expect(outcome, 'the suggestion read did not end by the doctor deadline').not.toBe('still pending');
   expect(armedAt, 'the existence check never answered').not.toBeNull();
-  expect(endedAt - armedAt!, 'the suggestion read did not end by the doctor deadline').toBeLessThanOrEqual(DEADLINE_MS + SETTLE_MS);
+  expect(enteredAt, 'the suggestion read never reached the database').not.toBeNull();
+  // Measured from the stalled read's arrival: a pause while the clock stood still is not the read's own time.
+  expect(endedAt - enteredAt!, 'the suggestion read did not end by the doctor deadline').toBeLessThanOrEqual(DEADLINE_MS + SETTLE_MS);
   // The suggestion read was reached: the existence check and then one stalled read.
   expect(statements.length).toBeGreaterThanOrEqual(2);
   // The unknown source still gets its "not found" error, without a suggestion.
