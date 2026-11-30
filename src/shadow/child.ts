@@ -320,6 +320,15 @@ function bookPipeLoss(writes: Pick<WriteTally, 'missing'>, owedRecord: OwedRecor
   writes.missing(lost, nonqualifying, owedRecord.v === 2 ? 1 : 0); // a marker (v:2) the serving process never closed: one of the missing page and link writes is a lost window
 }
 
+/** Loads the Rust addon for a child; a loader that throws counts as a missing addon, so the child serves with no engine. */
+async function loadChildAddon(deps: ShadowChildDeps): Promise<Awaited<ReturnType<RustEngineAddonLoaderFn>>> {
+  try {
+    return await (deps.loadAddon ?? loadRustEngineAddonOffline)();
+  } catch (error) {
+    return { ok: false, code: 'rust_engine_addon_missing', reason: `loader_error:${classifyError(error).reason ?? 'unknown'}`, message: 'loader threw' };
+  }
+}
+
 /** Runs the child loop until stdin closes. Resolves with the number of events handled. */
 export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): Promise<number> {
   const now = deps.now ?? Date.now;
@@ -333,12 +342,7 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
   let engine: ShadowEngine | null = null;
   let unavailable: Classification | null = null;
   let openTimedOut = false;
-  let load: Awaited<ReturnType<RustEngineAddonLoaderFn>>;
-  try {
-    load = await (deps.loadAddon ?? loadRustEngineAddonOffline)();
-  } catch (error) {
-    load = { ok: false, code: 'rust_engine_addon_missing', reason: `loader_error:${classifyError(error).reason ?? 'unknown'}`, message: 'loader threw' };
-  }
+  const load = await loadChildAddon(deps);
   // `stop --delete` can land while the addon loads: opening the store now would recreate the directory it removed.
   const hadState = existsSync(shadowStatePath(shadowDir));
   const deleted = (): boolean => !existsSync(shadowDir) || (hadState && !existsSync(shadowStatePath(shadowDir)));
