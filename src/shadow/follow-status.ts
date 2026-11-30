@@ -10,7 +10,7 @@
  * in the last minute), invalid (the coverage watermark is invalid), behind (rows are queued or waiting), following.
  * reconcile: never_run, ok (the last pass found nothing to repair), repaired, error.
  */
-import { appendFileSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync, writeSync } from 'node:fs';
+import { appendFileSync, closeSync, existsSync, fstatSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
 import { flushDirectory } from '../core/fs-durable.ts';
 import { PENDING_MARKER_STEP, WRITE_CLIENT_LIMIT, WRITE_COVERAGE_LIMIT, WRITE_PGLITE_LIMIT } from '../core/engine-swap/readiness.ts';
@@ -71,6 +71,33 @@ export interface FollowerFile {
   seal?: FollowerSeal;
   /** The last seal decision and its reason code (status `follower.seal`): every refusal is named, none is silent. */
   seal_outcome?: SealOutcome;
+  /**
+   * How many bytes of the invalidation file (`FOREIGN_FILE`) the owner child had read when it wrote this file. Status
+   * shows the watermark invalid (`invalidation_unread`) while the file holds more: each line names a write or a
+   * settings difference the watermark below has not taken in. Absent (a file written before the field): any line is unread.
+   */
+  foreign_offset?: number;
+}
+
+/** The lines other processes leave for the owner child: lost writes, other writers' writes, a settings refusal. */
+export const FOREIGN_FILE = 'follower-invalidations.jsonl';
+/** Status reason: the invalidation file holds a line follower.json has not read, so its watermark is not shown valid. */
+export const INVALIDATION_UNREAD = 'invalidation_unread';
+
+/**
+ * The watermark status and readiness show. A valid watermark is shown only when follower.json has read every line of the
+ * invalidation file: a line it has not read (a settings refusal whose seal line or follower.json write was lost, a
+ * write by a process whose owner never read it) shows it invalid. An unreadable file shows it invalid too.
+ */
+function shownWatermark(dir: string, live: FollowerFile): Watermark {
+  if (!live.watermark?.valid) return live.watermark;
+  let size: number;
+  try {
+    // Opened for reading, not only stat'ed: a file that exists but cannot be read is unread lines, whatever its size.
+    const fd = openSync(join(dir, FOREIGN_FILE), 'r');
+    try { size = fstatSync(fd).size; } finally { closeSync(fd); }
+  } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return live.watermark; size = Infinity; } // silent-read-ok: an unreadable file is shown as unread lines
+  return size > (typeof live.foreign_offset === 'number' ? live.foreign_offset : 0) ? { valid: false, through: null, invalidated_reason: INVALIDATION_UNREAD } : live.watermark;
 }
 
 /** The reason PGLite never takes a seal over: it has no proof of database continuity between sessions (seal.ts). */
@@ -315,7 +342,7 @@ export function buildFollowStatus(dir: string, state: ShadowState | null, now: D
   const last24: number[] = [];
   for (const [, counts] of hours) counts.forEach((n, i) => { last24[i] = (last24[i] ?? 0) + n; });
   const fresh = live !== null && now.getTime() - Date.parse(live.updated_at) < FRESH_FOLLOWER_MS;
-  const watermark = live?.watermark ?? { valid: false, through: null, invalidated_reason: seed ? 'not_started' : 'not_seeded' };
+  const watermark = live ? shownWatermark(dir, live) : { valid: false, through: null, invalidated_reason: seed ? 'not_started' : 'not_seeded' };
   const queue = live?.queue_depth ?? 0;
   let followerState: FollowStatus['follower']['state'] = 'following';
   if (!seed) followerState = 'not_seeded';

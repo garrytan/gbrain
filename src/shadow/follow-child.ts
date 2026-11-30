@@ -33,7 +33,7 @@ import { join } from 'node:path';
 import type { RustStore } from '../core/rust-engine/store.ts';
 import { heldConfigBuilder, sameHeldConfig, type HeldConfig } from './config-held.ts';
 import { countFingerprintMismatches, PROBE_CORPUS, probeRecord, type FingerprintPair, type ProbeMeta } from './fingerprints.ts';
-import { CONFIG_DIFFERS, CONFIG_UNREADABLE, lagBucket, NOT_RUN_PROBE, PGLITE_NO_DB_CONTINUITY, readFollowerFile, writeFollowerFile, type FollowerFile, type FollowerSeal, type SealOutcome, type Watermark } from './follow-status.ts';
+import { CONFIG_DIFFERS, CONFIG_UNREADABLE, FOREIGN_FILE, INVALIDATION_UNREAD, lagBucket, NOT_RUN_PROBE, PGLITE_NO_DB_CONTINUITY, readFollowerFile, writeFollowerFile, type FollowerFile, type FollowerSeal, type SealOutcome, type Watermark } from './follow-status.ts';
 import { readSeedRecord } from './seed.ts';
 import { readShadowState } from './state.ts';
 
@@ -52,7 +52,6 @@ export const SEAL_CONFIRM_PENDING = 'seal_confirm_pending';
 export const SEAL_COMMIT_MISMATCH = 'seal_commit_mismatch';
 /** The store's settings moved after the serving process's last check read and before its commit: the seal is dropped. */
 export const SEAL_CONFIG_CHANGED = 'config_changed';
-const FOREIGN_FILE = 'follower-invalidations.jsonl';
 const FOREIGN_LEASE_MS = 1_000;
 
 /**
@@ -285,8 +284,11 @@ export class FollowChild {
     this.file.continuity = this.continuity;
     const clear = (): boolean => { try { writeFileSync(join(o.dir, FOREIGN_FILE), ''); return true; } catch { return false; } };
     if (!seal) {
-      clear(); // no seal on disk: the old lines name writes this session's own invalidation above already covers
-      this.write(true);
+      // No seal on disk: the old lines name writes this session's own invalidation above already covers. They are
+      // cleared only once the invalid file is on disk: a line may be the only veto of a valid follower.json (a settings
+      // refusal whose writes were lost), so a failed write or a death before it must find the line still there.
+      this.foreignOffset = foreignSize(o.dir) ?? 0;
+      if (this.write(true) && clear()) this.foreignOffset = 0;
       return;
     }
     // The seal is still on disk until this session's first write. A blocker line appended to the existing bytes (never
@@ -326,7 +328,7 @@ export class FollowChild {
     const watermark = seal.watermark?.valid === true
       ? { valid: false, through: null, invalidated_reason: 'follower_session_start' }
       : { ...file.watermark, valid: false, through: null };
-    const out: FollowerFile = { ...file, updated_at: at, watermark, seal_outcome: { outcome: 'taken', reason: null, at } };
+    const out: FollowerFile = { ...file, updated_at: at, watermark, seal_outcome: { outcome: 'taken', reason: null, at }, foreign_offset: size };
     delete out.seal;
     try { writeFollowerFile(this.o.dir, out, { durable: holdsVeto(out) }); } catch { return 'seal_consume_failed'; }
     Object.assign(file, out);
@@ -514,28 +516,33 @@ export class FollowChild {
   private sealNow(dbAt: string | null, refused?: string): void {
     const file = this.file;
     if (!file || !this.owner() || this.continuity === null) return;
-    const notSealed = (reason: string): void => {
+    const notSealed = (reason: string, settings = false): void => {
       const had = this.seal !== null;
       this.seal = null;
       this.outcome('not_sealed', reason);
-      if (!this.write(true) && had) this.appendForeign('seal_revoked'); // an earlier seal is still on disk: make it stale
+      // A failed write leaves the last follower.json on disk: an earlier seal is made stale, and a settings refusal
+      // leaves a line its read point has not taken in, so status shows that file's watermark invalid (follow-status.ts).
+      if (!this.write(true) && (had || settings)) this.appendForeign(settings ? reason : 'seal_revoked');
     };
-    // Read before any write here, a refused seal's included: a veto line appended since the last read is taken in.
-    this.readForeign();
     if (refused) {
       const reason = typeof refused === 'string' && /^[A-Za-z0-9_.:-]{1,64}$/.test(refused) ? refused : 'refused';
       // Settings that differ are a difference no write names, so no apply or invalidation line will repair it: the
       // watermark goes invalid now, with a full obligation, and readiness (which reads this file while no process
       // serves) shows the follower behind before the next start. Settings the store could not list are treated the
       // same: equality was not shown. Any other refusal names writes the next session's own full pass already owes,
-      // and keeps the watermark it had.
-      if (reason === CONFIG_DIFFERS || reason === CONFIG_UNREADABLE) this.invalidate(reason);
-      notSealed(reason);
+      // and keeps the watermark it had. The settings reason is taken first: the serving process's own line for it
+      // (attach.ts), read just below, would otherwise name it as a foreign write.
+      const settings = reason === CONFIG_DIFFERS || reason === CONFIG_UNREADABLE;
+      if (settings) this.invalidate(reason);
+      this.readForeign(); // the lines appended since the last read are taken in before follower.json records its read point
+      notSealed(reason, settings);
       return;
     }
+    // Read before any write here: a veto line appended since the last read is taken in.
+    this.readForeign();
     const size = foreignSize(this.o.dir);
     if (size === null) { notSealed('invalidations_unreadable'); return; }
-    if (size !== this.foreignOffset) { notSealed('invalidation_unread'); return; }
+    if (size !== this.foreignOffset) { notSealed(INVALIDATION_UNREAD); return; }
     const fullAt = this.provisionalAt === null ? this.fullAt : Math.max(this.fullAt ?? 0, this.provisionalAt);
     this.seal = {
       version: 1, at: '', continuity: this.continuity, foreign_size: size, full_at: fullAt, dirty: Object.fromEntries(this.dirty),
@@ -567,8 +574,7 @@ export class FollowChild {
     const w = this.file?.watermark;
     if (!w) return;
     this.changes++;
-    this.revokeSeal();
-    if (!this.owner()) { this.noteForeign(reason); return; }
+    if (!this.owner()) { this.revokeSeal(); this.noteForeign(reason); return; }
     if (relation) {
       this.dirty.set(relation, Math.max(this.dirty.get(relation) ?? 0, until));
       const at = Math.min(committed ?? until, until);
@@ -577,8 +583,10 @@ export class FollowChild {
       if (relation === 'facts') this.file!.fingerprints.relation_level_fact_writes = (this.file!.fingerprints.relation_level_fact_writes ?? 0) + 1;
     } else this.fullAt = Math.max(this.fullAt ?? 0, until);
     // The first reason is kept, except a confirmation waiting for its commit: what invalidated it is the reason then.
-    if (!w.valid && w.invalidated_reason !== SEAL_CONFIRM_PENDING) return;
-    w.valid = false; w.through = null; w.invalidated_reason = reason;
+    if (w.valid || w.invalidated_reason === SEAL_CONFIRM_PENDING) { w.valid = false; w.through = null; w.invalidated_reason = reason; }
+    // The seal is removed only after the watermark is invalid in memory, so the write that removes it never puts a
+    // valid watermark on disk with this event (or the invalidation-file bytes that named it) already taken in.
+    this.revokeSeal();
   }
 
   /** The store removed rows to make room for a write: the relation differs from the primary until a pass for it repairs it (a displaced page takes its tags with it, so `tags` too). */
@@ -615,7 +623,8 @@ export class FollowChild {
       const fd = openSync(path, 'r');
       try { readSync(fd, buffer, 0, buffer.length, this.foreignOffset); } finally { closeSync(fd); }
       const whole = buffer.subarray(0, buffer.lastIndexOf(10) + 1);
-      this.foreignOffset += whole.length;
+      // The read point moves only after the lines are taken in: a write of follower.json between them records the old one.
+      const next = this.foreignOffset + whole.length;
       for (const line of whole.toString('utf8').split('\n')) {
         if (!line) continue;
         let parsed: { at?: unknown; reason?: unknown } | null = null;
@@ -623,6 +632,7 @@ export class FollowChild {
         if (typeof parsed?.at === 'number' && typeof parsed.reason === 'string') this.invalidate(`foreign_write:${parsed.reason}`, undefined, parsed.at + FOREIGN_LEASE_MS);
         else this.invalidate('full_required');
       }
+      this.foreignOffset = next;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') this.invalidate('full_required'); // no file: no other writer; any other failure: writes may be unseen
     }
@@ -946,6 +956,7 @@ export class FollowChild {
     if (this.deferred.size) file.pending_lag = Object.fromEntries([...this.deferred].map(([relation, mark]) => [relation, { ...mark }])); else delete file.pending_lag;
     file.queue_depth = this.servingQueued + this.depth;
     file.lag_ms = this.waiting.length ? Math.max(0, at - Math.min(...this.waiting)) : 0;
+    file.foreign_offset = this.foreignOffset; // status shows the watermark invalid while the invalidation file holds more
     try { writeFollowerFile(this.o.dir, file, { durable }); } catch { return false; /* a full disk loses the status, never the follower */ }
     this.promotionUnflushed = false;
     return true;

@@ -509,6 +509,103 @@ describe('a close refused because the settings differ', () => {
 });
 
 /**
+ * The refusal reaches the stored watermark by one of two writes that can each be lost: the seal line on its way to the
+ * child, and the child's write of follower.json. Either loss used to leave the last valid watermark on disk, so readiness
+ * read a valid follower over settings that differ. The serving process now leaves an invalidation line first, and the
+ * child leaves one when its write fails; status shows the watermark invalid while follower.json has not read a line
+ * the invalidation file holds (`foreign_offset`).
+ */
+describe('a settings refusal that does not reach follower.json', () => {
+  const status = (dir: string) => buildFollowStatus(dir, STATE, new Date(5_000)).follower.coverage_watermark;
+
+  test('a child that cannot write follower.json after a config_differs refusal still leaves status invalid', async () => {
+    let failed = 0;
+    let spy: { mockRestore: () => void } | null = null;
+    const { dir } = await sealed({ refused: 'config_differs', beforeSeal: () => {
+      spy = spyOn(followStatus, 'writeFollowerFile').mockImplementation(() => { failed++; throw Object.assign(new Error('no space'), { code: 'ENOSPC' }); });
+    } });
+    (spy as { mockRestore: () => void } | null)?.mockRestore();
+    expect(failed).toBeGreaterThan(0);
+    // The file on disk is still the valid one the session wrote before the refusal.
+    expect(readFollowerFile(dir)!.watermark).toMatchObject({ valid: true });
+    expect(status(dir)).toMatchObject({ valid: false, through: null, invalidated_reason: 'invalidation_unread' });
+  });
+
+  test('an invalidation line follower.json has not read shows the watermark invalid', async () => {
+    const { dir } = await sealed({ refused: 'writes_since_verified' });
+    expect(status(dir)).toMatchObject({ valid: true });
+    noteLostWrite(dir, 'config_differs');
+    expect(status(dir)).toMatchObject({ valid: false, through: null, invalidated_reason: 'invalidation_unread' });
+  });
+
+  test('a follower.json that records no read point counts any line as unread (written before the field)', async () => {
+    const { dir } = await sealed({ refused: 'writes_since_verified' });
+    const file = readFollowerFile(dir)!;
+    expect(file.foreign_offset).toBe(0);
+    delete file.foreign_offset;
+    followStatus.writeFollowerFile(dir, file);
+    expect(status(dir)).toMatchObject({ valid: true }); // an empty invalidation file: nothing unread
+    noteLostWrite(dir, 'closing');
+    expect(status(dir)).toMatchObject({ valid: false, invalidated_reason: 'invalidation_unread' });
+  });
+
+  test('the next owner keeps the unread line until its own invalid follower.json is on disk (a failed start write)', async () => {
+    const failing = () => spyOn(followStatus, 'writeFollowerFile').mockImplementation(() => { throw Object.assign(new Error('no space'), { code: 'ENOSPC' }); });
+    let spy: { mockRestore: () => void } | null = null;
+    const { dir } = await sealed({ refused: 'config_differs', beforeSeal: () => { spy = failing(); } });
+    (spy as { mockRestore: () => void } | null)?.mockRestore();
+    // On disk: the valid, seal-free follower.json and the line that is its only veto.
+    expect(readFollowerFile(dir)!.watermark).toMatchObject({ valid: true });
+    const lines = readFileSync(join(dir, FOREIGN), 'utf8');
+    expect(lines).toContain('config_differs');
+    const start = failing();
+    try {
+      const s = next(dir);
+      await s.ask('state');
+    } finally { start.mockRestore(); }
+    expect(readFileSync(join(dir, FOREIGN), 'utf8')).toBe(lines);
+    expect(status(dir)).toMatchObject({ valid: false, through: null, invalidated_reason: 'invalidation_unread' });
+  });
+
+  test('a line read while a seal is held is never written as taken in beside a valid watermark (later writes fail)', async () => {
+    const dir = tmp();
+    writeSeedRecord(dir, SEED);
+    writeShadowState(dir, STATE);
+    const s = session(dir, { clock: () => 1_000 });
+    expect(await s.ask('watermark', { valid: true, since: 1_500 })).toMatchObject({ valid: true });
+    s.child.handle({ t: 'seal', db_at: 'mark-1' });
+    await s.child.close();
+    expect(readFollowerFile(dir)!.seal).toBeDefined();
+    // The seal-removal write goes through; every write after it fails.
+    const real = followStatus.writeFollowerFile;
+    let calls = 0;
+    const spy = spyOn(followStatus, 'writeFollowerFile').mockImplementation(((...args: Parameters<typeof real>) => {
+      if (++calls > 1) throw Object.assign(new Error('no space'), { code: 'ENOSPC' });
+      return real(...args);
+    }) as never);
+    try {
+      noteLostWrite(dir, 'closing');
+      s.child.tick(); // the periodic tick: the first thing to read the line is what removes the seal
+    } finally { spy.mockRestore(); }
+    expect(calls).toBeGreaterThan(0);
+    expect(readFollowerFile(dir)!.seal).toBeUndefined();
+    expect(status(dir)).toMatchObject({ valid: false, through: null });
+  });
+
+  test('an invalidation file that exists but cannot be read shows the watermark invalid, whatever its size', async () => {
+    const { dir } = await sealed({ refused: 'writes_since_verified' });
+    const path = join(dir, FOREIGN);
+    expect(existsSync(path)).toBe(true);
+    expect(statSync(path).size).toBe(readFollowerFile(dir)!.foreign_offset!);
+    expect(status(dir)).toMatchObject({ valid: true });
+    chmodSync(path, 0o000);
+    try {
+      expect(status(dir)).toMatchObject({ valid: false, through: null, invalidated_reason: 'invalidation_unread' });
+    } finally { chmodSync(path, 0o600); }
+  });
+});
+
+/**
  * The seal also compares the brain's `config` rows with the rows the copy was told and the settings the store holds.
  * These sources hold no settings, so the stand-in answers the digest of no rows to both, and the existing cases keep
  * their meaning.
@@ -1078,6 +1175,17 @@ describe('commitSeal: the child is valid only after the commit that follows the 
     expect(calls).toEqual(['state', 'confirmSeal', 'commitSeal', 'finalizeSeal', 'revokeSeal']);
     expect((await s.ask<State>('state')).valid).toBe(false);
     expect(sealShown(dir)).toMatchObject({ outcome: 'refused', reason: 'seal_finalize_unacknowledged' });
+  });
+
+  test('over the real child: a failed database settings read after the commit revokes with its reason, and the child does not stay valid', async () => {
+    const { dir, s } = await takenOver();
+    const calls: string[] = [];
+    const rpc: Rpc = async (method, args) => { calls.push(method); return s.ask(method, args ?? {}); };
+    // Two checks of two reads each succeed; the fifth read (the database settings read after the commit) fails.
+    expect(await confirmSeal({ dir, reads: fakeReads({ failFrom: 4 }), postgres: true, rpc: rpc as never, revokeRetryMs: [0] } as never)).toEqual({ doubt: null });
+    expect(calls).toEqual(['state', 'confirmSeal', 'commitSeal', 'revokeSeal']);
+    expect((await s.ask<State>('state')).valid).toBe(false);
+    expect(sealShown(dir)).toMatchObject({ outcome: 'refused', reason: 'read_failed' });
   });
 
   test('a finalize with no commit taken, or a second commit, drops the seal (seal_commit_mismatch)', async () => {

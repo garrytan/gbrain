@@ -13,7 +13,8 @@ import type { FollowOptions } from './follow.ts';
 import { ShadowFollower } from './follower.ts';
 import { openReadSource, type ReadSource } from './read-pool.ts';
 import { DRAIN_AT_CLOSE_MS, Reconciler } from './reconcile.ts';
-import { LOST_WRITE_UNRECORDED, lostWriteRecorder } from './follow-child.ts';
+import { LOST_WRITE_UNRECORDED, lostWriteRecorder, noteLostWrite } from './follow-child.ts';
+import { CONFIG_DIFFERS, CONFIG_UNREADABLE } from './follow-status.ts';
 import { confirmSeal, readBasis, sealMark, type SealConfirmOutcome, type SealDeps } from './seal.ts';
 import { createLsnWatch, makeAskHandler, type LsnWatch } from './checks.ts';
 import { epochWatch, readEpochRaw } from './evidence-epoch.ts';
@@ -221,6 +222,10 @@ export function attachShadowParts<E extends BrainEngine>(engine: E, dir: string,
             else if (!lost.flush()) refused = LOST_WRITE_UNRECORDED;
             else token = mark.token;
           }
+          // A settings refusal is the only record of a difference no write names, and this line can be lost (a send the
+          // pipe refuses, bytes dropped at exit): an invalidation line first, which the child reads before it records
+          // its read point, so status shows the watermark invalid whether or not the child hears the refusal.
+          if (refused === CONFIG_DIFFERS || refused === CONFIG_UNREADABLE) noteLostWrite(dir, refused);
           supervisor.send(JSON.stringify(refused ? { t: 'seal', db_at: null, refused } : { t: 'seal', db_at: token }) + '\n');
         }
       } catch { /* no seal: the next session starts with a full pass owed, as after a crash */ }

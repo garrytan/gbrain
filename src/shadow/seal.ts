@@ -618,7 +618,8 @@ export async function confirmSeal(d: SealDeps): Promise<SealConfirmOutcome> {
  */
 async function settingsMovedSince(d: SealDeps): Promise<{ reason: string } | { held: HeldConfig }> {
   const once = (): Promise<{ reason: string } | { held: HeldConfig }> => bounded(
-    copyConfigDigest(d).then(async (copy) => (await configDiffersAfter(d, copy) ? { reason: CONFIG_DIFFERS } : { held: copy.held! }), (error: unknown) => ({ reason: failedReason(error) })),
+    // The catch is after the whole chain: a failed database read revokes with its reason, as a failed copy read does.
+    copyConfigDigest(d).then(async (copy) => (await configDiffersAfter(d, copy) ? { reason: CONFIG_DIFFERS } : { held: copy.held! })).catch((error: unknown) => ({ reason: failedReason(error) })),
     { reason: 'read_timeout' },
   );
   const moved = await once();

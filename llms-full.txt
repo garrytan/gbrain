@@ -6447,11 +6447,14 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
   No seal is written under the same conditions, and not while a
   connection the writer hooks recorded, other than the proven own ones, is still connected, whatever the age of its row: such a writer stays refused while
   it is connected, even after it commits (`other_writer_live`), until it disconnects. After the child took a confirmation the check reads once
-  more: the child stays invalid (`seal_confirm_pending`) until that second read is quiet and the serving process sends
-  `commitSeal`, and a failure withdraws it (`revokeSeal`: invalid again, full obligation). A commit that was sent but
+  more: the child stays invalid (`seal_confirm_pending`) until that second read is quiet, the serving process sends
+  `commitSeal`, reads the settings once more and then sends `finalizeSeal`, and a failure withdraws it (`revokeSeal`: invalid again, full obligation). A commit that was sent but
   not acknowledged is withdrawn (`seal_commit_unacknowledged`); a commit the child cannot match to its confirmation
   drops the seal (`seal_commit_mismatch`), and so does a commit whose settings digest the store no longer matches, or cannot be read again (`config_changed`). After a commit the child took, the serving process compares the database settings with the copy's once more in
-  a fresh snapshot, and a difference (`config_differs`) or failed read withdraws it (`revokeSeal`). A confirmation that was sent but not
+  a fresh snapshot, and a difference (`config_differs`) or failed read withdraws it (`revokeSeal`). The commit writes
+  nothing valid: only `finalizeSeal`, sent after that read matched, makes the watermark valid, so a serving process
+  that dies during the read leaves no valid watermark. A finalize that was sent but not acknowledged is withdrawn
+  (`seal_finalize_unacknowledged`), and a finalize with no commit before it drops the seal (`seal_commit_mismatch`). A confirmation that was sent but not
   acknowledged is withdrawn too (`seal_confirm_unacknowledged`): a timeout does not cancel what is already in the pipe.
   Every withdrawal first appends a `seal_revoked:<reason>` line to `follower-invalidations.jsonl`, which the child reads
   on its own (and always before its last write at close and before a refused seal), then sends `revokeSeal`: one try at once,
@@ -6468,7 +6471,14 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
   a seal over removes it in the same first write that shows the watermark invalid; when either write fails, a line in
   `follower-invalidations.jsonl` makes the seal stale. A start that refuses a seal, or fails to take it, appends its
   blocker line to the existing file and empties the file only after its seal-free `follower.json` is written, so the
-  file never returns to the sealed size. Each decision is named in `follower.json` `seal_outcome` and in
+  file never returns to the sealed size. A close refused for `config_differs` or `config_unreadable` first appends a
+  line to `follower-invalidations.jsonl`, and the child appends one when it cannot write `follower.json` after such a
+  refusal: `follower.json` records how much of that file it has read (`foreign_offset`), and status and the engine swap
+  show the watermark invalid (`invalidation_unread`) while the file holds more, so a refusal whose seal line or
+  `follower.json` write was lost never leaves a valid watermark (a file without the field counts any line as unread,
+  and a file that exists but cannot be read counts as unread lines). The read point never runs ahead of the watermark:
+  the child records a line as read only after taking it in, removes a seal only after the watermark is invalid, and the
+  next owner session clears the file only after its own invalid `follower.json` is on disk. Each decision is named in `follower.json` `seal_outcome` and in
   `engine shadow status` (`seal: <outcome> (<reason>)`). The named persistence-journal members (`JOURNAL_BOOKKEEPING_MEMBERS` in `src/shadow/follow.ts`)
   publish the tables their statements write instead of invalidating the watermark; every other member the write map
   does not cover still invalidates it. A relation marked dirty

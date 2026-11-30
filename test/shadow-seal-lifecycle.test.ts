@@ -14,7 +14,7 @@ import { chmodSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
-import { readFollowerFile } from '../src/shadow/follow-status.ts';
+import { buildFollowStatus, readFollowerFile } from '../src/shadow/follow-status.ts';
 import { writeSeedRecord } from '../src/shadow/seed.ts';
 import { SHADOW_STATE_VERSION, writeShadowState, type ShadowState } from '../src/shadow/state.ts';
 import { SEED, startRig, until, type Rig } from './helpers/shadow-stable-harness.ts';
@@ -36,7 +36,7 @@ async function brain(): Promise<{ dir: string; dataDir: string }> {
 
 // Each session opens its own engine on the brain's data dir, one after the other (a restart is a new engine). They are
 // made up front and every one is disconnected after the file; disconnecting one a session already closed does nothing.
-const ENGINES_NEEDED = 6;
+const ENGINES_NEEDED = 9;
 const engines: PGLiteEngine[] = [];
 let nextEngine = 0;
 beforeAll(() => { for (let i = 0; i < ENGINES_NEEDED; i++) engines.push(new PGLiteEngine()); });
@@ -70,6 +70,16 @@ async function restart(dir: string, dataDir: string): Promise<Record<string, unk
   cleanups.push(() => { rig.attached.supervisor.stop(); rig.attached.reconciler?.stop(); });
   await rig.attached.supervisor.request('state');
   return readFollowerFile(dir)?.seal_outcome as Record<string, unknown> | undefined;
+}
+
+/** One serving session whose seal line the pipe refuses (the child never hears the close's decision): how many it dropped. */
+async function dropSeal(dir: string, dataDir: string, checks: typeof sealChecks): Promise<number> {
+  let dropped = 0;
+  await serve(dir, dataDir, async (rig) => {
+    const send = rig.attached.supervisor.send.bind(rig.attached.supervisor);
+    rig.attached.supervisor.send = ((line: string) => { if (line.includes('"t":"seal"')) { dropped++; return false; } return send(line); }) as typeof send;
+  }, true, checks);
+  return dropped;
 }
 
 describe('the seal across a serving-process lifecycle (PGLite, seal checks stubbed)', () => {
@@ -119,5 +129,30 @@ describe('the seal across a serving-process lifecycle (PGLite, seal checks stubb
     } finally { chmodSync(foreign, 0o600); }
     expect(readFollowerFile(dir)!.seal).toBeUndefined();
     expect(readFollowerFile(dir)!.seal_outcome).toMatchObject({ outcome: 'not_sealed', reason: 'lost_write_unrecorded' });
+  }, 60_000);
+
+  // The refusal is the only thing that names the settings difference, and the seal line can be lost on its way to the
+  // child (a send the pipe refuses, or bytes dropped at exit). The serving process leaves an invalidation line first, so
+  // status shows the watermark invalid without the line. Regression it catches: the last valid follower.json stayed valid.
+  test('a config_differs close whose seal line never reaches the child leaves the watermark invalid', async () => {
+    const { dir, dataDir } = await brain();
+    const differs = { ...sealChecks, mark: async () => ({ refused: 'config_differs' }) };
+    expect(await dropSeal(dir, dataDir, differs as unknown as typeof sealChecks)).toBe(1);
+    expect(buildFollowStatus(dir, STATE, new Date()).follower.coverage_watermark).toMatchObject({ valid: false, through: null });
+  }, 60_000);
+
+  test('a config_differs close the child hears names config_differs (the serving process line is not read as a write)', async () => {
+    const { dir, dataDir } = await brain();
+    const differs = { ...sealChecks, mark: async () => ({ refused: 'config_differs' }) };
+    await serve(dir, dataDir, undefined, true, differs as unknown as typeof sealChecks);
+    expect(readFollowerFile(dir)!.seal_outcome).toMatchObject({ outcome: 'not_sealed', reason: 'config_differs' });
+    expect(buildFollowStatus(dir, STATE, new Date()).follower.coverage_watermark).toMatchObject({ valid: false, invalidated_reason: 'config_differs' });
+  }, 60_000);
+
+  test('control: a dropped seal line with a mark leaves the watermark the session held (valid)', async () => {
+    const { dir, dataDir } = await brain();
+    expect(await dropSeal(dir, dataDir, sealChecks)).toBe(1);
+    expect(readFollowerFile(dir)!.seal).toBeUndefined();
+    expect(buildFollowStatus(dir, STATE, new Date()).follower.coverage_watermark).toMatchObject({ valid: true });
   }, 60_000);
 });
