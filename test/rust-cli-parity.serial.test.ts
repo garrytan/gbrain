@@ -404,8 +404,8 @@ describe.skipIf(!HAVE_ADDON)('the CLI on a Rust brain answers like the CLI on a 
       const want = { exitCode: ref.exitCode, json: asJson(ref, refBrain, refJson) };
       const rustSide = asJson(rust, brains.rust, rustJson === undefined ? undefined : withAgeDecayCompared(args, refJson, rustJson));
       const got = { exitCode: rust.exitCode, json: withEnableFixCompared(want.json, rustSide) };
-      // whoami's shared is null where the engine cannot read the access tables (brainShared runs raw SQL, which the Rust
-      // store does not serve yet); null says "could not answer", never "not shared". Only that field, only null against a
+      // whoami's shared is null where the engine cannot read the access tables; null says "could not answer", never "not
+      // shared". brainShared reads typed lists that the Rust store serves, so this branch should not fire on this trunk. Only that field, only null against a
       // boolean, is accepted, and the row says so; any other difference still fails.
       const [wantJson, gotJson] = [want.json, got.json];
       const sharedUnported = label(args) === label(['whoami', '--json']) && isRecord(wantJson) && isRecord(gotJson)
