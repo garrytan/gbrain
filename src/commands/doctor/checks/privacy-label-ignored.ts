@@ -19,6 +19,8 @@ import { readHonorAliases } from '../../../core/search/private-visibility.ts';
 import { edgeTrimSql } from '../../../core/edge-whitespace.ts';
 
 export const VALUE_ROWS = 50;
+/** Distinct values classified as private-sounding or not (details list only VALUE_ROWS); past this many, a clean answer is unknown. */
+export const CLASSIFY_ROWS = 1000;
 export const STATEMENT_MS = 15_000;
 const MESSAGE_VALUES = 10;
 /** `gbrain list --where` takes a string value of at most this many characters, and a comma splits it into a list. */
@@ -52,13 +54,13 @@ export async function privacyLabelIgnoredCheck(engine: BrainEngine, sourceIds?: 
        WHERE NULLIF(${edgeTrimSql('l.raw')}, '') IS NOT NULL
        GROUP BY l.key, l.raw, l.is_string
        ORDER BY pages DESC, l.key, l.raw
-       LIMIT ${VALUE_ROWS}`, sourceIds ? [sourceIds] : [], { timeoutMs: STATEMENT_MS });
+       LIMIT ${CLASSIFY_ROWS}`, sourceIds ? [sourceIds] : [], { timeoutMs: STATEMENT_MS });
     const scanned = Math.min(rows[0]?.scanned ?? 0, SCAN_CAP);
     const capped = (rows[0]?.scanned ?? 0) > SCAN_CAP;
     const labels = rows.map(r => ({ key: r.key, value: r.raw.trim(), pages: r.pages, plainly_private: plainlyPrivate(r.raw),
       ...(r.is_string && r.raw.length <= WHERE_VALUE_CHARS && !r.raw.includes(',') ? { listable: r.raw } : {}) }));
-    const details = { pages: scanned, values: labels.map(({ listable: _l, ...rest }) => rest), value_count: rows[0]?.groups ?? 0,
-      values_truncated: (rows[0]?.groups ?? 0) > rows.length, count: capped ? 'lower_bound' : 'exact', truncated: capped, scan_cap: SCAN_CAP, honor_aliases: honorAliases };
+    const details = { pages: scanned, values: labels.slice(0, VALUE_ROWS).map(({ listable: _l, ...rest }) => rest), value_count: rows[0]?.groups ?? 0,
+      values_truncated: (rows[0]?.groups ?? 0) > VALUE_ROWS, count: capped ? 'lower_bound' : 'exact', truncated: capped, scan_cap: SCAN_CAP, honor_aliases: honorAliases };
     if (!labels.length) {
       return { name, status: 'ok', details, message: 'No page relies on an access or confidentiality value gbrain does not recognize.' };
     }
@@ -71,6 +73,10 @@ export async function privacyLabelIgnoredCheck(engine: BrainEngine, sourceIds?: 
       + (honorAliases ? '' : 'visibility.honor_aliases is off, so gbrain reads no access or confidentiality value as private, not even private, restricted, confidential or secret. ')
       + `gbrain ignores these values, so remote callers read these pages like unlabelled ones${git ? ' and the label does not keep them out of git' : ''}. `
       + 'To keep a page private, add visibility: private to its frontmatter (gbrain rewrites no label itself).';
+    if (!warned.length && details.value_count > CLASSIFY_ROWS) {
+      return { name, status: 'warn', fix_unavailable_reason: 'operator_judgement', details: { ...details, health: 'unknown' },
+        message: `${message} Only the ${CLASSIFY_ROWS} most frequent of ${details.value_count} values were classified, so whether any other value reads as private is unknown.` };
+    }
     if (!warned.length) {
       return { name, status: 'ok', severity: 'info', readiness_state: 'ok', details, message: `${message} None of these values reads as private, so this is information.` };
     }

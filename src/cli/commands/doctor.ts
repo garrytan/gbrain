@@ -28,8 +28,9 @@ export async function run(args: string[], ctx: CliDispatchContext): Promise<void
     const { parseOnlyChecks, doctorCheckNames } = await import('../../commands/doctor/registry.ts');
     const only = parseOnlyChecks(args);
     const tier = args.find((a, i) => args[i - 1] === '--tier') ?? args.find((a) => a.startsWith('--tier='))?.slice('--tier='.length);
-    const priority = args.find((a, i) => args[i - 1] === '--priority') ?? args.find((a) => a.startsWith('--priority='))?.slice('--priority='.length);
-    if (tier !== undefined || (priority !== undefined && priority !== 'all') || (only && only.size > 0 && [...only].every((n) => doctorCheckNames().has(n)))) {
+    const { parseDoctorPriority } = await import('../../commands/doctor/budget.ts');
+    const priority = parseDoctorPriority(args);
+    if (tier !== undefined || priority !== 'all' || (only && only.size > 0 && [...only].every((n) => doctorCheckNames().has(n)))) {
       const { runScopedRemoteDoctor } = await import('../../core/doctor-remote-tier.ts');
       await runScopedRemoteDoctor(cfgForDoctor!, { tier, only, json: args.includes('--json'), label: args.filter((a) => a !== '--json').join(' '), alert, priority });
       return;

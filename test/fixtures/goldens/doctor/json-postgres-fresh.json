@@ -1662,7 +1662,7 @@
           "elapsed_ms": "<volatile>",
           "message": "Every live page stored in segments has segment rows that cover its whole body.",
           "name": "segmented_tiling",
-          "priority": "hygiene",
+          "priority": "p0",
           "status": "ok"
         },
         {
@@ -2136,7 +2136,7 @@
           "elapsed_ms": "<volatile>",
           "message": "No group- or world-readable gbrain files under Google source directories outside ~/.gbrain.",
           "name": "google_file_modes",
-          "priority": "hygiene",
+          "priority": "p0",
           "status": "ok"
         },
         {
@@ -4611,7 +4611,7 @@
         {
           "category": "brain",
           "elapsed_ms": "<volatile>",
-          "message": "1 retrieval-affecting file(s) changed since HEAD: src/core/search/ignored-privacy-labels.ts. Re-run `gbrain eval run-all` after committing these changes.",
+          "message": "No retrieval-affecting files changed in working tree.",
           "name": "eval_drift",
           "priority": "hygiene",
           "status": "ok"
@@ -4941,7 +4941,7 @@
       "health_score": 95,
       "priority_counts": {
         "hygiene_failures": 0,
-        "hygiene_unknown": 0,
+        "hygiene_unknown": 1,
         "hygiene_warnings": 1,
         "p0_failures": 0,
         "p0_unknown": 0,

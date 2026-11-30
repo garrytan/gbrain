@@ -23,11 +23,11 @@ export const PRIVACY_LABEL_KEYS: readonly string[] = Object.keys(PRIVACY_ALIASES
 const PLAINLY_PRIVATE_WORDS = 'private|confidential|secret|restricted|personal|health|therapy|sensitive|classified|privileged|medical|pii|do[-_\\s]*not[-_\\s]*share|owner[-_\\s]*only';
 /**
  * A value whose plain meaning is private: the doctor check warns on these and reports the rest as information. A word
- * counts only on its own (not inside "secretary" or "unrestricted") and not after a negation ("non-confidential",
- * "not private").
+ * counts on its own or with a plain ending ("secrets", "healthcare", "privateNotes"), not inside another word ("secretary",
+ * "unrestricted") and not after a negation ("non-confidential", "not private").
  */
-export const PLAINLY_PRIVATE_RE = new RegExp(`(?<![a-z])(?<!\\b(?:non|not|un|no)[-_\\s]*)(?:${PLAINLY_PRIVATE_WORDS})(?:ly)?(?![a-z])`, 'i');
-export const plainlyPrivate = (value: string): boolean => PLAINLY_PRIVATE_RE.test(value);
+export const PLAINLY_PRIVATE_RE = new RegExp(`(?<![a-z])(?<!\\b(?:non|not|un|no)[-_\\s]*)(?:${PLAINLY_PRIVATE_WORDS})(?:s|es|ly|care)?(?![a-z])`, 'i');
+export const plainlyPrivate = (value: string): boolean => PLAINLY_PRIVATE_RE.test(value.replace(/([a-z])([A-Z])/g, '$1 $2'));
 const DISPLAY_CHARS = 80;
 const NOTICE_VALUES = 5;
 /** Pages a bulk run's notice or the doctor check reads at most. */
@@ -66,8 +66,8 @@ export function ignoredPrivacyLabelSql(p: string, opts: { honorAliases?: boolean
   const fm = (key: string) => `${p}.frontmatter->>'${key}'`;
   return `(${fm('visibility')} IS NULL${opts.honorAliases === false ? '' : ` AND NOT ${privacyAliasSql(p)}`}
     AND ${fm('pinned_question')} IS NULL AND COALESCE(${p}.type, '') NOT IN ('atom', 'question')
-    AND NOT (${p}.type = 'concept' AND ${fm('synthesized_by')} IS NOT NULL)
-    AND NOT (${p}.type = 'event' AND ${fm('captured_via')} LIKE 'life-chronicle:%')
+    AND NOT (COALESCE(${p}.type, '') = 'concept' AND ${fm('synthesized_by')} IS NOT NULL)
+    AND NOT (COALESCE(${p}.type, '') = 'event' AND COALESCE(${fm('captured_via')}, '') LIKE 'life-chronicle:%')
     AND ${fm('derived_from')} IS NULL AND ${fm('source_slug')} IS NULL
     AND (${PRIVACY_LABEL_KEYS.map(key => `NULLIF(${edgeTrimSql(fm(key))}, '') IS NOT NULL`).join(' OR ')}))`;
 }

@@ -978,8 +978,8 @@
         "hygiene_unknown": 0,
         "hygiene_warnings": 1,
         "p0_failures": 0,
-        "p0_unknown": 0,
-        "p0_warnings": 1
+        "p0_unknown": 1,
+        "p0_warnings": 0
       },
       "schema_version": 2,
       "status": "warnings",

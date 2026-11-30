@@ -9,6 +9,7 @@
 import { HYGIENE_CHECK_NAMES, P0_CHECK_NAMES, type CheckPriority, type DoctorPriority } from '../../core/doctor-priority.ts';
 import type { Check, DoctorReport } from '../doctor.ts';
 import type { DoctorEntry } from './context.ts';
+import { opError } from '../../core/ops/contract.ts';
 
 export interface PriorityCounts {
   p0_failures: number;
@@ -33,7 +34,21 @@ export function checkPriority(name: string): CheckPriority {
   return 'p0';
 }
 
-const isUnknown = (c: Check): boolean => c.status !== 'ok' && c.details?.health === 'unknown';
+/** Health not established: over budget or errored, an errored probe, or an info row whose readiness is unknown (it could not look). */
+const isUnknown = (c: Check): boolean => c.details?.health === 'unknown' || c.fix_unavailable_reason === 'check_errored'
+  || (c.readiness_state === 'unknown' && c.status !== 'fail');
+/** What a priority count or the P0 block shows: a failure, a warning that is not advisory (the opt-in autopilot suggestion), or an unknown. */
+const counted = (c: Check): boolean => isUnknown(c) || c.status === 'fail' || (c.status === 'warn' && c.details?.advisory !== true);
+
+/** doctor_last_known aggregates checks a cheap tier did not measure: it carries the priority of the names it lists. */
+const LAST_KNOWN = 'doctor_last_known';
+const unknownNames = (c: Check): string[] => (Array.isArray(c.details?.unknown_checks) ? c.details.unknown_checks.filter((n): n is string => typeof n === 'string') : []);
+
+/** The priority a check reports under: its name's, except doctor_last_known, which is p0 when it lists an unmeasured p0 check. */
+export function reportedPriority(c: Check): CheckPriority {
+  if (c.name === LAST_KNOWN && unknownNames(c).some((n) => checkPriority(n) === 'p0')) return 'p0';
+  return checkPriority(c.name);
+}
 
 /** Whether a registry entry runs under `priority`: it emits at least one check of that priority. */
 export function entryRunsAtPriority(entry: Pick<DoctorEntry, 'emits'>, priority: DoctorPriority): boolean {
@@ -43,14 +58,35 @@ export function entryRunsAtPriority(entry: Pick<DoctorEntry, 'emits'>, priority:
 /** The checks a `--priority` run reports: that priority's checks, and a connection check that did not pass. */
 export function checksAtPriority(checks: Check[], priority: DoctorPriority): Check[] {
   if (priority === 'all') return checks;
-  return checks.filter((c) => checkPriority(c.name) === priority || (c.name === 'connection' && c.status !== 'ok'));
+  return checks.flatMap((c): Check[] => {
+    if (c.name === LAST_KNOWN) {
+      const names = unknownNames(c).filter((n) => checkPriority(n) === priority);
+      if (!names.length) return [];
+      return [{ ...c, priority, message: c.message.replace(/^\d+ check\(s\)/, `${names.length} ${priority} check(s)`), details: { ...c.details, unknown_checks: names } } as Check];
+    }
+    return checkPriority(c.name) === priority || (c.name === 'connection' && c.status !== 'ok') ? [c] : [];
+  });
+}
+
+/** The names a mixed entry runs (its own `--only` filter): the selected priority's within `only`; undefined runs them all. */
+export function priorityRunNames(only: ReadonlySet<string> | null | undefined, priority: DoctorPriority, emits: readonly string[]): ReadonlySet<string> | undefined {
+  if (priority === 'all') return only ?? undefined;
+  return new Set(emits.filter((n) => (!only || only.has(n)) && checkPriority(n) === priority));
+}
+
+/** `--only` naming no check of the selected priority would run nothing and read as healthy: refused as invalid_params. */
+export function assertOnlyMatchesPriority(only: ReadonlySet<string> | null | undefined, priority: DoctorPriority): void {
+  if (!only || priority === 'all' || [...only].some((n) => checkPriority(n) === priority)) return;
+  throw opError('invalid_params', `--only names no check of priority ${priority}: ${[...only].join(', ')}`, `Drop --priority, or name at least one ${priority} check in --only.`,
+    { fix: { argv: ['gbrain', 'doctor', '--only', [...only].join(','), '--json'], consent: [], actor: 'agent', requires_exclusive: false,
+      why: 'Runs the named checks without a priority filter.' } });
 }
 
 export function priorityCounts(checks: ReadonlyArray<Check & { priority?: CheckPriority }>): PriorityCounts {
   const counts: PriorityCounts = { p0_failures: 0, p0_warnings: 0, p0_unknown: 0, hygiene_failures: 0, hygiene_warnings: 0, hygiene_unknown: 0 };
   for (const c of checks) {
-    if (c.status === 'ok') continue;
-    const p = c.priority ?? checkPriority(c.name);
+    if (!counted(c)) continue;
+    const p = c.priority ?? reportedPriority(c);
     if (isUnknown(c)) counts[`${p}_unknown`]++;
     else if (c.status === 'fail') counts[`${p}_failures`]++;
     else counts[`${p}_warnings`]++;
@@ -60,7 +96,7 @@ export function priorityCounts(checks: ReadonlyArray<Check & { priority?: CheckP
 
 /** Text output: the p0 checks that did not pass, grouped first, so a long hygiene list cannot bury them. */
 export function p0AlertLines(report: Pick<DoctorReport, 'checks'>): string[] {
-  const p0 = report.checks.filter((c) => c.status !== 'ok' && (c.priority ?? checkPriority(c.name)) === 'p0');
+  const p0 = report.checks.filter((c) => counted(c) && (c.priority ?? reportedPriority(c)) === 'p0');
   if (!p0.length) return [];
   return [`P0 alerts (${p0.length}: security, privacy, data loss or outage):`,
     ...p0.map((c) => `  [${isUnknown(c) ? 'UNKNOWN' : c.status === 'fail' ? 'FAIL' : 'WARN'}] ${c.name}`), ''];

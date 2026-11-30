@@ -1001,10 +1001,15 @@ so an outage never reads as clean), and exits 1 only on a p0 failure.
 the full report, unchanged. Every report, with or without the flag, carries a
 `priority` on each check and `priority_counts` (`p0_failures`, `p0_warnings`,
 `p0_unknown`, `hygiene_failures`, `hygiene_warnings`, `hygiene_unknown`; an
-unknown is a check that did not finish, counted apart from warnings), and the
+unknown is a check that did not finish or could not look, counted apart from
+warnings, and an advisory warning such as the optional autopilot install is
+not counted), and the
 text report lists the p0 checks that did not pass under `P0 alerts` before
 the full list. The flag combines with `--tier`, for example `gbrain doctor
---tier ops --priority p0 --json`. A monitor pages on `p0_failures` and
+--tier ops --priority p0 --json`. On a cheap tier, the `doctor_last_known`
+row lists the checks of that priority that have no recent result and counts as
+one unknown. `--only` naming no check of the chosen priority is refused
+(`invalid_params`). A monitor pages on `p0_failures` and
 `p0_warnings` and reruns the named checks on a `p0_unknown`; `--alert`
 stays the narrower page-class verdict with its own exit codes. A thin client
 refuses `--priority p0|hygiene` (`doctor_tier_unavailable`): run it on the

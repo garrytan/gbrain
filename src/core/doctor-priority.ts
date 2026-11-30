@@ -32,12 +32,12 @@ export const P0_CHECK_NAMES: ReadonlySet<string> = new Set([
   'rls_event_trigger', 'secret_store', 'shared_stdio_binding', 'transcript_secret_exposure',
   'unscoped_multi_user_token', 'unscoped_shared_reads',
   // Privacy: private content is readable by someone it should not be, or a privacy label, purge or withdrawal did not take.
-  'atom_fence_rows', 'derivation_purge_sweeps', 'derived_visibility', 'privacy_label_ignored', 'purge_mirror',
+  'atom_fence_rows', 'derivation_purge_sweeps', 'derived_visibility', 'google_file_modes', 'privacy_label_ignored', 'purge_mirror',
   'purge_parked_pages', 'purged_page_facts', 'unlabeled_people_folders',
   // Data loss or corruption: a write was lost, overwritten or never committed, a deletion Git never held, or a stored row is corrupt.
   'db_ahead_of_git', 'dream_write_deferred', 'git_index_lag', 'jsonb_integrity', 'lost_caller_writes',
   'missing_recorded_files', 'owner_host_stale', 'persistence_terminal_failures', 'persistence_write_stall',
-  'publication_refusals', 'strict_facts_outside_git', 'sync_overwritten_db_edits', 'sync_rows_behind_checkpoint',
+  'publication_refusals', 'segmented_tiling', 'strict_facts_outside_git', 'sync_overwritten_db_edits', 'sync_rows_behind_checkpoint',
   'uncommitted_sync_deletions',
   // Hard outage: the brain cannot connect, migrate, serve, write, sync or run its workers until someone acts.
   'connection', 'embed_backfill_stalled', 'embedding_restamp_stalled', 'global_maintenance_stalled',
@@ -81,7 +81,7 @@ export const HYGIENE_CHECK_NAMES: ReadonlySet<string> = new Set([
   'first_session_suggestion', 'flagged_pages', 'foreign_ownership_marker', 'foreign_writers', 'frontmatter_hook',
   'frontmatter_integrity', 'frontmatter_repairable', 'fts_reindex_incomplete', 'generation_held',
   'generation_pending', 'generation_retirements', 'ghost_pages', 'git_convergence', 'git_held_files',
-  'global_maintenance_timeouts', 'google_api_access', 'google_calendar_readable', 'google_file_modes',
+  'global_maintenance_timeouts', 'google_api_access', 'google_calendar_readable',
   'grade_confidence_drift', 'graduation_interrupted', 'grant_new_ops_available', 'graph_coverage',
   'graph_signals_coverage', 'guest_source', 'harness_wiring', 'hidden_by_search_policy', 'home_dir_in_worktree',
   'host_identity_mismatch', 'image_assets', 'image_embedding_coverage', 'index_audit', 'integrity',
@@ -105,7 +105,7 @@ export const HYGIENE_CHECK_NAMES: ReadonlySet<string> = new Set([
   'resolver_health', 'retrieval_feedback_health', 'retrieval_reflex_health', 'revision_backfill', 'rules_regression',
   'rust_engine_addon', 'safe_index_pending', 'salience_health', 'schema_columns', 'schema_function_bodies',
   'schema_pack_active', 'schema_pack_consistency', 'schema_pack_source_drift', 'scraper_junk_pages', 'search_mode',
-  'segmented_storage', 'segmented_tiling', 'self_capture', 'self_upgrade_health', 'serve_build_drift',
+  'segmented_storage', 'self_capture', 'self_upgrade_health', 'serve_build_drift',
   'session_lane_budget', 'shared_skills_sources', 'skill_brain_first', 'skill_conformance', 'skill_currency',
   'skill_health', 'skill_preconditions', 'skill_resolver', 'skillpack_backups', 'skillpack_update_incomplete',
   'skills_manifest_integrity', 'slug_collisions', 'slug_fallback_audit', 'slug_path_mismatch', 'source_config_shape',

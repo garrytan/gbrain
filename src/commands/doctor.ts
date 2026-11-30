@@ -137,7 +137,7 @@ export {
 } from './doctor/checks/verbs-reflex.ts';
 import type { DoctorContext, DoctorTier } from './doctor/context.ts';
 import type { CheckPriority, DoctorPriority } from '../core/doctor-priority.ts';
-import { checkPriority, checksAtPriority, p0AlertLines, priorityCounts, priorityLine, type PriorityCounts } from './doctor/priority.ts';
+import { assertOnlyMatchesPriority, checksAtPriority, p0AlertLines, priorityCounts, priorityLine, reportedPriority, type PriorityCounts } from './doctor/priority.ts';
 import { doctorRunSummary, parseDoctorPriority, parseDoctorScope, parseDoctorTier, scoredChecks, startDoctorDeadline, tierFields, type DoctorDeadline, type DoctorRunSummary, type ScoreCategory } from './doctor/budget.ts';
 export { doctorRunSummary, type DoctorRunSummary } from './doctor/budget.ts';
 import { runDoctorRegistry, parseOnlyChecks, doctorRefreshRegistry } from './doctor/registry.ts';
@@ -180,7 +180,7 @@ export interface Check extends CheckAgentFields {
    * Source of truth: `src/core/doctor-categories.ts`.
    */
   category?: CheckCategory;
-  /** GST-4426: p0 or hygiene, assigned by `checkPriority(name)` at report compute time (src/core/doctor-priority.ts). */
+  /** GST-4426: p0 or hygiene, assigned by `reportedPriority` (its name's, from src/core/doctor-priority.ts) at report compute time (src/core/doctor-priority.ts). */
   priority?: CheckPriority;
   /** #6696 B1: wall time of the registry entry that produced this check. */
   elapsed_ms?: number;
@@ -297,7 +297,7 @@ export function computeDoctorReport(
 ): DoctorReport {
   const tagged = finalizeCheckFixes(checks, extras?.render).map((c) =>
     c.category ? c : { ...c, category: categorizeCheck(c.name) },
-  ).map((c) => (c.priority ? c : { ...c, priority: checkPriority(c.name) }));
+  ).map((c) => (c.priority ? c : { ...c, priority: reportedPriority(c) }));
   const capped_by = tagged.some((c) => c.name === 'embeddings' && c.readiness_state === 'disabled_by_choice') ? ['embeddings_disabled'] : [];
 
   const hasFail = tagged.some((c) => c.status === 'fail');
@@ -545,7 +545,7 @@ export async function runDoctor(
   if (args.includes('--probe') && !(await (await import('./doctor/probe-consent.ts')).authorizeProviderProbe(engine, args, jsonOutput))) return;
   const checks = await buildChecks(engine, args, dbSource, connectError, deadline, { lastKnown: 'cli' });
   const run = doctorRunSummary(args, deadline);
-  const extras = { engine: engine?.kind, db_url_source: dbSource ?? null, run, alertRan: alertRanChecks(checks, parseDoctorTier(args), parseOnlyChecks(args)), priority: parseDoctorPriority(args) };
+  const extras = { engine: engine?.kind, db_url_source: dbSource ?? null, run, alertRan: alertRanChecks(checks, parseDoctorTier(args), parseOnlyChecks(args), parseDoctorPriority(args)), priority: parseDoctorPriority(args) };
   if (args.includes('--alert')) return setCliExitVerdict(printAlertReport(computeDoctorReport(checks, extras), jsonOutput));
   const hasFail = outputResults(checks, jsonOutput, extras, !parseOnlyChecks(args) && !args.includes('--fast') && parseDoctorScope(args) === 'all' && parseDoctorTier(args) !== 'ops' && extras.priority === 'all');
 

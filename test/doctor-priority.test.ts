@@ -17,7 +17,8 @@ import { BRAIN_CHECK_NAMES, META_CHECK_NAMES, OPS_CHECK_NAMES, PAGE_CHECK_NAMES,
 import { HYGIENE_CHECK_NAMES, P0_CHECK_NAMES } from '../src/core/doctor-priority.ts';
 import { DOCTOR_CHECK_REGISTRY, LOST_WRITE_CHECKS, doctorCheckNames, runDoctorRegistry } from '../src/commands/doctor/registry.ts';
 import { parseDoctorPriority, startDoctorDeadline } from '../src/commands/doctor/budget.ts';
-import { checkPriority, checksAtPriority, entryRunsAtPriority, priorityCounts, priorityLine } from '../src/commands/doctor/priority.ts';
+import { assertOnlyMatchesPriority, checkPriority, checksAtPriority, entryRunsAtPriority, priorityCounts, priorityLine, priorityRunNames } from '../src/commands/doctor/priority.ts';
+import { alertRanChecks } from '../src/commands/doctor/alert.ts';
 import { computeDoctorReport, type Check } from '../src/commands/doctor.ts';
 import type { DoctorContext, DoctorEntry } from '../src/commands/doctor/context.ts';
 
@@ -176,4 +177,55 @@ describe('gbrain doctor --priority (subprocess, PGLite)', () => {
       rmSync(home, { recursive: true, force: true });
     }
   }, 300_000);
+});
+
+describe('GST-4426 review fixes: unknowns and the last-known aggregate', () => {
+  const lastKnown = (names: string[]): Check => ({ name: 'doctor_last_known', status: 'warn', message: `${names.length} check(s) have no result from the last 24 h; their health is unknown, not clear.`,
+    details: { health: 'unknown', reason: 'not_measured', exact: false, unknown_checks: names } });
+
+  test('a p0 run keeps doctor_last_known narrowed to its unmeasured p0 checks, counted as p0 unknown', () => {
+    const kept = checksAtPriority([lastKnown(['rls', 'orphan_ratio', 'secret_store'])], 'p0');
+    expect(kept.map((c) => [c.name, c.details?.unknown_checks, (c as Check & { priority?: string }).priority])).toEqual([['doctor_last_known', ['rls', 'secret_store'], 'p0']]);
+    expect(kept[0].message.startsWith('2 p0 check(s)')).toBe(true);
+    expect(priorityCounts(kept).p0_unknown).toBe(1);
+    expect(checksAtPriority([lastKnown(['orphan_ratio'])], 'p0')).toEqual([]);
+    expect(checksAtPriority([lastKnown(['rls', 'orphan_ratio'])], 'hygiene').map((c) => c.details?.unknown_checks)).toEqual([['orphan_ratio']]);
+  });
+
+  test('the default run counts doctor_last_known as p0 when a p0 check is unmeasured', () => {
+    const report = computeDoctorReport([lastKnown(['rls', 'orphan_ratio'])]);
+    expect(report.priority_counts.p0_unknown).toBe(1);
+    expect(computeDoctorReport([lastKnown(['orphan_ratio'])]).priority_counts.hygiene_unknown).toBe(1);
+  });
+
+  test('an ok row whose readiness is unknown and an errored check count as unknown; an advisory warning is not counted', () => {
+    const counts = priorityCounts([
+      { name: 'sync_rows_behind_checkpoint', status: 'ok', message: 'could not read the checkout', readiness_state: 'unknown', severity: 'info' },
+      { name: 'secret_store', status: 'warn', message: 'errored', fix_unavailable_reason: 'check_errored' },
+      { name: 'minions_migration', status: 'warn', message: 'autopilot is not installed', details: { advisory: true } },
+    ]);
+    expect(counts).toEqual({ p0_failures: 0, p0_warnings: 0, p0_unknown: 2, hygiene_failures: 0, hygiene_warnings: 0, hygiene_unknown: 0 });
+  });
+
+  test('exposed Google exports and untiled page bodies are p0', () => {
+    expect([checkPriority('google_file_modes'), checkPriority('segmented_tiling')]).toEqual(['p0', 'p0']);
+  });
+
+  test('a mixed entry runs only the names at the selected priority', () => {
+    expect(priorityRunNames(null, 'all', ['timeline_history', 'privacy_label_ignored'])).toBeUndefined();
+    expect([...priorityRunNames(null, 'p0', ['timeline_history', 'privacy_label_ignored'])!]).toEqual(['privacy_label_ignored']);
+    expect([...priorityRunNames(new Set(['timeline_history', 'privacy_label_ignored']), 'hygiene', ['timeline_history', 'privacy_label_ignored'])!]).toEqual(['timeline_history']);
+  });
+
+  test('--alert under --priority hygiene counts no page-class check as run', () => {
+    const ran = alertRanChecks([{ name: 'connection', status: 'ok' }], 'standard', null, 'hygiene');
+    expect(ran.size).toBe(0);
+    expect(alertRanChecks([{ name: 'connection', status: 'ok' }], 'standard', null, 'p0').size).toBeGreaterThan(0);
+  });
+
+  test('--only with no name at the selected priority is refused', () => {
+    expect(() => assertOnlyMatchesPriority(new Set(['orphan_ratio']), 'p0')).toThrow(/priority/);
+    expect(() => assertOnlyMatchesPriority(new Set(['orphan_ratio', 'rls']), 'p0')).not.toThrow();
+    expect(() => assertOnlyMatchesPriority(null, 'p0')).not.toThrow();
+  });
 });

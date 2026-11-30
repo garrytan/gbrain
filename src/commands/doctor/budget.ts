@@ -31,6 +31,7 @@ import type { Check, DoctorReport } from '../doctor.ts';
 import { agentFix } from './check-fix.ts';
 import type { DoctorTier } from './context.ts';
 import { DOCTOR_PRIORITIES, type DoctorPriority } from '../../core/doctor-priority.ts';
+import { assertOnlyMatchesPriority } from './priority.ts';
 
 export const DOCTOR_TIERS: readonly DoctorTier[] = ['ops', 'quick', 'standard', 'deep'];
 /** Default `--budget-ms` for `--tier ops`; the other tiers have no overall deadline unless one is given. */
@@ -115,7 +116,8 @@ export function parseBudgetMs(args: readonly string[], tier: DoctorTier): number
 
 /** The deadline of a run starting now (call it before connecting). */
 export function startDoctorDeadline(args: readonly string[], now = Date.now()): DoctorDeadline {
-  parseDoctorPriority(args);
+  const only = flagValue(args, '--only');
+  assertOnlyMatchesPriority(only ? new Set(only.split(',').map((n) => n.trim()).filter(Boolean)) : null, parseDoctorPriority(args));
   const budgetMs = parseBudgetMs(args, parseDoctorTier(args));
   return { startedAt: now, budgetMs, deadlineAt: budgetMs === null ? null : now + budgetMs, explicit: flagValue(args, '--budget-ms') !== undefined };
 }

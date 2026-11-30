@@ -31,10 +31,10 @@ beforeEach(async () => {
   __resetPrivateVisibilityCacheForTests();
 });
 
-async function labelled(slug: string, frontmatter: Record<string, unknown>): Promise<void> {
+async function labelled(slug: string, frontmatter: Record<string, unknown>, type: string | null = 'note'): Promise<void> {
   await engine.executeRaw(
     `INSERT INTO pages (slug, source_id, type, title, compiled_truth, frontmatter, content_hash, created_at, updated_at)
-     VALUES ($1, 'default', 'note', $1, '', $2::jsonb, $1, now(), now())`, [slug, JSON.stringify(frontmatter)]);
+     VALUES ($1, 'default', $3, $1, '', $2::jsonb, $1, now(), now())`, [slug, JSON.stringify(frontmatter), type]);
 }
 
 describe('plainlyPrivate', () => {
@@ -42,7 +42,7 @@ describe('plainlyPrivate', () => {
     for (const value of ['unrestricted', 'non-confidential', 'not private', 'Not Confidential', 'nonpersonal', 'impersonal', 'secretary notes', 'team-only', 'public'])
       expect([value, plainlyPrivate(value)]).toEqual([value, false]);
     for (const value of ['personal', 'health record (invented)', 'PRIVATE - share with alice-example only', 'Sensitive', 'classified', 'PII',
-      'privileged', 'medical', 'do not share', 'owner-only', 'restricted', 'confidentially kept'])
+      'privileged', 'medical', 'do not share', 'owner-only', 'restricted', 'confidentially kept', 'trade secrets', 'healthcare', 'privateNotes', 'PrivateNotes'])
       expect([value, plainlyPrivate(value)]).toEqual([value, true]);
   });
 });
@@ -80,5 +80,21 @@ describe('privacy_label_ignored check', () => {
     const withRepo = await privacyLabelIgnoredCheck(engine);
     expect(withRepo.message).toContain('does not keep them out of git');
     expect(withRepo.details?.git).toBe(true);
+  });
+
+  test('an event page with no captured_via and a typeless page are counted (null-safe exclusions)', async () => {
+    await labelled('events/offsite', { confidentiality: 'secret plans' }, 'event');
+    const ev = await privacyLabelIgnoredCheck(engine);
+    expect(ev.status).toBe('warn');
+    expect(ev.details?.pages).toBe(1);
+  });
+
+  test('a private-sounding value below the 50 most frequent values still warns', async () => {
+    for (let i = 0; i < 55; i++) for (let j = 0; j < 2; j++) await labelled(`notes/team-${i}-${j}`, { access: `team-${i}` });
+    await labelled('notes/hr-one', { access: 'medical' });
+    const c = await privacyLabelIgnoredCheck(engine);
+    expect(c.details?.values_truncated).toBe(true);
+    expect(c.status).toBe('warn');
+    expect(c.message).toContain('access: "medical"');
   });
 });
