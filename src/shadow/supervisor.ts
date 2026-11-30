@@ -293,12 +293,20 @@ export class ShadowSupervisor implements MirrorTransport {
     return true;
   }
 
-  /** Sends the collapsed watermark lines (one per relation, then one whole invalid) ahead of the next line. False when the child is gone or a line was refused. */
+  /** Sends the collapsed watermark lines (one per relation, then one whole invalid) ahead of the next line. False when the child is gone or a line was refused: what was not sent stays pending (a killed child's session drops it). */
   private emitBacklog(): boolean {
     if (!this.backlogWhole && this.backlogRelations.size === 0) return true;
-    const relations = [...this.backlogRelations]; this.backlogRelations.clear(); this.backlogWhole = false;
-    for (const [relation, at] of relations) if (!this.pushSmall(`${JSON.stringify({ t: 'watermark', valid: false, reason: BACKLOG_REASON, relation, ...(at !== null ? { committed_at: at } : {}) })}\n`)) return false;
-    return this.pushSmall(`${JSON.stringify({ t: 'watermark', valid: false, reason: BACKLOG_REASON })}\n`);
+    const relations = [...this.backlogRelations]; this.backlogRelations.clear(); this.backlogWhole = false; // cleared first: a forget inside a write must not send them twice
+    const child = this.child;
+    for (let i = 0; i < relations.length; i++) {
+      const [relation, at] = relations[i]!;
+      if (this.pushSmall(`${JSON.stringify({ t: 'watermark', valid: false, reason: BACKLOG_REASON, relation, ...(at !== null ? { committed_at: at } : {}) })}\n`)) continue;
+      if (this.child === child) { for (const [r, a] of relations.slice(i)) this.backlogRelations.set(r, a); this.backlogWhole = true; }
+      return false;
+    }
+    if (this.pushSmall(`${JSON.stringify({ t: 'watermark', valid: false, reason: BACKLOG_REASON })}\n`)) return true;
+    if (this.child === child) this.backlogWhole = true;
+    return false;
   }
 
   /** Hands a small control line to the pipe, or stages it behind a staged line (order holds). Past `maxSmallControlBytes` the child is not reading: it is killed and the line refused. */
