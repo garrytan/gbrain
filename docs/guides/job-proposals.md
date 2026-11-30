@@ -18,7 +18,7 @@ Jobs your agent could take on (last 7 days, ranked by estimated minutes saved in
    Pages: email/launch-follow-up, email/contract-question
    Do it with: gbrain waiting
    Take it: gbrain propose accept 2 --expect waiting_on_you@1a2b3c4d
-Nothing found for: meeting_prep, repeat_question, bulk_senders.
+Nothing found for: meeting_prep, repeat_question, bulk_senders, repeat_task, repasted_context.
 Estimates are assumptions, not measurements, and jobs overlap, so there is no total. Change one with
 gbrain config set propose.minutes_per_unit.<signal> <minutes>; see dollars with gbrain config set value.hourly_usd <rate>.
 ```
