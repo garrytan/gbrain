@@ -547,7 +547,8 @@ Slice g1 also fixed these (coordinator rulings EMBER-L3:0912-PST and EMBER-L3-g1
   `readWriteRequestsByRequestIds` refuse any principal but the caller's own remote credential (`principal_not_caller`).
   One exception holds on the owner socket only: a stdio MCP process, whose claim names no credential (client id
   `local`), reads its own write receipts as a `local_stdio` principal whose id is a live stdio registration of the
-  brain, so `put_pages` batch reads and receipt polls keep working there
+  brain, checked before and after the read so a registration revoked during the read gets no answer. `put_pages`
+  batch reads and receipt polls keep working there
   (`test/rust-owner-socket-write-receipts.serial.test.ts`). The served wire refuses every local principal, and the
   other three reads refuse one on both routes. A call with no claim reads nothing (`test/rust-served-a1-hazards.serial.test.ts`, both routes). `readSourcesNotReadable`
   was already pinned to the grant (`test/rust-served-arg-scope.serial.test.ts`). Each of the ten keeps its
