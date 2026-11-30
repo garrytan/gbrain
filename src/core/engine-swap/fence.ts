@@ -38,7 +38,10 @@ export class DrainBlockedError extends Error {
  * and changes nothing, and one that finds a table without the fence drains again and repairs it. Otherwise `gate`
  * (plan.ts managedRunGate) runs before the drain and again inside the fence transaction, after every trigger is in place:
  * the trigger DDL locks each table against a concurrent write, so the state it reads there is the state the copy carries,
- * and a refusal there rolls back the fence and the source row together, so a later run can take custody.
+ * and a refusal there rolls back the fence and the source row together, so a later run can take custody. The transaction
+ * is `READ COMMITTED` on any default isolation: under `REPEATABLE READ` its snapshot would predate the locks, and a source
+ * claim committed while the DDL waited (a write that never touches the mode row) would pass unseen, leaving a fence the next
+ * check refuses.
  */
 export async function fencePrimary(primary: BrainEngine, runId: string, opts: { hostId: string; config: GBrainConfig; drainTimeoutMs?: number; gate?: ManagedRunGate }): Promise<FenceResult> {
   const row = await readGraduationRow(primary);
@@ -62,7 +65,7 @@ export async function fencePrimary(primary: BrainEngine, runId: string, opts: { 
         EXECUTE format('ALTER TABLE %I ENABLE ALWAYS TRIGGER ${GRADUATION_FENCE_TRIGGER}', r.relname);
       END LOOP; END $install$`);
     await opts.gate?.(tx, 'in_fence');
-  });
+  }, { readCommitted: true });
   const status = await graduationFenceStatus(primary);
   if (status.unfenced.length) throw new Error(`the write fence is missing on ${status.unfenced.length} table(s)`);
   return { drained: result.drained, tables: status.tables };

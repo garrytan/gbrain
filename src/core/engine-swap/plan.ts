@@ -192,9 +192,9 @@ export async function readClaimedSources(engine: BrainEngine): Promise<string[]>
  * cannot hold it (rustHoldsManagedStorage) or the managed-swap switch is off (managedSwapSwitch). A persistence state that is
  * missing or malformed refuses `storage_error` (readManagedMode), never reads as unmanaged. The swap reads a brain as managed
  * when the mode row is on, or when it is off and a writer claims a source (readClaimedSources): the swap copies neither, and
- * a claim lost on the cutover would let classic sync run on a claimed source. Inside the fence transaction (`lock`) a claim
- * committed after the transaction's snapshot is not seen; the check with the fence up (`fenced`) that follows the fence in
- * the same run reads it, and the fence refuses any claim after that.
+ * a claim lost on the cutover would let classic sync run on a claimed source. Inside the fence transaction (`lock`, which
+ * runs `READ COMMITTED`: fence.ts fencePrimary) both reads come after the fence's table locks, so a claim committed before
+ * them is seen and refuses with the fence rolled back, and the fence refuses any claim after that.
  */
 export interface ManagedUse { enabled: boolean; claimed: readonly string[] }
 export async function assertNotManaged(engine: BrainEngine, managedSwapEnv?: string, stage: ManagedRefusalStage = 'plan', lock?: 'share'): Promise<ManagedUse | null> {

@@ -278,8 +278,8 @@ async function preRunChecks(c: PreRunChecks, checkpoint: boolean): Promise<void>
 }
 
 /**
- * The record `--resume` continues. A run whose write fence is not up yet (`planned`, `checkpointed`) passes the pre-run
- * refusals again (preRunChecks). A run approved without managed mode (`managed` false, or missing on an older record) on a
+ * The record `--resume` continues. A run whose write fence is not fully up (`planned`, `checkpointed`; down or partial)
+ * passes the pre-run refusals again (preRunChecks). A run approved without managed mode (`managed` false, or missing on an older record) on a
  * brain that is managed now continues only when the user approves the current managed plan with `--expect <hash>`; the
  * record then says `managed` and every managed check of the run still applies.
  */
@@ -292,7 +292,8 @@ async function resumeRecord(existing: SwapRecord, expect: string | undefined, c:
     existing.updated_at = (c.runDeps.now?.() ?? new Date()).toISOString();
     writeSwapRecord(c.runDeps.recordPath, existing, c.runDeps.fs ?? REAL_FS);
   }
-  if (fence.state === 'down' && (existing.state === 'planned' || existing.state === 'checkpointed')) await preRunChecks(c, existing.state === 'planned');
+  // A partial fence leaves tables writable, so a blocker (an OAuth client, a token) can appear there since the stop too.
+  if (fence.state !== 'up' && (existing.state === 'planned' || existing.state === 'checkpointed')) await preRunChecks(c, existing.state === 'planned');
   return existing;
 }
 
@@ -311,6 +312,10 @@ export async function runEngineSwap(args: readonly string[], deps: EngineSwapCli
     return writeError(usage(`--to ${parsed.to ?? '(missing)'} is not an engine: use rust, or pglite / postgres to fail back.`), parsed);
   }
   if (parsed.yes && !parsed.expect) return writeError(usage('--yes needs --expect <plan hash>: read it with gbrain engine swap --to rust --plan.'), parsed);
+  // A failback resumes on the hash its record approved, so it would ignore a supplied one: refuse it instead.
+  if (parsed.resume && parsed.expect !== undefined && parsed.to !== 'rust') {
+    return writeError(usage(`--resume --expect <hash> approves the managed plan of a swap to rust only; resume a failback with gbrain engine swap --to ${parsed.to} --resume.`), parsed);
+  }
   let brainId: string;
   // The global --brain flag is stripped into getCliOptions() before dispatch; a local one wins.
   const explicitBrain = parsed.brain ?? (deps.cliBrain !== undefined ? deps.cliBrain : getCliOptions().brain) ?? null;
