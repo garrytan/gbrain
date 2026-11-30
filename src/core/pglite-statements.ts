@@ -143,8 +143,9 @@ function skipTrivia(sql: string, from: number): number {
   for (;;) {
     while (i < sql.length && (/\s/.test(sql[i]) || sql[i] === ';')) i++;
     if (sql.startsWith('--', i)) {
-      const end = sql.indexOf('\n', i);
-      i = end < 0 ? sql.length : end + 1;
+      // PostgreSQL ends a line comment at either newline character.
+      const end = sql.slice(i).search(/[\n\r]/);
+      i = end < 0 ? sql.length : i + end + 1;
     } else if (sql.startsWith('/*', i)) {
       let depth = 0;
       while (i < sql.length) {
@@ -154,10 +155,10 @@ function skipTrivia(sql: string, from: number): number {
   }
 }
 
-/** The keyword at `from` after any trivia, upper-cased, and the index after it. */
+/** The whole word (a PostgreSQL identifier or keyword) at `from` after any trivia, upper-cased, and the index after it. */
 function keywordAt(sql: string, from: number): [string, number] {
   const start = skipTrivia(sql, from);
-  const word = /^[A-Za-z_]+/.exec(sql.slice(start))?.[0] ?? '';
+  const word = /^[\p{L}_][\p{L}\p{N}_$]*/u.exec(sql.slice(start))?.[0] ?? '';
   return [word.toUpperCase(), start + word.length];
 }
 
