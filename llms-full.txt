@@ -6259,7 +6259,7 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
 - **Seed.** `seed` copies the brain into the Rust store once, from one read-only snapshot, and writes
   `seed.json`: what it copied, the values the store could not keep, the unfinished jobs and segmented pages it left
   behind, and the unseeded gap rows (tables the Rust store cannot serve yet; a swap is refused while any remain).
-  It refuses while shadow mode is on. To seed again, `stop --delete` and seed into the new directory.
+  It refuses while shadow mode is on. To seed again, run `gbrain engine shadow reseed --plan` (see Shadow reseed below).
   **Budget and restart.** A seed stops after 30 minutes by default and exits 1 with a partial store and no
   `seed.json`; a plain rerun then refuses that store. `--budget-minutes <n>` (or `GBRAIN_SHADOW_SEED_BUDGET_MINUTES`; the
   flag wins; `0` or `none` means no limit) sets the limit, and `--batch-rows <n>` (default 500, 1 to 10000) the rows
