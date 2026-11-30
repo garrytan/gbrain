@@ -128,8 +128,8 @@ d('engine shadow seed on a Postgres brain', () => {
     await fillSeedFixture(engine);
     let calls = 0; // only the first raw query (the mode read before the snapshot) fails
     const failing = async () => Object.create(engine, {
-      executeRaw: { value: (...a: unknown[]) => {
-        if (calls++ > 0) return (engine.executeRaw as (...x: unknown[]) => unknown)(...a);
+      executeRaw: { value: function (this: BrainEngine, ...a: unknown[]) {
+        if (calls++ > 0) return (Object.getPrototypeOf(engine).executeRaw as (...x: unknown[]) => unknown).apply(this, a);
         throw Object.assign(new Error('terminating connection'), { code: 'connection_failure' });
       } },
       disconnect: { value: async () => undefined },
