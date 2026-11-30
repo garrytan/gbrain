@@ -354,6 +354,71 @@ async function openWithHeartbeat(open: () => Promise<OpenedStore>, deps: ShadowC
   try { return await open(); } finally { clearInterval(beat); }
 }
 
+/** The Rust addon load result, or a missing-addon result when the loader throws. */
+async function loadAddonOrMissing(deps: ShadowChildDeps): Promise<Awaited<ReturnType<RustEngineAddonLoaderFn>>> {
+  try {
+    return await (deps.loadAddon ?? loadRustEngineAddonOffline)();
+  } catch (error) {
+    return { ok: false, code: 'rust_engine_addon_missing', reason: `loader_error:${classifyError(error).reason ?? 'unknown'}`, message: 'loader threw' };
+  }
+}
+
+/**
+ * The child's input, read from the start rather than from the end of the open: an end of input during a long open means the serving process is gone (a short-lived CLI), and this child must not hold the store for hours.
+ * Lines read before the open ends wait here (bounded: past `SHADOW_CHILD_EARLY_INPUT_BYTES` the child stops reading and the pipe backs up) and are handled in order by `follow`.
+ */
+interface EarlyInput {
+  /** Sets what runs when the input ends (replaced by `follow`). */
+  onEnd(fn: () => void): void;
+  /** Handles the lines read so far in order, then the live input, until the input ends; an error in `onLine` rejects. */
+  follow(onLine: (line: string) => void): Promise<void>;
+}
+function readInputEarly(stream: NodeJS.ReadableStream): EarlyInput {
+  const rl = createInterface({ input: stream, crlfDelay: Infinity });
+  const early: string[] = []; let earlyBytes = 0;
+  let live: ((line: string) => void) | null = null;
+  let ended = false; let onEnd = (): void => {};
+  rl.on('line', (line) => {
+    if (live) { live(line); return; }
+    early.push(line); earlyBytes += line.length;
+    if (earlyBytes > SHADOW_CHILD_EARLY_INPUT_BYTES) rl.pause();
+  });
+  rl.once('close', () => { ended = true; onEnd(); });
+  return {
+    onEnd: (fn) => { onEnd = fn; },
+    follow: async (onLine) => {
+      for (const line of early.splice(0)) onLine(line);
+      await new Promise<void>((resolve, reject) => {
+        live = (line) => { try { onLine(line); } catch (error) { reject(error); } };
+        if (ended) resolve(); else onEnd = resolve;
+        rl.resume();
+      });
+    },
+  };
+}
+
+/**
+ * Opens the store while watching for the serving process to leave; `orphaned` means the child gave up at its shutdown deadline during the open and must serve nothing.
+ * The parent leaving is told two ways: the end of input, and the parent pid. The end of input cannot be seen once the child has stopped reading (`readInputEarly` pauses): the pipe's end sits unread behind the buffered bytes, and
+ * readline emits no `close` until reading resumes, which only the end of the open brings about. The shutdown deadline starts from whichever comes first.
+ */
+async function openWatchingParent(open: () => Promise<OpenedStore>, deps: ShadowChildDeps, input: EarlyInput): Promise<{ opened: OpenedStore; orphaned: boolean }> {
+  let orphaned = false;
+  let orphanTimer: ReturnType<typeof setTimeout> | null = null;
+  let parentWatch: ReturnType<typeof setInterval> | null = null;
+  if (deps.exit) {
+    const armOrphan = (): void => { if (orphanTimer) return; orphanTimer = setTimeout(() => { orphaned = true; deps.exit!(SHADOW_CHILD_EXIT_OPEN_TIMEOUT); }, deps.exitDeadlineMs ?? SHADOW_CHILD_EXIT_DEADLINE_MS); };
+    input.onEnd(armOrphan);
+    const parentPid = process.ppid;
+    const parentGone = deps.parentGone ?? ((): boolean => process.ppid !== parentPid);
+    parentWatch = setInterval(() => { try { if (parentGone()) armOrphan(); } catch { /* cannot tell: the end of input and the open deadline still apply */ } }, deps.parentPollMs ?? 1_000);
+  }
+  let opened: OpenedStore;
+  try { opened = await openWithHeartbeat(open, deps); } finally { if (parentWatch) clearInterval(parentWatch); }
+  input.onEnd(() => {}); if (orphanTimer) { clearTimeout(orphanTimer); orphanTimer = null; }
+  return { opened, orphaned };
+}
+
 /** Runs the child loop until stdin closes. Resolves with the number of events handled. */
 export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): Promise<number> {
   const now = deps.now ?? Date.now;
@@ -366,12 +431,7 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
 
   let engine: ShadowEngine | null = null;
   let unavailable: Classification | null = null;
-  let load: Awaited<ReturnType<RustEngineAddonLoaderFn>>;
-  try {
-    load = await (deps.loadAddon ?? loadRustEngineAddonOffline)();
-  } catch (error) {
-    load = { ok: false, code: 'rust_engine_addon_missing', reason: `loader_error:${classifyError(error).reason ?? 'unknown'}`, message: 'loader threw' };
-  }
+  const load = await loadAddonOrMissing(deps);
   // `stop --delete` can land while the addon loads: opening the store now would recreate the directory it removed.
   const hadState = existsSync(shadowStatePath(shadowDir));
   const deleted = (): boolean => !existsSync(shadowDir) || (hadState && !existsSync(shadowStatePath(shadowDir)));
@@ -379,33 +439,8 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
   const epochNow = childEpoch(shadowDir, deps, load, deleted, isClient, now);
   const curEpoch = (): string | null => epochNow()?.epoch_id ?? null;
   const recordRustError = internalErrorRecorder(shadowDir, () => epochNow()?.epoch_id ?? null, now);
-  // Input is read from here on, not from the end of the open: an end of input during a long open means the serving process is gone (a short-lived CLI), and this child must not hold the store for hours.
-  // Lines read before the open ends wait here (bounded: past the bound the child stops reading and the pipe backs up) and are handled in order once the engine is open.
-  const rl = createInterface({ input: deps.input, crlfDelay: Infinity });
-  const early: string[] = []; let earlyBytes = 0;
-  let live: ((line: string) => void) | null = null;
-  let inputEnded = false; let onInputEnd = (): void => {};
-  rl.on('line', (line) => {
-    if (live) { live(line); return; }
-    early.push(line); earlyBytes += line.length;
-    if (earlyBytes > SHADOW_CHILD_EARLY_INPUT_BYTES) rl.pause();
-  });
-  rl.once('close', () => { inputEnded = true; onInputEnd(); });
-  let orphaned = false;
-  let orphanTimer: ReturnType<typeof setTimeout> | null = null;
-  let parentWatch: ReturnType<typeof setInterval> | null = null;
-  if (deps.exit) {
-    // The parent leaving is told two ways: the end of input, and the parent pid. The end of input cannot be seen once the child has stopped reading (`rl.pause()` above): the pipe's end sits unread behind the buffered bytes, and
-    // readline emits no `close` until reading resumes, which only the end of the open brings about. The shutdown deadline starts from whichever comes first.
-    const armOrphan = (): void => { if (orphanTimer) return; orphanTimer = setTimeout(() => { orphaned = true; deps.exit!(SHADOW_CHILD_EXIT_OPEN_TIMEOUT); }, deps.exitDeadlineMs ?? SHADOW_CHILD_EXIT_DEADLINE_MS); };
-    onInputEnd = armOrphan;
-    const parentPid = process.ppid;
-    const parentGone = deps.parentGone ?? ((): boolean => process.ppid !== parentPid);
-    parentWatch = setInterval(() => { try { if (parentGone()) armOrphan(); } catch { /* cannot tell: the end of input and the open deadline still apply */ } }, deps.parentPollMs ?? 1_000);
-  }
-  let opened: OpenedStore;
-  try { opened = await openWithHeartbeat(() => openRustStore(shadowDir, deps, load, deleted, recordRustError), deps); } finally { if (parentWatch) clearInterval(parentWatch); }
-  onInputEnd = () => {}; if (orphanTimer) { clearTimeout(orphanTimer); orphanTimer = null; }
+  const input = readInputEarly(deps.input);
+  const { opened, orphaned } = await openWatchingParent(() => openRustStore(shadowDir, deps, load, deleted, recordRustError), deps, input);
   if (orphaned) { await opened.engine?.disconnect().catch(() => {}); return 0; } // the open ended after the child gave up at its shutdown deadline: it serves nothing
   if (opened.openTimedOut) { deps.exit?.(SHADOW_CHILD_EXIT_OPEN_TIMEOUT); return 0; } // the exit status is the signal: it needs no pipe and no file
   engine = opened.engine;
@@ -653,12 +688,7 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
     void drain();
   };
   // Handle what was read during the open, in order, then follow the live input; an error in a handler ends the child's run as it did when the lines were read in a loop here.
-  for (const line of early.splice(0)) onLine(line);
-  await new Promise<void>((resolve, reject) => {
-    live = (line) => { try { onLine(line); } catch (error) { reject(error); } };
-    if (inputEnded) resolve(); else onInputEnd = resolve;
-    rl.resume();
-  });
+  await input.follow(onLine);
   if (deps.exit) {
     const timer = setTimeout(() => { summary.child_shed += pending.length; writes.abandon(); flush(true); deps.exit!(0); }, deps.exitDeadlineMs ?? SHADOW_CHILD_EXIT_DEADLINE_MS);
     (timer as { unref?: () => void }).unref?.();
