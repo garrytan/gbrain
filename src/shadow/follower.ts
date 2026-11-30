@@ -85,6 +85,8 @@ export class ShadowFollower implements InvalidationSink {
   private closed = false;
   /** The seed plan once read: after `close()`, which writes the store would have followed. */
   private planNow: Map<string, SeedRelationPlan> | null = null;
+  /** The batch `drain` is reading and sending now (out of `queue`). */
+  private current: InvalidationBatch | null = null;
 
   constructor(private readonly o: FollowerOptions) {}
 
@@ -101,13 +103,26 @@ export class ShadowFollower implements InvalidationSink {
       if (batch.items.some(movesComparedRows)) this.pageLinkWrites++;
       if (this.closed) {
         // Only a write the store follows is lost: a relation outside the seed plan (a lease, a queue) never reaches it.
-        if (!this.planNow || batch.items.some((item) => item.kind === 'invalid' || this.planNow!.has(item.relation))) { this.lastInvalidatedAt = Date.now(); this.lost('published_after_close'); }
+        if (this.followed(batch)) { this.lastInvalidatedAt = Date.now(); this.lost('published_after_close'); }
         return;
       }
       if (this.queue.length >= FOLLOW_QUEUE_BOUND) { this.invalidate('queue_overflow'); return; }
       this.queue.push(batch);
       this.draining ??= new Promise<void>((resolve) => setImmediate(() => { void this.drain().finally(resolve); }));
     } catch { /* the follower never fails a write */ }
+  }
+
+  /**
+   * A batch that can change what the child holds is still queued or being read and sent: the child may not have it yet (a read sampled now is marked `behind`,
+   * mirror.ts). A batch naming only relations outside the seed plan (a lock, a lease, a queue) never reaches the child, so it marks nothing behind; a real
+   * mismatch read across it stays unexplained. Before the plan is read, every batch counts.
+   */
+  inFlight(): boolean { return this.queue.some((b) => this.followed(b)) || (this.current !== null && this.followed(this.current)); }
+
+  /** The batch can change a row the child follows: an `invalid` item, or a relation in the seed plan (any relation while the plan is unknown). */
+  private followed(batch: InvalidationBatch): boolean {
+    const plan = this.planNow;
+    return !plan || batch.items.some((item) => item.kind === 'invalid' || plan.has(item.relation));
   }
 
   /** Nothing published is still queued or being read and sent, and no lost send waits to be reported as an invalidation. */
@@ -141,7 +156,8 @@ export class ShadowFollower implements InvalidationSink {
     try {
       while (this.queue.length) {
         const batch = this.queue.shift()!;
-        try { await this.process(batch); } catch (error) { this.invalidate(`read_failed:${error instanceof Error ? error.name : 'unknown'}`); }
+        this.current = batch;
+        try { await this.process(batch); } catch (error) { this.invalidate(`read_failed:${error instanceof Error ? error.name : 'unknown'}`); } finally { this.current = null; }
       }
       if (this.sentQueued > 0 && this.send({ t: 'depth', queued: 0 })) this.sentQueued = 0;
     } finally { this.draining = null; }

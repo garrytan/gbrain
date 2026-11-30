@@ -12,25 +12,22 @@
  * with the brain's writes, so a read's answer comes from the brain's own data. A brain that was never seeded, or whose
  * seed is not followed, has an empty or stale store; reads against it mostly `diff`, and `status` says the brain needs a seed or a reseed.
  */
-import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, rmSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { join } from 'node:path';
 import type { BrainEngine } from '../core/engine.ts';
 import { withCallerAccess, withSchemaVersion, type CallerAccess } from '../core/search/private-visibility.ts';
 import { openRustEngine, type RustEngineAddonHandle } from '../core/rust-engine.ts';
-import { policyHash, READINESS_POLICY } from '../core/engine-swap/policy.ts';
-import { RUST_ENGINE_ABI } from '../core/rust-engine/addon-manifest.ts';
-import { loadedAddonPath, type RustAddon } from '../core/rust-engine/addon-loader.ts';
-import { servedCapabilities } from '../core/rust-engine/store-capabilities.ts';
+import type { RustAddon } from '../core/rust-engine/addon-loader.ts';
 import { loadRustEngineAddonOffline, type RustEngineAddonLoaderFn } from './addon.ts';
 import { RERUN_DEADLINE_MS } from './checks.ts';
 import { createAsker, createSerialQueue, createWaiter, membersDigest, policyApplies, privacyVerdict, RERUN_QUEUE_BOUND, resultDigest, safeCode } from './child-checks.ts';
 import { storeGuard } from './store-admission.ts';
 import { classifyError, classifyResult, type Classification } from './classify.ts';
 import { decodeValue, encodeValue } from './codec.ts';
-import { adapterIdentity, capabilitySetHash, currentBuild, ensureEpoch, internalErrorRecorder, readEpoch, type EpochBuild, type EpochManifest } from './evidence-epoch.ts';
-import { exactnessArm, qualifyMismatch, SHADOW_COMPARATOR_VERSION } from './exactness.ts';
+import { currentBuild, ensureEpoch, internalErrorRecorder, type EpochBuild, type EpochManifest } from './evidence-epoch.ts';
+import { buildEpochInputs } from './epoch-inputs.ts';
+import { exactnessArm, qualifyMismatch } from './exactness.ts';
 import { FollowChild, type FollowEvent, type FollowStore } from './follow-child.ts';
 import { appendFault, appendLedgerRows, writeSummaryFile, type ShadowLedgerRow, type ShadowSummaryFile } from './ledger.ts';
 import { newMirrorCounters, type MirrorCounters } from './mirror.ts';
@@ -103,13 +100,6 @@ export interface ShadowChildDeps {
   random?: () => number;
 }
 
-/** SHA-256 of the addon file the loader opened: the development override, else the cached build (addon-loader.ts). */
-function addonFileSha256(addon: RustAddon): string | null {
-  const path = loadedAddonPath(addon, process.env.GBRAIN_RUST_ENGINE_ADDON);
-  if (!path) return null;
-  try { return createHash('sha256').update(readFileSync(path)).digest('hex'); } catch { return null; } // silent-read-ok: null is the typed marker; the epoch records `unreadable`, never a digest
-}
-
 interface ReadEvent {
   t: 'read';
   id?: number;
@@ -122,6 +112,8 @@ interface ReadEvent {
   result: unknown;
   /** The caller-access record the primary read ran under (mirror.ts); Rust runs under it. Absent on a line from an older serving process. */
   access?: CallerAccess;
+  /** The serving process's follower held committed writes it had not yet sent when the primary read started (mirror.ts): lag evidence. */
+  behind?: boolean;
   /** With no `access`: the schema version the primary read rendered by (mirror.ts); Rust renders by it too. */
   schema_version?: number;
 }
@@ -298,14 +290,7 @@ function childEpoch(
       epochTried = true;
       if (seed && !deleted()) { // a deleted shadow directory must not be recreated by the manifest
         try {
-          epoch = ensureEpoch(shadowDir, {
-            seed_id: seed.seed_id,
-            rust_addon_sha256: load.ok ? ((deps.addonSha256 ?? addonFileSha256)(load.addon) ?? 'unreadable') : null,
-            comparator_version: SHADOW_COMPARATOR_VERSION,
-            adapter_version: adapterIdentity(RUST_ENGINE_ABI, load.ok ? String(load.addon.catalogVersion) : 'none', deps.adapterVersion),
-            capability_set_hash: load.ok ? capabilitySetHash((deps.capabilities ?? servedCapabilities)()) : null,
-            readiness_policy_hash: (deps.readinessPolicyHash ?? (() => policyHash(READINESS_POLICY)))(),
-          }, now(), (deps.build ?? currentBuild)());
+          epoch = ensureEpoch(shadowDir, buildEpochInputs(seed.seed_id, load, deps), now(), (deps.build ?? currentBuild)());
         } catch { epoch = null; }
       }
     }
@@ -423,7 +408,7 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
   const session = deps.session ?? process.env.GBRAIN_SHADOW_SESSION ?? '';
   // The tally saves once per event-loop turn, not once per sample, so the child keeps up with a burst of write samples.
   // The scratch store is a copy, not the shadow store: its opens need no admission, so the hook it is handed lets everything through.
-  const writes = createWriteComparer({ dir: shadowDir, load, tally: new WriteTally(shadowDir, curEpoch, () => !deleted(), process.pid, session, now, (save) => { setImmediate(save); }), alive: () => !deleted(), openEngine: deps.openEngine && ((addon, path) => deps.openEngine!(addon, path, async () => () => {})), onError: recordRustError });
+  const writes = createWriteComparer({ dir: shadowDir, load, tally: new WriteTally(shadowDir, curEpoch, () => !deleted(), process.pid, session, now, (save) => { setImmediate(save); }), alive: () => !deleted(), openEngine: deps.openEngine && ((addon, path) => deps.openEngine!(addon, path, async () => () => {})), onError: recordRustError, adapterVersion: deps.adapterVersion });
   const ask = createAsker(deps.writeControl, session);
   // A client child's (or a retired one's) lost lines are written on the same 2 s beat, never one durable write per verdict.
   const lineFlusher = setInterval(() => { try { writes.flush(); } catch { /* the lines stay held; the next beat tries again */ } }, deps.flushMs ?? 2_000);
@@ -456,7 +441,7 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
    * Classifies one comparison, then asks the serving process about the Rust pages the primary's answer lacked (privacy). A
    * mismatch on an exactness comparison is qualified as stale or inconclusive (`lagged`); a rerun passes null and keeps the raw mismatch.
    */
-  const judge = async (op: string, encodedArgs: unknown[], primary: unknown, rust: unknown, sid: string | undefined, phase: 'sample' | 'rerun', at: number, lagged: boolean | null): Promise<Classification> => {
+  const judge = async (op: string, encodedArgs: unknown[], primary: unknown, rust: unknown, sid: string | undefined, phase: 'sample' | 'rerun', at: number, lagged: boolean | 'relation_dirty' | null): Promise<Classification> => {
     // A rerun holds the DIGESTS of the primary's answer (the serving process keeps the answer: nothing but digests crosses the control channel): the whole
     // answer, and for a ranked read its membership (rows without scores, in a fixed order). Only a leak, equality, or equal membership is decided here:
     // the same rows in another order or with other scores are an order_diff, as on a first read; anything else is a plain diff, and the privacy question compares rows there.
@@ -540,9 +525,9 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
     if (stalled.size >= SHADOW_CHILD_STALL_LIMIT) { record(event, { outcome: 'timeout', reason: 'stalled' }, null, null); return; }
     const started = performance.now();
     // Stale needs evidence: committed work older than this read that the follower had not applied, when the read
-    // started or when it was compared.
+    // started or when it was compared, or that the serving process had not yet sent (`behind`).
     const capturedAt = event.at || now();
-    let lagged = follow.pendingBefore(capturedAt);
+    let lagged = event.behind === true || follow.pendingBefore(capturedAt);
     try {
       const args = decodeValue(event.args) as unknown[]; // inside the try: one malformed event is recorded, never a wedged loop
       let call!: Promise<unknown>;
@@ -555,7 +540,8 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
       }
       const encoded = encodeValue(out.value);
       lagged ||= follow.pendingBefore(capturedAt);
-      const c = await judge(event.op, event.args, event.result, encoded, event.sid, 'sample', capturedAt, lagged);
+      // A relation dirty when the answers are compared: the store differs on it until a pass repairs it, so a mismatch is stale and never compared (a rerun could not settle it: its barrier refuses while the watermark is invalid). It wins over lag: a lagged stale row counts as compared.
+      const c = await judge(event.op, event.args, event.result, encoded, event.sid, 'sample', capturedAt, follow.dirtyNow() ? 'relation_dirty' : lagged);
       scoreRecallLater(event, args, encoded);
       const task: RerunTask = { event, args, c, rustMs, rows: rowCount(encoded) };
       if (c.outcome !== 'inconclusive') record(event, c, rustMs, task.rows);
