@@ -383,6 +383,35 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g2 rules of t
     });
   });
 
+  test('the backlinks target check batches its pages by count and by bytes, and a cancelled check stops before its next batch', async () => {
+    const many = Array.from({ length: 1100 }, (_, i) => `ghost-${i}`);
+    const wide = Array.from({ length: 300 }, (_, i) => `ghost-${i}`);
+    const sizes: number[] = [];
+    const ctrl = new AbortController();
+    const orig = owner.readCallerPageAccess.bind(owner);
+    const spy = spyOn(owner, 'readCallerPageAccess').mockImplementation((async (...args: Parameters<RustEngine['readCallerPageAccess']>) => {
+      sizes.push(args[0].length);
+      const answer = await orig(...args);
+      if (args[0][0]?.slug === 'notes/cancel') ctrl.abort();
+      return answer;
+    }) as never);
+    const scoped = remoteArgScope(owner, 'listReferrerTargetSources', (...args) => owner.listReferrerTargetSources(...(args as Parameters<RustEngine['listReferrerTargetSources']>)), () => true)!;
+    let byCount: number[] = [], byBytes: number[] = [];
+    let outcome: string;
+    try {
+      await both('listReferrerTargetSources', ['notes/open', many], claim('default', many), same);
+      byCount = sizes.splice(0);
+      await both('listReferrerTargetSources', ['notes/'.padEnd(4096, 'x'), wide], claim('default', wide), same);
+      byBytes = sizes.splice(0);
+      outcome = await withRequestSignal(ctrl.signal, () => asCaller(() => scoped('notes/cancel', many), claim('default', many)))
+        .then(() => 'answered', (e: { name?: string }) => String(e.name));
+    } finally { spy.mockRestore(); }
+    // 1100 refs make a batch of 1024 and one of 76; 300 slugs of 4096 bytes make a batch of 1 MiB (256) and one of 44.
+    expect({ byCount, byBytes, outcome, cancelled: sizes }).toEqual({
+      byCount: [1024, 76, 1024, 76], byBytes: [256, 44, 256, 44], outcome: 'AbortError', cancelled: [1024],
+    });
+  });
+
   test('the private-slug probe takes at most 64 slugs and checks the pairs in batches of at most 1024', async () => {
     const slugs = (n: number) => ['notes/open', ...Array.from({ length: n - 2 }, (_, i) => `notes/none-${i}`), 'notes/bulk'];
     const sizes: number[] = [];
