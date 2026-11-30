@@ -18,9 +18,9 @@
  *  - Why existing coverage misses it: pages.test.ts "countPagesBy counts live pages per source and type" runs only a
  *    trusted caller (no `untrusted`), so an engine that refuses or ignores the option passes it.
  *  - Seam: none. Real engines; pages are written in a transaction whose write trust settings declare the tier, receipts
- *    go through the typed write-gate member, and the tools run through the real handler and dispatcher. get_backlinks runs
- *    with `search.remote_private_pages` visible: under the default policy its target lookup is raw SQL the Rust store
- *    does not serve (a separate stop), which would hide the count read this file pins.
+ *    go through the typed write-gate member, and the tools run through the real handler and dispatcher. Each tool runs
+ *    under the default policy, then with `search.remote_private_pages` visible; the process-wide visibility cache is
+ *    reset afterwards, also on failure.
  */
 import { describe, expect } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
@@ -64,6 +64,10 @@ const PAGES: Array<{ slug: string; type: string; date: string; tier?: string; fl
   { slug: 'notes/agent', type: 'note', date: '2025-01-01', tier: 'agent_written' },
   { slug: 'people/alice-example', type: 'person', date: '2026-06-01', tier: 'operator_curated', source: 'alt' },
   { slug: 'meetings/alt-private', type: 'meeting', date: '2026-06-01', tier: 'operator_curated', private: true, source: 'alt' },
+  // Two types outside the schema pack that no referrer of companies/acme-example has: get_backlinks with such a type
+  // reaches the page-count read. One is on a page every caller can read, the other only on a private page.
+  { slug: 'logs/custom-kind', type: 'zz-custom', date: '2026-06-01', tier: 'operator_curated' },
+  { slug: 'logs/private-kind', type: 'zz-private', date: '2026-06-01', tier: 'operator_curated', private: true },
 ];
 
 async function seed(engine: BrainEngine, backend: ParityBackend): Promise<void> {
@@ -119,12 +123,6 @@ async function answer(engine: BrainEngine, backend: ParityBackend, op: string, p
   }
 }
 
-/** get_backlinks `group: page` rows carry each arm's own write time as `date`: compare the rest. */
-const stable = (value: unknown): unknown => JSON.parse(JSON.stringify(value, (k, v) => (k === 'date' ? '<date>' : v)));
-
-/** An MCP answer with only each row's write time masked in its text: every other byte is compared across arms. */
-const maskDates = (value: unknown): unknown => JSON.parse(JSON.stringify(value).replace(/\\"date\\":\\"[0-9T:.Z-]+\\"/g, '\\"date\\":\\"<date>\\"'));
-
 const STATS_READS: Array<Record<string, unknown>> = [
   { by: 'source,type' },
   { by: 'source,type', since: '2026-01-01' },
@@ -133,12 +131,39 @@ const STATS_READS: Array<Record<string, unknown>> = [
   { by: 'source' },
 ];
 
+const ACME = 'companies/acme-example';
+
+/**
+ * Each type check get_backlinks makes: a referrer type, a pack type with no referrer, a visible type outside the pack
+ * with no referrer (the page-count read; answers empty with a notice naming the referrer types), a type only a private
+ * page has (refused under the default policy, a notice once private pages are visible) and an unknown type (refused,
+ * naming only the types the caller can read). `group: page` and the plain link rows each run the check.
+ */
 const BACKLINK_READS: Array<Record<string, unknown>> = [
-  { slug: 'companies/acme-example', group: 'page', type: 'person' },
-  { slug: 'companies/acme-example', group: 'page', type: 'note' },
-  { slug: 'companies/acme-example', group: 'page', type: 'zz-not-a-type' },
-  { slug: 'companies/acme-example', type: 'note' },
+  { slug: ACME, group: 'page', type: 'person' },
+  { slug: ACME, group: 'page', type: 'note' },
+  { slug: ACME, group: 'page', type: 'zz-custom' },
+  { slug: ACME, group: 'page', type: 'zz-private' },
+  { slug: ACME, group: 'page', type: 'zz-not-a-type' },
+  { slug: ACME, type: 'note' },
+  { slug: ACME, type: 'zz-custom' },
 ];
+
+const backlinkKey = (params: Record<string, unknown>) => `get_backlinks ${JSON.stringify(params)}`;
+
+/** The page and slug totals of a get_stats `by` answer. */
+const statsTotals = (value: unknown) => {
+  const ok = (value as { ok: { total_pages: number; distinct_slugs: number } }).ok;
+  return { pages: ok.total_pages, slugs: ok.distinct_slugs };
+};
+
+/** The text blocks an MCP answer carries, joined. */
+const mcpText = (value: unknown): string => (value as { content: Array<{ text: string }> }).content.map((c) => c.text).join('\n');
+
+const NO_REFERRER_OF = (type: string) => `No page linking to ${ACME} has type "${type}"; its referrers' types are person.`;
+
+/** The info notices an op answer emitted. */
+const whys = (value: unknown): string[] => (value as { notices: Array<{ why?: string }> }).notices.map((n) => n.why ?? '');
 
 describe('engine parity: page counts under a remote read policy', () => {
   parityTest(
@@ -158,9 +183,9 @@ describe('engine parity: page counts under a remote read policy', () => {
       }
       const total = (name: string) => (out[name] as { plain: { total: { pages: number } } }).plain.total.pages;
       // Each policy field changes the count: quarantine (any policy), private, the floor and suppression.
-      expect([total('trusted'), total('empty'), total('private'), total('floor'), total('suppressed'), total('all')]).toEqual([10, 9, 7, 8, 8, 5]);
+      expect([total('trusted'), total('empty'), total('private'), total('floor'), total('suppressed'), total('all')]).toEqual([12, 11, 8, 10, 10, 6]);
       // `since` drops the two pages dated 2025 under every policy that kept them.
-      expect((out.all as { since: { total: { pages: number } } }).since.total.pages).toBe(3);
+      expect((out.all as { since: { total: { pages: number } } }).since.total.pages).toBe(4);
       return out;
     },
   );
@@ -171,17 +196,42 @@ describe('engine parity: page counts under a remote read policy', () => {
     async (engine, backend) => {
       await seed(engine, backend);
       const out: Record<string, unknown> = {};
-      for (const params of STATS_READS) out[`get_stats ${JSON.stringify(params)}`] = await answer(engine, backend, 'get_stats', params);
-      out['list_pages guessed type'] = await answer(engine, backend, 'list_pages', { type: 'zz-guessed' });
-      expect(JSON.stringify(out['list_pages guessed type'])).toContain('No page you can read has type \\"zz-guessed\\"');
-      // The policy hides the private, quarantined pages from the counts the caller sees.
-      expect(out[`get_stats ${JSON.stringify(STATS_READS[0])}`]).not.toMatchObject({ error: expect.anything() });
-      await engine.setConfig(REMOTE_PRIVATE_PAGES_KEY, 'visible');
-      __resetPrivateVisibilityCacheForTests();
-      for (const params of BACKLINK_READS) out[`get_backlinks ${JSON.stringify(params)}`] = stable(await answer(engine, backend, 'get_backlinks', params));
-      out['visible get_stats by=source,type'] = await answer(engine, backend, 'get_stats', { by: 'source,type' });
-      out['visible list_pages guessed type'] = await answer(engine, backend, 'list_pages', { type: 'zz-guessed' });
-      expect(out[`get_backlinks ${JSON.stringify(BACKLINK_READS[2])}`]).toMatchObject({ error: { code: 'invalid_params' } });
+      try {
+        // Default policy: private pages are hidden from a remote caller.
+        for (const params of STATS_READS) out[`get_stats ${JSON.stringify(params)}`] = await answer(engine, backend, 'get_stats', params);
+        out['list_pages guessed type'] = await answer(engine, backend, 'list_pages', { type: 'zz-guessed' });
+        for (const params of BACKLINK_READS) out[backlinkKey(params)] = await answer(engine, backend, 'get_backlinks', params);
+        // Then with private pages visible to remote callers.
+        await engine.setConfig(REMOTE_PRIVATE_PAGES_KEY, 'visible');
+        __resetPrivateVisibilityCacheForTests();
+        out['visible get_stats by=source,type'] = await answer(engine, backend, 'get_stats', { by: 'source,type' });
+        out['visible list_pages guessed type'] = await answer(engine, backend, 'list_pages', { type: 'zz-guessed' });
+        for (const params of BACKLINK_READS) out[`visible ${backlinkKey(params)}`] = await answer(engine, backend, 'get_backlinks', params);
+      } finally {
+        __resetPrivateVisibilityCacheForTests();
+      }
+      const stats = (params: Record<string, unknown>) => statsTotals(out[`get_stats ${JSON.stringify(params)}`]);
+      // The default policy leaves out the quarantined page and the three private ones; visible private pages count again.
+      expect(stats(STATS_READS[0]!)).toEqual({ pages: 8, slugs: 7 });
+      expect(stats(STATS_READS[1]!)).toEqual({ pages: 6, slugs: 5 });
+      expect(statsTotals(out['visible get_stats by=source,type'])).toEqual({ pages: 11, slugs: 10 });
+      expect(whys(out['list_pages guessed type'])).toEqual([
+        'No page you can read has type "zz-guessed". Page types here, most pages first: note (3), person (3), company (1), zz-custom (1).']);
+      expect(whys(out['visible list_pages guessed type'])).toEqual([
+        'No page you can read has type "zz-guessed". Page types here, most pages first: person (4), note (3), company (1), meeting (1), zz-custom (1), zz-private (1).']);
+      const backlinks = (params: Record<string, unknown>, visible = false) => out[`${visible ? 'visible ' : ''}${backlinkKey(params)}`] as { error?: { code: string; detail: string } };
+      // A visible type with no referrer answers empty with the notice naming the referrer types, in both read modes.
+      for (const visible of [false, true]) {
+        expect(whys(backlinks(BACKLINK_READS[2]!, visible))).toContain(NO_REFERRER_OF('zz-custom'));
+        expect(whys(backlinks(BACKLINK_READS[6]!, visible))).toContain(NO_REFERRER_OF('zz-custom'));
+        expect(backlinks(BACKLINK_READS[4]!, visible).error?.code).toBe('invalid_params');
+      }
+      // A type only a private page has is unknown to a caller that cannot read it, and its refusal does not name it.
+      const hidden = backlinks(BACKLINK_READS[3]!);
+      expect(hidden.error?.code).toBe('invalid_params');
+      const validTypes = (JSON.parse(hidden.error!.detail) as { valid_types: string[] }).valid_types;
+      expect([validTypes.includes('zz-custom'), validTypes.includes('zz-private')]).toEqual([true, false]);
+      expect(whys(backlinks(BACKLINK_READS[3]!, true))).toContain(NO_REFERRER_OF('zz-private'));
       return out;
     },
   );
@@ -192,14 +242,26 @@ describe('engine parity: page counts under a remote read policy', () => {
     async (engine, backend) => {
       await seed(engine, backend);
       const opts = { remote: true, transport: 'stdio' as const, sourceId: 'default', takesHoldersAllowList: ['world'], config: { engine: backend } };
-      const call = async (tool: string, params: Record<string, unknown>) => maskDates(await dispatchToolCall(engine, tool, { ...params }, opts as never));
+      const call = async (tool: string, params: Record<string, unknown>) => dispatchToolCall(engine, tool, { ...params }, opts as never);
       const out: Record<string, unknown> = {};
-      for (const params of STATS_READS) out[`get_stats ${JSON.stringify(params)}`] = await call('get_stats', params);
-      out['list_pages guessed type'] = await call('list_pages', { type: 'zz-guessed' });
-      await engine.setConfig(REMOTE_PRIVATE_PAGES_KEY, 'visible');
-      __resetPrivateVisibilityCacheForTests();
-      for (const params of BACKLINK_READS) out[`get_backlinks ${JSON.stringify(params)}`] = await call('get_backlinks', params);
-      for (const [key, value] of Object.entries(out)) expect({ key, isError: (value as { isError?: boolean }).isError === true }).toEqual({ key, isError: key.includes('zz-not-a-type') });
+      try {
+        for (const params of STATS_READS) out[`get_stats ${JSON.stringify(params)}`] = await call('get_stats', params);
+        out['list_pages guessed type'] = await call('list_pages', { type: 'zz-guessed' });
+        for (const params of BACKLINK_READS) out[backlinkKey(params)] = await call('get_backlinks', params);
+        await engine.setConfig(REMOTE_PRIVATE_PAGES_KEY, 'visible');
+        __resetPrivateVisibilityCacheForTests();
+        for (const params of BACKLINK_READS) out[`visible ${backlinkKey(params)}`] = await call('get_backlinks', params);
+      } finally {
+        __resetPrivateVisibilityCacheForTests();
+      }
+      const refused = new Set([backlinkKey(BACKLINK_READS[3]!), backlinkKey(BACKLINK_READS[4]!), `visible ${backlinkKey(BACKLINK_READS[4]!)}`]);
+      for (const [key, value] of Object.entries(out)) expect({ key, isError: (value as { isError?: boolean }).isError === true }).toEqual({ key, isError: refused.has(key) });
+      expect(mcpText(out['list_pages guessed type'])).toContain(
+        'No page you can read has type "zz-guessed". Page types here, most pages first: note (3), person (2), company (1), zz-custom (1).');
+      for (const key of [backlinkKey(BACKLINK_READS[2]!), backlinkKey(BACKLINK_READS[6]!), `visible ${backlinkKey(BACKLINK_READS[2]!)}`]) {
+        expect(mcpText(out[key])).toContain(NO_REFERRER_OF('zz-custom'));
+      }
+      expect(mcpText(out[`visible ${backlinkKey(BACKLINK_READS[3]!)}`])).toContain(NO_REFERRER_OF('zz-private'));
       return out;
     },
   );
