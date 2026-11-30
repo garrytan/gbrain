@@ -43,7 +43,7 @@ import { nextGeneration, type ShadowFollower } from './follower.ts';
 import { primaryTables } from './seed-gaps.ts';
 import { ACTIVE_REFRESH_STATES_SQL } from '../core/persistence/worktree-refresh-schema.ts';
 import type { ReadSource } from './read-pool.ts';
-import { ownerOnlyMarksUnreadable, primaryOwnerOnlyHeld, readSeedRecord, relationRead } from './seed.ts';
+import { marksUnreadableInSnapshot, primaryOwnerOnlyHeld, readSeedRecord, relationRead } from './seed.ts';
 import { readEpoch } from './evidence-epoch.ts';
 
 export const RECONCILE_INTERVAL_ROWS = 500;
@@ -390,7 +390,7 @@ export class Reconciler {
           marksUnread = true; rec.error ??= 'owner_only_marks_unreadable'; this.dirty.add(rp.relation); save(null);
           await this.o.rpc('relationDirty', { relation: rp.relation, reason: 'owner_only_marks_unreadable', at: passStart - 1 }, 30_000);
         };
-        if (rp.relation === 'owner_only_marks' && await this.read((_, query) => ownerOnlyMarksUnreadable(query))) { await unreadable(); continue; }
+        if (rp.relation === 'owner_only_marks' && await this.read((_, query, state) => marksUnreadableInSnapshot(query, state))) { await unreadable(); continue; }
         const from = cursor?.relation === rp.relation ? cursor : null;
         cursor = null;
         const factFailuresBefore = this.factCheckFailures;
@@ -545,11 +545,11 @@ export class Reconciler {
     for (;;) {
       const generation = nextGeneration();
       const from: readonly string[] | null = after;
-      const rows: KeysetRow[] | null = await this.read(async (tx, query) => {
+      const rows: KeysetRow[] | null = await this.read(async (tx, query, state) => {
         // The marks are checked before their rows: a login whose SELECT was revoked since the pass's own check has no rows to
         // read (a read of them would fail with 42501 and leave the watermark as it was), and the read holds the lock that
         // keeps the policy the check sees the one the rows are read under.
-        if (marks && await ownerOnlyMarksUnreadable(query)) return null;
+        if (marks && await marksUnreadableInSnapshot(query, state)) return null;
         return readKeysetRows(tx, read, from, size);
       });
       if (rows === null) return null;

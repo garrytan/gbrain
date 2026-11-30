@@ -324,7 +324,7 @@ d('the seal change token on Postgres', () => {
     await engine.executeRaw(`CREATE ROLE ${role} NOLOGIN BYPASSRLS`); // the read turns row security off, as the brain owner may
     await engine.executeRaw(`GRANT USAGE ON SCHEMA public TO ${role}`);
     await engine.executeRaw(`GRANT SELECT ON ALL TABLES IN SCHEMA public TO ${role}`);
-    const wrapped: ReadSource = { pauseMs: reads.pauseMs, close: async () => {}, read: (fn) => reads.read(async (tx, query) => { await query(`SET LOCAL ROLE ${role}`); return fn(tx, query); }) };
+    const wrapped: ReadSource = { pauseMs: reads.pauseMs, close: async () => {}, read: (fn) => reads.read(async (tx, query, marks) => { await query(`SET LOCAL ROLE ${role}`); return fn(tx, query, marks); }) };
     return { reads: wrapped, drop: async () => { await engine.executeRaw(`DROP OWNED BY ${role}`).catch(() => undefined); await engine.executeRaw(`DROP ROLE IF EXISTS ${role}`).catch(() => undefined); } };
   }
 

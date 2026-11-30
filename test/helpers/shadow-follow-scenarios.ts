@@ -579,8 +579,8 @@ export function defineFollowScenarios(ctx: FollowScenarioContext): void {
       let checks = 0;
       const reads$ = {
         pauseMs: 0, close: () => base.close(),
-        read: <T>(fn: Parameters<typeof base.read<T>>[0]) => base.read((tx, query) => fn(tx, (async (sql: string, params?: unknown[]) =>
-          /gbrain_owner_only_marks_denied\('r'\)/.test(sql) ? [{ denied: ++checks === 1 ? 'false' : 'true' }] : query(sql, params)) as typeof query)),
+        read: <T>(fn: Parameters<typeof base.read<T>>[0]) => base.read((tx, query, marks) => fn(tx, (async (sql: string, params?: unknown[]) =>
+          /gbrain_owner_only_marks_denied\('r'\)/.test(sql) ? [{ denied: ++checks === 1 ? 'false' : 'true' }] : query(sql, params)) as typeof query, marks)),
       };
       const state = async () => await (r.store as unknown as RustStore).brain.ownerOnlyMarkState();
       try {
@@ -603,11 +603,11 @@ export function defineFollowScenarios(ctx: FollowScenarioContext): void {
       // Row-level security limits this login's reads of the marks; the reconciler stops as soon as the pass has checked.
       const reads$ = {
         pauseMs: 0, close: () => base.close(),
-        read: <T>(fn: Parameters<typeof base.read<T>>[0]) => base.read((tx, query) => fn(tx, (async (sql: string, params?: unknown[]) => {
+        read: <T>(fn: Parameters<typeof base.read<T>>[0]) => base.read((tx, query, marks) => fn(tx, (async (sql: string, params?: unknown[]) => {
           if (!/gbrain_owner_only_marks_denied\('r'\)/.test(sql)) return query(sql, params);
           small.stop();
           return [{ denied: 'true' }];
-        }) as typeof query)),
+        }) as typeof query, marks)),
       };
       try {
         small = new Reconciler({ dir: r.dir, reads: reads$, rpc: r.rpc, follower: r.follower });
@@ -680,11 +680,11 @@ export function defineFollowScenarios(ctx: FollowScenarioContext): void {
       let denied = true;
       const reads$ = {
         pauseMs: 0, close: () => base.close(),
-        read: <T>(fn: Parameters<typeof base.read<T>>[0]) => base.read((tx, query) => fn(tx, (async (sql: string, params?: unknown[]) => {
+        read: <T>(fn: Parameters<typeof base.read<T>>[0]) => base.read((tx, query, marks) => fn(tx, (async (sql: string, params?: unknown[]) => {
           if (!denied || !/gbrain_owner_only_marks_denied\('r'\)/.test(sql)) return query(sql, params);
           small.stop();
           return [{ denied: 'true' }];
-        }) as typeof query)),
+        }) as typeof query, marks)),
       };
       try {
         // A write only a full pass settles, so the watermark is valid at the end only if the resumed pass restores it.
@@ -710,7 +710,7 @@ export function defineFollowScenarios(ctx: FollowScenarioContext): void {
       let open = 0;
       let pageIntervals = 0;
       let rpcsInsideReads = 0;
-      const reads$ = { pauseMs: 0, close: () => base.close(), read: <T>(fn: Parameters<typeof base.read<T>>[0]) => base.read(async (tx, query) => { open++; try { return await fn(tx, query); } finally { open--; } }) };
+      const reads$ = { pauseMs: 0, close: () => base.close(), read: <T>(fn: Parameters<typeof base.read<T>>[0]) => base.read(async (tx, query, marks) => { open++; try { return await fn(tx, query, marks); } finally { open--; } }) };
       const rpc = <T>(method: string, args?: Record<string, unknown>): Promise<T> => { if (open > 0) rpcsInsideReads++; if (method === 'relationDigest' && args?.relation === 'pages') pageIntervals++; return r.rpc<T>(method, args); };
       try {
         await ctx.primary().executeRaw(`UPDATE pages SET title = 'Changed Behind The Back' WHERE slug = 'people/alice-example'`);

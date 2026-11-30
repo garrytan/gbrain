@@ -155,12 +155,12 @@ const RACE_MS = 500;
     // interval), after that read's snapshot.
     const reads: ReadSource = {
       pauseMs: 0, close: () => base.close(),
-      read: <T>(fn: Parameters<typeof base.read<T>>[0]) => base.read(async (tx, query) => {
+      read: <T>(fn: Parameters<typeof base.read<T>>[0]) => base.read(async (tx, query, marks) => {
         if (armed && !altered) altered = (await tighten()).altered;
         return fn(tx, (async (sql: string, params?: unknown[]) => {
           if (/gbrain_owner_only_marks_denied\('r'\)/.test(sql)) armed = true;
           return query(sql, params);
-        }) as typeof query);
+        }) as typeof query, marks);
       }),
     };
     try {
@@ -177,22 +177,28 @@ const RACE_MS = 500;
   }, 120_000);
 
   /** Runs a reconcile pass over the marks as the limited login, on a Rust store seeded while the marks held one global mark. */
-  async function marksPassAsReader(arm?: () => Promise<void>, between?: () => Promise<void>): Promise<{ error: string | undefined; closed: () => Promise<boolean>; watermark: () => unknown; close: () => Promise<void> }> {
+  async function marksPassAsReader(arm?: () => Promise<void>, between?: () => Promise<void>, inside?: () => Promise<void>): Promise<{ error: string | undefined; repaired: number; closed: () => Promise<boolean>; watermark: () => unknown; close: () => Promise<void> }> {
     const addon: RustAddon = await loadRustAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: BUILT } });
     const dir = mkdtempSync(join(tmpdir(), 'gbrain-shadow-marks-read-'));
     dirs.push(dir);
     const r = await openFollowRig(admin, addon, dir, 'postgres');
     const base = openReadSource(reader, { pauseMs: 0 });
     // `between` runs once, in the gap after the pass has checked the marks and before the read of their first interval.
+    // `inside` runs once, in the read that follows it, after that read's snapshot is fixed and before its callback.
     let checked = false;
+    let insideNext = false;
+    let fired = false;
     const reads: ReadSource = !between ? base : {
       pauseMs: 0, close: () => base.close(),
       read: async <T>(fn: Parameters<typeof base.read<T>>[0]) => {
-        if (checked) { checked = false; await between(); }
-        return base.read(async (tx, query) => fn(tx, (async (sql: string, params?: unknown[]) => {
+        if (checked && !fired) { checked = false; fired = true; await between(); insideNext = !!inside; }
+        return base.read(async (tx, query, marks) => {
+          if (insideNext) { insideNext = false; await inside!(); }
+          return fn(tx, (async (sql: string, params?: unknown[]) => {
           if (/gbrain_owner_only_marks_denied\('r'\)/.test(sql)) checked = true;
           return query(sql, params);
-        }) as typeof query));
+        }) as typeof query, marks);
+        });
       },
     };
     const closed = async () => (await (r.store as unknown as RustStore).brain.ownerOnlyMarkState()).closed;
@@ -207,7 +213,7 @@ const RACE_MS = 500;
     const pass = await new Reconciler({ dir, reads, rpc: r.rpc, follower: r.follower }).run('dirty', ['owner_only_marks']);
     r.child.tick();
     const watermark = () => buildFollowStatus(dir, { enabled: true, sample_rate: 0.1 } as unknown as ShadowState).follower.coverage_watermark;
-    return { error: pass.error, closed, watermark, close: async () => { await reads.close(); await r.close(); } };
+    return { error: pass.error, repaired: pass.repaired_by_relation.owner_only_marks ?? 0, closed, watermark, close: async () => { await reads.close(); await r.close(); } };
   }
 
   // Fails on the old code: a v322 schema counts any permissive policy as a complete read of the marks, so the pass
@@ -308,6 +314,32 @@ const RACE_MS = 500;
       expect({ error: run.error, watermark: run.watermark(), closed: await run.closed() }).toMatchObject({ error: 'owner_only_marks_unreadable', watermark: { valid: false, invalidated_reason: 'owner_only_marks_unreadable' }, closed: true });
     } finally {
       await run?.close();
+      await admin.executeRaw(`GRANT SELECT ON owner_only_marks TO ${READER}`);
+    }
+  }, 120_000);
+
+  // The race the lock cannot close: a login with no SELECT takes no lock, so after its probe (and its probe inside the
+  // snapshot) answer "unreadable", the owner can grant SELECT and add a restrictive policy before the read's callback runs.
+  // Row-level security is planned from the current catalog, while the completeness check reads the policies in the
+  // snapshot and sees only the old permissive one: the check passes and the rows come back filtered, so a mark the primary
+  // keeps would read as deleted. The read must treat the unreadable state it saw as final: no mark read, none replaced.
+  test('a SELECT granted and a restrictive policy added after an unreadable probe never read the marks as deleted', async () => {
+    const restrictive = `${POLICY}_restrict`;
+    let run: Awaited<ReturnType<typeof marksPassAsReader>> | undefined;
+    try {
+      run = await marksPassAsReader(
+        async () => undefined,
+        async () => { await admin.executeRaw(`REVOKE SELECT ON owner_only_marks FROM ${READER}`); },
+        async () => {
+          await admin.executeRaw(`GRANT SELECT ON owner_only_marks TO ${READER}`);
+          await admin.executeRaw(`CREATE POLICY ${restrictive} ON owner_only_marks AS RESTRICTIVE FOR SELECT TO ${READER} USING (row_table <> '*')`);
+        },
+      );
+      expect({ error: run.error, repaired: run.repaired, watermark: run.watermark(), closed: await run.closed() })
+        .toMatchObject({ error: 'owner_only_marks_unreadable', repaired: 0, watermark: { valid: false, invalidated_reason: 'owner_only_marks_unreadable' }, closed: true });
+    } finally {
+      await run?.close();
+      await admin.executeRaw(`DROP POLICY IF EXISTS ${restrictive} ON owner_only_marks`);
       await admin.executeRaw(`GRANT SELECT ON owner_only_marks TO ${READER}`);
     }
   }, 120_000);

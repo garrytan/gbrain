@@ -9,14 +9,19 @@
 import type { BrainEngine } from '../core/engine.ts';
 import { hasCapability } from '../core/engine-capabilities.ts';
 import { DIGEST_SESSION_SETTINGS, digestQuery } from '../core/persistence/graduation-digest.ts';
-import { checkMarksInSnapshot, lockTables, MARKS_TABLE, probeOwnerOnlyMarks, retryOnce, type MarksQuery } from './marks-probe.ts';
+import { checkMarksInSnapshot, lockTables, MARKS_TABLE, probeOwnerOnlyMarks, retryOnce, type MarksQuery, type MarksState } from './marks-probe.ts';
 
 export type ReadQuery = ReturnType<typeof digestQuery>;
 
 export interface ReadSource {
   /** How long a caller walking many reads in a row waits between them, so a pass does not hog the connection. */
   readonly pauseMs: number;
-  read<T>(fn: (tx: BrainEngine, query: ReadQuery) => Promise<T>): Promise<T>;
+  /**
+   * `marks` is the state of `owner_only_marks` the read's snapshot saw. A read that touches the marks must treat
+   * `present_unreadable` as final (no lock was taken, so a grant or a policy committed after the snapshot is not
+   * something the read can judge) and read no mark.
+   */
+  read<T>(fn: (tx: BrainEngine, query: ReadQuery, marks: MarksState) => Promise<T>): Promise<T>;
   close(): Promise<void>;
 }
 
@@ -67,8 +72,8 @@ export function openReadSource(primary: BrainEngine, opts: { pauseMs?: number } 
           if (postgres) await query(`SET LOCAL statement_timeout = ${READ_TIMEOUT_MS}`);
           if (marks === 'present_lockable') await lockTables(query, [MARKS_TABLE]);
           await query(DIGEST_SESSION_SETTINGS);
-          await checkMarksInSnapshot(query, marks);
-          return fn(tx, query);
+          const inSnapshot = await checkMarksInSnapshot(query, marks);
+          return fn(tx, query, inSnapshot);
         }, { readOnly: true });
       });
     },

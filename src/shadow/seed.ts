@@ -166,6 +166,16 @@ export async function ownerOnlyMarksUnreadable(query: SeedQuery): Promise<boolea
   return (await query(`SELECT (${helper}NOT (${ownerOnlyReadsCompleteExpr(rel, "'r'")}))::text AS denied`))[0]?.denied === 'true';
 }
 
+/**
+ * `ownerOnlyMarksUnreadable` for a read that has already met the marks' state (`MarksState` from its snapshot). A marks
+ * table the snapshot found unreadable is unreadable, whatever the catalog says now: the read took no lock, so a grant
+ * and a policy committed after the snapshot can make the completeness check (which reads the policies in the snapshot)
+ * pass while the rows are planned under the new policy and come back filtered.
+ */
+export async function marksUnreadableInSnapshot(query: SeedQuery, state: MarksState | undefined): Promise<boolean> {
+  return state === 'present_unreadable' || await ownerOnlyMarksUnreadable(query);
+}
+
 /** Throws `owner_only_marks_unreadable` when this login cannot read every owner-only mark (`ownerOnlyMarksUnreadable`). */
 async function refuseUnreadableMarks(query: SeedQuery): Promise<void> {
   if (!await ownerOnlyMarksUnreadable(query)) return;
