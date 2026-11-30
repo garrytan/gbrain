@@ -439,7 +439,7 @@ weights of the pages they may read and store their retrieval event for the claim
     snapshots before the first one the caller's own versions read (`getVersions` with `excludePrivate`) does not list, so
     a private draft of a page made public later does not cross.
   - `ARG_SCOPES` (served/remote-arg-scope.ts): the members whose page policy, sources or row locks come from arguments
-    the client chose run with the server's page policy and the claim's source grant (slices g0, g1 and g2, below).
+    the client chose run with the server's page policy and the claim's source grant (slices g0, g1, g2 and g3, below).
   - Output guards: `nextLivePageAfter` steps past pages the caller may not read (at most 1,000 steps and the read
     deadline, then `scan_gap_hidden`, served/remote-scan-guard.ts); `readAccessMembers` answers by member id only and
     refuses the list and email forms (`member_directory_out_of_scope`).
@@ -617,6 +617,37 @@ Slice g1 also fixed these (coordinator rulings EMBER-L3:0912-PST and EMBER-L3-g1
     (`test/rust-served-federated-claims.serial.test.ts`, both routes). No code change was needed.
   - Residual: the guest ref pages' re-derive marks and the second page read run after the member's read, as a check,
     not in one store snapshot with it.
+- Slice g3 (group D, sixteen rows of a1-arg-guards.tsv; `test/rust-served-a1-g3-rules.serial.test.ts`, both routes and
+  both call paths) guards the reads that answer by a slug, a prefix, a title or a page list the client named. A remote
+  caller reads only pages it may read, in the sources of its claim's grant; a source outside the grant, or no claim,
+  gets the closed answer (no rows, null, or no entity). By kind:
+  - Check the slugs first, for the two limited reads (`findExactBasenameCandidates`, `readLiveSlugs`; the store stops at
+    two slugs): the slugs the caller may read go to the read, so a private page never takes one of the two places. They
+    take at most 64 slugs of at most 4096 bytes (`too_many_slugs`, `slug_too_long`), and the pages are checked in the
+    bounded batches of `readableRefKeys` (a cancelled call stops before the next batch).
+  - Check the one page, for `readPageTitle`, `readPageReferenceDate` and `readEntityAnchoredPages`: a page the caller may
+    not read answers null (no entity, no pages), a soft-deleted private page included. The anchored pages are then the
+    readable ones.
+  - Filter the rows after the read, for `listLivePageTitles`, `listPageAliasNames`, `readEntityIdentityIdsForPages`,
+    `readPageAliasRows`, `readTextMentionPages`, `readPrefixCandidates`, `readPrefixTitleMatches` and
+    `readSeedTitleSlugs`: a row whose page the caller may not read is dropped. No pair is built from the arguments, so
+    the list reads need no bound.
+  - Run the member under the caller's page policy, for `readPrefixDirs` (a new `privacy` argument that the engine SQL
+    applies, `caller`, or `floor` when the client sent it; the store takes it as a page policy) and
+    `listNameVariantCandidates` (answered by `listVisibleNameVariantCandidates` under the page policy of the call).
+  - `readBeliefHistoryRows`: a row the caller may not read crosses as its id alone (its other columns null, visibility
+    private), so the caller's reader (`readBeliefHistoryPage`) still pages on `scanned` and the last scanned id. The rule
+    is the one the reader applies (`remoteVisibleBeliefRows` in belief/history.ts, one function for both), with the take
+    holder fixed to `world`.
+  - Two losses fail closed (never wider than in process). First, on a brain whose operator relaxed privacy for remote
+    reads, `readPrefixDirs` keeps the caller's own page policy, which the relaxed brain does not lift, so it answers
+    less than `get_page` does; the take rows of a caller whose takes allow-list is wider than `world` are also fewer.
+    Second, a read limited by its rows and filtered by its output (`readPrefixCandidates`, `readPrefixTitleMatches`,
+    `readSeedTitleSlugs`, `readEntityAnchoredPages`) can answer fewer rows than its limit when private pages took places.
+  - Residuals: the readable check and the member's read are two reads (a page whose readers change between them is
+    answered as the check saw it); `readPrefixCandidates` counts the links and chunks that private pages contribute to a
+    readable page's `connection_count`; a hidden belief row still tells its id (the ledger's own row numbering); and a
+    call in a held transaction runs its page checks on the engine, not in the caller's snapshot, as the g2 checks do.
 
 The lock also holds while any member of `OWNER_IPC_REMOTE_HAND_READS` (the hand reads, which a remote caller sends with
 arguments it chose) has no class in `test/fixtures/served-member-lists/a1-hand-reads.tsv`. A class needs its evidence:
