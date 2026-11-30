@@ -146,6 +146,13 @@ export const DIVERGENCE_NORMALIZERS: Record<string, (value: unknown) => unknown>
     }
     return value;
   },
+  // A guarded write under a source scope that is not JSON: Postgres raises 22P02 at the trigger's ::jsonb cast, Rust
+  // refuses it as no source (managed_writer_guard:allowlist). Set aside which refusal; the write must still be refused.
+  'scope-cast-refusal': (value) => {
+    if (value === null || typeof value !== 'object' || !('refused' in value)) return value;
+    const v = value as { refused: unknown };
+    return { ...v, refused: v.refused === null ? null : 'refused' };
+  },
 };
 
 const DIVERGENCE_DIR = join(import.meta.dir, '..', 'rust-expected-divergence');

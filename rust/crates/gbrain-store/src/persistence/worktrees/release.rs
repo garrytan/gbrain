@@ -62,6 +62,16 @@ pub(crate) fn brain_mode_in(read: &dyn KvRead) -> Result<BrainModeRecord> {
     Ok(get_json::<BrainModeRecord>(read, &brain_mode_key())?.unwrap_or_default())
 }
 
+/// `persistence_brain.enabled`: whether the brain is managed (the write guard's question).
+pub(crate) fn brain_managed_in(read: &dyn KvRead) -> Result<bool> {
+    Ok(brain_mode_in(read)?.enabled)
+}
+
+/// Whether `key` is the brain mode record's key.
+pub(crate) fn is_brain_mode_key(key: &[u8]) -> bool {
+    key == brain_mode_key().as_slice()
+}
+
 /// `setBrainEnabled(enabled)`: moves the epoch by one and returns it as text. Turning managed
 /// persistence on records the first activation time. A store with no brain id has no brain row
 /// to update and refuses.

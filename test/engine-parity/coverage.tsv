@@ -130,7 +130,7 @@ disconnect	lifecycle	yes	3	yes	yes	yes	serves
 reconnect	lifecycle	yes	1	no	yes	yes	serves
 initSchema	lifecycle	yes	4	yes	yes	yes	serves
 holdSchemaMigrationLock	lifecycle	yes	1	no	n/a:postgres-only	yes	serves
-transaction	lifecycle	yes	419	no	yes	yes	serves
+transaction	lifecycle	yes	427	no	yes	yes	serves
 transactionDirect	lifecycle	yes	27	no	yes	yes	serves
 registerBeforeDisconnect	lifecycle	yes	2	no	yes	yes	serves
 withReservedConnection	lifecycle	yes	1	no	yes	yes	refuses:raw_sql
@@ -147,11 +147,11 @@ scanTextColumns	lifecycle	yes	18	no	yes	yes	serves
 pauseManagedPersistence	lifecycle	yes	2	no	yes	yes	serves
 restoreManagedPersistence	lifecycle	no	0	no	-	-	-
 withManagedPersistencePaused	lifecycle	yes	10	no	yes	yes	serves
-getPage	pages	yes	320	yes	yes	yes	serves
+getPage	pages	yes	325	yes	yes	yes	serves
 readPageSnapshot	pages	yes	139	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	9	no	yes	yes	serves
 lockPageKeys	pages	yes	17	no	yes	yes	serves
-putPage	pages	yes	1507	yes	yes	yes	serves
+putPage	pages	yes	1515	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	54	yes	yes	yes	serves
@@ -164,7 +164,7 @@ purgeDeletedPages	pages	yes	15	no	yes	yes	serves
 listPages	pages	yes	45	yes	yes	yes	serves
 findPages	pages	yes	5	no	yes	yes	serves
 listKnownNames	pages	yes	1	no	yes	yes	refuses:raw_sql
-countPagesBy	pages	yes	2	no	yes	yes	serves
+countPagesBy	pages	yes	5	no	yes	yes	serves
 pageTypeTotals	pages	yes	2	no	yes	yes	serves
 pagePrefixSamples	pages	yes	3	no	yes	yes	serves
 countPagesByTypeForSource	pages	yes	2	no	yes	yes	serves
@@ -440,7 +440,7 @@ listFactsFencePages	extraction	no	0	no	-	-	-
 listSweepStalePages	extraction	yes	1	no	yes	yes	serves
 listSweepDeferredPages	extraction	no	0	no	-	-	-
 listPageRefsForSlugs	extraction	yes	1	no	yes	yes	serves
-addLink	links	yes	172	yes	yes	yes	serves
+addLink	links	yes	175	yes	yes	yes	serves
 addLinksBatch	links	yes	47	yes	yes	yes	serves
 replaceDerivedLinks	links	yes	19	no	yes	yes	serves
 replaceDerivedLinksBatch	links	yes	1	no	yes	yes	serves
@@ -807,7 +807,7 @@ refreshPageBody	sync_aliases	yes	2	no	yes	yes	serves
 updatePageContextualRetrievalState	sync_aliases	yes	4	no	yes	yes	serves
 migrateFactsToCanonical	sync_aliases	yes	2	no	yes	yes	serves
 getConfig	config	yes	64	no	yes	yes	serves
-setConfig	config	yes	106	no	yes	yes	serves
+setConfig	config	yes	108	no	yes	yes	serves
 unsetConfig	config	yes	4	no	yes	yes	serves
 listConfigKeys	config	yes	5	no	yes	yes	serves
 getAllConfig	config	yes	2	no	yes	yes	serves
@@ -818,8 +818,8 @@ getSourceStrictness	import_guards	yes	2	no	yes	yes	serves
 readPersistenceBrainId	import_guards	yes	32	no	yes	yes	serves
 readLocalWriterRow	import_guards	yes	12	no	yes	yes	serves
 insertLocalWriterRow	import_guards	yes	12	no	yes	yes	serves
-readTransactionSettings	import_guards	yes	15	no	yes	yes	serves
-applyTransactionSettings	import_guards	yes	114	no	yes	yes	serves
+readTransactionSettings	import_guards	yes	17	no	yes	yes	serves
+applyTransactionSettings	import_guards	yes	122	no	yes	yes	serves
 beginSnapshotRead	import_guards	yes	3	no	yes	yes	serves
 readCurrentWriteTrust	import_guards	yes	1	no	yes	yes	serves
 setWriteContext	import_guards	yes	4	no	yes	yes	serves
@@ -2022,7 +2022,7 @@ appendFactForgetReason	trust	yes	2	no	yes	yes	serves
 readFactWithdrawnRow	trust	yes	1	no	yes	yes	serves
 readFactWithdrawnBacking	trust	yes	1	no	yes	yes	serves
 upsertWriteGateReceipt	trust	yes	36	no	yes	yes	serves
-upsertPageWriteGateReceipt	trust	yes	17	no	yes	yes	serves
+upsertPageWriteGateReceipt	trust	yes	20	no	yes	yes	serves
 deleteStalePageWriteGateReceipts	trust	yes	1	no	yes	yes	serves
 listWriteGateReceiptsFor	trust	yes	12	no	yes	yes	serves
 deleteStaleWriteGateReceipts	trust	yes	1	no	yes	yes	serves
@@ -2107,7 +2107,7 @@ worktreeClaimStore	write_misc	yes	86	no	yes	yes	serves
 readWriterAdminState	write_misc	yes	24	no	yes	yes	serves
 readWorktreeManifest	write_misc	yes	5	no	yes	yes	serves
 writerAdminStore	write_misc	yes	7	no	yes	yes	serves
-writerReleaseStore	write_misc	yes	25	no	yes	yes	serves
+writerReleaseStore	write_misc	yes	30	no	yes	yes	serves
 publicationJournalStore	write_misc	yes	5	no	yes	yes	serves
 chronicleStore	write_misc	yes	2	no	yes	yes	serves
 hasExtractedEvents	write_misc	yes	1	no	yes	yes	serves
@@ -2166,7 +2166,7 @@ addPersistenceCounters	write_misc	yes	4	no	yes	yes	serves
 persistenceUpkeepStore	write_misc	yes	2	no	yes	yes	serves
 gitDurabilityStore	write_misc	yes	6	no	yes	yes	serves
 gitEffectStore	write_misc	no	0	no	-	-	-
-topologyStore	write_misc	yes	9	no	yes	yes	serves
+topologyStore	write_misc	yes	10	no	yes	yes	serves
 refreshStore	write_misc	no	0	no	-	-	-
 groupPublishStore	write_misc	no	0	no	-	-	-
 manualLinkStore	write_misc	no	0	no	-	-	-
