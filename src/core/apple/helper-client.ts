@@ -96,7 +96,7 @@ export function imessageHelper(opts: IMessageHelperOpts): IMessageHelper {
   }
   return {
     async threads(signal) {
-      const body = await get('/v1/imessage/threads', { limit: String(IMESSAGE_THREADS_LIMIT) }, signal);
+      const body = await get('/v1/imessage/threads', { limit: String(IMESSAGE_THREADS_LIMIT), include_last_message: 'false' }, signal);
       if (!Array.isArray(body.data)) throw new IMessageShapeDriftError('threads.data');
       return body.data.map((raw: Record<string, unknown>) => {
         const threadId = str(raw?.thread_id);
