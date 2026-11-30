@@ -4359,7 +4359,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
   },
   {
     "name": "policy_check",
-    "description": "Before you send, spend, delete, sign up, call or publish outside this brain for the user, ask if their agent policy allows it: allow, ask, deny or none, with requires_approval (ask the user first when true) and budget left. To hold a spend, call policy_reserve.",
+    "description": "Before an outside action for the user (send, spend, delete, sign up, call, publish), ask if their agent policy allows it: allow, ask, deny or none. Ask the user first when requires_approval is true. To hold a spend, call policy_reserve.",
     "params": {
       "verb": {
         "type": "string",
@@ -4471,7 +4471,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
   },
   {
     "name": "log_action",
-    "description": "After you act on the user's behalf outside this brain (send, spend, cancel, sign up...), record it. An amount needs evidence (the slug of a saved page that shows it) or estimated: true. Pass action_id to settle a policy_reserve hold or move a proposed action on. Keep request_id and retry with the same arguments.",
+    "description": "After you act for the user outside this brain (send, spend, cancel...), record it. An amount needs evidence (a page slug showing it) or estimated: true. action_id settles a policy_reserve hold. Retry with the same request_id.",
     "params": {
       "verb": {
         "type": "string",
@@ -4497,7 +4497,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "summary": {
         "type": "string",
-        "description": "What was done, at most 200 characters (required for a new action)."
+        "description": "What was done (≤200 chars; required when new)."
       },
       "status": {
         "type": "string",
@@ -4521,15 +4521,17 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "counterparty": {
         "type": "string",
-        "description": "The merchant, service or person on the other side."
+        "description": "Merchant, service or person."
       },
       "harness": {
         "type": "string",
-        "description": "The agent or harness that acted."
+        "description": "The agent or harness that acted.",
+        "fullSurfaceOnly": true
       },
       "at": {
         "type": "string",
-        "description": "When it happened (ISO time; default now)."
+        "description": "When it happened (ISO time; default now).",
+        "fullSurfaceOnly": true
       },
       "currency": {
         "type": "string",
@@ -4550,15 +4552,15 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
           "monthly",
           "yearly"
         ],
-        "description": "one_time, monthly or yearly (never annualized)."
+        "description": "Never annualized."
       },
       "estimated": {
         "type": "boolean",
-        "description": "true when the amount is an estimate with no evidence."
+        "description": "The amount is an estimate."
       },
       "minutes_saved": {
         "type": "number",
-        "description": "Minutes saved. Totalled as an estimate until the user confirms the number (gbrain ledger confirm --minutes)."
+        "description": "Minutes saved; an estimate until the user confirms it."
       },
       "evidence": {
         "type": "array",
@@ -4573,7 +4575,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
             }
           }
         },
-        "description": "Refs to evidence: a page slug (counts as evidence when you can read it) or a URL."
+        "description": "Page slugs (evidence when readable) or URLs."
       },
       "approval_by": {
         "type": "string",
@@ -4582,27 +4584,32 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
           "policy",
           "none"
         ],
-        "description": "Who approved it: owner, policy or none."
+        "description": "Who approved it: owner, policy or none.",
+        "fullSurfaceOnly": true
       },
       "approval_rule": {
         "type": "string",
-        "description": "The policy rule id that allowed it."
+        "description": "The policy rule id that allowed it.",
+        "fullSurfaceOnly": true
       },
       "policy_revision": {
         "type": "string",
-        "description": "The policy revision policy_check returned."
+        "description": "The policy revision policy_check returned.",
+        "fullSurfaceOnly": true
       },
       "cost_usd": {
         "type": "number",
-        "description": "What the agent run cost, as reported by the harness."
+        "description": "What the agent run cost, as reported by the harness.",
+        "fullSurfaceOnly": true
       },
       "supersedes": {
         "type": "string",
-        "description": "The action_id this entry corrects."
+        "description": "The action_id this entry corrects.",
+        "fullSurfaceOnly": true
       },
       "action_id": {
         "type": "string",
-        "description": "An action you logged or reserved, to move it on (settles a hold)."
+        "description": "An action you logged or reserved, to move on."
       },
       "request_id": {
         "type": "string",
@@ -4610,7 +4617,8 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "owner_only": {
         "type": "boolean",
-        "description": "Readable by the owner member only."
+        "description": "Readable by the owner member only.",
+        "fullSurfaceOnly": true
       }
     },
     "callShape": "{\"verb\":\"cancel\",\"summary\":\"Cancelled the acme-example trial\",\"counterparty\":\"acme-example\",\"saved\":12,\"currency\":\"USD\",\"saved_period\":\"monthly\",\"evidence\":[{\"ref\":\"inbox/acme-example-cancel\"}],\"request_id\":\"<uuid>\"}",
