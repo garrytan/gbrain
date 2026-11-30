@@ -6,7 +6,7 @@
  * activated (`gbrain sources writer claim`, shared-skills setup, trust release-publish, memory-mutations).
  *
  * Protects: 35 put_page calls note 35 putPage writes with no claim, with a claim, and on a managed brain, with and
- * without a write sampler, and the claimed cases really publish all 35 in the reserved-connection transaction.
+ * without a write sampler, and the claimed cases publish at least one of them in the reserved-connection transaction.
  * Regression it catches: the lane's transaction counted nothing (0 of 35 here), so the swap's write bar read too low
  * (the unsafe direction: a brain could swap early).
  * Needs DATABASE_URL; skips without it.
