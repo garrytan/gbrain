@@ -60,7 +60,7 @@ const out = (doc: unknown, json: boolean, human: string) => process.stdout.write
 
 export async function runSkillsLoop(args: string[]): Promise<void> {
   const [sub, ...rest] = args;
-  if (sub === undefined || sub === 'help') { process.stdout.write(HELP); return; }
+  if (sub === undefined || sub === 'help' || sub === '--help' || sub === '-h') { process.stdout.write(HELP); return; }
   if ((SKILLS_LOOP_PLANNED as readonly string[]).includes(sub)) exitCliError(opError('skills_subcommand_unavailable', 'gbrain skills ' + sub + ' is not in this gbrain release yet.', 'Upgrade gbrain (gbrain upgrade) and check gbrain skills --help.', { docs: 'docs/guides/skill-development.md#skills_subcommand_unavailable' }), CMD);
   if (!(sub in SKILLS_LOOP_CLI)) exitCliError(usageError('gbrain skills-loop has no subcommand "' + sub + '".', 'Use one of: ' + Object.keys(SKILLS_LOOP_CLI).join(', ') + '.'), CMD);
   const spec = SKILLS_LOOP_CLI[sub as keyof typeof SKILLS_LOOP_CLI];
