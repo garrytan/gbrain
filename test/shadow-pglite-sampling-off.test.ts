@@ -14,7 +14,10 @@
  * 4. No production seam for the shipped tests: the real PGLiteEngine, ShadowFollower, wrapShadowEngine and createWriteSampler. The pins below use the
  *    test-only switch samplePgliteWritesForTests.
  *
- * Pinned until order-safe capture (pgcapture) replaces the hold: OV1 (test.failing: deterministic), OV2 (skipped: the hold that hung, round-1 fix #1, is
+ * OV1 with sampling on is a plain test: PGLite now holds its only connection for a whole reserved callback (master's reserved-connection lane,
+ * 960c255a4e), so the link save waits for the batch to end instead of opening a preimage transaction inside it. Before that lane the same test
+ * rolled the batch update back on every run.
+ * Pinned until order-safe capture (pgcapture) replaces the hold: OV2 (skipped: the hold that hung, round-1 fix #1, is
  * reverted on this branch, and the hold kept here did not hang in the round-2 repro, so the pin cannot fail reliably) and OV3 in
  * test/shadow-write-order-sweep.test.ts (skipped: timing). Known limits that need the switch on, so no shipped brain reaches them:
  * - OV4: a caller that changes the page array it passed to removeLinksByPagesAndSource before that call settles makes the read-back read other pages;
@@ -95,8 +98,11 @@ async function linkInsideOpenBatch(runs: number) {
       await conn.executeRaw('COMMIT');
     }).catch((e: unknown) => { commitError = String(e); });
     await didUpdate;
-    await b.wrapped.addLink(a, c, 'ctx', 'member_of').catch(() => undefined);
-    release(); await batch; await b.follower.settle(); await b.sampler.settle(5_000);
+    // The link save is sent while the batch's BEGIN is open, and the batch ends once the save settles or after 1 s. Where PGLite holds its only
+    // connection for the whole reserved callback, the save waits for the batch to end, so awaiting it alone before the release would wait forever.
+    const link = b.wrapped.addLink(a, c, 'ctx', 'member_of').catch(() => undefined);
+    await Promise.race([link, new Promise((r) => setTimeout(r, 1_000))]);
+    release(); await batch; await link; await b.follower.settle(); await b.sampler.settle(5_000);
     out.push({ title: (await b.primary.getPage(a))?.title, commitError, linkSaved: (await b.primary.getLinks(a)).some((l) => l.to_slug === c) });
   }
   const booked = bookings(b.inbox);
@@ -128,15 +134,20 @@ describe('as shipped, PGLite write sampling is off: the schedules that broke wit
   }, 120_000);
 });
 
-describe('pinned: the hold breaks these schedules on PGLite; each is fixed by order-safe capture (pgcapture)', () => {
-  // Fails today on purpose: when order-safe capture lands and this starts passing, bun reports it, and the pin becomes a plain test.
-  test.failing('OV1: with PGLite write sampling on, a link saved while a backfill batch is open rolls the batch update back (fixed by order-safe capture (pgcapture))', async () => {
+describe('PGLite write sampling on (test-only switch): the reserved connection keeps a backfill batch whole', () => {
+  // A pin until master's reserved-connection lane (960c255a4e): with it, the link save waits for the batch, so its preimage read never rolls the batch back.
+  test('OV1: with PGLite write sampling on, a link saved while a backfill batch is open leaves the batch update in place, 3 of 3 runs', async () => {
     samplePgliteWritesForTests(true);
     try {
       const { out } = await linkInsideOpenBatch(3);
       expect(out.map((o) => o.title)).toEqual(Array(3).fill('New Title'));
+      expect(out.filter((o) => o.commitError)).toEqual([]);
+      expect(out.filter((o) => o.linkSaved)).toHaveLength(3);
     } finally { samplePgliteWritesForTests(false); }
   }, 120_000);
+});
+
+describe('pinned: the hold breaks these schedules on PGLite; each is fixed by order-safe capture (pgcapture)', () => {
 
   test.skip('OV2: with PGLite write sampling on, a page save and a dated link batch can wait on each other forever (fixed by order-safe capture (pgcapture))', async () => {
     samplePgliteWritesForTests(true);

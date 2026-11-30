@@ -2189,15 +2189,20 @@ describe('write sampler review findings on a file-backed PGLite brain', () => {
     await fillSeedFixture(fileBacked, 'member_of');
     const slug = 'people/alice-example';
     const { inbox, wrapped, sampler, follower } = rig();
-    // Another caller's reserved connection, open before the sampled putPage and held open past it (the follower publishes its writes only when it returns).
-    let release!: () => void; const held = new Promise<void>((r) => { release = r; });
-    let hold!: (c: { executeRaw: (sql: string, params?: unknown[]) => Promise<unknown> }) => void; const connection = new Promise<Parameters<typeof hold>[0]>((r) => { hold = r; });
-    const lane = wrapped.withReservedConnection(async (conn) => { hold(conn as never); await held; });
-    const conn = await connection;
-    await wrapped.putPage(slug, page('A Title'));
-    await conn.executeRaw(`UPDATE pages SET title = 'B Title' WHERE slug = $1`, [slug]); // after A's commit, before its read-back
-    await until(() => inbox.some((e) => e.op === 'putPage'));
-    release(); await lane; await follower!.settle(); await sampler.settle(5_000);
+    // Another caller reserves the connection right after A's commit, before the sampler sends its read-back (the follower publishes the reserved
+    // write only when the callback returns). PGLite holds its only connection for a whole reserved callback, so the read-back queues behind it; a
+    // reservation opened before the save would hold the save itself until the callback returned.
+    const real = fileBacked.putPage as (this: unknown, ...a: unknown[]) => Promise<unknown>;
+    let lane: Promise<unknown> | undefined;
+    const spy = spyOn(fileBacked, 'putPage').mockImplementation((async function (this: unknown, ...a: unknown[]) {
+      const out = await real.apply(this, a); // `this` is the wrapper's hold facade: the save goes through the hold as it does unspied
+      lane ??= wrapped.withReservedConnection(async (conn) => { await conn.executeRaw(`UPDATE pages SET title = 'B Title' WHERE slug = $1`, [slug]); }); // after A's commit, before its read-back
+      return out;
+    }) as never);
+    try { await wrapped.putPage(slug, page('A Title')); } finally { spy.mockRestore(); }
+    expect(lane).toBeDefined();
+    await lane; await until(() => inbox.some((e) => e.op === 'putPage'));
+    await follower!.settle(); await sampler.settle(5_000);
     expect(booked(inbox, 'putPage')).toEqual(['sample moved=true']);
     expect((await fileBacked.getPage(slug))?.title).toBe('B Title'); // the primary kept the later write
     if (HAVE_ADDON) {
