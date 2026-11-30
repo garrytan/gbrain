@@ -30,7 +30,7 @@ import { makeLintFixHandler } from '../core/minions/handlers/lint-fix.ts';
 import { makeLintHandler } from '../core/minions/handlers/lint.ts';
 import { makeLoopsExtractHandler } from '../core/minions/handlers/loops-extract.ts';
 import { makeOrphansHandler } from '../core/minions/handlers/orphans.ts';
-import { makePurgeHandler } from '../core/minions/handlers/purge.ts';
+import { APPROVED_PURGE_JOB, makePurgeHandler } from '../core/minions/handlers/purge.ts';
 import { makeReindexHandler } from '../core/minions/handlers/reindex.ts';
 import { repairJsonbHandler } from '../core/minions/handlers/repair-jsonb.ts';
 import { makeSyncRetryFailedHandler } from '../core/minions/handlers/sync-retry-failed.ts';
@@ -628,6 +628,7 @@ export async function registerBuiltinHandlers(
   worker.register('doctor-refresh', async () => (await import('./doctor/last-known.ts')).runDoctorRefresh(engine));
   worker.register('integrity', integrityHandler);
   worker.register('purge', makePurgeHandler(engine));
+  worker.register(APPROVED_PURGE_JOB, makePurgeHandler(engine));
 
   // PROTECTED — internally spawn subagent children
   registerBuiltinJob(worker, engine, 'synthesize', makeCyclePhaseHandler(engine, 'synthesize'));
