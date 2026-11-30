@@ -148,8 +148,13 @@ export async function countMentionDuePages(engine: Pick<BrainEngine, 'executeRaw
  */
 export const MENTION_COUNT_MARGIN_SECONDS = 5;
 
-/** `2026-08-10T12:00:00.000123Z`: a time with its microseconds, the text `counted_at` is read and written as. */
-const STATEMENT_TIME_US = `to_char(statement_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
+/**
+ * `2026-08-10T12:00:00.000123Z`: a time with its microseconds, the text `counted_at` is read and written as.
+ * Under READ COMMITTED it is the count statement's own time. Under REPEATABLE READ or SERIALIZABLE (a role or
+ * database default can set them) the count sees the transaction's snapshot, so it is the transaction's start:
+ * never newer than that snapshot.
+ */
+const STATEMENT_TIME_US = `to_char((CASE WHEN current_setting('transaction_isolation') = 'read committed' THEN statement_timestamp() ELSE now() END) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
 
 /** The index-due count and the time of the statement that took it (microsecond text), for the status row's `counted_at`. */
 export interface IndexDueCount { pending: number; countedAt: string }
@@ -158,10 +163,9 @@ export interface IndexDueCount { pending: number; countedAt: string }
  * Index-due live pages of one source: mention-due pages plus linkable entity
  * pages (`types`) whose derived aliases are behind their content or
  * ALIAS_DERIVATION_VERSION. The status row's `pending` holds this count, and
- * `countedAt` (the same statement's `statement_timestamp()`, read with the count so
+ * `countedAt` (STATEMENT_TIME_US, read with the count so
  * no write can fall between them) less `MENTION_COUNT_MARGIN_SECONDS` is its `counted_at`.
  */
-// READ COMMITTED only: under REPEATABLE READ the saved cutoff can be newer than the snapshot.
 export async function countIndexDuePages(engine: Pick<BrainEngine, 'executeRaw'>, sourceId: string, types: string[]): Promise<IndexDueCount> {
   const rows = await engine.executeRaw<{ n: number; counted_at: string }>(
     `SELECT count(*)::int AS n, ${STATEMENT_TIME_US} AS counted_at FROM pages p LEFT JOIN page_mention_state s ON s.page_id = p.id
