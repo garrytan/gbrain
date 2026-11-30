@@ -957,9 +957,10 @@ for (const [member, impl] of Object.entries(STORE_MEMBERS)) {
       return this._runAdmitted(member, () => {
         // A member that only reads waits in the pool's read lane, not behind queued writes (store.ts, readView). The
         // audited list decides (routes.ts ownerMemberOnlyReads), not the name: an unlisted member stays general. A
-        // transaction scope keeps its own handle: its reads must see its uncommitted writes.
+        // transaction scope keeps its own handle: its reads must see its uncommitted writes. Its calls take the caller's
+        // deadline too: a counter admission inside a multi-user transaction can wait for a key a retried write holds.
         const base = !this._txScope && ownerMemberOnlyReads(member) ? readView(store) : store.brain;
-        const brain = this.multiuser && !this._txScope ? brainWithCallDeadline(base) : base;
+        const brain = this.multiuser ? brainWithCallDeadline(base) : base;
         // Multi-user lane L4: a store in multi-user mode runs the member with its answer in context (access-self-check.ts).
         return withAccessStore(store, this.addon, () =>
           (impl as (this: RustEngine, brain: unknown, ...rest: unknown[]) => Promise<unknown>).call(this, brain, ...args));

@@ -9,8 +9,10 @@
  * conflict) keeps nothing, and the callback runs again from a fresh snapshot, at most OPTIMISTIC_TRANSACTION_RETRIES
  * more times; then the call ends `revision_conflict` with reason `transaction_contention`.
  *
- * Deadline: one absolute `deadlineAt` (the call's own deadline, else now + GBRAIN_RUST_TXN_DEADLINE_MS, else none),
- * never reset by a retry. While the callback runs, a timer races it: when it fires first, the attempt is closed (its
+ * Deadline: one absolute `deadlineAt` (the earlier of the call's own deadline, else now + GBRAIN_RUST_TXN_DEADLINE_MS,
+ * and a deadline the options carry, `withTransactionDeadline`: the brain server's transaction time limit; else none),
+ * never reset by a retry. Every key wait inside the attempt ends with it, and a statement's calls also take that
+ * statement's own deadline. While the callback runs, a timer races it: when it fires first, the attempt is closed (its
  * scope ends, so a late call of the callback is refused and cannot commit), rolled back, and the call ends `timeout`
  * reason `transaction_deadline`. Once the callback has resolved the timer is disarmed before the commit is sent; the
  * store makes the last deadline check when the commit runs, and its answer is the result.

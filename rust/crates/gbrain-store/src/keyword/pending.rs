@@ -14,8 +14,9 @@
 //!   terms or changes positions stages one: a write that removes a term the stored postings hold
 //!   writes the postings at once, so a purge leaves no removed text in a live record. While it exists, the document's postings and forward record are those of the last
 //!   fold and every reader takes the pending set instead.
-//! - `R 0x09`: how many pending records exist (an `add_i64` counter, so concurrent writers that
-//!   stage different documents never conflict on it).
+//! - `R 0x09`: how many pending records exist (an `add_i64` counter, so the count updates of
+//!   writers that stage different documents never conflict with each other; the fold admission
+//!   still reads it, and a write can lose around a fold).
 //!
 //! The effective postings of a document are its pending set when it has one, else its postings,
 //! so every reader returns what it returned when each write rewrote the postings at once: the
@@ -137,8 +138,8 @@ pub(super) fn stage(
 
 /// Drops the document's pending record, if any (its postings were just written directly). The
 /// last pending record takes the count with it, so a brain with nothing pending keeps no count
-/// record. The count is not read (`add_i64_or_remove`), so writers of different documents never
-/// conflict on it.
+/// record. The update does not read the count (`add_i64_or_remove`), so it never conflicts with
+/// another document's update; the fold admission still reads the count.
 pub(super) fn drop_pending(w: &mut dyn KvWrite, pending: &[u8]) -> Result<()> {
     if w.get(pending)?.is_some() {
         w.delete(pending)?;
