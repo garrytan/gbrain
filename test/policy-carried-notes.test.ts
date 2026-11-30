@@ -70,7 +70,7 @@ for (const kind of testBackends()) describe('carried policy notes (' + kind + ',
   const deleteLive = (slug: string) => asOwner(async () => op('delete_page').handler(localCtx(engine), { slug, expected_revision: await revisionOf(slug), request_id: randomUUID() }));
   const putAndDelete = async (slug: string) => { await put(slug); await deleteLive(slug); };
   const rows = async (slug: string) => Number((await engine.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM pages WHERE slug = $1', [slug]))[0]!.n);
-  const purgeJobs = async () => Number((await engine.executeRaw<{ n: number }>("SELECT count(*)::int AS n FROM minion_jobs WHERE name = 'purge'"))[0]!.n);
+  const purgeJobs = async () => Number((await engine.executeRaw<{ n: number }>("SELECT count(*)::int AS n FROM minion_jobs WHERE name IN ('purge', 'purge-approved')"))[0]!.n);
   const jobData = async (id: number) => {
     const stored = (await engine.executeRaw<{ data: unknown }>('SELECT data FROM minion_jobs WHERE id = $1', [id]))[0]!.data;
     return (typeof stored === 'string' ? JSON.parse(stored) : stored) as Record<string, unknown>;
@@ -122,6 +122,60 @@ for (const kind of testBackends()) describe('carried policy notes (' + kind + ',
       await purgeDeletedPagesCoordinated(engine, 0, { only: claimed.only });
       expect(await rows('notes/race')).toBe(1);
     } finally { await setEnforcement(engine, 'advisory', { probe: owner }); }
+  });
+
+  test('(a2) an approved restricted purge is queued under its own job name, so a worker that knows only purge never claims it', async () => {
+    await setRules([{ id: 'delete-ask', verb: 'delete', decision: 'ask' }]);
+    await setEnforcement(engine, 'enforced', { probe: owner });
+    try {
+      await putAndDelete('notes/job-restricted');
+      const held = await caught(() => asAgent(() => op('submit_job').handler(localCtx(engine), { name: 'purge', data: { scope: 'pages', olderThanHours: 0 } })));
+      expect(code(held)).toBe('policy_approval_required');
+      await approveAction(engine, approvalIdOf(held), { probe: owner });
+      const job = await asAgent(() => op('submit_job').handler(localCtx(engine), { name: 'purge', data: { scope: 'pages', olderThanHours: 0, approval_id: approvalIdOf(held) } })) as { id: number };
+      const stored = (await engine.executeRaw<{ name: string }>('SELECT name FROM minion_jobs WHERE id = $1', [job.id]))[0]!;
+      expect(stored.name).not.toBe('purge');
+      const queue = new MinionQueue(engine);
+      for (let claimed = await queue.claim(randomUUID(), 30_000, 'default', ['purge']); claimed; claimed = await queue.claim(randomUUID(), 30_000, 'default', ['purge'])) expect(claimed.id).not.toBe(job.id);
+      const named = async () => Number((await engine.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM minion_jobs WHERE name = $1', [stored.name]))[0]!.n);
+      const queued = await named();
+      const forged = await caught(() => asAgent(() => op('submit_job').handler(localCtx(engine), { name: stored.name, data: { scope: 'pages', olderThanHours: 0, purge_targets: ['default/notes/job-restricted@2000-01-01T00:00:00.000Z'] } })));
+      expect(code(forged)).toBe('policy_approval_required');
+      expect(await named()).toBe(queued);
+      let mine = await queue.claim(randomUUID(), 30_000, 'default', [stored.name]);
+      while (mine && mine.id !== job.id) mine = await queue.claim(randomUUID(), 30_000, 'default', [stored.name]);
+      expect(mine?.id).toBe(job.id);
+      await makePurgeHandler(engine)({ ...mine!, data: await jobData(job.id) } as never);
+      expect(await rows('notes/job-restricted')).toBe(0);
+    } finally { await setEnforcement(engine, 'advisory', { probe: owner }); }
+  });
+
+  test('(b2) an approved unmanaged purge deletes only the pages it locked and approved: a page soft-deleted after that read is kept', async () => {
+    await putAndDelete('notes/locked-approved');
+    await put('notes/late-delete');
+    let fired = false;
+    const original = engine.transaction.bind(engine);
+    const late = (tx: BrainEngine) => new Proxy(tx, { get(target, key) {
+      if (key === 'executeRaw') return async (sql: string, params?: unknown[]) => {
+        const out = await target.executeRaw(sql, params as never);
+        if (!fired && /FROM pages WHERE deleted_at IS NOT NULL .* FOR UPDATE$/s.test(sql)) { fired = true; await target.executeRaw("UPDATE pages SET deleted_at = now() - interval '1 hour' WHERE slug = $1", ['notes/late-delete']); }
+        return out;
+      };
+      const v = Reflect.get(target, key);
+      return typeof v === 'function' ? v.bind(target) : v;
+    } }) as BrainEngine;
+    const managed = (await engine.executeRaw<{ enabled: boolean }>('SELECT enabled FROM persistence_brain WHERE singleton=1'))[0]?.enabled === true;
+    await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+    (engine as { transaction: unknown }).transaction = (fn: (tx: BrainEngine) => Promise<unknown>) => original(tx => fn(late(tx)));
+    try {
+      await purgeDeletedPagesCoordinated(engine, 0, { only: page => page.slug === 'notes/locked-approved' });
+    } finally {
+      delete (engine as { transaction?: unknown }).transaction;
+      if (managed) await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+    }
+    expect(fired).toBe(true);
+    expect(await rows('notes/locked-approved')).toBe(0);
+    expect(await rows('notes/late-delete')).toBe(1);
   });
 
   test('(c) an enforcement record that fails to verify is never a silent advisory: enforced fails closed to ask; advisory and host stay put; all carry policy_upgrade_reapproval', async () => {

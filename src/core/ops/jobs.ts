@@ -178,7 +178,7 @@ const submit_job: Operation = {
   mutating: true,
   scope: 'admin',
   handler: async (ctx, p) => {
-    const name = typeof p.name === 'string' ? p.name.trim() : '';
+    let name = typeof p.name === 'string' ? p.name.trim() : '';
     let jobData = { ...((p.data as Record<string, unknown>) || {}) };
     const remoteSubmission = ctx.remote !== false ? await prepareRemoteJob(ctx, name, p.data) : undefined;
     if (remoteSubmission) jobData = remoteSubmission.data;
@@ -198,7 +198,8 @@ const submit_job: Operation = {
       translateAdmissionError(e);
     }
     if (ctx.dryRun) return { dry_run: true, action: 'submit_job', name };
-    if (name === 'purge' && ctx.remote === false) jobData = await (await import('../persistence/purge-deleted.ts')).guardPurgeJob(ctx.engine, jobData);
+    const { APPROVED_PURGE_JOB } = await import('../minions/handlers/purge.ts');
+    if ((name === 'purge' || name === APPROVED_PURGE_JOB) && ctx.remote === false) ({ name, data: jobData } = await (await import('../persistence/purge-deleted.ts')).guardPurgeJob(ctx.engine, jobData));
 
     // Submit-side MCP guard: reject protected job names from untrusted callers
     // BEFORE we touch the DB. This is the first of the two security layers

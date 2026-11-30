@@ -3,8 +3,8 @@
 ### Fixed
 - A stored enforcement mode that no longer verifies is reported as `policy_upgrade_reapproval` (in `policy_check`, `gbrain policy status` and `gbrain doctor`) instead of reading as advisory; a stored `enforced` mode stays enforced and every outside action asks until you run `gbrain policy enforce <mode>` again.
 - In `enforced` mode a day, week or month budget gbrain cannot read answers ask, even when a merchant rule would allow the spend without approval.
-- `gbrain jobs submit purge` from an agent session with a cutoff inside the 72-hour restore window waits for your approval like `gbrain pages purge-deleted`, and the job purges only the pages you approved.
-- An approved purge skips a page that was restored and deleted again before the purge ran.
+- `gbrain jobs submit purge` from an agent session with a cutoff inside the 72-hour restore window waits for your approval like `gbrain pages purge-deleted`, and the job purges only the pages you approved. It is queued as a `purge-approved` job, so a worker started by an older gbrain leaves it waiting instead of purging every eligible page.
+- An approved purge skips a page that was restored and deleted again before the purge ran, and a page soft-deleted while the purge was running.
 - A claimed approval answers a retry with the same `request_id` only within 10 minutes of its use.
 
 ### Added

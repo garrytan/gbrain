@@ -22,6 +22,7 @@ import { writerOnboardingPreflight } from './onboarding.ts';
 import { clearPurgePark, isParked, notePurgeSourceWriter, PURGE_PARK_LIMIT, purgeParkKey, prunePurgeParks, readPurgeParks, recordPurgeFailure, type PurgePark } from './purge-parks.ts';
 import { ItemRun, type ItemFailure } from '../item-failure.ts';
 import { readUnreviewedSyncTombstones, syncDeleteHeld } from './sync-delete-tombstones.ts';
+import { APPROVED_PURGE_JOB } from '../minions/handlers/purge.ts';
 
 /**
  * #9653: concept tombstones the automatic purges keep, whatever their age: a concept hidden only because one of its
@@ -179,15 +180,16 @@ export async function guardPurgeSet(ctx: OperationContext, params: Record<string
  * GST-4183: a purge job queued from an agent session (gbrain jobs submit purge, or the submit_job op) whose cutoff is
  * inside the restore window asks the enforced policy like gbrain pages purge-deleted, with the page set at submit; the
  * job then purges only the approved pages (purge_targets, rechecked by approvedPurgeFilter when it runs). purge_targets
- * is gbrain's to write: a submitter's own value is dropped, and so is approval_id.
+ * is gbrain's to write: a submitter's own value is dropped, and so is approval_id. An approved job is queued as
+ * APPROVED_PURGE_JOB, which a worker from before purge_targets existed never claims, so none purges past the approval.
  */
-export async function guardPurgeJob(engine: BrainEngine, data: Record<string, unknown>): Promise<Record<string, unknown>> {
+export async function guardPurgeJob(engine: BrainEngine, data: Record<string, unknown>): Promise<{ name: string; data: Record<string, unknown> }> {
   const { purge_targets: _submitted, approval_id: approvalId, ...rest } = data;
-  if (rest.scope === 'sources' || !(await import('../policy/effects.ts')).purgeInsideRestoreWindow(rest.olderThanHours)) return rest;
+  if (rest.scope === 'sources' || !(await import('../policy/effects.ts')).purgeInsideRestoreWindow(rest.olderThanHours)) return { name: 'purge', data: rest };
   const hours = rest.olderThanHours as number;
   const approved = await guardPurgeSet({ engine, remote: false } as never, { older_than_hours: hours, ...(typeof approvalId === 'string' ? { approval_id: approvalId } : {}) },
     await selectPurgeCandidates(engine, hours, { automatic: true }));
-  return approved.targets ? { ...rest, purge_targets: approved.targets } : rest;
+  return approved.targets ? { name: APPROVED_PURGE_JOB, data: { ...rest, purge_targets: approved.targets } } : { name: 'purge', data: rest };
 }
 
 export function withApproved(only: PurgeFilter, approved?: PurgeFilter): PurgeFilter {
@@ -552,17 +554,17 @@ async function purgeExpired(engine: BrainEngine, olderThanHours: number, opts: {
     const reparked = [...recorded.reparked];
     const result = await maintenanceTransaction(engine, async tx => {
       await declarePersistenceProtocol(tx);
-      // FOR UPDATE: a page restored (and deleted again) while this runs waits, so the set the filter checked is the set purged.
-      const unlisted = opts.only ? (await tx.executeRaw<{ id: number; source_id: string; slug: string; deleted_us: string }>(
+      // FOR UPDATE: a page restored (and deleted again) while this runs waits, and the delete is limited to the locked pages
+      // the filter approved, so a page soft-deleted after this read is never purged under the approval.
+      const approved = opts.only ? (await tx.executeRaw<{ id: number; source_id: string; slug: string; deleted_us: string }>(
         `SELECT id, source_id, slug, floor(extract(epoch FROM deleted_at)*1000000)::bigint::text AS deleted_us FROM pages WHERE deleted_at IS NOT NULL AND deleted_at < now() - ($1 || ' hours')::interval FOR UPDATE`,
-        [String(Math.max(0, Math.floor(olderThanHours)))])).filter(page => !opts.only!(page)).map(page => Number(page.id)) : [];
-      const excludeIds = [...exclude, ...unlisted];
-      const skip = new Set(excludeIds);
-      const expiring = await tx.executeRaw<{ id: number }>(`SELECT id FROM pages WHERE deleted_at IS NOT NULL AND deleted_at < now() - ($1 || ' hours')::interval`,
-        [String(Math.max(0, Math.floor(olderThanHours)))]);
+        [String(Math.max(0, Math.floor(olderThanHours)))])).filter(page => opts.only!(page)).map(page => Number(page.id)) : undefined;
+      const skip = new Set(exclude);
+      const expiring = approved ?? (await tx.executeRaw<{ id: number }>(`SELECT id FROM pages WHERE deleted_at IS NOT NULL AND deleted_at < now() - ($1 || ' hours')::interval`,
+        [String(Math.max(0, Math.floor(olderThanHours)))])).map(page => Number(page.id));
       // GST-2689: the recheck parks, in this transaction, each origin a page written after the carry still depends on; the delete's hold skips it.
-      reparked.push(...await parkUncarriedInPurge(tx, expiring.map(page => Number(page.id)).filter(id => !skip.has(id))));
-      const purged = await tx.purgeDeletedPages(olderThanHours, excludeIds.length ? { excludeIds } : undefined);
+      reparked.push(...await parkUncarriedInPurge(tx, expiring.filter(id => !skip.has(id))));
+      const purged = await tx.purgeDeletedPages(olderThanHours, { ...(exclude.length ? { excludeIds: exclude } : {}), ...(approved ? { onlyIds: approved } : {}) });
       const bySource = new Map<string, string[]>();
       for (const page of purged.pages ?? []) bySource.set(page.source_id, [...bySource.get(page.source_id) ?? [], page.slug]);
       for (const [sourceId, slugs] of bySource) await redactExpiredPageJournal(tx, sourceId, slugs);
