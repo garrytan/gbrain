@@ -289,7 +289,22 @@ Each cell's ledger cap is a placeholder until set in the tracking issue.
 
 ## Recorded before cells
 
-Nothing yet.
+Recorded 2026-11-30, before the first counted cell.
+
+- **Manifest:** [2026-11-29-ontology-sql/manifest.json](2026-11-29-ontology-sql/manifest.json), written by
+  `stats.ts manifest` from the three datasets' task files and the planned cells in
+  [manifest-cells.json](2026-11-29-ontology-sql/manifest-cells.json). Its `manifestSha256` is
+  `64350bfddf87c8257452c35e9c26ab3b8dbe61a016164b53cd0b24ba34fc7dec`, and the file's sha256 is
+  `33feea2a9148a35f27a0abd09fe49e5616c84ae15cc62db1d1dbe6f2d1e20618`. It plans 699 pooled questions: BIRD Mini-Dev 500,
+  FDABench-Lite 169 and WWI 30. The interim half is 250, 84 and 15. WWI's 11 leaked questions run and are reported apart.
+- **Seed:** 453784271, drawn from `/dev/urandom` once before the manifest was written.
+- **Harness commit:** af381ce901914bf1ef001462c0383ad6f7918a03. Counted cells run at the commit that carries this
+  entry, which changes only this document and adds the manifest. The gbrain build is v0.60.787.0
+  (`3174db8e7b0ed275ae68d198d2ae5fc0ed7eea4a`). The Auto-Ontology pin is `871bb9244ae8efc57a950721e4496dbb4c3adbb5`.
+- **Ledger runs:** `ontology-sql-counted-2026-11-30T07-55-00-182Z-fd8d0ca1` for claude-opus-5-5, gpt-6.2-sol and the
+  judges, and `ontology-sql-counted-particle-2026-11-30T07-55-00-240Z-819e6f86` for every particle-1 cell.
+- **Order:** the confirmatory cell (claude-opus-5-5, with evidence, every arm) runs its interim lists first, and the
+  interim look is taken on exactly those questions before any other SQL question is scored. The BEAM lane runs alongside.
 
 ## Amendments
 
