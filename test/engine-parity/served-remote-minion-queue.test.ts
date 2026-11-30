@@ -22,10 +22,13 @@
 import { expect } from 'bun:test';
 import type { BrainEngine, CycleLockRow } from '../../src/core/engine.ts';
 import { listPins } from '../../src/core/questions/store.ts';
+import { memberClaimOf, withMemberClaim, type MemberClaim } from '../../src/core/member-claim.ts';
 import { withRemoteCaller } from '../../src/core/remote-caller.ts';
 import { withCallerAccess } from '../../src/core/search/private-visibility.ts';
+import { noGrantFederatedScope } from '../../src/core/source-resolver.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { createSource, parityArms, sorted } from './harness.ts';
+import { rustServedRequested } from './rust-arm.ts';
 
 const { parityTest } = parityArms(testBackends());
 
@@ -33,6 +36,14 @@ const { parityTest } = parityArms(testBackends());
 const asWorld = <T>(fn: () => Promise<T>) => withRemoteCaller(true, () => withCallerAccess({ identity: [], hidePrivate: true }, fn));
 const asAlice = <T>(fn: () => Promise<T>) => withRemoteCaller(true, () => withCallerAccess({ identity: ['member:alice-example'], hidePrivate: true }, fn));
 type As = typeof asWorld;
+
+/**
+ * The claim a remote operation sends (operation-load.ts: memberClaimOf of its context): an HTTP client with no source grant,
+ * acting in `default`, with the federated set the server computes for it (serve-http-mcp.ts noGrantFederatedScope).
+ */
+const claimOf = async (engine: BrainEngine, clientId: string): Promise<MemberClaim> => memberClaimOf({ auth: { clientId }, sourceId: 'default',
+  localFederatedSourceIds: await noGrantFederatedScope(engine, false, 'default') });
+const claimed = (as: As, c: MemberClaim): As => fn => as(() => withMemberClaim(c, fn));
 
 const NOTE = { type: 'note' as const, title: 'Question', compiled_truth: 'A question page.', timeline: '' };
 
@@ -64,6 +75,7 @@ parityTest('a remote caller lists pinned questions of open, private, readers-onl
     answer_revision: r.answer_revision, answer: r.answer, refresh_attempts: r.refresh_attempts, origin: r.origin,
     archived: r.archived_at !== null && r.archived_at !== undefined,
   })), r => `${r.source_id}/${r.slug}`);
+  const claim = { world: await claimOf(engine, 'client-world'), alice: await claimOf(engine, 'client-alice') };
   const read = async (as: As) => ({
     all: view(await as(() => engine.listPinnedQuestions({}))),
     live: view(await as(() => engine.listPinnedQuestions({ includeArchived: false }))),
@@ -75,11 +87,12 @@ parityTest('a remote caller lists pinned questions of open, private, readers-onl
     archivedOnly: view(await as(() => engine.listPinnedQuestions({ states: ['archived'], includeArchived: true }))),
     noSources: view(await as(() => engine.listPinnedQuestions({ sourceIds: [] }))),
     otherSource: view(await as(() => engine.listPinnedQuestions({ sourceIds: ['nowhere'] }))),
-    // The pin service lists only the pins whose question page the caller may read (listPins reads each page under the privacy flag).
-    readable: sorted((await as(() => listPins(engine, { includeArchived: true, readablePage: true }))).map(p => `${p.source_id}/${p.slug}`)),
+    // The pin service lists only the pins whose question page the caller may read (listPins reads each page under the privacy
+    // flag), over the sources listQuestions sends for a remote caller with no source grant: its own (questions/service.ts).
+    readable: sorted((await as(() => listPins(engine, { sourceIds: ['default'], includeArchived: true, readablePage: true }))).map(p => `${p.source_id}/${p.slug}`)),
     readableOpen: sorted((await as(() => listPins(engine, { sourceIds: ['default'], states: ['active'], readablePage: true }))).map(p => `${p.source_id}/${p.slug}`)),
   });
-  const answer = { world: await read(asWorld), alice: await read(asAlice) };
+  const answer = { claim, world: await read(claimed(asWorld, claim.world)), alice: await read(claimed(asAlice, claim.alice)) };
   expect(answer.world.all.map(p => `${p.source_id}/${p.slug}`)).toEqual(['default/questions/open', 'default/questions/private', 'default/questions/readers', 'second/questions/gone', 'second/questions/other']);
   expect(answer.world.withArchived).toHaveLength(6);
   expect(answer.world.all).toHaveLength(5);
@@ -88,6 +101,41 @@ parityTest('a remote caller lists pinned questions of open, private, readers-onl
   expect(answer.world.readable).not.toContain('default/questions/readers');
   expect(answer.alice.readable).toContain('default/questions/readers');
   return answer;
+});
+
+parityTest('a remote caller that names a source outside its grant gets no pinned question whose page is in that source over the served wire', {
+  methods: ['putPage', 'insertPinnedQuestion', 'getPage', 'listPinnedQuestions'],
+  timeout: 240_000,
+}, async (engine: BrainEngine, backend) => {
+  // `second` is not federated, so a connection with no source grant acting in `default` holds the grant `default` alone.
+  await createSource(engine, backend, 'second');
+  await engine.putPage('questions/open', { ...NOTE, frontmatter: {} });
+  for (const [sourceId, slug] of [['default', 'questions/open'], ['second', 'questions/other']]) {
+    expect(await engine.insertPinnedQuestion({ sourceId, slug, question: `What is ${slug}?`, scopeSlugPrefix: null, scopeEntity: null,
+      state: 'active', inactiveReason: null, publishMode: 'publish', createdBy: 'test' })).not.toBeNull();
+  }
+  const claim = { world: await claimOf(engine, 'client-world'), alice: await claimOf(engine, 'client-alice') };
+  const read = async (as: As) => ({
+    second: sorted((await as(() => listPins(engine, { sourceIds: ['second'], includeArchived: true, readablePage: true }))).map(p => `${p.source_id}/${p.slug}`)),
+    both: sorted((await as(() => listPins(engine, { sourceIds: ['default', 'second'], includeArchived: true, readablePage: true }))).map(p => `${p.source_id}/${p.slug}`)),
+  });
+  const both = async () => ({ world: await read(claimed(asWorld, claim.world)), alice: await read(claimed(asAlice, claim.alice)) });
+  const pageMissing = await both();
+  await engine.putPage('questions/other', { ...NOTE, frontmatter: {} }, { sourceId: 'second' });
+  const pageHeld = await both();
+  expect(claim.world.allowedSources ?? [claim.world.sourceId]).toEqual(['default']);
+  if (backend === 'rust' && rustServedRequested()) {
+    // The server reads the question page only within the grant: `second/questions/other` is never listed, whether its
+    // page exists or not, and the granted pin still is.
+    for (const at of [pageMissing, pageHeld]) {
+      for (const caller of [at.world, at.alice]) expect(caller).toEqual({ second: [], both: ['default/questions/open'] });
+    }
+    expect(pageHeld).toEqual(pageMissing);
+  } else {
+    // In process there is no server: the page read takes the source it is given, so the held page lists the pin.
+    expect([pageMissing.world.second, pageHeld.world.second]).toEqual([[], ['second/questions/other']]);
+  }
+  return { grant: claim.world.allowedSources ?? [claim.world.sourceId] };
 });
 
 parityTest('a remote caller reads cycle-lock rows by id, by ids, stale and all, as the in-process read does', {

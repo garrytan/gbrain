@@ -174,11 +174,11 @@ scanTextColumns	lifecycle	yes	14	no	yes	yes	serves
 pauseManagedPersistence	lifecycle	yes	2	no	yes	yes	serves
 restoreManagedPersistence	lifecycle	no	0	no	-	-	-
 withManagedPersistencePaused	lifecycle	yes	10	no	yes	yes	serves
-getPage	pages	yes	355	yes	yes	yes	serves
+getPage	pages	yes	356	yes	yes	yes	serves
 readPageSnapshot	pages	yes	153	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	9	no	yes	yes	serves
 lockPageKeys	pages	yes	20	no	yes	yes	serves
-putPage	pages	yes	1613	yes	yes	yes	serves
+putPage	pages	yes	1616	yes	yes	yes	serves
 findDuplicatePage	pages	yes	2	no	yes	yes	serves
 findDuplicatePages	pages	yes	2	no	yes	yes	serves
 deletePage	pages	yes	49	yes	yes	yes	serves
@@ -232,7 +232,7 @@ readPageIdentity	pages	yes	2	no	yes	yes	serves
 markSourceSynced	pages	yes	9	no	yes	yes	serves
 advanceSyncCheckpoint	pages	yes	2	no	yes	yes	serves
 countSourcePages	pages	yes	6	no	yes	yes	serves
-readSourcesNotReadable	pages	yes	5	no	yes	yes	serves
+readSourcesNotReadable	pages	yes	7	no	yes	yes	serves
 insertSource	pages	yes	20	no	yes	yes	serves
 deleteSourceRecord	pages	yes	12	no	yes	yes	serves
 readSourceDeleteImpact	pages	yes	2	no	yes	yes	serves
@@ -2239,9 +2239,9 @@ countOpenPages	write_misc	yes	4	no	yes	yes	serves
 readAccessMembers	write_misc	yes	22	no	yes	yes	serves
 readAccessCredentials	write_misc	yes	6	no	yes	yes	serves
 listOwnerCredentialRows	write_misc	yes	3	no	yes	yes	serves
-insertPinnedQuestion	write_misc	yes	3	no	yes	yes	serves
+insertPinnedQuestion	write_misc	yes	4	no	yes	yes	serves
 readPinnedQuestion	write_misc	no	0	no	-	-	-
-listPinnedQuestions	write_misc	yes	3	no	yes	yes	serves
+listPinnedQuestions	write_misc	yes	4	no	yes	yes	serves
 insertVolunteerEvents	write_misc	yes	10	no	yes	yes	serves
 readVolunteerUsage	write_misc	yes	3	no	yes	yes	serves
 deleteVolunteerEventsOlderThan	write_misc	yes	1	no	yes	yes	serves

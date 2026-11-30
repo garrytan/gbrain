@@ -22,16 +22,35 @@ import { expect } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { hostIdFor } from '../../src/core/persistence/identity.ts';
 import { withRemoteCaller } from '../../src/core/remote-caller.ts';
+import { memberClaimOf, withMemberClaim, type MemberClaim } from '../../src/core/member-claim.ts';
+import { federatedSearchScope } from '../../src/core/ops/context.ts';
+import type { OperationContext } from '../../src/core/operations.ts';
 import { withCallerAccess } from '../../src/core/search/private-visibility.ts';
+import { noGrantFederatedScope } from '../../src/core/source-resolver.ts';
 import { HIDDEN, seedEntityBrain } from '../helpers/served-remote-brain.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { createSource, parityArms } from './harness.ts';
+import { rustServedRequested } from './rust-arm.ts';
 
 const { parityTest } = parityArms(testBackends());
 
 /** A remote caller with no identity, and the member alice-example (a named reader of the `readable_by` pages); privacy on for both. */
 const asWorld = <T>(fn: () => Promise<T>) => withRemoteCaller(true, () => withCallerAccess({ identity: [], hidePrivate: true }, fn));
 const asAlice = <T>(fn: () => Promise<T>) => withRemoteCaller(true, () => withCallerAccess({ identity: ['member:alice-example'], hidePrivate: true }, fn));
+/**
+ * The source list and the member claim of a remote connection with no source grant acting in `sourceId`, as production
+ * builds them: the federated set the HTTP transport computes (serve-http-mcp.ts noGrantFederatedScope), the list the
+ * unscoped-read check sends (sources-not-readable.ts: federatedSearchScope) and the claim every remote operation carries
+ * (operation-load.ts: memberClaimOf).
+ */
+async function noGrantRead(engine: BrainEngine, clientId: string, sourceId: string): Promise<{ list: string[]; claim: MemberClaim }> {
+  const ctx = { remote: true, sourceId, auth: { clientId, hasSourceGrant: false },
+    localFederatedSourceIds: await noGrantFederatedScope(engine, false, sourceId) } as unknown as OperationContext;
+  const scope = federatedSearchScope(ctx);
+  return { list: scope.sourceIds ?? [scope.sourceId!], claim: memberClaimOf(ctx) };
+}
+
+const OPEN = { type: 'note' as const, title: 'Open', compiled_truth: 'Every caller reads this.', timeline: '', frontmatter: {} };
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 parityTest('a remote caller reads source details, strictness, local paths, admission and owner-only config as the in-process read does', {
@@ -75,25 +94,97 @@ parityTest('a remote caller asks whether its sources hold nothing it can read, u
   await createSource(engine, backend, 'readers');
   await engine.putPage('notes/readers-only', { type: 'note', title: 'Readers only', compiled_truth: 'Only alice-example reads this. zqreadersmark.',
     timeline: '', frontmatter: { readable_by: ['alice-example'] } }, { sourceId: 'readers' });
-  const read = async () => {
-    const out: Record<string, boolean> = {};
-    for (const readable of [['empty'], ['default'], ['readers'], ['empty', 'readers'], []]) {
+  // The list and the claim of a connection with no source grant acting in each source, built as production builds them
+  // (`default` is federated, so each set holds it): the list equals the grant.
+  const read = async (as: typeof asWorld, clientId: string) => {
+    const out: Record<string, unknown> = {};
+    for (const sourceId of ['default', 'empty', 'readers']) {
+      const { list, claim } = await noGrantRead(engine, clientId, sourceId);
+      out[`${sourceId}:list`] = list;
+      out[`${sourceId}:grant`] = claim.allowedSources ?? [claim.sourceId];
       for (const facts of [false, true]) {
         for (const excludePrivate of [false, true]) {
-          out[`${readable.join('+') || 'none'}:${facts ? 'facts' : 'pages'}:${excludePrivate ? 'floor' : 'all'}`] =
-            await engine.readSourcesNotReadable(readable, { facts, excludePrivate });
+          out[`${sourceId}:${facts ? 'facts' : 'pages'}:${excludePrivate ? 'floor' : 'all'}`] =
+            await as(() => withMemberClaim(claim, () => engine.readSourcesNotReadable(list, { facts, excludePrivate })));
         }
       }
     }
     return out;
   };
-  const answer = { world: await asWorld(read), alice: await asAlice(read) };
-  expect(answer.world['empty:pages:floor']).toBe(true);
-  expect(answer.world['default:pages:floor']).toBe(false);
-  // Under the floor a readers-only source holds nothing a caller with no identity can read.
-  expect([answer.world['readers:pages:floor'], answer.world['readers:pages:all']]).toEqual([true, false]);
+  const answer = { world: await read(asWorld, 'client-world'), alice: await read(asAlice, 'client-alice') };
+  for (const sourceId of ['default', 'empty', 'readers']) {
+    expect(answer.world[`${sourceId}:grant`]).toEqual(answer.world[`${sourceId}:list`]);
+    // `default` holds pages every caller reads, so no federated set built here holds nothing.
+    for (const form of ['pages:all', 'pages:floor', 'facts:all', 'facts:floor']) expect(answer.world[`${sourceId}:${form}`]).toBe(false);
+  }
+  expect(answer.world['empty:list']).toEqual(['empty', 'default']);
   expect(JSON.stringify(answer)).not.toMatch(new RegExp(HIDDEN.join('|')));
   return answer;
+});
+
+parityTest('a remote caller whose federated sources hold nothing it can read gets the notice answer, as the in-process read does', {
+  methods: ['putPage', 'readSourcesNotReadable'],
+  timeout: 240_000,
+}, async (engine: BrainEngine, backend) => {
+  // A brain whose `default` holds no page: the federated set of a connection with no source grant decides the answer.
+  // The member answers true only when pages exist elsewhere, so a source outside every set holds one.
+  await createSource(engine, backend, 'elsewhere');
+  await engine.putPage('notes/elsewhere', { ...OPEN }, { sourceId: 'elsewhere' });
+  await createSource(engine, backend, 'empty', { federated: true });
+  // The remote read floor (resolveExcludePrivatePages for a remote caller on a brain with default privacy) is on.
+  const read = async (as: typeof asWorld, clientId: string) => {
+    const { list, claim } = await noGrantRead(engine, clientId, 'default');
+    const out: Record<string, unknown> = { list, grant: claim.allowedSources ?? [claim.sourceId] };
+    for (const facts of [false, true]) {
+      out[facts ? 'facts' : 'pages'] = await as(() => withMemberClaim(claim, () => engine.readSourcesNotReadable(list, { facts, excludePrivate: true })));
+    }
+    return out;
+  };
+  const emptySet = { world: await read(asWorld, 'client-world'), alice: await read(asAlice, 'client-alice') };
+  await createSource(engine, backend, 'readers', { federated: true });
+  await engine.putPage('notes/readers-only', { type: 'note', title: 'Readers only', compiled_truth: 'Only alice-example reads this.',
+    timeline: '', frontmatter: { readable_by: ['alice-example'] } }, { sourceId: 'readers' });
+  const readersSet = { world: await read(asWorld, 'client-world'), alice: await read(asAlice, 'client-alice') };
+  for (const at of [emptySet.world, emptySet.alice, readersSet.world, readersSet.alice]) {
+    expect(at.grant).toEqual(at.list);
+    expect([at.pages, at.facts]).toEqual([true, true]);
+  }
+  expect(emptySet.world.list).toEqual(['default', 'empty']);
+  expect(readersSet.world.list).toEqual(['default', 'empty', 'readers']);
+  return { emptySet, readersSet };
+});
+
+parityTest('a remote caller that names a source outside its grant learns nothing about that source over the served wire', {
+  methods: ['putPage', 'readSourcesNotReadable'],
+  timeout: 240_000,
+}, async (engine: BrainEngine, backend) => {
+  // `default` holds no page and `second` is not federated, so the grant is `default` alone. The caller names `second`.
+  // The member answers true only when pages exist outside the list; `elsewhere` holds one from the start, so that part of
+  // the answer does not change when `second` gains a page.
+  await createSource(engine, backend, 'elsewhere');
+  await engine.putPage('notes/elsewhere', { ...OPEN }, { sourceId: 'elsewhere' });
+  await createSource(engine, backend, 'second');
+  const read = async (as: typeof asWorld, clientId: string) => {
+    const { claim } = await noGrantRead(engine, clientId, 'default');
+    const out: Record<string, unknown> = { grant: claim.allowedSources ?? [claim.sourceId] };
+    for (const facts of [false, true]) {
+      out[facts ? 'facts' : 'pages'] = await as(() => withMemberClaim(claim, () => engine.readSourcesNotReadable(['second'], { facts, excludePrivate: true })));
+    }
+    return out;
+  };
+  const secondEmpty = { world: await read(asWorld, 'client-world'), alice: await read(asAlice, 'client-alice') };
+  await engine.putPage('notes/open', { ...OPEN }, { sourceId: 'second' });
+  const secondHolds = { world: await read(asWorld, 'client-world'), alice: await read(asAlice, 'client-alice') };
+  expect(secondEmpty.world.grant).toEqual(['default']);
+  if (backend === 'rust' && rustServedRequested()) {
+    // The server reads the grant, not the list: the answer is the same whether `second` holds a page or not.
+    expect(secondHolds).toEqual(secondEmpty);
+    expect([secondEmpty.world.pages, secondEmpty.world.facts]).toEqual([true, true]);
+  } else {
+    // In process there is no server: the member reads the list it is given, so the seed changes the answer.
+    expect([secondEmpty.world.pages, secondHolds.world.pages]).toEqual([true, false]);
+  }
+  return { grant: secondEmpty.world.grant };
 });
 
 parityTest('a remote caller reads whether the shared skill pack table exists and the pack roots of a brain with no pack, as the in-process read does', {
