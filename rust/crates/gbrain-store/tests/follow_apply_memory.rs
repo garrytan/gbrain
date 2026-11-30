@@ -667,8 +667,8 @@ fn put_filler_entries(raw: &RedbKv, count: u32) {
         let end = (n + 100_000).min(count);
         let mut tx = raw.begin_write().unwrap();
         for i in n..end {
-            let mut key = b"Mshadow_digest/links/".to_vec();
-            key.extend_from_slice(&i.to_be_bytes());
+            let mut at = b"Mshadow_digest/links/".to_vec();
+            at.extend_from_slice(&i.to_be_bytes());
             let mut value = vec![(i % 251) as u8; 32];
             value.extend_from_slice(&0u64.to_be_bytes());
             value.extend_from_slice(
@@ -678,7 +678,7 @@ fn put_filler_entries(raw: &RedbKv, count: u32) {
                 )
                 .as_bytes(),
             );
-            tx.put(&key, &value).unwrap();
+            tx.put(&at, &value).unwrap();
         }
         tx.commit().unwrap();
         n = end;
