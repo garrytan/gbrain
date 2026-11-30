@@ -912,6 +912,21 @@ describe('skill loop review notes: per-folder history, diff, modes, the lock, fi
     expect(readFileSync(join(userSkills, 'pack-list', 'SKILL.md'), 'utf8')).toContain('One.');
   });
 
+  test('an evolve draft whose base record predates the executable bit in a version\'s identity still activates', () => {
+    const { root, env, userSkills } = sandbox();
+    const dir = ['--skills-dir', userSkills, '--json'];
+    const draft = skill(join(root, 'drafts'), 'pack-list', 'Make a packing list for a trip', ['packing list'], 'Run scripts/list.sh.', ex);
+    mkdirSync(join(draft, 'scripts'));
+    writeFileSync(join(draft, 'scripts', 'list.sh'), '#!/bin/sh\necho socks\n');
+    chmodSync(join(draft, 'scripts', 'list.sh'), 0o755);
+    expect(cli(env, ['skills', 'activate', draft, ...dir], root).code).toBe(0);
+    const ev = j(cli(env, ['skills', 'evolve', 'pack-list', ...dir], root));
+    writeFileSync(join(ev.draft, '.gbrain-evolve-base'), inventoryHash(skillInventory(join(userSkills, 'pack-list'), { live: true }).files) + '\n');
+    writeFileSync(join(ev.draft, 'SKILL.md'), readFileSync(join(ev.draft, 'SKILL.md'), 'utf8').replace('Run scripts/list.sh.', 'Run scripts/list.sh first.'));
+    expect(cli(env, ['skills', 'activate', 'pack-list', ...dir], root).code).toBe(0);
+    expect(readFileSync(join(userSkills, 'pack-list', 'SKILL.md'), 'utf8')).toContain('first.');
+  });
+
   test('the draft\'s base record is read only from a small regular file, and written by replacing it, never through a link', () => {
     const { root, env, userSkills } = sandbox();
     const dir = ['--skills-dir', userSkills, '--json'];

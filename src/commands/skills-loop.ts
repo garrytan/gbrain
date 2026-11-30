@@ -181,7 +181,7 @@ export async function runSkillsLoop(args: string[]): Promise<void> {
       const expectLiveFor = (name: string) => {
         const dest = join(sd.dir, name);
         if (!existsSync(dest) || !base || !ownDraft(name)) return null;
-        return versionsAt(name, dest).some(e => (e.event === 'evolve-base' || e.event === 'activated') && e.inventory_sha256 === base) ? base : null;
+        return versionsAt(name, dest).reverse().find(e => (e.event === 'evolve-base' || e.event === 'activated') && (e.inventory_sha256 === base || inventoryHash(e.files) === base))?.inventory_sha256 ?? null;
       };
       let w: ReturnType<typeof afterWrite> = { recorded: false, cursor: null, notes: [] };
       const r = await activateDraft(arg, { skillsDir: sd.dir, harness, env: process.env, expectLiveFor, lock: name => lockSkill(name, process.env), onPlaced: p => {
