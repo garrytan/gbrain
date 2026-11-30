@@ -380,13 +380,14 @@ pub(crate) fn members(store: &Store) -> usize {
     by_index + fuzzy_members(store)
 }
 
-/// Every `R` record but the state and the pending count.
+/// Every `R` record but the state, the pending count and the pre-fold's cursor.
 pub(crate) fn postings(store: &Store) -> BTreeMap<Vec<u8>, Vec<u8>> {
     let read = store.read().unwrap();
     let mut out = BTreeMap::new();
     scan_prefix(&*read, &[keys::TRIGRAM], false, &mut |k, v| {
         if k != keys::keyword_index_state().as_slice()
             && k != keys::keyword_pending_count().as_slice()
+            && k != keys::keyword_prefold_cursor().as_slice()
         {
             out.insert(k.to_vec(), v.to_vec());
         }

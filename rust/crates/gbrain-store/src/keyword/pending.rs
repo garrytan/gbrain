@@ -156,6 +156,7 @@ pub(super) fn stage(
         || too_wide
         || folded.iter().any(|(k, t)| !kept.contains(&(*k, &t[..])))
     {
+        forget_cursor_of(w, doc)?;
         clear_prefolded(w, &folded, pending, doc, &kept)?;
         replace_postings(w, forward, doc, new)?;
         return drop_pending(w, pending);
@@ -163,6 +164,7 @@ pub(super) fn stage(
     match w.get(pending)? {
         Some(bytes) => {
             if decode(&bytes)? != new {
+                forget_cursor_of(w, doc)?;
                 clear_prefolded(w, &folded, pending, doc, &kept)?;
                 w.put(pending, &encode(&new))?;
             }
@@ -179,6 +181,24 @@ pub(super) fn stage(
                 w.add_i64(&keys::keyword_pending_count(), 1)?;
             }
         }
+    }
+    Ok(())
+}
+
+/// Deletes the pre-fold's cursor record (`prefold.rs`) when it holds a posting key of `doc`, so a
+/// document that loses a term keeps none of it in that record either; the next step starts at
+/// the first pending entry.
+fn forget_cursor_of(w: &mut dyn KvWrite, doc: &[u8]) -> Result<()> {
+    let key = keys::keyword_prefold_cursor();
+    let Some(at) = w.get(&key)? else {
+        return Ok(());
+    };
+    let ours = match (super::index::record_doc(&at), super::index::doc_of(doc)) {
+        (Some((chunk, of)), Some(this)) => chunk == (doc.len() == 12) && of == this,
+        _ => false,
+    };
+    if ours {
+        w.delete(&key)?;
     }
     Ok(())
 }
@@ -255,7 +275,7 @@ pub(super) fn doc_keys(key: &[u8]) -> Result<(Vec<u8>, Vec<u8>)> {
 }
 
 /// Writes every pending set into the postings and forward records, and deletes the pending
-/// records and the count.
+/// records, the count and the pre-fold's cursor (`prefold.rs`).
 pub(crate) fn fold_all(w: &mut dyn KvWrite) -> Result<()> {
     let mut staged: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
     for kind in [KW_CHUNK_PENDING, KW_PAGE_PENDING] {
@@ -264,7 +284,12 @@ pub(crate) fn fold_all(w: &mut dyn KvWrite) -> Result<()> {
             true
         })?;
     }
+    // A cursor can outlive the last pending record (a step that retired it); a fold leaves none.
+    let cursor = keys::keyword_prefold_cursor();
     if staged.is_empty() {
+        if w.get(&cursor)?.is_some() {
+            w.delete(&cursor)?;
+        }
         return Ok(());
     }
     for (key, value) in staged {
@@ -274,6 +299,7 @@ pub(crate) fn fold_all(w: &mut dyn KvWrite) -> Result<()> {
     }
     // The scan above read every pending record, so a concurrent write that stages one conflicts
     // with this fold: nothing is pending once it commits, and the count goes with the records.
+    w.delete(&cursor)?;
     w.delete(&keys::keyword_pending_count())
 }
 

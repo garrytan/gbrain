@@ -11,7 +11,7 @@
 //!
 //! 1. Reads every pending record through the write handle. The decoded sets come from the
 //!    [`Hint`]'s cache when its bytes equal the stored bytes, else they are decoded again.
-//! 2. Walks the posting keys of every pending document together, in key order, from the hint's
+//! 2. Walks the posting keys of every pending document together, in key order, after the
 //!    cursor (wrapping once to the first key). For each it reads the stored value and puts the
 //!    pending value when they differ, until the walk budget or the visit cap is spent. The visit
 //!    cap is `ceil(pending entries / PREFOLD_SLICES)` (at least [`MIN_VISITS`], at most
@@ -24,7 +24,13 @@
 //!    every posting key holds its pending value gets its full forward record and loses its
 //!    pending record (`drop_pending`), when that fits the budget.
 //!
-//! The cursor is the last posting key the walk passed; the next step starts after it.
+//! The cursor is the last posting key the walk passed; the next step starts after it. It is a
+//! record of its own (`R 0x0A`, [`keys::keyword_prefold_cursor`]) that each step reads and writes
+//! in its write's commit, so a process that opens the brain for one save (each CLI command) goes
+//! on where the last process left the walk, and a rolled-back step takes its cursor back with it.
+//! A walk that took every entry deletes the record; so do a full fold, a rebuild, and a document
+//! that loses a term while the record holds one of its posting keys (`pending::stage`), so no
+//! removed text stays in it.
 //!
 //! Why one walk of every pending key in key order: a fold puts the keys of many documents in key
 //! order, so neighbouring keys share leaves. Taking documents one at a time spread about 240 keys
@@ -51,28 +57,20 @@
 //! crash or a failed write loses the step with the write. This looser rule is store format 19: an
 //! older build would leave a dropped term's key behind, so it refuses the brain.
 //!
-//! Budget units, per commit: 1 per posting key put, and for a retirement 1 plus 1 per started 4 KB
-//! of the forward record put plus 2 for the pending delete and the count update. The walk leaves
-//! [`RETIRE_RESERVE`] units (or the largest waiting retirement) for retirements.
+//! Budget units, per commit: 1 per posting key put, 1 for a changed cursor record, and for a retirement
+//! 1 plus 1 per started 4 KB of the forward record put plus 2 for the pending delete and the count
+//! update. The walk leaves [`RETIRE_RESERVE`] units (or the largest waiting retirement) for
+//! retirements. A retirement that costs more than the whole budget (a forward record of about
+//! 1 MB, which a store with concurrent writers can stage) leaves the walk nothing, so its step
+//! puts no posting and retires that document alone; no other step goes over the budget.
 //!
 //! The [`Hint`] is a cache only. Its decoded sets are checked byte for byte against what the
-//! write reads, its cursor is only where the walk starts and its waiting retirements are checked
-//! key by key: a stale hint costs time, never a result. `Store::write` publishes what a step
-//! proposes only after the write's commit succeeds, and resets the hint on any error.
-//!
-//! A statement of a transaction publishes on the statement's success, before the transaction
-//! commits, so a later rollback of the transaction or of a savepoint can undo a step whose cursor
-//! the hint kept. The hint then keeps, per such statement, the cursor and waiting list from before
-//! its step and the keys that show the step: the last posting key it put, with its value, and the
-//! pending key of each document it retired, which must be absent. (A document the statement itself
-//! staged had no pending key before the statement either, so its absence alone shows nothing; the
-//! posting key, or another retirement, does.) The next step first checks the newest statement's
-//! keys: when the store no longer holds one of them, a rollback undid that step, so the hint goes
-//! back to the cursor from before it and checks the statement before. A rollback drops the newest
-//! statements first, so the newest statement whose keys hold marks where the kept work ends. A step of another transaction, or of a
-//! write of its own, drops what is kept after that check: the transaction behind it ended, and the
-//! check found its work in place. At most [`UNCONFIRMED_LIMIT`] statements are kept; past that the
-//! oldest two merge into one, which can only send the walk back further than needed.
+//! write reads and its waiting retirements are checked key by key: a stale hint costs time, never
+//! a result. `Store::write` publishes what a step proposes only after the write's commit
+//! succeeds, and resets the hint on any error. A statement of a transaction publishes on the
+//! statement's success; a later rollback can leave the hint waiting for documents the rollback
+//! made incomplete again, which the check finds, and forgets the retirements the step had found,
+//! which the walk finds again from the cursor the rollback restored.
 
 use std::cmp::Reverse;
 use std::collections::{BTreeSet, BinaryHeap, HashMap};
@@ -101,39 +99,17 @@ const RETIRE_RESERVE: usize = 32;
 /// What `drop_pending` writes: the pending record's delete and the count's update.
 const DROP_COST: usize = 2;
 
-/// The most statements of a transaction whose steps the hint keeps unconfirmed (see the module
-/// docs).
-const UNCONFIRMED_LIMIT: usize = 1_024;
+/// What the cursor record's put or delete costs.
+const CURSOR_COST: usize = 1;
 
-/// A key a step wrote and the value it left: `None` for a retired document's pending key, which
-/// the step deleted.
-type Evidence = (Vec<u8>, Option<Vec<u8>>);
-
-/// One write attempt's ticket, and the transaction its statement runs in (0: a write of its own).
+/// One write attempt's ticket.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Ticket {
     n: u64,
-    transaction: u64,
 }
 
-/// A fresh transaction number for [`Hint::ticket_in`], never 0.
-pub(crate) fn transaction_number() -> u64 {
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-}
-
-/// What a step proposes for the write of its ticket: the next cursor, the waiting list and the
-/// evidence.
-type Proposed = (Ticket, Option<Cursor>, Vec<Vec<u8>>, Vec<Evidence>);
-
-/// A published step of a transaction's statement that the transaction has not yet committed.
-struct Unconfirmed {
-    transaction: u64,
-    /// The cursor and waiting list before the step.
-    before: (Option<Cursor>, Vec<Vec<u8>>),
-    /// The last posting key the step put and the pending key of each document it retired.
-    evidence: Vec<Evidence>,
-}
+/// What a step proposes for the write of its ticket: the waiting list.
+type Proposed = (Ticket, Vec<Vec<u8>>);
 
 /// One pending record, decoded: its bytes (the cache's check), its postings in stored order and
 /// the posting key of each, sorted (the walk's order).
@@ -161,9 +137,9 @@ impl Decoded {
     }
 }
 
-/// Where the next step starts: after this posting key.
+/// Where the next step starts: after this posting key (the cursor record's value).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct Cursor {
+struct Cursor {
     key: Vec<u8>,
 }
 
@@ -171,15 +147,10 @@ pub(crate) struct Cursor {
 struct State {
     /// Decoded pending records by pending key.
     cache: HashMap<Vec<u8>, Arc<Decoded>>,
-    /// Where the next step starts (`None`: at the first entry).
-    cursor: Option<Cursor>,
     /// Pending keys of documents found complete that no step had the budget to retire.
     waiting: Vec<Vec<u8>>,
-    /// The cursor, waiting list and evidence the step of write `ticket` proposed, published when
-    /// that write commits.
+    /// The waiting list the step of write `ticket` proposed, published when that write commits.
     proposed: Option<Proposed>,
-    /// Published steps of transaction statements, oldest first (see the module docs).
-    unconfirmed: Vec<Unconfirmed>,
     next_ticket: u64,
 }
 
@@ -194,42 +165,19 @@ impl Hint {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// A fresh ticket for one write attempt of its own.
+    /// A fresh ticket for one write attempt (a write of its own or a statement of a transaction).
     pub(crate) fn ticket(&self) -> Ticket {
-        self.ticket_in(0)
-    }
-
-    /// A fresh ticket for one statement of transaction `transaction` ([`transaction_number`]).
-    pub(crate) fn ticket_in(&self, transaction: u64) -> Ticket {
         let mut st = self.lock();
         st.next_ticket += 1;
-        Ticket {
-            n: st.next_ticket,
-            transaction,
-        }
+        Ticket { n: st.next_ticket }
     }
 
-    /// The write of `ticket` committed: its step's cursor becomes where the next step starts. For a
-    /// statement of a transaction the hint also keeps what it needs to undo this if the
-    /// transaction or a savepoint rolls the step back (see the module docs).
+    /// The write of `ticket` committed: its step's waiting list becomes the hint's.
     pub(crate) fn publish(&self, ticket: Ticket) {
         let mut st = self.lock();
-        if st.proposed.as_ref().is_some_and(|(t, ..)| *t == ticket)
-            && let Some((_, cursor, waiting, evidence)) = st.proposed.take()
+        if st.proposed.as_ref().is_some_and(|(t, _)| *t == ticket)
+            && let Some((_, waiting)) = st.proposed.take()
         {
-            if ticket.transaction != 0 && !evidence.is_empty() {
-                let before = (st.cursor.take(), std::mem::take(&mut st.waiting));
-                st.unconfirmed.push(Unconfirmed {
-                    transaction: ticket.transaction,
-                    before,
-                    evidence,
-                });
-                if st.unconfirmed.len() > UNCONFIRMED_LIMIT {
-                    let oldest = st.unconfirmed.remove(0);
-                    st.unconfirmed[0].before = oldest.before;
-                }
-            }
-            st.cursor = cursor;
             st.waiting = waiting;
         }
     }
@@ -245,25 +193,8 @@ impl Hint {
     }
 
     #[cfg(test)]
-    pub(crate) fn cursor(&self) -> Option<Cursor> {
-        self.lock().cursor.clone()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn set_cursor(&self, cursor: Option<Cursor>) {
-        self.lock().cursor = cursor;
-    }
-
-    #[cfg(test)]
     pub(crate) fn cached(&self) -> usize {
         self.lock().cache.len()
-    }
-}
-
-#[cfg(test)]
-impl Cursor {
-    pub(crate) fn new(key: Vec<u8>) -> Self {
-        Cursor { key }
     }
 }
 
@@ -310,8 +241,11 @@ struct Doc {
 /// Runs one step under `hint` for the write of `ticket` (see the module docs).
 pub(crate) fn step(w: &mut dyn KvWrite, hint: &Hint, ticket: Ticket) -> Result<Spent> {
     let mut st = hint.lock();
-    reconcile(&*w, &mut st, ticket)?;
     let docs = read_pending(&*w, &mut st)?;
+    let cursor_key = keys::keyword_prefold_cursor();
+    let cursor = w.get(&cursor_key)?.map(|key| Cursor { key });
+    // The units left once the cursor record is written.
+    let budget = PREFOLD_BUDGET - CURSOR_COST;
     let mut spent = Spent::default();
     // The waiting retirements still pending, and the budget the largest of them needs.
     let by_key: HashMap<&[u8], usize> = docs
@@ -324,16 +258,21 @@ pub(crate) fn step(w: &mut dyn KvWrite, hint: &Hint, ticket: Ticket) -> Result<S
         .iter()
         .filter_map(|k| by_key.get(k.as_slice()).copied())
         .collect();
+    // Each waiting document's retirement cost, read once: the walk does not write what it
+    // depends on (a complete document's posting keys and its forward record).
+    let mut costs: HashMap<usize, usize> = HashMap::new();
     let mut reserve = RETIRE_RESERVE;
     for &i in &candidates {
-        reserve = reserve.max(retire_cost(&*w, &docs[i])?.unwrap_or(0));
+        if let Some(cost) = retire_cost(&*w, &docs[i])? {
+            costs.insert(i, cost);
+            reserve = reserve.max(cost);
+        }
     }
     // A step visits about 1/PREFOLD_SLICES of the pending entries, so a commit covers a thin key
     // range and the postings it puts share pages (see the module docs).
     let total: usize = docs.iter().map(|d| d.decoded.order.len()).sum();
     let visit_cap = PREFOLD_VISITS.min(total.div_ceil(slices()).max(MIN_VISITS));
-    let walk_budget = (PREFOLD_BUDGET.saturating_sub(reserve), visit_cap);
-    let cursor = st.cursor.clone();
+    let walk_budget = (budget.saturating_sub(reserve), visit_cap);
     let starts: Vec<usize> = docs
         .iter()
         .map(|d| match &cursor {
@@ -343,7 +282,6 @@ pub(crate) fn step(w: &mut dyn KvWrite, hint: &Hint, ticket: Ticket) -> Result<S
         .collect();
     let ends: Vec<usize> = docs.iter().map(|d| d.decoded.order.len()).collect();
     let mut last = cursor.clone();
-    let mut last_put: Option<(usize, usize)> = None;
     let mut stopped = walk(
         w,
         &docs,
@@ -352,7 +290,6 @@ pub(crate) fn step(w: &mut dyn KvWrite, hint: &Hint, ticket: Ticket) -> Result<S
         &mut spent,
         &mut last,
         &mut candidates,
-        &mut last_put,
     )?;
     if !stopped && cursor.is_some() {
         let zeros = vec![0; docs.len()];
@@ -364,18 +301,7 @@ pub(crate) fn step(w: &mut dyn KvWrite, hint: &Hint, ticket: Ticket) -> Result<S
             &mut spent,
             &mut last,
             &mut candidates,
-            &mut last_put,
         )?;
-    }
-    // The last posting key the walk put, and below the pending key of each retired document: a
-    // rollback of the step changes the posting key back, and gives back each pending record that
-    // existed before the statement. A document the statement itself staged has no pending key
-    // before the statement either, so its retirement alone cannot show a rollback.
-    let mut evidence: Vec<Evidence> = Vec::new();
-    if let Some((i, at)) = last_put {
-        let d = &docs[i].decoded;
-        let (key, p) = &d.order[at];
-        evidence.push((key.clone(), Some(d.postings[*p].value.clone())));
     }
     let mut units = spent.posting_puts;
     candidates.sort_unstable();
@@ -383,10 +309,16 @@ pub(crate) fn step(w: &mut dyn KvWrite, hint: &Hint, ticket: Ticket) -> Result<S
     let mut waiting = Vec::new();
     for i in candidates {
         let d = &docs[i];
-        let Some(cost) = retire_cost(&*w, d)? else {
-            continue;
+        let cost = match costs.get(&i) {
+            Some(&cost) => cost,
+            None => match retire_cost(&*w, d)? {
+                Some(cost) => cost,
+                None => continue,
+            },
         };
-        if units + cost > PREFOLD_BUDGET {
+        // A retirement over the whole budget runs in a step that put nothing else (see the
+        // module docs).
+        if units + cost > budget && units > 0 {
             waiting.push(d.pending.clone());
             continue;
         }
@@ -397,13 +329,19 @@ pub(crate) fn step(w: &mut dyn KvWrite, hint: &Hint, ticket: Ticket) -> Result<S
             spent.forward_puts += 1;
         }
         drop_pending(w, &d.pending)?;
-        evidence.push((d.pending.clone(), None));
         spent.retired += 1;
     }
-    spent.units = units;
     // A walk that took every entry starts over at the first one; else after the last key passed.
     let next = if stopped { last } else { None };
-    st.proposed = Some((ticket, next, waiting, evidence));
+    if next != cursor {
+        match &next {
+            Some(c) => w.put(&cursor_key, &c.key)?,
+            None => w.delete(&cursor_key)?,
+        }
+        units += CURSOR_COST;
+    }
+    spent.units = units;
+    st.proposed = Some((ticket, waiting));
     #[cfg(test)]
     STEPS.with(|s| s.borrow_mut().push(spent));
     Ok(spent)
@@ -411,9 +349,7 @@ pub(crate) fn step(w: &mut dyn KvWrite, hint: &Hint, ticket: Ticket) -> Result<S
 
 /// Takes the entries `range.0[i]..range.1[i]` of every document `i` in posting key order, putting
 /// each pending value the store lacks, until `budget` puts or the visit cap. A document whose last
-/// entry it passes joins `candidates`; `last_put` is the document and entry it put last. Returns
-/// whether it stopped before the last entry.
-#[allow(clippy::too_many_arguments)]
+/// entry it passes joins `candidates`. Returns whether it stopped before the last entry.
 fn walk(
     w: &mut dyn KvWrite,
     docs: &[Doc],
@@ -422,7 +358,6 @@ fn walk(
     spent: &mut Spent,
     last: &mut Option<Cursor>,
     candidates: &mut Vec<usize>,
-    last_put: &mut Option<(usize, usize)>,
 ) -> Result<bool> {
     let (starts, ends) = range;
     let mut heap: BinaryHeap<Reverse<(&[u8], usize, usize)>> = BinaryHeap::new();
@@ -446,7 +381,6 @@ fn walk(
                 return Ok(true);
             }
             w.put(key, value)?;
-            *last_put = Some((i, at));
             spent.posting_puts += 1;
         }
         spent.visits += 1;
@@ -460,35 +394,6 @@ fn walk(
         }
     }
     Ok(false)
-}
-
-/// Undoes the hint's record of steps a rollback took back, before the step of `ticket` (see the
-/// module docs): while a key the newest kept statement's step wrote is not as it left it, go back to
-/// the cursor and waiting list from before that step. Then a step of another transaction, or of a
-/// write of its own, drops what is kept.
-fn reconcile(read: &dyn KvWrite, st: &mut State, ticket: Ticket) -> Result<()> {
-    while let Some(u) = st.unconfirmed.last() {
-        let mut kept = true;
-        for (key, value) in &u.evidence {
-            if read.get(key)?.as_deref() != value.as_deref() {
-                kept = false;
-                break;
-            }
-        }
-        if kept {
-            break;
-        }
-        let u = st.unconfirmed.pop().expect("a last entry");
-        (st.cursor, st.waiting) = u.before;
-    }
-    if st
-        .unconfirmed
-        .first()
-        .is_some_and(|u| u.transaction != ticket.transaction)
-    {
-        st.unconfirmed.clear();
-    }
-    Ok(())
 }
 
 /// The units retiring `d` costs, or `None` when it cannot retire yet: a posting key lacks its
@@ -524,23 +429,31 @@ fn retire_cost(read: &dyn KvWrite, d: &Doc) -> Result<Option<usize>> {
     Ok(Some(forward + DROP_COST))
 }
 
+/// A pending record read: its cached decoding when the bytes are unchanged, else its bytes.
+type Found = std::result::Result<Arc<Decoded>, Vec<u8>>;
+
 /// Every pending record as `w` holds it, decoded (through the hint's cache, which keeps only these
 /// records afterwards).
 fn read_pending(w: &dyn KvWrite, st: &mut State) -> Result<Vec<Doc>> {
-    let mut raw: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
+    // A record whose bytes equal the cached ones is not copied: only changed records are.
+    let mut raw: Vec<(Vec<u8>, Found)> = Vec::new();
     for kind in [KW_CHUNK_PENDING, KW_PAGE_PENDING] {
         scan_prefix(w, &[keys::TRIGRAM, kind], false, &mut |k, v| {
-            raw.push((k.to_vec(), v.to_vec()));
+            let found = match st.cache.get(k) {
+                Some(d) if d.bytes == v => Ok(Arc::clone(d)),
+                _ => Err(v.to_vec()),
+            };
+            raw.push((k.to_vec(), found));
             true
         })?;
     }
     let mut cache = HashMap::with_capacity(raw.len());
     let mut docs = Vec::with_capacity(raw.len());
-    for (key, bytes) in raw {
+    for (key, found) in raw {
         let (forward, doc) = doc_keys(&key)?;
-        let decoded = match st.cache.get(&key) {
-            Some(d) if d.bytes == bytes => Arc::clone(d),
-            _ => Arc::new(Decoded::new(bytes, &doc)?),
+        let decoded = match found {
+            Ok(d) => d,
+            Err(bytes) => Arc::new(Decoded::new(bytes, &doc)?),
         };
         cache.insert(key.clone(), Arc::clone(&decoded));
         docs.push(Doc {

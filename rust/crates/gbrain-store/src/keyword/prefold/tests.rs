@@ -173,6 +173,26 @@ fn pending(store: &Store) -> i64 {
     pending_count(&*store.read().unwrap()).unwrap()
 }
 
+/// The posting key the pre-fold's cursor record holds: where the next step starts.
+fn cursor(store: &Store) -> Option<Vec<u8>> {
+    store
+        .read()
+        .unwrap()
+        .get(&keys::keyword_prefold_cursor())
+        .unwrap()
+}
+
+/// Writes the cursor record (`None` deletes it) in a write that stages nothing and so runs no
+/// step.
+fn set_cursor(store: &Store, key: Option<Vec<u8>>) {
+    store
+        .write(|w| match &key {
+            Some(k) => w.put(&keys::keyword_prefold_cursor(), k),
+            None => w.delete(&keys::keyword_prefold_cursor()),
+        })
+        .unwrap();
+}
+
 /// The keys of every posting a pending document has (the keys a step wrote early).
 fn prefolded_keys(store: &Store) -> usize {
     let read = store.read().unwrap();
@@ -273,13 +293,14 @@ fn every_commit_answers_as_a_store_that_folds_every_write_and_after_a_reopen() {
         all.iter().any(|s| s.units > PREFOLD_BUDGET - 8),
         "steps spend the budget"
     );
-    assert!(store.prefold.cursor().is_some() || pending(&store) == 0);
+    let at = cursor(&store);
+    assert!(at.is_some() || pending(&store) == 0);
 
-    // A reopen starts with an empty hint and answers the same.
+    // A reopen starts with an empty hint, keeps the cursor record and answers the same.
     let before = pending(&store);
     drop(store);
     let store = open(&kv, 1 << 32);
-    assert_eq!(store.prefold.cursor(), None);
+    assert_eq!(cursor(&store), at);
     assert_eq!(store.prefold.cached(), 0);
     assert_eq!(pending(&store), before);
     assert_eq!(answers(&store, true), answers(&folded, false));
@@ -476,6 +497,62 @@ fn a_rebuild_of_a_partly_pre_folded_index_answers_the_same() {
     assert_fresh(&store);
 }
 
+/// Whether `bytes` hold `needle`.
+fn holds(bytes: &[u8], needle: &[u8]) -> bool {
+    bytes.windows(needle.len()).any(|w| w == needle)
+}
+
+/// A purge that removes a word the cursor record's posting key holds deletes the record, even in
+/// a write that runs no step: no removed text stays in a live record.
+#[test]
+fn a_purge_leaves_no_purged_word_in_the_cursor_record() {
+    let needle: &[u8] = b"quokkasecret";
+    let store = indexed(open(&mem_kv(), 0));
+    with_fold_at(1, || {
+        page(&store, "notes/other", "zebra walrus");
+        let input: PageInput = serde_json::from_value(json!({
+            "type": "note", "title": "Secret", "compiled_truth": "zebra walrus",
+            "timeline": "met quokkasecret at noon",
+        }))
+        .unwrap();
+        store
+            .put_page("notes/secret", &input, &PutPageOptions::default())
+            .unwrap();
+    });
+    // Page postings only: a purge rewrites a page's chunks in its own later write.
+    let page_keys = |s: &Store| -> Vec<Vec<u8>> {
+        posting_keys(s)
+            .into_iter()
+            .filter(|k| k[1] != keys::KW_CHUNK_POSTING && holds(k, needle))
+            .collect()
+    };
+    let key = page_keys(&store)
+        .into_iter()
+        .next()
+        .expect("setup: a page posting key holds the word");
+    set_cursor(&store, Some(key));
+    let id = crate::pages::read_page(&*store.read().unwrap(), "default", "notes/secret")
+        .unwrap()
+        .unwrap()
+        .id;
+    // A fold threshold no write reaches: the purge stages and folds nothing and runs no step.
+    with_fold_at(i64::MAX, || {
+        store
+            .update_page_body_for_purge("default", id as i64, "zebra walrus", "met at noon", "h")
+            .unwrap()
+    });
+    assert!(
+        page_keys(&store).is_empty(),
+        "setup: the purge left a page posting of the word"
+    );
+    let left = cursor(&store);
+    assert!(
+        !left.as_deref().is_some_and(|k| holds(k, needle)),
+        "the cursor record still holds the purged word: {left:?}"
+    );
+    assert_fresh(&store);
+}
+
 /// The cursor wraps: a step that starts in the middle of the entries takes the rest, then the
 /// entries before the cursor, and the answers stay the same.
 #[test]
@@ -483,23 +560,12 @@ fn a_step_from_any_cursor_keeps_the_answers() {
     let store = indexed(open(&mem_kv(), 0));
     let folded = indexed(open(&mem_kv(), 0));
     run_both(&store, &folded, 0, 6);
-    for cursor in [
-        super::Cursor::new(vec![0xff]),
-        super::Cursor::new(vec![
-            keys::TRIGRAM,
-            keys::KW_PAGE_PENDING,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            3,
-        ]),
-        super::Cursor::new(vec![]),
+    for at in [
+        vec![0xff],
+        vec![keys::TRIGRAM, keys::KW_PAGE_PENDING, 0, 0, 0, 0, 0, 0, 0, 3],
+        vec![],
     ] {
-        store.prefold.set_cursor(Some(cursor));
+        set_cursor(&store, Some(at));
         run_both(&store, &folded, 6, 8);
     }
     assert_fresh(&store);
@@ -529,7 +595,8 @@ fn a_failed_write_keeps_nothing_of_its_step_and_resets_the_hint() {
     let store = indexed(open(&kv, 0));
     let folded = indexed(open(&mem_kv(), 0));
     run_both(&store, &folded, 0, 4);
-    assert!(store.prefold.cursor().is_some());
+    let at = cursor(&store);
+    assert!(at.is_some());
     assert!(store.prefold.cached() > 0);
     let before = super::super::index::tests::postings(&store);
     ARMED.store(true, Ordering::Relaxed);
@@ -542,7 +609,7 @@ fn a_failed_write_keeps_nothing_of_its_step_and_resets_the_hint() {
         .unwrap_err();
     ARMED.store(false, Ordering::Relaxed);
     assert_eq!(err.code, STORE_IO);
-    assert_eq!(store.prefold.cursor(), None);
+    assert_eq!(cursor(&store), at);
     assert_eq!(store.prefold.cached(), 0);
     assert_eq!(super::super::index::tests::postings(&store), before);
     assert_eq!(answers(&store, true), answers(&folded, false));
@@ -634,8 +701,10 @@ fn an_explicit_transaction_stages_under_the_limit_and_steps() {
     assert_eq!(answers(&store, true), answers(&folded, false));
     assert_eq!(stale_keys(&store), 0);
     assert_verified(&store);
-    let cursor = store.prefold.cursor();
-    assert!(cursor.is_some(), "the transaction's steps left no cursor");
+    assert!(
+        cursor(&store).is_some(),
+        "the transaction's steps left no cursor"
+    );
     page(&store, "notes/after", &words(2_000, 8));
     with_fold_at(1, || page(&folded, "notes/after", &words(2_000, 8)));
     assert_eq!(steps().len(), in_tx + 1);
@@ -1024,9 +1093,7 @@ fn a_rolled_back_step_that_retired_a_new_document_leaves_no_skipped_work() {
             let first = walked_keys(&store).into_iter().next().unwrap();
             let before = pending_postings(&store);
             let probe = store.begin_transaction(false).unwrap();
-            store
-                .prefold
-                .set_cursor(Some(super::Cursor::new(first.clone())));
+            set_cursor(&probe, Some(first.clone()));
             with_slices(1 << 20, || page(&probe, "notes/new", "aaa"));
             let chunk: Vec<(Vec<u8>, Entries)> = pending_postings(&probe)
                 .into_iter()
@@ -1062,7 +1129,7 @@ fn a_rolled_back_step_that_retired_a_new_document_leaves_no_skipped_work() {
                 if complete(&store) == 0 {
                     break;
                 }
-                store.prefold.reset();
+                set_cursor(&store, None);
                 step_alone(&store);
             }
             assert_eq!(
@@ -1070,7 +1137,7 @@ fn a_rolled_back_step_that_retired_a_new_document_leaves_no_skipped_work() {
                 0,
                 "setup: a complete document is still pending"
             );
-            store.prefold.reset();
+            set_cursor(&store, None);
             let rest = pending_postings(&store)
                 .into_values()
                 .flatten()
@@ -1595,13 +1662,13 @@ fn pending_bytes(store: &Store) -> (usize, usize) {
     (records, bytes)
 }
 
-fn status_kib(field: &str) -> u64 {
+/// A `/proc/self/status` field in KiB; `None` where the file or the field is missing (not Linux).
+fn status_kib(field: &str) -> Option<u64> {
     std::fs::read_to_string("/proc/self/status")
-        .unwrap()
+        .ok()?
         .lines()
         .find_map(|l| l.strip_prefix(field))
         .and_then(|v| v.trim().trim_end_matches(" kB").trim().parse().ok())
-        .unwrap_or(0)
 }
 
 /// Times every keyword member on every query, `reps` times; on `checked`, each answer is first
@@ -1652,7 +1719,10 @@ fn time_reads(store: &Store, label: &str, long: bool, checked: bool, reps: usize
          bytes {bytes}; peak memory added by the reads {} KiB",
         at(0.5),
         at(0.95),
-        status_kib("VmHWM:").saturating_sub(rss)
+        match (status_kib("VmHWM:"), rss) {
+            (Some(peak), Some(rss)) => peak.saturating_sub(rss).to_string(),
+            _ => "not measured".to_string(),
+        }
     );
 }
 

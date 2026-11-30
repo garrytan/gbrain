@@ -265,12 +265,12 @@ pub struct Store {
     /// The brain directory, when the store was opened on one (`open_dir`, `open_dir_read_only`):
     /// the snapshot copies its `FORMAT` (`snapshot.rs`). `None` over `open_kv`.
     pub(crate) dir: Option<PathBuf>,
-    /// The keyword pre-fold's progress hint (`keyword/prefold.rs`): a cache, checked at every
-    /// step, that only a store with one writer uses.
+    /// The keyword pre-fold's hint (`keyword/prefold.rs`): a cache, checked at every step, that
+    /// only a store with one writer uses.
     pub(crate) prefold: Arc<keyword::PrefoldHint>,
-    /// The number the hint knows this store's transaction by (`keyword/prefold.rs`); 0 on the
-    /// brain's own store.
-    pub(crate) prefold_transaction: u64,
+    /// Whether the records have one writer (no concurrent-writer statistics), read once at open:
+    /// such a store's writes pre-fold, others fold (`keyword/prefold.rs`).
+    pub(crate) one_writer: bool,
 }
 
 /// The record file of a brain directory, with one writer or many. Only for the storage bake-off:
@@ -532,6 +532,7 @@ impl Store {
         let schema_version = config::read_config(&*kv.snapshot()?, "version")?
             .and_then(|v| v.parse().ok())
             .unwrap_or(0);
+        let one_writer = kv.occ_stats().is_none();
         let store = Store {
             kv,
             env,
@@ -549,7 +550,7 @@ impl Store {
             flag_assumed,
             dir: None,
             prefold: Arc::new(keyword::PrefoldHint::default()),
-            prefold_transaction: 0,
+            one_writer,
         };
         if index.needs_build && store.runs_builder {
             store.start_keyword_index_builder();
@@ -571,7 +572,7 @@ impl Store {
             flag_assumed: self.flag_assumed,
             dir: self.dir.clone(),
             prefold: Arc::new(keyword::PrefoldHint::default()),
-            prefold_transaction: 0,
+            one_writer: self.one_writer,
         }
     }
 
@@ -650,7 +651,7 @@ impl Store {
             // One hint for the brain's writes, in a transaction or not: the walk goes on where
             // the last step left it (`keyword/prefold.rs`).
             prefold: Arc::clone(&self.prefold),
-            prefold_transaction: keyword::prefold_transaction(),
+            one_writer: self.one_writer,
         }
     }
 
@@ -745,10 +746,10 @@ impl Store {
             let _trust = crate::write_trust::stamp_context::open(stamp_trust()?);
             // On one writer a statement stages and steps as a write of its own does, under the
             // hint it shares with the store that opened the transaction (`keyword/prefold.rs`).
-            // The hint keeps what it needs to undo the step if a rollback takes the statement
-            // back. Concurrent writers fold as before.
-            let one_writer = self.kv.occ_stats().is_none();
-            let ticket = self.prefold.ticket_in(self.prefold_transaction);
+            // A rollback that takes the statement back takes its step's cursor record back with
+            // it. Concurrent writers fold as before.
+            let one_writer = self.one_writer;
+            let ticket = self.prefold.ticket();
             let upkeep = if one_writer {
                 keyword::Upkeep::Prefold {
                     hint: &self.prefold,
@@ -766,7 +767,7 @@ impl Store {
             }
             return out;
         }
-        let one_writer = self.kv.occ_stats().is_none();
+        let one_writer = self.one_writer;
         let mut locked: std::collections::BTreeSet<Vec<u8>> = std::collections::BTreeSet::new();
         let mut attempt = 0u32;
         loop {
