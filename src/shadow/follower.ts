@@ -194,12 +194,13 @@ export class ShadowFollower implements InvalidationSink {
     // Outside the snapshot: a single-connection engine cannot run a second query while its transaction is open.
     if (rp.relation === 'facts') this.hasFingerprints ??= await this.o.reads.read((tx) => hasFingerprintFunctions(tx));
     // A login whose reads of the marks row-level security limits (or that cannot select them) sees no row for a mark the
-    // primary keeps, and a row not found is applied as a delete: the batch is left unapplied instead, and the marks go
-    // dirty so a reconcile pass that reads them in full repairs whatever this batch carried.
+    // primary keeps, and a row not found is applied as a delete. The marks the batch names are stored as hidden instead
+    // (`hiddenMarkRows`: the store hides the row whatever the mark was), the marks go dirty, and a reconcile pass that reads
+    // them in full replaces them with the primary's own. The held flag does not come from the marks, so it is copied either way.
     let marksUnreadable = false;
     await this.o.reads.read(async (tx, query, marks) => {
-      if (rp.relation === 'owner_only_marks' && await marksUnreadableInSnapshot(query, marks)) { marksUnreadable = true; return; }
       if (rp.relation === 'sources' || rp.relation === 'owner_only_marks') held = await primaryOwnerOnlyHeld(query);
+      marksUnreadable = rp.relation === 'owner_only_marks' && await marksUnreadableInSnapshot(query, marks);
       read = await this.readPlan(rp, tx);
       if (sortKeyUnsupported(read.key)) return;
       const groups = new Map<string, { columns: string[]; tuples: string[][] }>();
@@ -210,6 +211,7 @@ export class ShadowFollower implements InvalidationSink {
         groups.set(columns.join('\0'), group);
         for (const key of item.before_keys ?? []) wanted.set(JSON.stringify(key), key);
       }
+      if (marksUnreadable) { for (const [json, row] of this.hiddenMarkRows(read, groups, wanted)) found.set(json, row); return; }
       for (const { columns, tuples } of groups.values()) await this.readWhere(tx, read, columns, tuples, found);
       const before = [...wanted.values()].filter((k) => k.length === read.key.length);
       if (before.length) await this.readWhere(tx, read, read.key.map((k) => k.name), before, found);
@@ -217,7 +219,8 @@ export class ShadowFollower implements InvalidationSink {
     if (marksUnreadable) {
       this.invalidate('owner_only_marks_unreadable', rp.relation, batch.committed_at);
       try { this.o.onDirty?.(rp.relation); } catch { /* best effort */ }
-      return;
+      // The apply below carries the flag too, but a batch that names no whole mark sends none.
+      if (held) await this.o.rpc<boolean>('holdOwnerOnly', {}, 30_000).catch(() => this.invalidate('owner_only_held_unrecorded', rp.relation, batch.committed_at));
     }
     if (sortKeyUnsupported(read.key)) { this.invalidate(`sort_key_unsupported:${rp.relation}`); return; }
 
@@ -252,6 +255,23 @@ export class ShadowFollower implements InvalidationSink {
       if ((chunk.length >= FOLLOW_CHUNK_KEYS || bytes >= FOLLOW_CHUNK_BYTES) && !flush()) return;
     }
     flush();
+  }
+
+  /**
+   * The marks a batch names, as rows that exist: a mark the follower cannot read is kept, not deleted, so the store hides
+   * the row it names. A selector that does not name whole marks adds none (the marks stay dirty for the pass).
+   */
+  private hiddenMarkRows(read: DigestPlan, groups: Map<string, { columns: string[]; tuples: string[][] }>, wanted: Map<string, string[]>): Map<string, ReadRow> {
+    const names = read.key.map((k) => k.name);
+    const keys = [...wanted.values()].filter((k) => k.length === names.length);
+    for (const { columns, tuples } of groups.values()) if (columns.length === names.length && names.every((n) => columns.includes(n))) keys.push(...tuples.map((t) => names.map((n) => t[columns.indexOf(n)]!)));
+    const rows = new Map<string, ReadRow>();
+    for (const key of keys) {
+      const values: Record<string, string | null> = {};
+      for (const c of read.columns) values[c.name] = names.includes(c.name) ? key[names.indexOf(c.name)]! : c.name === 'marked_at' ? new Date().toISOString() : null;
+      rows.set(JSON.stringify(key), { key, values });
+    }
+    return rows;
   }
 
   /** The rows of `read` whose `columns` equal one of `tuples` (text), added to `into` by primary key. */
