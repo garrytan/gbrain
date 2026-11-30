@@ -431,6 +431,27 @@ build, then stopped on setup failures (R111). No counted cell has run. Its findi
 
 The pilot continues at the commit that carries this amendment, under the same pilot window.
 
+### 2026-11-30, during the counted run: how the cells were run on one machine
+
+This entry records run-order fixes made during the counted run. They are fixes to the script that runs the cells one
+after another on the run machine. The harness commit, the arms, prompts, models, questions and scoring are unchanged,
+and every counted cell still runs at the commit named under "Recorded before cells".
+
+1. **Auto-Ontology runs one at a time.** The first launch ran the SQL lane and the BEAM lane side by side, and every
+   C1 and AO interim run stopped before its ontology build: `ao-arm.sh` binds its catalog database to
+   127.0.0.1:5432, and the BEAM AO-vector cell's embedded Postgres was already listening there (Docker: "failed to bind
+   host port 127.0.0.1:5432/tcp: address already in use"). The runs stopped at step 4 of `ao-arm.sh`, before the
+   metering proxy started, so no model request was sent. The pilot had run the two lanes one after the other, so it
+   never hit this. The same overlap would also have put the BEAM AO-graph and AO-vector cells on one embedded Postgres
+   instance (`mpw-ao`), where one cell's shutdown stops the other's database. So every Auto-Ontology run, SQL or BEAM,
+   now takes one blocking lock before it starts (`flock -o <run dir>/ao.lock`, around `ao-arm.sh` and around
+   `harness:cell run` for the AO cells), and the BEAM AO cells start after the interim half's last cell. The gbrain
+   BEAM cells do not use that port and still run alongside. All six C1 and AO interim cells reran after the fix and are
+   in the interim look and the analysis, and the results page says they reran. Separately, the BEAM AO-graph Opus cell
+   first failed at planning: three cells planned in the same second and all three fetched the BEAM dataset into one
+   cache file, and AO-graph read it half-written (`JSONDecodeError: Invalid control character`). It sent no request,
+   and it ran again once the cache was complete.
+
 ## Disclosures
 
 gbrain is Garry Tan's own project. Disclosure: Y Combinator, which Garry Tan runs, is an investor in Particle, which
