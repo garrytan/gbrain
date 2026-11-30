@@ -1925,7 +1925,7 @@ const PINS: Pin[] = [
   {
     from: 'src/core/mentions/coverage.ts:43 readMentionCoverage',
     case: { method: 'readMentionIndexStatus', variant: 'default', run: e => e.readMentionIndexStatus(['default', 'other']) },
-    texts: [`SELECT source_id, state, pending, counted_at, last_pass_at, policy_fingerprint FROM mention_index_status WHERE source_id = ANY($1::text[])`],
+    texts: [`SELECT source_id, state, pending, to_char(counted_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS counted_at, last_pass_at, policy_fingerprint FROM mention_index_status WHERE source_id = ANY($1::text[])`],
   },
   {
     from: 'src/core/mentions/coverage.ts:54 readMentionCoverage',
