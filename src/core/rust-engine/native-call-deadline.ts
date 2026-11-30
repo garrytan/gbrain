@@ -11,19 +11,28 @@
  * transaction's own budget. A commit the native store has already taken is not stopped: it can still finish after the
  * deadline, while the owner's reply timer answers the caller `timeout` reason `outcome_unknown`.
  *
- * A deadline more than MAX_TIMER_DELAY_MS (about 24.8 days) away sets no native deadline: the binding cannot hold every
- * finite number, and the owner's reply timer still ends the caller's wait at it.
+ * Any finite deadline is kept. The deadline a store handle or transaction begin is given (`nativeDeadlineAt`, applied
+ * after every source is combined) is capped NATIVE_DEADLINE_HORIZON_MS (ten years) ahead: the binding cannot convert
+ * every finite number, and a cap that far away changes no real wait.
  *
  * Only the native store handle reads it: reads, Postgres statements and calls this process sends on are unchanged.
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { MAX_TIMER_DELAY_MS } from './owner-ipc/timer.ts';
 
 const store = new AsyncLocalStorage<number>();
 
+/** The farthest ahead a deadline handed to the native binding may be (ten years). */
+export const NATIVE_DEADLINE_HORIZON_MS = 10 * 365 * 86_400_000;
+
+/** `at` capped NATIVE_DEADLINE_HORIZON_MS from now, for the native binding; undefined (or not finite): undefined. */
+export function nativeDeadlineAt(at: number | undefined): number | undefined {
+  if (typeof at !== 'number' || !Number.isFinite(at)) return undefined;
+  return Math.min(at, Date.now() + NATIVE_DEADLINE_HORIZON_MS);
+}
+
 /** Runs `fn` with the native call deadline `deadlineAt` (the earlier one when a deadline is already set); none: `fn` as is. */
 export function withNativeCallDeadline<T>(deadlineAt: number | undefined, fn: () => T): T {
-  if (typeof deadlineAt !== 'number' || !Number.isFinite(deadlineAt) || deadlineAt - Date.now() > MAX_TIMER_DELAY_MS) return fn();
+  if (typeof deadlineAt !== 'number' || !Number.isFinite(deadlineAt)) return fn();
   const outer = store.getStore();
   return store.run(outer === undefined ? deadlineAt : Math.min(outer, deadlineAt), fn);
 }

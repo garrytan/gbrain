@@ -28,7 +28,7 @@ import { transactionAborted } from '../postgres-engine/transaction-abort.ts';
 import type { RustEngine, RustTransactionScope } from '../rust-engine.ts';
 import { callDeadline } from './owner-ipc/client.ts';
 import { setDeadlineTimer } from './owner-ipc/timer.ts';
-import { nativeCallDeadline } from './native-call-deadline.ts';
+import { nativeCallDeadline, nativeDeadlineAt } from './native-call-deadline.ts';
 import { mapStoreError, storeErrorCode } from './store-errors.ts';
 import { carryFoldersUnseeded, type StoreBrain } from './store.ts';
 
@@ -122,14 +122,14 @@ const EXECUTOR_SHUTDOWN_WAIT_MS = 5_000;
  * The absolute deadline of a transaction that starts now, or undefined for none: the caller's own deadline, else the
  * configured budget (`GBRAIN_RUST_TXN_DEADLINE_MS`), and then the earlier of that and the deadline the client sent with
  * the call the owner runs it for (native-call-deadline.ts), so a rerun's retry-key wait ends at it too. The client's
- * deadline only ever shortens the budget.
+ * deadline only ever shortens the budget. Capped at the native binding's horizon (`nativeDeadlineAt`).
  */
 export function transactionDeadlineAt(): number | undefined {
   const local = callDeadline().deadlineAt;
   const ms = local === undefined ? rustTransactionDeadlineMs() : undefined;
   const own = local ?? (ms === undefined ? undefined : Date.now() + ms);
   const sent = nativeCallDeadline();
-  return own === undefined ? sent : sent === undefined ? own : Math.min(own, sent);
+  return nativeDeadlineAt(own === undefined ? sent : sent === undefined ? own : Math.min(own, sent));
 }
 
 function deadlineError(member: string): Error {
@@ -343,11 +343,11 @@ export async function endOptimisticTransactions(state: OptimisticTransactions, w
 /**
  * A store handle whose calls run under the caller's deadline (multi-user mode; `brain` itself when there is none): the
  * earlier of this process's own (`callDeadline`) and the `deadline_at` a client sent with the call the owner runs
- * (native-call-deadline.ts).
+ * (native-call-deadline.ts), capped at the native binding's horizon (`nativeDeadlineAt`).
  */
 export function brainWithCallDeadline(brain: StoreBrain): StoreBrain {
   const own = callDeadline().deadlineAt;
   const sent = nativeCallDeadline();
-  const deadlineAt = own === undefined ? sent : sent === undefined ? own : Math.min(own, sent);
+  const deadlineAt = nativeDeadlineAt(own === undefined ? sent : sent === undefined ? own : Math.min(own, sent));
   return deadlineAt !== undefined && typeof brain.withDeadline === 'function' ? carryFoldersUnseeded(brain, brain.withDeadline(deadlineAt) as StoreBrain) : brain;
 }
