@@ -54,12 +54,12 @@ export interface ShadowSupervisorOptions {
   stateCheckMs?: number;
   /** Bytes of write samples that may be staged or in the pipe, handed to it and not yet flushed, before a new sample is refused (the caller counts it `send_shed`). */
   maxBufferedBytes?: number;
-  /**
-   * Bytes of large rpc lines (every rpc but `relationDirty` and `holdOwnerOnly`: replaceInterval, state, ...) that may be in the pipe beyond the data budget (default 1 MiB): the child stays controllable while it reads nothing, and this room is bounded too.
-   * Past it a watermark line also stops going to the pipe: it collapses into one pending line per relation and one whole invalid (`control_backlog`), which go out before the next line and when the pipe drains.
-   */
+  /** Bytes of large rpc lines (every rpc but `relationDirty` and `holdOwnerOnly`: replaceInterval, state, ...) that may be in the pipe beyond the data budget (default 1 MiB): the child stays controllable while it reads nothing, and this room is bounded too. */
   maxControlBytes?: number;
-  /** Bytes of small control lines (cancel, answer, seal, watermark, and the rpcs `relationDirty` and `holdOwnerOnly`) that may be in the pipe (default 16 MiB): they are never refused below it; past it the child is killed (fault `control_backlog`) and its restart starts with a full obligation. */
+  /**
+   * Bytes of small control lines (cancel, answer, seal, watermark, and the rpcs `relationDirty` and `holdOwnerOnly`) that may be staged or in the pipe unread (default 16 MiB). Below it each goes out as it is, never refused for size and never merged
+   * with another. Past it the line is refused and the child is killed (fault `control_backlog`): the caller books the refusal (a follower watermark line through the follower's loss path), and an owner restart starts with a full obligation.
+   */
   maxSmallControlBytes?: number;
   /** Bytes of lines of every kind that may be staged behind an owed write (default twice `maxBufferedBytes`): past it a new line is refused whatever it is, so a failing owed write cannot grow memory. */
   maxStagedBytes?: number;
@@ -103,15 +103,13 @@ const lineType = (line: string): string => /^\{"t":"([a-z_]+)"/.exec(line)?.[1] 
 /**
  * Small control lines: they carry an obligation (a seal, a watermark, the reconciler's `relationDirty` and the owner-only veto `holdOwnerOnly`) or keep the child controllable (cancel, answer). They are never refused for size below
  * `maxSmallControlBytes`, so a large rpc that spent the control room cannot make one of them lost. Each is bounded by its producer: one cancel per timed-out rpc, one answer per child ask, one seal per close, one relationDirty or
- * holdOwnerOnly per relation per reconcile pass (each waits for its answer), and watermark lines collapse past `maxControlBytes` (`collapseWatermark`).
+ * holdOwnerOnly per relation per reconcile pass (each waits for its answer). Watermark lines (one per follower batch) are bounded only by `maxSmallControlBytes` (`pushSmall`).
  */
 const SMALL_LINES: ReadonlySet<string> = new Set(['cancel', 'answer', 'seal', 'watermark']);
 const SMALL_RPCS: ReadonlySet<string> = new Set(['relationDirty', 'holdOwnerOnly']);
 /** The method of an rpc line `request` wrote (`{"t":"rpc","id":N,"method":"..."`), or ''. */
 const rpcMethod = (line: string): string => /^\{"t":"rpc","id":\d+,"method":"([A-Za-z]+)"/.exec(line)?.[1] ?? '';
-/** The most relations whose collapsed watermark lines wait at once; a line of a further relation goes to the pipe as it is (the hard cap bounds it). */
-const MAX_COLLAPSED_RELATIONS = 1_024;
-/** The reason of every line a collapse writes: the child keeps the first reason it went invalid, so a collapse never hides an earlier one. */
+/** The fault detail of a child killed past `maxSmallControlBytes`. */
 const BACKLOG_REASON = 'control_backlog';
 
 /** A line handed to the pipe whose write callback has not fired. `control` marks a large rpc counted against the control room, `small` a small control line (`SMALL_LINES`). */
@@ -155,9 +153,8 @@ export class ShadowSupervisor implements MirrorTransport {
   private controlBytes = 0;
   /** Bytes of the small control lines in `flight` (staged or in the pipe): never refused below `maxSmallControlBytes`. */
   private smallBytes = 0;
-  /** Watermark lines collapsed while `smallBytes` was past `maxControlBytes`: one whole invalid and, per relation, the earliest `committed_at` (null: none was given). O(relations) memory, written by `emitBacklog`. */
-  private backlogWhole = false;
-  private readonly backlogRelations = new Map<string, number | null>();
+  /** Counts `flushStaged` runs, so a flush that a nested one (from a write callback) overtook stops writing. */
+  private flushGen = 0;
   /** The newest `stats` line that arrived while the data budget was spent: counters are cumulative, so it replaces the one before it and goes out when the pipe drains. */
   private pendingStats: string | null = null;
   /** Bytes of every line in `flight` (lines of every kind; `sampleBytes` is the part that is write samples), so a child that is not reading yet (a slow store open) cannot make the serving process hold mirrored reads without bound. */
@@ -225,12 +222,12 @@ export class ShadowSupervisor implements MirrorTransport {
     if (!stdin || stdin.destroyed || !stdin.writable) return false;
     const weight = sampleWeight(line);
     const type = weight === 0 ? lineType(line) : '';
-    if (weight === 0 && (SMALL_LINES.has(type) || (type === 'rpc' && SMALL_RPCS.has(rpcMethod(line))))) return this.sendSmall(line, type);
+    if (weight === 0 && (SMALL_LINES.has(type) || (type === 'rpc' && SMALL_RPCS.has(rpcMethod(line))))) return this.pushSmall(line);
     if (stdin.writableLength > this.o.maxBufferedBytes) return false;
     // Under Bun `writableLength` reads 0 and `drain` never fires while megabytes are queued, so the pipe is watched through the write callbacks. `write()` returning false is \"queued\", not \"refused\". Every kind of line is bounded
     // by what the pipe holds, because a child that is still opening its store reads nothing yet heartbeats for hours, and the serving process must not grow with it:
     // a write sample over the budget of samples still in the pipe is refused (the caller counts it `send_shed`);
-    // a small control line (cancel, answer, seal, watermark, relationDirty, holdOwnerOnly) is never refused for size (`sendSmall`), and a large rpc has a room of its own, so the child stays controllable when the data budget is spent;
+    // a small control line (cancel, answer, seal, watermark, relationDirty, holdOwnerOnly) is never refused for size below its hard cap (`pushSmall`), and a large rpc has a room of its own, so the child stays controllable when the data budget is spent;
     // every other line (a mirrored read, a follower apply or depth line, stats) is refused once the pipe holds more than the budget of them, which is what keeps a refused apply owed to the reconciler (the follower's apply_shed path);
     // a stats line is replaced, not refused: only the newest waits in memory, and it goes out when the pipe drains.
     if (weight > 0 && this.closing) return false; // a close is in doubt: the accepted count is fixed until one is durable; the refused sample is counted `send_shed` by the caller, like one the pipe refused
@@ -243,7 +240,6 @@ export class ShadowSupervisor implements MirrorTransport {
     }
     // Lines wait behind a staged one, whatever they are, so order holds; behind a failing owed write that wait is bounded for lines of every kind, not for samples alone.
     if (this.staged.length > 0 && this.stagedBytes > this.o.maxStagedBytes) return false;
-    if (!this.emitBacklog()) return false; // collapsed watermark lines go first, so a line never overtakes the invalidation before it
     const entry: FlightEntry = { bytes: line.length, weight, control, small: false };
     if (weight === 0 && this.staged.length === 0) {
       this.flight.add(entry); this.flightBytes += entry.bytes; if (control) this.controlBytes += entry.bytes;
@@ -269,45 +265,6 @@ export class ShadowSupervisor implements MirrorTransport {
 
   /** Bytes of the lines in `flight` that are neither samples nor control lines (mirrored reads, follower applies, depth and stats lines). */
   private dataBytes(): number { return this.flightBytes - this.sampleBytes - this.controlBytes - this.smallBytes; }
-
-  /** A small control line: a watermark line collapses while the pipe holds more than `maxControlBytes` of them; any other goes out after the collapsed lines. Refused only past `maxSmallControlBytes`, which kills the child. */
-  private sendSmall(line: string, type: string): boolean {
-    if (type === 'watermark' && this.smallBytes > this.o.maxControlBytes && this.collapseWatermark(line)) return true;
-    return this.emitBacklog() && this.pushSmall(line);
-  }
-
-  /**
-   * Keeps a watermark line as pending state instead of sending it: a line with no relation becomes the one whole invalid, a relation line keeps its relation and the earliest `committed_at`. A whole invalid that a later line follows
-   * is fail-closed (the child owes a full pass from the time it reads it, never earlier), and a relation line keeps the relation dirty and, for `facts`, a relation-level fact write. False when it cannot be kept (it goes out as it is).
-   */
-  private collapseWatermark(line: string): boolean {
-    let event: { relation?: unknown; committed_at?: unknown };
-    try { event = JSON.parse(line) as typeof event; } catch { return false; }
-    if (event.relation === undefined) { this.backlogWhole = true; return true; }
-    if (typeof event.relation !== 'string') return false;
-    const had = this.backlogRelations.get(event.relation);
-    if (had === undefined && this.backlogRelations.size >= MAX_COLLAPSED_RELATIONS) return false;
-    const at = typeof event.committed_at === 'number' && Number.isFinite(event.committed_at) ? event.committed_at : null;
-    this.backlogRelations.set(event.relation, had === undefined ? at : had === null || at === null ? (had ?? at) : Math.min(had, at));
-    this.backlogWhole = true; // every collapse also owes a full pass: what was collapsed is no longer counted line by line
-    return true;
-  }
-
-  /** Sends the collapsed watermark lines (one per relation, then one whole invalid) ahead of the next line. False when the child is gone or a line was refused: what was not sent stays pending (a killed child's session drops it). */
-  private emitBacklog(): boolean {
-    if (!this.backlogWhole && this.backlogRelations.size === 0) return true;
-    const relations = [...this.backlogRelations]; this.backlogRelations.clear(); this.backlogWhole = false; // cleared first: a forget inside a write must not send them twice
-    const child = this.child;
-    for (let i = 0; i < relations.length; i++) {
-      const [relation, at] = relations[i]!;
-      if (this.pushSmall(`${JSON.stringify({ t: 'watermark', valid: false, reason: BACKLOG_REASON, relation, ...(at !== null ? { committed_at: at } : {}) })}\n`)) continue;
-      if (this.child === child) { for (const [r, a] of relations.slice(i)) this.backlogRelations.set(r, a); this.backlogWhole = true; }
-      return false;
-    }
-    if (this.pushSmall(`${JSON.stringify({ t: 'watermark', valid: false, reason: BACKLOG_REASON })}\n`)) return true;
-    if (this.child === child) this.backlogWhole = true;
-    return false;
-  }
 
   /** Hands a small control line to the pipe, or stages it behind a staged line (order holds). Past `maxSmallControlBytes` the child is not reading: it is killed and the line refused. */
   private pushSmall(line: string): boolean {
@@ -389,14 +346,18 @@ export class ShadowSupervisor implements MirrorTransport {
     if (!this.writeOwedRecord(closed)) { this.scheduleRetry(); return false; }
     this.oweDirty = false; this.markerStray = false; this.endWindow();
     const stdin = this.child?.stdin;
-    const lines = this.staged; this.staged = []; this.stagedBytes = 0;
-    for (const { line, entry } of lines) {
+    // Lines leave `staged` one at a time: Bun can fire a write callback inside `write()`, and a line sent from it (a pending stats line, `forget`) is then staged behind the rest of this batch instead of overtaking it. Only the lines staged
+    // when the record was written go out here: one staged during the loop waits for its own flush (a sample is never sent before the record that owes it). A nested flush or a drop (`dropStaged`) takes over what is left.
+    const gen = ++this.flushGen; const lines = this.staged;
+    for (let n = lines.length; n > 0 && this.staged === lines && this.flushGen === gen && lines.length > 0; n--) {
+      const { line, entry } = lines.shift()!; this.stagedBytes -= line.length;
       try {
         if (!stdin || stdin.destroyed || !stdin.writable) throw new Error('closed'); // the child is gone: the record owes these samples, and the child that settles the session books them
         stdin.write(line, () => this.forget(entry));
       } catch { this.forget(entry); }
     }
-    return true;
+    if (this.staged.length > 0 && this.flushGen === gen) this.scheduleFlush();
+    return this.staged.length === 0;
   }
 
   /** A marker that may stand with nothing staged behind it has no flush coming: this timer replaces it with the record of what was accepted (nothing), so a quiet process does not stay unsettled. It keeps its own timer: a pending retry makes `send` skip the window. */
@@ -522,7 +483,6 @@ export class ShadowSupervisor implements MirrorTransport {
     if (entry.weight > 0) this.sampleBytes -= entry.bytes;
     if (entry.control) this.controlBytes -= entry.bytes;
     if (entry.small) this.smallBytes -= entry.bytes;
-    if ((this.backlogWhole || this.backlogRelations.size > 0) && this.child && !this.disabledReason && this.smallBytes <= this.o.maxControlBytes) this.emitBacklog(); // the pipe drained: the collapsed invalidations go out
     if (this.pendingStats !== null && this.child && !this.disabledReason && this.dataBytes() <= this.o.maxBufferedBytes) { const stats = this.pendingStats; this.pendingStats = null; this.send(stats); } // the pipe drained: the newest counters go out (before the drain waiters are woken, so a drain waits for them)
     if (this.flight.size === 0) for (const wake of [...this.drainWaiters]) wake();
   }
@@ -540,7 +500,7 @@ export class ShadowSupervisor implements MirrorTransport {
 
   /** Lines that never reached the pipe (the child is gone or stopped) are forgotten here; the owed record already counts them, so the session's child books them as lost. */
   private dropStaged(): void {
-    this.pendingStats = null; this.backlogWhole = false; this.backlogRelations.clear(); // before the forgets below: a replaced or stopped child is sent nothing (a new session starts with a full obligation)
+    this.pendingStats = null; // before the forgets below: a replaced or stopped child is sent nothing (a new session starts with a full obligation)
     const lines = this.staged; this.staged = []; this.stagedBytes = 0;
     for (const { entry } of lines) this.forget(entry);
     this.endWindow();
@@ -555,7 +515,6 @@ export class ShadowSupervisor implements MirrorTransport {
    */
   async drain(ms: number = this.o.drainMs): Promise<void> {
     const stdin = this.stdinRef;
-    if (this.child && !this.disabledReason) this.emitBacklog(); // collapsed invalidations go out before the input ends
     if (!stdin || !this.child || this.flight.size === 0) return;
     this.flushStaged(); // lines still waiting for their owed record go to the pipe now, in order, so they can drain too
     const until = Date.now() + ms;

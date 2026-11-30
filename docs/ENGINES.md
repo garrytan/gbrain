@@ -2005,9 +2005,10 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
   other write still run. A call already running finishes and its answer is dropped. While the child reads nothing (a
   slow store open), every line the serving process writes counts against the pipe's byte budget: a follower apply over
   it is refused and owed to the reconciler, only the newest stats line waits, and large rpc calls have their own 1 MiB.
-  Small control lines (cancel, answer, seal, watermark, `relationDirty`, `holdOwnerOnly`) are never refused for size:
-  past 1 MiB unread, watermark lines collapse into one `control_backlog` line per relation plus one full invalidation,
-  and past 16 MiB unread the child is killed and restarted, and the new child owes a full reconcile pass.
+  Small control lines (cancel, answer, seal, watermark, `relationDirty`, `holdOwnerOnly`) go out as they are, never
+  refused for size and never merged, up to 16 MiB unread per child. Past that the line is refused and the child is
+  killed (fault `control_backlog`): the follower books a refused watermark line as a lost write, and a new owner child
+  owes a full reconcile pass.
   If the serving process exits during the open, the child notices within about a second, even with its input full, and
   starts its shutdown deadline. The child keeps a content-free record of calls in `<shadow dir>/calls/<UTC day>.jsonl` (directory 0700,
   files 0600): one line per rpc call and exclusive read, and per apply whose wait plus run is 1 s or more, with the

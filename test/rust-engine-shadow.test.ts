@@ -24,6 +24,7 @@ import { managedFilesystemDatastorePath, registerManagedFilesystemEngine } from 
 import { SHADOW_READ_MEMBERS } from '../src/shadow/reads.ts';
 import { buildProvisionalReport, renderProvisionalMarkdown } from '../src/shadow/report.ts';
 import { ShadowFollower } from '../src/shadow/follower.ts';
+import { lostWriteRecorder } from '../src/shadow/follow-child.ts';
 import { closeAllOwedAtExit, sampleWeight, ShadowSupervisor } from '../src/shadow/supervisor.ts';
 import { createWriteSampler } from '../src/shadow/write-capture.ts';
 import { ensureEpoch } from '../src/shadow/evidence-epoch.ts';
@@ -1270,7 +1271,10 @@ describe('supervisor sample accounting (a sample is owed in a durable record bef
     const everything = child.held.map((x) => x.line);
     const biggest = Math.max(...applies.map((l) => l.length));
     expect(size(applies)).toBeLessThanOrEqual(2_000 + biggest); // the bound plus the one line that crossed it, not 79 applies
-    expect(size(everything)).toBeLessThanOrEqual(2_000 + 500 + 2 * biggest); // and the control room (watermarks) is bounded as well
+    // Every other line is a watermark line, one per refused batch, sent as it is (EMBER-seed-fu-B: no collapse); small lines are bounded by maxSmallControlBytes, past which the child is killed (#3 B1).
+    const others = everything.filter((l) => !l.includes('"t":"apply"'));
+    expect(others.every((l) => l.includes('"t":"watermark"'))).toBe(true);
+    expect(others.length).toBeLessThanOrEqual(79);
     expect(lost).toContain('apply_shed'); // a refused apply reports its loss at once ...
     expect(f.idle()).toBe(false); // ... and the follower still owes the watermark
     child.flush(); // the child reads again
@@ -1344,34 +1348,66 @@ describe('supervisor sample accounting (a sample is owed in a durable record bef
     h.sup.stop(); await turn(); h.done();
   });
 
-  test('#3: small control lines cannot grow without a bound: watermark lines past the control room collapse into one pending line per relation and one whole line, which reach the child before the next line and when the pipe drains', async () => {
+  // Round 3, EMBER-seed-fu-B: watermark lines are never collapsed. Each goes out as it is, up to the hard cap; past it the line is refused and the child killed, and the follower books the refusal through its loss path.
+  test('#3 B1: a stop with watermark lines staged behind a sample hands every one to the child (none is dropped as pending state)', async () => {
     const h = harness({ maxBufferedBytes: 1_000, maxControlBytes: 500 });
-    const child = (h.sup.send('{"t":"read","id":0}\n'), h.children[0]!);
-    for (let i = 0; i < 10_000; i++) expect(h.sup.send(i % 3 === 0 ? wm() : wm(i % 3 === 1 ? 'tags' : 'facts', 'apply_shed', 1_000 + i))).toBe(true); // a 4 h open: one line per batch, never refused
-    const line = wm('facts', 'apply_shed', 1_000);
-    expect(heldBytes(child)).toBeLessThanOrEqual(20 + 500 + line.length); // the read, the room and the line that crossed it, not 10,000 lines
-    expect(backlogLines(child)).toEqual([]); // nothing extra is written while no other line is accepted
-    expect(h.sup.send('{"t":"seal","db_at":"t2"}\n')).toBe(true);
-    // Before the seal, in order: one line per relation that was collapsed (the earliest committed_at, so its lag sample is not lost), then one whole invalid.
-    const tail = child.writes.slice(-4);
-    expect(tail[3]).toBe('{"t":"seal","db_at":"t2"}\n');
-    expect(tail.slice(0, 3).map((l) => JSON.parse(l))).toEqual([
-      expect.objectContaining({ t: 'watermark', valid: false, reason: 'control_backlog', relation: expect.any(String) }),
-      expect.objectContaining({ t: 'watermark', valid: false, reason: 'control_backlog', relation: expect.any(String) }),
-      { t: 'watermark', valid: false, reason: 'control_backlog' },
-    ]);
-    const facts = tail.slice(0, 3).map((l) => JSON.parse(l)).find((e) => e.relation === 'facts');
-    expect(facts).toBeDefined(); // a collapsed fact write is still a relation-level fact write for the child (criterion 7 reads it)
-    expect(backlogLines(child).length).toBe(3);
-    for (let i = 0; i < 100; i++) h.sup.send(wm()); // collapsed again: the pipe still holds more than the room
-    expect(backlogLines(child).length).toBe(3);
-    child.flush(); // the child reads: the pending whole invalid goes out once the room has space
-    const after = backlogLines(child);
-    expect(after.length).toBe(4);
-    expect(JSON.parse(after[3]!)).toEqual({ t: 'watermark', valid: false, reason: 'control_backlog' });
-    child.flush();
-    expect(h.sup.send(wm('tags'))).toBe(true);
-    expect(child.writes.at(-1)).toBe(wm('tags')); // under the room again: lines go out as they are
+    expect(h.sup.send(sample(0, 10))).toBe(true); // staged: its owed record is written in a later turn
+    const child = h.children[0]!;
+    const lines = Array.from({ length: 200 }, (_, i) => wm('facts', 'apply_shed', 1_000 + i)); // 200 x 80 bytes: far past the control room
+    for (const line of lines) expect(h.sup.send(line)).toBe(true);
+    h.sup.stop(); // the close flushes what is staged: a client child notes each one for the owner (follow-child.ts noteForeign)
+    expect(child.writes.filter((l) => l.includes('"t":"watermark"'))).toEqual(lines);
+    expect(backlogLines(child)).toEqual([]);
+    h.done();
+  });
+
+  test('#3 B1: past the hard cap a follower watermark line is refused and the child killed: the follower books it through its loss path, the owner finds the line, and the next child gets nothing left over', async () => {
+    const h = harness({ maxBufferedBytes: 1_000, maxControlBytes: 500, maxSmallControlBytes: 5_000, minBackoffMs: 0, maxBackoffMs: 0 });
+    const recorder = lostWriteRecorder({ dir: h.dir });
+    const f = new ShadowFollower({ reads: {} as never, send: (line) => h.sup.send(line), rpc: (() => Promise.reject(new Error('none'))) as never, onLost: (reason) => recorder.note(reason) });
+    expect(h.sup.send(sample(0, 10))).toBe(true);
+    const child = h.children[0]!;
+    let killed = 0; child.kill = () => { killed++; return true; };
+    let sent = 0;
+    while (sent < 1_000 && f.blocked() === null) { f.invalidate('relation_dirty', 'facts', 1_000 + sent); sent++; }
+    expect(sent).toBe(Math.floor(5_000 / wm('facts', 'relation_dirty', 1_000).length) + 1); // every line under the cap was accepted as it is; the one past it was refused
+    expect(killed).toBe(1);
+    expect(h.faults.filter((x) => x.detail.startsWith('control_backlog')).length).toBe(1);
+    expect(f.blocked()).toBe('relation_dirty_shed'); // reported again with the next batch
+    expect(readFileSync(join(h.dir, 'follower-invalidations.jsonl'), 'utf8')).toContain('"reason":"relation_dirty_shed"'); // the owner reads any line as a lost write (whole invalid)
+    expect(h.sup.send('{"t":"read","id":1}\n')).toBe(true); // the successor
+    expect(h.children.length).toBe(2);
+    await turn();
+    expect(h.children[1]!.writes).toEqual(['{"t":"read","id":1}\n']); // nothing staged for the killed child reaches it
+    recorder.stop(); h.done();
+  });
+
+  test('#3 B2: a write callback that fires during the flush cannot reorder the batch: a line it sends waits behind the staged lines', async () => {
+    const h = harness({ maxBufferedBytes: 1_000, maxControlBytes: 500 });
+    const read = (i: number): string => `{"t":"read","id":${i},"pad":"${'r'.repeat(80)}"}\n`;
+    for (let i = 0; i < 30; i++) h.sup.send(read(i)); // the data budget is spent
+    const child = h.children[0]!;
+    const stats = '{"t":"stats","n":1}\n';
+    expect(h.sup.send(stats)).toBe(true);
+    expect(child.writes).not.toContain(stats); // pending until the pipe drains
+    for (let i = 0; i < 40; i++) expect(h.sup.send(`{"t":"cancel","id":${i}}\n`)).toBe(true); // past the control room, unread
+    const tail = [sample(0, 10), '{"t":"seal","db_at":"t3"}\n', wm('facts', 'apply_shed', 7), wm('tags', 'apply_shed', 8)];
+    for (const line of tail) expect(h.sup.send(line)).toBe(true);
+    let armed = true;
+    child.onWrite = () => { if (armed && child.writes.at(-1) === tail[0]) { armed = false; child.flush(); } }; // every held callback fires inside the sample's write
+    await turn(); await turn();
+    expect(child.writes.slice(child.writes.indexOf(tail[0]!))).toEqual([...tail, stats]);
+    h.done();
+  });
+
+  test('#3 B3: every facts watermark line past the control room reaches the child as it is (the child counts each relation-level fact write and lag sample)', async () => {
+    const h = harness({ maxBufferedBytes: 1_000, maxControlBytes: 500 });
+    h.sup.send('{"t":"read","id":0}\n');
+    const child = h.children[0]!;
+    const lines = Array.from({ length: 300 }, (_, i) => wm('facts', 'apply_shed', 1_000 + i));
+    for (const line of lines) expect(h.sup.send(line)).toBe(true);
+    expect(child.writes.filter((l) => l.includes('"relation":"facts"'))).toEqual(lines); // exactly 300, in order, each committed_at kept
+    expect(backlogLines(child)).toEqual([]);
     h.done();
   });
 
