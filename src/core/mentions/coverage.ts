@@ -49,6 +49,7 @@ const COUNTED_AT_MICROS = `to_char(counted_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"
 const countedSince = (v: unknown): string | null => (typeof v === 'string' && MICRO_ISO.test(v) ? v : toIso(v));
 
 /** Coverage over `sourceIds` (the caller's permitted sources). */
+// READ COMMITTED only: under REPEATABLE READ the saved cutoff can be newer than the snapshot.
 export async function readMentionCoverage(engine: Pick<BrainEngine, 'executeRaw' | 'getConfig'>, sourceIds: string[]): Promise<MentionCoverage> {
   const policy = await readMentionPolicy(engine);
   const rows = await engine.executeRaw<{ source_id: string; state: string; pending: number; counted_at: unknown; last_pass_at: unknown; policy_fingerprint: string | null }>(

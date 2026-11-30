@@ -161,6 +161,7 @@ export interface IndexDueCount { pending: number; countedAt: string }
  * `countedAt` (the same statement's `statement_timestamp()`, read with the count so
  * no write can fall between them) less `MENTION_COUNT_MARGIN_SECONDS` is its `counted_at`.
  */
+// READ COMMITTED only: under REPEATABLE READ the saved cutoff can be newer than the snapshot.
 export async function countIndexDuePages(engine: Pick<BrainEngine, 'executeRaw'>, sourceId: string, types: string[]): Promise<IndexDueCount> {
   const rows = await engine.executeRaw<{ n: number; counted_at: string }>(
     `SELECT count(*)::int AS n, ${STATEMENT_TIME_US} AS counted_at FROM pages p LEFT JOIN page_mention_state s ON s.page_id = p.id
