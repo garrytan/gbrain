@@ -218,8 +218,9 @@ export function epochWatch(dir: string, now: () => number = Date.now, ttlMs = 1_
  * under the held-write rules moves to a new epoch again. 40: write sampling is off on Postgres (write-capture.ts POSTGRES_SAMPLING_OFF), so no Postgres write
  * an adapter-37 build compared counts in this build's epoch, and an adapter-37 producer's samples are uncomparable (producer_version). 53: the same rules as 40 on top of master's adapter 47. (Values 48 to 52 are taken or held by other branches.)
  * 54: master's adapter 53 plus the listKnownNames member in members.ts (known_names, gskills G8).
+ * 55: adapter 54 plus the hasNonOwnerAccessHolder member in store-members/access.ts (whoami's `shared`).
  */
-export const SHADOW_ADAPTER_VERSION = 54;
+export const SHADOW_ADAPTER_VERSION = 55;
 
 /** The adapter identity an epoch records: the adapter version, the engine ABI and the addon's catalog version. */
 export function adapterIdentity(abi: number, catalog: string, adapterVersion: number = SHADOW_ADAPTER_VERSION): string {
