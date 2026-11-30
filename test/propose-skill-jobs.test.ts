@@ -238,6 +238,9 @@ describe('gbrain propose with declared skills (repo-less PGLite)', () => {
     expect(text).toContain('First unit (a preview: only your acceptance was saved; no work has started):');
     expect(text).toContain('Do it with: skill inbox-helper (claude-code-user), which says it can "Draft replies to threads you owe"');
     expect(text).not.toContain('changed nothing');
+    expect(text).toContain('  Command: gbrain loops list');
+    const task = renderBrief({ ...a.brief!, signal: 'repeat_task', command: 'gbrain skillify scaffold <name> --description "<what the task does>" --dry-run' }).join('\n');
+    expect(task).toContain('  Command (replace each <...> first): gbrain skillify scaffold <name>');
   });
 });
 

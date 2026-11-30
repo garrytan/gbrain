@@ -62,7 +62,7 @@ export function renderBrief(b: FirstUnitBrief): string[] {
     `  ${b.action}`,
     ...(b.items.length ? b.items.map(i => `  - ${i.slug} (source ${i.source_id})`) : ['  (no page is open for this job right now)']),
     ...(b.skill ? [`  Do it with: skill ${b.skill.id} (${b.skill.catalog})${b.skill.job ? `, which says it can ${JSON.stringify(b.skill.job)}` : ''}`] : []),
-    `  Command: ${b.command}`,
+    `  Command${/<[a-z]/.test(b.command) ? ' (replace each <...> first)' : ''}: ${b.command}`,
   ];
 }
 
