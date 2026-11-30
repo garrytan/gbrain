@@ -150,7 +150,8 @@ so it works with serve down and with no brain. Each block names the skill ids
 and gives the harness's own load line; Codex lines also carry the SKILL.md path.
 The lane always exits 0 and prints nothing when it cannot deliver:
 
-- **Deadline:** 50 ms for the turn, counted from the moment the ranking
+- **Deadline:** 50 ms for the turn (100 ms when the turn's catalogs hold
+  more than 500 skills in all, by their build receipts), counted from the moment the ranking
   worker thread has loaded and the hook's input has been read, plus at most
   250 ms for both. A cold machine can take most of 50 ms just to load the
   worker (measured: up to about 50 ms on an idle 4-core machine with an empty
@@ -307,7 +308,9 @@ suggested skill sits where the agent's `read` cannot reach (outside the
 workspace under `tools.fs.workspaceOnly`, or anywhere in a sandbox), the
 block leads with `skills_read` instead. A turn whose run OpenClaw already ended (its
 `assertActive` check throws) commits nothing toward the session. Ranking runs
-in a worker thread with a 50 ms deadline: a miss injects nothing, commits
+in a worker thread with a 50 ms deadline, or 100 ms while the agent's catalog
+holds more than 500 skills (read from its build receipt, so the deadline
+follows skills added or removed without rerunning setup): a miss injects nothing, commits
 nothing and is logged as `timeout`; three misses in a row restart the worker.
 A retried attempt of the same run (same `runId`, or the same message id when
 OpenClaw sends one) resolves nothing new and commits nothing again: it gets
@@ -398,7 +401,8 @@ brief. `gbrain doctor --only
 skill_resolver` reports the plugin, the library, the gbrain home, each agent's
 catalog, pins, skill listing and read reach and, over the last 24 hours, the
 turns, outcomes, how many reads were of suggested skills (also split by
-session class and by source) and the deadline-miss rate. An agent with
+session class and by source), the deadline-miss rate and the p50, p95 and
+p99 turn durations. An agent with
 OpenClaw's listing off reads `listing off, resolver live` while the plugin
 suggests for it; a load cut then does not warn when its `read` may open any
 path (`path_reads: any`). Above 5% over at least 20 turns
@@ -504,7 +508,8 @@ Pi does not show the model on that run (not loaded, or
 `disable-model-invocation: true`).
 
 Ranking runs in a worker thread. A run waits at most 150 ms while the worker
-starts (the first run of a `pi -p` process) and 50 ms after that; a miss sends
+starts (the first run of a `pi -p` process) and 50 ms after that (100 ms
+over a catalog of more than 500 skills); a miss sends
 nothing and is logged as `timeout`. Measured with Pi 1.5.2 on a 4-core cloud
 machine, a cold `pi -p` run waited 70 to 100 ms, and the whole run took about
 150 ms longer than with `--no-extensions`. Each run appends one line (outcome,
@@ -1139,7 +1144,10 @@ holder is reclaimed when its lease expires.
 ### skill_resolve_timeout
 
 The turn ran past the caller's deadline. Nothing was committed. Check the
-catalog size with `gbrain skills index status`. From the hook lane, doctor
+catalog size with `gbrain skills index status`: catalogs over 500 skills get
+100 ms instead of 50 ms in every harness. For OpenClaw, doctor names the
+deadline that was missed and the p50, p95 and p99 turn durations, and warns
+above 5% over at least 20 turns. From the hook lane, doctor
 warns once 20% or more of at least 20 recent prompts from one harness time
 out; a machine that is busy during turns times out more often.
 

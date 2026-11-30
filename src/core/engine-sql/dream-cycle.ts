@@ -171,17 +171,20 @@ export async function listConsolidationClaimValues(raw: EngineRawRead, ids: numb
   return raw<ConsolidationClaimValue>('SELECT id, claim_value FROM facts WHERE id = ANY($1::bigint[])', [ids]);
 }
 
-/** Sets a consolidated fact's `valid_until`; a no-op when it already holds `validUntil`. */
-export async function setConsolidatedFactValidUntil(raw: EngineRawRead, validUntil: Date, id: number): Promise<void> {
+/**
+ * Closes the consolidated fact `id` at the effective time of its successor `successorId` (GST-4049): `LEAST(valid_until,
+ * COALESCE(valid_from, created_at))`, so a close never moves an expiry the fact already carries (`remember --ttl`) later.
+ * The successor's time is read in SQL, so the close keeps its full precision. Only UPDATE when the value would actually
+ * change: no updated_at churn, and zero affected rows on a stable re-run (or when the successor is gone).
+ */
+export async function setConsolidatedFactValidUntil(raw: EngineRawRead, successorId: number, id: number): Promise<void> {
   await raw(
-    // Only UPDATE when the new value would actually change. Avoids
-    // touching updated_at on no-op rewrites and keeps idempotency
-    // observable in the DB (zero affected rows on stable re-run).
     `UPDATE facts
-         SET valid_until = $1
-       WHERE id = $2
-         AND (valid_until IS DISTINCT FROM $1)`,
-    [validUntil, id],
+         SET valid_until = LEAST(valid_until, s.at)
+        FROM (SELECT COALESCE(valid_from, created_at) AS at FROM facts WHERE id = $1) s
+       WHERE facts.id = $2
+         AND facts.valid_until IS DISTINCT FROM LEAST(facts.valid_until, s.at)`,
+    [successorId, id],
   );
 }
 

@@ -2243,7 +2243,7 @@ export interface BrainEngine extends ReadStatementMembers, FactsStatementMembers
   readReferrerTargetCounts(target: { sources: readonly string[]; slugs: readonly string[]; indexes: readonly number[] },
     scope: LinkTemporalSql.ReferrerTargetCountScope): Promise<LinkTemporalSql.ReferrerTargetCountRow[]>;
   /** The referrer page (get_backlinks group "page") and the card's record rows (mentions/referrers.ts). */
-  listReferrerTargetSources(slug: string, sources: readonly string[]): Promise<string[]>;
+  listReferrerTargetSources(slug: string, sources: readonly string[], opts?: { excludePrivate?: boolean }): Promise<string[]>;
   countReferrerRows(target: { sources: readonly string[]; slugs: readonly string[] }, scope: LinkTemporalSql.ReferrerRowScope): Promise<number>;
   readReferrerRows(target: { sources: readonly string[]; slugs: readonly string[] },
     scope: LinkTemporalSql.ReferrerRowScope & { cursor: readonly [string | null, string, string] | null; limit: number }): Promise<LinkTemporalSql.ReferrerRow[]>;
@@ -3332,8 +3332,12 @@ export interface BrainEngine extends ReadStatementMembers, FactsStatementMembers
   readDreamDeferralReceipt(receiptId: string): Promise<DreamCycleSql.DreamDeferralReceipt | null>;
   /** The typed claim value of each fact in `ids` (consolidate). Reads facts. */
   listConsolidationClaimValues(ids: number[]): Promise<DreamCycleSql.ConsolidationClaimValue[]>;
-  /** Sets a consolidated fact's valid_until; a no-op when it already holds `validUntil`. Writes facts. */
-  setConsolidatedFactValidUntil(validUntil: Date, id: number): Promise<void>;
+  /**
+   * Closes fact `id` at the effective time of its successor fact `successorId` (`COALESCE(valid_from, created_at)`, read
+   * in SQL so the close keeps its full precision), never later than an expiry the fact already carries (GST-4049); a
+   * no-op when that is already its valid_until or the successor is gone. Writes facts.
+   */
+  setConsolidatedFactValidUntil(successorId: number, id: number): Promise<void>;
   /** The ids among `ids` of facts on a page that names readers or sits under a folder rule (consolidate). Reads facts and pages. */
   listReadersSourcedFactIds(ids: number[]): Promise<Array<{ id: number }>>;
   /** The id of the live page `slug` in `sourceId` (zero or one row; consolidate). */

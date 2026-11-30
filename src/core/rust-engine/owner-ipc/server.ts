@@ -88,6 +88,8 @@ export interface OwnerServerOptions {
   serve?: boolean;
   /** Whole operations clients may forward, by name. */
   wholeOperations?: Readonly<Record<string, OwnerWholeOperation>>;
+  /** The registry operations the `runOperation` whole operation runs; the hello lists them (protocol.ts `operations`). */
+  forwardedOperations?: readonly string[];
   /** The frame cap; tests lower it to reach `response_too_large`. */
   maxFrameBytes?: number;
   /** Bounds on the owner's memory (OWNER_IPC_MAX_QUEUED and friends); tests lower them to reach `owner_busy`. */
@@ -412,6 +414,7 @@ export async function serveOwnerEngine(
     t: 'hello', version: OWNER_IPC_VERSION, pid: process.pid, kind: String(engine.kind),
     capabilities: [...((engine as { capabilities?: Iterable<string> }).capabilities ?? [])].map(String),
     serve: opts.serve === true,
+    ...(opts.forwardedOperations && Object.hasOwn(wholeOperations, 'runOperation') ? { operations: [...opts.forwardedOperations] } : {}),
   };
 
   const onConnection = (socket: Socket) => {

@@ -6,6 +6,7 @@
 import { describe, expect, test } from 'bun:test';
 import { toAgentError } from '../src/core/agent-output.ts';
 import { mapStoreError } from '../src/core/rust-engine/store-errors.ts';
+import { OperationError } from '../src/core/ops/contract.ts';
 
 const store = (message: string) => Object.assign(new Error(message), { code: 'constraint_violation' });
 const unique = (index: string) => `duplicate key value violates unique constraint "${index}"`;
@@ -52,5 +53,20 @@ describe('the Rust store code store_missing', () => {
     expect(mapped.reason).toBe('missing_brain');
     expect(String(mapped.message)).toContain('Nothing was created there.');
     expect(String(mapped.detail)).toContain('holds no brain');
+  });
+});
+
+describe('the Rust store code engine_swap_write_fenced', () => {
+  // Value: protects=a write refused by the engine swap's store fence reaches every caller as one typed refusal that
+  // says nothing was written and how to finish the run; fails_when=the code passes through unregistered, reads as
+  // retryable or loses the run id; why_new=the code is new; seam=none; no_claim=the fence itself
+  // (rust/crates/gbrain-store/src/swap_fence/tests.rs, test/engine-swap-run.serial.test.ts)
+  test('is a typed, non-retryable refusal naming the member and run, with the swap status fix and no value', () => {
+    const raw = Object.assign(new Error('engine swap run 7f3c-run fences this store until its route probe passes; nothing was written'), { code: 'engine_swap_write_fenced' });
+    const mapped = mapStoreError(raw, { member: 'putPage' }) as OperationError;
+    expect(mapped).toBeInstanceOf(OperationError);
+    expect({ code: mapped.code, retryable: mapped.retryable, detail: mapped.detail, docs: mapped.docs, argv: mapped.fix?.argv })
+      .toEqual({ code: 'engine_swap_write_fenced', retryable: false, detail: 'member=putPage run=7f3c-run', docs: 'docs/guides/engine-swap.md#write-fence', argv: ['gbrain', 'engine', 'swap', '--status', '--json'] });
+    expect(mapped.message).toContain('putPage wrote nothing');
   });
 });

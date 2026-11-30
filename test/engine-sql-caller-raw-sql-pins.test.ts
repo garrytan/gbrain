@@ -901,6 +901,12 @@ const PINS: Pin[] = [
     case: { method: 'listReferrerTargetSources', variant: 'default', run: e => e.listReferrerTargetSources('companies/acme-example', ['default', 'other']) },
     texts: ['SELECT source_id FROM pages WHERE slug = $1 AND source_id = ANY($2::text[]) AND deleted_at IS NULL'],
   },
+  {
+    // The caller-filtered lookup that ops/backlinks-paged.ts ran through executeRaw at c98d7f8f80 (PR 10558), now this member.
+    from: 'src/core/ops/backlinks-paged.ts:57 targetSource excludePrivate (at c98d7f8f80)',
+    case: { method: 'listReferrerTargetSources', variant: 'excludePrivate', run: e => e.listReferrerTargetSources('companies/acme-example', ['default', 'other'], { excludePrivate: true }) },
+    texts: () => [`SELECT p.source_id FROM pages p WHERE p.slug = $1 AND p.source_id = ANY($2::text[]) AND p.deleted_at IS NULL AND ${privatePagesFilterForCaller('p')}`],
+  },
   ...([[false, false], [true, true]] as const).map(([excludePrivate, floored]): Pin => ({
     from: 'src/core/mentions/referrers.ts:143 readReferrerPage count (with referrersCte at mentions/referrers-sql.ts:43; lines at 97bf5544dd)',
     case: {
@@ -2923,7 +2929,7 @@ const PINS: Pin[] = [
     case: { method: 'readHeldConceptRows', variant: 'default', run: e => e.readHeldConceptRows() },
     texts: () => [`SELECT p.id, p.source_id, p.slug,
     NOT ${privacyPartSql('p')} AS private,
-    EXISTS (SELECT 1 FROM derivation_inputs d JOIN pages m ON m.id::text = d.input_id AND d.input_table = 'pages'
+    EXISTS (SELECT 1 FROM derivation_inputs d JOIN pages m ON m.id = (CASE WHEN d.input_id ~ '^[0-9]{1,18}$' THEN d.input_id::bigint END) AND d.input_table = 'pages'
       WHERE d.derived_table = 'pages' AND d.derived_id = p.id::text AND m.deleted_at IS NULL AND NOT (${privatePagesFilterFragment('m')})) AS members_private
     FROM (SELECT $1::text AS owed_op) q, pages p WHERE ${HELD_CONCEPT_SQL} ORDER BY p.source_id, p.slug`],
   },

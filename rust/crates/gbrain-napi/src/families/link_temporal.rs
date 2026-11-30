@@ -249,7 +249,8 @@ impl Brain {
         })
     }
 
-    /// `listReferrerTargetSources`: `{ slug, sources }`: the sources holding a live page with the slug.
+    /// `listReferrerTargetSources`: `{ slug, sources, excludePrivate }`: the sources holding a live page with the slug
+    /// that the page policy shows.
     #[napi]
     pub fn list_referrer_target_sources<'env>(
         &self,

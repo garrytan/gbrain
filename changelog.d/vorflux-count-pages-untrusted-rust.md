@@ -1,4 +1,0 @@
-**On a Rust brain, `get_stats` with `by`, `get_backlinks` with a `type` filter and the `list_pages` unused-type notice now answer an MCP caller as they do on Postgres and PGLite.**
-
-### Fixed
-- An MCP caller (stdio or HTTP) reads under a remote read policy, and page counts carry that policy to `countPagesBy` as `untrusted`. The Rust engine refused the option, so `get_stats` with `by` failed, `get_backlinks` with a `type` filter failed, and an empty `list_pages` with a type the brain does not use lost its "types in use" notice without a word. The Rust store now applies the policy to counts the same way it does for `find_pages`: it leaves out quarantined pages, pages of archived sources, private pages the caller cannot read, pages below the trust floor and flagged pages. Counts, CLI `--json` output and MCP output are the same on all three engines.

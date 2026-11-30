@@ -209,8 +209,8 @@ export const countPagesBy: StoreMember<[query: PageCountQuery, groupTypes?: Type
   // PGLite's `since` is a truthiness test: an empty string adds no bound.
   if (typeof taken.since === 'string' && taken.since !== '') taken.since = sinceIso(taken.since);
   else delete taken.since;
-  // A remote caller's policy (stats-by.ts), read as findPages reads it: any object turns on PGLite's live page read filter.
-  if (untrusted) taken.untrusted = readScope('countPagesBy', untrusted as PageReadScope);
+  // As in findPages: PGLite applies an untrusted policy (any object) as a live page read filter; the store reads it as a read scope.
+  if (untrusted) (taken as Record<string, unknown>).untrusted = readScope('countPagesBy', untrusted as PageReadScope);
   const plain: PageCounts = await storeCall({ member: 'countPagesBy' }, () => brain.countPagesBy(taken));
   if (!groupTypes) return plain;
   const types = [...new Set(plain.bySourceType.map((row) => row.type))];

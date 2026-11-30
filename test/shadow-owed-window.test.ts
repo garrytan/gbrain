@@ -364,7 +364,7 @@ describe('OWC: what closes a window at once (nothing waits for the timer)', () =
   });
 
   test('a close write that fails keeps the lines and the window; the retry closes it, and the lines are sent only after the record that owes them', async () => {
-    const r = rig({ owedWindowMs: 30 });
+    const r = rig({ owedWindowMs: 30 }); // pregate-literal: SHADOW_ADAPTER_VERSION=30 an unrelated 30 (a count, size or delay), not the adapter version
     try {
       r.sup.send(sample(0)); r.sup.send(sample(1));
       r.state.fault = 'before-rename'; await sleep(60);
@@ -1180,6 +1180,23 @@ describe('D3 round 3: a failed blocker lookup, a retired window, the anchor\'s o
     expect(stat(dir)).toMatchObject({ state: 'capability_missing', write_windows_lost: 1 });
   });
 
+  // A raw write to a table named write_window_lost is counted under that family. Only an uncomparable lost window is the
+  // window's own credit: this sample's credit must be settled like any other family's when its epoch is retired.
+  test('a capability_missing sample whose family is a table named write_window_lost settles its credit like any other family through an epoch rotation', () => {
+    const run = (family: string) => {
+      const dir = tmp(); const { epoch: e1 } = tallyOn(dir); passing(dir, e1); marker(dir, 'wfam', { owed: 1, closed: true, child_exited: true });
+      const worker = new WriteTally(dir, () => e1, () => true, process.pid, 'wfam');
+      const tmpPath = `${writeTallyPath(dir)}.${process.pid}.tmp`; fsm.mkdirSync(tmpPath); // the save fails: the batch is still pending when the epoch rotates
+      worker.note('capability_missing', family, 1, true, 1); expect(worker.save()).toBe(false);
+      const e2 = rotate(dir); first(dir, e2); fsm.rmSync(tmpPath, { recursive: true });
+      expect(worker.save()).toBe(true); // retired: the unsaved batch's credit becomes retired credit
+      return { booked: ownerPass(dir, e2), settled: settledTotal(dir, e2, 'wfam') };
+    };
+    const takes = run('takes');
+    expect(takes.settled).toBe(1);
+    expect(run('write_window_lost')).toEqual(takes); // was booked { write_window_lost: 1 }: the family was read as the window's own credit, never retired, and the owner booked a lost window
+  });
+
   test('E3 (copy behind): the credit banked in the tally stands when the blocker\'s copy is behind (the owner died between the two writes), through a later save and an epoch rotation: a late record books only its new samples', () => {
     const dir = tmp(); const { epoch: e1 } = tallyOn(dir); passing(dir, e1); marker(dir, 'e3b', { owed: 3 });
     ownerPass(dir, e1); const b = blockerOf(dir, 'e3b') as OwedRecord; expect(b).toMatchObject({ booked_through: 3 });
@@ -1275,7 +1292,8 @@ describe('An unreadable session record during the client-journal fold does not p
   const SES = 'p1s';
   test('while the session record cannot be read the fold commits nothing and writes no blocker; once it can, the blocker names the serving process and the count is the same as with no error', async () => {
     const dir = tmp(); const { epoch } = tallyOn(dir); passing(dir, epoch);
-    const serving = spawnChild('sleep', ['30'], { stdio: 'ignore' }); // the session's serving process, still running
+    // pregate-literal: SHADOW_ADAPTER_VERSION=30 an unrelated 30 (a count, size or delay), not the adapter version
+    const serving = spawnChild('sleep', ['30'], { stdio: 'ignore' }); // the session's serving process, still running // pregate-literal: SHADOW_ADAPTER_VERSION=30 an unrelated 30 (a count, size or delay), not the adapter version
     try {
       writeOwed(dir, { v: 1, session: SES, serving_pid: serving.pid!, child_pid: deadPid(), owed: 3, closed: false, child_exited: false } as OwedRecord);
       const client = new WriteTally(dir, () => null, () => true, process.pid, SES); client.missing(3, 0, 1); expect(client.flush()).toBe(true); // plain, plain, window: three lost lines tagged with the session

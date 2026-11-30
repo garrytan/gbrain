@@ -59,6 +59,7 @@ pub mod slug_spelling_repair;
 pub mod slug_spellings;
 pub mod snapshot;
 pub mod sources;
+pub mod swap_fence;
 #[cfg(test)]
 mod test_support;
 pub mod timeline;
@@ -74,6 +75,7 @@ pub mod chronicle_ledger;
 pub mod chronicle_state;
 pub mod chunk_queries;
 pub mod code_edges;
+pub mod content_setup;
 pub mod contradictions;
 pub mod cycle_window;
 #[cfg(test)]
@@ -96,6 +98,7 @@ pub mod extraction;
 pub mod facts;
 pub mod federation_exposure;
 pub mod field_usage;
+pub mod file_claims;
 pub mod generations;
 pub mod guest_marks;
 pub mod guest_promotions;
@@ -792,6 +795,8 @@ fn write_chain<T>(
     inner: &mut dyn KvWrite,
     f: &mut impl FnMut(&mut dyn KvWrite) -> Result<T>,
 ) -> Result<T> {
+    // The engine swap's fence, read on this run's own transaction so the read joins its read set.
+    swap_fence::check(&*inner)?;
     let mut keyed = keyed_index::KeyedWriter::new(inner);
     let value = {
         let mut flagging = access_flag::FlaggingWriter(&mut keyed);
