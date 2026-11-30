@@ -124,6 +124,10 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g2 rules of t
     for (const [key, slug, sourceId] of [['open', 'notes/open', 'default'], ['team', 'notes/team', 'team']] as const) {
       ids[key] = Number((await owner.getPage(slug, { sourceId }))!.id);
     }
+    // A private page in the trash: the guest marks read admits a deleted page only where the page policy reads it.
+    await owner.putPage('notes/gone', NOTE('Gone', 'Gone text.', { visibility: 'private' }), { sourceId: 'default' });
+    ids.gone = Number((await owner.getPage('notes/gone', { sourceId: 'default' }))!.id);
+    await owner.softDeletePage('notes/gone', { sourceId: 'default' });
     for (const sourceId of ['default', 'team']) {
       await owner.upsertOpenLoop({ sourceId, dedupKey: `loop-${sourceId}`, loopType: 'unanswered_inbound', summary: `A ${sourceId} loop`, evidence: [], detector: 'manual' });
     }
@@ -160,6 +164,10 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g2 rules of t
       'loops of an empty source list': await both('listOpenLoops', [{ sourceIds: [] }], WIDE, field('source_id')),
       'loops of a list partly outside the grant': await both('listOpenLoops', [{ sourceIds: ['team', 'nowhere'] }], WIDE, field('source_id')),
       'loops with the list left out': await both('listOpenLoops', [{}], WIDE, field('source_id')),
+      'loops of a list partly outside a bound grant': await both('listOpenLoops', [{ sourceIds: ['default', 'team'] }], BOUND_DEFAULT, field('source_id')),
+      'page probe of a granted source list': await both('probeTargetRows', ['notes/open', { sourceIds: ['default'] }, false], WIDE, count),
+      'page probe of a source list narrower than the grant': await both('probeTargetRows', ['notes/open', { sourceIds: ['team'] }, false], WIDE, count),
+      'page probe of an empty source list': await both('probeTargetRows', ['notes/open', { sourceIds: [] }, false], WIDE, count),
     }).toEqual({
       'probe of a granted source with no page': twice(local.spare),
       'probe of a source outside the grant': twice(true),
@@ -169,6 +177,10 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g2 rules of t
       'loops of an empty source list': twice([]),
       'loops of a list partly outside the grant': twice(['team']),
       'loops with the list left out': twice(['default', 'team']),
+      'loops of a list partly outside a bound grant': twice(['default']),
+      'page probe of a granted source list': twice(1),
+      'page probe of a source list narrower than the grant': twice(0),
+      'page probe of an empty source list': twice(0),
     });
   });
 
@@ -180,12 +192,14 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g2 rules of t
       'a default page, caller bound to team with no allowlist': await both('readPageDateFieldsByIds', [[ids.open]], BOUND_TEAM, count),
       'a team page, caller granted team': await both('readPageDateFieldsByIds', [[ids.team]], WIDE, count),
       'a team page, no claim': await both('readPageDateFieldsByIds', [[ids.team]], null, count),
+      'a default page, no claim': await both('readPageDateFieldsByIds', [[ids.open]], null, count),
     }).toEqual({
       'a team page, caller bound to default': twice(REFUSED),
       'a default page, caller whose allowlist leaves default out': twice(REFUSED),
       'a default page, caller bound to team with no allowlist': twice(1),
       'a team page, caller granted team': twice(1),
       'a team page, no claim': twice(REFUSED),
+      'a default page, no claim': twice(REFUSED),
     });
   });
 
@@ -194,6 +208,7 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g2 rules of t
       variants: await both('listNameVariantCardCandidates', ['default', VARIANTS, { excludePrivate: false }], BOUND_DEFAULT, field('slug')),
       slugs: await both('listReadablePageSlugs', ['default', SLUGS, { sourceId: 'default', excludePrivate: false }, 10], BOUND_DEFAULT, sorted),
       asked: await both('listReadablePageSlugs', ['default', SLUGS, { sourceId: 'default', excludePrivate: true }, 10], BOUND_DEFAULT, sorted),
+      trash: await both('readGuestMarks', [[ids.gone]], BOUND_DEFAULT, () => 'ok'),
     });
     const strict = await reads();
     await owner.setConfig(REMOTE_PRIVATE_PAGES_KEY, 'visible');
@@ -204,9 +219,9 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g2 rules of t
       __resetPrivateVisibilityCacheForTests();
     }
     expect({ strict, relaxed }).toEqual({
-      strict: { variants: twice(['notes/open']), slugs: twice(['notes/open']), asked: twice(['notes/open']) },
+      strict: { variants: twice(['notes/open']), slugs: twice(['notes/open']), asked: twice(['notes/open']), trash: twice('permission_denied:read_out_of_scope') },
       // A client that asks for the private floor still gets it.
-      relaxed: { variants: twice(['notes/open', 'notes/secret']), slugs: twice(SLUGS), asked: twice(['notes/open']) },
+      relaxed: { variants: twice(['notes/open', 'notes/secret']), slugs: twice(SLUGS), asked: twice(['notes/open']), trash: twice('ok') },
     });
   });
 });
