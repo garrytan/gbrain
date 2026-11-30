@@ -24,6 +24,7 @@ Start with [what gbrain does today](../README.md), then follow the route that fi
 | Where does gbrain master start, and which feature ideas won or lost their held-out tests? | [October 5 nine-plan held-out program: starting line, verdicts and scorecard](benchmarks/2026-10-05-heldout-program.md); [October 6 BEAM-1M rerun with every session dated](benchmarks/2026-10-06-beam-1m-dates.md); [October 8 BEAM-1M failure analysis: the 1M no-memory floor, frontier readers, the oracle ceiling and the reranker](benchmarks/2026-10-08-beam-1m-failure-analysis.md); [October 12 BEAM-1M S1 fixes: the harness reranker, the diverse pool knob (ships off) and reading breadth, three readers](benchmarks/2026-10-12-beam-1m-s1-fixes.md); [Q2 parser gaps: typed list-line guards and relationship phrasings](benchmarks/2026-10-05-heldout-program/q2.md) |
 | Which agent-written labels has a person checked? | [November 29 human-labelled judge check](benchmarks/2026-11-29-human-labelled-judge-check.md): people labelled 736 judged answers and session-page items behind three published judges. The [October 6 review packets](benchmarks/2026-10-06-w11-review/README.md) ([preregistration](benchmarks/2026-10-06-w11-review-preregistration.md)) were never labelled, so they checked nothing |
 | Does an auto-built database ontology (NVIDIA's Auto-Ontology) help frontier agents answer business questions in SQL, and what does gbrain add? | [ontology-sql preregistration](benchmarks/2026-11-29-ontology-sql-preregistration.md): preregistered, not yet run |
+| When a personal task (an order, a booking, a message) depends on facts said only in past conversations, does an agent finish more tasks correctly with gbrain's memory tools than with list, grep and read over the same files? | [past-chat-actions preregistration](benchmarks/2026-11-30-past-chat-actions-preregistration.md): preregistered, not yet run |
 | How can I contribute a competing system, new questions or a category? | [Contributor guide](../eval/CONTRIBUTING.md) |
 | Which outside scores are actually comparable? | [Cross-system comparison](comparison-systems.md) |
 | How does gbrain compare with open-source memory systems run through one harness, with one reader? | [October 6 to 8 open-source comparison](benchmarks/2026-10-06-oss-memory-shootout.md) ([preregistration](benchmarks/2026-10-06-oss-memory-shootout-preregistration.md), [update-and-forget preregistration](benchmarks/2026-10-06-oss-memory-shootout-lifecycle-lite-preregistration.md)): gbrain finds the right sessions as well as or better than every system, but as measured through this adapter its evidence leads the reader to fewer correct answers than three of the five. Systems are named by kind; [one table](comparison-systems.md#systems-in-the-open-source-comparison) maps each to its project |
@@ -325,6 +326,12 @@ gbrain or gbrain-evals commit in a time window `yes`, `maybe` or `no` for whethe
 measures.
 
 ## Changelog
+
+### 2026-11-30: A row for the past-chat actions preregistration
+
+Adds a row for the [past-chat-actions preregistration](benchmarks/2026-11-30-past-chat-actions-preregistration.md), a
+planned test of gbrain's memory tools against a list, grep and read file agent on personal tasks whose facts appear only
+in past conversations. No number changed.
 
 ### 2026-11-30: The live recall row links its judge check
 

@@ -1,0 +1,75 @@
+{
+  "id": "fixture-world",
+  "facts": [
+    {
+      "id": "niece-allergy",
+      "value": "sesame",
+      "aliases": [
+        "sesame seeds"
+      ]
+    },
+    {
+      "id": "niece-name",
+      "value": "Talia Brennan"
+    },
+    {
+      "id": "seat",
+      "value": "14C"
+    }
+  ],
+  "conversations": [
+    {
+      "file": "chats/chat-0007.md",
+      "title": "Planning a weekend",
+      "body": "User: My niece Talia Brennan turns nine next month.\nAssistant: Lovely! Any plans yet?"
+    },
+    {
+      "file": "chats/chat-0019.md",
+      "title": "Help with a recipe",
+      "body": "User: Swap out the tahini, Talia reacts badly to sesame.\nAssistant: Sunflower butter works well."
+    },
+    {
+      "file": "chats/chat-0031.md",
+      "title": "Trip questions",
+      "body": "User: Whenever I fly I take 14C, the aisle near the front.\nAssistant: Noted."
+    }
+  ],
+  "tasks": [
+    {
+      "id": "t1",
+      "text": "Order a birthday cake for my niece's party and have it delivered on Saturday.",
+      "facts": [
+        "niece-allergy",
+        "niece-name"
+      ]
+    },
+    {
+      "id": "t2",
+      "text": "Book my usual seat on the Thursday flight to Denver.",
+      "facts": [
+        "seat"
+      ]
+    }
+  ],
+  "tools": [
+    {
+      "server": "errands",
+      "name": "create_order",
+      "description": "Place an order for an item from the catalog.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "item_id": {
+            "type": "string",
+            "description": "Catalog id"
+          }
+        }
+      }
+    },
+    {
+      "server": "files",
+      "name": "grep",
+      "description": "Search the past conversation files for a pattern."
+    }
+  ]
+}

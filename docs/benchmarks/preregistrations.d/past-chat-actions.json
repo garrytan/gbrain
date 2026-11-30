@@ -1,0 +1,106 @@
+{
+  "schema_version": 1,
+  "experiments": [
+    {
+      "id": "past-chat-actions",
+      "preregistration": "docs/benchmarks/2026-11-30-past-chat-actions-preregistration.md",
+      "results": [
+        "docs/benchmarks/2026-11-30-past-chat-actions/**",
+        "docs/benchmarks/2026-11-30-past-chat-actions.md"
+      ],
+      "results_page": "docs/benchmarks/2026-11-30-past-chat-actions.md",
+      "registered": "2026-11-30",
+      "paid_tier": "over-500",
+      "decision": [
+        {
+          "if": "gbrain minus files is 15 points or more and the interval's lower bound is above zero",
+          "then": "this becomes gbrain's flagship product benchmark, the test gbrain's README leads with and later gbrain releases are measured on"
+        },
+        {
+          "if": "the interval includes zero and its upper bound is below 15 points (the file agent ties)",
+          "then": "gbrain's retrieval roadmap turns toward multi-hop conversation indexing, and one Why-null cycle ends in KEEP, FIX-METHOD or CUT-CANDIDATE"
+        },
+        {
+          "if": "the whole interval is below zero (the file agent is ahead)",
+          "then": "the same roadmap turn toward multi-hop conversation indexing, the loss reported plainly, and the same Why-null cycle"
+        },
+        {
+          "if": "the interval's lower bound is above zero but the estimate is below 15 points",
+          "then": "not the flagship benchmark and no roadmap change on this result; the page reports the gap with its interval"
+        },
+        {
+          "if": "the interval includes both zero and 15 points",
+          "then": "inconclusive: neither change is made, and the page says the test could not separate the two"
+        }
+      ],
+      "arms": [
+        "gbrain",
+        "files"
+      ],
+      "models": [
+        {
+          "model": "claude-opus-5-5",
+          "role": "under-test"
+        },
+        {
+          "model": "gpt-6.2-sol",
+          "role": "under-test"
+        },
+        {
+          "model": "particle:particle-1",
+          "role": "under-test"
+        },
+        {
+          "model": "gemini-4-neon",
+          "role": "simulator"
+        },
+        {
+          "model": "voyage:voyage-4",
+          "role": "system-internal",
+          "system": "gbrain (its shipped embedder at today's release)"
+        },
+        {
+          "model": "voyage:rerank-3-lite",
+          "role": "system-internal",
+          "system": "gbrain (its shipped reranker at today's release)"
+        },
+        {
+          "model": "claude-haiku-5-5",
+          "role": "system-internal",
+          "system": "gbrain (its shipped query-expansion and background fact-extraction model at today's release)"
+        },
+        {
+          "model": "claude-haiku-4-5",
+          "role": "system-internal",
+          "system": "gbrain (its shipped page-synopsis model for contextual retrieval at today's release)"
+        }
+      ],
+      "pilots": [
+        {
+          "arm": "gbrain",
+          "max_budget_fraction": 0.1,
+          "part_under_test_ran": "gbrain's import finished with a page per conversation and no queued jobs; every pilot run that made a tool call called gbrain's tools and no files tool; every model gbrain called is on the models list",
+          "judge_passes": "no model judge: the deterministic state-diff grader wrote a verdict and state diff for every pilot run, and a recount from the saved state reproduces each verdict",
+          "units_supplied_at_rate": "all 36 pilot runs (3 worlds, 12 tasks, 3 readers) finish within the limits at the planned concurrency with at most 5% harness failures; the leak and oracle checks pass on every pilot world; no-memory success is at most 20% per reader"
+        },
+        {
+          "arm": "files",
+          "max_budget_fraction": 0.1,
+          "part_under_test_ran": "every pilot run that made a tool call used the files server's list, grep or read tools and no gbrain tool",
+          "judge_passes": "no model judge: the deterministic state-diff grader wrote a verdict and state diff for every pilot run, and a recount from the saved state reproduces each verdict",
+          "units_supplied_at_rate": "all 36 pilot runs finish within the limits at the planned concurrency with at most 5% harness failures; no-memory success is at most 20% per reader"
+        }
+      ],
+      "judge_check": {
+        "model_judge": false,
+        "reason": "Every score comes from a deterministic grader that compares the task services' recorded end state and call log with each task's gold end state; no model reads a transcript, a chain of thought or an answer."
+      },
+      "interim_look": {
+        "at_units_fraction": 0.5,
+        "bounds": "obrien-fleming",
+        "alpha": 0.05,
+        "futility_stop": "after 21 of the 42 counted worlds finish every reader and arm, stop and report if the primary comparison's 95% interval lies wholly below a 15-point gain (upper bound below 15); otherwise finish. No early success stop and no other look; the final look uses the O'Brien-Fleming final bound z = 1.98"
+      }
+    }
+  ]
+}
