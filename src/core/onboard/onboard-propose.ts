@@ -14,6 +14,7 @@ import type { OperationContext } from '../ops/contract.ts';
 import type { SyncOpts, SyncResult } from '../../commands/sync.ts';
 import { readConnectorCursorState, type ConnectorSourceRow } from '../connectors/item-holds-store.ts';
 import { SyncLockBusyError } from '../sync-lock.ts';
+import { LockUnavailableError } from '../db-lock.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { PROPOSE_DEFAULT_DAYS, proposeJobs, refreshProposalCache, type ProposeResult } from './propose.ts';
 import { recordProposeList } from './propose-accept.ts';
@@ -113,7 +114,7 @@ async function googleStage(engine: BrainEngine, opts: OnboardProposeOpts, deadli
       if (short) partial++;
       per.push({ source_id: source.id, status: short ? 'partial' : 'done', ...(r.status === 'blocked_by_failures' ? { reason: 'held_items' } : {}), pages: (r.added ?? 0) + (r.modified ?? 0) });
     } catch (e) {
-      if (e instanceof SyncLockBusyError) { busy++; per.push({ source_id: source.id, status: 'skipped', reason: 'sync_running' }); continue; }
+      if (e instanceof SyncLockBusyError || e instanceof LockUnavailableError) { busy++; per.push({ source_id: source.id, status: 'skipped', reason: 'sync_running' }); continue; }
       failed++;
       per.push({ source_id: source.id, status: 'failed', ...syncFailure(e, controller.signal.aborted) });
     } finally { clearTimeout(timer); }
@@ -163,10 +164,11 @@ async function sessionsStage(engine: BrainEngine, opts: OnboardProposeOpts, dead
     try {
       const r = await runOnboardImport(engine, { ...(decisionId ? { decisionId } : { preview: p }), deadlineAtMs: sessionDeadline + waitedMs, now: opts.now, makeContext: opts.makeContext, brainId: opts.brainId });
       if (r.status === 'running') return { name: 'sessions', status: 'pending', reason: 'import_running', detail: { decision_id: r.decision_id } };
+      const agreed = r.days === undefined ? { days, dir: opts.dir } : { days: r.days, dir: r.dir };
       const status: StageStatus = r.status === 'accepted' ? 'pending' : r.status === 'partial' ? 'partial' : r.status === 'nothing_found' ? 'skipped' : 'done';
       return {
         name: 'sessions', status, ...(r.status === 'nothing_found' ? { reason: 'nothing_found' } : r.status === 'consumed' ? { reason: 'already_answered' } : {}),
-        ...(status === 'partial' ? { next: { argv: ['gbrain', 'onboard', '--propose', '--import-history', '--days', String(days), ...(opts.dir ? ['--history-dir', opts.dir] : [])], why: 'Runs the import again: days already written stay unchanged, and the sessions this run did not reach are read.' } } : {}),
+        ...(status === 'partial' ? { next: { argv: ['gbrain', 'onboard', '--propose', '--import-history', '--days', String(agreed.days), ...(agreed.dir ? ['--history-dir', agreed.dir] : [])], why: 'Runs the import again: days already written stay unchanged, and the sessions this run did not reach are read.' } } : {}),
         detail: { sessions_imported: r.sessions_imported, days_written: r.days_written, days_accepted: r.days_accepted, from: r.from, to: r.to, ...(r.receipts.length ? { receipts: r.receipts } : {}), ...(r.decision_id ? { decision_id: r.decision_id } : {}) },
       };
     } catch (e) {
