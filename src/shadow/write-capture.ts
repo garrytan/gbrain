@@ -528,11 +528,12 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
         // A brain other processes can write (not PGLite, whose single-writer file lock rules them out) needs the data fence (write-compare.ts). The counter (this process's writes to pages or links, whichever rows) keeps deciding
         // too, because the fence exempts the write's own target rows, which a concurrent same-process write can change (a link's context, a page's contextual-retrieval mode). The one exemption: an in-transaction putPage
         // whose fence completed and whose page was pinned just before the commit: the fence and the pin (the revision and every compared field of the page, read again here) cover its target rows, so the counter does not also decide.
+        // A save paired with its own derived-link rewrite keeps the counter: the pin covers the page only, and the fence exempts every link the origin owns.
         // A fence that failed marks the sample moved. Without a completed fence the counter decides, as it always did.
         const counterMoved = before !== undefined && after !== undefined && after - before > own;
         const fence = hasCapability(engine, 'postgres_admin') ? await fenced(engine, name, args, targets, pre, result, back, pin?.revision, derived) : undefined;
         const pinMoved = pin !== undefined && readBackText(encodeValue({ pages: [back.pages[0]], links: [] })) !== pin.text;
-        const moved = fence === undefined ? counterMoved : fence !== 'clear' || pinMoved || (pin === undefined && counterMoved);
+        const moved = fence === undefined ? counterMoved : fence !== 'clear' || pinMoved || ((pin === undefined || derived !== undefined) && counterMoved);
         if (!sample.abandoned) send({ t: 'write', op: name, v: WRITE_SAMPLE_FORMAT, producer_adapter_version: shadowAdapterVersion(), args: encoded, ...(ID_TARGET_WRITES.has(name) ? { targets } : {}), pre, post: encodeValue(back), moved, ...kept.said, ...(then.length ? { then: then.map((c) => ({ op: c.op, args: encodeArgs(c.args, { left: CAPTURE_BUDGET_BYTES }) })) } : {}) });
       } catch { if (!sample.abandoned) uncomparable(name, 'readback_failed'); }
     })();
@@ -552,12 +553,11 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
   /**
    * Watches the primary call's outcome from when it is made: what it returned (read as it returns, before its caller holds it) and, for a late reader (LATE_READERS:
    * putPage reads part of its arguments after its first await, as it does with sampling off), whether those arguments changed before it returned (the sample would
-   * then not say what it wrote). They are read again only as plain data (plainArgs first: a getter is never run); anything else counts as changed.
+   * then not say what it wrote; a derived-link rewrite is one too: it reads its options after its first await). They are read again only as plain data (plainArgs first: a getter is never run); anything else counts as changed.
    * `held` says whether the write's hold is still closed: a write that settles while it is closed sent its statements past the hold (a path that reached the raw
    * engine or driver), so its preimage may have been read after it wrote. Its sample is then not compared (`hold_bypassed`).
    */
-  const watch = (name: string, value: unknown, args: unknown[], text: string, held: () => boolean): { outcome: Promise<{ failed: boolean; kept?: Kept; changed: boolean; bypassed: boolean }> } => {
-    const late = LATE_READERS.has(name);
+  const watch = (name: string, value: unknown, args: unknown[], text: string, held: () => boolean, late = LATE_READERS.has(name)): { outcome: Promise<{ failed: boolean; kept?: Kept; changed: boolean; bypassed: boolean }> } => {
     const changedNow = (): boolean => { if (!late) return false; try { return !plainArgs(args) || JSON.stringify(encodeArgs(args, { left: CAPTURE_BUDGET_BYTES })) !== text; } catch { return true; } };
     if (!isThenable(value)) return { outcome: Promise.resolve({ failed: false, kept: keep(name, value), changed: changedNow(), bypassed: held() }) };
     return { outcome: value.then((result) => ({ failed: false, kept: keep(name, result), changed: changedNow(), bypassed: held() }), () => ({ failed: true, changed: false, bypassed: false })) };
@@ -642,7 +642,7 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
     let opened = false;
     let value: unknown;
     try { value = run(); } catch (error) { void closing.then((open) => open()); d.bad = 'derived_links_refused'; throw error; }
-    const { outcome } = watch('replaceDerivedLinks', value, args, text, () => !opened);
+    const { outcome } = watch('replaceDerivedLinks', value, args, text, () => !opened, true);
     const read = (async () => {
       const open = await closing;
       try { d.pre = await readDerivedPreimage(scope.root, tx, seen, deadline); } catch (error) { d.bad ??= reasonOf(error); } finally { opened = true; open(); }

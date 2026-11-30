@@ -5,6 +5,7 @@
  * Tests only: transaction capture is off in production (write-capture.ts `captureTransactionWritesForTests`).
  */
 import type { BrainEngine } from '../core/engine.ts';
+import { deriveTemporalEvidence } from '../core/link-temporal-evidence.ts';
 import { isTemporalLinkType, temporalLinkTypes } from '../core/link-validity.ts';
 import { MAX_PRE_LINKS, MAX_PRE_PAGES, MAX_PRE_SIDE_ROWS, type PageRef, type SidesRead, type SideRows } from './write-compare.ts';
 
@@ -53,16 +54,19 @@ const strings = (rows: Row[], ...keys: string[]): string[] => [...new Set(keys.f
  * the pages those rows name, the links among all copied pages and the link transitions of any copied page (authored by one, or between two). Then the
  * relationships between copied pages and the wanted rows they author. Only the origin's links are copied, never every link to it, so a hub origin is not
  * refused for its inbound links (the read-back reads links among the copy, which the fixpoint already holds).
- * Throws `rust_temporal_evidence_missing` (ruling EMBER-lane12-temporal:1230-PST A) when a row is of a temporal link type, or the origin already owns
- * temporal links, transitions or a scope-'all' relationship (link-temporal-apply.ts `relationshipKeysForOrigin`): the SQL engines write temporal evidence on
+ * Throws `rust_temporal_evidence_missing` (ruling EMBER-lane12-temporal:1230-PST A) when a row is of a temporal link type, the saved body states a dated
+ * transition on its own (explicit grammar with a full-path target), or the origin already owns temporal links, transitions or a scope-'all' relationship (link-temporal-apply.ts `relationshipKeysForOrigin`): the SQL engines write temporal evidence on
  * the rewrite and the Rust store on master does not (the port is origin/rust-engine/main 52d6a1e9fa, link-queries.ts `finishDerived`).
  */
 export async function derivedClosure(rowsOf: RowsOf, tx: BrainEngine, live: () => void, args: unknown[]): Promise<{ pages: Row[]; links: Row[]; sides: DerivedSides }> {
   if ((args[1] as any[]).some((l) => isTemporalLinkType(typeof l?.link_type === 'string' ? l.link_type : undefined))) throw new Error('rust_temporal_evidence_missing');
   const named = namedPages(args);
   const pages = await rowsOf('pages', '(t.source_id::text, t.slug::text) IN (SELECT * FROM unnest($1::text[], $2::text[]))', [named.map((r) => r.source), named.map((r) => r.slug)], MAX_PRE_PAGES);
-  const origin = pages.find((p) => p.source_id === named[0]!.source && p.slug === named[0]!.slug)?.k0;
-  if (!origin) throw new Error('target_unresolved'); // the save just wrote it: a rewrite of a page the copy cannot find compares nothing
+  const page = pages.find((p) => p.source_id === named[0]!.source && p.slug === named[0]!.slug);
+  const origin = page?.k0;
+  if (!page || !origin) throw new Error('target_unresolved'); // the save just wrote it: a rewrite of a page the copy cannot find compares nothing
+  // An explicit dated statement naming a full path (`Started works_at [[org/acme]]`) is evidence without any temporal row (link-temporal-evidence.ts).
+  if (deriveTemporalEvidence({ slug: page.slug!, compiled_truth: page.compiled_truth ?? '', timeline: page.timeline ?? '', frontmatter: {} }, []).transitions.length) throw new Error('rust_temporal_evidence_missing');
   live();
   const [owned] = await tx.executeRaw<{ n: string }>(`/* shadow write preimage */ SELECT count(*)::text AS n FROM (
       SELECT 1 FROM links WHERE (origin_page_id = $1::int OR (origin_page_id IS NULL AND from_page_id = $1::int)) AND link_type = ANY($2::text[])

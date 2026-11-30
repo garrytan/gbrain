@@ -48,19 +48,19 @@ async function savePage(tx: BrainEngine, slug: string, title: string, edges: Edg
 
 export function defineDerivedLinkScenarios(ctx: WriteCompareContext): void {
   const primary = ctx.primary;
-  function rig() {
+  function rig(generation?: () => number) {
     const inbox: WriteEvent[] = [];
-    const sampler = createWriteSampler({ rate: 1, send: (line) => { inbox.push(JSON.parse(line)); return true; }, active: () => true });
+    const sampler = createWriteSampler({ rate: 1, generation, send: (line) => { inbox.push(JSON.parse(line)); return true; }, active: () => true });
     const sink = { counters: newMirrorCounters(), offer: () => {}, active: () => true };
     return { inbox, wrapped: wrapShadowEngine(primary(), sink, { sampleRate: 0, writes: sampler }) };
   }
   /** Runs `act` on the sampled primary (after the seed and `seed`), waits for `expectEvents` events, then replays them on scratch Rust stores. */
-  async function replay(act: (engine: BrainEngine, sent: (n: number) => Promise<void>) => Promise<unknown>, expectEvents: number, opts: { seed?: (engine: BrainEngine) => Promise<unknown>; tamper?: (e: WriteEvent) => void } = {}) {
+  async function replay(act: (engine: BrainEngine, sent: (n: number) => Promise<void>) => Promise<unknown>, expectEvents: number, opts: { seed?: (engine: BrainEngine) => Promise<unknown>; tamper?: (e: WriteEvent) => void; generation?: () => number } = {}) {
     await ctx.reset();
     await fillSeedFixture(primary(), 'member_of');
     await opts.seed?.(primary());
     const dir = ctx.tempDir();
-    const { inbox, wrapped } = rig();
+    const { inbox, wrapped } = rig(opts.generation);
     // `sent(n)`: waits until n page-save events are sent (a sample reads its rows back after the commit: a later transaction would otherwise move them first).
     await act(wrapped, (n) => until(() => inbox.filter((e) => e.op === 'putPage').length >= n));
     await until(() => inbox.length >= expectEvents);
@@ -269,19 +269,79 @@ export function defineDerivedLinkScenarios(ctx: WriteCompareContext): void {
         expect(out.tally).toMatchObject({ comparable: 1, unexplained_difference: 0, uncomparable: 2 });
       }, 120_000);
 
-      test('known gap, pinned: a body with the explicit grammar ("Started works_at [[...]]") and no temporal row or owned evidence is compared, and the SQL side writes evidence the Rust side does not', async () => {
-        // Trigger A reads the rows and the origin's stored evidence, not the body: the SQL rewrite reads the body's timeline and writes a transition (link-temporal-apply.ts),
-        // which master Rust does not. Widening trigger A to the body grammar is a lane-owner decision (the READY message asks it).
+      test('a body with the explicit grammar ("Started works_at [[...]]") naming a full path is rust_temporal_evidence_missing, with or without derived links', async () => {
+        // The SQL rewrite reads the saved body and writes the transition on its own, with no temporal row and no candidate link (link-temporal-evidence.ts
+        // explicit grammar); master Rust writes no temporal evidence on a page save, so the pair is refused, not compared.
         const timed = { type: 'person', title: 'Dora Example', compiled_truth: 'Dora Example.', timeline: `- **2026-01-05** | Started works_at [[${ACME}]]` } as never;
-        const out = await replay((e) => e.transaction(async (tx) => {
-          await tx.putPage(DORA, timed, { sourceId: SRC });
-          const snap = await snapOf(tx);
-          await tx.replaceDerivedLinks({ slug: DORA, sourceId: SRC, expectedRevision: snap.revision, sourceIncarnation: snap.sourceIncarnation }, [row(DORA, { to: ACME })], OPTS);
-        }), 1);
-        expect(reasons(out.inbox)).toEqual([undefined]);
-        expect((out.inbox[0]!.post as { sides?: { transitions: unknown[] } }).sides?.transitions.length).toBeGreaterThan(0);
-        expect(out.tally).toMatchObject({ comparable: 0, unexplained_difference: 1 });
+        const out = await replay(async (e, sent) => {
+          for (const [n, links] of [[1, [row(DORA, { to: ACME })]], [2, []]] as const) {
+            await e.transaction(async (tx) => {
+              await tx.putPage(DORA, timed, { sourceId: SRC });
+              const snap = await snapOf(tx);
+              await tx.replaceDerivedLinks({ slug: DORA, sourceId: SRC, expectedRevision: snap.revision, sourceIncarnation: snap.sourceIncarnation }, [...links], OPTS);
+            });
+            await sent(n);
+          }
+        }, 2);
+        expect(reasons(out.inbox)).toEqual(['rust_temporal_evidence_missing', 'rust_temporal_evidence_missing']);
+        expect(out.tally).toMatchObject({ comparable: 0, unexplained_difference: 0 });
+        const [{ n }] = await primary().executeRaw<{ n: string }>(`SELECT count(*)::text AS n FROM link_transitions x JOIN pages o ON o.id = x.origin_page_id WHERE o.slug = $1`, [DORA]);
+        expect(Number(n)).toBeGreaterThan(0); // the primary did write the evidence the Rust side would miss
       }, 120_000);
+
+      test('a rewrite whose options change after it is called is args_changed: it reads them after its first await, so the sample would not say what it wrote', async () => {
+        const out = await replay((e) => e.transaction(async (tx) => {
+          await tx.putPage(DORA, page('Dora Example'), { sourceId: SRC });
+          const snap = await snapOf(tx);
+          const opts: Record<string, unknown> = { ...OPTS };
+          const call = tx.replaceDerivedLinks({ slug: DORA, sourceId: SRC, expectedRevision: snap.revision, sourceIncarnation: snap.sourceIncarnation }, [row(DORA, { to: ACME })], opts as never);
+          opts.wanted = { rows: wantedRows(1), producers: ['body'] };
+          await call;
+        }), 1);
+        expect(reasons(out.inbox)).toEqual(['args_changed']);
+        expect(out.tally).toMatchObject({ comparable: 0, unexplained_difference: 0 });
+        const [{ n }] = await primary().executeRaw<{ n: string }>(`SELECT count(*)::text AS n FROM wanted_links w JOIN pages o ON o.id = w.origin_page_id WHERE o.slug = $1`, [DORA]);
+        expect(Number(n)).toBe(1); // the primary wrote the wanted row the captured arguments do not name
+      }, 120_000);
+
+      test('a same-process write counted after the commit marks a paired sample moved: the pin covers only the page, and the fence exempts every link the origin owns', async () => {
+        // The serving process's write counter moves past the pair's own between the commit and the read-back (a concurrent addLink from the origin, which the
+        // fence treats as the rewrite's own). Without the counter a healthy replay would read back a link it never wrote and count unexplained_difference.
+        let calls = 0;
+        const out = await replay((e) => e.transaction((tx) => savePage(tx, DORA, 'Dora Example', [{ to: ACME }])), 1, { generation: () => (calls++ === 0 ? 0 : 5) });
+        expect(shape(out.inbox)).toEqual([['putPage', undefined, undefined]]);
+        expect(out.inbox[0]!.moved).toBe(true);
+        expect(out.tally).toMatchObject({ comparable: 0, unexplained_difference: 0, uncomparable_by_reason: { moved: 1 } });
+      }, 120_000);
+
+      test('a Rust store that starts from rows the primary never had is unexplained_difference: a dropped link, a wrong wanted row, a wrong relationship status or range, a wrong transition, a stale relationship', async () => {
+        // ALICE owns a dated works_at link to ACME (a link, a transition and a relationship); DORA authors a wanted row. DORA's rewrite names both, so the copy
+        // holds every one of those rows, and the Rust rewrite of DORA never touches ALICE's: a row imported wrong stays wrong and the read-back must see it.
+        const seed = async (p: BrainEngine) => {
+          await p.putPage(ALICE, { type: 'person', title: 'Alice Example', compiled_truth: 'Alice Example.', timeline: `- **2026-01-05** | Started works_at [[${ACME}]]` } as never, { sourceId: SRC });
+          const snap = (await p.readPageSnapshot(ALICE, { sourceId: SRC }))!;
+          await p.replaceDerivedLinks({ slug: ALICE, sourceId: SRC, expectedRevision: snap.revision, sourceIncarnation: snap.sourceIncarnation }, [row(ALICE, { to: ACME, type: 'works_at' })], OPTS);
+          await savePage(p, DORA, 'Dora Example', [{ to: ACME }], { wanted: { rows: wantedRows(1), producers: ['body'] } });
+        };
+        type Pre = { pages: Array<Record<string, string>>; links: Array<Record<string, string>>; wanted_links: Array<Record<string, string>>; link_relationships: Array<Record<string, string>>; link_transitions: Array<Record<string, string>> };
+        const alice = (pre: Pre) => pre.pages.find((r) => r.slug === ALICE)!.id;
+        const cases: Array<[string, ((pre: Pre) => void) | undefined]> = [
+          ['nothing tampered', undefined],
+          ['a dropped link', (pre) => { pre.links = pre.links.filter((l) => !(l.from_page_id === alice(pre) && l.link_type === 'works_at')); }],
+          ['a wrong wanted row', (pre) => { pre.wanted_links[0]!.context = 'not what the primary holds'; }],
+          ['a wrong relationship status', (pre) => { pre.link_relationships.find((r) => r.from_page_id === alice(pre))!.status_now = 'ended_unknown_date'; }],
+          ['a wrong relationship range', (pre) => { const r = pre.link_relationships.find((x) => x.from_page_id === alice(pre))!; r.first_start = '2025-01-05'; r.last_start = '2025-01-05'; }],
+          ['a wrong transition', (pre) => { pre.link_transitions.find((t) => t.origin_page_id === alice(pre))!.occurred_on = '2025-01-05'; }],
+          ['a stale relationship', (pre) => { const r = pre.link_relationships.find((x) => x.from_page_id === alice(pre))!; pre.link_relationships.push({ ...r, link_type: 'advises' }); }],
+        ];
+        const seen: Array<[string, number, number]> = [];
+        for (const [name, tamper] of cases) {
+          const out = await replay((e) => e.transaction((tx) => savePage(tx, DORA, 'Dora Edited', [{ to: ACME }, { to: ALICE }])), 1,
+            { seed, tamper: tamper && ((ev) => { if (ev.op === 'putPage' && ev.pre) tamper(ev.pre as unknown as Pre); }) });
+          seen.push([name, out.tally.comparable, out.tally.unexplained_difference]);
+        }
+        expect(seen).toEqual(cases.map(([name, tamper]) => [name, tamper ? 0 : 1, tamper ? 1 : 0]));
+      }, 600_000);
 
       test('ruling E: the writes a transaction notes are not what the write bar reads: a save followed by more writes is booked once, uncomparable, and criterion 5 stays closed', async () => {
         // The "noted" count is the scope log (wrapper.ts `noted`: every write a transaction sends, kept to judge its samples) and the mirror usage meter; readiness.ts

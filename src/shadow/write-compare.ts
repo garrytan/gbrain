@@ -149,7 +149,8 @@ const sameRow = (a: Row, b: Row): boolean => Object.keys(a).length === Object.ke
  * is uncomparable (`moved`). Every row copied before the write that lies outside its footprint must be the same afterwards, and no link may have appeared
  * that the write did not add. PGLite skips this: its single-writer file lock means no other process can write between the copy and the read-back.
  * It exempts the write's own rows, so write-capture.ts adds a second guard there: the serving process's own write counter (pages and links only) also marks a sample moved, except for an in-transaction putPage whose page
- * was pinned just before the commit (the revision and every compared field), where the fence and the pin decide.
+ * was pinned just before the commit (the revision and every compared field), where the fence and the pin decide; a save paired with its derived-link rewrite
+ * (`derived` below) keeps the counter too, because the pin covers only the page.
  * Open gap: another process editing the very rows the write changes is not seen here; it can show as a difference, never as a match.
  * `derived`: the origin of a page save's own derived-link rewrite replayed with it (write-capture.ts): every link it owns (from it, or authored by it) is the
  * rewrite's own. Named cut: the fence does not re-read the side rows (wanted_links, link_relationships, link_transitions); the read-back compares them.
