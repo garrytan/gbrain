@@ -4,7 +4,7 @@
  *
  * It is a SHA-256 prefix over two things, so nobody edits a shared number by hand:
  * - the adapter files: one SHA-256 per file that turns the Rust store's answers into engine results
- *   (the store members, the codec, the chunk-input and store-error mappings; adapter-digests.generated.ts, written by scripts/build-adapter-digests.ts and checked by the tests and
+ *   (the store members, the codec, the member capability maps, the chunk-input and store-error mappings; adapter-digests.generated.ts, written by scripts/build-adapter-digests.ts and checked by the tests and
  *   `bun run verify`). Any byte that changes in one of those files changes the version.
  * - the rule tags (rule-tags.ts): a manual reset for a change to a comparison rule that touches no adapter file.
  *
@@ -22,7 +22,7 @@ import { SHADOW_RULE_TAGS } from './rule-tags.ts';
  * started under that number keeps its evidence epoch through this change. The first change to an adapter file or to a
  * rule tag moves the version to the computed form. Once that has happened on master, this is dead and can be removed.
  */
-export const LEGACY_ADAPTER_VERSION = { version: 47, sourceDigest: '42deb883d22eb07585c420509da89d69111097e1d7fcc41769cd825629cc986e', ruleTagsDigest: 'c7d89be875ec2f0555cc93e67ef2381b1b5216d8e8a50664ac87eaebfae00655' } as const;
+export const LEGACY_ADAPTER_VERSION = { version: 47, sourceDigest: '6dccd0d19471e66375f1e91e43bd22d2e1d1fad574fee1bd704015b2f8042792', ruleTagsDigest: 'c7d89be875ec2f0555cc93e67ef2381b1b5216d8e8a50664ac87eaebfae00655' } as const;
 
 const byPath = (a: readonly [string, string], b: readonly [string, string]): number => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0);
 

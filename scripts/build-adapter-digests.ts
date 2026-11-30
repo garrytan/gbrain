@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 /**
  * Generate src/shadow/adapter-digests.generated.ts: one SHA-256 per shadow adapter file (every file under
- * src/core/rust-engine/store-members/, plus store-codec.ts and members.ts). src/shadow/adapter-identity.ts hashes these
+ * src/core/rust-engine/store-members/ and members/, plus store-codec.ts, members.ts, chunk-input.ts and store-errors.ts). src/shadow/adapter-identity.ts hashes these
  * into the shadow adapter version, so a change to any adapter file opens a new evidence epoch.
  *   bun scripts/build-adapter-digests.ts          write the file (also run by `bun run regen:all`)
  *   bun scripts/build-adapter-digests.ts --check  exit 1 when the committed file is stale
@@ -14,7 +14,7 @@
  * both names sort into the same gap; regenerate that too (the table is always rebuilt from the files on disk).
  *
  * Line endings do not count: a CRLF checkout (git `core.autocrlf=true`) gets the same digests as an LF one.
- * `bun run build` runs `--check` first, so a binary cannot be built with a stale table.
+ * `bun run build` (its `prebuild` script) runs `--check` first, so a binary cannot be built with a stale table.
  */
 import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -29,8 +29,10 @@ const lf = (text: string): string => text.replace(/\r\n/g, '\n');
 export function collectAdapterDigests(root: string = REPO): Array<[string, string]> {
   const base = join(root, 'src', 'core', 'rust-engine');
   const members = readdirSync(join(base, 'store-members')).filter((n) => n.endsWith('.ts')).map((n) => `store-members/${n}`);
+  // members/*.ts are the capability maps members.ts is built from (which member refuses with which capability).
+  const memberMaps = readdirSync(join(base, 'members')).filter((n) => n.endsWith('.ts')).map((n) => `members/${n}`);
   // chunk-input.ts picks the embedding model written with each chunk; store-errors.ts maps native rejections to engine errors.
-  const paths = [...members, 'store-codec.ts', 'members.ts', 'chunk-input.ts', 'store-errors.ts'].sort();
+  const paths = [...members, 'store-codec.ts', 'members.ts', 'chunk-input.ts', 'store-errors.ts', ...memberMaps].sort();
   return paths.map((p) => [p, createHash('sha256').update(lf(readFileSync(join(base, p), 'utf8'))).digest('hex')]);
 }
 

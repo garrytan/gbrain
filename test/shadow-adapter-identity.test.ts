@@ -39,25 +39,26 @@ const inputs = (adapter: string): EpochInputs => ({
 });
 const sha = (text: string): string => createHash('sha256').update(text).digest('hex');
 const FAKE_SOURCES: ReadonlyArray<readonly [string, string]> = [['members.ts', sha('export const a = 1;\n')], ['store-members/pages.ts', sha('export const b = 2;\n')]];
-const BASE_TAGS = Object.fromEntries(Object.keys(SHADOW_RULE_TAGS).map((k) => [k, 'base']));
+// The six areas the last hand-numbered build had, spelled out: a later area must not change what the legacy check compares against.
+const BASE_TAGS = Object.fromEntries(['reads', 'search', 'write_compare', 'follower', 'seed_reconcile', 'privacy'].map((k) => [k, 'base']));
 
 describe('the generated adapter digests', () => {
   test('list every adapter file on disk, with the SHA-256 of its exact bytes, and nothing else', () => {
-    const onDisk = [...readdirSync(join(ADAPTER_ROOT, 'store-members')).filter((n) => n.endsWith('.ts')).map((n) => `store-members/${n}`), 'store-codec.ts', 'members.ts', 'chunk-input.ts', 'store-errors.ts'].sort();
+    const onDisk = [...readdirSync(join(ADAPTER_ROOT, 'store-members')).filter((n) => n.endsWith('.ts')).map((n) => `store-members/${n}`), 'store-codec.ts', 'members.ts', 'chunk-input.ts', 'store-errors.ts', ...readdirSync(join(ADAPTER_ROOT, 'members')).filter((n) => n.endsWith('.ts')).map((n) => `members/${n}`)].sort();
     expect(ADAPTER_FILE_DIGESTS.map(([path]) => path)).toEqual(onDisk);
     // test-reads-source-ok[raw-bytes]: the adapter's source bytes are the identity under test; each digest must be that file's
-    for (const [path, digest] of ADAPTER_FILE_DIGESTS) expect(digest).toBe(createHash('sha256').update(readFileSync(join(ADAPTER_ROOT, path))).digest('hex'));
+    for (const [path, digest] of ADAPTER_FILE_DIGESTS) expect(digest).toBe(createHash('sha256').update(readFileSync(join(ADAPTER_ROOT, path), 'utf8').replace(/\r\n/g, '\n')).digest('hex'));
     expect(ADAPTER_FILE_DIGESTS).toEqual(collectAdapterDigests());
   });
 
   test('the committed file is exactly what the generator writes (run bun scripts/build-adapter-digests.ts if not)', () => {
     // test-reads-source-ok[generated-artifact]: freshness check of a generated file against its generator
-    expect(readFileSync(ADAPTER_DIGESTS_PATH, 'utf8')).toBe(renderAdapterDigests(collectAdapterDigests()));
+    expect(readFileSync(ADAPTER_DIGESTS_PATH, 'utf8').replace(/\r\n/g, '\n')).toBe(renderAdapterDigests(collectAdapterDigests()));
   });
 
-  test('the chunk-input and store-error mappings are part of the adapter', () => {
+  test('the chunk-input, store-error and member capability mappings are part of the adapter', () => {
     const paths = ADAPTER_FILE_DIGESTS.map(([path]) => path);
-    expect(paths.includes('chunk-input.ts') && paths.includes('store-errors.ts')).toBe(true);
+    expect(paths.includes('chunk-input.ts') && paths.includes('store-errors.ts') && paths.includes('members/access.ts')).toBe(true);
   });
 
   test('a store-members file missing from the digest list changes the adapter digest', () => {
@@ -185,7 +186,7 @@ describe('parallel branches', () => {
   /** A repository holding a copy of the shadow identity modules, the digest generator and the adapter files, at their real paths. */
   const repo = (): string => {
     const root = tmp();
-    for (const rel of ['src/shadow/adapter-identity.ts', 'src/shadow/adapter-digests.generated.ts', 'src/shadow/rule-tags.ts', 'scripts/build-adapter-digests.ts', 'src/core/rust-engine/members.ts', 'src/core/rust-engine/store-codec.ts', 'src/core/rust-engine/chunk-input.ts', 'src/core/rust-engine/store-errors.ts', 'src/core/rust-engine/store-members']) {
+    for (const rel of ['src/shadow/adapter-identity.ts', 'src/shadow/adapter-digests.generated.ts', 'src/shadow/rule-tags.ts', 'scripts/build-adapter-digests.ts', 'src/core/rust-engine/members.ts', 'src/core/rust-engine/store-codec.ts', 'src/core/rust-engine/chunk-input.ts', 'src/core/rust-engine/store-errors.ts', 'src/core/rust-engine/members', 'src/core/rust-engine/store-members']) {
       cpSync(join(REPO, rel), join(root, rel), { recursive: true });
     }
     git(root, 'init', '-q', '-b', 'main');
@@ -237,13 +238,13 @@ describe('parallel branches', () => {
   test('a CRLF checkout of the adapter files gets the same digests, and the generated file still checks clean', () => {
     const root = repo();
     const toCrlf = (rel: string): void => { const p = join(root, rel); writeFileSync(p, readFileSync(p, 'utf8').replace(/\r?\n/g, '\r\n')); };
-    for (const rel of ['src/core/rust-engine/members.ts', 'src/core/rust-engine/chunk-input.ts', 'src/core/rust-engine/store-members/pages.ts', 'src/shadow/adapter-digests.generated.ts']) toCrlf(rel);
+    for (const rel of ['src/core/rust-engine/members.ts', 'src/core/rust-engine/chunk-input.ts', 'src/core/rust-engine/members/access.ts', 'src/core/rust-engine/store-members/pages.ts', 'src/shadow/adapter-digests.generated.ts']) toCrlf(rel);
     expect(collectAdapterDigests(root)).toEqual(collectAdapterDigests());
     expect(regenerate(root, true)).toBe(0);
   }, 60_000);
 
-  test('an edit to chunk-input.ts or store-errors.ts is caught as stale, like any other adapter file', () => {
-    for (const rel of ['src/core/rust-engine/chunk-input.ts', 'src/core/rust-engine/store-errors.ts']) {
+  test('an edit to chunk-input.ts, store-errors.ts or members/access.ts is caught as stale, like any other adapter file', () => {
+    for (const rel of ['src/core/rust-engine/chunk-input.ts', 'src/core/rust-engine/store-errors.ts', 'src/core/rust-engine/members/access.ts']) {
       const root = repo();
       expect(regenerate(root, true)).toBe(0);
       edit(root, rel, '\n', '\n// unregenerated change\n');

@@ -7,6 +7,24 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ['members.ts', '11aa3d97b6bda31d74fe444b31b3051dca4d48fdae6c4907b38ab7af3619b403'],
 
+  ['members/access.ts', '13ce37fe88092743c4b7f5cd01449fd8c9d6a407801cb856a0331dc975b22c4d'],
+
+  ['members/content.ts', '6ba2e097f1cf8bd5f948ab349850cb35d40e44928a49646657ff409606544f13'],
+
+  ['members/cycle.ts', '3d502477bac3955053d2b5c363857685885262e1459da1322325deeef8890d3d'],
+
+  ['members/facts.ts', '55ad9a4354dd8b8377742745df7b4534b9df0dc6f21b2997c0ea348f642894b7'],
+
+  ['members/foundation.ts', '94e1ed580f4bd5e60c4d941c8a3008da990bfc0f60c8728fea6db230383103b5'],
+
+  ['members/jobs.ts', 'bed96c599023229c0f0bf4816279b02281b03de279b82749d03ea5b1da2b36b6'],
+
+  ['members/ledgers.ts', 'd1cfe7c474706bf9526addf507f862bde263fda5a06cf5eaca59679a3ecf041e'],
+
+  ['members/pages.ts', 'c18cb19302f88b291ef0041fe9fbb5a7f722249a167f655f1a182aceb435587b'],
+
+  ['members/persistence.ts', '66526a1b013bbed159b0570404597af5410bed07b03a79fb57dd4f0c0ef4faf0'],
+
   ['store-codec.ts', 'dca5860d780151219d1c0f00ce42d0ed2845f9d84f4b2a5194e76b2ce0c8b9a5'],
 
   ['store-errors.ts', 'a7025f8aff25fd3539a1a553f51b822530f85bbb0b76fd96bbe9fe96260aea1f'],
