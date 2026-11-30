@@ -11,7 +11,7 @@
 import type { BrainEngine } from '../core/engine.ts';
 import { digestQuery } from '../core/persistence/graduation-digest.ts';
 import { isTemporalLinkType } from '../core/link-validity.ts';
-import { CAPTURE_GAPS, CAPTURE_IMAGES, CAPTURE_MARKED_SQL, CAPTURE_STATE, CAPTURE_TRIGGERS, CAPTURED_RELATIONS, CAPTURE_FUNCTION, captureUncoveredSql, renewCaptureMarker } from './capture-hooks.ts';
+import { CAPTURE_GAPS, CAPTURE_IMAGES, CAPTURE_LOST, CAPTURE_MARKED_SQL, CAPTURE_STATE, CAPTURE_TRIGGERS, CAPTURED_RELATIONS, CAPTURE_FUNCTION, captureUncoveredSql, renewCaptureMarker } from './capture-hooks.ts';
 import { CAPTURE_BUDGET_BYTES, encodeArgs, encodeValue } from './codec.ts';
 import { SHADOW_ADAPTER_VERSION } from './evidence-epoch.ts';
 import { MAX_PRE_PAGES, movedOutsideFootprint, pageRefs, pageSet, readBack, temporalLinkWrite, WRITE_SAMPLE_FORMAT, type PageRef, type PreImage, type WriteEvent } from './write-compare.ts';
@@ -41,7 +41,11 @@ const RENEW_EVERY_MS = 30_000;
 const KNOWN_KEPT = 4_096;
 
 /** One tick: the primary's snapshot, the capture's generation (null: no capture there) and the capture triggers as the catalog has them. */
-export interface CaptureMark { snap: string; generation: string | null; trig: string; intact: boolean; at: number; /** Writer roles with no way to record a capture gap (capture-hooks.ts captureUncoveredSql). */ uncovered: number }
+export interface CaptureMark {
+  snap: string; generation: string | null; trig: string; intact: boolean; at: number; /** Writer roles with no way to record a capture gap (capture-hooks.ts captureUncoveredSql). */ uncovered: number;
+  /** The lost-capture sequence (CAPTURE_LOST) as `last_value:is_called`, and the xmax of the tick that first saw its latest value: a transaction that lost a capture before the mark may still be open at it. */
+  lost: string; lostXmax: string | null;
+}
 
 /** One sampled write, as the sampler hands it to a job. */
 export interface CapturedWrite {
@@ -115,9 +119,10 @@ const TRIGGER_NAMES = Object.values(CAPTURE_TRIGGERS);
 const TRIGGERS_SQL = `(SELECT coalesce(string_agg(c.relname::text || '.' || t.tgname::text || ':' || t.xmin::text || ':' || t.tgenabled::text, ',' ORDER BY c.relname, t.tgname), '')
   FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid JOIN pg_namespace ns ON ns.oid = c.relnamespace JOIN pg_proc p ON p.oid = t.tgfoid
   WHERE ns.nspname = current_schema() AND t.tgname = ANY($1::text[]) AND NOT t.tgisinternal AND p.proname = '${CAPTURE_FUNCTION}')`;
+const LOST_SQL = `(SELECT last_value::text || ':' || is_called::text FROM ${CAPTURE_LOST})`;
 const TICK_SQL = `/* shadow capture tick */ SELECT pg_current_snapshot()::text AS snap, (SELECT generation::text FROM ${CAPTURE_STATE}) AS generation, ${TRIGGERS_SQL} AS trig,
   (SELECT count(*)::int FROM unnest($2::text[]) r WHERE to_regclass(format('%I.%I', current_schema(), r)) IS NOT NULL) AS present,
-  ${CAPTURE_MARKED_SQL} AS marked, ${captureUncoveredSql('$2::text[]')} AS uncovered`;
+  ${CAPTURE_MARKED_SQL} AS marked, ${captureUncoveredSql('$2::text[]')} AS uncovered, ${LOST_SQL} AS lost`;
 const BARE_TICK_SQL = `/* shadow capture tick */ SELECT pg_current_snapshot()::text AS snap`;
 
 const SEP = '\u001f';
@@ -131,6 +136,7 @@ function newReader(primary: BrainEngine): CaptureReader {
   let engine: Promise<BrainEngine> | null = null;
   let closed = false;
   let latest: CaptureMark | undefined;
+  let lostSeen: string | undefined; let lostXmax: string | null = null;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let started = false;
   /** Calls waiting for the next tick that begins after them. */
@@ -160,14 +166,16 @@ function newReader(primary: BrainEngine): CaptureReader {
   const tick = async (): Promise<void> => {
     const own = await connect();
     try {
-      const [row] = await own.executeRaw<{ snap: string; generation: string | null; trig: string; present: number; marked: boolean; uncovered: number }>(TICK_SQL, [TRIGGER_NAMES, [...CAPTURED_RELATIONS]]);
-      latest = { snap: row!.snap, generation: row!.generation ?? null, trig: row!.trig ?? '', intact: isIntact(row!.trig ?? '', Number(row!.present)), at: performance.now(), uncovered: Number(row!.uncovered ?? 0) };
+      const [row] = await own.executeRaw<{ snap: string; generation: string | null; trig: string; present: number; marked: boolean; uncovered: number; lost: string }>(TICK_SQL, [TRIGGER_NAMES, [...CAPTURED_RELATIONS]]);
+      // A new value (or, at the first tick, any bump at all) may come from a transaction still open: windows whose mark that transaction could be open at are broken.
+      if (row!.lost !== lostSeen) { if (lostSeen !== undefined || row!.lost.endsWith(':true')) lostXmax = row!.snap.split(':')[1]!; lostSeen = row!.lost; }
+      latest = { snap: row!.snap, generation: row!.generation ?? null, trig: row!.trig ?? '', intact: isIntact(row!.trig ?? '', Number(row!.present)), at: performance.now(), uncovered: Number(row!.uncovered ?? 0), lost: row!.lost, lostXmax };
       housekeep(own, latest, row!.marked === true);
       // capability-refusal-ok: the reader's own engine is always the Postgres primary, which raises no engine capability refusal
     } catch { // silent-read-ok: the reader engine is the Postgres primary (no Rust refusal); the fallback mark has no generation, so a sample in it is uncomparable, never a quiet pass
       // No capture tables (never installed, or being dropped): a mark with no generation, so a sample in it is capture_unavailable.
       const [row] = await own.executeRaw<{ snap: string }>(BARE_TICK_SQL);
-      latest = { snap: row!.snap, generation: null, trig: '', intact: false, at: performance.now(), uncovered: 0 };
+      latest = { snap: row!.snap, generation: null, trig: '', intact: false, at: performance.now(), uncovered: 0, lost: '', lostXmax: null };
     }
   };
   const once = (): Promise<void> => {
@@ -304,19 +312,21 @@ const VOID_OF_PROOF = (item: CapturedWrite): boolean => item.op !== 'putPage' &&
  */
 async function windowBroken(q: Q, mark: CaptureMark, before: string[]): Promise<string | null> {
   if (mark.generation === null) return 'capture_unavailable';
-  let row: { generation: string; floor_ok: boolean; marked: boolean; gap: boolean; trig: string; uncovered: number } | undefined;
+  let row: { generation: string; floor_ok: boolean; marked: boolean; gap: boolean; trig: string; uncovered: number; lost: string; lost_open: boolean } | undefined;
   try {
     [row] = await q(`/* shadow capture state */ SELECT s.generation::text AS generation, (s.floor_xid IS NULL OR s.floor_xid < pg_snapshot_xmin($1::text::pg_snapshot)) AS floor_ok,
       EXISTS (SELECT 1 FROM ${CAPTURE_IMAGES} i WHERE i.op = 'M' AND i.xid = s.generation) AS marked,
       EXISTS (SELECT 1 FROM ${CAPTURE_GAPS} g WHERE g.xid >= pg_snapshot_xmin($1::text::pg_snapshot) AND NOT pg_visible_in_snapshot(g.xid, $1::text::pg_snapshot) AND NOT (g.xid::text = ANY($3::text[]))) AS gap,
-      ${TRIGGERS_SQL.replace('$1::text[]', '$2::text[]')} AS trig, ${captureUncoveredSql('$4::text[]')} AS uncovered
-      FROM ${CAPTURE_STATE} s`, [mark.snap, TRIGGER_NAMES, before, [...CAPTURED_RELATIONS]]);
+      ${TRIGGERS_SQL.replace('$1::text[]', '$2::text[]')} AS trig, ${captureUncoveredSql('$4::text[]')} AS uncovered,
+      ${LOST_SQL} AS lost, coalesce(pg_snapshot_xmin($1::text::pg_snapshot) < $5::text::xid8, false) AS lost_open
+      FROM ${CAPTURE_STATE} s`, [mark.snap, TRIGGER_NAMES, before, [...CAPTURED_RELATIONS], mark.lostXmax]);
   } catch { return 'capture_off'; } // the tables are gone: stopped (or stopped and started again) since the mark
   if (!row || row.generation !== mark.generation || !row.marked || !mark.intact || row.trig !== mark.trig) return 'capture_off';
   // A role that can write the brain but cannot record a gap: its capture may have failed with only a WARNING, so no window can be compared.
   if (mark.uncovered > 0 || Number(row.uncovered) > 0) return 'capture_uncovered';
   if (!row.floor_ok) return 'capture_expired';
-  if (row.gap) return 'capture_gap';
+  // A capture lost with only a WARNING after the mark, or before it in a transaction that may still have been open at it.
+  if (row.gap || row.lost !== mark.lost || row.lost_open) return 'capture_gap';
   return null;
 }
 

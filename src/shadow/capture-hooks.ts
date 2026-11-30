@@ -34,6 +34,9 @@ import { CAPTURE_GAPS, CAPTURE_IMAGES } from '../core/persistence/capture-scrub.
 export { CAPTURE_GAPS, CAPTURE_IMAGES, scrubCapturedPages } from '../core/persistence/capture-scrub.ts';
 export const CAPTURE_STATE = 'engine_shadow_capture_state';
 export const CAPTURE_TABLES: readonly string[] = [CAPTURE_GAPS, CAPTURE_IMAGES, CAPTURE_STATE];
+/** Bumped (nextval, never rolled back) by a capture that could record neither an image nor a gap: the reader then breaks every window across the bump (pg-capture.ts windowBroken). */
+export const CAPTURE_LOST = 'engine_shadow_capture_lost';
+const CAPTURE_OBJECTS: readonly string[] = [...CAPTURE_TABLES, CAPTURE_LOST];
 export const CAPTURE_FUNCTION = 'gbrain_shadow_capture';
 /** The insert-only policy on the image and gap tables: any role with INSERT may record a capture there, and no role but the owner (or one that bypasses row-level security) reads a row back. */
 export const CAPTURE_POLICY = 'gbrain_shadow_capture_insert';
@@ -107,6 +110,9 @@ CREATE TABLE IF NOT EXISTS ${CAPTURE_GAPS} (
   code TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_${CAPTURE_GAPS}_xid ON ${CAPTURE_GAPS} (xid);
+CREATE SEQUENCE IF NOT EXISTS ${CAPTURE_LOST};
+GRANT USAGE ON SEQUENCE ${CAPTURE_LOST} TO PUBLIC;
+COMMENT ON SEQUENCE ${CAPTURE_LOST} IS '${CAPTURE_COMMENT}, exists only while a shadow runs';
 ${CAPTURE_TABLES.map((t) => `COMMENT ON TABLE ${t} IS '${CAPTURE_COMMENT}, exists only while a shadow runs; row-level security is always on, with an insert-only policy for writers';`).join('\n')}
 DO $rls$ BEGIN
 ${CAPTURE_TABLES.map((t) => `  IF NOT (SELECT relrowsecurity FROM pg_class WHERE oid = to_regclass('${t}')) THEN ALTER TABLE ${t} ENABLE ROW LEVEL SECURITY; END IF;`).join('\n')}
@@ -152,6 +158,7 @@ BEGIN
       LOCK TABLE ${CAPTURE_GAPS} IN ROW EXCLUSIVE MODE NOWAIT;
       INSERT INTO ${CAPTURE_GAPS} (code) VALUES (SQLSTATE);
     EXCEPTION WHEN OTHERS THEN
+      BEGIN PERFORM nextval('${CAPTURE_LOST}'); EXCEPTION WHEN OTHERS THEN NULL; END; -- not rolled back with the write: the reader sees the loss
       RAISE WARNING '${CAPTURE_FUNCTION}: could not capture a write or record a gap (%)', SQLSTATE;
     END;
   END;
@@ -189,7 +196,7 @@ const schemaOf = async (engine: Pick<BrainEngine, 'executeRaw'>): Promise<string
 /** The capture tables in the brain's schema (current_schema(), never another schema on the search path) that are not the capture's own (no CAPTURE_COMMENT). */
 const foreignTables = async (engine: Pick<BrainEngine, 'executeRaw'>): Promise<string[]> =>
   (await engine.executeRaw<{ t: string }>(`SELECT t FROM unnest($1::text[]) t WHERE to_regclass(format('%I.%I', current_schema(), t)) IS NOT NULL
-    AND coalesce(obj_description(to_regclass(format('%I.%I', current_schema(), t)), 'pg_class'), '') NOT LIKE $2 || '%'`, [[...CAPTURE_TABLES], CAPTURE_COMMENT])).map((r) => r.t);
+    AND coalesce(obj_description(to_regclass(format('%I.%I', current_schema(), t)), 'pg_class'), '') NOT LIKE $2 || '%'`, [[...CAPTURE_OBJECTS], CAPTURE_COMMENT])).map((r) => r.t);
 function quoted(name: string): string {
   if (!IDENTIFIER.test(name)) throw Object.assign(new Error(`capture hooks: unexpected table name ${JSON.stringify(name)}`), { code: 'capture_bad_name' });
   return `"${name}"`;
@@ -266,7 +273,7 @@ export async function captureIntact(engine: BrainEngine): Promise<boolean> {
   return (await triggersIntact(engine)) && (await marked(engine));
 }
 const tablesPresent = async (engine: BrainEngine): Promise<boolean> =>
-  Number((await engine.executeRaw<{ n: number }>(`SELECT count(*)::int AS n FROM unnest($1::text[]) t WHERE to_regclass(format('%I.%I', current_schema(), t)) IS NOT NULL`, [[...CAPTURE_TABLES]]))[0]?.n) === CAPTURE_TABLES.length;
+  Number((await engine.executeRaw<{ n: number }>(`SELECT count(*)::int AS n FROM unnest($1::text[]) t WHERE to_regclass(format('%I.%I', current_schema(), t)) IS NOT NULL`, [[...CAPTURE_OBJECTS]]))[0]?.n) === CAPTURE_OBJECTS.length;
 
 /**
  * The login roles (and the roles a non-superuser login can SET ROLE to) that can change a captured relation but cannot record a capture gap: a save of
@@ -343,7 +350,7 @@ export async function removeCaptureHooks(engine: BrainEngine, dir: string): Prom
     for (const t of ours) await tx.executeRaw(`DROP TRIGGER ${quoted(t.name)} ON ${schema}.${quoted(t.rel)}`);
     if ((await tx.executeRaw(OUR_FUNCTION_SQL)).length) await tx.executeRaw(`DROP FUNCTION ${schema}.${CAPTURE_FUNCTION}()`);
     const foreign = new Set(await foreignTables(tx)); // a table of the same name that is not the capture's own stays
-    for (const t of CAPTURE_TABLES) if (!foreign.has(t)) await tx.executeRaw(`DROP TABLE IF EXISTS ${schema}.${quoted(t)}`);
+    for (const t of CAPTURE_OBJECTS) if (!foreign.has(t)) await tx.executeRaw(`DROP ${t === CAPTURE_LOST ? 'SEQUENCE' : 'TABLE'} IF EXISTS ${schema}.${quoted(t)}`);
     return ours.length;
   });
   rmSync(captureManifestPath(dir), { force: true });
