@@ -118,7 +118,9 @@ Instead it says so. A `put_page`, `gbrain import` or `gbrain sync` that stores s
 `privacy_label_ignored` safety notice: it names the key and the value (an import or sync counts pages by value and names
 no page), leaves out the git sentence on a repo-less source, and its fix asks the user before adding
 `visibility: private`. `gbrain doctor --only privacy_label_ignored` counts the stored pages by value: a value containing
-private, confidential, secret, restricted, personal, health or therapy (any case) is a warning, any other value is
+private, confidential, secret, restricted, personal, health, therapy, sensitive, classified, privileged, medical, PII,
+do not share or owner-only (any case, as a word of its own or with a plain ending such as `trade secrets` or
+`privateNotes`, and not negated as in `non-confidential`, `not private` or `unrestricted`) is a warning, any other value is
 information, and the fix is the read-only listing `gbrain list --where <key>=<value> --json`. To keep such a page private,
 add `visibility: private` to its frontmatter.
 
