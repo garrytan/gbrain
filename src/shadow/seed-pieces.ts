@@ -34,7 +34,7 @@ import { SeedStop, type SeedStopCode } from './seed-stop.ts';
 import {
   newRelationProgress, readSeedIncomplete, readSeedProgress, removeSeedIncomplete, removeSeedProgress, storeIdentity, summarizeProgress,
   writeDurable, writeSeedIncomplete, writeSeedProgress, SEED_PROGRESS_VERSION, type SeedPrimaryIdentity, type SeedProgress,
-  type SeedProgressRelation, type SeedProgressSummary,
+  type SeedProgressRelation, type SeedProgressRun, type SeedProgressSummary,
 } from './seed-progress.ts';
 import {
   DEFAULT_SEED_BATCH_ROWS, DEFAULT_SEED_BUDGET_MS, SEED_RECORD_VERSION, ownerOnlyMarksUnreadable, primaryOwnerOnlyHeld, relationRead, seedRecordPath,
@@ -283,6 +283,8 @@ class PieceRunner {
   private pre!: Preflight;
   private progress!: SeedProgress;
   private runRows = 0;
+  /** This run's record while its resume is being settled: not yet in the progress object (see `run`). */
+  private pendingRun: SeedProgressRun | null = null;
   /** Count ranges finished in this run: finalization advances without copying a row. */
   private runCounted = 0;
   private limits = new Map<string, number>();
@@ -308,7 +310,8 @@ class PieceRunner {
     if (this.remainingMs() <= 0) {
       // No progress across two runs, read from the durable run records: the budget cannot cover one piece, or one step repeats.
       const runs = this.progress?.copy.runs ?? [];
-      const prev = runs.length >= 2 ? runs[runs.length - 2] : undefined;
+      // (While the resume is not yet accepted the current run is not in the list: the one before it is the last.)
+      const prev = this.pendingRun ? runs[runs.length - 1] : runs.length >= 2 ? runs[runs.length - 2] : undefined;
       const twice = this.runRows === 0 && this.runCounted === 0 && prev !== undefined && prev.rows === 0 && !prev.counted && prev.stop === 'seed_budget';
       // Every run checks the preflight first, so a budget that ends inside it can never copy a row: no second run is needed to say so.
       const beforeAny = !this.progress && relation === 'preflight';
@@ -477,21 +480,24 @@ class PieceRunner {
     const resumed = await this.loadOrStart();
     // The held flag is copied before any row (and on every resume): an addon that cannot hold refuses here.
     if (this.pre.held) await this.target.holdOwnerOnly(this.progress.seed_id);
-    // This run's record is made in memory first, so a budget that ends inside the replay of an interrupted import call is kept as the
-    // run's stop and the stop check below can compare it with the run before. The replay starts again from the call's cursor on every
-    // resume (its smaller read limit and finished sub-pieces are not saved), so the second such stop in a row is reported as
-    // no_progress with the budget to raise. Any other refusal drops the record unwritten: a refused resume changes no file.
+    // This run's record is made first but joins the progress object only once the resume is accepted: the replay of an interrupted
+    // import call checkpoints that object many times, and a resume that is then refused (a failed replay, a store that is ahead)
+    // must not leave an unfinished run in the file for a later run to publish. A budget that ends inside the replay is the one
+    // refusal that keeps the record, as that run's stop, so the stop check can compare it with the run before: a second such stop
+    // that moved no replay cursor is reported as no_progress with the budget to raise.
     const runs = this.progress.copy.runs;
-    const record = { started_at: this.now().toISOString(), ended_at: null, rows: 0, stop: null as string | null };
-    runs.push(record as (typeof runs)[number]);
+    const record = { started_at: this.now().toISOString(), ended_at: null, rows: 0, stop: null as string | null } as (typeof runs)[number];
+    this.pendingRun = record;
     try {
       await new IntervalSettler(this.replayHost()).settleIntent();
+      if (resumed) await this.checkStoreSuffix();
     } catch (e) {
-      if (e instanceof SeedStop && e.code === 'seed_budget') this.endRun('seed_budget');
-      else runs.splice(runs.indexOf(record as (typeof runs)[number]), 1);
+      this.pendingRun = null;
+      if (e instanceof SeedStop && e.code === 'seed_budget') { runs.push(record); this.endRun('seed_budget'); }
       throw e;
     }
-    try { if (resumed) await this.checkStoreSuffix(); } catch (e) { runs.splice(runs.indexOf(record as (typeof runs)[number]), 1); throw e; }
+    this.pendingRun = null;
+    runs.push(record);
     this.checkpoint();
     try {
       for (const { relation } of this.plan.relations) await this.copyRelation(relation);

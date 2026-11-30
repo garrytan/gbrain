@@ -66,6 +66,10 @@ function intervalBounds(intent: SeedProgressIntent, key: DigestPlan['key'] | und
   };
 }
 
+function sameKey(a: readonly string[] | null, b: readonly string[] | null): boolean {
+  return a === null || b === null ? a === b : a.length === b.length && a.every((v, i) => v === b[i]);
+}
+
 function errCode(e: unknown): string {
   const c = (e as { code?: unknown } | null)?.code;
   return typeof c === 'string' ? c : '';
@@ -142,7 +146,6 @@ export class IntervalSettler {
           relation: intent.relation, call: intent.call, rows: replay.rows, outcome: 'replayed',
           upserted: replay.result.upserted, deleted: replay.result.deleted, dropped: replay.result.dropped, displaced: replay.result.displaced,
         });
-      this.host.addRows(replay.rows);
     } else if (committed) {
       // No scratch store to recount on: the rows are in the store, their counters are not known.
       rel.rows_read += intent.rows;
@@ -208,10 +211,13 @@ export class IntervalSettler {
    * piece to `each` with the end of the store range it covers (`null` for the last piece: the interval's own end), so
    * memory holds one piece however large the interval has grown since the crash.
    */
-  private async readIntervalPieces(intent: SeedProgressIntent, info: RelationRead, each: (rows: KeysetRow[], end: string | null) => Promise<void>): Promise<void> {
+  private async readIntervalPieces(
+    intent: SeedProgressIntent, info: RelationRead, each: (rows: KeysetRow[], end: string | null, limit: number) => Promise<void>,
+    resume?: { after: string[] | null; limit: number; onShrink: (limit: number, after: readonly string[] | null) => void },
+  ): Promise<void> {
     const { read } = info;
-    let after: readonly string[] | null = intent.cursor_before;
-    let limit = this.host.readLimit;
+    let after: readonly string[] | null = resume ? resume.after : intent.cursor_before;
+    let limit = resume ? Math.min(resume.limit, this.host.readLimit) : this.host.readLimit;
     let timeouts = 0;
     for (;;) {
       // The runtime disk floor holds here too: a replay or recount writes, and it runs before the copy's own check.
@@ -219,11 +225,15 @@ export class IntervalSettler {
       const from = after;
       const res = await this.host.readPiece(intent.relation, read, from, intent.last_key, limit);
       // A timeout reads the same cursor again with fewer rows; it never advances `after` and the deadline stays the piece's own.
-      if (!res.ok) { limit = this.host.shrinkAfterTimeout(intent.relation, limit, ++timeouts, res); continue; }
+      if (!res.ok) {
+        limit = this.host.shrinkAfterTimeout(intent.relation, limit, ++timeouts, res);
+        resume?.onShrink(limit, after);
+        continue;
+      }
       timeouts = 0;
       const rows = res.value.rows;
       const last = rows.length < limit && !res.value.truncated;
-      await each(rows, last ? null : `${sortKey(read.key, rows[rows.length - 1]!.key).toString('hex')}00`);
+      await each(rows, last ? null : `${sortKey(read.key, rows[rows.length - 1]!.key).toString('hex')}00`, limit);
       if (last) return;
       after = rows[rows.length - 1]!.key;
     }
@@ -250,15 +260,37 @@ export class IntervalSettler {
       if (e instanceof SeedStop) throw e;
       throw this.host.checkpointFailure('receipt_read', e);
     }
+    // A position a stop saved continues the replay there, with the counters of the sub-pieces before it. It counts only for the
+    // crash receipt it names: any difference from the intent drops it and the replay starts at the call's start.
+    let saved = intent.replay!.resume;
+    if (saved && !(saved.relation === intent.relation && saved.call === intent.call && sameKey(saved.cursor_before, intent.cursor_before) && sameKey(saved.last_key, intent.last_key))) {
+      delete intent.replay!.resume;
+      saved = undefined;
+    }
     const sum: SeedFollowResult = { upserted: 0, deleted: 0, skipped_older: 0, displaced: 0, dropped: 0, unmapped_columns: [], losses: {} };
     let rows = 0;
     let retained = 0;
     const deferred: Record<string, number> = {};
     let from = lo;
-    await this.readIntervalPieces(intent, info, async (piece, end) => {
+    if (saved) {
+      rows = saved.rows;
+      retained = saved.retained;
+      Object.assign(deferred, saved.deferred);
+      Object.assign(sum, saved.result, { unmapped_columns: [...saved.result.unmapped_columns], losses: { ...saved.result.losses } });
+      if (saved.after) from = `${sortKey(read.key, saved.after).toString('hex')}00`;
+    }
+    // Saves where the replay is (written with the progress file): after a sub-piece that is not the interval's last, and after a shrink.
+    const save = (limit: number, after: string[] | null): void => {
+      intent.replay!.resume = {
+        relation: intent.relation, call: intent.call, cursor_before: intent.cursor_before, last_key: intent.last_key, limit, after, rows, retained,
+        deferred: { ...deferred }, result: { ...sum, unmapped_columns: [...sum.unmapped_columns], losses: { ...sum.losses } },
+      };
+      this.host.checkpoint();
+    };
+    await this.readIntervalPieces(intent, info, async (piece, end, limit) => {
       const upto = end ?? hi; // the last piece runs to the interval's end, so deletions after the final row go too
       const digests = piece.map((r): SeedDigest => ({ sort: sortKey(read.key, r.key).toString('hex'), digest: rowDigest(r.values).toString('hex') }));
-      let part: SeedFollowResult;
+      let part: SeedFollowResult | null = null;
       try {
         part = await this.host.target.replaceInterval(this.host.progress.seed_id, intent.relation, nextGeneration(), from, upto, piece.map(r => r.values), digests);
       } catch (e) {
@@ -272,20 +304,21 @@ export class IntervalSettler {
           throw this.host.checkpointFailure('receipt_read', re);
         }
         deferred[reason] = (deferred[reason] ?? 0) + piece.length;
-        rows += piece.length;
-        from = upto;
-        return;
       }
       rows += piece.length;
-      sum.upserted += part.upserted;
-      sum.deleted += part.deleted;
-      sum.skipped_older += part.skipped_older;
-      sum.displaced += part.displaced;
-      sum.dropped += part.dropped;
-      sum.unmapped_columns = [...new Set([...sum.unmapped_columns, ...part.unmapped_columns])].sort();
-      for (const [kind, n] of Object.entries(part.losses)) sum.losses[kind] = (sum.losses[kind] ?? 0) + n;
+      this.host.addRows(piece.length); // this run's own progress: a budget stop after it is not a repeat of a stop that moved nothing
+      if (part) {
+        sum.upserted += part.upserted;
+        sum.deleted += part.deleted;
+        sum.skipped_older += part.skipped_older;
+        sum.displaced += part.displaced;
+        sum.dropped += part.dropped;
+        sum.unmapped_columns = [...new Set([...sum.unmapped_columns, ...part.unmapped_columns])].sort();
+        for (const [kind, n] of Object.entries(part.losses)) sum.losses[kind] = (sum.losses[kind] ?? 0) + n;
+      }
       from = upto;
-    });
+      if (end !== null) save(limit, [...piece[piece.length - 1]!.key]);
+    }, { after: saved ? saved.after : intent.cursor_before, limit: saved ? saved.limit : this.host.readLimit, onShrink: (limit, after) => save(limit, after ? [...after] : null) });
     await this.host.opts.faults?.afterReplay?.(intent.relation);
     // What the replay changed outside its interval is the entries the store lost beyond the rows it was given.
     const removed: Record<string, number> = {};

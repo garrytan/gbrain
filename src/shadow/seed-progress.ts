@@ -55,7 +55,30 @@ export interface SeedProgressIntent {
   rows: number;
   at: string;
   /** Written before a replay starts: the digest entries the store held then (per relation the replay can change) and how many were in the interval. A replay that crashes is repeated from this baseline. */
-  replay?: { held: Record<string, number>; interval: number };
+  replay?: { held: Record<string, number>; interval: number; resume?: SeedProgressReplayResume };
+}
+
+/**
+ * Where a replay that a stop interrupted (the run budget, a refusal) continues, kept inside the intent's `replay` so it
+ * goes with the intent when the replay finishes. It names its crash receipt (relation, call, cursor before and last key),
+ * and a resume that finds any of them different from the intent ignores it and replays from the call's start. A file an
+ * older build wrote has no such field (the replay then starts at the call's start); an older build reading a newer file
+ * ignores it.
+ */
+export interface SeedProgressReplayResume {
+  relation: string;
+  call: number;
+  cursor_before: string[] | null;
+  last_key: string[];
+  /** The rows one replay read asks for now (a timeout shrinks it). */
+  limit: number;
+  /** The key of the last row of the last sub-piece that was fully replaced; null when none was yet. The replay continues after it. */
+  after: string[] | null;
+  /** What the replayed sub-pieces came to, so the counters stay exact when the replay continues in a later run. */
+  rows: number;
+  retained: number;
+  deferred: Record<string, number>;
+  result: { upserted: number; deleted: number; skipped_older: number; displaced: number; dropped: number; unmapped_columns: string[]; losses: Record<string, number> };
 }
 
 /** One count of the finalization phase, kept per keyset range so a budget stop keeps what was counted. */
@@ -169,6 +192,16 @@ const isKey = (v: unknown, arity: number | null): v is string[] => Array.isArray
 const isCounts = (v: unknown): v is Record<string, number> =>
   typeof v === 'object' && v !== null && !Array.isArray(v) && Object.entries(v).every(([k, n]) => k.length <= 128 && isCount(n));
 
+function resumeShapeOk(v: unknown, arity: number | null | undefined): boolean {
+  if (typeof v !== 'object' || v === null) return false;
+  const r = v as Partial<SeedProgressReplayResume>;
+  const res = r.result;
+  return isText(r.relation) && isCount(r.call) && (r.cursor_before === null || isKey(r.cursor_before, arity ?? null)) && isKey(r.last_key, arity ?? null)
+    && isCount(r.limit) && r.limit >= 1 && (r.after === null || isKey(r.after, arity ?? null)) && isCount(r.rows) && isCount(r.retained) && isCounts(r.deferred)
+    && typeof res === 'object' && res !== null && (['upserted', 'deleted', 'skipped_older', 'displaced', 'dropped'] as const).every(k => isCount(res[k]))
+    && Array.isArray(res.unmapped_columns) && res.unmapped_columns.every(isText) && isCounts(res.losses);
+}
+
 /**
  * Checks the shape of a decoded progress file against the plan's relations and key arities. Returns the reason it fails,
  * or null. Counters must be finite, non-negative whole numbers; keys must have their relation's arity. A read-only
@@ -202,7 +235,8 @@ export function progressShapeError(p: unknown, arity: ReadonlyMap<string, number
     const n = i ? (arity ? arity.get(i.relation) : null) : undefined;
     if (!i || n === undefined || !isCount(i.call) || !isCount(i.rows) || !isKey(i.last_key, n)
       || (i.cursor_before !== null && !isKey(i.cursor_before, n)) || (i.first_sort !== null && !/^[0-9a-f]{0,16384}$/.test(String(i.first_sort)))
-      || (i.replay !== undefined && !(typeof i.replay === 'object' && i.replay !== null && isCount(i.replay.interval) && isCounts(i.replay.held)))) return 'bad intent';
+      || (i.replay !== undefined && !(typeof i.replay === 'object' && i.replay !== null && isCount(i.replay.interval) && isCounts(i.replay.held)
+        && (i.replay.resume === undefined || resumeShapeOk(i.replay.resume, n))))) return 'bad intent';
   }
   if (typeof o.counts !== 'object' || o.counts === null) return 'bad counts';
   for (const c of Object.values(o.counts)) {
