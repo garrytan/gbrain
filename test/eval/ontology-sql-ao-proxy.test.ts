@@ -64,20 +64,56 @@ async function deadPort(): Promise<number> {
 const NVIDIA_FIELDS = { chat_template_kwargs: { enable_thinking: true }, nvext: { annotations: [] }, thinking: { type: 'adaptive' }, output_config: { effort: 'high' }, reasoning_effort: 'low' };
 
 describe('alias routing, one stub upstream per provider', () => {
-  test('openai/gpt-6.2-sol passes through as OpenAI chat with the real model, the fixed effort and no NVIDIA fields', async () => {
+  test('openai/gpt-6.2-sol becomes an OpenAI Responses request with the real model, the fixed effort and no NVIDIA fields', async () => {
     const c = await cell();
-    const res = await post(c, '/chat/completions', { model: 'openai/gpt-6.2-sol', messages: [{ role: 'user', content: 'Count the orders.' }], max_tokens: 2000, ...NVIDIA_FIELDS });
+    const res = await post(c, '/chat/completions', { model: 'openai/gpt-6.2-sol', temperature: 0, messages: [{ role: 'system', content: 'You write SQL.' }, { role: 'user', content: 'Count the orders.' }], max_tokens: 2000, ...NVIDIA_FIELDS });
     expect(res.status).toBe(200);
     const json = await res.json() as any;
     expect(json.object).toBe('chat.completion');
-    expect(c.stub.hits.byPath['/openai/v1/chat/completions']).toBe(1);
+    expect(json.choices[0]).toMatchObject({ finish_reason: 'stop', message: { role: 'assistant' } });
+    expect(typeof json.choices[0].message.content).toBe('string');
+    expect(json.usage.total_tokens).toBe(json.usage.prompt_tokens + json.usage.completion_tokens);
+    expect(c.stub.hits.byPath['/openai/v1/responses']).toBe(1);
     const sent = c.stub.requests[0].body;
-    expect(sent.model).toBe('gpt-6.2-sol');
-    expect(sent.reasoning_effort).toBe('medium');
-    expect(sent.max_completion_tokens).toBe(2000);
-    expect(sent.max_tokens).toBeUndefined();
-    for (const field of AO_STRIPPED_FIELDS.filter(f => f !== 'reasoning_effort')) expect(sent[field]).toBeUndefined();
+    expect(sent).toMatchObject({ model: 'gpt-6.2-sol', instructions: 'You write SQL.', input: [{ role: 'user', content: 'Count the orders.' }], reasoning: { effort: 'medium' }, max_output_tokens: 2000, store: false });
+    for (const field of [...AO_STRIPPED_FIELDS.filter(f => f !== 'reasoning'), 'messages', 'max_tokens', 'max_completion_tokens', 'temperature']) expect(sent[field]).toBeUndefined();
     expect(c.stub.requests[0].headers.get('authorization')).not.toContain(c.token);
+    const line = c.log().find(l => l.path === '/v1/responses' || String(l.path ?? '').endsWith('/v1/responses'));
+    expect(line?.settlement).toBe('reconciled');
+  });
+
+  test('Sol tools, earlier tool calls, tool results and a json_schema format translate to Responses and back', () => {
+    const tools = [{ type: 'function', function: { name: 'lookup', description: 'Look up', parameters: { type: 'object', properties: { q: { type: 'string' } } }, strict: true } }];
+    const t = translateAoRequest('/chat/completions', {
+      model: 'openai/gpt-6.2-sol', tools, tool_choice: { type: 'function', function: { name: 'lookup' } }, parallel_tool_calls: false, stop: ['\n\n'],
+      response_format: { type: 'json_schema', json_schema: { name: 'SqlAnswer', schema: { type: 'object' }, strict: true } },
+      messages: [
+        { role: 'user', content: [{ type: 'text', text: 'Q' }] },
+        { role: 'assistant', content: null, tool_calls: [{ id: 'call_a', type: 'function', function: { name: 'lookup', arguments: '{"q":"x"}' } }] },
+        { role: 'tool', tool_call_id: 'call_a', content: 'found' },
+      ],
+    });
+    expect(t).toMatchObject({ provider: 'openai', path: '/v1/responses', stream: false });
+    expect(t.body).toMatchObject({
+      tools: [{ type: 'function', name: 'lookup', description: 'Look up', parameters: { type: 'object', properties: { q: { type: 'string' } } }, strict: true }],
+      tool_choice: { type: 'function', name: 'lookup' }, parallel_tool_calls: false,
+      text: { format: { type: 'json_schema', name: 'SqlAnswer', schema: { type: 'object' }, strict: true } },
+      input: [{ role: 'user', content: 'Q' }, { type: 'function_call', call_id: 'call_a', name: 'lookup', arguments: '{"q":"x"}' }, { type: 'function_call_output', call_id: 'call_a', output: 'found' }],
+    });
+    expect(t.body.stop).toBeUndefined();
+    expect(t.notes.join(' ')).toContain('AO_SAMPLING_DROPPED: stop');
+    const back = t.respond!({ id: 'r', status: 'completed', model: 'gpt-6.2-sol', output: [{ type: 'reasoning', summary: [] }, { type: 'function_call', call_id: 'call_b', name: 'lookup', arguments: '{"q":"y"}' }],
+      usage: { input_tokens: 7, input_tokens_details: { cached_tokens: 2 }, output_tokens: 3, output_tokens_details: { reasoning_tokens: 1 } } }) as any;
+    expect(back.choices[0]).toEqual({ index: 0, finish_reason: 'tool_calls', message: { role: 'assistant', content: null, tool_calls: [{ id: 'call_b', type: 'function', function: { name: 'lookup', arguments: '{"q":"y"}' } }] } });
+    expect(back.usage).toMatchObject({ prompt_tokens: 7, completion_tokens: 3, total_tokens: 10, prompt_tokens_details: { cached_tokens: 2 } });
+    const cut = t.respond!({ status: 'incomplete', incomplete_details: { reason: 'max_output_tokens' }, output: [] }) as any;
+    expect(cut.choices[0].finish_reason).toBe('length');
+    const refused = t.respond!({ status: 'completed', output: [{ type: 'message', content: [{ type: 'refusal', refusal: 'no' }] }] }) as any;
+    expect(refused.choices[0]).toMatchObject({ finish_reason: 'content_filter', message: { refusal: 'no' } });
+  });
+
+  test('stream true on the Sol alias is refused before anything is sent', () => {
+    expect(() => translateAoRequest('/chat/completions', { model: 'openai/gpt-6.2-sol', stream: true, messages: [{ role: 'user', content: 'x' }] })).toThrow(/AO_STREAM_UNSUPPORTED/);
   });
 
   test('openai/particle-1 goes to the Particle route with effort high and the output floor', async () => {
@@ -310,7 +346,7 @@ describe('the existing ledger meters translated requests', () => {
     await post(c, '/rerank', { model: 'voyage/' + AO_RERANK_MODEL, query: 'q', documents: ['a'] });
     const log = readRequestLog(c.requestLogPath, c.bodiesDir);
     expect(log.map(l => [l.provider, l.model, l.kind, l.path, l.settlement, l.ao_alias])).toEqual([
-      ['openai', 'gpt-6.2-sol', 'chat', '/v1/chat/completions', 'reconciled', 'openai/gpt-6.2-sol'],
+      ['openai', 'gpt-6.2-sol', 'chat', '/v1/responses', 'reconciled', 'openai/gpt-6.2-sol'],
       ['anthropic', 'claude-opus-5-5', 'chat', '/v1/messages', 'reconciled', 'azure/anthropic/claude-opus-5-5'],
       ['voyage', AO_EMBED_MODEL, 'embedding', '/v1/embeddings', 'reconciled', 'voyage/' + AO_EMBED_MODEL],
       ['voyage', AO_RERANK_MODEL, 'rerank', '/v1/rerank', 'reconciled', 'voyage/' + AO_RERANK_MODEL],
@@ -367,7 +403,7 @@ describe('per-provider concurrency', () => {
     const c = await cell({ concurrency: { openai: 1 } });
     let inFlight = 0;
     let peak = 0;
-    c.stub.respond('openai.chat', async () => { inFlight++; peak = Math.max(peak, inFlight); await Bun.sleep(150); inFlight--; return undefined; });
+    c.stub.respond('openai.responses', async () => { inFlight++; peak = Math.max(peak, inFlight); await Bun.sleep(150); inFlight--; return undefined; });
     const results = await Promise.all([0, 1, 2].map(() => post(c, '/chat/completions', { model: 'openai/gpt-6.2-sol', messages: [{ role: 'user', content: 'x' }] })));
     expect(results.map(r => r.status)).toEqual([200, 200, 200]);
     expect(peak).toBe(1);
@@ -516,10 +552,10 @@ describe('particle resend guard (ruling A on #674)', () => {
 
   test('other providers are not held: an identical OpenAI body after a 503 is sent again', async () => {
     const c = await cell();
-    c.stub.respond('openai.chat', () => ({ status: 503, body: { error: { message: 'busy' } } }));
+    c.stub.respond('openai.responses', () => ({ status: 503, body: { error: { message: 'busy' } } }));
     const body = { model: 'openai/gpt-6.2-sol', messages: [{ role: 'user', content: 'q6' }] };
     expect((await post(c, '/chat/completions', body)).status).toBe(503);
     expect((await post(c, '/chat/completions', body)).status).toBe(503);
-    expect(c.stub.hits.byPath['/openai/v1/chat/completions']).toBe(2);
+    expect(c.stub.hits.byPath['/openai/v1/responses']).toBe(2);
   });
 });

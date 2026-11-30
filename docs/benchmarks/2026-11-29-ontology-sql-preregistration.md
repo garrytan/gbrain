@@ -345,6 +345,40 @@ Nothing yet.
 10. **Auto-Ontology as shipped.** Its rows carry the label `as-shipped` and stay out of every analysis set, health gate
    and contrast; they are reported in their own descriptive table.
 
+### 2026-11-30, after the pilot's first stage and before any counted cell: Sol's API, the gbrain wiring gate, and two setup fixes
+
+The pilot's first stage ran claude-opus-5-5 and gpt-6.2-sol on the agent arms, and Opus on C1, AO and Auto-Ontology's
+build, then stopped on setup failures (R111). No counted cell has run. Its findings change four things:
+
+1. **Sol uses OpenAI's Responses API.** Every gpt-6.2-sol request on the agent arms returned HTTP 400 and was not
+   billed: "Function tools with reasoning_effort are not supported for gpt-6.2-sol in /v1/chat/completions. To use
+   function tools, use /v1/responses or set reasoning_effort to 'none'." Auto-Ontology's route sent Sol the same way,
+   so its C1 and AO would have failed as well. Sol keeps `reasoning_effort: medium`, sent as `reasoning: { effort:
+   medium }` to `/v1/responses` with `store: false`, in both the agent loop and the Auto-Ontology route. The agent loop
+   sends back each turn's encrypted reasoning along with its tool calls, the way the Responses API expects for tool loops.
+   On the Auto-Ontology route, a Chat Completions request from NVIDIA's code is translated to a Responses request (tools,
+   tool choice, earlier tool calls and results, and a JSON-schema response format) and the reply back into a chat
+   completion. Sampling and stop fields, which a reasoning request does not take, are dropped with a note in the request
+   log. NVIDIA's code is unchanged. Effort `none` on Chat Completions was turned down because it is a weaker Sol than
+   the one registered above. Under "Harness details", "Sol and particle-1 use Chat Completions" now reads "particle-1
+   uses Chat Completions and Sol the Responses API", with the same 32,000-token output limit (`max_output_tokens`).
+2. **The GB and GB+ pilot gate checks the wiring once per arm.** The gate "the trace shows gbrain tool calls returning
+   exported pages" passes for an arm when at least one pilot dataset's trace shows it. On Opus, WWI GB made 12 gbrain
+   searches and FDABench GB made 13, and both returned exported pages. BIRD GB, WWI GB+ and BIRD GB+ answered without
+   calling gbrain at all. Once the wiring has been shown, a cell in which the model never calls gbrain is a measured
+   outcome. It is not a broken setup. It counts toward P3a, and toward GBRA-108's tool-selection branch under "What each
+   outcome changes". The GB and GB+ prompts are unchanged: nothing pushes the model to call gbrain.
+3. **Auto-Ontology's Anthropic requests carry `anthropic-version`.** Every Opus ontology-build request got HTTP 400
+   "anthropic-version: header is required", because the harness proxy never added that header on the Auto-Ontology
+   route. The proxy now sets it when the client leaves it out. Nothing else in those requests changes.
+4. **NeMo Gym's server environments and Auto-Ontology's migrations.** Gym pins each server's own environment to the
+   parent's nemo-gym version (0.7.0rc0, built from the pinned Git commit), which is on no package index, so the C1
+   server could not be installed. `ao-arm.sh` now builds the pinned Gym commit into a local wheel and points uv at
+   it. Auto-Ontology's catalog migrations had been fetched from GitHub on first use, which failed twice in the pilot.
+   They are now copied from the pinned Auto-Ontology checkout. The pins are unchanged and NVIDIA's code runs unpatched.
+
+The pilot continues at the commit that carries this amendment, under the same pilot window.
+
 ## Disclosures
 
 gbrain is Garry Tan's own project. Disclosure: Y Combinator, which Garry Tan runs, is an investor in Particle, which

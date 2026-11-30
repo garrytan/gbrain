@@ -14,3 +14,9 @@
 - `stats.ts` checks a counted analysis against a frozen manifest of planned questions and cells, takes the interim look
   only on the manifest's scheduled half, keeps the as-shipped rows out of every contrast, and computes cost per correct
   answer from the proxy's spend records. `stats.ts manifest` and `datasets.ts tasks` write the manifest.
+- gpt-6.2-sol now goes through OpenAI's Responses API in the ontology-sql agent loop and on Auto-Ontology's route,
+  because Chat Completions refuses function tools with a reasoning effort for that model. The preregistration gains a
+  second dated amendment recording this, the once-per-arm gbrain wiring gate, and the two setup fixes below.
+- The harness metering proxy adds the `anthropic-version` header when Auto-Ontology's requests leave it out, and
+  `ao-arm.sh` installs the pinned NeMo Gym into each Gym server environment from a local wheel, and Auto-Ontology's
+  migrations from the pinned checkout.
