@@ -370,6 +370,13 @@ describe('call counts an earlier counter wrote never feed the bar', () => {
       expect(criterion5(withOld(sparse(), 100, daysAgo(3, 9)), NOW).state).toBe('pass');
     });
 
+    test('seen up to one observation refresh (10 minutes) before the first marked line: missing, since its last writes may follow that time', () => {
+      const h = sparse();
+      const before = (min: number): string => new Date(Date.parse(h.first_seen!) - min * 60_000).toISOString();
+      expect(criterion5(withOld(h, 100, before(5)), NOW).state).toBe('missing'); // last_seen refreshes at most every 10 minutes
+      expect(criterion5(withOld(h, 100, before(11)), NOW).state).toBe('pass'); // outside the refresh: the process this version replaced
+    });
+
     test('seen while no process of this version has counted a write: missing, never the floor', () => {
       const h = readQualifyingWrites(fresh(), NOW)!;
       expect(h.first_seen).toBeNull();
@@ -392,6 +399,10 @@ describe('call counts an earlier counter wrote never feed the bar', () => {
       const h = readQualifyingWrites(dir, NOW)!;
       expect(criterion5(withOld(h, 100, daysAgo(13, 9)), NOW).state).toBe('missing'); // first day of the 14-day window
       expect(criterion5(withOld(h, 100, daysAgo(14, 9)), NOW).state).toBe('pass');
+      // Seen 5 minutes before the window's first day: its unrefreshed writes may fall inside the window.
+      const windowStart = Date.parse(daysAgo(13).slice(0, 10));
+      expect(criterion5(withOld(h, 100, new Date(windowStart - 5 * 60_000).toISOString()), NOW).state).toBe('missing');
+      expect(criterion5(withOld(h, 100, new Date(windowStart - 11 * 60_000).toISOString()), NOW).state).toBe('pass');
     });
   });
 

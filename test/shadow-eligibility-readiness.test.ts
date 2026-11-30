@@ -382,6 +382,13 @@ describe('criterion 5 sees a writer whose write meter missed the warm transactio
     expect((await criterion11({ engine: primary })).out.eligibility.old_counter_last_seen).toBe(seen);
   });
 
+  test('a writer seen up to one observation refresh before the write history still counts: its unrefreshed writes may fall inside it', async () => {
+    await observe(HOST, 'gbrain cli:1:modern000');
+    const edge = new Date(Date.now() - 14 * 86_400_000 - 5 * 60_000).toISOString();
+    await insertRow('gbrain cli:2:edge0000', 2, edge);
+    expect((await criterion11({ engine: primary })).out.eligibility.old_counter_last_seen).toBe(edge);
+  });
+
   test('the read refuses a time it cannot parse rather than reading it as no old writer', async () => {
     const bad = { executeRaw: async () => [{ hosts: 1, unresolved: 0, gaps: 0, unhooked: 0, uncovered_roles: 0, legacy_write_writers: 0, old_counter_last_seen: 'not a time' }] } as unknown as BrainEngine;
     const out = await buildEligibilityStatus({ dir, state: null, engine: bad, source: { name: 'test', unknownPaths: () => 0 }, brainId: () => 'host', addonTarget: () => 'linux-x64-glibc' });
