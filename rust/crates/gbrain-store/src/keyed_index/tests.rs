@@ -465,7 +465,20 @@ fn old_format_brain(
     BTreeSet<Vec<u8>>,
     Vec<String>,
 ) {
-    let kv = crate::test_support::mem_kv();
+    old_format_brain_on(crate::test_support::mem_kv(), seed, version)
+}
+
+/// [`old_format_brain`] on the record store `kv` (an empty one), for a test that needs the file
+/// under it.
+fn old_format_brain_on(
+    kv: std::sync::Arc<dyn crate::kv::Kv>,
+    seed: u64,
+    version: u32,
+) -> (
+    std::sync::Arc<dyn crate::kv::Kv>,
+    BTreeSet<Vec<u8>>,
+    Vec<String>,
+) {
     let env: std::sync::Arc<dyn crate::env::Env> = std::sync::Arc::new(crate::SystemEnv);
     let store = Store::open_kv(kv.clone(), env, crate::OpenOptions::default()).unwrap();
     source(&store, "work");
@@ -575,6 +588,22 @@ fn a_format_8_brain_gets_its_index_when_it_opens() {
 /// as it did before the brain was turned back to format 8.
 /// The upgrade must be one transaction: a step committed on its own would leave keyed entries.
 fn upgrade_fails_then_succeeds(op: crate::test_support::FaultOp, from: u32) {
+    upgrade_fails_at(
+        match op {
+            crate::test_support::FaultOp::Commit => &[crate::test_support::FaultOp::Commit],
+            _ => &[crate::test_support::FaultOp::Put],
+        },
+        |key| key == keys::meta("format").as_slice(),
+        from,
+    );
+}
+
+/// [`upgrade_fails_then_succeeds`] with the fault at the calls `ops` on the keys `fail_on` accepts.
+fn upgrade_fails_at(
+    ops: &'static [crate::test_support::FaultOp],
+    fail_on: fn(&[u8]) -> bool,
+    from: u32,
+) {
     use crate::test_support::FaultyKv;
     let (inner, want, said) = old_format_brain(13, from);
     let env: std::sync::Arc<dyn crate::env::Env> = std::sync::Arc::new(crate::SystemEnv);
@@ -582,11 +611,8 @@ fn upgrade_fails_then_succeeds(op: crate::test_support::FaultOp, from: u32) {
     let faulty: std::sync::Arc<dyn crate::kv::Kv> = std::sync::Arc::new(FaultyKv {
         inner: inner.clone(),
         code: crate::error::STORE_IO,
-        ops: match op {
-            crate::test_support::FaultOp::Commit => &[crate::test_support::FaultOp::Commit],
-            _ => &[crate::test_support::FaultOp::Put],
-        },
-        fail_on: |key| key == keys::meta("format").as_slice(),
+        ops,
+        fail_on,
     });
     let err = Store::open_kv(faulty, env.clone(), crate::OpenOptions::default())
         .err()
@@ -636,6 +662,72 @@ fn an_upgrade_from_format_9_that_fails_at_its_last_write_leaves_the_brain_at_9_a
 #[test]
 fn an_upgrade_from_format_9_that_fails_at_its_commit_leaves_the_brain_at_9_and_runs_again() {
     upgrade_fails_then_succeeds(crate::test_support::FaultOp::Commit, 9);
+}
+
+/// An updated-order entry (`UPDATED`), the last kind the rebuild writes: when its first put
+/// fails, every entry of the other kinds is already written in the upgrade's transaction.
+fn is_updated_entry(key: &[u8]) -> bool {
+    key.len() > keys::KEYED_INDEX.len()
+        && key.starts_with(&keys::KEYED_INDEX)
+        && key[keys::KEYED_INDEX.len()] == UPDATED
+}
+
+/// The upgrade fails partway through the keyed rebuild, after it wrote the other kinds' entries:
+/// the open reports the failure instead of carrying on with a short index, and nothing it wrote is
+/// kept. A rebuild that skipped an entry it could not write would open a brain with lookups that
+/// miss pages.
+#[test]
+fn an_upgrade_that_fails_partway_through_the_keyed_rebuild_leaves_the_format_8_brain() {
+    upgrade_fails_at(&[crate::test_support::FaultOp::Put], is_updated_entry, 8);
+}
+
+#[test]
+fn an_upgrade_from_format_9_that_fails_partway_through_the_keyed_rebuild_leaves_the_brain_at_9() {
+    upgrade_fails_at(&[crate::test_support::FaultOp::Put], is_updated_entry, 9);
+}
+
+/// The upgrade's commit fails on the disk's sync, on the record engine itself (redb over a file
+/// whose next sync fails), not a wrapper that drops the transaction. The open reports the failure.
+/// The next open of the same bytes finds either the format-8 brain, every record byte for byte,
+/// or the whole upgrade (this build's format and every keyed entry), never a mix; it then holds
+/// what an upgrade with no failure holds.
+#[test]
+fn an_upgrade_whose_commit_fails_to_sync_leaves_the_old_brain_or_the_new_one_never_a_mix() {
+    use crate::redb_kv::RedbKv;
+    use crate::test_support::FlakyFile;
+    use std::sync::atomic::Ordering::SeqCst;
+    let file = FlakyFile::default();
+    let on_file = |file: &FlakyFile| -> std::sync::Arc<dyn crate::kv::Kv> {
+        std::sync::Arc::new(RedbKv::open_backend(Box::new(file.clone())).unwrap())
+    };
+    let (kv, want, said) = old_format_brain_on(on_file(&file), 13, 8);
+    let before = dump(&*kv);
+    drop(kv);
+    let env: std::sync::Arc<dyn crate::env::Env> = std::sync::Arc::new(crate::SystemEnv);
+    let kv = on_file(&file);
+    file.fail_sync.store(true, SeqCst);
+    let err = Store::open_kv(kv, env.clone(), crate::OpenOptions::default())
+        .err()
+        .expect("the open must fail");
+    assert_eq!(err.code, crate::error::STORE_IO, "{}", err.message);
+    assert!(!file.fail_sync.load(SeqCst), "the sync fault never fired");
+    // The next process opens the same bytes.
+    let kv = on_file(&file);
+    let stored: crate::StoredFormat =
+        crate::get_json(&*kv.snapshot().unwrap(), &keys::meta("format"))
+            .unwrap()
+            .unwrap();
+    if stored.format_version == 8 {
+        assert!(dump(&*kv) == before, "the failed upgrade changed records");
+    } else {
+        assert_eq!(stored.format_version, crate::FORMAT_VERSION);
+        assert_eq!(stored_entries(&*kv.snapshot().unwrap()).unwrap(), want);
+    }
+    let store = Store::open_kv(kv, env, crate::OpenOptions::default()).unwrap();
+    assert_eq!(store.info().format_version, crate::FORMAT_VERSION);
+    assert_eq!(stored_entries(&*store.read().unwrap()).unwrap(), want);
+    assert_eq!(answers(&store), said);
+    check_readers(&store);
 }
 
 /// A build that opens formats 1 to 9 only (the format-9 build) refuses a brain this build
