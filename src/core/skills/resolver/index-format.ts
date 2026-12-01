@@ -33,16 +33,21 @@ import type { SkillJob } from './frontmatter.ts';
 
 export const INDEX_FORMAT = 1;
 export const RANKER_ID = 'bm25f-a5';
-export const RANKER_VERSION = 1;
+export const RANKER_VERSION = 2;
 export const FIELDS = ['name', 'description', 'triggers', 'routing', 'body'] as const;
 export type Field = (typeof FIELDS)[number];
 export type Variant = 'D' | 'T';
 export interface Bm25Params { k1: number; b: number; w: Record<Field, number> }
 
-/** Frozen on the Step 1 dev split (gbrain-evals docs/benchmarks/2026-11-07-skill-ranker-offline, results/calibration.json, arm A5). */
+/**
+ * BM25F v2 parameters: both variants index and weight triggers and routing rows
+ * (so hubs and triggered skills in mixed catalogs are never silenced), with lower
+ * k1 and sub-linear per-field length normalization in rank.ts so short turns clear
+ * top_gate and large consolidated hubs are not crushed against small leaf skills.
+ */
 export const VARIANT_PARAMS: Readonly<Record<Variant, Bm25Params>> = {
-  D: { k1: 1.6, b: 0.75, w: { name: 2, description: 1, triggers: 0, routing: 0, body: 0.2 } },
-  T: { k1: 0.9, b: 0.75, w: { name: 1, description: 1, triggers: 3, routing: 3, body: 0.2 } },
+  D: { k1: 1.2, b: 0.35, w: { name: 2.2, description: 1.1, triggers: 2.2, routing: 2.2, body: 0.35 } },
+  T: { k1: 1.2, b: 0.35, w: { name: 1.8, description: 1.1, triggers: 2.4, routing: 2.4, body: 0.35 } },
 };
 /** sha256 of the Step 1 dev split (data/dev.jsonl) the constants were tuned on. */
 export const CALIBRATION_SPLIT_SHA256 = '7b39cb156940ea522d0d7053c67a550c40ef18170df4499f2961cf163742ba76';
@@ -52,6 +57,8 @@ export const MAX_TERMS_PER_SKILL = 4096;
 
 const MAGIC = 'GBSKIDX1';
 const PREFIX = 44;
+/** Term-dictionary prefix for exact selector lookup of stopword-only or distinct-id skills (never emitted by lexTerms/queryTerms, excluded from lens/avg). */
+export const EXACT_NAME_PREFIX = '\u0001';
 
 export function summaryOf(description: string): string {
   if (description.length <= HINT_CHARS) return description;
@@ -60,12 +67,12 @@ export function summaryOf(description: string): string {
   return `${(sp > 40 ? c.slice(0, sp) : c).replace(/[\s,.;:]+$/, '')}…`;
 }
 
-export function fieldText(s: SkillRecord, f: Field, variant: Variant): string {
+export function fieldText(s: SkillRecord, f: Field, _variant: Variant): string {
   if (f === 'name') return s.name.replace(/[-_:]/g, ' ');
-  if (f === 'description') return s.whenToUse ? `${s.description} ${s.whenToUse}` : s.description;
-  if (f === 'triggers') return variant === 'D' ? '' : s.triggers.join(' . ');
-  if (f === 'routing') return variant === 'D' ? '' : s.routing.join(' . ');
-  return s.body;
+  if (f === 'description') return [s.description, s.whenToUse, s.refDescription].filter(Boolean).join(' ');
+  if (f === 'triggers') return [...s.triggers, ...(s.refTriggers ?? [])].join(' . ');
+  if (f === 'routing') return s.routing.join(' . ');
+  return s.refBody ? `${s.body}\n${s.refBody}` : s.body;
 }
 
 /** aud: 1 marks an `audience: owner` skill, never offered outside its owner's sessions; jobs is its `gbrain_jobs`, written only when it declares some. */
@@ -88,8 +95,10 @@ export function encodeIndex(records: readonly SkillRecord[], variant: Variant): 
   records.forEach((s, doc) => {
     const per = new Map<string, number[]>();
     let truncated = false;
+    let nameTokenSet: Set<string> | null = null;
     FIELDS.forEach((f, fi) => {
       const toks = lexTerms(fieldText(s, f, variant));
+      if (fi === 0) nameTokenSet = new Set(toks);
       lens[doc * 5 + fi] = toks.length;
       for (const t of toks) {
         let v = per.get(t);
@@ -101,6 +110,14 @@ export function encodeIndex(records: readonly SkillRecord[], variant: Variant): 
         if (v[fi]! < 0xffff) v[fi]!++;
       }
     });
+    for (const raw of new Set([s.id.normalize('NFKC').toLowerCase(), s.name.normalize('NFKC').toLowerCase()])) {
+      if (raw.length < 2 || raw.includes('\n')) continue;
+      const rawTerms = lexTerms(raw);
+      if (rawTerms.length === 0 || !rawTerms.some(t => nameTokenSet!.has(t))) {
+        const key = `${EXACT_NAME_PREFIX}${raw}`;
+        if (!per.has(key)) per.set(key, [1, 0, 0, 0, 0]);
+      }
+    }
     if (truncated) truncatedSkills++;
     for (const [t, tf] of per) {
       let d = termDocs.get(t);
@@ -112,8 +129,12 @@ export function encodeIndex(records: readonly SkillRecord[], variant: Variant): 
   const avg = new Float64Array(5);
   for (let fi = 0; fi < 5; fi++) {
     let sum = 0;
-    for (let d = 0; d < n; d++) sum += lens[d * 5 + fi]!;
-    avg[fi] = Math.max(1e-9, n ? sum / n : 0);
+    let count = 0;
+    for (let d = 0; d < n; d++) {
+      const l = lens[d * 5 + fi]!;
+      if (l > 0) { sum += l; count++; }
+    }
+    avg[fi] = Math.max(1e-9, count ? sum / count : 0);
   }
   const terms = [...termDocs.keys()].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   const termStr = terms.join('\n');
@@ -191,22 +212,41 @@ export class IndexReader {
   private readonly terms: string;
   private readonly metaOff: Uint32Array;
   private readonly fd: number;
+  private readonly metaOnly: boolean;
   private readonly metaCache = new Map<number, SkillMeta>();
 
-  private constructor(fd: number, header: IndexHeader) {
+  private constructor(fd: number, header: IndexHeader, metaOnly: boolean) {
     this.fd = fd;
     this.header = header;
     this.n = header.n_skills;
+    this.metaOnly = metaOnly;
     const s = header.sections;
-    this.avg = new Float64Array(this.read(...s.avg).buffer);
-    this.lens = new Uint32Array(this.read(...s.lens).buffer);
-    this.termOff = new Uint32Array(this.read(...s.termOff).buffer);
-    this.postOff = new Uint32Array(this.read(...s.postOff).buffer);
     this.metaOff = new Uint32Array(this.read(...s.metaOff).buffer);
-    this.terms = new TextDecoder().decode(this.read(...s.terms));
+    if (metaOnly) {
+      this.avg = new Float64Array(0);
+      this.lens = new Uint32Array(0);
+      this.termOff = new Uint32Array(0);
+      this.postOff = new Uint32Array(0);
+      this.terms = '';
+    } else {
+      this.avg = new Float64Array(this.read(...s.avg).buffer);
+      this.lens = new Uint32Array(this.read(...s.lens).buffer);
+      this.termOff = new Uint32Array(this.read(...s.termOff).buffer);
+      this.postOff = new Uint32Array(this.read(...s.postOff).buffer);
+      this.terms = new TextDecoder().decode(this.read(...s.terms));
+    }
   }
 
   static open(path: string, fixArgv?: string[]): IndexReader {
+    return IndexReader.openInternal(path, true, fixArgv);
+  }
+
+  /** Open for SkillMeta reads only (pins, doctor, moved-skill checks): accepts any INDEX_FORMAT=1 ranker version while keeping full checksum and section validation. */
+  static openMeta(path: string, fixArgv?: string[]): IndexReader {
+    return IndexReader.openInternal(path, false, fixArgv);
+  }
+
+  private static openInternal(path: string, requireCurrentRanker: boolean, fixArgv?: string[]): IndexReader {
     let fd: number;
     try { fd = openSync(path, 'r'); } catch (e) {
       if ((e as NodeJS.ErrnoException).code === 'ENOENT') throw new ResolverError('skill_index_missing', 'The skill index file is missing.', { suggestion: 'Build it with gbrain skills index build.', ...(fixArgv ? { argv: fixArgv } : {}) });
@@ -222,12 +262,30 @@ export class IndexReader {
       readSync(fd, hb, 0, hl, PREFIX);
       if (!Buffer.from(createHash('sha256').update(hb).digest()).equals(Buffer.from(pre.subarray(12, 44)))) throw incompatible('a damaged header', fixArgv);
       const header = JSON.parse(new TextDecoder().decode(hb)) as IndexHeader;
-      if (header.format !== INDEX_FORMAT || header.endian !== 'le' || header.ranker?.id !== RANKER_ID || header.ranker.version !== RANKER_VERSION || header.tokenizer !== TOKENIZER_ID) {
+      if (header.format !== INDEX_FORMAT || header.endian !== 'le') {
         throw incompatible(`format ${header.format}, ranker ${header.ranker?.id} v${header.ranker?.version}`, fixArgv);
       }
-      const end = Math.max(...Object.values(header.sections).map(([o, l]) => o + l));
-      if (end > size || size - end > 8) throw incompatible('a truncated file', fixArgv);
-      return new IndexReader(fd, header);
+      if (requireCurrentRanker && (header.ranker?.id !== RANKER_ID || header.ranker.version !== RANKER_VERSION || header.tokenizer !== TOKENIZER_ID)) {
+        throw incompatible(`format ${header.format}, ranker ${header.ranker?.id} v${header.ranker?.version}`, fixArgv);
+      }
+      const validRange = (v: unknown): v is [number, number] => Array.isArray(v) && v.length === 2 && Number.isSafeInteger(v[0]) && v[0] >= 0 && Number.isSafeInteger(v[1]) && v[1] >= 0;
+      const s = header.sections as Record<string, unknown> | undefined;
+      const entries = s && typeof s === 'object' ? Object.values(s) : [];
+      if (!Number.isSafeInteger(header.n_skills) || header.n_skills < 0 || entries.length === 0 || !entries.every(validRange) || !validRange(s?.metaOff) || !validRange(s?.meta) || s.metaOff[1] !== (header.n_skills + 1) * 4) {
+        throw incompatible('a damaged metadata table', fixArgv);
+      }
+      if (requireCurrentRanker) {
+        const reqKeys = ['avg', 'lens', 'termOff', 'postOff', 'postDoc', 'postTf', 'terms'] as const;
+        if (!Number.isSafeInteger(header.n_terms) || header.n_terms < 0 || !Number.isSafeInteger(header.n_postings) || header.n_postings < 0 || !reqKeys.every(k => validRange(s?.[k]))) {
+          throw incompatible('a damaged index section table', fixArgv);
+        }
+        if (header.sections.avg[1] !== 40 || header.sections.lens[1] !== header.n_skills * 20 || header.sections.termOff[1] !== (header.n_terms + 1) * 4 || header.sections.postOff[1] !== (header.n_terms + 1) * 4 || header.sections.postDoc[1] !== header.n_postings * 4 || header.sections.postTf[1] !== header.n_postings * 10) {
+          throw incompatible('a damaged index section table', fixArgv);
+        }
+      }
+      const end = Math.max(...entries.map(([o, l]) => o + l));
+      if (!Number.isFinite(end) || end > size || size - end > 8) throw incompatible('a truncated file', fixArgv);
+      return new IndexReader(fd, header, !requireCurrentRanker);
     } catch (e) {
       closeSync(fd);
       throw e;
@@ -249,6 +307,7 @@ export class IndexReader {
 
   /** Index of a term in the sorted dictionary, or -1. */
   termIndex(term: string): number {
+    if (this.metaOnly) throw incompatible('metadata-only index reader');
     let lo = 0;
     let hi = this.header.n_terms - 1;
     while (lo <= hi) {
@@ -260,9 +319,13 @@ export class IndexReader {
     return -1;
   }
 
-  df(ti: number): number { return this.postOff[ti + 1]! - this.postOff[ti]!; }
+  df(ti: number): number {
+    if (this.metaOnly) throw incompatible('metadata-only index reader');
+    return this.postOff[ti + 1]! - this.postOff[ti]!;
+  }
 
   postings(ti: number): { docs: Uint32Array; tfs: Uint16Array } {
+    if (this.metaOnly) throw incompatible('metadata-only index reader');
     const a = this.postOff[ti]!;
     const c = this.postOff[ti + 1]! - a;
     const s = this.header.sections;
