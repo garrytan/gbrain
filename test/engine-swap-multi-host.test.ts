@@ -10,7 +10,7 @@
  * engine-swap-readiness.test.ts and engine-swap-cli.test.ts. This proves eligibility only: moving a two-host brain
  * through shadow mode and back is a separate acceptance item that waits for the swap run on the multi-user trunk.
  * (4) Seam: the injected destination probe drives the evidence rules; the production default, this host's configuration
- * only (destination.ts configDestination), is driven through an injected environment and `rust_server.url`; the switch is set with withEnv; the disk reading is fixed, and the byte-identical cases write to the
+ * only (destination.ts configDestination), is driven through an injected environment and `rust_server.url`; the switch is set with withEnv; the disk reading and the fresh seed-gap count are fixed, and the byte-identical cases write to the
  * disk between their two plans (diskMoves) so a live reading fails them.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
@@ -29,6 +29,7 @@ import { plannedProbeTarget } from '../src/core/engine-swap/served-probe.ts';
 import { readStoreBrainId, swapStoreDir } from '../src/shadow/store-identity.ts';
 import type { ShadowStatus } from '../src/core/engine-swap/readiness.ts';
 import { withEnv } from './helpers/with-env.ts';
+import { noSeedGaps } from './helpers/swap-ready-status.ts';
 import { RUST_MULTIUSER_CONFIG_KEY } from '../src/core/rust-engine/multiuser-switch.ts';
 
 const NOW = new Date('2026-12-01T00:00:00Z');
@@ -90,6 +91,9 @@ async function run(extra: Partial<EngineSwapCliDeps> & { hosts?: number | null; 
     rustServerUrl: () => null,
     // The swap's Rust store already exists and has this brain id (store-identity.ts); the cases that read FORMAT pass undefined.
     storeBrainId: () => STORE_ID,
+    // Criterion 1 needs a fresh gap count on the primary (seed-gap-recheck.ts); its default reads the Rust addon's seed
+    // plan, which a test run does not load. A count that finds no gap keeps the status document passing every criterion.
+    readGapEvidence: noSeedGaps,
     out: t => { stdout += t; },
     writeError: (e, o) => { const r = renderCliError(e, { json: o.json, command: 'engine swap', tty: false }); error = r.stdout ?? r.stderr ?? ''; return r.exitCode; },
     ...deps,
