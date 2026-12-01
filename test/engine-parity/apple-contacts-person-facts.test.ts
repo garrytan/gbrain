@@ -1,0 +1,173 @@
+/**
+ * BrainEngine parity: the rows an apple-contacts source wrote on person pages in other sources, counted and retired
+ * (src/core/apple-contacts/person-facts.ts), and the `gbrain sources remove` that retires them first.
+ *
+ * Authoring gate (docs/TESTING.md#authoring-gate):
+ *  - Contract: for an apple-contacts source whose company, job-title and group rows sit on person pages in two other
+ *    sources, `countPersonFacts` counts the active rows (not an expired row, not another source's row, not a row the owner
+ *    wrote), `retireAllPersonFacts` retires every one of them and leaves the owner's rows alone, and `gbrain sources remove`
+ *    previews the same count, retires them and removes the source. When a row sits on a page whose source is archived, or
+ *    has no page slug, the retire refuses with the same message before it retires anything, and the source is not removed.
+ *    Each answer is the same on every engine arm (PGLite always; Postgres with DATABASE_URL; the Rust arm with
+ *    GBRAIN_TEST_RUST_ARM=1) and equal to the value written here.
+ *  - Regression: both statements ran through `executeRaw`, which the Rust engine refuses (`engine_capability_missing`,
+ *    `raw_sql`), so on a Rust brain an apple-contacts source could be neither previewed nor removed.
+ *  - Why existing coverage misses it: apple-contacts-source.test.ts runs on PGLite only, and the parity files never set up
+ *    an apple-contacts source with rows on pages of other sources.
+ *  - Seam: typed members only. The rows are written with `insertFacts` in the exact shape `remember` stores for this
+ *    connector (provenance `apple-contacts:<source id>` in `source`, the person page in `source_markdown_slug`); the
+ *    remove runs `runSources` with `process.exit` and `console` captured, as source-delete.test.ts does. Fact ids differ per
+ *    arm and are never compared.
+ */
+import { describe, expect, spyOn } from 'bun:test';
+import { archiveSource, createSource, parityArms } from './harness.ts';
+import { testBackends } from '../helpers/test-backends.ts';
+import type { BrainEngine } from '../../src/core/engine.ts';
+import { runSources } from '../../src/commands/sources.ts';
+import { countPersonFacts, personFactSource, retireAllPersonFacts } from '../../src/core/apple-contacts/person-facts.ts';
+
+const { parityTest } = parityArms(testBackends());
+
+const CONTACTS = 'contacts-a';
+const TAG = personFactSource(CONTACTS);
+const person = (name: string) => ({ type: 'person' as never, title: name, compiled_truth: `${name}.`, timeline: '', frontmatter: {} });
+
+/** The row `remember` writes for this connector: provenance in `source`, the person page in both slug columns. */
+const row = (fact: string, slug: string | null, n: number, source = TAG) => ({
+  fact, entity_slug: slug, kind: 'fact', visibility: 'world', source, row_num: n, source_markdown_slug: slug,
+});
+
+async function insert(engine: BrainEngine, sourceId: string, rows: ReturnType<typeof row>[]): Promise<number[]> {
+  const out = await engine.insertFacts(rows as never, { source_id: sourceId });
+  return out.ids.map(Number);
+}
+
+/** The active fact text on a page, by provenance: what a reader sees after a retire. */
+async function active(engine: BrainEngine, sourceId: string, slug: string): Promise<string[]> {
+  return (await engine.listFactsForPage(sourceId, slug)).map((f) => (f as { fact: string; expired_at?: unknown }))
+    .filter((f) => !f.expired_at).map((f) => f.fact).sort();
+}
+
+/** A brain with the apple-contacts source, person pages in `default` and `people-b`, and the rows each case then retires. */
+async function seed(engine: BrainEngine, backend: Parameters<typeof createSource>[1]) {
+  await createSource(engine, backend, CONTACTS, { kind: 'apple-contacts' });
+  await createSource(engine, backend, 'other-contacts', { kind: 'apple-contacts' });
+  await createSource(engine, backend, 'people-b', {});
+  for (const sourceId of ['default', 'people-b']) {
+    await engine.putPage('people/ada-example', person('Ada'), { sourceId } as never);
+    await engine.putPage('people/bo-example', person('Bo'), { sourceId } as never);
+  }
+  const ours = [
+    ...await insert(engine, 'default', [row('Company: Acme', 'people/ada-example', 1), row('Job title: Engineer', 'people/ada-example', 2), row('Contacts group: Friends', 'people/bo-example', 3)]),
+    ...await insert(engine, 'people-b', [row('Company: Acme', 'people/ada-example', 1)]),
+  ];
+  // Rows no retire of this source may touch: the owner's own, another apple-contacts source's, and one of ours already expired.
+  await insert(engine, 'default', [row('Lives in Lisbon', 'people/ada-example', 4, 'owner-note'), row('Company: Elsewhere', 'people/bo-example', 5, personFactSource('other-contacts'))]);
+  const [expired] = await insert(engine, 'default', [row('Job title: Intern', 'people/bo-example', 6)]);
+  await engine.expireFactInPlace('default', expired!);
+  return ours;
+}
+
+/** Run `gbrain sources <args>` and return what it printed and how it exited. */
+async function cli(engine: BrainEngine, args: string[]): Promise<{ exit: number | null; out: string[]; err: string[] }> {
+  const out: string[] = [];
+  const err: string[] = [];
+  let exit: number | null = null;
+  const realExit = process.exit;
+  (process as unknown as { exit: (n: number) => never }).exit = ((n: number) => { exit = n; throw new Error(`__test_exit_${n}__`); }) as never;
+  const spies = [
+    spyOn(console, 'log').mockImplementation((...a: unknown[]) => { out.push(a.join(' ')); }),
+    spyOn(console, 'error').mockImplementation((...a: unknown[]) => { err.push(a.join(' ')); }),
+  ];
+  try {
+    await runSources(engine, args).catch((e: Error) => { if (!/^__test_exit_/.test(e.message)) throw e; });
+  } finally {
+    process.exit = realExit;
+    for (const s of spies) s.mockRestore();
+  }
+  return { exit, out, err };
+}
+
+const refusal = async (run: () => Promise<unknown>) => run().then(() => null, (error: Error) => {
+  // A capability refusal is the Rust arm's own stop: it propagates so the harness records it, it is not an answer.
+  if ((error as { code?: string }).code === 'engine_capability_missing') throw error;
+  return error.message;
+});
+
+describe('apple-contacts person-page rows', () => {
+  parityTest(
+    'countPersonFacts counts only this source\'s active rows, and retireAllPersonFacts retires them all and leaves the rest',
+    { methods: ['insertFacts', 'expireFactInPlace', 'listFactsForPage', 'putPage'] },
+    async (engine, backend) => {
+      await seed(engine, backend);
+      const before = { mine: await countPersonFacts(engine, CONTACTS), other: await countPersonFacts(engine, 'other-contacts'), none: await countPersonFacts(engine, 'nobody') };
+      expect(before).toEqual({ mine: 4, other: 1, none: 0 });
+      const retired = await retireAllPersonFacts(engine, CONTACTS);
+      const after = { mine: await countPersonFacts(engine, CONTACTS), other: await countPersonFacts(engine, 'other-contacts') };
+      const pages = {
+        adaDefault: await active(engine, 'default', 'people/ada-example'), boDefault: await active(engine, 'default', 'people/bo-example'),
+        adaB: await active(engine, 'people-b', 'people/ada-example'),
+      };
+      expect(retired).toBe(4);
+      expect(after).toEqual({ mine: 0, other: 1 });
+      expect(pages).toEqual({ adaDefault: ['Lives in Lisbon'], boDefault: ['Company: Elsewhere'], adaB: [] });
+      return { before, retired, after, pages };
+    },
+  );
+
+  parityTest(
+    'a row on a page whose source is archived, or on no page, is counted active, and the retire refuses before it retires anything',
+    { methods: ['insertFacts', 'expireFactInPlace', 'listFactsForPage', 'putPage'] },
+    async (engine, backend) => {
+      await seed(engine, backend);
+      await insert(engine, 'default', [row('Contacts group: Loose', null, 7)]);
+      const loose = { count: await countPersonFacts(engine, CONTACTS), message: await refusal(() => retireAllPersonFacts(engine, CONTACTS)) };
+      await archiveSource(engine, backend, 'people-b');
+      // The loose row stays: with it the stuck count is two (the archived page's row and the row with no page slug).
+      const stuck = { count: await countPersonFacts(engine, CONTACTS), message: await refusal(() => retireAllPersonFacts(engine, CONTACTS)) };
+      const kept = { ada: await active(engine, 'default', 'people/ada-example'), bo: await active(engine, 'default', 'people/bo-example'), b: await active(engine, 'people-b', 'people/ada-example') };
+      expect(loose.count).toBe(5);
+      expect(loose.message).toContain('has 1 active fact row(s) on person pages that cannot be retired');
+      expect(stuck.count).toBe(5);
+      expect(stuck.message).toContain('has 2 active fact row(s) on person pages that cannot be retired');
+      expect(kept.ada).toEqual(['Company: Acme', 'Job title: Engineer', 'Lives in Lisbon']);
+      expect(kept.b).toEqual(['Company: Acme']);
+      return { loose, stuck, kept };
+    },
+  );
+
+  parityTest(
+    'sources remove previews the row count, retires the rows first and removes the source, leaving the other rows as they were',
+    { methods: ['insertFacts', 'expireFactInPlace', 'listFactsForPage', 'putPage', 'getSource'], timeout: 120_000 },
+    async (engine, backend) => {
+      await seed(engine, backend);
+      const preview = await cli(engine, ['remove', CONTACTS, '--dry-run']);
+      const removed = await cli(engine, ['remove', CONTACTS, '--confirm-destructive']);
+      const after = {
+        source: (await engine.getSource(CONTACTS))?.id ?? null, other: (await engine.getSource('other-contacts'))?.id ?? null,
+        ada: await active(engine, 'default', 'people/ada-example'), bo: await active(engine, 'default', 'people/bo-example'), b: await active(engine, 'people-b', 'people/ada-example'),
+      };
+      expect(preview.out.join('\n')).toContain('4 company, job title and group row(s) on person pages are retired first.');
+      expect(removed.exit).toBeNull();
+      expect(after).toEqual({ source: null, other: 'other-contacts', ada: ['Lives in Lisbon'], bo: ['Company: Elsewhere'], b: [] });
+      return { preview, removed, after };
+    },
+  );
+
+  parityTest(
+    'sources remove with a row on an archived people source stops before it retires or removes anything',
+    { methods: ['insertFacts', 'expireFactInPlace', 'listFactsForPage', 'putPage', 'getSource'], timeout: 120_000 },
+    async (engine, backend) => {
+      await seed(engine, backend);
+      await archiveSource(engine, backend, 'people-b');
+      const refused = await refusal(() => cli(engine, ['remove', CONTACTS, '--confirm-destructive']));
+      const after = {
+        source: (await engine.getSource(CONTACTS))?.id ?? null, count: await countPersonFacts(engine, CONTACTS),
+        ada: await active(engine, 'default', 'people/ada-example'), b: await active(engine, 'people-b', 'people/ada-example'),
+      };
+      expect(refused).toContain('has 1 active fact row(s) on person pages that cannot be retired');
+      expect(after).toEqual({ source: CONTACTS, count: 4, ada: ['Company: Acme', 'Job title: Engineer', 'Lives in Lisbon'], b: ['Company: Acme'] });
+      return { refused, after };
+    },
+  );
+});
