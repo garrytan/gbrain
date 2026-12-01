@@ -65,6 +65,8 @@ export interface CompatProvider {
   usage: 'openai';
   /** Whether the endpoint accepts OpenAI's `prompt_cache_key` field; Google's /v1beta/openai endpoint rejects unknown fields with HTTP 400. */
   supports_prompt_cache_key: boolean;
+  /** Whether the endpoint accepts an explicit `temperature` outside canary mode (Particle samples at its own default; Gemini accepts `temperature: 0` for calibrated judging). */
+  supports_temperature: boolean;
   /** Where these facts come from, and when they were checked. */
   source: string;
   models: Readonly<Record<string, CompatModel>>;
@@ -80,6 +82,7 @@ export const COMPAT_PROVIDERS: Readonly<Record<string, CompatProvider>> = {
     output_limit_field: 'max_completion_tokens',
     usage: 'openai',
     supports_prompt_cache_key: true,
+    supports_temperature: false,
     source: 'docs.particle.ai and GET /v1/models, checked 2026-10-31',
     models: {
       'particle-1': {
@@ -102,6 +105,7 @@ export const COMPAT_PROVIDERS: Readonly<Record<string, CompatProvider>> = {
     output_limit_field: 'max_completion_tokens',
     usage: 'openai',
     supports_prompt_cache_key: false,
+    supports_temperature: true,
     source: 'ai.google.dev/gemini-api/docs/openai and aistudio.google.com/docs/long-context (gemini-4-neon: 1,048,576 context, 65,536 default output, thinking levels minimal->low/low/medium/high/xhigh), checked 2026-12-01',
     models: {
       'gemini-4-neon': {
@@ -132,6 +136,7 @@ export const JUDGE_PROVIDERS: Readonly<Record<string, CompatProvider>> = {
     output_limit_field: 'max_completion_tokens',
     usage: 'openai',
     supports_prompt_cache_key: false,
+    supports_temperature: true,
     source: 'ai.google.dev/gemini-api/docs/openai and GET /v1beta/models (gemini-4-argon listed), checked 2026-11-04; gemini-3.8-flash from aistudio.google.com/docs/models/gemini-3.8-flash and /docs/thinking, checked 2026-11-09',
     models: {
       'gemini-4-argon': {
@@ -208,10 +213,14 @@ export interface CompatOptions {
   effort?: string;
   /** Raised to the model's output floor outside the canary; refused above its output ceiling. */
   maxOutputTokens?: number;
+  /** Calibrated judge override for the model's output floor (readers leave unset to keep the full model floor). */
+  outputFloor?: number;
   tools?: CompatTool[];
   /** Sent with `tools` only; `auto` when omitted. */
   toolChoice?: 'auto' | 'none' | 'required' | { type: 'function'; function: { name: string } };
   promptCacheKey?: string;
+  /** Sent only when the provider declares supports_temperature (e.g. Gemini calibrated judging at temperature 0). */
+  temperature?: number | null;
   sampling?: CanarySampling;
 }
 
@@ -247,20 +256,29 @@ export function compatRequest(model: string, messages: CompatMessage[], opts: Co
   if (effective === undefined) throw new Error(`${model}: reasoning effort ${JSON.stringify(effort)} is not one ${provider.label} lists (${Object.keys(row.efforts).join(', ')})`);
   if (opts.sampling && opts.sampling.mode !== 'canary') throw new Error(`${model}: unknown sampling mode ${JSON.stringify(opts.sampling.mode)}`);
   const canary = opts.sampling ?? null;
-  const limit = canary ? opts.maxOutputTokens ?? CANARY_MAX_OUTPUT_TOKENS : Math.max(opts.maxOutputTokens ?? row.output_floor, row.output_floor);
+  if (opts.outputFloor !== undefined && (!Number.isInteger(opts.outputFloor) || opts.outputFloor < 1 || opts.outputFloor > row.output_ceiling)) {
+    throw new Error(`${model}: output floor ${opts.outputFloor} is outside 1 to ${row.output_ceiling}`);
+  }
+  const floor = opts.outputFloor ?? row.output_floor;
+  const limit = canary ? opts.maxOutputTokens ?? CANARY_MAX_OUTPUT_TOKENS : Math.max(opts.maxOutputTokens ?? floor, floor);
   if (canary && (effort !== 'none' || limit > CANARY_MAX_OUTPUT_TOKENS)) throw new Error(`${model}: canary sampling runs only at effort none with at most ${CANARY_MAX_OUTPUT_TOKENS} output tokens`);
   if (!Number.isInteger(limit) || limit < 1 || limit > row.output_ceiling) throw new Error(`${model}: output limit ${limit} is outside 1 to ${row.output_ceiling}`);
+  const temperature = !canary && provider.supports_temperature && opts.temperature !== undefined && opts.temperature !== null ? opts.temperature : null;
+  if (temperature !== null && (typeof temperature !== 'number' || !Number.isFinite(temperature) || temperature < 0 || temperature > 2)) {
+    throw new Error(`${model}: temperature ${JSON.stringify(temperature)} must be between 0 and 2`);
+  }
   const body: Record<string, unknown> = {
     model: row.request_id, messages,
     ...(opts.tools ? { tools: opts.tools, tool_choice: opts.toolChoice ?? 'auto' } : {}),
     reasoning_effort: effort, [provider.output_limit_field]: limit,
     ...(opts.promptCacheKey !== undefined && provider.supports_prompt_cache_key ? { prompt_cache_key: opts.promptCacheKey } : {}),
+    ...(temperature !== null ? { temperature } : {}),
     ...(canary ? { temperature: canary.temperature, seed: canary.seed, logprobs: true, top_logprobs: canary.top_logprobs } : {}),
   };
   return {
     provider: providerName, model, url: `${compatBaseUrl(providerName, env)}/chat/completions`,
     headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` }, body,
-    sent: { effort_sent: effort, effort_effective: effective, output_limit_field: provider.output_limit_field, output_limit: limit, temperature_sent: canary?.temperature ?? null, seed_sent: canary?.seed ?? null },
+    sent: { effort_sent: effort, effort_effective: effective, output_limit_field: provider.output_limit_field, output_limit: limit, temperature_sent: canary?.temperature ?? temperature, seed_sent: canary?.seed ?? null },
   };
 }
 

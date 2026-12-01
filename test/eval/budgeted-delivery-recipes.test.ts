@@ -157,7 +157,7 @@ describe('two cells end to end (fixture, keyless)', () => {
       const reader = { id: 'main', model: 'openai:gpt-4o-mini' };
       const cellA = writeArms('cell-a', { policies: { 'fixed-evidence': { budget_tokens: 8000 } }, contexts: ['native', 'chunk-dated', 'chunk-undated-twin', 'chunk-dated-pseudo', 'rehydrated'],
         recipes: { 'chunk-dated': { items: 'retrieved', render: 'native-dated' }, 'chunk-undated-twin': { items: 'retrieved', render: 'native', select_from: 'chunk-dated', reuse_from: 'native' },
-          'chunk-dated-pseudo': { items: 'retrieved', render: 'pseudo-session' } }, readers: [reader], judge: 'openai:gpt-4o-mini' });
+          'chunk-dated-pseudo': { items: 'retrieved', render: 'pseudo-session' } }, readers: [reader], judge: 'gemini:gemini-4-neon' });
       const outA = join(tmp, 'cell-a');
       await mqa(['--system', 'gbrain-shootout', '--arms', cellA, '--output', outA, '--provider-proxy', proxy.url]);
       const native = rows(join(outA, 'arms/fixed-evidence.native.b8000.main/rows.ndjson'));
@@ -187,7 +187,7 @@ describe('two cells end to end (fixture, keyless)', () => {
         recipes: { 'query-auto': { items: 'auto-b_native', render: 'native-dated' }, 'query-auto-default': { items: 'auto-default', render: 'native-dated' },
           'query-auto-pseudo': { items: 'auto-b_pseudo', render: 'pseudo-session' }, 'query-auto-pseudo-as-native': { items: 'auto-b_pseudo', render: 'native-dated', select_from: 'query-auto-pseudo' },
           'query-auto-l5-pseudo': { items: 'auto-l5-b_pseudo', render: 'pseudo-session' }, 'query-rehydrated': { items: 'retrieved', render: 'rehydrated' } },
-        readers: [reader], judge: 'openai:gpt-4o-mini' });
+        readers: [reader], judge: 'gemini:gemini-4-neon' });
       const outB = join(tmp, 'cell-b');
       await mqa(['--system', 'gbrain-query', '--arms', cellB, '--policy-setting', 'stage=deliver', '--policy-setting', 'b_native=3000', '--policy-setting', 'b_pseudo=2500',
         '--frozen-from', join(outF, 'retrievals/rows.ndjson'), '--output', outB, '--provider-proxy', proxy.url]);

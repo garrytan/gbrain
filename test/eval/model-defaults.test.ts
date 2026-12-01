@@ -28,6 +28,8 @@ import { DEFAULT_DEV_MODEL as TEMPORAL_CONTRADICTIONS_DEV } from '../../eval/run
 import { PINNED_QUESTIONS_JUDGES, PINNED_QUESTIONS_MODELS_UNDER_TEST } from '../../eval/runner/pinned-questions-paid.ts';
 import { DEFAULT_THINK_MODEL as PRECISIONMEMBENCH_THINK } from '../../eval/precisionmembench/gbrainThinkAdapter.ts';
 import { DEFAULT_JUDGE as QA_JUDGE, DEFAULT_READER as QA_READER } from '../../eval/runner/memory-qa/qa.ts';
+import { CALIBRATED_JUDGE_FOR_GOOGLE, CALIBRATED_JUDGE_PRIMARY } from '../../eval/runner/memory-qa/instruments.ts';
+import { DEFAULT_JUDGE as QA_V2_JUDGE, defaultJudgeFor as qaV2DefaultJudgeFor } from '../../eval/runner/memory-qa/qa-v2.ts';
 import { DEFAULT_QA as LIFECYCLE_QA } from '../../eval/runner/lifecycle-lite/run.ts';
 import { JUDGE_MODEL as N2_JUDGE } from '../../eval/runner/n2-contradiction-surfacing.ts';
 import { EXTRACTOR_MODEL as N7_EXTRACTOR } from '../../eval/runner/n7-open-loops-email.ts';
@@ -90,6 +92,9 @@ const DEFAULTS: Record<string, Registered> = {
   'pinned-questions paid arm models and judges': { test: [...PINNED_QUESTIONS_MODELS_UNDER_TEST], judge: [...PINNED_QUESTIONS_JUDGES] },
   'PrecisionMemBench think model': { test: [PRECISIONMEMBENCH_THINK] },
   ...Object.fromEntries(Object.keys(QA_READER).map(b => [`memory-qa ${b} reader and judge`, { test: [QA_READER[b]!], judge: [QA_JUDGE[b]!] }])),
+  'memory-qa live judges (qa-v2 and instruments)': {
+    judge: [...new Set([...Object.values(QA_V2_JUDGE), qaV2DefaultJudgeFor('lme-s', 'gemini:gemini-4-neon')!, CALIBRATED_JUDGE_PRIMARY, CALIBRATED_JUDGE_FOR_GOOGLE])],
+  },
   'memory-qa and feedback-replay think model': { test: [MEMORY_QA_THINK] },
   'lifecycle-lite reader and judge': { test: [LIFECYCLE_QA.reader], judge: [LIFECYCLE_QA.judge] },
   'memory-trust flag-rate agent and judge': { test: [FLAG_RATE_AGENT], judge: [FLAG_RATE_JUDGE] },

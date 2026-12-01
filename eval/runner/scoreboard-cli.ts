@@ -51,6 +51,7 @@ import { costSpeed, loadCell, renderCostSpeed, renderProgress } from './cost-spe
 import { exitCodeOf, refuse, renderMessage, ScoreboardError, type ScoreboardCode, type ScoreboardMessage } from './q1/scoreboard-errors.ts';
 import { insideRepository } from './sealed-confirmation-lib.ts';
 import { DATASET_ROOT, filesFor, sha256 } from './memory-qa/corpus.ts';
+import { CALIBRATED_JUDGE_PRIMARY } from './memory-qa/instruments.ts';
 import { answerId, type AnswerRecord, type JudgmentRecord } from './scoreboard.ts';
 import type { Outcome } from './memory-qa/outcomes.ts';
 import { writeSyntheticReceipt } from '../../test/eval/fixtures/scoreboard/synthetic.ts';
@@ -459,8 +460,8 @@ export async function fixture(a: Args): Promise<Result> {
     await stage('metering proxy (lease mode, cell token, route caps, admission)', async () => {
       const lease = BudgetRun.openLease({ runId: 'fixture-lease', leaseUsd: 1, ledgerPath, runner: 'scoreboard-fixture' });
       const upstream = `http://127.0.0.1:${providerPort}`;
-      proxy = new MeteringProxy({ upstream: { openai: upstream, anthropic: upstream, voyage: upstream }, controlToken, cellToken, trustLocal: true,
-        policy: { lease, env: { OPENAI_API_KEY: 'fixture-not-a-provider-key', ANTHROPIC_API_KEY: 'fixture-not-a-provider-key', VOYAGE_API_KEY: 'fixture-not-a-provider-key' }, usageLog,
+      proxy = new MeteringProxy({ upstream: { openai: upstream, anthropic: upstream, voyage: upstream, gemini: upstream }, controlToken, cellToken, trustLocal: true,
+        policy: { lease, env: { OPENAI_API_KEY: 'fixture-not-a-provider-key', ANTHROPIC_API_KEY: 'fixture-not-a-provider-key', VOYAGE_API_KEY: 'fixture-not-a-provider-key', GEMINI_API_KEY: 'fixture-not-a-provider-key' }, usageLog,
           routeCaps: { caps: { ...DEFAULT_ROUTE_CAPS }, slots: { ...DEFAULT_ROUTE_CLASSES }, defaultClass: 'extraction' },
           admission: new AdmissionController({ openai: { rpm: 6000, tpm: 5_000_000, concurrency: 8 } }) } });
       proxy.start();
@@ -478,7 +479,7 @@ export async function fixture(a: Args): Promise<Result> {
     });
     const rows = readFileSync(join(cellDir, 'rows.ndjson'), 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l) as Record<string, any>);
     const receipt = JSON.parse(readFileSync(join(cellDir, 'receipt.json'), 'utf8')) as Record<string, any>;
-    const reader = String(receipt.qa?.reader ?? 'openai:gpt-4o-mini'), judge = String(receipt.qa?.judge ?? 'openai:gpt-4o-mini');
+    const reader = String(receipt.qa?.reader ?? 'openai:gpt-4o-mini'), judge = String(receipt.qa?.judge ?? CALIBRATED_JUDGE_PRIMARY);
     await stage('answers and judgments (shared records)', async () => {
       const answers: AnswerRecord[] = rows.map(r => ({ answer_id: answerId('fixture-cell', r.id, reader, 0), cell_id: 'fixture-cell', realization_id: 'real-fixture-cell', question_id: r.id, conversation: r.conversation ?? '', system: r.system ?? 'fake',
         arm: r.policy ?? 'vendor-default', reader, replicate: 0, context_sha256: r.qa_context?.prompt_sha256 ?? sha256(String(r.qa_prompt ?? '')), text: String(r.qa_answer ?? ''), usage: { input: r.qa_input_tokens ?? 0, output: r.qa_output_tokens ?? 0, cache_read: 0, cache_write: 0 },

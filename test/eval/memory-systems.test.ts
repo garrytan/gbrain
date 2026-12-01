@@ -462,7 +462,7 @@ describe('memory-qa with a MemorySystem', () => {
     const run = BudgetRun.open({ runner: 'test', budgetUsd: 0.01, ledgerPath: ledger, programCapUsd: 1 });
     closeLedgers();
     const proc = Bun.spawnSync([process.execPath, 'eval/runner/memory-qa/run.ts', '--benchmark', 'fixture', '--system', 'fake', '--qa', 'reader', '--output', join(tmp, 'ledger-run'),
-      '--paid', '--budget-run-id', run.runId, '--budget-ledger', ledger], { cwd: join(import.meta.dir, '../..'), env: { ...process.env, BRAINBENCH_BUDGET_LEDGER: '' } });
+      '--paid', '--budget-run-id', run.runId, '--budget-ledger', ledger], { cwd: join(import.meta.dir, '../..'), env: { ...process.env, BRAINBENCH_BUDGET_LEDGER: '', GEMINI_API_KEY: 'keyless-test' } });
     const err = proc.stderr.toString();
     expect(proc.exitCode).not.toBe(0);
     expect(err).toContain(`run ${run.runId} has only $0.01 left`);

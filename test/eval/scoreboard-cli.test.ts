@@ -59,7 +59,8 @@ describe('fixture', () => {
     expect(res.proxy.forwarded).toBeGreaterThan(0);
     expect(res.stages.map((s: { stage: string }) => s.stage)).toEqual(expect.arrayContaining([expect.stringContaining('shim'), expect.stringContaining('metering proxy'), expect.stringContaining('packer'), 'cost and speed']));
     const usage = readFileSync(join(out, 'usage.ndjson'), 'utf8').trim().split('\n').map(l => JSON.parse(l));
-    expect(usage.every(u => typeof u.request_id === 'string' && u.output_cap <= 2048 && u.route_class === 'reader')).toBe(true);
+    expect(usage.every(u => typeof u.request_id === 'string' && u.output_cap <= 2048 && (u.route_class === 'reader' || u.route_class === 'judge'))).toBe(true);
+    expect(new Set(usage.map(u => u.route_class))).toEqual(new Set(['reader', 'judge']));
     const answers = readFileSync(join(out, 'answers.ndjson'), 'utf8').trim().split('\n').map(l => JSON.parse(l));
     expect(answers).toHaveLength(8);
     expect(answers[0].answer_id).toBe(answerId('fixture-cell', answers[0].question_id, answers[0].reader, 0));

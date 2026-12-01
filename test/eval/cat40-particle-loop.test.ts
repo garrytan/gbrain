@@ -406,14 +406,33 @@ describe('geminiLoop (gemini-4-neon against a local keyless mock server)', () =>
     }) as unknown as typeof fetch;
     const attempts: ProviderAttempt[] = [];
     const run = await runAgent({ model: 'gemini-4-neon', system: 's', user: 'u', arm: DRIVER_ARM, fetchImpl: flaky, onAttempt: a => attempts.push(a) });
-    expect(run.stop).toBe('error');
-    expect(hit).toBe(1);
+    expect([run.stop, run.timed_out, hit]).toEqual(['error', true, 1]);
     expect(run.usage).toEqual({ input: 800, output: 420, cache_read: 200, cache_write: 0, requests: 1 });
     expect(run.usd).toBeCloseTo(priceUsage('gemini-4-neon', run.usage), 12);
     expect(attempts).toHaveLength(1);
     const errRec = attemptReceipt('gemini-4-neon', attempts[0]!, { lane: 'test', role: 'reader', question_id: 'q-err', replicate: 0, attempt: 0 });
     expect(errRec.status).toBe('error');
     expect(errRec.usage).toEqual({ convention: 'openai-chat', input_total: 1000, input_uncached: 800, cache_read: 200, cache_write: 0, output_total: 420, reasoning: 400 });
+
+    hit = 0;
+    const hardBilled = await runAgent({ model: 'gemini-4-neon', system: 's', user: 'u', arm: DRIVER_ARM, fetchImpl: flaky, classifyStops: true });
+    expect([hardBilled.stop, hardBilled.timed_out, hit]).toEqual(['harness_error', true, 1]);
+
+    let unbilled504Hits = 0;
+    const unbilled504 = (async () => {
+      unbilled504Hits++;
+      return new Response(JSON.stringify({ error: { message: 'gateway timeout' } }), { status: 504, headers: { 'content-type': 'application/json' } });
+    }) as unknown as typeof fetch;
+    const hard504 = await runAgent({ model: 'gemini-4-neon', system: 's', user: 'u', arm: DRIVER_ARM, fetchImpl: unbilled504, classifyStops: true });
+    expect([hard504.stop, hard504.timed_out, unbilled504Hits]).toEqual(['harness_error', true, 1]);
+
+    let unbilledHits = 0;
+    const unbilled503 = (async () => {
+      unbilledHits++;
+      return new Response(JSON.stringify({ error: { message: 'temporarily unavailable' } }), { status: 503, headers: { 'content-type': 'application/json', 'retry-after': '0' } });
+    }) as unknown as typeof fetch;
+    const hardUnbilled = await runAgent({ model: 'gemini-4-neon', system: 's', user: 'u', arm: DRIVER_ARM, fetchImpl: unbilled503, classifyStops: true });
+    expect([hardUnbilled.stop, hardUnbilled.timed_out, unbilledHits]).toEqual(['harness_error', undefined, 6]);
 
     let oaHits = 0;
     const oaFlaky = (async () => {

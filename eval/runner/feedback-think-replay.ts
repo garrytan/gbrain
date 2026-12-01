@@ -37,12 +37,47 @@ import { gbrainSpecFrom, importGbrain, productIdentityFor, resolveGbrainUnderTes
 import { EmbeddingCache, makeCachingTransport } from './longmemeval-cache.ts';
 import { recallAllAtK, uniqueInOrder } from './metrics.ts';
 import { loadCorpus, occurrenceId, renderSessionPage, type MemoryQuestion } from './memory-qa/corpus.ts';
-import { ChatClient, DEFAULT_JUDGE, judgePromptsFor, judgeVerdict, repeatsTrap, UnansweredJudgment } from './memory-qa/qa-v2.ts';
+import { CALIBRATED_JUDGE_SETTINGS, ChatClient, crossFamilyJudgeProblem, DEFAULT_JUDGE, defaultJudgeFor, hasJudgeRoute, judgeKeyEnvFor, judgePromptsFor, judgeTemperature as effectiveJudgeTemperature, judgeVerdict, normalizeChatModel, repeatsTrap, UnansweredJudgment } from './memory-qa/qa-v2.ts';
+import { compatProviderRow, compatRequest } from './providers/openai-compatible.ts';
 import { runnerQaCacheRoot } from './memory-qa/qa-cache.ts';
 import { DEFAULT_THINK_MODEL } from './memory-qa/run-systems.ts';
 import { devConversations, loadSplit } from './decisions/splits.ts';
 import { appendAccessLog } from './sealed-confirmation-lib.ts';
 
+/**
+ * Resolve and preflight the judge for feedback-think-replay (route, cross-family rule, and required provider API key)
+ * before opening a paid run.
+ */
+export function resolveFeedbackJudge(
+  thinkModel: string,
+  explicitJudge?: string,
+  explicitTemperature?: number,
+  env: Record<string, string | undefined> = process.env,
+): { judgeModel: string; calibratedJudge: (typeof CALIBRATED_JUDGE_SETTINGS)[string] | undefined; judgeTemperature: number | null } {
+  const judgeModel = normalizeChatModel(explicitJudge ?? defaultJudgeFor('locomo', thinkModel) ?? DEFAULT_JUDGE.locomo!);
+  if (!hasJudgeRoute(judgeModel)) {
+    throw new Error(`${judgeModel}: no judge route (not a registered Anthropic, OpenAI, COMPAT_PROVIDERS, or JUDGE_PROVIDERS model)`);
+  }
+  const familyProblem = crossFamilyJudgeProblem(thinkModel, judgeModel);
+  if (familyProblem) throw new Error(familyProblem);
+  const calibratedJudge = CALIBRATED_JUDGE_SETTINGS[judgeModel];
+  const requestedTemp = explicitTemperature !== undefined ? explicitTemperature : (calibratedJudge?.temperature ?? 0.7);
+  const effectiveTemp = effectiveJudgeTemperature(judgeModel, { temperature: requestedTemp });
+  if (explicitTemperature !== undefined && effectiveTemp === null) {
+    throw new Error(`${judgeModel}: does not accept a custom --judge-temperature (provider default only); omit --judge-temperature`);
+  }
+  const compat = judgeModel.includes(':') && compatProviderRow(judgeModel.slice(0, judgeModel.indexOf(':'))) !== undefined;
+  if (compat) {
+    compatRequest(judgeModel, [], calibratedJudge ? { effort: calibratedJudge.effort, maxOutputTokens: calibratedJudge.max_tokens, outputFloor: calibratedJudge.max_tokens, temperature: effectiveTemp } : {}, env);
+    if (judgeModel.startsWith('particle:')) throw new Error(`${judgeModel}: particle-1 never judges`);
+  } else {
+    const keyEnv = judgeKeyEnvFor(judgeModel);
+    if (keyEnv && !env[keyEnv]) throw new Error(`${judgeModel}: ${keyEnv} is not set`);
+  }
+  return { judgeModel, calibratedJudge, judgeTemperature: effectiveTemp };
+}
+
+async function main() {
 const argv = process.argv.slice(2);
 const one = (n: string) => { const i = argv.indexOf(n); return i >= 0 ? argv[i + 1] : undefined; };
 const num = (n: string, d: number | null) => (one(n) === undefined ? d : Number(one(n)));
@@ -50,11 +85,14 @@ const output = resolve(one('--output') ?? 'eval/reports/feedback-think-replay');
 const lambda = Number(one('--lambda') ?? 0.1);
 const seed = Number(one('--seed') ?? 42);
 const judgeRuns = Number(one('--judge-runs') ?? 10);
-const judgeTemperature = Number(one('--judge-temperature') ?? 0.7);
 const trainLimit = num('--train-limit', null);
 const scoreLimit = num('--score-limit', null);
 const thinkModel = one('--think-model') ?? DEFAULT_THINK_MODEL;
-const judgeModel = one('--judge') ?? DEFAULT_JUDGE.locomo!;
+const { judgeModel, calibratedJudge, judgeTemperature } = resolveFeedbackJudge(
+  thinkModel,
+  one('--judge'),
+  one('--judge-temperature') !== undefined ? Number(one('--judge-temperature')) : undefined,
+);
 const arms = (one('--arms') ?? 'off,frozen,sparse,online').split(',');
 const TOP_K = 5;
 mkdirSync(output, { recursive: true });
@@ -159,7 +197,7 @@ async function scoreQuestion(e: any, arm: string, q: MemoryQuestion, bySlug: Map
       const prompts = judgePromptsFor('locomo', q, a.text);
       let yes = 0;
       for (const p of prompts) {
-        const reply = await chat.chat(judgeModel, p, { maxTokens: 10, replicate: r, temperature: judgeTemperature });
+        const reply = await chat.chat(judgeModel, p, { maxTokens: calibratedJudge?.max_tokens ?? 10, replicate: r, temperature: judgeTemperature, ...(calibratedJudge ? { effort: calibratedJudge.effort, outputFloor: calibratedJudge.max_tokens } : {}) });
         const verdict = judgeVerdict(reply);
         if (verdict.path === 'none') throw new UnansweredJudgment(reply.finish);
         if (verdict.path === 'tail') tails++;
@@ -255,3 +293,8 @@ writeFileSync(join(output, 'summary.json'), JSON.stringify({
   conversations: plan.map(p => ({ id: p.conv, train: p.train.length, score: p.score.length })), cost: receiptCost(cost), arms: summary,
 }, null, 2) + '\n');
 console.log(JSON.stringify(summary, null, 2));
+}
+
+if (import.meta.main) {
+  await main();
+}

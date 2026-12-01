@@ -100,11 +100,11 @@ describe('a paid run the budget ledger stopped (#216)', () => {
   // Value: protects=a caller (decide.ts, a shootout cell, an operator) learns that a paid run stopped at the ledger and why; fails_when=a guard stop leaves run_status partial with exit 0 and no reason in the receipt; why_new=the stop was reported only as summary.stopped with the process exiting 0 (#216); seam=the run.ts CLI in a child process, refused before any request is sent; no_claim=run-systems.ts's own entry point, which run.ts dispatches memory-system cells to
   test('the cap or an unpriceable host stops the run with the refusal as stop_reason and exit 3, and a rerun that can pay resumes the stopped question', async () => {
     const cases = [
-      { name: 'unpriced host', args: ['--reader', 'openai:gpt-4o-mini'], budget: 1, env: { OPENAI_BASE_URL: 'https://unpriced.invalid/v1' }, reason: 'https://unpriced.invalid is not a host the ledger can price' },
-      { name: 'cap', args: ['--reader', 'anthropic:claude-opus-5-5', '--qa-max-tokens', '4096'], budget: 0.06, env: {} as Record<string, string>, reason: 'over its $0.06 budget' },
+      { name: 'unpriced host', args: ['--reader', 'openai:gpt-4o-mini', '--judge', 'gemini:gemini-4-neon'], budget: 1, env: { OPENAI_BASE_URL: 'https://unpriced.invalid/v1', GEMINI_API_KEY: 'keyless-test' }, reason: 'https://unpriced.invalid is not a host the ledger can price' },
+      { name: 'cap', args: ['--reader', 'anthropic:claude-opus-5-5', '--judge', 'openai:gpt-4o-mini', '--qa-max-tokens', '4096'], budget: 0.06, env: {} as Record<string, string>, reason: 'over its $0.06 budget' },
     ];
     const runs = cases.map(c => ({ ...c, out: join(tmp(), 'out'), cache: join(tmp(), 'qa-cache') })).map(c => ({ ...c,
-      argv: ['--benchmark', 'fixture', '--qa', 'reader', '--qa-context', 'oracle', '--judge', 'openai:gpt-4o-mini', '--limit', '1', ...c.args, ...paidArgs(c.budget), '--output', c.out] }));
+      argv: ['--benchmark', 'fixture', '--qa', 'reader', '--qa-context', 'oracle', '--limit', '1', ...c.args, ...paidArgs(c.budget), '--output', c.out] }));
     for (const c of runs) {
       const run = await cli(c.argv, { GBRAIN_EVALS_QA_CACHE: c.cache, ...c.env });
       expect([c.name, run.code]).toEqual([c.name, 3]);
@@ -119,7 +119,7 @@ describe('a paid run the budget ledger stopped (#216)', () => {
     const server = Bun.serve({ port: 0, fetch: () => Response.json(OPENAI_YES) });
     try {
       const c = runs[0];
-      const rerun = await cli(c.argv, { GBRAIN_EVALS_QA_CACHE: c.cache, OPENAI_BASE_URL: `http://127.0.0.1:${server.port}/v1` });
+      const rerun = await cli(c.argv, { GBRAIN_EVALS_QA_CACHE: c.cache, OPENAI_BASE_URL: `http://127.0.0.1:${server.port}/v1`, GEMINI_OPENAI_BASE_URL: `http://127.0.0.1:${server.port}/v1beta/openai`, GEMINI_API_KEY: 'keyless-test' });
       expect(rerun.code).toBe(0);
       const r = receipt(c.out);
       expect([r.run_status, 'stopped' in r.summary, r.summary.qa_rows]).toEqual(['complete', false, 1]);

@@ -74,7 +74,7 @@ describe('fake meter: an exhausted lease refuses readers, resume finishes withou
     } });
     try {
       const arms = join(tmp, 'arms.json');
-      writeFileSync(arms, JSON.stringify({ policies: { 'fixed-evidence': { budget_tokens: 8000 } }, contexts: ['native'], readers: [{ id: 'main', model: 'openai:gpt-4o-mini' }], judge: 'openai:gpt-4o-mini' }));
+      writeFileSync(arms, JSON.stringify({ policies: { 'fixed-evidence': { budget_tokens: 8000 } }, contexts: ['native'], readers: [{ id: 'main', model: 'openai:gpt-4o-mini' }], judge: 'gemini:gemini-4-neon' }));
       const out = join(tmp, 'cell');
       const run = async () => {
         const p = Bun.spawn([process.execPath, 'eval/runner/memory-qa/run.ts', '--benchmark', 'fixture', '--embed', 'hash', '--system', 'gbrain-shootout', '--arms', arms, '--output', out, '--provider-proxy', `http://127.0.0.1:${server.port}`, '--max-attempts', '3'],

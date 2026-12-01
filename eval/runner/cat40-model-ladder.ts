@@ -571,9 +571,11 @@ export async function main(argv = process.argv.slice(2)) {
   if (hard && !buildSlots) hardRefusals({ models: scripted ? [] : models, judge: flag(argv, '--judge'), arms, scripted, seed: raw.seed, step: flag(argv, '--step') });
   // particle-1 never judges, and a paid v1 run names its claims judge: v1 has no default.
   const isParticle = (m: string) => { try { return provider(m) === 'particle'; } catch { return false; } };
+  const isGemini = (m: string) => { if (/^gemini:/i.test(m)) return true; try { return provider(m) === 'gemini'; } catch { return false; } };
   if (!scripted && !buildSlots) {
     const judgeFlag = flag(argv, '--judge');
     if (judgeFlag && isParticle(judgeFlag)) throw new UsageError(`--judge ${judgeFlag}: particle-1 never judges a cell; pass --judge gpt-6.2-sol`);
+    if (judgeFlag && judgeFlag !== 'none' && isGemini(judgeFlag)) throw new UsageError(`--judge ${judgeFlag}: Gemini is not supported for Cat 40 claims judging (runAgentText routes OpenAI and Anthropic judges only); pass an OpenAI or Anthropic judge such as --judge gpt-6.2-sol or --judge claude-opus-5-5`);
     if (hard && models.some(isParticle) && !particleRunsOnHardWorld(raw as HardWorld)) throw new UsageError('particle-1 does not run on Hard worlds: the Hard campaign keeps its model list (amendment A6), and its freeze does not cover the particle transport (eval/runner/providers); only the newest-build re-measure (docs/benchmarks/2026-11-19-cat40-hard-newest-preregistration.md, its two worlds HARD_SEEDS.newest) and the H4 section-delivery confirmation (docs/benchmarks/2026-11-24-cat40-h4-fix-confirmation-preregistration.md, its six recorded world digests H4FIX_WORLD_DIGESTS) list it');
     if (models.some(isParticle) && !/^[A-Za-z0-9][A-Za-z0-9._:-]*$/.test(flag(argv, '--paid-window') ?? '')) throw new UsageError('particle-1 runs only inside a granted paid window: pass --paid-window <unit>, the unit the Captain granted (letters, digits, dot, colon, underscore or dash; an unexpanded $PAID_WINDOW is refused)');
     if (!hard && judgeFlag && /(^|[:/])gpt-5\.4-mini$/.test(judgeFlag)) throw new UsageError(`--judge ${judgeFlag}: gpt-5.4-mini is never run, so a paid v1 run needs its claims judge passed explicitly as another model (--judge <model>, or --judge none)`);

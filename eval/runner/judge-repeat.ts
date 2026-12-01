@@ -48,7 +48,7 @@ import { decideError, exitCodeFor, renderOperatorMessage, DecideError, type Oper
 import { loadSplit } from './decisions/splits.ts';
 import { loadCorpus, type MemoryQuestion } from './memory-qa/corpus.ts';
 import { instrumentFor, INSTRUMENTS, JUDGE_RETIREMENT, retiringJudgeProblem, type Instrument } from './memory-qa/instruments.ts';
-import { ChatClient, judgeAnswer, type ChatLike } from './memory-qa/qa-v2.ts';
+import { CALIBRATED_JUDGE_SETTINGS, ChatClient, judgeAnswer, judgeTemperature, type ChatLike } from './memory-qa/qa-v2.ts';
 import { runnerQaCacheRoot } from './memory-qa/qa-cache.ts';
 import { judgmentKey, readRecords, RecordLog, type AnswerRecord, type JudgmentRecord } from './memory-qa/records.ts';
 import { requirePaidArm } from './paid-arm.ts';
@@ -57,12 +57,27 @@ import { appendAccessLog } from './sealed-confirmation-lib.ts';
 
 export interface JudgeRepeatResult { judged: number; skipped_existing: number; judge_errors: number; not_judged: number; failed: Array<{ answer_id: string; judge_replicate: number; error: string }>; stopped: string | null }
 
+/** Refuse resuming a partial judgments log when calibrated judge settings changed since prior rows were recorded. */
+export function checkJudgeRepeatCompatibility(existing: readonly JudgmentRecord[], instrument: Instrument, judge: string, logPath: string): void {
+  const cal = CALIBRATED_JUDGE_SETTINGS[judge];
+  if (!cal) return;
+  const expectedTemp = judgeTemperature(judge, instrument);
+  for (const r of existing) {
+    if (r.instrument_sha256 !== instrument.sha256 || r.judge !== judge) continue;
+    if (r.temperature !== expectedTemp || r.settings?.effort !== cal.effort || r.settings?.max_tokens !== cal.max_tokens) {
+      const priorDesc = r.settings ? `${r.settings.effort}/${r.settings.max_tokens}` : 'uncalibrated';
+      throw new Error(`${logPath} holds prior ${judge} judgments recorded under incompatible settings (${priorDesc}, temperature ${r.temperature}); expected ${cal.effort}/${cal.max_tokens}, temperature ${expectedTemp}; use a fresh --judgments file`);
+    }
+  }
+}
+
 /** Judge every scored answer at every replicate not already in the log. */
 export async function runJudgeRepeat(o: {
   answers: readonly AnswerRecord[]; questions: ReadonlyMap<string, MemoryQuestion>; instrument: Instrument; judge: string; instrumentId?: string;
   replicates: readonly number[]; log: RecordLog<'judgment'>; client: ChatLike; concurrency?: number; maxAttempts?: number;
   stopWhen?: () => string | null;
 }): Promise<JudgeRepeatResult> {
+  checkJudgeRepeatCompatibility(readRecords(o.log.path, 'judgment'), o.instrument, o.judge, o.log.path);
   const scored = o.answers.filter(a => a.outcome === 'scored');
   const missing = [...new Set(scored.map(a => a.question_id).filter(id => !o.questions.has(id)))];
   if (missing.length) throw new Error(`${missing.length} answered question id(s) are not in the corpus; judge with the corpus the answers came from`);
@@ -208,6 +223,7 @@ export async function main(argv: string[], now = Date.now()): Promise<number> {
       throw decideError({ code: 'PAID_FLAGS_MISSING', message: (e as Error).message, why: 'every judge call is a paid provider request reserved in the budget ledger first',
         fix: { next: 'run', argv: ['bun', 'eval/runner/budget-ledger.ts', 'status'], verify: ['bun', 'eval/runner/budget-ledger.ts', 'status'] } });
     }
+    checkJudgeRepeatCompatibility(readRecords(judgmentsPath, 'judgment'), instrument, judge, judgmentsPath);
     const paid = startPaidRun(`judge-repeat:${benchmark}`, { ...budgetOptionsFrom(argv), estimateUsd: estimate });
     const log = new RecordLog(judgmentsPath, 'judgment');
     const client = new ChatClient(runnerQaCacheRoot());

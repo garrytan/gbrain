@@ -5,7 +5,7 @@
  *   bun eval/runner/p4-stream/run.ts --arms Aprime,B,C --models claude-sonnet-5-5
  *     --build A=<gbrain>@<sha> --build Aprime=<gbrain>@<sha> --build cand=<gbrain>@<sha>
  *     [--benchmark lme-s|beam-100k|beam-500k|beam-1m] [--split dev] [--categories a,b] [--limit N] [--offset K] [--seed 42] [--window 32000]
- *     [--tag <label for arm ids, e.g. a dev variant>] [--concurrency 4] [--reply-tokens 700] [--judge-runs 10] [--judge-model openai:gpt-4o-2024-08-06]
+ *     [--tag <label for arm ids, e.g. a dev variant>] [--concurrency 4] [--reply-tokens 700] [--judge-runs 10] [--judge-model gemini:gemini-4-neon]
  *     [--profile-model openai:gpt-4.1-mini] [--effort low] [--work <dir outside any git repo>]
  *     --paid --budget-usd <cap> --output <dir>
  *
@@ -40,7 +40,8 @@ import { McpClient, MeteringProxy, directGitPath, GBRAIN_EMBED_MODEL } from '../
 import { provider } from '../cat40/loop.ts';
 import { runCli, type RunEnv } from '../lifecycle/drivers.ts';
 import { loadCorpus, type MemoryQuestion, type Session } from '../memory-qa/corpus.ts';
-import { ChatClient, DEFAULT_JUDGE, judgeResponse, tailVerdicts, UnansweredJudgment, type VerdictPath } from '../memory-qa/qa-v2.ts';
+import { CALIBRATED_JUDGE_SETTINGS, ChatClient, crossFamilyJudgeProblem, defaultJudgeFor, defaultJudgeForReader, hasChatRoute, hasJudgeRoute, judgeKeyEnvFor, judgeResponse, normalizeChatModel, tailVerdicts, UnansweredJudgment, type VerdictPath } from '../memory-qa/qa-v2.ts';
+import { compatProviderRow, compatRequest } from '../providers/openai-compatible.ts';
 import { loadBeamSplit, type BeamSize } from './beam.ts';
 import { ClaudeTranscript } from './transcript.ts';
 import { additionalContext, runHook, type HookEnv } from './hooks.ts';
@@ -108,6 +109,8 @@ export interface CellRow {
   id: string; conversation: string; question_id: string; category: string; abstention: boolean; arm: string; model: string; window: number;
   stream_questions: number; usd_stream: number;
   answer: string; qa_scores: number[]; qa_score: number;
+  /** Judge model that scored this row's answer. */
+  judge_model?: string;
   /** Verdicts read from the last standalone yes or no of a complete judge reply (qa-v2 `judgeVerdict`); absent when none were. */
   qa_tail_verdicts?: number;
   sessions: number; live_turns: number; compactions: number; notices: number; notice_segments: number; missed_segments: number;
@@ -117,8 +120,120 @@ export interface CellRow {
   builds: Record<string, string>;
 }
 
+export function defaultP4JudgeFor(benchmark: string, model: string): string {
+  return defaultJudgeFor(benchmark, model) ?? defaultJudgeForReader(model);
+}
+
+/**
+ * Resolve per-model judges for a p4-stream run, verify route, cross-family rule, and provider credentials before any
+ * paid work starts, and refuse resuming an output directory whose prior rows were scored under a different judge.
+ */
+export function validateP4Judges(
+  benchmark: string,
+  models: readonly string[],
+  explicitJudge: string | undefined,
+  outDir: string,
+  env: Record<string, string | undefined> = process.env,
+): Record<string, string> {
+  const normalizedExplicit = explicitJudge ? normalizeChatModel(explicitJudge) : undefined;
+  const resolved: Record<string, string> = {};
+  for (const m of models) {
+    let readerProv: 'anthropic' | 'openai' | 'particle' | 'gemini';
+    try { readerProv = provider(m); }
+    catch { throw new Error(`${m}: unsupported p4-stream reader model (p4-stream transports only priced unprefixed Anthropic claude-* and OpenAI gpt-*/o* models)`); }
+    if ((readerProv !== 'anthropic' && readerProv !== 'openai') || !hasChatRoute(`${readerProv}:${m}`)) {
+      throw new Error(`${m}: unsupported p4-stream reader model (p4-stream transports only priced Anthropic and OpenAI models)`);
+    }
+    const judge = normalizedExplicit ?? defaultP4JudgeFor(benchmark, m);
+    if (!hasJudgeRoute(judge)) throw new Error(`${judge}: no judge route (not a registered Anthropic, OpenAI, COMPAT_PROVIDERS, or JUDGE_PROVIDERS model)`);
+    const problem = crossFamilyJudgeProblem(m, judge);
+    if (problem) throw new Error(problem);
+    const compat = judge.includes(':') && compatProviderRow(judge.slice(0, judge.indexOf(':'))) !== undefined;
+    if (compat) {
+      const calibrated = CALIBRATED_JUDGE_SETTINGS[judge];
+      compatRequest(judge, [], calibrated ? { effort: calibrated.effort, maxOutputTokens: calibrated.max_tokens, outputFloor: calibrated.max_tokens, temperature: calibrated.temperature } : {}, env);
+      if (judge.startsWith('particle:')) throw new Error(`${judge}: particle-1 never judges`);
+    } else {
+      const keyEnv = judgeKeyEnvFor(judge);
+      if (keyEnv && !env[keyEnv]) throw new Error(`${judge}: ${keyEnv} is not set`);
+    }
+    resolved[m] = judge;
+  }
+  const runPath = join(outDir, 'run.json');
+  let priorRun: { argv?: string[]; judge_models?: Record<string, string> } = {};
+  if (existsSync(runPath)) {
+    try {
+      priorRun = JSON.parse(readFileSync(runPath, 'utf8')) as { argv?: string[]; judge_models?: Record<string, string> };
+    } catch {
+      throw new Error(`${outDir}/run.json is unreadable; use a fresh --output`);
+    }
+  }
+  const priorMap: Record<string, string> = {};
+  if (priorRun.judge_models && typeof priorRun.judge_models === 'object') {
+    for (const [k, v] of Object.entries(priorRun.judge_models)) {
+      if (typeof v === 'string' && v.trim()) priorMap[k] = normalizeChatModel(v);
+    }
+  }
+  const rowsPath = join(outDir, 'rows.ndjson');
+  const rowJudges = new Map<string, Set<string>>();
+  const legacyRowModels = new Set<string>();
+  if (existsSync(rowsPath)) {
+    for (const line of readFileSync(rowsPath, 'utf8').split('\n')) {
+      if (!line.trim()) continue;
+      let parsed: { id?: unknown; model?: unknown; judge_model?: unknown };
+      try {
+        parsed = JSON.parse(line) as { id?: unknown; model?: unknown; judge_model?: unknown };
+      } catch {
+        throw new Error(`${outDir}/rows.ndjson holds unreadable prior rows; use a fresh --output`);
+      }
+      const rowModel = typeof parsed.model === 'string' && parsed.model
+        ? parsed.model
+        : typeof parsed.id === 'string' && parsed.id.includes('__')
+          ? parsed.id.split('__').at(-1)
+          : undefined;
+      if (!rowModel) throw new Error(`${outDir}/rows.ndjson holds prior rows with no identifiable model; use a fresh --output`);
+      if (typeof parsed.judge_model === 'string' && parsed.judge_model.trim()) {
+        const set = rowJudges.get(rowModel) ?? new Set<string>();
+        set.add(normalizeChatModel(parsed.judge_model));
+        rowJudges.set(rowModel, set);
+      } else {
+        legacyRowModels.add(rowModel);
+      }
+    }
+  }
+  for (const [m, judges] of rowJudges) {
+    if (judges.size > 1) {
+      throw new Error(`${outDir} already mixes multiple judges for ${m} (${[...judges].join(', ')}); use a fresh --output`);
+    }
+    const only = [...judges][0]!;
+    if (priorMap[m] && priorMap[m] !== only) {
+      throw new Error(`${outDir} has conflicting judge records for ${m} (run.json: ${priorMap[m]}, rows.ndjson: ${only}); use a fresh --output`);
+    }
+    priorMap[m] = only;
+  }
+  const argvJudge = (() => {
+    const argv = Array.isArray(priorRun.argv) ? priorRun.argv : [];
+    const idx = argv.indexOf('--judge-model');
+    return idx >= 0 && typeof argv[idx + 1] === 'string' && argv[idx + 1]!.trim() && !argv[idx + 1]!.startsWith('--') ? normalizeChatModel(argv[idx + 1]!) : undefined;
+  })();
+  for (const legacyModel of legacyRowModels) {
+    if (priorMap[legacyModel]) continue;
+    if (argvJudge) {
+      priorMap[legacyModel] = argvJudge;
+    } else {
+      throw new Error(`${outDir} holds pre-upgrade rows for ${legacyModel} with no verifiable judge record; use a fresh --output`);
+    }
+  }
+  for (const m of models) {
+    if (priorMap[m] && priorMap[m] !== resolved[m]) {
+      throw new Error(`${outDir} holds rows for ${m} judged by ${priorMap[m]}, not ${resolved[m]}; pass --judge-model ${priorMap[m]} or use a fresh --output`);
+    }
+  }
+  return { ...priorMap, ...resolved };
+}
+
 interface Ctx {
-  benchmark: string; tag?: string; window: number; replyTokens: number; judgeRuns: number; judgeModel: string; profileModel: string; effort?: string;
+  benchmark: string; tag?: string; window: number; replyTokens: number; judgeRuns: number; judgeModel?: string; profileModel: string; effort?: string;
   builds: Record<string, string>; buildDirs: Record<string, string>; work: string; proxy: MeteringProxy; chat: ChatClient;
 }
 
@@ -362,7 +477,9 @@ export async function runCell(ctx: Ctx, convId: string, qs: MemoryQuestion[], se
     if (a && a.answer) {
       const paths: VerdictPath[] = [];
       try {
-        for (let k = 0; k < ctx.judgeRuns; k++) r.qa_scores.push(await judgeResponse(ctx.chat, ctx.benchmark, ctx.judgeModel, q, r.answer, k, undefined, paths));
+        const cellJudge = ctx.judgeModel ?? defaultP4JudgeFor(ctx.benchmark, model);
+        r.judge_model = cellJudge;
+        for (let k = 0; k < ctx.judgeRuns; k++) r.qa_scores.push(await judgeResponse(ctx.chat, ctx.benchmark, cellJudge, q, r.answer, k, undefined, paths));
         r.qa_score = r.qa_scores.reduce((x, y) => x + y, 0) / r.qa_scores.length;
       } catch (e) {
         if (!(e instanceof UnansweredJudgment)) throw e;
@@ -428,17 +545,19 @@ async function main(argv: string[]) {
     cells.push({ conv: c, qs, arm, model });
   }
 
+  const explicitJudge = flag(argv, '--judge-model');
+  const judgeModels = validateP4Judges(benchmark, models, explicitJudge, out);
   const budget = budgetOptionsFrom(argv);
   if (!argv.includes('--paid')) throw new Error('p4-stream makes paid model calls; pass --paid --budget-usd <cap>');
   const paid = startPaidRun('p4-stream', { ...budget, estimateUsd: null });
   const proxy = new MeteringProxy();
   proxy.start();
   const ctx: Ctx = {
-    benchmark, tag: flag(argv, '--tag'), window, replyTokens: Number(flag(argv, '--reply-tokens') ?? 700), judgeRuns: Number(flag(argv, '--judge-runs') ?? 10), judgeModel: flag(argv, '--judge-model') ?? DEFAULT_JUDGE[benchmark] ?? 'openai:gpt-4o-2024-08-06',
+    benchmark, tag: flag(argv, '--tag'), window, replyTokens: Number(flag(argv, '--reply-tokens') ?? 700), judgeRuns: Number(flag(argv, '--judge-runs') ?? 10), judgeModel: explicitJudge ? normalizeChatModel(explicitJudge) : undefined,
     profileModel: flag(argv, '--profile-model') ?? 'openai:gpt-4.1-mini', effort: flag(argv, '--effort'),
     builds: resolvedBuilds, buildDirs, work: resolve(flag(argv, '--work') ?? join(homedir(), 'p4-stream-work', createHash('sha256').update(out).digest('hex').slice(0, 10))), proxy, chat: new ChatClient(join(out, 'chat-cache')),
   };
-  writeFileSync(join(out, 'run.json'), JSON.stringify({ started_at: new Date().toISOString(), argv, builds: resolvedBuilds, window, seed, offset, limit, split, categories: categories ?? null, questions: questions.map(q => q.id), arms: arms.map(a => a.id), models, instructions_cap: INSTRUCTIONS_CAP, budget_run_id: paid.run.runId }, null, 2));
+  writeFileSync(join(out, 'run.json'), JSON.stringify({ started_at: new Date().toISOString(), argv, builds: resolvedBuilds, window, seed, offset, limit, split, categories: categories ?? null, questions: questions.map(q => q.id), arms: arms.map(a => a.id), models, judge_models: judgeModels, instructions_cap: INSTRUCTIONS_CAP, budget_run_id: paid.run.runId }, null, 2));
   process.stderr.write(`[p4-stream] ${cells.length} cell(s) to run (${done.size} done) → ${rowsPath}\n`);
 
   let next = 0;
