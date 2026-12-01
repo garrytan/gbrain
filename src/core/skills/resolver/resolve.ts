@@ -386,16 +386,17 @@ function selectPickerShortlist(
   });
   vecCands.sort(cmpShortlist);
   check();
-  const rrf = new Map<string, ShortlistCand>();
-  lexical.forEach((item, i) => { rrf.set(`${item.c}:${item.doc}`, { ...item, score: (cos[item.c] ? 0.5 : 1) / (RRF_K + i) }); });
+  const rrf = new Map<string, { item: ShortlistCand; rLex: number; rVec: number }>();
+  lexical.forEach((item, i) => { rrf.set(`${item.c}:${item.doc}`, { item, rLex: 1 / (RRF_K + i), rVec: 0 }); });
   vecCands.forEach((item, i) => {
     const k = `${item.c}:${item.doc}`;
+    const rVec = 1 / (RRF_K + i);
     const prev = rrf.get(k);
-    const add = 0.5 / (RRF_K + i);
-    if (prev) prev.score += add;
-    else rrf.set(k, { ...item, score: add });
+    if (prev) prev.rVec = rVec;
+    else rrf.set(k, { item, rLex: 0, rVec });
   });
-  for (const item of [...rrf.values()].sort(cmpShortlist)) {
+  const merged = [...rrf.values()].map(({ item, rLex, rVec }) => ({ ...item, score: Math.max(rLex, rVec) + 0.25 * Math.min(rLex, rVec) }));
+  for (const item of merged.sort(cmpShortlist)) {
     if (offeredSize() >= PICKER_SHORTLIST) break;
     offer(item.c, item.doc);
   }

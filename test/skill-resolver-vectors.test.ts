@@ -382,6 +382,47 @@ describe('vectors: freshness, the build lease and mixed catalogs', () => {
     expect(offered).toContain('proj:billing-widget');
     expect(out.suggestions.map(s => s.id)).toEqual(['proj:billing-widget']);
   });
+
+  test('above 300 skills, 45 unvectorized project body hits do not evict #0 semantic or #0 lexical vectorized user skills', async () => {
+    embedder(req => Promise.resolve(req.texts.map(t => {
+      if (t.includes('calendar-brief') || t === 'meeting zxq') return [1, 0, 0, 0];
+      if (t.includes('zxq-exact')) return [-1, 0, 0, 0];
+      return [0, 1, 0, 0];
+    })));
+    const h = tmp();
+    writeFileSync(join(h, 'config.json'), JSON.stringify({ ...CONFIG, skills: { resolver: { router: true } } }));
+    const src = tmp('skvec-parity-');
+    const userSkills = [
+      { id: 'user:calendar-brief', name: 'calendar-brief', description: 'Summarize upcoming schedule agenda items' },
+      { id: 'user:zxq-exact', name: 'zxq-exact', description: 'Handle zxq workflow diagnostics', triggers: ['zxq'] },
+      ...Array.from({ length: 278 }, (_, i) => ({
+        id: `user:pad-${i}`,
+        name: `pad-${i}`,
+        description: `Unrelated user skill ${i}`,
+      })),
+    ];
+    const projSkills = Array.from({ length: 45 }, (_, i) => ({
+      id: `proj:weak-${String(i).padStart(2, '0')}`,
+      name: `weak-${String(i).padStart(2, '0')}`,
+      description: `Project workspace helper ${i}`,
+      body: `Background note mentioning meeting once for context ${i}.`,
+    }));
+    writeFileSync(join(src, 'user.json'), JSON.stringify(userSkills));
+    writeFileSync(join(src, 'proj.json'), JSON.stringify(projSkills));
+    await buildSkillIndex({ catalog: 'claude-code-user', fromJson: join(src, 'user.json'), harness: 'claude-code', scope: 'user' }, { home: h });
+    await buildSkillIndex({ catalog: 'claude-code-proj-deadbeef', fromJson: join(src, 'proj.json'), harness: 'claude-code', scope: 'project' }, { home: h });
+    let capturedSystem = '';
+    __setPickerTransportForTests(async (req) => {
+      capturedSystem = req.system;
+      return { text: '{"needed": true, "skills": ["user:calendar-brief", "user:zxq-exact"]}', refused: false, usage: { input: 200, cacheRead: 0, cacheWrite: 0, output: 10 } };
+    });
+    const out = (await resolveSkills({ message: 'meeting zxq', harness: 'claude-code' }, { home: h, catalogs: ['claude-code-user', 'claude-code-proj-deadbeef'], router: true })).output;
+    const offered = capturedSystem.split('\n').filter(l => l.startsWith('- ')).map(l => l.slice(2).split(': ')[0]!);
+    expect(offered.length).toBe(40);
+    expect(offered).toContain('user:calendar-brief');
+    expect(offered).toContain('user:zxq-exact');
+    expect(out.suggestions.map(s => s.id)).toEqual(['user:calendar-brief', 'user:zxq-exact']);
+  });
 });
 
 describe('vectors: the provider request shapes', () => {
