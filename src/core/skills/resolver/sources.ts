@@ -55,6 +55,7 @@ const MAX_TRIGGER_CHARS = 512;
 const MAX_ROUTING_ROWS = 256;
 const MAX_REF_FILES = 64;
 const MAX_REF_SUBDIRS = 64;
+const MAX_TOTAL_REF_FILES = 16_384;
 const MAX_REF_TRIGGERS = 256;
 const MAX_REF_DESC_CHARS = 8192;
 const MAX_REF_BODY_BYTES = 8 * 1024;
@@ -136,14 +137,18 @@ function readSkillReferences(
   inside: (p: string) => boolean,
   fp: DirFingerprint,
   fpDirsSeen: Set<string>,
-  budget: { visited: number },
+  budget: { visited: number; refFiles: number },
 ): Pick<SkillRecord, 'refTriggers' | 'refDescription' | 'refBody'> {
+  if (budget.refFiles >= MAX_TOTAL_REF_FILES) return {};
+  let skillReal: string;
+  try { skillReal = realpathSync(skillDir); } catch { return {}; }
+  const allowed = (p: string) => inside(p) && (p === skillReal || p.startsWith(skillReal + sep));
   const refRoot = join(skillDir, 'references');
   let rootReal: string;
   try {
     lstatSync(refRoot);
     rootReal = realpathSync(refRoot);
-    if (!inside(rootReal) || !statSync(rootReal).isDirectory()) return {};
+    if (!allowed(rootReal) || !statSync(rootReal).isDirectory()) return {};
   } catch {
     return {};
   }
@@ -158,7 +163,7 @@ function readSkillReferences(
   let refCount = 0;
   let subdirsQueued = 0;
 
-  while (queue.length && refCount < MAX_REF_FILES) {
+  while (queue.length && refCount < MAX_REF_FILES && budget.refFiles < MAX_TOTAL_REF_FILES) {
     if (++budget.visited > MAX_DIRS_VISITED) throw tooLarge(`more than ${MAX_DIRS_VISITED} directories under the --dir roots`);
     const [dir, depth] = queue.shift()!;
     let listed;
@@ -169,7 +174,7 @@ function readSkillReferences(
     } catch { continue; }
     const names = listed.map(e => e.name).filter(n => !skippedEntry(n)).sort();
     for (const name of names) {
-      if (refCount >= MAX_REF_FILES) break;
+      if (refCount >= MAX_REF_FILES || budget.refFiles >= MAX_TOTAL_REF_FILES) break;
       const full = join(dir, name);
       let real = full;
       let st;
@@ -177,7 +182,7 @@ function readSkillReferences(
         const l = lstatSync(full);
         if (l.isSymbolicLink()) {
           real = realpathSync(full);
-          if (!inside(real)) continue;
+          if (!allowed(real)) continue;
           st = statSync(real);
         } else {
           st = l;
@@ -192,10 +197,11 @@ function readSkillReferences(
         }
         continue;
       }
-      if (!st.isFile() || name === 'SKILL.md' || !name.toLowerCase().endsWith('.md')) continue;
+      if (!st.isFile() || name.toLowerCase() === 'skill.md' || basename(real).toLowerCase() === 'skill.md' || !name.toLowerCase().endsWith('.md')) continue;
       let text: string;
       try { text = readHead(real, REF_FILE_CAP_BYTES).bytes.toString('utf8'); } catch { continue; }
       refCount++;
+      budget.refFiles++;
       fp.files.push([real, st.size, st.mtimeMs]);
       const stemName = name.slice(0, -3);
       const parsed = parseReferenceDoc(text, stemName);
@@ -234,7 +240,7 @@ export function readDirSources(dirs: readonly string[], rootNamespaces: readonly
   const fpDirsSeen = new Set<string>();
   const seen = new Map<string, string>();
   const nsCache = new Map<string, string | null>();
-  const budget = { visited: 0 };
+  const budget = { visited: 0, refFiles: 0 };
   let files = 0;
   for (const [di, given] of dirs.entries()) {
     let root: string;

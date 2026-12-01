@@ -31,6 +31,7 @@
  */
 import { afterAll, describe, expect, setDefaultTimeout, test } from 'bun:test';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
@@ -1134,6 +1135,39 @@ describe('skill-resolver lane: pins and session_start at SessionStart', () => {
     const context = startContext(r);
     expect(context).toContain('id: "deploy-widget"');
     expect(context.endsWith(note)).toBe(true);
+  });
+
+  test('SessionStart still delivers pinned skills from a v1 index and schedules a background rebuild to v2', async () => {
+    const b = box();
+    seedSkills(claudeSkills(b));
+    await setup(b, 'claude-code');
+    expect((await cli(b, ['skills', 'pin', 'add', 'deploy-widget', '--catalog', 'claude-code-user'])).exitCode).toBe(0);
+
+    // Downgrade claude-code-user index.bin and receipt.json to ranker v1 with no stale.stamp.
+    const catDir = join(catalogRoot(b), 'claude-code-user');
+    const rp = join(catDir, 'receipt.json');
+    const rec = readJson(rp);
+    rec.ranker.version = 1;
+    rec.ranker.tokenizer = 'gbrain-skill-lex-v1';
+    writeFileSync(rp, JSON.stringify(rec));
+    const ip = join(catDir, 'index.bin');
+    const bytes = Buffer.from(readFileSync(ip));
+    const hLen = bytes.readUInt32LE(8);
+    const hdr = JSON.parse(bytes.subarray(44, 44 + hLen).toString('utf8')) as { ranker: { version: number }; tokenizer: string };
+    hdr.ranker.version = 1;
+    hdr.tokenizer = 'gbrain-skill-lex-v1';
+    const v1Hdr = Buffer.from(JSON.stringify(hdr), 'utf8');
+    expect(v1Hdr.length).toBe(hLen);
+    v1Hdr.copy(bytes, 44);
+    createHash('sha256').update(v1Hdr).digest().copy(bytes, 12);
+    writeFileSync(ip, bytes);
+    rmSync(join(catDir, 'stale.stamp'), { force: true });
+    for (const s of spawnStamps(b)) rmSync(join(catalogRoot(b), 'logs', s), { force: true });
+
+    const r = await hook(b, wired(b, 'claude-code', 'SessionStart'), { source: 'startup', session_id: 'v1-start' }, WIDE);
+    expect(r.exitCode).toBe(0);
+    expect(startContext(r)).toContain('id: "deploy-widget"');
+    expect(spawnStamps(b)).toEqual(['spawn-claude-code-user.stamp']);
   });
 });
 

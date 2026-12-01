@@ -200,22 +200,41 @@ export class IndexReader {
   private readonly terms: string;
   private readonly metaOff: Uint32Array;
   private readonly fd: number;
+  private readonly metaOnly: boolean;
   private readonly metaCache = new Map<number, SkillMeta>();
 
-  private constructor(fd: number, header: IndexHeader) {
+  private constructor(fd: number, header: IndexHeader, metaOnly: boolean) {
     this.fd = fd;
     this.header = header;
     this.n = header.n_skills;
+    this.metaOnly = metaOnly;
     const s = header.sections;
-    this.avg = new Float64Array(this.read(...s.avg).buffer);
-    this.lens = new Uint32Array(this.read(...s.lens).buffer);
-    this.termOff = new Uint32Array(this.read(...s.termOff).buffer);
-    this.postOff = new Uint32Array(this.read(...s.postOff).buffer);
     this.metaOff = new Uint32Array(this.read(...s.metaOff).buffer);
-    this.terms = new TextDecoder().decode(this.read(...s.terms));
+    if (metaOnly) {
+      this.avg = new Float64Array(0);
+      this.lens = new Uint32Array(0);
+      this.termOff = new Uint32Array(0);
+      this.postOff = new Uint32Array(0);
+      this.terms = '';
+    } else {
+      this.avg = new Float64Array(this.read(...s.avg).buffer);
+      this.lens = new Uint32Array(this.read(...s.lens).buffer);
+      this.termOff = new Uint32Array(this.read(...s.termOff).buffer);
+      this.postOff = new Uint32Array(this.read(...s.postOff).buffer);
+      this.terms = new TextDecoder().decode(this.read(...s.terms));
+    }
   }
 
   static open(path: string, fixArgv?: string[]): IndexReader {
+    return IndexReader.openInternal(path, true, fixArgv);
+  }
+
+  /** Open for SkillMeta reads only (pins, doctor, moved-skill checks): accepts any INDEX_FORMAT=1 ranker version while keeping full checksum and section validation. */
+  static openMeta(path: string, fixArgv?: string[]): IndexReader {
+    return IndexReader.openInternal(path, false, fixArgv);
+  }
+
+  private static openInternal(path: string, requireCurrentRanker: boolean, fixArgv?: string[]): IndexReader {
     let fd: number;
     try { fd = openSync(path, 'r'); } catch (e) {
       if ((e as NodeJS.ErrnoException).code === 'ENOENT') throw new ResolverError('skill_index_missing', 'The skill index file is missing.', { suggestion: 'Build it with gbrain skills index build.', ...(fixArgv ? { argv: fixArgv } : {}) });
@@ -231,12 +250,18 @@ export class IndexReader {
       readSync(fd, hb, 0, hl, PREFIX);
       if (!Buffer.from(createHash('sha256').update(hb).digest()).equals(Buffer.from(pre.subarray(12, 44)))) throw incompatible('a damaged header', fixArgv);
       const header = JSON.parse(new TextDecoder().decode(hb)) as IndexHeader;
-      if (header.format !== INDEX_FORMAT || header.endian !== 'le' || header.ranker?.id !== RANKER_ID || header.ranker.version !== RANKER_VERSION || header.tokenizer !== TOKENIZER_ID) {
+      if (header.format !== INDEX_FORMAT || header.endian !== 'le') {
         throw incompatible(`format ${header.format}, ranker ${header.ranker?.id} v${header.ranker?.version}`, fixArgv);
+      }
+      if (requireCurrentRanker && (header.ranker?.id !== RANKER_ID || header.ranker.version !== RANKER_VERSION || header.tokenizer !== TOKENIZER_ID)) {
+        throw incompatible(`format ${header.format}, ranker ${header.ranker?.id} v${header.ranker?.version}`, fixArgv);
+      }
+      if (!Number.isInteger(header.n_skills) || header.n_skills < 0 || !header.sections?.metaOff || !header.sections?.meta || header.sections.metaOff[1] !== (header.n_skills + 1) * 4) {
+        throw incompatible('a damaged metadata table', fixArgv);
       }
       const end = Math.max(...Object.values(header.sections).map(([o, l]) => o + l));
       if (end > size || size - end > 8) throw incompatible('a truncated file', fixArgv);
-      return new IndexReader(fd, header);
+      return new IndexReader(fd, header, !requireCurrentRanker);
     } catch (e) {
       closeSync(fd);
       throw e;
@@ -258,6 +283,7 @@ export class IndexReader {
 
   /** Index of a term in the sorted dictionary, or -1. */
   termIndex(term: string): number {
+    if (this.metaOnly) throw incompatible('metadata-only index reader');
     let lo = 0;
     let hi = this.header.n_terms - 1;
     while (lo <= hi) {
@@ -269,9 +295,13 @@ export class IndexReader {
     return -1;
   }
 
-  df(ti: number): number { return this.postOff[ti + 1]! - this.postOff[ti]!; }
+  df(ti: number): number {
+    if (this.metaOnly) throw incompatible('metadata-only index reader');
+    return this.postOff[ti + 1]! - this.postOff[ti]!;
+  }
 
   postings(ti: number): { docs: Uint32Array; tfs: Uint16Array } {
+    if (this.metaOnly) throw incompatible('metadata-only index reader');
     const a = this.postOff[ti]!;
     const c = this.postOff[ti + 1]! - a;
     const s = this.header.sections;

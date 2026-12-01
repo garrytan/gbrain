@@ -84,15 +84,24 @@ function pushWord(out: string[], w: string): string | null {
   return s;
 }
 
-function pushRawWord(out: string[], raw: string, wholeOut?: string[]): void {
-  if (PLURAL_ALLCAPS.test(raw)) {
-    const whole = pushWord(out, raw.slice(0, -1).toLowerCase());
-    if (whole && wholeOut) wholeOut.push(whole);
-    return;
-  }
+function pushRawWord(out: string[], raw: string, wholeOut?: string[], rawWholeOut?: string[]): void {
   const lower = raw.toLowerCase();
   const whole = pushWord(out, lower);
-  if (whole && wholeOut) wholeOut.push(whole);
+  if (whole) {
+    if (wholeOut) wholeOut.push(whole);
+    if (rawWholeOut) rawWholeOut.push(lower);
+  }
+  if (PLURAL_ALLCAPS.test(raw)) {
+    const singular = raw.slice(0, -1).toLowerCase();
+    if (singular.length >= 2 && !STOPWORDS.has(singular)) {
+      const singStem = stem(singular);
+      if (singStem !== whole) {
+        out.push(singStem);
+        if (wholeOut) wholeOut.push(singStem);
+      }
+    }
+    return;
+  }
   if (ASCII_ALNUM.test(raw) && HAS_LOWER.test(raw) && HAS_UPPER.test(raw)) {
     const parts = raw.match(CAMEL_PARTS);
     if (parts && parts.length >= 2) {
@@ -106,18 +115,19 @@ function pushRawWord(out: string[], raw: string, wholeOut?: string[]): void {
   }
 }
 
-function lexWithWhole(text: string, wholeOut?: string[]): string[] {
+function lexWithWhole(text: string, wholeOut?: string[], rawWholeOut?: string[]): string[] {
   const out: string[] = [];
   for (const piece of text.split(WORD_SPLIT)) {
     if (!piece) continue;
-    if (!HAS_CJK.test(piece)) { pushRawWord(out, piece, wholeOut); continue; }
+    if (!HAS_CJK.test(piece)) { pushRawWord(out, piece, wholeOut, rawWholeOut); continue; }
     for (const seg of piece.match(CJK_SEGMENTS) ?? []) {
-      if (!HAS_CJK.test(seg)) { pushRawWord(out, seg, wholeOut); continue; }
-      if (seg.length === 1) { out.push(seg); if (wholeOut) wholeOut.push(seg); continue; }
+      if (!HAS_CJK.test(seg)) { pushRawWord(out, seg, wholeOut, rawWholeOut); continue; }
+      if (seg.length === 1) { out.push(seg); if (wholeOut) wholeOut.push(seg); if (rawWholeOut) rawWholeOut.push(seg); continue; }
       for (let i = 0; i + 1 < seg.length; i++) {
         const bi = seg.slice(i, i + 2);
         out.push(bi);
         if (wholeOut) wholeOut.push(bi);
+        if (rawWholeOut) rawWholeOut.push(bi);
       }
     }
   }
@@ -134,18 +144,18 @@ export interface QueryTerm { term: string; weight: number; direct: boolean }
 export const EXPANSION_WEIGHT = 0.55;
 
 /** One-way colloquial/abbreviation to canonical skill-vocabulary intent expansions (zero network, deterministic). */
-const QUERY_EXPANSIONS: ReadonlyArray<{ triggers: readonly string[]; add: readonly string[] }> = [
+const QUERY_EXPANSIONS: ReadonlyArray<{ triggers: readonly string[]; rawTriggers?: readonly string[]; add: readonly string[] }> = [
   { triggers: ['google', 'lookup'], add: ['search', 'web'] },
   { triggers: ['weather', 'news', 'price', 'pricing'], add: ['search', 'web'] },
   { triggers: ['link', 'webpage', 'website', 'article'], add: ['url', 'fetch', 'web'] },
   { triggers: ['remember', 'forgot', 'previously'], add: ['memory', 'recall'] },
   { triggers: ['remind', 'reminder'], add: ['schedule', 'reminder', 'cron'] },
-  { triggers: ['photo', 'picture', 'meme'], add: ['image', 'screenshot'] },
-  { triggers: ['voice', 'recording'], add: ['audio', 'speech', 'transcribe'] },
+  { triggers: ['photo', 'picture'], rawTriggers: ['meme', 'memes'], add: ['image', 'screenshot'] },
+  { triggers: ['voice'], rawTriggers: ['recording', 'recordings'], add: ['audio', 'speech', 'transcribe'] },
   { triggers: ['bash', 'terminal'], add: ['shell', 'exec', 'command'] },
   { triggers: ['inbox', 'mail', 'gmail', 'unread'], add: ['email', 'inbox'] },
   { triggers: ['appointment', 'invite', 'standup'], add: ['calendar', 'meeting'] },
-  { triggers: ['prep', 'briefing', 'recap', 'tldr'], add: ['prepare', 'summary', 'digest'] },
+  { triggers: ['prep', 'recap', 'tldr'], rawTriggers: ['briefing', 'briefings'], add: ['prepare', 'summary', 'digest'] },
   { triggers: ['pr', 'diff'], add: ['pull', 'github', 'review'] },
   { triggers: ['todo', 'checklist'], add: ['task'] },
   { triggers: ['rollout', 'ship'], add: ['deploy'] },
@@ -156,6 +166,7 @@ const QUERY_EXPANSIONS: ReadonlyArray<{ triggers: readonly string[]; add: readon
 
 const STEMMED_EXPANSIONS = QUERY_EXPANSIONS.map(g => ({
   triggers: new Set(g.triggers.map(stem)),
+  rawTriggers: new Set(g.rawTriggers ?? []),
   add: [...new Set(g.add.map(stem))],
 }));
 
@@ -163,14 +174,17 @@ const STEMMED_EXPANSIONS = QUERY_EXPANSIONS.map(g => ({
 export function queryTerms(text: string): QueryTerm[] {
   const byTerm = new Map<string, QueryTerm>();
   const wholeTerms: string[] = [];
-  for (const t of lexWithWhole(text, wholeTerms)) {
+  const rawWholeTerms: string[] = [];
+  for (const t of lexWithWhole(text, wholeTerms, rawWholeTerms)) {
     if (!byTerm.has(t)) byTerm.set(t, { term: t, weight: 1, direct: true });
   }
   if (byTerm.size === 0) return [];
   const wholeSet = new Set(wholeTerms);
+  const rawWholeSet = new Set(rawWholeTerms);
   for (const g of STEMMED_EXPANSIONS) {
     let hit = false;
     for (const trig of g.triggers) if (wholeSet.has(trig)) { hit = true; break; }
+    if (!hit) for (const trig of g.rawTriggers) if (rawWholeSet.has(trig)) { hit = true; break; }
     if (!hit) continue;
     for (const a of g.add) {
       if (!byTerm.has(a)) byTerm.set(a, { term: a, weight: EXPANSION_WEIGHT, direct: false });

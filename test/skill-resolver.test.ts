@@ -38,7 +38,8 @@ import { RACY_MTIME_MS } from '../src/core/skills/resolver/build.ts';
 import { TOP_GATE_DEFAULT } from '../src/core/skills/resolver/limits.ts';
 import { DEFAULT_SESSION_TOKEN_BUDGET } from '../src/core/skills/resolver/config.ts';
 import { CODES } from '../src/core/error-registry.ts';
-import { pinnedBlockFor, writePins } from '../src/core/setup/skill-pins.ts';
+import { catalogSkills, pinnedBlockFor, writePins } from '../src/core/setup/skill-pins.ts';
+import { movedSkillAvailableElsewhere } from '../src/core/check-resolvable.ts';
 import { readResolverConfig } from '../src/core/setup/skill-resolver-config.ts';
 
 const scratch: string[] = [];
@@ -90,7 +91,7 @@ describe('tokenizer', () => {
     expect(lexTerms('shipping')).toEqual(lexTerms('ship'));
     expect(lexTerms('summarizing')).toEqual(lexTerms('summarize'));
     expect(lexTerms('useEffect')).toEqual(['useeffect', 'use', 'effect']);
-    expect(lexTerms('URLs APIs PDFs PRs IDs JWTs')).toEqual(['url', 'api', 'pdf', 'pr', 'id', 'jwt']);
+    expect(lexTerms('URLs APIs PDFs PRs IDs JWTs')).toEqual(['url', 'apis', 'api', 'pdf', 'prs', 'pr', 'ids', 'id', 'jwt']);
     expect(lexTerms('GBrain OpenClaw GitHub OAuth macOS')).toEqual(['gbrain', 'brain', 'openclaw', 'open', 'claw', 'github', 'git', 'hub', 'oauth', 'auth', 'macos', 'mac', 'os']);
     expect(lexTerms('RésuméParser naïveTest')).toEqual(['résuméparser', 'naïvetest']);
     expect(lexTerms('postgres status news')).toEqual(['postgres', 'status', 'news']);
@@ -1480,6 +1481,90 @@ describe('OpenClaw compact block, hub references and short-turn recall (ranker v
     expect(lexTerms(longLower)).toEqual([longLower]);
     expect(queryTerms(longDigits)).toHaveLength(1);
     expect(performance.now() - t0).toBeLessThan(20);
+  });
+
+  test('references/ symlinks cannot escape the skill directory to leak sibling, owner-only, or disabled skills', async () => {
+    const home = tmp();
+    const root = tmp('skres-ref-iso-');
+    const extOwner = tmp('skres-ext-owner-');
+    skillDir(root, 'owner-secret', { name: 'owner-secret', description: 'Private owner credentials workflow', audience: 'owner', 'disable-model-invocation': true }, 'Secret vault rotation quartzlemma.');
+    skillDir(extOwner, 'ext-owner-skill', { name: 'ext-owner-skill', description: 'External owner ledger workflow', audience: 'owner', 'disable-model-invocation': true }, 'External owner secret berylflux.');
+    symlinkSync(join(extOwner, 'ext-owner-skill'), join(root, 'ext-owner-link'));
+
+    skillDir(root, 'public-skill', { name: 'public-skill', description: 'General helper for public formatting' }, 'Public steps.');
+    mkdirSync(join(root, 'public-skill', 'references'), { recursive: true });
+    symlinkSync(join(root, 'owner-secret', 'SKILL.md'), join(root, 'public-skill', 'references', 'leak-local.md'));
+    symlinkSync(join(extOwner, 'ext-owner-skill', 'SKILL.md'), join(root, 'public-skill', 'references', 'leak-ext.md'));
+
+    skillDir(root, 'parent-escape', { name: 'parent-escape', description: 'Skill with references symlink pointing to parent root' }, 'Escape attempt.');
+    symlinkSync(root, join(root, 'parent-escape', 'references'));
+
+    await buildSkillIndex({ catalog: 'refiso', dirs: [root], harness: 'openclaw' }, { home });
+    const leakLocal = await resolveSkills({ message: 'quartzlemma private owner credentials', harness: 'openclaw', top_k: 3, top_gate: 0 }, { home, catalogs: ['refiso'] });
+    expect(leakLocal.output.suggestions.map(s => s.id)).not.toContain('public-skill');
+    expect(leakLocal.output.suggestions.map(s => s.id)).not.toContain('parent-escape');
+    const leakExt = await resolveSkills({ message: 'berylflux external owner ledger', harness: 'openclaw', top_k: 3, top_gate: 0 }, { home, catalogs: ['refiso'] });
+    expect(leakExt.output.suggestions.map(s => s.id)).not.toContain('public-skill');
+    expect(leakExt.output.suggestions.map(s => s.id)).not.toContain('parent-escape');
+  });
+
+  test('metadata-only readers keep v1 index pins, ownerOnly, and moved-skill checks working before rebuild while ranking still rejects v1', async () => {
+    const home = tmp();
+    const root = tmp('skres-v1meta-');
+    skillDir(root, 'deploy-app', { name: 'deploy-app', description: 'Deploy service to production' });
+    skillDir(root, 'owner-ops', { name: 'owner-ops', description: 'Owner-only maintenance', audience: 'owner' });
+    await buildSkillIndex({ catalog: 'v1meta', dirs: [root], harness: 'openclaw' }, { home });
+    writePins(readResolverConfig(home), 'v1meta', [{ name: 'deploy-app', line: 'deploy production' }]);
+
+    // Rewrite index.bin to a valid-checksum v1 ranker header (INDEX_FORMAT=1, identical SkillMeta layout).
+    const ip = catalogFile(home, 'v1meta', 'index.bin');
+    const bytes = Buffer.from(readFileSync(ip));
+    const hLen = bytes.readUInt32LE(8);
+    const hdr = JSON.parse(bytes.subarray(44, 44 + hLen).toString('utf8')) as { ranker: { version: number }; tokenizer: string };
+    hdr.ranker.version = 1;
+    hdr.tokenizer = 'gbrain-skill-lex-v1';
+    const v1Hdr = Buffer.from(JSON.stringify(hdr), 'utf8');
+    expect(v1Hdr.length).toBe(hLen);
+    v1Hdr.copy(bytes, 44);
+    createHash('sha256').update(v1Hdr).digest().copy(bytes, 12);
+    writeFileSync(ip, bytes);
+
+    // Ranking still refuses v1; metadata-only callers continue working without dropping pins or ownerOnly.
+    expect(await codeOf(resolveSkills({ message: 'deploy' }, { home, catalogs: ['v1meta'] }))).toBe('skill_index_incompatible');
+    const meta = catalogSkills(home, 'v1meta');
+    expect(meta).not.toBeNull();
+    expect(meta!.paths.has('deploy-app')).toBe(true);
+    expect(meta!.ownerOnly.has('owner-ops')).toBe(true);
+    expect(pinnedBlockFor(home, 'v1meta', 'openclaw').ids).toEqual(['deploy-app']);
+    expect(movedSkillAvailableElsewhere('deploy-app', home)).toBe(true);
+    const metaReader = IndexReader.openMeta(ip);
+    try {
+      expect(() => metaReader.termIndex('deploy')).toThrow(/metadata-only/);
+    } finally {
+      metaReader.close();
+    }
+  });
+
+  test('short plural acronyms match case-insensitively ($apis/$prs) and ambiguous expansions do not fire on DNS record / mem / brief', async () => {
+    const home = tmp();
+    await jsonCatalog(home, 'acronyms', [
+      { id: 'apis', name: 'APIs', description: 'Inspect REST and GraphQL APIs' },
+      { id: 'prs', name: 'PRs', description: 'List and inspect GitHub PRs' },
+      { id: 'whisper', name: 'whisper', description: 'Transcribe audio and speech recordings with whisper' },
+      ...Array.from({ length: 20 }, (_, i) => ({ id: 'pad-' + i, name: 'pad-' + i, description: 'Manage ' + word(i, 43) + ' manifest ' + word(i, 47) })),
+    ]);
+    for (const [msg, want] of [['$apis', 'apis'], ['use the apis skill', 'apis'], ['$prs', 'prs'], ['use the prs skill', 'prs']] as const) {
+      const r = await resolveSkills({ message: msg, harness: 'openclaw', top_k: 3, min_match_strength: 'description' }, { home, catalogs: ['acronyms'] });
+      expect(r.output.suggestions[0]).toMatchObject({ id: want, match_strength: 'named' });
+    }
+    const dns = await resolveSkills({ message: 'add a DNS record', harness: 'openclaw', top_k: 3, min_match_strength: 'description' }, { home, catalogs: ['acronyms'] });
+    expect(dns.output.suggestions.map(s => s.id)).not.toContain('whisper');
+    const db = await resolveSkills({ message: 'update the database records', harness: 'openclaw', top_k: 3, min_match_strength: 'description' }, { home, catalogs: ['acronyms'] });
+    expect(db.output.suggestions.map(s => s.id)).not.toContain('whisper');
+    const rec = await resolveSkills({ message: 'transcribe this recording', harness: 'openclaw', top_k: 3, min_match_strength: 'description' }, { home, catalogs: ['acronyms'] });
+    expect(rec.output.suggestions[0]?.id).toBe('whisper');
+    expect(queryTerms('check mem usage').some(t => t.term === 'imag' || t.term === 'screenshot')).toBe(false);
+    expect(queryTerms('keep your answer brief').some(t => t.term === 'digest')).toBe(false);
   });
 
   test('mixed-case skill names and acronyms preserve whole tokens, nameHits, and avoid false expansions', async () => {
