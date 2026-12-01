@@ -945,6 +945,123 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g3 rules of t
     });
   });
 
+  test('a list argument that is a scalar, a binary value, a map or an object is refused before any native read, and so is a list entry that is not a string, for every g3 member', async () => {
+    const belief = (subjectKeys: unknown) => [{ sourceId: 'default', slug: null, subjectKey: null, afterId: 0, limit: 10, recordedAfter: null, recordedUntil: null, subjectKeys, beforeId: null, descending: false }];
+    const variants = (over: Record<string, unknown>) => ['default', { types: ['person'], slugPatterns: ['people/%'], probes: ['%alice%'], limit: 5, ...over }, {}];
+    const lists: Array<[string, (bad: unknown) => unknown[]]> = [
+      ['findExactBasenameCandidates', bad => ['default', bad]],
+      ['readLiveSlugs', bad => ['default', bad]],
+      ['listLivePageTitles', bad => ['default', bad]],
+      ['listPageAliasNames', bad => ['default', bad]],
+      ['readPageAliasRows', bad => [['default'], bad]],
+      ['readTextMentionPages', bad => [['default'], bad]],
+      ['readEntityIdentityIdsForPages', bad => [bad]],
+      ['readPrefixCandidates', bad => ['default', { patterns: bad }]],
+      ['readPrefixTitleMatches', bad => ['default', bad, 'alice']],
+      ['readPrefixDirs', bad => ['default', bad, 'caller']],
+      ['readSeedTitleSlugs', bad => ['default', bad, 'alice']],
+      ['listNameVariantCardCandidates', bad => variants({ types: bad })],
+      ['listNameVariantCardCandidates', bad => variants({ slugPatterns: bad })],
+      ['listNameVariantCardCandidates', bad => variants({ probes: bad })],
+      ['listNameVariantCandidates', bad => ['default', { types: bad, slugPatterns: [], probes: ['%a%'], limit: 5 }]],
+      ['listNameVariantCandidates', bad => ['default', { types: ['person'], slugPatterns: bad, probes: ['%a%'], limit: 5 }]],
+      ['listNameVariantCandidates', bad => ['default', { types: ['person'], slugPatterns: [], probes: bad, limit: 5 }]],
+      ['readBeliefHistoryRows', belief],
+    ];
+    const refused = 'permission_denied:invalid_argument';
+    // A short string is the form that costs nothing to send and that the adapter spreads into one entry for each character.
+    const confusions: Array<[string, unknown]> = [['scalar', 'abc'], ['binary', Buffer.from('abc')], ['map', new Map([['a', 'b']])], ['object', { 0: 'abc' }], ['number', 7]];
+    let natives = 0;
+    const orig = owner.readCallerPageAccess.bind(owner);
+    const spies = [
+      spyOn(owner, 'readCallerPageAccess').mockImplementation((async (...args: Parameters<RustEngine['readCallerPageAccess']>) => { natives += 1; return orig(...args); }) as never),
+      spyOn(owner, 'listVisibleNameVariantCandidates').mockImplementation((async () => { natives += 1; return []; }) as never),
+    ];
+    const out: Record<string, unknown> = {};
+    try {
+      for (const [member, args] of lists) {
+        const scoped = remoteArgScope(owner, member, async () => { natives += 1; return []; }, () => true)!;
+        const answer = (bad: unknown) => asCaller(() => scoped(...args(bad)), WIDE).then(() => 'answered', (e: { code?: string; reason?: string }) => `${e.code}:${e.reason}`);
+        const row: Record<string, string> = {};
+        for (const [name, bad] of confusions) row[name] = await answer(bad);
+        // An entry that is not a string, inside a list that is one.
+        row.entryNumber = await answer([7]);
+        row.entryBinary = await answer([Buffer.from('abc')]);
+        const key = `${member} ${JSON.stringify(args('X')).slice(0, 60)}`;
+        out[key] = row;
+      }
+    } finally { for (const spy of spies) spy.mockRestore(); }
+    expect(natives).toBe(0);
+    const all = { scalar: refused, binary: refused, map: refused, object: refused, number: refused, entryNumber: refused, entryBinary: refused };
+    expect(Object.values(out).every(row => JSON.stringify(row) === JSON.stringify(all))).toBe(true);
+    // The single-value arguments (a slug, a title) answer closed or refuse, and read nothing, whatever shape they have.
+    const singles: Array<[string, (bad: unknown) => unknown[]]> = [
+      ['readPageTitle', bad => ['default', bad]], ['readPageReferenceDate', bad => ['default', bad]], ['readEntityAnchoredPages', bad => ['default', bad]],
+      ['readPrefixTitleMatches', bad => ['default', ['people/a'], bad]], ['readSeedTitleSlugs', bad => ['default', ['person'], bad]],
+    ];
+    let singleNatives = 0;
+    for (const [member, args] of singles) {
+      const scoped = remoteArgScope(owner, member, async () => { singleNatives += 1; return []; }, () => true)!;
+      for (const [, bad] of confusions) await asCaller(() => scoped(...args(bad)), WIDE).catch(() => undefined);
+    }
+    expect(singleNatives).toBe(0);
+    // The same through the served client, on an ordinary frame and inside a transaction.
+    expect({
+      dirs: await both('readPrefixDirs', ['default', 'abc', 'caller'], WIDE, same),
+      candidates: await both('readPrefixCandidates', ['default', { patterns: 'abc' }], WIDE, same),
+      aliasRows: await both('readPageAliasRows', [['default'], 'abc'], WIDE, same),
+    }).toEqual({ dirs: twice(refused), candidates: twice(refused), aliasRows: twice(refused) });
+  });
+
+  test('a string outside a list of more than 64 KiB is refused, and a list read forwards only the checked list to the store', async () => {
+    const seen: unknown[][] = [];
+    const take = (member: string) => remoteArgScope(owner, member, async (...args: unknown[]) => { seen.push([member, ...args]); return []; }, () => true)!;
+    const answer = (run: () => Promise<unknown>) => asCaller(run, WIDE).then(() => 'answered', (e: { code?: string; reason?: string }) => `${e.code}:${e.reason}`);
+    const out = {
+      longTitle: await answer(() => take('readPrefixTitleMatches')('default', ['people/a'], 'a'.repeat(64 * 1024 + 1))),
+      title: await answer(() => take('readPrefixTitleMatches')('default', ['people/a'], 'a'.repeat(64 * 1024))),
+      // A page row with more fields than the two it names, and a repeated slug: the store gets the two fields and each slug once.
+      pages: await answer(() => take('readEntityIdentityIdsForPages')([{ sourceId: 'default', slug: ALICE, extra: 'x'.repeat(1000), more: [1, 2, 3] }, { sourceId: 'default', slug: ALICE }])),
+      slugs: await answer(() => take('listLivePageTitles')('default', [ALICE, ALICE, BOB], { more: 'ignored' })),
+    };
+    expect(out).toEqual({ longTitle: refused('argument_too_long'), title: 'answered', pages: 'answered', slugs: 'answered' });
+    expect(seen).toEqual([
+      ['readPrefixTitleMatches', 'default', ['people/a'], 'a'.repeat(64 * 1024), 'caller'],
+      ['readEntityIdentityIdsForPages', [{ sourceId: 'default', slug: ALICE }, { sourceId: 'default', slug: ALICE }]],
+      ['listLivePageTitles', 'default', [ALICE, BOB]],
+    ]);
+    function refused(reason: string) { return `permission_denied:${reason}`; }
+  });
+
+  test('the argument walker treats a binary value as one value and bounds the nodes it visits', async () => {
+    let natives = 0;
+    const scoped = remoteArgScope(owner, 'readPageTitle', async () => { natives += 1; return null; }, () => true)!;
+    const answer = (...args: unknown[]) => asCaller(() => scoped(...args), WIDE).then(() => 'answered', (e: { code?: string; reason?: string }) => `${e.code}:${e.reason}`);
+    // The views a decoded frame holds (owner-ipc/codec.ts): none is walked a byte at a time.
+    const views = [Buffer.alloc(100_000), new Uint8Array(100_000), new Float64Array(10_000), new ArrayBuffer(1000)];
+    let walked = 0;
+    const real = Object.values;
+    const spy = spyOn(Object, 'values').mockImplementation(((o: object) => { if (ArrayBuffer.isView(o) || o instanceof ArrayBuffer) walked += 1; return real(o); }) as never);
+    const out: Record<string, string> = {};
+    try {
+      for (const [i, view] of views.entries()) out[`view${i}`] = await answer('default', 'notes/public', view);
+    } finally { spy.mockRestore(); }
+    // More nodes than any call names (a list of 16384 entries is the most one list holds): refused before any read.
+    const wide = Object.fromEntries(Array.from({ length: 270_000 }, (_, i) => [`k${i}`, i]));
+    const nested = Array.from({ length: 16 }, () => Array.from({ length: 16_384 }, (_, i) => ({ a: i, b: i })));
+    expect({
+      ...out, walked,
+      wide: await answer('default', 'notes/public', wide),
+      nested: await answer('default', 'notes/public', nested),
+      aBigView: await answer('default', 'notes/public', Buffer.alloc(17 << 20)),
+      natives,
+    }).toEqual({
+      view0: 'answered', view1: 'answered', view2: 'answered', view3: 'answered', walked: 0,
+      wide: 'permission_denied:probe_too_large', nested: 'permission_denied:probe_too_large', aBigView: 'permission_denied:probe_too_large',
+      natives: 4,
+    });
+  });
+
   test('a cancelled slug read stops before it reads a batch of pages for the caller', async () => {
     const ctrl = new AbortController();
     let calls = 0;
