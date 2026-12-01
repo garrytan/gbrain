@@ -40,6 +40,30 @@
  *   - The rendered-text count for a word leaves out HTML comments but not image
  *     alt text or link titles, so a formatting-split phrase can hide when the
  *     same phrase also sits in one of those.
+ *   - The line rules read source lines, not Markdown, so these miss or
+ *     invent findings:
+ *     - A code span closes at a shorter backtick run, or at an escaped one
+ *       (\`), so a `<!--` after it opens a comment or a hidden date counts.
+ *     - An escaped comment opener (\<!--) still opens a comment.
+ *     - A fence that starts a list item (`- ~~~`) is not seen, so its
+ *       closing line opens a fence that runs to the end.
+ *     - A setext heading (`Approvals` over `---`) is not an Approvals heading,
+ *       and only lowercase `<details` that starts a line is a fold (any text
+ *       after it counts, such as `<details pending`).
+ *     - An approval label or date in a link title counts as written, and
+ *       `- **Approval:**` outside an Approvals section is not an approval line.
+ *   - Only six named entities and numeric references are decoded, so a word
+ *     written with another entity (`Caf&eacute;`) is not found.
+ *   - Tags are stripped up to the first `>`, so text in a quoted attribute
+ *     that holds `>` can count as rendered text, also for the author line.
+ *   - The author line checks that the opener, "opened" and the login wording
+ *     sit in one paragraph, not that the opener is who opened this PR.
+ *   - Only http(s) URLs are skipped: link paths (`./docs/crew.md`) and
+ *     `www.` autolinks are checked for words.
+ *   - Phrase matching runs over the whole joined source with URLs blanked, so
+ *     a phrase can match across paragraphs or across a URL.
+ *   - URL masking recurses once per URL with no space between them, so a very
+ *     long line of joined URLs can overflow the stack.
  *
  * Exit: 0 no findings, 1 findings, 2 usage or read error.
  */

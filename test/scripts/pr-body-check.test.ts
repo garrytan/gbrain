@@ -89,10 +89,10 @@ describe('pr-body-check', () => {
   });
 
   test('an approval line without the dated owner go-ahead form is reported', () => {
-    const body = GOOD.replace('(2026-11-29 owner go-ahead for the tie-break fix)', '(Garry said do it)')
+    const body = GOOD.replace('(2026-11-29 owner go-ahead for the tie-break fix)', '(the owner said do it)')
       .replace('## Approvals\n', '## Approvals\n\nApproved: yes (record r-1).\n');
     const found = checkPrBody(body).filter((f) => f.rule === 'approval-form');
-    expect(found.map((f) => f.text)).toEqual(['Approved: yes (record r-1).', 'Plan: approved (Garry said do it).']);
+    expect(found.map((f) => f.text)).toEqual(['Approved: yes (record r-1).', 'Plan: approved (the owner said do it).']);
   });
 
   test('an approval keyword outside the Approvals section and not leading a line is not an approval line', () => {
