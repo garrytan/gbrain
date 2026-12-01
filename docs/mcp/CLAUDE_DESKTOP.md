@@ -114,10 +114,12 @@ Desktop connect through a local thin-client stdio bridge:
 
 Claude Desktop now relays every MCP call over HTTP to `http://localhost:3131/mcp`
 without touching the PGLite file lock, so `/admin` and Claude Desktop work side
-by side. If you also use Claude Code against the same PGLite brain, reconfigure
-Claude Code off direct local stdio onto the same HTTP server (see
-[CLAUDE_CODE.md](CLAUDE_CODE.md) — via `gbrain bootstrap harness` or the same
-thin-client `GBRAIN_HOME`) so it does not compete for the PGLite lock.
+by side. If you also use Claude Code against the same PGLite brain, move Claude
+Code off direct local stdio onto the same HTTP server — either by setting the
+same thin-client `GBRAIN_HOME` on its `gbrain` MCP entry in `~/.claude.json`,
+or by passing a bearer token pre-minted while PGLite is unlocked to
+`gbrain bootstrap harness` (see [CLAUDE_CODE.md](CLAUDE_CODE.md) and
+[bootstrap.md](../guides/bootstrap.md)).
 
 ## Remote setup (Tailscale / HTTPS)
 
