@@ -23,6 +23,7 @@ import type { DoctorContext } from '../src/commands/doctor/context.ts';
 import { applyAutoLinks, planAutoLinks } from '../src/core/entities/evidence/auto.ts';
 import { decisionId, IDENTITY_DIR, recordDecisions } from '../src/core/entities/identity-decisions.ts';
 import { listCollapses } from '../src/core/entities/evidence/collapse.ts';
+import { importFromFile } from '../src/core/import-file.ts';
 import * as mutations from '../src/core/persistence/page-mutations.ts';
 import { OperationError } from '../src/core/ops/contract.ts';
 
@@ -388,5 +389,136 @@ describe('with a repository', () => {
     git(root, 'commit', '-qam', 'kept apart by hand');
     expect((await applyAutoLinks(engine, plan)).collapses).toEqual([expect.objectContaining({ status: 'skipped', reason: 'changed', store: 'git' })]);
     expect(read(path)).toBe(edited);
+  });
+});
+
+for (const backend of testBackends()) describe(`db-only and non-git source file immutability (GST-4595) (${backend})`, () => {
+  let home: string;
+  let engine: BrainEngine;
+  let template: Awaited<ReturnType<typeof persistencePostgresTemplate>> | undefined;
+  let clone: { close: () => Promise<void> } | undefined;
+  let plainDir: string;
+  let parentRepoDir: string;
+  let nestedDir: string;
+  const pageA = '---\ntype: person\ntitle: Clara Example\nemail: clara@acme-example.invalid\n---\nClara Example is a contact.\n';
+  const pageB = '---\ntype: person\ntitle: Clara Example\nemail: clara@acme-example.invalid\n---\nMet Clara Example again at the offsite.\n';
+
+  beforeAll(async () => {
+    home = mkdtempSync(join(tmpdir(), 'gbrain-dedupe-dbonly-'));
+    if (backend === 'postgres') {
+      template = await persistencePostgresTemplate(requirePostgresTestDatabase());
+      const c = await template.clone();
+      engine = c.engine; clone = c;
+      await hasPendingMigrations(engine);
+    } else {
+      engine = await connectTemplateBrain(join(home, 'database'));
+    }
+    // Keep persistence_brain enabled (the real default for gbrain init --db-only).
+    const [def] = await engine.executeRaw<{ incarnation: number }>("SELECT incarnation FROM sources WHERE id = 'default'");
+    const inc = def?.incarnation ?? 1;
+    await engine.setConfig(`shared_skills.content.v1.default.${inc}`, JSON.stringify({
+      version: 1, brain_id: 'test-dbonly-brain', source_id: 'default', source_incarnation: inc,
+      repository_kind: 'db_only', root_path: null, created_at: '2026-11-30T00:00:00.000Z',
+    }));
+
+    plainDir = join(home, 'plain-work');
+    mkdirSync(join(plainDir, 'people'), { recursive: true });
+    writeFileSync(join(plainDir, 'people/clara-example.md'), pageA);
+    writeFileSync(join(plainDir, 'people/clara-example-2.md'), pageB);
+    await engine.executeRaw('INSERT INTO sources(id, name, local_path) VALUES($1, $1, $2) ON CONFLICT (id) DO UPDATE SET local_path = EXCLUDED.local_path', ['work', plainDir]);
+    await importFromFile(engine, join(plainDir, 'people/clara-example.md'), 'people/clara-example.md', { sourceId: 'work', noEmbed: true });
+    await importFromFile(engine, join(plainDir, 'people/clara-example-2.md'), 'people/clara-example-2.md', { sourceId: 'work', noEmbed: true });
+
+    // A non-git folder sitting inside an unrelated parent git repo on a --db-only brain.
+    parentRepoDir = join(home, 'parent-repo');
+    nestedDir = join(parentRepoDir, 'imported-notes');
+    mkdirSync(join(nestedDir, 'people'), { recursive: true });
+    git(parentRepoDir, 'init', '-q', '-b', 'main');
+    git(parentRepoDir, 'config', 'user.email', 'test@example.invalid');
+    git(parentRepoDir, 'config', 'user.name', 'Test');
+    writeFileSync(join(nestedDir, 'people/theo-example.md'), '---\ntype: person\ntitle: Theo Example\nemail: theo@acme-example.invalid\n---\nTheo notes.\n');
+    writeFileSync(join(nestedDir, 'people/theo-example-2.md'), '---\ntype: person\ntitle: Theo Example\nemail: theo@acme-example.invalid\n---\nTheo notes 2.\n');
+    git(parentRepoDir, 'add', '-A');
+    git(parentRepoDir, 'commit', '-qm', 'parent repo seed');
+    await engine.executeRaw('INSERT INTO sources(id, name, local_path) VALUES($1, $1, $2) ON CONFLICT (id) DO UPDATE SET local_path = EXCLUDED.local_path', ['nested', nestedDir]);
+    await importFromFile(engine, join(nestedDir, 'people/theo-example.md'), 'people/theo-example.md', { sourceId: 'nested', noEmbed: true });
+    await importFromFile(engine, join(nestedDir, 'people/theo-example-2.md'), 'people/theo-example-2.md', { sourceId: 'nested', noEmbed: true });
+  }, 120_000);
+
+  afterAll(async () => {
+    if (backend === 'postgres') { await clone?.close(); await template?.dispose(); } else await engine.disconnect();
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  const h = harness(() => engine);
+
+  test('C7 collapse and undo on a --db-only brain update only the database, never rewriting disk files or auto-claiming worktrees', async () => {
+    const beforeA = readFileSync(join(plainDir, 'people/clara-example.md'), 'utf8');
+    const beforeB = readFileSync(join(plainDir, 'people/clara-example-2.md'), 'utf8');
+    const beforeTheoA = readFileSync(join(nestedDir, 'people/theo-example.md'), 'utf8');
+    const beforeTheoB = readFileSync(join(nestedDir, 'people/theo-example-2.md'), 'utf8');
+    const parentCommitsBefore = Number(git(parentRepoDir, 'rev-list', '--count', 'HEAD'));
+
+    const plan = await h.json(['auto']);
+    const workPlan = plan.collapses.find((c: any) => c.source_id === 'work');
+    const nestedPlan = plan.collapses.find((c: any) => c.source_id === 'nested');
+    expect(workPlan).toMatchObject({ store: 'database' });
+    expect(nestedPlan).toMatchObject({ store: 'database' });
+
+    const applied = await h.json(['auto', '--apply']);
+    expect(applied.collapsed).toContainEqual(expect.objectContaining({ collapse: workPlan.collapse, status: 'collapsed', store: 'database' }));
+    expect(applied.collapsed).toContainEqual(expect.objectContaining({ collapse: nestedPlan.collapse, status: 'collapsed', store: 'database' }));
+
+    // Database reflects merged_into on retired pages.
+    expect((await h.fm(workPlan.retired, 'work')).merged_into).toBe(workPlan.canonical);
+    expect((await h.fm(nestedPlan.retired, 'nested')).merged_into).toBe(nestedPlan.canonical);
+
+    // Zero Markdown mutations on disk, zero parent-repo commits, and zero auto-claimed worktrees/bindings.
+    expect(readFileSync(join(plainDir, 'people/clara-example.md'), 'utf8')).toBe(beforeA);
+    expect(readFileSync(join(plainDir, 'people/clara-example-2.md'), 'utf8')).toBe(beforeB);
+    expect(readFileSync(join(nestedDir, 'people/theo-example.md'), 'utf8')).toBe(beforeTheoA);
+    expect(readFileSync(join(nestedDir, 'people/theo-example-2.md'), 'utf8')).toBe(beforeTheoB);
+    expect(Number(git(parentRepoDir, 'rev-list', '--count', 'HEAD'))).toBe(parentCommitsBefore);
+    expect(await engine.executeRaw('SELECT source_id FROM persistence_source_bindings')).toEqual([]);
+    expect(await engine.executeRaw('SELECT id FROM persistence_worktrees')).toEqual([]);
+
+    // Undo also stays database-only and leaves disk files untouched.
+    const undone = await h.json(['undo', workPlan.collapse]);
+    expect(undone.collapses).toEqual([expect.objectContaining({ collapse: workPlan.collapse, status: 'undone', store: 'database' })]);
+    expect(await h.fm(workPlan.retired, 'work')).not.toHaveProperty('merged_into');
+    expect(readFileSync(join(plainDir, 'people/clara-example.md'), 'utf8')).toBe(beforeA);
+    expect(readFileSync(join(plainDir, 'people/clara-example-2.md'), 'utf8')).toBe(beforeB);
+    expect(await engine.executeRaw('SELECT source_id FROM persistence_source_bindings')).toEqual([]);
+  });
+
+  test('sync.write_through=false keeps C7 collapse in the database even when the source is a git repository', async () => {
+    const gitSrc = join(home, 'wt-off-repo');
+    mkdirSync(join(gitSrc, 'people'), { recursive: true });
+    git(gitSrc, 'init', '-q', '-b', 'main');
+    git(gitSrc, 'config', 'user.email', 'test@example.invalid');
+    git(gitSrc, 'config', 'user.name', 'Test');
+    const aText = '---\ntype: person\ntitle: Nora Example\nemail: nora@acme-example.invalid\n---\nNora notes.\n';
+    const bText = '---\ntype: person\ntitle: Nora Example\nemail: nora@acme-example.invalid\n---\nNora notes 2.\n';
+    writeFileSync(join(gitSrc, 'people/nora-example.md'), aText);
+    writeFileSync(join(gitSrc, 'people/nora-example-2.md'), bText);
+    git(gitSrc, 'add', '-A');
+    git(gitSrc, 'commit', '-qm', 'seed');
+    const commitsBefore = Number(git(gitSrc, 'rev-list', '--count', 'HEAD'));
+    await engine.executeRaw('INSERT INTO sources(id, name, local_path) VALUES($1, $1, $2) ON CONFLICT (id) DO UPDATE SET local_path = EXCLUDED.local_path', ['wt-off', gitSrc]);
+    await importFromFile(engine, join(gitSrc, 'people/nora-example.md'), 'people/nora-example.md', { sourceId: 'wt-off', noEmbed: true });
+    await importFromFile(engine, join(gitSrc, 'people/nora-example-2.md'), 'people/nora-example-2.md', { sourceId: 'wt-off', noEmbed: true });
+    await engine.setConfig('sync.write_through', 'false');
+    try {
+      const plan = await h.json(['auto', '--source', 'wt-off']);
+      expect(plan.collapses).toHaveLength(1);
+      expect(plan.collapses[0]).toMatchObject({ source_id: 'wt-off', store: 'database' });
+      const applied = await h.json(['auto', '--source', 'wt-off', '--apply']);
+      expect(applied.collapsed).toEqual([expect.objectContaining({ status: 'collapsed', store: 'database' })]);
+      expect(readFileSync(join(gitSrc, 'people/nora-example.md'), 'utf8')).toBe(aText);
+      expect(readFileSync(join(gitSrc, 'people/nora-example-2.md'), 'utf8')).toBe(bText);
+      expect(Number(git(gitSrc, 'rev-list', '--count', 'HEAD'))).toBe(commitsBefore);
+    } finally {
+      await engine.setConfig('sync.write_through', 'true');
+    }
   });
 });

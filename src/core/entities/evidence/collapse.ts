@@ -20,15 +20,19 @@
  * removed.
  */
 import { randomUUID } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { dump, JSON_SCHEMA } from 'js-yaml';
 import type { BrainEngine } from '../../engine.ts';
 import type { Page } from '../../types.ts';
 import type { GBrainConfig } from '../../config.ts';
 import type { IdentityMemberRef } from '../../engine-sql/identity-decisions.ts';
 import { isGitWorkTree, sourcePolicyRoot } from '../../access/policy-git.ts';
+import { checkoutRoot } from '../../git/commit-push.ts';
 import { readOnlyCheckout } from '../../persistence/mirror-read-only.ts';
+import { contentSetupKey } from '../../shared-skills/setup.ts';
+import { parseSourceConfig } from '../../sources-load.ts';
+import { DEFAULT_SOURCE_ID } from '../../sync-failure-ledger.ts';
 import { loadBoundedYaml } from '../../data-frontmatter.ts';
 import { serializePageToMarkdown } from '../../markdown.ts';
 import { withoutBody } from '../../page-body/page-shape.ts';
@@ -68,10 +72,42 @@ export interface CollapseOutcome { collapse: string; status: 'collapsed' | 'undo
 
 type Store = { kind: 'git'; root: string } | { kind: 'database' } | { kind: 'read_only' };
 
+/**
+ * True when this source belongs to a `--db-only` brain (or carries a `db_only` content receipt itself) and is not its
+ * own git repository checkout, so a plain folder inside an enclosing parent repository never writes to disk or commits.
+ */
+async function isDbOnlyUnownedSource(engine: BrainEngine, sourceId: string, root: string): Promise<boolean> {
+  const receiptKind = async (id: string, incarnation: string | undefined): Promise<string | null> => {
+    if (!incarnation) return null;
+    const raw = await engine.getConfig(contentSetupKey(id, incarnation));
+    if (!raw) return null;
+    try { const parsed = JSON.parse(raw) as { repository_kind?: unknown }; return typeof parsed.repository_kind === 'string' ? parsed.repository_kind : null; }
+    catch { return null; }
+  };
+  const targetInc = await engine.readSourceIncarnation(sourceId);
+  if (await receiptKind(sourceId, targetInc?.incarnation) === 'db_only') return true;
+  const defInc = sourceId === DEFAULT_SOURCE_ID ? targetInc : await engine.readSourceIncarnation(DEFAULT_SOURCE_ID);
+  if (await receiptKind(DEFAULT_SOURCE_ID, defInc?.incarnation) !== 'db_only') return false;
+  const target = await engine.getSource(sourceId);
+  if (target?.last_commit) return false;
+  const cfg = parseSourceConfig(target?.config ?? targetInc?.config);
+  if (cfg.canonical === 'git' || cfg.remote_url) return false;
+  let ownGitRoot = false;
+  try {
+    const top = await checkoutRoot(root);
+    ownGitRoot = Boolean(top && realpathSync(resolve(top)) === realpathSync(resolve(root)));
+  } catch { ownGitRoot = false; }
+  return !ownGitRoot;
+}
+
 async function storeOf(engine: BrainEngine, sourceId: string): Promise<Store> {
   if (!(await engine.listAllSources()).some(x => x.id === sourceId) || await readOnlyCheckout(engine, sourceId)) return { kind: 'read_only' };
+  const writeThrough = await engine.getConfig('sync.write_through');
+  if (writeThrough && /^(false|0|off|no)$/i.test(writeThrough.trim())) return { kind: 'database' };
   const root = await sourcePolicyRoot(engine, sourceId);
-  return root && isGitWorkTree(root) ? { kind: 'git', root } : { kind: 'database' };
+  if (!root || !isGitWorkTree(root)) return { kind: 'database' };
+  if (await isDbOnlyUnownedSource(engine, sourceId, root)) return { kind: 'database' };
+  return { kind: 'git', root };
 }
 
 const strings = (v: unknown): string[] => (Array.isArray(v) ? v : [v]).filter((x): x is string => typeof x === 'string').map(x => x.trim()).filter(Boolean);
@@ -235,8 +271,9 @@ async function editPageHead(engine: BrainEngine, config: GBrainConfig | null, so
     const ctx = { engine, config: config ?? ({ engine: engine.kind } as never), remote: false, dryRun: false, sourceId,
       logger: { info() {}, warn() {}, error() {} } } as unknown as Parameters<typeof submitPageMutation>[0];
     try {
-      await submitPageMutation(ctx, { operation: 'edit_page', params: { slug, source_id: sourceId, edits: [{ old_text: head(fm), new_text: head(next) }],
-        expected_revision: snapshot.revision, request_id: randomUUID(), reason } });
+      await submitPageMutation(ctx, { operation: 'edit_page', databaseOnly: 'no_repo_configured',
+        params: { slug, source_id: sourceId, edits: [{ old_text: head(fm), new_text: head(next) }],
+          expected_revision: snapshot.revision, request_id: randomUUID(), reason } });
       return 'edited';
     } catch (error) {
       if (error instanceof OperationError && ['revision_conflict', 'changed_since_preview'].includes(error.code)) return 'changed';

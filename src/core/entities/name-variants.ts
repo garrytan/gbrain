@@ -133,7 +133,7 @@ export function hasLeadingTitle(text: string): boolean {
   return parsePersonName(text).titles.length > 0;
 }
 
-function sameGivenName(a: string, b: string): boolean {
+export function sameGivenName(a: string, b: string): boolean {
   if (a === b) return true;
   const ga = NICKNAMES.get(a);
   const gb = NICKNAMES.get(b);
@@ -143,6 +143,83 @@ function sameGivenName(a: string, b: string): boolean {
 
 /** A word that is a given name the nickname table knows (`sarah`, `michael`, `mike`), lowercased. */
 export const isKnownGivenName = (word: string) => NICKNAMES.has(word.toLowerCase());
+
+/**
+ * Romanization and spelling equivalents of one given name across scripts and orthographies
+ * (e.g. Cyrillic/Arabic transliterations and common spelling pairs). Conservative: distinct gendered
+ * or lookalike pairs (`maria`/`mario`, `alex`/`alexa`, `jon`/`john`, `kate`/`katie`) stay apart.
+ */
+const TRANSLITERATION_GROUPS: readonly string[] = [
+  'aleksandr alexander alexandr', 'aleksei alexei alexey aleksey', 'dmitri dmitry dmitriy dimitri dimitry',
+  'sergei sergey sergii', 'andrei andrey andriy', 'yevgeny evgeny evgeni evgeniy yevgeniy',
+  'fyodor fedor fiodor', 'mikhail michail mikhayl mykhailo', 'ksenia xenia kseniya xeniya',
+  'yuliya yulia julia iulia', 'natalya natalia nataliya', 'tatyana tatiana', 'anastasiya anastasia',
+  'oksana oxana', 'ekaterina yekaterina katerina', 'elena yelena', 'mariya maria', 'ilya ilia illya',
+  'yuri yury yuriy', 'nikolai nikolay mykola', 'oleg oleh', 'viktor victor', 'maksim maxim',
+  'mohammed muhammad mohammad muhammed mohamad', 'yusuf youssef yousef yousuf yusef',
+  'ahmad ahmed', 'hussein hussain husein hossein', 'mustafa mostafa', 'aisha ayesha aishah',
+  'zainab zaynab', 'fatima fatimah', 'nadiya nadia', 'khalid khaled', 'ismail ismael',
+  'tariq tarik', 'karim kareem', 'salim saleem', 'rashid rasheed', 'hassan hasan',
+  'catherine katherine katharine kathryn', 'sofia sophia', 'sara sarah', 'stephen steven',
+  'philip phillip', 'geoffrey jeffrey', 'kristina christina', 'kristine christine',
+  'lukas lucas', 'eric erik', 'carl karl', 'mark marc', 'brian bryan', 'sean shaun shawn',
+  'rebecca rebekah', 'rachel rachael', 'hannah hana', 'nicolas nicholas', 'jonathan johnathan',
+];
+
+const TRANSLITERATIONS: ReadonlyMap<string, ReadonlySet<number>> = (() => {
+  const map = new Map<string, Set<number>>();
+  TRANSLITERATION_GROUPS.forEach((group, id) => {
+    for (const name of group.split(' ')) {
+      if (!map.has(name)) map.set(name, new Set());
+      map.get(name)!.add(id);
+    }
+  });
+  return map;
+})();
+
+function transliterationFold(raw: string): string {
+  let s = foldNonDecomposingLatin(raw).normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z]/g, '');
+  if (s.length < 4) return s;
+  s = s.replace(/^ye/, 'e').replace(/^(?:yu|ju|iu)/, 'ju');
+  s = s.replace(/ks/g, 'x').replace(/ph/g, 'f').replace(/chr/g, 'kr').replace(/ck/g, 'k');
+  s = s.replace(/c(?=[aourlt]|$)/g, 'k');
+  s = s.replace(/(?:iya|ija|ya|ia)$/g, 'ia');
+  s = s.replace(/(?:ey|ei|iy|ii|ij|y|i)$/g, 'i');
+  s = s.replace(/([a-z])\1+/g, '$1');
+  s = s.replace(/([aeiou])h$/g, '$1');
+  return s;
+}
+
+/** True when two single name words are transliteration or spelling variants of the same name. */
+export function sameTransliteration(a: string, b: string): boolean {
+  const x = foldNonDecomposingLatin(a).normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z]/g, '');
+  const y = foldNonDecomposingLatin(b).normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z]/g, '');
+  if (!x || !y) return false;
+  if (x === y) return true;
+  const gx = TRANSLITERATIONS.get(x);
+  const gy = TRANSLITERATIONS.get(y);
+  if (gx && gy) for (const g of gx) if (gy.has(g)) return true;
+  if (x.length < 4 || y.length < 4) return false;
+  return transliterationFold(x) === transliterationFold(y);
+}
+
+/**
+ * True when two multi-word person names differ only by transliteration/spelling of the given name
+ * (with identical surname) or transliteration/spelling of the surname (with matching given names).
+ */
+export function transliterationNamesMatch(a: string, b: string): boolean {
+  if (/[@\d]/.test(`${a}${b}`)) return false;
+  const x = parsePersonName(a).core;
+  const y = parsePersonName(b).core;
+  if (x.length < 2 || x.length !== y.length) return false;
+  const last = x.length - 1;
+  const xGiven = x.slice(0, last);
+  const yGiven = y.slice(0, last);
+  if (x[last] === y[last]) {
+    return xGiven.every((w, i) => w === yGiven[i] || sameTransliteration(w, yGiven[i]!));
+  }
+  return xGiven.every((w, i) => w === yGiven[i]) && sameTransliteration(x[last]!, y[last]!);
+}
 
 /** Alternate forms that are English stopwords: full-text search drops them, so a variant would lose its given name. */
 const STOPWORD_GIVEN_FORMS: ReadonlySet<string> = new Set(['will', 'don']);
