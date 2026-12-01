@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { HOUSEHOLD_SCAN_CAP } from '../src/core/ops/household.ts';
+import { calendarDay } from '../src/core/household/assess.ts';
 import { importFromContent } from '../src/core/import-file.ts';
 import { readPageBodyPolicy } from '../src/core/page-body/limits.ts';
 import { importStreamedMarkdownFile } from '../src/core/page-body/streamed-import.ts';
@@ -193,7 +194,7 @@ describe('one write admission on every path, and writes that keep their state (H
 
   test('household_add with a gift state records which year the gift is for (outside#9)', async () => {
     const add = await call('household_add', { kind: 'birthday', title: 'Quinn birthday', on: '12-31', gift: 'ideas' });
-    const year = new Date().getUTCFullYear();
+    const year = Number(calendarDay(Date.now(), TIMEZONE).slice(0, 4));
     expect([year, year + 1]).toContain((await engine.getPage(add.slug))!.frontmatter.gift_for as number);
   });
 
