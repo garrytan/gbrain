@@ -284,8 +284,7 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
       if (helloTimer) clearTimeout(helloTimer);
       follower = primaryFollowerSession({ engine: side.engine, principal: who, network, offered: offered.has(FOLLOWER_CAP), opts: opts.follower, socket, refuse: refuseConnection, log: opts.log, gate: state.gate });
       if (follower) caps.add(FOLLOWER_CAP);
-      const answer = { ...ctx.hello, t: 'hello', v: OWNER_IPC_VERSION_V3, version: OWNER_IPC_VERSION_V3, caps: [...caps], server_id: state.serverId,
-        ...(who.floorRemote ? { floor: 'remote' } : {}) };
+      const answer = { ...ctx.hello, t: 'hello', v: OWNER_IPC_VERSION_V3, version: OWNER_IPC_VERSION_V3, caps: [...caps], server_id: state.serverId, ...(who.floorRemote ? { floor: 'remote' } : {}) };
       writeFrame(answer);
       if ((who.kind === 'owner_token' || who.kind === 'member_token') && token !== null) {
         recheckTimer = setInterval(() => {
@@ -328,8 +327,7 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
   const replica = sessionReplica({ gate: state.gate, positions: state.positions, writeFrame, encodeErr }); // replica acks
 
   const prepareCall = async (sent: Record<string, unknown>, tail: Buffer | null, bytes: number): Promise<void> => {
-    // A member key's call runs under the member claim the store holds for it, never the frame's (B3).
-    const frame = principal!.claim ? { ...sent, claim: principal!.claim } : sent;
+    const frame = principal!.claim ? { ...sent, claim: principal!.claim } : sent; // a member key: the stored claim (B3)
     const id = Number(frame.id);
     const kind = frame.t === 'fn' ? 'fn' : 'call';
     const member = String(kind === 'fn' ? frame.name : frame.member);
@@ -347,8 +345,7 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
     } catch { replyDirect(id, member, servedProtocol('frame_malformed', 'reason=tail_reference')); return; }
     // B3: the record the call runs under is the principal's decision; the owner's narrowing claim passes unchanged.
     try { access = frameAccessWire(principal!, access, member); } catch (error) { replyDirect(id, member, error); return; }
-    // A member key's whole operation runs under the grant the store holds for it, never the one the frame claims.
-    if (kind === 'fn' && principal!.grant) args = memberWholeOperation(args, principal!.grant as unknown as Record<string, unknown>);
+    if (kind === 'fn' && principal!.grant) args = memberWholeOperation(args, principal!.grant as unknown as Record<string, unknown>); // the stored grant
     // A call inside a transaction the client holds runs on that transaction at once, outside the permit queue: the
     // call that holds the transaction already holds a permit (a borrowed handle) or the writer (a client's own).
     // Not awaited: such a call may call back into the client, whose own calls on the transaction arrive behind it.

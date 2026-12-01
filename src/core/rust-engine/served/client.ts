@@ -199,8 +199,7 @@ export async function connectServed(url: string, opts: ConnectServedOptions = {}
   let socket: Socket;
   let hello!: ServedConnection['hello'];
   let caps = new Set<string>();
-  // The server said the connection's credential allows only remote callers (a member key, served/auth.ts).
-  let floorRemote = false;
+  let floorRemote = false; // the hello said this credential allows only remote callers (a member key, served/auth.ts)
   let closedByUser = false;
   let lastPosition: CommitPositionWire | null = null;
   let reconnecting: Promise<void> | null = null;
