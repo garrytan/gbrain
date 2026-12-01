@@ -289,7 +289,10 @@ export async function bindResolveIpcForServe(
       context_pack: makeContextPackIpcHandler(engine, defaultSource, opts.firstSessionLane ? { firstSessionLane: opts.firstSessionLane } : {}),
       ...syncHandlers,
       ...sweepHandlers,
+      // GST-4183 3c-B: the harness policy hook's authoritative answer; a lean (read-only) serve cannot hold budgets.
+      ...(opts.lean ? {} : { policy_hook: async (req: Parameters<NonNullable<IpcHandlers['policy_hook']>>[0]) => (await import('../core/policy/hook-serve.ts')).policyHookOnServe(engine, cfg, req) }),
     };
+    const publisher = opts.lean ? null : (await import('../core/policy/served.ts')).startServedPublisher(engine);
     const serverOpts: IpcServerOpts = {
       // The IPC resolve path IS the ambient reflex channel. Logging happens
       // at DELIVERY (post-write), not inside the resolver — a block the
@@ -367,6 +370,7 @@ export async function bindResolveIpcForServe(
         // server.close() unlinks the pathname THIS listener bound; never
         // blind-unlink the path — it may belong to a newer live serve (#4896).
         for (const slot of slots) { try { slot.server?.close(); } catch { /* noop */ } }
+        publisher?.stop();
         persistence?.close();
       },
     };

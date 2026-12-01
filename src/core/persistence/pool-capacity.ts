@@ -1,5 +1,5 @@
 import type { BrainEngine } from '../engine.ts';
-import { poolLongHoldCapacity, tryAcquirePoolLongHold, type BudgetPool } from '../pool-budget.ts';
+import { physicalPool, poolLongHoldCapacity, tryAcquirePoolLongHold, type BudgetPool } from '../pool-budget.ts';
 
 const embedded = new WeakSet<BrainEngine>();
 const publishing = new WeakMap<object, number>();
@@ -16,13 +16,14 @@ export function publicationConcurrency(engine: BrainEngine): number {
 export function tryAcquirePublicationCapacity(engine: BrainEngine, limit?: number): (() => void) | null {
   if (engine.kind === 'postgres') {
     const pool = ordinaryPool(engine);
-    const count = publishing.get(pool) ?? 0;
+    const key = physicalPool(pool); // a held view of the pool (shadow write sampling) counts against the pool itself
+    const count = publishing.get(key) ?? 0;
     if (count >= (limit === undefined ? publicationConcurrency(engine) : Math.min(limit, poolLongHoldCapacity(pool)))) return null;
     const release = tryAcquirePoolLongHold(pool);
     if (!release) return null;
-    publishing.set(pool, count + 1);
+    publishing.set(key, count + 1);
     let released = false;
-    return () => { if (!released) { released = true; publishing.set(pool, (publishing.get(pool) ?? 1) - 1); release(); } };
+    return () => { if (!released) { released = true; publishing.set(key, (publishing.get(key) ?? 1) - 1); release(); } };
   }
   if (embedded.has(engine)) return null;
   embedded.add(engine);

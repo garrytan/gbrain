@@ -75,6 +75,7 @@ import { claudeCliSelfSessionIds } from '../ai/providers/claude-cli-scratch.ts';
 import { BudgetExhausted, BudgetTracker, loadPricingOverrides } from '../budget/budget-tracker.ts';
 import type { MaintenanceWriteWait } from '../persistence/maintenance-wait.ts';
 import { connectorAtomExclusionSql } from './connector-atoms.ts';
+import { SOURCE_ATOM_OPT_OUT_SQL, SOURCE_ATOM_OPTED_OUT_SQL, sourceAtomPolicySkip } from './source-atom-policy.ts';
 import { resolveExtractAtomsCostGate, resolveEmbedModelForCostGate, settleExtractAtomsCostGate } from './extract-atoms-cost-gate.ts';
 import { writeReceipt } from '../extract/receipt-writer.ts';
 import { classifyRunStop, providerHaltReason, upsertExtractRollup } from '../extract/rollup-writer.ts';
@@ -90,14 +91,17 @@ import { atomSourceDate, transcriptAtomSourceDate } from './atom-source-date.ts'
 import { normalizeForGrounding, isGroundingQuoteMark } from './synthesize-verify.ts';
 import type { TranscriptPageIndex } from '../transcripts/discover.ts';
 import { atomOriginPin, atomWriteFailure, type AtomWriteFailure, concurrentAtomBatch, managedAtomSession, readAtomOrigin, resumeManagedAtoms, publishManagedAtoms, publishManagedAtomGeneration, resumeManagedGenerationMembers,
-  MANAGED_ATOM_DISCOVERY_SQL, managedAtomDiscoverySql, type AtomOrigin } from '../persistence/atom-maintenance.ts';
+  MANAGED_ATOM_DISCOVERY_SQL, managedAtomDiscoverySql, reuseManagedAtomCompletion, type AtomOrigin } from '../persistence/atom-maintenance.ts';
 import { effectiveVisibility, folderRestricted } from '../search/private-visibility.ts';
 import { OperationError } from '../ops/contract.ts';
 import { isOpPageSlug } from '../ops/context.ts';
 import type { WriteReceipt } from '../persistence/types.ts';
+import { atomBatchAnswered, atomBatchApplied, atomBatchChat, atomBatchKeepsTranscript, atomBatchDetails, atomBatchOrigin, atomBatchSummary, discoverAroundAtomBatches, openAtomBatchLane, startAtomBatchRun, submitAtomBatch } from './extract-atoms-batch-route.ts';
+import type { BatchLaneDeps } from '../ai/batch/lane.ts';
 import { acceptedPendingReceipt } from '../persistence/accepted-pending.ts';
-import { AtomPageStateError, MAX_DETERMINISTIC_FAILURES, readAtomPageIdentity, writeAtomPageState, type AtomPageInput } from './extract-atoms-page-state.ts';
-import { atomGenerationOrigin, atomInputPin, heldAtomInputExclusionSql, heldLine, publishUnmanagedAtoms, resolveTranscriptAtomSlug, resolveTranscriptKeys, transcriptRoot } from './extract-atoms-generation.ts';
+import { AtomPageStateError, canonicalPageInputs, MAX_DETERMINISTIC_FAILURES, PAGE_ATOMS_CURRENT_EXCLUSION_SQL, readAtomPageIdentity, renamedPrivateReofferSql, reuseUnchangedAtoms, scanStillCurrentSql, currentPageInput, writeAtomPageState, type AtomPageInput } from './extract-atoms-page-state.ts';
+import { heldRowsForCaller } from '../eligibility/fence-overlay.ts';
+import { atomGenerationOrigin, atomInputPin, heldAtomInputExclusionSql, heldLine, publishUnmanagedAtoms, resolveTranscriptAtomSlug, resolveTranscriptKeys, retireOnEmptyRescan, retireRenamedOriginAtoms, transcriptRoot } from './extract-atoms-generation.ts';
 import { currentHoldIds, heldForInput } from '../generations/publish.ts';
 import { ATOM_TYPES, ATOMS_RESPONSE_SCHEMA } from './extract-atoms-schema.ts';
 import { parseAtomsOutcome } from './extract-atoms-parse.ts';
@@ -161,9 +165,9 @@ const pageScanStateExclusionSql = (maxInputChars?: string) => `AND NOT EXISTS (
   WHERE scan.source_incarnation=(SELECT s.incarnation FROM sources s WHERE s.id=p.source_id)
     AND scan.page_id=p.id AND scan.content_hash=p.content_hash
     AND (scan.tombstoned OR ${maxInputChars ? `scan.partial_input_chars >= ${maxInputChars}` : 'scan.partial_input_chars IS NOT NULL'})
+    AND ${scanStillCurrentSql('scan')}
 )`;
 const PAGE_SCAN_STATE_EXCLUSION_SQL = pageScanStateExclusionSql();
-
 /**
  * Pure allowlist policy: the legacy floor (minus floor types the pack declares not extractable, #5756: the floor
  * covers only types the pack is silent about) UNION the pack's `extractable: true` types, MINUS synthesis outputs.
@@ -254,6 +258,10 @@ export interface ExtractAtomsOpts {
   stopSignal?: AbortSignal;
   /** #5856/#5854: one drain attempt's state shared by its batches: the first batch's BudgetTracker (one cap per attempt) and one publish wait. */
   attempt?: { budgetTracker?: BudgetTracker; writeWait?: MaintenanceWriteWait };
+  /** #9820 (`gbrain batch pickup`): apply stored batch answers only; capture nothing, call no model. */
+  batchReplayOnly?: boolean;
+  /** Test seam: the batch lane's provider transport. */
+  _batchDeps?: BatchLaneDeps;
 }
 
 /**
@@ -411,6 +419,7 @@ export async function discoverExtractablePages(
   sourceId: string,
   affectedSlugs?: string[],
   limit: number = PAGE_DISCOVERY_BUDGET,
+  opts: { signal?: AbortSignal; stopSignal?: AbortSignal } = {},
 ): Promise<AtomPageInput[]> {
   const hasFilter = Array.isArray(affectedSlugs) && affectedSlugs.length > 0;
   const connectorExclusion = await connectorAtomExclusionSql(engine);
@@ -418,7 +427,6 @@ export async function discoverExtractablePages(
     SELECT p.id, p.knowledge_revision,
            (SELECT s.incarnation FROM sources s WHERE s.id=p.source_id) AS source_incarnation,
            p.slug,
-           p.compiled_truth,
            p.content_hash
     FROM pages p
     WHERE p.source_id = $1
@@ -429,20 +437,13 @@ export async function discoverExtractablePages(
       AND COALESCE(p.frontmatter->>'dream_generated', '') <> 'true'
       ${RAW_SOURCE_HOLDER_EXCLUSION_SQL}
       AND ${minCompiledTruthChars('$3')}
-      ${MANAGED_ATOM_DISCOVERY_SQL}
+      AND ((TRUE ${MANAGED_ATOM_DISCOVERY_SQL}
       ${PAGE_SCAN_STATE_EXCLUSION_SQL}
+      ${PAGE_ATOMS_CURRENT_EXCLUSION_SQL}) OR ${renamedPrivateReofferSql()})
       ${connectorExclusion}
+      ${SOURCE_ATOM_OPT_OUT_SQL}
       ${heldAtomInputExclusionSql('$5')}
       ${hasFilter ? "AND p.slug = ANY($6::text[])" : ''}
-      AND NOT EXISTS (
-        SELECT 1
-        FROM pages atom
-        WHERE atom.type = 'atom'
-          AND atom.source_id = $1
-          AND atom.frontmatter->>'source_hash' = substring(p.content_hash from 1 for 16)
-          AND COALESCE(atom.frontmatter->>'managed_extraction', '') <> 'true'
-          AND atom.deleted_at IS NULL
-      )
     ORDER BY p.updated_at DESC
     LIMIT $4
   `;
@@ -460,15 +461,9 @@ export async function discoverExtractablePages(
       knowledge_revision: string;
       source_incarnation: string;
       slug: string;
-      compiled_truth: string;
       content_hash: string;
     }>(sql, params);
-    return rows.map((r) => ({
-      slug: r.slug,
-      content: r.compiled_truth,
-      contentHash: r.content_hash,
-      identity: { pageId: r.id, sourceIncarnation: r.source_incarnation, revision: r.knowledge_revision },
-    }));
+    return await canonicalPageInputs(engine, sourceId, rows, opts);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     console.error(`[extract_atoms] page-discovery query failed: ${msg}`);
@@ -495,11 +490,14 @@ export async function discoverExtractablePages(
  * Fail-soft: returns null on error so the doctor check can report a warn
  * (query failed) rather than a misleading 0. `opts.signal` cancels the query
  * (the drain bounds it by its remaining deadline); a cancelled count is null.
+ *
+ * #9888: pages of a source with `extract_atoms` off are not backlog. With
+ * `sourcePolicy: 'excluded'` it counts only those pages instead, for doctor.
  */
 export async function countExtractAtomsBacklog(
   engine: BrainEngine,
   sourceId?: string,
-  opts: { signal?: AbortSignal } = {},
+  opts: { signal?: AbortSignal; sourcePolicy?: 'apply' | 'excluded' } = {},
 ): Promise<number | null> {
   try {
     // Two modes: scoped (the phase's per-source `remaining`) vs brain-wide
@@ -509,6 +507,8 @@ export async function countExtractAtomsBacklog(
     const scoped = sourceId !== undefined;
     const connectorExclusion = await connectorAtomExclusionSql(engine);
     const holdIds = await currentHoldIds(engine, 'atom');
+    const sourcePolicy = opts.sourcePolicy === 'excluded' ? SOURCE_ATOM_OPTED_OUT_SQL : SOURCE_ATOM_OPT_OUT_SQL;
+    const renamed = renamedPrivateReofferSql();
     const sql = scoped
       ? `SELECT COUNT(*) AS cnt FROM pages p
          WHERE p.source_id = $1
@@ -519,17 +519,12 @@ export async function countExtractAtomsBacklog(
            AND COALESCE(p.frontmatter->>'dream_generated', '') <> 'true'
            ${RAW_SOURCE_HOLDER_EXCLUSION_SQL}
            AND ${minCompiledTruthChars('$3')}
-           ${managedAtomDiscoverySql('$4::integer')}
+           AND ((TRUE ${managedAtomDiscoverySql('$4::integer')}
            ${pageScanStateExclusionSql('$4::integer')}
+           ${PAGE_ATOMS_CURRENT_EXCLUSION_SQL}) OR ${renamed})
            ${connectorExclusion}
-           ${heldAtomInputExclusionSql('$5')}
-           AND NOT EXISTS (
-             SELECT 1 FROM pages atom
-             WHERE atom.type = 'atom' AND atom.source_id = $1
-               AND atom.frontmatter->>'source_hash' = substring(p.content_hash from 1 for 16)
-               AND COALESCE(atom.frontmatter->>'managed_extraction', '') <> 'true'
-               AND atom.deleted_at IS NULL
-           )`
+           ${sourcePolicy}
+           ${heldAtomInputExclusionSql('$5')}`
       : `SELECT COUNT(*) AS cnt FROM pages p
          WHERE p.type = ANY($1::text[])
            AND p.deleted_at IS NULL
@@ -538,17 +533,12 @@ export async function countExtractAtomsBacklog(
            AND COALESCE(p.frontmatter->>'dream_generated', '') <> 'true'
            ${RAW_SOURCE_HOLDER_EXCLUSION_SQL}
            AND ${minCompiledTruthChars('$2')}
-           ${managedAtomDiscoverySql('$3::integer')}
+           AND ((TRUE ${managedAtomDiscoverySql('$3::integer')}
            ${pageScanStateExclusionSql('$3::integer')}
+           ${PAGE_ATOMS_CURRENT_EXCLUSION_SQL}) OR ${renamed})
            ${connectorExclusion}
-           ${heldAtomInputExclusionSql('$4')}
-           AND NOT EXISTS (
-             SELECT 1 FROM pages atom
-             WHERE atom.type = 'atom' AND atom.source_id = p.source_id
-               AND atom.frontmatter->>'source_hash' = substring(p.content_hash from 1 for 16)
-               AND COALESCE(atom.frontmatter->>'managed_extraction', '') <> 'true'
-               AND atom.deleted_at IS NULL
-           )`;
+           ${sourcePolicy}
+           ${heldAtomInputExclusionSql('$4')}`;
     const extractableTypes = await resolveExtractableTypes();
     const maxInputChars = await resolveExtractAtomsInputCap(engine);
     const params = scoped
@@ -715,8 +705,11 @@ export async function runPhaseExtractAtoms(
   const sourceId = opts.sourceId ?? 'default';
   const guestSkip = await (await import('../guests/derived.ts')).guestSourceSkip(engine, 'extract_atoms', sourceId);
   if (guestSkip) return { phase: 'extract_atoms', status: 'skipped', duration_ms: 0, summary: `extract_atoms: ${guestSkip.summary}`, details: guestSkip.details };
+  const policySkip = await sourceAtomPolicySkip(engine, sourceId);
+  if (policySkip) return { phase: 'extract_atoms', status: 'skipped', duration_ms: 0, summary: `extract_atoms: ${policySkip.summary}`, details: policySkip.details };
   if (await (await import('../storage-manifest/door.ts')).isStorageManifestSource(engine, sourceId)) return { phase: 'extract_atoms', status: 'skipped', duration_ms: 0, summary: `extract_atoms: source ${sourceId} is the storage shelf, which holds archive records, not pages to extract atoms from`, details: { reason: 'storage_manifest_source' } };
   const chat = opts._chat ?? gatewayChat;
+  const batchRun = await startAtomBatchRun(engine, sourceId, { dryRun: opts.dryRun || opts._managedRetry !== undefined, replayOnly: opts.batchReplayOnly, deps: opts._batchDeps, signal: opts.signal }); // #9820: an explicit retry reruns the model now
   const managed = await managedAtomSession(engine, sourceId, opts._managedRetry, opts.attempt?.writeWait, opts.signal);
   // v0.41.2.1: loadConfigWithEngine() so the dream.* DB-plane merge from Phase 1 reaches this phase.
   let transcriptDirs: { session_corpus_dir?: string; meeting_transcripts_dir?: string } | undefined;
@@ -744,7 +737,7 @@ export async function runPhaseExtractAtoms(
   // transcripts dir stays default's.
   if (
     transcripts.length === 0
-    && opts.brainDir !== undefined
+    && (opts.brainDir !== undefined || batchRun.readyTranscriptKeys.size > 0) // #9820: a pickup reads the corpus for stored transcript answers
     && opts._transcripts === undefined
   ) {
     try {
@@ -781,12 +774,8 @@ export async function runPhaseExtractAtoms(
       ...page, identity: await readAtomPageIdentity(engine, sourceId, page),
     })));
   } else {
-    pages = await discoverExtractablePages(
-      engine,
-      sourceId,
-      opts.affectedSlugs,
-      await resolvePageDiscoveryLimit(engine),
-    );
+    pages = await discoverAroundAtomBatches(batchRun, (slugs, limit) => discoverExtractablePages(engine, sourceId, slugs, limit, { signal: opts.signal, stopSignal: opts.stopSignal }),
+      opts.affectedSlugs, await resolvePageDiscoveryLimit(engine)); // #9820: stored batch answers first; pages still in a batch skip the window
   }
 
   // 2. Apply transcript-side source-hash idempotency in ONE batch query
@@ -849,7 +838,7 @@ export async function runPhaseExtractAtoms(
 
   const seenHashes = new Set<string>();
   const transcriptItems: WorkItem[] = [];
-  for (const t of transcriptsLive) {
+  for (const t of transcriptsLive.filter(t => atomBatchKeepsTranscript(batchRun, t, transcriptKeys))) {
     if (seenHashes.has(t.contentHash)) { duplicatesSkipped++; continue; }
     seenHashes.add(t.contentHash);
     transcriptItems.push({ kind: 'transcript', filePath: t.filePath, content: t.content, contentHash: t.contentHash, transcriptKey: transcriptKeys.get(t.filePath) });
@@ -894,7 +883,7 @@ export async function runPhaseExtractAtoms(
       phase: 'extract_atoms',
       status: 'skipped',
       duration_ms: 0,
-      summary: 'extract_atoms: no transcripts or pages to process',
+      summary: 'extract_atoms: no transcripts or pages to process' + atomBatchSummary(batchRun),
       details: {
         reason: 'no_work',
         source_id: sourceId,
@@ -908,7 +897,7 @@ export async function runPhaseExtractAtoms(
         failures: [],
         estimated_spend_usd: 0,
         budget_usd: DEFAULT_BUDGET_USD,
-        dry_run: opts.dryRun ?? false,
+        dry_run: opts.dryRun ?? false, ...atomBatchDetails(batchRun),
       },
     }, atomFiles, 'atom'), sourceRouting, sourceId, 'extract_atoms');
   }
@@ -976,6 +965,7 @@ export async function runPhaseExtractAtoms(
     pricingOverrides,
   });
   if (opts.attempt) opts.attempt.budgetTracker = budgetTracker;
+  await openAtomBatchLane(engine, batchRun, { sourceId, model: extractModel, tracker: budgetTracker, pricingOverrides, deps: opts._batchDeps });
 
   // v0.41.19.0 (T3): throttled yield helper. Fires `opts.yieldDuringPhase`
   // every 30s. Cycle.ts threads `buildYieldDuringPhase(lock, outer)` so
@@ -1024,12 +1014,13 @@ export async function runPhaseExtractAtoms(
   const runId = `atoms-${Date.now().toString(36)}-${sourceId.slice(0, 4)}`;
   let inputTruncated = 0; // #6503: items cut at the input cap this run (partial disposition, see extract-atoms-input.ts)
 
-  async function stampAtomsScanHash(item: AtomPageInput): Promise<void> {
-    await writeAtomPageState(engine, sourceId, item, 'complete');
+  async function stampAtomsScanHash(item: AtomPageInput, inputSha256?: string): Promise<void> {
+    await writeAtomPageState(engine, sourceId, item, 'complete', inputSha256);
   }
   /** Large pages A7: a page's watermark moves past the text this item read once its writes committed (a pending batch keeps the old one). */
   async function commitAtomsWatermark(item: ExtractAtomsItem, input: ExtractAtomsInput, published: readonly { state: string }[]): Promise<void> {
     if (item.kind === 'page' && item.identity && input.plan && published.every(receipt => receipt.state === 'committed')) await commitExtractionPlan(engine, item.identity.pageId, input.plan);
+    await atomBatchApplied(batchRun, item, published); // #9820: a replayed batch answer is consumed here
   }
 
   /**
@@ -1085,6 +1076,7 @@ export async function runPhaseExtractAtoms(
   // gbrain#4148 content-deterministic classes: hash-keyed bounded tombstone (v146: transcripts too).
   async function recordDeterministicFailure(item: WorkItem, source: string, error: string): Promise<void> {
     hardFailureCount++;
+    await atomBatchApplied(batchRun, item); // #9820: a replayed answer that fails deterministically is consumed too
     const failCount = await recordItemFailureCount(item);
     failures.push({ source, error: error + (failCount != null ? ` (consecutive failure ${failCount} on this content)` : '') });
     if (failCount == null || failCount < MAX_DETERMINISTIC_FAILURES || opts.dryRun) return;
@@ -1099,7 +1091,7 @@ export async function runPhaseExtractAtoms(
 
   let stoppedEarly = false;
   await withBudgetTracker(budgetTracker, async () => {
-  for (const item of work) {
+  for (let item of work) {
     if (opts.signal?.aborted || opts.stopSignal?.aborted) { stoppedEarly = true; break; }
     await maybeYield();
     if (budgetExhausted || budgetTracker.totalSpent >= budgetCap) {
@@ -1107,6 +1099,7 @@ export async function runPhaseExtractAtoms(
       else pagesSkipped++;
       continue;
     }
+    if (item.kind === 'page') { const current = await currentPageInput(engine, sourceId, item, opts); if (!current) continue; item = current; } // GST-4061
 
     const originLabel = item.kind === 'transcript' ? item.filePath : item.slug;
     // #4706: bind the cut ONCE. This is the exact text the model receives,
@@ -1114,30 +1107,44 @@ export async function runPhaseExtractAtoms(
     // item, so a quote can only verify against text the model actually saw.
     // #6503: a cut item is extracted once from its head and gets a partial
     // disposition instead of a completion stamp (extract-atoms-input.ts).
-    const input = extractAtomsInput(item, maxInputChars, item.kind === 'page' ? (await readPageWatermark(engine, sourceId, item.slug, 'extract_atoms')).stored : null);
-    const { promptContent, truncated } = input;
     let origin: AtomOrigin | null = null;
     try {
-      origin = managed ? { ...await readAtomOrigin(engine, managed, item), ...(truncated ? { partialInputChars: maxInputChars } : {}) } : null;
+      const input = item.kind === 'page'
+        ? extractAtomsInput(item, maxInputChars, (await readPageWatermark(engine, sourceId, item.slug, 'extract_atoms')).stored,
+          await heldRowsForCaller(engine, true, { sourceId, slug: item.slug, compiled_truth: item.content }))
+        : extractAtomsInput(item, maxInputChars);
+      const { promptContent, truncated } = input;
+      origin = managed ? { ...await readAtomOrigin(engine, managed, item), ...(truncated ? { partialInputChars: maxInputChars } : {}),
+        ...(item.kind === 'page' && !truncated && input.inputSha256 ? { inputSha256: input.inputSha256 } : {}) } : null;
       const sourcePage = item.kind === 'page' ? await engine.getPage(item.slug, { sourceId }) : null;
       const contentDate = await (item.kind === 'page' ? atomSourceDate(engine, sourcePage) : transcriptAtomSourceDate(engine, item.content, sourceDate(item.filePath, ''))); // #6720, #7268: captured with the input, before inference
       const visibility = origin?.visibility ?? effectiveVisibility(item.kind === 'transcript' ? { kind: 'transcript' } // #5525
         : { kind: 'page', page: sourcePage && { ...sourcePage, folder_restricted: await folderRestricted(engine, sourceId, item.slug) } });
       throwIfAborted(opts.signal, 'extract_atoms');
       const resumed = !opts.dryRun && managed && origin ? await resumeManagedAtoms(engine, managed, origin) : 'run';
-      if (resumed === 'done') { duplicatesSkipped++; continue; }
+      if (resumed === 'done') { duplicatesSkipped++; await batchRun.lane?.settleOrigin(atomBatchOrigin(item)); continue; }
       if (resumed === 'held') { heldFailed++; continue; } // #6325: settled after repeated failures; doctor lists it
       // GBRA-161: a complete read whose result for this same input and policy is already held is not computed again.
       if (!opts.dryRun && !truncated && await heldForInput(engine, atomGenerationOrigin(sourceId, item).key, origin ? atomOriginPin(origin) : atomInputPin(item))) { duplicatesSkipped++; continue; }
+      // GST-4020 (#10435): an edit that leaves the model input unchanged (a takes or private facts row) reuses the atoms.
+      const reused = !opts.dryRun && !origin && !atomFiles && item.kind === 'page' && !truncated && input.inputSha256
+        ? await reuseUnchangedAtoms(engine, sourceId, item, input.inputSha256, { visibility, date: contentDate ? String(contentDate) : null }, opts.signal)
+        : !opts.dryRun && managed && origin && item.kind === 'page' && await reuseManagedAtomCompletion(engine, managed, origin, item, promptContent); // GST-4135
+      if (reused && item.kind === 'page') {
+        await commitAtomsWatermark(item, input, []);
+        duplicatesSkipped++;
+        continue;
+      }
       const cutLine = truncated ? inputTruncatedLine(originLabel, input, maxInputChars) : null; // A7: a complete appended-tail read prints nothing
       if (cutLine) { inputTruncated++; console.error(cutLine); } // counted only for a model call
-
-      const result = await chat({
+      if (await sourceAtomPolicySkip(engine, sourceId)) { stoppedEarly = true; break; } // #9888: read at dispatch, so an opt-out sends nothing more
+      const result = await atomBatchChat(engine, sourceId, batchRun, item, {
         model: extractModel,
         ...atomsPrompt(dateGrounding, originLabel, promptContent),
         maxTokens: maxOutputTokens, responseSchema: ATOMS_RESPONSE_SCHEMA,
         abortSignal: opts.signal,
-      });
+      }, visibility === 'private', chat);
+      if (!result) continue; // #9820: queued for a batch (not stamped), or no stored answer in a replay-only run
       // Post-await yield: closes the "long LLM call past TTL" hazard
       // codex flagged. The 30s throttle inside maybeYield bounds the
       // actual refresh rate so this is cheap when calls are fast.
@@ -1145,7 +1152,7 @@ export async function runPhaseExtractAtoms(
       llmHalt.reset();
       // #4540: optional per-item pacing between successful LLM calls.
       // setTimeout (not setImmediate) so the lock-refresh interval fires.
-      if (pacingMs > 0) await abortableSleep(pacingMs, opts.signal);
+      if (pacingMs > 0 && !atomBatchAnswered(batchRun, item)) await abortableSleep(pacingMs, opts.signal);
       throwIfAborted(opts.signal, 'extract_atoms');
 
       estimatedSpendUsd = budgetTracker.totalSpent;
@@ -1180,10 +1187,14 @@ export async function runPhaseExtractAtoms(
         // row is (source_id, file_path, content_hash)-keyed, so editing the
         // file re-eligibilizes it — which is what makes the permanence safe.
         if (!opts.dryRun) {
+          // GST-4020, GST-4061: an empty result retires only what retireOnEmptyRescan names (GBRA-161 D4), before the completion.
+          const retired = item.kind === 'page' && !truncated ? await retireOnEmptyRescan(engine, sourceId, item, promptContent, visibility,
+            { runId, originLabel, signal: opts.signal, managed: managed && origin ? { session: managed, origin } : undefined }) : [];
           const published = managed && origin ? await publishManagedAtoms(engine, managed, origin, []) : [];
           writeRequests.push(...published);
+          if (retired.length && !origin) await atomFiles?.write([], retired);
           if (!origin && truncated) await recordPartialDisposition(engine, sourceId, item, maxInputChars);
-          else if (!origin && item.kind === 'page') await stampAtomsScanHash(item);
+          else if (!origin && item.kind === 'page') await stampAtomsScanHash(item, input.inputSha256);
           else if (!origin && item.kind === 'transcript') await stampTranscriptTombstone(engine, sourceId, item.filePath, item.contentHash);
           await commitAtomsWatermark(item, input, published);
         }
@@ -1319,6 +1330,7 @@ export async function runPhaseExtractAtoms(
         if (managed && origin) {
           for (const atom of managedAtoms) atom.links = provenanceLinks.filter(link => link.to_slug === atom.slug);
           throwIfAborted(opts.signal, 'extract_atoms');
+          if (item.kind === 'page' && !truncated) await retireRenamedOriginAtoms(engine, sourceId, item, { runId, originLabel, signal: opts.signal, managed: { session: managed, origin } }); // GST-4061
           const generation = await publishManagedAtomGeneration(engine, managed, origin, managedAtoms, { ...atomGenerationOrigin(sourceId, item), content: item.content, runId });
           if (generation.state === 'held') { console.error(heldLine(originLabel, atomGenerationOrigin(sourceId, item).key, generation.reason)); continue; }
           const published = generation.receipts;
@@ -1328,11 +1340,12 @@ export async function runPhaseExtractAtoms(
           await commitAtomsWatermark(item, input, published);
         } else {
         throwIfAborted(opts.signal, 'extract_atoms');
-        const outcome = await publishUnmanagedAtoms(engine, sourceId, item, unmanagedAtoms, provenanceLinks, { partial: truncated, runId, originLabel });
-        if (outcome.state === 'held') continue;
-        await atomFiles?.write(unmanagedAtoms.map(atom => atom.slug), outcome.retired);
+        const renamed = item.kind === 'page' && !truncated ? await retireRenamedOriginAtoms(engine, sourceId, item, { runId, originLabel, signal: opts.signal }) : [];
+        const outcome = await publishUnmanagedAtoms(engine, sourceId, item, unmanagedAtoms, provenanceLinks, { partial: truncated, runId, originLabel, embed: !batchRun.replayOnly });
+        if (outcome.state === 'held') { if (renamed.length) await atomFiles?.write([], renamed); continue; }
+        await atomFiles?.write(unmanagedAtoms.map(atom => atom.slug), [...outcome.retired, ...renamed]);
         if (truncated) await recordPartialDisposition(engine, sourceId, item, maxInputChars);
-        else if (item.kind === 'page') await stampAtomsScanHash(item);
+        else if (item.kind === 'page') await stampAtomsScanHash(item, input.inputSha256);
         await commitAtomsWatermark(item, input, []);
         }
       } else {
@@ -1400,6 +1413,7 @@ export async function runPhaseExtractAtoms(
     }
   }
   });
+  if (!opts.signal?.aborted) await submitAtomBatch(engine, sourceId, batchRun, opts.signal);
   estimatedSpendUsd = budgetTracker.totalSpent;
 
   // v0.42 Wave B2: write extract receipt + rollup row when the phase
@@ -1460,7 +1474,7 @@ export async function runPhaseExtractAtoms(
       (transcriptsSkipped + pagesSkipped > 0
         ? ` (${transcriptsSkipped + pagesSkipped} budget-skipped)`
         : '') +
-      (inputTruncated > 0 ? ` (${inputTruncated} input-truncated: the model did not read the tail)` : ''),
+      (inputTruncated > 0 ? ` (${inputTruncated} input-truncated: the model did not read the tail)` : '') + atomBatchSummary(batchRun),
     details: {
       atoms_extracted: totalAtomsExtracted,
       transcripts_processed: transcriptsProcessed,
@@ -1484,7 +1498,7 @@ export async function runPhaseExtractAtoms(
       model: extractModel,
       budget_exhausted: budgetExhausted,
       source_id: sourceId,
-      dry_run: opts.dryRun ?? false,
+      dry_run: opts.dryRun ?? false, ...atomBatchDetails(batchRun),
     },
   }, atomFiles, 'atom'), sourceRouting, sourceId, 'extract_atoms');
 }

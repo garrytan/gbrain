@@ -134,6 +134,12 @@ export function openRequestConfigSnapshot(engine: BulkConfigReader, seed?: Recor
   };
 }
 
+/** Run `fn` reading config live and leave the request's snapshot as it was: a read that must see the current value. */
+export async function withLiveConfigReads<T>(fn: () => Promise<T>): Promise<T> {
+  const store = requestSnapshot.getStore();
+  return store ? requestSnapshot.run({ held: store.held, live: true }, fn) : fn();
+}
+
 /** Run `fn` reading config live (a write operation inside a request); the request's snapshot is retaken after it. */
 export async function withoutRequestConfigSnapshot<T>(fn: () => Promise<T>): Promise<T> {
   const store = requestSnapshot.getStore();
@@ -222,15 +228,18 @@ export function requestSnapshotRead<T>(engine: object, key: string, load: () => 
  * withReservedConfigWrite, which src/core/policy/authority.ts enters carrying the owner's proof, and
  * copyMigrationConfig enters to copy the rows a brain already holds, unchanged, to its new engine.
  */
-export const RESERVED_CONFIG_PREFIXES = ['policy.approved.', 'brain_first.', 'rules.confirmed.'] as const;
-const reservedWriteScope = new AsyncLocalStorage<true>();
+export const RESERVED_CONFIG_PREFIXES = ['policy.approved.', 'policy.enforcement', 'policy.approval.', 'policy.tool_map', 'ledger.dispatched.', 'brain_first.', 'rules.confirmed.'] as const;
+const reservedWriteScope = new AsyncLocalStorage<true | readonly string[]>();
 
-export function withReservedConfigWrite<T>(fn: () => Promise<T>): Promise<T> {
-  return reservedWriteScope.run(true, fn);
+/** Run fn with reserved writes allowed: every reserved key, or with `only`, just the keys under those prefixes. */
+export function withReservedConfigWrite<T>(fn: () => Promise<T>, only?: readonly string[]): Promise<T> {
+  return reservedWriteScope.run(only ?? true, fn);
 }
 
 export function reservedConfigWriteRefused(key: string): boolean {
-  return RESERVED_CONFIG_PREFIXES.some(prefix => key.startsWith(prefix)) && reservedWriteScope.getStore() !== true;
+  if (!RESERVED_CONFIG_PREFIXES.some(prefix => key.startsWith(prefix))) return false;
+  const scope = reservedWriteScope.getStore();
+  return scope !== true && !(Array.isArray(scope) && scope.some(prefix => key.startsWith(prefix)));
 }
 
 export function assertReservedConfigWrite(key: string): void {

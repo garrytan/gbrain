@@ -1538,7 +1538,7 @@
             "via": "unsafe"
           },
           {
-            "paramCount": 8,
+            "paramCount": 7,
             "unsafeOptions": {
               "prepare": false,
               "simple": false
@@ -1574,7 +1574,7 @@
             "via": "unsafe"
           },
           {
-            "paramCount": 10,
+            "paramCount": 9,
             "unsafeOptions": {
               "prepare": false,
               "simple": false
@@ -2229,7 +2229,7 @@
       "listFactsByEntity": {
         "allFilters": [
           {
-            "paramCount": 14,
+            "paramCount": 20,
             "unsafeOptions": {
               "cancelFence": false,
               "prepare": true,
@@ -2240,7 +2240,7 @@
         ],
         "default": [
           {
-            "paramCount": 8,
+            "paramCount": 11,
             "unsafeOptions": {
               "cancelFence": false,
               "prepare": true,
@@ -3649,6 +3649,30 @@
           }
         ]
       },
+      "listKnownNames": {
+        "person": [
+          {
+            "paramCount": 2,
+            "unsafeOptions": {
+              "cancelFence": false,
+              "prepare": true,
+              "simple": false
+            },
+            "via": "unsafe"
+          }
+        ],
+        "remote": [
+          {
+            "paramCount": 2,
+            "unsafeOptions": {
+              "cancelFence": false,
+              "prepare": true,
+              "simple": false
+            },
+            "via": "unsafe"
+          }
+        ]
+      },
       "listPages": {
         "default": [
           {
@@ -4018,7 +4042,7 @@
             "via": "unsafe"
           },
           {
-            "paramCount": 18,
+            "paramCount": 22,
             "unsafeOptions": {
               "cancelFence": false,
               "prepare": true,
@@ -4074,7 +4098,7 @@
             "via": "unsafe"
           },
           {
-            "paramCount": 18,
+            "paramCount": 22,
             "unsafeOptions": {
               "cancelFence": false,
               "prepare": true,
@@ -4138,7 +4162,7 @@
             "via": "unsafe"
           },
           {
-            "paramCount": 18,
+            "paramCount": 22,
             "unsafeOptions": {
               "cancelFence": false,
               "prepare": true,
@@ -5132,6 +5156,19 @@
       }
     },
     "sources": {
+      "countDefaultSourceSplit": {
+        "default": [
+          {
+            "paramCount": 0,
+            "unsafeOptions": {
+              "cancelFence": false,
+              "prepare": true,
+              "simple": true
+            },
+            "via": "unsafe"
+          }
+        ]
+      },
       "getSource": {
         "default": [
           {
@@ -5140,6 +5177,19 @@
               "cancelFence": false,
               "prepare": true,
               "simple": false
+            },
+            "via": "unsafe"
+          }
+        ]
+      },
+      "listActiveSourceConfigs": {
+        "default": [
+          {
+            "paramCount": 0,
+            "unsafeOptions": {
+              "cancelFence": false,
+              "prepare": true,
+              "simple": true
             },
             "via": "unsafe"
           }
@@ -5158,6 +5208,19 @@
           }
         ]
       },
+      "listLocalPathSources": {
+        "default": [
+          {
+            "paramCount": 0,
+            "unsafeOptions": {
+              "cancelFence": false,
+              "prepare": true,
+              "simple": true
+            },
+            "via": "unsafe"
+          }
+        ]
+      },
       "listSourceLocalPaths": {
         "default": [
           {
@@ -5171,7 +5234,33 @@
           }
         ]
       },
+      "listSourceRoutingRows": {
+        "default": [
+          {
+            "paramCount": 0,
+            "unsafeOptions": {
+              "cancelFence": false,
+              "prepare": true,
+              "simple": true
+            },
+            "via": "unsafe"
+          }
+        ]
+      },
       "lockSourceRow": {
+        "default": [
+          {
+            "paramCount": 1,
+            "unsafeOptions": {
+              "cancelFence": false,
+              "prepare": true,
+              "simple": false
+            },
+            "via": "unsafe"
+          }
+        ]
+      },
+      "markSourceSynced": {
         "default": [
           {
             "paramCount": 1,

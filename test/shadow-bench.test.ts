@@ -24,6 +24,9 @@ import { ensureEpoch } from '../src/shadow/evidence-epoch.ts';
 import { SHADOW_STATE_VERSION, shadowBrainKey, shadowDirFor, writeShadowState, type ShadowState } from '../src/shadow/state.ts';
 import { shadowStatusDocument } from '../src/shadow/status-document.ts';
 import { withEnv } from './helpers/with-env.ts';
+import { manifestIsRunningBuild } from './helpers/shadow-epoch-running.ts';
+
+manifestIsRunningBuild();
 
 const CONFIG = { engine: 'pglite' as const, database_path: '/brains/example.pglite' };
 const PG_CONFIG = { engine: 'postgres' as const, database_url: 'postgres://db.example:5432/brain' };
@@ -696,7 +699,7 @@ function readyDoc(): ShadowStatus {
   return {
     epoch_id: 'e1', epoch_started_at: '2026-11-10T00:00:00Z',
     follower: { state: 'following', lag_ms: 0, lag_ms_p99_24h: 900, lag_ms_p99_epoch: 1200, queue_depth: 0, applied_rows: 5000, coverage_watermark: { valid: true, through: 'x', invalidated_reason: null } },
-    reconcile: { state: 'idle', consecutive_clean_full_passes: 3 },
+    reconcile: { state: 'idle', consecutive_clean_full_passes: 3, last_clean_full_pass_at: '2026-11-30T12:00:00Z' },
     write_comparisons: { state: 'on', sample_rate: 1, comparable: 1500, unexplained_difference: 0, uncomparable: 2, capability_missing: 0 },
     fingerprints: { checked_rows: 900, mismatches: 0, probe: { state: 'pass', checked_at: '2026-11-30T00:00:00Z', server_version: '16', collation: 'C' } },
     allocators: { verified: true, checked_at: '2026-11-30T00:00:00Z' },

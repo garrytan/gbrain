@@ -16,6 +16,7 @@
  *
  * Privacy is checked before equality, on every row of the Rust result, and is never sampled within a response.
  */
+import { namedRefusalOf } from '../core/rust-engine/errors.ts';
 import { canonicalJson } from './codec.ts';
 import type { ShadowReadKind } from './reads.ts';
 
@@ -162,7 +163,9 @@ export function classifyResult(kind: ShadowReadKind, args: unknown[], encodedPri
 export function classifyError(error: unknown): Classification {
   const rec = (error && typeof error === 'object' ? error : {}) as { code?: unknown; reason?: unknown };
   if (rec.code === 'engine_capability_missing') {
-    return { outcome: 'capability_missing', ...(typeof rec.reason === 'string' ? { reason: rec.reason } : {}) };
+    const named = namedRefusalOf(error); // a served member's named refusal of this call: `<capability>:<refusal>`, counted by name in the swap report
+    const reason = typeof rec.reason === 'string' ? (named ? `${rec.reason}:${named}` : rec.reason) : named;
+    return { outcome: 'capability_missing', ...(reason ? { reason } : {}) };
   }
   return { outcome: 'error', reason: typeof rec.code === 'string' ? rec.code : 'unknown' };
 }

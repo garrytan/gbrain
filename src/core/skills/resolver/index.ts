@@ -15,6 +15,7 @@ export { resolveSkills, normalizeTurnInput, errorTurnOutput, SCHEMA_VERSION, EXC
 export { commitSessionAsync, type TurnDelta } from './session.ts';
 export { openCatalog, type CatalogHandle, type CatalogHandleOptions, type CatalogTurnOptions } from './handle.ts';
 export { buildSkillIndexOffThread } from './build-thread.ts';
+export { readDeclaredJobs, type DeclaredJob } from './declared-jobs.ts';
 export { VERSION as GBRAIN_VERSION } from '../../../version.ts';
 export { ResolverError, type ResolverErrorCode } from './errors.ts';
 export { HARNESSES, BLOCK_TOKEN_CAP } from './block.ts';
@@ -34,9 +35,10 @@ import { gcSessionsAsync, resetSession, sessionKey } from './session.ts';
  * hook lane for Hermes (`hook user-prompt --harness hermes`, answering
  * {"context"}), the lane's Codex project catalog (codex-project-<hash>,
  * the .agents/skills dirs from the project root to cwd) and top_gate in the
- * turn input (block_reason weak_top_match).
+ * turn input (block_reason weak_top_match), and gbrain_jobs on a catalog entry
+ * (the jobs a skill does for gbrain propose; readDeclaredJobs).
  */
-export const RESOLVER_FEATURES: readonly string[] = ['min_match_strength', 'exclude_1024', 'mismatch_catalog_hash', 'named_past_budget', 'previous_user_message', 'harness_pi', 'harness_cursor', 'openclaw_skills_list', 'from_json_with_dirs', 'from_json_when_to_use', 'claude_plugins', 'open_catalog', 'build_off_thread', 'gc_sessions', 'harness_hermes_lane', 'codex_project_catalog', 'top_gate'];
+export const RESOLVER_FEATURES: readonly string[] = ['min_match_strength', 'exclude_1024', 'mismatch_catalog_hash', 'named_past_budget', 'previous_user_message', 'harness_pi', 'harness_cursor', 'openclaw_skills_list', 'from_json_with_dirs', 'from_json_when_to_use', 'claude_plugins', 'open_catalog', 'build_off_thread', 'gc_sessions', 'harness_hermes_lane', 'codex_project_catalog', 'top_gate', 'gbrain_jobs'];
 
 /** One bounded pass (at most 1,000 files, async I/O) deleting session files idle for 7 days; returns how many it deleted. Commits already run one at most every 10 minutes. */
 export async function gcSkillSessions(opts: { home?: string; now?: number } = {}): Promise<number> {

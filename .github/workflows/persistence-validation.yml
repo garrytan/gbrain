@@ -239,7 +239,7 @@ jobs:
   # file; the PGLite arm also runs in the unit lane). The list is test/postgres-unit-arms.txt;
   # scripts/check-postgres-lane-coverage.ts fails a new DATABASE_URL-gated arm
   # until it is listed there or wrapped in a test/e2e registerPostgresTests
-  # file. The twenty-eight shards (ARM_SHARDS in scripts/postgres-unit-arms.ts) are
+  # file. The forty shards (ARM_SHARDS in scripts/postgres-unit-arms.ts) are
   # balanced by measured runtime (scripts/postgres-arm-weights.json, mined
   # from this job's ARM_FILE lines). Each job runs two files at a time, each
   # worker against its own PostgreSQL service; a shard's two-worker makespan,
@@ -253,7 +253,11 @@ jobs:
   # shards bring that list's largest to 545.0 s. On 2026-11-19 a re-mine from the
   # arms jobs of five complete full runs, with gbrain#9730's arm files, put
   # 26,609 s of file time on the list, which fills 24 shards to 557.4 s (97.8%);
-  # 28 shards bring the largest to 478.4 s (83.9%). The job runs both arms of
+  # 28 shards bring the largest to 478.4 s (83.9%). On 2026-11-28 gbrain#10598 and
+  # gbrain#10600 together put two of the 28 shards over (570.4 s and 570.2 s);
+  # 32 shards bring the largest to 499.6 s (87.7%). On 2026-11-30 (GST-4399) the
+  # longest arms job ran 594 s of a 14.5-minute Test run (46450912014), the
+  # last lane of the critical path; 40 shards bring the largest to ~360 s. The job runs both arms of
   # every listed file: the unit shards skip *.slow.test.ts, so this lane is the
   # only GitHub lane that runs the PGLite side of the listed slow
   # testBackends() suites.
@@ -261,14 +265,14 @@ jobs:
   # pull request (cheap tier) runs only the crash robot and convergence here. The
   # full-ci dispatch on its head, every push and the nightly run this lane.
   unit-postgres-arms:
-    name: Unit-lane PostgreSQL arms ${{ matrix.shard }}/28 / Bun ${{ matrix.bun }}
+    name: Unit-lane PostgreSQL arms ${{ matrix.shard }}/40 / Bun ${{ matrix.bun }}
     if: ${{ github.event_name != 'pull_request' }}
     runs-on: ubicloud-standard-4-ubuntu-2404
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40]
         bun: ['1.4.4']
         # Event parity: every event, pull requests and merge-queue runs
         # included, runs every supported Bun version (docs/TESTING.md#event-parity).
@@ -323,7 +327,7 @@ jobs:
           GBRAIN_TEST_ALLOW_DATABASE_URL: '1'
           GBRAIN_TEST_RECEIPT_DIR: ${{ runner.temp }}/receipts
           GBRAIN_TEST_RECEIPT_LANE: pg-arms-bun-${{ matrix.bun }}
-        run: bun scripts/postgres-unit-arms.ts run ${{ matrix.shard }} 28
+        run: bun scripts/postgres-unit-arms.ts run ${{ matrix.shard }} 40
       - name: Upload receipts
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -408,7 +412,10 @@ jobs:
     name: Crash robot / ${{ matrix.engine }} / Bun ${{ matrix.bun }}
     needs: [dynamic-ci]
     if: ${{ !cancelled() && needs.dynamic-ci.outputs.crash-robot != 'false' }}
-    runs-on: ubicloud-standard-4-ubuntu-2404
+    # PGLite crashes every seam of every sequence, four runs at a time on 8 vCPUs: at two on 4 vCPUs it ran
+    # 651 s plus a 115 s replay, the longest lane of a full Test run (46450912014, GST-4399). Postgres keeps two
+    # on 4. The plan is fixed before any crash runs, so the width changes only the wall clock (#8036).
+    runs-on: ${{ matrix.engine == 'pglite' && 'ubicloud-standard-8-ubuntu-2404' || 'ubicloud-standard-4-ubuntu-2404' }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -473,9 +480,11 @@ jobs:
           ROBOT_SCOPE: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && 'pr' || 'full' }}
           ROBOT_SECONDS: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && (matrix.engine == 'postgres' && '620' || '820') || (matrix.engine == 'postgres' && '880' || '1200') }}
           ROBOT_EXPLORE: ${{ github.event_name == 'schedule' && 'nightly' || '' }}
+          ROBOT_CONCURRENCY: ${{ matrix.engine == 'pglite' && '4' || '2' }}
         run: >-
           bun --no-env-file scripts/persistence/validate.ts --engine=${{ matrix.engine }}
           --schedules=0 --operations=0 --no-crashes --robot-scope="$ROBOT_SCOPE" --robot-seconds="$ROBOT_SECONDS"
+          --robot-concurrency="$ROBOT_CONCURRENCY"
           ${ROBOT_EXPLORE:+--explore-day=$(( $(date -u +%s) / 86400 ))}
           --manifest=.context/persistence-robot.json
       - name: Replay every shrunk crash-robot failure and the history fixture
@@ -587,7 +596,7 @@ jobs:
   # run it.
   # Gated by dynamic-ci (docs/ci-event-parity.md#trunk-dynamic-ci): runs unless Trunk's verdict is 'false'.
   convergence:
-    name: Managed-sync convergence / Bun ${{ matrix.bun }}
+    name: Managed-sync convergence (${{ matrix.modes }}) / Bun ${{ matrix.bun }}
     needs: [dynamic-ci]
     if: ${{ !cancelled() && needs.dynamic-ci.outputs.convergence != 'false' && (inputs.convergence != 'skip') }}
     runs-on: ubicloud-standard-4-ubuntu-2404
@@ -598,6 +607,11 @@ jobs:
         bun: ['1.4.4']
         # Event parity: every event, pull requests and merge-queue runs
         # included, runs every supported Bun version (docs/TESTING.md#event-parity).
+        # The chaos modes (test/sync-convergence.serial.test.ts MODES), three cells balanced by measured time
+        # (Test run 46324787264, one 970 s cell: a,b,c 348 s; lease, systemic, e, c-db 326 s; knock-on, f, g, d
+        # 296 s). Every event runs all three; test/scripts/convergence-split.test.ts fails when a mode is in no
+        # cell or in two.
+        modes: ['a,b,c', 'lease,systemic,e,c-db', 'knock-on,f,g,d']
     services:
       postgres:
         image: pgvector/pgvector:pg16
@@ -648,6 +662,7 @@ jobs:
           GBRAIN_TEST_CONVERGENCE_LATENCY_MS: '10'
           GBRAIN_TEST_CONVERGENCE_KILLS: '6'
           GBRAIN_TEST_CONVERGENCE_SEED: '6650'
+          GBRAIN_TEST_CONVERGENCE_MODES: ${{ matrix.modes }}
           GBRAIN_TEST_CONVERGENCE_SYNC_TIMEOUT_MS: '900000'
           GBRAIN_TEST_CONVERGENCE_SCENARIO_TIMEOUT_MS: '1620000'
           GBRAIN_TEST_CONVERGENCE_LOG_DIR: ${{ runner.temp }}/convergence
@@ -659,6 +674,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: convergence-bun-${{ matrix.bun }}
+          name: convergence-bun-${{ matrix.bun }}-${{ matrix.modes }}
           path: ${{ runner.temp }}/convergence
           if-no-files-found: warn

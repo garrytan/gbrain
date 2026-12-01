@@ -275,6 +275,11 @@ Events (wired into .claude/settings.local.json by gbrain bootstrap):
   compact         (PreCompact) bank the window's standing entities into the
                   session cursor so the post-compaction session-start serves
                   a warm context pack; emits nothing
+  pre-tool        (PreToolUse, before_tool_call) the agent policy's answer for an
+                  outside action: deny, ask or no opinion (--harness
+                  <claude-code|codex|openclaw>; Codex turns ask into deny)
+  post-tool       (PostToolUse, after_tool_call) settle or record that action
+                  in the action ledger
 
 Env: GBRAIN_HOOKS=0 disables all events (immediate exit 0).
      GBRAIN_SESSION_AGENT=<label>|off|owner names who wrote the session's user
@@ -305,6 +310,7 @@ export async function runHook(args: string[], io: HookIo = {}): Promise<number> 
   // Kill switch — before any file/socket touch, no heartbeat (the user asked
   // for silence, and a disabled hook writing telemetry would be a lie).
   if (process.env.GBRAIN_HOOKS === '0') return 0;
+  if (event === 'pre-tool' || event === 'post-tool') return (await import('./hook-policy.ts')).runPolicyHook(event, args, { ...(io.stdin !== undefined ? { stdin: io.stdin } : {}), ...(io.write ? { write: io.write } : {}), ...(io.configOverride !== undefined ? { configOverride: io.configOverride } : {}), ...(io.disableTelemetry ? { disableTelemetry: true } : {}) });
 
   if (process.env.GBRAIN_HOOK_LANE === 'skill-resolver') return (await import('../core/skills/resolver/hook-lane.ts')).runSkillResolverLane(event, harnessIdx >= 0 && args[harnessIdx + 1] === 'hermes' ? 'hermes' : io.harness === 'codex' ? 'codex' : 'claude-code', io.cwd ? { cwd: io.cwd } : {});
   // #4043 harness-lane defer guard: Claude Code MERGES user- and
@@ -594,7 +600,7 @@ async function hookSessionStart(io: HookIo): Promise<number> {
           trigger: typeof j?.source === 'string' ? `session-start:${j.source as string}` : 'session-start',
           deadlineAt: t0 + deadlineMs,
           awaitServe,
-          sections: ['first_session', 'nightly_learning', 'standing_rules'],
+          sections: ['first_session', 'at_risk', 'nightly_learning', 'standing_rules'],
           harness: io.harness ?? 'claude-code',
           retryOnce: startup,
         });

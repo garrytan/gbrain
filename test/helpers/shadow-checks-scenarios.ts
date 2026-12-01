@@ -54,8 +54,8 @@ export const vec = (seed: number): Float32Array => {
 /** Twelve pages, one chunk each, with distinct embeddings; once per primary. Returns the chunk ids by seed. */
 export async function vectorFixture(engine: BrainEngine): Promise<Map<number, number>> {
   const chunks = async () => new Map((await engine.executeRaw<{ id: number; chunk_text: string }>(`SELECT c.id, c.chunk_text FROM content_chunks c WHERE c.chunk_text LIKE 'vec note %'`)).map((r) => [Number(r.chunk_text.slice(9)), Number(r.id)]));
-  if ((await chunks()).size === 12) return chunks();
-  for (let i = 0; i < 12; i++) {
+  if ((await chunks()).size === 12) return chunks(); // pregate-literal: SHADOW_ADAPTER_VERSION=12 a count or search limit, not the adapter version
+  for (let i = 0; i < 12; i++) { // pregate-literal: SHADOW_ADAPTER_VERSION=12 a count or search limit, not the adapter version
     await engine.putPage(`vec/n${i}`, { type: 'note', title: `V${i}`, compiled_truth: `vec note ${i}`, timeline: '' });
     await installFixtureChunks(engine, `vec/n${i}`, [{ chunk_index: 0, chunk_text: `vec note ${i}`, chunk_source: 'compiled_truth', embedding: vec(i), model: MODEL, token_count: 3 }]);
   }
@@ -87,7 +87,8 @@ export function defineCheckScenarios(ctx: { primary: () => BrainEngine; dialect:
     return { rig, rows: await rig.finish() };
   }
   /** A positive outcome (a violation found, a row cleared) asked again from a new capture when an unrelated commit moved the first (harness `untilNotMoved`). */
-  const unmoved = <R extends { rows: Array<Record<string, unknown>> }>(run: () => Promise<R>): Promise<R> => untilNotMoved(run, (r) => r.rows[0]?.reason === 'privacy_check_moved' || r.rows[0]?.rerun === 'skipped:moved');
+  const movedElsewhere = (r: { rows: Array<Record<string, unknown>> }): boolean => r.rows[0]?.reason === 'privacy_check_moved' || r.rows[0]?.rerun === 'skipped:moved';
+  const unmoved = <R extends { rows: Array<Record<string, unknown>> }>(run: () => Promise<R>): Promise<R> => untilNotMoved(run, movedElsewhere);
 
   describe('the per-item privacy check', () => {
     for (const [name, slug] of [['a same-source private page', 'priv/a'], ['a member-restricted page', 'mem/a'], ['a folder-restricted page', 'partners/x'], ['a page derived from private content', 'summary/x']] as const) {
@@ -179,7 +180,7 @@ export function defineCheckScenarios(ctx: { primary: () => BrainEngine; dialect:
       expect((await rows(rig))[0]).toMatchObject({ outcome: 'inconclusive', mismatch: 'diff', rerun: 'matched' });
     });
   
-    test('an invalid watermark, a relation-only invalidation and a failed apply followed by a higher sequence each leave it inconclusive', async () => {
+    test('an invalid watermark and a failed apply followed by a higher sequence each leave it inconclusive; a relation-only invalidation makes it stale (relation_dirty), never compared', async () => {
       const never = await mismatching('agrees'); // never settled: the new session's watermark is invalid
       await sample(never);
       expect((await rows(never))[0]).toMatchObject({ outcome: 'inconclusive', rerun: 'skipped:watermark_invalid' });
@@ -188,7 +189,9 @@ export function defineCheckScenarios(ctx: { primary: () => BrainEngine; dialect:
       await relation.settled();
       relation.attached.supervisor.send(JSON.stringify({ t: 'watermark', valid: false, reason: 'relation_dirty', relation: 'config' }) + '\n');
       await sample(relation);
-      expect((await rows(relation))[0]).toMatchObject({ outcome: 'inconclusive', rerun: 'skipped:watermark_invalid' });
+      const dirty = (await rows(relation))[0];
+      expect(dirty).toMatchObject({ outcome: 'stale', reason: 'relation_dirty', mismatch: 'diff' }); // the store is known behind on a relation: no rerun could settle it
+      expect(dirty.rerun).toBeUndefined();
   
       let first = true;
       const failed = await mismatching('agrees', { store: { replaceRelationRows: async (_i, relation, _g, k) => { failed.applied.push({ relation: String(relation), keys: (k as unknown[]).length }); if (first) { first = false; throw new Error('boom'); } return { upserted: 1, deleted: 0, skipped_older: 0, displaced: 0, dropped: 0, unmapped_columns: [], losses: {} }; } } });
@@ -276,7 +279,8 @@ export function defineCheckScenarios(ctx: { primary: () => BrainEngine; dialect:
       await vectorFixture(primary);
       const opts = { limit: 10, excludePrivate: true, ...o.opts };
       const theirs = await withCallerAccess(ALICE, () => primary.searchVector(vec(3), opts)) as unknown as Rows;
-      const spare = (await withCallerAccess(ALICE, () => primary.searchVector(vec(3), { ...opts, limit: 12 })) as unknown as Rows)[10]!; // a real chunk the caller may read, outside the top ten
+      // pregate-literal: SHADOW_ADAPTER_VERSION=12 a count or search limit, not the adapter version
+      const spare = (await withCallerAccess(ALICE, () => primary.searchVector(vec(3), { ...opts, limit: 12 })) as unknown as Rows)[10]!; // a real chunk the caller may read, outside the top ten // pregate-literal: SHADOW_ADAPTER_VERSION=10 an unrelated 10 (a count or size), not the adapter version
       const rig = await start(o.child ? { child: o.child } : {});
       if (o.noRecall) { // the recall score has its own waits: leave it out, so the waits counted are the rerun's
         const sup = (rig.attached.supervisor as unknown as { o: { onAsk: (a: Record<string, unknown>) => Promise<unknown> } }).o;
@@ -396,7 +400,8 @@ export function defineCheckScenarios(ctx: { primary: () => BrainEngine; dialect:
     test('an extra row the caller\'s own query filters would exclude is unexplained: a slug named in exclude_slugs is not a ranking difference', async () => {
       const primary = ctx.primary();
       await vectorFixture(primary);
-      const all = await withCallerAccess(ALICE, () => primary.searchVector(vec(3), { limit: 12, excludePrivate: true })) as unknown as Rows;
+      const all = await withCallerAccess(ALICE, () => primary.searchVector(vec(3), { limit: 12, excludePrivate: true })) as unknown as Rows; // pregate-literal: SHADOW_ADAPTER_VERSION=12 a count or search limit, not the adapter version
+      // pregate-literal: SHADOW_ADAPTER_VERSION=11 unrelated literal, not the adapter version
       const banned = all[11]!; // a real chunk the caller may read, that this query excludes
       const opts = { exclude_slugs: [String(banned.slug)] };
       counts(await ranked((theirs) => [...theirs, banned], { opts }));
@@ -575,9 +580,9 @@ export function defineCheckScenarios(ctx: { primary: () => BrainEngine; dialect:
 
       /** A noisy neighbour on a virtual clock: every wait the child makes moves the clock, and the position moves on each check made before `quietAt`. */
       const noisy = (quietAt: number) => {
-        const t = { clock: 0, waits: [] as number[] };
+        const t = { clock: 0, waits: [] as number[], moves: 0 };
         const child: Partial<ShadowChildDeps> = { random: () => 0.5, sleep: async (ms) => { t.waits.push(ms); t.clock += ms; } };
-        const onPrivacyAsk = async (): Promise<void> => { if (t.clock < quietAt) await ctx.primary().executeRaw(`INSERT INTO ${probe} VALUES (1)`); };
+        const onPrivacyAsk = async (): Promise<void> => { if (t.clock < quietAt) { t.moves++; await ctx.primary().executeRaw(`INSERT INTO ${probe} VALUES (1)`); } };
         return { t, run: () => ranked(clearing, { settle: true, child, onPrivacyAsk, noRecall: true }) };
       };
       for (const [name, quietAt, cleared] of [['a burst that ends within the waits clears the sample', 1_000, true], ['noise that never ends leaves it unresolved and unexplained', Infinity, false]] as const) {
@@ -586,7 +591,9 @@ export function defineCheckScenarios(ctx: { primary: () => BrainEngine; dialect:
           await ctx.primary().executeRaw(`CREATE TABLE ${probe} (x int)`);
           try {
             let n = noisy(quietAt);
-            const r = cleared ? await unmoved(() => { n = noisy(quietAt); return n.run(); }) : await n.run(); // a sample that is to clear is asked again when an unrelated commit moved it
+            // A sample that is to clear is asked again when an unrelated commit moved it: a check this test did not move
+            // that still waited (another writer's WAL record on a shared primary) is such a move, not a slower clearance.
+            const r = cleared ? await untilNotMoved(() => { n = noisy(quietAt); return n.run(); }, (r) => movedElsewhere(r) || n.t.waits.length > n.t.moves) : await n.run();
             if (cleared) {
               expect(r.rows[0]).toMatchObject({ outcome: 'diff', reason: 'extra_rows_cleared', rerun: 'differed' });
               expect(r.reads.diverged_unexplained_7d).toBe(0);
@@ -648,7 +655,7 @@ export function defineCheckScenarios(ctx: { primary: () => BrainEngine; dialect:
       const reads = openReadSource(primary);
       try {
         const handler = makeAskHandler({ engine: primary, reads, dir: '/none', samples, rpc: (async () => ({})) as never });
-        const sid = samples.add({ op: 'searchVector', args: encodeValue([vec(3), { limit: 10, excludePrivate: true }]), result: [], at: Date.now(), lsn: 'x' }, 100);
+        const sid = samples.add({ op: 'searchVector', args: encodeValue([vec(3), { limit: 10, excludePrivate: true }]), result: [], at: Date.now(), lsn: 'x' }, 100); // pregate-literal: SHADOW_ADAPTER_VERSION=10 an unrelated 10 (a count, limit or size), not the adapter version
         for (const rows of ['not a list', [{ payload: 'p', id: 'seven' }], [null]]) expect(await handler({ id: 1, kind: 'privacy', sid, phase: 'sample', rows })).toEqual({ verdict: 'clean', complete: false });
         expect(await handler({ id: 2, kind: 'privacy', sid, phase: 'sample', rows: [] })).toEqual({ verdict: 'clean', complete: true }); // control: nothing extra, nothing invalid
       } finally { await reads.close(); }
@@ -679,7 +686,7 @@ export function defineCheckScenarios(ctx: { primary: () => BrainEngine; dialect:
       const reads = openReadSource(primary);
       try {
         const handler = makeAskHandler({ engine: primary, reads, dir: '/none', samples, rpc: (async () => ({})) as never });
-        const sid = samples.add({ op: 'searchVector', args: encodeValue([vec(3), { limit: 10, excludePrivate: true }]), result: [], at: Date.now(), lsn: 'x' }, 100);
+        const sid = samples.add({ op: 'searchVector', args: encodeValue([vec(3), { limit: 10, excludePrivate: true }]), result: [], at: Date.now(), lsn: 'x' }, 100); // pregate-literal: SHADOW_ADAPTER_VERSION=10 an unrelated 10 (a count, limit or size), not the adapter version
         for (const rows of ['not a list', [{ payload: 'p', id: 'seven' }], [null]]) expect(await handler({ id: 1, kind: 'privacy', sid, phase: 'sample', rows })).toEqual({ verdict: 'clean', complete: false });
         expect(await handler({ id: 2, kind: 'privacy', sid, phase: 'sample', rows: [] })).toEqual({ verdict: 'clean', complete: true }); // control: nothing extra, nothing invalid
       } finally { await reads.close(); }
@@ -788,7 +795,7 @@ export function defineCheckScenarios(ctx: { primary: () => BrainEngine; dialect:
       rig.rust.listPages = async () => [];
       rig.rust.searchVector = async () => [];
       await sample(rig);
-      await rig.engine.searchVector(vec(3), { limit: 10 });
+      await rig.engine.searchVector(vec(3), { limit: 10 }); // pregate-literal: SHADOW_ADAPTER_VERSION=10 an unrelated 10 (a count or size), not the adapter version
       const rows = await rig.finish(2);
       expect(rows.map((r) => r.epoch_id)).toEqual([undefined, undefined]); // a client names no epoch
       expect(rows.find((r) => r.op === 'listPages')).toMatchObject({ outcome: 'inconclusive', rerun: 'skipped:no_epoch' });
@@ -940,13 +947,15 @@ export function defineCheckScenarios(ctx: { primary: () => BrainEngine; dialect:
         const { handler, ask, reference } = await untilNotMoved(async () => { // an unrelated commit moves the token: asked again from a new capture
           const samples = new SampleRegistry();
           const handler = makeAskHandler({ engine: primary, reads, dir: '/none', samples, rpc: (async () => ({})) as never });
+          // pregate-literal: SHADOW_ADAPTER_VERSION=10 an unrelated 10 (a count, limit or size), not the adapter version
           const ask = { id: 1, kind: 'vector', sid: samples.add({ op: 'searchVector', args: encodeValue([embedded.embedding, { limit: 10, exclude_slugs: ['priv/chunked', 'summary/x'] }]), at: Date.now(), lsn: await createLsnWatch(real).live() }, 100) }; // the filters of the caller's own read apply
           return { handler, ask, reference: await handler(ask) as RankedKey[] };
         });
         const cosine = (a: Float32Array, b: Float32Array): number => { let d = 0, x = 0, y = 0; for (let i = 0; i < a.length; i++) { d += a[i]! * b[i]!; x += a[i]! ** 2; y += b[i]! ** 2; } return d / Math.sqrt(x * y); };
         const exact = [...chunkOf.keys()].sort((p, q) => cosine(vec(3), vec(q)) - cosine(vec(3), vec(p))).map((i) => String(chunkOf.get(i)));
+        // pregate-literal: SHADOW_ADAPTER_VERSION=12 a count or search limit, not the adapter version
         expect(reference).toHaveLength(Math.min(RECALL_REFERENCE_LIMIT, 12)); // asked for more than the caller's ten, so a tie at the cutoff is visible
-        expect(new Set(reference.slice(0, 10).map((r) => r.k))).toEqual(new Set(exact.slice(0, 10)));
+        expect(new Set(reference.slice(0, 10).map((r) => r.k))).toEqual(new Set(exact.slice(0, 10))); // pregate-literal: SHADOW_ADAPTER_VERSION=10 an unrelated 10 (a count, limit or size), not the adapter version
         expect(sql.slice(0, 2)).toEqual(['SET LOCAL enable_indexscan = off', 'SET LOCAL enable_bitmapscan = off']); // before any search statement
         await expect(handler(ask)).rejects.toMatchObject({ code: 'rate_limited' });
       } finally { await real.close(); }
@@ -962,7 +971,7 @@ export function defineCheckScenarios(ctx: { primary: () => BrainEngine; dialect:
         const reference = async (opts: Record<string, unknown>): Promise<string[]> => untilNotMoved(async () => {
           const samples = new SampleRegistry();
           const handler = makeAskHandler({ engine: primary, reads: real, dir: '/none', samples, rpc: (async () => ({})) as never });
-          const sid = samples.add({ op: 'searchVector', args: encodeValue([vec(3), { limit: 10, ...opts }]), at: Date.now(), lsn: await createLsnWatch(real).live() }, 100);
+          const sid = samples.add({ op: 'searchVector', args: encodeValue([vec(3), { limit: 10, ...opts }]), at: Date.now(), lsn: await createLsnWatch(real).live() }, 100); // pregate-literal: SHADOW_ADAPTER_VERSION=10 an unrelated 10 (a count, limit or size), not the adapter version
           return ((await handler({ id: 1, kind: 'vector', sid })) as RankedKey[]).map((r) => r.k);
         });
         expect(await reference({})).toContain(top); // control: without a filter the chunk is in the reference
@@ -1055,6 +1064,7 @@ export function defineCheckScenarios(ctx: { primary: () => BrainEngine; dialect:
         let clock = 0;
         const handler = makeAskHandler({ engine: primary, reads, dir: '/none', samples, rpc: (async () => ({})) as never, watch, now: () => (clock += 120_000) }); // the reference's one-a-minute gate opens for each
         const literal = `[${Array.from(vec(88)).join(',')}]`;
+        // pregate-literal: SHADOW_ADAPTER_VERSION=20 a repeat count, not the adapter version
         for (let i = 0; i < 20; i++) { // the WAL writer flushes every 200 ms: repeat so the commit is not always flushed before the reference ends
           const captured = samples.add({ op: 'searchVector', args, at: Date.now(), lsn: await watch.live() }, 100);
           await other.transaction(async (tx) => { await tx.executeRaw(`SET LOCAL synchronous_commit = off`); await tx.executeRaw(`UPDATE content_chunks SET embedding = $2::vector WHERE id = $1`, [top, literal]); });
@@ -1098,6 +1108,7 @@ export function defineCheckScenarios(ctx: { primary: () => BrainEngine; dialect:
         await admin.executeRaw(`ALTER SYSTEM SET synchronous_standby_names = 'gbrain_test_never_connects'`);
         await admin.executeRaw(`SELECT pg_reload_conf()`);
         const reloaded = async (): Promise<boolean> => (await admin.executeRaw<{ s: string }>(`SELECT current_setting('synchronous_standby_names') AS s`))[0]!.s === 'gbrain_test_never_connects';
+        // pregate-literal: SHADOW_ADAPTER_VERSION=10 an unrelated 10 (a count, limit or size), not the adapter version
         for (const end = Date.now() + 15_000; !(await reloaded()) && Date.now() < end;) await new Promise((r) => setTimeout(r, 10)); // the server has passed the new settings on
         await admin.executeRaw(`CHECKPOINT`); // the checkpointer takes the reload before this checkpoint, and it is the one that tells committing sessions a standby is named
         let writerPid = 0;
@@ -1111,7 +1122,7 @@ export function defineCheckScenarios(ctx: { primary: () => BrainEngine; dialect:
         let held = false;
         for (const end = Date.now() + 15_000; !held && !settled && Date.now() < end;) {
           held = writerPid > 0 && (await admin.executeRaw<{ w: string | null }>(`SELECT wait_event AS w FROM pg_stat_activity WHERE pid = $1`, [writerPid]))[0]?.w === 'SyncRep';
-          if (!held) await new Promise((r) => setTimeout(r, 10));
+          if (!held) await new Promise((r) => setTimeout(r, 10)); // pregate-literal: SHADOW_ADAPTER_VERSION=10 an unrelated 10 (a count, limit or size), not the adapter version
         }
         expect(held).toBe(true); // the writer's COMMIT record is flushed and it waits for the standby: still in progress to every snapshot
         const token = await watch.live();
@@ -1191,7 +1202,7 @@ export function defineCheckScenarios(ctx: { primary: () => BrainEngine; dialect:
           const lsn = async (): Promise<string> => String((await primary.executeRaw<{ l: string }>('SELECT pg_current_wal_insert_lsn()::text AS l'))[0]!.l);
           let pruned = false;
           let moves = 0; // attempts an unrelated commit moved: asked again from a new capture, up to 5
-          for (let attempt = 0; attempt < 12 && moves < 5 && !pruned; attempt++) {
+          for (let attempt = 0; attempt < 12 && moves < 5 && !pruned; attempt++) { // pregate-literal: SHADOW_ADAPTER_VERSION=12 a count or search limit, not the adapter version
             for (let i = 0; i < 3; i++) await primary.executeRaw('ANALYZE content_chunks'); // each one leaves the old statistics rows dead
             const token = await watch.live();
             const [l0, s0] = [await lsn(), await snapshot()];
@@ -1350,7 +1361,7 @@ export function defineCheckScenarios(ctx: { primary: () => BrainEngine; dialect:
         const token = await watch.live();
         expect(token.split('|')[1]).toBe('!');
         const samples = new SampleRegistry();
-        const sid = samples.add({ op: 'searchVector', args: encodeValue([vec(3), { limit: 10 }]), at: Date.now(), lsn: token }, 100);
+        const sid = samples.add({ op: 'searchVector', args: encodeValue([vec(3), { limit: 10 }]), at: Date.now(), lsn: token }, 100); // pregate-literal: SHADOW_ADAPTER_VERSION=10 an unrelated 10 (a count, limit or size), not the adapter version
         let clock = 0;
         const handler = makeAskHandler({ engine: primary, reads, dir: '/none', samples, rpc: (async () => ({})) as never, watch, now: () => (clock += 120_000) });
         await expect(handler({ id: 1, kind: 'vector', sid, phase: 'sample' })).rejects.toMatchObject({ code: 'moved' });
@@ -1433,15 +1444,18 @@ export function defineCheckScenarios(ctx: { primary: () => BrainEngine; dialect:
       };
       const reads = openReadSource(primary);
       try {
+        // pregate-literal: SHADOW_ADAPTER_VERSION=12 a count or search limit, not the adapter version
         // 262 pages the query resembles (cosine 0.9 down to 0.5) and 12 it barely resembles (0.3) that the source boost lifts to the top
         for (let i = 0; i < 262; i++) await add(`win/n${i}`, mix(0.9 - i * 0.0015, 1000 + i));
-        for (let i = 0; i < 12; i++) await add(`boost/b${i}`, mix(0.3, 2000 + i));
+        for (let i = 0; i < 12; i++) await add(`boost/b${i}`, mix(0.3, 2000 + i)); // pregate-literal: SHADOW_ADAPTER_VERSION=12 a count or search limit, not the adapter version
         const boosted = new Set((await primary.executeRaw<{ id: number }>(`SELECT c.id FROM content_chunks c JOIN pages p ON p.id = c.page_id WHERE p.slug LIKE 'boost/%'`)).map((r) => String(r.id)));
         const opts = { limit: 10, source_boosts: { 'boost/': 5 } };
         const samples = new SampleRegistry();
         const reference = await untilNotMoved(async () => makeAskHandler({ engine: primary, reads, dir: '/none', samples, rpc: (async () => ({})) as never })({ id: 1, kind: 'vector', sid: samples.add({ op: 'searchVector', args: encodeValue([vec(3), opts]), at: Date.now(), lsn: await createLsnWatch(reads).live() }, 100) }) as Promise<RankedKey[]>); // asked again from a new capture when an unrelated commit moved it
+        // pregate-literal: SHADOW_ADAPTER_VERSION=10 an unrelated 10 (a count, limit or size), not the adapter version
         expect(reference.slice(0, 10).filter((r) => boosted.has(r.k))).toHaveLength(10); // the true top ten, all beyond the raw-similarity window
         const windowed = await primary.searchVector(vec(3), { ...opts, limit: 50 });
+        // pregate-literal: SHADOW_ADAPTER_VERSION=10 an unrelated 10 (a count, limit or size), not the adapter version
         expect(windowed.slice(0, 10).filter((r) => boosted.has(String(r.chunk_id))).length).toBeLessThan(10); // the engine's candidate window never saw them
       } finally {
         await reads.close();
@@ -1453,7 +1467,7 @@ export function defineCheckScenarios(ctx: { primary: () => BrainEngine; dialect:
       const primary = ctx.primary();
       await vectorFixture(primary);
       const nodes = (p: { 'Node Type'?: string; 'Index Name'?: string; Plans?: unknown[] }, out: string[] = []): string[] => { out.push(`${p['Node Type']}:${p['Index Name'] ?? ''}`); for (const c of p.Plans ?? []) nodes(c as never, out); return out; };
-      const stmt = buildVectorSearchStatement({ dialect: ctx.dialect, embedding: vec(3), limit: 10, offset: 0, opts: { limit: 10 } as never, scope: undefined as never });
+      const stmt = buildVectorSearchStatement({ dialect: ctx.dialect, embedding: vec(3), limit: 10, offset: 0, opts: { limit: 10 } as never, scope: undefined as never }); // pregate-literal: SHADOW_ADAPTER_VERSION=10 an unrelated 10 (a count, limit or size), not the adapter version
       const plan = (sets: string[], sql: string) => primary.transaction(async (tx) => {
         for (const s of sets) await tx.executeRaw(s);
         const params = [...stmt.params]; params[stmt.innerLimitIdx] = stmt.innerLimit;
@@ -1475,18 +1489,19 @@ export function defineCheckScenarios(ctx: { primary: () => BrainEngine; dialect:
     test('a sampled vector read is scored against the reference through the real child; a second one within a minute is not', async () => {
       const primary = ctx.primary();
       await vectorFixture(primary);
-      const full = await primary.searchVector(vec(3), { limit: 12 });
+      const full = await primary.searchVector(vec(3), { limit: 12 }); // pregate-literal: SHADOW_ADAPTER_VERSION=12 a count or search limit, not the adapter version
       const { rig, epoch } = await untilNotMoved(async () => { // the whole read again with a new child when an unrelated commit kept every run of the first from being scored
         const rig = await start();
+        // pregate-literal: SHADOW_ADAPTER_VERSION=10 an unrelated 10 (a count, limit or size), not the adapter version
         rig.rust.searchVector = async () => [...full.slice(0, 9), full[10]]; // Rust misses the tenth true neighbour and returns the eleventh
-        await rig.engine.searchVector(vec(3), { limit: 10 });
+        await rig.engine.searchVector(vec(3), { limit: 10 }); // pregate-literal: SHADOW_ADAPTER_VERSION=10 an unrelated 10 (a count, limit or size), not the adapter version
         const epoch = readEpoch(rig.dir)?.epoch_id ?? (await until(() => readEpoch(rig.dir) !== null), readEpoch(rig.dir)!.epoch_id);
         const scored = await until(() => (readEpochRecall(rig.dir, epoch)?.length ?? 0) === 1).then(() => true, () => false);
         return { rig, epoch, scored };
       }, (r) => !r.scored);
-      await rig.engine.searchVector(vec(3), { limit: 10 });
+      await rig.engine.searchVector(vec(3), { limit: 10 }); // pregate-literal: SHADOW_ADAPTER_VERSION=10 an unrelated 10 (a count, limit or size), not the adapter version
       await sleep(300);
-      expect(readEpochRecall(rig.dir, epoch)).toMatchObject([{ vector: 0.9, primary: 1, ref_size: 10 }]);
+      expect(readEpochRecall(rig.dir, epoch)).toMatchObject([{ vector: 0.9, primary: 1, ref_size: 10 }]); // pregate-literal: SHADOW_ADAPTER_VERSION=10 an unrelated 10 (a count, limit or size), not the adapter version
     });
   });
 }

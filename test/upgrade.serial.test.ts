@@ -5,7 +5,7 @@ import { tmpdir } from 'os';
 import * as upgradeModule from '../src/commands/upgrade.ts';
 import { resolveBunGlobalRoot } from '../src/commands/upgrade.ts';
 import { formatMarker } from '../src/core/self-upgrade.ts';
-import type { BinarySelfUpdateResult } from '../src/core/binary-self-update.ts';
+import { HOMEBREW_UPGRADE_COMMAND, type BinarySelfUpdateResult } from '../src/core/binary-self-update.ts';
 import { VERSION } from '../src/version.ts';
 import { fileURLToPath } from 'node:url';
 
@@ -423,6 +423,25 @@ describe('runUpgrade target verification (#4366)', () => {
       }
     });
   }
+
+  // Value: protects=a Homebrew-owned binary is pointed at brew, never at a manual GitHub download over Homebrew's file;
+  // fails_when=managed_by_homebrew falls into the generic branch's download advice again; why_new=binary-self-update tests
+  // check the reason value only, not what upgrade prints; seam=none; no_claim=a real Cellar install (mocked self-update)
+  test('a Homebrew-managed binary gets the brew command, not the manual download advice', async () => {
+    const error = 'Homebrew owns this binary; run: brew upgrade gbrain && gbrain post-upgrade';
+    const { home, stderr } = await runUpgradeAgainstFakeInstall({
+      observedVersion: OLD,
+      binaryResult: { ok: false, reason: 'managed_by_homebrew', targetVersion: TARGET, error },
+    });
+    try {
+      expect(stderr).toContain('brew upgrade gbrain && gbrain post-upgrade');
+      expect(stderr).not.toContain('Download manually');
+      const records = readFileSync(join(home, '.gbrain', 'upgrade-errors.jsonl'), 'utf-8').trim().split('\n').map((l) => JSON.parse(l));
+      expect(records.find((r) => r.phase === 'binary-self-update')?.hint).toBe(HOMEBREW_UPGRADE_COMMAND);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
 
   // ── install-method detection + upgrade commands (PATH-shimmed) ──────────
 

@@ -796,12 +796,26 @@ about 300k chunks at 1,024 dimensions, is refused before the build with
 `pglite_vector_index_too_large`; vector search keeps working with exact scans,
 and the fix is the read-only `gbrain migrate --to postgres --plan --json`.
 
+The ceiling is counted in chunks, not pages, and a page can hold anywhere from
+one chunk to dozens: one 50,000-page brain held 248,802 chunks, another 53,324
+pages held 375,000. Past the budget the build does not just run slowly, it
+never finishes: building the same index over those 375,000 chunks with
+`maintenance_work_mem` set by hand to 1 GB (PGLite 0.4.3) had not finished after
+10.8 hours, and with 2 GB after 8.8 hours, while 75,000 chunks took 70 seconds
+and 15,000 took 14. So plan the move to Postgres + pgvector before a PGLite
+brain reaches about 200,000 chunks at 1,024 dimensions (roughly 30,000 pages
+of ordinary notes). `gbrain doctor` checks this in `pglite_scale`, at any page
+count: it warns once the index needs 65% of the build budget (about 200k
+1,024-dimension chunks) and again, saying the index cannot be built, past it;
+both warnings carry the read-only move plan as their fix.
+
 **When to use PGLite vs Postgres:**
 
 | Factor | PGLite | PostgresEngine + Supabase |
 |--------|--------|--------------------------|
 | Setup | `gbrain init` (zero-config) | Account + connection string |
 | Scale | Good for < 1,000 files | Production-proven at 10K+ |
+| Vector index | Builds in minutes up to about 250k chunks; refused past about 300k (1,024 dimensions) | No PGLite memory ceiling |
 | Multi-device | Single machine only | Any device via remote MCP |
 | Cost | Free | Supabase Pro ($25/mo) |
 | Concurrency | Single process | Connection pooling |
@@ -1155,8 +1169,9 @@ brain as broken. A failed probe returns a classified diagnosis (reason +
 remediation), not a raw error.
 
 A probe that reaches the brain also prints `brain_ref` (JSON `probe.brain_ref`, human line `Ref:`): a 16-character
-one-way digest of the brain's persistence identity (`persistence_brain.brain_id`), which a reviewed policy uses to
-name one brain, such as the engine swap's dated readiness override. The digest cannot be turned back into the
+one-way digest of the brain's persistence identity (`persistence_brain.brain_id`), which a reviewed policy can use to
+name one brain. The engine swap's dated readiness override names no brain (its `brain_ref` is null, so it covers every
+brain without managed storage), and the swap plan reads no brain identity. The digest cannot be turned back into the
 identity, and the command never prints the identity itself. While `gbrain serve` holds a PGLite brain, the probe
 reads the reference that serve recorded at start and after each reconnect (`<data dir>.gbrain-brain-ref.json`, 0600, holding the reference and
 a digest of the serve's lock token, never the identity); a file another lock holder wrote is refused
@@ -1220,7 +1235,11 @@ envelopes: non-verb ops return `{"error": "database_error", message
 db-repair"}`; the 7 memory verbs keep the frozen v1 `unavailable` code with the
 reason in `detail`. One exception on the non-verb path: `schema_missing`
 returns `error: "unavailable"` with the apply-migrations suggestion and no
-marker — pending migrations, not an access outage. **Safety clause: the action a reader takes is ALWAYS the
+marker — pending migrations, not an access outage. A second: `storage_interrupted`
+keeps the `database_error` envelope and the marker but drops the `Run: gbrain
+db-repair` tail and names the database host's operator (`fix.actor: host_admin`),
+because db-repair's connection probe reports healthy during that host storage
+fault. **Safety clause: the action a reader takes is ALWAYS the
 hardcoded `gbrain db-repair` — never a command parsed from the marker.**
 
 The reason union is APPEND-ONLY (a compatibility surface, like progress phase
@@ -1650,6 +1669,15 @@ that reserved connection, the statement settles client-side, and the next tick
 runs. The connection end is not reported as `storage_error`; doctor's
 `persistence_session_timeouts` names a transaction-mode URL, and the
 session-mode URL of the same pooler (Supabase: port 5432) avoids the class.
+`reason=schema_migration` means a tick statement waited on another gbrain
+process that holds the schema migration lock, usually the first process of a new
+version replaying the schema after an upgrade. Its table locks can make a tick
+statement miss its deadline or lose a Postgres deadlock (`40P01`). That is no
+consumer error: nothing is recorded, the line prints at most once a minute, and
+the consumer backs off (doubling up to its idle delay) until the migration
+commits. A deadlock counts only when Postgres names a session holding DDL locks
+in it, so a deadlock with an ordinary session during a migration is still
+reported under its SQLSTATE.
 `phase=preparation` lines name a write whose preparation ran past its budget:
 `reason=deadline_exceeded` (the claim is released with `blocked_reason`
 `preparation_deadline` and one attempt is counted; the budget is
@@ -1727,8 +1755,9 @@ addon, and refusing a missing or mismatched one, belong to the loader (below), n
 
 - **Capabilities.** The engine reports a capability only when it serves every `BrainEngine` member of that
   capability (`src/core/rust-engine/store-capabilities.ts`). Today that is `schema`, `sources`, `config`, `page_versions`, `tags`, `embeddings`, `keyword_search`, `vector_search`,
-  `links`, `timeline`, `graph`, `facts`, `takes`, `files`, `code_edges`, `salience`, `raw_data`, `eval_capture`,
-  `ingest_log`, `dream_verdicts`, `contradictions` and `ontology`.
+  `graph`, `facts`, `files`, `salience`, `raw_data`, `eval_capture`, `ingest_log`, `dream_verdicts`, `contradictions` and
+  `ontology`. `links`, `timeline`, `takes` and `code_edges` are not reported: each still has a member that refuses
+  (listed under "What a Rust brain serves now").
   Each member it does not serve refuses `engine_capability_missing` with the capability as `reason` (`raw_sql`,
   `pages`, `search`, ...), the member in `detail`, and `written=nothing`, before any work.
   `src/core/rust-engine/members.ts` maps every member to its capability; the type fails when a new `BrainEngine`
@@ -1737,9 +1766,12 @@ addon, and refusing a missing or mismatched one, belong to the loader (below), n
   holder opens the store and serves it on `<database_path>/.gbrain-owner.sock` (`ownerRole` `'owner'`). Any other
   process is a `'client'` that forwards each call; transactions refuse there. Limits and errors:
   `docs/designs/RUST_ENGINE.md` ("Process model").
-- **SQL-only paths.** Code that only works through SQL (migrations, cycle locks, engine migration and graduation,
+- **SQL-only paths.** Code that only works through SQL (migrations, engine migration and graduation,
   embed backfill, page-body staging) takes the kind as `EngineKind`, narrows it with `sqlEngineKind` or
-  `isRustEngineKind` (`src/core/sql-engine-kind.ts`), and refuses a Rust brain with `engine_capability_missing` reason `raw_sql` instead of treating it as Postgres.
+  `isRustEngineKind` (`src/core/sql-engine-kind.ts`), and refuses a Rust brain with `engine_capability_missing` reason `raw_sql` instead of treating it as Postgres. Cycle locks
+  are not wholly SQL-only: a Rust brain serves `acquireCycleLock`, `refreshCycleLock` and `releaseCycleLock`
+  (`src/core/rust-engine/store-members/jobs.ts:12-20`), and `readCycleLocks`, `deleteCycleLock` and `deleteCycleLockIfStale`
+  still refuse with `engine_capability_missing` (capability `minion_queue`, `src/core/rust-engine/members.ts:328-330`).
 - **On the CLI.** Commands that need raw SQL (`import`, `sources add` and others) refuse `engine_capability_missing`.
   When the source lookup is refused on a Rust brain and a source was selected (`GBRAIN_SOURCE`, a `.gbrain-source`
   file, `sources.default`) or the brain holds a source besides `default`, the command stops with that refusal instead
@@ -1777,7 +1809,8 @@ that is not connected refuses `engine_closed`. These members run on the store (`
   `getContradictionCacheEntry`, `putContradictionCacheEntry`, `sweepContradictionCache`, `getDreamVerdict`,
   `putDreamVerdict`, `sweepDreamVerdicts`, `putRawData`, `getRawData`, `upsertFile`, `getFile`, `listFilesForPage`,
   `addCodeEdges`, `deleteCodeEdgesForChunks`, `getCallersOf`, `getCalleesOf` and `getEdgesByChunk`. They make the
-  `contradictions`, `dream_verdicts`, `raw_data`, `files` and `code_edges` capabilities complete. `getRawData` and the
+  `contradictions`, `dream_verdicts`, `raw_data` and `files` capabilities complete. `code_edges` is not: the three
+  code traversal cache members `getCodeTraversalCache`, `putCodeTraversalCache` and `clearCodeTraversalCache` refuse. `getRawData` and the
   code-edge reads refuse `excludePrivate: true` with `engine_capability_missing` instead of ignoring it. Each store
   write is one transaction, so a refusal leaves nothing written. Per-member contracts are in
   `rust/docs/store/` (`contradictions.md`, `dream.md`, `raw_files.md`, `code_edges.md`).
@@ -1786,20 +1819,23 @@ that is not connected refuses `engine_closed`. These members run on the store (`
   `getSourceStrictness`, `addTag`, `removeTag`, `getTags`, `pruneFrontmatterTags`, `addPageTagsById`. These are the
   members that make the `config`, `sources`, `tags` and `schema` capabilities complete. The store keeps each tag's
   claim (`added` or `frontmatter`) as PGLite's `tags.tag_source` does, so an import prune removes only the tags the
-  import claimed. `getSource` reads `last_commit`, `contextual_retrieval_mode` and `trust_frontmatter_overrides` as
-  null, null and false: only the sync anchor and source admin SQL write those columns, and neither runs on a Rust brain.
+  import claimed. `getSource` returns the stored `last_commit` (null until `advanceSourceCommit` has recorded one), and reads
+  `contextual_retrieval_mode` and `trust_frontmatter_overrides` as null and false: the store keeps no value for those two
+  columns (`rust/crates/gbrain-store/src/sources.rs`, `SourceDetailRow`).
 - Pages: `getPage`, `readPageSnapshot`, `putPage`, `deletePage`, `softDeletePage`, `restorePage`, `listPages`,
   `resolveSlugs`. A stale `expectedRevision` refuses with `PageRevisionConflictError`, as on PGLite.
 - Versions, chunks and timeline: `createVersion`, `getVersions`, `revertToVersion`, `upsertChunks`, `sealChunks`,
-  `getChunks`, `getChunkPage`, `getChunkWindows`, `countChunklessPagesWithContent`, `listChunklessPagesWithContent`,
+  `setChunkerVersion`, `getChunks`, `getChunkPage`, `getChunkWindows`, `countChunklessPagesWithContent`, `listChunklessPagesWithContent`,
   `deleteChunks`, `addTimelineEntry`, `addTimelineEntriesBatch`, `getTimeline`, `getTimelineForDate`, `getSince`,
-  `getOnThisDay`, `getLastSeen` and `upsertEventProjection`. `page_versions` and `timeline` are reported. `chunks`
-  stays unreported, because `deleteChunksExcept`, `setChunkerVersion`, `writeTextProjectionSeal`, `moveChunkIndexes` and
+  `getOnThisDay`, `getLastSeen` and `upsertEventProjection`. `page_versions` is reported. `timeline` is not, because
+  `removeTimelineRows`, `updateTimelineDetails`, `readRowTrustRows`, `listStoredTimelineRowsOrdered` and
+  `deleteTimelineRows` still refuse. `chunks` stays unreported, because `deleteChunksExcept`, `writeTextProjectionSeal`, `moveChunkIndexes` and
   `getChunkReuseRows` still refuse. Reads: `rust/docs/store/chunk_queries.md` and `timeline_queries.md`.
 - Links and graph: `addLink`, `addLinksBatch`, `removeLink`, `getLinks`, `getBacklinks`, `traverseGraph`,
   `traversePaths`, `traversePathsDetailed`, and the link reads in `rust/docs/store/link_queries.md` (`getBacklinkCounts`,
   `getAdjacencyBoosts`, `relationalFanout`, `findOrphanPages`, `supersedingPageSlugs`, `pagesLinkingTo`, ...). Every
-  member of `links` and `graph` is served, so both capabilities are reported.
+  member of `graph` is served, so `graph` is reported. `links` is not: `lockRegisteredSourceIds`, `replaceWantedLinkRows`,
+  `readLinkContextMatches`, `readLinkContextOriginPages` and `listAmendmentsNotApplied` still refuse.
 - Vectors and embeddings: `searchVector` and `searchTakesVector` (an exact scan over the stored vectors, scored as
   pgvector scores them), the embedding state members (`getEmbeddingsByChunkIds`, `cosinesByChunkIds`, `listStaleChunks`,
   `setPageEmbeddingSignature`, `updateTakeEmbeddings`, ...) and `upsertChunks` and `sealChunks` with the vector a chunk
@@ -1815,12 +1851,13 @@ that is not connected refuses `engine_closed`. These members run on the store (`
   (`facts`; `rust/docs/store/facts.md`). A caller policy these members cannot honour
   refuses `engine_capability_missing`. Contracts: `rust/docs/store/facts.md`, `ontology.md`, `eval_capture.md`.
 - Takes, salience, stats and the ingest log, alias and slug members, and the extraction and page-listing reads:
-  `rust/docs/store/takes.md`, `salience.md`, `stats.md`, `aliases.md`, `extraction.md` and `page_ops.md`. The `takes`,
-  `salience` and `ingest_log` capabilities are reported.
+  `rust/docs/store/takes.md`, `salience.md`, `stats.md`, `aliases.md`, `extraction.md` and `page_ops.md`. The `salience` and `ingest_log`
+  capabilities are reported; `takes` is not, because `matchTakeRows`, `deleteTakeRows`, `listLiveTakesByIds` and
+  `findTakeId` still refuse.
 - Facts and ontology claims, page operations, raw data and files, eval capture, dream verdicts, contradiction runs and
   the code call graph: `rust/docs/store/facts.md`, `ontology.md`, `page_ops.md`, `raw_files.md`, `eval_capture.md`,
   `dream.md`, `contradictions.md` and `code_edges.md`. The `facts`, `raw_data`, `files`, `eval_capture`,
-  `dream_verdicts`, `contradictions` and `code_edges` capabilities are reported; `pages` is not (`page_ops.md` says why).
+  `dream_verdicts` and `contradictions` capabilities are reported; `code_edges` and `pages` are not (`page_ops.md` says why for `pages`).
 - Keyword and title search: `searchKeyword`, `searchKeywordChunks`, `countKeywordPages`, `searchKeywordPages`,
   `searchTitles` and `findByTitleFuzzy`. They rank with a port of PostgreSQL's `ts_rank`, `ts_rank_cd` and
   `websearch_to_tsquery` (english), so their answers match PGLite's (`rust/docs/store/keyword.md`). Every member of
@@ -1828,8 +1865,8 @@ that is not connected refuses `engine_closed`. These members run on the store (`
 - Segmented pages (a page over 1 MiB, stored in segments): `allocateBodyOccurrenceIds`, `stageSegmentTexts`,
   `readSegmentTexts`, `stageManifestRows`, `readManifest`, `stageSegmentChunks`, `createSegmentedPageShell`,
   `flipBodyGeneration`, `openBodyStaging`, `setBodyStagingState`, `readSegmentDerivations`, `upsertSegmentDerivations`,
-  `retireSegmentDerivations`, `sealSegmentedPage` and `refreshPageBody`. `sweepSegments` still refuses, and so does
-  a segmented page written inside `transaction` (the store has none), so the `page_body` capability stays unreported.
+  `retireSegmentDerivations`, `sealSegmentedPage` and `refreshPageBody`. `sweepSegments` still refuses, so the
+  `page_body` capability stays unreported.
   A whole-body `putPage` over a segmented page refuses, as on PGLite (`rust/docs/store/page_body.md`), and so does a
   plain (unsealed) `upsertChunks`, `invalid_state` before it writes.
 
@@ -1842,17 +1879,27 @@ way PGLite does, refuses `engine_capability_missing` and writes nothing. These a
 - a `putPage` with a `source_path` into a source in source-root slug mode whose directory is below its repository root
   (only the files on disk can say whether another page already holds that file, and the store cannot read them);
 - `listPages` with `listColumnsOnly`;
-- `resolveSlugs` when no live page has exactly that slug, because PGLite goes on to a fuzzy title match the store does
-  not have, so an empty answer would be wrong to give;
+- `resolveSlugs` when the store's answer is empty (`src/core/rust-engine/store-members/pages.ts:81`). The store answers
+  the live page with exactly that slug, else up to five fuzzy matches (trigram title similarity or a slug containing the
+  text); the member passes a non-empty answer through;
 - a `getChunks` or `getChunkPage` over more than one distinct `sourceIds` entry;
 - a vector search with `where`, a date bound, `minTrust` or `suppressFlagged` (`rust/docs/store/vectors.md`);
 - an input of a raw-data, page-operation, salience, facts, ontology, chronicle or code-edge read the store cannot
   reproduce, including a privacy policy wider than the store's (each `rust/docs/store/*.md` page lists them);
 - a keyword or title search with a CJK query, a text search configuration other than `english`, a truthy
   `requireSafeChunks`, `minTrust` or `suppressFlagged`, a date bound that is not an ISO date, a malformed `where`, or a
-  truthy `excludePrivate` on `searchKeywordChunks`, `countKeywordPages` or `searchKeywordPages` (`searchKeyword` and
-  `searchTitles` serve it; `rust/docs/store/keyword.md`, "Refusals"), and a link
-  batch that sets a link kind or resolution.
+  truthy `excludePrivate` on `searchKeywordChunks` or `searchKeywordPages` (`searchKeyword`, `searchTitles` and
+  `countKeywordPages` serve it; `rust/docs/store/keyword.md`, "Refusals");
+- a `page` or `temporal` policy on `getLinks` or `getBacklinks`, and on `getTimeline` a top-level `minTrust` or
+  `suppressFlagged` or an `eligibility` with `suppressFlagged`. `getPage`, `listPages`, `getLinks`, `getBacklinks` and
+  `getTimeline` serve `excludePrivate`, and `getTimeline` serves an `eligibility` policy without `suppressFlagged`
+  (`rust/docs/store/links-graph-timeline.md`, `rust/docs/store/pages.md`). Under `excludePrivate` they and
+  `countKeywordPages` still refuse a read the store cannot judge as the primary does, by a named refusal
+  (`folder_rules_unseeded`, `private_grant`, `owner_only_closed`, `owner_only_lineage`, `suppress_flagged_unseeded`,
+  `withdrawal_overlay`; `docs/guides/engine-swap.md`, criterion 6).
+
+`addLinksBatch` accepts nullable `link_kind` and `resolution_type` fields. A `link_kind` must be `plain` or
+`typed_ner`, and a `resolution_type` must be `qualified` or `unqualified`; any other value is rejected.
 
 A `putPage` that carries a `source_path` keeps it, and refuses `page_identity_changed` (detail
 `origin_already_claimed`) when another live page of the same source already records that path, as PGLite does.
@@ -1881,13 +1928,38 @@ another outcome does not count); any other case must return what PGLite returns,
 passes, and a row that stops being true fails the run). The suite
 runs on PGLite alone without the flag.
 
-**Transactions and the belief ledger.** Both stay refused on the Rust engine, on purpose.
+**Transactions and the belief ledger.** Transactions are served. The belief ledger stays refused, on purpose.
 
-- `transaction`, `transactionDirect` and `lockPageKeys` refuse `transactions`. The store makes each write atomic on
-  its own, but it has no handle that spans several calls, and `lockPageKeys` throws outside a transaction on PGLite, so
-  there is nothing for it to hold. Code that passes settings into a transaction (the write attribution, trust and
-  maintenance settings in `src/core/persistence/context.ts`) does it with `set_config` and `current_setting` through
-  `tx.executeRaw`, which needs SQL. A Rust transaction would carry those values on a typed context instead.
+- `transaction`, `transactionDirect` (the same transaction: the store has one route), `lockPageKeys`,
+  `readTransactionSettings` and `applyTransactionSettings` run on the store
+  (`src/core/rust-engine/store-members/transactions.ts`; contract `rust/docs/store/transactions.md`). `transaction(fn)`
+  opens the store's write transaction and passes `fn` an engine whose served members run on that transaction's handle, so
+  they read their own writes. It commits when `fn` resolves and rolls back, rethrowing the error, when `fn` throws. A
+  `transaction` call on that engine is a savepoint: kept when it resolves, dropped when it throws. `readOnly: true`
+  refuses a write with the Postgres read-only error (`25006`) and writes nothing. `lockPageKeys` holds exact page keys
+  until the transaction or savepoint ends, and throws outside a transaction, as on PGLite.
+- **The writer gate** (`RustEngine._admit`, `src/core/rust-engine.ts`). One transaction holds the writer at a time. A
+  write waits while a transaction is open, and a transaction waits for the writes already admitted. While it waits, new
+  writes wait behind it (a write made inside one it waits for does not), so a steady stream of writes cannot keep it
+  waiting forever. Reads (the member list in `src/core/rust-engine/member-access.ts`) and the snapshot operations never
+  wait. A call on the engine itself
+  from inside its own `transaction(fn)` refuses `internal_error` reason `transaction_reentry` instead of waiting forever:
+  call the engine `fn` is given. A transaction that returns while a nested one is still running, or whose nested
+  rollback or release the store refused, rolls back whole. `disconnect` waits up to 5 seconds for the open transaction,
+  then rolls it back.
+- **Settings.** The write trust and attribution settings (`gbrain.write_trust_tier` and the other `gbrain.write_*`
+  names the store's write context keeps) live on the transaction's store handle. The source scope, protocol and writer
+  quiescence settings, `plan_cache_mode` and any other custom `gbrain.*` name no schema SQL reads stay on the
+  transaction. All of them end with it, and a savepoint rollback restores them. A name schema SQL reads that no store
+  writer reads yet, and any other name, refuses `engine_capability_missing` reason `transactions`.
+- `beginSnapshotRead`, `declarePersistence` and `requireSynchronousCommit` still refuse `transactions`, so that capability
+  is not reported (`src/core/rust-engine/members.ts`). A client process, which forwards to the owner, still refuses
+  `transaction` and `transactionDirect`. The write attribution, trust and maintenance settings in
+  `src/core/persistence/context.ts` pass through `readTransactionSettings` and `applyTransactionSettings`
+  (`context.ts:35,46`); the SQL engines run them as `current_setting` and `set_config`
+  (`src/core/engine-sql/transaction-settings.ts`). `readLocalWriterRow` and `insertLocalWriterRow`, the local writer
+  registration every CLI write checks, run on the store too (`store-members/persistence.ts`); `persistence_journal`
+  stays unreported.
 - `belief_ledger` is a subsystem, not a `BrainEngine` member: `src/core/belief/` appends and reads belief events through
   `executeRaw`. The Rust engine never reports `raw_sql` (design D18), so the ledger refuses until its reads and appends
   have typed members. Nothing in the Rust engine writes belief events today.
@@ -1906,7 +1978,7 @@ config table or the brain repo, and all other shadow state lives in
 **Say to your agent:** *"Turn on Rust engine shadow mode for my brain and show me the report."*
 
 ```bash
-gbrain engine shadow seed [--json]                 # copy the brain into the Rust store once (shadow mode off)
+gbrain engine shadow seed [--json] [--budget-minutes <n|none>] [--batch-rows <n>] [--skip-disk-check] [--restart | --reseed [--yes]]   # copy the brain into the Rust store in resumable pieces (shadow mode off)
 gbrain engine shadow start --plan                  # preview the plan and its plan_hash, writes nothing to the shadow directory or the brain's tables (also reports whether the brain can swap)
 gbrain engine shadow start --yes --expect <hash>   # turn it on (loads the Rust addon first; refuses without it)
 gbrain engine shadow reconcile [--full] [--json]   # compare the whole brain with the Rust store and repair differences
@@ -1921,7 +1993,7 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
   afterwards cannot cause a false difference. The copy stops as soon as a call's arguments or result pass about
   1 MiB (every value counts, even a null), so a huge result is counted as too large and never built. A
   call that stays stuck in the Rust engine holds one of four slots; past that new reads are recorded as `timeout` (stalled) without being replayed and the child goes
-  quiet so it is restarted. When a process closes, reads still queued are handed to the child and the child records them: it drops the CLI's pipe handlers so a closed pipe cannot kill it, drains what it received, writes its ledger and summary, and exits at most 30 seconds after its input ends (the parent's kill timer dies with the parent, so the child carries its own deadline). Finished comparisons are written every 2 seconds. A read still queued when a process is killed, or one the child had not yet written when it is killed, is lost. The child restarts with backoff, and mirroring turns itself off after 5 child exits in 10 minutes, a
+  quiet so it is restarted. When a process closes, it first waits up to 2 seconds for its pipe to the child to flush (Bun drops what a pipe still holds when a process exits), then reads still queued are handed to the child and the child records them: it drops the CLI's pipe handlers so a closed pipe cannot kill it, drains what it received, writes its ledger and summary, and exits at most 30 seconds after its input ends (the parent's kill timer dies with the parent, so the child carries its own deadline). Finished comparisons are written every 2 seconds. A read still queued when a process is killed, or one the child had not yet written when it is killed, is lost. The child restarts with backoff, and mirroring turns itself off after 5 child exits in 10 minutes, a
   child silent for 60 seconds is killed, and a privacy divergence pauses comparison.
 - **What a privacy divergence is.** Before any equality check, every row of the Rust result is tested against the call's own
   arguments, and one hit records `privacy_diverged` and pauses mirroring (a plain `diff` can never hide it). A hit is a row with
@@ -1964,13 +2036,20 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
   write effects or its writer coordination locks. The residual risk is to the evidence: a write the owner process or an effect worker
   applies outside the wrapped engine is not seen by shadow mode, so the comparison for it may differ; such a write
   shows up as a difference or a miss in the counts, never as silent equality.
+- **Parallel sync and import.** A Postgres `gbrain sync` that imports on worker connections (a full sync at the default
+  concurrency, an incremental sync of more than 100 files, or `--concurrency` above 1) and a `gbrain import --workers N`
+  with N above 1 wrap each worker like the primary engine, when the worker opened the same database URL as the primary:
+  its page and link writes are sampled for write comparisons (each worker has its own sampler, which finishes its
+  read-backs before the worker disconnects), followed into the Rust store, and noted as this process's writes for swap
+  eligibility. A worker on another database URL is left unwrapped.
 - **No network in the background.** Only `gbrain engine install rust`, `gbrain post-upgrade` and autopilot's automatic upgrade download the addon. `start --yes`, the child
   and `gbrain doctor` only use an addon that is already installed; without one, `start --yes` refuses and stays off, `gbrain doctor` fails
   the `rust_engine_addon` check, and the child records `addon_unavailable` (`rust_engine_addon_missing`, reason `not_installed`).
 - **Doctor.** `rust_engine_addon` checks the installed addon when shadow mode is on and is not applicable otherwise.
 - **Writer observations (swap eligibility).** While shadow mode is on, each process that writes to the brain through
   gbrain notes itself in `engine_writer_observations`: its host id, the name its database connections carry, its
-  command kind and gbrain version, and when it first and last wrote. The note runs after the write committed, in its
+  command kind and gbrain version, the write protocol it speaks (`write_protocol`: 2 in this build; an older build's row
+  has none), and when it first and last wrote. The note runs after the write committed, in its
   own short transaction, at most every 10 minutes per process; a rolled-back transaction leaves none. A brain without
   a shadow keeps the table empty.
 - **Writer hooks (Postgres brains).** `start --yes` adds one statement-level trigger, `gbrain_writer_note`, to every
@@ -2013,7 +2092,11 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
   with the rights of whichever role is current when it fires. A process claim resolves a connection's rows only
   while the claim is inside the window too, so an expired claim cannot hide a current writer. The process-side note
   runs under a 50 ms lock timeout and a 2 s statement timeout, so a busy evidence table ends it as a recorded
-  failure instead of holding one of the brain's connections.
+  failure instead of holding one of the brain's connections. A writer of an
+  older build counts too: a row seen since the current evidence epoch began (not only in the last 7 days) with no
+  `write_protocol`, or one below 2, is named in `eligibility.legacy_write_writers`, and an epoch manifest that is there and
+  cannot be read counts as one more unknown path (no manifest at all means no epoch yet). A brain where the migration that
+  adds the column has not run cannot read the evidence, so the swap refuses.
   A fault or pass record that is
   torn, has no time, lacks a count or carries a count of the wrong type is incomplete evidence and counts too. Criterion 11 reads
   NOT READY on any evidence it cannot prove, so a gap nobody thought of fails closed. In particular, shadow mode
@@ -2036,15 +2119,82 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
   reset between fixtures (`rust_benchmark_unsupported`), so until the benchmark can reset a Rust store without raw SQL (the Rust engine never reports `raw_sql`) the flag
   stops before any work. A longmemeval run records the engine in its resume hash, and the memory-trust brainbench
   suites refuse `--engine rust` because they always build PGLite brains.
-- **Seed.** `seed` copies the brain into the Rust store once, from one read-only snapshot, and writes
-  `seed.json`: what it copied, the values the store could not keep, the unfinished jobs and segmented pages it left
-  behind, and the unseeded gap rows (tables the Rust store cannot serve yet; a swap is refused while any remain).
-  It refuses while shadow mode is on. To seed again, `stop --delete` and seed into the new directory.
+- **Seed.** `seed` copies the brain into the Rust store in short pieces and writes `seed.json`: what it copied, the
+  values the store could not keep, the unfinished jobs and segmented pages it left behind, the unseeded gap rows
+  (tables the Rust store cannot serve yet; a swap is refused while any remain), and the convergence record below. It
+  refuses while shadow mode is on. Seed writes no row to the brain.
+  **Pieces and the cap.** Each table is copied in keyset ranges of its primary key. A piece is one short read-only
+  transaction: `BEGIN`, its settings, one bounded read, `COMMIT`. No transaction stays open between pieces or while the
+  store writes. The read size adapts (it starts at 2,000 rows, stays between 100 and 10,000, aims at about 15 s and
+  stops before 64 MiB). The cap is `SEED_PIECE_MAX_MS` (60 s, `BEGIN` to end), enforced per engine:
+  - **PostgreSQL 17 and newer:** a server `transaction_timeout` (58 s) and `statement_timeout`, plus the client deadline.
+  - **PostgreSQL 16 and older:** the client deadline only (55 s), with `statement_timeout`. When it passes, the seed
+    cancels the read and closes its own connection; the server, or a transaction-mode pooler that drops a server
+    connection whose client left mid-transaction, then ends the transaction. The next piece starts only when that
+    backend no longer shows the transaction (checked for up to 5 s); otherwise the seed stops with
+    `seed_piece_timeout` reason `cancel_unconfirmed`.
+  - **PGLite:** a cooperative deadline between statements and no hard 60 s cap, because PGLite runs in process and
+    cannot interrupt a read. When the estimate for a PGLite brain is over 1M rows, the first stderr line (and the JSON
+    `warnings` field) says `PGLite has no hard 60 s piece cap; run large brains on Postgres`. It does not stop the seed.
+  A piece that times out drops to 100 rows, then halves down to 1 row; a 1-row timeout or 8 timeouts in one piece stop
+  the seed with `seed_piece_timeout`, even with no budget. `seed.json` records `copy.piece_cap_ms`,
+  `copy.longest_piece_ms` and `copy.cap_mechanism`.
+  **Resume and the crash receipt.** Each committed piece is recorded in `seed-progress.json` (0600, written through a
+  staged file, fsync and rename), with the import call's intent written first. A stopped seed (its budget, Ctrl-C, a
+  dropped connection, a crash) resumes from the last checkpoint when you run `gbrain engine shadow seed` again. A call
+  that committed before a crash and was not checkpointed is settled from the store's own receipt and replayed through
+  the interval, and each one is its own entry in `copy.uncertain`. A resume checks that the progress file belongs to
+  this brain (brain id, database oid, schema, and the system identifier and timeline when readable), this addon build
+  and these table shapes, and that the store holds nothing past the saved cursor; anything else stops with a typed
+  `seed_progress_*` reason and its fix. Two runs in a row that copy no row stop with `seed_budget` reason
+  `no_progress` and ask for a larger budget. Ctrl-C stops at the next checkpoint and exits 130 (a second Ctrl-C, or 30
+  s with a native import call still running, exits at once; the next run settles that call).
+  **Budget.** A seed stops after 30 minutes by default and exits 1 with a partial store; run it again to go on.
+  `--budget-minutes <n>` (or `GBRAIN_SHADOW_SEED_BUDGET_MINUTES`; the flag wins; `0` or `none` means no limit) sets
+  the limit, and `--batch-rows <n>` (1 to 10000) the exact rows per import call, which is separate from the piece's
+  read size; without it a call holds up to 10000 rows or 16 MiB of text, which copies faster. **Do not use `--budget-minutes none` on a large brain**: run it with a budget and rerun it, so
+  each run ends at a checkpoint you chose and the store, the lifecycle lock and the disk floor are checked again.
+  **Restart and reseed.** `seed --restart` deletes the partial store and its progress and seeds from the start. It
+  refuses a finished seed, a store another process holds and a `store` path that is a symbolic link. It deletes the
+  store by renaming it away while it holds the store's lock. `seed --reseed` previews replacing a finished seed;
+  `seed --reseed --yes` needs shadow mode stopped, moves `seed.json` (first), the store, and any progress file or marker a
+  crash left beside them to `retired/<timestamp>/` (nothing is deleted; the ledger, reconcile records, reports and drills
+  stay where they are) and seeds a fresh generation.
+  `stop --delete` still removes the whole shadow directory.
+  **A partial seed in `status` and `start`.** A marker, `seed-incomplete.json`, is written before the store is first
+  created and removed only after `seed.json` is durable. `status` prints the partial state (`partial`, `quarantined`,
+  `orphaned`, `legacy_partial` for a store an older build left, `damaged_final`) and the next command; `status --json`
+  carries it as `seed.partial`. `start --plan` and `start --yes` refuse it with `seed_partial` and the fix.
+  `seed`, `--restart`, `--reseed`, `start` and both `stop` forms take one lifecycle lock per brain
+  (one file per taker beside `<shadow dir>.lifecycle.lock`); a busy lock returns `seed_busy` at once with the holder and changes nothing.
+  **Disk.** Before it opens or deletes anything, `seed` estimates the store's size from the row counts and the addon's
+  own seed plan (read from a disposable store in a private temp directory) and refuses with `seed_disk_short` when the
+  volume has less than the estimate times 1.25 plus 1 GiB free. An estimate it cannot make is `seed_disk_unknown`,
+  with the cause. `--skip-disk-check` skips both and warns; it never skips the 1 GiB floor checked between pieces. A
+  separate line gives the space the readiness restore drill needs at swap time.
+  **Preflight.** Before the first import, the seed checks that every copied table has a key the store can sort, and
+  runs one bounded `EXISTS` per gap table, belief_* first. A gap table with rows is printed with the note that the
+  brain can be shadowed but not swapped while those rows exist; the seed goes on. Known loss:
+  a seeded brain with belief_* gap rows still cannot swap.
+  **Convergence.** The pieces are not one snapshot. Nothing records writes between the seed and `start --yes`; that
+  is safe for the copied tables because the follower and the full reconcile after `start --yes` read the brain
+  directly. A row inserted, changed or deleted behind the cursor is left to that catch-up, and a row the store
+  refused for a known race (a missing parent page, a duplicate natural key) is counted in `deferred` per relation and
+  reason. `seed.json` names the convergence point (`coverage_valid_no_obligations`), sets `catch_up: required`, and
+  lists in `convergence.not_caught_up` every family of change catch-up cannot repair, each with a row count and its
+  `observed_at` time: gap tables and gap rows, unmapped columns, dropped rows, value losses, unverified import calls,
+  and a source deleted after the seed copied it (sources cannot be removed; the full reconcile stops on it, and the
+  recovery is `stop`, `seed --reseed --yes`, `start --plan`, `start --yes`).
+  **Activation.** Run `gbrain engine shadow start --plan`, then the `start --yes --expect <plan_hash>` command it
+  prints. The serving process then attaches as the store's owner and the first full reconcile runs about a minute
+  later. Until `status` shows the coverage watermark `valid` in the current epoch, the follower not `behind`, and no
+  relation left dirty, the shadow is still catching up: one full pass can be enough on a quiet brain, and a live
+  brain may need more than one.
   Rust store layout: [rust/docs/store/seed.md](../rust/docs/store/seed.md).
 - **Managed storage: seeded, not refused.** Shadow mode gathers evidence on managed brains too; only the swap
   refuses them (`engine_swap_refused`, reason `managed_storage`, which `gbrain engine swap` still returns and shadow mode
-  never does). `seed` and `seed --json` run on a managed brain and copy it like any other. Right before its snapshot, in
-  a statement of its own so a failed read cannot abort the snapshot, `seed` reads one row, `persistence_brain.enabled`,
+  never does). `seed` and `seed --json` run on a managed brain and copy it like any other. Before it copies anything,
+  in a statement of its own so a failed read cannot abort the seed, `seed` reads one row, `persistence_brain.enabled`,
   and records `storage: { managed, checked_at, reason? }` in `seed.json`. A managed brain prints `storage: this brain
   cannot swap while it uses managed storage`; `managed` is `false` for an unmanaged brain (no line). A mode that cannot be
   read once the brain is open (the row is missing or malformed) does not stop the seed: it prints
@@ -2070,11 +2220,81 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
 - **Follow.** A seeded brain is followed while shadow mode is on. Each committed write through the wrapped engine is
   read back from the brain, in its own short read-only `REPEATABLE READ` transaction (on Postgres, a dedicated
   one-connection pool, so the serving pool is never used), and applied to the Rust store, so stored ids and fact
-  fingerprints stay identical. A rolled-back transaction changes nothing. The coverage watermark says whether every
+  fingerprints stay identical. A rolled-back transaction changes nothing. Outside a transaction, the rows a write will delete or re-key, and the
+  page ids it names, are read first. Inside a transaction nothing is read first: such a write is described relation-level
+  (`pre_read_busy`), so each table it writes gets a table-level recheck, and when any write of a transaction is
+  described this way the whole transaction is published relation-level, so a row whose parent row sits in a table
+  awaiting its recheck (a tag of a page the same transaction created) is not applied ahead of it. With write sampling off, no shadow read runs in
+  a savepoint beside the transaction's statements, so none can undo one of them or hold a call while its caller changes
+  the values. With write sampling on, a sampled write inside a transaction is counted `uncomparable` (`in_transaction`)
+  at its call and is not compared: the sampler reads nothing in the transaction, holds no statement and waits for
+  nothing at its end, so the transaction runs and ends as it would without the shadow. A statement sent
+  on the transaction's driver handle (`tx.sql` as a tagged template or `unsafe`, `tx.db.query`, `tx.db.exec`, or on
+  PGLite the `tx.db.sql` template) goes through the sampler and the follower as `executeRaw` does, however it is started
+  (awaited, `execute()`, `forEach()` or a cursor), as the text the driver sends. A structural value the shadow cannot
+  render makes that write an invalidation, and `describe()` counts as a read. Such a write is followed; when it is
+  sampled it counts as `capability_missing` under the first table it writes (the `raw_sql` family only when its text cannot be read) and is not compared. The handle's other members
+  are not seen, including ones that send a statement: postgres.js `begin` (its callback runs on a child handle that is
+  not wrapped), `savepoint`, `file` and `notify`, and PGLite `transaction` and `listen`. The coverage watermark says whether every
   committed write is in the store. It goes invalid on a shed, a gap in the write sequence, a failed read, a relation
   the follower cannot describe row by row (which then needs a pass for that relation), or rows the store had to
   displace. **Every session that owns the store starts invalid**, even after a clean stop, and becomes valid again
-  only when a full reconcile pass that started after the session start has proven the store. A relation marked dirty
+  only when a full reconcile pass that started after the session start has proven the store, or when it carries on a
+  seal. A serving process that closes with everything handed over and applied (`gbrain serve` included; a successful
+  `engine shadow reconcile` too) has its child write a seal into `follower.json` (`src/shadow/seal.ts`). The next
+  owner session takes the sealed obligations over only when `follower.json` was not written since, `state.json` was
+  not restarted, the evidence epoch is the same and no line was added to `follower-invalidations.jsonl`; it is still
+  invalid until its serving process confirms that the primary shows no write since the seal. On Postgres the seal holds
+  a versioned token read from the database's own counters: the statistics epoch and, for each relation the seed copied
+  (and `page_projection_jobs`), its oid, relfilenode and insert, update and delete counts. That token is the session's
+  verified point, never a reading taken at close: the counters read just before a full pass started, which count only
+  once that pass restored the watermark (a pass stopped at close leaves its own), or the token of a carried seal the
+  child committed. The close seals that point itself, and refuses when any counter moved since (`writes_since_verified`,
+  this process's own writes included: a session that writes after its last full pass does not seal, so a brain served
+  only by short writing sessions reaches valid only after a session completes a full pass) or when there is none
+  (`no_verified_mark`). The `config` counter, and the counters of four other bookkeeping relations every session writes, are not counted; the close and the confirmation instead compare every `config` row of the database, read in their own snapshot, with the copy's (the row count and the interval digest of the rows the copy was told, asked of the child with `relationDigest`), and any difference refuses as `config_differs` (a child that does not answer: `read_failed`). The token is version 3; the version 2 token of an older build is refused once after an upgrade
+  (`mark_unreadable`). Resetting one table's counters moves the statistics epoch and is refused
+  (`stats_reset_changed`). The confirmation refuses any
+  difference, a new coverage gap, a hook that is not working, a login role that can write a brain table with no way to
+  record evidence, `track_counts` off, a server older than PostgreSQL 15, a prepared transaction, another connection
+  with a write open, and any other connection of a role that can write a copied relation (itself, or through any role
+  it can switch to with SET ROLE: a NOINHERIT login that writes after `SET ROLE` counts) that is not idle, went idle
+  under 61 s ago, or cannot be seen by the reading role (without superuser or `pg_read_all_stats` another role's
+  `pg_stat_activity` row has NULL state, transaction id and backend type), because counters show only what the server
+  has flushed. A connection of a read-only role, such as a monitoring agent, is not waited on by
+  these checks, but it still refuses the seal while it has a write transaction open or the writer hooks recorded it as
+  a writer. The sealing process's own connections are left out only when proven its own, which takes the backend pid
+  of a connection its database driver holds in its ordinary pool, read before and after the check (the vendored driver's
+  read-only `backend_pids`); its application name alone exempts nothing, and a pool that cannot be proven refuses
+  (`own_backends_unproven`). The direct pool adds no pid. Until the driver proves each socket, its connections count
+  as any other connection's, so a dual-pool brain whose direct pool was used recently does not seal.
+  No seal is written under the same conditions, and not while a
+  connection the writer hooks recorded, other than the proven own ones, is still connected, whatever the age of its row: such a writer stays refused while
+  it is connected, even after it commits (`other_writer_live`), until it disconnects. After the child took a confirmation the check reads once
+  more: the child stays invalid (`seal_confirm_pending`) until that second read is quiet and the serving process sends
+  `commitSeal`, and a failure withdraws it (`revokeSeal`: invalid again, full obligation). A commit that was sent but
+  not acknowledged is withdrawn (`seal_commit_unacknowledged`); a commit the child cannot match to its confirmation
+  drops the seal (`seal_commit_mismatch`). A confirmation that was sent but not
+  acknowledged is withdrawn too (`seal_confirm_unacknowledged`): a timeout does not cancel what is already in the pipe.
+  Every withdrawal first appends a `seal_revoked:<reason>` line to `follower-invalidations.jsonl`, which the child reads
+  on its own (and always before its last write at close and before a refused seal), then sends `revokeSeal`: one try at once,
+  then retries after waits of 1, 2, 5, 10 and 30 s, each with a 10 s timeout. When no revoke is acknowledged the doubt
+  is returned, even if the line got through:
+  the first check withdraws the confirmation once more and runs a fresh full pass, never one resumed from before, and
+  the close does not seal. Nor does a close seal while the confirmation is still running (`seal_confirm_pending`): its
+  second read is what would catch a write that began after its first. PGLite never seals or confirms
+  (`pglite_no_db_continuity`). Any doubt, a failed read or a timeout leaves the watermark invalid until a full pass. A
+  write published after the follower closed, or one the child would not take, leaves an invalidation line, which
+  voids the seal; write capture stays on through the close, so a write a later before-disconnect callback makes is
+  recorded too. A line that cannot be written is retried, told to a live child, and blocks the seal while unrecorded
+  (`lost_write_unrecorded`). Any event after a seal removes it from `follower.json` before the next event, and taking
+  a seal over removes it in the same first write that shows the watermark invalid; when either write fails, a line in
+  `follower-invalidations.jsonl` makes the seal stale. A start that refuses a seal, or fails to take it, appends its
+  blocker line to the existing file and empties the file only after its seal-free `follower.json` is written, so the
+  file never returns to the sealed size. Each decision is named in `follower.json` `seal_outcome` and in
+  `engine shadow status` (`seal: <outcome> (<reason>)`). The named persistence-journal members (`JOURNAL_BOOKKEEPING_MEMBERS` in `src/shadow/follow.ts`)
+  publish the tables their statements write instead of invalidating the watermark; every other member the write map
+  does not cover still invalidates it. A relation marked dirty
   is settled by a pass for that relation that started after the mark. Only the process that owns the Rust store
   applies writes. A second process cannot apply: its child leaves a line in `follower-invalidations.jsonl` (at most
   one per second while it sees writes) and the owner reads those lines before it advances the watermark, treating the
@@ -2085,10 +2305,42 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
   the primary (with a pause between intervals) and nothing is held open while the pass talks to the Rust store, so a
   pass is not one snapshot: each interval is protected by the generation taken just before its read. `reconcile` and
   `reconcile --full` both run a full pass. It needs the Rust store to be free (stop the serving process first). A full
-  pass also runs on its own a minute after a serving process starts if the watermark is still invalid, every 24 hours
-  while the follower runs, and again when the watermark is invalid and the last pass is over an hour old. A pass that
+  pass also runs on its own 5 seconds after a serving process starts (once its seal is confirmed or refused) if the
+  watermark is still invalid, no full pass ran yet, the last one is 24 hours old or one was left half done; every 24
+  hours while the follower runs; and again when the watermark is invalid and the last pass is over an hour old. A full
+  pass that ended with an error in its record, whose watermark restore failed or was refused, or that skipped its restore
+  because a write invalidated the watermark while it ran, is also tried again by a serving process as a fresh pass after 1
+  minute, then 2, 4 and 8 minutes, and every 15 minutes after that (`FULL_RETRY_MS` in `src/shadow/reconcile.ts`). A
+  stopped pass, a pass that only moved rows aside, one that skipped its restore because a sort key cannot be verified, and
+  a one-shot `reconcile` do not start a retry. A full pass
+  saves its progress (`reconcile/progress.json`) after each interval. A process that closes during a pass records
+  no pass (closing is not a failed pass, so the count of trailing clean full passes is kept) and the next session with
+  the same continuity, seed and evidence epoch finishes that pass instead of starting over; a resume point an older build
+  wrote, without the flag that records displaced rows, is not continued, and that pass starts again from the beginning.
+  A close that arrives while the final watermark restore is pending counts the same way, and the progress then says the walk is complete (`walk_complete`), and the next session walks no relation again; it runs the closing checks (the allocator check and the probe) once more and asks for the restore of that pass's own start.
+  The exception is a stopped part that repaired rows or found follower misses, and it is recorded at once as a full pass with error `stopped`, so the
+  repair is on record even if the next pass starts fresh, and the next full pass is then due. If that record cannot be
+  written, the progress keeps the counts: status and writer coverage count them as that stopped pass, and the next full
+  pass that does not continue it records them before removing the progress, or fails with `pending_repair_unrecorded`
+  and keeps it. Only a missing or torn resume point owes nothing: one that cannot be read (for example EIO or EACCES)
+  counts the same way (status shows `reconcile.state` `error` with a full pass as `last_pass`, which ends the clean-pass streak at 0, unless the clock reads before the epoch's start: that pass is then dropped and earlier clean passes still count;
+  writer coverage counts one in `eligibility.unknown_writer_paths` either way, so criterion 11 fails as `writer_coverage_unknown`) and the next full
+  pass fails with `pending_repair_unrecorded`. Otherwise only a finished
+  full pass is recorded, and only a clean one counts. A seal or a resumed half never counts as a pass of its own. Swap readiness (criterion 1)
+  also needs the newest clean full pass to have finished under 24 hours ago (`reconcile.last_clean_full_pass_at`), so a
+  brain that ran its three clean passes and then stopped reconciling is not ready. A pass that
   displaced rows does not restore the watermark; the relation gets another pass and the full restore waits for the
-  next full pass. A displaced page also marks `tags` dirty, because its tags go with it. An interval that already
+  next full pass. A full pass that displaced rows (including rows displaced before a restart that it resumed), or whose
+  watermark restore failed or was refused, or that skipped its restore because a write invalidated the watermark, ends with
+  the error `restore_displaced`, `restore_failed`, `restore_invalid` or `restore_invalidated`: `reconcile.state` is `error`,
+  it does not count as a clean pass, and a one-shot `reconcile` exits 1.
+  A `facts` interval the pass repairs is fingerprint-checked before it is rewritten (the counts go
+  into `fingerprints`); if that check fails, the pass reports `fact_fingerprint:<code>`, leaves the interval unrewritten
+  for the next pass, and restores no coverage; it also takes coverage away at once (`facts` goes dirty, reason
+  `fact_fingerprint_failed`, whether the check failed in the Rust process or never reached it, as when the primary's
+  fingerprint read fails or the call times out), until a pass for `facts` settles it, by the rule for a dirty relation above.
+  A dirty pass that failed this way runs again by itself after 2
+  seconds, then after a doubling delay of at most 15 minutes. A displaced page also marks `tags` dirty, because its tags go with it. An interval that already
   matches is still rewritten, so its generation fence stops a follower read that began before the pass from
   overwriting what the pass verified; every full pass therefore rewrites rows that were already correct.
   **A seed written before follow existed has no digest entries**, so nothing is followed and `reconcile` refuses it:
@@ -2109,7 +2361,7 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
   links, finds and search rows read under `excludePrivate` count a `diff` too. The one exception: a ranked `searchVector` diff
   under `excludePrivate` whose extra Rust rows ALL passed the per-row check (same captured record, the primary's policy text) is a
   ranking difference, because vector and default-ranker membership differences are legitimate (the ranked-search rule: a vector search may return different rows of equal rank). A row the check cannot
-  evaluate (no page identity, a page the primary lacks, a failed, skipped or moved check) is unchecked, and the diff counts. Accepted
+  evaluate (no page identity, unless the primary served that very row, a page the primary lacks, a failed, skipped or moved check) is unchecked, and the diff counts. Accepted
   ranking differences are never dropped: the status and the report list them per member (`evidence.ranking_differences`) next to the
   rule. What the child sends back carries no content: the serving process keeps a bounded registry of recent samples (arguments, the
   caller's record and the primary's own answer) and the child asks about a sample by an opaque sample id. The child sends only
@@ -2119,7 +2371,7 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
   comparison is written to the ledger (`rerun: pending`) before its rerun starts and settled by a completion row with the same
   sample id; one never completed (a crash, a restart) counts as unexplained. A ranked diff is cleared only at row identity
   and only when nothing the policy reads changed since the read. A Rust row is held when it is byte-equal to a primary row in every
-  field but the ranking ones; a row with a primary row's page and chunk but another payload (a substituted title or flag), or one
+  field but the ranking ones (a field with a ranking name, such as `score`, `rank`, `similarity`, `distance`, `rrf_score` or `ts_rank`, is left out only when it holds a number or null; a string under such a name is a field of the row); a row with no page identity and no chunk (a link row) is held only when it is byte-equal to a primary row of the same kind in every field, each primary copy holding one Rust row; a row with a primary row's page and chunk but another payload (a substituted title or flag), or one
   that claims a chunk without a numeric chunk id, is never cleared and the diff counts. A new row is judged on the primary with the
   read policy, the safe-chunk fence the read asked for and the chunk visibility the primary used, and it clears only when every field but the ranking ones is the primary's own stored one for that page and chunk (the same read, with its limit widened to five times the caller's, at least 50 and at most 500, under the same filters, so a row the caller's own query filters exclude is never one the primary holds, and a row ranked beyond the widened limit is not found); a stored row that cannot be read leaves the row unexplained. "Nothing changed" is proven by a freshness token taken from the primary BEFORE the primary read started (never a newer one) and
   checked again at the end of the check. The token is the transaction snapshot's upper bound (`pg_snapshot_xmax(pg_current_snapshot())`, one more than the
@@ -2139,30 +2391,35 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
   It does not touch the 30 s limit of each run, and a rerun that is waiting holds its place in the queue of 64. A sample still moving
   after that stays unresolved (`skipped:moved`) and counts into `reads.diverged_unexplained_7d` (criterion 3). So busy brains clear
   fewer samples; an idle one clears them all, because a read of its own no longer moves the token. Waiting helps when writes come in bursts or at irregular times, because the later reruns land in quieter moments; it cannot help when the cluster writes all the time, and on a busy shared cluster some samples still stay unresolved and count under criterion 3.
-  Each rerun is its own attempt, with its own answer and position; the follow-up questions name the attempt, and an unknown or dropped one is never proven. The privacy question of a read made under `excludePrivate` is open by default, and only an allowlist settles it: a row of such a read settles it when its rerun matched or differed, or when its outcome is one that completed a comparison (`match`, `order_diff`, `collation_order`, `diff`, `privacy_diverged`, or `stale`, the lagged mismatch; `order_diff` only after a completed compare with a clean privacy check, because any other privacy verdict makes the row `inconclusive` or `privacy_diverged` first) and no rerun is pending or skipped. Every other row counts in `privacy_checks_unsettled_7d`, whatever reason it carries or lacks: a row still pending (a crash or restart left it so), a skip, a timeout, an error, `capability_missing`, an inconclusive row with no completed rerun, and any outcome added later until it is classified. `privacy_diverged` is absent while any is open. A brain with no `excludePrivate` reads has no such row, so nothing reads as unsettled there. The registry's 64 MiB cap holds for a rerun's answer too: charging an entry evicts the oldest other entries until the total is within the cap, and an answer that would pass the cap on its own is not kept (the rerun ends as `too_large`, unresolved and counted). The rerun's wait for the follow lock has the same deadline as its Rust call, and so does the wait of a recall score's rerun (that sample is then not scored): an apply that never ends ends the rerun as a timeout (unresolved and counted), makes the child unhealthy by itself (it stops heartbeating until the stuck chain recovers, so the supervisor's watchdog restarts it, even while ordinary reads still answer and later reruns time out earlier, at their barrier), and never lets the abandoned read run later. Each question of the child runs in the serving process with a signal and a 45 s deadline of its own, never the cancelled signal of the request that started the child. A recall score that finishes after `engine shadow stop --delete`, or for a replaced epoch, is dropped (the directory is never recreated), and a recall directory that cannot be read makes recall unavailable. A list of more than 2,000 row identities, or one holding anything invalid,
+  Each rerun is its own attempt, with its own answer and position; the follow-up questions name the attempt, and an unknown or dropped one is never proven. The privacy question of a read made under `excludePrivate` is open by default, and only an allowlist settles it: a row of such a read settles it when its rerun matched or differed, or when its outcome is one that completed a comparison (`match`, `order_diff`, `collation_order`, `diff`, `privacy_diverged`, or `stale`, the lagged mismatch; `stale`, `diff` and `order_diff` only after a completed compare with a clean privacy check that judged every extra Rust row, because any other privacy verdict makes the row `inconclusive` or `privacy_diverged` first, and a read under the read policy with an incomplete check becomes `inconclusive` with reason `privacy_check_incomplete`: it gets a rerun, and a rerun that still differs closes `skipped:privacy_check_incomplete`, never `differed`; the exception is such a read taken while a relation is dirty, a ranked `order_diff` included, which is `stale` with reason `relation_dirty`: it is not compared, gets no rerun and settles no privacy question) and no rerun is pending or skipped. Every other row counts in `privacy_checks_unsettled_7d`, whatever reason it carries or lacks: a row still pending (a crash or restart left it so), a skip, a timeout, an error, `capability_missing`, an inconclusive row with no completed rerun, and any outcome added later until it is classified. `privacy_diverged` is absent while any is open. A brain with no `excludePrivate` reads has no such row, so nothing reads as unsettled there. The registry's 64 MiB cap holds for a rerun's answer too: charging an entry evicts the oldest other entries until the total is within the cap, and an answer that would pass the cap on its own is not kept (the rerun ends as `too_large`, unresolved and counted). The rerun's wait for the follow lock has the same deadline as its Rust call, and so does the wait of a recall score's rerun (that sample is then not scored): an apply that never ends ends the rerun as a timeout (unresolved and counted), makes the child unhealthy by itself (it stops heartbeating until the stuck chain recovers, so the supervisor's watchdog restarts it, even while ordinary reads still answer and later reruns time out earlier, at their barrier), and never lets the abandoned read run later. Each question of the child runs in the serving process with a signal and a 45 s deadline of its own, never the cancelled signal of the request that started the child. A recall score that finishes after `engine shadow stop --delete`, or for a replaced epoch, is dropped (the directory is never recreated), and a recall directory that cannot be read makes recall unavailable. A list of more than 2,000 row identities, or one holding anything invalid,
   is never complete. The vector reference is the engine's own exact statement with no candidate
   window and is used only when the same proof holds from the sample's capture to the end of the reference run; otherwise the sample is
   not scored. Tied rows at the cutoff count only for the top-ten places the strictly better rows leave, and a reference whose last row
   (of 50) still ties the cutoff is not scored. A stable rerun compares digests: the whole answer, and for a ranked read its rows without scores in a fixed order, so the same
   rows in another order or with other scores are an `order_diff` (closed as matched on the reads that ignore order). The comparator
-  version is 3 (it was 1): a running shadow opens a new evidence epoch, so records written under the earlier rules never count. Known limits, not fixed here: a position that does not move proves nothing was written but says nothing about a change that is not WAL-logged (an unlogged table), and a server in recovery (a hot standby or read replica) is never proven; and a read the caller was authorized to make that
+  version is 7: a running shadow opens a new evidence epoch, so records written under the earlier rules never count. Known limits, not fixed here: a position that does not move proves nothing was written but says nothing about a change that is not WAL-logged (an unlogged table), and a server in recovery (a hot standby or read replica) is never proven; and a read the caller was authorized to make that
   returns a private page still reads `private_row_returned` and pauses comparison (it fails closed).
 - **Status fields.** `status --json` adds: `follower.state` (`not_seeded`, `needs_reseed`, `stopped`, `invalid`, `behind`,
   `following`), `follower.action` (the reseed steps, or `null`), `lag_ms`, `lag_ms_p99_24h` and `lag_ms_p99_epoch` (a power-of-two bucket upper bound, not an exact
-  value), `queue_depth`, `applied_rows`, `coverage_watermark`; `reconcile.state` (`never_run`, `ok`, `repaired`,
+  value; a write followed relation-level counts from its commit to the reconcile pass that settles its table, also across a handover between short sessions and when another process becomes the store owner), `queue_depth`, `applied_rows`, `coverage_watermark`; `reconcile.state` (`never_run`, `ok`, `repaired`,
   `error`), `last_pass` (with `repaired_rows`, `repaired_by_relation` and `follower_misses`: repaired rows found while the
-  watermark claimed coverage), `consecutive_clean_full_passes`, `next_full_pass_due`; `fingerprints` (`checked_rows`,
-  `mismatches`, and a `probe`, described below); `allocators`;
+  watermark claimed coverage), `consecutive_clean_full_passes`, `last_clean_full_pass_at` (when the newest full pass
+  finished, if it was clean; `null` otherwise), `next_full_pass_due` (24 hours after the newest full pass finished, or
+  its finish time when it was stopped: due at once); `fingerprints` (`checked_rows`,
+  `mismatches`, `relation_level_fact_writes`: fact writes followed relation-level, which the follower does not fingerprint (a failed fact check of a repair pass adds one for each mark that reached the Rust process); the
+  reconcile pass that repairs their rows fingerprint-checks them into `checked_rows` and `mismatches`; criterion 7 reads no
+  evidence while `checked_rows` is 0, and names these writes when they are counted; and a `probe`, described below); `allocators`;
   `seed`; `primary_refreshes` (`nonterminal_rows`: primary `gbrain sources refresh` rows that are neither completed nor
   aborted, counted by the last full pass, with its `checked_at`; `null` before one; a swap must drain them first, and
-  this is a reading, not the swap's own check); and `write_comparisons` (the pilot page and link writes only; `capability_missing` until a comparison has a verdict (`comparable` or `unexplained_difference`), and while any replay has none). The
+  this is a reading, not the swap's own check); and `write_comparisons` (the pilot page and link writes only; `capability_missing` until a comparison has a verdict (`comparable` or `unexplained_difference`), and while any replay has none or a sample owed to a session is not yet settled, `outstanding_sessions`, and for the rest of the epoch once a write window is lost in a crash, `write_windows_lost`). The
   `write_comparisons` and `fingerprints` counts are totals for the current evidence epoch. An epoch is not a seed: `epoch_id`
-  names the candidate whose evidence counts (the seed, the Rust addon's SHA-256, the comparator and adapter versions, the
-  capability set and the hash of the swap's readiness policy, `src/core/engine-swap/policy.ts`), and a change to any of them
+  names the candidate whose evidence counts (the seed, the Rust addon's SHA-256, the comparator version, the adapter version
+  computed from the SHA-256 of each TS adapter file listed in `src/shadow/adapter-files.ts`, `store.ts` included, and the shadow rule tags in `src/shadow/rule-tags.ts`, the capability set and the hash of the swap's readiness policy, `src/core/engine-swap/policy.ts`), and a change to any of them
   starts every count over.
 - **Evidence fields.** `status --json` also carries the swap's read and search evidence for the current epoch (`report` prints
   the same counts):
-  `reads` (successful comparisons per operation class with their minimum, and the 7-day counts of `capability_missing`,
+  `reads` (successful comparisons per operation class with their minimum, the 7-day counts of `capability_missing`
+  (`uncomparable_by_reason` splits it by capability, or `<capability>:<refusal>` for a named refusal),
   unresolved `rust_error` and unexplained divergences), `search` (trigram and keyword/title exact disagreements, plus `vector_recall_at_10` and `primary_recall_at_10` once 30 samples are scored), `privacy_diverged`
   (the count of rows a caller may not read; absent until something is compared, and while a privacy check of the last 7 days is unsettled), `child`
   (panics and faults) and `evidence` (`epoch_id`, `epoch_started_at`, `readiness_days`, `earliest_ready_at`, `recall_samples`,
@@ -2183,7 +2440,7 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
   database's `collation`, `ctype`, `locale_provider` (`c` libc, `i` ICU, `b` builtin) and `locale` (`datlocale` on Postgres 17,
   `daticulocale` on 16, `null` where absent), `differing_code_points` (the first 50 as `U+XXXX`) with
   `differing_code_points_total`, `corpus_mismatches` with `corpus_mismatch_rows` (the first five row names, never text) and
-  `facts_with_differing_code_points`. `state` is `fail` when code points differ and at least one stored fact holds one, or when
+  `facts_with_differing_code_points`. When code points differ the probe also counts the primary's `fact_purges` rows (`fact_purges_unverifiable`; a count, never a hash; a dirty pass for `facts` or `fact_purges` runs the probe again, and if that probe errors the pass clears the recorded verdict to `not_run` and does not restore coverage): a tombstone keeps only the claim's hash, so its claim cannot be checked for a differing code point. `state` is `fail` when code points differ and at least one stored fact holds one or any purge tombstone exists, or when
   a corpus row or the fixed corpus differs and no differing code point explains it; otherwise `pass`, and a pass still lists the
   differing code points so a swap report can name them. A probe that errors is `not_run`. A glibc `en_US.utf8` host differs
   (U+0085, U+1680, circled letters and more); a C-ctype host differs on every cased non-ASCII letter, so it fails once a fact

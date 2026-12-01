@@ -11,6 +11,12 @@ import { escapeFenceCell, isSeparatorRow, parseRowCells } from '../fence-shared.
 export const POLICY_FENCE_BEGIN = '<!--- gbrain:policy:v1:begin -->';
 export const POLICY_FENCE_END = '<!--- gbrain:policy:v1:end -->';
 export const POLICY_COLUMNS = ['id', 'verb', 'decision', 'when', 'limit', 'window', 'merchant', 'note'] as const;
+/**
+ * The optional ninth column: `none` on an allow rule means the owner lets the agent act without asking each time, the
+ * one way a money verb's allow stops requiring approval (check.ts decision table). It is rendered only when a rule sets
+ * it, so a policy that never uses it keeps the canonical form, and the digest, it had before the column existed.
+ */
+export const POLICY_APPROVAL_COLUMN = 'approval';
 export const POLICY_DECISIONS = ['allow', 'ask', 'deny'] as const;
 export type PolicyDecision = (typeof POLICY_DECISIONS)[number];
 /** per_action caps one action; day, week and month are budgets read from the action ledger (UTC; weeks start Monday). */
@@ -30,6 +36,8 @@ export interface PolicyRule {
   window?: PolicyWindow;
   merchant?: string;
   note?: string;
+  /** 'none': the owner lets the agent act on this allow without asking each time. */
+  approval?: 'none';
 }
 
 export interface PolicyParseError { line: number; column: number; message: string }
@@ -70,6 +78,7 @@ export function parsePolicyFence(body: string): PolicyParse & { present: boolean
   const rules: PolicyRule[] = [];
   const ids = new Set<string>();
   let header = false;
+  let width: number = POLICY_COLUMNS.length;
   let offset = innerStart;
   for (const text of lines) {
     const at = lineColumn(body, offset);
@@ -79,14 +88,16 @@ export function parsePolicyFence(body: string): PolicyParse & { present: boolean
     const cells = parseRowCells(text);
     if (!cells) return fail('expected a table row starting with |');
     if (!header) {
-      if (cells.map(c => c.trim().toLowerCase()).join('|') !== POLICY_COLUMNS.join('|')) return fail(`the header row must be | ${POLICY_COLUMNS.join(' | ')} |`);
+      const names = cells.map(c => c.trim().toLowerCase()).join('|');
+      if (names !== POLICY_COLUMNS.join('|') && names !== [...POLICY_COLUMNS, POLICY_APPROVAL_COLUMN].join('|')) return fail(`the header row must be | ${POLICY_COLUMNS.join(' | ')} | (optionally followed by | ${POLICY_APPROVAL_COLUMN} |)`);
+      width = cells.length;
       header = true;
       continue;
     }
     if (isSeparatorRow(cells)) continue;
-    if (cells.length !== POLICY_COLUMNS.length) return fail(`expected ${POLICY_COLUMNS.length} cells, found ${cells.length}`);
+    if (cells.length !== width) return fail(`expected ${width} cells, found ${cells.length}`);
     if (rules.length >= MAX_RULES) return fail(`a policy holds at most ${MAX_RULES} rules`);
-    const [id, verb, decision, when, limit, window, merchant, note] = cells.map(c => c.trim());
+    const [id, verb, decision, when, limit, window, merchant, note, approval] = cells.map(c => c.trim());
     const col = (i: number) => text.split('|').slice(0, i + 1).join('|').length + 2;
     if (cells.some(c => c.length > MAX_CELL)) return fail(`a cell is longer than ${MAX_CELL} characters`);
     if (!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(id!)) return fail('id must be lowercase letters, digits, - or _ (at most 64)', col(0));
@@ -98,6 +109,8 @@ export function parsePolicyFence(body: string): PolicyParse & { present: boolean
     if (limit && !parsedLimit) return fail(`limit must be an amount and a currency, like 60 USD, not "${limit}"`, col(4));
     if (window && !(POLICY_WINDOWS as readonly string[]).includes(window)) return fail(`window must be per_action, day, week or month, not "${window}"`, col(5));
     if (window && !parsedLimit) return fail('a window needs a limit', col(5));
+    if (approval && approval !== 'none') return fail(`approval must be empty or none, not "${approval}"`, col(8));
+    if (approval && decision !== 'allow') return fail('approval none goes only with an allow rule', col(8));
     ids.add(id!);
     rules.push({
       id: id!, verb, decision: decision as PolicyDecision,
@@ -106,6 +119,7 @@ export function parsePolicyFence(body: string): PolicyParse & { present: boolean
       ...(window ? { window: window as PolicyWindow } : {}),
       ...(merchant ? { merchant } : {}),
       ...(note ? { note } : {}),
+      ...(approval ? { approval: 'none' as const } : {}),
     });
   }
   if (!header && rules.length === 0 && lines.some(l => l.trim())) return { ok: false, present: true, error: { ...lineColumn(body, innerStart), message: 'the policy fence has no header row' } };
@@ -115,11 +129,13 @@ export function parsePolicyFence(body: string): PolicyParse & { present: boolean
 /** The canonical fence text for a rule list: what the approval digest covers. */
 export function renderPolicyFence(rules: readonly PolicyRule[]): string {
   const row = (cells: string[]) => `| ${cells.join(' | ')} |`;
+  const columns: string[] = rules.some(r => r.approval) ? [...POLICY_COLUMNS, POLICY_APPROVAL_COLUMN] : [...POLICY_COLUMNS];
   return [
     POLICY_FENCE_BEGIN,
-    row([...POLICY_COLUMNS]),
-    row(POLICY_COLUMNS.map(() => '---')),
-    ...rules.map(r => row([r.id, r.verb, r.decision, r.when ?? '', r.limit ? formatLimit(r.limit) : '', r.window ?? '', r.merchant ?? '', r.note ?? ''].map(escapeFenceCell))),
+    row(columns),
+    row(columns.map(() => '---')),
+    ...rules.map(r => row([r.id, r.verb, r.decision, r.when ?? '', r.limit ? formatLimit(r.limit) : '', r.window ?? '', r.merchant ?? '', r.note ?? '',
+      ...(columns.length > POLICY_COLUMNS.length ? [r.approval ?? ''] : [])].map(escapeFenceCell))),
     POLICY_FENCE_END,
   ].join('\n');
 }

@@ -28,9 +28,9 @@ export const EQUALS_READERS: Readonly<Record<string, readonly string[]>> = {
   'compile-context': ['--target', '--budget', '--include', '--out', '--source'],
   // core/consent.ts:123 parseConsentFlags via enableConsent (decide.ts:348, effects paid); decide reads no --max-* itself.
   'decide enable': ['--max-usd', '--max-cost'],
-  // doctor/budget.ts:68 --tier/--budget-ms; cli/commands/doctor.ts:27 --tier (thin client); --scope is split (parseDoctorScope reads both forms, #7624);
+  // doctor/budget.ts:68 --tier/--budget-ms/--priority; cli/commands/doctor.ts:27 --tier (thin client); --scope is split (parseDoctorScope reads both forms, #7624);
   // doctor/registry.ts:332 --only; check-resolvable.ts:120 --skills-dir via doctor.ts:460; core/consent.ts:130 --expect (remediate-consent.ts:133).
-  doctor: ['--tier', '--budget-ms', '--only', '--skills-dir', '--expect'],
+  doctor: ['--tier', '--budget-ms', '--only', '--skills-dir', '--expect', '--priority'],
   // edge-proposals.ts:81 flag() used only by list (:91,:93); other subs take the first numeric token as the id (:86).
   'edge-proposals list': ['--status', '--limit'],
   // memory-proposals.ts flag() reads list's --source/--limit and deny's --reason in both forms.
@@ -121,6 +121,8 @@ export const EQUALS_READERS: Readonly<Record<string, readonly string[]>> = {
   'schema set-extractable': ['--pack'],
   'schema set-expert-routing': ['--pack'],
   'schema scaffold-extractable': ['--pack'],
+  // setup.ts runSetup splits --flag=value for every setup value flag before parseFlags reads them.
+  setup: ['--members', '--members-file'],
   // skillify.ts:117 parseScaffoldFlags (:142-160); skillify check reads no = form.
   'skillify scaffold': ['--description', '--triggers', '--writes-to', '--skills-dir'],
   // skillpack.ts:312 cmdStatus, :382 cmdSync, :501 cmdMigrateFence, :547 cmdScrubLegacy, :1210 cmdHarvest, :1281-1287 cmdDiff.

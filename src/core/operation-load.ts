@@ -16,6 +16,19 @@ import { isRemoteCaller, withRemoteCaller } from './remote-caller.ts';
 import { withGuestMarks } from './guests/marker.ts';
 import { OPERATION_LOADERS } from './operation-loaders.generated.ts';
 import { withNormalizedSlugParams } from './ops/slug-params.ts';
+import { POLICY_EFFECTS } from './policy/effects.ts';
+import { ownerWriteAgentMarker } from './interaction.ts';
+
+/** Enforcement at dispatch: an op with a policy verb asks the agent policy before its handler runs for an agent (a remote caller, or the CLI from an agent session). */
+function withPolicyGuard(op: Operation, handler: Operation['handler']): Operation['handler'] {
+  if (!op.policyVerb || POLICY_EFFECTS[op.name]?.guardedByHandler) return handler;
+  return async (ctx, params) => {
+    if (ctx.dryRun) return handler(ctx, params);
+    const remote = isRemoteCaller() || ctx.remote !== false;
+    if (remote || ownerWriteAgentMarker()) await (await import('./policy/dispatch-guard.ts')).guardPolicyEffect(ctx, op.name, params, remote);
+    return handler(ctx, params);
+  };
+}
 
 // ---------------------------------------------------------------------------
 // WP4 (amendment 22) — area taxonomy.
@@ -38,7 +51,7 @@ const OP_AREAS: Record<string, string> = {
   get_page: 'pages', put_page: 'pages', delete_page: 'pages', list_pages: 'pages', find_pages: 'pages',
   restore_page: 'pages', purge_deleted_pages: 'pages', promote_guest_note: 'pages',
   get_versions: 'pages', revert_version: 'pages',
-  resolve_slugs: 'pages', whois: 'pages', get_chunks: 'pages',
+  resolve_slugs: 'pages', whois: 'pages', known_names: 'pages', get_chunks: 'pages',
   put_raw_data: 'pages', get_raw_data: 'pages',
   fetch: 'pages', // #4039 deep-research read adapter (search/fetch pair)
   // search
@@ -104,7 +117,7 @@ const OP_AREAS: Record<string, string> = {
   entity_identity_list: 'entities',
   // v0.47 open-loop engine (google source kind)
   open_loops: 'loops', loops_close: 'loops', loops_mute: 'loops', loops_unmute: 'loops',
-  household_due: 'household', household_add: 'household', household_mark: 'household', household_replace: 'household',
+  household_due: 'household', at_risk: 'household', household_add: 'household', household_mark: 'household', household_replace: 'household',
   correct: 'correct', // C2 standing rules (ops/correct.ts)
   learned: 'insights', learned_keep: 'insights', learned_undo: 'insights', // nightly learning ledger (ops/learned.ts)
   questions_pin: 'questions', questions_list: 'questions', questions_status: 'questions', questions_refresh: 'questions', questions_unpin: 'questions', // C4
@@ -126,7 +139,7 @@ const OP_AREAS: Record<string, string> = {
   // agent policy (advisory rules for outside actions)
   policy_check: 'agent-policy', agent_policy: 'agent-policy', policy_reserve: 'agent-policy',
   // action ledger (what agents did outside the brain, with evidence)
-  log_action: 'action-ledger', ledger: 'action-ledger',
+  log_action: 'action-ledger', ledger: 'action-ledger', get_action: 'action-ledger', ledger_entries: 'action-ledger',
   // first-session suggestion (onboarding PR 2)
   onboarding_status: 'onboarding', onboarding_off: 'onboarding', propose_jobs: 'onboarding', propose_decide: 'onboarding',
 };
@@ -153,14 +166,20 @@ export function finalizeOperation(op: Operation): void {
   if (op.area === undefined && OP_AREAS[op.name] !== undefined) {
     op.area = OP_AREAS[op.name];
   }
+  op.effect ??= op.mutating === true ? 'brain' : 'read';
+  const policy = POLICY_EFFECTS[op.name];
+  if (policy) {
+    op.policyVerb = policy.verb;
+    op.params.approval_id ??= { type: 'string', description: 'After policy_approval_required and the owner\'s approval: the approval id, on the same call.' };
+  }
   // The handler runs in its engine's scope, so an embedded engine's AI calls use that engine's gateway (engine-scope.ts).
   // Redaction runs after the guest stamp, so a key-like sender label in a guest mark is redacted like stored text.
   // It also runs under the remote-caller mark its context names (remote-caller.ts), so a handler a model's tool call
   // reaches outside MCP dispatch (a subagent brain tool, a SkillOpt tool) is a remote caller too. The mark is sticky:
   // a nested call with `remote: false` under a remote caller stays remote.
   // Slug params are normalized outermost (ops/slug-params.ts), so every wrapper and the handler see the stored form.
-  const handler = withNormalizedSlugParams(op,
-    withOutputRedaction({ handler: withPrivacyHoldReplies(op, withGuestMarks(op, op.handler)), outputRedaction: op.outputRedaction }));
+  const handler = withNormalizedSlugParams(op, withPolicyGuard(op,
+    withOutputRedaction({ handler: withPrivacyHoldReplies(op, withGuestMarks(op, op.handler)), outputRedaction: op.outputRedaction })));
   op.handler = (ctx, params) => withEngineScope(ctx.engine,
     () => withRemoteCaller(isRemoteCaller() || ctx.remote !== false, () => handler(ctx, params)));
 }

@@ -157,6 +157,18 @@ async function operationOwnsSource(operation: string): Promise<boolean> {
   return op !== undefined && opOwnsSource(op);
 }
 
+/** True when a live process holds the selected PGLite brain's lock (a serve, or another command). */
+export function residentOwnerHolds(hostConfig: GBrainConfig | null, brain?: string | null, cwd = process.cwd()): boolean {
+  const brainId = resolveBrainId(brain, cwd);
+  const databasePath = pgliteDatabasePath(persistenceConfigForBrain(hostConfig, brainId, brainId === 'host' ? [] : loadMounts()));
+  return databasePath !== null && inspectLockHolder(databasePath).held;
+}
+
+/** The selected brain's PGLite datastore, or null for any other engine or a URL-addressed database. */
+function pgliteDatabasePath(config: GBrainConfig | null): string | null {
+  return config?.engine === 'pglite' && config.database_path && !config.database_url ? config.database_path : null;
+}
+
 export async function maybeDelegateLocalOperation(
   operation: string,
   params: Record<string, unknown>,
@@ -172,10 +184,11 @@ export async function maybeDelegateLocalOperation(
   let config: GBrainConfig | null;
   try { config = persistenceConfigForBrain(hostConfig, brainId, brainId === 'host' ? [] : loadMounts()); }
   catch (error) {
-    if (PERSISTENCE_IPC_READ_EXTENSIONS.includes(operation)) return { handled: false };
+    // known_names never falls back to opening the brain beside a serve: the config error is the answer.
+    if (PERSISTENCE_IPC_READ_EXTENSIONS.includes(operation) && operation !== 'known_names') return { handled: false };
     throw error;
   }
-  if (config?.engine !== 'pglite' || !config.database_path || config.database_url) return { handled: false };
+  if (!config || pgliteDatabasePath(config) === null) return { handled: false };
   const holder = inspectLockHolder(config.database_path);
   if (!holder.held) return { handled: false };
   const socketPath = persistenceSocketPathForConfig(config);
@@ -206,12 +219,26 @@ export async function maybeDelegateLocalOperation(
   // G8: a read whose answer depends on settings the serve does not share stays with the engine path, as the warm CLI socket refuses it.
   if (capability.read_env && PERSISTENCE_IPC_READ_EXTENSIONS.includes(operation)) {
     const { behaviorEnv, behaviorEnvMismatch } = await import('../cli-socket/identity.ts');
-    if (behaviorEnvMismatch(capability.read_env, behaviorEnv(process.env)) !== null) return { handled: false };
+    const env = behaviorEnv(process.env);
+    // known_names reads no model or embedding setting; only which pages are people (the schema pack) must agree.
+    if (operation === 'known_names') {
+      if (capability.read_env.values.GBRAIN_SCHEMA_PACK !== env.values.GBRAIN_SCHEMA_PACK) {
+        throw new OperationError('known_names_schema_mismatch', "This shell's GBRAIN_SCHEMA_PACK differs from the running serve's, so the serve would answer with another definition of a person.",
+          'Run the command with the same GBRAIN_SCHEMA_PACK as the serve (or none), or restart the serve with the setting you want.');
+      }
+    } else if (behaviorEnvMismatch(capability.read_env, env) !== null) return { handled: false };
   }
   const registration = readPersistenceCliRegistration(capability.brain_id);
   const roomSent = options.room !== undefined && options.room.length <= PERSISTENCE_ROOM_MAX_CHARS && capability.room === true;
+  // GST-4183: the owner checks the agent policy for this caller; an owner that cannot hear the agent marker gets no call that derives a policy effect.
+  const marker = (await import('../interaction.ts')).ownerWriteAgentMarker();
+  if (marker && !capability.agent_marker && (await import('../policy/effects.ts')).POLICY_EFFECTS[operation]?.effectOf(wireParams, false)) {
+    throw new OperationError('owner_unavailable', `The running persistence owner predates agent policy enforcement, so it cannot check this agent's ${operation} against the owner's policy; nothing ran.`,
+      'Restart gbrain serve on this gbrain release, then retry the same call.');
+  }
   const request = { version: 1 as const, kind: 'operation' as const, brain_id: capability.brain_id,
-    operation, params: wireParams, registration, routing: { source, cwd }, ...(roomSent ? { room: options.room } : {}) };
+    operation, params: wireParams, registration, routing: { source, cwd }, ...(roomSent ? { room: options.room } : {}),
+    ...(marker && capability.agent_marker ? { agent_marker: marker } : {}) };
   if (!isPersistenceIpcMutation(operation)) {
     const metaSent = !roomSent && capability.meta === true;
     return delegatedResult(await requestPersistenceOperation(socketPath, metaSent ? { ...request, with_meta: true as const } : request, options.timeoutMs), roomSent, metaSent);

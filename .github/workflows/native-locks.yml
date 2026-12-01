@@ -15,6 +15,14 @@ on:
       scope:
         type: string
         default: full
+      # The darwin-arm64 and darwin-x64 cells (docs/ci-event-parity.md#macos-runners), which wait on GitHub's
+      # scarce macOS runners. test.yml `changes` (scripts/ci-macos-scope.sh) picks it:
+      # run: the darwin cells run as the scope and event allow (a pull request never runs them).
+      # skip: a full-ci dispatch whose diff cannot change macOS behavior runs every other cell.
+      # only: a master push that reuses a full run whose macOS cells did not all pass runs the darwin cells alone.
+      darwin:
+        type: string
+        default: run
 
 permissions:
   contents: read
@@ -23,7 +31,7 @@ jobs:
   openclaw:
     name: OpenClaw 2026.9.4 native context-engine startup
     # Named exception: PR scope reduction, covered by scope=full runs (docs/TESTING.md#event-parity).
-    if: ${{ inputs.scope != 'smoke' }}
+    if: ${{ inputs.scope != 'smoke' && inputs.darwin != 'only' }}
     runs-on: ubicloud-standard-4-ubuntu-2404
     timeout-minutes: 10
     # Advisory (GST-3494, #6143): the startup cell flaps, so it runs and reports but its failure fails neither
@@ -89,7 +97,9 @@ jobs:
         # changed) or the Linux x64 glibc smoke cell. Runners map from the target above.
         # Named exception: PR scope reduction, covered by scope=full runs (docs/TESTING.md#event-parity);
         # a pull request runs no darwin cell (docs/ci-event-parity.md#macos-runners).
-        exclude: ${{ fromJSON(inputs.scope == 'smoke' && '[{"target":"linux-arm64-glibc"},{"target":"darwin-arm64"},{"target":"darwin-x64"},{"target":"win32-x64"},{"target":"win32-arm64"}]' || github.event_name == 'pull_request' && '[{"target":"darwin-arm64"},{"target":"darwin-x64"}]' || '[]') }}
+        # A full-ci dispatch whose diff cannot change macOS behavior (darwin: skip) runs no darwin cell either; a
+        # reusing master push whose source run's macOS cells did not all pass (darwin: only) runs the darwin cells alone.
+        exclude: ${{ fromJSON(inputs.darwin == 'only' && '[{"target":"linux-x64-glibc"},{"target":"linux-arm64-glibc"},{"target":"win32-x64"},{"target":"win32-arm64"}]' || inputs.scope == 'smoke' && '[{"target":"linux-arm64-glibc"},{"target":"darwin-arm64"},{"target":"darwin-x64"},{"target":"win32-x64"},{"target":"win32-arm64"}]' || (github.event_name == 'pull_request' || inputs.darwin == 'skip') && '[{"target":"darwin-arm64"},{"target":"darwin-x64"}]' || '[]') }}
     steps:
       # The data-safety step stops its suites before this job's timeout: a timeout cancel keeps no log.
       - name: Record the job deadline
@@ -115,9 +125,22 @@ jobs:
           GBRAIN_HEARTBEAT_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           GBRAIN_HEARTBEAT_CELL: ${{ matrix.target }}/${{ matrix.bun }}
         run: bash scripts/native/heartbeat.sh start
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+      # A cache restore that reports success can still leave no bun.exe on a windows-11-arm runner (job 141897460086:
+      # "Cache restored successfully", then "Unable to locate executable file: ...\.bun\bin\bun.exe"), so a failed first
+      # attempt downloads the release once more with the cache off instead of failing the cell.
+      - id: setup-bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        timeout-minutes: 3
+        continue-on-error: true
         with:
           bun-version: ${{ matrix.bun }}
+      - name: Set up Bun again without the cache after a failed first attempt
+        if: steps.setup-bun.outcome == 'failure'
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        timeout-minutes: 3
+        with:
+          bun-version: ${{ matrix.bun }}
+          no-cache: true
       - name: Install dependencies (bounded, retried once)
         timeout-minutes: 8
         run: bun scripts/ci-bun-install.ts --frozen-lockfile --ignore-scripts
@@ -233,7 +256,7 @@ jobs:
   heartbeat-finalize:
     name: darwin-x64 heartbeat finalize
     needs: [native]
-    if: ${{ always() && inputs.scope != 'smoke' && github.event_name != 'pull_request' }}
+    if: ${{ always() && inputs.scope != 'smoke' && inputs.darwin != 'skip' && github.event_name != 'pull_request' }}
     runs-on: ubicloud-standard-2-ubuntu-2404
     timeout-minutes: 5
     # statuses: the darwin-x64 cells' diag/native-heartbeat/<cell> contexts; actions: read the run's jobs and conclusions.
@@ -271,13 +294,14 @@ jobs:
   windows-backup-console:
     name: Windows PowerShell console probe / ${{ matrix.runner }} / Bun ${{ matrix.bun }}
     # Named exception: PR scope reduction, covered by scope=full runs (docs/TESTING.md#event-parity).
-    if: ${{ inputs.scope != 'smoke' }}
+    if: ${{ inputs.scope != 'smoke' && inputs.darwin != 'only' }}
     runs-on: ${{ matrix.runner }}
     # Every step carries its own bound (p99.9 over 541 windows-11-arm jobs: checkout 45 s, setup-bun 21 s,
     # install 59 s, verify 2 s, probe 43 s), so a stalled step fails by name. The job limit is those bounds plus
     # 5 minutes for runner setup, which GitHub counts against the job ("Set up job" p95 2 s, p99.9 16 s; one ARM
-    # job spent 218 s there and the old 5-minute limit cancelled its passed probe).
-    timeout-minutes: 22
+    # job spent 218 s there and the old 5-minute limit cancelled its passed probe), plus 2 minutes for the second
+    # setup-bun attempt.
+    timeout-minutes: 24
     strategy:
       fail-fast: false
       matrix:
@@ -286,10 +310,20 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         timeout-minutes: 2
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+      # As in the native cells: a failed first attempt downloads once more with the cache off.
+      - id: setup-bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        timeout-minutes: 2
+        continue-on-error: true
+        with:
+          bun-version: ${{ matrix.bun }}
+      - name: Set up Bun again without the cache after a failed first attempt
+        if: steps.setup-bun.outcome == 'failure'
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         timeout-minutes: 2
         with:
           bun-version: ${{ matrix.bun }}
+          no-cache: true
       - name: Install dependencies (bounded, retried once)
         timeout-minutes: 8
         run: bun scripts/ci-bun-install.ts --frozen-lockfile --ignore-scripts
@@ -308,10 +342,10 @@ jobs:
   windows-backup-dotnet:
     name: Windows ACL API probe / ${{ matrix.runner }} / Bun ${{ matrix.bun }}
     # Named exception: PR scope reduction, covered by scope=full runs (docs/TESTING.md#event-parity).
-    if: ${{ inputs.scope != 'smoke' }}
+    if: ${{ inputs.scope != 'smoke' && inputs.darwin != 'only' }}
     runs-on: ${{ matrix.runner }}
     # As above (probe p99.9 97 s over 267 windows-11-arm jobs; two tests at 180 s each): step bounds plus 5 minutes of setup.
-    timeout-minutes: 25
+    timeout-minutes: 27
     strategy:
       fail-fast: false
       matrix:
@@ -320,10 +354,20 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         timeout-minutes: 2
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+      # As in the native cells: a failed first attempt downloads once more with the cache off.
+      - id: setup-bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        timeout-minutes: 2
+        continue-on-error: true
+        with:
+          bun-version: ${{ matrix.bun }}
+      - name: Set up Bun again without the cache after a failed first attempt
+        if: steps.setup-bun.outcome == 'failure'
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         timeout-minutes: 2
         with:
           bun-version: ${{ matrix.bun }}
+          no-cache: true
       - name: Install dependencies (bounded, retried once)
         timeout-minutes: 8
         run: bun scripts/ci-bun-install.ts --frozen-lockfile --ignore-scripts
@@ -343,7 +387,7 @@ jobs:
   musl:
     name: ${{ matrix.target }} / Bun ${{ matrix.bun }}
     # Named exception: PR scope reduction, covered by scope=full runs (docs/TESTING.md#event-parity).
-    if: ${{ inputs.scope != 'smoke' }}
+    if: ${{ inputs.scope != 'smoke' && inputs.darwin != 'only' }}
     runs-on: ${{ fromJSON('{"linux-x64-musl":"ubicloud-standard-4-ubuntu-2404","linux-arm64-musl":"ubicloud-standard-4-arm-ubuntu-2404"}')[matrix.target] }}
     timeout-minutes: 15
     strategy:

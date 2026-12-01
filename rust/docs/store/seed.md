@@ -25,17 +25,64 @@ records a new store holds (`Mformat`, `Cversion`, `Sdefault`). A later call is r
 carries the same seed id. So a second seed never lands on top of a first, and a retried batch of the same seed skips
 the rows it already stored. A refused batch stores nothing, the manifest included. To seed again, the caller opens a
 new store directory: `gbrain engine shadow stop --delete`, then `gbrain engine shadow seed` (the command refuses
-`--reseed` and a second seed with that step).
+`--reseed` and a second seed with that step). A seed that stopped before `seed.json` was written is cleared by
+`gbrain engine shadow seed --restart`, which deletes the partial store and seeds again from the start.
+
+### The owner-only held flag and a store seeded by older code
+
+SQL's held flag is a catalog comment on `owner_only_marks`, set by a trigger when a source gains an owner-only config or
+a mark is written, and never cleared. A mark or owner-only source that set it can be gone with no row to show it, so
+the store takes its held state from the comment alone. Before it copies any row, the seed reads the comment
+(`OWNER_ONLY_HELD`) and, when it is set, calls `holdOwnerOnly(seedId)` (napi `seedOwnerOnlyHeld`), which claims the
+store like an import (another seed's store is refused `invalid_state`) and writes the held record. An addon without
+`seedOwnerOnlyHeld` refuses here and on every `importRelation`, so it seeds no store, held or not. A login whose reads of
+`owner_only_marks` row-level security limits (`gbrain_owner_only_marks_denied('r')`) refuses the seed with
+`owner_only_marks_unreadable`, before the first row and again after the last. The seed, and every reconcile read, locks
+`owner_only_marks` `ACCESS SHARE` before its snapshot (the lock takes none; the first query after it does), so a policy change
+cannot commit between the check and the read of the marks: row-level security is planned from the current catalog,
+while the check reads the policy in the snapshot. A reconcile pass that cannot read the marks also leaves the follow
+coverage watermark invalid (`owner_only_marks_unreadable`) until a pass, or the resumed pass, reads them in full. The rows the seed imports do not hold the store: a batch
+that finds the store not held removes the held record its rows wrote, so a restored owner-only source, or a mark, that
+the primary never flagged does not hold the store. A source row holds nothing in the store, because the row does not say
+whether the primary's sources trigger ran (a write that leaves `config` alone, such as a sync timestamp, does not run
+it). So a follow batch of `sources` or `owner_only_marks` reads the primary's flag in the same snapshot as its rows and,
+when it is set, holds the store first (`seedOwnerOnlyHeld`). A followed mark holds the store, as the marks trigger does.
+The store's own writers (`upsert_source` when it creates the source or sets a config, `update_source_config`, `replace_source_config`,
+`archive_source`, `restore_archived_source`, `advance_sync_checkpoint` and `attach_source_path`, whose SQL names
+`config` in its SET list) hold when they change a source row and its new config is owner-only, `insert_source` holds
+when it inserts an owner-only source (the trigger also runs `BEFORE INSERT`), an attach that takes another source's name
+refuses before it holds (the unique name index rolls the SQL UPDATE and its hold back), and deleting an owner-only source holds even when the source has no page, as
+the source-delete trigger does. The released builds before these writers held stored owner-only sources without the
+record, so a store counts as theirs when it lacks the native-store marker `M owner_only_native`, which this build writes
+when it makes a store and on every open that can write (`owner_only_marks::mark_native_at_open`). That open holds the
+store when any source is owner-only, in the transaction that writes the marker, so a source an older build made
+owner-only keeps the brain held after this build turns it open. It fails closed: a store an older build seeded from a
+primary that never held for its owner-only source is held too, which hides more and shows nothing. It cannot see a
+source an older build made owner-only and turned open (or deleted) before this build opened the store, or an older
+build's owner-only write to a store that already has the marker. A read-only open writes nothing. A reconcile interval rewrite copies a snapshot, not a
+primary write, so like a seed batch it removes a held record its own rows wrote when the store was not held. A relation
+digest does not cover the comment, so every reconcile pass over `owner_only_marks` or `sources` reads it again and, when the primary holds and the store does not
+(the follower missed a source that was owner-only for a moment), holds the store and counts one repaired row of
+`owner_only_marks`. The replay copy runs `gbrain_owner_only_hold()` on each SQL copy. `seed.json` gains no field.
+
+A new seed writes the record `M owner_only_mirror`, which says the store keeps global marks and the held record. A seeded
+store without it was seeded by code that dropped them, so `owner_only_mark_state` reports `closed` and `held` as true for
+it, and the read guard treats it as held and closed (every concept and question counts as owner-only lineage, as
+under a global mark): reseed it. Page reads that no lineage rule touches are not affected. A store that no seed made has
+no manifest and no record rule.
 
 ## The command and `seed.json`
 
-`gbrain engine shadow seed [--json]` (`src/commands/engine-shadow.ts`, reads in `src/shadow/seed.ts`) refuses while
+`gbrain engine shadow seed [--json] [--budget-minutes <n|none>] [--batch-rows <n>] [--restart]`
+(`src/commands/engine-shadow.ts`, reads in `src/shadow/seed.ts`) refuses while
 shadow mode is on or the store is locked (the shadow child holds it): stop shadow mode first. It opens the primary
-without the shadow wrapper and reads every relation of `seedPlan()` in key order, in batches of 500 rows, inside one
+without the shadow wrapper and reads every relation of `seedPlan()` in key order, in batches of 500 rows (`--batch-rows`), inside one
 read-only transaction (`REPEATABLE READ` on Postgres), so a write during the seed is neither copied nor counted. The
 `pages` read joins each page's `page_projection_jobs` row (on the source incarnation and slug) as the
 `projection_job_*` columns; generated and `tsvector` columns are not read (the store derives its own). The seed stops
-with a refusal after 30 minutes (`SeedBudgetError`); the store it began is then used only through a new directory.
+with a refusal after 30 minutes by default (`SeedBudgetError`; `--budget-minutes` or
+`GBRAIN_SHADOW_SEED_BUDGET_MINUTES` sets the limit, `0` or `none` removes it); the store it began is then cleared by
+`seed --restart`, never resumed, because every row must come from one snapshot.
 
 After the copy, in the same snapshot, it counts the unseeded gap rows (`countSeedGaps`, below), the rows of each
 `not_copied` table, the unfinished `minion_jobs` (status other than `completed`, `failed`, `dead`, `cancelled`) and
@@ -83,11 +130,11 @@ keyset batches in key order. The relations come in groups, each in its own file 
 | `slug_aliases`, `page_aliases` | the alias; a derived page alias (`declared`, `subject`) keeps `case_sensitive` and `alias_text` | a held alias is skipped |
 | `facts` | the fact, its tier, its write receipt and its embedding | an id already held is skipped |
 | `takes` | the take, its tier and origin, its write receipt and its row key | `claim_rev` starts at 0. The vector is kept only when it is current (hash equals the md5 of the claim, model and `embedded_at` set) |
-| `owner_only_marks` | the mark of a page | a mark on another table is dropped (`owner_only_mark_not_a_page`); the page need not exist (a hard delete leaves the mark), and the page id counter is raised past the marked id so no new page takes it |
+| `owner_only_marks` | the mark of a page, and every `('*', name)` mark as a global mark (`M owner_only_mark/global/<name>`) | a mark on any other table is dropped (`owner_only_mark_not_a_page`). The follow holds the brain for it; a seed batch takes that hold off again, so the primary's flag decides. `owner_only_mark_state` reads `rowSecurity` from the `row_security` global mark and `closed` from any other global mark (`unguarded`, or a name this build does not know, as SQL's read mode closes lineage reads on any `'*'` mark). A sticky `M owner_only_mark/held` record (nothing removes it) keeps `held` true as SQL's flag does: the seed writes it from the primary's catalog flag only, and the follow writes it for each mark and owner-only source it stores (see "The owner-only held flag" above); the follow removes a global mark when the primary drops it. A source the follow turns open keeps the brain held. A reconcile whose login cannot read every mark (`gbrain_owner_only_marks_denied('r')` is true on the primary) leaves `owner_only_marks` unrepaired and the pass unverified (`owner_only_marks_unreadable`): a mark row-level security hides from it is not a delete. The marks are not counted done, so a resumed pass reads them again. Each interval of the marks checks again in its own read, after its rows, so a policy that takes effect after the pass began replaces nothing. The page need not exist (a hard delete leaves the mark), and the page id counter is raised past the marked id so no new page takes it |
 | `slug_rename_history` | the old-to-new pair | alias rows are not touched |
 | `fact_withdrawals` | the withdrawal, with the primary's `fact_hash` and `withdrawn_at` | the hash is not computed again |
 | `page_purges` | the purge tombstone (slug, request id, time) | |
-| `oauth_clients` | the spend columns: client id, name, scope, bound tools, daily budget, `deleted_at` | every other column is reported as unmapped (the store keeps no credentials yet) |
+| `oauth_clients` | the spend columns: client id, name, scope, bound tools, daily budget, `deleted_at`; and the member binding `member_id`, which `whoami`'s `shared` and `listUnboundClientIds` read | every other column is reported as unmapped (the store keeps no credentials yet). A store seeded before the binding was kept holds its clients unbound; seed it again to carry the bindings. A seeded store that finds no other holder answers `hasNonOwnerAccessHolder` with `invalid_state` (whoami's `shared` reads null); a holder it finds answers true: the seed copies no `access_members`, so it cannot tell |
 | `page_versions` | the snapshot, its tier and origin, change reason and body reference | the version id and `snapshot_at` are kept |
 | `files` | the file, its page index entry | a path held by another id is `constraint_violation` |
 | `raw_data` | the raw data of a page and source | the serial `id` is not kept; `fetched_at` is kept |
@@ -107,6 +154,11 @@ keyset batches in key order. The relations come in groups, each in its own file 
 | `dream_synthesis_completions` | the completion and its time | |
 | `wake_crons`, `wake_cron_runs`, `wake_forgets`, `wake_terms_acceptances` | the row with its id and time, and the pending forget index | a second pending forget of one user is `constraint_violation` |
 | `mcp_request_log_rollup` | the lifetime tally per token | a null token name is the key `''`, as the family keys it |
+| `entity_identities` | the membership of a page in an entity group: group, source, confidence, author, time and the canonical flag | the store keys a membership by its page, so the serial `id` is not kept (named unmapped). The page must exist. A page that already holds the same source's membership is skipped (a retried batch); one that holds a membership of another source stops the import (`invalid_argument`): the store keeps one membership per page, and a loss would not stop a swap |
+| `link_relationships` | the derived state of a relationship (`from`, `to`, `link_type`, `scope`): ranges, status, dates, counts, evidence hash, `recorded_at`, `retired_at` and `refreshed_at` | both pages must exist. The row is stored under the source of its from page, as the family keys it. `refreshed_at` is the primary's, not the seed's clock. A range bound may be the explicit `-infinity` (lower) or `infinity` (upper), kept apart from an omitted bound as Postgres prints it; an exclusive `(-infinity` or inclusive `infinity]` bound is refused |
+| `link_transitions` | the dated start or end of a relationship, with its id, producer, origin page, `line_hash`, `link_source` and `created_at` | both pages, and the origin page when set, must exist. The row is stored under the source of its from page, where the evidence reads look, and keeps its own source id in the record. Another id with the identity of a held row (`origin, from, to, link_type, link_source, kind, occurred_on, producer`) is skipped. The transition id counter is raised past the highest id copied |
+| `fact_purges` | the purge tombstone (source, visibility, subject, claim hash) with its request id, actor, reason and time | the source must exist; a held key is skipped. The guard reads it for every claim saved or updated, so a purged claim stays refused. The relation is listed before `facts`, so a reconcile removes a tombstone the primary cleared before it imports the claim it guarded. The tombstone keeps only the claim hash the primary computed: when the primary's `lower()` or `[[:space:]]` differs from PGLite's for some code point, the fingerprint probe fails while any tombstone exists (`fact_purges_unverifiable`), because the claim text is gone and cannot be checked |
+| `access_tokens` | the bearer token with every column the credential family keeps: hash, name, scopes, grants, grant revision, floor, member binding, attest columns and times | the table's `CHECK` lists and the unique `token_hash` apply (`constraint_violation`, never naming a value). A token with no `created_at` is stored at time 0 (`token_without_created_at`). A `text[]` column with a NULL element (`{read,NULL}`) is refused (`invalid_argument`): the primary reads some grant arrays as a whole, so dropping the element could widen a grant. A NULL column stays NULL and an empty array stays empty. The follow removes a stale token that holds the hash of a row it imports under another id, with its digest entry, unless the store holds a newer generation of it. The hash is stored once, in the token record: the digest entry of a token holds its id only, and no loss, error or `seed.json` field carries a hash |
 
 Every id counter and sequence of these families is raised past the highest id copied. A row whose source or page is
 missing is `source_not_found` or `page_not_found`.
@@ -132,6 +184,7 @@ every other op are machine-local.
 | `search_telemetry`, `mcp_request_log`, `chat_usage_log`, `ingest_log`, `page_retrievals`, `retrieval_events`, `retrieval_event_pages`, `retrieval_event_links`, `eval_*`, `migration_impact_log`, `think_ab_results`, `take_nudge_log` | logs and counters start at zero: `gbrain search stats`, per-client usage in `gbrain auth`, `get_usage`. Lifetime request totals carry in `mcp_request_log_rollup` |
 | `query_cache`, `code_traversal_cache`, `conversation_parser_llm_cache`, `dream_verdicts`, `take_grade_cache`, `extract_rollup_7d`, `page_view_digests`, `mention_gazetteer_entries`, `page_generation_clock` | caches the next read or run rebuilds; `dream_verdicts` means each transcript is triaged again (a paid call); cached query results recompute (`page_generation_clock` is the query cache's clock, and no store read uses it) |
 | `page_segment_texts`, `page_body_manifest`, `page_segment_derivations`, `page_segment_derivation_purges`, `page_segment_derivation_purge_pages`, `page_body_staging*` | a segmented page reads as its shell, without its text or its sealed keyword vector (`segmented_body`) |
+| `page_write_guards` | a lock anchor, with no read that differs. A page write inserts the row (`INSERT ... ON CONFLICT DO NOTHING`) and then selects it `FOR UPDATE` (`src/core/page-state/guards.ts`); the row holds nothing a read returns. The store holds the same lock on the page key inside the transaction (`transactions.rs`, `lockPageKeys` and `hold_page_keys`). Its kind in `seed.json` is `lock_anchor` |
 | `persistence_*`, `write_gate_holds`, `write_gate_receipts`, `op_checkpoints` (except the rows below), `op_checkpoint_paths`, `gbrain_cycle_locks`, `sync_notifier_*`, `sync_wanted_markers`, `session_context_state`, `extract_atoms_*_state`, `page_mention_state`, `mention_index_status`, `reason_purge_tombstones`, `planner_stats_*`, `trust_policy_state`, `file_migration_ledger`, `engine_writer_observations`, `engine_writer_sessions`, `engine_writer_coverage_gaps` | the write path, locks, checkpoints and run state of the primary machine; an interrupted bulk operation starts again; the swap's writer evidence starts empty |
 
 ### Gaps: not served by the Rust store on master
@@ -145,20 +198,18 @@ relation when that family reaches master, in the same PR as the store bridge tha
 | `access_rules`, `access_policy_state`, `access_policy_revisions`, `access_policy_migrations`, `access_pending_coverage` | `rust-engine/access-rule-writes-3`, `rust-engine/access-reads-rust`, `rust-engine/chronicle-decision-rust` | folder-restricted pages read as unrestricted |
 | `access_member_links` | `rust-engine/admin-unowned-rust` | attested outside identities are unlinked from members |
 | `access_member_sources`, `access_handovers` | none found | personal sources are unbound; handover undo is lost |
-| `access_tokens` | partial on `rust-engine/main`; full on `rust-engine/access-rule-writes-3` | issued bearer tokens do not authorize |
 | `oauth_tokens` | `rust-engine/access-rule-writes-3`, `rust-engine/access-reads-rust` | issued OAuth tokens do not authorize |
 | `oauth_codes` | `rust-engine/oauth-http-rust` | an OAuth handshake in flight restarts |
 | `oauth_grant_audit`, `guest_marks`, `guest_promotions` | none found | grant audit and guest promotion history are not listed |
 | `guest_sources`, `context_volunteer_events`, `retrieval_feedback` | `rust-engine/collate-equal` | guest writer lists and tier ceilings are not enforced; doctor volunteer counts and feedback history start empty |
 | `chronicle_page_state`, `chronicle_judge_reservations` | `rust-engine/chronicle-decision-rust` | `hasExtractedEvents` and chronicle ledger stats differ; the 24-hour judge cap restarts at zero |
 | `page_embedding_budget` | `rust-engine/main` | held large pages could embed without consent |
-| `entity_identities`, `link_relationships`, `link_transitions`, `fact_purges` | `rust-engine/main` | entity identity unions, link temporal state and the fact purge guard are missing |
 | `derivation_inputs`, `needs_rederive` | `rust-engine/derivation-trust`; `derivation_inputs` also on `rust-engine/sweep-facts-rust` | rows derived from owner-only inputs, and rows the primary hides for re-derivation, show |
 | `take_purges` | `rust-engine/page-purge-rust` (with the `putPage` purged-content guard) | a purged take or page can be written again |
 | `sync_identity_downgrades` (`op_checkpoints` rows of op `sync-identity-downgrade`) | `rust-engine/main`, `rust-engine/identity-downgrade-rust` | pending rename repairs are lost: the purge of deleted pages no longer holds the old page, so the repair can find nothing to restore |
 | `budget_ledger`, `budget_reservations` | key tag only on `rust-engine/main` | the resolver's daily budget restarts at zero |
 | `retrieval_weights` | key tag only on `rust-engine/main` | ranking: every page weight reads 0.5, so the feedback boost is off |
-| `belief_*`, `core_edit_notices`, `derived_generation_activations`, `derived_generation_attempts`, `derived_generation_valve`, `drift_decisions`, `entity_identity_reviews`, `git_canonical_brain`, `ingest_applied_captures`, `link_edge_proposals`, `loop_suppressions`, `memory_proposals`, `page_derivation_spend`, `page_extraction_state`, `page_label_guards`, `page_write_guards`, `pinned_questions`, `question_evidence`, `secret_store`, `secret_store_occurrence`, `shared_skill_*`, `source_ingestion_receipts`, `take_domain_assignments`, `take_horizons`, `take_proposals`, `trust_allow_rules` | none on master or `rust-engine/main` | each is user data, security or spend state the primary reads |
+| `belief_*`, `core_edit_notices`, `derived_generation_activations`, `derived_generation_attempts`, `derived_generation_valve`, `drift_decisions`, `entity_identity_reviews`, `git_canonical_brain`, `ingest_applied_captures`, `link_edge_proposals`, `loop_suppressions`, `memory_proposals`, `page_derivation_spend`, `page_extraction_state`, `page_label_guards`, `pinned_questions`, `question_evidence`, `secret_store`, `secret_store_occurrence`, `shared_skill_*`, `source_ingestion_receipts`, `take_domain_assignments`, `take_horizons`, `take_proposals`, `trust_allow_rules` | none on master or `rust-engine/main` | each is user data, security or spend state the primary reads |
 
 ### Gap columns (`seed::GAP_COLUMNS`)
 
@@ -188,14 +239,11 @@ Its Rust family must reach master first. "Branch" is the newest branch with a re
 | Gap | Rows A / B / C | Rust family | Branch, head | On `rust-engine/main` |
 | --- | --- | --- | --- | --- |
 | `git_canonical_brain` | 1 / 1 / 1 | none | none | no |
-| `page_write_guards` | 0 / 32 / 7 | none (`write_guards.rs` holds other guards) | none | no |
 | `shared_skill_state` | 1 / 1 / 1 | `shared_skill_members.rs` | `rust-engine/cli-members-next` f2283364a4 | no |
 | `shared_skill_heads`, `shared_skill_revisions`, `shared_skill_policies`, `shared_skill_policy_audit` | 3, 3, 1, 1 / same / 0 | `shared_skill_catalog.rs` | `rust-engine/cli-members-next` f2283364a4 | no |
 | `shared_skill_packs` | 1 / 1 / 0 | `shared_skill_publication.rs` | `rust-engine/cli-members-next` f2283364a4 | no |
 | `chronicle_page_state` | 0 / 4 / 0 | `chronicle_ledger.rs`, `chronicle_state.rs` | `rust-engine/page-mutation-reads` cb983366e3 (also `rust-engine/chronicle-decision-rust` e4420913f5) | no |
-| `link_relationships`, `link_transitions` | 0 / 68, 7 / 0 | `link_queries/link_temporal.rs` | `rust-engine/main` 0ce95bbf7f | yes |
 | `sync_identity_downgrades` | 0 / 1 / 0 | `persistence/identity_downgrade.rs` (reader); `persistence/op_checkpoint.rs` (writer, on main) | `rust-engine/identity-downgrade-rust` 73096ca1f8 | writer only |
-| `access_tokens` | 0 / 3 / 2 | `jobs/access_tokens.rs` | `rust-engine/main` 0ce95bbf7f (newer: `rust-engine/page-mutation-reads` cb983366e3) | yes |
 | `oauth_tokens` | 0 / 3 / 1 | `jobs/oauth_tokens.rs` | `rust-engine/write-path-stops-rust` d1ec6f64c1 | no |
 | `oauth_grant_audit` | 0 / 3 / 0 | `jobs/client_grants.rs` | `rust-engine/admin-followups-rust` 8e72de1bb6 | no |
 | `access_members`, `access_groups`, `access_group_members` | 0 / 2, 1, 2 / 0 | `access_members.rs` | `rust-engine/coll-pa3` 9e0c35e58c | no |
@@ -204,7 +252,6 @@ Its Rust family must reach master first. "Branch" is the newest branch with a re
 | `access_member_sources` | 0 / 1 / 0 | none | none | no |
 | `loop_suppressions` | 0 / 2 / 2 | `facts/loops/mutes.rs` | `rust-engine/repair-rust` 90a7284da0 | no |
 | `belief_events`, `belief_commit_marks`, `belief_page_lifetimes` | 0 / 24, 22, 18 / 0 | `trust/belief_events.rs`, `trust/belief_lifetimes.rs` | `rust-engine/page-purge-rust` 4bcab3a4f1 | no |
-| `fact_purges` | 0 / 1 / 0 | `facts/purge_ledger.rs` | `rust-engine/main` 0ce95bbf7f | yes |
 | `take_purges` | 0 / 1 / 0 | `facts/take_purges.rs` | `rust-engine/page-purge-rust` 4bcab3a4f1 | no |
 | `take_horizons` | 0 / 1 / 0 | `takes/horizons.rs` | `rust-engine/page-purge-rust` 4bcab3a4f1 | no |
 | `guest_sources` | 0 / 1 / 0 | `guest_sources.rs` | `rust-engine/collate-equal` 3a2532707c | no |
@@ -212,7 +259,9 @@ Its Rust family must reach master first. "Branch" is the newest branch with a re
 | `context_volunteer_events` | 0 / 1 / 0 | `volunteer_events.rs` | `rust-engine/collate-equal` 3a2532707c | no |
 
 `page_generation_clock` (1 row on every brain) was a gap in this measurement and is now left behind on purpose (a
-cache). No measured brain wrote rows to the other 39 gap tables. Those tables need a paid model key, a browser or tty step,
+cache). Since the measurement, `link_relationships` (0 / 68 / 0 rows), `link_transitions` (0 / 7 / 0), `access_tokens`
+(0 / 3 / 2) and `fact_purges` (0 / 1 / 0) are copied, `entity_identities` (empty on all three brains) is copied too,
+and `page_write_guards` (0 / 32 / 7) is left behind on purpose as a lock anchor (see above), so none of them counts as a gap. No measured brain wrote rows to the other 38 gap tables. Those tables need a paid model key, a browser or tty step,
 or an event the run did not make, so this measurement does not clear them.
 
 ## What the seed does not keep
@@ -233,16 +282,18 @@ ids, chunk `created_at`). `losses` counts, by reason, the rows dropped and the v
 | `vector_without_embedded_at` | the embed time of a vector with none (stored as time 0) |
 | `take_vector_not_current` | a take vector that is not current |
 | `frontmatter_alias_columns` | `case_sensitive` or `alias_text` on a `frontmatter` page alias (the store keeps both columns for the derived origins only) |
-| `owner_only_mark_not_a_page` | an owner-only mark on a table other than `pages` (the store marks pages only) |
+| `owner_only_mark_not_a_page` | an owner-only mark on a table other than `pages` and `*` (the store marks pages and global marks only; the row is dropped, and the follow holds the brain for it, see `owner_only_marks` above) |
 | `spend_hold_job_dropped` | the job of a spend hold (stored as null: jobs are not copied) |
 | `segmented_version_body` | the segments a segmented page version references (its generation and size are kept) |
 | `legacy_version_columns` | a page version with NULL `title`, `type`, `tags`, `knowledge_revision` or `is_deleted`: the store holds an empty value |
+| `token_without_created_at` | the creation time of an access token whose `created_at` is NULL (the column is nullable): stored at time 0 |
 
 Some unmapped columns are expected, not losses:
 
 | Column | Why it shows in `unmapped_columns` | Readers |
 | --- | --- | --- |
 | `pages.generation` | unmapped, known value: the primary's cache clock; the Rust store keeps 1 | the `query_cache` freshness check (`query_cache` is not copied) and the dedupe plan fence (`identity-decisions.ts`, applied only when `p.generation = pl.generation`), which a Rust identity-decisions family must replace. The store refuses `applyIdentityDecisions` today, so no read differs yet |
+| `pages.content_author`, `pages.content_author_hash` | unmapped, any value: who wrote the page's live text and the hash they wrote (migration v342, GST-4056); the Rust store keeps neither | the importer-trust reads (`identity/speaker-owner.ts`, `transcripts/importer-provenance.ts`) run SQL on the primary only, so no store read differs yet; a Rust family serving them must keep both columns first |
 
 ## The seed calls
 
@@ -298,7 +349,8 @@ store takes both as lowercase hex of whole bytes and a digest is exactly 32 byte
 The relations `allocatorCheck` reports are those whose import raises an id counter: `pages`, `content_chunks`,
 `links`, `timeline_entries`, `facts`, `takes`, `page_versions`, `files`, `code_edges_chunk`, `code_edges_symbol`,
 `open_loops`, `trust_proposals`, `wanted_links`, `mcp_spend_log`, `decide_calibrations`, `decision_receipts`,
-`decide_proposals`, `decide_review_proposals`, `calibration_profiles`, `wake_cron_runs` and `wake_forgets`. Every
+`decide_proposals`, `decide_review_proposals`, `calibration_profiles`, `wake_cron_runs`, `wake_forgets` and
+`link_transitions`. Every
 write that stores a row with an id (`importRelation`, `replaceRelationRows` and `replaceInterval` alike) raises its
 counter past that id, also for a row the store drops (a retired or segment chunk), so the store never hands out an id
 the primary used. A delete does not lower a counter.
@@ -329,7 +381,10 @@ A delete removes a row's digest entry, which would take its generation along, so
   generation. Entries it removed need no tombstone, and a key it found absent is covered by the fence. The fences of a
   relation are disjoint pieces of one function from sort key to the highest generation that read the key: a new fence
   raises the pieces it overlaps and merges neighbours of equal generation, so repeating a pass over the same intervals
-  leaves one fence per interval and passes over adjacent intervals at one generation leave one fence in all.
+  leaves one fence per interval and passes over adjacent intervals at one generation leave one fence in all. Only the
+  pieces the new fence overlaps or touches are looked at, found by position, and only the pieces that changed are
+  written. A piece left as it was is not written again and one that merged away is deleted. One more fence therefore
+  costs the pieces it reaches, not the pieces the relation holds.
 
 A `replaceInterval` at `g` also removes the tombstones inside `[lo, hi)` with a generation up to `g`, which its own
 fence supersedes. What stays is bounded by the keys followers deleted since the last pass over their sort range, plus
@@ -358,6 +413,13 @@ the holder's entry generation, tombstone and covering fence. When one of them is
 nothing is displaced. A new row (no old version) that meets a newer holder when it is stored is skipped the same way,
 before the holder is removed. An older holder is displaced as before, so a newer call still wins either order.
 
+That check is one scan for the whole batch, however many rows take a key. The keys the rows take are indexed first and
+each distinct key gets one id, however many rows ask for it. The scan then reads the relation's digest entries one at a
+time and keeps only the entries that hold a key, each once, with the ids of the keys it holds, so what is kept grows
+with the holders, the rows and the distinct keys, not with the relation and not with each pair of row and holder. A
+holder's generation is read once; a row is skipped when a newer holder holds any key it takes. A batch with no row that
+moves a key (and none that takes a stored token's hash) does not scan.
+
 A page is the one row whose record holds rows of other relations: its tags and their sources. Displacing a page removes
 the record, so the tags go with it, and when the page is stored again nothing carries them back (a replace carries them
 across; a displacement has no row to carry them from). So displacing a page also deletes the digest entries of its
@@ -370,9 +432,13 @@ The relations whose rows are looked up this way, with the column sets that are u
 relation's follow spec: `pages` (source, slug), `tags` (page, tag), `content_chunks` (page, index), `links` (from, to,
 type, source, origin), `slug_aliases`, `page_aliases`, `facts` (the markdown row fence and the stint index), `timeline_entries` (page, date, summary, source), `takes`
 (page, row), `raw_data`, `files` (storage path), `open_loops`, `wanted_links`, `trust_proposals` (the pending key),
-`code_edges_chunk`, `code_edges_symbol`, `decide_proposals`, `decide_review_proposals` and `wake_forgets`. The holder is
-found through the digest entries' identity columns, scanning the relation's entries once per call that has a row to
-check (a row that moves a key, or collides), so a swap costs a pass over the relation. A stored row that has no digest entry (imported without digests) cannot be found:
+`code_edges_chunk`, `code_edges_symbol`, `decide_proposals`, `decide_review_proposals`, `wake_forgets`, `entity_identities` (source, page) and
+`link_transitions` (origin, from, to, type, link source, kind, day, producer). The holder is
+found through the digest entries' identity columns (an `access_tokens` row that takes the hash of a stored token finds that
+token by the hash itself, which no digest entry holds). The batch check above is one scan of the relation's entries, so a
+swap costs one pass however many rows trade keys. A row that then collides with a stored row the call does not name
+displaces it, and finding that holder is one more scan, made for that row alone so that it sees what the call has
+stored and displaced since, so a displacing clash costs one more pass. Every scan decodes one entry at a time. A stored row that has no digest entry (imported without digests) cannot be found:
 the collision stays an error, except for a row with no entry of its own, which replaces the stored row it names by its
 primary key as before.
 
@@ -382,7 +448,12 @@ primary key as before.
   entry go. Rows that depend on it go or change the way the primary's foreign keys say: `ON DELETE CASCADE` removes them
   and their digest entries, `SET NULL` clears the column. Deleting a page removes its tags, chunks (and their
   code edges), links from and to it, timeline entries, versions, raw data, takes (and the citations of those takes),
-  wanted links and facts reconcile mark, and the digest entries of those rows go with them.
+  wanted links, facts reconcile mark, entity identity memberships, link relationship state and link transitions, and the
+  digest entries of those rows go with them. The dependents' entries are found by one scan of each dependent relation
+  per delete batch, however many rows the batch deletes. The scan decodes one entry at a time and keeps only the sort
+  keys of the entries that name a deleted row, which are deleted once the scan is over. Deleting one page therefore
+  holds the matching entries, not the dependent tables, and the memory it needs stops at what the database's read
+  cache holds instead of growing with the table.
 - Replace (the row changed): the old row is removed or overwritten in place and the new one stored, and its dependents
   stay. Replacing a page keeps its chunks, links and tags readable. Where a relation's importer
   overwrites a different stored value itself (`sources`, `config`), the row is stored over the old one.

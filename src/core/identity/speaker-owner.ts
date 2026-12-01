@@ -6,17 +6,16 @@
  *
  * Frontmatter is something any writer can set, so the marker is honored only at read time and only when:
  *   - its shape is valid (a known basis, a short single-line label, a whole turn count);
- *   - the page's live revision was written by a trusted local importer (a transcripts import or a connector sync
- *     into a Google or iMessage source) under a local principal, never by a remote caller: a remote write is
- *     journaled with a server-stamped `mcp:<operation>` provenance and a non-local principal (persistence/page-prepare.ts);
+ *   - the page's live text was written by a trusted local importer (a transcripts import or a connector sync into a
+ *     Google or iMessage source), never by a remote caller: the page's content author
+ *     (persistence/content-author-schema.ts) names a remote write's own operation and changes only with the text,
+ *     so neither a later tag change nor maintenance makes a remote writer's text read as the importer's (GST-4056);
  *   - its member is the one person the page's source belongs to (`sourceSpeakerOwnerStamp`), the same rule every
  *     importer stamps by, so a marker written for one person never names another and a source several people share
  *     (bound to several members, or unbound on a brain other people share) has no owner speaker at all.
- * On an unmanaged brain a connector source kept in a git checkout is trusted as its connector: a file committed there
- * and synced reads like the connector's own write, so whoever can commit to that checkout is trusted with its markers.
- * No table holds it: the journal's write attribution (`revision_write_request_id`, the request's principal and
- * intent, `revision_principal_kind`) is the database record beside the page, so a repo-less brain works the same.
+ * The content author is a column of the page row, so a repo-less brain works the same.
  */
+import { CONNECTOR_AUTHOR_KINDS, CONNECTOR_AUTHOR_PREFIX, TRUSTED_IMPORTER_VIAS, contentAuthoredBySql } from '../persistence/content-author-schema.ts';
 import type { BrainEngine } from '../engine.ts';
 import { ownerMemberId } from '../access/owner.ts';
 import { listMembers } from '../access/members.ts';
@@ -34,11 +33,13 @@ export interface SpeakerOwnerMarker {
 }
 
 /** Provenance the trusted importers stamp on the pages they write. */
-export const SPEAKER_OWNER_WRITERS: readonly string[] = ['cli:transcripts-ingest', 'cli:transcripts-archive'];
+export const SPEAKER_OWNER_WRITERS: readonly string[] = TRUSTED_IMPORTER_VIAS;
 /** Connector kinds whose sync knows which messages are the account owner's. */
-export const SPEAKER_OWNER_CONNECTOR_KINDS: readonly string[] = ['google', 'imessage'];
-/** Principals of a local write that is not journaled: the CLI and the host application (maintenance transactions). */
-const LOCAL_UNJOURNALED_PRINCIPALS = ['application', 'local_cli'];
+/**
+ * Connector kinds whose sync knows which messages are the account owner's. A meeting recorder's speaker labels don't
+ * say which speaker is the owner, so Meetings pages stay speaker-unknown.
+ */
+export const SPEAKER_OWNER_CONNECTOR_KINDS: readonly string[] = CONNECTOR_AUTHOR_KINDS.filter(kind => kind !== 'meetings');
 
 const MEMBER_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 
@@ -107,17 +108,11 @@ export async function sourceSpeakerOwnerStamp(engine: BrainEngine, sourceId: str
   return people.every(m => m.id === owner) ? { member: owner } : null;
 }
 
-/** The SQL predicate: page alias `p`'s live revision was written by a trusted local importer. Joins `r` and `s`. */
+/** The SQL predicate: page alias `p`'s live text was written by a trusted local importer. Joins `s` (the page's source). */
 function trustedWriterSql(writers: string): string {
-  const connector = `s.config->>'kind' IN (${SPEAKER_OWNER_CONNECTOR_KINDS.map(k => `'${k}'`).join(',')})`;
-  return `CASE WHEN p.revision_write_request_id IS NULL
-                 THEN p.revision_principal_kind IN (${LOCAL_UNJOURNALED_PRINCIPALS.map(k => `'${k}'`).join(',')})
-                      AND (p.ingested_via IN (${writers}) OR (p.ingested_via IS NULL AND ${connector}))
-            WHEN r.intent IS NOT NULL
-                 THEN r.principal_kind = 'local_cli' AND (r.intent->>'ingested_via' IN (${writers})
-                      OR (r.operation = 'submit_job' AND r.intent->>'kind' = 'connector_v2_import' AND ${connector}))
-            ELSE p.revision_principal_kind IS NOT DISTINCT FROM 'local_cli'
-                 AND (p.ingested_via IN (${writers}) OR (p.ingested_via IS NULL AND ${connector})) END`;
+  const connector = `(starts_with(p.content_author, '${CONNECTOR_AUTHOR_PREFIX}') AND p.content_author_hash = p.content_hash
+    AND s.config->>'kind' IN (${SPEAKER_OWNER_CONNECTOR_KINDS.map(k => `'${k}'`).join(',')}))`;
+  return `(${contentAuthoredBySql('p', writers, { legacy: true })} OR ${connector})`;
 }
 
 export type SpeakerOwnerStatus = 'trusted' | 'absent' | 'invalid' | 'untrusted_writer' | 'member_mismatch';
@@ -135,7 +130,6 @@ export async function readSpeakerOwners(engine: BrainEngine, pages: ReadonlyArra
   const rows = await engine.executeRaw<{ slug: string; source_id: string; marker: unknown; trusted: boolean }>(
     `SELECT p.slug, p.source_id, p.frontmatter->'${SPEAKER_OWNER_KEY}' AS marker, (${trustedWriterSql(writers)}) AS trusted
        FROM pages p JOIN sources s ON s.id = p.source_id
-       LEFT JOIN persistence_requests r ON r.id = p.revision_write_request_id
       WHERE p.deleted_at IS NULL AND (p.source_id, p.slug) IN (${wanted.join(', ')})`, params);
   const stamps = new Map<string, SpeakerOwnerStamp | null>();
   for (const sourceId of new Set(rows.map(row => row.source_id))) stamps.set(sourceId, await sourceSpeakerOwnerStamp(engine, sourceId));

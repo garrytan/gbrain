@@ -30,7 +30,7 @@ the origin.
 | `brain.addLink(from, to, { context?, linkType?, linkSource?, originSlug?, originField?, fromSourceId?, toSourceId?, originSourceId? }?)` | `null`. The positional arguments of `addLink` in one object. Repeating a link updates its context. `page_not_found` for a missing endpoint; `constraint_violation` for a `linkSource` outside PGLite's CHECK; a missing origin is dropped (`origin_slug` `null`, `origin_field` kept) | `addLink` |
 | `brain.addLinksBatch(links)` | inserted count; rows with a missing endpoint are skipped | `addLinksBatch` |
 | `brain.removeLink(from, to, { linkType?, linkSource?, fromSourceId?, toSourceId? }?)` | removed count. An absent filter matches every value; `null` matches nothing, as `= NULL` does | `removeLink` |
-| `brain.getLinks(slug, { sourceId?, sourceIds? }?)` / `brain.getBacklinks(...)` | `{ from_slug, from_source_id, to_slug, to_source_id, link_type, context, link_source, origin_slug, origin_source_id, origin_field }[]`; slugs match exactly | `getLinks` / `getBacklinks` |
+| `brain.getLinks(slug, { sourceId?, sourceIds?, excludePrivate? }?)` / `brain.getBacklinks(...)` | `{ from_slug, from_source_id, to_slug, to_source_id, link_type, context, link_source, origin_slug, origin_source_id, origin_field }[]`; slugs match exactly | `getLinks` / `getBacklinks` |
 | `brain.traverseGraph(slug, depth?, { sourceId?, sourceIds?, frontierCap? }?)` | `{ slug, source_id, title, type, depth, links: [{ to_slug, link_type }] }[]`, outgoing walk, default depth 5, each page once at its shallowest depth, at most 20,000 pages | `traverseGraph` |
 | `brain.traversePaths(slug, { depth?, direction?, linkType?, sourceId?, sourceIds? }?)` | `{ from_slug, from_source_id, to_slug, to_source_id, link_type, context, depth }[]`; `direction` `out` (default), `in` or `both`; each edge once | `traversePaths` |
 | `brain.traversePathsDetailed(slug, opts?)` | `{ paths, truncated }`; at most 5,000 edges, `truncated` when more exist | `traversePathsDetailed` |
@@ -61,20 +61,28 @@ Where this engine differs from PGLite:
   and lowers them to the write's only when `summary`, `detail` or `date` changed. The tier is a
   `serde(default)` field of the `E` record, omitted while it is `unknown` with no origin, so a record
   stored before it reads `"unknown"` and `null`. `getTimeline` returns both columns.
-- On the link and graph reads, `excludePrivate: true`, `temporal` and `page` (keyset paging of
-  paths) reject `invalid_argument` instead of being ignored, and so does a raw `eligibility` value
-  on `getTimeline`. The TypeScript shell must not send them here.
+- `getLinks` and `getBacklinks` serve `excludePrivate`: the TypeScript member reads the page policy
+  through `storePagePolicy`, as `getTimeline` does below, and refuses a caller whose policy differs.
+  The TypeScript members still refuse `temporal` and `page` (keyset paging of paths), so the
+  `get_links` and `get_backlinks` operations, which pass both, are not served yet. A raw
+  `eligibility` value on `getTimeline` rejects `invalid_argument`; the TypeScript member maps it
+  (below). The members accept `requireSafeChunks` and `takesHoldersAllowList` and send neither,
+  as the SQL reads neither on these members.
 - `getTimeline` serves `excludePrivate`. The TypeScript member reads the page policy from the
   rendered SQL (`storePagePolicy`) and passes it as `excludePrivate`. A caller whose record holds
   only a reader identity and a private-readable grant is served with both (the `callerReaders`
-  opt-in); it refuses any other caller whose policy differs (folder grants, lineage, an owner read). Under the policy a page that
+  opt-in). A remote caller's plain record (no owner read, audience, actor, lineage or labelled-only
+  grant) is served too on an unrestricted brain, in its short form (the `callerRecord` opt-in, which
+  the link, timeline, page and keyword-count members take). On a restricted brain any caller policy
+  refuses (named refusal `folder_rules_unseeded`): the shadow seed copies no folder rules, pending
+  coverage or folder-rule stamps. It refuses any other caller whose policy differs (an owner read, lineage). Under the policy a page that
   `privatePagesFilterForCaller('p')` hides reads no rows. An entry drops when
   `privateTimelineEventFilterForCaller('te')` hides its event page (`page_hidden` in
   facts/privacy.rs). That filter is an `EXISTS` on the event page id alone, so an event page in
   another source or soft-deleted is still judged, and an entry whose event page is gone drops.
   The filter runs before `limit`.
-- `getTimeline` serves an `eligibility` policy without `floor` or `suppressFlagged`. The
-  TypeScript member sends `eligibleOnly: true` for any policy object, and the store applies the
+- `getTimeline` serves an `eligibility` policy. The TypeScript member sends `eligibleOnly: true`
+  for any policy object, with its `floor` as `minTrust`, and the store applies the
   base clauses of `projectionEligibleSql('timeline_entries', 'te', ..)`: every row hangs on its
   depth page (`te.page_id`), so a soft-deleted page, or a page whose frontmatter has a
   `quarantine` key (any value), reads no rows. The `needs_rederive` clause has no rows here. The
@@ -82,7 +90,19 @@ Where this engine differs from PGLite:
   has no `deleted_at` test. A policy `floor` drops a row whose stored tier ranks below it, and
   `suppressFlagged` drops a row at or below `agent_written` with a `flag` write-gate receipt
   (`target_table` `timeline_entries`) in an activation family (`TrustPolicy::admits`,
-  trust/eligibility.rs). Both run before `limit`.
+  trust/eligibility.rs). Both run before `limit`. The TypeScript member refuses a policy with
+  `suppressFlagged` (named refusal `suppress_flagged_unseeded`): the shadow seed copies no
+  write-gate receipts (seed/not_copied.rs), so a seeded store would show a row the primary hides.
+- Under the lineage form of the owner-only rule (`ownerOnly: 'lineage'`), the TypeScript member
+  serves `getTimeline` only when `ownerOnlyMarkState` says the brain holds no owner-only data, and
+  otherwise refuses (named refusal `owner_only_lineage`): the store keeps no timeline-row
+  `derivation_inputs` or row marks, so it cannot run `ownerOnlyTimelineAllowedSql`. A mark the seed
+  dropped still turns the held state on, and the held state stays on once set (owner_only_marks.rs). On a brain with an owner-only source,
+  `get_timeline` stays `capability_missing` until the lineage port.
+- Under the lineage form, every page, link, timeline and keyword-count member refuses (named refusal
+  `owner_only_closed`) while `ownerOnlyMarkState` reports a global mark (`unguarded`, `row_security` or any other
+  name; a store seeded by older code reports one until it is reseeded): the SQL then reads every derived row and synthesized concept or question as owner-only,
+  which the store does not.
 
 `crates/gbrain-store/tests/graph_parity.rs` replays PGLite's own results for links, the graph
 walks at depth 0 to 3 and past (cycles, direction, scope, soft delete, caps), timeline writes and

@@ -88,9 +88,6 @@ const ALLOWLIST: Record<string, Record<string, string>> = {
   'docs/UPGRADING_DOWNSTREAM_AGENTS.md': {
     'scripts/validate-frontmatter.mjs': 'downstream agent repo script the upgrade guide tells agents to replace',
   },
-  'docs/mcp/HERMES-CLI-PIN.md': {
-    'scripts/install.sh': 'the Hermes agent repository installer',
-  },
   'docs/architecture/key-files/skills.md': {
     'test/example.test.ts': 'file inside a pack scaffolded by `gbrain skillpack init`',
   },
