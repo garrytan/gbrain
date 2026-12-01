@@ -64,8 +64,6 @@ describe('the belief event table names the class of every field', () => {
     for (const [kind, path] of [['page trust.retiered', 'inputs.subject_key'], ['page trust.retiered', 'inputs.event_key'], ['link link.transferred', 'from_key']] as const) {
       expect({ kind, path, cls: at(kind, 'cause', path) }).toEqual({ kind, path, cls: 'foreign' });
     }
-    expect(at('page page.renamed', 'value', 'old_slug')).toBe('live');
-    expect(at('page page.renamed', 'value', 'new_slug')).toBe('live');
     expect(at('link link.asserted', 'cause', 'label.from')).toBe('pair');
     expect(at('page page.published', 'value', 'counts')).toBe('agg');
     // The classes that judged one named subject at a time are gone.
@@ -80,13 +78,13 @@ describe('the belief event table names the class of every field', () => {
     const wrong: string[] = [];
     for (const [name, shape] of shapes) {
       const kind = name.split(' ')[0]!;
-      const mustHide = kind === 'fact' || kind === 'take' || kind === 'coverage' || name === 'page backfill' || name === 'page trust.retiered#summary' || name.endsWith(' redaction.released');
+      const mustHide = kind === 'fact' || kind === 'take' || kind === 'coverage' || name === 'page page.renamed' || name === 'page backfill' || name === 'page trust.retiered#summary' || name.endsWith(' redaction.released');
       if (mustHide !== shape.hidden) wrong.push(`${name}: ${shape.hidden ? 'hidden' : 'read'}`);
     }
     expect(wrong).toEqual([]);
     // The classes that only judged a fact's, a take's or an ontology key's pages are gone with them.
     const classes = new Set<string>();
     for (const shape of shapes.values()) for (const part of [shape.value, shape.cause]) for (const leaf of leaves(part)) classes.add(leaf.cls);
-    for (const gone of ['ref', 'slug', 'eslug', 'slugs']) expect(classes.has(gone)).toBe(false);
+    for (const gone of ['ref', 'slug', 'eslug', 'slugs', 'live']) expect(classes.has(gone)).toBe(false);
   });
 });

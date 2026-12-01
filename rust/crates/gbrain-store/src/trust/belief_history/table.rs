@@ -279,20 +279,11 @@ mod tests {
     }
 
     #[test]
-    fn a_rename_lists_its_slugs_and_the_absorbed_lifetime() {
+    fn a_rename_is_marked_never_read() {
+        // The old slug of a renamed page is, by definition, not the slug its lifetime holds now: a page that took it later is not that page.
         let renamed = shape("page", "page.renamed", None).unwrap();
-        assert_eq!(
-            renamed.value.get("old_slug"),
-            Some(&Field::Leaf(Class::Live))
-        );
-        assert_eq!(
-            renamed.value.get("new_slug"),
-            Some(&Field::Leaf(Class::Live))
-        );
-        assert_eq!(
-            renamed.value.get("absorbed_lifetime"),
-            Some(&Field::Leaf(Class::Lifetime))
-        );
+        assert!(renamed.hidden);
+        assert!(renamed.value.is_empty() && renamed.cause.is_empty());
     }
 
     #[test]

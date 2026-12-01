@@ -1,7 +1,8 @@
-//! `readTextMentionPages` projects each page it finds as it scans (slug, source, title, type, frontmatter and date) and never keeps a
-//! page body. This binary counts heap bytes with a global allocator and reads pages with large bodies, by key lookup and by the
-//! scan of a listed source (a long slug list): the peak a read adds must stay far below the bodies' total size, which a read that
-//! kept every full page record before projecting it would add in whole.
+//! `readTextMentionPages` projects each page it finds as it scans (slug, source, title, type, the two frontmatter keys its callers read,
+//! and date) and never keeps a page body or the rest of the frontmatter, and it refuses a read whose rows pass 16 MiB in all. This binary
+//! counts heap bytes with a global allocator and reads pages with large bodies and large frontmatter, by key lookup and by the scan of
+//! a listed source (a long slug list): the peak a read adds must stay far below the pages' total size, which a read that kept every
+//! full page record before projecting it would add in whole.
 
 mod common;
 
@@ -60,7 +61,8 @@ fn a_text_mention_read_keeps_no_page_body() {
     let slugs: Vec<String> = (0..PAGES).map(|n| format!("notes/cap-{n:03}")).collect();
     for slug in &slugs {
         let input: PageInput = serde_json::from_value(
-            json!({"type": "note", "title": slug, "compiled_truth": body, "frontmatter": {}}),
+            json!({"type": "note", "title": slug, "compiled_truth": body,
+                "frontmatter": {"account": "alice-example", "filler": body, "other": {"nested": body}}}),
         )
         .unwrap();
         store
@@ -72,6 +74,11 @@ fn a_text_mention_read_keeps_no_page_body() {
     // A short list is one key lookup for each pair.
     let (rows, added) = peak_added(|| store.read_text_mention_pages(&sources, &slugs).unwrap());
     assert_eq!(rows.len(), PAGES);
+    // Only the frontmatter keys a caller reads are kept.
+    assert!(
+        rows.iter()
+            .all(|r| r.frontmatter.len() == 1 && r.frontmatter["account"] == "alice-example")
+    );
     assert!(
         added < BUDGET,
         "the lookup read added {added} bytes at its peak over {PAGES} bodies of {BODY} bytes (budget {BUDGET})"
@@ -86,4 +93,37 @@ fn a_text_mention_read_keeps_no_page_body() {
         added < BUDGET,
         "the scan read added {added} bytes at its peak over {PAGES} bodies of {BODY} bytes (budget {BUDGET})"
     );
+}
+
+/// A read whose rows pass 16 MiB in all is refused with `probe_too_large` before it holds more than that, whatever the pages' bodies hold.
+#[test]
+fn a_text_mention_read_whose_rows_pass_sixteen_mebibytes_is_refused() {
+    let dir = TempDir::new("text-mention-total");
+    let store = open(&dir);
+    let title = "t".repeat(1024 * 1024);
+    let slugs: Vec<String> = (0..24).map(|n| format!("notes/big-{n:02}")).collect();
+    for slug in &slugs {
+        let input: PageInput = serde_json::from_value(
+            json!({"type": "note", "title": title, "compiled_truth": "short", "frontmatter": {}}),
+        )
+        .unwrap();
+        store
+            .put_page(slug, &input, &PutPageOptions::default())
+            .unwrap();
+    }
+    let sources = vec!["default".to_string()];
+    let (outcome, added) = peak_added(|| store.read_text_mention_pages(&sources, &slugs));
+    let error = outcome.expect_err("24 MiB of titles must be refused");
+    assert_eq!(error.code, "probe_too_large", "{error}");
+    assert!(
+        added < 20 * 1024 * 1024,
+        "the refused read held {added} bytes at its peak"
+    );
+    // A list that stays under the total is read whole.
+    let (rows, _) = peak_added(|| {
+        store
+            .read_text_mention_pages(&sources, &slugs[..8])
+            .unwrap()
+    });
+    assert_eq!(rows.len(), 8);
 }
