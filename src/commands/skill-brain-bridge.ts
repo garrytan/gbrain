@@ -16,7 +16,7 @@ import { dirname, join, resolve } from 'node:path';
 import type { BrainEngine } from '../core/engine.ts';
 import { isThinClient, loadConfig, toEngineConfig, type GBrainConfig } from '../core/config.ts';
 import { noBrainError } from '../core/engine-connect.ts';
-import { callRemoteTool, unpackToolResult } from '../core/mcp-client.ts';
+import { callRemoteTool, RemoteMcpError, unpackToolResult } from '../core/mcp-client.ts';
 import { opError, OperationError, type Operation, type OperationContext } from '../core/ops/contract.ts';
 import { rethrowCapabilityRefusal } from '../core/engine-capability-refusal.ts';
 import { knownNamesOperations, type KnownPerson } from '../core/ops/known-names.ts';
@@ -24,6 +24,12 @@ import { skillsCatalogOperations } from '../core/ops/skills-catalog.ts';
 import { brainMembershipOperations } from '../core/ops/brain-membership.ts';
 import { brainServes, brainShared } from '../core/access/serves.ts';
 import { ownerMemberId } from '../core/access/owner.ts';
+import { isOwnerOnlySourceConfig } from '../core/access/owner-only.ts';
+import { isConnectorSourceKind } from '../core/persistence/connector-identity.ts';
+import { writeThroughConfigured } from '../core/persistence/switches.ts';
+import { NOT_PAGE_EMBEDDING_LEASE } from '../core/page-embedding-lease.ts';
+import { gitChildEnv } from '../core/git-env.ts';
+import { spawnSync } from '../core/spawn.ts';
 import { maybeDelegateLocalOperation } from '../core/persistence/local-client.ts';
 import { claimWorktree, getWorktreeBinding, readPersistenceBrain } from '../core/persistence/ownership.ts';
 import { runManagedSourceLifecycle } from '../core/persistence/source-lifecycle.ts';
@@ -129,8 +135,21 @@ export function openSkillBrain(opts: OpenSkillBrainOptions = {}): SkillBrainClie
 
     async call<T = Record<string, unknown>>(opName: string, params: Record<string, unknown> = {}, callOpts: { source?: string } = {}): Promise<T> {
       if (thin) {
-        const raw = await callRemoteTool(effectiveCfg, opName, params, { timeoutMs: opts.timeoutMs ?? 60_000 });
-        return unpackToolResult<T>(raw);
+        try {
+          const raw = await callRemoteTool(effectiveCfg, opName, params, { timeoutMs: opts.timeoutMs ?? 60_000 });
+          return unpackToolResult<T>(raw);
+        } catch (err) {
+          if (err instanceof RemoteMcpError && err.reason === 'tool_error') {
+            const d = err.detail ?? {};
+            const code = typeof d.canonical_code === 'string' ? d.canonical_code : (typeof d.code === 'string' ? d.code : 'remote_error');
+            const message = typeof d.message === 'string' ? d.message : err.message;
+            const suggestion = typeof d.suggestion === 'string' ? d.suggestion : 'Inspect the remote server error and retry.';
+            const opErr = new OperationError(code, message, suggestion);
+            if (typeof d.server_detail === 'string') opErr.detail = d.server_detail;
+            throw opErr;
+          }
+          throw err;
+        }
       }
       if (!externalEngine && !ownedEngine) {
         try {
@@ -296,6 +315,93 @@ function ensureSafeRootDir(rootPath: string): string {
   return abs;
 }
 
+function existingAncestor(path: string): string {
+  let cur = resolve(path);
+  while (!existsSync(cur)) {
+    const parent = dirname(cur);
+    if (parent === cur) break;
+    cur = parent;
+  }
+  return cur;
+}
+
+function refuseEnclosingGitWorktree(targetRoot: string): void {
+  const abs = resolve(targetRoot);
+  const anc = existingAncestor(abs);
+  const resolvedAbs = existsSync(abs) ? realpathSync(abs) : abs;
+  let enclosingTop: string | null = null;
+  const git = spawnSync('git', ['-C', anc, 'rev-parse', '--show-toplevel'], { env: gitChildEnv(), encoding: 'utf8', timeout: 15_000 });
+  if (git.status === 0 && git.stdout.trim()) {
+    enclosingTop = resolve(git.stdout.trim());
+  } else {
+    let cur = anc;
+    while (true) {
+      if (existsSync(join(cur, '.git'))) { enclosingTop = cur; break; }
+      const parent = dirname(cur);
+      if (parent === cur) break;
+      cur = parent;
+    }
+  }
+  if (!enclosingTop) return;
+  const resolvedTop = existsSync(enclosingTop) ? realpathSync(enclosingTop) : enclosingTop;
+  if (resolvedTop !== resolvedAbs) {
+    throw opError(
+      'local_conflict',
+      `Skill source root ${abs} is inside another Git worktree (${enclosingTop}); provisioning will not claim an enclosing repository.`,
+      'Pass --path outside any existing Git repository, or omit --path to use the dedicated skill-sources folder.',
+    );
+  }
+}
+
+const DISABLED_SKILL_POLICY: SharedSkillPolicy = {
+  version: 1,
+  enabled: false,
+  classes: ['prose'],
+  audiences: [],
+  requirements: [],
+  allow_follow: false,
+};
+
+async function assertUnmanagedPreconditions(engine: BrainEngine, sourceId: string): Promise<void> {
+  const writeThrough = writeThroughConfigured(await engine.getConfig('sync.write_through'));
+  if (writeThrough) {
+    const [otherSources, boundRows, fallbackRepo] = await Promise.all([
+      engine.executeRaw<{ id: string; kind: string | null; local_path: string | null }>(
+        "SELECT id, config->>'kind' AS kind, local_path FROM sources WHERE NOT archived AND id <> $1",
+        [sourceId],
+      ),
+      engine.executeRaw<{ source_id: string }>(
+        "SELECT b.source_id FROM persistence_source_bindings b JOIN sources s ON s.id=b.source_id AND s.incarnation=b.source_incarnation JOIN persistence_worktrees w ON w.id=b.worktree_id WHERE NOT s.archived AND w.state='active'",
+      ),
+      engine.getConfig('sync.repo_path'),
+    ]);
+    const bound = new Set(boundRows.map(r => r.source_id));
+    for (const s of otherSources) {
+      if (isConnectorSourceKind(s.kind)) continue;
+      const root = s.local_path || (s.id === 'default' ? fallbackRepo : null);
+      if (root && !bound.has(s.id)) {
+        throw opError(
+          'writer_registration_required',
+          `Source '${s.id}' has a checkout path (${root}) without a registered canonical owner while sync.write_through is on, so provisioning stopped before making any changes.`,
+          `Either claim source '${s.id}' first (gbrain sources writer claim ${s.id} --path ${root} --dry-run --json), or switch to database-only mode (gbrain config set sync.write_through false) before re-running.`,
+        );
+      }
+    }
+  }
+  const [locks, pendingReq, pendingEff] = await Promise.all([
+    engine.executeRaw<{ id: string }>(`SELECT id FROM gbrain_cycle_locks WHERE ${NOT_PAGE_EMBEDDING_LEASE} LIMIT 1`),
+    engine.executeRaw<{ id: string }>("SELECT id FROM persistence_requests WHERE state IN ('queued','deferred','running','recovering') OR recovery IS NOT NULL LIMIT 1"),
+    engine.executeRaw<{ id: string }>("SELECT id FROM persistence_effects WHERE state IN ('queued','running') OR recovery IS NOT NULL LIMIT 1"),
+  ]);
+  if (locks.length || pendingReq.length || pendingEff.length) {
+    throw opError(
+      'writer_not_quiesced',
+      'Active background jobs or pending persistence writes exist on this brain, so managed skill persistence was not activated and nothing changed.',
+      'Wait for background jobs and pending writes to settle (check gbrain sources writer status --json), then retry.',
+    );
+  }
+}
+
 /**
  * Provision a dedicated skills source on either a repo-less, --db-only, or
  * git-backed brain without ever modifying the existing `default` memory source
@@ -311,6 +417,8 @@ export async function provisionSkillSource(
     name?: string;
     ownerOnly: boolean;
     rootPath?: string;
+    allowPolicyUpdate?: boolean;
+    enableRemotePublish?: boolean;
     env?: NodeJS.ProcessEnv;
   },
 ): Promise<ProvisionSkillSourceResult> {
@@ -318,11 +426,11 @@ export async function provisionSkillSource(
   if (!SKILL_SOURCE_ID_RE.test(sourceId)) {
     throw opError('invalid_params', `Invalid source id "${sourceId}".`, 'Use lowercase letters, digits, dashes or underscores (1-64 characters).');
   }
-  if (opts.ownerOnly && sourceId === 'default') {
+  if (sourceId === 'default') {
     throw opError(
-      'skill_personal_source_unavailable',
-      'Personal skill follow uses a dedicated source (default: personal-skills) so the default memory source stays untouched.',
-      'Omit --source or choose a dedicated source id such as personal-skills.',
+      opts.ownerOnly ? 'skill_personal_source_unavailable' : 'invalid_params',
+      'Skill sync and team share require a dedicated skills source so the default memory source stays untouched.',
+      opts.ownerOnly ? 'Omit --source or choose a dedicated source id such as personal-skills.' : 'Pass a dedicated shared skills source id after --to (never default).',
     );
   }
 
@@ -334,14 +442,30 @@ export async function provisionSkillSource(
     incarnation: string;
     archived: boolean;
     local_path: string | null;
-    owner_only: boolean;
+    config: unknown;
   }>(
-    "SELECT id, incarnation, archived, local_path, COALESCE((config->>'owner_only')::boolean, false) AS owner_only FROM sources WHERE id=$1",
+    'SELECT id, incarnation, archived, local_path, config FROM sources WHERE id=$1',
     [sourceId],
   );
 
   if (existing?.archived) {
     throw opError('source_changed', `Source "${sourceId}" is archived.`, 'Pick another source id or unarchive it before enabling skills there.');
+  }
+  const existingOwnerOnly = existing ? isOwnerOnlySourceConfig(existing.config) : false;
+  if (!opts.ownerOnly && existingOwnerOnly) {
+    throw opError(
+      'invalid_params',
+      `Source "${sourceId}" is owner-only; team skill sharing cannot publish into an owner-only personal skills source.`,
+      'Choose a shared team skills source id after --to, or use gbrain skills personal-source / follow-dir for personal skills.',
+    );
+  }
+
+  const plannedRoot = existing?.local_path ?? opts.rootPath ?? defaultRoot;
+  if (!existing?.local_path) refuseEnclosingGitWorktree(plannedRoot);
+
+  // Pre-validate unmanaged brain preconditions BEFORE inserting any source or claiming a worktree so failures leave zero orphaned state.
+  if (!brain.enabled || !brain.skill_bundles_enabled || brain.writer_protocol_floor !== 2) {
+    await assertUnmanagedPreconditions(engine, sourceId);
   }
 
   let createdSource = false;
@@ -354,7 +478,7 @@ export async function provisionSkillSource(
   const sourceName = opts.name ?? (opts.ownerOnly ? 'Personal skills' : sourceId);
 
   if (!existing) {
-    root = ensureSafeRootDir(opts.rootPath ?? defaultRoot);
+    root = ensureSafeRootDir(plannedRoot);
     if (brain.enabled) {
       await runManagedSourceLifecycle(engine, {
         operation: 'add',
@@ -375,7 +499,7 @@ export async function provisionSkillSource(
     }
     createdSource = true;
   } else {
-    if (opts.ownerOnly && !existing.owner_only) {
+    if (opts.ownerOnly && !existingOwnerOnly) {
       const [pageCount] = await engine.executeRaw<{ n: number }>(
         'SELECT COUNT(*)::int AS n FROM pages WHERE source_id=$1 AND deleted_at IS NULL',
         [sourceId],
@@ -393,7 +517,7 @@ export async function provisionSkillSource(
       );
     }
     incarnation = existing.incarnation;
-    root = ensureSafeRootDir(existing.local_path ?? opts.rootPath ?? defaultRoot);
+    root = ensureSafeRootDir(plannedRoot);
     if (!existing.local_path) {
       if (brain.enabled) {
         await runManagedSourceLifecycle(engine, {
@@ -446,7 +570,17 @@ export async function provisionSkillSource(
     await refreshManagedFilesystemRoots(engine, managedFilesystemDatastorePath(engine));
   }
 
-  if ((await engine.getConfig('mcp.publish_skills')) !== 'true') {
+  if (opts.enableRemotePublish === true && (await engine.getConfig('mcp.publish_skills')) !== 'true') {
+    // Lock down other unpolicied sources explicitly before enabling mcp.publish_skills so unrelated sources never inherit legacySharedSkillPolicy(true).
+    const otherUnpolicied = await engine.executeRaw<{ id: string }>(
+      `SELECT s.id FROM sources s
+         LEFT JOIN shared_skill_policies p ON p.source_id=s.id AND p.source_incarnation=s.incarnation
+         WHERE NOT s.archived AND s.id <> $1 AND p.source_id IS NULL`,
+      [sourceId],
+    );
+    for (const other of otherUnpolicied) {
+      await setSharedSkillPolicy({ ...ctx, engine, sourceId: other.id }, other.id, DISABLED_SKILL_POLICY, null);
+    }
     await engine.setConfig('mcp.publish_skills', 'true');
   }
 
@@ -455,8 +589,11 @@ export async function provisionSkillSource(
     [sourceId, incarnation],
   );
   let policyEpoch = polRow?.epoch ?? '';
-  if (!polRow || !polRow.policy?.enabled || !polRow.policy?.allow_follow) {
-    const res = await setSharedSkillPolicy({ ...ctx, engine, sourceId }, sourceId, FULL_SKILL_POLICY, polRow?.epoch ?? null);
+  if (!polRow && (createdSource || opts.allowPolicyUpdate === true)) {
+    const res = await setSharedSkillPolicy({ ...ctx, engine, sourceId }, sourceId, FULL_SKILL_POLICY, null);
+    policyEpoch = res.policy_epoch;
+  } else if (polRow && opts.allowPolicyUpdate === true && (!polRow.policy?.enabled || !polRow.policy?.allow_follow)) {
+    const res = await setSharedSkillPolicy({ ...ctx, engine, sourceId }, sourceId, FULL_SKILL_POLICY, polRow.epoch);
     policyEpoch = res.policy_epoch;
   }
 

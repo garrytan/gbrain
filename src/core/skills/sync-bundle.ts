@@ -163,18 +163,23 @@ export function buildPutSkillFiles(
  * visibility (d21).
  */
 export function enforceOwnerAudienceFrontmatter(skillMdText: string): string {
-  const m = /^(\uFEFF?---)(\r?\n)([\s\S]*?)(\r?\n---(?:\r?\n|$))/.exec(skillMdText);
-  if (!m) return skillMdText;
-  const [, open, nl, yamlBody, close] = m;
+  const m = /^\uFEFF?(---)[ \t]*(\r?\n)([\s\S]*?)\r?\n---[ \t]*(\r?\n|$)/.exec(skillMdText);
+  if (!m) {
+    const empty = /^\uFEFF?(---)[ \t]*(\r?\n)---[ \t]*(\r?\n|$)/.exec(skillMdText);
+    if (!empty) return skillMdText;
+    const nl = empty[2]!;
+    return '---' + nl + 'audience: owner' + nl + '---' + empty[3]! + skillMdText.slice(empty[0].length);
+  }
+  const [, , nl, yamlBody, closeTail] = m;
   const lines = yamlBody!.split(/\r?\n/);
   const cleaned: string[] = [];
   let skippingBlock = false;
   for (const line of lines) {
     if (skippingBlock) {
-      if (/^[ \t]+/.test(line) || line.trim() === '') continue;
+      if (/^[ \t]+/.test(line) || /^[ \t]*-/.test(line) || line.trim() === '') continue;
       skippingBlock = false;
     }
-    if (/^audience[ \t]*:/.test(line)) {
+    if (/^audience[ \t]*:/i.test(line)) {
       const rest = line.slice(line.indexOf(':') + 1).trim();
       if (rest === '' || rest === '|' || rest === '>' || rest === '|-' || rest === '>-') skippingBlock = true;
       continue;
@@ -182,7 +187,7 @@ export function enforceOwnerAudienceFrontmatter(skillMdText: string): string {
     cleaned.push(line);
   }
   cleaned.push('audience: owner');
-  return open! + nl! + cleaned.join(nl!) + close! + skillMdText.slice(m[0].length);
+  return '---' + nl! + cleaned.join(nl!) + nl! + '---' + closeTail! + skillMdText.slice(m[0].length);
 }
 
 export interface NameHit {
@@ -280,7 +285,17 @@ export type FollowedValidation =
  * confinement, size bounds, SKILL.md frontmatter and secrets BEFORE anything
  * is written to the live followed folder.
  */
-export function validateFollowedBundle(name: string, files: ReadonlyMap<string, Buffer>): FollowedValidation {
+export function isSafeRelativeSkillPath(rel: string): boolean {
+  if (!rel || rel.startsWith('/') || rel.endsWith('/') || rel.includes('\\') || /[\x00-\x1f\x7f]/.test(rel)) return false;
+  const segs = rel.split('/');
+  return segs.length <= MAX_DEPTH + 1 && !segs.some(s => !s || s === '.' || s === '..' || s.startsWith('.'));
+}
+
+export function validateFollowedBundle(
+  name: string,
+  files: ReadonlyMap<string, Buffer>,
+  opts: { requireOwnerAudience?: boolean } = {},
+): FollowedValidation {
   const reasons: string[] = [];
   const secrets: Array<{ file: string; line: number; pattern: string }> = [];
   if (!SKILL_NAME_RE.test(name)) reasons.push(`invalid skill name "${name}"`);
@@ -294,9 +309,7 @@ export function validateFollowedBundle(name: string, files: ReadonlyMap<string, 
   for (const rel of sortedPaths) {
     const buf = files.get(rel)!;
     totalBytes += buf.length;
-    const segs = rel.split('/');
-    if (!rel || rel.startsWith('/') || rel.endsWith('/') || rel.includes('\\') || /[\x00-\x1f\x7f]/.test(rel)
-      || segs.length > MAX_DEPTH + 1 || segs.some(s => !s || s === '.' || s === '..' || s.startsWith('.'))) {
+    if (!isSafeRelativeSkillPath(rel)) {
       reasons.push(`unsafe file path "${rel}"`);
       continue;
     }
@@ -317,7 +330,7 @@ export function validateFollowedBundle(name: string, files: ReadonlyMap<string, 
   } else {
     if (skillMdBuf.length > SKILL_MD_MAX) reasons.push(`SKILL.md is ${skillMdBuf.length} bytes (limit ${SKILL_MD_MAX})`);
     const text = skillMdBuf.toString('utf8');
-    const fmMatch = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text.replace(/^\uFEFF/, ''));
+    const fmMatch = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(text.replace(/^\uFEFF/, ''));
     const fm = fmMatch ? yamlFields(fmMatch[1]!) : null;
     if (!fm) {
       reasons.push('SKILL.md has no YAML frontmatter');
@@ -328,6 +341,12 @@ export function validateFollowedBundle(name: string, files: ReadonlyMap<string, 
       const desc = typeof fm.description === 'string' ? fm.description.trim() : '';
       if (!desc) reasons.push('frontmatter description is empty');
       else if (Buffer.byteLength(desc) > DESC_MAX) reasons.push(`description exceeds ${DESC_MAX} bytes`);
+      if (opts.requireOwnerAudience !== false) {
+        const parsed = parseSkillDoc(text);
+        if (fm.audience !== 'owner' || parsed.audience !== 'owner') {
+          reasons.push('SKILL.md frontmatter audience is not owner');
+        }
+      }
     }
   }
 

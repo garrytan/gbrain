@@ -137,12 +137,12 @@ export function startSaveHooksBatch(cursors: readonly string[], env: NodeJS.Proc
   } catch { return 0; /* silent-read-ok: a hook folder that cannot be read starts nothing, and capture is unaffected */ }
 }
 
-/** Read and remove a bounded batch cursor list confined to <home>/skill-save-hooks/. */
-export function readAndRemoveHookBatchFile(name: string, env: NodeJS.ProcessEnv): string[] | null {
+/** Read a bounded batch cursor list confined to <home>/skill-save-hooks/ without removing it yet. */
+export function readHookBatchFile(name: string, env: NodeJS.ProcessEnv): string[] | null {
   if (!BATCH_FILE_RE.test(name)) return null;
   const full = join(hookStateDir(env), name);
   let fd: number;
-  try { fd = openSync(full, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0)); } catch { return null; }
+  try { fd = openSync(full, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0)); } catch { return null; /* silent-read-ok: missing or symlinked batch file delivers no cursors */ }
   let raw = '';
   try {
     const st = fstatSync(fd);
@@ -151,12 +151,25 @@ export function readAndRemoveHookBatchFile(name: string, env: NodeJS.ProcessEnv)
     raw = readFileSync(fd, 'utf8');
   } finally {
     closeSync(fd);
-    try { unlinkSync(full); } catch { /* best effort cleanup */ }
   }
   try {
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) && parsed.every((x): x is string => typeof x === 'string') ? parsed : null;
-  } catch { return null; }
+  } catch { return null; /* silent-read-ok: malformed batch JSON delivers no cursors */ }
+}
+
+/** Remove a processed batch cursor file confined to <home>/skill-save-hooks/. */
+export function removeHookBatchFile(name: string, env: NodeJS.ProcessEnv): void {
+  if (!BATCH_FILE_RE.test(name)) return;
+  try { unlinkSync(join(hookStateDir(env), name)); } catch { /* silent-read-ok: batch file already removed */ }
+}
+
+/** Read and remove a bounded batch cursor list confined to <home>/skill-save-hooks/. */
+export function readAndRemoveHookBatchFile(name: string, env: NodeJS.ProcessEnv): string[] | null {
+  if (!BATCH_FILE_RE.test(name)) return null;
+  const cursors = readHookBatchFile(name, env);
+  removeHookBatchFile(name, env);
+  return cursors;
 }
 
 /** The recorded outcomes, oldest first. */
@@ -187,13 +200,45 @@ function appendOutcomes(env: NodeJS.ProcessEnv, lines: object[], claim?: string)
     }
     const text = lines.map(l => JSON.stringify(l) + '\n').join('');
     if (rows.length + lines.length > OUTCOMES_TRIM_AT) {
-      const keep = OUTCOMES_KEEP - lines.length - 1;
-      const marks = rows.slice(0, -keep).filter(r => 'claimed' in r || 'horizon' in r).flatMap(r => cursorKey(r.cursor) ?? []);
-      const gen = marks.at(-1)?.gen;
-      const head = gen === undefined ? [] : [{ at: new Date().toISOString(), cursor: `v1.${gen}.${Math.max(...marks.filter(m => m.gen === gen).map(m => m.n))}`, horizon: true }];
+      const keep = Math.max(1, OUTCOMES_KEEP - lines.length - 1);
+      const dropped = rows.slice(0, -keep);
+      const tail = rows.slice(-keep).filter(r => !('horizon' in r));
+      const allMarks = rows.filter(r => 'claimed' in r || 'horizon' in r).flatMap(r => cursorKey(r.cursor) ?? []);
+      const gen = allMarks.at(-1)?.gen;
+      const head: Array<{ at: string; cursor: string; horizon: true } | { at: string; cursor: string; claimed: true }> = [];
+      if (gen !== undefined) {
+        const priorHorizons = rows.filter(r => 'horizon' in r).flatMap(r => cursorKey(r.cursor) ?? []).filter(k => k.gen === gen).map(k => k.n);
+        let lowWater = priorHorizons.length ? Math.max(...priorHorizons) : 0;
+        const claimed = new Set<number>();
+        for (const r of rows) {
+          if (!('claimed' in r)) continue;
+          const k = cursorKey(r.cursor);
+          if (k && k.gen === gen) claimed.add(k.n);
+        }
+        for (const l of lines) {
+          const rec = l as { cursor?: unknown; claimed?: unknown };
+          if (rec.claimed && typeof rec.cursor === 'string') {
+            const k = cursorKey(rec.cursor);
+            if (k && k.gen === gen) claimed.add(k.n);
+          }
+        }
+        while (claimed.has(lowWater + 1)) lowWater++;
+        if (lowWater > 0) head.push({ at: new Date().toISOString(), cursor: `v1.${gen}.${lowWater}`, horizon: true });
+        const keptCursors = new Set(tail.filter(r => 'claimed' in r).map(r => r.cursor));
+        const pendingClaims: Array<{ at: string; cursor: string; claimed: true }> = [];
+        for (const r of dropped) {
+          if (!('claimed' in r) || keptCursors.has(r.cursor)) continue;
+          const k = cursorKey(r.cursor);
+          if (k && k.gen === gen && k.n > lowWater) {
+            keptCursors.add(r.cursor);
+            pendingClaims.push({ at: r.at, cursor: r.cursor, claimed: true });
+          }
+        }
+        head.push(...pendingClaims.slice(-2000));
+      }
       const tmp = file + '.tmp-' + randomBytes(4).toString('hex');
       const fd = openSync(tmp, 'wx', 0o600);
-      try { writeSync(fd, [...head, ...rows.slice(-keep).filter(r => !('horizon' in r))].map(r => JSON.stringify(r) + '\n').join('') + text); } finally { closeSync(fd); }
+      try { writeSync(fd, [...head, ...tail].map(r => JSON.stringify(r) + '\n').join('') + text); } finally { closeSync(fd); }
       renameSync(tmp, file);
     } else {
       const fd = openSync(file, 'a', 0o600);

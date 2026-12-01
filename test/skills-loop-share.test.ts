@@ -5,6 +5,9 @@ import { join } from 'node:path';
 import type { OperationContext } from '../src/core/ops/contract.ts';
 import type { KnownPerson } from '../src/core/ops/known-names.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
+import { runManagedSourceLifecycle } from '../src/core/persistence/source-lifecycle.ts';
+import { enablePersonalSource } from '../src/commands/skill-follow.ts';
+import { setSharedSkillPolicy } from '../src/core/shared-skills/policy.ts';
 import { getSharedSkill, listSharedSkills } from '../src/core/shared-skills/catalog.ts';
 import { checkSkill } from '../src/core/skills/check.ts';
 import { scanKnownNames } from '../src/core/skills/sync-bundle.ts';
@@ -318,5 +321,90 @@ describe('G6 CLI subprocess: --dry-run, exit-3 confirmation_required, proposal, 
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  }, 120_000);
+
+  test('Pass 1 regressions: refuses --to default and --to owner_only, shares live skill with skillopt/, never widens disabled policy, and serializes concurrent approves', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gbrain-g6-p1-'));
+    const env = { ...process.env, GBRAIN_HOME: join(dir, 'home'), DATABASE_URL: undefined };
+    await withEnv({ GBRAIN_HOME: join(dir, 'home'), DATABASE_URL: undefined }, async () => {
+      const isolated = await isolatedSharedSkillsEngine();
+      const { engine } = isolated;
+      try {
+        // Live skill containing skillopt/ (must pass single-read checkSkillBytes with live: true)
+        const skillDir = makeShareSkill(join(dir, 'skills'), 'team-retro-live', 'Run retro with action items.');
+        mkdirSync(join(skillDir, 'skillopt'), { recursive: true });
+        writeFileSync(join(skillDir, 'skillopt', 'local-scratch.md'), 'Unshared local optimizer scratch\n');
+
+        // 1. Refuse --to default
+        await expect(previewAndProposeShare(skillDir, { to: 'default', yes: true, engine, env })).rejects.toMatchObject({ code: 'invalid_params' });
+
+        // 2. Refuse --to personal-skills (owner_only)
+        await enablePersonalSource({ engine, yes: true, env });
+        await expect(previewAndProposeShare(skillDir, { to: 'personal-skills', yes: true, engine, env })).rejects.toMatchObject({ code: 'invalid_params' });
+
+        // 3. Propose into a team source whose skill policy is explicitly disabled -> approve must NOT widen it!
+        const proposalRes = await previewAndProposeShare(skillDir, { to: 'team-locked', yes: true, engine, env });
+        expect(proposalRes.status).toBe('proposed');
+        const proposal = proposalRes.proposal!;
+        // Verify skillopt/ was excluded from packaged files
+        const stored = await showShareProposal(proposal.proposal_id, { engine, env });
+        expect(stored.hashes_verified).toBe(true);
+        expect(stored.outbound_files.some(f => f.path.includes('skillopt'))).toBe(false);
+
+        // Pre-create team-locked via managed source lifecycle with disabled policy
+        await runManagedSourceLifecycle(engine, {
+          operation: 'add',
+          sourceId: 'team-locked',
+          name: 'Team Locked',
+          path: join(dir, 'team-locked-src'),
+          config: { kind: 'shared_skills', owner_only: false },
+          createDirectory: true,
+        });
+        await setSharedSkillPolicy({
+          engine,
+          config: { engine: 'pglite' },
+          remote: false,
+          sourceId: 'team-locked',
+          dryRun: false,
+          logger: { info() {}, warn() {}, error() {} },
+        }, 'team-locked', {
+          version: 1,
+          enabled: false,
+          classes: ['prose'],
+          audiences: [],
+          requirements: [],
+          allow_follow: false,
+        });
+        await expect(approveShareProposal(proposal.proposal_id, {
+          expectHash: proposal.inventory_sha256,
+          yes: true,
+          engine,
+          env,
+        })).rejects.toThrow();
+        const [lockedPol] = await engine.executeRaw<{ policy: { enabled: boolean; allow_follow: boolean } }>(
+          'SELECT policy FROM shared_skill_policies WHERE source_id=$1',
+          ['team-locked'],
+        );
+        expect(lockedPol?.policy.enabled).toBe(false);
+        expect(lockedPol?.policy.allow_follow).toBe(false);
+
+        // 4. Clean proposal into fresh team-open -> concurrent approve calls only publish once!
+        const openRes = await previewAndProposeShare(skillDir, { to: 'team-open', yes: true, engine, env });
+        expect(openRes.status).toBe('proposed');
+        const openProp = openRes.proposal!;
+        const [r1, r2] = await Promise.allSettled([
+          approveShareProposal(openProp.proposal_id, { expectHash: openProp.inventory_sha256, yes: true, engine, env }),
+          approveShareProposal(openProp.proposal_id, { expectHash: openProp.inventory_sha256, yes: true, engine, env }),
+        ]);
+        const fulfilled = [r1, r2].filter(r => r.status === 'fulfilled');
+        expect(fulfilled.length).toBeGreaterThanOrEqual(1);
+        const publishedRow = await showShareProposal(openProp.proposal_id, { engine, env });
+        expect(publishedRow?.status).toBe('published');
+      } finally {
+        await disposePersistenceConsumer(engine);
+        await isolated.close();
+      }
+    });
+    rmSync(dir, { recursive: true, force: true });
   }, 120_000);
 });

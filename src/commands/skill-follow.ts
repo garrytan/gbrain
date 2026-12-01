@@ -12,8 +12,8 @@
  *   with diff/undo commands for remote-origin revisions (d1).
  */
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve, sep } from 'node:path';
 import { atomicWriteTextFile } from '../core/bootstrap/atomic-write.ts';
 import { flushFile } from '../core/fs-durable.ts';
 import { qualifiedSkillId } from '../core/shared-skills/catalog.ts';
@@ -28,6 +28,7 @@ import { resolverHome } from '../core/skills/resolver/paths.ts';
 import {
   buildPutSkillFiles,
   enforceOwnerAudienceFrontmatter,
+  isSafeRelativeSkillPath,
   PERSONAL_SKILLS_PACK_ID,
   PERSONAL_SKILLS_SOURCE_DEFAULT,
   SKILL_SOURCE_ID_RE,
@@ -353,6 +354,8 @@ export async function enablePersonalSource(
       sourceId,
       name: 'Personal skills',
       ownerOnly: true,
+      allowPolicyUpdate: true,
+      enableRemotePublish: true,
       rootPath: opts.rootPath,
       env,
     });
@@ -401,16 +404,16 @@ export async function disablePersonalSource(
 }
 
 function dotStageSwap(parentDir: string, name: string, files: ReadonlyMap<string, Buffer>): void {
-  mkdirSync(parentDir, { recursive: true, mode: 0o700 });
+  mkdirSync(parentDir, { recursive: true, mode: 0o755 });
   const stage = join(parentDir, `.stage-${name}-${randomBytes(6).toString('hex')}`);
   const live = join(parentDir, name);
   const prev = join(parentDir, `.prev-${name}-${randomBytes(6).toString('hex')}`);
   try {
-    mkdirSync(stage, { recursive: true, mode: 0o700 });
+    mkdirSync(stage, { recursive: true, mode: 0o755 });
     for (const [rel, buf] of files) {
       const target = join(stage, rel);
-      mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
-      writeFileSync(target, buf, { mode: 0o600 });
+      mkdirSync(dirname(target), { recursive: true, mode: 0o755 });
+      writeFileSync(target, buf, { mode: 0o644 });
       flushFile(target);
     }
     const hadLive = existsSync(live);
@@ -428,6 +431,21 @@ function dotStageSwap(parentDir: string, name: string, files: ReadonlyMap<string
   }
 }
 
+function safeQuarantineSegment(raw: string): string {
+  const cleaned = raw.replace(/[^a-zA-Z0-9_-]/g, '_').replace(/^_+|_+$/g, '').slice(0, 40) || 'item';
+  return cleaned === raw ? cleaned : `${cleaned}-${sha256(raw).slice(0, 8)}`;
+}
+
+function removeConfinedQuarantineDir(env: NodeJS.ProcessEnv, dirPath: string | undefined): void {
+  if (!dirPath) return;
+  const root = resolve(quarantineRoot(env));
+  const target = resolve(dirPath);
+  if (!target.startsWith(root + sep)) return;
+  if (existsSync(target) && !lstatSync(target).isSymbolicLink()) {
+    rmSync(target, { recursive: true, force: true });
+  }
+}
+
 function writeQuarantine(
   env: NodeJS.ProcessEnv,
   name: string,
@@ -436,14 +454,18 @@ function writeQuarantine(
   reasons: string[],
   secrets: Array<{ file: string; line: number; pattern: string }>,
 ): string {
-  const dir = join(quarantineRoot(env), `${name}-${revision.slice(0, 8)}`);
+  const qRoot = resolve(quarantineRoot(env));
+  mkdirSync(qRoot, { recursive: true, mode: 0o700 });
+  const dir = resolve(join(qRoot, `${safeQuarantineSegment(name)}-${safeQuarantineSegment(revision.slice(0, 8))}`));
+  if (!dir.startsWith(qRoot + sep)) {
+    throw opError('local_conflict', 'Refused to write quarantine outside quarantine root.', 'Inspect the remote skill name and revision.');
+  }
   rmSync(dir, { recursive: true, force: true });
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   for (const [rel, buf] of files) {
-    // Only write safe normalized paths into quarantine for inspection; reject unsafe ones in manifest only.
-    const segs = rel.split('/');
-    if (!rel || rel.startsWith('/') || segs.some(s => !s || s === '.' || s === '..' || s.startsWith('.'))) continue;
-    const p = join(dir, rel);
+    if (!isSafeRelativeSkillPath(rel)) continue;
+    const p = resolve(join(dir, rel));
+    if (!p.startsWith(dir + sep)) continue;
     mkdirSync(dirname(p), { recursive: true, mode: 0o700 });
     writeFileSync(p, buf, { mode: 0o600 });
   }
@@ -499,6 +521,90 @@ export interface FollowSyncResult {
   quarantined: QuarantinedSkillEntry[];
   notices: string[];
   revoked?: { code: string; message: string; removed: string[] };
+}
+
+const MAX_REMOTE_FILES = 64;
+const MAX_REMOTE_BYTES = 1024 * 1024;
+
+type FetchBundleOutcome =
+  | { kind: 'ok'; fileMap: Map<string, Buffer> }
+  | { kind: 'reject'; reason: string; fileMap: Map<string, Buffer> }
+  | { kind: 'transient_error'; message: string };
+
+async function fetchFollowedSkillBundle(
+  client: SkillBrainClient,
+  sourceId: string,
+  item: { name: string; revision: string },
+  qid: string,
+): Promise<FetchBundleOutcome> {
+  let detail: SharedSkillDetail;
+  try {
+    detail = await client.call<SharedSkillDetail>('get_skill', {
+      schema_version: 2,
+      qualified_id: qid,
+      revision: item.revision,
+    }, { source: sourceId });
+  } catch (err) {
+    rethrowCapabilityRefusal(err);
+    return { kind: 'transient_error', message: err instanceof Error ? err.message : String(err) };
+  }
+
+  const prefix = `skills/${item.name}/`;
+  const fileMap = new Map<string, Buffer>();
+  if (!Array.isArray(detail.files) || detail.files.length === 0) {
+    return { kind: 'reject', reason: 'empty skill bundle', fileMap };
+  }
+  if (detail.files.length > MAX_REMOTE_FILES) {
+    return { kind: 'reject', reason: `bundle declares ${detail.files.length} files (limit ${MAX_REMOTE_FILES})`, fileMap };
+  }
+  let declaredBytes = 0;
+  for (const f of detail.files) {
+    if (!f.path.startsWith(prefix)) {
+      return { kind: 'reject', reason: `file path "${f.path}" escapes skill prefix "${prefix}"`, fileMap };
+    }
+    const rel = f.path.slice(prefix.length);
+    if (!isSafeRelativeSkillPath(rel)) {
+      return { kind: 'reject', reason: `unsafe file path "${rel}"`, fileMap };
+    }
+    declaredBytes += Math.max(0, typeof f.size === 'number' ? f.size : 0);
+    if (declaredBytes > MAX_REMOTE_BYTES) {
+      return { kind: 'reject', reason: `bundle declares ${declaredBytes} bytes (limit ${MAX_REMOTE_BYTES})`, fileMap };
+    }
+  }
+
+  let fetchedBytes = 0;
+  for (const f of detail.files) {
+    const rel = f.path.slice(prefix.length);
+    let buf: Buffer;
+    if (rel === 'SKILL.md') {
+      buf = Buffer.from(detail.body, 'utf8');
+    } else {
+      try {
+        const asset = await client.call<{ content: string; sha256: string }>('get_skill_asset', {
+          qualified_id: qid,
+          revision: item.revision,
+          path: f.path,
+        }, { source: sourceId });
+        buf = Buffer.from(asset.content, 'base64');
+      } catch (err) {
+        rethrowCapabilityRefusal(err);
+        return { kind: 'transient_error', message: err instanceof Error ? err.message : String(err) };
+      }
+    }
+    fetchedBytes += buf.length;
+    if (fetchedBytes > MAX_REMOTE_BYTES) {
+      return { kind: 'reject', reason: `bundle exceeds ${MAX_REMOTE_BYTES} bytes`, fileMap };
+    }
+    if (sha256(buf) !== f.sha256) {
+      return { kind: 'reject', reason: `sha256 mismatch on ${rel} (expected ${f.sha256.slice(0, 12)})`, fileMap };
+    }
+    if (rel === 'SKILL.md') {
+      // d21: guarantee audience: owner survives on materialized followed files.
+      buf = Buffer.from(enforceOwnerAudienceFrontmatter(buf.toString('utf8')), 'utf8');
+    }
+    fileMap.set(rel, buf);
+  }
+  return { kind: 'ok', fileMap };
 }
 
 async function runSyncWithClient(
@@ -575,7 +681,8 @@ async function runSyncWithClient(
   const acceptedNames = new Set(accepted.map(s => s.name));
   const publishedMap = readPublishedMap(env);
 
-  // d20: remove skills no longer in the accepted view (deleted, revoked, policy-narrowed).
+  // d20: remove skills and stale quarantine entries no longer in the accepted view.
+  let stateChanged = false;
   for (const existingName of Object.keys(state.skills)) {
     if (acceptedNames.has(existingName)) continue;
     const prev = state.skills[existingName]!;
@@ -595,9 +702,18 @@ async function runSyncWithClient(
         });
       } catch { /* best-effort */ }
     }
+    removeConfinedQuarantineDir(env, state.quarantined[existingName]?.quarantine_dir);
     delete state.skills[existingName];
     delete state.quarantined[existingName];
+    stateChanged = true;
   }
+  for (const qName of Object.keys(state.quarantined)) {
+    if (acceptedNames.has(qName)) continue;
+    removeConfinedQuarantineDir(env, state.quarantined[qName]?.quarantine_dir);
+    delete state.quarantined[qName];
+    stateChanged = true;
+  }
+  if (stateChanged) writeFollowState(state, env);
 
   // Download, validate, enforce audience: owner, and dot-stage swap each changed skill.
   for (const item of accepted) {
@@ -609,48 +725,17 @@ async function runSyncWithClient(
       continue;
     }
 
-    const detail = await client.call<SharedSkillDetail>('get_skill', {
-      schema_version: 2,
-      qualified_id: qid,
-      revision: item.revision,
-    }, { source: state.source_id });
-
-    const prefix = `skills/${item.name}/`;
-    const fileMap = new Map<string, Buffer>();
-    let hashMismatch: string | null = null;
-
-    for (const f of detail.files) {
-      if (!f.path.startsWith(prefix)) {
-        hashMismatch = `file path "${f.path}" escapes skill prefix "${prefix}"`;
-        break;
-      }
-      const rel = f.path.slice(prefix.length);
-      let buf: Buffer;
-      if (rel === 'SKILL.md') {
-        buf = Buffer.from(detail.body, 'utf8');
-      } else {
-        const asset = await client.call<{ content: string; sha256: string }>('get_skill_asset', {
-          qualified_id: qid,
-          revision: item.revision,
-          path: f.path,
-        }, { source: state.source_id });
-        buf = Buffer.from(asset.content, 'base64');
-      }
-      if (sha256(buf) !== f.sha256) {
-        hashMismatch = `sha256 mismatch on ${rel} (expected ${f.sha256.slice(0, 12)})`;
-        break;
-      }
-      if (rel === 'SKILL.md') {
-        // d21: guarantee audience: owner survives on materialized followed files.
-        buf = Buffer.from(enforceOwnerAudienceFrontmatter(buf.toString('utf8')), 'utf8');
-      }
-      fileMap.set(rel, buf);
+    const fetched = await fetchFollowedSkillBundle(client, state.source_id, item, qid);
+    if (fetched.kind === 'transient_error') {
+      notices.push(`Skipped followed skill "${item.name}" rev ${item.revision.slice(0, 8)} due to fetch error: ${fetched.message}`);
+      continue;
     }
+    const fileMap = fetched.fileMap;
 
     // d18: receiving-machine lint, size, path and secret check before install.
-    const validation = hashMismatch
-      ? { ok: false as const, reasons: [hashMismatch], secrets: [] }
-      : validateFollowedBundle(item.name, fileMap);
+    const validation = fetched.kind === 'reject'
+      ? { ok: false as const, reasons: [fetched.reason], secrets: [] }
+      : validateFollowedBundle(item.name, fileMap, { requireOwnerAudience: true });
 
     if (!validation.ok) {
       const qDir = writeQuarantine(env, item.name, item.revision, fileMap, validation.reasons, validation.secrets);
@@ -665,6 +750,7 @@ async function runSyncWithClient(
         quarantine_dir: qDir,
       };
       state.quarantined[item.name] = qEntry;
+      writeFollowState(state, env);
       quarantinedNow.push(qEntry);
       notices.push(`Quarantined followed skill "${item.name}" rev ${item.revision.slice(0, 8)}: ${validation.reasons.join('; ')}.`);
       continue;
@@ -681,18 +767,19 @@ async function runSyncWithClient(
       const prevSha = existed ? sha256(readFileSync(join(liveDir, 'SKILL.md'))) : null;
       if (existed) {
         try {
-          snapshotSkill(item.name, liveDir, 'activated', env);
+          snapshotSkill(item.name, realpathSync(liveDir), 'activated', env);
         } catch { /* best-effort snapshot */ }
       }
       dotStageSwap(state.dir, item.name, fileMap);
+      const canonicalLive = existsSync(liveDir) ? realpathSync(liveDir) : liveDir;
       try {
-        snapshotSkill(item.name, liveDir, 'activated', env);
+        snapshotSkill(item.name, canonicalLive, 'activated', env);
       } catch { /* best-effort snapshot */ }
       try {
         recordSkillSave({
           saver: 'gbrain-follow',
           event: 'saved',
-          dir: liveDir,
+          dir: canonicalLive,
           existed,
           extra: {
             skill: item.name,
@@ -707,6 +794,7 @@ async function runSyncWithClient(
       held.release();
     }
 
+    removeConfinedQuarantineDir(env, state.quarantined[item.name]?.quarantine_dir);
     delete state.quarantined[item.name];
     state.skills[item.name] = {
       name: item.name,
@@ -719,10 +807,11 @@ async function runSyncWithClient(
       synced_at: new Date().toISOString(),
       origin,
     };
+    writeFollowState(state, env);
     synced.push({ name: item.name, revision: item.revision, origin, inventory_sha256: validation.inventory_sha256 });
     if (origin === 'remote') {
       // d1: one-line notice for remote-origin revisions with diff/undo commands.
-      notices.push(`Followed remote revision of "${item.name}" (${item.revision.slice(0, 8)}) from ${item.source_id}. Inspect: gbrain skills versions ${item.name} | Revert: gbrain skills undo ${item.name} --skills-dir ${state.dir}`);
+      notices.push(`Followed remote revision of "${item.name}" (${item.revision.slice(0, 8)}) from ${item.source_id}. Inspect: gbrain skills versions ${item.name} --skills-dir ${state.dir} | Revert: gbrain skills undo ${item.name} --skills-dir ${state.dir}`);
     }
   }
 
@@ -773,13 +862,31 @@ export async function enrollFollowDir(
 
   const client = openSkillBrain(opts);
   try {
+    const existing = readFollowState(env);
+    const changedTarget = Boolean(existing?.enrolled && (resolve(existing.dir) !== resolve(dir) || existing.source_id !== sourceId));
+    if (changedTarget && existing) {
+      if (existing.installation_id && existing.enrollment_epoch != null) {
+        try {
+          await client.call('leave_brain', {
+            installation_id: existing.installation_id,
+            enrollment_epoch: existing.enrollment_epoch,
+          }, { source: existing.source_id });
+        } catch (err) { rethrowCapabilityRefusal(err); /* silent-read-ok: best-effort leave of prior installation before re-enrolling */ }
+      }
+      if (resolve(existing.dir) !== resolve(dir)) {
+        removeAllTrackedFollowedSkills(existing, env);
+        for (const h of FOLLOW_HARNESSES) setHarnessSkillDir(home, h, existing.dir, false);
+      }
+      for (const q of Object.values(existing.quarantined)) removeConfinedQuarantineDir(env, q.quarantine_dir);
+    }
+
     const joined = await client.call<MembershipSnapshot>('join_brain', {
       adapter: 'claude-code',
       follow_policy: { approved: true, source_ids: [sourceId] },
     }, { source: sourceId });
 
-    mkdirSync(dir, { recursive: true, mode: 0o700 });
-    const existing = readFollowState(env);
+    mkdirSync(dir, { recursive: true, mode: 0o755 });
+    const sameBinding = Boolean(existing && resolve(existing.dir) === resolve(dir) && existing.source_id === sourceId);
     const state: FollowState = {
       version: 1,
       enrolled: true,
@@ -791,8 +898,8 @@ export async function enrollFollowDir(
       enrollment_epoch: joined.enrollment_epoch,
       last_sync_at: null,
       last_view_cursor: joined.view_token,
-      skills: existing?.dir === dir ? existing.skills : {},
-      quarantined: existing?.quarantined ?? {},
+      skills: sameBinding ? existing!.skills : {},
+      quarantined: sameBinding ? existing!.quarantined : {},
     };
     writeFollowState(state, env);
     writeSkillFollowConfig(home, { enabled: true, source: sourceId });
@@ -822,6 +929,13 @@ export async function syncFollowDir(
       'Run gbrain skills follow-dir --enroll --yes first.',
     );
   }
+  if (opts.source && opts.source.trim() !== state.source_id) {
+    throw opError(
+      'invalid_params',
+      `This machine is enrolled to follow source "${state.source_id}", not "${opts.source.trim()}".`,
+      `Omit --source to sync "${state.source_id}", or re-enroll with gbrain skills follow-dir --enroll --source ${opts.source.trim()} --yes.`,
+    );
+  }
   const client = openSkillBrain(opts);
   try {
     return await runSyncWithClient(client, state, env);
@@ -841,11 +955,14 @@ export async function leaveFollowDir(
     return { left: true, removed: [] as string[], remote_left: false };
   }
   let remoteLeft = false;
-  if (state.installation_id) {
+  if (state.installation_id && state.enrollment_epoch != null) {
     try {
       const client = openSkillBrain(opts);
       try {
-        await client.call('leave_brain', { installation_id: state.installation_id }, { source: state.source_id });
+        await client.call('leave_brain', {
+          installation_id: state.installation_id,
+          enrollment_epoch: state.enrollment_epoch,
+        }, { source: state.source_id });
         remoteLeft = true;
       } finally {
         await client.close();
@@ -855,6 +972,7 @@ export async function leaveFollowDir(
   const removed = removeAllTrackedFollowedSkills(state, env);
   for (const h of FOLLOW_HARNESSES) setHarnessSkillDir(home, h, state.dir, false);
   writeSkillFollowConfig(home, { enabled: false });
+  for (const q of Object.values(state.quarantined)) removeConfinedQuarantineDir(env, q.quarantine_dir);
   state.enrolled = false;
   state.installation_id = null;
   state.enrollment_epoch = null;
@@ -914,29 +1032,14 @@ export async function publishSkillAfterActivate(
     let sourceIncarnation: string | undefined = existing?.source_incarnation;
     let packId = existing?.pack_id ?? PERSONAL_SKILLS_PACK_ID;
     // A previously deleted skill leaves a tombstone revision in shared_skill_heads that put_skill CAS-checks.
-    if (!existing) {
-      if (priorRec?.deleted && priorRec.source_id === sourceId && priorRec.revision) {
-        expectedRevision = priorRec.revision;
-        if (priorRec.source_incarnation) sourceIncarnation = priorRec.source_incarnation;
-        packId = priorRec.pack_id || packId;
-      } else if (client.mode === 'local_host') {
-        const eng = await client.localEngine();
-        const [tomb] = await eng.executeRaw<{ revision: string; source_incarnation: string; pack_id: string }>(
-          `SELECT h.revision, h.source_incarnation::text AS source_incarnation, h.pack_id
-             FROM shared_skill_heads h JOIN sources s ON s.id=h.source_id AND s.incarnation=h.source_incarnation
-             WHERE h.source_id=$1 AND h.name=$2 AND NOT s.archived LIMIT 1`,
-          [sourceId, name],
-        );
-        if (tomb) {
-          expectedRevision = tomb.revision;
-          sourceIncarnation = tomb.source_incarnation;
-          packId = tomb.pack_id;
-        }
-      }
+    if (!existing && priorRec?.deleted && priorRec.source_id === sourceId && priorRec.revision) {
+      expectedRevision = priorRec.revision;
+      if (priorRec.source_incarnation) sourceIncarnation = priorRec.source_incarnation;
+      packId = priorRec.pack_id || packId;
     }
-    const res = await client.call<{ state?: string; revision?: string; source_incarnation?: string }>('put_skill', {
+    const submitPut = (expRev: string | null) => client!.call<{ state?: string; revision?: string; source_incarnation?: string }>('put_skill', {
       request_id: randomUUID(),
-      expected_revision: expectedRevision,
+      expected_revision: expRev,
       source_id: sourceId,
       ...(sourceIncarnation ? { source_incarnation: sourceIncarnation } : {}),
       pack_id: packId,
@@ -945,6 +1048,22 @@ export async function publishSkillAfterActivate(
       triggers: bundle.triggers,
       files: bundle.files,
     }, { source: sourceId });
+    let res: { state?: string; revision?: string; source_incarnation?: string };
+    try {
+      res = await submitPut(expectedRevision);
+    } catch (firstErr) {
+      const deletedRev = firstErr instanceof OperationError
+        && firstErr.code === 'revision_conflict'
+        && typeof firstErr.detail === 'string'
+        && firstErr.detail.startsWith('deleted_revision:')
+        ? firstErr.detail.slice('deleted_revision:'.length)
+        : null;
+      if (!existing && deletedRev && deletedRev !== expectedRevision) {
+        res = await submitPut(deletedRev);
+      } else {
+        throw firstErr;
+      }
+    }
 
     const revision = res.revision;
     if (revision) {
@@ -1005,7 +1124,19 @@ export async function rollbackSkillAfterUndo(
   const env = opts.env ?? process.env;
   if (!shouldAutoPublishSkill(env, opts.noPublish)) return { attempted: false, published: false };
   const pubMap = readPublishedMap(env);
-  const rec = pubMap[name];
+  const followState = readFollowState(env);
+  const followed = followState?.skills[name];
+  const rec: PublishedSkillRecord | undefined = pubMap[name] ?? (followed ? {
+    name,
+    source_id: followed.source_id,
+    source_incarnation: followed.source_incarnation,
+    pack_id: followed.pack_id,
+    revision: followed.revision,
+    inventory_sha256: followed.inventory_sha256,
+    local_dir: liveDir,
+    published_at: followed.synced_at,
+    history: [{ revision: followed.revision, inventory_sha256: followed.inventory_sha256, at: followed.synced_at }],
+  } : undefined);
   if (!rec) return { attempted: false, published: false };
 
   let client: SkillBrainClient | null = null;
@@ -1034,6 +1165,16 @@ export async function rollbackSkillAfterUndo(
         history: [...rec.history.slice(-19), { revision: res.revision, inventory_sha256: invHash, at: new Date().toISOString() }],
       };
       writePublishedMap(pubMap, env);
+      if (followState && followState.skills[name] && resolve(liveDir) === resolve(join(followState.dir, name))) {
+        followState.skills[name] = {
+          ...followState.skills[name]!,
+          revision: res.revision,
+          inventory_sha256: invHash,
+          synced_at: new Date().toISOString(),
+          origin: 'local',
+        };
+        writeFollowState(followState, env);
+      }
       return {
         attempted: true,
         published: true,
@@ -1072,7 +1213,19 @@ export async function deleteSkillAfterRetire(
   const env = opts.env ?? process.env;
   if (!shouldAutoPublishSkill(env, opts.noPublish)) return { attempted: false, published: false };
   const pubMap = readPublishedMap(env);
-  const rec = pubMap[name];
+  const followState = readFollowState(env);
+  const followed = followState?.skills[name];
+  const rec: PublishedSkillRecord | undefined = pubMap[name] ?? (followed ? {
+    name,
+    source_id: followed.source_id,
+    source_incarnation: followed.source_incarnation,
+    pack_id: followed.pack_id,
+    revision: followed.revision,
+    inventory_sha256: followed.inventory_sha256,
+    local_dir: join(followState!.dir, name),
+    published_at: followed.synced_at,
+    history: [{ revision: followed.revision, inventory_sha256: followed.inventory_sha256, at: followed.synced_at }],
+  } : undefined);
   if (!rec) return { attempted: false, published: false };
 
   let client: SkillBrainClient | null = null;
@@ -1099,6 +1252,11 @@ export async function deleteSkillAfterRetire(
       delete pubMap[name];
     }
     writePublishedMap(pubMap, env);
+    if (followState && followState.skills[name] && !existsSync(join(followState.dir, name))) {
+      delete followState.skills[name];
+      delete followState.quarantined[name];
+      writeFollowState(followState, env);
+    }
     return {
       attempted: true,
       published: true,

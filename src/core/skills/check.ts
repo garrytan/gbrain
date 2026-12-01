@@ -178,7 +178,7 @@ function jaccard(a: Set<string>, b: Set<string>): number {
 }
 const skillWords = (s: Pick<SkillRecord, 'name' | 'description' | 'triggers'>) => tokens([s.name, s.description, ...s.triggers].join(' '));
 
-export interface CheckOptions { harness?: CheckHarness | null; target?: CheckTarget; examples?: readonly string[]; env: NodeJS.ProcessEnv; home?: string; extraDirs?: readonly string[]; knownNames?: readonly KnownPerson[] | null }
+export interface CheckOptions { harness?: CheckHarness | null; target?: CheckTarget; examples?: readonly string[]; env: NodeJS.ProcessEnv; home?: string; extraDirs?: readonly string[]; knownNames?: readonly KnownPerson[] | null; live?: boolean }
 
 export async function checkSkill(dirArg: string, opts: CheckOptions): Promise<CheckResult> {
   return (await checkSkillBytes(dirArg, opts)).result;
@@ -191,7 +191,7 @@ export async function checkSkillBytes(dirArg: string, opts: CheckOptions): Promi
   const home = opts.home ?? resolverHome(opts.env);
   const harness = opts.harness ?? null;
   const target = opts.target ?? 'local';
-  const inv = skillInventory(dir);
+  const inv = skillInventory(dir, { live: opts.live });
   const base = lintSkill(dir, inv.files, inv.contents);
   const ex = readExamples(dir, opts.examples ?? []);
   const lint = [...inv.lint, ...base.lint, ...ex.lint];

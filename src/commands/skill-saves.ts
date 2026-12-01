@@ -13,7 +13,7 @@ import { OperationError, opError } from '../core/ops/contract.ts';
 import { resolveSkillSaveDir, SAVE_HARNESSES, SaveDirUnresolved, type SaveHarness } from './skill-save-dir.ts';
 import { parseSavesCursor, readSaves, recordSkillSave, SAVER_RE, unrecordedNotice } from './skill-save-log.ts';
 import { OBSERVE_HARNESSES, observeSkills, type ObserveHarness, type ObserveResult } from './skill-observe.ts';
-import { lastHookOutcomes, listSaveHooks, readAndRemoveHookBatchFile, runSaveHooks } from '../core/skills/save-hooks.ts';
+import { lastHookOutcomes, listSaveHooks, readHookBatchFile, removeHookBatchFile, runSaveHooks } from '../core/skills/save-hooks.ts';
 import { one, parseFlags, SKILLS_RESOLVER_CLI, usage, write } from './skill-resolver.ts';
 
 const CMD = 'skills';
@@ -195,7 +195,7 @@ export async function runHooks(args: string[]): Promise<void> {
   }
   const batch = one(p, '--batch');
   if (sub !== 'run' || (batch === undefined && rest.length < 1) || (batch !== undefined && rest.length > 0)) usage('gbrain skills hooks takes no argument, or run <cursor>... .', 'Example: gbrain skills hooks, or gbrain skills hooks run v1.0123456789ab.4');
-  const cursors = batch !== undefined ? readAndRemoveHookBatchFile(batch, process.env) : rest;
+  const cursors = batch !== undefined ? readHookBatchFile(batch, process.env) : rest;
   if (!cursors || cursors.length === 0) exitCliError(opError('skill_saves_cursor_invalid', 'The hook batch file is missing, unreadable or empty.', 'Pass one or more save cursors from gbrain skills saves --json.'), CMD, { json });
   if (cursors.length === 1 && batch === undefined) {
     const cursor = cursors[0]!;
@@ -222,8 +222,14 @@ export async function runHooks(args: string[]): Promise<void> {
       continue;
     }
     const { cursor: _c, ...line } = save;
-    const r = await runSaveHooks(cursor, JSON.stringify(line), process.env);
+    const payload = JSON.stringify(line);
+    let r = await runSaveHooks(cursor, payload, process.env);
+    for (let attempt = 0; r.busy && attempt < 5; attempt++) {
+      await new Promise(resolve => setTimeout(resolve, 100 * (attempt + 1)));
+      r = await runSaveHooks(cursor, payload, process.env);
+    }
     results.push({ cursor, ...r });
   }
+  if (batch !== undefined && !results.some(r => r.busy)) removeHookBatchFile(batch, process.env);
   await write(json ? `${JSON.stringify({ schema_version: 1, cursors, results })}\n` : `Ran hooks for ${results.length} save(s).\n`);
 }

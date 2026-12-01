@@ -19,7 +19,9 @@ import type { OperationContext } from '../src/core/ops/contract.ts';
 import { claimWorktree } from '../src/core/persistence/ownership.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { getSharedSkill, listSharedSkills } from '../src/core/shared-skills/catalog.ts';
-import { submitSharedSkillMutation } from '../src/core/shared-skills/publication.ts';
+import { prepareSharedSkillMutation, submitSharedSkillMutation } from '../src/core/shared-skills/publication.ts';
+import { parseSkillDoc } from '../src/core/skills/resolver/frontmatter.ts';
+import { withCallerAccess } from '../src/core/search/private-visibility.ts';
 import { readResolverConfig, readSkillFollowConfig, runSkillFollowConfigKey } from '../src/core/setup/skill-resolver-config.ts';
 import { enforceOwnerAudienceFrontmatter, PERSONAL_SKILLS_PACK_ID, PERSONAL_SKILLS_SOURCE_DEFAULT, validateFollowedBundle } from '../src/core/skills/sync-bundle.ts';
 import {
@@ -29,7 +31,9 @@ import {
   enrollFollowDir,
   inspectPersonalSource,
   leaveFollowDir,
+  publishedMapPath,
   publishSkillAfterActivate,
+  quarantineRoot,
   readFollowState,
   rollbackSkillAfterUndo,
   shouldAutoPublishSkill,
@@ -637,6 +641,443 @@ describe('G2 --db-only brain, thin-client bridge, and real CLI subprocess exit c
       expect(inspected.mode).toBe('thin_client');
       expect(inspected.available).toBe(true);
       expect(calls.some(c => c.name === 'list_skills')).toBe(true);
+    } finally {
+      server.stop(true);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  test('Pass 1 regressions: frontmatter trailing-space/list hardening, remote owner_only fail-closed & attested non-owner refusal', async () => {
+    // 1. Trailing whitespace on ---, case-variant Audience:, and unindented YAML list audience
+    const tricky = [
+      '---   ',
+      'name: tricky-skill',
+      'description: Hardened audience test',
+      'audience:',
+      '- public',
+      '- team',
+      'Audience: readers',
+      '---   ',
+      '# Tricky',
+      'Body text.',
+    ].join('\n');
+    const enforced = enforceOwnerAudienceFrontmatter(tricky);
+    expect(enforced).not.toContain('- public');
+    expect(enforced).not.toContain('Audience: readers');
+    expect(parseSkillDoc(enforced).audience).toBe('owner');
+    const validRes = validateFollowedBundle('tricky-skill', new Map([['SKILL.md', Buffer.from(enforced, 'utf8')]]), { requireOwnerAudience: true });
+    expect(validRes.ok).toBe(true);
+    // Rejects bundle that bypassed audience enforcement
+    const unEnforcedRes = validateFollowedBundle('tricky-skill', new Map([['SKILL.md', Buffer.from('---\nname: tricky-skill\ndescription: x\naudience: public\n---\nbody\n', 'utf8')]]), { requireOwnerAudience: true });
+    expect(unEnforcedRes.ok).toBe(false);
+
+    // 2. Remote owner_only fail-closed when access.owner_member is unset or disabled, and attested non-owner / room audience refusal
+    const dir = mkdtempSync(join(tmpdir(), 'gbrain-g2-p1-auth-'));
+    await withEnv({ GBRAIN_HOME: join(dir, 'home'), DATABASE_URL: undefined }, async () => {
+      const isolated = await isolatedSharedSkillsEngine();
+      const { engine } = isolated;
+      try {
+        await enablePersonalSource({ engine, yes: true, env: process.env });
+        const skillDir = makeSkillFolder(join(dir, 'skills'), 'owner-only-check', 'Private owner checklist.');
+        const pub = await publishSkillAfterActivate('owner-only-check', skillDir, { engine, env: process.env });
+        expect(pub.published).toBe(true);
+
+        const ops = ['list_skills', 'get_skill', 'get_skill_asset', 'put_skill', 'delete_skill'];
+        const mkRemote = (clientId: string): OperationContext => ({
+          engine,
+          config: { engine: 'pglite' },
+          remote: true,
+          sourceId: PERSONAL_SKILLS_SOURCE_DEFAULT,
+          dryRun: false,
+          logger: { info() {}, warn() {}, error() {} },
+          auth: {
+            token: 'synthetic',
+            clientId,
+            principal: { kind: 'oauth_client', id: clientId },
+            scopes: ['read', 'write', 'skill_editor'],
+            sourceId: PERSONAL_SKILLS_SOURCE_DEFAULT,
+            allowedOperations: ops,
+          },
+        });
+        const [psSrc] = await engine.executeRaw<{ incarnation: string }>('SELECT incarnation FROM sources WHERE id=$1', [PERSONAL_SKILLS_SOURCE_DEFAULT]);
+        const putArgs = (desc: string) => ({
+          request_id: randomUUID(),
+          expected_revision: pub.revision,
+          source_id: PERSONAL_SKILLS_SOURCE_DEFAULT,
+          source_incarnation: psSrc!.incarnation,
+          pack_id: PERSONAL_SKILLS_PACK_ID,
+          name: 'owner-only-check',
+          description: desc,
+          triggers: [],
+          files: [{ path: 'skills/owner-only-check/SKILL.md', content: '---\nname: owner-only-check\ndescription: x\n---\n', file_class: 'prose' as const }],
+        });
+
+        await engine.executeRaw(
+          "INSERT INTO oauth_clients(client_id, client_name, scope, source_id, allowed_operations) VALUES('owner-client', 'Owner Client', 'read write skill_editor', 'personal-skills', $1::text[]) ON CONFLICT(client_id) DO NOTHING",
+          [ops],
+        );
+
+        // 1. When access.owner_member is unset, remote owner_only reads and writes MUST fail closed!
+        const unsetOwnerCtx = mkRemote('owner-client');
+        const unsetList = await listSharedSkills(unsetOwnerCtx, { source_id: PERSONAL_SKILLS_SOURCE_DEFAULT });
+        expect(unsetList.skills.filter(s => s.source_id === PERSONAL_SKILLS_SOURCE_DEFAULT)).toEqual([]);
+        await expect(submitSharedSkillMutation(unsetOwnerCtx, 'put_skill', putArgs('Unset owner write'))).rejects.toMatchObject({ code: 'permission_denied' });
+
+        // Register active owner and guest member, bind owner-client -> owner-member-1
+        const ownerId = 'owner-member-1';
+        await engine.executeRaw(
+          "INSERT INTO access_members(id, display_name) VALUES($1, 'Owner Member'), ($2, 'Guest Member') ON CONFLICT(id) DO NOTHING",
+          [ownerId, 'guest-member-1'],
+        );
+        await engine.executeRaw('UPDATE oauth_clients SET member_id=$1 WHERE client_id=$2', [ownerId, 'owner-client']);
+        await engine.setConfig('access.owner_member', ownerId);
+
+        // 2. Attested non-owner actor or room audience on a personal brain MUST be refused on list_skills, put_skill, AND prepareSharedSkillMutation!
+        const nonOwnerCtx = mkRemote('owner-client');
+        await withCallerAccess({
+          identity: ['member:guest-member-1'],
+          audience: ['member:guest-member-1'],
+          actor: { system: 'slack', external_id: 'U_GUEST', member: 'guest-member-1' },
+          owner: false,
+          ownerReads: false,
+        }, async () => {
+          const nonOwnerList = await listSharedSkills(nonOwnerCtx, { source_id: PERSONAL_SKILLS_SOURCE_DEFAULT });
+          expect(nonOwnerList.skills.filter(s => s.source_id === PERSONAL_SKILLS_SOURCE_DEFAULT)).toEqual([]);
+          await expect(submitSharedSkillMutation(nonOwnerCtx, 'put_skill', putArgs('Tamper attempt'))).rejects.toMatchObject({ code: 'permission_denied' });
+          // Direct prepareSharedSkillMutation with a remote non-owner stored WriteRequest must also fail closed!
+          await expect(prepareSharedSkillMutation(engine, {
+            id: randomUUID(),
+            request_id: randomUUID(),
+            operation: 'put_skill',
+            target_kind: 'skill_bundle',
+            protocol_version: 2,
+            source_id: PERSONAL_SKILLS_SOURCE_DEFAULT,
+            source_incarnation: psSrc!.incarnation,
+            principal_kind: 'oauth_client',
+            principal_id: 'owner-client',
+            authority: {
+              remote: true,
+              principal: { kind: 'oauth_client', id: 'owner-client' },
+              scopes: ['read', 'write', 'skill_editor'],
+              allowed_operations: ops,
+              source_id: PERSONAL_SKILLS_SOURCE_DEFAULT,
+              actor: { system: 'slack', external_id: 'U_GUEST', member: 'guest-member-1' },
+            },
+            intent: {
+              name: 'owner-only-check',
+              pack_id: PERSONAL_SKILLS_PACK_ID,
+              expected_revision: pub.revision,
+              description: 'Direct prepare tamper',
+              triggers: [],
+              files: [{ path: 'skills/owner-only-check/SKILL.md', content: '---\nname: owner-only-check\ndescription: x\n---\n', file_class: 'prose' }],
+            },
+          } as any, { engine: 'pglite' })).rejects.toMatchObject({ code: 'permission_denied' });
+        });
+        // Multi-member room audience (even containing owner) MUST also be refused!
+        await withCallerAccess({
+          identity: [],
+          audience: ['member:owner-member-1', 'member:guest-member-1'],
+          owner: false,
+          ownerReads: false,
+        }, async () => {
+          const roomList = await listSharedSkills(nonOwnerCtx, { source_id: PERSONAL_SKILLS_SOURCE_DEFAULT });
+          expect(roomList.skills.filter(s => s.source_id === PERSONAL_SKILLS_SOURCE_DEFAULT)).toEqual([]);
+          await expect(submitSharedSkillMutation(nonOwnerCtx, 'put_skill', putArgs('Room write attempt'))).rejects.toMatchObject({ code: 'permission_denied' });
+        });
+
+        // 3. Disabling access.owner_member row must fail CLOSED even for the formerly-owner remote credential!
+        await engine.executeRaw("UPDATE access_members SET disabled_at=now() WHERE id=$1", [ownerId]);
+        const disabledOwnerCtx = mkRemote('owner-client');
+        const disabledList = await listSharedSkills(disabledOwnerCtx, { source_id: PERSONAL_SKILLS_SOURCE_DEFAULT });
+        expect(disabledList.skills.filter(s => s.source_id === PERSONAL_SKILLS_SOURCE_DEFAULT)).toEqual([]);
+        await expect(submitSharedSkillMutation(disabledOwnerCtx, 'put_skill', putArgs('Disabled owner write'))).rejects.toMatchObject({ code: 'permission_denied' });
+      } finally {
+        await disposePersistenceConsumer(engine);
+        await isolated.close();
+      }
+    });
+    rmSync(dir, { recursive: true, force: true });
+  }, 120_000);
+
+  test('Pass 1 regressions: unmanaged git refusal leaves zero orphans, enclosing git worktree refused, default locked down before mcp.publish_skills, leave_brain deactivates member, and doctor matrix + stale quarantine sweep', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gbrain-g2-p1-life-'));
+    const env = { ...process.env, GBRAIN_HOME: join(dir, 'home'), DATABASE_URL: undefined };
+    await withEnv({ GBRAIN_HOME: join(dir, 'home'), DATABASE_URL: undefined }, async () => {
+      const isolated = await isolatedSharedSkillsEngine();
+      const { engine } = isolated;
+      try {
+        // 1. Unmanaged git-backed brain with unclaimed default refuses BEFORE inserting source or creating dir
+        const unclaimedRepo = join(dir, 'unclaimed-repo');
+        mkdirSync(join(unclaimedRepo, '.git'), { recursive: true });
+        await engine.executeRaw('UPDATE sources SET local_path=$1 WHERE id=$2', [unclaimedRepo, 'default']);
+        await expect(enablePersonalSource({ engine, yes: true, env })).rejects.toMatchObject({ code: 'writer_registration_required' });
+        const [orphanSrc] = await engine.executeRaw<{ id: string }>('SELECT id FROM sources WHERE id=$1', [PERSONAL_SKILLS_SOURCE_DEFAULT]);
+        expect(orphanSrc).toBeUndefined();
+
+        // 2. Restore repo-less default; verify enclosing git worktree rootPath is refused
+        await engine.executeRaw('UPDATE sources SET local_path=NULL WHERE id=$1', ['default']);
+        await expect(enablePersonalSource({ engine, yes: true, rootPath: join(unclaimedRepo, 'nested-skills'), env })).rejects.toMatchObject({ code: 'local_conflict' });
+
+        // 3. Provision cleanly -> verify default got explicit disabled shared_skill_policies row before mcp.publish_skills=true
+        const enabled = await enablePersonalSource({ engine, yes: true, env });
+        expect(enabled.enabled).toBe(true);
+        const [defPol] = await engine.executeRaw<{ policy: { enabled: boolean; allow_follow: boolean } }>(
+          'SELECT policy FROM shared_skill_policies WHERE source_id=$1',
+          ['default'],
+        );
+        expect(defPol?.policy.enabled).toBe(false);
+        expect(defPol?.policy.allow_follow).toBe(false);
+
+        // 4. Doctor state-matrix cell 1: unenrolled -> ok
+        const checkUnenrolled = await skillFollowHealthEntry.run({ env } as any);
+        expect(Array.isArray(checkUnenrolled) && checkUnenrolled[0]?.status).toBe('ok');
+
+        // 5. Enroll, check doctor cell 2 (healthy enrolled -> ok), verify --sync --source mismatch refuses
+        const dirA = join(dir, 'follow-a');
+        const dirB = join(dir, 'follow-b');
+        const skillDir = makeSkillFolder(join(dir, 'skills'), 'matrix-skill', 'Step one.');
+        const pub = await publishSkillAfterActivate('matrix-skill', skillDir, { engine, env });
+        expect(pub.published).toBe(true);
+
+        const enrolledA = await enrollFollowDir({ engine, dir: dirA, yes: true, env });
+        expect(enrolledA.synced.map(s => s.name)).toEqual(['matrix-skill']);
+        const checkHealthy = await skillFollowHealthEntry.run({ env } as any);
+        expect(Array.isArray(checkHealthy) && checkHealthy[0]?.status).toBe('ok');
+        await expect(syncFollowDir({ engine, source: 'other-source', env })).rejects.toMatchObject({ code: 'invalid_params' });
+
+        // 6. Re-enroll into dirB -> cleans dirA and unregisters dirA from per_harness
+        const enrolledB = await enrollFollowDir({ engine, dir: dirB, yes: true, env });
+        expect(existsSync(join(dirA, 'matrix-skill'))).toBe(false);
+        expect(existsSync(join(dirB, 'matrix-skill', 'SKILL.md'))).toBe(true);
+        const cfg = readResolverConfig(join(dir, 'home', '.gbrain'));
+        expect(cfg.state).toBe('ok');
+        const dirs = cfg.state === 'ok' ? (((cfg.doc.skills as any).resolver.per_harness['claude-code'].dirs) as string[]) : [];
+        expect(dirs).not.toContain(dirA);
+        expect(dirs).toContain(dirB);
+
+        // 7. Follow-dir direct rollback & retire fallback when published.json is cleared (mode 0o755/0o644)
+        rmSync(publishedMapPath(env), { force: true });
+        writeFileSync(join(dirB, 'matrix-skill', 'SKILL.md'), '---\nname: matrix-skill\ndescription: Rolled back\naudience: owner\n---\n# Rolled back\n');
+        const rb = await rollbackSkillAfterUndo('matrix-skill', join(dirB, 'matrix-skill'), { engine, env });
+        expect(rb.published).toBe(true);
+
+        // 7b. FollowQuarantine state-matrix cells (#5 new_skill_quarantined x deleted, #6 existing_skill_quarantined x deleted, #7 new_skill_quarantined x fixed)
+        const [psRow] = await engine.executeRaw<{ incarnation: string }>('SELECT incarnation FROM sources WHERE id=$1', [PERSONAL_SKILLS_SOURCE_DEFAULT]);
+        const localCtx: OperationContext = {
+          engine,
+          config: { engine: 'pglite' },
+          remote: false,
+          sourceId: PERSONAL_SKILLS_SOURCE_DEFAULT,
+          dryRun: false,
+          logger: { info() {}, warn() {}, error() {} },
+        };
+        const fakePat = 'gh' + 'p_' + '1234567890abcdef1234567890abcdef1234';
+        const badSecretBody = `---\nname: %NAME%\ndescription: Bad secret skill\n---\nUse token ${fakePat}\n`;
+        const goodBody = '---\nname: %NAME%\ndescription: Clean skill\n---\n# Clean\n';
+        // Cell #5: new_skill_quarantined -> deleted from source clears state.quarantined + quarantine dir + doctor returns ok
+        const badNew = await submitSharedSkillMutation(localCtx, 'put_skill', {
+          request_id: randomUUID(), expected_revision: null, source_id: PERSONAL_SKILLS_SOURCE_DEFAULT,
+          source_incarnation: psRow!.incarnation, pack_id: PERSONAL_SKILLS_PACK_ID, name: 'q-new-del',
+          description: 'Bad new', triggers: [],
+          files: [{ path: 'skills/q-new-del/SKILL.md', content: badSecretBody.replace('%NAME%', 'q-new-del'), file_class: 'prose' }],
+        }) as { revision: string };
+        const sQ1 = await syncFollowDir({ engine, env });
+        expect(sQ1.quarantined.map(q => q.name)).toContain('q-new-del');
+        const qDir1 = readFollowState(env)!.quarantined['q-new-del']!.quarantine_dir;
+        expect(existsSync(qDir1)).toBe(true);
+        const docWarn = await skillFollowHealthEntry.run({ env } as any);
+        expect(Array.isArray(docWarn) && docWarn[0]?.status).toBe('warn');
+        await submitSharedSkillMutation(localCtx, 'delete_skill', {
+          request_id: randomUUID(), expected_revision: badNew.revision, source_id: PERSONAL_SKILLS_SOURCE_DEFAULT,
+          source_incarnation: psRow!.incarnation, pack_id: PERSONAL_SKILLS_PACK_ID, name: 'q-new-del',
+        });
+        await syncFollowDir({ engine, env });
+        expect(readFollowState(env)!.quarantined['q-new-del']).toBeUndefined();
+        expect(existsSync(qDir1)).toBe(false);
+        const docCleared = await skillFollowHealthEntry.run({ env } as any);
+        expect(Array.isArray(docCleared) && docCleared[0]?.status).toBe('ok');
+
+        // Cell #7: new_skill_quarantined -> fixed revision installs cleanly and clears state.quarantined
+        const badFix = await submitSharedSkillMutation(localCtx, 'put_skill', {
+          request_id: randomUUID(), expected_revision: null, source_id: PERSONAL_SKILLS_SOURCE_DEFAULT,
+          source_incarnation: psRow!.incarnation, pack_id: PERSONAL_SKILLS_PACK_ID, name: 'q-new-fix',
+          description: 'Bad new', triggers: [],
+          files: [{ path: 'skills/q-new-fix/SKILL.md', content: badSecretBody.replace('%NAME%', 'q-new-fix'), file_class: 'prose' }],
+        }) as { revision: string };
+        await syncFollowDir({ engine, env });
+        expect(readFollowState(env)!.quarantined['q-new-fix']).toBeDefined();
+        expect(existsSync(join(dirB, 'q-new-fix'))).toBe(false);
+        await submitSharedSkillMutation(localCtx, 'put_skill', {
+          request_id: randomUUID(), expected_revision: badFix.revision, source_id: PERSONAL_SKILLS_SOURCE_DEFAULT,
+          source_incarnation: psRow!.incarnation, pack_id: PERSONAL_SKILLS_PACK_ID, name: 'q-new-fix',
+          description: 'Fixed clean', triggers: [],
+          files: [{ path: 'skills/q-new-fix/SKILL.md', content: goodBody.replace('%NAME%', 'q-new-fix'), file_class: 'prose' }],
+        });
+        await syncFollowDir({ engine, env });
+        expect(readFollowState(env)!.quarantined['q-new-fix']).toBeUndefined();
+        expect(existsSync(join(dirB, 'q-new-fix', 'SKILL.md'))).toBe(true);
+
+        // Cell #6: existing_skill_quarantined -> deleted from source removes live folder AND clears state.quarantined
+        const qFixRev = readFollowState(env)!.skills['q-new-fix']!.revision;
+        const badUpd = await submitSharedSkillMutation(localCtx, 'put_skill', {
+          request_id: randomUUID(), expected_revision: qFixRev, source_id: PERSONAL_SKILLS_SOURCE_DEFAULT,
+          source_incarnation: psRow!.incarnation, pack_id: PERSONAL_SKILLS_PACK_ID, name: 'q-new-fix',
+          description: 'Bad update', triggers: [],
+          files: [{ path: 'skills/q-new-fix/SKILL.md', content: badSecretBody.replace('%NAME%', 'q-new-fix'), file_class: 'prose' }],
+        }) as { revision: string };
+        await syncFollowDir({ engine, env });
+        expect(readFollowState(env)!.quarantined['q-new-fix']).toBeDefined();
+        expect(existsSync(join(dirB, 'q-new-fix', 'SKILL.md'))).toBe(true);
+        await submitSharedSkillMutation(localCtx, 'delete_skill', {
+          request_id: randomUUID(), expected_revision: badUpd.revision, source_id: PERSONAL_SKILLS_SOURCE_DEFAULT,
+          source_incarnation: psRow!.incarnation, pack_id: PERSONAL_SKILLS_PACK_ID, name: 'q-new-fix',
+        });
+        await syncFollowDir({ engine, env });
+        expect(existsSync(join(dirB, 'q-new-fix'))).toBe(false);
+        expect(readFollowState(env)!.skills['q-new-fix']).toBeUndefined();
+        expect(readFollowState(env)!.quarantined['q-new-fix']).toBeUndefined();
+
+        // 8. Leave revokes remote membership (remote_left=true AND shared_skill_members.active=false)
+        const left = await leaveFollowDir({ engine, env });
+        expect(left.remote_left).toBe(true);
+        const [memRow] = await engine.executeRaw<{ active: boolean }>(
+          'SELECT active FROM shared_skill_members WHERE installation_id=$1',
+          [enrolledB.installation_id],
+        );
+        expect(memRow?.active).toBe(false);
+      } finally {
+        await disposePersistenceConsumer(engine);
+        await isolated.close();
+      }
+    });
+    rmSync(dir, { recursive: true, force: true });
+  }, 120_000);
+
+  test('Pass 1 regressions (thin client): >64 files pre-fetch cap, mid-sync error isolation, quarantine path confinement, and tombstone retry without local SQL', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gbrain-g2-p1-thin-'));
+    const env = { ...process.env, GBRAIN_HOME: join(dir, 'home') };
+    const assetCalls: string[] = [];
+    const putExpectedRevs: Array<string | null> = [];
+    const brainId = randomUUID();
+    const goodSkillMd = '---\nname: good-skill\ndescription: Good skill\n---\n# Good\n';
+    const goodSha = new Bun.CryptoHasher('sha256').update(goodSkillMd).digest('hex');
+    const manyFiles = Array.from({ length: 65 }, (_, i) => ({
+      path: `skills/../evil-name/file-${i}.txt`,
+      file_class: 'reference_markdown',
+      audience: ['readers'],
+      media_type: 'text/plain',
+      size: 10,
+      sha256: '0'.repeat(64),
+      depends_on: [],
+    }));
+    let serverPort = 0;
+    const server = Bun.serve({
+      port: 0,
+      async fetch(req): Promise<Response> {
+        const url = new URL(req.url);
+        if (url.pathname.endsWith('/token')) {
+          return Response.json({ access_token: 'synthetic-token', token_type: 'Bearer', expires_in: 3600 });
+        }
+        if (url.pathname === '/.well-known/oauth-authorization-server') {
+          const base = `http://127.0.0.1:${serverPort}`;
+          return Response.json({ issuer: base, token_endpoint: `${base}/oauth/token` });
+        }
+        if (req.method !== 'POST') return new Response(null, { status: 405 });
+        const body = await req.json() as any;
+        if (body.method === 'initialize') {
+          return Response.json({ jsonrpc: '2.0', id: body.id, result: { protocolVersion: '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'mock', version: '1.0' } } });
+        }
+        if (body.method === 'notifications/initialized') return new Response(null, { status: 202 });
+        if (body.method === 'tools/call') {
+          const name = body.params.name;
+          const args = body.params.arguments ?? {};
+          const ok = (payload: unknown) => Response.json({ jsonrpc: '2.0', id: body.id, result: { content: [{ type: 'text', text: JSON.stringify(payload) }] } });
+          if (name === 'join_brain') {
+            return ok({ brain_id: brainId, installation_id: 'inst-thin-1', enrollment_epoch: 1, view_token: 'v1' });
+          }
+          if (name === 'sync_brain_skills') {
+            return ok({
+              brain_id: brainId,
+              installation_id: 'inst-thin-1',
+              enrollment_epoch: 1,
+              view_token: 'v2',
+              skills: [
+                { name: 'good-skill', qualified_id: 'personal-skills:personal-skills:good-skill', source_id: 'personal-skills', source_incarnation: 'inc-1', pack_id: 'personal-skills', revision: 'rev-good-1111' },
+                { name: '../evil-name', qualified_id: 'personal-skills:personal-skills:../evil-name', source_id: 'personal-skills', source_incarnation: 'inc-1', pack_id: 'personal-skills', revision: 'rev-evil-2222' },
+                { name: 'flaky-skill', qualified_id: 'personal-skills:personal-skills:flaky-skill', source_id: 'personal-skills', source_incarnation: 'inc-1', pack_id: 'personal-skills', revision: 'rev-flaky-3333' },
+              ],
+            });
+          }
+          if (name === 'list_skills') {
+            return ok({
+              schema_version: 2,
+              brain_id: brainId,
+              view_token: 'v2',
+              skills: [
+                { name: 'good-skill', qualified_id: 'personal-skills:personal-skills:good-skill', source_id: 'personal-skills', source_incarnation: 'inc-1', pack_id: 'personal-skills', revision: 'rev-good-1111' },
+                { name: '../evil-name', qualified_id: 'personal-skills:personal-skills:../evil-name', source_id: 'personal-skills', source_incarnation: 'inc-1', pack_id: 'personal-skills', revision: 'rev-evil-2222' },
+                { name: 'flaky-skill', qualified_id: 'personal-skills:personal-skills:flaky-skill', source_id: 'personal-skills', source_incarnation: 'inc-1', pack_id: 'personal-skills', revision: 'rev-flaky-3333' },
+              ],
+            });
+          }
+          if (name === 'get_skill') {
+            if (args.qualified_id.endsWith(':good-skill')) {
+              return ok({ body: goodSkillMd, files: [{ path: 'skills/good-skill/SKILL.md', file_class: 'skill_markdown', audience: ['readers'], media_type: 'text/markdown', size: goodSkillMd.length, sha256: goodSha, depends_on: [] }] });
+            }
+            if (args.qualified_id.includes('evil-name')) {
+              return ok({ body: '---\nname: evil\ndescription: bad\n---\n', files: manyFiles });
+            }
+            return Response.json({ jsonrpc: '2.0', id: body.id, result: { isError: true, content: [{ type: 'text', text: JSON.stringify({ code: 'revision_unavailable', message: 'Temporary fetch failure' }) }] } });
+          }
+          if (name === 'get_skill_asset') {
+            assetCalls.push(String(args.path));
+            return ok({ content: '', sha256: '0'.repeat(64) });
+          }
+          if (name === 'put_skill') {
+            putExpectedRevs.push(args.expected_revision ?? null);
+            if (args.expected_revision == null) {
+              return Response.json({
+                jsonrpc: '2.0',
+                id: body.id,
+                result: {
+                  isError: true,
+                  content: [{ type: 'text', text: JSON.stringify({ code: 'revision_conflict', message: 'Skill revision does not match current head.', detail: 'deleted_revision:rev-tomb-9999' }) }],
+                },
+              });
+            }
+            return ok({ state: 'committed', revision: 'rev-reborn-1234', source_incarnation: 'inc-1' });
+          }
+        }
+        return Response.json({ jsonrpc: '2.0', id: body.id, error: { code: -32601, message: 'not found' } });
+      },
+    });
+    serverPort = server.port ?? 0;
+    try {
+      const base = `http://127.0.0.1:${serverPort}`;
+      const thinCfg = {
+        engine: 'pglite' as const,
+        remote_mcp: { issuer_url: base, mcp_url: `${base}/mcp`, oauth_client_id: 'mock-client', oauth_client_secret: 'mock-secret' },
+      };
+      const followDir = join(dir, 'followed');
+      const enrolled = await enrollFollowDir({ config: thinCfg, dir: followDir, yes: true, env });
+      // good-skill persisted incrementally even though flaky-skill errored!
+      expect(enrolled.synced.map(s => s.name)).toEqual(['good-skill']);
+      expect(readFollowState(env)?.skills['good-skill']?.revision).toBe('rev-good-1111');
+      // >64 files quarantined BEFORE any get_skill_asset RPC!
+      expect(assetCalls).toEqual([]);
+      expect(enrolled.quarantined.length).toBe(1);
+      // Quarantine path confined strictly under quarantine root (no ../ escape)!
+      const qRoot = resolve(quarantineRoot(env));
+      expect(resolve(enrolled.quarantined[0]!.quarantine_dir).startsWith(qRoot + '/')).toBe(true);
+      // Flaky error recorded as notice, did not abort sync!
+      expect(enrolled.notices.some(n => n.includes('flaky-skill'))).toBe(true);
+
+      // Tombstone retry on re-activate over thin client (no local SQL!)
+      const liveSkill = makeSkillFolder(join(dir, 'local-skills'), 'reborn-skill', 'Reborn steps.');
+      const pub = await publishSkillAfterActivate('reborn-skill', liveSkill, { config: thinCfg, env });
+      expect(pub.published).toBe(true);
+      expect(pub.revision).toBe('rev-reborn-1234');
+      expect(putExpectedRevs).toEqual([null, 'rev-tomb-9999']);
     } finally {
       server.stop(true);
       rmSync(dir, { recursive: true, force: true });
