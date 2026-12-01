@@ -57,6 +57,8 @@ export async function absentRecordedFile(engine: BrainEngine, sourceId: string, 
   if (!sourcePath || !isSyncable(sourcePath, { metafilePage: isNestedSkipMetafile })) return null;
   const target = await resolvePageWriteTarget(engine, page.slug, sourceId, { includeDeleted: true });
   if (!target.ok || inSyncableTree(target.filePath)) return null;
+  const scopeRel = () => relative(target.writeRoot, target.filePath).split('\\').join('/');
+  if (!isSyncable(sourcePath, { metafilePage: isNestedSkipMetafile, scopeRel })) return null;
   if (!isNestedSkipMetafile(sourcePath)) return sourcePath;
   // GBRA-150: a nested metafile's page is reconciled only when it is typed (as last committed, since its file is gone).
   const [source] = await engine.executeRaw<{ local_path: string | null; last_commit: string | null }>('SELECT local_path, last_commit FROM sources WHERE id=$1', [sourceId]);

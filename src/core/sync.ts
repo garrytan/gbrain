@@ -479,12 +479,16 @@ export function isRetiredAtomPath(path: string): boolean {
   return normalized.slice('atoms/'.length).split('/').some((seg) => seg.startsWith('_'));
 }
 
-export function isPathPruned(path: string, includeHidden?: string[]): boolean {
+export function isPathPruned(path: string, includeHidden?: string[], rawPath?: string): boolean {
   const segments = path.split('/');
   if (segments.some((seg) => PRUNE_DIR_NAMES.has(seg) || seg === OWNED_FOLDER_ROOT || seg.endsWith('.raw'))) return true;
   const hiddenPruned = segments.some((seg) => seg.startsWith('.')) || isRetiredAtomPath(path);
   if (!hiddenPruned) return false;
-  return !(includeHidden && includeHidden.length > 0 && matchesAnyGlob(path, includeHidden));
+  if (!includeHidden || includeHidden.length === 0) return true;
+  return !(
+    matchesAnyGlob(path, includeHidden)
+    || (rawPath !== undefined && rawPath !== path && matchesAnyGlob(rawPath, includeHidden))
+  );
 }
 
 /**
@@ -684,7 +688,7 @@ function classifySync(path: string, opts: SyncableOptions = {}): SyncableReason 
   // vendor/generated trees (`node_modules/`, `vendor/`, …) at any depth.
   // `opts.includeHidden` can waive the leading-dot part of this — see
   // `isPathPruned`'s doc comment for exactly what is and isn't waivable.
-  if (isPathPruned(opts.scopeRel ? opts.scopeRel(path) : path, opts.includeHidden)) return 'pruned-dir';
+  if (isPathPruned(opts.scopeRel ? opts.scopeRel(path) : path, opts.includeHidden, path)) return 'pruned-dir';
 
   // Skip meta files that aren't pages (a typed nested one is a page when the caller's predicate says so)
   if (isSyncMetafile(path) && !opts.metafilePage?.(path)) return 'metafile';

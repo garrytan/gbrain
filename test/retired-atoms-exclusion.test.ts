@@ -6,6 +6,7 @@
  * git-backed and repo-less brains.
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import { execFileSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -16,6 +17,8 @@ import { fetchFar, _resetPrefixCacheForTests } from '../src/core/brainstorm/doma
 import { unsyncableReason, isPathPruned, isSyncable } from '../src/core/sync.ts';
 import { planReconcileDeletes } from '../src/core/sync-reconcile.ts';
 import { selectionEligible } from '../src/core/persistence/sync-pass-episode.ts';
+import { checkHiddenBySearchPolicy } from '../src/commands/doctor/checks/calibration.ts';
+import { absentRecordedFile } from '../src/core/persistence/detached-pages.ts';
 import { collectSyncableFiles } from '../src/commands/import.ts';
 import { operationsByName } from '../src/core/operations.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
@@ -330,5 +333,43 @@ describe('retired/staging underscore atom exclusion (GST-4658)', () => {
     );
     expect(plan.staleSlugs).toEqual(['brain/atoms/deleted-live']);
     expect(plan.reconcilableCount).toBe(2);
+
+    // Repo-relative sync.include_hidden waivers (e.g. 'brain/.decisions/**') keep working alongside scopeRel
+    expect(isSyncable('brain/.decisions/001.md', { scopeRel, includeHidden: ['brain/.decisions/**'] })).toBe(true);
+    expect(isSyncable('brain/.decisions/001.md', { scopeRel, includeHidden: ['.decisions/**'] })).toBe(true);
+    expect(isSyncable('brain/.decisions/001.md', { scopeRel })).toBe(false);
+  });
+
+  test('checkHiddenBySearchPolicy counts direct and nested retired atoms and absentRecordedFile spares scoped atoms/_*', async () => {
+    await seedPage('atoms/_culled/old');
+    await seedPage('atoms/2026-04-01/_culled/nested');
+    await seedPage('atoms/2026-04-01/real_atom');
+    const check = await checkHiddenBySearchPolicy(engine);
+    const counts = (check.details?.counts ?? {}) as Record<string, number>;
+    expect(check.status).toBe('ok');
+    expect(counts['atoms/_']).toBe(2);
+
+    const tmp = mkdtempSync(join(tmpdir(), 'gbrain-scoped-absent-'));
+    execFileSync('git', ['init', '-q'], { cwd: tmp });
+    const scopeDir = join(tmp, 'brain');
+    mkdirSync(scopeDir, { recursive: true });
+    try {
+      await engine.executeRaw(
+        "INSERT INTO sources (id, name, local_path) VALUES ('scoped-absent', 'scoped-absent', $1) ON CONFLICT (id) DO UPDATE SET local_path = EXCLUDED.local_path",
+        [scopeDir],
+      );
+      await engine.putPage(
+        'brain/atoms/_culled/old',
+        { type: 'note', title: 'Culled', compiled_truth: 'Culled', timeline: '', source_path: 'brain/atoms/_culled/old.md' },
+        { sourceId: 'scoped-absent' },
+      );
+      const absent = await absentRecordedFile(engine, 'scoped-absent', {
+        slug: 'brain/atoms/_culled/old',
+        source_path: 'brain/atoms/_culled/old.md',
+      });
+      expect(absent).toBeNull();
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
   });
 });

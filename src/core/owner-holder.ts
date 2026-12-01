@@ -16,6 +16,7 @@
  * identity to untrusted remote callers.
  */
 import type { BrainEngine } from './engine.ts';
+import { lacksRawSql } from './engine-capabilities.ts';
 import { rethrowCapabilityRefusal } from './engine-capability-refusal.ts';
 import { ownerIdentity } from './identity/owner.ts';
 import { normalizeAlias } from './search/alias-normalize.ts';
@@ -59,7 +60,7 @@ async function readUniqueOwnerAliases(
   targetSlugs: string[],
   ownerSourceId: string | null = null,
 ): Promise<string[]> {
-  if (targetSlugs.length === 0 || typeof engine.executeRaw !== 'function') return [];
+  if (targetSlugs.length === 0 || lacksRawSql(engine) || typeof engine.executeRaw !== 'function') return [];
   try {
     const sourceFilter = ownerSourceId ? ' AND p.source_id = $2' : '';
     const candidateParams: unknown[] = ownerSourceId ? [targetSlugs, ownerSourceId] : [targetSlugs];
@@ -203,7 +204,7 @@ export async function resolveOwnerHolders(
   let ownerEntitySourceId: string | null = null;
   let ownerMember: string | null = null;
 
-  if (typeof engine.executeRaw === 'function') {
+  if (!lacksRawSql(engine) && typeof engine.executeRaw === 'function') {
     try {
       const identity = await ownerIdentity(engine);
       const idMember = identity.member;
@@ -255,9 +256,14 @@ export async function resolveOwnerHolders(
         }
       }
     } catch (err) {
-      // silent-read-ok: pre-access/pre-v299 schema without access_members/access_member_sources/access_member_links/sources/config/pages stays on configured value or 'self'; real errors rethrow
+      // silent-read-ok: pre-access/pre-v308 schema without access tables or member columns stays on configured value or 'self'; real errors rethrow
       rethrowCapabilityRefusal(err);
-      if (!isMissingSchemaObject(err, 'table', ['access_members', 'access_member_sources', 'access_member_links', 'sources', 'config', 'pages'])) throw err;
+      if (
+        !isMissingSchemaObject(err, 'table', ['access_members', 'access_group_members', 'access_member_sources', 'access_member_links', 'sources', 'config', 'pages'])
+        && !isMissingSchemaObject(err, 'column', ['email', 'kind', 'labelled_only'])
+      ) {
+        throw err;
+      }
     }
   }
 

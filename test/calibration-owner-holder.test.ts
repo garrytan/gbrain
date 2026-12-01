@@ -533,5 +533,28 @@ describe('calibration / lsd / takes owner-holder resolution (GST-4658)', () => {
     }) as PGLiteEngine['executeRaw'];
     const fallbackV206 = await resolveOwnerHolders(preV206, { remote: false });
     expect(fallbackV206.canonical).toBe('people/alice-example');
+
+    // Pre-v308 missing access_members.labelled_only column or access_group_members table falls back cleanly
+    const preV308 = Object.create(engine) as PGLiteEngine;
+    preV308.executeRaw = (async (sql: string, params?: unknown[]) => {
+      if (String(sql).includes('labelled_only')) {
+        const err = new Error('column m.labelled_only does not exist') as Error & { code: string };
+        err.code = '42703';
+        throw err;
+      }
+      return engine.executeRaw(sql, params);
+    }) as PGLiteEngine['executeRaw'];
+    const fallbackV308 = await resolveOwnerHolders(preV308, { remote: false, configValue: 'people/alice-example' });
+    expect(fallbackV308.canonical).toBe('people/alice-example');
+
+    // RustEngine (capabilities without 'raw_sql') never invokes executeRaw
+    const rustLike = Object.create(engine) as PGLiteEngine;
+    Object.defineProperty(rustLike, 'capabilities', { value: new Set(['config', 'pages']), configurable: true });
+    rustLike.executeRaw = (async () => {
+      throw new Error('engine_capability_missing: executeRaw');
+    }) as PGLiteEngine['executeRaw'];
+    const rustResolved = await resolveOwnerHolders(rustLike, { remote: false, configValue: 'people/alice-example' });
+    expect(rustResolved.canonical).toBe('people/alice-example');
+    expect(rustResolved.holders).toContain('self');
   });
 });
