@@ -521,6 +521,44 @@ describe('engine parity: link temporal state', () => {
   );
 
   parityTest(
+    'relationship notes keep only targets in the listed target sources: none listed reads every source, an empty list reads none, and a private target stays hidden under excludePrivate',
+    { methods: ['putPage', 'addLink', 'listRelationshipNoteRows'] },
+    async (engine, backend) => {
+      await seedCompanies(engine);
+      await engine.putPage('companies/hush-co', page('Hush Co', { type: 'company', frontmatter: { visibility: 'private' } }));
+      await engine.putPage(ALICE, page('Alice', { type: 'person' }));
+      await createSource(engine, backend, 'away', {});
+      await engine.putPage('companies/away-co', page('Away Co', { type: 'company' }), { sourceId: 'away' });
+      for (const [to, toSourceId] of [[ACME, 'default'], ['companies/hush-co', 'default'], ['companies/away-co', 'away']] as const) {
+        await engine.addLink(ALICE, to, `works at ${to}`, 'works_at', 'manual', undefined, undefined, { fromSourceId: 'default', toSourceId });
+      }
+      const targets = async (excludePrivate: boolean, targetSources?: readonly string[]) =>
+        sorted((await engine.listRelationshipNoteRows([{ slug: ALICE, source_id: 'default' }], { excludePrivate, targetSources })).map(r => r.to_slug));
+      const read = {
+        any: await targets(false),
+        anyHidden: await targets(true),
+        defaultOnly: await targets(false, ['default']),
+        awayOnly: await targets(false, ['away']),
+        both: await targets(false, ['default', 'away']),
+        bothHidden: await targets(true, ['default', 'away']),
+        none: await targets(false, []),
+        unknown: await targets(false, ['nowhere']),
+      };
+      expect(read).toEqual({
+        any: ['companies/acme-example', 'companies/away-co', 'companies/hush-co'],
+        anyHidden: ['companies/acme-example', 'companies/away-co'],
+        defaultOnly: ['companies/acme-example', 'companies/hush-co'],
+        awayOnly: ['companies/away-co'],
+        both: ['companies/acme-example', 'companies/away-co', 'companies/hush-co'],
+        bothHidden: ['companies/acme-example', 'companies/away-co'],
+        none: [],
+        unknown: [],
+      });
+      return read;
+    },
+  );
+
+  parityTest(
     'listAmendmentsNotApplied under excludePrivate skips amending pages of an owner-only source, and under the closed form every amending page while one exists',
     { methods: ['setConfig', 'putPage', 'getPage', 'addLinksBatch', 'listAmendmentsNotApplied'] },
     async (engine, backend) => {

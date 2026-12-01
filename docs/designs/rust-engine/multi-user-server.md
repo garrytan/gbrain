@@ -485,9 +485,9 @@ source list, reads nothing. Residual, fail-closed: a claim whose allowlist comes
 looks like a token grant, so a list without `default` leaves the default core block out, where in process it is in. The one exception is the link-target list of a
 record read (`referrerSources`): both stores read an empty list as no source, so its readable pages still answer their
 status. The page check and the member's own read are two reads: a page whose readers change between them is answered as
-the check saw it. `listRelationshipNoteRows` keeps its row: the server keeps only granted and readable subjects and sets
-the page policy, but the store read does not filter a relationship's target by source, so a granted subject's
-relationship to a page in another source still names that page. The row leaves when the store read takes the caller's target sources. The A1 guard slices name two losses, both fail-closed: on a brain whose operator relaxed privacy for remote
+the check saw it. `listRelationshipNoteRows` has no row: the server keeps only granted and readable subjects, sets
+the page policy and gives the read the caller's target sources (the client's own list narrowed to the grant, or the grant), so a
+granted subject's relationship to a page in another source is not named. The A1 guard slices name two losses, both fail-closed: on a brain whose operator relaxed privacy for remote
 reads, these members answer less than `get_page` does (they keep the caller's own page policy); and a read limited by its rows and filtered by its output can return fewer rows than its limit (no group-A member is one; group D's six limited reads take the policy inside the read, so none is). `readPageHiddenFromCaller` keeps the policy part the client chose (`read` or `access`) and
 answers hidden for a source outside the grant; within the grant it still tells its caller whether a page it may not read
 exists, as it does in process.
