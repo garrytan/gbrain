@@ -431,9 +431,9 @@ function isTableHeaderLine(line: string, path: string[]): boolean {
   let node: unknown = parsed;
   for (const seg of path) {
     if (!isTable(node)) return false;
-    const keys = Object.keys(node);
-    if (keys.length !== 1 || keys[0] !== seg) return false;
-    node = node[seg];
+    const entries = Object.entries(node);
+    if (entries.length !== 1 || entries[0]![0] !== seg) return false;
+    node = entries[0]![1];
   }
   return isTable(node) && Object.keys(node).length === 0;
 }

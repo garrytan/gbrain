@@ -4,6 +4,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileBounded, isDurabilityHardenedAsync } from '../src/core/brain-repo-durability.ts';
+import { withEnv } from './helpers/with-env.ts';
 
 const dir = mkdtempSync(join(tmpdir(), 'gbrain-bounded-exec-'));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -154,21 +155,20 @@ test('killTree kills descendants on Linux even when ps fails and catches late-fo
   const pidFile = join(dir, 'killtree-no-ps.pid');
   writeFileSync(script, `#!/bin/sh\nsleep 30 &\necho $! > '${pidFile}.tmp' && mv '${pidFile}.tmp' '${pidFile}'\nwait\n`, { mode: 0o755 });
   chmodSync(script, 0o755);
-  const oldPath = process.env.PATH;
   const abort1 = new AbortController();
   let grandchild1 = 0;
   try {
-    process.env.PATH = `${fakeBin}:${oldPath ?? ''}`;
-    const run = execFileBounded(script, [], { timeout: 30_000, termGraceMs: 10_000, signal: abort1.signal, killTree: true });
-    for (const until = performance.now() + 10_000; !existsSync(pidFile) && performance.now() < until;) await Bun.sleep(10);
-    expect(existsSync(pidFile)).toBe(true);
-    grandchild1 = Number(readFileSync(pidFile, 'utf8').trim());
-    expect(grandchild1).toBeGreaterThan(0);
-    abort1.abort();
-    expect((await run).error).toMatchObject({ code: 'ABORT_ERR', killed: true });
-    expect(pidAlive(grandchild1)).toBe(false);
+    await withEnv({ PATH: `${fakeBin}:${process.env.PATH ?? ''}` }, async () => {
+      const run = execFileBounded(script, [], { timeout: 30_000, termGraceMs: 10_000, signal: abort1.signal, killTree: true });
+      for (const until = performance.now() + 10_000; !existsSync(pidFile) && performance.now() < until;) await Bun.sleep(10);
+      expect(existsSync(pidFile)).toBe(true);
+      grandchild1 = Number(readFileSync(pidFile, 'utf8').trim());
+      expect(grandchild1).toBeGreaterThan(0);
+      abort1.abort();
+      expect((await run).error).toMatchObject({ code: 'ABORT_ERR', killed: true });
+      expect(pidAlive(grandchild1)).toBe(false);
+    });
   } finally {
-    process.env.PATH = oldPath;
     if (grandchild1 > 0) try { process.kill(grandchild1, 'SIGKILL'); } catch { /* gone */ }
   }
 

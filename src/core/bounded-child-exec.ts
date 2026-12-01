@@ -55,6 +55,7 @@ function collectTree(children: Map<number, number[]>, roots: number[]): number[]
 function linuxDescendantsOf(roots: number[]): number[] {
   if (roots.length === 0) return [];
   let entries: string[];
+  // silent-read-ok: /proc unavailable means no readable descendant list; direct child.kill still runs
   try { entries = readdirSync('/proc'); } catch { return []; }
   const children = new Map<number, number[]>();
   for (const name of entries) {
