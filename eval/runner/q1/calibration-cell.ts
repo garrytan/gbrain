@@ -95,7 +95,7 @@ if (import.meta.main) {
     policy: { lease, usageLog, env: keys, routeCaps: { caps: { ...DEFAULT_ROUTE_CAPS }, slots: { ...DEFAULT_ROUTE_CLASSES }, defaultClass: 'extraction' } } });
   proxy.start();
   try {
-    const result = await runCell(def, { out, providerProxy: `http://127.0.0.1:${proxy.port}`, frontier: false });
+    const result = await runCell(def, { out, providerProxy: `http://127.0.0.1:${proxy.port}`, keyless: !!keyless, paidWindow: keyless ? null : one('--paid-window') ?? null, frontier: false });
     const table = readerTokenizer(reader).encoding;
     const other = table === 'o200k_base' ? 'cl100k_base' : 'o200k_base';
     const alt = calibrationSamples(out, { encoding: other }).filter(s => s.reader === reader);

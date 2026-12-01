@@ -224,11 +224,11 @@ describe('SOTA dev cells', () => {
     expect(pool.filter(id => SOTA_DEV_CONVERSATIONS.includes(id.split(':')[0])).sort()).toEqual(SOTA_DEV_IDS);
   });
 
-  test('the in-process gbrain-defaults cell builds the gbrain agent, and refuses a metering proxy', () => {
+  test('the in-process gbrain-defaults cell builds the gbrain agent with or without a metering proxy', () => {
     const def = sotaCells()[1];
     const sanitizer = new Sanitizer(corpus, 'test');
     expect(systemFor(def, { out: join(tmp, 'system-for'), embed: 'hash' }, sanitizer)).toBeInstanceOf(GbrainAgentSystem);
-    expect(() => systemFor(def, { out: join(tmp, 'system-for'), providerProxy: 'http://127.0.0.1:1' }, sanitizer)).toThrow(ScoreboardError);
+    expect(systemFor(def, { out: join(tmp, 'system-for'), providerProxy: 'http://127.0.0.1:1', embed: 'hash' }, sanitizer)).toBeInstanceOf(GbrainAgentSystem);
   });
 });
 

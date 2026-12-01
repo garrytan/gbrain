@@ -77,7 +77,7 @@ export type BG1BlockId = 'BG1-S1' | 'BG1';
 export type BG1CBlockId = 'BG1C-smoke' | 'BG1C';
 /** The SOTA loop's spend blocks: the dev test and the leader cache, each its own paid window and ledger run. */
 export type SotaBlockId = 'SOTA-dev' | 'SOTA-leader';
-export type BN10BlockId = 'BN10-dry' | 'BN10';
+export type BN10BlockId = 'BN10-dry' | 'BN10' | 'BN10-agent-dry' | 'BN10-agent' | 'BN10-agent-particle';
 export type WeeklyLineBlockId = 'BGW' | 'BGW-pilot' | 'BGW-judge';
 /** The cost-and-speed experiment's spend blocks (cs1.ts): the counted cells, the paid pilot and the keyless capacity check. */
 export type CS1BlockId = 'CS1' | 'CS1-pilot' | 'CS1-capacity';
@@ -208,8 +208,8 @@ export interface CellDefinition {
   /** VM units: conversations per launch (a shim cell on S1 launches one VM per conversation). */
   shards: number;
   expected_hours: number;
-  /** Shim cells: the stack's bootstrap environment and config (`GBRAIN_FULL_SURFACE=1` for gbrain's full-surface cell). */
-  launch?: { env: Record<string, string>; config: 'recipe' | 'common' | 'shipped-0.31' | 'observations' | 'read-route' };
+  /** Stack or in-process F6 launch environment and config (`GBRAIN_FULL_SURFACE=1` for gbrain's full-surface cell; `in-process` for in-process F6 agent cells). */
+  launch?: { env: Record<string, string>; config: 'recipe' | 'common' | 'shipped-0.31' | 'observations' | 'read-route' | 'in-process' };
   /**
    * RS1, BG1 and BG1-C: the cell's conversations are the custodian's kept list (eval/runner/memory-qa/corpus.ts rs1Kept, bg1Kept),
    * in slot order, and launch unit (shard) i runs kept conversations i x kept_units to (i + 1) x kept_units - 1. A Set W cell
@@ -577,6 +577,29 @@ export const BN10_ASSUMPTIONS = {
 };
 
 /**
+ * BEAM-10M 40-turn gbrain-agent assumptions (A1 / GST-4551): in-process GbrainAgentSystem with GBRAIN_F6=1
+ * conversation fact extraction, query (with token_budget so search.query_facts_block activates), search, get_page and
+ * recall at gbrain's pinned master release. Kept separate from BN10_ASSUMPTIONS so the frozen single-shot bn10-newest
+ * cells stay unchanged, and from ASSUMPTIONS so q1-cells.json stays byte-identical.
+ */
+export const BN10_AGENT_ASSUMPTIONS = {
+  gbrain_sha: '13e70cb42366a43d1911a395679742c2de8dcbb7',
+  gbrain_version: 'v0.60.791.0',
+  /** Deterministic content SHA-256 of the installed node_modules/gbrain v0.60.791.0 package tree (regressionPackageHash). */
+  gbrain_package_sha256: '78c3c783c6237ba767880b9172e8c2a35398e9f56bca8fc3ffb0e07232bcead0',
+  bun_image: F6_ASSUMPTIONS.bun_image,
+  ingest_usd_per_mtok: { 'gbrain-defaults:bn10-agent': 0.08, 'gbrain-defaults:bn10-agent-particle': 0.08 } as Record<string, number>,
+  hours_per_mtok: { 'gbrain-defaults:bn10-agent': 1.92, 'gbrain-defaults:bn10-agent-particle': 1.92 } as Record<string, number>,
+  /** Agent input/output tokens per answer until Stage-0 measures actual trajectories: Q1's measured file-agent rates on S1 (130k) and S2b (73k). */
+  agent: {
+    'gbrain-defaults': { S1: 130_000, 'S2b-ingest': 73_000, output: 2_000 },
+    'baseline-file-agent': { S1: 130_000, 'S2b-ingest': 73_000, output: 2_000 },
+  } as Record<string, Record<string, number | Record<string, number>>>,
+  /** gbrain tool calls per answer, each priced at ASSUMPTIONS.gbrain_query_usd until Stage-0 measures actual counts. */
+  gbrain_tool_calls_per_answer: 10,
+};
+
+/**
  * RS1's rates (eval/runner/q1/cells/rs1.ts), each a named assumption stage 1 replaces with a measurement. They live apart
  * from ASSUMPTIONS and F6_ASSUMPTIONS so Q1's and F6's manifests stay byte-identical.
  */
@@ -834,7 +857,7 @@ export function ingestRate(def: Pick<CellDefinition, 'system' | 'configuration' 
   const family = def.benchmark.startsWith('beam') ? 'beam' : def.benchmark;
   const key = `${def.system}:${def.configuration}`;
   if (isBg1Benchmark(def.benchmark)) return bg1Rates(def.benchmark).ingest_usd_per_mtok[key] ?? (key === 'gbrain-defaults:f6-extract' ? 3.5 : 0);
-  return ASSUMPTIONS.ingest_usd_per_mtok[`${key}:${family}`] ?? ASSUMPTIONS.ingest_usd_per_mtok[key] ?? F6_ASSUMPTIONS.ingest_usd_per_mtok[key] ?? RS1_ASSUMPTIONS.ingest_usd_per_mtok[key] ?? BN10_ASSUMPTIONS.ingest_usd_per_mtok[key] ?? SOTA_ASSUMPTIONS.ingest_usd_per_mtok[key] ?? 0;
+  return ASSUMPTIONS.ingest_usd_per_mtok[`${key}:${family}`] ?? ASSUMPTIONS.ingest_usd_per_mtok[key] ?? F6_ASSUMPTIONS.ingest_usd_per_mtok[key] ?? RS1_ASSUMPTIONS.ingest_usd_per_mtok[key] ?? BN10_ASSUMPTIONS.ingest_usd_per_mtok[key] ?? BN10_AGENT_ASSUMPTIONS.ingest_usd_per_mtok[key] ?? SOTA_ASSUMPTIONS.ingest_usd_per_mtok[key] ?? 0;
 }
 
 /**
@@ -895,9 +918,12 @@ export function estimateCell(def: Omit<CellDefinition, 'estimate'>): CellEstimat
       else if (arm.mode === 'native-default') add('readers', answers(r) * call(r, byReader(ASSUMPTIONS.vendor_default_tokens, def.system) * perCl100k(r, def.block) + overhead(r, def.block), outTokens(r, def.block)));
       else if (arm.mode === 'full-context') add('full_context', fullContextCost(set, r, n));
       else if (arm.mode === 'agent') {
-        const a = (def.set in SOTA_SETS ? SOTA_ASSUMPTIONS.agent : ASSUMPTIONS.agent)[def.system];
+        const isBn10Agent = def.configuration === 'bn10-agent' || def.configuration === 'bn10-agent-particle' || def.block === 'BN10-agent' || def.block === 'BN10-agent-dry' || def.block === 'BN10-agent-particle';
+        const a = isBn10Agent ? BN10_AGENT_ASSUMPTIONS.agent[def.system] : (def.set in SOTA_SETS ? SOTA_ASSUMPTIONS.agent : ASSUMPTIONS.agent)[def.system];
         add('agent', n * call(r, agentTokens(a[def.set], r), agentTokens(a[`output_${def.set}`] ?? a.output, r)));
-        if (def.set in SOTA_SETS && def.system === 'gbrain-defaults') add('system_queries', n * SOTA_ASSUMPTIONS.gbrain_tool_calls_per_answer * ASSUMPTIONS.gbrain_query_usd);
+        if (def.system === 'gbrain-defaults' && (def.set in SOTA_SETS || isBn10Agent)) {
+          add('system_queries', n * (isBn10Agent ? BN10_AGENT_ASSUMPTIONS.gbrain_tool_calls_per_answer : SOTA_ASSUMPTIONS.gbrain_tool_calls_per_answer) * ASSUMPTIONS.gbrain_query_usd);
+        }
       }
       else if (arm.mode === 'own-answer' && arm.variant === 'think') { const a = ASSUMPTIONS.agent.think; add('own_answer', n * call(r, agentTokens(a[def.set], r), agentTokens(a[`output_${def.set}`] ?? a.output, r))); }
     }
@@ -996,12 +1022,12 @@ export function hoursPerMtok(system: string, configuration: string, benchmark: s
   const family = benchmark.startsWith('beam') ? 'beam' : benchmark;
   const bg1 = isBg1Benchmark(benchmark) ? bg1Rates(benchmark).hours_per_mtok[`${system}:${configuration}`] : undefined;
   if (bg1 !== undefined) return bg1;
-  return ASSUMPTIONS.hours_per_mtok[`${system}:${configuration}:${family}`] ?? ASSUMPTIONS.hours_per_mtok[`${system}:${configuration}`] ?? F6_ASSUMPTIONS.hours_per_mtok[`${system}:${configuration}`] ?? RS1_ASSUMPTIONS.hours_per_mtok[`${system}:${configuration}`] ?? BN10_ASSUMPTIONS.hours_per_mtok[`${system}:${configuration}`] ?? SOTA_ASSUMPTIONS.hours_per_mtok[`${system}:${configuration}`] ?? ASSUMPTIONS.hours_per_mtok[runner];
+  return ASSUMPTIONS.hours_per_mtok[`${system}:${configuration}:${family}`] ?? ASSUMPTIONS.hours_per_mtok[`${system}:${configuration}`] ?? F6_ASSUMPTIONS.hours_per_mtok[`${system}:${configuration}`] ?? RS1_ASSUMPTIONS.hours_per_mtok[`${system}:${configuration}`] ?? BN10_ASSUMPTIONS.hours_per_mtok[`${system}:${configuration}`] ?? BN10_AGENT_ASSUMPTIONS.hours_per_mtok[`${system}:${configuration}`] ?? SOTA_ASSUMPTIONS.hours_per_mtok[`${system}:${configuration}`] ?? ASSUMPTIONS.hours_per_mtok[runner];
 }
 
 /** One cell. `extra`: F6 cells name their own block, probes and launch environment, BG1's gbrain cell its frozen launch, and the SOTA loop's gbrain agent its runner (Q1 cells pass none of these). */
 export function makeCell(set: SetId, system: string, configuration: string, armSpecs: ArmSpec[],
-  extra: { ingest_replicate?: number; block?: BlockId; probes?: CellDefinition['probes']; launch?: NonNullable<CellDefinition['launch']>; launchEnv?: Record<string, string>; keptUnits?: number; runner?: CellDefinition['runner']; descriptiveView?: false } = {}): CellDefinition {
+  extra: { ingest_replicate?: number; block?: BlockId; probes?: CellDefinition['probes']; launch?: NonNullable<CellDefinition['launch']>; launchEnv?: Record<string, string>; keptUnits?: number; shards?: number; runner?: CellDefinition['runner']; descriptiveView?: false } = {}): CellDefinition {
   const s = ALL_SETS[set];
   const id = `${set.toLowerCase()}.${system}.${configuration}${extra.ingest_replicate && extra.ingest_replicate > 1 ? `.r${extra.ingest_replicate}` : ''}`;
   const runner = extra.runner ?? (SHIMS.has(system) ? 'shim' as const : 'in-process' as const);
@@ -1017,15 +1043,15 @@ export function makeCell(set: SetId, system: string, configuration: string, armS
       frontier: a.frontier ?? null, judge_repeats: a.judge_repeats ?? null, label: a.label ?? a.id, ...(a.anchor ? { anchor: true } : {}),
     };
   });
-  const shim = runner === 'shim' ? extra.launch ?? shimLaunch(system, configuration) : null;
-  const launch = shim && extra.launchEnv ? { ...shim, env: { ...shim.env, ...extra.launchEnv } } : shim;
+  const baseLaunch = runner === 'shim' ? (extra.launch ?? shimLaunch(system, configuration)) : (extra.launch ?? null);
+  const launch = baseLaunch && extra.launchEnv ? { ...baseLaunch, env: { ...baseLaunch.env, ...extra.launchEnv } } : baseLaunch;
   const perMtok = hoursPerMtok(system, configuration, s.benchmark, runner);
   const single = perMtok * s.corpus_tokens / 1e6;
-  const shards = extra.keptUnits ? Math.ceil(s.conversations / extra.keptUnits) : runner === 'shim' && (set === 'S1' || set === 'D8') ? s.conversations : runner === 'shim' && single > UNIT_LIMIT_HOURS ? Math.min(s.conversations, Math.ceil(single / 48)) : 1;
+  const shards = extra.shards ?? (extra.keptUnits ? Math.ceil(s.conversations / extra.keptUnits) : runner === 'shim' && (set === 'S1' || set === 'D8') ? s.conversations : runner === 'shim' && single > UNIT_LIMIT_HOURS ? Math.min(s.conversations, Math.ceil(single / 48)) : 1);
   const hours = Math.max(1, Math.ceil(single / shards));
   const base = { schema: CELL_SCHEMA as typeof CELL_SCHEMA, id, set, block: extra.block ?? s.block, benchmark: s.benchmark, split: s.split, selection: s.selection, exclusions: s.exclusions, system, configuration, runner,
     ingest_replicate: extra.ingest_replicate ?? 1, effort: 'medium' as const, canonical_instrument: s.benchmark, ...(extra.descriptiveView === false ? { descriptive_view: false as const } : {}), probes: extra.probes ?? { sample: 20, seed: `q1-probes-${set.toLowerCase()}`, conversations: set === 'S4' || set === 'S4-slice' || set === 'S5' ? 50 : null },
-    ...(s.only_conversations ? { only_conversations: s.only_conversations } : {}), ...(extra.keptUnits ? { kept_units: extra.keptUnits } : {}), shards, expected_hours: HOURS_OVERRIDES[id]?.hours ?? Math.min(48, hours), ...(launch ? shimCommands(system, launch) : {}), arms };
+    ...(s.only_conversations ? { only_conversations: s.only_conversations } : {}), ...(extra.keptUnits ? { kept_units: extra.keptUnits } : {}), shards, expected_hours: HOURS_OVERRIDES[id]?.hours ?? Math.min(48, hours), ...(launch ? (runner === 'shim' ? shimCommands(system, launch) : { launch }) : {}), arms };
   return { ...base, estimate: estimateCell(base), ...(LEASE_OVERRIDES[id] ? { lease: LEASE_OVERRIDES[id] } : {}), ...(REANSWER_OVERRIDES[id] ? { reanswer_invalid_before: REANSWER_OVERRIDES[id] } : {}), ...(FRESH_OVERRIDES[id] ? { fresh_before: FRESH_OVERRIDES[id] } : {}) };
 }
 
@@ -1246,7 +1272,7 @@ export const F6_BLOCK_IDS: readonly F6BlockId[] = ['F6-S1', 'F6-T2', 'F6-D8', 'F
 export const RS1_BLOCK_IDS: readonly RS1BlockId[] = ['RS1-S1', 'RS1'];
 export const BG1_BLOCK_IDS: readonly BG1BlockId[] = ['BG1-S1', 'BG1'];
 export const BG1C_BLOCK_IDS: readonly BG1CBlockId[] = ['BG1C-smoke', 'BG1C'];
-export const BN10_BLOCK_IDS: readonly BN10BlockId[] = ['BN10-dry', 'BN10'];
+export const BN10_BLOCK_IDS: readonly BN10BlockId[] = ['BN10-dry', 'BN10', 'BN10-agent-dry', 'BN10-agent', 'BN10-agent-particle'];
 export const SOTA_BLOCK_IDS: readonly SotaBlockId[] = ['SOTA-dev', 'SOTA-leader'];
 export const WEEKLY_LINE_BLOCK_IDS: readonly WeeklyLineBlockId[] = ['BGW', 'BGW-pilot', 'BGW-judge'];
 export const CS1_BLOCK_IDS: readonly CS1BlockId[] = ['CS1', 'CS1-pilot', 'CS1-capacity'];

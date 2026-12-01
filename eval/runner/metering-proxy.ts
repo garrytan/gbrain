@@ -704,6 +704,7 @@ export class MeteringProxy {
       this.log({ at, key, provider: prov, route, model, outcome: 'refused', reason, status, ...tagged });
       const m = this.meter(key);
       m.refused = { ...m.refused, [kind]: (m.refused?.[kind] ?? 0) + 1 };
+      if (kind === 'budget') m.last_refusal = reason;
       const r = json(status, kind, reason);
       for (const [k, v] of Object.entries(extra)) r.headers.set(k, v);
       return r;

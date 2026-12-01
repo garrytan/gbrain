@@ -27,6 +27,12 @@
       "cache_read": 0.2,
       "cache_write": 5
     },
+    "gemini:gemini-4-neon": {
+      "input": 3,
+      "output": 15,
+      "cache_read": 0.15,
+      "max_output": 65536
+    },
     "openai:gpt-4.1-mini": {
       "input": 0.4,
       "output": 1.6,
@@ -43,6 +49,19 @@
         "output": 15,
         "cache_read": 0.2,
         "cache_write": 5
+      }
+    },
+    "openai:gpt-6.2-astra": {
+      "input": 8,
+      "output": 40,
+      "cache_read": 0.4,
+      "cache_write": 10,
+      "long": {
+        "above_input_tokens": 272000,
+        "input": 16,
+        "output": 60,
+        "cache_read": 0.8,
+        "cache_write": 20
       }
     },
     "openai:gpt-6.2-sol": {
@@ -257,6 +276,33 @@
       "gbrain-defaults:bn10-newest": 1.92
     }
   },
+  "bn10_agent_assumptions": {
+    "gbrain_sha": "13e70cb42366a43d1911a395679742c2de8dcbb7",
+    "gbrain_version": "v0.60.791.0",
+    "gbrain_package_sha256": "78c3c783c6237ba767880b9172e8c2a35398e9f56bca8fc3ffb0e07232bcead0",
+    "bun_image": "oven/bun:1.4.4-slim@sha256:1846adf22496bd711036aae8be147e57bdebbaea2e5264e3e0b5af1db187d9a4",
+    "ingest_usd_per_mtok": {
+      "gbrain-defaults:bn10-agent": 0.08,
+      "gbrain-defaults:bn10-agent-particle": 0.08
+    },
+    "hours_per_mtok": {
+      "gbrain-defaults:bn10-agent": 1.92,
+      "gbrain-defaults:bn10-agent-particle": 1.92
+    },
+    "agent": {
+      "gbrain-defaults": {
+        "S1": 130000,
+        "S2b-ingest": 73000,
+        "output": 2000
+      },
+      "baseline-file-agent": {
+        "S1": 130000,
+        "S2b-ingest": 73000,
+        "output": 2000
+      }
+    },
+    "gbrain_tool_calls_per_answer": 10
+  },
   "sets": [
     {
       "id": "S1",
@@ -319,6 +365,27 @@
       "plan_usd": 216.93,
       "estimate_usd": 216.93,
       "cap_usd": 313.47
+    },
+    {
+      "id": "BN10-agent-dry",
+      "label": "BEAM-10M 40-turn gbrain-agent Stage-0 mechanical smoke and dry run (public BEAM-1M dev conversation 1m-16; gbrain-agent GBRAIN_F6=1 vs baseline-file-agent; R139 <$25 cap)",
+      "plan_usd": 18,
+      "estimate_usd": 18,
+      "cap_usd": 24
+    },
+    {
+      "id": "BN10-agent",
+      "label": "BEAM-10M 40-turn gbrain-agent counted cell (frontier readers Opus/Sol/Neon; in-process GbrainAgentSystem with GBRAIN_F6=1, query facts block, search, get_page and recall on sealed S1)",
+      "plan_usd": 398.23,
+      "estimate_usd": 398.23,
+      "cap_usd": 680.8
+    },
+    {
+      "id": "BN10-agent-particle",
+      "label": "BEAM-10M 40-turn gbrain-agent particle-1 counted cell (isolated from frontier units; runs only inside a crew-granted paid Particle window)",
+      "plan_usd": 134.02,
+      "estimate_usd": 134.02,
+      "cap_usd": 228.6
     }
   ],
   "cells": [
@@ -706,6 +773,376 @@
       }
     }
   ],
+  "addon_cells": [
+    {
+      "schema": "gbrain-evals/q1-cell/v1",
+      "id": "s1.gbrain-defaults.bn10-agent",
+      "set": "S1",
+      "block": "BN10-agent",
+      "benchmark": "beam-10m",
+      "split": "sealed",
+      "selection": {
+        "kind": "all"
+      },
+      "exclusions": [
+        {
+          "question_id": "10m-1:abstention:0",
+          "reason": "exposed in another thread's audit (eval/decisions/splits/beam-10m.json exclusions); run and reported apart, never in the confirmatory cohort"
+        }
+      ],
+      "system": "gbrain-defaults",
+      "configuration": "bn10-agent",
+      "runner": "in-process",
+      "ingest_replicate": 1,
+      "effort": "medium",
+      "canonical_instrument": "beam-10m",
+      "probes": {
+        "sample": 0,
+        "seed": "bn10-agent-probes-s1",
+        "conversations": 0
+      },
+      "shards": 10,
+      "expected_hours": 26,
+      "launch": {
+        "config": "in-process",
+        "env": {
+          "GBRAIN_F6": "1",
+          "GBRAIN_F6_EXTRACT_CAP_USD": "29",
+          "GBRAIN_SHA": "13e70cb42366a43d1911a395679742c2de8dcbb7",
+          "GBRAIN_PACKAGE_SHA256": "78c3c783c6237ba767880b9172e8c2a35398e9f56bca8fc3ffb0e07232bcead0"
+        }
+      },
+      "arms": [
+        {
+          "id": "whole-agent",
+          "cell_id": "s1.gbrain-defaults.bn10-agent.whole-agent",
+          "set": "S1",
+          "arm": "whole-system",
+          "mode": "agent",
+          "policy": null,
+          "budget": null,
+          "questions": null,
+          "readers": [
+            "anthropic:claude-opus-5-5",
+            "openai:gpt-6.2-sol",
+            "gemini:gemini-4-neon"
+          ],
+          "reader_replicates": {},
+          "frontier": {
+            "judges": [
+              "anthropic:claude-opus-5-5",
+              "openai:gpt-6.2-astra"
+            ],
+            "readers": null,
+            "sample": null,
+            "per_reader": true,
+            "judge_by_reader": {
+              "anthropic:claude-opus-5-5": "openai:gpt-6.2-astra",
+              "openai:gpt-6.2-sol": "anthropic:claude-opus-5-5",
+              "gemini:gemini-4-neon": "openai:gpt-6.2-astra"
+            },
+            "settings": {
+              "effort": "medium",
+              "max_tokens": 8000
+            }
+          },
+          "judge_repeats": null,
+          "label": "gbrain agent: query (token_budget 5500 facts block), search, get_page and recall, GBRAIN_F6=1, 40 turns"
+        }
+      ],
+      "estimate": {
+        "usd": 398.23,
+        "lines": {
+          "agent": 252,
+          "extraction": 110.66,
+          "fact_embeddings": 0.99,
+          "frontier_judges": 14.4,
+          "ingest": 8.8,
+          "judges": 0.82,
+          "system_queries": 10.56
+        }
+      },
+      "gbrain_build": {
+        "release": "v0.60.791.0",
+        "commit": "13e70cb42366a43d1911a395679742c2de8dcbb7"
+      },
+      "lease": {
+        "usd": 68.08,
+        "basis": "F6: estimate per shard x 1.25 plus twice the peak reservation ($9.15, file agent: one first turn per reader at once (3))"
+      }
+    },
+    {
+      "schema": "gbrain-evals/q1-cell/v1",
+      "id": "s1.gbrain-defaults.bn10-agent-particle",
+      "set": "S1",
+      "block": "BN10-agent-particle",
+      "benchmark": "beam-10m",
+      "split": "sealed",
+      "selection": {
+        "kind": "all"
+      },
+      "exclusions": [
+        {
+          "question_id": "10m-1:abstention:0",
+          "reason": "exposed in another thread's audit (eval/decisions/splits/beam-10m.json exclusions); run and reported apart, never in the confirmatory cohort"
+        }
+      ],
+      "system": "gbrain-defaults",
+      "configuration": "bn10-agent-particle",
+      "runner": "in-process",
+      "ingest_replicate": 1,
+      "effort": "medium",
+      "canonical_instrument": "beam-10m",
+      "probes": {
+        "sample": 0,
+        "seed": "bn10-agent-particle-probes-s1",
+        "conversations": 0
+      },
+      "shards": 10,
+      "expected_hours": 26,
+      "launch": {
+        "config": "in-process",
+        "env": {
+          "GBRAIN_F6": "1",
+          "GBRAIN_F6_EXTRACT_CAP_USD": "29",
+          "GBRAIN_SHA": "13e70cb42366a43d1911a395679742c2de8dcbb7",
+          "GBRAIN_PACKAGE_SHA256": "78c3c783c6237ba767880b9172e8c2a35398e9f56bca8fc3ffb0e07232bcead0"
+        }
+      },
+      "arms": [
+        {
+          "id": "whole-agent-particle",
+          "cell_id": "s1.gbrain-defaults.bn10-agent-particle.whole-agent-particle",
+          "set": "S1",
+          "arm": "whole-system",
+          "mode": "agent",
+          "policy": null,
+          "budget": null,
+          "questions": null,
+          "readers": [
+            "particle:particle-1"
+          ],
+          "reader_replicates": {},
+          "frontier": {
+            "judges": [
+              "anthropic:claude-opus-5-5"
+            ],
+            "readers": null,
+            "sample": null,
+            "per_reader": true,
+            "judge_by_reader": {
+              "particle:particle-1": "anthropic:claude-opus-5-5"
+            },
+            "settings": {
+              "effort": "medium",
+              "max_tokens": 8000
+            }
+          },
+          "judge_repeats": null,
+          "label": "gbrain agent: query (token_budget 5500 facts block), search, get_page and recall, GBRAIN_F6=1, 40 turns (particle-1)"
+        }
+      ],
+      "estimate": {
+        "usd": 134.02,
+        "lines": {
+          "agent": 6.9,
+          "extraction": 110.66,
+          "fact_embeddings": 0.99,
+          "frontier_judges": 2.88,
+          "ingest": 8.8,
+          "judges": 0.27,
+          "system_queries": 3.52
+        }
+      },
+      "gbrain_build": {
+        "release": "v0.60.791.0",
+        "commit": "13e70cb42366a43d1911a395679742c2de8dcbb7"
+      },
+      "lease": {
+        "usd": 22.86,
+        "basis": "F6: estimate per shard x 1.25 plus twice the peak reservation ($3.05, file agent: one first turn per reader at once (1))"
+      }
+    },
+    {
+      "schema": "gbrain-evals/q1-cell/v1",
+      "id": "s2b-ingest.gbrain-defaults.bn10-agent",
+      "set": "S2b-ingest",
+      "block": "BN10-agent-dry",
+      "benchmark": "beam-1m",
+      "split": "dev",
+      "selection": {
+        "kind": "stratified",
+        "limit": 10,
+        "stratify": "category",
+        "seed": "q1-ingest-probe"
+      },
+      "exclusions": [],
+      "system": "gbrain-defaults",
+      "configuration": "bn10-agent",
+      "runner": "in-process",
+      "ingest_replicate": 1,
+      "effort": "medium",
+      "canonical_instrument": "beam-1m",
+      "probes": {
+        "sample": 0,
+        "seed": "bn10-agent-probes-s2b-ingest",
+        "conversations": 0
+      },
+      "only_conversations": [
+        "1m-16"
+      ],
+      "shards": 1,
+      "expected_hours": 2,
+      "launch": {
+        "config": "in-process",
+        "env": {
+          "GBRAIN_F6": "1",
+          "GBRAIN_F6_EXTRACT_CAP_USD": "3",
+          "GBRAIN_SHA": "13e70cb42366a43d1911a395679742c2de8dcbb7",
+          "GBRAIN_PACKAGE_SHA256": "78c3c783c6237ba767880b9172e8c2a35398e9f56bca8fc3ffb0e07232bcead0"
+        }
+      },
+      "arms": [
+        {
+          "id": "whole-agent",
+          "cell_id": "s2b-ingest.gbrain-defaults.bn10-agent.whole-agent",
+          "set": "S2b-ingest",
+          "arm": "whole-system",
+          "mode": "agent",
+          "policy": null,
+          "budget": null,
+          "questions": null,
+          "readers": [
+            "anthropic:claude-opus-5-5",
+            "openai:gpt-6.2-sol",
+            "gemini:gemini-4-neon"
+          ],
+          "reader_replicates": {},
+          "frontier": {
+            "judges": [
+              "anthropic:claude-opus-5-5",
+              "openai:gpt-6.2-astra"
+            ],
+            "readers": null,
+            "sample": null,
+            "per_reader": true,
+            "judge_by_reader": {
+              "anthropic:claude-opus-5-5": "openai:gpt-6.2-astra",
+              "openai:gpt-6.2-sol": "anthropic:claude-opus-5-5",
+              "gemini:gemini-4-neon": "openai:gpt-6.2-astra"
+            },
+            "settings": {
+              "effort": "medium",
+              "max_tokens": 8000
+            }
+          },
+          "judge_repeats": null,
+          "label": "gbrain agent: query (token_budget 5500 facts block), search, get_page and recall, GBRAIN_F6=1, 40 turns"
+        }
+      ],
+      "estimate": {
+        "usd": 9.77,
+        "lines": {
+          "agent": 7.47,
+          "extraction": 0.93,
+          "fact_embeddings": 0.01,
+          "frontier_judges": 0.72,
+          "ingest": 0.07,
+          "judges": 0.04,
+          "system_queries": 0.53
+        }
+      },
+      "gbrain_build": {
+        "release": "v0.60.791.0",
+        "commit": "13e70cb42366a43d1911a395679742c2de8dcbb7"
+      },
+      "lease": {
+        "usd": 14,
+        "basis": "BN10-agent-dry Stage-0 R139 share ($14 of $24 block cap)"
+      }
+    },
+    {
+      "schema": "gbrain-evals/q1-cell/v1",
+      "id": "s2b-ingest.baseline-file-agent.baseline",
+      "set": "S2b-ingest",
+      "block": "BN10-agent-dry",
+      "benchmark": "beam-1m",
+      "split": "dev",
+      "selection": {
+        "kind": "stratified",
+        "limit": 10,
+        "stratify": "category",
+        "seed": "q1-ingest-probe"
+      },
+      "exclusions": [],
+      "system": "baseline-file-agent",
+      "configuration": "baseline",
+      "runner": "in-process",
+      "ingest_replicate": 1,
+      "effort": "medium",
+      "canonical_instrument": "beam-1m",
+      "probes": {
+        "sample": 0,
+        "seed": "bn10-agent-probes-s2b-ingest",
+        "conversations": 0
+      },
+      "only_conversations": [
+        "1m-16"
+      ],
+      "shards": 1,
+      "expected_hours": 1,
+      "arms": [
+        {
+          "id": "whole-agent",
+          "cell_id": "s2b-ingest.baseline-file-agent.baseline.whole-agent",
+          "set": "S2b-ingest",
+          "arm": "whole-system",
+          "mode": "agent",
+          "policy": null,
+          "budget": null,
+          "questions": null,
+          "readers": [
+            "anthropic:claude-opus-5-5",
+            "openai:gpt-6.2-sol",
+            "gemini:gemini-4-neon"
+          ],
+          "reader_replicates": {},
+          "frontier": {
+            "judges": [
+              "anthropic:claude-opus-5-5",
+              "openai:gpt-6.2-astra"
+            ],
+            "readers": null,
+            "sample": null,
+            "per_reader": true,
+            "judge_by_reader": {
+              "anthropic:claude-opus-5-5": "openai:gpt-6.2-astra",
+              "openai:gpt-6.2-sol": "anthropic:claude-opus-5-5",
+              "gemini:gemini-4-neon": "openai:gpt-6.2-astra"
+            },
+            "settings": {
+              "effort": "medium",
+              "max_tokens": 8000
+            }
+          },
+          "judge_repeats": null,
+          "label": "file agent: uncapped grep, 40 turns (BN10-agent Stage-0 headroom baseline)"
+        }
+      ],
+      "estimate": {
+        "usd": 8.23,
+        "lines": {
+          "agent": 7.47,
+          "frontier_judges": 0.72,
+          "judges": 0.04
+        }
+      },
+      "lease": {
+        "usd": 10,
+        "basis": "BN10-agent-dry Stage-0 R139 headroom share ($10 of $24 block cap)"
+      }
+    }
+  ],
   "total_usd": 216.93,
   "plan_total_usd": 216.93,
   "cap_usd": 313.47,
@@ -717,6 +1154,12 @@
     "anthropic:claude-opus-5-5": "openai:gpt-6.1-sol",
     "openai:gpt-6.2-sol": "anthropic:claude-opus-5-5",
     "particle:particle-1": "openai:gpt-6.1-sol"
+  },
+  "agent_frontier_judges": {
+    "anthropic:claude-opus-5-5": "openai:gpt-6.2-astra",
+    "openai:gpt-6.2-sol": "anthropic:claude-opus-5-5",
+    "gemini:gemini-4-neon": "openai:gpt-6.2-astra",
+    "particle:particle-1": "anthropic:claude-opus-5-5"
   },
   "reread_plans": [
     {

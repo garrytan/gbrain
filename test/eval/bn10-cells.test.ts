@@ -2,9 +2,9 @@ import { afterAll, describe, expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { BN10_ASSUMPTIONS, definitionProblems, estimateCell, frontierJudgesFor, PER_READER_JUDGE_SETTINGS, policyKey, type CellDefinition } from '../../eval/runner/q1/cells/definitions.ts';
-import { BN10_DRY_RUN_CAP_USD, BN10_MANIFEST_PATH, bn10ManifestText, buildBN10Manifest, OPUS, PARTICLE, SOL } from '../../eval/runner/q1/cells/bn10.ts';
-import { loadCellManifest, runCell } from '../../eval/runner/q1/cell.ts';
+import { BN10_AGENT_ASSUMPTIONS, BN10_ASSUMPTIONS, definitionProblems, estimateCell, frontierJudgesFor, PER_READER_JUDGE_SETTINGS, policyKey, type CellDefinition } from '../../eval/runner/q1/cells/definitions.ts';
+import { ASTRA, BN10_AGENT_CONFIGURATION, BN10_AGENT_DRY_BASELINE_LEASE_USD, BN10_AGENT_DRY_GBRAIN_LEASE_USD, BN10_AGENT_PARTICLE_CONFIGURATION, BN10_AGENT_STAGE0_CAP_USD, BN10_DRY_RUN_CAP_USD, BN10_MANIFEST_PATH, bn10ManifestText, buildBN10Manifest, NEON, OPUS, PARTICLE, SOL } from '../../eval/runner/q1/cells/bn10.ts';
+import { campaignManifest, cellUsesParticle, findCell, loadCellManifest, runCell, runUpstreamOptions } from '../../eval/runner/q1/cell.ts';
 import type { Corpus, MemoryQuestion } from '../../eval/runner/memory-qa/corpus.ts';
 import type { ChatLike, ChatResult } from '../../eval/runner/memory-qa/qa-v2.ts';
 import type { PublicQuestion, RetrievalPolicy } from '../../eval/runner/systems/types.ts';
@@ -99,5 +99,91 @@ describe('the whole arm\'s identity on the runner', () => {
     expect(new Set(of(whole).map(c => c.mode))).toEqual(new Set(['vendor-default']));
     expect(of(whole)[0].settings).toEqual({ op: 'query', args: {}, overlay: p.retrieval!.overlay });
     expect(new Set(of(p).map(c => c.mode))).toEqual(new Set(['fixed-evidence']));
+  });
+});
+
+describe('40-turn gbrain-agent BEAM-10M cells (bn10-agent)', () => {
+  test('addon_cells isolates particle-1 in its own cell, keeps frontier cells free of PARTICLE_API_KEY, and fits BN10-agent-dry leases inside the $24 block cap', () => {
+    const addons = m.addon_cells ?? [];
+    expect(addons.map(c => c.id)).toEqual([
+      's1.gbrain-defaults.bn10-agent',
+      's1.gbrain-defaults.bn10-agent-particle',
+      's2b-ingest.gbrain-defaults.bn10-agent',
+      's2b-ingest.baseline-file-agent.baseline',
+    ]);
+    for (const c of addons) {
+      expect(definitionProblems(c, KINDS)).toEqual([]);
+      expect(c.runner).toBe('in-process');
+      for (const a of c.arms) expect(a.frontier?.settings).toEqual(PER_READER_JUDGE_SETTINGS);
+    }
+    const [s1Agent, s1Particle, dryAgent, dryBase] = addons;
+    for (const c of [s1Agent, dryAgent, dryBase]) {
+      expect(cellUsesParticle(c)).toBe(false);
+      expect(c.arms.map(a => [a.id, a.mode, a.readers])).toEqual([['whole-agent', 'agent', [OPUS, SOL, NEON]]]);
+      expect(frontierJudgesFor(c.arms[0]!, OPUS)).toEqual([ASTRA]);
+      expect(frontierJudgesFor(c.arms[0]!, SOL)).toEqual([OPUS]);
+      expect(frontierJudgesFor(c.arms[0]!, NEON)).toEqual([ASTRA]);
+    }
+    expect(cellUsesParticle(s1Particle)).toBe(true);
+    expect(s1Particle.configuration).toBe(BN10_AGENT_PARTICLE_CONFIGURATION);
+    expect(s1Particle.block).toBe('BN10-agent-particle');
+    expect(s1Particle.shards).toBe(10);
+    expect(s1Particle.arms.map(a => [a.id, a.mode, a.readers])).toEqual([['whole-agent-particle', 'agent', [PARTICLE]]]);
+    expect(frontierJudgesFor(s1Particle.arms[0]!, PARTICLE)).toEqual([OPUS]);
+
+    expect(s1Agent.configuration).toBe(BN10_AGENT_CONFIGURATION);
+    expect(s1Agent.shards).toBe(10);
+    expect(dryAgent.shards).toBe(1);
+    for (const c of [s1Agent, s1Particle, dryAgent]) {
+      expect(c.launch?.config).toBe('in-process');
+      expect(c.launch?.env.GBRAIN_F6).toBe('1');
+      expect(Number(c.launch?.env.GBRAIN_F6_EXTRACT_CAP_USD)).toBeGreaterThan(0);
+      expect(c.launch?.env.GBRAIN_SHA).toBe(BN10_AGENT_ASSUMPTIONS.gbrain_sha);
+      expect(c.launch?.env.GBRAIN_PACKAGE_SHA256).toBe(BN10_AGENT_ASSUMPTIONS.gbrain_package_sha256);
+      expect(c.gbrain_build).toEqual({ release: BN10_AGENT_ASSUMPTIONS.gbrain_version, commit: BN10_AGENT_ASSUMPTIONS.gbrain_sha });
+      expect(c.estimate.lines.extraction).toBeGreaterThan(0);
+      expect(c.estimate.lines.agent).toBeGreaterThan(0);
+      expect(c.estimate.lines.system_queries).toBeGreaterThan(0);
+    }
+    // BN10-agent-dry leases ($14 + $10) sum cleanly to the $24 block cap and exceed each cell's estimate.
+    expect(dryAgent.lease?.usd).toBe(BN10_AGENT_DRY_GBRAIN_LEASE_USD);
+    expect(dryBase.lease?.usd).toBe(BN10_AGENT_DRY_BASELINE_LEASE_USD);
+    expect(dryAgent.lease!.usd + dryBase.lease!.usd).toBe(BN10_AGENT_STAGE0_CAP_USD);
+    expect(dryAgent.lease!.usd).toBeGreaterThanOrEqual(dryAgent.estimate.usd);
+    expect(dryBase.lease!.usd).toBeGreaterThanOrEqual(dryBase.estimate.usd);
+    const dryBlock = m.blocks.find(b => b.id === 'BN10-agent-dry')!;
+    expect(dryBlock.cap_usd).toBe(BN10_AGENT_STAGE0_CAP_USD);
+    expect(dryBlock.cap_usd).toBeLessThan(25);
+    expect(dryBlock.estimate_usd).toBeLessThanOrEqual(dryBlock.cap_usd);
+  });
+
+  test('campaignManifest keeps PARTICLE_API_KEY off frontier units, raises extraction cap to 8192 for bn10-agent, and enforces --paid-window on particle units', async () => {
+    expect(findCell('s1.gbrain-defaults.bn10-agent', undefined, 'bn10').id).toBe('s1.gbrain-defaults.bn10-agent');
+    expect(findCell('s1.gbrain-defaults.bn10-agent-particle', undefined, 'bn10').id).toBe('s1.gbrain-defaults.bn10-agent-particle');
+    expect(findCell('s2b-ingest.gbrain-defaults.bn10-agent', undefined, 'bn10').id).toBe('s2b-ingest.gbrain-defaults.bn10-agent');
+
+    // Frontier dry-run units: zero particle key, $14/$10 leases, 8192 extraction output cap, pinned judge caps.
+    const dryCamp = campaignManifest(m, { units: { campaign_id: 'q1-scoreboard-bn10-agent-dry', cap_usd: 24, units: ['s2b-ingest.gbrain-defaults.bn10-agent', 's2b-ingest.baseline-file-agent.baseline'], cell_manifest: 'bn10' } });
+    expect(dryCamp.cells).toHaveLength(2);
+    for (const u of dryCamp.cells) {
+      expect(Number.isFinite(u.wave)).toBe(true);
+      expect(u.providers).not.toContain('particle');
+      expect(u.pass).not.toContain('PARTICLE_API_KEY');
+    }
+    expect(dryCamp.cells.reduce((s, u) => s + u.lease_usd, 0)).toBe(24);
+    expect(dryCamp.output_caps?.['judge@openai:gpt-6.2-astra']).toBe(8000);
+    expect(dryCamp.output_caps?.['judge@anthropic:claude-opus-5-5']).toBe(8000);
+
+    // Particle cell: refused without paid_window; with paid_window, carries PARTICLE_API_KEY and --paid-window flag.
+    expect(() => campaignManifest(m, { units: { campaign_id: 'q1-scoreboard-bn10-agent-p1', cap_usd: 50, units: ['s1.gbrain-defaults.bn10-agent-particle.c0'], cell_manifest: 'bn10' } })).toThrow(/paid_window/);
+    const p1Camp = campaignManifest(m, { units: { campaign_id: 'q1-scoreboard-bn10-agent-p1', cap_usd: 50, units: ['s1.gbrain-defaults.bn10-agent-particle.c0'], cell_manifest: 'bn10', paid_window: 'bn10-p1-win' } });
+    expect(p1Camp.cells).toHaveLength(1);
+    expect(p1Camp.cells[0]!.providers).toContain('particle');
+    expect(p1Camp.cells[0]!.pass).toContain('PARTICLE_API_KEY');
+    expect(p1Camp.cells[0]!.command).toContain('--paid-window bn10-p1-win --window-cap-usd 50');
+
+    // CLI upstream guard refuses paid particle cell without --paid-window.
+    const p1Def = findCell('s1.gbrain-defaults.bn10-agent-particle', undefined, 'bn10');
+    await expect(runUpstreamOptions(['run', '--cell', p1Def.id, '--manifest', 'bn10', '--paid'], p1Def, {})).rejects.toThrow(/paid-window|window/i);
   });
 });
