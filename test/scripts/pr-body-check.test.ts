@@ -108,8 +108,11 @@ describe('pr-body-check', () => {
   });
 
   test('the Approvals section ends at the next heading or fold', () => {
-    const body = GOOD.replace('SHIP_RECEIPT: pr=1 head=abc', '## Checks\n\nbun test passed.');
-    expect(rules(body)).toEqual([]);
+    const prose = 'The owner approved the test plan.';
+    // Inside the section the same prose is an approval line, so a section that never ends would flag it.
+    expect(rules(GOOD.replace('SHIP_RECEIPT: pr=1 head=abc', prose))).toEqual(['approval-form']);
+    expect(rules(GOOD.replace('SHIP_RECEIPT: pr=1 head=abc', `## Checks\n\n${prose}`))).toEqual([]);
+    expect(rules(GOOD.replace('SHIP_RECEIPT: pr=1 head=abc', `</details>\n\n${prose}`))).toEqual([]);
   });
 
   test('a missing or partial sandbox-login author line is reported once', () => {
@@ -183,6 +186,51 @@ describe('pr-body-check', () => {
     }
   });
 
+  test('a comment opener inside inline code is text, so later lines are still checked', () => {
+    expect(rules([AUTHOR, 'Use `<!--` in a template.', 'Third.', 'Fourth.'].join('\n'))).toEqual(['visible-lines']);
+    const body = GOOD.replace('- The tie-break in', '- Write `<!--` to hide text. The tie-break in').replace(
+      'Plan: approved (2026-11-29 owner go-ahead for the tie-break fix).',
+      'Plan: approved.',
+    );
+    expect(rules(body)).toEqual(['approval-form']);
+  });
+
+  test('a URL ends at a table cell border, and each URL in a linked badge is masked', () => {
+    expect(rules(GOOD.replace('Nothing to do after upgrading.', '|https://example.test/report|widget-co|'), ['widget-co'])).toEqual(['internal-word']);
+    expect(rules(GOOD.replace('Nothing to do after upgrading.', 'See [![build](https://img.test/x.svg)](https://ci.test/lane).'))).toEqual([]);
+  });
+
+  test('a URL scheme in any case is masked', () => {
+    expect(rules(GOOD.replace('Nothing to do after upgrading.', 'See HTTPS://Example.com/lane now.'))).toEqual([]);
+  });
+
+  test('a private phrase is found across a line wrap or inline markup', () => {
+    const wrapped = checkPrBody(GOOD.replace('Nothing to do after upgrading.', 'Ask Acme\nExample to review.'), { extraWords: ['acme example'] });
+    expect(wrapped.filter((f) => f.rule === 'internal-word').map((f) => [f.line, f.where])).toEqual([[2, 'visible']]);
+    expect(rules(GOOD.replace('Nothing to do after upgrading.', 'Ask **Acme** Example to review.'), ['acme example'])).toEqual(['internal-word']);
+  });
+
+  test('the author line must be text a reader sees, with the opener as the one who opened the PR', () => {
+    const title = `[notes]: https://example.com/notes "${AUTHOR}"`;
+    expect(rules(GOOD.replace(AUTHOR, title))).toEqual(['author-line']);
+    expect(rules(GOOD.replace(AUTHOR, `Ember reviewed. ${AUTHOR.replace('Ember', 'Nova')}`))).toEqual(['author-line']);
+    for (const aside of ['Ember, an agent, opened', 'Ember (the release bot) opened']) {
+      expect(rules(GOOD.replace(AUTHOR, AUTHOR.replace('Ember opened', aside)))).toEqual([]);
+    }
+  });
+
+  test('an indented <details> line is a code example, not a fold', () => {
+    expect(rules([AUTHOR, 'Two.', '', '    <details>', '', 'Three.'].join('\n'))).toEqual(['visible-lines']);
+  });
+
+  test('an Approvals heading with inline formatting still starts the section', () => {
+    const body = GOOD.replace('## Approvals', '## **Approvals**').replace(
+      'Plan: approved (2026-11-29 owner go-ahead for the tie-break fix).',
+      'The owner approved it.',
+    );
+    expect(rules(body)).toEqual(['approval-form']);
+  });
+
   test('--opener changes the name the author line must carry', () => {
     const body = GOOD.replace(AUTHOR, AUTHOR.replace('Ember', 'Nova'));
     expect(rules(body)).toEqual(['author-line']);
@@ -215,5 +263,6 @@ describe('pr-body-check', () => {
     expect(main([], { out: (l) => err.push(l), readStdin: () => '' })).toBe(2);
     expect(err[0]).toContain('usage:');
     expect(main(['--body-file', join(tmpdir(), 'gbrain-pr-body-check-missing.md')], { out: (l) => err.push(l), readStdin: () => '' })).toBe(2);
+    expect(main(['--body-file', '-', '--words-file', ''], { out: (l) => err.push(l), readStdin: () => GOOD })).toBe(2);
   });
 });
