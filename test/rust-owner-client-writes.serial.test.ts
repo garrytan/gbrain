@@ -19,7 +19,9 @@
  *    stress it where no addon exists). PGLite has no long-running jobs owner (its `jobs work` drains the queue and exits), so its arm runs each
  *    save in process; that is the output the Rust client must match. Revision ids, request ids and timestamps are
  *    replaced by placeholders before the compare, and so is the engine's own text: its name in a notice (`PGLite brain
- *    at` vs `Rust brain at`) and the vacuum sentence of a purge receipt (Rust CLI parity owns that text). The writer's
+ *    at` vs `Rust brain at`) and the vacuum sentence of a purge receipt (Rust CLI parity owns that text). The write
+ *    receipt read right after a put names its embedding effect as queued or as skipped (embedding_unconfigured),
+ *    whichever it is when read, so both read the same; any other state is compared as printed. The writer's
  *    own `[persistence] phase=...` log line is printed by the process that runs the write: the in-process PGLite run
  *    prints it, while under any owner (a PGLite serve too) it goes to the owner's log. It is compared apart; everything
  *    else is compared byte for byte. In process a hard delete with an attachment also deletes the stored file; under a
@@ -163,6 +165,13 @@ const ENGINE_NAME = /\b(?:PGLite|Rust) brain at\b/g;
 const VACUUM_NOTE = / (?:PGLite has no autovacuum\.|On Postgres the operator runs VACUUM; WAL archives, replicas and PITR windows are outside gbrain\.)/g;
 /** The writer's log line about one request (persistence/consumer.ts), printed by the process that runs the write. */
 const WRITER_LOG = /^\[persistence\] phase=.*\n/gm;
+/**
+ * The embedding effect of a page saved on a brain with no embedding key, before and after a consumer runs it. No arm
+ * waits for that run: a PGLite put in process replies and stops its consumer without waiting for it (it can stop before
+ * the run starts), an owner runs it on its next pass, and `gbrain write-request` only reads. So a receipt read right
+ * after the put names either state, by timing alone. Any other state (failed, a retry with its reason) does not match.
+ */
+const EMBEDDING_PROGRESS = /("kind": "embedding",\n\s*"state": )(?:"queued"|"skipped",\n\s*"reason": "embedding_unconfigured")(?=\n)/g;
 /** The run with its run-specific values (ids, times, the arm's directory) replaced by placeholders. */
 function normalized(arm: Arm, run: Run) {
   const clean = (text: string) => text.split(arm.root).join('<root>').replace(UUID, '<uuid>').replace(TIMESTAMP, '<time>').replace(DATE, '<date>')
@@ -177,8 +186,11 @@ const SEED_FACT = 'a fact saved before the owner started';
 
 const json = (run: Run) => JSON.parse(run.stdout) as Record<string, unknown>;
 
-/** One step: a label, the argv, and whether it reads (reads only feed later steps and are not compared). */
-interface Step { label: string; args: string[]; read?: boolean; home?: string }
+/**
+ * One step: a label, the argv, and whether it reads (reads only feed later steps and are not compared). `effects` marks
+ * a receipt read whose embedding effect state is replaced by a placeholder (EMBEDDING_PROGRESS).
+ */
+interface Step { label: string; args: string[]; read?: boolean; home?: string; effects?: boolean }
 
 /**
  * The saves, in order. Later steps read ids from earlier results (the fact id, a take's row, a page revision), so the
@@ -188,7 +200,11 @@ async function transcript(arm: Arm): Promise<Array<{ label: string } & ReturnTyp
   const rows: Array<{ label: string } & ReturnType<typeof normalized>> = [];
   const run = async (step: Step) => {
     const result = await cli(arm, step.args, step.home);
-    if (!step.read) rows.push({ label: step.label, ...normalized(arm, result) });
+    if (!step.read) {
+      const clean = normalized(arm, result);
+      rows.push({ label: step.label, ...clean,
+        ...(step.effects ? { stdout: clean.stdout.replace(EMBEDDING_PROGRESS, '$1"<queued, or skipped: embedding_unconfigured>"') } : {}) });
+    }
     return result;
   };
   const call = (label: string, op: string, params: Record<string, unknown>) => run({ label, args: ['call', op, JSON.stringify(params)] });
@@ -230,11 +246,11 @@ async function transcript(arm: Arm): Promise<Array<{ label: string } & ReturnTyp
 
   // A writer whose grant names only the `side` source: refused in `default` (a put and a delete), allowed in `side`, and
   // the journal names it as the author, so it reads its own receipt.
-  const restricted = (label: string, args: string[]) => run({ label, args, home: arm.restricted });
+  const restricted = (label: string, args: string[], effects?: boolean) => run({ label, args, home: arm.restricted, effects });
   await restricted('restricted writer: put in a source its grant excludes', ['put', 'notes/x', '--content', page('X', 'Page X.'), '--json']);
   await restricted('restricted writer: delete in a source its grant excludes', ['delete', 'notes/b', '--expected-revision', await revision('notes/b'), '--json']);
   const own = json(await restricted('restricted writer: put in its own source', ['put', 'notes/t', '--source', 'side', '--content', page('T', 'Page T.'), '--json']));
-  await restricted('restricted writer: reads its own receipt', ['write-request', String(own.request_id ?? 'missing'), '--source', 'side', '--json']);
+  await restricted('restricted writer: reads its own receipt', ['write-request', String(own.request_id ?? 'missing'), '--source', 'side', '--json'], true);
 
   // `gbrain call` names the source as `gbrain put` does: a slug that lives only in another source is not forked into default.
   await call('put_pages of a slug that lives in another source', 'put_pages', { pages: [{ slug: 'notes/s', content: page('S2', 'Page S, again.') }] });
