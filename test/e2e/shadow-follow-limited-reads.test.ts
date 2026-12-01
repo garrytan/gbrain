@@ -38,7 +38,7 @@ const withAddon = HAVE_ADDON ? test : test.skip;
 
 const READER = `gbrain_shadow_limited_${randomUUID().replaceAll('-', '').slice(0, 10)}`;
 
-(DATABASE_URL ? describe : describe.skip)('the shadow follower never deletes a row its login cannot read (Postgres)', () => {
+(DATABASE_URL && HAVE_ADDON ? describe : describe.skip)('the shadow follower never deletes a row its login cannot read (Postgres)', () => {
   let admin: PostgresEngine;
   let close: () => Promise<void>;
   let reader: PostgresEngine;

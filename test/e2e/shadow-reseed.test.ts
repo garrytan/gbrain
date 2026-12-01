@@ -17,6 +17,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PostgresEngine } from '../../src/core/postgres-engine.ts';
 import { hasDatabase } from './helpers.ts';
+import { assertSafeE2eDatabaseUrl } from '../helpers/db-guard.ts';
 import { persistencePostgresTemplate } from '../helpers/persistence-postgres.ts';
 import { loadRustAddon, type RustAddon } from '../../src/core/rust-engine/addon-loader.ts';
 import { detectAddonTarget } from '../../src/core/rust-engine/addon-target.ts';
@@ -58,6 +59,7 @@ const retiredEntries = (dir: string): string[] => (existsSync(join(dir, 'retired
 
 d('gbrain engine shadow reseed on Postgres', () => {
   beforeAll(async () => {
+    assertSafeE2eDatabaseUrl(process.env.DATABASE_URL!);
     template = await persistencePostgresTemplate(process.env.DATABASE_URL!);
     if (HAVE_ADDON) addon = await loadRustAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: BUILT } });
   }, 120_000);

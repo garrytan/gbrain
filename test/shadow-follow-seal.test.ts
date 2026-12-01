@@ -1437,6 +1437,7 @@ describe('the settings check compares the settings the store holds', () => {
   // brain whose database lacks it, and a row listed here that the open no longer writes would be excused for nothing.
   test('the opened rows match the list in rust/crates/gbrain-store/src/seed.rs', () => {
     const root = join(import.meta.dir, '..', 'rust', 'crates', 'gbrain-store', 'src');
+    // test-reads-source-ok[structural]: the Rust open's row list and baseline key are the contract this list must equal; no TS export carries them.
     const seed = readFileSync(join(root, 'seed.rs'), 'utf8');
     const block = /let opened_config: Vec<Vec<u8>> = \[([\s\S]*?)\]/.exec(seed)?.[1] ?? '';
     const baseline = /pub const WRITE_GATE_SCAN_BASELINE_KEY: &str = "([^"]+)";/.exec(readFileSync(join(root, 'lib.rs'), 'utf8'))?.[1];
