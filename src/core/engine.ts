@@ -3278,7 +3278,7 @@ export interface BrainEngine extends ReadStatementMembers, FactsStatementMembers
    * Whether a page known by its slug sits under an applied folder rule, a pending or invalid folder prefix, or the
    * database role cannot read the folder access tables. A failed read throws; callers that count it as restricted catch.
    */
-  isFolderRestricted(sourceId: string, slug: string): Promise<boolean>;
+  isFolderRestricted(sourceId: string, slug: string, opts?: { timeoutMs?: number }): Promise<boolean>;
 
   // Migration support
   runMigration(version: number, sql: string): Promise<void>;

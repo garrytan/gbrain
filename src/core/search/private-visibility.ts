@@ -916,7 +916,13 @@ export async function readHonorAliases(
   } catch (error) {
     if (opts?.onError !== 'fail_closed') throw error;
     const embedded = embeddedKey(engine);
-    return embedded ? embeddedPolicy.get(embedded)?.honorAliases ?? true : !aliasOptOutEngines.has(engine);
+    if (embedded) {
+      embeddedPolicyOf(embedded).honorAliases = true;
+      return true;
+    }
+    aliasOptOutEngines.delete(engine);
+    honorAliasEngines.add(engine);
+    return true;
   }
 }
 

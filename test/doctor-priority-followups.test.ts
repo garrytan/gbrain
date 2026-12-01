@@ -19,12 +19,14 @@ import { CLASSIFY_ROWS, privacyLabelIgnoredCheck } from '../src/commands/doctor/
 import { derivedVisibilityCheck } from '../src/commands/doctor/checks/derived-visibility.ts';
 import {
   ignoredPrivacyLabelRunNotice,
+  NOTICE_READ_TIMEOUT_MS,
   plainlyPrivate,
   withIgnoredPrivacyLabelNotice,
 } from '../src/core/search/ignored-privacy-labels.ts';
 import {
   __resetPrivateVisibilityCacheForTests,
   HONOR_ALIASES_KEY,
+  privatePagesFilterFragment,
   readHonorAliases,
   remotePrivacyRelaxed,
 } from '../src/core/search/private-visibility.ts';
@@ -232,6 +234,15 @@ describe('3. readHonorAliases does not mask config read errors', () => {
     expect(await remotePrivacyRelaxed(broken)).toBe(false);
   });
 
+  test('fail_closed config-read error resets a previously opted-out engine back to honoring aliases', async () => {
+    await engine.setConfig(HONOR_ALIASES_KEY, 'false');
+    expect(await readHonorAliases(engine)).toBe(false);
+    const broken = brokenConfigEngine();
+    expect(await readHonorAliases(broken, { onError: 'fail_closed' })).toBe(true);
+    expect(await remotePrivacyRelaxed(broken)).toBe(false);
+    expect(privatePagesFilterFragment('p')).toContain('confidentiality');
+  });
+
   test('privacyLabelIgnoredCheck and derivedVisibilityCheck report unknown instead of silently assuming honor_aliases=true', async () => {
     await seedPage('notes/alias-only', { access: 'private' });
     const broken = brokenConfigEngine();
@@ -314,6 +325,24 @@ describe('4. thin-client handoff suggests the requested flag instead of --tier o
     expect(parsed.suggestion).not.toContain('--tier ops');
     expect(parsed.fix?.argv).toEqual(['gbrain', 'doctor', '--tier', 'deep', '--json']);
   });
+
+  test('unknown --tier with shell metacharacters is refused with invalid_params and --only values are shell-quoted in suggestion', async () => {
+    await runScopedRemoteDoctor(config(), { tier: 'ops; rm -rf /', only: null, json: true, label: '--tier ops; rm -rf /' });
+    const invalid = JSON.parse(out);
+    expect(invalid.code).toBe('invalid_params');
+
+    out = '';
+    await runScopedRemoteDoctor(config(), {
+      priority: 'p0',
+      only: new Set(['rls; id']),
+      json: true,
+      label: '--priority p0 --only rls; id',
+    });
+    const quoted = JSON.parse(out);
+    expect(quoted.code).toBe('doctor_tier_unavailable');
+    expect(quoted.suggestion).toContain("'rls; id'");
+    expect(quoted.suggestion).not.toContain('--only rls; id');
+  });
 });
 
 describe('5. hygiene Priority line surfaces failed/unknown connection', () => {
@@ -344,44 +373,98 @@ describe('5. hygiene Priority line surfaces failed/unknown connection', () => {
 });
 
 describe('6 & 8. doctor + put_page + sync/import alignment on readable_by, folder rules, honor_aliases off, and git sentence', () => {
-  for (const mode of ['repo-less', 'git-backed'] as const) {
-    test(`readable_by and folder rules are skipped consistently across doctor, put_page notice, and sync/import notice (${mode})`, async () => {
-      if (mode === 'git-backed') await engine.setConfig('sync.repo_path', '/tmp/brain-example');
-      await addFolderRule('default', 'secret/');
-      await seedPage('notes/with-readers', { access: 'personal', readable_by: ['member:alice-example'] });
-      await seedPage('secret/under-rule', { access: 'personal' });
+  test('repo-less brain skips readable_by and folder-ruled pages consistently across doctor, put_page, and sync/import', async () => {
+    await addFolderRule('default', 'secret/');
+    await seedPage('notes/with-readers', { access: 'personal', readable_by: ['member:alice-example'] });
+    await seedPage('secret/under-rule', { access: 'personal' });
 
-      const doctor = await privacyLabelIgnoredCheck(engine);
-      expect(doctor.status).toBe('ok');
-      expect(doctor.details?.pages).toBe(0);
+    const doctor = await privacyLabelIgnoredCheck(engine);
+    expect(doctor.status).toBe('ok');
+    expect(doctor.details?.pages).toBe(0);
 
-      const syncNotice = await ignoredPrivacyLabelRunNotice(
-        engine,
-        'default',
-        { slugs: ['notes/with-readers', 'secret/under-rule'] },
-        'sync',
-      );
-      expect(syncNotice).toBeNull();
+    const syncNotice = await ignoredPrivacyLabelRunNotice(
+      engine,
+      'default',
+      { slugs: ['notes/with-readers', 'secret/under-rule'] },
+      'sync',
+    );
+    expect(syncNotice).toBeNull();
 
-      const putNotices: unknown[] = [];
-      const ctx = { engine, emitNotice: (n: unknown) => { putNotices.push(n); } };
-      await withIgnoredPrivacyLabelNotice(
-        ctx,
-        'default',
-        { slug: 'notes/with-readers', content: '---\naccess: personal\nreadable_by: [member:alice-example]\n---\nhi' },
-        { slug: 'notes/with-readers', status: 'created_or_updated' },
-      );
-      await withIgnoredPrivacyLabelNotice(
-        ctx,
-        'default',
-        { slug: 'secret/under-rule', content: '---\naccess: personal\n---\nhi' },
-        { slug: 'secret/under-rule', status: 'created_or_updated' },
-      );
-      expect(putNotices).toEqual([]);
-    });
+    const seenTimeoutOpts: Array<unknown> = [];
+    const trackedEngine = new Proxy(engine, {
+      get(target, key) {
+        if (key === 'isFolderRestricted') {
+          return (s: string, slug: string, opts?: { timeoutMs?: number }) => {
+            seenTimeoutOpts.push(opts);
+            return target.isFolderRestricted(s, slug, opts);
+          };
+        }
+        const v = Reflect.get(target, key, target);
+        return typeof v === 'function' ? v.bind(target) : v;
+      },
+    }) as BrainEngine;
 
+    const putNotices: unknown[] = [];
+    const ctx = { engine: trackedEngine, emitNotice: (n: unknown) => { putNotices.push(n); } };
+    await withIgnoredPrivacyLabelNotice(
+      ctx,
+      'default',
+      { slug: 'notes/with-readers', content: '---\naccess: personal\nreadable_by: [member:alice-example]\n---\nhi' },
+      { slug: 'notes/with-readers', status: 'created_or_updated' },
+    );
+    await withIgnoredPrivacyLabelNotice(
+      ctx,
+      'default',
+      { slug: 'secret/under-rule', content: '---\naccess: personal\n---\nhi' },
+      { slug: 'secret/under-rule', status: 'created_or_updated' },
+    );
+    expect(putNotices).toEqual([]);
+    expect(seenTimeoutOpts).toEqual([{ timeoutMs: NOTICE_READ_TIMEOUT_MS }, { timeoutMs: NOTICE_READ_TIMEOUT_MS }]);
+  });
+
+  test('git-backed canonical source still warns on git exposure for readable_by/folder-ruled pages with unrecognized labels, while suppressing recognized aliases', async () => {
+    await engine.executeRaw(`UPDATE sources SET local_path = '/tmp/brain-example', config = '{"canonical":"git"}'::jsonb WHERE id = 'default'`);
+    await addFolderRule('default', 'secret/');
+    await seedPage('notes/with-readers', { access: 'personal', readable_by: ['member:alice-example'] });
+    await seedPage('secret/under-rule', { access: 'personal' });
+
+    const doctor = await privacyLabelIgnoredCheck(engine);
+    expect(doctor.status).toBe('warn');
+    expect(doctor.details?.restricted_git_pages).toBe(2);
+    expect(doctor.message).toContain('readable_by or a folder rule limits remote callers');
+    expect(doctor.message).toContain('does not keep them out of git');
+
+    const putNotices: Array<{ why: string }> = [];
+    const ctx = { engine, emitNotice: (n: unknown) => { putNotices.push(n as never); } };
+    await withIgnoredPrivacyLabelNotice(
+      ctx,
+      'default',
+      { slug: 'notes/with-readers', content: '---\naccess: personal\nreadable_by: [member:alice-example]\n---\nhi' },
+      { slug: 'notes/with-readers', status: 'created_or_updated' },
+    );
+    expect(putNotices).toHaveLength(1);
+    expect(putNotices[0]!.why).toContain('readable_by or a folder rule limits remote callers');
+    expect(putNotices[0]!.why).toContain('does not keep it out of git');
+
+    await engine.setConfig(HONOR_ALIASES_KEY, 'false');
+    await seedPage('notes/alias-readers', { access: 'private', readable_by: ['member:alice-example'] });
+    const aliasNotices: unknown[] = [];
+    await withIgnoredPrivacyLabelNotice(
+      { engine, emitNotice: (n) => { aliasNotices.push(n); } },
+      'default',
+      { slug: 'notes/alias-readers', content: '---\naccess: private\nreadable_by: [member:alice-example]\n---\nhi' },
+      { slug: 'notes/alias-readers', status: 'created_or_updated' },
+    );
+    expect(aliasNotices).toEqual([]);
+  });
+
+  for (const mode of ['repo-less', 'non-canonical-git', 'canonical-git'] as const) {
     test(`visibility.honor_aliases off aligns doctor, put_page, sync/import notices and git sentence (${mode})`, async () => {
-      if (mode === 'git-backed') await engine.setConfig('sync.repo_path', '/tmp/brain-example');
+      if (mode === 'non-canonical-git') {
+        await engine.setConfig('sync.repo_path', '/tmp/brain-example');
+      } else if (mode === 'canonical-git') {
+        await engine.executeRaw(`UPDATE sources SET local_path = '/tmp/brain-example', config = '{"canonical":"git"}'::jsonb WHERE id = 'default'`);
+      }
       await engine.setConfig(HONOR_ALIASES_KEY, 'false');
       await seedPage('notes/alias-only', { access: 'private' });
 
@@ -414,9 +497,17 @@ describe('6 & 8. doctor + put_page + sync/import alignment on readable_by, folde
         expect(putNotices[0]!.why).not.toContain('git');
         expect(putNotices[0]!.user_message ?? '').not.toContain('git');
         expect(putNotices[0]!.fix?.why ?? '').not.toContain('git');
-      } else {
-        // Recognized alias values still stay out of git even when honor_aliases is off.
+      } else if (mode === 'non-canonical-git') {
         expect(doctor.details?.git).toBe(true);
+        expect(doctor.details?.canonical_git).toBe(false);
+        expect(doctor.message).toContain('does not keep them out of git');
+        expect(doctor.message).not.toContain('still stay out of git');
+        expect(syncNotice!.why).toContain('does not keep them out of git');
+        expect(putNotices[0]!.why).toContain('does not keep it out of git');
+      } else {
+        expect(doctor.details?.git).toBe(true);
+        expect(doctor.details?.canonical_git).toBe(true);
+        expect(doctor.message).toContain('recognized alias values still stay out of git on canonical-git sources');
         expect(doctor.message).not.toContain('does not keep them out of git');
         expect(syncNotice!.why).not.toContain('does not keep them out of git');
         expect(syncNotice!.user_message ?? '').not.toContain('pushed to git');
@@ -426,8 +517,8 @@ describe('6 & 8. doctor + put_page + sync/import alignment on readable_by, folde
     });
   }
 
-  test('git-backed with honor_aliases off and mixed alias + unrecognized labels distinguishes git placement accurately', async () => {
-    await engine.setConfig('sync.repo_path', '/tmp/brain-example');
+  test('canonical-git with honor_aliases off and mixed alias + unrecognized labels distinguishes git placement accurately', async () => {
+    await engine.executeRaw(`UPDATE sources SET local_path = '/tmp/brain-example', config = '{"canonical":"git"}'::jsonb WHERE id = 'default'`);
     await engine.setConfig(HONOR_ALIASES_KEY, 'false');
     await seedPage('notes/alias-only', { access: 'private' });
     await seedPage('notes/unrec', { access: 'personal' });
@@ -435,7 +526,16 @@ describe('6 & 8. doctor + put_page + sync/import alignment on readable_by, folde
     const doctor = await privacyLabelIgnoredCheck(engine);
     expect(doctor.status).toBe('warn');
     expect(doctor.message).toContain('unrecognized values do not keep them out of git');
-    expect(doctor.message).toContain('recognized alias values still stay out of git');
+    expect(doctor.message).toContain('recognized alias values still stay out of git on canonical-git sources');
+  });
+
+  test('double-encoded JSON string in sources.config still registers as canonical: git in scopeRepoMode', async () => {
+    await engine.executeRaw(`UPDATE sources SET config = to_jsonb('{"canonical":"git"}'::text) WHERE id = 'default'`);
+    await seedPage('notes/personal-plan', { access: 'personal' });
+    const doctor = await privacyLabelIgnoredCheck(engine);
+    expect(doctor.status).toBe('warn');
+    expect(doctor.details?.git).toBe(true);
+    expect(doctor.details?.canonical_git).toBe(true);
   });
 
   test('repo-less brain with >50 DB-only sources still reports git=false and omits the git sentence', async () => {
@@ -500,6 +600,31 @@ describe('7. large brains (>scanCap or >CLASSIFY_ROWS) resolve to real pass/warn
     const check = await privacyLabelIgnoredCheck(engine);
     expect(check.status).toBe('warn');
     expect([check.details?.health, check.details?.reason, check.details?.bound]).toEqual(['unknown', 'bound', 'classify_cap']);
+  });
+
+  test('Unicode NBSP in "do\u00a0not\u00a0share" past scanCap still matches SQL candidate regex and warns', async () => {
+    for (let i = 0; i < 10; i++) {
+      await seedPage(`notes/team-${i}`, { access: 'team-only' });
+    }
+    await seedPage('notes/nbsp-secret', { access: 'do\u00a0not\u00a0share' });
+    const wide = await privacyLabelIgnoredCheck(engine, undefined, { scanCap: 20 });
+    const capped = await privacyLabelIgnoredCheck(engine, undefined, { scanCap: 1 });
+    expect(wide.status).toBe('warn');
+    expect(capped.status).toBe('warn');
+    expect(capped.message).toContain('do\u00a0not\u00a0share');
+  });
+
+  test('keyset-batched candidate scan stops cleanly at wall-clock deadline with bounded unknown (PGLite-safe)', async () => {
+    for (let i = 0; i < 12; i++) {
+      await seedPage(`notes/team-${i}`, { access: 'team-only' });
+    }
+    const check = await privacyLabelIgnoredCheck(engine, undefined, {
+      scanCap: 2,
+      candidateBatchRows: 2,
+      statementMs: 0,
+    });
+    expect(check.status).toBe('warn');
+    expect([check.details?.health, check.details?.reason, check.details?.bound]).toEqual(['unknown', 'bound', 'deadline']);
   });
 });
 

@@ -55,7 +55,7 @@ export const PLAINLY_PRIVATE_RE = new RegExp(`(?<![a-z])${NEGATION_LOOKBEHIND}(?
  * `plainlyPrivate` applies the exact word-boundary and negation rules.
  */
 export const PLAINLY_PRIVATE_SQL_CANDIDATE_RE =
-  '(private|confidential|secret|restricted|personal|health|therap|sensitive|classified|privileged|medical|pii|do[-_[:space:]]*not[-_[:space:]]*share|owner[-_[:space:]]*only|eyes[-_[:space:]]*only)';
+  '(private|confidential|secret|restricted|personal|health|therap|sensitive|classified|privileged|medical|pii|do[^a-z0-9]*not[^a-z0-9]*share|owner[^a-z0-9]*only|eyes[^a-z0-9]*only)';
 
 export const plainlyPrivate = (value: string): boolean => {
   const normalized = value
@@ -100,12 +100,12 @@ function isDefaultPrivateWithoutAliases(page: { type?: string | null }, fm: Reco
  */
 export function ignoredPrivacyLabels(
   page: { type?: string | null; frontmatter?: unknown; folder_restricted?: boolean | null },
-  opts: { honorAliases?: boolean } = {},
+  opts: { honorAliases?: boolean; includeRestricted?: boolean } = {},
 ): IgnoredPrivacyLabel[] {
   const fm = typeof page.frontmatter === 'object' && page.frontmatter !== null && !Array.isArray(page.frontmatter)
     ? page.frontmatter as Record<string, unknown> : null;
   if (!fm || fm.visibility != null) return [];
-  if (page.folder_restricted === true || hasReaders(fm)) return [];
+  if (!opts.includeRestricted && (page.folder_restricted === true || hasReaders(fm))) return [];
   const honor = opts.honorAliases ?? true;
   if (honor ? isPrivacyDerivationPrivate(page) : isDefaultPrivateWithoutAliases(page, fm)) return [];
   if (fm.derived_from != null || fm.source_slug != null) return [];
@@ -117,14 +117,23 @@ export function ignoredPrivacyLabels(
 }
 
 /**
- * SQL twin of ignoredPrivacyLabels (non-empty) on a page alias, a code-provided literal. Excludes pages restricted
- * by `readable_by` or a folder rule (`folder_rule_ids IS NULL`). `honorAliases: false` (the brain's
+ * SQL twin of ignoredPrivacyLabels (non-empty) on a page alias, a code-provided literal. By default excludes pages
+ * restricted by `readable_by` or a folder rule (`folder_rule_ids IS NULL`); pass `restrictedOnly: true` to select
+ * only restricted pages (used on git-backed sources to check git-only exposure). `honorAliases: false` (the brain's
  * visibility.honor_aliases is off, so reads honor no alias) also counts the alias values as ignored.
  */
-export function ignoredPrivacyLabelSql(p: string, opts: { honorAliases?: boolean } = {}): string {
+export function ignoredPrivacyLabelSql(
+  p: string,
+  opts: { honorAliases?: boolean; restrictedOnly?: boolean; includeRestricted?: boolean } = {},
+): string {
   const fm = (key: string) => `${p}.frontmatter->>'${key}'`;
+  const accessClause = opts.restrictedOnly
+    ? `AND (${p}.frontmatter ? 'readable_by' OR ${p}.folder_rule_ids IS NOT NULL)`
+    : opts.includeRestricted
+      ? ''
+      : `AND NOT (${p}.frontmatter ? 'readable_by') AND ${p}.folder_rule_ids IS NULL`;
   return `(${fm('visibility')} IS NULL${opts.honorAliases === false ? '' : ` AND NOT ${privacyAliasSql(p)}`}
-    AND NOT (${p}.frontmatter ? 'readable_by') AND ${p}.folder_rule_ids IS NULL
+    ${accessClause}
     AND ${fm('pinned_question')} IS NULL AND COALESCE(${p}.type, '') NOT IN ('atom', 'question')
     AND NOT (COALESCE(${p}.type, '') = 'concept' AND ${fm('synthesized_by')} IS NOT NULL)
     AND NOT (COALESCE(${p}.type, '') = 'event' AND COALESCE(${fm('captured_via')}, '') LIKE 'life-chronicle:%')
@@ -152,20 +161,31 @@ function recognized(key: string): string {
  * Does this source keep pages in a git checkout (its own path, canonical git, or the default source's sync.repo_path)?
  * A repo-less source answers false and its notice leaves out the git sentence. An unreadable answer counts as true.
  */
-export async function sourceHasRepo(engine: Pick<BrainEngine, 'getSource' | 'getConfig'>, sourceId: string): Promise<boolean> {
+export interface SourceRepoMode { hasRepo: boolean; canonicalGit: boolean }
+
+/**
+ * Does this source keep pages in a git checkout, and is it a canonical-git binding (where private/alias pages stay
+ * database-only via strictPageClass)? Distinguishing canonical-git from an ordinary checkout avoids claiming a
+ * recognized alias stays out of git on a non-strict checkout. An unreadable answer counts as non-canonical repo.
+ */
+export async function sourceRepoMode(engine: Pick<BrainEngine, 'getSource' | 'getConfig'>, sourceId: string): Promise<SourceRepoMode> {
   try {
-    // Bounded as the one statement it replaced was: the source read ends on the server after NOTICE_READ_TIMEOUT_MS, and so is the config read.
     const source = await engine.getSource(sourceId, { timeoutMs: NOTICE_READ_TIMEOUT_MS });
-    if (!source) return false;
+    if (!source) return { hasRepo: false, canonicalGit: false };
     let config: Record<string, unknown> | null;
     try { config = typeof source.config === 'string' ? JSON.parse(source.config) as Record<string, unknown> : source.config as Record<string, unknown> | null; } catch { config = null; }
-    if ((source.local_path ?? '') !== '' || config?.canonical === 'git') return true;
-    if (sourceId !== 'default') return false;
+    const canonicalGit = config?.canonical === 'git';
+    if ((source.local_path ?? '') !== '' || canonicalGit) return { hasRepo: true, canonicalGit };
+    if (sourceId !== 'default') return { hasRepo: false, canonicalGit: false };
     const repoPath = await engine.getConfig('sync.repo_path', { timeoutMs: NOTICE_READ_TIMEOUT_MS });
-    return (repoPath ?? '') !== '';
+    return { hasRepo: (repoPath ?? '') !== '', canonicalGit: false };
   } catch {
-    return true;
+    return { hasRepo: true, canonicalGit: false };
   }
+}
+
+export async function sourceHasRepo(engine: Pick<BrainEngine, 'getSource' | 'getConfig'>, sourceId: string): Promise<boolean> {
+  return (await sourceRepoMode(engine, sourceId)).hasRepo;
 }
 
 /**
@@ -177,12 +197,15 @@ export function ignoredPrivacyLabelNotice(input: {
   labels: IgnoredLabelCount[];
   pages: number;
   repo: boolean;
+  canonicalGit?: boolean;
   sourceId: string;
   slug?: string;
   run?: 'import' | 'sync';
   honorAliases?: boolean;
+  restrictedRemoteOnly?: boolean;
 }): Notice {
   const honorAliases = input.honorAliases ?? true;
+  const canonicalGit = input.canonicalGit === true;
   const sorted = [...input.labels].sort((a, b) => b.pages - a.pages || a.key.localeCompare(b.key) || a.value.localeCompare(b.value));
   const shown = sorted.slice(0, NOTICE_VALUES).map(l => `${l.key}: ${displayLabelValue(l.value)}${input.slug ? '' : ` (${l.pages} page${l.pages === 1 ? '' : 's'})`}`);
   const more = sorted.length > NOTICE_VALUES ? `, and ${sorted.length - NOTICE_VALUES} more value(s)` : '';
@@ -190,10 +213,20 @@ export function ignoredPrivacyLabelNotice(input: {
   const them = input.slug ? 'it' : 'them';
   const hasAlias = !honorAliases && sorted.some(l => isRecognizedPrivacyAlias(l.key, l.value));
   const hasUnrecognized = honorAliases || sorted.some(l => !isRecognizedPrivacyAlias(l.key, l.value));
+  const aliasKeptOutOfGit = canonicalGit && hasAlias;
+  const canReachGit = input.repo && (hasUnrecognized || !aliasKeptOutOfGit);
 
   let why: string;
   let user_message: string;
-  if (honorAliases) {
+  if (input.restrictedRemoteOnly) {
+    const subject = input.slug
+      ? `Page ${input.slug} has ${shown.join(' and ')} and no visibility key`
+      : `${input.pages}${input.pages >= SCAN_CAP ? '+' : ''} restricted page(s) in source ${input.sourceId} carry an ignored privacy label and no visibility key: ${shown.join(', ')}${more}`;
+    why = `${subject}. readable_by or a folder rule limits remote callers, but member and folder access do not govern git placement, so the label does not keep ${them} out of git and ${them} can be committed and pushed to the brain's git remote. To keep ${input.slug ? 'the page' : 'a page'} out of git on canonical-git sources, add visibility: private to its frontmatter.`;
+    user_message = input.slug
+      ? `The page ${input.slug} is labelled ${shown.join(' and ')}. readable_by or a folder rule limits remote callers, but the label does not keep it out of git, so it can be pushed to git. Should I add visibility: private to it?`
+      : `${input.pages} page(s) are limited for remote callers by readable_by or a folder rule, but their ignored privacy label (${shown.join(', ')}${more}) does not keep them out of git. Should I add visibility: private to the ones that should stay out of git?`;
+  } else if (honorAliases) {
     const known = keys.map(key => `${key} as private only when it is ${recognized(key)}`).join(', and ');
     const subject = input.slug
       ? `Page ${input.slug} has ${shown.join(' and ')} and no visibility key`
@@ -211,12 +244,12 @@ export function ignoredPrivacyLabelNotice(input: {
       : `${input.pages}${input.pages >= SCAN_CAP ? '+' : ''} page(s) written to source ${input.sourceId} during this ${input.run ?? 'run'} carry a privacy label gbrain does not honor and no visibility key: ${shown.join(', ')}${more}`;
     const gitWhy = !input.repo
       ? ''
-      : hasAlias && !hasUnrecognized
-        ? ', although git placement still keeps recognized alias values out of git'
-        : hasAlias && hasUnrecognized
-          ? `; unrecognized values do not keep ${them} out of git, so those pages can be committed and pushed to the brain's git remote (recognized alias values still stay out of git)`
+      : aliasKeptOutOfGit && !hasUnrecognized
+        ? ', although canonical-git placement still keeps recognized alias values out of git'
+        : aliasKeptOutOfGit && hasUnrecognized
+          ? `; unrecognized values do not keep ${them} out of git, so those pages can be committed and pushed to the brain's git remote (recognized alias values still stay out of git on canonical-git sources)`
           : `, and the label does not keep ${them} out of git, so ${them} can be committed and pushed to the brain's git remote`;
-    const gitUser = input.repo && hasUnrecognized ? ' and can be pushed to git' : '';
+    const gitUser = canReachGit ? ' and can be pushed to git' : '';
     why = `${subject}. visibility.honor_aliases is off, so gbrain reads no ${keys.join(' or ')} value as private for remote callers: `
       + `every remote caller that can read the source can read ${them} (unless readable_by or a folder rule limits ${them})${gitWhy}. `
       + `To keep ${input.slug ? 'the page' : 'a page'} private, add visibility: private to its frontmatter.`;
@@ -227,8 +260,8 @@ export function ignoredPrivacyLabelNotice(input: {
 
   const fix: Action = {
     ask_user: true, consent: [], actor: 'agent', requires_exclusive: false, user_message,
-    why: input.repo && hasUnrecognized
-      ? 'Adding visibility: private makes the page private to remote callers and keeps it out of git; it narrows who can read the page, so ask first.'
+    why: canReachGit
+      ? 'Adding visibility: private makes the page private to remote callers and keeps it out of git on canonical-git sources; it narrows who can read the page, so ask first.'
       : 'Adding visibility: private makes the page private to remote callers; it narrows who can read the page, so ask first.',
     verify: input.slug
       ? { argv: ['gbrain', 'get', input.slug, '--source', input.sourceId], mcp: { tool: 'get_page', arguments: { slug: input.slug, source_id: input.sourceId } } }
@@ -269,7 +302,8 @@ export async function ignoredPrivacyLabelRunNotice(engine: Pick<BrainEngine, 'ge
     const rows = await engine.readIgnoredPrivacyLabelPages(sourceId, scope, { honorAliases });
     const tally = tallyIgnoredLabels(rows.map(row => ignoredPrivacyLabels(row, { honorAliases })));
     if (!tally.pages) return null;
-    return ignoredPrivacyLabelNotice({ ...tally, repo: await sourceHasRepo(engine, sourceId), sourceId, run, honorAliases });
+    const repoMode = await sourceRepoMode(engine, sourceId);
+    return ignoredPrivacyLabelNotice({ ...tally, repo: repoMode.hasRepo, canonicalGit: repoMode.canonicalGit, sourceId, run, honorAliases });
   } catch {
     return null;
   }
@@ -291,13 +325,37 @@ export async function withIgnoredPrivacyLabelNotice<R>(ctx: Pick<OperationContex
     const committed = written.status === 'created_or_updated' || written.status === 'skipped';
     const honorAliases = await readHonorAliases(ctx.engine, { timeoutMs: NOTICE_READ_TIMEOUT_MS });
     const page = committed ? await ctx.engine.readLivePageFrontmatter(sourceId, stored, { timeoutMs: NOTICE_READ_TIMEOUT_MS }) : null;
-    const labels = ignoredPrivacyLabels(page ?? parseMarkdown(content, `${stored}.md`), { honorAliases });
-    if (!labels.length) return result;
-    if (typeof ctx.engine.isFolderRestricted === 'function' && await ctx.engine.isFolderRestricted(sourceId, stored)) return result;
+    const target = page ?? parseMarkdown(content, `${stored}.md`);
+    const allLabels = ignoredPrivacyLabels(target, { honorAliases, includeRestricted: true });
+    if (!allLabels.length) return result;
+    const folderRestricted = typeof ctx.engine.isFolderRestricted === 'function'
+      ? await ctx.engine.isFolderRestricted(sourceId, stored, { timeoutMs: NOTICE_READ_TIMEOUT_MS })
+      : false;
+    const restricted = folderRestricted || hasReaders(target.frontmatter);
+    const repoMode = await sourceRepoMode(ctx.engine, sourceId);
+    if (restricted) {
+      if (!repoMode.hasRepo) return result;
+      const gitLabels = repoMode.canonicalGit
+        ? allLabels.filter(l => !isRecognizedPrivacyAlias(l.key, l.value))
+        : allLabels;
+      if (!gitLabels.length) return result;
+      ctx.emitNotice(ignoredPrivacyLabelNotice({
+        labels: gitLabels.map(l => ({ ...l, pages: 1 })),
+        pages: 1,
+        repo: true,
+        canonicalGit: repoMode.canonicalGit,
+        sourceId,
+        slug: stored,
+        honorAliases,
+        restrictedRemoteOnly: true,
+      }));
+      return result;
+    }
     ctx.emitNotice(ignoredPrivacyLabelNotice({
-      labels: labels.map(l => ({ ...l, pages: 1 })),
+      labels: allLabels.map(l => ({ ...l, pages: 1 })),
       pages: 1,
-      repo: await sourceHasRepo(ctx.engine, sourceId),
+      repo: repoMode.hasRepo,
+      canonicalGit: repoMode.canonicalGit,
       sourceId,
       slug: stored,
       honorAliases,

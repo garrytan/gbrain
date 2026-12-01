@@ -18,7 +18,7 @@ import type { GBrainConfig } from './config.ts';
 import { callRemoteTool, listRemoteTools, RemoteMcpError, unpackToolResult } from './mcp-client.ts';
 import { isScopeErrorCode } from './error-catalogue.ts';
 import { opError } from './ops/contract.ts';
-import { renderCliError } from './agent-output.ts';
+import { renderCliError, shellQuote } from './agent-output.ts';
 import { setCliExitVerdict, writeJsonDocument } from './cli-force-exit.ts';
 import { PAGE_CHECK_NAMES } from './doctor-categories.ts';
 
@@ -54,12 +54,14 @@ export function bandChecks(bands: BandsResult, only: ReadonlySet<string> | null)
   return checks;
 }
 
+const VALID_DOCTOR_TIERS: ReadonlySet<string> = new Set(['ops', 'quick', 'standard', 'deep']);
+
 /** Build the brain-host argv matching the thin-client doctor request so handoffs suggest the right flags. */
 function hostDoctorArgv(req: { tier?: string; only: ReadonlySet<string> | null; alert?: boolean; priority?: string }): string[] {
   const argv = ['gbrain', 'doctor'];
   if (req.alert) argv.push('--alert');
   if (req.priority && req.priority !== 'all') argv.push('--priority', req.priority);
-  if (req.tier) argv.push('--tier', req.tier);
+  if (req.tier && VALID_DOCTOR_TIERS.has(req.tier)) argv.push('--tier', req.tier);
   const isDefaultAlertOnly = Boolean(
     req.alert && req.only && req.only.size === PAGE_CHECK_NAMES.size && [...req.only].every((n) => PAGE_CHECK_NAMES.has(n)),
   );
@@ -72,8 +74,18 @@ function hostDoctorArgv(req: { tier?: string; only: ReadonlySet<string> | null; 
 /** `tier` / `only` as parsed by the doctor dispatch (src/cli/commands/doctor.ts); `label` names the request in the handoff. */
 export async function runScopedRemoteDoctor(config: GBrainConfig, req: { tier?: string; only: ReadonlySet<string> | null; json: boolean; label: string; alert?: boolean; priority?: string }): Promise<void> {
   const { tier, only, json } = req;
+  if (tier !== undefined && !VALID_DOCTOR_TIERS.has(tier)) {
+    const out = renderCliError(
+      opError('invalid_params', `Unknown doctor tier: ${tier}`, 'Valid tiers: ops, quick, standard, deep.'),
+      { json, command: 'doctor', tty: !!process.stderr.isTTY },
+    );
+    if (out.stdout) process.stdout.write(out.stdout);
+    if (out.stderr) process.stderr.write(out.stderr);
+    setCliExitVerdict(out.exitCode);
+    return;
+  }
   const hostArgv = hostDoctorArgv(req);
-  const hostCmd = hostArgv.join(' ');
+  const hostCmd = shellQuote(hostArgv);
   const handoff = (why: string, canUpgradeServe = true) => {
     const suggestion = canUpgradeServe
       ? `Run ${hostCmd} on the brain host, or upgrade and restart its serve.`
