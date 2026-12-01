@@ -282,7 +282,7 @@ describeAddon('the brain host\'s own serve --http on a multi-user Rust brain: me
     const aliceRow = async () => (await hostEngine().readActiveAccessTokenByHash(hashToken('secret-alice'), 'transport'))!;
     const outcome = async (revision: number | undefined) => withHttpPrincipalSession(engine, 'secret-alice',
       async session => session!.run('get_page', { readOnly: true }, async () => 'ran').then(v => ({ ran: v }), (e: { code?: string; detail?: string }) => ({ code: e.code, detail: e.detail })),
-      undefined, revision);
+      { id: 'alice-example' }, revision); // the member the handler's own bearer check saw, which the callers pass with the revision
     const rescope = async () => { // a grant write with the same axes: one more revision, as `gbrain auth rescope` makes
       const row = await aliceRow();
       const grant = grantFromTokenRow(row as never);
@@ -298,6 +298,10 @@ describeAddon('the brain host\'s own serve --http on a multi-user Rust brain: me
       expect(after).toBe(seen + 1);
       expect(await outcome(seen)).toEqual({ code: 'permission_denied', detail: 'reason=grant_moved' });
       expect(await outcome(after)).toEqual({ ran: 'ran' });
+      // The session opens for the key's member; a handler that saw another member (or none) under the same revision is refused.
+      expect(await withHttpPrincipalSession(engine, 'secret-alice', async s => s!.run('get_page', { readOnly: true }, async () => 'ran')
+        .then(v => ({ ran: v }), (e: { code?: string; detail?: string }) => ({ code: e.code, detail: e.detail })), { id: 'bob-example' }, after))
+        .toEqual({ code: 'permission_denied', detail: 'reason=grant_moved' });
     });
 
     test('over HTTP: a rescope that lands right after the bearer check refuses that call, and the next call runs', async () => {

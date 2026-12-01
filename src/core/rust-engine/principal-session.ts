@@ -33,6 +33,8 @@ export interface PrincipalSession {
   readonly handle: string;
   /** The verified token's grant (scopes, sources, operations, private-pages and private-facts axes). */
   readonly grant: PrincipalGrant;
+  /** The member the verified token is bound to when the session opened (its row's member_id), or null. */
+  readonly memberId: string | null;
   /** Revalidates the session and checks the grant's write ceiling before `member` runs. */
   admit(member: string): Promise<void>;
   /**
@@ -94,6 +96,7 @@ export async function openPrincipalSession(store: RustStore, bearer: string, add
   return {
     handle,
     grant,
+    memberId: typeof row.member_id === 'string' ? row.member_id : null,
     admit,
     async run<T>(member: string, opts: SessionCallOptions, fn: () => Promise<T>): Promise<T> {
       await admit(member);
