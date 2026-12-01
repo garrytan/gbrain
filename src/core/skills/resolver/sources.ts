@@ -153,7 +153,7 @@ function readSkillReferences(
     lstatSync(refRoot);
     rootReal = realpathSync(refRoot);
     if (!allowed(rootReal) || !statSync(rootReal).isDirectory() || existsSync(join(rootReal, 'SKILL.md'))) return {};
-  } catch {
+  } catch { // silent-read-ok: optional references/ folder may be absent or a broken symlink
     return {};
   }
   const visited = new Set<string>([rootReal]);
