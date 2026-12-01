@@ -98,6 +98,12 @@ mod lane_head;
 mod lane_head_tests;
 #[cfg(test)]
 mod lease_order_tests;
+mod managed_connector_apple;
+#[cfg(test)]
+mod managed_connector_apple_tests;
+mod managed_connector_google;
+#[cfg(test)]
+mod managed_connector_google_tests;
 mod managed_connector_store;
 #[cfg(test)]
 mod managed_connector_store_tests;

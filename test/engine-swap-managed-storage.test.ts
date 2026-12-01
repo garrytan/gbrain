@@ -9,9 +9,8 @@
  * `false`), `gbrain engine swap --to rust --plan` shows a plan, reads a readiness criterion or writes anything for a
  * brain whose `persistence_brain.enabled` is true; when the refusal loses its reason, exit code, next step, the switch
  * name or guide anchor; when a build that does not serve managed mode lets the switch through; when the switch (env or
- * config) gives a managed brain a plan that names any Rust known loss other than row 74a, the managed connector sync of
- * every kind but GitHub (rows 61a, 64 and 74 are closed, so `managed_known_losses` names row 74a only and the text plan
- * has one "known loss" line, never "no loss"); when an unmanaged brain is refused or its plan carries the field; and when
+ * config) gives a managed brain a plan that names any Rust known loss (rows 55a, 61a, 64, 74 and 74a are closed, so
+ * `managed_known_losses` is an empty list and the text plan has no "known loss" line); when an unmanaged brain is refused or its plan carries the field; and when
  * `MANAGED_RUST_LOSSES` and the open managed-mode rows of the RUST_ENGINE.md conflict table disagree (the table is read
  * by its `#`, `Class` and `State` headers; a synthetic table proves the check sees an open row and a mismatch). (3) No
  * existing test sets managed storage on a swap with the switch. (4) No seam: a real PGLite brain (Postgres too when
@@ -90,28 +89,15 @@ async function swapPlan(engine: BrainEngine, json = true, env: Record<string, st
   return { code, stdout, error, statusReads };
 }
 
-/** A managed plan names one Rust known loss, row 74a (the managed connector sync of every kind but GitHub); rows 61a, 64 and 74 are closed. */
+/** A managed plan carries `managed_known_losses` with no entry: rows 55a, 61a, 64, 74 and 74a are closed. */
 function expectNamedLosses(losses: unknown): void {
-  expect(Array.isArray(losses)).toBe(true);
-  const list = losses as string[];
-  expect(list).toHaveLength(1);
-  for (const closed of ['row 61a', 'row 64', 'row 74 ', 'row 74)', 'row 74,', 'isMirrorOnlyPage', 'findLiveFileClaimants']) expect(list[0]).not.toContain(closed);
-  expect(list[0]).toContain('row 74a');
-  // Every connector kind that refuses is named; GitHub syncs.
-  for (const kind of ['Google', 'meetings', 'Slack', 'iMessage', 'Apple Contacts']) expect(list[0]).toContain(kind);
-  expect(list[0]).toContain('connector-kind-stop.ts');
-  expect(list[0]).toContain('A GitHub connector source syncs on a Rust brain as on PGLite');
-  expect(list[0]).toContain('nothing is fetched, admitted or written');
-  expect(list[0]).toContain('Owner: lane LM, due 2026-12-18');
+  expect(losses).toEqual([]);
 }
 
-/** The text plan carries one "known loss" line per entry: one, for the connector sync. */
+/** The text plan carries one "known loss" line per entry: none. */
 function expectKnownLossLines(stdout: string): void {
   expect(stdout).toContain('Way back:');
-  const lines = stdout.split('\n').filter(l => l.includes('known loss'));
-  expect(lines).toHaveLength(1);
-  expect(lines[0]).toContain('row 74a');
-  expect(stdout).not.toMatch(/no (known )?loss/i);
+  expect(stdout).not.toContain('known loss');
 }
 
 const CONFLICT_HEADING = '## Open before `rust` can be selected';
@@ -187,13 +173,14 @@ describe('the managed known losses match the open managed-mode rows of the confl
     '| Member | p50 | Meets |', '|---|---|---|', '| a managed mode only read | 1 ms | Open |', '', '## Next section', '',
     '| 11 | After the section | Named stop, managed mode only | Open |'].join('\n');
 
-  test('RUST_ENGINE.md has one open managed-mode row, row 74a, and MANAGED_RUST_LOSSES names it', () => {
+  test('RUST_ENGINE.md has no open managed-mode row, and MANAGED_RUST_LOSSES is empty', () => {
     const doc = readFileSync(new URL('../docs/designs/RUST_ENGINE.md', import.meta.url), 'utf8');
-    // The parser reaches the rows past the prose paragraph in the table: rows 61a and 64 are read, and closed.
-    expect(managedRows(doc).filter(r => ['61a', '64', '74'].includes(r.row))).toEqual([{ row: '61a', open: false }, { row: '64', open: false }, { row: '74', open: false }]);
-    expect(openManagedRows(doc)).toEqual(['74a']);
+    // The parser reaches the rows past the prose paragraph in the table: rows 61a, 64, 74 and 74a are read, and closed.
+    expect(managedRows(doc).filter(r => ['61a', '64', '74', '74a'].includes(r.row))).toEqual([{ row: '61a', open: false },
+      { row: '64', open: false }, { row: '74', open: false }, { row: '74a', open: false }]);
+    expect(openManagedRows(doc)).toEqual([]);
     expect(rowsNamed(MANAGED_RUST_LOSSES)).toEqual(openManagedRows(doc).sort());
-    expect(MANAGED_RUST_LOSSES).toHaveLength(1);
+    expect(MANAGED_RUST_LOSSES).toHaveLength(0);
   });
 
   test('the check sees an open managed row (positive control) and a list that disagrees with it (mismatch control)', () => {
@@ -454,7 +441,7 @@ describe(`engine swap refuses a managed brain unless this build's Rust can hold 
       expect(run.code).toBe(0);
       expect(run.statusReads).toBe(1);
       expect(JSON.parse(run.stdout).from).toBe(kind);
-      // RUST_ENGINE.md conflict rows 61a, 64 and 74 are closed; row 74a (the managed connector sync of every kind but GitHub) is the one open loss.
+      // RUST_ENGINE.md conflict rows 55a, 61a, 64, 74 and 74a are closed: the managed plan names no loss.
       expectNamedLosses(JSON.parse(run.stdout).managed_known_losses);
       const text = await swapPlan(engine, false, { ...env });
       expect(text.code).toBe(0);

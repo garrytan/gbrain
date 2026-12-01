@@ -22,7 +22,6 @@ src/commands/import.ts	runImport	978	seed: W5 baseline, refactor wave 1 (decompo
 src/commands/mcp-expose.ts	runPublish	444	seed: W5 baseline, refactor wave 1 (decomposition deferred to wave 2, plan D1); +1 GBRA-583: one printInstallLinks call in the Next block (link building and lines live in core/connector-install-links.ts)
 src/commands/migrate-engine.ts	runMigrateEngine	405	seed: W5 baseline, refactor wave 1 (decomposition deferred to wave 2, plan D1)
 src/commands/sources.ts	runAdd	303	GST-4118 #10621: the --ingest-tiers flag parse and its requires---kind-google refusal (+6 on the trunk's 297; the flag logic is in sources-google-flags.ts)
-src/core/apple-contacts/apple-contacts-source.ts	runInner	304	GST-4099 #10579: a contact rename retires its old page only after the replacement landed, so the write checks the stored page it published (logic in contact-page-apply.ts)
 src/core/bootstrap/harness.ts	applyHarness	1167	seed: W5 baseline, refactor wave 1 (decomposition deferred to wave 2, plan D1)
 src/core/brainstorm/orchestrator.ts	_runBrainstormInner	413	seed: W5 baseline, refactor wave 1 (decomposition deferred to wave 2, plan D1); +1 #5890 close-set spreads INTERNAL_BREADTH_SEARCH_OPTS
 src/core/check-resolvable.ts	checkResolvable	419	seed: W5 baseline, refactor wave 1 (decomposition deferred to wave 2, plan D1)

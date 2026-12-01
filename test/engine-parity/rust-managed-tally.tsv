@@ -15,6 +15,7 @@ test/engine-parity/admin-http.test.ts	3	0
 test/engine-parity/admin-unowned-http.test.ts	8	0
 test/engine-parity/alias-fanout-reads.test.ts	11	0
 test/engine-parity/alias-trust.test.ts	6	0
+test/engine-parity/apple-contacts-connector-sync-end-to-end.test.ts	2	0
 test/engine-parity/attendance-pages.test.ts	1	0
 test/engine-parity/attest-rights.test.ts	1	0
 test/engine-parity/attested-actor-link.test.ts	1	0
@@ -70,7 +71,6 @@ test/engine-parity/concept-rebuild.test.ts	4	0
 test/engine-parity/config-ingest.test.ts	9	0
 test/engine-parity/connect-gate.test.ts	7	0
 test/engine-parity/connector-attempts.test.ts	2	0
-test/engine-parity/connector-kind-refusals.test.ts	0	5
 test/engine-parity/connector-retry-rerun.test.ts	1	0
 test/engine-parity/connector-statements-on-rust.test.ts	14	0
 test/engine-parity/connector-sync-stamp.test.ts	2	0
@@ -196,6 +196,7 @@ test/engine-parity/generation-write-parity.test.ts	4	0
 test/engine-parity/git-durability-credential.test.ts	1	0
 test/engine-parity/git-holds.test.ts	7	0
 test/engine-parity/github-connector-sync-end-to-end.test.ts	1	0
+test/engine-parity/google-connector-sync-end-to-end.test.ts	2	0
 test/engine-parity/graduation-catalog.test.ts	1	2
 test/engine-parity/guest-note-save.test.ts	2	0
 test/engine-parity/guest-promote.test.ts	3	0
@@ -215,6 +216,7 @@ test/engine-parity/hot-memory-watermark.test.ts	2	0
 test/engine-parity/identity-auto-sweeps.test.ts	3	0
 test/engine-parity/identity-finder.test.ts	5	0
 test/engine-parity/ignored-privacy-label-reads.test.ts	3	0
+test/engine-parity/imessage-connector-sync-end-to-end.test.ts	2	0
 test/engine-parity/import-command.test.ts	3	0
 test/engine-parity/import-folder-stamp.test.ts	5	0
 test/engine-parity/import-members.test.ts	10	0
@@ -266,6 +268,7 @@ test/engine-parity/managed-sync-run-on-rust.test.ts	11	0
 test/engine-parity/managed-write-scope.test.ts	4	0
 test/engine-parity/mcp-get-tags.test.ts	1	0
 test/engine-parity/meeting-pages.test.ts	1	0
+test/engine-parity/meetings-connector-sync-end-to-end.test.ts	2	0
 test/engine-parity/meetings-sync.test.ts	1	0
 test/engine-parity/memory-mutation-reads.test.ts	6	0
 test/engine-parity/memory-proposal-reads.test.ts	3	0
@@ -457,6 +460,7 @@ test/engine-parity/session-state.test.ts	7	0
 test/engine-parity/shared-skill-adoption.test.ts	3	0
 test/engine-parity/shared-skill-members.test.ts	10	1
 test/engine-parity/skill-pack-roots.test.ts	2	0
+test/engine-parity/slack-connector-sync-end-to-end.test.ts	2	0
 test/engine-parity/slot-ends-callers.test.ts	3	0
 test/engine-parity/slot-ends-refusal.test.ts	1	0
 test/engine-parity/slug-normalize.test.ts	3	10

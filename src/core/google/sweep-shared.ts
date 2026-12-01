@@ -7,6 +7,7 @@ import { closeSync, existsSync, fchmodSync, lstatSync, openSync, readFileSync, r
 import { dirname, join } from 'node:path';
 
 import type { BrainEngine } from '../engine.ts';
+import { syncRows } from '../engine-sql/managed-sync-store.ts';
 import type { SyncOpts } from '../../commands/sync.ts';
 import type { CredentialEntry } from '../creds/vault.ts';
 import type { ManagedConnectorSync } from '../persistence/connector-sync.ts';
@@ -184,8 +185,7 @@ export async function importRendered(
 ): Promise<string | null> {
   markdown = connectorRender(markdown, { path: relPath, account: deps.cfg.account, ...identity });
   const slug = slugifyPath(relPath);
-  const [labels] = await deps.engine.executeRaw<{ type: string; frontmatter: unknown }>(
-    'SELECT type, frontmatter FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NULL', [deps.sourceId, slug]);
+  const [labels] = await syncRows<{ type: string; frontmatter: unknown }>(deps.engine, 'live_page_labels', [deps.sourceId, slug]);
   if (labels && isPrivatePage(labels)) markdown = withPrivateVisibility(markdown);
   if (deps.managed) {
     const result = await deps.managed.importMarkdown(relPath, markdown);
@@ -263,10 +263,7 @@ export async function deletePageByRelPath(
   relPath: string,
   summary: GoogleSyncSummary,
 ): Promise<void> {
-  const rows = await deps.engine.executeRaw<{ slug: string }>(
-    `SELECT slug FROM pages WHERE source_id = $1 AND source_path = $2 AND deleted_at IS NULL`,
-    [deps.sourceId, relPath],
-  );
+  const rows = await syncRows<{ slug: string }>(deps.engine, 'live_page_slugs_by_path', [deps.sourceId, relPath]);
   if (deps.managed) {
     for (const row of rows) if (await deps.managed.delete(row.slug, relPath)) summary.deleted++;
     return;

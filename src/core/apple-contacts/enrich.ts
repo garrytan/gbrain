@@ -24,7 +24,8 @@ import { createHash } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
 import { canonicalPhone } from '../phone-key.ts';
 import { identityEmailKey } from '../ops/whois.ts';
-import { CONNECTOR_KINDS_SQL } from '../persistence/connector-kinds.ts';
+import { CONNECTOR_SOURCE_KINDS } from '../persistence/connector-kinds.ts';
+import { syncRows, type SyncExec } from '../engine-sql/managed-sync-store.ts';
 import { USER_SAID_ORIGIN_MARKER } from '../trust/tier.ts';
 import { APPLE_CONTACT_ID_KEY, type AppleContactsSourceConfig } from './types.ts';
 import { exactPersonMatches } from './identity-match.ts';
@@ -64,8 +65,7 @@ const PHONE_RE = /^\+?[\d ().-]{7,}$/;
 /** Every enrichment change for this source, in send order (fills, then added values, then new cards), within the caps. */
 export async function proposeEnrichment(engine: BrainEngine, sourceId: string, countryCode: string): Promise<EnrichProposal[]> {
   const createCards = ['true', 'on'].includes(String(await engine.getConfig(CREATE_CARDS_CONFIG_KEY).catch(() => null) ?? '').trim().toLowerCase());
-  const cards = (await engine.executeRaw<{ id: number; slug: string; frontmatter: unknown }>(
-    `SELECT id, slug, frontmatter FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND frontmatter ? '${APPLE_CONTACT_ID_KEY}' ORDER BY slug`, [sourceId]))
+  const cards = (await syncRows<{ id: number; slug: string; frontmatter: unknown }>(engine, 'apple_contacts_cards', [sourceId]))
     .map(row => { const fm = json(row.frontmatter); return { pageId: row.id, slug: row.slug, id: String(fm[APPLE_CONTACT_ID_KEY]), emails: list(fm.emails), phones: list(fm.phones),
       company: text(fm.company), role: text(fm.role) }; });
   const emailKey = (v: string) => identityEmailKey(v);
@@ -75,13 +75,7 @@ export async function proposeEnrichment(engine: BrainEngine, sourceId: string, c
   const holders = new Map<string, Set<string>>();
   for (const card of cards) for (const k of keysOf(card.emails, card.phones)) holders.set(k, new Set([...holders.get(k) ?? [], card.id]));
 
-  const links = await engine.executeRaw<{ card_page: number; source_id: string; slug: string; frontmatter: unknown }>(
-    `SELECT DISTINCT ec.page_id AS card_page, p.source_id, p.slug, p.frontmatter
-       FROM entity_identities ec
-       JOIN entity_identities ep ON ep.entity_id = ec.entity_id AND ep.page_id <> ec.page_id
-       JOIN pages p ON p.id = ep.page_id AND p.deleted_at IS NULL AND p.type = 'person'
-       JOIN sources s ON s.id = p.source_id AND s.archived IS NOT TRUE AND COALESCE(s.config->>'kind','') NOT IN (${CONNECTOR_KINDS_SQL})
-      WHERE ec.source_id = $1`, [sourceId]);
+  const links = await syncRows<{ card_page: number; source_id: string; slug: string; frontmatter: unknown }>(engine, 'apple_contacts_card_people', [sourceId, [...CONNECTOR_SOURCE_KINDS]]);
   const personOf = new Map<number, Array<{ ref: Ref; fm: Record<string, unknown> }>>();
   for (const l of links) personOf.set(l.card_page, [...personOf.get(l.card_page) ?? [], { ref: { source_id: l.source_id, slug: l.slug }, fm: json(l.frontmatter) }]);
 
@@ -96,8 +90,7 @@ export async function proposeEnrichment(engine: BrainEngine, sourceId: string, c
 
   /** The company and job title a person page gives, each only when every source of it agrees. */
   const personFields = async (person: { ref: Ref; fm: Record<string, unknown> }) => {
-    const facts = await engine.executeRaw<{ fact: string; trust_tier: string | null; write_origin: unknown }>(
-      `SELECT fact, trust_tier, write_origin FROM facts WHERE source_id=$1 AND entity_slug=$2 AND expired_at IS NULL AND (valid_until IS NULL OR valid_until > now()) AND source NOT LIKE 'apple-contacts:%' AND source <> $3`,
+    const facts = await syncRows<{ fact: string; trust_tier: string | null; write_origin: unknown }>(engine, 'apple_contacts_person_page_facts',
       [person.ref.source_id, person.ref.slug, personFactSource(sourceId)]);
     const one = (values: Array<string | null>) => { const set = new Set(values.filter((v): v is string => !!v)); return set.size === 1 ? [...set][0]! : null; };
     const claim = (prefix: string) => facts.map(f => f.fact.startsWith(prefix) ? text(f.fact.slice(prefix.length)) : null);
@@ -123,9 +116,7 @@ export async function proposeEnrichment(engine: BrainEngine, sourceId: string, c
     for (const p of got.phones) addValue(card.id, 'phones', p, person.ref);
   }
 
-  const google = await engine.executeRaw<{ source_id: string; slug: string; title: string | null; frontmatter: unknown }>(
-    `SELECT p.source_id, p.slug, p.title, p.frontmatter FROM pages p JOIN sources s ON s.id = p.source_id
-      WHERE s.config->>'kind' = 'google' AND s.archived IS NOT TRUE AND p.deleted_at IS NULL AND p.frontmatter ? 'google_contact_id' ORDER BY p.source_id, p.slug`);
+  const google = await syncRows<{ source_id: string; slug: string; title: string | null; frontmatter: unknown }>(engine, 'apple_contacts_google_contacts', []);
   for (const g of google) {
     const fm = json(g.frontmatter);
     const emails = list(fm.emails), phones = list(fm.phones);
@@ -144,7 +135,7 @@ export async function proposeEnrichment(engine: BrainEngine, sourceId: string, c
     if (!keys.length || keys.some(k => added.has(k)) || !name || name.includes('@') || /^[+\d\s().-]+$/.test(name)) continue;
     const { pages, truncated } = await exactPersonMatches(engine, sourceId, emails, phones, countryCode);
     if (truncated || pages.length !== 1) continue;
-    const [person] = await engine.executeRaw<{ frontmatter: unknown }>('SELECT frontmatter FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL', [pages[0]!.source_id, pages[0]!.slug]);
+    const [person] = await syncRows<{ frontmatter: unknown }>(engine, 'live_page_labels', [pages[0]!.source_id, pages[0]!.slug]);
     const got = await personFields({ ref: pages[0]!, fm: json(person?.frontmatter) });
     const safe = safePersonFields({ company: got.company, jobTitle: got.jobTitle, groups: [] }, emails, phones, countryCode);
     const parts = name.split(/\s+/);
@@ -159,16 +150,15 @@ export async function proposeEnrichment(engine: BrainEngine, sourceId: string, c
   return [...fills, ...adds, ...creates].slice(0, ENRICH_MAX_CHANGES);
 }
 
-export async function readEnrichRecord(engine: Pick<BrainEngine, 'executeRaw'>, sourceId: string): Promise<EnrichRecord | null> {
-  const [row] = await engine.executeRaw<{ v: unknown }>('SELECT completed_keys AS v FROM op_checkpoints WHERE op=$1 AND fingerprint=$2', [APPLE_CONTACTS_ENRICH_OP, sourceId]);
-  const value = typeof row?.v === 'string' ? JSON.parse(row.v) as unknown : row?.v;
+export async function readEnrichRecord(engine: SyncExec, sourceId: string): Promise<EnrichRecord | null> {
+  const [row] = await syncRows<{ completed_keys: unknown }>(engine, 'checkpoint_keys', [APPLE_CONTACTS_ENRICH_OP, sourceId]);
+  const value = typeof row?.completed_keys === 'string' ? JSON.parse(row.completed_keys) as unknown : row?.completed_keys;
   const record = Array.isArray(value) ? json(value[0]) : {};
   return typeof record.at === 'string' ? record as unknown as EnrichRecord : null;
 }
 
-async function writeEnrichRecord(engine: Pick<BrainEngine, 'executeRaw'>, sourceId: string, record: EnrichRecord): Promise<void> {
-  await engine.executeRaw(`INSERT INTO op_checkpoints(op,fingerprint,completed_keys) VALUES($1,$2,$3::text::jsonb)
-    ON CONFLICT(op,fingerprint) DO UPDATE SET completed_keys=EXCLUDED.completed_keys,updated_at=now()`, [APPLE_CONTACTS_ENRICH_OP, sourceId, JSON.stringify([record])]);
+async function writeEnrichRecord(engine: SyncExec, sourceId: string, record: EnrichRecord): Promise<void> {
+  await syncRows(engine, 'slice_put', [APPLE_CONTACTS_ENRICH_OP, sourceId, JSON.stringify([record])]);
 }
 
 export interface EnrichDeps { send?: typeof sendContactsBatch; now?: () => number }

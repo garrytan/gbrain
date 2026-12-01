@@ -32,11 +32,11 @@ swap does not yet carry the managed-mode tables to the Rust store, so a managed 
 Turn it on only to test a build that carries managed mode across the swap. The Rust engine holds managed storage on one
 host and, since lane LM slice 3, on a multi-user store (`GBRAIN_RUST_MULTIUSER=1` or the brain's config row
 `engine.rust.multiuser`, where its checkout locks are leases); multi-user mode alone does not refuse. With the switch on, a managed brain gets
-its plan with a `managed_known_losses` list (one "known loss" line per entry in the text plan). It names one loss
-today ([RUST_ENGINE.md](../designs/RUST_ENGINE.md) conflict row 74a): `gbrain sync` of a Google, meetings, Slack,
-iMessage or Apple Contacts connector source refuses on a Rust brain before it asks the provider for anything, so
-nothing is fetched or written. PGLite and Postgres run every kind. A GitHub connector source syncs on a Rust brain as
-on PGLite (row 74, closed). Removing a page in managed mode commits as on PGLite and Postgres (row 61a, closed), and a
+its plan with a `managed_known_losses` list (one "known loss" line per entry in the text plan). The list is empty
+today: every row it named in [RUST_ENGINE.md](../designs/RUST_ENGINE.md) is closed. A GitHub connector source (row 74,
+closed) and a meetings, Slack, iMessage, Google or Apple Contacts connector source (row 74a, closed) sync on a Rust
+brain as on PGLite. A failing Git effect on a Rust brain retries and parks as on PGLite and Postgres (row 55a, closed).
+Removing a page in managed mode commits as on PGLite and Postgres (row 61a, closed), and a
 managed write on a rooted source no writer has claimed yet claims it and commits as on PGLite (row 64, closed). An
 unmanaged brain's plan does not carry the field. Otherwise it reads the worktree
 refresh journal and the shadow status, and lists. The shadow status is the same document `gbrain engine shadow

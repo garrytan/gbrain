@@ -15,6 +15,8 @@ import type { BrainEngine } from '../engine.ts';
 import type { EngineCapabilities } from '../engine-capabilities.ts';
 import { readManagedMode } from '../persistence/managed-mode.ts';
 import { isRustBrain } from '../shared-skills/rust-publication.ts';
+import { connectorKindLabel, unservedManagedConnectorKinds } from '../persistence/connector-kind-stop.ts';
+import { CONNECTOR_SOURCE_KINDS, type ConnectorKind } from '../persistence/connector-kinds.ts';
 import { activeWorktreeRefreshes } from '../persistence/worktree-refresh.ts';
 import { usableDestination, type DestinationOptions } from './destination.ts';
 import { plannedProbeTarget, probeUrl, SERVED_PROBE_WINDOW_MS } from './served-probe.ts';
@@ -278,15 +280,23 @@ export function managedRunGate(managedSwapEnv: string | undefined, carries: () =
  * What a managed brain loses on a Rust destination today (single-host and multi-user), named in the plan instead of
  * refused. The Rust engine serves managed_persistence in both modes (rust-engine/store-capabilities.ts HELD_FOR_CALLERS and
  * MULTIUSER_WITHHELD are empty), so each raw read a managed write still runs is reachable and is named here, with its
- * RUST_ENGINE.md conflict row. An entry leaves this list
- * in the same commit that closes its row, with its pin in test/engine-swap-managed-storage.test.ts, which also checks this
- * list against the open managed-mode rows of the RUST_ENGINE.md conflict table. It names row 74a (the managed connector
- * sync of every kind but GitHub); rows 61a, 64 and 74 are closed. A managed plan carries
- * the field; an unmanaged plan does not.
+ * RUST_ENGINE.md conflict row. An entry leaves this list in the same commit that closes its row, with its pin in
+ * test/engine-swap-managed-storage.test.ts, which also checks this list against the open managed-mode rows of the
+ * RUST_ENGINE.md conflict table. Rows 55a, 61a, 64, 74 and 74a are closed, so the list is empty: a managed plan carries
+ * the field with no entry, and an unmanaged plan does not carry it. Row 74a's entry comes back only if a connector kind
+ * is added that the Rust engine does not serve (persistence/connector-kind-stop.ts).
  */
-export const MANAGED_RUST_LOSSES: readonly string[] = [
-  'A managed connector sync of a Google, meetings, Slack, iMessage or Apple Contacts source (gbrain sync of that source) stops before it asks the provider for anything (RUST_ENGINE.md conflict row 74a): those kinds still read and write their receipts, items and cursors through raw SQL, so on a Rust brain the sync refuses engine_capability_missing (raw_sql) before the sync lock, the provider and any write (persistence/connector-kind-stop.ts), and nothing is fetched, admitted or written. A GitHub connector source syncs on a Rust brain as on PGLite. PGLite and Postgres run every kind. Owner: lane LM, due 2026-12-18.',
-];
+export const MANAGED_RUST_LOSSES: readonly string[] = unservedManagedConnectorKinds().length > 0 ? [managedConnectorLoss()] : [];
+
+/** Row 74a's text, built from the served set (persistence/connector-kind-stop.ts), so it names exactly the kinds that refuse. */
+function managedConnectorLoss(): string {
+  const either = (kinds: ConnectorKind[]) => {
+    const labels = kinds.map(connectorKindLabel);
+    return labels.length < 2 ? labels.join('') : `${labels.slice(0, -1).join(', ')} or ${labels.at(-1)}`;
+  };
+  const served = CONNECTOR_SOURCE_KINDS.filter(kind => !unservedManagedConnectorKinds().includes(kind));
+  return `A managed connector sync of a ${either(unservedManagedConnectorKinds())} source (gbrain sync of that source) stops before it asks the provider for anything (RUST_ENGINE.md conflict row 74a): those kinds still read and write their receipts, items and cursors through raw SQL, so on a Rust brain the sync refuses engine_capability_missing (raw_sql) before the sync lock, the provider and any write (persistence/connector-kind-stop.ts), and nothing is fetched, admitted or written. A ${either(served)} connector source syncs on a Rust brain as on PGLite. PGLite and Postgres run every kind. Owner: lane LM, due 2026-12-18.`;
+}
 
 /** The plan hash binds what a run would act on and the readiness policy in force (`PolicyInForce.hash`: an override
  * applying or expiring changes it), never volatile readings (time, free space). */

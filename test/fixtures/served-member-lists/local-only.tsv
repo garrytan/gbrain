@@ -442,7 +442,7 @@ listFenceRowGroups	local owner code only: a gbrain command reads it with the own
 listFenceRowSupersession	ruling A default
 listFenceVersionBodies	ruling A default
 listFencedFactsOfMissingPages	no caller in src outside the engine and its tests: no operation reaches it
-listFileClaimCandidates	local owner code only: the managed reconcile and purge file-claim census (persistence/file-claims.ts findLiveFileClaimants) reads it on the owner's engine; no remote-callable operation reaches it
+listFileClaimCandidates	the file-claim census (persistence/file-claims.ts findLiveFileClaimants) runs only in the process that owns the store: reconcile, drift checks, purge, and delete_page's file prepare (a remote whole operation runs on the owner); not in routes.ts, so no remote caller sends it
 listFileRowsForVerify	local owner code only: a gbrain command reads it with the owner's view (remote: false); no remote-callable operation reaches it
 listFileTombstones	run_doctor and write path only: run_doctor crosses whole and the brain server runs it as the owner (admin scope); a remote caller's write crosses whole and runs on the server, or is refused
 listForcedCutSeqs	ruling A default

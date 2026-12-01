@@ -15,15 +15,16 @@
  *    connector-retry-rerun.test.ts covers the retry approval only; no case ran whole syncs and compared what they left.
  *  - Seam: a scripted GitHub API (test/helpers/connector-fixture.ts) with one issue whose body the case changes. Real
  *    engines, real managed mode, the real write consumer.
- *  - On the served arm this test does not prove the forced rerun ran; owner LM, due Wed Dec 2 2026.
+ *  - Served Rust arm (GBRAIN_TEST_RUST_SERVED=1): the client has no store, so the case checks that the owner behind it is
+ *    the arm named; the syncs' receipts, pages, connector state and checkpoint it compares are what the client reads back.
  */
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect } from 'bun:test';
-import { rustServedRequested } from './rust-arm.ts';
 import { createSource, parityArms, rustArmMultiuser, type ParityBackend } from './harness.ts';
+import { rustServedRequested, servedOwnerOf } from './rust-arm.ts';
 import { liftManagedHold } from './rust-managed.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { withEnv } from '../helpers/with-env.ts';
@@ -120,6 +121,8 @@ describe('engine parity: a managed GitHub connector sync end to end', () => {
     const third = await sync();
     const multiuser = (engine as { multiuser?: boolean }).multiuser === true;
     if (!rustServedRequested()) expect(multiuser).toBe(backend === 'rust' && rustArmMultiuser() !== 'off');
+    // A served client has no store of its own: the owner behind it is the arm named.
+    else if (backend === 'rust') expect((servedOwnerOf(engine) as { multiuser?: boolean } | undefined)?.multiuser === true).toBe(rustArmMultiuser() !== 'off');
     // Run ids are random per arm: each becomes the number of the sync that wrote it.
     const runs = new Map<string, string>();
     const label = (run: string) => runs.get(run) ?? (runs.set(run, `sync ${runs.size + 1}`), runs.get(run)!);
