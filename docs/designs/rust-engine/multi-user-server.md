@@ -768,19 +768,35 @@ an event is linear in its size, and no length cut applies.
   origin|null]` names its two endpoints and its origin (when not null). `["lt", <an "l" array>, kind, occurred, producer]` is
   a transition of a link and names what its inner link names (the inner one must be `l`; a transition does not nest).
   `["coverage"]` names nothing.
-- A value is an object or null. Only a fact's `entity` is a reference (a text, or absent or null).
-- A cause is an object or null. `replaces`, `replaced_by` and `from_key` are subject keys, each `inputs[].subject_key` is a
-  subject key, and `from_lifetime` is a page lifetime uuid. Its `label` names pages by slug: `subject_slug`, `entity_slug`
-  and `slug` are slugs of the event's own source, and `from`, `to` and `origin` are `[source id, slug]` pairs.
-- An event whose key, value or cause does not parse by this grammar is hidden (the read fails closed). Free text (a
-  fact's text, a context, a cause `note`, and any field not listed above) is never read, so a private slug typed into free
-  text is not a reference.
+- A value is an object or null, and a cause is an object or null. Which fields each may carry, and what each field is, is the
+  table below, one row per kind of event (its subject kind and event type).
+- An event whose key, value or cause does not parse by this grammar is hidden (the read fails closed). Free text (a fact's
+  text, a context, a cause `note`, and any field the table does not list for the kind) is never read: an event that carries
+  such a field is hidden whole, so a private slug typed into free text is not a reference and does not reach a remote caller.
 - A lifetime reference must be an open page lifetime in a source of the caller's grant with a page that passes the floor.
   A slug reference must lie in the incarnation of a granted source and must name no page the caller may not read.
   Deliberately, a slug reference of a page that does not exist hides nothing, so facts about an entity with no page stay
   readable. A label pair names a source, which must be in the grant, and a slug that names no readable page there.
-- A future writer that puts a page reference in a field this list does not name is not checked. This list is the
-  contract: a new reference field joins it, in both stores, before it is written.
+
+#### The allowlist table
+
+The rule is an allowlist by event kind, in one table (`src/core/engine-sql/belief-event-table.ts`, the text the Rust store
+parses from `rust/crates/gbrain-store/src/trust/belief_history/table.rs`; `test/belief-event-table-parity.test.ts` pins the
+two texts equal). Each row lists, for one subject kind and one or more event types, every field of the value and of the cause
+the writers put there, and a class for it: plain content of the subject (the default), a page lifetime, a page reference
+(`L:` or `S:`), a subject key, a slug of the event's own source (also read as a bare entity name for a fact's `entity`), a
+list of slugs, a `[source, slug]` pair, or an aggregate. The classes that name a page are checked as references: a rename's
+`old_slug` and `new_slug` are slugs, and an `absorbed_lifetime` is a lifetime, so a rename that names a private page, or one
+whose absorbed lifetime has ended, is hidden. An aggregate field (a page event's totals, a bulk retier summary's `subjects`
+and `to`) counts rows the caller may not read, so a remote read removes it and sends hashes over the value without it.
+
+- A kind the table does not list is hidden. A field the table does not list for its kind hides the event.
+- A writer that emits a new kind of event, or a new field of the value or the cause, adds it to the table, with its class,
+  before it writes it, and the Rust table follows from the same edit (copy the text between the quotes). A field that names a page is given the class that checks it; a field of free text is left out, or given the plain
+  class when a remote caller may read it as it is.
+- `test/belief-event-writers-guard.test.ts` finds the files that build belief events, drives each writer against a real
+  brain, and fails on a writer file it does not know, an event type a writer names that no row lists, and any event a driven
+  writer appended that has a field the table lacks. The kinds it cannot drive are named in the test, each with why.
 
 ### Client file limits
 
