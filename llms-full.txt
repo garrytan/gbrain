@@ -6254,6 +6254,87 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
   one client, 1,500 writes each, two rounds: a one-statement write went from about 1.08 to 1.34 ms at p50 (p99 1.46
   to 1.95 ms, about 21% fewer writes per second), and `put_page` from about 2.33 to 2.58 ms at p50 (p99 3.80 to
   4.00 ms, about 10% fewer per second). The cost applies only while shadow mode is on.
+- **Write capture (Postgres brains).** `start --yes` also installs the write capture (`src/shadow/capture-hooks.ts`):
+  four statement-level triggers (`gbrain_shadow_capture_ins`, `_upd`, `_del`, `_trunc`) on `pages`, `links`, `sources`,
+  `page_projection_jobs`, `fact_withdrawals` and `fact_purges`, one function `gbrain_shadow_capture`, three tables and one sequence:
+  `engine_shadow_row_images` (UNLOGGED: each changed row's whole old row as jsonb, without `search_vector`, plus its
+  writer's transaction id), `engine_shadow_capture_state` (the capture generation), `engine_shadow_capture_gaps` and the sequence
+  `engine_shadow_capture_lost`, all in the brain's schema (`current_schema()`).
+  There is no schema migration: the capture exists only while a shadow runs, and `stop` drops the capture's own
+  triggers and function (those that only share its names are left), the three tables and the sequence; `start`
+  refuses to install over an application trigger or function that holds a capture name. The install is one transaction under the writer hooks' lock; a role that may not
+  create the triggers or tables (it does not own the brain tables, or the server is older than PostgreSQL 13) gets
+  nothing installed, `start` prints `capture_unavailable` and keeps shadow mode on, and every write sample of that
+  brain is `uncomparable` (`capture_unavailable`). The function runs with the writer's own rights (no SECURITY
+  DEFINER). Row-level security is on for the three tables whatever the installing role, with one insert-only policy
+  (`gbrain_shadow_capture_insert`) on the image and gap tables: any writer records its captures, and no role but the
+  owner (or one that bypasses row-level security) reads a row. Install and repair revoke every right that default
+  privileges gave PUBLIC, `anon`, `authenticated` and `service_role` on the capture tables and sequences (PUBLIC keeps
+  only `nextval` on the lost sequence), and refuse the install when one of them keeps a right. A role the owner grants
+  INSERT can still add forged rows, and a writer can set its own `gbrain.shadow_capture_n` to skip its capture with no
+  marker: both are in the forging class, named, not fixed. On a default Supabase brain `service_role` can write the
+  brain tables but not record a gap, so its samples are `capture_uncovered`. While some role can write a captured table but has no way to record a gap, every
+  sample is `capture_uncovered`. Each insert takes its table's lock with NOWAIT (`lock_timeout` 50 ms): a lock it
+  cannot take is a gap row, and when the gap insert fails too the capture bumps `engine_shadow_capture_lost` (never
+  rolled back) and leaves a WARNING: every window across the bump, or that a transaction open at the bump could fall
+  in, is `capture_gap`. Any role can bump that sequence, so a role can deny comparisons that way, never make one pass. Every capture insert runs in a plpgsql exception block, so the capture
+  never fails a write; an error becomes a gap row. Each block takes a subtransaction, so the function stops after 32
+  captures per transaction and writes one budget marker: the capture adds at most 33 subtransactions to a transaction,
+  never more than 64, and a transaction past the budget is booked `capture_gap`, never failed.
+  **Cost per save, named.** Every writer runs the triggers while shadow mode is on, not only sampled ones, and an
+  update copies the whole old row. Measured on a local PostgreSQL 17, one client, `putPage` updates of one page, 120
+  saves each way (45 at 1 MiB): a 4 KiB page body went from 2.60 to 3.02 ms at p50 (+0.41 ms; p95 3.62 to 5.46 ms),
+  a 100 KiB body from 6.93 to 9.42 ms (+2.5 ms; p95 8.14 to 12.26 ms), and a 1 MiB body from 43.1 to 64.5 ms
+  (+21 ms, about 50%; p95 53.5 to 70.8 ms). This is on top of the writer-note trigger above. A sampled save also takes
+  its reservation on the request path: the first sampled save of each 100 ms window writes the owed marker durably
+  (file and directory flushed; 5.7 ms at p50 on this VM).
+  **Side table size, named.** A captured save adds about 5.3 KB (4 KiB body), 48 KB (100 KiB) or 442 KB (1 MiB) to
+  `engine_shadow_row_images` (the old row is TOAST-compressed). The capture reader deletes rows older than 10 minutes
+  once a minute (2,000 rows per transaction; a run that leaves rows behind runs again at the next tick), so the worst case is peak saves per minute × 11 minutes × the largest row: one writer saving back to
+  back holds at most about 1.1 GiB (4 KiB pages, 331 saves/s), 3.1 GiB (100 KiB) or 4.2 GiB (1 MiB, 15.5 saves/s);
+  ordinary traffic holds far less. Deleted rows are reused after autovacuum; the table's disk size stays near its peak
+  until `stop` drops it. Being UNLOGGED, the table writes no WAL and is emptied by a database crash; the reader then
+  starts a new generation by itself (within 30 seconds), and every window of the old one is `capture_off`. A purge
+  deletes the purged pages' images (old bodies included) in its own transaction and writes a `purged` gap; a role that
+  neither owns the image table nor bypasses row-level security deletes none (those copies go with the 10-minute trim
+  or at `stop`), a role refused SELECT or DELETE on the images or INSERT on the gaps skips the sweep, a fact purge that rewrites
+  page bodies deletes those pages' images the same way, deleting a source and a managed source purge delete the images of
+  every page of that source (the purge's last transaction sweeps the whole source, so a page deleted before the purge,
+  by a plain `DELETE` or an earlier batch, loses its images too), and a `stop` that drops the
+  tables while a purge waits on them fails that purge once (run it again). A purge sweeps only tables that carry the
+  capture's own comment, so an application table that only shares a capture table's name is never touched. Every page
+  purge, shadow mode on or off, costs one catalog read to look for the capture.
+  The trim runs only while some gbrain process with shadow mode on and a write sample rate above 0 is attached (it
+  trims on its first read, then once a minute): writes from other programs grow the table until one runs. The capture is
+  installed only at a write sample rate above 0 on a seeded store; any other `start` removes a capture the database has
+  (whatever the hooks file says) and exits 3 if it cannot.
+  **Reading the capture.** Each serving process has one more connection (pool size 1), the capture reader, which reads
+  `pg_current_snapshot()`, the capture generation and the triggers' catalog rows four times a second (every 5 seconds
+  while no capture is installed). The process holds at most 256 Postgres samples or 64 MiB of their arguments before
+  the reader takes them; past that a sample is `capture_queue_full`. A transaction tracks at most 1,024 writes; past
+  that every sample of it is `capture_queue_full` and nothing of it is kept. A sample whose reservation fails is booked
+  lost (`unreserved`) at once. A comparison past its deadline sends no more statements, and its slot is freed when its
+  last statement ends or 2 seconds later. Closing the reader ends the running comparison, books queued ones
+  `capture_unbounded`, waits at most 4 seconds and disconnects. A sampled write
+  takes the latest read as its mark and runs at once: nothing is read before it and nothing is held, so the order of
+  saves is the order with sampling off. After the write (or its transaction) commits, the reader finds the writer's
+  transaction from the rows the triggers captured and
+  builds the before and after pictures from the side table. A sample that a transaction committed after the mark
+  could have changed is `moved`; one whose transaction cannot be named is `capture_unowned` (a root `deletePage`,
+  `addLink`, `refreshPageBody` or `setPageEmbeddingSignature` returns nothing that names it) or `capture_ambiguous`.
+  A trigger disabled and enabled again between two reads changes its catalog row's `xmin`, so the reader sees it and
+  books the window `capture_off`; what remains is a superuser's direct catalog edit and the microseconds between the
+  catalog read and the snapshot.
+  **Comparison losses, named.** A `put_page` through the tool surface writes its page rows twice in one transaction,
+  so it is never compared (`in_transaction_later_write`), and its `links` effect right after is always
+  `capture_ambiguous` (both transactions touch the page). A transaction past the 32-statement budget (40 page writes
+  in one transaction, for example) makes every sample in it `capture_gap`. The checks the PGLite hold makes for a
+  root `refreshPageBody` (the chunk-seal lowering), `deletePage` (origin and footprint) and
+  `setPageEmbeddingSignature` (the soft-delete race) are not made on Postgres, since those writes are
+  `capture_unowned`. `target_absent` cannot happen on Postgres; a competing transaction gives `capture_ambiguous`
+  rather than `moved`, and `moved` shows only for a `putPage` whose page revision changed. The count-mismatch race
+  is tested only with a forged event. Measured at sample rate 1.0 on a clean brain (import, `put_page`, root
+  `putPage`/`addLink`/`deletePage`): 10.3% of samples `capture_unowned`, 75% of in-transaction writes compared.
 - **Eligibility.** The swap reads the evidence with one read-only query: `eligibility.writer_hosts_7d` counts the
   machines that claimed writes in the last 7 days (from the first start of the current seed at the earliest, with 10 minutes of slack; starting again keeps that
   start, `start` replaces the hooks in one transaction so writers are never unhooked in between, and `stop` records a gap row in
@@ -6399,15 +6480,32 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
 - **Follow.** A seeded brain is followed while shadow mode is on. Each committed write through the wrapped engine is
   read back from the brain, in its own short read-only `REPEATABLE READ` transaction (on Postgres, a dedicated
   one-connection pool, so the serving pool is never used), and applied to the Rust store, so stored ids and fact
-  fingerprints stay identical. A rolled-back transaction changes nothing. Outside a transaction, the rows a write will delete or re-key, and the
-  page ids it names, are read first. Inside a transaction nothing is read first: such a write is described relation-level
+  fingerprints stay identical. A rolled-back transaction changes nothing. Shadow follow never delays a write: the write is sent in the
+  same tick as its call, so a later write can never reach the brain ahead of it. Outside a transaction, the page ids a write names are
+  read after it answers, and its caller has the result without waiting for that read. Such a write takes a seat in the follower when it
+  is sent: its batch number is taken then, and it counts once as a page or link write when the call commits (so a write comparison
+  running meanwhile sees it, and a sampled write moves the count by one, its own), the batch carries the time the call answered, and every batch published after it waits
+  behind the seat, so the store is never told of a later write first. While a seat is open the child's status counts it in
+  `queue_depth`, so the follower reads as behind. At most 1,024 batches wait behind open seats; one more is shed as `queue_overflow`.
+  A seat not filled within 60 seconds becomes an `invalid` batch (`pend_timeout`); a write that answers later still publishes, as a
+  new batch. After the follower closes, a write that commits is recorded as lost when its call commits, not after its page-id read. A write that can delete rows names its selector as a delete (`deletes`):
+  when the selector is the table's whole primary key (`unsetConfig`), the follower deletes that row from the store; otherwise its table
+  gets a table-level recheck, because naming the rows it removed would need a read before the write. If a rename ran beside the
+  write, that read could name a page that took the slug afterwards, so the target is relation-level (`page_renamed`) instead. A
+  reserved connection's transaction counts as a rename from its first call that may rename until it settles; a rename sent as SQL on a
+  reserved connection counts until the connection is released, because that SQL may have opened a transaction of its own (`BEGIN`).
+  The reserved transaction's handle keeps its members (the driver's `sql.unsafe`), and a rename sent through one of them counts the same way. So does a rename sent
+  on a transaction that already ended, until that call settles. Until such a write has published, the follower does not report itself
+  idle or settled, and a reconcile interval read while one waits counts none of its repairs as follower misses. A relation marked for
+  a recheck while a dirty pass is queued joins that pass. Inside a transaction nothing is read: such a write is described relation-level
   (`pre_read_busy`), so each table it writes gets a table-level recheck, and when any write of a transaction is
   described this way the whole transaction is published relation-level, so a row whose parent row sits in a table
   awaiting its recheck (a tag of a page the same transaction created) is not applied ahead of it. With write sampling off, no shadow read runs in
   a savepoint beside the transaction's statements, so none can undo one of them or hold a call while its caller changes
-  the values. With write sampling on, a sampled write inside a transaction is counted `uncomparable` (`in_transaction`)
-  at its call and is not compared: the sampler reads nothing in the transaction, holds no statement and waits for
-  nothing at its end, so the transaction runs and ends as it would without the shadow. A statement sent
+  the values. With write sampling on, a sampled write inside a transaction adds nothing to it: the sampler reads
+  nothing in the transaction, holds no statement and waits for nothing at its end, so the transaction runs and ends as
+  it would without the shadow. On Postgres the write capture compares it after the commit (Write capture, above); on
+  PGLite (sampled only in tests) it is counted `uncomparable` (`in_transaction`) at its call. A statement sent
   on the transaction's driver handle (`tx.sql` as a tagged template or `unsafe`, `tx.db.query`, `tx.db.exec`, or on
   PGLite the `tx.db.sql` template) goes through the sampler and the follower as `executeRaw` does, however it is started
   (awaited, `execute()`, `forEach()` or a cursor), as the text the driver sends. A structural value the shadow cannot
@@ -6417,7 +6515,8 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
   not wrapped), `savepoint`, `file` and `notify`, and PGLite `transaction` and `listen`. The coverage watermark says whether every
   committed write is in the store. It goes invalid on a shed, a gap in the write sequence, a failed read, a relation
   the follower cannot describe row by row (which then needs a pass for that relation), or rows the store had to
-  displace. **Every session that owns the store starts invalid**, even after a clean stop, and becomes valid again
+  displace (with every relation that points at the displaced row: its dependents, and copied rows the primary sets to NULL when it goes,
+  such as a page's `files`). **Every session that owns the store starts invalid**, even after a clean stop, and becomes valid again
   only when a full reconcile pass that started after the session start has proven the store, or when it carries on a
   seal. A serving process that closes with everything handed over and applied (`gbrain serve` included; a successful
   `engine shadow reconcile` too) has its child write a seal into `follower.json` (`src/shadow/seal.ts`). The next
@@ -6519,7 +6618,7 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
   `fact_fingerprint_failed`, whether the check failed in the Rust process or never reached it, as when the primary's
   fingerprint read fails or the call times out), until a pass for `facts` settles it, by the rule for a dirty relation above.
   A dirty pass that failed this way runs again by itself after 2
-  seconds, then after a doubling delay of at most 15 minutes. A displaced page also marks `tags` dirty, because its tags go with it. An interval that already
+  seconds, then after a doubling delay of at most 15 minutes. A displaced row also marks dirty every relation that hangs off it (for a page: its tags, which go with it, and its chunks, links, timeline entries and the rest, which it keeps although the primary removed them unless the page was renamed), so a page deleted and recreated before its recheck leaves nothing of the old page behind once the dirty passes run. An interval that already
   matches is still rewritten, so its generation fence stops a follower read that began before the pass from
   overwriting what the pass verified; every full pass therefore rewrites rows that were already correct.
   **A seed written before follow existed has no digest entries**, so nothing is followed and `reconcile` refuses it:

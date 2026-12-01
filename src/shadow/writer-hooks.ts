@@ -28,7 +28,10 @@ export const WRITER_HOOK_TRIGGER = 'gbrain_writer_note';
 /** The evidence tables themselves are never hooked (their own writes would recurse). */
 /** The gap code `stop --delete` leaves after it deletes the evidence rows (see deleteWriterEvidence). */
 export const EVIDENCE_DELETED_GAP = 'evidence_deleted';
-export const WRITER_EVIDENCE_TABLES: readonly string[] = ['engine_writer_coverage_gaps', 'engine_writer_observations', 'engine_writer_sessions'];
+/** The evidence tables and the write capture's side tables (capture-hooks.ts): bookkeeping of the shadow itself, never hooked. */
+export const WRITER_EVIDENCE_TABLES: readonly string[] = ['engine_shadow_capture_gaps', 'engine_shadow_capture_state', 'engine_shadow_row_images', 'engine_writer_coverage_gaps', 'engine_writer_observations', 'engine_writer_sessions'];
+/** The writer evidence tables the swap check reads: the rows `stop --delete` deletes (the capture tables are not among them). */
+export const WRITER_EVIDENCE_ROW_TABLES: readonly string[] = ['engine_writer_coverage_gaps', 'engine_writer_observations', 'engine_writer_sessions'];
 const IDENTIFIER = /^[a-z_][a-z0-9_]*$/;
 
 /** Base and partitioned tables of the current schema, excluding the evidence tables. */
@@ -186,7 +189,7 @@ export async function deleteWriterEvidence(engine: BrainEngine): Promise<number 
     await tx.executeRaw(`SELECT ${HOOKS_LOCK}`);
     if ((await tx.executeRaw<{ name: string }>(HOOKED_SQL, [WRITER_HOOK_TRIGGER])).length > 0) return null;
     let deleted = 0;
-    for (const table of WRITER_EVIDENCE_TABLES) {
+    for (const table of WRITER_EVIDENCE_ROW_TABLES) {
       // An earlier delete's marker stays: another machine's epoch that began before it may still be live, and it must keep failing closed.
       const keep = table === 'engine_writer_coverage_gaps' ? ` WHERE code IS DISTINCT FROM '${EVIDENCE_DELETED_GAP}'` : '';
       const [row] = await tx.executeRaw<{ n: number }>(`WITH d AS (DELETE FROM ${quoted(table)}${keep} RETURNING 1) SELECT count(*)::int AS n FROM d`);
