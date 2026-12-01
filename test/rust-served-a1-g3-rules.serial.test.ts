@@ -324,7 +324,7 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g3 rules of t
   test('the entity identity read sends no id that is stored for a group or derived from its members, and groups the pages it sends by an id of its own, on both routes', async () => {
     const pages = [...GROUP_AUTO, ...GROUP_PERSON, ...GROUP_NAMED].map(m => ({ sourceId: m.source_id, slug: m.slug }));
     // What a caller could compute offline from a guess at the members: the stored ids and every hash they hold.
-    const stored = IDENTITY_GROUPS.map(([id]) => id);
+    const stored: string[] = IDENTITY_GROUPS.map(([id]) => id);
     const hashes = [decisionId(GROUP_AUTO), decisionId(GROUP_PERSON)];
     expect([...new Set(((await owner.readEntityIdentityIdsForPages(pages)) as Array<{ entity_id: string }>).map(r => r.entity_id))].sort()).toEqual([...stored].sort());
     const shape: Pick = v => {
@@ -819,7 +819,7 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g3 rules of t
 
   test('every list read by slug refuses a slug over 4096 bytes and a product of sources and slug bytes over 16 MiB, before any native read, on both routes', async () => {
     const oversized = 'a'.repeat(4097);
-    // Two bytes a character: 2048 of them are 4096 bytes (allowed), 2049 are 4098 (not).
+    // Two bytes a character after the two-byte prefix: 2047 of them make 4096 bytes (allowed), 2048 make 4098 (not).
     const two = (n: number) => `n/${'é'.repeat(n)}`;
     // 4096 distinct slugs of 4096 bytes are 16 MiB for one source (the budget) and 32 MiB for two.
     const heavy = Array.from({ length: 4096 }, (_, i) => `${String(i).padStart(6, '0')}${'x'.repeat(4090)}`);
@@ -839,8 +839,8 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g3 rules of t
       let natives = 0;
       const scoped = remoteArgScope(owner, member, async () => { natives += 1; return []; }, () => true)!;
       const answer = (slugs: string[]) => asCaller(() => scoped(...args(slugs)), WIDE).then(() => 'answered', (e: { code?: string; reason?: string }) => `${e.code}:${e.reason}`);
-      const outcome = { oversized: await answer([ALICE, oversized]), twoByteOversized: await answer([two(2049)]), natives };
-      direct[member] = { ...outcome, twoByteAllowed: await answer([two(2048)]), overBudget: await answer(heavy), overPairs: await answer(Array.from({ length: 16_385 }, (_, i) => `n/p-${i}`)), nativesAfter: natives };
+      const outcome = { oversized: await answer([ALICE, oversized]), twoByteOversized: await answer([two(2048)]), natives };
+      direct[member] = { ...outcome, twoByteAllowed: await answer([two(2047)]), overBudget: await answer(heavy), overPairs: await answer(Array.from({ length: 16_385 }, (_, i) => `n/p-${i}`)), nativesAfter: natives };
     }
     expect(direct).toEqual(Object.fromEntries(members.map(([member]) => [member, {
       oversized: refused('slug_too_long'), twoByteOversized: refused('slug_too_long'), natives: 0,

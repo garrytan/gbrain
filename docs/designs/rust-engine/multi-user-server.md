@@ -641,7 +641,11 @@ Slice g1 also fixed these (coordinator rulings EMBER-L3:0912-PST and EMBER-L3-g1
     `readPageAliasRows` and `readTextMentionPages`: a row whose page the caller may not read is dropped. None has a
     limit, so a dropped row never displaces a readable one. `readPageAliasRows` and `readTextMentionPages` take a source list and a slug
     list and the store reads once for every (source, slug) pair, so the distinct sources of the grant times the distinct slugs
-    may not pass 16384: a longer pair list is refused (`probe_too_large`) before any read. The other list reads build no pair and need no bound.
+    may not pass 16384: a longer pair list is refused (`probe_too_large`) before any read. The store also copies a slug for every
+    pair, so every client slug of these two reads, of `listLivePageTitles`, `listPageAliasNames` and `readEntityIdentityIdsForPages`
+    (the identity read lists every source with every slug too, so it takes the same pair bound) is at most 4096 bytes
+    (`slug_too_long`), and the number of sources the store reads times the bytes of the distinct slugs is at most 16 MiB
+    (`probe_too_large`). A refused list makes no native read.
   - `readEntityIdentityIdsForPages` sends no stored group id. The id of an automatic group is `dedupe-auto/` plus 16 hex digits of an
     unsalted SHA-256 over every member's source and slug, and `person-` ids hold the same kind of hash, so a caller that saw one next
     to a readable member could hash candidate pairs offline and confirm a member it may not read (a page of a source outside the

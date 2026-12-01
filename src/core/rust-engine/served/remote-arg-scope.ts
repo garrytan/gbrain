@@ -213,6 +213,11 @@ const PAIR_BATCH = 1024;
 /** At most this many (source, slug) pairs in one alias or text-mention read: the store reads once for every pair. */
 const MAX_LISTED_PAIRS = 16 * PAIR_BATCH;
 const BATCH_BYTES = 1 << 20;
+/**
+ * At most this many slug bytes over all the (source, slug) pairs of one list read: the store copies a slug for every pair it
+ * reads, so the pair count alone (MAX_LISTED_PAIRS) would still let 16384 slugs of 4096 bytes cost 64 MiB.
+ */
+const MAX_LISTED_SLUG_BYTES = 16 << 20;
 
 /**
  * The slugs among `slugs` with a page in one of `sources` that the caller may read, read a batch of pairs at a time (at
@@ -363,6 +368,28 @@ function refusedForm(member: string, what: string, reason: string, why: string):
     { reason, retryable: false, detail: `member=${member} via=served read=nothing` });
 }
 
+/**
+ * The distinct client slugs of a list read, each at most MAX_SLUG_BYTES, with `sources` copies of every slug (one for each
+ * source the store reads them in) at most MAX_LISTED_SLUG_BYTES, and with `sources` times the distinct slugs at most
+ * MAX_LISTED_PAIRS when the store reads every (source, slug) pair. A list that passes a bound is refused before any read.
+ */
+function boundedListSlugs(member: string, what: string, slugs: unknown, sources: number, byPair: boolean): string[] {
+  const distinct = [...new Set(strings(slugs))];
+  let bytes = 0;
+  for (const slug of distinct) {
+    const size = Buffer.byteLength(slug, 'utf8');
+    if (size > MAX_SLUG_BYTES) throw refusedForm(member, what, 'slug_too_long', `a slug is longer than ${MAX_SLUG_BYTES} bytes`);
+    bytes += size;
+  }
+  if (byPair && sources * distinct.length > MAX_LISTED_PAIRS) {
+    throw refusedForm(member, what, 'probe_too_large', `its source and slug pairs pass ${MAX_LISTED_PAIRS}`);
+  }
+  if (sources * bytes > MAX_LISTED_SLUG_BYTES) {
+    throw refusedForm(member, what, 'probe_too_large', `its source and slug bytes pass ${MAX_LISTED_SLUG_BYTES}`);
+  }
+  return distinct;
+}
+
 /** A read keyed by one source `(sourceId, ...)`: a source outside the grant answers null and is not read. */
 const oneSource: ArgScope = (_e, grant, [sourceId, ...rest]) =>
   (typeof sourceId === 'string' && grant.has(sourceId) ? run(sourceId, ...rest) : empty(null));
@@ -403,10 +430,11 @@ const slugOf = (row: unknown): string => (typeof row === 'string' ? row : String
  * the grant answers `answer` and is not read; each page the caller may not read is dropped from the answer. Only reads
  * with no limit use it, so a dropped row never displaces a readable one.
  */
-const sourceRows = (answer: unknown): ArgScope => (engine, grant, [sourceId, ...rest]) =>
-  (typeof sourceId === 'string' && grant.has(sourceId)
-    ? { args: [sourceId, ...rest], mapAnswer: (rows: unknown) => readableRows(engine, grant, rows, row => ({ source_id: sourceId, slug: slugOf(row) })) }
-    : empty(answer));
+const sourceRows = (member: string, what: string, answer: unknown): ArgScope => (engine, grant, [sourceId, slugs, ...rest]) => {
+  if (typeof sourceId !== 'string' || !grant.has(sourceId)) return empty(answer);
+  boundedListSlugs(member, what, slugs, 1, false);
+  return { args: [sourceId, slugs, ...rest], mapAnswer: (rows: unknown) => readableRows(engine, grant, rows, row => ({ source_id: sourceId, slug: slugOf(row) })) };
+};
 
 /**
  * A read keyed by a source list and a slug list `(sourceIds, slugs)` whose rows name their (source, slug): the sources
@@ -417,10 +445,7 @@ const sourceRows = (answer: unknown): ArgScope => (engine, grant, [sourceId, ...
 const sourcesRows = (member: string, what: string): ArgScope => (engine, grant, [sourceIds, slugs, ...rest]) => {
   const sources = [...new Set(narrowList(sourceIds ?? undefined, grant))];
   if (sources.length === 0) return empty([]);
-  const distinct = new Set(strings(slugs)).size;
-  if (sources.length * distinct > MAX_LISTED_PAIRS) {
-    throw refusedForm(member, what, 'probe_too_large', `its source and slug pairs pass ${MAX_LISTED_PAIRS}`);
-  }
+  boundedListSlugs(member, what, slugs, sources.length, true);
   return { args: [sources, slugs, ...rest], mapAnswer: (rows: unknown) => readableRows(engine, grant, rows, row => ({ source_id: String((row as Raw).source_id), slug: slugOf(row) })) };
 };
 
@@ -752,8 +777,8 @@ const ARG_SCOPES: Readonly<Record<string, ArgScope>> = {
   // drop the rows of unreadable pages after the read, so none displaces a readable one; six take the policy in the read.
   findExactBasenameCandidates: slugProbe('findExactBasenameCandidates', 'The basename check'),
   readLiveSlugs: slugProbe('readLiveSlugs', 'The live slug check'),
-  listLivePageTitles: sourceRows([]),
-  listPageAliasNames: sourceRows([]),
+  listLivePageTitles: sourceRows('listLivePageTitles', 'The page title list read', []),
+  listPageAliasNames: sourceRows('listPageAliasNames', 'The page alias name read', []),
   // The page policy of these six runs in the read itself (the trailing privacy argument is always `caller`, whatever the
   // client sent), before the ranking and the limit: a page the caller may not read cannot take a place, move a count or
   // be named, and the policy check and the data read are one snapshot.
@@ -773,6 +798,9 @@ const ARG_SCOPES: Readonly<Record<string, ArgScope>> = {
   readPageReferenceDate: policyPage,
   readEntityIdentityIdsForPages: (engine, grant, [pages, ...rest]) => {
     const kept = (Array.isArray(pages) ? pages : []).filter((p): p is Raw => typeof p === 'object' && p !== null && typeof (p as Raw).sourceId === 'string' && typeof (p as Raw).slug === 'string' && grant.has((p as Raw).sourceId as string));
+    // The store reads every listed source with every listed slug, so the bounds of the alias read hold here too.
+    const reads = new Set(kept.map(p => p.sourceId as string)).size;
+    boundedListSlugs('readEntityIdentityIdsForPages', 'The identity read', kept.map(p => p.slug), reads, true);
     return kept.length > 0
       ? { args: [kept, ...rest], mapAnswer: async (rows: unknown) => groupIdsOfTheAnswer(await readableRows(engine, grant, rows, row => ({ source_id: String((row as Raw).source_id), slug: slugOf(row) }))) }
       : empty([]);
