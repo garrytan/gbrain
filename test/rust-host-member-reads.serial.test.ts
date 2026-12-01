@@ -30,6 +30,8 @@ import { randomUUID } from 'node:crypto';
 import { buildServeHttpApp } from '../src/commands/serve-http.ts';
 import { openRustEngine, type RustEngine } from '../src/core/rust-engine.ts';
 import { openPrincipalSession } from '../src/core/rust-engine/principal-session.ts';
+import { withHttpPrincipalSession } from '../src/core/rust-engine/served/http-session.ts';
+import { grantFromTokenRow, permissionsMirror, tokenGrantColumnArrays } from '../src/core/grants/model.ts';
 import { OWNER_IPC_REMOTE_HAND_READS, OWNER_IPC_REMOTE_READS } from '../src/core/rust-engine/owner-ipc/routes.ts';
 import { hashToken } from '../src/core/utils.ts';
 import { drainProjections } from '../src/core/page-state/projections.ts';
@@ -255,6 +257,51 @@ describeAddon('the brain host\'s own serve --http on a multi-user Rust brain: me
       if (own) hostEngine.readPageSnapshot = real; else delete (hostEngine as { readPageSnapshot?: unknown }).readPageSnapshot;
     }
   }, 120_000);
+
+  // The HTTP handler's bearer check and the session open each read the token row. A rescope between them leaves the handler
+  // holding the old grant (its sources and allowed operations) while the session was minted on the new one, so the session
+  // refuses a call made under a grant revision it was not opened for.
+  describe('a rescope between the bearer check and the session open', () => {
+    const hostEngine = () => engine as unknown as { readActiveAccessTokenByHash(hash: string, caller: string): Promise<Record<string, unknown> | null>;
+      writeAccessTokenGrant(id: string, write: unknown): Promise<number | null> };
+    const aliceRow = async () => (await hostEngine().readActiveAccessTokenByHash(hashToken('secret-alice'), 'transport'))!;
+    const outcome = async (revision: number | undefined) => withHttpPrincipalSession(engine, 'secret-alice',
+      async session => session!.run('get_page', { readOnly: true }, async () => 'ran').then(v => ({ ran: v }), (e: { code?: string; detail?: string }) => ({ code: e.code, detail: e.detail })),
+      undefined, revision);
+    const rescope = async () => { // a grant write with the same axes: one more revision, as `gbrain auth rescope` makes
+      const row = await aliceRow();
+      const grant = grantFromTokenRow(row as never);
+      await hostEngine().writeAccessTokenGrant(String(row.id), { scopes: null, permissions: permissionsMirror(grant, row.permissions), columns: tokenGrantColumnArrays(grant) });
+    };
+
+    test('a session opened under the revision the handler saw runs; one opened after a rescope refuses grant_moved and runs nothing', async () => {
+      const seen = grantFromTokenRow(await aliceRow() as never).revision;
+      expect(await outcome(seen)).toEqual({ ran: 'ran' });
+      expect(await outcome(undefined)).toEqual({ ran: 'ran' }); // a caller that names no revision keeps the old behaviour
+      await rescope();
+      const after = grantFromTokenRow(await aliceRow() as never).revision;
+      expect(after).toBe(seen + 1);
+      expect(await outcome(seen)).toEqual({ code: 'permission_denied', detail: 'reason=grant_moved' });
+      expect(await outcome(after)).toEqual({ ran: 'ran' });
+    });
+
+    test('over HTTP: a rescope that lands right after the bearer check refuses that call, and the next call runs', async () => {
+      const real = hostEngine().readActiveAccessTokenByHash.bind(engine);
+      let armed = true;
+      hostEngine().readActiveAccessTokenByHash = async (hash, caller) => {
+        const row = await real(hash, caller);
+        if (armed && row && hash === hashToken('secret-alice')) { armed = false; await rescope(); }
+        return row;
+      };
+      try {
+        const raced = await callMcp('secret-alice', 'get_page', { slug: 'notes/open' });
+        expect({ isError: raced.isError, code: raced.code, read: raced.raw.includes(OPEN), moved: raced.text.includes('reason=grant_moved') })
+          .toEqual({ isError: true, code: 'permission_denied', read: false, moved: true });
+      } finally { delete (hostEngine() as { readActiveAccessTokenByHash?: unknown }).readActiveAccessTokenByHash; }
+      const next = await callMcp('secret-alice', 'get_page', { slug: 'notes/open' });
+      expect({ isError: next.isError, read: next.text.includes(OPEN) }).toEqual({ isError: false, read: true });
+    }, 120_000);
+  });
 
   test('bob-example cannot read the owner\'s private page', async () => {
     for (const args of [{ slug: 'notes/secret' }, { slug: 'notes/secret', include_private: true, excludePrivate: false }]) {

@@ -43,11 +43,11 @@ type SessionLike = import('../../../mcp/session-dispatch.ts').PrincipalSessionRu
  * Runs one HTTP tool call of a multi-user Rust brain in a principal session opened from `bearer` (I-6 steps 1-8): the
  * store admits a live key bound to an enabled member (a front with no store: the owner's key only); every other
  * credential gets the session's one `permission_denied`, raised inside the dispatcher so it answers in the usual error envelope, before any tool runs. The session is released when
- * the call ends. Off (`rustHttpServing` false), `fn` runs with no session, exactly as before. A call that arrives while
+ * the call ends. `grantRevision` is the revision the handler's own bearer check saw (AuthInfo.grantRevision; the callers pass it for access-token keys only, whose row the session reads too): a session whose grant is at another revision (the token was rescoped between that check and this open) refuses `permission_denied`, detail `reason=grant_moved`, so the handler never serves a call under a grant it no longer holds. Off (`rustHttpServing` false), `fn` runs with no session, exactly as before. A call that arrives while
  * this process takes the brain over waits for the store, so it is gated as the store decides, never let through ungated.
  */
 export async function withHttpPrincipalSession<T>(engine: object, bearer: string | undefined, fn: (session: SessionLike | undefined) => Promise<T>,
-  member?: { id?: unknown } | null): Promise<T> {
+  member?: { id?: unknown } | null, grantRevision?: number): Promise<T> {
   const rust = engine as HttpEngine & { addon?: object };
   // A process taking the brain over is already the owner but has no store yet, so neither a store nor a storeless front
   // would decide: wait for the open, then decide on the store. A store that fails to open refuses with its own error.
@@ -61,7 +61,10 @@ export async function withHttpPrincipalSession<T>(engine: object, bearer: string
   const { openPrincipalSession } = await import('../principal-session.ts');
   let opened: Awaited<ReturnType<typeof openPrincipalSession>> | null = null;
   let refusal: unknown = null;
-  try { opened = await openPrincipalSession(store as Parameters<typeof openPrincipalSession>[0], bearer ?? '', rust.addon ?? {}); } catch (error) { refusal = error; }
+  try {
+    opened = await openPrincipalSession(store as Parameters<typeof openPrincipalSession>[0], bearer ?? '', rust.addon ?? {});
+    if (grantRevision !== undefined && opened.grant.revision !== grantRevision) { opened.release(); opened = null; refusal = (await import('../principal-session.ts')).denied('reason=grant_moved'); }
+  } catch (error) { refusal = error; }
   const session: SessionLike = opened ?? { run: () => Promise.reject(refusal) };
   try { return await fn(session); } finally { opened?.release(); }
 }
