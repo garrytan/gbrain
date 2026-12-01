@@ -214,13 +214,15 @@ no epoch, even when the child becomes the owner before the answer returns; a pri
 mirroring at once but counts toward no epoch. If the child dies first (a crash, an out-of-memory kill, a power cut), the record stays and
 names a process that is gone. An append that fails or stops short writes a loss record,
 `evidence/evidence-missing.<epoch>.json`; if that record cannot be written either, the child exits at once and leaves
-its writer record. A ledger file whose last line is cut off counts as a loss too, and so does a ledger day file or
+its writer record. A vector recall score the child cannot append writes a loss record the same way
+(`recall_append_failed`, followed by the error code when there is one), so the recall score is never read from a sample that
+silently lost a score. A ledger file whose last line is cut off counts as a loss too, and so does a ledger day file or
 folder that cannot be read (not a plain file, a garbled line, a folder that cannot be listed).
 
 When any of these says the epoch lost rows, `gbrain engine shadow status` reads `evidence missing (<reason>)` and
 leaves reads, search and privacy out, and the swap plan reads criteria 2 to 6 as `missing`: "no evidence: the evidence
 epoch is missing rows (<reason>); a reseed starts a new epoch". Reasons: `writer_interrupted`, `writer_open_failed`,
-`append_failed:<code>` (for example `append_failed:enospc` or `append_failed:short_write`), `comparison_interrupted`,
+`append_failed:<code>` (for example `append_failed:enospc` or `append_failed:short_write`), `recall_append_failed:<code>`, `comparison_interrupted`,
 `ledger_file_missing`, `ledger_tail_cut`, `ledger_unreadable`,
 `integrity_record_unreadable` and `integrity_unreadable`. The fix is a reseed (stop shadow mode, `gbrain engine shadow seed --reseed`,
 then `gbrain engine shadow start`), which opens a new epoch, so the shadow days start again. The reseed also moves
