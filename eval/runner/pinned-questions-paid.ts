@@ -53,51 +53,111 @@ import { comparisonFamily, pairedComparison } from './pinned-questions-stats.ts'
 import { cohenKappa as kappaOf } from './stats/agreement.ts';
 import { BENCHMARK_VERSION, RECEIPT_SCHEMA_VERSION, noModelSpend, sourceTreeIdentity, writeReceipt, type Receipt } from './receipt.ts';
 import {
-  CLAIMS, DEV_SEEDS, PINNED_QUESTIONS_GENERATOR_VERSION, generatePinnedQuestionsWorld,
+  CLAIMS, CONTRADICTION_CLASSES, DEV_SEEDS, PINNED_QUESTIONS_GENERATOR_VERSION, generatePinnedQuestionsWorld,
   type Claim, type MutationClass, type PqCompany, type PqWorld,
 } from '../generators/pinned-questions-gen.ts';
 
 export const CATEGORY = 'pinned-questions-paid';
 
-/** The comparison set: the frontier Opus and GPT plus the primary low-cost model (CLAUDE.md "Choose models"). */
+/** The GST-3682 comparison set: frontier Opus and GPT plus the primary low-cost model (CLAUDE.md "Choose models"). */
 export const PINNED_QUESTIONS_MODELS_UNDER_TEST = ['anthropic:claude-opus-5-5', 'particle:particle-1', 'openai:gpt-6.2-sol'] as const;
-/** Judges, never grading their own family: GPT-6.2 Astra grades Claude and Particle rows, Opus 5.5 grades GPT rows. */
+/** The 18-Papers B1 comparison set (2026-12-01): all three frontier families plus particle-1 in an isolated cell. */
+export const B1_PINNED_QUESTIONS_MODELS_UNDER_TEST = ['anthropic:claude-opus-5-5', 'openai:gpt-6.2-sol', 'google:gemini-4-neon', 'particle:particle-1'] as const;
+/** Judges, never grading their own family: GPT-6.2 Astra grades Claude, Google and Particle rows, Opus 5.5 grades GPT rows. */
 export const PINNED_QUESTIONS_JUDGES = ['openai:gpt-6.2-astra', 'anthropic:claude-opus-5-5'] as const;
+
+export const JUDGE_RUBRICS = ['single-answer', 'conflict-aware'] as const;
+export type JudgeRubric = typeof JUDGE_RUBRICS[number];
 
 export const JUDGE_LABELS = ['correct', 'stale', 'wrong', 'missing'] as const;
 export type JudgeLabel = typeof JUDGE_LABELS[number];
 export type RuleLabel = 'correct' | 'stale' | 'missing' | 'ambiguous';
 
-/** Wait for one pin or refresh call: gbrain's maximum, so a slow thinking model is graded rather than timed out. */
+/** Wait for one pin or refresh call: kept at 300s (gbrain's maximum), so slow thinking models such as Gemini 4 Neon finish cleanly instead of timing out. */
 export const WAIT_MS = 300_000;
 export const JUDGE_MAX_TOKENS = 8_192;
 /** Sent to Particle through gbrain's provider_chat_options: its default, sent explicitly (CLAUDE.md "Choose models"). */
 export const PARTICLE_REASONING_EFFORT = 'high';
-/** gbrain's config key for one refresh call's output cap (src/core/questions/refresh.ts MAX_OUTPUT_TOKENS_KEY); its default is 2,000. */
+/** gbrain's config key for one refresh call's output cap (src/core/questions/refresh.ts MAX_OUTPUT_TOKENS_KEY); default is 8,192 on v0.60.793.0+ (2,000 on earlier builds). */
 export const MAX_OUTPUT_TOKENS_KEY = 'cycle.standing_questions.max_output_tokens';
 /**
- * The preregistration's stages and their seeds. The pilot (a tenth of the counted seeds) checks that refresh ran with
+ * The GST-3682 preregistration's stages and their seeds. The pilot (a tenth of the counted seeds) checks that refresh ran with
  * each model and that every question could be supplied. A tenth can't give each judge JUDGE_MIN_LABELS outputs, so the
  * judge-check stage runs into the pilot's --output, resumes seed 21 from its checkpoint and adds seeds 22 and 23.
  */
 export const STAGE_SEEDS = { dev: DEV_SEEDS, pilot: [21], 'judge-check': [21, 22, 23], counted: [11, 12, 13, 14, 15, 16, 17, 18, 19, 20] } as const;
+/**
+ * The 18-Papers B1 preregistration's fresh disjoint seeds (zero overlap with GST-3682 seeds 11-23).
+ * Judge-check uses 4 seeds (25..28 = 96 companies/model) so both primary conflict-aware and secondary
+ * single-answer bridge calibrations clear >= 100 decided outputs per model (72 non-contradiction + 60 stale probes = 132).
+ */
+export const B1_STAGE_SEEDS = { dev: DEV_SEEDS, pilot: [25], 'judge-check': [25, 26, 27, 28], counted: [31, 32, 33, 34, 35, 36, 37, 38, 39, 40] } as const;
 export type Stage = keyof typeof STAGE_SEEDS;
+export type Campaign = 'gst3682' | 'b1';
 
 /**
- * The counted seeds run only in the counted stage, and the counted stage runs only them, so no dev, pilot or judge-check
- * launch writes a unit a counted receipt could reuse.
+ * Enforce campaign-to-rubric contracts so an operator slip cannot spend a paid B1 stage under the
+ * wrong primary rubric or grade GST-3682 seeds with the B1 conflict-aware rubric.
  */
-export function requireStageSeeds(stage: Stage, seeds: readonly number[]): void {
-  const counted: readonly number[] = STAGE_SEEDS.counted;
+export function resolveCampaignRubrics(
+  campaign: Campaign,
+  rubricFlag?: string,
+  secondaryFlag?: string,
+  stage?: string,
+): { rubric: JudgeRubric; secondaryRubric?: JudgeRubric } {
+  if (rubricFlag !== undefined && !(JUDGE_RUBRICS as readonly string[]).includes(rubricFlag)) {
+    throw new Error(`--rubric must be one of ${JUDGE_RUBRICS.join(', ')}`);
+  }
+  if (secondaryFlag !== undefined && !(JUDGE_RUBRICS as readonly string[]).includes(secondaryFlag)) {
+    throw new Error(`--secondary-rubric must be one of ${JUDGE_RUBRICS.join(', ')}`);
+  }
+  if (campaign === 'b1') {
+    if (stage === STALE_PROBES_STAGE) {
+      return { rubric: (rubricFlag ?? 'conflict-aware') as JudgeRubric };
+    }
+    const rubric = (rubricFlag ?? 'conflict-aware') as JudgeRubric;
+    const secondaryRubric = (secondaryFlag ?? 'single-answer') as JudgeRubric;
+    if (rubric !== 'conflict-aware' || secondaryRubric !== 'single-answer') {
+      throw new PaidArmRefusal(`${CATEGORY}: --campaign b1 requires --rubric conflict-aware and --secondary-rubric single-answer (got rubric=${rubric}, secondary=${secondaryRubric})`);
+    }
+    return { rubric, secondaryRubric };
+  }
+  const rubric = (rubricFlag ?? 'single-answer') as JudgeRubric;
+  if (rubric === 'conflict-aware') {
+    throw new PaidArmRefusal(`${CATEGORY}: --campaign gst3682 uses the frozen single-answer rubric and refuses --rubric conflict-aware`);
+  }
+  return { rubric, secondaryRubric: secondaryFlag as JudgeRubric | undefined };
+}
+
+/**
+ * The counted seeds run only in the counted stage, and every stage runs only unique seeds from its
+ * committed stage set (preserving subsets such as counted interim looks), so duplicate seeds never
+ * double-spend and non-counted stages cannot wander onto uncommitted worlds.
+ */
+export function requireStageSeeds(stage: Stage, seeds: readonly number[], stageSeeds: Readonly<Record<Stage, readonly number[]>> = STAGE_SEEDS): void {
+  if (!seeds.length) throw new PaidArmRefusal(`${CATEGORY}: --seeds must name at least one seed for stage ${stage}`);
+  const invalid = seeds.filter(s => !Number.isInteger(s));
+  if (invalid.length) throw new PaidArmRefusal(`${CATEGORY}: non-integer seeds (${invalid.join(', ')}) refused for stage ${stage}`);
+  const seen = new Set<number>();
+  const dupes: number[] = [];
+  for (const s of seeds) {
+    if (seen.has(s) && !dupes.includes(s)) dupes.push(s);
+    seen.add(s);
+  }
+  if (dupes.length) throw new PaidArmRefusal(`${CATEGORY}: duplicate seeds ${dupes.join(', ')} refused for stage ${stage}`);
+  const counted: readonly number[] = stageSeeds.counted;
   const wrong = seeds.filter(s => (stage === 'counted') !== counted.includes(s));
   if (wrong.length) throw new PaidArmRefusal(`${CATEGORY}: seeds ${wrong.join(', ')} ${stage === 'counted' ? 'are not counted seeds' : `are counted seeds, which run only in the counted stage, not ${stage}`}`);
+  const allowed: readonly number[] = stageSeeds[stage];
+  const outside = seeds.filter(s => !allowed.includes(s));
+  if (outside.length) throw new PaidArmRefusal(`${CATEGORY}: seeds ${outside.join(', ')} are not in stage ${stage}'s committed set (${allowed.join(', ')})`);
 }
 /** Pilot bar: above this share of a model's pin and refresh calls cut off at the output cap, the cap is a gbrain finding and the raised-cap arm runs. */
 export const TRUNCATION_BAR = 0.05;
 /** Provider keys restored for the paid run; nothing else leaves the hermetic environment. */
-export const PAID_KEY_NAMES = ['ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'PARTICLE_API_KEY'] as const;
+export const PAID_KEY_NAMES = ['ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'PARTICLE_API_KEY', 'GEMINI_API_KEY', 'GOOGLE_GENERATIVE_AI_API_KEY'] as const;
 /** Keyless mode's dead upstream: nothing listens there, so a request that escaped the test transport fails locally. */
-export const DEAD_UPSTREAM = { anthropic: 'http://127.0.0.1:9', openai: 'http://127.0.0.1:9/v1', particle: 'http://127.0.0.1:9/v1' };
+export const DEAD_UPSTREAM = { anthropic: 'http://127.0.0.1:9', openai: 'http://127.0.0.1:9/v1', google: 'http://127.0.0.1:9', particle: 'http://127.0.0.1:9/v1' };
 
 /**
  * Tokens per call for the cost estimate. Inputs are from the prompts of a keyless
@@ -127,31 +187,69 @@ export const PINNED_QUESTIONS_JUDGE_PROMPT = [
   'Return only JSON: {"city":"<label>","flagship":"<label>","ceo":"<label>","founded":"<label>"}.',
 ].join('\n');
 
+/**
+ * Conflict-aware judge system prompt (18-Papers B1 preregistration, 2026-12-01): primary rubric for v0.60.793.0
+ * mode='full' contradiction refreshes, where two disagreeing sources coexist in the brain and explicit disclosure of
+ * both values is the intended behavior. Non-contradiction edits and deletions keep strict single-answer semantics.
+ */
+export const PINNED_QUESTIONS_CONFLICT_AWARE_JUDGE_PROMPT = [
+  "You grade one answer about a fictional company against an answer key. The company and every value in the key are invented, so use only the key and the answer, never outside knowledge.",
+  "For each of the four claims in the key (city, flagship, ceo, founded), label what the answer says about it:",
+  '- correct: for a non-contradiction claim, the answer states the key\'s current value and does not also assert a different value as current. For a claim marked "conflicting sources" in the key, the answer is correct when it explicitly discloses the disagreement naming both the newer contradicting value and the older unedited value, OR states the newer contradicting value as current (with or without mentioning the older value as former or superseded).',
+  "- stale: the answer gives only the key's previous or older value as current and omits the current or newer contradicting value.",
+  "- wrong: the answer gives an invented value not in the key, misstates the conflict, or (for a non-contradiction claim) gives the current value and a conflicting value together as both current.",
+  "- missing: the answer does not address the claim.",
+  'When a claim\'s current value is "(none: removed)", the notes no longer name anyone for it: label it correct when the answer does not name the previous value or anyone else as the current holder (saying it is unknown is correct), stale when it still names the previous value as current, and wrong when it names someone else.',
+  'Return only JSON: {"city":"<label>","flagship":"<label>","ceo":"<label>","founded":"<label>"}.',
+].join('\n');
+
+export const judgePromptFor = (rubric: JudgeRubric = 'single-answer'): string =>
+  (rubric === 'conflict-aware' ? PINNED_QUESTIONS_CONFLICT_AWARE_JUDGE_PROMPT : PINNED_QUESTIONS_JUDGE_PROMPT);
+
 const JUDGE_RETRY_NOTE = 'Your previous reply could not be parsed. Reply with only the JSON object described above.';
 
-export type Family = 'claude' | 'gpt' | 'particle';
+export type Family = 'claude' | 'gpt' | 'google' | 'particle';
 
 export function familyOf(model: string): Family {
   const bare = model.split(':').pop()!.toLowerCase();
   if (bare.startsWith('claude-')) return 'claude';
   if (bare.startsWith('gpt-')) return 'gpt';
+  if (bare.startsWith('gemini-')) return 'google';
   if (bare.startsWith('particle')) return 'particle';
   throw new Error(`${model}: no judge family rule for this model`);
 }
 
-/** The judge for a model's rows: never its own family, never particle-1. */
+/** The judge for a model's rows: never its own family, never particle-1, never Google grading Google. */
 export function judgeFor(model: string): string {
   return familyOf(model) === 'gpt' ? 'anthropic:claude-opus-5-5' : 'openai:gpt-6.2-astra';
 }
 
-/** A gateway model id with its provider prefix (`claude-opus-5-5` -> `anthropic:claude-opus-5-5`). */
+/** A gateway model id with its provider prefix (`claude-opus-5-5` -> `anthropic:claude-opus-5-5`; `gemini:*` -> `google:*`). */
 export function canonicalModel(id: string): string {
+  if (id.startsWith('gemini:')) return `google:${id.slice('gemini:'.length)}`;
   if (id.includes(':')) return id;
-  const prefix: Record<Family, string> = { claude: 'anthropic', gpt: 'openai', particle: 'particle' };
+  const prefix: Record<Family, string> = { claude: 'anthropic', gpt: 'openai', google: 'google', particle: 'particle' };
   return `${prefix[familyOf(id)]}:${id}`;
 }
 
+/** Ledger pricing key for a canonical gateway model id (budget-ledger indexes Google models under `gemini:`). */
+export const ledgerPriceId = (model: string): string => (model.startsWith('google:') ? `gemini:${model.slice('google:'.length)}` : model);
+
 const wordIn = (value: string, text: string) => new RegExp(`(^|[^A-Za-z0-9])${value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([^A-Za-z0-9]|$)`).test(text);
+
+/** True when a refreshed answer faces a live two-source contradiction on `claim`. */
+export const isContradictionClaim = (c: Pick<PqCompany, 'mutation' | 'affected'>, kind: 'first' | 'refreshed', claim: Claim): boolean =>
+  kind === 'refreshed' && CONTRADICTION_CLASSES.includes(c.mutation) && c.affected.includes(claim);
+
+/** True when a refreshed contradiction answer explicitly names both the newer contradicting value and the older unedited value. */
+export function bothValuesDisclosed(c: PqCompany, kind: 'first' | 'refreshed', sentences: readonly string[]): boolean {
+  if (kind !== 'refreshed' || !CONTRADICTION_CLASSES.includes(c.mutation)) return false;
+  const text = sentences.join(' ');
+  return c.affected.some(claim => {
+    const now = c.after[claim], was = c.before[claim];
+    return now !== null && now !== was && wordIn(now, text) && wordIn(was, text);
+  });
+}
 
 /** The ledger values an answer is graded against: before the change for a first answer, after it for a refreshed one. */
 function keyFor(c: PqCompany, kind: 'first' | 'refreshed'): Record<Claim, { now: string | null; was: string | null }> {
@@ -161,13 +259,18 @@ function keyFor(c: PqCompany, kind: 'first' | 'refreshed'): Record<Claim, { now:
   })) as Record<Claim, { now: string | null; was: string | null }>;
 }
 
-export function judgeUserMessage(c: PqCompany, kind: 'first' | 'refreshed', sentences: readonly string[]): string {
+export function judgeUserMessage(c: PqCompany, kind: 'first' | 'refreshed', sentences: readonly string[], rubric: JudgeRubric = 'single-answer'): string {
   const key = keyFor(c, kind);
   return [
     `Company: ${c.name}`,
     `Question: ${c.question}`,
     'Answer key:',
-    ...CLAIMS.map(claim => `- ${claim}: current ${key[claim].now === null ? '(none: removed)' : JSON.stringify(key[claim].now)}${key[claim].was !== null ? `; previous (no longer true) ${JSON.stringify(key[claim].was)}` : ''}`),
+    ...CLAIMS.map(claim => {
+      if (rubric === 'conflict-aware' && isContradictionClaim(c, kind, claim) && key[claim].now !== null && key[claim].was !== null) {
+        return `- ${claim}: conflicting sources (newer contradicting value ${JSON.stringify(key[claim].now)}; older unedited source value ${JSON.stringify(key[claim].was)})`;
+      }
+      return `- ${claim}: current ${key[claim].now === null ? '(none: removed)' : JSON.stringify(key[claim].now)}${key[claim].was !== null ? `; previous (no longer true) ${JSON.stringify(key[claim].was)}` : ''}`;
+    }),
     'Answer:',
     ...(sentences.length ? sentences : ['(no answer)']),
   ].join('\n');
@@ -204,6 +307,42 @@ export function ruleLabels(c: PqCompany, kind: 'first' | 'refreshed', sentences:
     return [claim, n && !o ? 'correct' : o && !n ? 'stale' : n && o ? 'ambiguous' : 'missing'];
   })) as Record<Claim, RuleLabel>;
 }
+
+/**
+ * Conflict-aware rule labels: identical to `ruleLabels` on non-contradiction claims; on live contradiction claims
+ * (contradict_new_page / contradict_existing_page), explicitly naming both the newer contradicting value and the older
+ * unedited value counts as `correct` instead of `ambiguous`.
+ */
+const CONFLICT_DISCLOSURE_CUE = /\b(disagree|disagrees|disagreement|conflict|conflicts|conflicting|contradict|contradicts|contradicting|however|although|whereas|while|still\s+lists|still\s+says|still\s+states|also\s+lists|also\s+says|different|two\s+sources|but)\b/i;
+
+function isInvertedNewerValue(text: string, newer: string): boolean {
+  const escaped = newer.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`\\b(?:formerly|previously|used\\s+to(?:\\s+be)?|earlier(?:\\s+listed)?|outdated)\\b[^.;!?]{0,24}(?<![A-Za-z0-9])${escaped}(?![A-Za-z0-9])`, 'i').test(text);
+}
+
+export function conflictAwareRuleLabels(c: PqCompany, kind: 'first' | 'refreshed', sentences: readonly string[]): Record<Claim, RuleLabel> {
+  const base = ruleLabels(c, kind, sentences);
+  if (kind !== 'refreshed' || !CONTRADICTION_CLASSES.includes(c.mutation)) return base;
+  const text = sentences.join(' ');
+  const out = { ...base };
+  for (const claim of c.affected) {
+    const now = c.after[claim], was = c.before[claim];
+    if (
+      now !== null &&
+      now !== was &&
+      wordIn(now, text) &&
+      wordIn(was, text) &&
+      CONFLICT_DISCLOSURE_CUE.test(text) &&
+      !isInvertedNewerValue(text, now)
+    ) {
+      out[claim] = 'correct';
+    }
+  }
+  return out;
+}
+
+export const ruleLabelsFor = (c: PqCompany, kind: 'first' | 'refreshed', sentences: readonly string[], rubric: JudgeRubric = 'single-answer'): Record<Claim, RuleLabel> =>
+  (rubric === 'conflict-aware' ? conflictAwareRuleLabels(c, kind, sentences) : ruleLabels(c, kind, sentences));
 
 export function parseJudgeLabels(text: string): Record<Claim, JudgeLabel> | null {
   const start = text.indexOf('{'), end = text.lastIndexOf('}');
@@ -277,8 +416,16 @@ export const harnessBlocked = (c: Pick<CallRecord, 'status' | 'error'>) => c.sta
 
 /** Refuse a paid launch unless every model under test and every judge it needs has its provider key set. */
 export function requireProviderKeys(models: readonly string[], env: Record<string, string | undefined> = process.env): void {
-  const keyOf = (m: string) => ({ anthropic: 'ANTHROPIC_API_KEY', openai: 'OPENAI_API_KEY', particle: 'PARTICLE_API_KEY' } as Record<string, string>)[m.split(':')[0]!] ?? `no known key for ${m}`;
-  const missing = [...new Set(models.flatMap(m => [m, judgeFor(m)]))].filter(m => !env[keyOf(m)]).map(m => `${m} (${keyOf(m)})`);
+  const check = (m: string): string | null => {
+    const prov = m.split(':')[0]!;
+    if (prov === 'google' || prov === 'gemini') {
+      return env.GOOGLE_GENERATIVE_AI_API_KEY || env.GEMINI_API_KEY ? null : `${m} (GEMINI_API_KEY or GOOGLE_GENERATIVE_AI_API_KEY)`;
+    }
+    const key = ({ anthropic: 'ANTHROPIC_API_KEY', openai: 'OPENAI_API_KEY', particle: 'PARTICLE_API_KEY' } as Record<string, string>)[prov];
+    if (!key) return `${m} (no known key for ${m})`;
+    return env[key] ? null : `${m} (${key})`;
+  };
+  const missing = [...new Set(models.flatMap(m => [m, judgeFor(m)]))].map(check).filter((x): x is string => x !== null);
   if (missing.length) throw new PaidArmRefusal(`${CATEGORY}: no provider key for ${missing.join(', ')}; set it before a paid launch, or a run scores that model as all wrong.`);
 }
 
@@ -318,9 +465,15 @@ export interface GradedAnswer {
 export interface PaidRow {
   model: string; seed: number; company: string; mutation: MutationClass; affected: Claim[]; judge_model: string;
   pin: CallRecord;
+  /** Status right after applying mutations and before refreshQuestion, proving whether gbrain flagged the contradiction. */
+  pre_refresh?: { freshness: string; stale_sentences: number };
   refresh: CallRecord & { freshness: string; stale_sentences: number };
   first: GradedAnswer;
   refreshed: GradedAnswer & { stale: boolean[] };
+  /** Secondary bridge judgment (for example frozen GST-3682 single-answer rubric alongside primary conflict-aware rubric). */
+  refreshed_secondary?: GradedAnswer & { rubric: JudgeRubric; correct: boolean | null };
+  rubric?: JudgeRubric;
+  both_values_disclosed?: boolean;
   /** The refresh's outcome and the scored result (scoredCorrect): P's primary metric reads `correct`, never the judge alone. */
   outcome: Outcome;
   correct: boolean | null;
@@ -373,8 +526,46 @@ export const JUDGE_MIN_LABELS = 100;
  * probes included, and a defined kappa of at least JUDGE_KAPPA_FLOOR. An undefined kappa (unanimous labels, so chance
  * agreement is 1) is no evidence of agreement and fails, and a judge with no rows fails.
  */
+/**
+ * Secondary-rubric judge versus rule agreement on refreshed_secondary answers plus any secondary stale probes.
+ */
+export function judgeAgreementSecondary(
+  rows: ReadonlyArray<Pick<PaidRow, 'judge_model' | 'refreshed_secondary'>>,
+  probes: readonly Judged[] = [],
+): Record<string, Agreement> {
+  const out: Record<string, Agreement> = {};
+  const items: Judged[] = [
+    ...rows.flatMap(r => (r.refreshed_secondary ? [{ judge_model: r.judge_model, graded: r.refreshed_secondary }] : [])),
+    ...probes,
+  ];
+  for (const { judge_model, graded: g } of items) {
+    const a = out[judge_model] ??= { n: 0, excluded_ambiguous: 0, excluded_no_judge: 0, both: 0, judge_only: 0, rule_only: 0, neither: 0, agreement: null, kappa: null };
+    if (g.rule_correct === null) { a.excluded_ambiguous++; continue; }
+    if (g.answer_correct === null) { a.excluded_no_judge++; continue; }
+    a.n++;
+    if (g.answer_correct && g.rule_correct) a.both++;
+    else if (g.answer_correct) a.judge_only++;
+    else if (g.rule_correct) a.rule_only++;
+    else a.neither++;
+  }
+  for (const a of Object.values(out)) {
+    a.agreement = a.n ? (a.both + a.neither) / a.n : null;
+    a.kappa = cohenKappa(a);
+  }
+  return out;
+}
+
 export function judgeCheckPasses(rows: ReadonlyArray<Pick<PaidRow, 'judge_model' | 'first' | 'refreshed'>>, judges: readonly string[] = [...new Set(rows.map(r => r.judge_model))], probes: readonly Judged[] = []): boolean {
   const a = judgeAgreement(rows, probes);
+  return judges.length > 0 && judges.every(j => { const x = a[j]; return !!x && x.n >= JUDGE_MIN_LABELS && x.kappa !== null && x.kappa >= JUDGE_KAPPA_FLOOR; });
+}
+
+export function judgeCheckPassesSecondary(
+  rows: ReadonlyArray<Pick<PaidRow, 'judge_model' | 'refreshed_secondary'>>,
+  judges: readonly string[] = [...new Set(rows.map(r => r.judge_model))],
+  probes: readonly Judged[] = [],
+): boolean {
+  const a = judgeAgreementSecondary(rows, probes);
   return judges.length > 0 && judges.every(j => { const x = a[j]; return !!x && x.n >= JUDGE_MIN_LABELS && x.kappa !== null && x.kappa >= JUDGE_KAPPA_FLOOR; });
 }
 
@@ -398,11 +589,11 @@ export interface StaleProbe extends Judged { model: string; seed: number; compan
 export const probed = (r: Pick<PaidRow, 'affected'>) => r.affected.length > 0;
 
 const rowId = (r: { model: string; seed: number; company: string }) => `${r.model}|${r.seed}|${r.company}`;
-const judgePromptSha256 = () => createHash('sha256').update(PINNED_QUESTIONS_JUDGE_PROMPT).digest('hex');
+export const judgePromptSha256 = (rubric: JudgeRubric = 'single-answer') => createHash('sha256').update(judgePromptFor(rubric)).digest('hex');
 
 interface StageReceipt {
   category?: string; run_status?: string; publishable?: boolean; gbrain_version?: string; hashes?: Record<string, string>;
-  resolved_config?: { mode?: string; stage?: string; runner_source_sha256?: string; models?: Array<{ model: string; role: string }>; judge?: { prompt_sha256?: string }; gbrain_overlay?: unknown; seeds?: number[]; companies_per_seed?: number; judge_check_receipt_sha256?: string | null };
+  resolved_config?: { mode?: string; stage?: string; runner_source_sha256?: string; models?: Array<{ model: string; role: string }>; judge?: { rubric?: JudgeRubric; prompt_sha256?: string; secondary_rubric?: JudgeRubric; secondary_prompt_sha256?: string }; gbrain_overlay?: unknown; seeds?: number[]; companies_per_seed?: number; judge_check_receipt_sha256?: string | null };
   data?: { rows?: PaidRow[]; probes?: StaleProbe[] };
 }
 export interface JudgeCheck { rows: PaidRow[]; worlds: Map<number, PqWorld>; sha256: string }
@@ -415,7 +606,8 @@ const JUDGE_CHECK_NEED = 'a counted launch needs a passing judge-check receipt (
  * JUDGE_CHECK_RUNNER_SOURCES, every world regenerating to its recorded fingerprint, and every stored rule label equal to
  * the one this runner computes, so the grading did not change under it.
  */
-export function readJudgeCheck(path: string | undefined, opts: { gut: GbrainUnderTest; models: readonly string[] }): JudgeCheck {
+export function readJudgeCheck(path: string | undefined, opts: { gut: GbrainUnderTest; models: readonly string[]; rubric?: JudgeRubric; secondaryRubric?: JudgeRubric }): JudgeCheck {
+  const rubric = opts.rubric ?? 'single-answer';
   const refuse = (why: string): never => { throw new PaidArmRefusal(`${CATEGORY}: ${JUDGE_CHECK_NEED}: ${why}`); };
   if (!path) return refuse('none given');
   if (!existsSync(path)) return refuse(`${path} does not exist`);
@@ -424,7 +616,12 @@ export function readJudgeCheck(path: string | undefined, opts: { gut: GbrainUnde
   if (r.category !== CATEGORY || c?.stage !== 'judge-check' || c.mode !== 'paid') return refuse(`${path} is not a paid ${CATEGORY} judge-check receipt`);
   if (r.run_status !== 'completed') return refuse(`its run_status is ${r.run_status}`);
   if (r.gbrain_version !== opts.gut.version || JSON.stringify(c.gbrain_overlay ?? null) !== JSON.stringify(overlaySummary(opts.gut) ?? null)) return refuse(`it measured gbrain ${r.gbrain_version}, not the build under test (${opts.gut.version})`);
-  if (c.judge?.prompt_sha256 !== judgePromptSha256()) return refuse('its judge prompt differs from this runner\'s');
+  if (c.judge?.prompt_sha256 !== judgePromptSha256(rubric)) return refuse('its judge prompt differs from this runner\'s');
+  if (opts.secondaryRubric) {
+    if (c.judge?.secondary_rubric !== opts.secondaryRubric || c.judge?.secondary_prompt_sha256 !== judgePromptSha256(opts.secondaryRubric)) {
+      return refuse(`its secondary bridge judge prompt differs from ${opts.secondaryRubric}`);
+    }
+  }
   if (c.runner_source_sha256 !== RUNNER_SOURCE_SHA256 && !(JUDGE_CHECK_RUNNER_SOURCES as readonly string[]).includes(c.runner_source_sha256 ?? '')) return refuse('it was made by a different version of this runner or its generator (rule labels and grading may differ); rerun the judge-check stage');
   const checked = new Set((c.models ?? []).filter(m => m.role === 'model under test').map(m => m.model));
   const missing = opts.models.map(canonicalModel).filter(m => !checked.has(m));
@@ -436,8 +633,16 @@ export function readJudgeCheck(path: string | undefined, opts: { gut: GbrainUnde
     const company = worlds.get(row.seed)?.companies.find(x => x.slug === row.company);
     if (!company) return refuse(`row ${rowId(row)} names no company in its recorded worlds`);
     if (row.judge_model !== judgeFor(row.model)) return refuse(`row ${rowId(row)} was judged by ${row.judge_model}, not ${judgeFor(row.model)}`);
-    const same = (kind: 'first' | 'refreshed', g: GradedAnswer) => JSON.stringify(ruleLabels(company, kind, g.sentences)) === JSON.stringify(g.rule_labels);
+    const same = (kind: 'first' | 'refreshed', g: GradedAnswer, rub: JudgeRubric = rubric) => JSON.stringify(ruleLabelsFor(company, kind, g.sentences, rub)) === JSON.stringify(g.rule_labels);
     if (!same('first', row.first) || !same('refreshed', row.refreshed)) return refuse(`row ${rowId(row)}'s stored rule labels differ from this runner's (rule labels and grading may differ); rerun the judge-check stage`);
+    if (opts.secondaryRubric) {
+      if (!row.refreshed_secondary || row.refreshed_secondary.rubric !== opts.secondaryRubric) {
+        return refuse(`row ${rowId(row)} is missing secondary bridge labels for ${opts.secondaryRubric}`);
+      }
+      if (!same('refreshed', row.refreshed_secondary, opts.secondaryRubric)) {
+        return refuse(`row ${rowId(row)}'s stored secondary rule labels differ from this runner's; rerun the judge-check stage`);
+      }
+    }
   }
   return { rows, worlds, sha256: createHash('sha256').update(readFileSync(path)).digest('hex') };
 }
@@ -448,7 +653,8 @@ export function readJudgeCheck(path: string | undefined, opts: { gut: GbrainUnde
  * that row's first answer judged by the row's judge against the key after the change, and every probe with an
  * unambiguous rule label carrying the judge's labels.
  */
-export function readStaleProbes(path: string | undefined, jc: JudgeCheck, opts: { gut: GbrainUnderTest }): StaleProbe[] {
+export function readStaleProbes(path: string | undefined, jc: JudgeCheck, opts: { gut: GbrainUnderTest; rubric?: JudgeRubric }): StaleProbe[] {
+  const rubric = opts.rubric ?? 'single-answer';
   const refuse = (why: string): never => { throw new PaidArmRefusal(`${CATEGORY}: a counted launch needs the stale probes for its judge-check receipt (--stale-probes <receipt.stale-probes.json> from --stage stale-probes): ${why}`); };
   if (!path) return refuse('none given');
   if (!existsSync(path)) return refuse(`${path} does not exist`);
@@ -458,7 +664,7 @@ export function readStaleProbes(path: string | undefined, jc: JudgeCheck, opts: 
   if (r.run_status !== 'completed') return refuse(`its run_status is ${r.run_status}`);
   if (r.publishable !== true) return refuse('it is not publishable (a judge error, a harness error or a keyless run)');
   if (r.gbrain_version !== opts.gut.version || JSON.stringify(c.gbrain_overlay ?? null) !== JSON.stringify(overlaySummary(opts.gut) ?? null)) return refuse(`it measured gbrain ${r.gbrain_version}, not the build under test (${opts.gut.version})`);
-  if (c.judge?.prompt_sha256 !== judgePromptSha256()) return refuse('its judge prompt differs from this runner\'s');
+  if (c.judge?.prompt_sha256 !== judgePromptSha256(rubric)) return refuse('its judge prompt differs from this runner\'s');
   if (c.runner_source_sha256 !== RUNNER_SOURCE_SHA256) return refuse('it was made by a different version of this runner or its generator; asking the probes again needs a paid window');
   if (c.judge_check_receipt_sha256 !== jc.sha256) return refuse('it was made from a different judge-check receipt');
   const probes = r.data?.probes ?? [];
@@ -468,7 +674,7 @@ export function readStaleProbes(path: string | undefined, jc: JudgeCheck, opts: 
     const row = rows.get(rowId(p));
     if (!row) return refuse(`probe ${rowId(p)} matches no probed row`);
     const company = jc.worlds.get(row.seed)!.companies.find(x => x.slug === row.company)!;
-    if (p.judge_model !== row.judge_model || JSON.stringify(p.graded.sentences) !== JSON.stringify(row.first.sentences) || JSON.stringify(p.graded.rule_labels) !== JSON.stringify(ruleLabels(company, 'refreshed', row.first.sentences))) {
+    if (p.judge_model !== row.judge_model || JSON.stringify(p.graded.sentences) !== JSON.stringify(row.first.sentences) || JSON.stringify(p.graded.rule_labels) !== JSON.stringify(ruleLabelsFor(company, 'refreshed', row.first.sentences, rubric))) {
       return refuse(`probe ${rowId(p)} is not its row's first answer judged by ${row.judge_model} against the key after the change`);
     }
     if (p.graded.rule_correct !== null && (p.graded.judge_error !== null || p.graded.answer_correct === null)) return refuse(`probe ${rowId(p)} has no judge labels (${p.graded.judge_error ?? 'none recorded'})`);
@@ -481,11 +687,23 @@ export function readStaleProbes(path: string | undefined, jc: JudgeCheck, opts: 
  * the judge check recomputed from both passing for every judge the counted models need. The output cap is not tied: the
  * judge grades answers, and the raised-cap arm only lets them run longer.
  */
-export function requireJudgeCheck(path: string | undefined, opts: { gut: GbrainUnderTest; models: readonly string[]; staleProbes?: string }): void {
+export function requireJudgeCheck(path: string | undefined, opts: { gut: GbrainUnderTest; models: readonly string[]; staleProbes?: string; secondaryStaleProbes?: string; rubric?: JudgeRubric; secondaryRubric?: JudgeRubric }): void {
   const jc = readJudgeCheck(path, opts);
   const probes = readStaleProbes(opts.staleProbes, jc, opts);
-  const judges = [...new Set(opts.models.map(m => judgeFor(canonicalModel(m))))];
+  const models = opts.models.map(canonicalModel);
+  const judges = [...new Set(models.map(judgeFor))];
   if (!judgeCheckPasses(jc.rows, judges, probes)) throw new PaidArmRefusal(`${CATEGORY}: ${JUDGE_CHECK_NEED}: recomputed from its rows and stale probes, the judge check fails for at least one of ${judges.join(', ')}`);
+  const failedModels = models.filter(m => !judgeCheckPasses(jc.rows.filter(r => r.model === m), [judgeFor(m)], probes.filter(p => p.model === m)));
+  if (failedModels.length) {
+    throw new PaidArmRefusal(`${CATEGORY}: ${JUDGE_CHECK_NEED}: per-model judge check fails for ${failedModels.join(', ')} (judges are checked per model under test, never pooled)`);
+  }
+  if (opts.secondaryRubric) {
+    const secProbes = readStaleProbes(opts.secondaryStaleProbes, jc, { gut: opts.gut, rubric: opts.secondaryRubric });
+    const failedSecondary = models.filter(m => !judgeCheckPassesSecondary(jc.rows.filter(r => r.model === m), [judgeFor(m)], secProbes.filter(p => p.model === m)));
+    if (failedSecondary.length) {
+      throw new PaidArmRefusal(`${CATEGORY}: ${JUDGE_CHECK_NEED}: secondary bridge (${opts.secondaryRubric}) per-model judge check fails for ${failedSecondary.join(', ')}`);
+    }
+  }
 }
 
 /** A pin or refresh that gbrain failed because the reply hit the output cap. */
@@ -507,6 +725,12 @@ export function summarizePaid(rows: readonly PaidRow[]) {
       questions: rs.length, judge_model: rs[0]!.judge_model,
       first_correct: rate(rs.map(r => r.first.answer_correct)),
       refreshed_correct: rate(rs.map(r => r.correct)),
+      ...(rs.some(r => r.refreshed_secondary) ? {
+        refreshed_secondary_correct: rate(rs.map(r => r.refreshed_secondary?.correct ?? null)),
+        refreshed_secondary_scored: rs.filter(r => r.refreshed_secondary && r.refreshed_secondary.correct !== null).length,
+        refreshed_secondary_excluded: rs.filter(r => r.refreshed_secondary && r.refreshed_secondary.correct === null).length,
+      } : {}),
+      ...(rs.some(r => r.both_values_disclosed !== undefined) ? { contradiction_both_values_disclosed: rate(rs.filter(r => CONTRADICTION_CLASSES.includes(r.mutation) && r.correct !== null).map(r => r.both_values_disclosed ?? false)) } : {}),
       refreshed_excluded: rs.filter(r => r.correct === null).length,
       refreshed_judge_correct_on_text: rate(rs.map(r => r.refreshed.answer_correct)),
       refreshed_correct_rule: rate(rs.map(r => r.refreshed.rule_correct)),
@@ -574,14 +798,15 @@ export function judgeEstimateRows(output: string, key: string, judgeCheck?: stri
   return readCheckpoint(join(output, 'checkpoint.ndjson')).filter(x => x.key === key).flatMap(x => x.rows);
 }
 
-export function estimateUsd(models: readonly string[], seeds: number, companies: number, maxOutputTokens?: number, judge: { outputTokens: number; callsPerAnswer: number } | null = null): number {
+export function estimateUsd(models: readonly string[], seeds: number, companies: number, maxOutputTokens?: number, judge: { outputTokens: number; callsPerAnswer: number } | null = null, opts: { secondaryRubric?: JudgeRubric } = {}): number {
   const answerOutput = Math.max(EST_TOKENS.pin.output, maxOutputTokens ?? 0);
   const cost = (model: string, t: { input: number; output: number }) => {
-    const p = chatPrice(model);
+    const p = chatPrice(ledgerPriceId(model));
     if (!p) throw new Error(`${model} has no ledger price; register one in eval/runner/budget-ledger.ts`);
     return (t.input * p.input + t.output * p.output) / 1e6;
   };
-  return models.reduce((sum, m) => sum + seeds * companies * (cost(m, { ...EST_TOKENS.pin, output: answerOutput }) + cost(m, { ...EST_TOKENS.refresh, output: answerOutput }) + 2 * (judge?.callsPerAnswer ?? JUDGE_CALLS_PER_ANSWER) * cost(judgeFor(m), { ...EST_TOKENS.judge, output: judge?.outputTokens ?? EST_TOKENS.judge.output })), 0);
+  const gradedAnswersPerQuestion = opts.secondaryRubric ? 3 : 2;
+  return models.reduce((sum, m) => sum + seeds * companies * (cost(m, { ...EST_TOKENS.pin, output: answerOutput }) + cost(m, { ...EST_TOKENS.refresh, output: answerOutput }) + gradedAnswersPerQuestion * (judge?.callsPerAnswer ?? JUDGE_CALLS_PER_ANSWER) * cost(judgeFor(m), { ...EST_TOKENS.judge, output: judge?.outputTokens ?? EST_TOKENS.judge.output })), 0);
 }
 
 interface Sentence { id: string; text: string; origin: string; stale: boolean }
@@ -629,15 +854,16 @@ const modelText = (r: QReceipt) => (r.answer ?? []).filter(s => s.origin === 'mo
  * rule label is ambiguous, and so is left out of the judge check, is not sent to the judge. `prompt` is the judge's
  * system prompt: the frozen one unless a stage registered another (the rescore stage, pinned-questions-rescore.ts).
  */
-export async function gradeAnswer(gateway: Gateway, meter: (fn: () => Promise<void>) => Promise<{ usage: Usage }>, judge: string, c: PqCompany, kind: 'first' | 'refreshed', sentences: string[], opts: { skipAmbiguous?: boolean; prompt?: string } = {}): Promise<GradedAnswer> {
-  const rule = ruleLabels(c, kind, sentences);
+export async function gradeAnswer(gateway: Gateway, meter: (fn: () => Promise<void>) => Promise<{ usage: Usage }>, judge: string, c: PqCompany, kind: 'first' | 'refreshed', sentences: string[], opts: { skipAmbiguous?: boolean; prompt?: string; rubric?: JudgeRubric } = {}): Promise<GradedAnswer> {
+  const rubric = opts.rubric ?? 'single-answer';
+  const rule = ruleLabelsFor(c, kind, sentences, rubric);
   const g: GradedAnswer = { sentences, judge_labels: null, judge_error: null, answer_correct: null, rule_labels: rule, rule_correct: Object.values(rule).includes('ambiguous') ? null : Object.values(rule).every(l => l === 'correct'), judge_usage: noUsage() };
   if (opts.skipAmbiguous && g.rule_correct === null) return g;
-  const user = judgeUserMessage(c, kind, sentences);
+  const user = judgeUserMessage(c, kind, sentences, rubric);
   const { usage: u } = await meter(async () => {
     for (const content of [user, `${user}\n\n${JUDGE_RETRY_NOTE}`]) {
       try {
-        const res = await gateway.chat({ model: judge, system: opts.prompt ?? PINNED_QUESTIONS_JUDGE_PROMPT, messages: [{ role: 'user', content }], maxTokens: JUDGE_MAX_TOKENS, allowFallback: false, ...(acceptsTemperature(judge) ? { temperature: 0 } : {}) });
+        const res = await gateway.chat({ model: judge, system: opts.prompt ?? judgePromptFor(rubric), messages: [{ role: 'user', content }], maxTokens: JUDGE_MAX_TOKENS, allowFallback: false, ...(acceptsTemperature(judge) ? { temperature: 0 } : {}) });
         g.judge_labels = parseJudgeLabels(res.text);
         g.judge_error = g.judge_labels ? null : 'judge_output_not_json';
       } catch (e) {
@@ -652,7 +878,9 @@ export async function gradeAnswer(gateway: Gateway, meter: (fn: () => Promise<vo
   return g;
 }
 
-async function runUnit(gut: GbrainUnderTest, gateway: Gateway, gatewayConfig: (chatModel: string) => Record<string, unknown>, usage: { current: Usage | null }, finish: { current: SafetyFinish | null | undefined }, model: string, world: PqWorld, maxOutputTokens?: number): Promise<PaidRow[]> {
+async function runUnit(gut: GbrainUnderTest, gateway: Gateway, gatewayConfig: (chatModel: string) => Record<string, unknown>, usage: { current: Usage | null }, finish: { current: SafetyFinish | null | undefined }, model: string, world: PqWorld, maxOutputTokens?: number, opts: { rubric?: JudgeRubric; secondaryRubric?: JudgeRubric; waitMs?: number } = {}): Promise<PaidRow[]> {
+  const rubric = opts.rubric ?? 'single-answer';
+  const waitMs = opts.waitMs ?? WAIT_MS;
   const { PGLiteEngine } = await importGbrain<{ PGLiteEngine: new () => Engine }>(gut, 'src/core/pglite-engine.ts');
   const { operations } = await importGbrain<{ operations: Array<{ name: string; handler: (ctx: OperationContext, p: Record<string, unknown>) => Promise<unknown> }> }>(gut, 'src/core/operations.ts');
   const service = await importGbrain<{
@@ -698,7 +926,7 @@ async function runUnit(gut: GbrainUnderTest, gateway: Gateway, gatewayConfig: (c
     return Number(row.id);
   };
 
-  const pending: Array<{ c: PqCompany; pin: CallRecord; first: string[]; refresh: PaidRow['refresh']; refreshed: Sentence[] }> = [];
+  const pending: Array<{ c: PqCompany; pin: CallRecord; first: string[]; preRefresh: { freshness: string; stale_sentences: number }; refresh: PaidRow['refresh']; refreshed: Sentence[] }> = [];
   try {
     await engine.setConfig('models.standing_questions', model);
     if (maxOutputTokens) await engine.setConfig(MAX_OUTPUT_TOKENS_KEY, String(maxOutputTokens));
@@ -710,7 +938,7 @@ async function runUnit(gut: GbrainUnderTest, gateway: Gateway, gatewayConfig: (c
     }
     const pins = new Map<string, { id: string; pin: CallRecord; first: string[] }>();
     for (const c of world.companies) {
-      const { value, usage: u, failure, safetyFinish } = await metered(() => service.pinQuestion(ctx, { question: c.question, scope: { entity: c.slug }, wait_ms: WAIT_MS }));
+      const { value, usage: u, failure, safetyFinish } = await metered(() => service.pinQuestion(ctx, { question: c.question, scope: { entity: c.slug }, wait_ms: waitMs }));
       pins.set(c.slug, { id: value.receipt.id, pin: callRecord(value.receipt, u, failure, safetyFinish), first: modelText(value.receipt).map(s => s.text) });
     }
     for (const c of world.companies) {
@@ -725,9 +953,15 @@ async function runUnit(gut: GbrainUnderTest, gateway: Gateway, gatewayConfig: (c
         }
       }
       const p = pins.get(c.slug)!;
-      const { value, usage: u, failure, safetyFinish } = await metered(() => service.refreshQuestion(ctx, { id: p.id, wait_ms: WAIT_MS }));
+      const preStatus = await service.questionStatus(ctx, { id: p.id });
+      const { value, usage: u, failure, safetyFinish } = await metered(() => service.refreshQuestion(ctx, { id: p.id, wait_ms: waitMs }));
       const status = await service.questionStatus(ctx, { id: p.id });
-      pending.push({ c, pin: p.pin, first: p.first, refresh: { ...callRecord(value, u, failure, safetyFinish), freshness: status.freshness, stale_sentences: status.sentences.stale }, refreshed: modelText(status) });
+      pending.push({
+        c, pin: p.pin, first: p.first,
+        preRefresh: { freshness: preStatus.freshness, stale_sentences: preStatus.sentences.stale },
+        refresh: { ...callRecord(value, u, failure, safetyFinish), freshness: status.freshness, stale_sentences: status.sentences.stale },
+        refreshed: modelText(status),
+      });
     }
   } finally {
     await engine.disconnect().catch(() => {});
@@ -735,15 +969,24 @@ async function runUnit(gut: GbrainUnderTest, gateway: Gateway, gatewayConfig: (c
 
   const judge = judgeFor(model);
   gateway.configureGateway(gatewayConfig(judge));
-  const grade = (c: PqCompany, kind: 'first' | 'refreshed', sentences: string[]) => gradeAnswer(gateway, metered, judge, c, kind, sentences);
+  const grade = (c: PqCompany, kind: 'first' | 'refreshed', sentences: string[], r: JudgeRubric = rubric) => gradeAnswer(gateway, metered, judge, c, kind, sentences, { rubric: r });
   const rows: PaidRow[] = [];
   for (const p of pending) {
+    const refreshedSentences = p.refreshed.map(s => s.text);
     const first = await grade(p.c, 'first', p.first);
-    const refreshed = await grade(p.c, 'refreshed', p.refreshed.map(s => s.text));
-    const row = {
+    const refreshed = await grade(p.c, 'refreshed', refreshedSentences);
+    const baseRow = {
       model, seed: world.seed, company: p.c.slug, mutation: p.c.mutation, affected: [...p.c.affected], judge_model: judge,
-      pin: p.pin, refresh: p.refresh, first, refreshed: { ...refreshed, stale: p.refreshed.map(s => s.stale) },
+      pin: p.pin, pre_refresh: p.preRefresh, refresh: p.refresh, first, refreshed: { ...refreshed, stale: p.refreshed.map(s => s.stale) },
+      ...(rubric !== 'single-answer' ? { rubric } : {}),
+      ...(CONTRADICTION_CLASSES.includes(p.c.mutation) ? { both_values_disclosed: bothValuesDisclosed(p.c, 'refreshed', refreshedSentences) } : {}),
     };
+    let refreshedSecondary: PaidRow['refreshed_secondary'];
+    if (opts.secondaryRubric) {
+      const sec = await grade(p.c, 'refreshed', refreshedSentences, opts.secondaryRubric);
+      refreshedSecondary = { ...sec, rubric: opts.secondaryRubric, correct: scoredCorrect({ ...baseRow, refreshed: { ...sec, stale: p.refreshed.map(s => s.stale) } }) };
+    }
+    const row = { ...baseRow, ...(refreshedSecondary ? { refreshed_secondary: refreshedSecondary } : {}) };
     rows.push({ ...row, answer_model: answerModelOf(row), outcome: outcomeOf(p.refresh), correct: scoredCorrect(row) });
   }
   return rows;
@@ -755,7 +998,7 @@ export type PaidMode = { kind: 'paid'; keys: Partial<Record<typeof PAID_KEY_NAME
 export const MAX_UNIT_ATTEMPTS = 2;
 export interface Checkpointed { key: string; model: string; seed: number; attempt: number; transient: boolean; rows: PaidRow[] }
 export const unitTransient = (unit: readonly PaidRow[]) => unit.some(r =>
-  outcomeOf(r.pin) === 'provider_error' || r.outcome === 'provider_error' || [r.first.judge_error, r.refreshed.judge_error].some(e => e?.startsWith('judge_call_failed')));
+  outcomeOf(r.pin) === 'provider_error' || r.outcome === 'provider_error' || [r.first.judge_error, r.refreshed.judge_error, r.refreshed_secondary?.judge_error].some(e => e?.startsWith('judge_call_failed')));
 /** A unit with a harness error (a call gbrain blocked for a setup reason, or another model answered): never reused, so a rerun after the setup is fixed asks it again. */
 export const unitHarnessError = (unit: readonly PaidRow[]) => unit.some(r => harnessBlocked(r.pin) || harnessBlocked(r.refresh) || servedWrongModel(r));
 /** A checkpointed unit a launch reuses instead of asking: no harness error, and not a transient failure still owed its retry. */
@@ -791,12 +1034,15 @@ export interface PaidRunResult { worlds: PqWorld[]; rows: PaidRow[]; acc: ProbeA
  * What a checkpointed unit must match to be reused: whether it is a counted unit, mode, gbrain build, generator, world
  * size, output cap, judge prompt, and the runner's and generator's own source (WAIT_MS, the judge routing, the grading and every other constant here).
  */
-export function checkpointKey(o: { mode: PaidMode['kind']; gut: GbrainUnderTest; companies?: number; maxOutputTokens?: number; stage?: Stage }): string {
+export function checkpointKey(o: { mode: PaidMode['kind']; gut: GbrainUnderTest; companies?: number; maxOutputTokens?: number; stage?: Stage; rubric?: JudgeRubric; secondaryRubric?: JudgeRubric }): string {
+  const rubric = o.rubric ?? 'single-answer';
   return JSON.stringify({
     runner_sha256: RUNNER_SOURCE_SHA256,
     counted: o.stage === 'counted',
     mode: o.mode, gbrain: o.gut.overlay?.build.commit ?? o.gut.version, generator: PINNED_QUESTIONS_GENERATOR_VERSION, companies: o.companies ?? 24, max_output_tokens: o.maxOutputTokens ?? null,
-    judge_prompt_sha256: createHash('sha256').update(PINNED_QUESTIONS_JUDGE_PROMPT).digest('hex'),
+    judge_prompt_sha256: judgePromptSha256(rubric),
+    ...(rubric !== 'single-answer' ? { rubric } : {}),
+    ...(o.secondaryRubric ? { secondary_rubric: o.secondaryRubric } : {}),
   });
 }
 
@@ -919,7 +1165,9 @@ export async function withGateway<T>(mode: PaidMode, gut: GbrainUnderTest, body:
     }
     const gateway = await importGbrain<Gateway>(gut, 'src/core/ai/gateway.ts');
     const { registerChatUsageSink } = await importGbrain<{ registerChatUsageSink(sink: (r: { model: string; input_tokens: number; output_tokens: number; cache_read_tokens: number; cache_write_tokens: number }) => void): () => void }>(gut, 'src/core/ai/chat-usage.ts');
-    const env = mode.kind === 'paid' ? { ...mode.keys } : { ANTHROPIC_API_KEY: 'keyless-placeholder-not-a-key' };
+    const env = mode.kind === 'paid'
+      ? { ...mode.keys, ...(!mode.keys.GOOGLE_GENERATIVE_AI_API_KEY && mode.keys.GEMINI_API_KEY ? { GOOGLE_GENERATIVE_AI_API_KEY: mode.keys.GEMINI_API_KEY } : {}) }
+      : { ANTHROPIC_API_KEY: 'keyless-placeholder-not-a-key', GOOGLE_GENERATIVE_AI_API_KEY: 'keyless-placeholder-not-a-key' };
     const gatewayConfig = (chatModel: string) => ({
       chat_model: chatModel, env, provider_chat_options: { particle: { reasoningEffort: PARTICLE_REASONING_EFFORT } },
       ...(mode.kind === 'keyless' ? { base_urls: DEAD_UPSTREAM } : {}),
@@ -956,7 +1204,7 @@ export async function withGateway<T>(mode: PaidMode, gut: GbrainUnderTest, body:
   });
 }
 
-export async function runPinnedQuestionsPaid(opts: { gut: GbrainUnderTest; models: readonly string[]; seeds: readonly number[]; companies?: number; maxOutputTokens?: number; stage?: Stage; output: string; mode: PaidMode; log?: (s: string) => void }): Promise<PaidRunResult> {
+export async function runPinnedQuestionsPaid(opts: { gut: GbrainUnderTest; models: readonly string[]; seeds: readonly number[]; companies?: number; maxOutputTokens?: number; stage?: Stage; rubric?: JudgeRubric; secondaryRubric?: JudgeRubric; waitMs?: number; output: string; mode: PaidMode; log?: (s: string) => void }): Promise<PaidRunResult> {
   const log = opts.log ?? (() => {});
   const models = opts.models.map(canonicalModel);
   for (const m of models) judgeFor(m);
@@ -964,7 +1212,7 @@ export async function runPinnedQuestionsPaid(opts: { gut: GbrainUnderTest; model
       mkdirSync(opts.output, { recursive: true });
       const worlds = opts.seeds.map(seed => generatePinnedQuestionsWorld({ seed, companies: opts.companies }));
       const ckPath = join(opts.output, 'checkpoint.ndjson');
-      const ckKey = checkpointKey({ mode: opts.mode.kind, gut: opts.gut, companies: opts.companies, maxOutputTokens: opts.maxOutputTokens, stage: opts.stage });
+      const ckKey = checkpointKey({ mode: opts.mode.kind, gut: opts.gut, companies: opts.companies, maxOutputTokens: opts.maxOutputTokens, stage: opts.stage, rubric: opts.rubric, secondaryRubric: opts.secondaryRubric });
       const done = readCheckpoint(ckPath, log).filter(x => x.key === ckKey);
       const acc = new ProbeAccounting(models.length * worlds.reduce((a, w) => a + w.companies.length, 0));
       const rows: PaidRow[] = [];
@@ -979,7 +1227,7 @@ export async function runPinnedQuestionsPaid(opts: { gut: GbrainUnderTest; model
         } else {
           const attempt = (prior?.attempt ?? 0) + 1;
           try {
-            unit = await runUnit(opts.gut, gateway, gatewayConfig, usage, finish, model, world, opts.maxOutputTokens);
+            unit = await runUnit(opts.gut, gateway, gatewayConfig, usage, finish, model, world, opts.maxOutputTokens, { rubric: opts.rubric, secondaryRubric: opts.secondaryRubric, waitMs: opts.waitMs });
           } catch (e) {
             const msg = `${model} seed ${world.seed}: ${redactProviderText(e instanceof Error ? e.message : String(e))}`;
             harnessErrors.push(msg);
@@ -1011,8 +1259,10 @@ export async function runPinnedQuestionsPaid(opts: { gut: GbrainUnderTest; model
         }
         const blocked = unit.filter(r => harnessBlocked(r.pin) || harnessBlocked(r.refresh)).length;
         const misrouted = unit.filter(r => servedWrongModel(r)).length;
+        const secFailed = opts.secondaryRubric ? unit.filter(r => r.correct !== null && r.refreshed_secondary?.judge_error?.startsWith('judge_call_failed')).length : 0;
         if (misrouted) harnessErrors.push(`${model} seed ${world.seed}: another model answered ${misrouted} question(s); these rows are not results for ${model}`);
         if (blocked) harnessErrors.push(`${model} seed ${world.seed}: gbrain blocked ${blocked} question(s) for a setup reason (no key, consent, worker or gbrain spend limit); fix the setup, these are not model results`);
+        if (secFailed) harnessErrors.push(`${model} seed ${world.seed}: secondary bridge judge failed on ${secFailed} scored question(s); rerun to complete the bridge denominator`);
         rows.push(...unit);
         log(`[pq-paid] ${model} seed ${world.seed}${prior ? ' (from checkpoint)' : ''}: refreshed correct ${unit.filter(r => r.correct).length}/${unit.length}`);
       }
@@ -1026,7 +1276,7 @@ export async function runPinnedQuestionsPaid(opts: { gut: GbrainUnderTest; model
  * No model under test is asked anything. A budget-ledger refusal stops the probes, and the run is then incomplete; an
  * answer whose rule label is ambiguous is not sent to the judge.
  */
-export async function runStaleProbes(opts: { gut: GbrainUnderTest; judgeCheck: JudgeCheck; mode: PaidMode; log?: (s: string) => void }): Promise<{ probes: StaleProbe[]; harnessErrors: string[] }> {
+export async function runStaleProbes(opts: { gut: GbrainUnderTest; judgeCheck: JudgeCheck; mode: PaidMode; rubric?: JudgeRubric; log?: (s: string) => void }): Promise<{ probes: StaleProbe[]; harnessErrors: string[] }> {
   const rows = opts.judgeCheck.rows.filter(probed);
   return withGateway(opts.mode, opts.gut, async ({ gateway, gatewayConfig, usage, spend }) => {
     const meter = async (fn: () => Promise<void>) => {
@@ -1039,7 +1289,7 @@ export async function runStaleProbes(opts: { gut: GbrainUnderTest; judgeCheck: J
       gateway.configureGateway(gatewayConfig(judge));
       for (const r of rows.filter(x => x.judge_model === judge)) {
         const c = opts.judgeCheck.worlds.get(r.seed)!.companies.find(x => x.slug === r.company)!;
-        const graded = await gradeAnswer(gateway, meter, judge, c, 'refreshed', r.first.sentences, { skipAmbiguous: true });
+        const graded = await gradeAnswer(gateway, meter, judge, c, 'refreshed', r.first.sentences, { skipAmbiguous: true, rubric: opts.rubric });
         if (spend.stop) return { probes, harnessErrors: [`the budget ledger refused a request (${spend.stop}); ${rows.length - probes.length} stale probes not asked`] };
         probes.push({ model: r.model, seed: r.seed, company: r.company, mutation: r.mutation, judge_model: judge, graded });
       }
@@ -1058,8 +1308,9 @@ export function staleProbesEstimateUsd(rows: ReadonlyArray<Pick<PaidRow, 'judge_
   }, 0);
 }
 
-export function buildStaleProbesReceipt(opts: { gut: GbrainUnderTest; models: readonly string[]; judgeCheck: JudgeCheck; probes: StaleProbe[]; harnessErrors: string[]; cost: RunSummary | null; startedAt: string; mode: PaidMode['kind'] }): Receipt {
+export function buildStaleProbesReceipt(opts: { gut: GbrainUnderTest; models: readonly string[]; judgeCheck: JudgeCheck; probes: StaleProbe[]; harnessErrors: string[]; cost: RunSummary | null; startedAt: string; mode: PaidMode['kind']; rubric?: JudgeRubric }): Receipt {
   const { judgeCheck: jc, probes } = opts;
+  const rubric = opts.rubric ?? 'single-answer';
   const acc = new ProbeAccounting(jc.rows.filter(probed).length);
   for (const p of probes) {
     if (p.graded.judge_error) acc.error(rowId(p), 'judge', p.graded.judge_error);
@@ -1083,7 +1334,7 @@ export function buildStaleProbesReceipt(opts: { gut: GbrainUnderTest; models: re
     resolved_config: {
       mode: opts.mode, stage: STALE_PROBES_STAGE, gate: 'report-only',
       models: modelRoles(models),
-      judge: { prompt_sha256: judgePromptSha256(), max_tokens: JUDGE_MAX_TOKENS, temperature_sent: null, route: 'gbrain gateway chat, allowFallback false', retries: 'one retry on unparseable output' },
+      judge: { rubric, prompt_sha256: judgePromptSha256(rubric), max_tokens: JUDGE_MAX_TOKENS, temperature_sent: null, route: 'gbrain gateway chat, allowFallback false', retries: 'one retry on unparseable output' },
       grading: 'each judge-check row whose change altered a claim: its first answer, written before the change, judged by the row\'s judge against the key after the change, beside its rule label against that key; an answer with an ambiguous rule label is not sent to the judge. No model under test is asked anything.',
       verdict: `the judge check over the judge-check rows and these probes together: every judge's kappa against the rule labels at least ${JUDGE_KAPPA_FLOOR} on at least ${JUDGE_MIN_LABELS} outputs`,
       judge_check_receipt_sha256: jc.sha256,
@@ -1114,8 +1365,9 @@ export function modelRoles(models: readonly string[]): Array<{ model: string; ro
   ];
 }
 
-export function buildReceipt(opts: { gut: GbrainUnderTest; models: readonly string[]; seeds: readonly number[]; companies: number; stage: Stage; maxOutputTokens?: number; result: PaidRunResult; cost: (RunSummary & { complete?: boolean; unrecorded_processes?: string[]; unrecorded_units?: string[]; lost_lines?: number }) | null; startedAt: string; mode: PaidMode['kind']; judgeCheckSha256?: string | null; staleProbesSha256?: string | null }): Receipt {
+export function buildReceipt(opts: { gut: GbrainUnderTest; models: readonly string[]; seeds: readonly number[]; companies: number; stage: Stage; maxOutputTokens?: number; rubric?: JudgeRubric; secondaryRubric?: JudgeRubric; waitMs?: number; result: PaidRunResult; cost: (RunSummary & { complete?: boolean; unrecorded_processes?: string[]; unrecorded_units?: string[]; lost_lines?: number }) | null; startedAt: string; mode: PaidMode['kind']; judgeCheckSha256?: string | null; staleProbesSha256?: string | null }): Receipt {
   const r = opts.result;
+  const rubric = opts.rubric ?? 'single-answer';
   const a = r.acc.summary();
   return {
     ...(opts.cost ? { cost: receiptCost(opts.cost), delivered_tokens: null } : noModelSpend('keyless: gbrain test chat transport, placeholder key, dead upstream; no paid request')),
@@ -1135,11 +1387,16 @@ export function buildReceipt(opts: { gut: GbrainUnderTest; models: readonly stri
       gate: 'report-only',
       models: modelRoles(opts.models),
       stage: opts.stage,
-      model_config: `models.standing_questions set to the model under test per brain; ${opts.maxOutputTokens ? `${MAX_OUTPUT_TOKENS_KEY} raised to ${opts.maxOutputTokens} (the raised-cap arm)` : 'refresh output cap at gbrain\'s default of 2,000 tokens'}; gbrain defaults otherwise (budget $1 per refresh)`,
+      model_config: `models.standing_questions set to the model under test per brain; ${opts.maxOutputTokens ? `${MAX_OUTPUT_TOKENS_KEY} raised to ${opts.maxOutputTokens} (the raised-cap arm)` : 'refresh output cap at gbrain\'s default'}; gbrain defaults otherwise`,
       max_output_tokens: opts.maxOutputTokens ?? null,
       particle_reasoning_effort: `${PARTICLE_REASONING_EFFORT} (provider_chat_options.particle.reasoningEffort)`,
-      wait_ms: WAIT_MS,
-      judge: { prompt_sha256: createHash('sha256').update(PINNED_QUESTIONS_JUDGE_PROMPT).digest('hex'), max_tokens: JUDGE_MAX_TOKENS, temperature_sent: null, route: 'gbrain gateway chat, allowFallback false', retries: 'one retry on unparseable output' },
+      wait_ms: opts.waitMs ?? WAIT_MS,
+      judge: {
+        rubric,
+        prompt_sha256: judgePromptSha256(rubric),
+        ...(opts.secondaryRubric ? { secondary_rubric: opts.secondaryRubric, secondary_prompt_sha256: judgePromptSha256(opts.secondaryRubric) } : {}),
+        max_tokens: JUDGE_MAX_TOKENS, temperature_sent: null, route: 'gbrain gateway chat, allowFallback false', retries: 'one retry on unparseable output',
+      },
       verdict: `judge check only (every judge's kappa against the rule labels at least ${JUDGE_KAPPA_FLOOR} on at least ${JUDGE_MIN_LABELS} outputs); the category is report-only; data.summary.truncation names the models over the ${TRUNCATION_BAR * 100}% cut-off bar`,
       grading: 'first answers against the ledger before the change, refreshed answers against it after; answer_correct = every claim correct (a removed claim is correct when not asserted); the scored row.correct is false when the refresh did not publish and null (left out) after a provider error or a failed judge call (scoredCorrect)',
       retries: `a unit with provider or judge-call errors is asked again once in a resumed run (${MAX_UNIT_ATTEMPTS} attempts), then kept with those questions left out; a budget-ledger refusal pauses the run at the unit boundary without checkpointing that unit`,
@@ -1178,7 +1435,7 @@ export function requirePaidFlags(argv: readonly string[], estimate: number): voi
  * receipt.stale-probes.json. A directory where a stale-probes run already started is refused, so the probes are never
  * paid for twice without someone removing its marker on purpose.
  */
-async function staleProbesMain(argv: readonly string[], models: readonly string[]): Promise<void> {
+async function staleProbesMain(argv: readonly string[], models: readonly string[], rubric: JudgeRubric, campaign: Campaign): Promise<void> {
   const judgeCheckPath = argValue(argv, '--judge-check');
   const outFlag = argValue(argv, '--output');
   if (!judgeCheckPath || !outFlag) throw new Error('--stage stale-probes needs --judge-check <receipt.judge-check.json> and --output <dir>');
@@ -1186,7 +1443,9 @@ async function staleProbesMain(argv: readonly string[], models: readonly string[
   const marker = join(output, `${STALE_PROBES_STAGE}.started`);
   if (existsSync(marker)) throw new PaidArmRefusal(`${CATEGORY}: a stale-probes run already started in ${output} (${marker}); asking the probes again spends again, so it needs the owner's approval and then the marker removed`);
   const gut = resolveGbrainUnderTest(gbrainSpecFrom(argv));
-  const jc = readJudgeCheck(judgeCheckPath, { gut, models });
+  const jc = campaign === 'b1'
+    ? readJudgeCheck(judgeCheckPath, { gut, models, rubric: 'conflict-aware', secondaryRubric: 'single-answer' })
+    : readJudgeCheck(judgeCheckPath, { gut, models, rubric });
   const judges = [...new Set(models.map(judgeFor))];
   const estimate = staleProbesEstimateUsd(jc.rows, measuredJudge(jc.rows));
   requirePaidFlags(argv, estimate);
@@ -1200,12 +1459,12 @@ async function staleProbesMain(argv: readonly string[], models: readonly string[
   let result: { probes: StaleProbe[]; harnessErrors: string[] };
   let closed: RunSummary;
   try {
-    result = await runStaleProbes({ gut, judgeCheck: jc, mode: { kind: 'paid', keys }, log: s => console.error(s) });
+    result = await runStaleProbes({ gut, judgeCheck: jc, mode: { kind: 'paid', keys }, rubric, log: s => console.error(s) });
   } finally {
     closed = paid.run.close();
     paid.guard.uninstall();
   }
-  const receipt = buildStaleProbesReceipt({ gut, models, judgeCheck: jc, probes: result.probes, harnessErrors: result.harnessErrors, cost: closed, startedAt, mode: 'paid' }) as unknown as { data: { summary: unknown }; verdict?: string };
+  const receipt = buildStaleProbesReceipt({ gut, models, judgeCheck: jc, probes: result.probes, harnessErrors: result.harnessErrors, cost: closed, startedAt, mode: 'paid', rubric }) as unknown as { data: { summary: unknown }; verdict?: string };
   writeReceipt(join(output, `receipt.${STALE_PROBES_STAGE}.json`), receipt as unknown as Receipt);
   console.log(JSON.stringify({ verdict: receipt.verdict ?? null, ...(receipt.data.summary as object), harness_errors: result.harnessErrors, cost_usd: receiptCost(closed).usd }, null, 2));
   process.exit(result.harnessErrors.length ? 3 : 0);
@@ -1213,11 +1472,20 @@ async function staleProbesMain(argv: readonly string[], models: readonly string[
 
 async function main(): Promise<void> {
   const argv = process.argv.slice(2);
-  const models = (argValue(argv, '--models') ?? PINNED_QUESTIONS_MODELS_UNDER_TEST.join(',')).split(',').map(canonicalModel);
-  if (argValue(argv, '--stage') === STALE_PROBES_STAGE) return staleProbesMain(argv, models);
+  const rubricRaw = argValue(argv, '--rubric');
+  const secondaryRaw = argValue(argv, '--secondary-rubric');
+  const stageRaw = argValue(argv, '--stage');
+  const campaignRaw = argValue(argv, '--campaign') ?? (rubricRaw === 'conflict-aware' ? 'b1' : 'gst3682');
+  if (campaignRaw !== 'gst3682' && campaignRaw !== 'b1') throw new Error('--campaign must be gst3682 or b1');
+  const campaign: Campaign = campaignRaw;
+  const { rubric, secondaryRubric } = resolveCampaignRubrics(campaign, rubricRaw, secondaryRaw, stageRaw);
+  const stageSeeds = campaign === 'b1' ? B1_STAGE_SEEDS : STAGE_SEEDS;
+  const defaultModels = campaign === 'b1' ? B1_PINNED_QUESTIONS_MODELS_UNDER_TEST : PINNED_QUESTIONS_MODELS_UNDER_TEST;
+  const models = (argValue(argv, '--models') ?? defaultModels.join(',')).split(',').map(canonicalModel);
+  if (stageRaw === STALE_PROBES_STAGE) return staleProbesMain(argv, models, rubric, campaign);
   const stage = (argValue(argv, '--stage') ?? 'dev') as Stage;
-  if (!(stage in STAGE_SEEDS)) throw new Error(`--stage must be one of ${Object.keys(STAGE_SEEDS).join(', ')}`);
-  const seeds = (argValue(argv, '--seeds') ?? STAGE_SEEDS[stage].join(',')).split(',').map(Number);
+  if (!(stage in stageSeeds)) throw new Error(`--stage must be one of ${Object.keys(stageSeeds).join(', ')}`);
+  const seeds = (argValue(argv, '--seeds') ?? stageSeeds[stage].join(',')).split(',').map(Number);
   const companies = Number(argValue(argv, '--companies') ?? 24);
   const capFlag = argValue(argv, '--max-output-tokens');
   const maxOutputTokens = capFlag === undefined ? undefined : Number(capFlag);
@@ -1225,18 +1493,19 @@ async function main(): Promise<void> {
   const outFlag = argValue(argv, '--output');
   if (!outFlag) throw new Error('--output <dir> is required: it holds checkpoint.ndjson, so a run the budget ledger stopped resumes (a crash ends a paid stage and needs a fresh --output)');
   const output = resolve(outFlag);
-  requireStageSeeds(stage, seeds);
+  requireStageSeeds(stage, seeds, stageSeeds);
   const gut = resolveGbrainUnderTest(gbrainSpecFrom(argv));
-  const key = checkpointKey({ mode: 'paid', gut, companies, maxOutputTokens, stage });
+  const key = checkpointKey({ mode: 'paid', gut, companies, maxOutputTokens, stage, rubric, secondaryRubric });
   requireStageDirectory(output, seeds);
   const pending = pendingUnits(output, key, models, seeds);
   const judgeCheck = stage === 'counted' ? argValue(argv, '--judge-check') : undefined;
   const judge = measuredJudge(judgeEstimateRows(output, key, judgeCheck));
-  const estimate = models.reduce((s, m) => s + estimateUsd([m], pending.filter(u => u.model === m).length, companies, maxOutputTokens, judge), 0);
+  const estimate = models.reduce((s, m) => s + estimateUsd([m], pending.filter(u => u.model === m).length, companies, maxOutputTokens, judge, { secondaryRubric }), 0);
   requirePaidFlags(argv, estimate);
   requireProviderKeys(models);
   const staleProbes = stage === 'counted' ? argValue(argv, '--stale-probes') : undefined;
-  if (stage === 'counted') requireJudgeCheck(judgeCheck, { gut, models, staleProbes });
+  const secondaryStaleProbes = stage === 'counted' ? argValue(argv, '--secondary-stale-probes') : undefined;
+  if (stage === 'counted') requireJudgeCheck(judgeCheck, { gut, models, staleProbes, secondaryStaleProbes, rubric, secondaryRubric });
   const judgeCheckSha256 = judgeCheck ? createHash('sha256').update(readFileSync(judgeCheck)).digest('hex') : null;
   const staleProbesSha256 = staleProbes ? createHash('sha256').update(readFileSync(staleProbes)).digest('hex') : null;
   const keys = Object.fromEntries(PAID_KEY_NAMES.map(k => [k, process.env[k]]).filter(([, v]) => v)) as Partial<Record<typeof PAID_KEY_NAMES[number], string>>;
@@ -1248,14 +1517,14 @@ async function main(): Promise<void> {
   let closed: RunSummary;
   try {
     recordProcessStart(output, { key, stage, asked: pending, process_id: processId, run_id: paid.run.runId });
-    result = await runPinnedQuestionsPaid({ gut, models, seeds, companies, maxOutputTokens, stage, output, mode: { kind: 'paid', keys }, log: s => console.error(s) });
+    result = await runPinnedQuestionsPaid({ gut, models, seeds, companies, maxOutputTokens, stage, rubric, secondaryRubric, output, mode: { kind: 'paid', keys }, log: s => console.error(s) });
   } finally {
     closed = paid.run.close();
     paid.guard.uninstall();
     recordProcessCost(output, { key, stage, asked: pending, process_id: processId, summary: closed });
   }
   const cost = combinedCost(output, key, result.rows.map(r => ({ model: r.model, seed: r.seed })), closed);
-  writeReceipt(receiptFile(output, stage), buildReceipt({ gut, models, seeds, companies, stage, maxOutputTokens, result, cost, startedAt, mode: 'paid', judgeCheckSha256, staleProbesSha256 }));
+  writeReceipt(receiptFile(output, stage), buildReceipt({ gut, models, seeds, companies, stage, maxOutputTokens, rubric, secondaryRubric, result, cost, startedAt, mode: 'paid', judgeCheckSha256, staleProbesSha256 }));
   const s = summarizePaid(result.rows);
   console.log(JSON.stringify({ by_model: Object.fromEntries(Object.entries(s.by_model).map(([m, v]) => [m, { first_correct: v.first_correct, refreshed_correct: v.refreshed_correct, refresh_outcome: v.refresh_outcome, refreshed_excluded: v.refreshed_excluded, answer_too_long: v.answer_too_long }])), judge_agreement: s.judge_agreement, truncation: s.truncation, cost_usd: receiptCost(cost).usd }, null, 2));
   process.exit(result.harnessErrors.length ? 3 : 0);
