@@ -422,6 +422,30 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g3 rules of t
     expect(await read(WIDE_SPARE)).toEqual(twice(3));
   });
 
+  test('a link anchors a page only when its origin page is absent, or one the caller may read in its grant, on both routes', async () => {
+    const WIDE_SPARE = claim('spare', ['spare', 'team']);
+    const SPARE_ONLY = claim('spare', ['spare']);
+    const put = (slug: string, page: ReturnType<typeof PAGE>, sourceId: string) => owner.putPage(slug, page, { sourceId });
+    await put('anchor/acme-example', PAGE('company', 'Anchor Acme Example', 'A company.'), 'spare');
+    // None of these names the entity, so a link is the only thing that anchors them.
+    for (const slug of ['alice-example-open', 'bob-example-open', 'carol-example-via-eve', 'dana-member-via-away']) await put(`anchor/${slug}`, PAGE('note', `Anchor ${slug}`, 'A note.'), 'spare');
+    await put('anchor/dana-member-open', PAGE('note', 'Anchor Dana Member Open', 'A readable page.'), 'spare');
+    await put('anchor/eve', PAGE('note', 'Anchor Eve', 'A private page.', HIDDEN), 'spare');
+    await put('anchor/carol-example-away', PAGE('note', 'Anchor Carol Example Away', 'A page of another source.'), 'team');
+    const link = (from: string, origin?: string, originSourceId?: string) => owner.addLink(`anchor/${from}`, 'anchor/acme-example', 'ctx', 'mentions', 'markdown', origin, undefined,
+      { fromSourceId: 'spare', toSourceId: 'spare', ...(originSourceId ? { originSourceId } : {}) });
+    await link('alice-example-open');
+    await link('bob-example-open', 'anchor/dana-member-open', 'spare');
+    await link('carol-example-via-eve', 'anchor/eve', 'spare');
+    await link('dana-member-via-away', 'anchor/carol-example-away', 'team');
+    const slugs = (v: unknown) => (v as { pages: Array<{ slug: string }> }).pages.map(p => p.slug.replace('anchor/', '')).sort();
+    const read = (c: MemberClaim) => both('readEntityAnchoredPages', ['spare', 'anchor/acme-example'], c, slugs);
+    // The owner reads every anchor; a caller reads the ones whose link has no origin or an origin it may read in its grant.
+    expect(slugs(await owner.readEntityAnchoredPages('spare', 'anchor/acme-example'))).toEqual(['alice-example-open', 'bob-example-open', 'carol-example-via-eve', 'dana-member-via-away']);
+    expect(await read(SPARE_ONLY)).toEqual(twice(['alice-example-open', 'bob-example-open']));
+    expect(await read(WIDE_SPARE)).toEqual(twice(['alice-example-open', 'bob-example-open', 'dana-member-via-away']));
+  });
+
   test('the anchored pages read fills its ten places from readable pages only, and a private entity answers as a missing one, on both routes', async () => {
     const SPARE = claim('spare', ['spare']);
     const names = (v: unknown) => (v as { entity: { title: string | null } | null; pages: Array<{ id: number }> }).pages.length;

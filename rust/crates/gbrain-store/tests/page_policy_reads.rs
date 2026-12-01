@@ -362,6 +362,69 @@ fn the_anchored_page_read_drops_hidden_pages_before_its_limit_and_hides_a_hidden
     assert!(read("people/hush-example", None).entity.is_some());
 }
 
+/// A ranking link qualifies a page as anchored to an entity only when the page that authored it (the link's origin) is
+/// absent, or is readable under the policy: a link authored by a private page is evidence the caller may not see.
+#[test]
+fn the_anchored_page_read_skips_a_link_whose_origin_page_the_caller_may_not_read() {
+    let dir = TempDir::new("pp-anchored-origins");
+    let store = open(&dir);
+    put(
+        &store,
+        "default",
+        "companies/acme-example",
+        page("company", "Acme Example", "Acme.", json!({})),
+    );
+    for (slug, fm) in [
+        ("notes/alice-example-open", json!({})),
+        ("notes/bob-example-open", json!({})),
+        ("notes/carol-example-via-eve", json!({})),
+        ("notes/dana-member-open", json!({})),
+        ("notes/eve", hidden()),
+    ] {
+        // None of these names the entity, so a link is the only thing that anchors them.
+        put(&store, "default", slug, page("note", slug, "A note.", fm));
+    }
+    for (from, origin) in [
+        ("notes/alice-example-open", None),
+        ("notes/bob-example-open", Some("notes/dana-member-open")),
+        ("notes/carol-example-via-eve", Some("notes/eve")),
+    ] {
+        let options: AddLinkOptions = serde_json::from_value(json!({
+            "linkType": "mentions", "linkSource": "markdown", "context": "c",
+            "originSlug": origin, "originSourceId": origin.map(|_| "default"),
+        }))
+        .unwrap();
+        store
+            .add_link(from, "companies/acme-example", &options)
+            .unwrap();
+    }
+    let slugs = |policy: Option<&PrivacyPolicy>| -> Vec<String> {
+        let mut found: Vec<String> = store
+            .read_entity_anchored_pages("default", "companies/acme-example", policy)
+            .unwrap()
+            .pages
+            .into_iter()
+            .map(|p| p.slug)
+            .collect();
+        found.sort();
+        found
+    };
+    assert_eq!(
+        slugs(None),
+        strings(&[
+            "notes/alice-example-open",
+            "notes/bob-example-open",
+            "notes/carol-example-via-eve"
+        ]),
+        "a local read keeps every anchor"
+    );
+    assert_eq!(
+        slugs(Some(&policy())),
+        strings(&["notes/alice-example-open", "notes/bob-example-open"]),
+        "a link a private page authored anchors nothing for a caller"
+    );
+}
+
 #[test]
 fn the_page_title_and_reference_date_answer_only_a_live_page_the_policy_admits() {
     let dir = TempDir::new("pp-title-date");
