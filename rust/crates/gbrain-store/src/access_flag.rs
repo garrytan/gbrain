@@ -425,6 +425,8 @@ mod tests {
         //   build leaves (no keyed entries) before the brain opens again;
         // - `facts/owner_only_once_tests.rs`, a whole file under `#[cfg(test)]` whose counting record
         //   file passes `begin_write` on to the store it wraps (the store still wraps that handle);
+        // - `trust/belief_history/work_tests.rs`, a whole file under `#[cfg(test)]` whose counting record file passes
+        //   `begin_write` on to the store it wraps (the store still wraps that handle);
         // - `seed/v0_60_766_tests.rs`, a whole file under `#[cfg(test)]` that writes an older
         //   addon's records into an empty record file before any store opens it;
         // - `facts/entity_order_tests.rs`, a whole file under `#[cfg(test)]` whose commit-order test stamps rows
@@ -459,6 +461,7 @@ mod tests {
             ("transactions.rs", 4),
             ("transactions/optimistic_tests.rs", 4),
             ("transactions/review_tests.rs", 1),
+            ("trust/belief_history/work_tests.rs", 2),
         ];
         let opens = |c: &str| {
             [

@@ -616,6 +616,9 @@ impl Store {
 }
 
 #[cfg(test)]
+mod work_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::test_support::store;
