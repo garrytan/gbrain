@@ -24,6 +24,7 @@ import { join } from 'node:path';
 import { describe, expect, test } from 'bun:test';
 import { createSource, parityArms, resetArm, type ParityArm } from './harness.ts';
 import { liftManagedHold } from './rust-managed.ts';
+import { rustServedRequested } from './rust-arm.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { withEnv } from '../helpers/with-env.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
@@ -190,6 +191,19 @@ function expectCommitsHoldTheFiles(f: Fixture, from: number): void {
   expect(git(f.remote, 'rev-parse', 'main').trim()).toBe(git(f.root, 'rev-parse', 'HEAD').trim());
 }
 
+/**
+ * The served Rust route (GBRAIN_TEST_RUST_SERVED=1): the brain server never reads a file path its client names
+ * (served/session.ts SERVER_PATH_OPERATIONS), so an import of a directory or a checkout is refused, typed, before
+ * anything runs, and nothing changes. This checks that refusal and reports whether the arm stopped there.
+ */
+async function servedImportRefused(arm: ParityArm, f: Fixture, ran: { threw?: { code?: string; message: string } }, before: Snapshot): Promise<boolean> {
+  if (arm.backend !== 'rust' || !rustServedRequested()) return false;
+  expect({ arm: arm.backend, threw: ran.threw ?? null }).toEqual({ arm: arm.backend,
+    threw: { code: 'engine_capability_missing', message: 'importManagedFiles names a file path on the brain server host, and this process reaches the brain over the network, so nothing ran.' } });
+  expect({ arm: arm.backend, changed: changedKeys(before, await snapshot(arm.engine, f)) }).toEqual({ arm: arm.backend, changed: [] });
+  return true;
+}
+
 const ALICE_STORED = '---\ntype: note\ntitle: Alice Example\n---\n\nWorks at acme-example.\n';
 const readFile = (f: Fixture, rel: string) => readFileSync(join(f.root, rel), 'utf8');
 
@@ -200,6 +214,7 @@ describe('import, sources add and extract on an activated brain', () => {
         const engine = arm.engine;
         const before = await snapshot(engine, f);
         const ran = await captured(() => runImport(engine, [f.incoming, '--no-embed', '--json'], { sourceId: 'work' }));
+        if (await servedImportRefused(arm, f, ran, before)) return;
         await settle(engine, 1);
         const after = await snapshot(engine, f);
         expect({ arm: arm.backend, threw: ran.threw ?? null, returned: ran.returned }).toEqual({ arm: arm.backend, threw: null,
@@ -224,6 +239,7 @@ describe('import, sources add and extract on an activated brain', () => {
         const before = await snapshot(engine, f);
         expect(readFile(f, 'notes/alice-example.md')).toBe(ALICE_ON_DISK);
         const ran = await captured(() => runImport(engine, [f.root, '--no-embed', '--json']));
+        if (await servedImportRefused(arm, f, ran, before)) return;
         await settle(engine, 1);
         const after = await snapshot(engine, f);
         expect({ arm: arm.backend, threw: ran.threw ?? null, returned: ran.returned }).toEqual({ arm: arm.backend, threw: null,
@@ -270,7 +286,10 @@ describe('import, sources add and extract on an activated brain', () => {
     for (const arm of arms()) {
       await withActivatedBrain(arm, async f => {
         const engine = arm.engine;
-        await captured(() => runImport(engine, [f.incoming, '--no-embed', '--json'], { sourceId: 'work' }));
+        // The pages extract reads are imported first; on the served route that import is refused, so the case stops there.
+        const start = await snapshot(engine, f);
+        const imported = await captured(() => runImport(engine, [f.incoming, '--no-embed', '--json'], { sourceId: 'work' }));
+        if (await servedImportRefused(arm, f, imported, start)) return;
         await captured(() => runImport(engine, [f.root, '--no-embed', '--json']));
         await settle(engine, 2);
         const before = await snapshot(engine, f);
