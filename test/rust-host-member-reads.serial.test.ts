@@ -34,6 +34,10 @@ import { withHttpPrincipalSession } from '../src/core/rust-engine/served/http-se
 import { grantFromTokenRow, permissionsMirror, tokenGrantColumnArrays } from '../src/core/grants/model.ts';
 import { OWNER_IPC_REMOTE_HAND_READS, OWNER_IPC_REMOTE_READS } from '../src/core/rust-engine/owner-ipc/routes.ts';
 import { hashToken } from '../src/core/utils.ts';
+import { bindCredential } from '../src/core/access/members.ts';
+import { flushAccessReadLog } from '../src/core/access/read-log.ts';
+import { whoRead } from '../src/commands/access-read-log.ts';
+import { POLICY_SLUGS, POLICY_SOURCE } from '../src/core/policy/slugs.ts';
 import { drainProjections } from '../src/core/page-state/projections.ts';
 import { loadRustArmAddon, rustArmAddonPath } from './engine-parity/rust-arm.ts';
 
@@ -61,9 +65,9 @@ async function token(name: string, secret: string, member: string | null, scopes
   await (engine as unknown as { insertAccessToken(r: unknown): Promise<unknown> }).insertAccessToken(row);
 }
 
-async function callMcp(bearer: string, name: string, args: Record<string, unknown>, meta?: Record<string, unknown>) {
+async function callMcp(bearer: string, name: string, args: Record<string, unknown>, meta?: Record<string, unknown>, headers: Record<string, string> = {}) {
   const response = await fetch(`http://127.0.0.1:${port}/mcp`, { method: 'POST',
-    headers: { authorization: `Bearer ${bearer}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+    headers: { authorization: `Bearer ${bearer}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream', ...headers },
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args, ...(meta ? { _meta: meta } : {}) } }) });
   const raw = await response.text();
   let body: { result?: { isError?: boolean; content?: Array<{ text: string }> }; error?: { message?: string } } = {};
@@ -261,6 +265,14 @@ describeAddon('the brain host\'s own serve --http on a multi-user Rust brain: me
     }
   }, 120_000);
 
+  test('alice-example\'s request with an empty on-behalf-of header is refused, never read as no header', async () => {
+    const empty = await callMcp('secret-alice', 'get_page', { slug: 'notes/open' }, undefined, { 'x-gbrain-on-behalf-of': '' });
+    expect({ isError: empty.isError, code: empty.code, header: empty.text.includes('reason=session_identity_header'), read: empty.raw.includes(OPEN) })
+      .toEqual({ isError: true, code: 'permission_denied', header: true, read: false });
+    const plain = await callMcp('secret-alice', 'get_page', { slug: 'notes/open' });
+    expect({ isError: plain.isError, read: plain.text.includes(OPEN) }).toEqual({ isError: false, read: true });
+  }, 120_000);
+
   // The HTTP handler's bearer check and the session open each read the token row. A rescope between them leaves the handler
   // holding the old grant (its sources and allowed operations) while the session was minted on the new one, so the session
   // refuses a call made under a grant revision it was not opened for.
@@ -304,6 +316,31 @@ describeAddon('the brain host\'s own serve --http on a multi-user Rust brain: me
       const next = await callMcp('secret-alice', 'get_page', { slug: 'notes/open' });
       expect({ isError: next.isError, read: next.text.includes(OPEN) }).toEqual({ isError: false, read: true });
     }, 120_000);
+
+    // A rebind (`gbrain auth rescope --member`) writes the binding, not the grant, so the revision stays: the handler would
+    // hold alice-example while the session opened for bob-example. The session refuses a member the handler did not see.
+    test('over HTTP: a rebind to another member right after the bearer check refuses that call, and reads nothing as that member', async () => {
+      const rebind = async (member: string) => bindCredential(engine as never, { kind: 'token', id: String((await aliceRow()).id) }, { member });
+      const real = hostEngine().readActiveAccessTokenByHash.bind(engine);
+      let armed = true;
+      hostEngine().readActiveAccessTokenByHash = async (hash, caller) => {
+        const row = await real(hash, caller);
+        if (armed && row && hash === hashToken('secret-alice')) { armed = false; await rebind('bob-example'); }
+        return row;
+      };
+      try {
+        const before = grantFromTokenRow(await aliceRow() as never).revision;
+        const raced = await callMcp('secret-alice', 'get_page', { slug: 'notes/bob' });
+        expect(grantFromTokenRow(await aliceRow() as never).revision).toBe(before); // the rebind left the revision where it was
+        expect({ isError: raced.isError, code: raced.code, read: raced.raw.includes(BOB), moved: raced.text.includes('reason=grant_moved') })
+          .toEqual({ isError: true, code: 'permission_denied', read: false, moved: true });
+      } finally {
+        delete (hostEngine() as { readActiveAccessTokenByHash?: unknown }).readActiveAccessTokenByHash;
+        await rebind('alice-example');
+      }
+      const next = await callMcp('secret-alice', 'get_page', { slug: 'notes/open' });
+      expect({ isError: next.isError, read: next.text.includes(OPEN) }).toEqual({ isError: false, read: true });
+    }, 120_000);
   });
 
   test('bob-example cannot read the owner\'s private page', async () => {
@@ -325,17 +362,35 @@ describeAddon('the brain host\'s own serve --http on a multi-user Rust brain: me
     } finally { session.release(); }
   });
 
+  // A member's read in the session is logged as the ordinary path logs it, so `gbrain access who-read` names the member.
+  test('alice-example\'s read in her session appears in gbrain access who-read for that page', async () => {
+    const r = await callMcp('secret-alice', 'get_page', { slug: 'notes/open' });
+    expect(r.text.includes(OPEN)).toBe(true);
+    await flushAccessReadLog();
+    const seen = await whoRead(engine as never, 'notes/open', {});
+    expect(seen.readers.map(x => x.who)).toContain('alice-example');
+    expect(seen.reads.some(e => e.member === 'alice-example' && e.operation === 'get_page' && e.result_code === 'ok')).toBe(true);
+  }, 120_000);
+
   // Known gap, owned by the served-path fix for getPage: inside a member's session the engine's getPage with
-  // excludePrivate absent or false still returns a page the member may not read. Every member-reachable tool above
-  // passes excludePrivate: true, so no tool answer carries it; the engine call itself does not yet enforce it.
-  test.todo('inside alice-example\'s session the engine\'s own getPage hides both pages when excludePrivate is absent or false', async () => {
-    const session = await openPrincipalSession(engine.openStore('host-member-reads'), 'secret-alice', await loadRustArmAddon());
+  // excludePrivate absent or false still returns a page the member may not read. This pin fails if any member-reachable
+  // tool reaches the engine's getPage without excludePrivate: true, so the gap stays unreachable until the engine closes it.
+  // One system read is named, not hidden: the policy view (core/policy/store.ts readPolicyPage) reads the company policy
+  // page, which governs every member's calls, from the policy source; the ordinary path reads it the same way.
+  test('every page-reading tool alice-example reaches calls the engine\'s getPage with excludePrivate: true', async () => {
+    const hostEngine = engine as unknown as { getPage: (slug: string, opts?: Record<string, unknown>) => Promise<unknown> };
+    const own = Object.prototype.hasOwnProperty.call(hostEngine, 'getPage');
+    const real = hostEngine.getPage.bind(engine);
+    const calls: Array<{ probe: string; slug: string; sourceId: unknown; excludePrivate: unknown }> = [];
+    let probe = '';
+    hostEngine.getPage = (slug, opts) => { calls.push({ probe, slug, sourceId: opts?.sourceId, excludePrivate: opts?.excludePrivate }); return real(slug, opts); };
     try {
-      for (const slug of ['notes/secret', 'notes/bob']) {
-        for (const opts of [{}, { excludePrivate: false }]) {
-          expect(await session.run('get_page', { readOnly: true }, () => engine.getPage(slug, opts as never))).toBeNull();
-        }
-      }
-    } finally { session.release(); }
-  });
+      for (const [label, tool, args] of PROBES) { probe = label; await callMcp('secret-alice', tool, args); }
+    } finally {
+      if (own) hostEngine.getPage = real; else delete (hostEngine as { getPage?: unknown }).getPage;
+    }
+    const policyRead = (c: typeof calls[number]) => c.probe.startsWith('context_pack ') && c.slug === POLICY_SLUGS.company && c.sourceId === POLICY_SOURCE;
+    expect(calls.filter(c => c.excludePrivate === true).length).toBeGreaterThan(0);
+    expect(calls.filter(c => c.excludePrivate !== true && !policyRead(c))).toEqual([]);
+  }, 300_000);
 });
