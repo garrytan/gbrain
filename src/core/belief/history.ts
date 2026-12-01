@@ -25,6 +25,7 @@
  * same way, with take holder `world` (served/remote-arg-scope.ts).
  */
 import type { BrainEngine } from '../engine.ts';
+import { keyRefs } from '../engine-sql/belief-history-refs.ts';
 import { valueHash } from './keys.ts';
 
 export interface BeliefHistoryRow {
@@ -44,11 +45,14 @@ export interface BeliefHistoryQuery {
   takesHolders?: readonly string[];
 }
 
-/** Lifetimes a link key names (`L:<uuid>` components), for the endpoint visibility rule. */
-function linkLifetimes(subjectKey: string): string[] {
-  const parts = JSON.parse(subjectKey) as unknown[];
-  const flat = parts[0] === 'lt' ? (parts[1] as unknown[]) : parts;
-  return flat.filter((p): p is string => typeof p === 'string' && p.startsWith('L:')).map(p => p.slice(2));
+/**
+ * Lifetimes a link key names (`L:<uuid>` references), for the endpoint visibility rule; null when the key is no link key by the grammar
+ * of its writers (engine-sql/belief-history-refs.ts), whose row is then dropped (the stores hide such a row first; this is the second layer).
+ */
+function linkLifetimes(subjectKey: string): string[] | null {
+  const refs = keyRefs(subjectKey);
+  if (refs === null) return null;
+  return refs.flatMap(ref => ('lifetime' in ref ? [ref.lifetime] : []));
 }
 
 export async function readBeliefHistory(engine: BrainEngine, q: BeliefHistoryQuery): Promise<BeliefHistoryRow[]> {
@@ -89,13 +93,13 @@ export interface RemoteBeliefRowFields {
  * not read (`withoutHiddenCommitments`: a page event's totals and hashes of them, the page state hash).
  */
 export async function remoteVisibleBeliefRows<R extends RemoteBeliefRowFields>(engine: Pick<BrainEngine, 'listVisibleBeliefLifetimes'>, rows: readonly R[], holders: readonly string[]): Promise<R[]> {
-  const linkIds = [...new Set(rows.filter(r => r.subject_kind === 'link' || r.subject_kind === 'link_transition').flatMap(r => linkLifetimes(r.subject_key)))];
+  const linkIds = [...new Set(rows.filter(r => r.subject_kind === 'link' || r.subject_kind === 'link_transition').flatMap(r => linkLifetimes(r.subject_key) ?? []))];
   const visibleLifetimes = new Set(linkIds.length ? await engine.listVisibleBeliefLifetimes(linkIds) : []);
   const readable = new Set(holders);
   return rows.filter(r => r.visibility === 'world' && r.later_private !== true
     && (r.subject_kind !== 'take' || typeof r.take_holder === 'string' && readable.has(r.take_holder))
     && (r.page_lifetime == null ? r.subject_kind === 'fact' : r.stream_visible === true)
-    && (r.subject_kind !== 'link' && r.subject_kind !== 'link_transition' || linkLifetimes(r.subject_key).every(id => visibleLifetimes.has(id)))).map(withoutHiddenCommitments);
+    && (r.subject_kind !== 'link' && r.subject_kind !== 'link_transition' || (linkLifetimes(r.subject_key)?.every(id => visibleLifetimes.has(id)) ?? false))).map(withoutHiddenCommitments);
 }
 
 /**
