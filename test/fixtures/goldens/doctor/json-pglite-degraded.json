@@ -693,6 +693,7 @@
           "elapsed_ms": "<volatile>",
           "message": "No topology change is recovering on this host.",
           "name": "topology_recovery_stopped",
+          "priority": "p0",
           "status": "ok"
         },
         {
