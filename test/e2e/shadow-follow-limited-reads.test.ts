@@ -109,6 +109,10 @@ const READER = `gbrain_shadow_limited_${randomUUID().replaceAll('-', '').slice(0
     return {
       stored: await stored(), watermark: watermark(),
       pass: async () => {
+        // The child marked the relation dirty at its own clock reading, and a pass settles only marks from before its start
+        // (a mark in the same millisecond may be a write the pass did not see). Let the clock move past the mark first.
+        const marked = Date.now();
+        while (Date.now() <= marked) await Bun.sleep(1);
         const pass = await r.reconciler.run('full');
         r.child.tick();
         return { error: pass.error, stored: await stored() };
