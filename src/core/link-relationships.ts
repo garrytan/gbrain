@@ -104,7 +104,9 @@ export function buildRelationshipStateWrite(rows: readonly RelationshipKey[], ev
         if (before) removals.push({ ...key, scope });
         continue;
       }
-      const state = stateOfEvidence(semantics, a, t);
+      const state = buildRelationshipState(semantics,
+        a.map((r): AssertionEvidence => ({ tense: r.tense === 'past' ? 'past' : 'present', originPageId: Number(r.origin_id) })),
+        t.map((r): TransitionEvidence => ({ kind: r.kind === 'end' ? 'end' : 'start', occurredOn: String(dateKey(r.occurred_on)), producer: r.producer as TransitionProducer, originPageId: r.origin_id == null ? null : Number(r.origin_id) })));
       const status = statusAt(state);
       const hash = evidenceHash(a, t);
       const earliest = [...a.map(r => r.created_at), ...t.map(r => r.created_at), before?.recorded_at]
@@ -126,58 +128,6 @@ export function buildRelationshipStateWrite(rows: readonly RelationshipKey[], ev
     }
   }
   return { upserts, removals, changed };
-}
-
-/** The key of a relationship note row, selected beside its columns so the evidence behind them can be read. */
-export interface NoteRowKey { from_page_id: number; to_page_id: number; link_type: string }
-
-const timeOf = (v: unknown): number => (v instanceof Date ? v : new Date(String(v))).getTime();
-
-/**
- * A remote relationship note row's dates, counted again from the evidence the caller may read now. The stored `world`
- * projection counts every origin that was public when it was refreshed, so an origin made private, given readers or
- * deleted since still moves a visible row's dates until the next refresh; the state a row shows is built here from the
- * evidence `evidence` reads under the current page policy (an origin the policy hides, that is gone or that lives in
- * another source adds nothing) and, when `originSources` is given, from the origins inside it (a transition with no origin
- * stays). Recorded and retired times come from the timestamps of that evidence, not from the stored row, which keeps the
- * time a hidden origin was first recorded. A row with no evidence left reads as an unrefreshed relationship. The key
- * columns are removed from the rows returned.
- */
-export function scopeNoteDatesToVisible<R extends NoteRowKey>(rows: readonly R[], evidence: RelationshipEvidence, originSources: readonly string[] | null): Array<Omit<R, 'from_page_id' | 'to_page_id'>> {
-  const inside = (sourceId: string) => originSources === null || originSources.includes(sourceId);
-  const byKey = new Map<string, { a: AssertionRow[]; t: TransitionRow[] }>();
-  const bucket = (k: RelationshipKey) => {
-    const id = keyOf({ from_page_id: Number(k.from_page_id), to_page_id: Number(k.to_page_id), link_type: k.link_type });
-    let b = byKey.get(id);
-    if (!b) { b = { a: [], t: [] }; byKey.set(id, b); }
-    return b;
-  };
-  for (const a of evidence.assertions) if (a.origin_public && inside(a.source_id)) bucket(a).a.push(a);
-  for (const t of evidence.transitions) if (t.origin_public && (t.origin_id == null || inside(t.source_id))) bucket(t).t.push(t);
-  return rows.map(row => {
-    const { from_page_id, to_page_id, ...rest } = row;
-    const seen = byKey.get(keyOf({ from_page_id: Number(from_page_id), to_page_id: Number(to_page_id), link_type: row.link_type }));
-    if (!seen || (seen.a.length === 0 && seen.t.length === 0)) {
-      return { ...rest, last_end: null, end_upper_bound: false, temporal_ranges: null, temporal_semantics: null, temporal_disputed: null,
-        temporal_undated_past: null, temporal_first_start: null, temporal_recorded_at: null, temporal_retired_at: null };
-    }
-    const state = stateOfEvidence(relationSemantics(row.link_type) as 'state' | 'event', seen.a, seen.t);
-    const status = statusAt(state);
-    const stamps = [...seen.a, ...seen.t].map(r => timeOf(r.created_at)).filter(Number.isFinite).sort((x, y) => x - y);
-    const ended = status === 'ended' || status === 'ended_unknown_date';
-    return { ...rest, last_end: state.lastEnd, end_upper_bound: state.lastEndUpperBound, temporal_ranges: stintsToMultirange(state.stints),
-      temporal_semantics: state.semantics, temporal_disputed: state.disputed, temporal_undated_past: state.undatedPast,
-      temporal_first_start: state.firstStart,
-      temporal_recorded_at: stamps.length ? new Date(stamps[0]!).toISOString() : null,
-      temporal_retired_at: ended && stamps.length ? new Date(stamps[stamps.length - 1]!).toISOString() : null };
-  });
-}
-
-/** The relationship state the assertions `a` and transitions `t` of one relationship give. */
-function stateOfEvidence(semantics: 'state' | 'event', a: readonly AssertionRow[], t: readonly TransitionRow[]) {
-  return buildRelationshipState(semantics,
-    a.map((r): AssertionEvidence => ({ tense: r.tense === 'past' ? 'past' : 'present', originPageId: Number(r.origin_id) })),
-    t.map((r): TransitionEvidence => ({ kind: r.kind === 'end' ? 'end' : 'start', occurredOn: String(dateKey(r.occurred_on)), producer: r.producer as TransitionProducer, originPageId: r.origin_id == null ? null : Number(r.origin_id) })));
 }
 
 function evidenceHash(a: readonly AssertionRow[], t: readonly TransitionRow[]): string {

@@ -25,7 +25,7 @@ page page.published | revision_before:own revision_after:own snapshot:own counts
 page page.deleted,page.expired,page.restored,page.reverted,page.merged,page.view_changed,page.visibility_changed | revision_before:own revision_after:own hard:own materialized:own visible:own | @BATCH
 page page.purged | - | @BATCH request_id:own cause:own outcome:own
 page baseline | revision_after:own snapshot:own counts:agg deleted:own | op:own run:own
-page reconcile | revision_after:own full_set:own counts:agg deleted:own absent:own | op:own drift:own prior_event:own uncertified_from:own absent:own
+page reconcile | revision_after:own full_set:own counts:agg deleted:own absent:own | op:own drift:own prior_event:foreign uncertified_from:foreign absent:own
 page trust.retiered | from:own to:own | @BATCH @INPUTS
 page trust.contested | - | @BATCH
 
@@ -37,8 +37,8 @@ link_transition link.transition_added,link.transition_revised | @TRANS | @BATCH 
 link_transition link.transition_removed | - | @BATCH label.from:pair label.to:pair
 link baseline | @LINK | op:own run:own @LLINK
 link_transition baseline | @TRANS | op:own run:own label.from:pair label.to:pair
-link reconcile | @LINK | op:own drift:own prior_event:own uncertified_from:own absent:own @LLINK
-link_transition reconcile | @TRANS | op:own drift:own prior_event:own uncertified_from:own absent:own label.from:pair label.to:pair
+link reconcile | @LINK | op:own drift:own prior_event:foreign uncertified_from:foreign absent:own @LLINK
+link_transition reconcile | @TRANS | op:own drift:own prior_event:foreign uncertified_from:foreign absent:own label.from:pair label.to:pair
 page,link,link_transition derived.hidden | - | @BATCH row:own
 
 # Never read remotely (a fact, a take, an ontology or hold key, a claim, coverage, a rename, a summary over a whole stream, a release): the event
@@ -63,7 +63,8 @@ pub(super) enum Class {
     Pair,
     /// An aggregate over other subjects of the page: not read, and hidden from a remote caller by the served layer.
     Agg,
-    /// A key or hash that names another subject than the event's own: the event is not read by a remote caller when it is present.
+    /// A key or hash that names another subject than the event's own, or the id or time of another event of the stream: the event is not
+    /// read by a remote caller when it is present.
     Foreign,
 }
 

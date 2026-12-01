@@ -749,9 +749,10 @@ const ARG_SCOPES: Readonly<Record<string, ArgScope>> = {
     // An empty `referrerSources` reads no link target in either store, so the readable pages still answer their status.
     return kept.length > 0 ? run(kept, { ...s, referrerSources, excludePrivate: hidePrivate(s.excludePrivate, floor) }, ...rest) : empty({ status: [], links: [] });
   },
-  // The subjects are granted and readable, and the store read keeps only relationships whose target lives in a granted source and whose
+  // The subjects are granted and readable, and the store read keeps only links whose target lives in a granted source and whose
   // link origin page lives in a granted source and is readable to the caller: each client list is narrowed to the grant, and left out
-  // it is the grant. An assertion from a page outside the grant adds no row, so the row count never tells the caller it exists.
+  // it is the grant. An assertion from a page outside the grant adds no row, so the row count never tells the caller it exists. A row
+  // carries no date and the stored relationship state is not read, so no row or date depends on a page the caller may not read.
   listRelationshipNoteRows: async (engine, grant, [subjects, opts, ...rest], { floor }) => {
     const granted = grantedRefs(subjects, grant).filter((r): r is Raw & Ref => typeof r.slug === 'string');
     const readable = await readableRefKeys(engine, grant, granted);

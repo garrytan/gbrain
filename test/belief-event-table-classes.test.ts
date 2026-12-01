@@ -61,7 +61,9 @@ describe('the belief event table names the class of every field', () => {
       for (const name of rest) field = field.fields!.get(name)!;
       return field.cls;
     };
-    for (const [kind, path] of [['page trust.retiered', 'inputs.subject_key'], ['page trust.retiered', 'inputs.event_key'], ['link link.transferred', 'from_key']] as const) {
+    for (const [kind, path] of [['page trust.retiered', 'inputs.subject_key'], ['page trust.retiered', 'inputs.event_key'], ['link link.transferred', 'from_key'],
+      ['page reconcile', 'prior_event'], ['page reconcile', 'uncertified_from'], ['link reconcile', 'prior_event'], ['link reconcile', 'uncertified_from'],
+      ['link_transition reconcile', 'prior_event'], ['link_transition reconcile', 'uncertified_from']] as const) {
       expect({ kind, path, cls: at(kind, 'cause', path) }).toEqual({ kind, path, cls: 'foreign' });
     }
     expect(at('link link.asserted', 'cause', 'label.from')).toBe('pair');

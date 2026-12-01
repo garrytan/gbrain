@@ -252,9 +252,6 @@ fn state_rows_round_trip_and_are_removed() {
     assert_eq!(rows[0]["temporal_ranges"], "{[2021-01-01,2024-01-01)}");
     assert_eq!(rows[0]["to_title"], "Title acme");
     assert_eq!(rows[0]["end_upper_bound"], false);
-    // The row names its ends, so a remote read can count its dates again from the evidence it may read.
-    assert_eq!(rows[0]["from_page_id"], alice);
-    assert_eq!(rows[0]["to_page_id"], acme);
     // A target-source list keeps only the relationships whose target lives in a listed source; none listed reads none.
     let notes_in = |sources: serde_json::Value| -> usize {
         let input: NoteRowsInput = de(json!({
@@ -277,6 +274,29 @@ fn state_rows_round_trip_and_are_removed() {
         b.store.list_relationship_note_rows(&input).unwrap().len(),
         1
     );
+    // A remote caller's read (a page policy and `remote`) admits the row by its target and origin alone and carries no date (the stored
+    // relationship state is not read; the parity test relationship-note-origin-dates removes it and reads again).
+    let remote: NoteRowsInput = de(json!({
+        "subjects": [{"slug": "alice", "source_id": "default"}],
+        "excludePrivate": { "honorAliases": true, "entityPrivacy": true, "ownerOnly": "fn" },
+        "remote": true,
+    }));
+    let remote_rows =
+        serde_json::to_value(b.store.list_relationship_note_rows(&remote).unwrap()).unwrap();
+    assert_eq!(remote_rows.as_array().unwrap().len(), 1);
+    for column in [
+        "last_end",
+        "temporal_ranges",
+        "temporal_semantics",
+        "temporal_disputed",
+        "temporal_undated_past",
+        "temporal_first_start",
+        "temporal_recorded_at",
+        "temporal_retired_at",
+    ] {
+        assert_eq!(remote_rows[0][column], Value::Null, "{column}");
+    }
+    assert_eq!(remote_rows[0]["end_upper_bound"], false);
     // Edge validity: the link still states the ended relationship.
     let counts = b
         .store

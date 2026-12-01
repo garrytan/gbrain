@@ -24,8 +24,9 @@
  *   lifetime the key names at the same place; for a page with no lifetime, the slug of its reference);
  * - `agg`: an aggregate over other subjects of the page (totals, counts of rows), which commits to rows the caller may not read: a
  *   remote read hides the field and sends hashes over the value without it (belief/history.ts);
- * - `foreign`: a key or hash that names another subject than the event's own (an input of a retier): a remote read hides the whole
- *   event when the field is present;
+ * - `foreign`: a key or hash that names another subject than the event's own (an input of a retier), or the id or the time of another
+ *   event of the stream (a reconcile's `prior_event` and `uncertified_from`, which name the newest event before it, a private fact's
+ *   included): a remote read hides the whole event when the field is present;
  *
  * The rule of a remote read is that an event is returned only when it is a page or link event whose own recorded visibility is world,
  * whose pages are readable and granted now, and whose every slug (the event's own, and a label's) is the one its lifetime holds now: an
@@ -59,7 +60,7 @@ page page.published | revision_before:own revision_after:own snapshot:own counts
 page page.deleted,page.expired,page.restored,page.reverted,page.merged,page.view_changed,page.visibility_changed | revision_before:own revision_after:own hard:own materialized:own visible:own | @BATCH
 page page.purged | - | @BATCH request_id:own cause:own outcome:own
 page baseline | revision_after:own snapshot:own counts:agg deleted:own | op:own run:own
-page reconcile | revision_after:own full_set:own counts:agg deleted:own absent:own | op:own drift:own prior_event:own uncertified_from:own absent:own
+page reconcile | revision_after:own full_set:own counts:agg deleted:own absent:own | op:own drift:own prior_event:foreign uncertified_from:foreign absent:own
 page trust.retiered | from:own to:own | @BATCH @INPUTS
 page trust.contested | - | @BATCH
 
@@ -71,8 +72,8 @@ link_transition link.transition_added,link.transition_revised | @TRANS | @BATCH 
 link_transition link.transition_removed | - | @BATCH label.from:pair label.to:pair
 link baseline | @LINK | op:own run:own @LLINK
 link_transition baseline | @TRANS | op:own run:own label.from:pair label.to:pair
-link reconcile | @LINK | op:own drift:own prior_event:own uncertified_from:own absent:own @LLINK
-link_transition reconcile | @TRANS | op:own drift:own prior_event:own uncertified_from:own absent:own label.from:pair label.to:pair
+link reconcile | @LINK | op:own drift:own prior_event:foreign uncertified_from:foreign absent:own @LLINK
+link_transition reconcile | @TRANS | op:own drift:own prior_event:foreign uncertified_from:foreign absent:own label.from:pair label.to:pair
 page,link,link_transition derived.hidden | - | @BATCH row:own
 
 # Never read remotely (a fact, a take, an ontology or hold key, a claim, coverage, a rename, a summary over a whole stream, a release): the event

@@ -67,7 +67,7 @@ parityTest('a remote belief history read hides a reconcile event whose cause cop
     (await engine.readBeliefHistoryRows({ ...base, remote: true, ...over } as never)).filter(r => r.event_type === 'reconcile');
   const remote = await read();
   expect(remote.map(r => (typeof r.cause === 'string' ? JSON.parse(r.cause) : r.cause))).toEqual([{ op: 'reconcile', drift: true }]);
-  expect(JSON.stringify(remote)).not.toMatch(/prior_event|uncertified_from|2026-01-02/);
+  expect(JSON.stringify(remote, (_k, v) => (typeof v === 'bigint' ? v.toString() : v))).not.toMatch(/prior_event|uncertified_from|2026-01-02/);
   const local = await read({ remote: false });
   expect(local).toHaveLength(4);
   return { remote: remote.length, local: local.length };

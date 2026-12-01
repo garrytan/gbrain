@@ -19,8 +19,9 @@ import { coveragePatternWord } from './coverage-pattern.ts';
 import type { ProjectionReadinessRow, ProjectionReadinessScope } from '../../search/projection-readiness.ts';
 import type * as LinkTemporalSql from '../../engine-sql/link-temporal.ts';
 import { DERIVED_TRANSITION_PRODUCERS } from '../../engine-sql/link-temporal.ts';
-import { scopeNoteDatesToVisible, temporalKeys, type NoteRowKey, type RelationshipEvidence, type RelationshipKey, type RelationshipStateWrite } from '../../link-relationships.ts';
+import type { RelationshipEvidence, RelationshipKey, RelationshipStateWrite } from '../../link-relationships.ts';
 import { temporalLinkTypes } from '../../link-validity.ts';
+import { isRemoteCaller } from '../../remote-caller.ts';
 import type { VectorBackfillOpts } from '../../search-vector-backfill.ts';
 import type { StoreBrain } from '../store.ts';
 import { refuseMember, storeCall, type StoreMember } from './common.ts';
@@ -77,15 +78,11 @@ export const listRelationshipNoteRows: StoreMember<[subjects: ReadonlyArray<Page
   LinkTemporalSql.RelationshipNoteRow[]> = async (brain, subjects, opts) => {
     const excludePrivate = storePagePolicy('listRelationshipNoteRows', opts?.excludePrivate, { callerReaders: true }) ?? null;
     if (!subjects.length) return [];
-    const origins = opts?.originSources ? [...opts.originSources] : null;
-    const found = await storeCall({ member: 'listRelationshipNoteRows' }, () => brain.listRelationshipNoteRows({
+    return storeCall({ member: 'listRelationshipNoteRows' }, () => brain.listRelationshipNoteRows({
       subjects: subjects.map(s => ({ slug: s.slug, source_id: s.source_id })), excludePrivate,
       targetSources: opts?.targetSources ? [...opts.targetSources] : null,
-      originSources: origins })) as Array<LinkTemporalSql.RelationshipNoteRow & NoteRowKey>;
-    // A remote read counts the dates again from the evidence the caller may read now, not from the stored state.
-    if (excludePrivate === null || found.length === 0) return found.map(({ from_page_id, to_page_id, ...row }) => row);
-    const evidence = await readLinkRelationshipEvidence(brain, temporalKeys(found));
-    return scopeNoteDatesToVisible(found, evidence, origins) as LinkTemporalSql.RelationshipNoteRow[];
+      originSources: opts?.originSources ? [...opts.originSources] : null,
+      remote: excludePrivate !== null && isRemoteCaller() }));
   };
 
 export const edgeValidityCounts: StoreMember<[opts: { sourceIds?: readonly string[]; staleLimit: number }], LinkTemporalSql.EdgeValidityCounts | null> =

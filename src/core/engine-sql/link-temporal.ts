@@ -20,10 +20,10 @@ import {
   privateLinkOriginFilterForCaller, privatePagesFilterForCaller, privatePagesFilterFragment,
 } from '../search/private-visibility.ts';
 import { quarantineFilterFragment } from '../quarantine.ts';
+import { isRemoteCaller } from '../remote-caller.ts';
 import { temporalLinkJoinSql, temporalLinkTypes, TEMPORAL_LINK_SELECT_SQL } from '../link-validity.ts';
 import {
-  buildRelationshipStateWrite, scopeNoteDatesToVisible, temporalKeys,
-  type NoteRowKey,
+  buildRelationshipStateWrite, temporalKeys,
   type AssertionRow, type ExistingRow, type RelationshipEvidence, type RelationshipKey, type RelationshipStateWrite, type TransitionRow,
 } from '../link-relationships.ts';
 import { pipelined } from '../page-state/transactions.ts';
@@ -314,16 +314,37 @@ export interface RelationshipNoteRow {
 
 /**
  * The state relations of `subjects` with live targets. `excludePrivate` reads the world-scope state and hides private
- * targets and private-origin links. `targetSources`, when given, keeps only relations whose target lives in one of those
- * sources; left out, a target in any source is read. `originSources`, when given, keeps only links whose origin page lives in
- * one of those sources (a link with no origin page stays): a second assertion of the same relationship from a page outside
- * them adds no row, so the row count cannot tell the caller that page exists.
+ * targets and private-origin links. A remote caller's read (`excludePrivate` inside a remote caller's scope) returns no date and
+ * does not read the stored relationship projection: it admits a link by its target and its origin page alone, both live and
+ * readable under the caller's page policy, and every temporal column of its row is empty. So no row exists because of stored
+ * state and no date moves with a page the caller may not read; a link of any type is admitted, because the stored state is what
+ * names a state relationship. An in-process read (a CLI command, the ambient context, a compiled view) is as it was.
+ * `targetSources`, when given, keeps only relations whose target lives in one of those sources; left out, a target in any
+ * source is read. `originSources`, when given, keeps only links whose origin page lives in one of those sources (a link with no
+ * origin page stays): a second assertion of the same relationship from a page outside them adds no row, so the row count
+ * cannot tell the caller that page exists.
  */
 export async function listRelationshipNoteRows(exec: Exec, subjects: ReadonlyArray<{ slug: string; source_id: string }>,
   opts: { excludePrivate: boolean; targetSources?: readonly string[]; originSources?: readonly string[] }): Promise<RelationshipNoteRow[]> {
   if (!subjects.length) return [];
   const targets = opts.targetSources ? [...opts.targetSources] : null;
   const origins = opts.originSources ? [...opts.originSources] : null;
+  const where = sqlFragment`(f.source_id, f.slug) IN (SELECT s.source_id, s.slug FROM unnest(${subjects.map(s => s.source_id)}::text[], ${subjects.map(s => s.slug)}::text[]) AS s(source_id, slug))
+        AND t.deleted_at IS NULL
+        AND (${targets}::text[] IS NULL OR t.source_id = ANY(${targets}::text[]))
+        AND (${origins}::text[] IS NULL OR l.origin_page_id IS NULL
+             OR EXISTS (SELECT 1 FROM pages lo WHERE lo.id = l.origin_page_id AND lo.deleted_at IS NULL AND lo.source_id = ANY(${origins}::text[])))`;
+  if (opts.excludePrivate && isRemoteCaller()) {
+    return rows<RelationshipNoteRow>(exec, sqlFragment`SELECT f.slug AS from_slug, f.source_id, t.slug AS to_slug, t.title AS to_title, l.link_type,
+        NULL::text AS last_end, false AS end_upper_bound, NULL::text AS temporal_ranges, NULL::text AS temporal_semantics, NULL::boolean AS temporal_disputed,
+        NULL::int AS temporal_undated_past, NULL::text AS temporal_first_start, NULL::text AS temporal_recorded_at, NULL::text AS temporal_retired_at
+       FROM links l
+       JOIN pages f ON f.id = l.from_page_id
+       JOIN pages t ON t.id = l.to_page_id
+      WHERE ${where}
+        AND (l.origin_page_id IS NULL OR EXISTS (SELECT 1 FROM pages lo WHERE lo.id = l.origin_page_id AND lo.deleted_at IS NULL))
+        AND ${trustedSql(privatePagesFilterForCaller('t'))} AND ${trustedSql(privateLinkOriginFilterForCaller('l'))}`);
+  }
   const privacy = opts.excludePrivate
     ? sqlFragment` AND ${trustedSql(privatePagesFilterForCaller('t'))} AND ${trustedSql(privateLinkOriginFilterForCaller('l'))}` : sqlFragment``;
   const endPrivacy = opts.excludePrivate ? sqlFragment` AND ${trustedSql(privatePagesFilterForCaller('xo'))}` : sqlFragment``;
@@ -333,21 +354,14 @@ export async function listRelationshipNoteRows(exec: Exec, subjects: ReadonlyArr
         WHERE x.from_page_id = l.from_page_id AND x.to_page_id = l.to_page_id AND x.link_type = l.link_type AND x.kind = 'end'
         AND x.occurred_on = lr_t.last_end AND x.producer ${dream ? trustedSql("= 'dream'") : trustedSql("<> 'dream'")}
         AND (x.origin_page_id IS NULL OR xo.deleted_at IS NULL AND xo.source_id = f.source_id${endPrivacy}))`;
-  const found = await rows<RelationshipNoteRow & NoteRowKey>(exec, sqlFragment`SELECT f.slug AS from_slug, f.source_id, t.slug AS to_slug, t.title AS to_title, l.link_type, l.from_page_id, l.to_page_id, lr_t.last_end::text AS last_end,
+  return rows<RelationshipNoteRow>(exec, sqlFragment`SELECT f.slug AS from_slug, f.source_id, t.slug AS to_slug, t.title AS to_title, l.link_type, lr_t.last_end::text AS last_end,
         (${endBy(true)} AND NOT ${endBy(false)}) AS end_upper_bound${trustedSql(TEMPORAL_LINK_SELECT_SQL)}
        FROM links l
        JOIN pages f ON f.id = l.from_page_id
        JOIN pages t ON t.id = l.to_page_id
        ${trustedSql(temporalLinkJoinSql('l', opts.excludePrivate))}
-      WHERE (f.source_id, f.slug) IN (SELECT s.source_id, s.slug FROM unnest(${subjects.map(s => s.source_id)}::text[], ${subjects.map(s => s.slug)}::text[]) AS s(source_id, slug))
-        AND lr_t.semantics = 'state' AND t.deleted_at IS NULL
-        AND (${targets}::text[] IS NULL OR t.source_id = ANY(${targets}::text[]))
-        AND (${origins}::text[] IS NULL OR l.origin_page_id IS NULL
-             OR EXISTS (SELECT 1 FROM pages lo WHERE lo.id = l.origin_page_id AND lo.deleted_at IS NULL AND lo.source_id = ANY(${origins}::text[])))${privacy}`);
-  // A remote read counts the dates again from the evidence the caller may read now, not from the stored state.
-  if (!opts.excludePrivate || found.length === 0) return found.map(({ from_page_id, to_page_id, ...row }) => row);
-  const evidence = await readLinkRelationshipEvidence(exec, temporalKeys(found));
-  return scopeNoteDatesToVisible(found, evidence, origins) as RelationshipNoteRow[];
+      WHERE ${where}
+        AND lr_t.semantics = 'state'${privacy}`);
 }
 
 /** What doctor's edge_validity counts, before the lag and settings it reads itself. */
