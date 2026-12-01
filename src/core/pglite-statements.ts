@@ -333,7 +333,8 @@ const nameOf = (token: SqlToken | undefined) => token?.kind === 'word' ? token.t
  */
 function namesReadOnlySetting(sql: string, nonstandard: boolean, inBody = false, depth = 0): boolean {
   const tokens = depth > 4 ? undefined : sqlTokens(sql, nonstandard);
-  if (!tokens) return /transaction_read_only/i.test(sql);
+  // A string left open when backslashes are escapes is a syntax error in such a session, so that reading runs nothing.
+  if (!tokens) return depth > 4 || !nonstandard ? /transaction_read_only/i.test(sql) : false;
   const body = inBody || nameOf(tokens.find(token => token.text !== ';')) === 'do';
   // A plain, dollar-quoted or E'' string (whose escapes are decoded); a U&'' string keeps its escapes, so it is no constant.
   const constant = (at: number) => tokens[at]?.kind === 'string' && (tokens[at]!.plain === true || (tokens[at]!.escape === true && !tokens[at]!.unicode));
@@ -358,8 +359,10 @@ function namesReadOnlySetting(sql: string, nonstandard: boolean, inBody = false,
       if (tokens[at + 3]?.text === ',' && constant(at + 4)) skipped.add(at + 4);
     }
   });
-  // A name followed by a dot (transaction_read_only.note) is a qualifier or a custom setting, not either setting.
-  return tokens.some((token, at) => token.kind !== 'other' && !skipped.has(at) && (token.kind === 'string' || tokens[at + 1]?.text !== '.')
+  // A name followed by a dot (transaction_read_only.note) is a qualifier or a custom setting, and a name after AS is an
+  // alias or type name, not either setting.
+  const alias = (at: number) => tokens[at - 1]?.kind === 'word' && tokens[at - 1]!.text.toLowerCase() === 'as';
+  return tokens.some((token, at) => token.kind !== 'other' && !skipped.has(at) && (token.kind === 'string' || (tokens[at + 1]?.text !== '.' && !alias(at)))
     && (body && token.kind === 'string' && !token.unicode ? namesReadOnlySetting(token.text, nonstandard, true, depth + 1) : /transaction_read_only/i.test(token.text)));
 }
 
@@ -369,7 +372,7 @@ function namesReadOnlySetting(sql: string, nonstandard: boolean, inBody = false,
  */
 function callsSetConfig(sql: string, nonstandard: boolean): boolean {
   const tokens = sqlTokens(sql, nonstandard);
-  if (!tokens) return /set_config|u&/i.test(sql);
+  if (!tokens) return !nonstandard && /set_config|u&/i.test(sql);
   return tokens.some((token, at) => /set_config/i.test(token.text)
     || (token.text === '&' && tokens[at - 1]?.kind === 'word' && /^u$/i.test(tokens[at - 1]!.text) && tokens[at - 1]!.end === token.end - 1));
 }
