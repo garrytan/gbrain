@@ -191,9 +191,6 @@ export const PURGE_PATH: readonly PurgePathEntry[] = [
     // generation ledger scrub (the page purge's last raw reads)
     'listTopologyRecoveries', 'readOpCheckpointRecords', 'readOwnerHostBinding', 'readPageDatabaseOnlyReason', 'readWorktreeAdmission',
     'scrubGenerationPageRows',
-    // the census of other live pages that record the purged page's file (persistence/file-claims.ts findLiveFileClaimants),
-    // typed reads every engine serves since conflict row 61a
-    'readSourceMaxPageId', 'listFileClaimCandidates',
     // the knowledge guard's reads on a brain with a shared skillpack (shared-skills/knowledge-guard.ts): the tombstone's path, its
     // pack membership and the page's file aliases, typed members the Rust store serves since lane 2b doctor-raw-rust
     'readPageTombstoneSourcePath', 'isSharedSkillPackMember', 'readPageFileAliases',
