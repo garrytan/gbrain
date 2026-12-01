@@ -1,0 +1,179 @@
+{
+  "system": "dedupe",
+  "version": "3.0.3",
+  "config": "tuned",
+  "entity": "people",
+  "config_file": "eval/adapters/er-h2h/configs/dedupe-tuned.json",
+  "doc": "https://docs.dedupe.io/en/latest/Variable-definition.html",
+  "world": "dev-world",
+  "held_out": "held-out",
+  "labels_file": "labels.json",
+  "label_budget": 100,
+  "seed": 1,
+  "labels": {
+    "asked": 100,
+    "match": 50,
+    "distinct": 50,
+    "stopped_by": "label_budget",
+    "stop_rule": {
+      "min_match": null,
+      "max_pairs": 200
+    },
+    "label_budget": 100
+  },
+  "held_out_pages": 1576,
+  "train_seconds": 8.38,
+  "predicates": [
+    "TfidfSetCanopyPredicate: (0.6, emails)",
+    "SimplePredicate: (wholeFieldPredicate, linkedin)"
+  ],
+  "held_out_tuning": {
+    "goal": "max_pair_f1",
+    "chosen": {
+      "threshold": 0.45,
+      "precision": 0.9224806201550387,
+      "recall": 0.7628205128205128,
+      "f1": 0.8350877192982455,
+      "merged_pairs": 258
+    },
+    "curve": [
+      {
+        "threshold": 0.05,
+        "precision": 0.4817658349328215,
+        "recall": 0.8044871794871795,
+        "f1": 0.602641056422569,
+        "merged_pairs": 521
+      },
+      {
+        "threshold": 0.1,
+        "precision": 0.744807121661721,
+        "recall": 0.8044871794871795,
+        "f1": 0.7734976887519259,
+        "merged_pairs": 337
+      },
+      {
+        "threshold": 0.15,
+        "precision": 0.8096774193548387,
+        "recall": 0.8044871794871795,
+        "f1": 0.8070739549839229,
+        "merged_pairs": 310
+      },
+      {
+        "threshold": 0.2,
+        "precision": 0.8096774193548387,
+        "recall": 0.8044871794871795,
+        "f1": 0.8070739549839229,
+        "merged_pairs": 310
+      },
+      {
+        "threshold": 0.25,
+        "precision": 0.8096774193548387,
+        "recall": 0.8044871794871795,
+        "f1": 0.8070739549839229,
+        "merged_pairs": 310
+      },
+      {
+        "threshold": 0.3,
+        "precision": 0.8096774193548387,
+        "recall": 0.8044871794871795,
+        "f1": 0.8070739549839229,
+        "merged_pairs": 310
+      },
+      {
+        "threshold": 0.35,
+        "precision": 0.8096774193548387,
+        "recall": 0.8044871794871795,
+        "f1": 0.8070739549839229,
+        "merged_pairs": 310
+      },
+      {
+        "threshold": 0.4,
+        "precision": 0.8338870431893688,
+        "recall": 0.8044871794871795,
+        "f1": 0.8189233278955955,
+        "merged_pairs": 301
+      },
+      {
+        "threshold": 0.45,
+        "precision": 0.9224806201550387,
+        "recall": 0.7628205128205128,
+        "f1": 0.8350877192982455,
+        "merged_pairs": 258
+      },
+      {
+        "threshold": 0.5,
+        "precision": 0.9694323144104804,
+        "recall": 0.7115384615384616,
+        "f1": 0.8207024029574862,
+        "merged_pairs": 229
+      },
+      {
+        "threshold": 0.55,
+        "precision": 0.9822222222222222,
+        "recall": 0.7083333333333334,
+        "f1": 0.8230912476722533,
+        "merged_pairs": 225
+      },
+      {
+        "threshold": 0.6,
+        "precision": 0.9811320754716981,
+        "recall": 0.6666666666666666,
+        "f1": 0.7938931297709922,
+        "merged_pairs": 212
+      },
+      {
+        "threshold": 0.65,
+        "precision": 0.9804878048780488,
+        "recall": 0.6442307692307693,
+        "f1": 0.7775628626692458,
+        "merged_pairs": 205
+      },
+      {
+        "threshold": 0.7,
+        "precision": 0.995049504950495,
+        "recall": 0.6442307692307693,
+        "f1": 0.7821011673151752,
+        "merged_pairs": 202
+      },
+      {
+        "threshold": 0.75,
+        "precision": 1,
+        "recall": 0.6025641025641025,
+        "f1": 0.7519999999999999,
+        "merged_pairs": 188
+      },
+      {
+        "threshold": 0.8,
+        "precision": 1,
+        "recall": 0.5160256410256411,
+        "f1": 0.6807610993657506,
+        "merged_pairs": 161
+      },
+      {
+        "threshold": 0.85,
+        "precision": 1,
+        "recall": 0.40064102564102566,
+        "f1": 0.5720823798627003,
+        "merged_pairs": 125
+      },
+      {
+        "threshold": 0.9,
+        "precision": 1,
+        "recall": 0.3685897435897436,
+        "f1": 0.5386416861826698,
+        "merged_pairs": 115
+      },
+      {
+        "threshold": 0.95,
+        "precision": 1,
+        "recall": 0.3173076923076923,
+        "f1": 0.4817518248175182,
+        "merged_pairs": 99
+      }
+    ]
+  },
+  "threshold": 0.45,
+  "scored_pages": 1576,
+  "scored_seconds": 0.53,
+  "proposed_tier": "none: dedupe's partition() has one threshold and no review band"
+}

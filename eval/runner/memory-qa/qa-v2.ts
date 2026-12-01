@@ -118,8 +118,13 @@ export interface ChatResultV2 extends ChatResult {
 
 export interface ChatLike { chat(model: string, prompt: string, opts: ChatOptions): Promise<ChatResultV2> }
 
-/** True for a `provider:model` whose provider is in COMPAT_PROVIDERS. */
-export const isCompatModel = (model: string) => model.includes(':') && Object.hasOwn(COMPAT_PROVIDERS, model.slice(0, model.indexOf(':')));
+/** True for a `provider:model` whose model is registered as a reader in COMPAT_PROVIDERS (not a judge-only model in JUDGE_PROVIDERS). */
+export const isCompatModel = (model: string) => {
+  const at = model.indexOf(':');
+  if (at <= 0) return false;
+  const prov = model.slice(0, at);
+  return Object.hasOwn(COMPAT_PROVIDERS, prov) && Object.hasOwn(COMPAT_PROVIDERS[prov].models, model.slice(at + 1));
+};
 
 /** True for a `provider:model` sent through the provider module: a reader provider (COMPAT_PROVIDERS) or a judge-only one (JUDGE_PROVIDERS, today Gemini). */
 const sentCompat = (model: string) => model.includes(':') && compatProviderRow(model.slice(0, model.indexOf(':'))) !== undefined;

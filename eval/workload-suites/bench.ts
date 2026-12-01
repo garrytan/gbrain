@@ -124,10 +124,19 @@ export function parseAnswer(text: string): string {
   return (m ? m[1]! : text).trim();
 }
 
-/** Reader output limit: 4,000 for OpenAI, particle-1's output floor (16,000, room for its reasoning), else the shared reader config's 400. */
-export const maxTokensFor = (model: string) => model.startsWith('openai:') ? 4000
-  : model.startsWith('particle:') ? COMPAT_PROVIDERS.particle.models['particle-1'].output_floor
-  : MODEL_CONFIG.reader.max_output_tokens;
+/** Reader output limit: 4,000 for OpenAI, the model's output floor (16,000 for particle-1 and gemini-4-neon, room for reasoning/thinking) for COMPAT_PROVIDERS readers, else the shared reader config's 400. */
+export const maxTokensFor = (model: string) => {
+  if (model.startsWith('openai:')) return 4000;
+  const at = model.indexOf(':');
+  if (at > 0) {
+    const prov = model.slice(0, at);
+    const name = model.slice(at + 1);
+    if (Object.hasOwn(COMPAT_PROVIDERS, prov) && Object.hasOwn(COMPAT_PROVIDERS[prov].models, name)) {
+      return COMPAT_PROVIDERS[prov].models[name].output_floor;
+    }
+  }
+  return MODEL_CONFIG.reader.max_output_tokens;
+};
 
 /** Identifiers that must never reach a model: every document, query and unit id of the bundle. */
 function forbiddenIds(bundle: SuiteBundle): string[] {
@@ -506,7 +515,9 @@ if (import.meta.main) {
   const gut = resolveGbrainUnderTest(gbrainSpecFrom(argv) ?? `${process.env.HOME}/.capy/work/gbrain@e8e1f66b8e5225b113cacd18931b627fca451bae`);
   const armIds = arg(argv, '--arms')?.split(',') ?? null;
   mkdirSync(dir, { recursive: true });
-  writeJson(join(dir, 'run.json'), { suite: suiteId, flags: BENCH_FLAGS, manifest_digest: committed.digest, gbrain: { root: gut.root.replace(REPO_ROOT + '/', ''), version: gut.version, overlay: gut.overlay ? { ref: gut.overlay.ref } : null }, smoke, scheduled: queries.map(q => q.id), target_tokens: TARGET_TOKENS, models: MODEL_CONFIG, not_supported: NOT_SUPPORTED.filter(n => n.suite === suiteId) });
+  if (phase !== 'score' || !existsSync(join(dir, 'run.json'))) {
+    writeJson(join(dir, 'run.json'), { suite: suiteId, flags: BENCH_FLAGS, manifest_digest: committed.digest, gbrain: { root: gut.root.replace(REPO_ROOT + '/', ''), version: gut.version, overlay: gut.overlay ? { ref: gut.overlay.ref } : null }, smoke, scheduled: queries.map(q => q.id), target_tokens: TARGET_TOKENS, models: MODEL_CONFIG, not_supported: NOT_SUPPORTED.filter(n => n.suite === suiteId) });
+  }
   const needsBench = phase !== 'score' || true;
   const bench = needsBench ? await startBench({ runner: `workload-${suiteId}-${phase}${smoke ? `-smoke${smoke}` : ''}`, budgetUsd: budget, outDir: dir, gut, stub }) : null;
   let code = 0;

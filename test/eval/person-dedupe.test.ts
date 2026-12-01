@@ -11,7 +11,7 @@ import {
 } from '../../eval/generators/person-dedupe-gen.ts';
 import { assertScorerRejectsFakeSystems } from '../../eval/runner/mutation-kit.ts';
 import {
-  ARMS, REFERENCE_MATCHERS, SELECTIONS, checkFinderCoverage, domainKey, emailKey, emulateFinder, groupId, isRoleEmail, pageKeys, parseFinderOutput, runPersonDedupe, scoreGroups, strictFold, toFinderOutput, variantFold, verdictOf, writeWorld,
+  ARMS, REFERENCE_MATCHERS, SELECTIONS, checkFinderCoverage, domainKey, emailKey, emulateFinder, groupId, isRoleEmail, pageKeys, parseAutoApplyOutput, parseAutoIdentitiesOutput, parseFinderOutput, runPersonDedupe, scoreGroups, strictFold, toFinderOutput, variantFold, verdictOf, writeWorld,
   type Group, type Score,
 } from '../../eval/runner/person-dedupe.ts';
 
@@ -458,5 +458,113 @@ describe('type-split scoring', () => {
     expect(auto.by_type.person.score.by_family[family]).toBeUndefined();
     expect(auto.by_type.company!.score.by_family[family]).toBeUndefined();
     expect(auto.cross_type_merges).toBe(1);
+  });
+
+  test('parseAutoApplyOutput and parseAutoIdentitiesOutput score applied links, collapses and company auto-links', () => {
+    const ledger = generateLedger(PERSON_DEDUPE_DEFAULT_SEED, 2);
+    const companies = generateCompanyLedger(PERSON_DEDUPE_DEFAULT_SEED, 2);
+    const samePerson = ledger.pairs.find(p => p.family === 'same-within-source')!;
+    const sameCompany = companies.pairs.find(p => p.label === 'same')!;
+    const [pSrc, pSlugA] = samePerson.a.split(':');
+    const [, pSlugB] = samePerson.b.split(':');
+    const [cSrcA, cSlugA] = sameCompany.a.split(':');
+    const [cSrcB, cSlugB] = sameCompany.b.split(':');
+    const known = new Set([...ledger.pages.map(pageKey), ...(companies.founders ?? []).map(pageKey), ...companies.pages.map(companyPageKey)]);
+
+    const autoRaw = {
+      mode: 'apply',
+      links: [],
+      collapses: [
+        { collapse: 'c1', class: 'C7', source_id: pSrc, canonical: `people/${pSlugA}`, retired: `people/${pSlugB}` },
+        { collapse: 'c2', class: 'C7', source_id: pSrc, canonical: `people/${pSlugA}`, retired: `people/${pSlugB}` },
+      ],
+      linked: [],
+      collapsed: [
+        { collapse: 'c1', status: 'collapsed' },
+        { collapse: 'c2', status: 'skipped' },
+      ],
+    };
+    expect(parseAutoApplyOutput(autoRaw, known)).toEqual([
+      { members: [samePerson.a, samePerson.b].sort(), kind: 'in_source', class: 'clean', rules: ['dedupe:auto:C7'] },
+    ]);
+    expect(() => parseAutoApplyOutput({ ...autoRaw, mode: 'preview' }, known)).toThrow(/expected "apply"/);
+    expect(() => parseAutoApplyOutput({ ...autoRaw, collapses: [{ collapse: 'c1', class: 'C7', source_id: pSrc, canonical: 'people/missing', retired: `people/${pSlugB}` }] }, known)).toThrow(/does not have/);
+
+    const identitiesRaw = [
+      {
+        entity_id: 'dedupe-auto/1',
+        canonical: { established_by: 'dedupe:auto' },
+        members: [
+          { source_id: cSrcA, slug: cSlugA, established_by: 'dedupe:auto' },
+          { source_id: cSrcB, slug: cSlugB, established_by: 'dedupe:auto' },
+        ],
+      },
+      {
+        entity_id: 'manual/1',
+        canonical: { established_by: 'owner' },
+        members: [
+          { source_id: cSrcA, slug: cSlugA, established_by: 'owner' },
+          { source_id: cSrcB, slug: cSlugB, established_by: 'owner' },
+        ],
+      },
+    ];
+    expect(parseAutoIdentitiesOutput(identitiesRaw, known)).toEqual([
+      { members: [sameCompany.a, sameCompany.b].sort(), kind: 'cross_source', class: 'clean', rules: ['dedupe:auto'] },
+    ]);
+
+    const crossPerson = ledger.pairs.find(p => p.label === 'same' && p.a.split(':')[0] !== p.b.split(':')[0])!;
+    const [cpSrcA, cpSlugA] = crossPerson.a.split(':');
+    const [cpSrcB, cpSlugB] = crossPerson.b.split(':');
+    const linkRaw = {
+      mode: 'apply',
+      links: [
+        { decision: 'd1', class: 'C2', members: [{ source_id: cpSrcA, slug: `people/${cpSlugA}` }, { source_id: cpSrcB, slug: `people/${cpSlugB}` }] },
+        { decision: 'd2', class: 'C2', members: [{ source_id: cpSrcA, slug: `people/${cpSlugA}` }, { source_id: cpSrcB, slug: `people/${cpSlugB}` }] },
+      ],
+      collapses: [],
+      linked: ['d1'],
+      collapsed: [],
+    };
+    expect(parseAutoApplyOutput(linkRaw, known)).toEqual([
+      { members: [crossPerson.a, crossPerson.b].sort(), kind: 'cross_source', class: 'clean', rules: ['dedupe:auto:C2'] },
+    ]);
+    expect(() => parseAutoApplyOutput({
+      ...linkRaw,
+      links: [{ decision: 'd1', class: 'C2', members: [{ source_id: cpSrcA, slug: `people/${cpSlugA}` }] }],
+    }, known)).toThrow(/fewer than 2 members/);
+
+    expect(() => parseAutoApplyOutput({
+      ...autoRaw,
+      collapsed: [{ collapse: 'c1', status: 'skipped', reason: 'failed', note: 'retired page still points at canonical' }],
+    }, known)).toThrow(/failed with unresolved partial state/);
+
+    const otherCompany = companies.pages.find(p => companyPageKey(p) !== sameCompany.a && companyPageKey(p) !== sameCompany.b)!;
+    const mixedIdentities = [
+      {
+        entity_id: 'dedupe-auto/mixed',
+        canonical: { established_by: 'dedupe:auto' },
+        members: [
+          { source_id: cSrcA, slug: cSlugA, established_by: 'dedupe:auto' },
+          { source_id: cSrcB, slug: cSlugB, established_by: 'dedupe:auto' },
+          { source_id: otherCompany.source, slug: `companies/${otherCompany.slug}`, established_by: 'manual' },
+        ],
+      },
+      {
+        entity_id: 'dedupe-auto/one-auto',
+        canonical: { established_by: 'dedupe:auto' },
+        members: [
+          { source_id: cSrcA, slug: cSlugA, established_by: 'dedupe:auto' },
+          { source_id: cSrcB, slug: cSlugB, established_by: 'manual' },
+        ],
+      },
+    ];
+    expect(parseAutoIdentitiesOutput(mixedIdentities, known)).toEqual([
+      { members: [sameCompany.a, sameCompany.b].sort(), kind: 'cross_source', class: 'clean', rules: ['dedupe:auto'] },
+    ]);
+
+    const arms = runPersonDedupe(ledger, { companies, autoJson: autoRaw, identitiesJson: identitiesRaw, finderBuild: 'test-v0.60.791.0' });
+    expect(arms.find(a => a.id === 'auto-apply:applied')!.by_type.person.score.designed_recall.k).toBe(1);
+    expect(arms.find(a => a.id === 'reconcile:company-auto-link')!.by_type.company!.score.designed_recall.k).toBe(1);
+    expect(arms.find(a => a.id === 'auto-apply+reconcile:applied')!.score.designed_recall.k).toBe(2);
   });
 });

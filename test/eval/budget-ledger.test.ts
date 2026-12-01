@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   BudgetExceededError, BudgetRun, budgetOptionsFrom, CHAT_PRICE_OVERRIDES, chatPrice, closeLedgers, closeRun, HARNESS_CHAT_PRICES, initLedger, installPaidRequestGuard, ledgerStatus,
-  ledgerTotals, priceRequest, readLedger, receiptCost, reservationUsd, responseUsd, runInBatchLane, startPaidRun, UnpricedUsageError, usageCost, verifyLedger,
+  ledgerTotals, priceRequest, readLedger, receiptCost, reservationUsd, responseUsd, runInBatchLane, startPaidRun, streamUsageCost, UnpricedUsageError, usageCost, verifyLedger,
 } from '../../eval/runner/budget-ledger.ts';
 import { rowCost } from '../../eval/runner/batch/ledger.ts';
 import Anthropic from '@anthropic-ai/sdk';
@@ -155,6 +155,19 @@ describe('pricing', () => {
     expect(() => priceRequest(url, { model: 'gemini-9-unknown', messages: [] })).toThrow('no chat price for gemini:gemini-9-unknown');
     expect(() => priceRequest('https://generativelanguage.googleapis.com/v1beta/openai/embeddings', { model: 'gemini-4-argon', input: 'x' })).toThrow('only /chat/completions is priced');
     expect(priceRequest('https://generativelanguage.googleapis.com/v1beta/models/gemini-4-argon:generateContent', { contents: [{ parts: [{ text: 'x' }] }] })).toMatchObject({ provider: 'gemini', model: 'gemini-4-argon', input: 4, output: 20 });
+  });
+
+  test('gemini-4-neon settles OpenAI-compatible usage in responseUsd and streamUsageCost, counting thinking tokens in total_tokens', () => {
+    const url = 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions';
+    const price = priceRequest(url, { model: 'gemini-4-neon', max_completion_tokens: 16_000, messages: [{ role: 'user', content: 'hi' }] })!;
+    expect(price).toMatchObject({ provider: 'gemini', model: 'gemini-4-neon', input: 3, output: 15, cache_read: 0.15, maxOutputTokens: 16_000, usage: 'openai' });
+    const usage = { prompt_tokens: 1_000_000, completion_tokens: 100_000, total_tokens: 1_500_000, prompt_tokens_details: { cached_tokens: 200_000 } };
+    const want = (800_000 * 3 + 200_000 * 0.15 + 500_000 * 15) / 1e6;
+    expect(responseUsd('gemini', 'gemini-4-neon', { usage })).toBeCloseTo(want, 12);
+    const nativeWant = (800_000 * 3 + 200_000 * 0.15 + 500_000 * 15) / 1e6;
+    expect(responseUsd('gemini', 'gemini-4-neon', { usageMetadata: { promptTokenCount: 1_000_000, cachedContentTokenCount: 200_000, candidatesTokenCount: 100_000, thoughtsTokenCount: 400_000 } })).toBeCloseTo(nativeWant, 12);
+    const sse = `data: ${JSON.stringify({ choices: [{ delta: { content: 'ok' } }] })}\n\ndata: ${JSON.stringify({ choices: [], usage })}\n\ndata: [DONE]\n`;
+    expect(streamUsageCost(price, sse)).toEqual({ usd: want, input_tokens: 1_000_000, output_tokens: 500_000 });
   });
 
   test("Particle's hosted web search is refused: it bills $0.0025 a search outside usage, so the ledger could neither reserve nor settle it", () => {

@@ -555,9 +555,30 @@ describe('particle-1 through the lease proxy (plan GST-605 Phase 2)', () => {
   });
 
   test('the CLI takes a per-model route cap and a particle upstream', () => {
-    const a = parseProxyArgs(['--budget-ledger', 'x', '--lease-usd', '1', '--run-id', 'r', '--route-caps', 'extraction=4096,reader=2048,reader@particle:particle-1=16000,judge=2048', '--route-class', 'harness=reader,judge=judge', '--upstream', 'particle=http://127.0.0.1:9']);
-    expect(a.routeCaps!.caps).toEqual({ extraction: 4096, reader: 2048, 'reader@particle:particle-1': 16000, judge: 2048 });
+    const a = parseProxyArgs(['--budget-ledger', 'x', '--lease-usd', '1', '--run-id', 'r', '--route-caps', 'extraction=4096,reader=2048,reader@particle:particle-1=16000,reader@gemini:gemini-4-neon=16000,judge=2048', '--route-class', 'harness=reader,judge=judge', '--upstream', 'particle=http://127.0.0.1:9']);
+    expect(a.routeCaps!.caps).toEqual({ extraction: 4096, reader: 2048, 'reader@particle:particle-1': 16000, 'reader@gemini:gemini-4-neon': 16000, judge: 2048 });
     expect(a.upstream).toEqual({ particle: 'http://127.0.0.1:9' });
-    expect(DEFAULT_ROUTE_CAPS).toMatchObject({ reader: 2048, 'reader@particle:particle-1': 16000 });
+    expect(DEFAULT_ROUTE_CAPS).toMatchObject({ reader: 2048, 'reader@particle:particle-1': 16000, 'reader@gemini:gemini-4-neon': 16000 });
+  });
+
+  test('DEFAULT_ROUTE_CAPS admits gemini:gemini-4-neon reader calls at 16,000 tokens, settles thinking-inclusive usage, and refuses higher or unfloored Gemini models', async () => {
+    const up = upstream(() => Response.json({ model: 'gemini-4-neon', choices: [{ message: { content: 'ok' } }], usage: { prompt_tokens: 1000, completion_tokens: 50, total_tokens: 1400 } }));
+    const { proxy, post, lines } = start(up.fetchImpl, {
+      env: { ...FAKE_ENV, GEMINI_API_KEY: 'placeholder-gemini' },
+      routeCaps: { caps: { ...DEFAULT_ROUTE_CAPS }, slots: { harness: 'reader', judge: 'judge' }, defaultClass: 'extraction' },
+    });
+    try {
+      const ok = await post('/harness/gemini/v1beta/openai/chat/completions', { model: 'gemini-4-neon', max_completion_tokens: 16000, messages: [{ role: 'user', content: 'hi' }] });
+      expect(ok.status).toBe(200);
+      expect(up.seen[0].url).toBe('https://generativelanguage.googleapis.com/v1beta/openai/chat/completions');
+      expect(up.seen[0].headers.get('authorization')).toBe('Bearer placeholder-gemini');
+      const tooBig = await post('/harness/gemini/v1beta/openai/chat/completions', { model: 'gemini-4-neon', max_completion_tokens: 16001, messages: [{ role: 'user', content: 'hi' }] });
+      expect(tooBig.status).toBe(400);
+      const other = await post('/harness/gemini/v1beta/openai/chat/completions', { model: 'gemini-4-argon', max_completion_tokens: 16000, messages: [{ role: 'user', content: 'hi' }] });
+      expect(other.status).toBe(400);
+      const forwarded = lines().filter(l => l.outcome === 'forwarded');
+      expect(forwarded[0].output_tokens).toBe(400);
+      expect(forwarded[0].actual_usd).toBeCloseTo((1000 * 3 + 400 * 15) / 1e6, 12);
+    } finally { proxy.stop(); }
   });
 });

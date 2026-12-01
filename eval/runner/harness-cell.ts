@@ -401,7 +401,7 @@ function pick(env: Record<string, string>, providers: string[]): Record<string, 
   const keep: Record<string, string[]> = {
     openai: ['OPENAI_API_KEY', 'OPENAI_BASE_URL'],
     anthropic: ['ANTHROPIC_API_KEY', 'ANTHROPIC_BASE_URL'],
-    gemini: ['GEMINI_API_KEY', 'GOOGLE_GENERATIVE_AI_API_KEY', 'GOOGLE_GEMINI_BASE_URL', 'GOOGLE_GENERATIVE_AI_BASE_URL'],
+    gemini: ['GEMINI_API_KEY', 'GOOGLE_GENERATIVE_AI_API_KEY', 'GOOGLE_GEMINI_BASE_URL', 'GOOGLE_GENERATIVE_AI_BASE_URL', 'GEMINI_OPENAI_BASE_URL'],
     groq: ['GROQ_API_KEY', 'GROQ_BASE_URL'],
     voyage: ['VOYAGE_API_KEY', 'VOYAGE_BASE_URL'],
     particle: ['PARTICLE_API_KEY', 'PARTICLE_BASE_URL'],

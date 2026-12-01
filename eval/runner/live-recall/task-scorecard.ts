@@ -11,8 +11,8 @@ import { clusteredPairedDelta, exactMcNemar, holmAdjusted, normalQuantile, power
 import { clusterBootstrapProportion, wilson } from '../q2/stats.ts';
 import { ABORT_CODES, LiveRecallAbort } from './brain.ts';
 import { scanForLeaks } from './scorecard.ts';
-import { ARMS, COUNTED, FORMS, MAX_ATTEMPTS, STATUSES, type AnswerRecord, type JudgeRecord, type Task, type TaskArm, type TaskForm } from './task-arms.ts';
-import { LABELLERS, MODELS, judgeFor } from './task-judge.ts';
+import { ALL_ARMS, ARMS, COUNTED, FORMS, MAX_ATTEMPTS, STATUSES, type AnswerRecord, type JudgeRecord, type Task, type TaskArm, type TaskForm } from './task-arms.ts';
+import { LABELLERS, MODELS, SUPPORTED_MODELS, judgeFor } from './task-judge.ts';
 
 export const TASK_SCHEMA = 'live-recall-task-scorecard/v1';
 export const SEED = 20261108;
@@ -188,11 +188,12 @@ export const PRIMARIES: Spec[] = [
 const DESCRIPTIVE: Array<Pick<Spec, 'a' | 'b' | 'metric'>> = [
   { a: 'A', b: 'B', metric: 'correct' }, { a: 'B', b: 'C', metric: 'correct_grounded' }, { a: 'B', b: 'C', metric: 'correct' },
   { a: 'B', b: 'D', metric: 'correct' }, { a: 'B', b: 'D', metric: 'correct_grounded' },
+  { a: 'grep', b: 'B', metric: 'correct' }, { a: 'grep', b: 'B', metric: 'correct_grounded' }, { a: 'A', b: 'grep', metric: 'correct' },
 ];
-const shortModel = (m: string) => (m === 'claude-opus-5-5' ? 'opus' : m === 'gpt-6.1-sol' ? 'sol' : 'particle');
+const shortModel = (m: string) => (m === 'claude-opus-5-5' ? 'opus' : m === 'gpt-6.1-sol' ? 'sol' : m === 'gpt-6.2-sol' ? 'sol62' : 'particle');
 export const SPECS: Spec[] = [
   ...PRIMARIES,
-  ...MODELS.flatMap(model => [...FORMS, POOLED].flatMap(form => DESCRIPTIVE.map(d => ({ ...d, model, form: form as Spec['form'], id: d.b.toLowerCase() + '_vs_' + d.a.toLowerCase() + '_' + d.metric + '_' + form + '_' + shortModel(model) })))),
+  ...SUPPORTED_MODELS.flatMap(model => [...FORMS, POOLED].flatMap(form => DESCRIPTIVE.map(d => ({ ...d, model, form: form as Spec['form'], id: d.b.toLowerCase() + '_vs_' + d.a.toLowerCase() + '_' + d.metric + '_' + form + '_' + shortModel(model) })))),
 ];
 
 /**
@@ -264,7 +265,7 @@ export const JUDGE_CHECK_MIN_LABELS = 40;
 export const JUDGE_CHECK_KAPPA = 0.6;
 /** R78: a judge model whose calls hit the output-token cap on more than this share of its rows fails the check, and stops a run. */
 export const TRUNCATION_CAP = 0.01;
-const CHECK_METRICS = { correct: ARMS, correct_grounded: ARMS.filter(a => a !== 'A') } as const;
+const CHECK_METRICS = { correct: ALL_ARMS, correct_grounded: ALL_ARMS.filter(a => a !== 'A') } as const;
 
 /**
  * The R78 judge check over a judge-check run's records. Each answered paraphrase episode carries its counted judge's
@@ -276,7 +277,7 @@ const CHECK_METRICS = { correct: ARMS, correct_grounded: ARMS.filter(a => a !== 
  * calls at each effort (the medium-effort counted verdicts and the high-effort labels apart), a re-judged call's earlier
  * attempts included, so judging again never washes a truncation out.
  */
-export function judgeCheck(records: Array<AnswerRecord | JudgeRecord>) {
+export function judgeCheck(records: Array<AnswerRecord | JudgeRecord>, plannedModels?: readonly string[]) {
   const counted = new Map<string, JudgeRecord>(), labels = new Map<string, JudgeRecord>();
   for (const r of records) {
     if (r.kind === 'judge') counted.set(r.key, r);
@@ -306,9 +307,11 @@ export function judgeCheck(records: Array<AnswerRecord | JudgeRecord>) {
   };
   const judges: Record<string, unknown> = {};
   let passed = answers.length > 0;
-  for (const judge of [...new Set(MODELS.map(judgeFor))]) {
-    const models = MODELS.filter(m => judgeFor(m) === judge);
-    const rows = answers.filter(a => models.includes(a.model as (typeof MODELS)[number]));
+  const baseModels: readonly string[] = plannedModels && plannedModels.length > 0 ? plannedModels : MODELS;
+  const checkModels: string[] = [...baseModels, ...[...new Set(answers.map(a => a.model))].filter(m => !baseModels.includes(m))];
+  for (const judge of [...new Set(checkModels.map(judgeFor))]) {
+    const models = checkModels.filter(m => judgeFor(m) === judge);
+    const rows = answers.filter(a => models.includes(a.model));
     const correct = stats(rows, 'correct'), grounded = stats(rows, 'correct_grounded');
     passed &&= correct.passed && grounded.passed;
     judges[judge] = {
@@ -335,7 +338,7 @@ export interface ScoreInput {
   records: Array<AnswerRecord | JudgeRecord>;
   identity: Record<string, unknown>;
   task_summary: { submitted: number; kept_at_freeze: number; dropped_unreachable: number; gold_missing_at_run: number; sha_prefix: string; n_frozen: number };
-  custody: { readonly_verified_start: boolean; readonly_verified_end: boolean | null; guard_refusals: Record<string, number> };
+  custody: { readonly_verified_start: boolean; readonly_verified_end: boolean | null; guard_refusals: Record<string, number>; export_sha256?: string | null; export_file_count?: number | null; export_bytes?: number | null; export_deleted?: boolean | null };
   stop: 'LR_CAP_STOP' | null;
   ledger_usd: number | null;
   audit: { n: number; agree: number } | null;
@@ -434,12 +437,12 @@ const KEY_WORDS = new Set<string>([
   'submitted', 'kept_at_freeze', 'dropped_unreachable', 'gold_missing_at_run', 'sha_prefix', 'n_frozen', 'kept_at_run', 'by_type', 'gold_found_by', 'gold_clusters', 'shared', 'mdd_primaries',
   'pd10', 'pd20', 'pd30', 'alpha_05', 'holm_0125', ...TYPES, 'page_first', 'memory', 'gbrain_search', 'other_search', 'unknown',
   'model_calls_usd', 'by_role_usd', 'ledger_usd', 'other_usd', 'answer', 'summariser', 'judge', 'second_judge',
-  ...FORMS, POOLED, ...ARMS, ...MODELS,
+  ...FORMS, POOLED, ...ALL_ARMS, ...SUPPORTED_MODELS,
   'n_tasks', 'counted', 'model_errors', 'excluded', 'invalid', 'invalid_reason', 'rates', 'citations', 'exposure', 'turns_mean', 'tool_calls_mean', 'latency_ms', 'tokens', 'cost_usd', 'answer_cost_per_correct_usd',
   ...EXCLUSIONS, ...RATES, 'k', 'n', 'point', 'ci95', 'mean_per_answer', 'supported_share', ...EXPOSURES, 'p50', 'p95', 'input', 'output', 'cache_read', 'cache_write',
   'id', 'primary', 'form', 'model', 'a', 'b', 'metric', 'untested', 'n_pairs', 'mean_a', 'mean_b', 'delta', 'mcnemar', 'wins', 'losses', 'discordant', 'p_two_sided', 'p_holm', 'mde',
   'second_judge_correct', 'audit', 'agree', 'kappa',
-  'readonly_verified_start', 'readonly_verified_end', 'guard_refusals', 'ai_refusals', 'degraded_stages',
+  'readonly_verified_start', 'readonly_verified_end', 'guard_refusals', 'ai_refusals', 'degraded_stages', 'export_sha256', 'export_file_count', 'export_bytes', 'export_deleted',
   'started_at', 'finished_at', 'runner_commit', 'runner_dirty', 'harness_digest', 'gbrain_pin_version', 'gbrain_pin_commit', 'gbrain_loaded_version', 'gbrain_loaded_commit', 'gbrain_overlay',
   'schema_version', 'engine', 'barrier', 'connection', 'control', 'search_mode', 'reranker_enabled', 'reranker_model', 'embedding_model', 'source_scope_default',
   'privacy_posture', 'remote_private_pages', 'crag_escalation', 'crag_think', 'models', 'arms', 'forms', 'judges', 'second_judge_model', 'effort', 'max_output_tokens', 'max_turns',
@@ -450,12 +453,12 @@ const KEY_WORDS = new Set<string>([
   'truncated', 'truncation', 'rate', 'steps', 'labels', 'stop', 'complete', 'medium', 'high', 'truncation_waivers', 'note', 'by', 'at', 'waived',
 ]);
 const STRING_WORDS = new Set<string>([
-  TASK_SCHEMA, 'complete', 'incomplete', ...FORMS, POOLED, ...ARMS, ...MODELS, 'correct', 'correct_grounded', 'P1', 'P2', 'errors_over_cap', 'degraded_over_cap',
+  TASK_SCHEMA, 'complete', 'incomplete', ...FORMS, POOLED, ...ALL_ARMS, ...SUPPORTED_MODELS, 'correct', 'correct_grounded', 'P1', 'P2', 'errors_over_cap', 'degraded_over_cap',
   ...PRIMARIES.map(p => p.id), ...SPECS.map(p => p.id), 'postgres', 'pglite', 'copy', 'standby', 'no_write_privilege', 'session_pooler', 'transaction_pooler_rewritten', 'direct_or_local', 'in_process',
   'conservative', 'balanced', 'tokenmax', 'remote', 'medium', 'unknown', 'default', ...Object.keys(ABORT_CODES), ...STATUSES,
   'no_measurable_difference', 'b_higher', 'b_lower', 'not_significant_after_correction', JUDGE_CHECK_SCHEMA, 'high', ...LABELLERS, 'agent:GBEV-3',
 ]);
-const JUDGE_VERSION = new RegExp('^(' + [...LABELLERS, ...MODELS].map(m => m.replaceAll('.', '\\.')).join('|') + ')[A-Za-z0-9._-]{0,40}$');
+const JUDGE_VERSION = new RegExp('^(' + [...LABELLERS, ...SUPPORTED_MODELS].map(m => m.replaceAll('.', '\\.')).join('|') + ')[A-Za-z0-9._-]{0,40}$');
 const STRING_PATTERNS = [/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/, /^[0-9a-f]{7,64}$/, /^\d+\.\d+\.\d+(\.\d+)?$/];
 const MODEL_PATTERN = /^[a-z0-9-]+:[A-Za-z0-9][A-Za-z0-9._\/:-]*$/;
 const NOTE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/;
@@ -520,7 +523,7 @@ export function renderTaskMarkdown(s: ReturnType<typeof buildTaskScorecard>): st
   const para = (s.cells as any).paraphrase;
   if (para) {
     L.push('## Primary models, paraphrase form', '', '| Arm | Model | Correct % (95% CI) | Correct and grounded % | Answer cost per correct |', '|---|---|---|---|---|');
-    for (const arm of ARMS) for (const model of PRIMARY_MODELS) {
+    for (const arm of ALL_ARMS) for (const model of PRIMARY_MODELS) {
       const c = para[arm]?.[model];
       if (c) L.push('| ' + arm + ' | ' + model + ' | ' + rateText(c.rates.correct) + ' | ' + rateText(c.rates.correct_grounded) + ' | ' + usd(c.answer_cost_per_correct_usd) + ' |');
     }
@@ -551,6 +554,7 @@ export function renderTaskMarkdown(s: ReturnType<typeof buildTaskScorecard>): st
   const jc = s.judge_check as any;
   if (jc) L.push('', 'Judge check before the run: ' + (jc.passed ? 'passed' : 'not passed' + (jc.waiver ? ', run under GBEV-3 waiver ' + jc.waiver : '')) + '. ' + Object.entries(jc.judges ?? {}).map(([m, j]: [string, any]) => m + ': ' + (['correct', 'correct_grounded'] as const).map(k => k + ' kappa ' + (j[k].kappa ?? 'n/a') + ' on ' + j[k].n_labelled + ' labels (caught ' + j[k].caught + ' of ' + j[k].n_bad + ' bad, failed ' + j[k].false_fails + ' of ' + j[k].n_good + ' good; labellers agree kappa ' + (j[k].labeller_kappa ?? 'n/a') + ')').join(', ')).join('; ') + '.');
   L.push('', 'Model calls ' + usd(s.cost.model_calls_usd) + ' (answers ' + usd(s.cost.by_role_usd.answer) + ', summariser ' + usd(s.cost.by_role_usd.summariser) + ', judge ' + usd(s.cost.by_role_usd.judge) + ', second judge ' + usd(s.cost.by_role_usd.second_judge) + (s.cost.by_role_usd.label ? ', judge-check labels ' + usd(s.cost.by_role_usd.label) : '') + '), priced from each response\'s usage at list prices. Ledger total ' + usd(s.cost.ledger_usd) + '; the difference ' + usd(s.cost.other_usd) + ' is gbrain\'s embedding and rerank calls and any retried requests.');
-  L.push('', 'Custody: read-only verified at start ' + s.custody.readonly_verified_start + ', at end ' + s.custody.readonly_verified_end + '; guard refusals ' + JSON.stringify(s.custody.guard_refusals) + '; AI refusals ' + JSON.stringify(s.custody.ai_refusals) + '.', '');
+  const expCustody = s.custody.export_sha256 ? '; grep export ' + s.custody.export_file_count + ' files (' + s.custody.export_bytes + ' bytes, sha256 ' + String(s.custody.export_sha256).slice(0, 12) + ', deleted ' + s.custody.export_deleted + ')' : '';
+  L.push('', 'Custody: read-only verified at start ' + s.custody.readonly_verified_start + ', at end ' + s.custody.readonly_verified_end + '; guard refusals ' + JSON.stringify(s.custody.guard_refusals) + '; AI refusals ' + JSON.stringify(s.custody.ai_refusals) + expCustody + '.', '');
   return L.join('\n');
 }

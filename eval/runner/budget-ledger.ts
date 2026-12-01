@@ -1428,7 +1428,10 @@ export function usageCost(price: RequestPrice, responseBody: unknown): { usd: nu
     + (usage.input_tokens === undefined && usage.prompt_tokens === undefined ? n('total_tokens') : 0);
   // Gemini's OpenAI-compatible usage may leave thinking out of completion_tokens while total_tokens counts it, so its
   // output is whichever of the two accounts is larger.
-  const outputTokens = price.provider === 'gemini' ? Math.max(n('completion_tokens'), n('total_tokens') - n('prompt_tokens'))
+  const outputTokens = price.provider === 'gemini'
+    ? (typeof usage.prompt_tokens === 'number' && Number.isFinite(usage.prompt_tokens) && typeof usage.total_tokens === 'number' && Number.isFinite(usage.total_tokens)
+      ? Math.max(n('completion_tokens'), n('total_tokens') - n('prompt_tokens'))
+      : n('completion_tokens'))
     : n('output_tokens') + n('completion_tokens');
   if (inputTokens === 0 && outputTokens === 0) return null;
   const reported = price.provider === 'openrouter' && typeof usage.cost === 'number' ? usage.cost as number : null;
@@ -1472,8 +1475,10 @@ const reportsTokens = (value: unknown): boolean => typeof value === 'number' ? v
 export function responseUsd(provider: string, model: string, response: unknown): number | null {
   const price = chatPrice(`${provider}:${model}`);
   if (!price) throw new BudgetExceededError(`no chat price for ${provider}:${model}; register it in CHAT_PRICE_OVERRIDES in eval/runner/budget-ledger.ts`);
+  const openaiGemini = provider === 'gemini' && !!response && typeof response === 'object' && !Array.isArray(response)
+    && !('usageMetadata' in response) && typeof (response as { usage?: unknown }).usage === 'object' && (response as { usage?: unknown }).usage !== null;
   return usageCost({ provider, model, kind: 'chat', input: price.input, output: price.output, cache_read: price.cache_read, cache_write: price.cache_write, cache_write_12h: price.cache_write_12h,
-    inputTokens: 0, maxOutputTokens: 0, ...(price.long ? { long: price.long } : {}) }, response)?.usd ?? null;
+    inputTokens: 0, maxOutputTokens: 0, ...(openaiGemini ? { usage: 'openai' as const } : {}), ...(price.long ? { long: price.long } : {}) }, response)?.usd ?? null;
 }
 
 /**
@@ -1515,14 +1520,14 @@ export function streamUsageCost(price: RequestPrice, sse: string): { usd: number
     let event: Record<string, any>;
     try { event = JSON.parse(data); } catch { continue; }
     if (!event || typeof event !== 'object') continue;
-    if (price.provider === 'gemini') { if (event.usageMetadata) gemini = event; continue; }
+    if (price.provider === 'gemini' && price.usage !== 'openai') { if (event.usageMetadata) gemini = event; continue; }
     if (event.type === 'message_start' && event.message?.usage) usage = { ...event.message.usage };
     else if (event.type === 'message_delta' && event.usage) usage = { ...(usage ?? {}), ...event.usage };
     else if (typeof event.type === 'string' && event.type.startsWith('response.') && event.response?.usage) usage = event.response.usage;
     else if (event.x_groq?.usage) usage = event.x_groq.usage;
     else if (event.usage && typeof event.usage === 'object') usage = event.usage;
   }
-  if (price.provider === 'gemini') return gemini ? usageCost(price, gemini) : null;
+  if (price.provider === 'gemini' && price.usage !== 'openai') return gemini ? usageCost(price, gemini) : null;
   return usage ? usageCost(price, { usage }) : null;
 }
 

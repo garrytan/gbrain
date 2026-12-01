@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { assess, classify, listParticleModels, newestByFamily, particleListing, particleListingIdentity, PARTICLE_LISTINGS, ROUND_MODELS, type ListedModel } from '../../scripts/model-freshness.ts';
+import { assess, classify, geminiListing, listGeminiModels, listParticleModels, newestByFamily, particleListing, particleListingIdentity, PARTICLE_LISTINGS, ROUND_MODELS, type ListedModel } from '../../scripts/model-freshness.ts';
 import { chatPrice } from '../../eval/runner/budget-ledger.ts';
 
 const m = (provider: ListedModel['provider'], id: string, created = 0): ListedModel => ({ provider, id, created });
@@ -16,7 +16,7 @@ describe('model freshness', () => {
 
   test('picks the newest per family', () => {
     const listed = [m('anthropic', 'claude-opus-5'), m('anthropic', 'claude-opus-5-5'), m('anthropic', 'claude-fable-5-1'), m('anthropic', 'claude-sonnet-5-5'), m('openai', 'gpt-6-astra', 1), m('openai', 'gpt-6.1-sol', 2), m('openai', 'gpt-5.5')];
-    expect(newestByFamily(listed)).toEqual({ opus: 'claude-opus-5-5', sonnet: 'claude-sonnet-5-5', fable: 'claude-fable-5-1', gpt: 'gpt-6.1-sol', particle: null });
+    expect(newestByFamily(listed)).toEqual({ opus: 'claude-opus-5-5', sonnet: 'claude-sonnet-5-5', fable: 'claude-fable-5-1', gpt: 'gpt-6.1-sol', gemini: null, particle: null });
   });
 
   test('a newer release warns; an unpriced called model blocks', () => {
@@ -166,5 +166,43 @@ describe('Particle in the freshness check (plan GST-605 Phase 1, item 6)', () =>
 
   test('every default round model has a ledger price', () => {
     expect(ROUND_MODELS.filter(m => chatPrice(m) === undefined)).toEqual([]);
+    expect(ROUND_MODELS).toContain('gemini:gemini-4-neon');
+  });
+});
+
+describe('Gemini in the freshness check', () => {
+  const GEMINI_MODELS = { object: 'list', data: [{ id: 'models/gemini-4-neon', created: 1796000000 }, { id: 'models/gemini-4-argon', created: 1793000000 }] };
+
+  test('classifies gemini-*-neon, ignores non-neon Gemini ids, and picks the newest Neon release', () => {
+    const listed = geminiListing(GEMINI_MODELS);
+    expect(listed.map(x => x.id)).toEqual(['gemini-4-neon', 'gemini-4-argon']);
+    expect(classify(listed[0]!)).toEqual({ family: 'gemini', version: [4, 0] });
+    expect(classify(listed[1]!)).toBeNull();
+    expect(newestByFamily([...listed, m('gemini', 'gemini-4.5-neon', 1800000000)]).gemini).toBe('gemini-4.5-neon');
+    const r = assess(['gemini:gemini-4-neon'], [...listed, m('gemini', 'gemini-4.5-neon')], id => chatPrice(id) !== undefined);
+    expect(r.blocking).toEqual([]);
+    expect(r.warnings).toEqual([expect.stringContaining('newer gemini model listed: gemini-4.5-neon')]);
+    const missing = assess(['gemini:gemini-4-neon'], [m('gemini', 'gemini-4-argon')], id => chatPrice(id) !== undefined);
+    expect(missing.blocking).toEqual([expect.stringContaining("gemini:gemini-4-neon is not in Gemini's model list")]);
+  });
+
+  test('skips without GEMINI_API_KEY, enforces metered/https host check, and reads <GEMINI_OPENAI_BASE_URL>/models with Bearer auth', async () => {
+    const never = (async () => { throw new Error('fetched without a key'); }) as unknown as typeof fetch;
+    expect(await listGeminiModels({}, never)).toEqual({ skipped: 'GEMINI_API_KEY is not set' });
+    const warn = assess(['gemini:gemini-4-neon'], [], id => chatPrice(id) !== undefined, { geminiSkipped: 'GEMINI_API_KEY is not set' });
+    expect(warn.blocking).toEqual([]);
+    expect(warn.warnings).toEqual([expect.stringContaining("Gemini's model list was not read")]);
+
+    const seen: Array<{ url: string; auth: string | null }> = [];
+    const fetchImpl = (async (url: string, init: RequestInit) => {
+      seen.push({ url, auth: new Headers(init.headers).get('authorization') });
+      return Response.json(GEMINI_MODELS);
+    }) as unknown as typeof fetch;
+    await expect(listGeminiModels({ GEMINI_API_KEY: 'k', GEMINI_OPENAI_BASE_URL: 'https://gemini.attacker.example/v1beta/openai' }, fetchImpl)).rejects.toThrow('GEMINI_API_KEY is not sent to gemini.attacker.example');
+    await expect(listGeminiModels({ GEMINI_API_KEY: 'k', GEMINI_OPENAI_BASE_URL: 'http://generativelanguage.googleapis.com/v1beta/openai' }, fetchImpl)).rejects.toThrow('in cleartext');
+    expect(seen).toEqual([]);
+    const out = await listGeminiModels({ GEMINI_API_KEY: 'k', GEMINI_OPENAI_BASE_URL: 'http://127.0.0.1:8787/gemini/v1beta/openai' }, fetchImpl);
+    expect(seen).toEqual([{ url: 'http://127.0.0.1:8787/gemini/v1beta/openai/models', auth: 'Bearer k' }]);
+    expect('models' in out && out.models.map(x => x.id)).toEqual(['gemini-4-neon', 'gemini-4-argon']);
   });
 });

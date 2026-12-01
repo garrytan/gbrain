@@ -1,0 +1,34 @@
+{
+  "system": "dedupe",
+  "version": "3.0.3",
+  "config": "default",
+  "entity": "people",
+  "config_file": "eval/adapters/er-h2h/configs/dedupe-default.json",
+  "doc": "https://github.com/dedupeio/dedupe-examples/blob/master/patent_example/patent_example.py",
+  "world": "dev-world",
+  "held_out": "held-out",
+  "labels_file": "labels.json",
+  "label_budget": 100,
+  "seed": 2,
+  "labels": {
+    "asked": 21,
+    "match": 10,
+    "distinct": 11,
+    "stopped_by": "min_match_and_min_distinct",
+    "stop_rule": {
+      "min_match": 10,
+      "min_distinct": 10,
+      "max_pairs": 500
+    },
+    "label_budget": 100
+  },
+  "held_out_pages": 1576,
+  "train_seconds": 8.94,
+  "predicates": [
+    "TfidfSetCanopyPredicate: (0.6, emails)"
+  ],
+  "threshold": 0.5,
+  "scored_pages": 1576,
+  "scored_seconds": 0.1,
+  "proposed_tier": "none: dedupe's partition() has one threshold and no review band"
+}

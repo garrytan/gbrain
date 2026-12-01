@@ -129,8 +129,8 @@ keys=()
 case $window in
   rehearse) ;;
   particle) keys=(ANTHROPIC_API_KEY OPENAI_API_KEY VOYAGE_API_KEY PARTICLE_API_KEY) ;;
-  dev-agent) keys=(ANTHROPIC_API_KEY OPENAI_API_KEY VOYAGE_API_KEY) ;;
-  *) keys=(ANTHROPIC_API_KEY OPENAI_API_KEY) ;;
+  dev-agent) keys=(ANTHROPIC_API_KEY OPENAI_API_KEY GEMINI_API_KEY VOYAGE_API_KEY) ;;
+  *) keys=(ANTHROPIC_API_KEY OPENAI_API_KEY GEMINI_API_KEY) ;;
 esac
 pass=()
 for k in ${keys[@]+"${keys[@]}"}; do

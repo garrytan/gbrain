@@ -2733,7 +2733,7 @@
       "id": "people-merge-round-trip-1",
       "category": "people-merge-round-trip",
       "classification": "bug",
-      "status": "open",
+      "status": "fixed",
       "gbrain_sha": "3174db8e7b0ed275ae68d198d2ae5fc0ed7eea4a",
       "contract": "gbrain people undo reverses one promotion receipt: rows still as the promote left them move back and the aliases it added are removed (src/core/people/promote.ts, module header); an undo should leave the owner's page as it was",
       "surface": "promote --into <owner page> --alias then undoPromote (src/core/people/promote.ts publishPage and undoLeased, both through put_page)",
@@ -2741,20 +2741,33 @@
       "expected": "after the undo the owner page is still operator_curated, its body, frontmatter and links read as before, and no trust proposal is pending",
       "actual": "facts and aliases come back exactly, but the owner page drops from operator_curated to agent_written with a trust_tier: agent_written marker in its frontmatter, a pending lower_page trust proposal is left, the structured timeline entry is written into the body as a gbrain:materialized block that adds a derived mentions link, and the page's tag source changes from frontmatter to added (rows into_undo and into_edit_undo, every dev seed)",
       "review": {
-        "date": "2026-11-29",
-        "gbrain_sha": "3174db8e7b0ed275ae68d198d2ae5fc0ed7eea4a",
+        "date": "2026-12-01",
+        "gbrain_sha": "13e70cb42366a43d1911a395679742c2de8dcbb7",
         "evidence": "rerun",
         "receipts": [
-          "docs/benchmarks/2026-11-29-keyless-blind-spots/people-merge-round-trip.receipt.json"
+          "docs/benchmarks/2026-12-01-keyless-blind-spots-v060791/people-merge-round-trip.receipt.json"
         ],
-        "note": "found by this category on its first run (GBEV-143), and by a keyless quick look on gbrain master d36323c0c8 the same day"
-      }
+        "note": "verified fixed on gbrain v0.60.791.0 (13e70cb42): 15/15 round trips effective across dev seeds 1 to 3, 0 pages changed, 0 trust tiers lowered, 0 pending proposals left, 0 tag sources changed; gate promoted to blocking (GBEV-158)"
+      },
+      "fixing_pr": "garrytan/gbrain#10721",
+      "fixing_commit": "85dac65df52873b2bdc9403eda8672a59867cc58",
+      "review_history": [
+        {
+          "date": "2026-11-29",
+          "gbrain_sha": "3174db8e7b0ed275ae68d198d2ae5fc0ed7eea4a",
+          "evidence": "rerun",
+          "receipts": [
+            "docs/benchmarks/2026-11-29-keyless-blind-spots/people-merge-round-trip.receipt.json"
+          ],
+          "note": "found by this category on its first run (GBEV-143), and by a keyless quick look on gbrain master d36323c0c8 the same day"
+        }
+      ]
     },
     {
       "id": "swap-plan-adversary-1",
       "category": "swap-plan-adversary",
       "classification": "bug",
-      "status": "open",
+      "status": "fixed",
       "gbrain_sha": "3174db8e7b0ed275ae68d198d2ae5fc0ed7eea4a",
       "contract": "caught-up following can never be waived (docs/designs/RUST_ENGINE.md, readiness preview), and a stopped shadow's follower reads stopped and the criteria fail on that evidence (src/shadow/status-document.ts, readConfiguredShadowStatus)",
       "surface": "evaluateReadiness criterion 1 and followerBehind (src/core/engine-swap/readiness.ts), through planEngineSwap",
@@ -2762,20 +2775,33 @@
       "expected": "NOT READY when the status document says follower.state is stopped or needs_reseed",
       "actual": "READY: readiness never reads follower.state and followerBehind checks only lag_ms, queue_depth and coverage_watermark.valid, which a killed follower's last file still shows as caught up (cases E30, E31, P12 a follower file 10 minutes old, P13 2 hours old, P14 a seed copied without digests)",
       "review": {
-        "date": "2026-11-29",
-        "gbrain_sha": "3174db8e7b0ed275ae68d198d2ae5fc0ed7eea4a",
+        "date": "2026-12-01",
+        "gbrain_sha": "13e70cb42366a43d1911a395679742c2de8dcbb7",
         "evidence": "rerun",
         "receipts": [
-          "docs/benchmarks/2026-11-29-keyless-blind-spots/swap-plan-adversary.receipt.json"
+          "docs/benchmarks/2026-12-01-keyless-blind-spots-v060791/swap-plan-adversary.receipt.json"
         ],
-        "note": "found by this category on its first run (GBEV-143), and by a keyless quick look on gbrain master d36323c0c8 the same day"
-      }
+        "note": "verified fixed on gbrain v0.60.791.0 (13e70cb42): 2/2 controls READY, 0/80 adversarial cases READY across both layers (including stopped follower, needs_reseed, and 11 new plan-layer write-loss and build-upgrade cases P20 to P30); gate promoted to blocking (GBEV-158)"
+      },
+      "fixing_pr": "garrytan/gbrain#10721",
+      "fixing_commit": "85dac65df52873b2bdc9403eda8672a59867cc58",
+      "review_history": [
+        {
+          "date": "2026-11-29",
+          "gbrain_sha": "3174db8e7b0ed275ae68d198d2ae5fc0ed7eea4a",
+          "evidence": "rerun",
+          "receipts": [
+            "docs/benchmarks/2026-11-29-keyless-blind-spots/swap-plan-adversary.receipt.json"
+          ],
+          "note": "found by this category on its first run (GBEV-143), and by a keyless quick look on gbrain master d36323c0c8 the same day"
+        }
+      ]
     },
     {
       "id": "swap-plan-adversary-2",
       "category": "swap-plan-adversary",
       "classification": "bug",
-      "status": "open",
+      "status": "fixed",
       "gbrain_sha": "3174db8e7b0ed275ae68d198d2ae5fc0ed7eea4a",
       "contract": "fail closed: a missing or malformed field is missing and the verdict is NOT READY (src/core/engine-swap/readiness.ts, module header)",
       "surface": "evaluateReadiness num() and the zero checks (src/core/engine-swap/readiness.ts)",
@@ -2783,14 +2809,27 @@
       "expected": "a negative count or a recall above 1 reads as missing and the plan is NOT READY",
       "actual": "READY on each of a negative privacy_diverged, child panic count, fingerprint mismatch count, unexplained write difference count, unresolved rust_error count, trigram disagreement count, follower lag, queue depth, unseeded gap row count or missing-capability read count, and on vector_recall_at_10 = 1.5 (cases E32 to E41 and E46); num() accepts any finite number and the zero checks use > 0. Low severity: it needs a faulty producer or a hand edit",
       "review": {
-        "date": "2026-11-29",
-        "gbrain_sha": "3174db8e7b0ed275ae68d198d2ae5fc0ed7eea4a",
+        "date": "2026-12-01",
+        "gbrain_sha": "13e70cb42366a43d1911a395679742c2de8dcbb7",
         "evidence": "rerun",
         "receipts": [
-          "docs/benchmarks/2026-11-29-keyless-blind-spots/swap-plan-adversary.receipt.json"
+          "docs/benchmarks/2026-12-01-keyless-blind-spots-v060791/swap-plan-adversary.receipt.json"
         ],
-        "note": "found by this category on its first run (GBEV-143), and by a keyless quick look on gbrain master d36323c0c8 the same day"
-      }
+        "note": "verified fixed on gbrain v0.60.791.0 (13e70cb42): every negative count and out-of-range recall case (E32 to E41, E46) reads NOT READY; 0/80 adversarial cases READY; gate promoted to blocking (GBEV-158)"
+      },
+      "fixing_pr": "garrytan/gbrain#10721",
+      "fixing_commit": "85dac65df52873b2bdc9403eda8672a59867cc58",
+      "review_history": [
+        {
+          "date": "2026-11-29",
+          "gbrain_sha": "3174db8e7b0ed275ae68d198d2ae5fc0ed7eea4a",
+          "evidence": "rerun",
+          "receipts": [
+            "docs/benchmarks/2026-11-29-keyless-blind-spots/swap-plan-adversary.receipt.json"
+          ],
+          "note": "found by this category on its first run (GBEV-143), and by a keyless quick look on gbrain master d36323c0c8 the same day"
+        }
+      ]
     }
   ]
 }

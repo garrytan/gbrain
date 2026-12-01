@@ -22,7 +22,7 @@
 import { createHash } from 'node:crypto';
 import { CHAT_PRICE_OVERRIDES, responseUsd } from '../budget-ledger.ts';
 import { compatDeadlineMs } from '../metering-proxy.ts';
-import { assertMetered, classifyCompatError, compatError, compatMayHaveBilled, compatRequest, parseCompatResponse, type CompatMessage, type CompatToolCall } from '../providers/openai-compatible.ts';
+import { COMPAT_PROVIDERS, assertMetered, classifyCompatError, compatError, compatMayHaveBilled, compatRequest, parseCompatResponse, type CompatMessage, type CompatToolCall } from '../providers/openai-compatible.ts';
 import { normalizeUsage } from '../q1/usage.ts';
 import { normalizeFinish, normalizeUsage as receiptUsage, receipt, responseMeta, usageSourceOf, type ReceiptRequest, type UsageReceipt } from '../usage-receipt.ts';
 
@@ -188,10 +188,11 @@ export const DEFAULT_MAX_TURNS = 16;
 /** Sent once when a model stops without calling a tool; harnesses enforce structured output the same way. */
 export const NUDGE = 'Please call submit_answer now with your final answer.';
 
-export function provider(model: string): 'anthropic' | 'openai' | 'particle' {
+export function provider(model: string): 'anthropic' | 'openai' | 'particle' | 'gemini' {
   if (model.startsWith('claude')) return 'anthropic';
   if (model.startsWith('gpt') || /^o\d/.test(model)) return 'openai';
   if (model.startsWith('particle-')) return 'particle';
+  if (model.startsWith('gemini-')) return 'gemini';
   throw new Error(`no provider for model ${model}`);
 }
 
@@ -216,6 +217,23 @@ export const RETRYABLE_STATUS = [429, 500, 502, 503, 504, 529];
 /** A provider 5xx or 429 is a harness error (the preregistrations' definition). Anthropic and OpenAI requests retry every one a resend can fix, so every 5xx but 501 and 505; Particle retries only the listed statuses its provider module proves safe to resend. */
 export const isProviderFailure = (status: number) => status === 429 || (status >= 500 && status <= 599);
 const resendable = (status: number) => isProviderFailure(status) && status !== 501 && status !== 505;
+
+function hasPositiveUsage(usage: unknown): usage is Record<string, unknown> {
+  if (!usage || typeof usage !== 'object' || Array.isArray(usage)) return false;
+  return Object.values(usage as Record<string, unknown>).some(v => typeof v === 'number' && Number.isFinite(v) && v > 0);
+}
+
+function parseUsageErrorBody(text: string): Record<string, unknown> | null {
+  try {
+    const parsed: unknown = JSON.parse(text);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && hasPositiveUsage((parsed as Record<string, unknown>).usage)) {
+      return parsed as Record<string, unknown>;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
 
 /**
  * Up to 6 attempts with exponential backoff on retryable statuses. Every attempt is recorded, a network or body-read
@@ -266,9 +284,11 @@ async function postJson(fetchImpl: typeof fetch, url: string, headers: Record<st
       throw answered;
     }
     last = new ProviderError(res.status, text);
+    const errResponse = parseUsageErrorBody(text);
     const info = compat ? classifyCompatError(compat, res.status, text, res.headers) : null;
-    onAttempt?.({ status: 'error', response: null, error: `${res.status}: ${text.slice(0, 500)}`, ms: Date.now() - t, ...(info ? { retry_after_ms: info.retryAfterMs } : {}) });
+    onAttempt?.({ status: 'error', response: errResponse, error: `${res.status}: ${text.slice(0, 500)}`, ms: Date.now() - t, ...(info ? { retry_after_ms: info.retryAfterMs } : {}) });
     if (info?.kind === 'credit_exhausted' || info?.kind === 'proxy_budget') throw compatError(info);
+    if (compat && errResponse) break;
     if (!(compat ? RETRYABLE_STATUS.includes(res.status) : resendable(res.status)) || (compat && (attempt === 5 || res.status === 504))) break;
     await new Promise(r => setTimeout(r, Math.max(info?.retryAfterMs ?? 0, Math.min(60_000, 2000 * 2 ** attempt) + Math.random() * 1000)));
   }
@@ -317,8 +337,8 @@ export async function runAgent(cfg: LoopConfig): Promise<AgentRun> {
       }
     } else if (provider(cfg.model) === 'anthropic') {
       await anthropicLoop(cfg, run, specs, execute, maxTurns, fetchImpl);
-    } else if (provider(cfg.model) === 'particle') {
-      await particleLoop(cfg, run, specs, execute, maxTurns, fetchImpl);
+    } else if (provider(cfg.model) === 'particle' || provider(cfg.model) === 'gemini') {
+      await compatLoop(provider(cfg.model) as 'particle' | 'gemini', cfg, run, specs, execute, maxTurns, fetchImpl);
     } else {
       await openaiLoop(cfg, run, specs, execute, maxTurns, fetchImpl);
     }
@@ -343,7 +363,10 @@ function addServed(run: AgentRun, model: unknown) {
 function addUsage(run: AgentRun, usage: unknown) {
   const p = provider(run.model);
   const u = normalizeUsage(p === 'anthropic' ? 'anthropic' : 'openai', usage as object | undefined);
-  run.usage.input += u.uncached_input; run.usage.output += u.output;
+  const raw = (usage ?? {}) as Record<string, unknown>;
+  const output = p === 'gemini' && typeof raw.total_tokens === 'number' && typeof raw.prompt_tokens === 'number'
+    ? Math.max(u.output, raw.total_tokens - raw.prompt_tokens) : u.output;
+  run.usage.input += u.uncached_input; run.usage.output += output;
   run.usage.cache_read += u.cache_read; run.usage.cache_write += u.cache_write;
   run.usage.requests++;
   run.usd += responseUsd(p, run.model, { usage }) ?? 0;
@@ -351,9 +374,14 @@ function addUsage(run: AgentRun, usage: unknown) {
 
 type Exec = (name: string, args: Record<string, unknown>) => Promise<{ text: string; submitted: boolean }>;
 
-/** cfg.onAttempt with the loop's turn and what the request sent added to every attempt. */
-function attemptHook(cfg: LoopConfig, run: AgentRun, request: () => ReceiptRequest): ((a: ProviderAttempt) => void) | undefined {
-  return cfg.onAttempt && (a => cfg.onAttempt!({ ...a, turn: run.turns, request: request() }));
+/** cfg.onAttempt with billed non-2xx usage accounting and the loop's turn and sent request attached to every attempt. */
+function attemptHook(cfg: LoopConfig, run: AgentRun, request: () => ReceiptRequest): (a: ProviderAttempt) => void {
+  return a => {
+    if (a.status === 'error' && hasPositiveUsage(a.response?.usage)) {
+      addUsage(run, a.response.usage);
+    }
+    cfg.onAttempt?.({ ...a, turn: run.turns, request: request() });
+  };
 }
 
 /** What an Anthropic or OpenAI request sent: the effort exactly as passed (these providers run the level they are sent) and the output limit. */
@@ -471,28 +499,33 @@ async function openaiLoop(cfg: LoopConfig, run: AgentRun, specs: () => ToolSpec[
  * retries and stop rules are the other branches'. A tool call whose arguments are not a JSON object runs with `{}`, as
  * the OpenAI branch does, and its turn is counted in `unparseable_tool_turns`.
  */
-async function particleLoop(cfg: LoopConfig, run: AgentRun, specs: () => ToolSpec[], execute: Exec, maxTurns: number, fetchImpl: typeof fetch) {
+async function compatLoop(prov: 'particle' | 'gemini', cfg: LoopConfig, run: AgentRun, specs: () => ToolSpec[], execute: Exec, maxTurns: number, fetchImpl: typeof fetch) {
+  const table = COMPAT_PROVIDERS[prov];
+  if (!table || !Object.hasOwn(table.models, cfg.model)) {
+    throw new Error(`${prov}:${cfg.model} is not registered as a ${prov} agent model in COMPAT_PROVIDERS (registered: ${Object.keys(table?.models ?? {}).join(', ')})`);
+  }
   const currentTools = toolList(cfg, () => specs().map(s => ({ type: 'function' as const, function: { name: s.name, description: s.description, parameters: s.input_schema } })));
   const messages: CompatMessage[] = [{ role: 'system', content: cfg.system }, { role: 'user', content: cfg.user }];
   const promptCacheKey = createHash('sha256').update(`cat40\u0000${cfg.model}\u0000${cfg.system}\u0000${cfg.user}`).digest('hex').slice(0, 32);
   let nudged = false;
   for (let turn = 0; turn < maxTurns; turn++) {
     run.turns++;
-    const req = compatRequest(`particle:${cfg.model}`, messages, { effort: cfg.effort ?? 'high', maxOutputTokens: cfg.maxOutputTokens ?? 16_000, tools: currentTools(), toolChoice: 'auto', promptCacheKey });
+    const req = compatRequest(`${prov}:${cfg.model}`, messages, { effort: cfg.effort ?? 'high', maxOutputTokens: cfg.maxOutputTokens ?? 16_000, tools: currentTools(), toolChoice: 'auto', promptCacheKey });
     assertMetered(req);
     const s = Date.now();
-    const hook = attemptHook(cfg, run, () => req.sent);
-    const onAttempt = (a: ProviderAttempt) => {
-      if (a.status === 'error' && a.response?.usage) addUsage(run, a.response.usage);
-      hook?.(a);
-    };
+    const onAttempt = attemptHook(cfg, run, () => req.sent);
     const res = parseCompatResponse(await postJson(fetchImpl, req.url, req.headers, req.body, onAttempt, req.provider).catch(e => {
       if (compatMayHaveBilled(e)) run.timed_out = true;
       throw e;
     }));
     run.model_ms += Date.now() - s;
     addUsage(run, res.usage);
-    const calls: CompatToolCall[] = res.tool_calls.map(c => ({ id: String(c.id), type: 'function', function: { name: String(c.function?.name), arguments: String(c.function?.arguments ?? '') } }));
+    const calls: CompatToolCall[] = res.tool_calls.map(c => ({
+      id: String(c.id),
+      type: 'function',
+      function: { name: String(c.function?.name), arguments: String(c.function?.arguments ?? '') },
+      ...(c.extra_content !== undefined ? { extra_content: c.extra_content } : {}),
+    }));
     messages.push({ role: 'assistant', content: calls.length ? res.text || null : res.text, ...(calls.length ? { tool_calls: calls } : {}) });
     if (!calls.length) {
       run.text = res.text;
@@ -530,7 +563,8 @@ export function attemptReceipt(model: string, a: ProviderAttempt, ids: Pick<Usag
   const parts = (p === 'anthropic' ? (r.content ?? []) as Array<Record<string, unknown>> : p === 'openai' ? (r.output ?? []) as Array<Record<string, unknown>> : [])
     .flatMap(c => c.type === 'text' ? [String(c.text)] : c.type === 'tool_use' ? [`[tool_use ${String(c.name)}] ${JSON.stringify(c.input)}`]
       : c.type === 'message' ? ((c.content as Array<Record<string, unknown>>) ?? []).map(x => String(x.text ?? '')) : c.type === 'function_call' ? [`[tool_use ${String(c.name)}] ${String(c.arguments)}`] : []);
-  const compat = p === 'particle' && a.response ? parseCompatResponse(a.response) : null;
+  const isCompat = p === 'particle' || p === 'gemini';
+  const compat = isCompat && a.response ? parseCompatResponse(a.response) : null;
   if (compat) parts.push(...(compat.text ? [compat.text] : []), ...compat.tool_calls.map(c => `[tool_use ${String(c.function?.name)}] ${String(c.function?.arguments)}`));
   const finishRaw = p === 'anthropic' ? (typeof r.stop_reason === 'string' ? r.stop_reason : null) : p === 'openai' ? (typeof r.status === 'string' ? r.status : null) : compat?.finish ?? null;
   return {
@@ -538,7 +572,7 @@ export function attemptReceipt(model: string, a: ProviderAttempt, ids: Pick<Usag
       ...ids, model: `${p}:${model}`, response_model: typeof r.model === 'string' ? r.model : null, status: a.status, error: a.error, from_cache: false,
       finish: normalizeFinish(finishRaw), finish_raw: finishRaw, answer: parts.join('\n'), usage: a.response ? receiptUsage(usageSourceOf(`${p}:${model}`), r.usage) : null,
       usage_raw: r.usage && typeof r.usage === 'object' ? r.usage as Record<string, unknown> : null, delivered: null,
-      ...(a.request ? { request: a.request } : {}), ...(p === 'particle' ? { response_meta: responseMeta(a.response) } : {}),
+      ...(a.request ? { request: a.request } : {}), ...(isCompat ? { response_meta: responseMeta(a.response) } : {}),
     }),
     turn: a.turn ?? null, ms: a.ms, retry_after_ms: a.retry_after_ms ?? null,
   };
@@ -547,6 +581,7 @@ export function attemptReceipt(model: string, a: ProviderAttempt, ids: Pick<Usag
 /** One plain text completion (the claims judges), priced like an agent call. particle-1 never judges, so it is refused. */
 export async function runAgentText(model: string, system: string, user: string): Promise<{ text: string; usd: number }> {
   if (provider(model) === 'particle') throw new Error(`${model} never judges (plan GST-605: particle-1 answers and acts, it does not grade); pass a judge such as gpt-6.1-sol`);
+  if (provider(model) === 'gemini') throw new Error(`${model} is not a Cat 40 claims judge (runAgentText routes OpenAI and Anthropic judges only); pass a cross-family judge such as claude-opus-5-5 or gpt-6.2-sol`);
   if (provider(model) === 'openai') {
     const res = await fetch('https://api.openai.com/v1/responses', { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${process.env.OPENAI_API_KEY}` },
       body: JSON.stringify({ model, instructions: system, input: user, max_output_tokens: 8000, reasoning: { effort: 'low' } }) });

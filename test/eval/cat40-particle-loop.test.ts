@@ -6,13 +6,13 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { attemptReceipt, priceUsage, provider, runAgentText, type ProviderAttempt } from '../../eval/runner/cat40/loop.ts';
+import { attemptReceipt, priceUsage, provider, runAgent, runAgentText, type ProviderAttempt } from '../../eval/runner/cat40/loop.ts';
 import { PROSE_ANSWER_TOOL } from '../../eval/runner/systems/file-agent.ts';
-import { drive, type DriverFault, type DriverRequest } from './cat40-loop-driver.ts';
+import { drive, DRIVER_ARM, type DriverFault, type DriverRequest } from './cat40-loop-driver.ts';
 
 const ROOT = join(import.meta.dir, '../..');
 const FIXTURE = JSON.parse(readFileSync(join(ROOT, 'test/eval/fixtures/cat40-loop-bodies.json'), 'utf8')) as Record<string, DriverRequest[]>;
-const KEYS = ['ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'PARTICLE_API_KEY', 'PARTICLE_BASE_URL'] as const;
+const KEYS = ['ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'PARTICLE_API_KEY', 'PARTICLE_BASE_URL', 'GEMINI_API_KEY', 'GEMINI_OPENAI_BASE_URL'] as const;
 let saved: Record<string, string | undefined> = {};
 let delays: number[] = [];
 const realSetTimeout = globalThis.setTimeout;
@@ -20,8 +20,9 @@ const realRandom = Math.random;
 
 beforeEach(() => {
   saved = Object.fromEntries(KEYS.map(k => [k, process.env[k]]));
-  Object.assign(process.env, { ANTHROPIC_API_KEY: 'k', OPENAI_API_KEY: 'k', PARTICLE_API_KEY: 'test-key' });
+  Object.assign(process.env, { ANTHROPIC_API_KEY: 'k', OPENAI_API_KEY: 'k', PARTICLE_API_KEY: 'test-key', GEMINI_API_KEY: 'test-gemini-key' });
   delete process.env.PARTICLE_BASE_URL;
+  delete process.env.GEMINI_OPENAI_BASE_URL;
   delays = [];
   // Record every backoff wait and run it at once; a fixed jitter makes the default backoff exact.
   globalThis.setTimeout = ((fn: () => void, ms?: number) => { delays.push(ms ?? 0); fn(); return 0; }) as unknown as typeof setTimeout;
@@ -282,5 +283,161 @@ describe('attemptReceipt', () => {
     const openai = (await drive('openai', 'gpt-6.1-sol')).attempts.map(a => attemptReceipt('gpt-6.1-sol', a, ids));
     expect(openai[1]).toMatchObject({ model: 'openai:gpt-6.1-sol', finish_raw: 'completed', answer: 'The value is known.' });
     expect(openai[1].usage).toMatchObject({ convention: 'openai-responses', input_total: 102, cache_read: 40 });
+  });
+});
+
+describe('geminiLoop (gemini-4-neon against a local keyless mock server)', () => {
+  test('provider() routes gemini-4-neon, prices at $3/$15/$0.15, completes a multi-turn tool call echoing extra_content and omitting prompt_cache_key, and runAgentText refuses it', async () => {
+    expect(provider('gemini-4-neon')).toBe('gemini');
+    expect(priceUsage('gemini-4-neon', { input: 1_000_000, cache_read: 1_000_000, cache_write: 0, output: 1_000_000, requests: 1 })).toBeCloseTo(3 + 0.15 + 15, 10);
+    await expect(runAgentText('gemini-4-neon', 's', 'u')).rejects.toThrow('not a Cat 40 claims judge');
+
+    const seen: Array<{ path: string; auth: string | null; body: Record<string, any> }> = [];
+    const server = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      async fetch(req) {
+        const body = await req.json() as Record<string, any>;
+        seen.push({ path: new URL(req.url).pathname, auth: req.headers.get('authorization'), body });
+        const turn = seen.length;
+        if (turn === 1) {
+          return Response.json({
+            id: 'gem-1',
+            model: 'gemini-4-neon',
+            choices: [{
+              index: 0,
+              finish_reason: 'tool_calls',
+              message: {
+                role: 'assistant',
+                content: null,
+                tool_calls: [{
+                  id: 'call_gem_1',
+                  type: 'function',
+                  function: { name: 'lookup', arguments: '{"key":"a"}' },
+                  extra_content: { google: { thought_signature: 'sig_turn_1' } },
+                }],
+              },
+            }],
+            usage: { prompt_tokens: 1000, completion_tokens: 100, total_tokens: 1500, prompt_tokens_details: { cached_tokens: 200 } },
+          });
+        }
+        return Response.json({
+          id: 'gem-2',
+          model: 'gemini-4-neon',
+          choices: [{
+            index: 0,
+            finish_reason: 'tool_calls',
+            message: {
+              role: 'assistant',
+              content: null,
+              tool_calls: [{
+                id: 'call_gem_2',
+                type: 'function',
+                function: { name: 'submit_answer', arguments: '{"answer":"42","sources":["a"],"notes":""}' },
+              }],
+            },
+          }],
+          usage: { prompt_tokens: 1200, completion_tokens: 80, total_tokens: 1480, prompt_tokens_details: { cached_tokens: 400 } },
+        });
+      },
+    });
+    try {
+      process.env.GEMINI_OPENAI_BASE_URL = `http://127.0.0.1:${server.port}/v1beta/openai`;
+      const attempts: ProviderAttempt[] = [];
+      const run = await runAgent({
+        model: 'gemini-4-neon',
+        system: 'You answer from the knowledge base.',
+        user: 'What is a?',
+        arm: DRIVER_ARM,
+        effort: 'medium',
+        onAttempt: a => attempts.push(a),
+      });
+      expect(run.stop).toBe('submitted');
+      expect(run.final?.answer).toBe('42');
+      expect(run.turns).toBe(2);
+      expect(seen.map(s => [s.path, s.auth])).toEqual([
+        ['/v1beta/openai/chat/completions', 'Bearer test-gemini-key'],
+        ['/v1beta/openai/chat/completions', 'Bearer test-gemini-key'],
+      ]);
+      for (const s of seen) {
+        expect(s.body.prompt_cache_key).toBeUndefined();
+        expect(s.body.reasoning_effort).toBe('medium');
+        expect(s.body.max_completion_tokens).toBe(16_000);
+      }
+      expect(seen[1]!.body.messages[2].tool_calls[0].extra_content).toEqual({ google: { thought_signature: 'sig_turn_1' } });
+      expect(run.usage).toEqual({ input: 800 + 800, output: 500 + 280, cache_read: 200 + 400, cache_write: 0, requests: 2 });
+      expect(run.usd).toBeCloseTo(priceUsage('gemini-4-neon', run.usage), 12);
+      const rec = attemptReceipt('gemini-4-neon', attempts[0]!, { lane: 'test', role: 'reader', question_id: 'q1', replicate: 0, attempt: 0 });
+      expect(rec).toMatchObject({ model: 'gemini:gemini-4-neon', response_model: 'gemini-4-neon', status: 'ok', finish: 'tool_use', finish_raw: 'tool_calls', turn: 1 });
+      expect(rec.request).toMatchObject({ effort_sent: 'medium', effort_effective: 'medium', output_limit: 16_000 });
+      expect(rec.response_meta).toMatchObject({ truncated: false });
+    } finally {
+      server.stop(true);
+    }
+  });
+
+  test('refuses judge-only Gemini models before making any request and accounts billed non-2xx JSON usage once', async () => {
+    let calls = 0;
+    const neverCalled = (async () => { calls++; return new Response('{}', { status: 200 }); }) as unknown as typeof fetch;
+    for (const judgeOnly of ['gemini-4-argon', 'gemini-3.8-flash']) {
+      const refused = await runAgent({ model: judgeOnly, system: 's', user: 'u', arm: DRIVER_ARM, fetchImpl: neverCalled });
+      expect(refused.stop).toBe('error');
+      expect(refused.turns).toBe(0);
+      expect(refused.usage.requests).toBe(0);
+      expect(refused.error).toContain('not registered as a gemini agent model in COMPAT_PROVIDERS');
+    }
+    expect(calls).toBe(0);
+
+    let hit = 0;
+    const flaky = (async () => {
+      hit++;
+      if (hit === 1) {
+        return new Response(JSON.stringify({
+          error: { message: 'overloaded after thinking' },
+          usage: { prompt_tokens: 1000, completion_tokens: 20, total_tokens: 1420, prompt_tokens_details: { cached_tokens: 200 } },
+        }), { status: 503, headers: { 'content-type': 'application/json', 'retry-after': '0' } });
+      }
+      return Response.json({
+        id: 'gem-retry-ok',
+        model: 'gemini-4-neon',
+        choices: [{ index: 0, finish_reason: 'tool_calls', message: { role: 'assistant', content: null, tool_calls: [{ id: 'c1', type: 'function', function: { name: 'submit_answer', arguments: '{"answer":"ok","sources":["a"],"notes":""}' } }] } }],
+        usage: { prompt_tokens: 1000, completion_tokens: 50, total_tokens: 1250, prompt_tokens_details: { cached_tokens: 200 } },
+      });
+    }) as unknown as typeof fetch;
+    const attempts: ProviderAttempt[] = [];
+    const run = await runAgent({ model: 'gemini-4-neon', system: 's', user: 'u', arm: DRIVER_ARM, fetchImpl: flaky, onAttempt: a => attempts.push(a) });
+    expect(run.stop).toBe('error');
+    expect(hit).toBe(1);
+    expect(run.usage).toEqual({ input: 800, output: 420, cache_read: 200, cache_write: 0, requests: 1 });
+    expect(run.usd).toBeCloseTo(priceUsage('gemini-4-neon', run.usage), 12);
+    expect(attempts).toHaveLength(1);
+    const errRec = attemptReceipt('gemini-4-neon', attempts[0]!, { lane: 'test', role: 'reader', question_id: 'q-err', replicate: 0, attempt: 0 });
+    expect(errRec.status).toBe('error');
+    expect(errRec.usage).toEqual({ convention: 'openai-chat', input_total: 1000, input_uncached: 800, cache_read: 200, cache_write: 0, output_total: 420, reasoning: 400 });
+
+    let oaHits = 0;
+    const oaFlaky = (async () => {
+      oaHits++;
+      if (oaHits === 1) {
+        return new Response(JSON.stringify({
+          error: { message: 'overloaded after work' },
+          usage: { input_tokens: 500, output_tokens: 40, input_tokens_details: { cached_tokens: 100 } },
+        }), { status: 503, headers: { 'content-type': 'application/json' } });
+      }
+      return Response.json({
+        id: 'resp_ok',
+        model: 'gpt-6.2-sol',
+        status: 'completed',
+        output: [{ type: 'function_call', call_id: 'c1', name: 'submit_answer', arguments: '{"answer":"ok","sources":["a"],"notes":""}' }],
+        usage: { input_tokens: 600, output_tokens: 50, input_tokens_details: { cached_tokens: 100 } },
+      });
+    }) as unknown as typeof fetch;
+    const oaAttempts: ProviderAttempt[] = [];
+    const oaRun = await runAgent({ model: 'gpt-6.2-sol', system: 's', user: 'u', arm: DRIVER_ARM, fetchImpl: oaFlaky, onAttempt: a => oaAttempts.push(a) });
+    expect(oaRun.stop).toBe('submitted');
+    expect(oaHits).toBe(2);
+    expect(oaAttempts).toHaveLength(2);
+    expect(oaRun.usage).toEqual({ input: 400 + 500, output: 40 + 50, cache_read: 100 + 100, cache_write: 0, requests: 2 });
+    expect(oaRun.usd).toBeCloseTo(priceUsage('gpt-6.2-sol', oaRun.usage), 12);
   });
 });

@@ -149,7 +149,7 @@ export function responseMeta(response: unknown): ResponseMeta {
 export function usageSourceOf(model: string): Exclude<UsageSource, 'gbrain-think'> {
   const [provider, name] = model.includes(':') ? [model.slice(0, model.indexOf(':')), model.slice(model.indexOf(':') + 1)] : ['', model];
   if (provider === 'anthropic' || (!provider && /^claude/.test(name))) return 'anthropic';
-  if (provider === 'openai' || OPENAI_CHAT_COMPATIBLE.has(provider) || (!provider && /^(gpt|o\d|chatgpt)/.test(name))) return 'openai';
+  if (provider === 'openai' || OPENAI_CHAT_COMPATIBLE.has(provider) || (!provider && /^(gpt|o\d|chatgpt|gemini-|particle-)/.test(name))) return 'openai';
   throw new Error(`no usage convention for ${model}; add one to eval/runner/usage-receipt.ts`);
 }
 
@@ -172,14 +172,21 @@ export function normalizeUsage(source: UsageSource, raw: unknown): NormalizedUsa
     return { convention: 'gbrain-think', input_total: input ?? 0, input_uncached: null, cache_read: null, cache_write: null, output_total: output ?? 0, reasoning: null };
   }
   const chat = u.prompt_tokens !== undefined || u.completion_tokens !== undefined;
-  const total = num(chat ? u.prompt_tokens : u.input_tokens) ?? 0;
+  const responses = u.input_tokens !== undefined || u.output_tokens !== undefined;
+  if (!chat && !responses) return null;
+  const promptTok = num(chat ? u.prompt_tokens : u.input_tokens);
+  const total = promptTok ?? 0;
   const inDetails = obj(chat ? u.prompt_tokens_details : u.input_tokens_details);
   const outDetails = obj(chat ? u.completion_tokens_details : u.output_tokens_details);
   const read = num(inDetails.cached_tokens) ?? 0;
   const write = num(inDetails.cache_write_tokens) ?? 0;
+  const rawOut = num(chat ? u.completion_tokens : u.output_tokens) ?? 0;
+  const totalTok = num(u.total_tokens);
+  const outputTotal = chat && promptTok !== null && totalTok !== null ? Math.max(rawOut, totalTok - promptTok) : rawOut;
+  const reasoning = num(outDetails.reasoning_tokens) ?? (chat && outputTotal > rawOut ? outputTotal - rawOut : null);
   return {
     convention: chat ? 'openai-chat' : 'openai-responses', input_total: total, input_uncached: Math.max(0, total - read - write), cache_read: read, cache_write: write,
-    output_total: num(chat ? u.completion_tokens : u.output_tokens) ?? 0, reasoning: num(outDetails.reasoning_tokens),
+    output_total: outputTotal, reasoning,
   };
 }
 

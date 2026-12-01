@@ -33,13 +33,14 @@ import { assertMetered, compatBaseUrl, compatRequest } from '../eval/runner/prov
 
 export const ROUND_MODELS = [
   'anthropic:claude-opus-5-5', 'anthropic:claude-sonnet-5-5', 'anthropic:claude-fable-5-1',
-  'openai:gpt-6.1-sol', 'openai:gpt-6-luna', 'openai:gpt-5.4', 'openai:gpt-4o-2024-08-06', 'particle:particle-1',
+  'openai:gpt-6.1-sol', 'openai:gpt-6-luna', 'openai:gpt-5.4', 'openai:gpt-4o-2024-08-06',
+  'gemini:gemini-4-neon', 'particle:particle-1',
 ];
 
 /** USD per 1M tokens. */
 export interface ListedPrice { input: number; cache_read: number | null; output: number }
 export interface ListedModel {
-  provider: 'openai' | 'anthropic' | 'particle';
+  provider: 'openai' | 'anthropic' | 'gemini' | 'particle';
   id: string;
   created: number;
   /** Particle only: `default` or the listed tier (`flex`). */
@@ -48,7 +49,7 @@ export interface ListedModel {
   /** Particle only: SHA-256 of the listing's description. */
   description_sha256?: string;
 }
-export type Family = 'opus' | 'sonnet' | 'fable' | 'gpt' | 'particle';
+export type Family = 'opus' | 'sonnet' | 'fable' | 'gpt' | 'gemini' | 'particle';
 
 /** particle-1's default-tier listing as read on 2026-10-31 (GET /v1/models); a change warns that Particle may have changed the model behind the id. */
 export const PARTICLE_LISTINGS: Record<string, { created: number; description_sha256: string; checked: string }> = {
@@ -60,6 +61,10 @@ export function classify(m: ListedModel): { family: Family; version: number[] } 
   if (m.provider === 'anthropic') {
     const hit = /^claude-(opus|sonnet|fable)-(\d+)(?:-(\d{1,2}))?$/.exec(m.id);
     return hit ? { family: hit[1] as Family, version: [Number(hit[2]), Number(hit[3] ?? 0)] } : null;
+  }
+  if (m.provider === 'gemini') {
+    const hit = /^gemini-(\d+)(?:\.(\d+))?-neon$/.exec(m.id);
+    return hit ? { family: 'gemini', version: [Number(hit[1]), Number(hit[2] ?? 0)] } : null;
   }
   if (m.provider === 'particle') {
     const hit = /^particle-(\d+)(?:\.(\d+))?$/.exec(m.id);
@@ -73,14 +78,23 @@ const cmp = (a: number[], b: number[]) => (a[0]! - b[0]!) || (a[1]! - b[1]!);
 
 /** Newest id per family by version, then by provider creation time. */
 export function newestByFamily(models: ListedModel[]): Record<Family, string | null> {
-  const best: Record<Family, { id: string; version: number[]; created: number } | null> = { opus: null, sonnet: null, fable: null, gpt: null, particle: null };
+  const best: Record<Family, { id: string; version: number[]; created: number } | null> = { opus: null, sonnet: null, fable: null, gpt: null, gemini: null, particle: null };
   for (const m of models) {
     const c = classify(m);
     if (!c) continue;
     const cur = best[c.family];
     if (!cur || cmp(c.version, cur.version) > 0 || (cmp(c.version, cur.version) === 0 && m.created > cur.created)) best[c.family] = { id: m.id, version: c.version, created: m.created };
   }
-  return { opus: best.opus?.id ?? null, sonnet: best.sonnet?.id ?? null, fable: best.fable?.id ?? null, gpt: best.gpt?.id ?? null, particle: best.particle?.id ?? null };
+  return { opus: best.opus?.id ?? null, sonnet: best.sonnet?.id ?? null, fable: best.fable?.id ?? null, gpt: best.gpt?.id ?? null, gemini: best.gemini?.id ?? null, particle: best.particle?.id ?? null };
+}
+
+/** Gemini's /v1beta/openai/models answer as listed models, stripping any leading `models/` namespace. */
+export function geminiListing(json: unknown): ListedModel[] {
+  return ((json as { data?: Array<Record<string, any>> })?.data ?? []).map(m => ({
+    provider: 'gemini' as const,
+    id: String(m.id).replace(/^models\//, ''),
+    created: typeof m.created === 'number' && Number.isFinite(m.created) ? m.created : 0,
+  }));
 }
 
 /** Particle's /v1/models answer as listed models: one per id and service tier, Particle's own ids without `particle-ai/`, prices per 1M tokens. */
@@ -111,6 +125,8 @@ export interface FreshnessReport { warnings: string[]; blocking: string[] }
 export interface AssessOptions {
   /** Why Particle's list was not read (no key); its models' listing and price checks are skipped. */
   particleSkipped?: string | null;
+  /** Why Gemini's list was not read (no key); its models' listing checks are skipped. */
+  geminiSkipped?: string | null;
   /** The ledger's price of a called model, compared with Particle's default-tier list price. */
   ledgerPrice?: (id: string) => { input: number; output: number; cache_read?: number } | undefined;
 }
@@ -131,6 +147,12 @@ export function assess(called: string[], listed: ListedModel[], priced: (id: str
     if (/^claude-fable-/.test(id)) warnings.push(`${c} is Fable: smoke tests only, never paid counted cells, practice rounds or held-out runs (Opus 5.5 is the top counted Anthropic model)`);
     if (id === 'gpt-4.1-mini') warnings.push(`${c} runs only as the single bridge to an earlier eval's results (earlier BEAM runs); drop it if another model already links the two runs`);
     if (!priced(c)) blocking.push(`${c} has no price: register it in CHAT_PRICE_OVERRIDES in eval/runner/budget-ledger.ts (and pass --price-input/--price-output to harnesses that read gbrain's table), with the provider's pricing page as the source`);
+    if (c.startsWith('gemini:')) {
+      if (options.geminiSkipped) { warnings.push(`${c}: Gemini's model list was not read (${options.geminiSkipped}), so its listing was not checked`); continue; }
+      const row = listed.find(m => m.provider === 'gemini' && m.id === id);
+      if (!row) blocking.push(`${c} is not in Gemini's model list: check the id at ai.google.dev/gemini-api/docs/models before calling it`);
+      continue;
+    }
     if (!c.startsWith('particle:')) continue;
     if (options.particleSkipped) { warnings.push(`${c}: Particle's model list was not read (${options.particleSkipped}), so its listing and list price were not checked`); continue; }
     const row = listed.find(m => m.provider === 'particle' && m.id === id && m.service_tier === 'default');
@@ -171,6 +193,26 @@ export async function listParticleModels(env: Record<string, string | undefined>
   }
 }
 
+/**
+ * Gemini's OpenAI-compatible model list, or why it was skipped (no key). Follows GEMINI_OPENAI_BASE_URL and applies
+ * compatSend's host check (`assertMetered`) so GEMINI_API_KEY never goes to an unpriced or cleartext remote host.
+ */
+export async function listGeminiModels(env: Record<string, string | undefined> = process.env, fetchImpl: typeof fetch = fetch, opts: { required?: boolean } = {}): Promise<{ models: ListedModel[] } | { skipped: string }> {
+  if (!env.GEMINI_API_KEY) return { skipped: 'GEMINI_API_KEY is not set' };
+  try {
+    const base = compatBaseUrl('gemini', env);
+    const chat = compatRequest('gemini:gemini-4-neon', [], {}, env);
+    try { assertMetered(chat); }
+    catch (e) { throw new Error(`Gemini model list: GEMINI_API_KEY is not sent to ${new URL(base).hostname}, because compatSend's host check refuses it: ${(e as Error).message}`); }
+    const res = await fetchImpl(`${base}/models`, { headers: { authorization: `Bearer ${env.GEMINI_API_KEY}` }, signal: AbortSignal.timeout(30_000) });
+    if (!res.ok) throw new Error(`Gemini model list: HTTP ${res.status}`);
+    return { models: geminiListing(await res.json()) };
+  } catch (e) {
+    if (opts.required ?? true) throw e;
+    return { skipped: `${(e as Error).message}; no Gemini model is in this run` };
+  }
+}
+
 async function listModels(): Promise<ListedModel[]> {
   const out: ListedModel[] = [];
   const oa = await fetch('https://api.openai.com/v1/models', { headers: { Authorization: `Bearer ${process.env.OPENAI_API_KEY ?? ''}` } });
@@ -187,17 +229,25 @@ if (import.meta.main) {
   const called = flag > 0 ? process.argv[flag + 1]!.split(',') : ROUND_MODELS;
   let listed: ListedModel[];
   let particle: Awaited<ReturnType<typeof listParticleModels>>;
+  let gemini: Awaited<ReturnType<typeof listGeminiModels>>;
   try {
     listed = await listModels();
     particle = await listParticleModels(process.env, fetch, { required: called.some(c => c.startsWith('particle:')) });
+    gemini = await listGeminiModels(process.env, fetch, { required: called.some(c => c.startsWith('gemini:')) });
   } catch (e) {
     console.error(`model-freshness: ${(e as Error).message}; check the provider key and retry`);
     process.exit(2);
   }
   if ('skipped' in particle) console.log(`skip: Particle's model list (${particle.skipped})`);
   else listed.push(...particle.models);
+  if ('skipped' in gemini) console.log(`skip: Gemini's model list (${gemini.skipped})`);
+  else listed.push(...gemini.models);
   const priced = (id: string) => chatPrice(id) !== undefined;
-  const report = assess(called, listed, priced, { particleSkipped: 'skipped' in particle ? particle.skipped : null, ledgerPrice: chatPrice });
+  const report = assess(called, listed, priced, {
+    particleSkipped: 'skipped' in particle ? particle.skipped : null,
+    geminiSkipped: 'skipped' in gemini ? gemini.skipped : null,
+    ledgerPrice: chatPrice,
+  });
   for (const w of report.warnings) console.log(`warning: ${w}`);
   for (const b of report.blocking) console.error(`blocking: ${b}`);
   const listings = Object.fromEntries(called.filter(c => c.startsWith('particle:')).map(c => [c, particleListingIdentity(listed, c.slice('particle:'.length))]));

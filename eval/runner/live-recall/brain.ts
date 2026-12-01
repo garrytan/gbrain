@@ -48,6 +48,13 @@ export const ABORT_CODES = {
   LR_JUDGE_CHECK: 'The counted run has no passing judge check (R78) for this task file and harness; run tasks.ts judge-check, and if it does not pass, send judge-check.json to GBEV-3, who decides before any counted call.',
   LR_PROVIDER_REJECTED: 'A provider refused the key, the model or the account (401, 403, 404, another 4xx, a credit or billing 400, OpenAI\'s 429 insufficient_quota, or Particle\'s 402 for an empty prepaid balance); that episode has no record. Fix the key, model access or balance, then continue with --resume.',
   LR_GOLD_OUT_OF_SOURCE: 'A gold page lives only in a source other than the one the runner reads (the source `gbrain sources current` names from the repository root in this shell); nothing was written and no task was dropped. Send the detail line to GBEV-3, which decides between fixing the gold slug and reading another source.',
+  LR_EXPORT_CAP: 'The read-only Markdown export exceeded --max-export-bytes; nothing was kept on disk. Run --dry-run-export to check exact size before raising the limit.',
+  LR_DISK_USAGE_CAP: 'Filesystem usage on the export root exceeded --max-disk-usage-pct (default 80%); free disk space or pass a quieter --export-root.',
+  LR_EXPORT_CLEANUP: 'The temporary grep export directory still existed after deletion; remove it manually and inspect filesystem permissions.',
+  LR_RIPGREP_MISSING: 'ripgrep (/usr/bin/rg or rg on PATH) is required for the grep baseline arm; install ripgrep and rerun.',
+  LR_EXPORT_UNSAFE_SLUG: 'A page row held a slug that could not be mapped safely to a relative Markdown path inside the export root; nothing was written outside the root.',
+  LR_NON_DEFAULT_SOURCE: 'The grep baseline only exports source default; unset GBRAIN_SOURCE and run from a checkout whose gbrain source resolves to default.',
+  LR_RUN_LOCKED: 'Another live-recall invocation currently holds the lock for this --out run directory; wait for it to finish or pass a separate --out directory.',
 } as const;
 export type AbortCode = keyof typeof ABORT_CODES;
 

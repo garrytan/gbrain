@@ -99,6 +99,7 @@ export function qualifiedModel(reader: string): string {
   if (reader.startsWith('claude-')) return `anthropic:${reader}`;
   if (reader.startsWith('gpt-') || /^o\d/.test(reader)) return `openai:${reader}`;
   if (reader.startsWith('particle-')) return `particle:${reader}`;
+  if (reader.startsWith('gemini-')) return `gemini:${reader}`;
   throw new Error(`no provider for reader ${reader}`);
 }
 

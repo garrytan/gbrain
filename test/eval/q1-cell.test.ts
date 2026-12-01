@@ -1482,7 +1482,10 @@ describe('the generated cell manifest', () => {
     const def = cellDef('baseline-recency', 'in-process', [component({ readers: ['particle:particle-1'], reader_replicates: {} })], { configuration: 'baseline' });
     const [unit] = campaignCells({ ...m, cells: [def], smoke_cells: [] });
     expect([unit.providers, unit.pass]).toEqual([['openai', 'anthropic', 'particle'], ['OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'PARTICLE_API_KEY']]);
-    expect(campaignManifest(m).output_caps).toEqual({ extraction: 4096, reader: 2048, judge: 2048, agent: 16000, 'reader@particle:particle-1': 16000 });
+    const gemDef = cellDef('baseline-recency', 'in-process', [component({ readers: ['gemini:gemini-4-neon'], reader_replicates: {} })], { configuration: 'baseline' });
+    const [gemUnit] = campaignCells({ ...m, cells: [gemDef], smoke_cells: [] });
+    expect([gemUnit.providers, gemUnit.pass]).toEqual([['openai', 'anthropic', 'gemini'], ['OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'GEMINI_API_KEY']]);
+    expect(campaignManifest(m).output_caps).toEqual({ extraction: 4096, reader: 2048, judge: 2048, agent: 16000, 'reader@particle:particle-1': 16000, 'reader@gemini:gemini-4-neon': 16000 });
   });
 
   test('A24: every unit the A23 price counts as answering again or rerunning fresh carries the flag that makes its resume do it', () => {

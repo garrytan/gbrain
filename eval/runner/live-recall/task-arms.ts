@@ -23,11 +23,14 @@ import { importGbrain, type GbrainUnderTest } from '../gbrain-under-test.ts';
 import { uniqueInOrder } from '../metrics.ts';
 import { ParticleCreditExhausted } from '../providers/openai-compatible.ts';
 import { LiveRecallAbort } from './brain.ts';
+import { GREP_PROMPT, GREP_TOOLS, GrepArm, readExportedPage, type GrepArmOptions } from './grep-arm.ts';
 import { FAILURE_STAGES } from './run.ts';
 import { JUDGE_PAGE_CHARS, JUDGE_SYSTEM, JUDGED_CITATIONS, VERDICT_TOOL, derive, judgeUser, parseVerdict, type Derived, type Verdict } from './task-judge.ts';
 
+export { GREP_PROMPT, GREP_TOOLS, GrepArm, type GrepArmOptions };
 export const ARMS = ['A', 'B', 'C', 'D'] as const;
-export type TaskArm = (typeof ARMS)[number];
+export const ALL_ARMS = ['A', 'B', 'C', 'D', 'grep'] as const;
+export type TaskArm = (typeof ALL_ARMS)[number];
 export const FORMS = ['paraphrase', 'exact'] as const;
 export type TaskForm = (typeof FORMS)[number];
 export const TOOL_NAMES = ['query', 'search', 'get_page'] as const;
@@ -319,6 +322,10 @@ export const episodeKey = (form: TaskForm, task: string, arm: TaskArm, model: st
 
 export interface EpisodeContext {
   reader: GbrainReader;
+  /** Confined read-only Markdown export directory for the grep baseline arm. */
+  grepRoot?: string | null;
+  /** Optional ripgrep settings for the grep baseline arm. */
+  grepOptions?: GrepArmOptions;
   /** Runs a model call inside its provider's concurrency limit. */
   limit: <T>(model: string, run: () => Promise<T>) => Promise<T>;
   /** Throws the run's cap stop (the guard's BudgetExceededError) once the budget guard has refused a reservation. */
@@ -404,6 +411,11 @@ export async function runEpisode(ctx: EpisodeContext, task: Task, form: TaskForm
       summaryCited = citedSlugs(summary, final.sources, calls.flatMap(c => c.slugs));
       const user = 'Question:\n' + question + '\n\nSummary from the research helper:\n' + (summary.trim() || '(The research helper returned no summary.)') + (summaryCited.length ? '\n\nSlugs the summary cites: ' + summaryCited.join(', ') : '');
       run = await ask({ ...loopConfig(model), system: PROMPTS.C_ANSWERER, user, arm: NO_TOOLS, submitTool: ANSWER_TOOL });
+    } else if (arm === 'grep') {
+      if (!ctx.grepRoot) throw new HarnessError('grep arm requires an exported notes directory');
+      const g = new GrepArm(ctx.grepRoot, { maxResultChars: TOOL_RESULT_CHARS, ...ctx.grepOptions });
+      run = await ask({ ...loopConfig(model), system: GREP_PROMPT, user: question, arm: g, submitTool: ANSWER_TOOL });
+      calls = calls.concat(g.calls);
     } else {
       const top = await ctx.reader.top(question);
       stages.push(...top.degraded);
@@ -418,15 +430,21 @@ export async function runEpisode(ctx: EpisodeContext, task: Task, form: TaskForm
       const user = 'Question:\n' + question + '\n\n' + (pages.length ? pages.join('\n\n') : '(The search returned no pages.)');
       run = await ask({ ...loopConfig(model), system: PROMPTS.D, user, arm: NO_TOOLS, submitTool: ANSWER_TOOL });
     }
-    roles.answer = use(run, arm === 'B' ? calls.length : 0);
+    roles.answer = use(run, arm === 'B' || arm === 'grep' ? calls.length : 0);
     let status = statusOf(run);
     if (status !== 'timed_out' && status !== 'harness_error' && (stages.some(s => FAILURE_STAGES.has(s)) || metaMissing > 0)) status = 'degraded';
     const final = (run.final ?? {}) as { answer?: unknown; sources?: unknown };
     const answer = status === 'answered' || status === 'degraded' ? (typeof final.answer === 'string' ? final.answer : '') : '';
-    const cited = citedSlugs(answer, final.sources, [...calls.flatMap(c => c.slugs), ...(pasted ?? [])]);
+    const rawCited = citedSlugs(answer, final.sources, [...calls.flatMap(c => c.slugs), ...(pasted ?? [])]);
+    const cited = arm === 'grep' ? uniqueInOrder(rawCited.map(s => s.replace(/\.md$/, ''))) : rawCited;
     const snapshots: AnswerRecord['snapshots'] = [];
     if (status === 'answered' && arm !== 'A') {
-      for (const slug of cited.slice(0, JUDGED_CITATIONS)) snapshots.push({ slug, text: (await ctx.reader.page(slug))?.slice(0, JUDGE_PAGE_CHARS) ?? null });
+      for (const slug of cited.slice(0, JUDGED_CITATIONS)) {
+        const pageText = arm === 'grep'
+          ? (ctx.grepRoot ? readExportedPage(ctx.grepRoot, slug) : null)
+          : (ctx.reader ? await ctx.reader.page(slug) : null);
+        snapshots.push({ slug, text: pageText?.slice(0, JUDGE_PAGE_CHARS) ?? null });
+      }
     }
     ctx.capCheck();
     return record(status, run, {
@@ -438,12 +456,12 @@ export async function runEpisode(ctx: EpisodeContext, task: Task, form: TaskForm
 
 function exposure(task: Task, calls: ToolCall[], cited: string[], summaryCited: string[] | null, pasted: string[] | null): Exposure {
   const gold = new Set(task.gold_pages);
-  const searches = calls.filter(c => c.name !== 'get_page');
+  const searches = calls.filter(c => c.name !== 'get_page' && c.name !== 'read_file' && c.name !== 'list_files');
   return {
     tool_calls: calls.length,
     searched: searches.length > 0,
     gold_seen: searches.some(c => c.slugs.some(s => gold.has(s))),
-    gold_opened: calls.some(c => c.name === 'get_page' && c.ok && c.slug !== null && gold.has(c.slug)),
+    gold_opened: calls.some(c => (c.name === 'get_page' || c.name === 'read_file') && c.ok && c.slug !== null && gold.has(c.slug)),
     gold_cited: cited.some(s => gold.has(s)),
     summary_gold_cited: summaryCited ? summaryCited.some(s => gold.has(s)) : null,
     pasted_gold: pasted ? pasted.some(s => gold.has(s)) : null,

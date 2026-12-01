@@ -13,7 +13,7 @@ import { PROVIDER_KEYS } from '../support/no-provider-keys.ts';
 
 const REPO = join(import.meta.dir, '../..');
 const dir = mkdtempSync(join(tmpdir(), 'sota-ubicloud-'));
-const DUMMIES = { ANTHROPIC_API_KEY: 'dummy-anthropic', OPENAI_API_KEY: 'dummy-openai', VOYAGE_API_KEY: 'dummy-voyage', PARTICLE_API_KEY: 'dummy-particle' };
+const DUMMIES = { ANTHROPIC_API_KEY: 'dummy-anthropic', OPENAI_API_KEY: 'dummy-openai', GEMINI_API_KEY: 'dummy-gemini', VOYAGE_API_KEY: 'dummy-voyage', PARTICLE_API_KEY: 'dummy-particle' };
 
 /**
  * A fake ubi-runner: it logs each subcommand to <root>/calls, list prints <root>/vms, run appends its arguments to <root>/launches and exits runExit (leaving its -n VM in <root>/vms
@@ -39,7 +39,7 @@ describe('run.sh, with a fake runner', () => {
     const f = fakeRunner('keys');
     for (const w of ['rehearse', 'oracle-dev', 'dev-agent', 'particle', 'leader-cache']) expect(f.launch([w, '5']).status).toBe(0);
     expect(f.launches().map(passed)).toEqual([
-      [], ['ANTHROPIC_API_KEY', 'OPENAI_API_KEY'], ['ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'VOYAGE_API_KEY'], ['ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'VOYAGE_API_KEY', 'PARTICLE_API_KEY'], ['ANTHROPIC_API_KEY', 'OPENAI_API_KEY']]);
+      [], ['ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'GEMINI_API_KEY'], ['ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'GEMINI_API_KEY', 'VOYAGE_API_KEY'], ['ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'VOYAGE_API_KEY', 'PARTICLE_API_KEY'], ['ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'GEMINI_API_KEY']]);
     expect(f.launches()[3]).toContain('--setup eval/runner/sota/ubicloud/setup.sh');
     expect(f.launches()[3]).toContain(`--push ${f.home}/.capy/work/sota-windows/particle:work/particle`);
     expect(f.launches()[3]).toContain('-- bash eval/runner/sota/ubicloud/vm-run.sh particle 5');
@@ -48,7 +48,7 @@ describe('run.sh, with a fake runner', () => {
 
   test('refuses a window missing a key, an unknown window, a live VM of its owner, a failed VM list and a second launch holding the state lock', () => {
     const f = fakeRunner('refusals');
-    const missing = f.launch(['dev-agent', '5'], { ANTHROPIC_API_KEY: 'dummy', OPENAI_API_KEY: 'dummy' });
+    const missing = f.launch(['dev-agent', '5'], { ANTHROPIC_API_KEY: 'dummy', OPENAI_API_KEY: 'dummy', GEMINI_API_KEY: 'dummy' });
     expect([missing.status, missing.stderr]).toEqual([2, expect.stringContaining('run.sh: window dev-agent needs VOYAGE_API_KEY set')]);
     expect(f.launch(['nightly', '5']).status).toBe(2);
     writeFileSync(join(f.root, 'vms'), 'ubirun-gbev78-1-abc-t12 running\n');

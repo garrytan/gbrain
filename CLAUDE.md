@@ -153,10 +153,11 @@ the weekly `stable` tag, the `latest-stable` alias or this repository's `package
 ### Choose models
 
 gbrain and gstack are built for frontier models, so every model-comparison run (Cat 40 Model Ladder, answer-model
-benchmarks and any paid agent-task eval) tests them on the newest frontier Opus and GPT, today `claude-opus-5-5` and
-`gpt-6.2-sol`, plus `particle-1` as the primary low-cost model. These rules follow the gbrain project rule of
-2026-10-07, Garry's decision of 2026-10-31 that `claude-opus-5-5` and `particle-1` are the primary models, and his
-rule of 2026-11-01 that evals test gbrain and gstack on frontier models.
+benchmarks and any paid agent-task eval) tests them on the newest frontier Opus, GPT and Gemini Neon, today
+`claude-opus-5-5`, `gpt-6.2-sol` and `gemini-4-neon`, plus `particle-1` as the primary low-cost model. These rules
+follow the gbrain project rule of 2026-10-07, Garry's decision of 2026-10-31 that `claude-opus-5-5` and `particle-1`
+are the primary models, his rule of 2026-11-01 that evals test gbrain and gstack on frontier models, and his 2026-12-01
+addition of `gemini-4-neon`.
 
 - **Run the primary models: `claude-opus-5-5` and the newest Particle model, today `particle-1` (Garry, 2026-10-31).**
   Every model-comparison run includes both as readers or agents, and its first table shows both with cost per correct
@@ -167,12 +168,14 @@ rule of 2026-11-01 that evals test gbrain and gstack on frontier models.
   receipt records the effort sent and effective, the limit and the weight version. A runner with no `particle:` route
   lists particle-1 under `models_not_run` with the reason. First paired numbers:
   [particle replay](docs/benchmarks/2026-11-01-longmemeval-particle-replay/REPORT.md).
-- **Always run the newest frontier Opus and GPT.** Today's counted frontier readers are `claude-opus-5-5` and
-  `gpt-6.2-sol`, as `FRONTIER_READERS` in `eval/runner/systems/baselines.ts` names them, and the ledger prices both.
-  The workload sweep's model check requires them. Before a run, check which models
-  are newest (`bun scripts/model-freshness.ts` reads the providers' model lists, Particle's included) and add any that
-  the run doesn't already include. Register a price for a new model in `eval/runner/budget-ledger.ts` so the ledger can
-  reserve it.
+- **Always run the newest frontier Opus, GPT and Gemini Neon.** Today's counted frontier readers are `claude-opus-5-5`,
+  `gpt-6.2-sol` and `gemini-4-neon`, as `FRONTIER_READERS` in `eval/runner/systems/baselines.ts` names them, and the
+  ledger prices all three. `gemini:gemini-4-neon` runs through Google's OpenAI-compatible Chat Completions endpoint
+  (`https://generativelanguage.googleapis.com/v1beta/openai` with `GEMINI_API_KEY`), with a 16,000-token output floor
+  for thinking and `high` default effort (`medium` on full-context and agent baselines). The workload sweep's model check
+  requires all three. Before a run, check which models are newest (`bun scripts/model-freshness.ts` reads the OpenAI,
+  Anthropic, Gemini and Particle model lists) and add any that the run doesn't already include. Register a price for a
+  new model in `eval/runner/budget-ledger.ts` so the ledger can reserve it.
 - **particle-1 never judges a counted cell.** Counted judges stay protocol-matched (for example `gpt-6.1-sol` for Cat 40
   Hard), within the gpt-4o suspension below. particle-1 becomes the default reader and agent for a development loop
   once it passes that loop's preregistered agreement test; development judges are the ones the dataset's harness fixes,
@@ -183,7 +186,9 @@ rule of 2026-11-01 that evals test gbrain and gstack on frontier models.
   and says so in its preregistration or brief.
 - **Judges are separate from the models under test.** A protocol's judge stays. Where the protocol leaves the judge
   open, a cheaper judge is fine, Sonnet and Haiku included, as long as no model judges its own family's rows: a Claude
-  judge never grades a Claude model's answers, and a GPT judge never grades a GPT model's.
+  judge never grades a Claude model's answers, a GPT judge never grades a GPT model's, and a Google/Gemini judge never
+  grades `gemini-4-neon`'s counted rows (use a non-Google judge such as `claude-opus-5-5`, `gpt-6.2-astra` or
+  `gpt-6.2-sol`).
 - **Fable is for smoke tests only (Garry, 2026-10-07).** Opus 5.5 is the top Anthropic model in counted runs. Run
   Fable only in small smoke tests (for example a pre-merge agent smoke), never in paid counted cells, practice
   rounds or held-out runs. A run already preregistered with Fable records the change and its reason in the
@@ -216,8 +221,8 @@ rule of 2026-11-01 that evals test gbrain and gstack on frontier models.
   rather than counting it as a win or a tie.
 - **Preregistered gates keep their model list.** To change the models of an existing preregistered gate, record the
   change and its reason in the preregistration before any new cell runs. A preregistered program that names Sonnet or
-  Haiku as a model under test makes that change before its next run: Opus 5.5, GPT-6.2 Sol and, where the runner has a
-  route, particle-1.
+  Haiku as a model under test makes that change before its next run: Opus 5.5, GPT-6.2 Sol, Gemini 4 Neon and, where
+  the runner has a route, particle-1.
 - **Defaults follow the same rules.** A live category's default models are current-generation models, and its default
   models under test are frontier models, never Sonnet or Haiku. `test/eval/model-defaults.test.ts` holds both, for
   single defaults and for comparison sets. A default that keeps an older model, or a Sonnet or Haiku model under test,
@@ -251,6 +256,12 @@ Maintain the dated source list in [comparison-systems.md](docs/comparison-system
 When a claim changes, keep the old result identifiable and explain the new evidence. Keep changelog dates, attribution, audit identifiers and unfinished work intact while making their descriptions easier to read.
 
 ## Changelog
+
+### 2026-12-01: Add gemini-4-neon to the frontier models under test
+
+"Choose models" adds `gemini-4-neon` (`gemini:gemini-4-neon`) to the frontier models under test beside
+`claude-opus-5-5` and `gpt-6.2-sol`, keeps `claude-opus-5-5` and `particle-1` as the first-table primary pair, and
+extends the cross-family judge rule so no Google model judges `gemini-4-neon`'s counted rows.
 
 ### 2026-11-30: Large archives go to releases, and CI checks out a sparse tree
 

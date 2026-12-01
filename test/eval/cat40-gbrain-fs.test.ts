@@ -143,6 +143,21 @@ describe('gbrain-fs runs only on the development world', () => {
     expect(code(() => hardRefusals({ ...base, arms: ['gbrain', 'fs'], seed: HARD_SEEDS.heldout }))).toBeNull();
   });
 
+  test('hardRefusals refuses priced Gemini and Particle claims judges and judge-only Gemini agent models at preflight', () => {
+    const ok = { models: ['gemini-4-neon'], judge: 'gpt-6.2-sol', arms: ['gbrain', 'fs'], scripted: false, seed: HARD_SEEDS.heldout };
+    expect(code(() => hardRefusals(ok))).toBeNull();
+    for (const badJudge of ['gemini-4-neon', 'gemini-4-argon', 'particle-1']) {
+      const err = code(() => hardRefusals({ ...ok, judge: badJudge }));
+      expect(err?.code).toBe('HARD_MODEL_EXCLUDED');
+      expect(err?.what).toContain('not supported for Cat 40 claims judging');
+    }
+    for (const badModel of ['gemini-4-argon', 'gemini-3.8-flash']) {
+      const err = code(() => hardRefusals({ ...ok, models: [badModel] }));
+      expect(err?.code).toBe('HARD_MODEL_EXCLUDED');
+      expect(err?.what).toContain('not a registered gemini agent model');
+    }
+  });
+
   test('the runner refuses it on a held-out world and in a step before anything runs, and on v1 worlds', async () => {
     await expect(main(['--world', writeWorld(generateHardWorld(HARD_SEEDS.heldout)), '--models', 'claude-sonnet-5-5', '--judge', 'gpt-6.1-sol', '--arms', 'gbrain-fs', '--out', tmp(), '--preflight'])).rejects.toThrow('HARD_ARM_EXPLORATORY');
     await expect(main(['--scripted', '--world', writeWorld(world), '--arms', 'gbrain-fs', '--step', 'calibrate', '--out', tmp()])).rejects.toThrow('HARD_ARM_EXPLORATORY');

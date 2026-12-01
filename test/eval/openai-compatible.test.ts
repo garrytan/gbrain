@@ -52,9 +52,26 @@ describe('the Gemini judge request (JUDGE_PROVIDERS)', () => {
     expect(compatRequest('gemini:gemini-4-argon', ASK, { maxOutputTokens: 1024 }, { GEMINI_API_KEY: 'k', GEMINI_OPENAI_BASE_URL: 'http://127.0.0.1:9/slot/gemini/v1beta/openai/' }).url).toBe('http://127.0.0.1:9/slot/gemini/v1beta/openai/chat/completions');
     expect(() => compatRequest('gemini:gemini-4-argon', ASK, { effort: 'xhigh' }, { GEMINI_API_KEY: 'k' })).toThrow();
     expect(() => compatRequest('gemini:gemini-4-argon', ASK, {}, {})).toThrow('GEMINI_API_KEY');
-    expect(Object.keys(COMPAT_PROVIDERS)).toEqual(['particle']);
-    expect([hasChatRoute('gemini:gemini-4-argon'), sendsTemperature('gemini:gemini-4-argon')]).toEqual([false, false]);
+    expect(Object.keys(COMPAT_PROVIDERS)).toEqual(['particle', 'gemini']);
+    expect([hasChatRoute('gemini:gemini-4-argon'), hasChatRoute('gemini:gemini-3.8-flash'), sendsTemperature('gemini:gemini-4-argon')]).toEqual([false, false, false]);
     expect(priceRequest(req.url, req.body)).toMatchObject({ provider: 'gemini', maxOutputTokens: 8192 });
+  });
+});
+
+describe('the Gemini 4 Neon reader request (COMPAT_PROVIDERS)', () => {
+  test('URL, bearer key, effort high by default, 16,000 floor, omits prompt_cache_key, and has a chat route while judge-only Gemini stays out', () => {
+    const req = compatRequest('gemini:gemini-4-neon', ASK, { maxOutputTokens: 2048, promptCacheKey: 'conv-key' }, { GEMINI_API_KEY: 'test-key' });
+    expect(req.url).toBe('https://generativelanguage.googleapis.com/v1beta/openai/chat/completions');
+    expect(req.headers).toEqual({ 'content-type': 'application/json', authorization: 'Bearer test-key' });
+    expect(req.body).toEqual({ model: 'gemini-4-neon', messages: ASK, reasoning_effort: 'high', max_completion_tokens: 16_000 });
+    expect(req.body.prompt_cache_key).toBeUndefined();
+    expect(req.sent).toEqual({ effort_sent: 'high', effort_effective: 'high', output_limit_field: 'max_completion_tokens', output_limit: 16_000, temperature_sent: null, seed_sent: null });
+    expect(compatRequest('gemini:gemini-4-neon', ASK, { effort: 'minimal' }, { GEMINI_API_KEY: 'k' }).sent).toMatchObject({ effort_sent: 'minimal', effort_effective: 'low' });
+    expect(compatRequest('gemini:gemini-4-neon', ASK, { effort: 'xhigh', maxOutputTokens: 65_536 }, { GEMINI_API_KEY: 'k' }).body).toMatchObject({ reasoning_effort: 'xhigh', max_completion_tokens: 65_536 });
+    expect(() => compatRequest('gemini:gemini-4-neon', ASK, { effort: 'none' }, { GEMINI_API_KEY: 'k' })).toThrow();
+    expect(() => compatRequest('gemini:gemini-4-neon', ASK, { maxOutputTokens: 65_537 }, { GEMINI_API_KEY: 'k' })).toThrow();
+    expect([hasChatRoute('gemini:gemini-4-neon'), sendsTemperature('gemini:gemini-4-neon')]).toEqual([true, false]);
+    expect(priceRequest(req.url, req.body)).toMatchObject({ provider: 'gemini', model: 'gemini-4-neon', input: 3, output: 15, cache_read: 0.15, maxOutputTokens: 16_000, usage: 'openai' });
   });
 });
 
@@ -487,7 +504,7 @@ describe('which particle transport failures may be sent again (#288)', () => {
 
 describe('receipts', () => {
   test('every provider in the table follows the usage convention usage-receipt.ts gives it', () => {
-    for (const [provider, row] of Object.entries({ ...COMPAT_PROVIDERS, ...JUDGE_PROVIDERS })) for (const model of Object.keys(row.models)) expect(usageSourceOf(`${provider}:${model}`)).toBe(row.usage);
+    for (const [provider, row] of [...Object.entries(COMPAT_PROVIDERS), ...Object.entries(JUDGE_PROVIDERS)]) for (const model of Object.keys(row.models)) expect(usageSourceOf(`${provider}:${model}`)).toBe(row.usage);
   });
 
   test('a receipt carries request and response_meta; a failed attempt\'s response_meta is all null', () => {

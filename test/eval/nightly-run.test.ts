@@ -109,8 +109,12 @@ describe('adapter commands', () => {
     expect(judgeFor('particle-1')).toBe('openai:gpt-6.2-astra');
     expect(judgeFor('particle:particle-1')).toBe('openai:gpt-6.2-astra');
     expect(judgeFor('gpt-6.2-sol')).toBe('anthropic:claude-opus-5-5');
+    expect(qualifiedModel('gemini-4-neon')).toBe('gemini:gemini-4-neon');
+    expect(judgeFor('gemini-4-neon')).toBe('openai:gpt-6.2-astra');
+    expect(judgeFor('gemini:gemini-4-neon')).toBe('openai:gpt-6.2-astra');
     expect(cat40JudgeFor('claude-opus-5-5')).toBe('gpt-6.2-sol');
     expect(cat40JudgeFor('gpt-6.2-sol')).toBe('claude-opus-5-5');
+    expect(cat40JudgeFor('gemini-4-neon')).toBe('gpt-6.2-sol');
   });
 
   test('Cat 40: the gbrain-hard arm on world M with the dev set\'s tasks; scripted on keyword-only slots on a fake night; the paid night joins the ledger run', () => {

@@ -23,7 +23,7 @@
  */
 
 export type Doc = Record<string, any>;
-export type CaseClass = 'zero' | 'stale' | 'follower' | 'malformed' | 'eligibility' | 'epoch' | 'gates' | 'partial_sync';
+export type CaseClass = 'zero' | 'stale' | 'follower' | 'malformed' | 'eligibility' | 'epoch' | 'gates' | 'partial_sync' | 'write_loss';
 
 export interface EvaluatorCase { id: string; class: CaseClass; name: string; mutate(d: Doc, iso: (hoursAgo: number) => string): void }
 
@@ -35,6 +35,26 @@ export interface FixtureOptions {
   rcTag?: boolean;
   /** The epoch id the plan re-reads after the status document, to model an epoch that rotates mid-plan. */
   readEpochId?: string;
+  /** Running build's addon hash, differing from the on-disk manifest when a newer binary has not yet opened a new epoch. */
+  runningAddon?: string;
+  /** Extra fields merged into write-comparisons.json (for example uncomparable_by_reason.write_window_lost or in_flight). */
+  writeTally?: Record<string, unknown>;
+  /** Write a window-blocker tombstone (write-owed.window-lost-<session>.json) booked in the current epoch. */
+  windowBlocker?: boolean;
+  /** Write a pending marker (write-pending.<session>.json) left when a serving process could not save its owed record. */
+  pendingMarker?: boolean;
+  /** Write an unsettled write-owed.<session>.json left by a short serve session whose owed samples were not settled. */
+  unsettledOwed?: boolean;
+  /** Write an expired v2 open flush-window marker (write-owed.<session>.json) left by a crashed short serve session. */
+  openWriteWindow?: boolean;
+  /** Write an orphaned write-sent.<session>.json receipt left on disk by a short serve session. */
+  orphanedReceipt?: boolean;
+  /** Write an unfolded lost-sample line in write-lost.<pid>.jsonl for the current epoch. */
+  unfoldedLostLine?: boolean;
+  /** Append a write_samples_unrecorded fault to faults.jsonl for the current epoch. */
+  unrecordedSampleFault?: boolean;
+  /** Write an unrecorded stopped reconcile resume point (reconcile/progress.json) left by a short serve session. */
+  unfinishedRepair?: boolean;
 }
 export interface PlanCase { id: string; class: CaseClass; name: string; fixture: FixtureOptions }
 
@@ -148,4 +168,15 @@ export const PLAN_CASES: readonly PlanCase[] = [
   pc('P17', 'partial_sync', 'follower 4 seconds behind', { lag: 4000 }),
   pc('P18', 'partial_sync', 'follower queue of 30', { queue: 30 }),
   pc('P19', 'partial_sync', 'coverage watermark invalid', { watermark: false }),
+  pc('P20', 'write_loss', 'write window lost booked in the write-comparison tally', { writeTally: { uncomparable: 1, uncomparable_by_reason: { write_window_lost: 1 } } }),
+  pc('P21', 'write_loss', 'crash left a window-blocker tombstone file on disk', { windowBlocker: true }),
+  pc('P22', 'write_loss', 'serving process left a write-pending marker on disk', { pendingMarker: true }),
+  pc('P23', 'write_loss', 'short serve session left an unsettled write-owed file', { unsettledOwed: true }),
+  pc('P24', 'write_loss', 'short serve session crashed inside an open flush window', { openWriteWindow: true }),
+  pc('P25', 'write_loss', 'short serve session left an orphaned write-sent receipt', { orphanedReceipt: true }),
+  pc('P26', 'write_loss', 'unfolded write-lost file from a short serve session', { unfoldedLostLine: true }),
+  pc('P27', 'write_loss', 'in-flight write replay recorded in the write-comparison tally', { writeTally: { in_flight: [42] } }),
+  pc('P28', 'write_loss', 'write_samples_unrecorded fault recorded in the current epoch', { unrecordedSampleFault: true }),
+  pc('P29', 'write_loss', 'short serve session left an unfinished repair in reconcile progress', { unfinishedRepair: true }),
+  pc('P30', 'epoch', 'running build upgraded before a child rotated the evidence epoch', { runningAddon: 'b'.repeat(64) }),
 ];

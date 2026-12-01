@@ -17,6 +17,7 @@ import { scoreHardTask, HARD_SCORER_VERSION } from './score-hard.ts';
 import { judgeHardClaims, type JudgeRequestLog } from './judge-hard.ts';
 import { CELL_SCHEMA_V2, HARD_MAX_RETRIES, type CellRecordV2, type SessionRecord, type StrippedRun } from './records.ts';
 import { CHAT_PRICE_OVERRIDES } from '../budget-ledger.ts';
+import { COMPAT_PROVIDERS } from '../providers/openai-compatible.ts';
 import { renderDoc } from '../../generators/model-ladder-gen.ts';
 import { RECORDED, HARD_SEEDS, isHardWorld, type HardTask, type HardWorld, type HardStopKind } from '../../generators/hard/schema.ts';
 import { hardWorldProblems } from '../../generators/hard/validate.ts';
@@ -96,6 +97,22 @@ export function hardRefusals(o: { models: string[]; judge: string | undefined; a
   const excluded = named.filter(m => EXCLUDED_MODELS.includes(m));
   if (excluded.length) throw new HardStop('HARD_MODEL_EXCLUDED', `${excluded.join(', ')} is in --models or --judge`, 'remove it; Hard runs only the newest frontier Opus, GPT, Sonnet and Fable models, and the judge is gpt-6.1-sol');
   if (o.scripted) return;
+  if (o.judge && o.judge !== 'none') {
+    let jp: string | null = null;
+    try { jp = provider(o.judge); } catch { jp = null; }
+    if (jp === 'particle' || jp === 'gemini') {
+      throw new HardStop('HARD_MODEL_EXCLUDED', `--judge ${o.judge} is not supported for Cat 40 claims judging (runAgentText routes OpenAI and Anthropic judges only)`,
+        'pass an OpenAI or Anthropic claims judge such as gpt-6.2-sol or claude-opus-5-5');
+    }
+  }
+  for (const m of o.models) {
+    let mp: string | null = null;
+    try { mp = provider(m); } catch { mp = null; }
+    if ((mp === 'particle' || mp === 'gemini') && !Object.hasOwn(COMPAT_PROVIDERS[mp].models, m)) {
+      throw new HardStop('HARD_MODEL_EXCLUDED', `--models includes ${m}, which is not a registered ${mp} agent model in COMPAT_PROVIDERS`,
+        `pass a registered agent model (${Object.keys(COMPAT_PROVIDERS[mp].models).join(', ')})`);
+    }
+  }
   const unpriced = named.filter(m => { try { return !CHAT_PRICE_OVERRIDES[`${provider(m)}:${m}`]; } catch { return true; } });
   if (unpriced.length) throw new HardStop('HARD_MODEL_UNPRICED', `no registered price for ${unpriced.join(', ')}`,
     `look up the provider's list price and add it to CHAT_PRICE_OVERRIDES at ${priceTableLocation()} (with the source and date), then rerun`);

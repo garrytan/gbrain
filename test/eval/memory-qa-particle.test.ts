@@ -9,7 +9,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { createServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { BudgetRun, closeLedgers, initLedger } from '../../eval/runner/budget-ledger.ts';
 import { ChatClient, chatCacheKey, checkEffort, hasChatRoute, sendsTemperature } from '../../eval/runner/memory-qa/qa-v2.ts';
 import { UPSTREAM_DEADLINE_MS } from '../../eval/runner/metering-proxy.ts';
@@ -102,9 +102,53 @@ describe('Anthropic and OpenAI calls are unchanged', () => {
     expect(['sent', 'response_meta', 'compat_attempts'].filter(k => k in out)).toEqual([]);
   });
 
-  test('routes and temperature: Particle is routed and never sent a temperature; other providers keep qa.ts\'s rule', () => {
-    expect(['anthropic:claude-opus-5-5', 'particle:particle-1', 'openai:gpt-6.1-sol', 'gemini:gemini-3.8-flash'].map(hasChatRoute)).toEqual([true, true, true, false]);
-    expect(['particle:particle-1', 'openai:gpt-4o-mini', 'openai:gpt-6.1-sol', 'anthropic:claude-sonnet-4-6'].map(sendsTemperature)).toEqual([false, true, false, true]);
+  test('routes and temperature: Particle and gemini-4-neon are routed and never sent a temperature; judge-only Gemini models stay unrouted as readers', () => {
+    expect(['anthropic:claude-opus-5-5', 'particle:particle-1', 'openai:gpt-6.1-sol', 'gemini:gemini-4-neon', 'gemini:gemini-4-argon', 'gemini:gemini-3.8-flash'].map(hasChatRoute)).toEqual([true, true, true, true, false, false]);
+    expect(['particle:particle-1', 'gemini:gemini-4-neon', 'openai:gpt-4o-mini', 'openai:gpt-6.1-sol', 'anthropic:claude-sonnet-4-6'].map(sendsTemperature)).toEqual([false, false, true, false, true]);
+  });
+
+  test('gemini:gemini-4-neon routes through qa-v2 to /v1beta/openai/chat/completions at its 16,000 floor with no prompt_cache_key', async () => {
+    const savedGeminiKey = process.env.GEMINI_API_KEY;
+    const savedGeminiBase = process.env.GEMINI_OPENAI_BASE_URL;
+    process.env.GEMINI_API_KEY = 'test-gemini-key';
+    delete process.env.GEMINI_OPENAI_BASE_URL;
+    const seen: Array<{ url: string; auth: string | null; body: Record<string, any> }> = [];
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      seen.push({ url: String(input), auth: new Headers(init?.headers).get('authorization'), body: JSON.parse(String(init?.body)) });
+      return Response.json({
+        model: 'gemini-4-neon',
+        choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content: 'In May 2023.' } }],
+        usage: { prompt_tokens: 200, completion_tokens: 20, total_tokens: 280 },
+      });
+    }) as typeof fetch;
+    try {
+      const c = new ChatClient(tmp(), () => 0);
+      const out = await c.chat('gemini:gemini-4-neon', 'READ', { maxTokens: 1024, replicate: 0 });
+      expect(seen).toHaveLength(1);
+      expect(seen[0].url).toBe('https://generativelanguage.googleapis.com/v1beta/openai/chat/completions');
+      expect(seen[0].auth).toBe('Bearer test-gemini-key');
+      expect(seen[0].body).toMatchObject({ model: 'gemini-4-neon', max_completion_tokens: 16_000, reasoning_effort: 'high' });
+      expect('prompt_cache_key' in seen[0].body).toBe(false);
+      expect('temperature' in seen[0].body).toBe(false);
+      expect(out.text).toBe('In May 2023.');
+      expect(out.output_tokens).toBe(80);
+    } finally {
+      if (savedGeminiKey === undefined) delete process.env.GEMINI_API_KEY; else process.env.GEMINI_API_KEY = savedGeminiKey;
+      if (savedGeminiBase === undefined) delete process.env.GEMINI_OPENAI_BASE_URL; else process.env.GEMINI_OPENAI_BASE_URL = savedGeminiBase;
+    }
+  });
+
+  test('memory-qa run.ts refuses mistyped particle readers and judge-only Gemini readers before any ingest or embedding', () => {
+    for (const badReader of ['particle:particle-typo', 'gemini:gemini-4-argon']) {
+      const out = join(tmp(), badReader.replace(/[:/]/g, '_'));
+      const proc = Bun.spawnSync([
+        process.execPath, 'eval/runner/memory-qa/run.ts',
+        '--benchmark', 'fixture', '--embed', 'hash', '--qa', 'reader', '--reader', badReader, '--output', out,
+      ], { cwd: resolve(import.meta.dir, '../..'), env: { ...process.env, PARTICLE_API_KEY: 'test-key', GEMINI_API_KEY: 'test-key' } });
+      expect(proc.exitCode).not.toBe(0);
+      expect(proc.stderr.toString()).toContain('no chat route');
+      expect(existsSync(join(out, 'run-config.json'))).toBe(false);
+    }
   });
 });
 

@@ -222,14 +222,16 @@ export function ripgrep(root: string, limits: GrepLimits = DEFAULT_GREP_LIMITS, 
 // ─── Readers and provider routing ───────────────────────────────────
 
 /** `provider:model` split, refused unless the loop can reach and price it. */
-export function parseReader(reader: string): { provider: 'anthropic' | 'openai' | 'particle'; model: string } {
+export function parseReader(reader: string): { provider: 'anthropic' | 'openai' | 'particle' | 'gemini'; model: string } {
   const i = reader.indexOf(':');
   const [prov, model] = i > 0 ? [reader.slice(0, i), reader.slice(i + 1)] : ['', reader];
   let routed: string | null = null;
   try { routed = provider(model); } catch { routed = null; }
-  if ((prov !== 'anthropic' && prov !== 'openai' && prov !== 'particle') || routed !== prov) {
-    throw decideError({ code: 'SPEC_INVALID', message: `reader ${JSON.stringify(reader)} is not an anthropic:<claude model>, openai:<gpt model> or particle:<particle model> id`,
-      why: 'the file agent runs the Cat 40 loop, which speaks the Anthropic Messages API, the OpenAI Responses API and Particle\'s Chat Completions only',
+  const validCompat = prov === 'anthropic' || prov === 'openai'
+    || (Object.hasOwn(COMPAT_PROVIDERS, prov) && Object.hasOwn(COMPAT_PROVIDERS[prov].models, model));
+  if ((prov !== 'anthropic' && prov !== 'openai' && prov !== 'particle' && prov !== 'gemini') || routed !== prov || !validCompat) {
+    throw decideError({ code: 'SPEC_INVALID', message: `reader ${JSON.stringify(reader)} is not an anthropic:<claude model>, openai:<gpt model>, gemini:<gemini reader model> or particle:<particle model> id`,
+      why: 'the file agent runs the Cat 40 loop, which speaks the Anthropic Messages API, the OpenAI Responses API and the OpenAI-compatible Chat Completions readers in COMPAT_PROVIDERS only',
       fix: { next: 'report', user_message: `pass one of ${FRONTIER_READERS.join(', ')}, particle:particle-1, or another priced anthropic:/openai: model id`, verify: ['grep', '-n', 'FRONTIER_READERS', 'eval/runner/systems/baselines.ts'] } });
   }
   if (!CHAT_PRICE_OVERRIDES[reader]) {
@@ -237,26 +239,28 @@ export function parseReader(reader: string): { provider: 'anthropic' | 'openai' 
       why: 'every paid call reserves its worst case against the ledger before it is sent',
       fix: { next: 'run', argv: ['$EDITOR', 'eval/runner/budget-ledger.ts'], user_message: `look up ${reader}'s per-million-token rates on the provider's pricing page and add them to CHAT_PRICE_OVERRIDES`, verify: ['grep', '-n', reader, 'eval/runner/budget-ledger.ts'] } });
   }
-  return { provider: prov as 'anthropic' | 'openai' | 'particle', model };
+  return { provider: prov as 'anthropic' | 'openai' | 'particle' | 'gemini', model };
 }
 
 /**
  * Routes the loop's fixed provider URLs to ANTHROPIC_BASE_URL and OPENAI_BASE_URL (the metering proxy) when they are
- * set, and Particle's documented base URLs to PARTICLE_BASE_URL. The Particle branch builds its URL from
- * PARTICLE_BASE_URL itself; this keeps a request built against a default Particle URL on the proxy too.
+ * set, and every COMPAT_PROVIDERS documented base URL (Particle, Gemini OpenAI-compat) to its configured base URL env
+ * variable. The compat branch builds its URL from that variable itself; this keeps requests built against a default URL
+ * on the proxy too.
  */
 export function proxiedFetch(env: Record<string, string | undefined> = process.env, base?: typeof fetch): typeof fetch {
   const anthropic = env.ANTHROPIC_BASE_URL?.replace(/\/$/, '');
   const openai = env.OPENAI_BASE_URL?.replace(/\/$/, '');
-  const particleRow = COMPAT_PROVIDERS.particle;
-  const particle = env[particleRow.base_url_env]?.replace(/\/+$/, '');
-  const particleBases = [particleRow.base_url_default, ...particleRow.base_url_alternates];
+  const compatRoutes = Object.values(COMPAT_PROVIDERS).flatMap(row => {
+    const target = env[row.base_url_env]?.replace(/\/+$/, '');
+    return target ? [row.base_url_default, ...row.base_url_alternates].map(b => ({ base: b, target })) : [];
+  });
   return ((input: string | URL | Request, init?: RequestInit) => {
     const url = String(input instanceof Request ? input.url : input);
-    const particleBase = particle ? particleBases.find(b => url.startsWith(`${b}/`)) : undefined;
+    const compatHit = compatRoutes.find(r => url.startsWith(`${r.base}/`));
     const routed = anthropic && url.startsWith('https://api.anthropic.com/') ? anthropic + url.slice('https://api.anthropic.com'.length)
       : openai && url.startsWith('https://api.openai.com/v1/') ? openai + url.slice('https://api.openai.com/v1'.length)
-      : particleBase ? particle + url.slice(particleBase.length) : url;
+      : compatHit ? compatHit.target + url.slice(compatHit.base.length) : url;
     return (base ?? globalThis.fetch)(routed, init);
   }) as typeof fetch;
 }

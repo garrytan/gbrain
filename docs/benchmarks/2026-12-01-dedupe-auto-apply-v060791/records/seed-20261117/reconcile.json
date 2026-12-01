@@ -1,0 +1,11 @@
+{
+  "store": "database",
+  "written": 0,
+  "applied": {
+    "upserted": 0,
+    "removed": 0,
+    "linked": 0,
+    "unlinked": 0
+  },
+  "pending": []
+}

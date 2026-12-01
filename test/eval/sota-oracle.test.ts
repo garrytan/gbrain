@@ -103,8 +103,8 @@ describe('the oracle work directory', () => {
 
 describe('oracle specs', () => {
   test('judges with the nightly\'s QA judge for the reader\'s family: GPT-6.2 Astra grades Claude and particle-1 answers, Opus grades GPT answers', () => {
-    const readers = ['anthropic:claude-opus-5-5', 'openai:gpt-6.1-sol', 'particle:particle-1'];
-    expect(readers.map(oracleJudge)).toEqual(['openai:gpt-6.2-astra', 'anthropic:claude-opus-5-5', 'openai:gpt-6.2-astra']);
+    const readers = ['anthropic:claude-opus-5-5', 'openai:gpt-6.1-sol', 'gemini:gemini-4-neon', 'particle:particle-1'];
+    expect(readers.map(oracleJudge)).toEqual(['openai:gpt-6.2-astra', 'anthropic:claude-opus-5-5', 'openai:gpt-6.2-astra', 'openai:gpt-6.2-astra']);
     expect(readers.map(oracleJudge)).toEqual(readers.map(judgeFor));
   });
 
@@ -123,9 +123,10 @@ describe('oracle specs', () => {
     expect(oracleSpec('beam-1m', 'anthropic:claude-opus-5-5')).toMatchObject({ max_tokens: 8192, judge: 'openai:gpt-6.2-astra', system: 'oracle' });
     expect(oracleSpec('beam-1m', 'openai:gpt-6.2-sol')).toMatchObject({ max_tokens: 8192, judge: 'anthropic:claude-opus-5-5', system_version: oracleSpec('lme-s', 'openai:gpt-6.2-sol').system_version });
     expect(oracleSpec('lme-s', 'openai:gpt-6.1-sol')).toMatchObject({ max_tokens: 8192, judge: 'anthropic:claude-opus-5-5' });
+    expect(oracleSpec('beam-1m', 'gemini:gemini-4-neon')).toMatchObject({ max_tokens: 16_000, judge: 'openai:gpt-6.2-astra' });
     expect(oracleSpec('beam-1m', 'particle:particle-1')).toMatchObject({ max_tokens: 16_000, judge: 'openai:gpt-6.2-astra' });
     expect(ORACLE_READERS).toEqual([...FRONTIER_READERS, 'particle:particle-1']);
-    expect(ORACLE_READERS).toEqual(['anthropic:claude-opus-5-5', 'openai:gpt-6.2-sol', 'particle:particle-1']);
+    expect(ORACLE_READERS).toEqual(['anthropic:claude-opus-5-5', 'openai:gpt-6.2-sol', 'gemini:gemini-4-neon', 'particle:particle-1']);
     expect(EXPORT_READER).toBe('openai:gpt-6.1-sol');
     expect([poolItems('beam-1m').length, poolItems('lme-s').length]).toEqual([126, 50]);
   });
