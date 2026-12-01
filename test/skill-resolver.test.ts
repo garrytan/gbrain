@@ -1473,6 +1473,15 @@ describe('OpenClaw compact block, hub references and short-turn recall (ranker v
     expect(fps / noSkill.length).toBeLessThanOrEqual(0.2);
   });
 
+  test('lexTerms and queryTerms stay linear on long single-case ASCII tokens (no lookahead ReDoS)', () => {
+    const longLower = 'a'.repeat(12_288);
+    const longDigits = '0'.repeat(8_192);
+    const t0 = performance.now();
+    expect(lexTerms(longLower)).toEqual([longLower]);
+    expect(queryTerms(longDigits)).toHaveLength(1);
+    expect(performance.now() - t0).toBeLessThan(20);
+  });
+
   test('mixed-case skill names and acronyms preserve whole tokens, nameHits, and avoid false expansions', async () => {
     const home = tmp();
     await jsonCatalog(home, 'mixed', [

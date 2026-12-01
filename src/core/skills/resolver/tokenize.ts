@@ -25,7 +25,8 @@ const CJK_SEGMENTS = new RegExp(`[${CJK_SLUG_CHARS}]+|[^${CJK_SLUG_CHARS}]+`, 'g
 const ASCII_ALNUM = /^[A-Za-z0-9]+$/;
 const PLURAL_ALLCAPS = /^[A-Z]{2,}s$/;
 const CAMEL_PARTS = /[A-Z]+(?=[A-Z][a-z]|\d|$)|[A-Z]?[a-z]+|\d+/g;
-const HAS_MIXED_CASE = /(?=.*[a-z])(?=.*[A-Z])/;
+const HAS_LOWER = /[a-z]/;
+const HAS_UPPER = /[A-Z]/;
 
 /** Lowercased pieces between non-letter, non-number runs (empty pieces included). */
 export function splitWords(text: string): string[] {
@@ -92,7 +93,7 @@ function pushRawWord(out: string[], raw: string, wholeOut?: string[]): void {
   const lower = raw.toLowerCase();
   const whole = pushWord(out, lower);
   if (whole && wholeOut) wholeOut.push(whole);
-  if (ASCII_ALNUM.test(raw) && HAS_MIXED_CASE.test(raw)) {
+  if (ASCII_ALNUM.test(raw) && HAS_LOWER.test(raw) && HAS_UPPER.test(raw)) {
     const parts = raw.match(CAMEL_PARTS);
     if (parts && parts.length >= 2) {
       for (const p of parts) {
