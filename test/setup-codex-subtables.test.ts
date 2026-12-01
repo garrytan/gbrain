@@ -175,6 +175,49 @@ describe('gbrain setup codex: preserves [mcp_servers.<name>.tools.*] and [mcp_se
     expect(existsSync(codexReceipt(b))).toBe(false);
   }, 60_000);
 
+  test('--remove strips setup-written managed env keys from [mcp_servers.gbrain.env] so reinstall with a different plan succeeds', async () => {
+    const b = box();
+    expect((await setup(b, ['codex', '--json'])).exitCode).toBe(0);
+
+    // Move GBRAIN_HOME into [mcp_servers.gbrain.env] alongside a user key, then add --source default.
+    const withoutInlineEnv = readFileSync(codexToml(b), 'utf8').replace(/^env = .*\n/m, '');
+    writeFileSync(
+      codexToml(b),
+      `${withoutInlineEnv}\n# user env overrides\n[mcp_servers.gbrain.env]\nGBRAIN_HOME = ${JSON.stringify(b.gbrainHome)}\nUSER_FLAG = "keep"\n`,
+    );
+    const withSource = await setup(b, ['codex', '--source', 'default', '--json']);
+    expect(withSource.exitCode, withSource.stdout + withSource.stderr).toBe(0);
+    expect(toml(b).mcp_servers.gbrain.env).toEqual({
+      GBRAIN_HOME: b.gbrainHome,
+      GBRAIN_SOURCE: 'default',
+      USER_FLAG: 'keep',
+    });
+
+    // --remove strips setup-owned GBRAIN_HOME and GBRAIN_SOURCE while keeping USER_FLAG verbatim.
+    const removed = await setup(b, ['codex', '--remove', '--json']);
+    expect(removed.exitCode, removed.stdout + removed.stderr).toBe(0);
+    expect(removed.doc.preserved).toEqual([]);
+    expect(toml(b).mcp_servers.gbrain.env).toEqual({ USER_FLAG: 'keep' });
+    expect(readFileSync(codexToml(b), 'utf8')).toContain('# user env overrides');
+
+    // Reinstalling without --source now succeeds without setup_owner_conflict and preserves USER_FLAG.
+    const reinstalled = await setup(b, ['codex', '--json']);
+    expect(reinstalled.exitCode, reinstalled.stdout + reinstalled.stderr).toBe(0);
+    expect(toml(b).mcp_servers.gbrain.env).toEqual({
+      GBRAIN_HOME: b.gbrainHome,
+      USER_FLAG: 'keep',
+    });
+
+    // When [mcp_servers.gbrain.env] has only managed keys, --remove drops the empty subtable too.
+    writeFileSync(
+      codexToml(b),
+      readFileSync(codexToml(b), 'utf8').replace(/^# user env overrides\n/m, '').replace(/^USER_FLAG = .*\n/m, ''),
+    );
+    const removedClean = await setup(b, ['codex', '--remove', '--json']);
+    expect(removedClean.exitCode, removedClean.stdout + removedClean.stderr).toBe(0);
+    expect(toml(b).mcp_servers?.gbrain).toBeUndefined();
+  }, 60_000);
+
   test('still refuses genuine foreign conflicts even when valid subtables are present', async () => {
     const toolsTail = '\n# gskills guard\n[mcp_servers.gbrain.tools.put_page]\napproval_mode = "prompt"\n';
     const envTail = '\n[mcp_servers.gbrain.env]\nUSER_CUSTOM_FLAG = "1"\n';

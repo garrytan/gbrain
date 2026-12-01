@@ -536,11 +536,13 @@ function syncTableKeysText(
   path: string[],
   managedKeys: ReadonlySet<string>,
   values: Record<string, string>,
+  dropIfEmpty = false,
 ): string | 'unlocatable' {
   const lines = text.split('\n');
   const before = parseToml(text);
   const existing = tableAt(before, path);
   if (!isTable(existing)) return 'unlocatable';
+  if (Object.keys(values).length === 0 && !Object.keys(existing).some((k) => managedKeys.has(k))) return text;
   const start = lines.findIndex((l) => isTableHeaderLine(l, path));
   if (start < 0) return 'unlocatable';
   let end = lines.findIndex((l, i) => i > start && /^\s*\[/.test(l));
@@ -567,6 +569,16 @@ function syncTableKeysText(
     if (!seen.has(k)) bodyLines.push(`${tomlKey(k)} = ${tomlString(v)}`);
   }
 
+  if (dropIfEmpty && Object.keys(values).length === 0 && bodyLines.every((l) => l.trim() === '')) {
+    const dropped = removeTableSpan(lines, path);
+    if (dropped === null) return 'unlocatable';
+    let after: Record<string, unknown>;
+    try { after = parseToml(dropped); } catch { return 'unlocatable'; }
+    if (canonicalJson(withoutPath(after, path)) !== canonicalJson(withoutPath(before, path))) return 'unlocatable';
+    if (tableAt(after, path) !== undefined) return 'unlocatable';
+    return dropped;
+  }
+
   const next = [...lines.slice(0, start + 1), ...bodyLines, ...lines.slice(bodyEnd)].join('\n');
   let after: Record<string, unknown>;
   try { after = parseToml(next); } catch { return 'unlocatable'; }
@@ -591,6 +603,8 @@ export interface SubtableSyncSpec {
   managedKeys: ReadonlySet<string>;
   /** Desired string values for the managed keys (absent keys are removed if present). */
   values: Record<string, string>;
+  /** Drop the subtable header itself when removing managed keys leaves no keys or comments inside it. */
+  dropIfEmpty?: boolean;
 }
 
 /**
@@ -629,12 +643,24 @@ export function appendCodexTomlTable(
 export function removeCodexTomlTable(
   configPath: string,
   path: string[],
-  opts: { dryRun?: boolean; preserveSubtables?: readonly string[] } = {},
+  opts: { dryRun?: boolean; preserveSubtables?: readonly string[]; syncSubtable?: SubtableSyncSpec } = {},
 ): 'removed' | 'absent' | 'unlocatable' {
   if (!existsSync(configPath)) return 'absent';
   const file = readTomlText(configPath);
-  const next = removeTableText(file.text, path, opts.preserveSubtables);
-  if (next === 'absent' || next === 'unlocatable') return next;
+  const removed = removeTableText(file.text, path, opts.preserveSubtables);
+  if (removed === 'absent' || removed === 'unlocatable') return removed;
+  let next = removed;
+  if (opts.syncSubtable && tableAt(parseToml(next), [...path, opts.syncSubtable.key]) !== undefined) {
+    const synced = syncTableKeysText(
+      next,
+      [...path, opts.syncSubtable.key],
+      opts.syncSubtable.managedKeys,
+      opts.syncSubtable.values,
+      opts.syncSubtable.dropIfEmpty ?? false,
+    );
+    if (synced === 'unlocatable') return 'unlocatable';
+    next = synced;
+  }
   if (!opts.dryRun) file.write(next);
   return 'removed';
 }

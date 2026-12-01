@@ -592,7 +592,11 @@ export async function removeCodexSetup(receipt: CodexSetupReceipt, receiptPath: 
       preserved.push({ kind: 'mcp', reason: 'adopted' });
       steps.push({ step: 'mcp', action: 'preserve', detail: `[mcp_servers.${receipt.name}] existed before setup ran; kept` });
     } else if ([receipt.entry_hash, receipt.pending_entry_hash].includes(entryFp)) {
-      if (removeCodexTomlTable(receipt.config_path, ['mcp_servers', receipt.name], { dryRun: opts.dryRun, preserveSubtables: TOLERATED_CODEX_SUBTABLES }) === 'unlocatable') {
+      if (removeCodexTomlTable(receipt.config_path, ['mcp_servers', receipt.name], {
+        dryRun: opts.dryRun,
+        preserveSubtables: TOLERATED_CODEX_SUBTABLES,
+        syncSubtable: { key: 'env', managedKeys: MANAGED_CODEX_ENV_KEYS, values: {}, dropIfEmpty: true },
+      }) === 'unlocatable') {
         preserved.push({ kind: 'mcp', reason: 'unlocatable' });
         steps.push({ step: 'mcp', action: 'preserve', detail: `[mcp_servers.${receipt.name}] could not be located as one table; kept` });
       } else steps.push({ step: 'mcp', action: 'remove', detail: `[mcp_servers.${receipt.name}] from ${receipt.config_path}` });

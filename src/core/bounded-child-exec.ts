@@ -153,11 +153,18 @@ export function execFileBounded(file: string, args: string[], options: BoundedEx
   const useGroup = killTree && process.platform !== 'win32';
   return new Promise(resolve => {
     let settled = false;
+    const onParentExit = () => {
+      if (child.pid !== undefined) {
+        try { process.kill(-child.pid, 'SIGTERM'); } catch { /* gone */ }
+        try { child.kill('SIGTERM'); } catch { /* gone */ }
+      }
+    };
     const finish = (error: ExecFileException | null, stdout: string | Buffer, stderr: string | Buffer = empty) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       signal?.removeEventListener('abort', onAbort);
+      if (useGroup) process.off('exit', onParentExit);
       resolve({ error, stdout, stderr });
     };
     let stopped: ExecFileException | null = null;
@@ -243,6 +250,7 @@ export function execFileBounded(file: string, args: string[], options: BoundedEx
         }
         onDone(null, stdout, stderr);
       });
+      process.on('exit', onParentExit);
       return proc;
     })() : execFile(file, args, { ...rest, encoding: encoding as BufferEncoding }, onDone);
     const terminate = () => {
