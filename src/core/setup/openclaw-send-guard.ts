@@ -89,7 +89,7 @@ export const SEND_GUARD_LIST_PIN = { version: SEND_GUARD_LIST.version, digest: S
 /** The names --send-guard-allow accepts: every listed tool name, message, and cron. */
 export const sendGuardToolNames = (): string[] => [...SEND_GUARD_LIST.tools.map((t) => t.name), SEND_GUARD_LIST.message.tool, SEND_GUARD_LIST.cron.tool];
 
-const compactGuardTool = (s: string): string => s.trim().toLowerCase().replace(/-d+$/, '').replace(/[-_s]+/g, '');
+const compactGuardTool = (s: string): string => s.trim().toLowerCase().replace(/-\d+$/, '').replace(/[-_\s]+/g, '');
 const SEND_GUARD_CANONICAL = new Map<string, string>(sendGuardToolNames().map((name) => [compactGuardTool(name), name]));
 export const normalizeSendGuardToolName = (raw: string): string | null => SEND_GUARD_CANONICAL.get(compactGuardTool(raw)) ?? null;
 

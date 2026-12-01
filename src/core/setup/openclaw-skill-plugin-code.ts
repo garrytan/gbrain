@@ -75,7 +75,15 @@ function runQueued(lib) {
   for (const [cat, q] of queued) {
     if (q.dueAt <= now) { pick = [cat, q]; break; }
   }
-  if (!pick) return;
+  if (!pick) {
+    for (const q of queued.values()) {
+      if (!q.timer) {
+        q.timer = setTimeout(() => { q.timer = null; runQueued(lib); }, Math.max(1, q.dueAt - now));
+        if (q.timer.unref) q.timer.unref();
+      }
+    }
+    return;
+  }
   const [catalog, q] = pick;
   if (q.timer) { clearTimeout(q.timer); q.timer = null; }
   queued.delete(catalog);
@@ -347,7 +355,7 @@ function keyClassOf(key) {
   if (rest.length === 1 && rest[0] === 'main') return 'main';
   if (rest.includes('cron')) return 'cron';
   if (rest.includes('subagent')) return 'internal';
-  if (rest.some((p) => p === 'relay' || p.startsWith('relay-'))) return 'relay';
+  if (rest[0] === 'relay' || (typeof rest[0] === 'string' && rest[0].startsWith('relay-'))) return 'relay';
   if (rest.includes('group')) return 'group';
   if (rest.includes('channel')) return 'channel';
   if (rest.includes('direct') || rest.includes('dm')) return 'direct';
@@ -439,7 +447,7 @@ function automatedEligible(cls, event, ctx, sessionKey, suggestIn) {
   }
   if (keyed === 'internal' || keyed === 'webhook' || keyed === 'cron') return false;
   if (kind === 'inter_session') return trigger === undefined || trigger === 'user' || trigger === 'relay' || trigger === 'inter_session';
-  if (keyed === 'relay') return (trigger === undefined || trigger === 'user') && (kind === undefined || kind === 'external_user');
+  if (keyed === 'relay') return (trigger === undefined || trigger === 'user') && kind === undefined;
   return false;
 }
 

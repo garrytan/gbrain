@@ -15,7 +15,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, sy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { OPENCLAW_SKILL_PLUGIN_CODE_VERSION, openclawSkillLoaderJs } from '../src/core/setup/openclaw-skill-plugin-code.ts';
-import { effectiveSendGuard, parseSendGuardFlags, readSendGuardOptin, recordSendGuardOptin, SEND_GUARD_LIST, SEND_GUARD_LIST_DIGEST, sendGuardStatus, sendGuardToolNames } from '../src/core/setup/openclaw-send-guard.ts';
+import { effectiveSendGuard, normalizeSendGuardToolName, parseSendGuardFlags, readSendGuardOptin, recordSendGuardOptin, SEND_GUARD_LIST, SEND_GUARD_LIST_DIGEST, sendGuardStatus, sendGuardToolNames } from '../src/core/setup/openclaw-send-guard.ts';
 import { operations } from '../src/core/operations.ts';
 import { removeOpenclawSkillPlugin } from '../src/core/setup/openclaw-skill-plugin.ts';
 
@@ -470,9 +470,13 @@ describe.skipIf(!NODE)('the send guard under Node', () => {
   });
 
   test('GST-4608: tool-name normalization handles case, hyphens, camelCase, whitespace and namespace prefixes consistently', () => {
-    expect(parseSendGuardFlags(['--send-guard', 'ask', '--send-guard-allow', 'send-email', '--send-guard-allow', ' CreatePayment ', '--send-guard-allow', 'CRON'])).toEqual({
-      send_guard: 'ask', send_guard_allow: ['create_payment', 'cron', 'send_email'],
+    expect(normalizeSendGuardToolName('send email')).toBe('send_email');
+    expect(normalizeSendGuardToolName('send_email-2')).toBe('send_email');
+    expect(normalizeSendGuardToolName('endemail')).toBeNull();
+    expect(parseSendGuardFlags(['--send-guard', 'ask', '--send-guard-allow', 'send email', '--send-guard-allow', 'delete_file-2', '--send-guard-allow', ' CreatePayment ', '--send-guard-allow', 'CRON'])).toEqual({
+      send_guard: 'ask', send_guard_allow: ['create_payment', 'cron', 'delete_file', 'send_email'],
     });
+    expect(parseSendGuardFlags(['--send-guard', 'ask', '--send-guard-allow', 'endemail'])).toContain('is not');
     expect(parseSendGuardFlags(['--send-guard', 'off', '--send-guard-allow', 'send_email'])).toContain('active --send-guard');
     const b = box();
     writeFileSync(b.statePath, agentState({ send_guard: 'ask' }));

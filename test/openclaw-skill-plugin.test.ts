@@ -2478,8 +2478,8 @@ describe.skipIf(!NODE)('GST-4608: rebuild_cause + debounce, opt-in cron/relay re
       ['turn', { text: 'review the private household ledger and sync the calendar', session: 'agent:main:cron:nightly:run:2', provenance: 'internal_system', ctx: { trigger: 'cron' } }],
       // 3. Inter-session relay (even with owner sender id passed) -> read-only non-owner suggestions, owner_sender=false.
       ['turn', { text: 'triage the email inbox', sender: 'owner-1', session: 'agent:main:relay-ops', provenance: 'inter_session' }],
-      // 4. Relay session key with user trigger asking for owner skill -> owner_sender=false, NEVER sees owner skill.
-      ['turn', { text: 'review the private household ledger and sync the calendar', sender: 'owner-1', session: 'agent:main:relay-alice-example' }],
+      // 4. Relay session key without host provenance asking for owner skill -> owner_sender=false, NEVER sees owner skill.
+      ['turn', { text: 'review the private household ledger and sync the calendar', sender: 'owner-1', session: 'agent:main:relay-alice-example', ctx: { inputProvenance: null } }],
       // 5. Main-session cron (NOT isolated agentTurn) -> fails closed.
       ['turn', { text: 'triage the email inbox', session: 'agent:main:main', provenance: 'internal_system', ctx: { trigger: 'cron' } }],
       // 6. Cron session key with user trigger -> fails closed.
@@ -2489,7 +2489,9 @@ describe.skipIf(!NODE)('GST-4608: rebuild_cause + debounce, opt-in cron/relay re
       // 8. Heartbeat and webhook -> always silent.
       ['turn', { text: 'triage the email inbox', session: 'agent:main:main', ctx: { trigger: 'heartbeat' } }],
       ['turn', { text: 'triage the email inbox', session: 'hook:ext-1', ctx: { trigger: 'event' } }],
-    ], undefined, { DRIVE_LOG_LINES: String(beforeLogs + 9) });
+      // 9. Channel whose peer id starts with 'relay-' and non-owner sender -> classed 'channel' (not 'relay'), obeys --owner-sender.
+      ['turn', { text: 'triage the email inbox', sender: 'stranger-9', session: 'agent:main:chat:channel:relay-ops', provenance: 'external_user' }],
+    ], undefined, { DRIVE_LOG_LINES: String(beforeLogs + 10) });
 
     // Eligible cron & relay turns got appendContext suggestions and NO appendSystemContext/pins/rules/brief/withdrawal.
     expect(out[0]?.appendContext).toContain('email-triage');
@@ -2508,8 +2510,9 @@ describe.skipIf(!NODE)('GST-4608: rebuild_cause + debounce, opt-in cron/relay re
       expect(body).not.toContain('owner_context_withdrawn');
     }
 
-    // Fail-closed turns got nothing.
-    expect(out.slice(4)).toEqual([null, null, null, null, null]);
+    // Fail-closed turns got nothing (turn 9 is a non-owner channel turn: gets conversation rule/pins only, no suggestions).
+    expect(out.slice(4, 9)).toEqual([null, null, null, null, null]);
+    expect(out[9]?.appendContext).toBeUndefined();
 
     // Strictly read-only on disk: no session dedupe file and no brief ledger written.
     expect(existsSync(sessionsDir) ? readdirSync(sessionsDir) : []).toEqual([]);
@@ -2526,6 +2529,7 @@ describe.skipIf(!NODE)('GST-4608: rebuild_cause + debounce, opt-in cron/relay re
       ['relay', 'skipped_provenance', false, false],
       ['heartbeat', 'skipped_provenance', false, false],
       ['webhook', 'skipped_provenance', false, false],
+      ['channel', 'skipped_sender', false, false],
     ]);
 
     // Shadow mode on opted-in cron/relay logs would_suggest with read_only:true and injects nothing.
