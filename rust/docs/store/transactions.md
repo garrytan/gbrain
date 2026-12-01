@@ -4,11 +4,12 @@ Part of the store contract in [rust/README.md](../../README.md) ("The brain stor
 
 The native store and addon provide explicit transaction handles, savepoints, commit, rollback and page-key
 holds (`crates/gbrain-napi/src/families/transactions.rs`). `src/core/rust-engine/store-members/transactions.ts`
-serves them as `engine.transaction`, `engine.transactionDirect`, `engine.lockPageKeys`, `readTransactionSettings`
-and `applyTransactionSettings`. The JavaScript callback, gating, re-entry and disconnect behaviour below is that
-adapter's contract.
+serves them as `engine.transaction`, `engine.transactionDirect`, `engine.lockPageKeys`, `readTransactionSettings`,
+`applyTransactionSettings` and `declarePersistence`. The JavaScript callback, gating, re-entry and disconnect behaviour
+below is that adapter's contract. `beginSnapshotRead` is not served and refuses with `engine_capability_missing`, so
+the `transactions` capability is not reported even though these individual members are served.
 
-`engine.transaction(fn, opts?)`, `engine.transactionDirect(fn)` and `engine.lockPageKeys(keys)` are meant to run on
+`engine.transaction(fn, opts?)`, `engine.transactionDirect(fn)` and `engine.lockPageKeys(keys)` run on
 the Rust engine with PGLite's observable behaviour. `fn` gets a transaction engine (a clone of the
 engine); every member called on it reads the transaction's own writes, and the whole transaction
 becomes visible to the brain in one commit, or not at all.
@@ -108,9 +109,10 @@ read-only transaction`. A transaction becomes read-only two ways:
 - `opts.readOnly` at `transaction(fn, opts)`, Postgres's `BEGIN READ ONLY`. PGLite ignores
   `opts.readOnly`; this one is a deliberate divergence from it. Reads inside see a stable snapshot,
   and the commit writes nothing.
-- `beginSnapshotRead({ readOnly: true })` inside the transaction, Postgres's `SET TRANSACTION READ
-  ONLY`. Writes made before it stay and commit; every write after it refuses. Postgres and PGLite
-  refuse the same writes (`test/engine-parity/transaction-settings.test.ts`).
+- Native `txBrain.setTransactionReadOnly()` inside the transaction, Postgres's `SET TRANSACTION READ
+  ONLY`. Writes made before it stay and commit; every write after it refuses. The BrainEngine member
+  `beginSnapshotRead({ readOnly: true })` still refuses on Rust; Postgres and PGLite serve it
+  (`test/engine-parity/transaction-settings.test.ts`).
 
 ## How it works
 

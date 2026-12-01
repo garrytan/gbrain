@@ -31,7 +31,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["seeded-store.ts", "4f9931d6ca9ae9ca6e2842962bb0ed4ac3c03bb259cfc85614b7c6054c72839f"],
 
-  ["store-codec.ts", "a86be217529246e83c2dc5ac286950413503e88038d328d530751f26effded8b"],
+  ["store-codec.ts", "b2a66b381e6fd712cd5dbf555a8752dcd3871a1b9c6835c4a137704cb00b1941"],
 
   ["store-errors.ts", "2ed2a815bced6ceb955d99ffb0ee08e691ff9db5f58f34741a2c60e5372dd136"],
 
@@ -171,7 +171,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/embedding-catalog.ts", "252c1d964631a56e9cbb892784e9362608eafb5fb59a878305eaa159ac105a45"],
 
-  ["store-members/embedding-install.ts", "2f6a0104d7e6a7ac0ee46972f746cfc3925e15da5c3d1f305c59440b7f2098a9"],
+  ["store-members/embedding-install.ts", "bc01909944e9c5fc74207351687232dda2f4124724823a8c70767a3f3d53c53f"],
 
   ["store-members/embeddings.ts", "be9c00f5ec777af37cd5de5e7e22b79acfc73f1162aa8d0286ed25bccd8ce923"],
 
@@ -335,7 +335,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/large-page.ts", "81481f901718ed253f8331a0158c01bc5812e92e2fa490d47dd50b64db628cfa"],
 
-  ["store-members/link-queries.ts", "9ece922f3bf2df6ec853935835cdd30ad839178c2f1f6c6ae80dd7752bf897e9"],
+  ["store-members/link-queries.ts", "13e73251390f8f5580e948e0e4958bf93fad6a812412c735c5903a0a7657903f"],
 
   ["store-members/link-refresh.ts", "9ab62a57809e7afb1bda98e78f785b94b286cded5f5b8f6f56edd1428e4b8057"],
 
@@ -387,7 +387,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/page-mutation-reads.ts", "1defdbe5fdf1c365bb683f0f030164f655ed5762e0898a2369fa45efc2dece9e"],
 
-  ["store-members/page-ops.ts", "ae045ef340c17e44219a017ab2f645ff1a8a6a87ec77b7443a1b90f87528dac3"],
+  ["store-members/page-ops.ts", "d1ca6645acea848f4f4f0d06c6abc5f3a5bb3c12f0fbf2a0afa8e027813119b9"],
 
   ["store-members/page-purge-holds.ts", "09283629efd4bcf91c0eb3c5f5d138b69f81c15b735021a3975a0063ae9ee06e"],
 
@@ -405,7 +405,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/page-visibility.ts", "c5ac404a9e787eb77499692286216ccdf0ab891947b239ab32ecd0084a9ffdfe"],
 
-  ["store-members/pages.ts", "2511141c23d0b241d5d1e44aa451651cecd4a6a2a694f4538a0a93b21e38a2d1"],
+  ["store-members/pages.ts", "5fad3d02b5a6caaf89e1e4c5b51b4a534e9cc835b8bf40bc3a7262167e424489"],
 
   ["store-members/persistence-admission.ts", "13ddb7af1960723c4ab593499d2b83f78c28cbd5b67a54fba432082b1cffbae2"],
 
@@ -561,7 +561,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/write-context.ts", "b4cc9928353534f5940f6a270ffc33df67cb3cb09ce068aab78c24a35d3fd695"],
 
-  ["store-members/write-guards.ts", "c6a1a8edfad6370dc98e772f7f8c2f4e84d13589e2468fb6207fa013edbe2afc"],
+  ["store-members/write-guards.ts", "8786bb06715784f4ab6005fedf93f24e98207a8f01544f355511a2d348242dae"],
 
   ["store-members/write-misc.ts", "0a59704966ea533182752536e9d9c50fd26296713b0296141f0149c95bf18371"],
 

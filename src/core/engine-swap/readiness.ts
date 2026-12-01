@@ -177,6 +177,17 @@ const NO_ROW_PREFIX = 'no_row:';
 export const WRITE_NOT_VERIFIED = 'named, not verified: each count on these lines is a sampled write that was not compared; none counts toward the comparable count or the write bar';
 /** The second named loss: the writes `writeFamily` names by the first table they write and nothing compares. The last line under criterion 5. */
 export const WRITE_TABLE_LOSS = 'Named loss: raw SQL statements and typed members outside the write map are counted under the first table they write, named, not verified: timeline_entries, takes, fact_withdrawals and sources (their lines above); the side tables wanted_links, link_transitions, page_retrievals, mention_index_status, page_mention_state and memory_proposals; the process bookkeeping tables persistence_effects, persistence_requests, persistence_counters, persistence_consumers, op_checkpoints, op_checkpoint_paths, sync_notifier_leases, sync_notifier_sources, sync_wanted_markers, session_context_state and write_gate_receipts; and a typed member that only sets transaction settings or takes locks, under no_row: and its name (no_row:declarePersistence); a raw statement that writes no row is not sampled. A raw statement the parser cannot read stays raw_sql, and a typed member with no known statements is counted under unmapped: and its name.';
+/**
+ * Named losses of the Rust write path itself, not of the comparison: what a Rust brain does differently after the swap.
+ * They follow the two named losses under criterion 5 and close the guide's limits.
+ */
+export const RUST_WRITE_LOSSES: readonly string[] = [
+  'Named loss: on a Rust brain that another process holds open (a running gbrain serve or any open engine), a gbrain put, add_tag, remove_tag or import from a second process runs in the process that holds the brain and answers as PGLite does, unless a setting that write reads (the schema pack of the target source, the content checks, the chunk or fence cap, the content classifier) differs between the two processes: then it refuses engine_capability_missing (reason owner_settings) and nothing is written; every other journaled save from a second process (remember, forget, timeline and take writes, delete, restore, append, edit, put_pages, capture, revert) refuses engine_capability_missing (reason transactions) at write admission, because a transaction does not cross the owner socket, and no page is written; add_link and remove_link refuse with reason owner_link_writes. Writes from the process that holds the brain are unaffected.',
+  'Named loss: on a Rust brain a write whose process died after it claimed the write and before it committed holds later writes to sources with no owner for its publication lease (365 s by default), because abandoned claims are released at once on PGLite only and dead owners are detected on Postgres only; meanwhile each put ends write_pending (exit 10), and the first write after the lease ends replays the dead write, then the queued ones. Nothing is lost.',
+  'Named loss: embedding vectors on a Rust brain install only into a plain float vector column; half-precision columns are refused (engine_capability_missing) instead of stored, so such a page stays unembedded. As on the other chunk writes, a batch with a vector of another width than the configured embedding_dimensions (1536 when unset), or with a value too large for a 32-bit float, is refused whole (invalid_argument) and nothing in it is stored.',
+  'Named loss: on a Rust brain, every page read (get_page) checks for sync holds by listing every source, reading the state of each one, one after another, and reading every sync-hold record in the brain before it keeps the ones for that page, so one read costs one store call for the source list, one per source, plus one scan of all hold records.',
+  'Named loss: on a Rust brain that holds a page stored under a slug with capitals, deleted or not (a seeded or migrated brain; gbrain put stores slugs in lowercase), a page read by that exact spelling refuses engine_capability_missing, even when a live page with the lowercase slug exists; read the page by its lowercase slug.',
+];
 /** And on which brains: a PGLite brain's single connection cannot bound the read a sampled write waits for, so it samples no writes and criterion 5 stays missing. */
 export const WRITE_PGLITE_LIMIT = 'PGLite brains record no write comparisons';
 /** And by whom: only the shadow child that owns the Rust store records; a client child adds no evidence and can never make criterion 5 pass. */
@@ -342,7 +353,7 @@ function searchArms(r: Reader): Check {
   });
 }
 
-/** The per-type lines for criterion 5: each named type with its sampled count, or "not sampled"; the side tables, the bookkeeping tables and the members that write no row; then every other sampled key; then that none of it is compared, and the two named losses. */
+/** The per-type lines for criterion 5: each named type with its sampled count, or "not sampled"; the side tables, the bookkeeping tables and the members that write no row; then every other sampled key; then that none of it is compared, the two named losses and the losses of the Rust write path. */
 function uncoveredWriteLines(byFamily: Record<string, unknown>): string[] {
   const count = (k: string): number => { const n = byFamily[k]; return num(n) && n > 0 ? n : 0; };
   const named = new Set(WRITE_NAMED_TYPES.flatMap(([, keys]) => keys));
@@ -357,7 +368,7 @@ function uncoveredWriteLines(byFamily: Record<string, unknown>): string[] {
   };
   lines.push(group('side tables', WRITE_SIDE_TABLES), group('process bookkeeping', WRITE_BOOKKEEPING_TABLES), group('no row written', Object.keys(byFamily).filter((k) => k.startsWith(NO_ROW_PREFIX))));
   const other = Object.keys(byFamily).filter((k) => !named.has(k) && count(k)).map((k) => `${k} ${count(k)}`);
-  return [...lines, `other write families sampled: ${other.length ? other.join(', ') : 'none'}`, WRITE_NOT_VERIFIED, WRITE_COVERAGE_LOSS, WRITE_TABLE_LOSS];
+  return [...lines, `other write families sampled: ${other.length ? other.join(', ') : 'none'}`, WRITE_NOT_VERIFIED, WRITE_COVERAGE_LOSS, WRITE_TABLE_LOSS, ...RUST_WRITE_LOSSES];
 }
 
 /**

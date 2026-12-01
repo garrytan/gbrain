@@ -1887,6 +1887,20 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
       expect(verdictsOf(inbox, 'addLinksBatch')).toEqual([['uncomparable', 'in_transaction']]);
     }, 120_000);
 
+    test('the typed wanted-link write after a link write is never a match: replaceWantedLinkRows after addLinksBatch leaves the link sample uncomparable', async () => {
+      await ctx.reset(); await fillSeedFixture(primary());
+      const origin = await primary().getPage('people/alice-example');
+      const batch = [{ from_slug: 'people/alice-example', to_slug: 'companies/acme-example', link_type: 'mentions', context: 'x' }];
+      const { inbox, wrapped } = rig({ random: () => 0 });
+      await wrapped.transaction(async (tx) => {
+        await tx.addLinksBatch(batch);
+        await tx.replaceWantedLinkRows({ pageId: Number(origin!.id), sourceId: 'default' }, { producers: ['body'], rows: [] });
+      });
+      await sampleOf(inbox, 'addLinksBatch');
+      // The Rust brain runs the links effect's wanted rows through this member; it is bookkeeping (JOURNAL_MEMBER_STATEMENTS), so the sample keeps the transaction's own verdict, never a match and never `in_transaction_later_write`.
+      expect(verdictsOf(inbox, 'addLinksBatch')).toEqual([['uncomparable', 'in_transaction']]);
+    }, 60_000);
+
     test('a callback that throws at once, after starting a sampled link write behind a slow call, rolls it back: nothing commits, and the write was booked in_transaction at its call', async () => {
       for (const viaLane of ctx.kind === 'postgres' ? [true, false] : [false]) {
         await ctx.reset(); await fillSeedFixture(primary());

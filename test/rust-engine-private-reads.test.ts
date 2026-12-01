@@ -570,6 +570,10 @@ describe('a page with a withdrawal or a purge: a private read refuses, and a rea
     withAddon(`a sample without excludePrivate of ${slug} reads the same overlaid text on both engines (match)`, async () => {
       const overlaid = (await primary3.getPage(slug))!.compiled_truth;
       expect(overlaid).not.toContain(`| ${gone} |`); // the primary did overlay it: struck (withdrawal) or removed (purge)
+      // A withdrawal keeps its row struck out ("~~claim~~ ... forgotten: memory withdrawn"); a purge drops the row; the rest of the table stays.
+      if (slug === WITHDRAWN) expect(overlaid).toContain(`~~${gone}~~`);
+      else expect(overlaid).not.toContain(gone);
+      expect(overlaid).toContain(slug === WITHDRAWN ? 'Kept world claim' : 'Kept claim two');
       expect((await rust3.getPage(slug))!.compiled_truth).toBe(overlaid);
       const rig = await startRig({ primary: primary3, isolatedChild: true });
       try {

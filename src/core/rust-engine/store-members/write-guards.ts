@@ -13,6 +13,8 @@ import { refuseMember, storeCall, type StoreMember } from './common.ts';
 
 /** The page a target names, live or a tombstone. `deleted_at` comes back as a Date, as PGLite returns a timestamptz. */
 export const readPageOrigin: StoreMember<[target: PageOriginTarget], PageOriginRow | null> = async (brain, target) => {
+  // No page has a negative id; the store's id is unsigned, so such a target answers null, as the SQL read does.
+  if (target.pageId != null && target.pageId < 0) return null;
   const row = await storeCall({ member: 'readPageOrigin', slug: target.slug ?? undefined, sourceId: target.sourceId },
     () => brain.readPageOrigin({ sourceId: target.sourceId, pageId: target.pageId ?? null, slug: target.slug ?? null })) as
     { id: number; slug: string; source_path: string | null; deleted_at: string | null } | null;

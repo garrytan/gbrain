@@ -90,10 +90,11 @@ export const readPageSnapshotsBatch: StoreMember<
       continue;
     }
     // PGLite reads an absent ref again through readPageSnapshot (same exact key), unless absentIsNull; an empty
-    // source id names no source there, while the store would widen it to every source.
+    // source id names no source there, while the store would widen it to every source. `exactSlug` keeps the key exact:
+    // the store would otherwise lowercase it and answer a different page for a slug with capitals.
     if (absentIsNull || ref.sourceId === '') continue;
     const again: StoreSnapshot | null = await storeCall({ member: 'readPageSnapshotsBatch', slug: ref.slug }, () =>
-      brain.readPageSnapshot(ref.slug, { sourceId: ref.sourceId, ...(options.includeDeleted ? { includeDeleted: true } : {}) }));
+      brain.readPageSnapshot(ref.slug, { sourceId: ref.sourceId, exactSlug: true, ...(options.includeDeleted ? { includeDeleted: true } : {}) }));
     if (again) stored.set(key, { ...again, page: toGetPage(again.page) });
   }
   // One overlay of every page, the store normalizing the fence text of those with ledger rows to apply in one call.

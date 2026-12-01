@@ -266,8 +266,9 @@ export function preparationReads(engine: BrainEngine, imports?: ImportGroupReads
     // that statement stable (sync-convergence.ts's screen) has it answered once per source too.
     if (key === 'readSourcePurgeEpoch' && stable.has(flat(SOURCE_PURGE_EPOCH_SQL))) return (sourceId: string) =>
       once(JSON.stringify([key, sourceId]), () => target.readSourcePurgeEpoch(sourceId));
-    if (key === 'sharedSkillPackTablePresent') return () => once(key, () => target.sharedSkillPackTablePresent());
-    if (key === 'listSharedSkillPackRoots') return (hostId: string) => once(JSON.stringify([key, hostId]), () => target.listSharedSkillPackRoots(hostId));
+    // Taking no member's deadline or signal: a member that times out never fails a sibling's read of the shared packs.
+    if (key === 'sharedSkillPackTablePresent') return () => once(key, () => withoutReadDeadline(() => target.sharedSkillPackTablePresent()));
+    if (key === 'listSharedSkillPackRoots') return (hostId: string) => once(JSON.stringify([key, hostId]), () => withoutReadDeadline(() => target.listSharedSkillPackRoots(hostId)));
     // The worktree binding, once per source and host for the group, taking no member's deadline or signal (an absence is read again).
     if (key === 'getWorktreeBinding') return sharedWorktreeBinding(reads, once, (sourceId, hostId) => withoutReadDeadline(() => target.getWorktreeBinding(sourceId, hostId)));
     if (imports && key === 'readPageSnapshot') return (slug: string, opts?: Parameters<BrainEngine['readPageSnapshot']>[1]) =>

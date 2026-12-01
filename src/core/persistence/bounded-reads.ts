@@ -100,7 +100,7 @@ export function isSharedReadFailure(error: unknown): boolean {
 export const TYPED_PREPARATION_READS: ReadonlySet<string> = new Set(['getSource', 'getConfigValues', 'readManagedModeRows', 'readRequestIndexStates', 'getSourceStrictness',
   'readPersistenceBrainId', 'readLocalWriterRow', 'readLedgerSource', 'isFolderRestricted', 'listSourceLocalPaths', 'getChunkReuseRows', 'getPageSealState',
   'readJournalLimitRows', 'readWriteRequest', 'readWriteRequestById', 'readHeldPageRows', 'readHeldCoverageRows',
-  'readSourceState', 'readAdmissionSource', 'listLinkEndpointPages', 'sharedSkillPackTablePresent', 'listSharedSkillPackRoots',
+  'readSourceState', 'readAdmissionSource', 'listLinkEndpointPages', 'sharedSkillPackTablePresent', 'listSharedSkillPackRoots', 'readPageOrigin',
   'isSharedSkillPackMember', 'readPageFileAliases', 'readPageTombstoneSourcePath',
   'readSourceMembership', 'getWorktreeBinding', 'readLiveMember', 'readCredentialMemberId', 'readAccessTokenAttest', 'readOauthClientAttest', 'readLinkedMember', 'readFolderAccess',
   'listGuestSourceIds', 'hasGuestSourceRow', 'readDatabaseClock', 'listStoredTimelineRowsOrdered', 'matchTakeRows',
@@ -121,9 +121,13 @@ export const TYPED_PREPARATION_READS: ReadonlySet<string> = new Set(['getSource'
   // The access, page-visibility, grant and source reads a preparation makes (caller identity, folder rules, writer fences, credential
   // grants, source rows): each ran as a raw statement through this view's `executeRaw` before it became a typed member.
   'readWriterSlugFence', 'readOAuthClientWriteGrant', 'readAccessTokenWriteGrant', 'shareLockWriteCredential', 'readSourceRow',
+  // The source row a page write's link preparation reads (sources-load.ts fetchSource): a raw statement before it became a typed member.
+  'listSourceRecords',
   'readMayActFor', 'readAudiencePrincipals', 'readScopeSourceConfigs', 'readOwnerOnlySourcesPresent', 'readOwnerOnlySourceConfig',
   // The fence overlay, stored-body and purge-ledger reads a page preparation makes (page-prepare.ts): raw statements before they became typed members.
   'readFenceOverlayRows', 'readLiveStoredBody', 'readSourcePurgeFlags', 'listPurgedTakeRows',
+  // The facts-backstop probes a metadata-only edit makes (effect-facts.ts): raw statements before they became typed members.
+  'hasPendingFactsExtraction', 'hasCompletedFactsExtraction',
   // Part A: the import's company-brain receipt, guest-source and source-list reads, each a statement master's engine bounded through `executeRaw`.
   'hasCompanyBrainReceipt', 'readGuestSourceRow', 'listAllSources']);
 

@@ -32,7 +32,7 @@ import type { RelationshipKey } from '../../link-relationships.ts';
 import { relationshipFilterSql, type EdgeTemporalOpts } from '../../link-validity.ts';
 import { applyTemporalEvidence } from '../../link-temporal-apply.ts';
 import { possibleWantedRows } from '../../wanted-links-store.ts';
-import type { LinkBatchInput } from '../../engine.ts';
+import type { BrainEngine, LinkBatchInput } from '../../engine.ts';
 import type { RustEngine } from '../../rust-engine.ts';
 import { assertPageRevision, PageRevisionConflictError, type PageSnapshot } from '../../page-state/types.ts';
 import type {
@@ -49,7 +49,8 @@ import type { EntityTypeFilter } from '../../schema-pack/entity-types.ts';
 import { mapStoreError, storeErrorCode } from '../store-errors.ts';
 import type { StoreBrain } from '../store.ts';
 import { refuseMember, storeCall, storeFtsConfig, takeOptions, type StoreMember } from './common.ts';
-import { getConfig } from './config.ts';
+import { getConfig, listConfigKeys } from './config.ts';
+import { primeRelationSemantics } from '../../link-semantics-pack.ts';
 import { linkRelationshipKeysTouching, refreshOnStore, temporalStore } from './link-refresh.ts';
 import { readPageSnapshot } from './pages.ts';
 import { lockRegisteredSourceIds, replaceWantedLinkRows } from './wanted-links.ts';
@@ -171,8 +172,8 @@ function derivedLinkRows(origin: DerivedLinkOrigin, links: LinkBatchInput[], opt
 
 /**
  * One origin as the store reads it. `lineGrammar`, `wanted` and `temporalBody` are applied around the store call
- * (prepareDerived, finishDerived); `semanticsPrimed` changes nothing here, since the relation semantics live in this
- * process.
+ * (prepareDerived, finishDerived); `semanticsPrimed` is read by prepareDerived, which primes the pack relation semantics
+ * for an origin whose caller did not.
  */
 function derivedItem(member: string, origin: DerivedLinkOrigin, links: LinkBatchInput[], opts: DerivedLinkReplacementOptions | undefined) {
   const options = takeOptions(member, opts, ['includeFrontmatter', 'preserveExisting', 'includeLegacyNullProducer', 'expectedEndpoints',
@@ -212,6 +213,10 @@ type Prepared = { snapshot: PageSnapshot; keysBefore: RelationshipKey[] };
  * the origin again inside its call. Also reads the origin's relationship keys before the write.
  */
 async function prepareDerived(brain: StoreBrain, origins: DerivedLinkOrigin[], opts: Array<DerivedLinkReplacementOptions | undefined>): Promise<Prepared[]> {
+  // derived-links.ts: an origin whose caller did not prime the pack relation semantics primes them before the keys read.
+  if (opts.some(o => !o?.semanticsPrimed)) {
+    await primeRelationSemantics({ getConfig: key => getConfig(brain, key), listConfigKeys: prefix => listConfigKeys(brain, prefix) });
+  }
   if (opts.some(o => o?.lineGrammar)) {
     const generation = await getConfig(brain, LINK_EXTRACTION_GENERATION_KEY);
     if (opts.some(o => o?.lineGrammar && o.lineGrammar.generation !== (generation ?? null))) throw new DerivedLinkSettingsChangedError();
@@ -269,30 +274,41 @@ async function publish(brain: StoreBrain, member: string, origins: DerivedLinkOr
   }
 }
 
-export const replaceDerivedLinks: StoreMember<[origin: DerivedLinkOrigin, links: LinkBatchInput[], opts?: DerivedLinkReplacementOptions], Counts> =
-  async (brain, origin, links, opts) => {
-    const item = derivedItem('replaceDerivedLinks', origin, links, opts);
+/**
+ * Runs `body` in its own transaction, as derived-links.ts runs the SQL engines' replacement: on the engine itself a
+ * write transaction, on a transaction-bound clone a savepoint. The edges, the wanted rows and the temporal and
+ * relationship state commit together, or none do, even when a caller catches the failure inside its own transaction.
+ */
+function atomically<T>(engine: RustEngine, member: string, body: (brain: StoreBrain) => Promise<T>): Promise<T> {
+  return (engine as unknown as BrainEngine).transaction(tx => body((tx as unknown as RustEngine).openStore(member).brain));
+}
+
+export const replaceDerivedLinks = async function replaceDerivedLinks(this: RustEngine, _brain: StoreBrain, origin: DerivedLinkOrigin, links: LinkBatchInput[], opts?: DerivedLinkReplacementOptions): Promise<Counts> {
+  const item = derivedItem('replaceDerivedLinks', origin, links, opts);
+  return atomically(this, 'replaceDerivedLinks', async (brain) => {
     const [prepared] = await prepareDerived(brain, [origin], [opts]);
     const [result] = await publish(brain, 'replaceDerivedLinks', [origin], [item]);
     await finishDerived(brain, prepared!, item, opts);
     return result!;
-  };
+  });
+};
 
 /**
  * The whole batch runs in ONE store transaction, as PGLite runs it: the links, wanted pages, temporal evidence and
  * relationship state of every origin commit together, with one durable sync, and the call resolves only after that
  * commit. Any failure rolls the whole batch back (the caller, `replaceDerivedLinksBatchOrReplay`, then replays it
- * page by page). Already inside a transaction (a bound clone), the batch is one more part of it.
+ * page by page). Already inside a transaction (a bound clone), the batch is a savepoint of it (see atomically).
  */
-export const replaceDerivedLinksBatch = async function replaceDerivedLinksBatch(this: RustEngine, brain: StoreBrain,
+export const replaceDerivedLinksBatch = async function replaceDerivedLinksBatch(this: RustEngine, _brain: StoreBrain,
   items: readonly DerivedLinkBatchItem[]): Promise<Counts[]> {
-  if (items.length && !this._txScope) return this.transaction(tx => tx.replaceDerivedLinksBatch(items));
   const wire = items.map(item => derivedItem('replaceDerivedLinksBatch', item.origin, item.links, item.opts));
   if (!wire.length) return [];
-  const prepared = await prepareDerived(brain, items.map(item => item.origin), items.map(item => item.opts));
-  const results = await publish(brain, 'replaceDerivedLinksBatch', items.map(item => item.origin), wire);
-  for (const [i, item] of items.entries()) await finishDerived(brain, prepared[i]!, wire[i]!, item.opts);
-  return results;
+  return atomically(this, 'replaceDerivedLinksBatch', async (brain) => {
+    const prepared = await prepareDerived(brain, items.map(item => item.origin), items.map(item => item.opts));
+    const results = await publish(brain, 'replaceDerivedLinksBatch', items.map(item => item.origin), wire);
+    for (const [i, item] of items.entries()) await finishDerived(brain, prepared[i]!, wire[i]!, item.opts);
+    return results;
+  });
 };
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -301,16 +317,18 @@ export const replaceDerivedLinksBatch = async function replaceDerivedLinksBatch(
 
 type KeepPair = { from_slug: string; from_source_id: string; to_slug: string; to_source_id: string };
 
-export const removeLinksByPagesAndSource: StoreMember<[pages: Array<{ slug: string; source_id: string }>, opts: { linkSource: string; keepTypedNerPairs?: KeepPair[] }], number> =
-  async (brain, pages, opts) => {
-    if (pages.length === 0) return 0;
-    const options = takeOptions('removeLinksByPagesAndSource', opts, ['linkSource', 'keepTypedNerPairs']);
-    const wire = pages.map(p => ({ slug: p.slug, source_id: p.source_id }));
+export const removeLinksByPagesAndSource = async function removeLinksByPagesAndSource(this: RustEngine, _brain: StoreBrain, pages: Array<{ slug: string; source_id: string }>, opts: { linkSource: string; keepTypedNerPairs?: KeepPair[] }): Promise<number> {
+  if (pages.length === 0) return 0;
+  const options = takeOptions('removeLinksByPagesAndSource', opts, ['linkSource', 'keepTypedNerPairs']);
+  const wire = pages.map(p => ({ slug: p.slug, source_id: p.source_id }));
+  // The removal and the relationship refresh commit together (see atomically).
+  return atomically(this, 'removeLinksByPagesAndSource', async (brain) => {
     const before = await linkRelationshipKeysTouching(brain, 'removeLinksByPagesAndSource', { fromPages: wire });
     const removed: number = await storeCall({ member: 'removeLinksByPagesAndSource' }, () => brain.removeLinksByPagesAndSource(wire, options));
     if (removed) await refreshOnStore(brain, before);
     return removed;
-  };
+  });
+};
 
 export const listLinkSources: StoreMember<[opts?: { sourceId?: string; sourceIds?: string[] }], Array<{ link_source: string | null; count: number }>> =
   (brain, opts) => {
