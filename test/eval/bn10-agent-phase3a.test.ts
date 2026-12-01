@@ -1,0 +1,128 @@
+import { describe, expect, test } from 'bun:test';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { hashDirectoryTree, runAgentPilot } from '../../eval/runner/bn10/agent-pilot.ts';
+import { ASTRA, drawStratified, JUDGES, RUBRIC_LABELS, votersFor } from '../../eval/runner/bn10/agent-judge-check.ts';
+import { ALL_AGENT_REJUDGE_SETS, buildAgentRejudgeTasks, guardNoSealedIds, summarizeAgentRejudge } from '../../eval/runner/bn10/agent-rejudge.ts';
+import { OPUS, PARTICLE } from '../../eval/runner/q1/cells/bn10.ts';
+
+describe('bn10-agent Phase 3a runners (keyless)', () => {
+  test('agent-pilot frontier exports verified snapshot and particle reuses it read-only with zero mutation and zero F6 ingest calls', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'bn10-agent-pilot-test-'));
+    try {
+      const snapDir = join(root, 'snapshot');
+      const frontierOut = join(root, 'frontier');
+      const particleOut = join(root, 'particle');
+
+      const fReport = await runAgentPilot({
+        mode: 'frontier',
+        out: frontierOut,
+        keyless: true,
+        capUsd: 25,
+        exportBrainSnapshot: snapDir,
+      });
+      expect(fReport.passes).toBe(true);
+      expect(fReport.verdict).toBe('PASS');
+      expect(fReport.particle_calls).toBe(0);
+      expect(fReport.arms['whole-agent']?.passes).toBe(true);
+      expect(fReport.arms['whole-agent']?.gates.descriptive_view_off).toBe(true);
+      expect(fReport.arms['baseline-file-agent']?.passes).toBe(true);
+
+      const snapBefore = hashDirectoryTree(snapDir);
+      expect(Object.keys(snapBefore.files).length).toBeGreaterThan(0);
+
+      const pReport = await runAgentPilot({
+        mode: 'particle',
+        out: particleOut,
+        keyless: true,
+        capUsd: 5,
+        brainSnapshotDir: snapDir,
+      });
+      expect(pReport.passes).toBe(true);
+      expect(pReport.verdict).toBe('PASS');
+      expect(pReport.f6_ingest_calls).toBe(0);
+      expect((pReport.snapshot as { source_unmodified?: boolean })?.source_unmodified).toBe(true);
+      expect(pReport.arms['whole-agent-particle']?.passes).toBe(true);
+      expect(pReport.arms['whole-agent-particle']?.gates.snapshot_reuse_verified).toBe(true);
+
+      const snapAfter = hashDirectoryTree(snapDir);
+      expect(snapAfter.tree_sha256).toBe(snapBefore.tree_sha256);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 120_000);
+
+  test('agent-judge-check seats 3 distinct provider families via R138 backup xai:grok-4.7 for both primary judges', () => {
+    for (const j of JUDGES) {
+      const v = votersFor(j);
+      const families = new Set(v.all.map(m => m.family));
+      expect(families.size).toBe(3);
+      expect(v.external.map(m => m.model)).toEqual(['xai:grok-4.7']);
+      expect(v.all.some(m => m.model === j)).toBe(false);
+    }
+    const sample = Array.from({ length: 60 }, (_, i) => ({
+      judge: ASTRA,
+      arm: i % 2 === 0 ? 'whole-agent' : 'baseline-file-agent',
+      verdict: RUBRIC_LABELS[i % 3]!,
+    }));
+    const drawn = drawStratified(sample, ASTRA, RUBRIC_LABELS, 30, 42, 5);
+    expect(drawn.length).toBe(30);
+    for (const lbl of RUBRIC_LABELS) {
+      expect(drawn.filter(x => x.verdict === lbl).length).toBeGreaterThanOrEqual(5);
+    }
+  });
+
+  test('agent-rejudge builds cross-family tasks and fails closed if any sealed ID would enter aggregates', () => {
+    const root = mkdtempSync(join(tmpdir(), 'bn10-agent-rejudge-test-'));
+    try {
+      const q1Dir = join(root, 'q1');
+      const cellDir = join(q1Dir, 'cells', 's1.baseline-file-agent.baseline.whole-agent');
+      mkdirSync(cellDir, { recursive: true });
+      writeFileSync(join(q1Dir, 'campaign.json'), JSON.stringify({
+        sets: [{
+          id: 'S1',
+          scheduled: [
+            { question_id: '10m-1:information_extraction:0', conversation: '10m-1' },
+            { question_id: '10m-1:information_extraction:1', conversation: '10m-1' },
+            { question_id: '10m-1:abstention:0', conversation: '10m-1' },
+          ],
+          exclusions: [{ question_id: '10m-1:abstention:0' }],
+        }],
+      }));
+      writeFileSync(join(cellDir, 'receipt.json'), JSON.stringify({ run_status: 'complete', keyless: false }));
+      writeFileSync(join(cellDir, 'answers.ndjson'), [
+        JSON.stringify({ answer_id: 'ans-1', question_id: '10m-1:information_extraction:0', reader: OPUS, replicate: 0, outcome: 'scored', text: 'Alpha' }),
+        JSON.stringify({ answer_id: 'ans-2', question_id: '10m-1:information_extraction:1', reader: OPUS, replicate: 0, outcome: 'context_overflow', text: '' }),
+      ].join('\n') + '\n');
+
+      const spec = ALL_AGENT_REJUDGE_SETS.find(s => s.id === 'q1-file-agent-opus')!;
+      const built = buildAgentRejudgeTasks([spec], { q1: q1Dir });
+      expect(built.tasks.length).toBe(1);
+      expect(built.tasks[0]!.judge).toBe(ASTRA);
+      expect(built.counts['q1-file-agent-opus']!.product_failures).toBe(1);
+
+      const agg = summarizeAgentRejudge([spec], built, [{
+        answer_id: built.tasks[0]!.answer_id,
+        judge: ASTRA,
+        judge_replicate: 0,
+        outcome: 'scored',
+        parse_ok: true,
+        score: 1,
+        settings: { effort: 'medium', max_tokens: 8000 },
+        view: 'gating',
+        detail: { rubric_scores: [1] },
+      } as any], { [ASTRA]: { calls: 1, truncated: 0 } }, true);
+
+      expect(agg.complete).toBe(true);
+      expect(agg.sets['q1-file-agent-opus']!.mean_judged).toBe(1);
+      expect(agg.sets['q1-file-agent-opus']!.mean_with_product_failures).toBe(0.5);
+      expect(() => guardNoSealedIds('leak 10m-1:information_extraction:0', built.scheduleIds, built.tasks)).toThrow();
+      expect(() => guardNoSealedIds(`leak ${built.tasks[0]!.answer_id}`, built.scheduleIds, built.tasks)).toThrow();
+      expect(ALL_AGENT_REJUDGE_SETS.find(s => s.id === 'bn10-whole-particle')!.reader).toBe(PARTICLE);
+      expect(ALL_AGENT_REJUDGE_SETS.find(s => s.id === 'bn10-whole-particle')!.judge).toBe(OPUS);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});

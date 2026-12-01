@@ -588,7 +588,7 @@ export function summarizeStage0(outDir: string, opts: { keyless?: boolean; capUs
 }
 
 /** Deterministic loopback fake provider for `--keyless` Stage-0 rehearsals (Voyage embed/rerank + Anthropic/OpenAI/Gemini/Particle chat + F6 extraction). */
-async function startKeylessStage0Upstream(): Promise<{ url: string; close: () => Promise<void> }> {
+export async function startKeylessStage0Upstream(): Promise<{ url: string; close: () => Promise<void> }> {
   const dim = 1024;
   const vec = (text: string) => {
     const out = new Array<number>(dim).fill(0);
