@@ -61,6 +61,7 @@
     "build:llms": "bun run scripts/build-llms.ts",
     "wave-security-scan": "bash scripts/wave-security-scan.sh",
     "audit:contributors": "bun scripts/contributor-audit.ts",
+    "audit:pr-text": "bun scripts/pr-text-check.ts",
     "build:flag-registry": "bun run scripts/generate-flag-registry.ts",
     "build:operation-manifest": "bun run scripts/build-operation-manifest.ts",
     "weights:mine": "bun run scripts/mine-shard-weights.ts",
