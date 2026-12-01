@@ -210,8 +210,9 @@ function sameGivenDifferentSurname(a: string, b: string): { aSurname: string; bS
 
 function frontmatterMentionsFormerName(page: PersonPage, otherTitle: string, otherSurname: string): boolean {
   if (page.explicitFormerNames?.some(entry => {
-    const words = nameWords(entry);
-    return words.includes(otherSurname);
+    const core = parsePersonName(entry).core;
+    if (core.length === 1) return core[0] === otherSurname;
+    return core.length >= 2 && core.at(-1) === otherSurname && namesAgree(entry, otherTitle) === true;
   })) return true;
   if (page.aliases?.some(entry => {
     const core = parsePersonName(entry).core;
@@ -221,15 +222,23 @@ function frontmatterMentionsFormerName(page: PersonPage, otherTitle: string, oth
 }
 
 const RELATIVE_CUE_RE = /\b(?:mother|father|mom|dad|wife|husband|spouse|sister|brother|daughter|son|parent|grandmother|grandfather|aunt|uncle|cousin)\b/i;
-const DIRECT_FORMER_CUE_RE = /(?:\bn[eé]e\b|\bmaiden\s+name\b)[\s:,-]+([\p{L}'’-]+)(?:\s+([\p{L}'’-]+))?/giu;
+const NEE_CUE_RE = /\b(?:n[eé]e|Née)\b[\s:,-]+([\p{L}'’-]+)(?:\s+([\p{L}'’-]+))?/gu;
+const MAIDEN_CUE_RE = /\bmaiden\s+name\b[\s:,-]+([\p{L}'’-]+)(?:\s+([\p{L}'’-]+))?/giu;
 const FORMERLY_CUE_RE = /\bformerly\b(?:\s+(?:known\s+as|named))?[\s:,-]+([\p{L}'’-]+)(?:\s+([\p{L}'’-]+))?/giu;
 const PAREN_BORN_CUE_RE = /\(\s*born\s+([\p{L}'’-]+)(?:\s+([\p{L}'’-]+))?\s*\)/giu;
 const BORN_PREPOSITIONS = new Set(['in', 'at', 'on', 'to', 'near', 'from', 'around', 'between', 'during', 'before', 'after', 'under', 'into']);
+const SUBJECT_PRONOUN_START_RE = /^(?:she|he|they)(?:\s+(?:was|is|were))?$/i;
 
-function precedesSubjectOrNotRelative(body: string, matchIndex: number): boolean {
+function cueAttachedToSubject(body: string, matchIndex: number, subjectSurname: string, opts: { allowSentenceStart?: boolean; allowPronounStart?: boolean } = {}): boolean {
   const prefix = body.slice(Math.max(0, matchIndex - 80), matchIndex);
   const sentenceStart = Math.max(prefix.lastIndexOf('.'), prefix.lastIndexOf('!'), prefix.lastIndexOf('?'), prefix.lastIndexOf('\n')) + 1;
-  return !RELATIVE_CUE_RE.test(prefix.slice(sentenceStart));
+  const sentencePrefix = prefix.slice(sentenceStart);
+  if (RELATIVE_CUE_RE.test(sentencePrefix)) return false;
+  const trimmed = sentencePrefix.replace(/^[\s•*-]+/, '').replace(/[\s(,;:\-—–]+$/, '');
+  if (!trimmed) return opts.allowSentenceStart === true;
+  if (opts.allowPronounStart && SUBJECT_PRONOUN_START_RE.test(trimmed)) return true;
+  const beforeWords = nameWords(trimmed);
+  return Boolean(subjectSurname && beforeWords.at(-1) === subjectSurname);
 }
 
 function surnameMatchesCandidate(firstWord: string, secondWord: string | undefined, subjectGiven: string, otherSurname: string): boolean {
@@ -247,33 +256,38 @@ function bodyMentionsFormerSurname(body: string, subjectTitle: string, otherSurn
   const subjectGiven = subjCore[0] ?? '';
   const subjectSurname = subjCore.at(-1) ?? '';
 
-  DIRECT_FORMER_CUE_RE.lastIndex = 0;
-  for (let m = DIRECT_FORMER_CUE_RE.exec(body); m; m = DIRECT_FORMER_CUE_RE.exec(body)) {
-    if (!precedesSubjectOrNotRelative(body, m.index)) continue;
+  NEE_CUE_RE.lastIndex = 0;
+  for (let m = NEE_CUE_RE.exec(body); m; m = NEE_CUE_RE.exec(body)) {
+    if (!cueAttachedToSubject(body, m.index, subjectSurname)) continue;
+    if (surnameMatchesCandidate(m[1]!, m[2], subjectGiven, otherSurname)) return true;
+  }
+
+  MAIDEN_CUE_RE.lastIndex = 0;
+  for (let m = MAIDEN_CUE_RE.exec(body); m; m = MAIDEN_CUE_RE.exec(body)) {
+    if (!cueAttachedToSubject(body, m.index, subjectSurname, { allowSentenceStart: true })) continue;
     if (surnameMatchesCandidate(m[1]!, m[2], subjectGiven, otherSurname)) return true;
   }
 
   FORMERLY_CUE_RE.lastIndex = 0;
   for (let m = FORMERLY_CUE_RE.exec(body); m; m = FORMERLY_CUE_RE.exec(body)) {
-    if (!precedesSubjectOrNotRelative(body, m.index)) continue;
     const w1s = nameWords(m[1] ?? '');
     const w1 = w1s[0] ?? '';
     const w2s = m[2] ? nameWords(m[2]) : [];
-    // Full name after "formerly [known as|named]" (e.g. "formerly Iris Yilmaz")
-    if (w2s.includes(otherSurname) && (w1 === subjectGiven || sameGivenName(w1, subjectGiven) || sameTransliteration(w1, subjectGiven))) return true;
+    // Full name after "formerly [known as|named]" (e.g. "Iris Mabry, formerly known as Iris Yilmaz" or "She was formerly Iris Yilmaz")
+    if (w2s.includes(otherSurname) && (w1 === subjectGiven || sameGivenName(w1, subjectGiven) || sameTransliteration(w1, subjectGiven))
+      && cueAttachedToSubject(body, m.index, subjectSurname, { allowSentenceStart: true, allowPronounStart: true })) return true;
     // Parenthetical surname directly after the subject's name (e.g. "Iris Mabry (formerly Yilmaz)")
     const before = body.slice(Math.max(0, m.index - 40), m.index);
     const tail = body.slice(m.index + m[0].length, m.index + m[0].length + 4);
-    if (w1s.includes(otherSurname) && /\(\s*$/.test(before) && /^\s*\)/.test(tail) && subjectSurname && nameWords(before).includes(subjectSurname)) return true;
+    if (w1s.includes(otherSurname) && /\(\s*$/.test(before) && /^\s*\)/.test(tail)
+      && cueAttachedToSubject(body, m.index, subjectSurname)) return true;
   }
 
   PAREN_BORN_CUE_RE.lastIndex = 0;
   for (let m = PAREN_BORN_CUE_RE.exec(body); m; m = PAREN_BORN_CUE_RE.exec(body)) {
-    if (!precedesSubjectOrNotRelative(body, m.index)) continue;
     const w1 = nameWords(m[1] ?? '')[0] ?? '';
     if (!w1 || BORN_PREPOSITIONS.has(w1)) continue;
-    const before = body.slice(Math.max(0, m.index - 48), m.index);
-    if (!subjectSurname || !nameWords(before).includes(subjectSurname)) continue;
+    if (!cueAttachedToSubject(body, m.index, subjectSurname)) continue;
     if (surnameMatchesCandidate(m[1]!, m[2], subjectGiven, otherSurname)) return true;
   }
 

@@ -181,10 +181,15 @@ const TRANSLITERATIONS: ReadonlyMap<string, ReadonlySet<number>> = (() => {
   return map;
 })();
 
+function latinWord(word: string): string | null {
+  const folded = foldNonDecomposingLatin(word).normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/['’-]/g, '');
+  return /^[a-z]+$/.test(folded) ? folded : null;
+}
+
 /** True when two single given-name words belong to the same attested transliteration or spelling group. */
 export function sameTransliteration(a: string, b: string): boolean {
-  const x = foldNonDecomposingLatin(a).normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z]/g, '');
-  const y = foldNonDecomposingLatin(b).normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z]/g, '');
+  const x = latinWord(a);
+  const y = latinWord(b);
   if (!x || !y) return false;
   if (x === y) return true;
   const gx = TRANSLITERATIONS.get(x);

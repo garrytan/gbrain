@@ -447,6 +447,8 @@ describe('person dedupe auto integrity (GST-4595)', () => {
       expect(transliterationNamesMatch(`${a} Example`, `${b} Example`)).toBe(false);
     }
     expect(transliterationNamesMatch('Mira Pool', 'Mira Poll')).toBe(false);
+    expect(sameTransliteration('小May', '阿May')).toBe(false);
+    expect(transliterationNamesMatch('小May Chen', '阿May Chen')).toBe(false);
     expect(isRoleAddress('support42@acme-example.invalid')).toBe(true);
     expect(isRoleAddress('team-orsini223@cobalt-example.invalid', ['Mira Orsini'])).toBe(true);
     expect(isRoleAddress('sato.family14@mail.invalid', ['Kenji Sato'])).toBe(true);
@@ -477,6 +479,15 @@ describe('person dedupe auto integrity (GST-4595)', () => {
     await addPerson('people/maria-garcia-emp', 'Maria Garcia', { email: 'mlopez77@mail.invalid' }, 'home');
     await addPerson('people/claire-bell', 'Claire Bell', { email: 'cbell77@mail.invalid' }, 'work', 'Claire Bell (born in Jackson, Mississippi) gave her maiden speech at Jackson Hall.');
     await addPerson('people/claire-jackson', 'Claire Jackson', { email: 'cbell77@mail.invalid' }, 'home');
+    // Third-person née in lead paragraph must NOT clear subject's hold (p2/outside-voice#1)
+    await addPerson('people/mira-lane-tp', 'Mira Lane', { phone: '+1 415 555 0181' }, 'work', 'Met Dana Bell (née Stone) at the summit.');
+    await addPerson('people/mira-stone-tp', 'Mira Stone', { phone: '+1 415 555 0181' }, 'home');
+    // Middle name inside former_name must NOT match candidate surname (p2/outside-voice#2)
+    await addPerson('people/jane-reed-mid', 'Jane Reed', { phone: '+1 415 555 0182', former_name: 'Jane Morgan Blake' }, 'work');
+    await addPerson('people/jane-morgan-mid', 'Jane Morgan', { phone: '+1 415 555 0182' }, 'home');
+    // Mixed-script distinct given names must NOT fold via non-ASCII stripping (p2/outside-voice#7)
+    await addPerson('people/xiaomay-chen', '小May Chen', { phone: '+1 415 555 0183' }, 'work');
+    await addPerson('people/amay-chen', '阿May Chen', { phone: '+1 415 555 0183' }, 'home');
 
     // 3. True former-name prose without parentheses (e.g. "née Yilmaz is a contact.") and "(formerly Yilmaz)" MUST clear the hold
     await addPerson('people/elena-kors', 'Elena Kors', { email: 'ekors88@mail.invalid' }, 'work', 'Elena Kors née Lind is a contact.');
@@ -518,6 +529,9 @@ describe('person dedupe auto integrity (GST-4595)', () => {
     expect(one(pairs, 'Jane Doe')).toMatchObject({ base: 'C2', hold: 'names_disagree' });
     expect(one(pairs, 'Maria Lopez')).toMatchObject({ base: 'C2', hold: 'names_disagree' });
     expect(one(pairs, 'Claire Bell')).toMatchObject({ base: 'C2', hold: 'names_disagree' });
+    expect(one(pairs, 'Mira Lane')).toMatchObject({ base: 'C2', hold: 'names_disagree' });
+    expect(one(pairs, 'Jane Reed')).toMatchObject({ base: 'C2', hold: 'names_disagree' });
+    expect(one(pairs, '小May Chen')).toMatchObject({ base: 'C2', hold: 'names_disagree' });
 
     expect(one(pairs, 'Elena Kors')).toMatchObject({ base: 'C2' });
     expect(one(pairs, 'Elena Kors').hold).toBeUndefined();

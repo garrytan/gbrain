@@ -60,7 +60,7 @@ export interface CollapsePlan {
   store: 'git' | 'database';
 }
 
-export interface CollapseRecord { collapse: string; class: CollapseClass; source_id: string; retired: string; canonical: string; at: string; aliases: string[]; store?: 'git' | 'database' }
+export interface CollapseRecord { collapse: string; class: CollapseClass; source_id: string; retired: string; canonical: string; at: string; aliases: string[]; store?: 'git' | 'database'; file_written?: boolean }
 
 /**
  * skipped: nothing was written, because a page changed since the plan or the undo (changed), a file's frontmatter cannot
@@ -117,8 +117,8 @@ async function storeOf(engine: BrainEngine, sourceId: string): Promise<Store> {
       if (!localRoot || !existsSync(localRoot) || !isGitWorkTree(localRoot)) return { kind: 'read_only' };
       return writeThroughOff ? { kind: 'database', databaseOnly: 'disabled_by_config' } : { kind: 'git', root: localRoot };
     }
-    if (writeThroughOff) return { kind: 'database', databaseOnly: 'disabled_by_config' };
     if (!localRoot || !existsSync(localRoot)) return { kind: 'read_only' };
+    if (writeThroughOff) return { kind: 'database', databaseOnly: 'disabled_by_config' };
     if (isGitWorkTree(localRoot) && await isOwnedGitCheckout(engine, sourceId, localRoot)) return { kind: 'git', root: localRoot };
     return { kind: 'database', databaseOnly: undefined };
   }
@@ -218,13 +218,13 @@ const sortKeys = (o: Record<string, unknown>) => Object.fromEntries(Object.entri
 
 // ---- the two changes, shared by both stores.
 
-function collapseDelta(c: { canonical: string; retired: string; at: string; store: 'git' | 'database' }, keptTitle: string, keptFm: Record<string, unknown>, goneTitle: string, goneFm: Record<string, unknown>) {
+function collapseDelta(c: { canonical: string; retired: string; at: string; store: 'git' | 'database'; fileWritten?: boolean }, keptTitle: string, keptFm: Record<string, unknown>, goneTitle: string, goneFm: Record<string, unknown>) {
   if (retiredFm(goneFm) || retiredFm(keptFm)) return null;
   if (strings(goneFm.distinct_from).includes(c.canonical) || strings(keptFm.distinct_from).includes(c.retired)) return null;
   const aliases = aliasesToAdd(keptTitle, keptFm, goneTitle, goneFm);
   return {
     aliases,
-    retired: { merged_into: c.canonical, [COLLAPSE_KEY]: { class: 'C7', at: c.at, store: c.store, ...(aliases.length ? { aliases } : {}) } },
+    retired: { merged_into: c.canonical, [COLLAPSE_KEY]: { class: 'C7', at: c.at, store: c.store, ...(c.fileWritten ? { file_written: true } : {}), ...(aliases.length ? { aliases } : {}) } },
     kept: aliases.length ? { aliases: [...strings(keptFm.aliases), ...aliases] } : {},
   };
 }
@@ -329,10 +329,17 @@ async function ownedGitRoot(engine: BrainEngine, sourceId: string): Promise<stri
   return (await isOwnedGitCheckout(engine, sourceId, root)) ? root : null;
 }
 
+async function boundPlainRoot(engine: BrainEngine, sourceId: string): Promise<string | null> {
+  const binding = await getWorktreeBinding(engine, sourceId);
+  if (!binding || binding.canonical_git === true) return null;
+  const localRoot = binding.owner_host_id === hostIdFor(engine) && binding.local_path
+    ? join(binding.local_path, binding.relative_path) : null;
+  return localRoot && existsSync(localRoot) ? localRoot : null;
+}
+
 async function fileCollapseMarkerState(engine: BrainEngine, root: string, sourceId: string, slug: string): Promise<'present' | 'absent' | 'unreadable'> {
   const row = await engine.getPage(slug, { sourceId });
-  if (!row?.source_path) return 'absent';
-  const full = join(root, row.source_path);
+  const full = join(root, filePath(row ?? { slug }));
   if (!existsSync(full)) return 'absent';
   try {
     const head = headOf(readFileSync(full, 'utf8'));
@@ -348,7 +355,7 @@ export async function applyCollapse(engine: BrainEngine, c: CollapsePlan, config
   if (store.kind === 'git') {
     const r = await writeInGit(engine, store.root, c.source_id, c, message, (gone, kept) => {
       if (!kept) return null;
-      const d = collapseDelta({ canonical: c.canonical, retired: c.retired, at, store: 'git' }, kept.title, kept.fm, gone.title, gone.fm);
+      const d = collapseDelta({ canonical: c.canonical, retired: c.retired, at, store: 'git', fileWritten: true }, kept.title, kept.fm, gone.title, gone.fm);
       return d && { retired: d.retired, kept: d.kept };
     }, guard);
     return gitOutcome(c.collapse, 'collapsed', r);
@@ -357,7 +364,7 @@ export async function applyCollapse(engine: BrainEngine, c: CollapsePlan, config
   const gone = await engine.getPage(c.retired, { sourceId: c.source_id });
   if (!kept || !gone) return { collapse: c.collapse, status: 'skipped', reason: 'changed', store: 'database' };
   const keptFm = (kept.page.frontmatter ?? {}) as Record<string, unknown>;
-  const delta = collapseDelta({ canonical: c.canonical, retired: c.retired, at, store: 'database' }, kept.page.title, keptFm, gone.title, (gone.frontmatter ?? {}) as Record<string, unknown>);
+  const delta = collapseDelta({ canonical: c.canonical, retired: c.retired, at, store: 'database', fileWritten: store.databaseOnly === undefined }, kept.page.title, keptFm, gone.title, (gone.frontmatter ?? {}) as Record<string, unknown>);
   if (!delta) return { collapse: c.collapse, status: 'skipped', reason: 'changed', store: 'database' };
   const reason = `dedupe collapse ${c.collapse}`;
   const first = await editPageHead(engine, config, c.source_id, c.retired, reason, null,
@@ -407,7 +414,21 @@ export async function undoCollapse(engine: BrainEngine, rec: CollapseRecord, con
       return { collapse: rec.collapse, status: 'skipped', reason: 'read_only_source', store: 'git',
         note: `${rec.retired} was collapsed in git, so undo will not update only the database while git write-through is unavailable; re-enable sync.write_through or revert the collapse commit` };
     }
-    dbMode = store.databaseOnly;
+    const plainFileBlocked = store.databaseOnly !== undefined && (rec.file_written === true || (rec.file_written === undefined && await (async () => {
+      const root = await boundPlainRoot(engine, rec.source_id);
+      return root ? (await fileCollapseMarkerState(engine, root, rec.source_id, rec.retired)) !== 'absent' : false;
+    })()));
+    if (plainFileBlocked) {
+      return { collapse: rec.collapse, status: 'skipped', reason: 'read_only_source', store: 'database',
+        note: `${rec.retired} was collapsed into its file on disk, so undo will not update only the database while write-through is unavailable; re-enable sync.write_through and run undo again` };
+    }
+    if (store.databaseOnly === undefined && rec.file_written !== true) {
+      const root = await boundPlainRoot(engine, rec.source_id);
+      dbMode = root && (await fileCollapseMarkerState(engine, root, rec.source_id, rec.retired)) === 'absent'
+        ? 'disabled_by_config' : undefined;
+    } else {
+      dbMode = store.databaseOnly;
+    }
   }
   const reason = `dedupe undo collapse ${rec.collapse}`;
   const keptRevision = await revisionOf(engine, rec.canonical, rec.source_id);
@@ -431,8 +452,10 @@ export async function listCollapses(engine: BrainEngine): Promise<CollapseRecord
       const canonical = strings(row.keys.merged_into)[0];
       if (!rec || typeof rec !== 'object' || rec.class !== 'C7' || !canonical) continue;
       const store = rec.store === 'git' || rec.store === 'database' ? rec.store : undefined;
+      const fileWritten = rec.file_written === true ? true : undefined;
       out.push({ collapse: decisionId([{ source_id: row.source_id, slug: row.slug }, { source_id: row.source_id, slug: canonical }]), class: 'C7',
-        source_id: row.source_id, retired: row.slug, canonical, at: typeof rec.at === 'string' ? rec.at : '', aliases: strings(rec.aliases), ...(store ? { store } : {}) });
+        source_id: row.source_id, retired: row.slug, canonical, at: typeof rec.at === 'string' ? rec.at : '', aliases: strings(rec.aliases),
+        ...(store ? { store } : {}), ...(fileWritten ? { file_written: true } : {}) });
     }
     if (rows.length < 2000) break;
     after = { source_id: rows.at(-1)!.source_id, slug: rows.at(-1)!.slug };

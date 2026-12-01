@@ -351,7 +351,7 @@ export function classify(a: PersonPage, b: PersonPage, fa: EntityPage | undefine
   const kbKey = pageKey(b);
   const contested = (id: string, v: string) => (idCarriers.get(`${id}\t${v}`) ?? [])
     .some(p => pageKey(p) !== kaKey && pageKey(p) !== kbKey && (namesAgree(p.title, a.title) === false || namesAgree(p.title, b.title) === false));
-  const isNonPersonLinkedin = (v: string) => v.startsWith('company/') || v.startsWith('school/') || v.startsWith('showcase/');
+  const isNonPersonLinkedin = (v: string) => v.startsWith('company/');
   let sharedId = false;
   let contestedId = false;
   let differingId = false;

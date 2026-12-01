@@ -598,6 +598,45 @@ for (const backend of testBackends()) describe(`db-only and non-git source file 
     expect(bpApplied.collapsed).toEqual([expect.objectContaining({ status: 'collapsed', store: 'database' })]);
     expect(readFileSync(join(boundPlainDir, bpPlan.collapses[0].retired + '.md'), 'utf8')).toContain('merged_into: ' + bpPlan.collapses[0].canonical);
 
+    // Turning write-through OFF after a file-backed bound-plain collapse must refuse DB-only undo rather than leaving merged_into on disk (p2/outside-voice#3).
+    const bpCollapseId = bpPlan.collapses[0].collapse;
+    await engine.setConfig('sync.write_through', 'false');
+    try {
+      const refusedPlain = await h.json(['undo', bpCollapseId]);
+      expect(refusedPlain.collapses).toEqual([expect.objectContaining({ collapse: bpCollapseId, status: 'skipped', reason: 'read_only_source', store: 'database' })]);
+      expect((await h.fm(bpPlan.collapses[0].retired, boundPlainId)).merged_into).toBe(bpPlan.collapses[0].canonical);
+    } finally {
+      await engine.setConfig('sync.write_through', 'true');
+    }
+    const undonePlain = await h.json(['undo', bpCollapseId]);
+    expect(undonePlain.collapses).toEqual([expect.objectContaining({ collapse: bpCollapseId, status: 'undone', store: 'database' })]);
+    expect(readFileSync(join(boundPlainDir, bpPlan.collapses[0].retired + '.md'), 'utf8')).not.toContain('merged_into:');
+
+    // 1c. Remote-owned noncanonical (plain folder) binding must stay read-only even when sync.write_through=false (p2/outside-voice#4).
+    const remotePlainId = 'remote-plain';
+    const remotePlainDir = join(home, 'remote-plain-dir');
+    mkdirSync(join(remotePlainDir, 'people'), { recursive: true });
+    writeFileSync(join(remotePlainDir, 'people/kai-example.md'), '---\ntype: person\ntitle: Kai Example\nemail: kai@acme-example.invalid\n---\nKai 1.\n');
+    writeFileSync(join(remotePlainDir, 'people/kai-example-2.md'), '---\ntype: person\ntitle: Kai Example\nemail: kai@acme-example.invalid\n---\nKai 2.\n');
+    await engine.executeRaw('INSERT INTO sources(id, name, local_path) VALUES($1, $1, $2) ON CONFLICT (id) DO UPDATE SET local_path = EXCLUDED.local_path', [remotePlainId, remotePlainDir]);
+    await importFromFile(engine, join(remotePlainDir, 'people/kai-example.md'), 'people/kai-example.md', { sourceId: remotePlainId, noEmbed: true });
+    await importFromFile(engine, join(remotePlainDir, 'people/kai-example-2.md'), 'people/kai-example-2.md', { sourceId: remotePlainId, noEmbed: true });
+    const remotePlainBinding = await claimWorktree(engine, remotePlainId, remotePlainDir);
+    await engine.executeRaw('UPDATE persistence_worktrees SET owner_host_id = $1 WHERE id = $2', ['00000000-0000-4000-8000-000000000098', remotePlainBinding.worktree_id]);
+    await engine.setConfig('sync.write_through', 'false');
+    try {
+      const rpPlan = await h.json(['auto', '--source', remotePlainId]);
+      expect(rpPlan.collapses).toHaveLength(0);
+      const rpRefusal = await applyCollapse(engine, {
+        collapse: decisionId([{ source_id: remotePlainId, slug: 'people/kai-example' }, { source_id: remotePlainId, slug: 'people/kai-example-2' }]),
+        pair: 'pair/remote-plain', class: 'C7', source_id: remotePlainId, canonical: 'people/kai-example', retired: 'people/kai-example-2', aliases: [], store: 'database',
+      });
+      expect(rpRefusal).toMatchObject({ status: 'skipped', reason: 'read_only_source' });
+      expect(await h.fm('people/kai-example-2', remotePlainId)).not.toHaveProperty('merged_into');
+    } finally {
+      await engine.setConfig('sync.write_through', 'true');
+    }
+
     // 2. Normal (non-db_only default) source whose content_directory receipt sits inside an enclosing parent git repo.
     const defInc = await engine.readSourceIncarnation('default');
     const defKey = contentSetupKey('default', defInc!.incarnation);
