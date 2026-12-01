@@ -809,7 +809,7 @@ a truncation flag, a maximum, or a timestamp or id copied from elsewhere)?" Ther
 | Field (kinds) | What it is | Depends on a row the caller cannot read? |
 |---|---|---|
 | `op`, `action`, `refused`, `guard` (batch cause; `op`, `run` on baseline and reconcile) | an operation, action or guard name the writer sets as a constant, and a backfill run label | no |
-| `request`, `purge_request` (batch cause), `request_id`, `cause` (`page.purged`) | the id of the write request or publication that made this event, and the constant name of its cause (`restore_replay`) | no row content; the id is minted from a counter the whole brain shares (see the ids note) |
+| `request`, `purge_request` (batch cause), `request_id`, `cause` (`page.purged`) | the id of the write request or publication that made this event, and the constant name of its cause (`restore_replay`) | no row content; `request` and `purge_request` are the random uuid of the persistence request, and `request_id` is a uuid the writer chose (see the ids note) |
 | `outcome` (`page.purged`) | `complete` or `partial`, which the restore replay computes from the claims, whether the page is walkable and whether the unfiltered walk over its descendants was truncated, and copies into the cause | the value, yes; it is never returned, because the page-scope replay deletes the page before the event is appended and a remote read of the history requires a live matching page |
 | `proposal` (`tp<id>`), `hold` (`wh<id>`) | the id of the trust proposal or hold behind this event | no row content; the same counter note |
 | `owner_decision.tier`, `.via`, `.action`, `.by` | the owner's own decision as typed | no |
@@ -821,9 +821,10 @@ a truncation flag, a maximum, or a timestamp or id copied from elsewhere)?" Ther
 | `date_precision`, `line_hash` (transition) | the transition's own precision and the hash of its own line on its origin page, which is the stream page the event is judged at | no |
 | `row` (`derived.hidden`) | `pages:<id>`, the row id of the event's own page (the fact and take forms are never read) | no |
 
-The ids note: an event id, a request id, and a proposal or hold id are minted from counters that the whole brain shares, so their gaps
-tell a remote caller how many rows were made, readable or not. The event's own `id` is returned by every read and has the same property,
-so classing the other ids would not close that; they stay `own` and are a named residual.
+The ids note: an event id, a proposal or hold id, and a snapshot `version` id are minted from counters that the whole brain shares, so their
+gaps tell a remote caller how many rows were made, readable or not. The event's own `id` is returned by every read and has the same property,
+so classing the other ids would not close that; they stay `own` and are a named residual. A request id (`request`, `purge_request`) is the
+random uuid of its persistence request and `request_id` is a uuid the writer chose, so neither carries a count.
 A rename is no longer read at all (review pass 11): its old slug is by definition not the slug its lifetime holds now,
 so a check that a slug names a live readable page cannot tell the page that was renamed from another page that took the slug later,
 and a rename recorded `world` after a private page moved to a public slug would tie the formerly private old slug to that other
