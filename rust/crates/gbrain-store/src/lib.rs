@@ -23,6 +23,7 @@ pub mod error;
 #[cfg(feature = "fjall")]
 pub mod fjall_kv;
 pub mod format;
+mod frontmatter_text;
 pub mod journal;
 pub(crate) mod jsonb;
 pub mod keys;

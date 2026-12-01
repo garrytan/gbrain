@@ -109,6 +109,7 @@ fn import_version(tx: &mut dyn KvWrite, row: &Row, losses: &mut Losses) -> Resul
             .ok_or_else(|| StoreError::invalid("seed page_versions.tags: not an array of text"))?,
         Some(_) => return Err(StoreError::invalid("seed page_versions.tags: not an array")),
     };
+    let (frontmatter, frontmatter_text) = row.frontmatter("frontmatter")?;
     let record = VersionRecord {
         id,
         page_id,
@@ -117,7 +118,8 @@ fn import_version(tx: &mut dyn KvWrite, row: &Row, losses: &mut Losses) -> Resul
         title: row.text_or("title", ""),
         page_type: row.text_or("type", ""),
         tags,
-        frontmatter: row.object("frontmatter")?,
+        frontmatter,
+        frontmatter_text,
         source_path: row.text("source_path"),
         content_hash: row.text("content_hash"),
         knowledge_revision: row.text_or("knowledge_revision", ""),

@@ -196,6 +196,7 @@ fn import_page(tx: &mut dyn KvWrite, row: &Row, losses: &mut Losses) -> Result<O
         .transpose()
         .map_err(|_| StoreError::invalid("seed pages.chunker_version: out of range"))?;
     let tier = row.text_or("trust_tier", "unknown");
+    let (frontmatter, frontmatter_text) = row.frontmatter("frontmatter")?;
     let record = PageRecord {
         id,
         source_id,
@@ -205,7 +206,8 @@ fn import_page(tx: &mut dyn KvWrite, row: &Row, losses: &mut Losses) -> Result<O
         title: row.req("title")?,
         compiled_truth: text("compiled_truth"),
         timeline: text("timeline"),
-        frontmatter: row.object("frontmatter")?,
+        frontmatter,
+        frontmatter_text,
         content_hash: row.text("content_hash"),
         chunker_version: Some(chunker_version.unwrap_or(1)),
         source_path: row.text("source_path"),

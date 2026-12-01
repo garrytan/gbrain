@@ -235,7 +235,7 @@ impl Store {
                     _ => None,
                 },
             };
-            let frontmatter = jsonb_text(&Value::Object(page.frontmatter.clone()));
+            let frontmatter = page.frontmatter_text();
             let raw_bytes: i64 = raw
                 .iter()
                 .map(|r| octets(&jsonb_text(&r.data)) + octets(&r.source))

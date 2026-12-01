@@ -139,6 +139,12 @@ pub(crate) struct PageRecord {
     pub timeline: PageText,
     #[serde(deserialize_with = "crate::jsonb::de_map")]
     pub frontmatter: Map<String, Value>,
+    /// `frontmatter::text` as Postgres printed it, kept by the seed only when its number digits
+    /// differ from the text of `frontmatter` (`1.50`, a 21-digit integer). `None` otherwise, and
+    /// after any write that sets the frontmatter. Read it through [`PageRecord::frontmatter_text`]
+    /// and [`PageRecord::fm_text`] (`frontmatter_text.rs`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frontmatter_text: Option<String>,
     #[serde(default)]
     pub content_hash: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -436,6 +442,10 @@ pub(crate) struct VersionRecord {
     pub tags: Vec<String>,
     #[serde(deserialize_with = "crate::jsonb::de_map")]
     pub frontmatter: Map<String, Value>,
+    /// `frontmatter::text` as Postgres printed it, as on [`PageRecord`]: copied from the page by a
+    /// snapshot, kept by the seed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frontmatter_text: Option<String>,
     pub source_path: Option<String>,
     #[serde(default)]
     pub content_hash: Option<String>,
@@ -671,6 +681,14 @@ fn write_page_as(
         &record.revision_receipt,
         &record.knowledge_revision,
     )?;
+    // Kept frontmatter digits that no longer read as the frontmatter (a write that changed it
+    // without clearing them) are dropped, so the page prints its value's text.
+    if !crate::frontmatter_text::kept_is_live(
+        stamped.frontmatter_text.as_deref(),
+        &stamped.frontmatter,
+    ) {
+        stamped.frontmatter_text = None;
+    }
     store_page(tx, before.as_ref(), &stamped, sets_vector)
 }
 
@@ -1276,6 +1294,7 @@ pub(crate) fn put_page_in(
             compiled_truth: compiled_truth.into(),
             timeline: timeline.into(),
             frontmatter,
+            frontmatter_text: None,
             content_hash: Some(hash),
             chunker_version: Some(new_version),
             source_path: input.source_path.clone(),
@@ -1324,6 +1343,8 @@ pub(crate) fn put_page_in(
                 compiled_truth: compiled_truth.into(),
                 timeline: timeline.into(),
                 frontmatter,
+                // The write sends its frontmatter as JSON of its value: no kept digits.
+                frontmatter_text: None,
                 content_hash: Some(hash),
                 knowledge_revision,
                 text_projection_revision: projection,
@@ -2210,7 +2231,9 @@ impl VersionPreimage {
         let mut out = page.clone();
         out.title = self.title.clone();
         out.page_type = self.page_type.clone();
-        out.frontmatter = self.frontmatter.clone();
+        if out.frontmatter != self.frontmatter {
+            out.set_frontmatter(self.frontmatter.clone());
+        }
         out.tags = self.tags.clone();
         out.source_path = self.source_path.clone();
         // The snapshot's writer is the stored revision's only when the read is that revision, as the
@@ -2331,6 +2354,7 @@ pub(crate) fn snapshot_in(
         page_type: page.page_type.clone(),
         tags,
         frontmatter: page.frontmatter.clone(),
+        frontmatter_text: page.frontmatter_text.clone(),
         source_path: page.source_path.clone(),
         content_hash: page.content_hash.clone(),
         knowledge_revision: page.knowledge_revision.clone(),

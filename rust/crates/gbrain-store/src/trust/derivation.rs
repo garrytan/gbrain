@@ -179,12 +179,14 @@ impl Store {
                     continue;
                 }
                 let before = page.frontmatter.clone();
+                let mut frontmatter = before.clone();
                 for (k, v) in &spec.entries {
-                    page.frontmatter.insert(k.clone(), v.clone());
+                    frontmatter.insert(k.clone(), v.clone());
                 }
-                if page.frontmatter == before {
+                if frontmatter == before {
                     continue;
                 }
+                page.set_frontmatter(frontmatter);
                 page.knowledge_revision = self.env.new_uuid();
                 page.text_projection_revision = None;
                 write_page(tx, &page)?;

@@ -392,7 +392,7 @@ impl Store {
         let mut n = 0;
         for page in source_pages(&*read, &q.source_id)? {
             for v in versions_of(&*read, page.id)? {
-                let frontmatter = jsonb_text(&Value::Object(v.frontmatter.clone()));
+                let frontmatter = v.frontmatter_text();
                 let inline = lower_has(v.compiled_truth.as_deref(), &[claim])
                     || lower_has(Some(v.timeline.as_deref().unwrap_or("")), &[claim])
                     || lower_has(Some(&v.title), &[claim])

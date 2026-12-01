@@ -6,7 +6,7 @@
 //! `fm_text`, a `jsonb` column comes back in jsonb key order, and every order is bytewise, as PGLite's C.UTF-8
 //! collation orders.
 
-use super::pg_text::{fm_text, jsonb_value, pg_lower};
+use super::pg_text::{jsonb_value, pg_lower};
 use crate::Store;
 use crate::env::iso;
 use crate::error::Result;
@@ -84,7 +84,7 @@ impl Store {
                 || !live_sources.contains(&page.source_id)
                 || source_ids.is_some_and(|ids| !ids.contains(&page.source_id))
                 || !page.frontmatter.keys().any(|k| pg_lower(k) == "visibility")
-                || fm_text(&page.frontmatter, "visibility").as_deref() == Some("private")
+                || page.fm_text("visibility").as_deref() == Some("private")
             {
                 continue;
             }

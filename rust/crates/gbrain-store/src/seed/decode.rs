@@ -115,6 +115,17 @@ impl<'a> Row<'a> {
         }
     }
 
+    /// A frontmatter `jsonb` object ([`Row::object`]) and the text to keep beside it: the
+    /// column's text when its numbers print other digits than the value does (`1.50`, a 21-digit
+    /// integer), as `frontmatter_text.rs` reads it.
+    pub fn frontmatter(&self, col: &str) -> Result<(Map<String, Value>, Option<String>)> {
+        let map = self.object(col)?;
+        let kept = self
+            .value(col)
+            .and_then(|raw| crate::frontmatter_text::kept_text(raw, &map));
+        Ok((map, kept))
+    }
+
     /// A `vector` or `halfvec`: `[0.1,0.2]`.
     pub fn vector(&self, col: &str) -> Result<Option<Vec<f32>>> {
         self.parse(col, vector)

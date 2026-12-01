@@ -99,8 +99,8 @@ fn is_pg_cntrl(c: char) -> bool {
 
 /// The repository's `UNVERIFIED` extraction stub: `provenance` is `auto-extracted` and `status` is `unverified`.
 fn unverified_extraction(page: &PageRecord) -> bool {
-    fm_text(&page.frontmatter, "provenance").as_deref() == Some("auto-extracted")
-        && fm_text(&page.frontmatter, "status").as_deref() == Some("unverified")
+    page.fm_text("provenance").as_deref() == Some("auto-extracted")
+        && page.fm_text("status").as_deref() == Some("unverified")
 }
 
 /// The `rawProvenanceCheck` predicate (every term of its `where`).

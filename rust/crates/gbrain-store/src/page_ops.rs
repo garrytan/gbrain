@@ -1348,6 +1348,7 @@ impl Store {
                     || page.frontmatter != version.frontmatter;
                 page.compiled_truth = version.compiled_truth;
                 page.frontmatter = version.frontmatter;
+                page.frontmatter_text = version.frontmatter_text;
                 page.updated_at_us = now;
                 if changed {
                     write_changed(tx, &*self.env, &mut page)?;

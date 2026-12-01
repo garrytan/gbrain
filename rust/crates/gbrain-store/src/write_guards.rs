@@ -457,7 +457,9 @@ impl Store {
             {
                 return Ok(());
             }
-            page.frontmatter.retain(|k, _| !keys.contains(k));
+            let mut frontmatter = std::mem::take(&mut page.frontmatter);
+            frontmatter.retain(|k, _| !keys.contains(k));
+            page.set_frontmatter(frontmatter);
             page.knowledge_revision = self.env.new_uuid();
             page.text_projection_revision = None;
             write_page(tx, &page)
