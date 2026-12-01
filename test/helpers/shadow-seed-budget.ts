@@ -161,7 +161,7 @@ export async function expectRestartKeepsAStoreWithASeedRecord(c: SeedBudgetCase,
   expect(readSeedRecord(dir)).toBeNull();
   const damaged = await runSeedCommand(c, ['seed', '--restart', '--budget-minutes', 'none'], { now: steppingClock() });
   expect(damaged.code).toBe(1);
-  expect(damaged.err).toContain('this seed finished (seed.json exists)');
+  expect(damaged.err).toContain('seed.json exists in the shadow directory and cannot be read');
   expect(storeFiles(dir)).toEqual(files);
 
   rmSeedRecord(dir);

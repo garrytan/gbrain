@@ -1,6 +1,7 @@
 /**
  * Shadow follow, carrying a clean follower from one serving process to the next (follow-child.ts "Sealing", seal.ts),
- * without the Rust addon: the follow child against a fake store, and seal.ts against a fake read source.
+ * without the Rust addon: the follow child against a fake store, and seal.ts against a fake read source. The settings
+ * check also reads a real Rust store's settings when the addon is built (skipped without it).
  *
  * Protects: a short serve session that closed cleanly hands its obligations to the next one, and that next session is
  * valid only once its serving process confirms nobody else wrote. Every doubt leaves the watermark invalid until a full
@@ -10,7 +11,7 @@
  * Regression it catches: a restart trusted on its own word. The real-database path: test/e2e/shadow-serve-short-sessions.test.ts.
  */
 import { afterEach, describe, expect, spyOn, test } from 'bun:test';
-import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { FollowChild, lostWriteRecorder, noteLostWrite, type FollowStore } from '../src/shadow/follow-child.ts';
@@ -21,7 +22,12 @@ import type { ReadSource } from '../src/shadow/read-pool.ts';
 import { ShadowFollower } from '../src/shadow/follower.ts';
 import { Reconciler } from '../src/shadow/reconcile.ts';
 import { confirmSeal as sealConfirm, quietSince as sealQuietSince, readBasis, sealMark as sealMarkWith } from '../src/shadow/seal.ts';
-import { intervalDigest } from '../src/shadow/follow-digest.ts';
+import { heldConfig, STORE_OPENED_CONFIG } from '../src/shadow/config-held.ts';
+import { intervalDigest, rowDigest, sortKey } from '../src/shadow/follow-digest.ts';
+import { loadRustAddon } from '../src/core/rust-engine/addon-loader.ts';
+import { detectAddonTarget } from '../src/core/rust-engine/addon-target.ts';
+import { openRustStore, type RustStore } from '../src/core/rust-engine/store.ts';
+import { mapStoreError } from '../src/core/rust-engine/store-errors.ts';
 import { writeSeedRecord, type SeedRecord } from '../src/shadow/seed.ts';
 import { SHADOW_STATE_VERSION, writeShadowState, type ShadowState } from '../src/shadow/state.ts';
 import { WRITER_HOOK_TRIGGER, writerHooksManifestPath } from '../src/shadow/writer-hooks.ts';
@@ -38,14 +44,18 @@ const store = (): FollowStore => ({
   replaceRelationRows: async () => RESULT, replaceInterval: async () => RESULT, relationDigest: async () => ({ rows: 0, digest: '' }),
   relationEntries: async () => [], allocatorCheck: async () => [], holdOwnerOnly: async () => false, factFingerprints: async (texts) => texts.map(() => ({ fingerprint: 'a', fingerprint_v1: 'b' })),
   seedPlan: async () => ({ relations: [], carried: [], not_copied: [], gap_columns: [] }) as never,
+  // A store that holds no settings: the commit compares them with the digest the serving process's check read (`NO_HELD`).
+  brain: { listConfigKeys: async () => [], getConfigValues: async () => [] } as never,
 });
+/** The settings digest of a store that holds none: what a commit over the stand-in store hands back. */
+const NO_HELD = heldConfig([]);
 const rpc = (id: number, method: string, args: Record<string, unknown> = {}) => ({ t: 'rpc' as const, id, method, args });
 const apply = (committed_at: number) => ({ t: 'apply' as const, seq: 1, committed_at, relation: 'pages', generation: 1, keys: [], rows: [{ fact: 'x' }], digests: [] });
 
 interface Session { child: FollowChild; lines: Array<Record<string, unknown>>; ask: <T = Record<string, unknown>>(method: string, args?: Record<string, unknown>) => Promise<T> }
-function session(dir: string, o: { clock?: () => number; epoch?: string | null; owner?: () => boolean } = {}): Session {
+function session(dir: string, o: { clock?: () => number; epoch?: string | null; owner?: () => boolean; store?: FollowStore; onRustError?: (boundary: string, error: unknown) => void } = {}): Session {
   const lines: Array<Record<string, unknown>> = [];
-  const child = new FollowChild({ dir, store: async () => store(), owner: o.owner ?? (() => true), writeControl: (l) => lines.push(JSON.parse(l)), now: o.clock ?? (() => 1_000), ...(o.epoch !== undefined ? { epochId: () => o.epoch! } : {}) });
+  const child = new FollowChild({ dir, store: async () => o.store ?? store(), owner: o.owner ?? (() => true), writeControl: (l) => lines.push(JSON.parse(l)), now: o.clock ?? (() => 1_000), ...(o.epoch !== undefined ? { epochId: () => o.epoch! } : {}), ...(o.onRustError ? { onRustError: o.onRustError } : {}) });
   let id = 0;
   const ask = async <T,>(method: string, args: Record<string, unknown> = {}): Promise<T> => {
     const n = ++id;
@@ -99,7 +109,7 @@ describe('a sealed close', () => {
     // Two phases: the confirmation is held invalid until the commit the serving process sends after its second read.
     expect(await s.ask('confirmSeal', { db_at: 'mark-1', ok: true })).toMatchObject({ valid: false, invalidated_reason: 'seal_confirm_pending', confirmed: true });
     expect(await s.ask<State>('state')).toMatchObject({ valid: false, continuity: null, pending_seal: { db_at: 'mark-1' } });
-    expect(await s.ask('commitSeal', { db_at: 'mark-1' })).toMatchObject({ valid: true, confirmed: true });
+    expect(await s.ask('commitSeal', { db_at: 'mark-1', held: NO_HELD })).toMatchObject({ valid: true, confirmed: true });
     expect(await s.ask<State>('state')).toMatchObject({ valid: true, continuity, pending_seal: null });
     expect(sealShown(dir)).toMatchObject({ outcome: 'confirmed', reason: null });
   });
@@ -109,7 +119,7 @@ describe('a sealed close', () => {
     const { dir } = await sealed({ beforeSeal: (_s, d) => { appendPass(d, { id: 'p-1', kind: 'full', started_at: '2026-01-01T00:01:30.000Z', finished_at: finished, repaired_rows: 0, repaired_by_relation: {}, follower_misses: 0 }); } });
     const s = next(dir);
     expect(await s.ask('confirmSeal', { db_at: 'mark-1', ok: true })).toMatchObject({ valid: false, confirmed: true });
-    expect(await s.ask('commitSeal', { db_at: 'mark-1' })).toMatchObject({ valid: true, confirmed: true });
+    expect(await s.ask('commitSeal', { db_at: 'mark-1', held: NO_HELD })).toMatchObject({ valid: true, confirmed: true });
     expect(readPasses(dir).map((p) => p.id)).toEqual(['p-1']);
     // Criterion 1's 24 h rule reads this time: carrying a seal over does not make the last pass any newer.
     expect(buildFollowStatus(dir, STATE, new Date('2026-01-03T00:00:00.000Z')).reconcile).toMatchObject({ consecutive_clean_full_passes: 1, last_clean_full_pass_at: finished });
@@ -119,7 +129,7 @@ describe('a sealed close', () => {
     const { dir } = await sealed({ beforeSeal: (s) => { s.child.handle({ t: 'watermark', valid: false, reason: 'relation_dirty', relation: 'tags' }); } });
     const s = next(dir);
     expect(await s.ask('confirmSeal', { db_at: 'mark-1', ok: true })).toMatchObject({ valid: false, confirmed: true });
-    expect(await s.ask('commitSeal', { db_at: 'mark-1' })).toMatchObject({ valid: false, invalidated_reason: 'relation_dirty', confirmed: true });
+    expect(await s.ask('commitSeal', { db_at: 'mark-1', held: NO_HELD })).toMatchObject({ valid: false, invalidated_reason: 'relation_dirty', confirmed: true });
     expect(await s.ask('watermark', { valid: true, since: 6_000, relations: ['tags'] })).toMatchObject({ valid: true });
   });
 
@@ -129,7 +139,7 @@ describe('a sealed close', () => {
     expect(readFollowerFile(dir)!.pending_lag).toEqual({ tags: { first: 900, n: 1 } });
     const s = next(dir);
     expect(await s.ask('confirmSeal', { db_at: 'mark-1', ok: true })).toMatchObject({ confirmed: true });
-    expect(await s.ask('commitSeal', { db_at: 'mark-1' })).toMatchObject({ valid: false, confirmed: true });
+    expect(await s.ask('commitSeal', { db_at: 'mark-1', held: NO_HELD })).toMatchObject({ valid: false, confirmed: true });
     expect(readFollowerFile(dir)!.lag.epoch.reduce((a, b) => a + (b ?? 0), 0)).toBe(0); // not settled yet
     expect(await s.ask('watermark', { valid: true, since: 6_000, relations: ['tags'] })).toMatchObject({ valid: true });
     const lag = readFollowerFile(dir)!.lag.epoch;
@@ -462,12 +472,47 @@ describe('every doubt about a seal leaves the watermark invalid', () => {
 });
 
 /**
- * The seal also compares the brain's `config` rows with the copy's. These sources hold no settings, so the stand-in copy
- * answers the digest of no rows (the same as the empty set), and the existing cases keep their meaning.
+ * A close refused because the store's settings differ from the database's is a difference no write record names: no
+ * apply or invalidation line will repair it. The watermark goes invalid at that close, so readiness, which reads the
+ * stored watermark while no serving process runs, shows the follower behind at once instead of after the next start.
+ * Any other refusal keeps the watermark it had: those name writes the next session's full pass owes, not a difference.
+ * Regression it catches: an engine swap decided between a config_differs close and the next start read a valid watermark.
  */
-const noSettings = (async (method: string) => {
-  if (method !== 'relationDigest') throw new Error(`unexpected rpc: ${method}`);
-  return { rows: 0, digest: intervalDigest([]).toString('hex') };
+describe('a close refused because the settings differ', () => {
+  test('leaves the coverage watermark invalid (config_differs) and status shows the follower behind', async () => {
+    const { dir } = await sealed({ refused: 'config_differs' });
+    expect(readFollowerFile(dir)!.seal).toBeUndefined();
+    expect(readFollowerFile(dir)!.watermark).toMatchObject({ valid: false, through: null, invalidated_reason: 'config_differs' });
+    expect(buildFollowStatus(dir, STATE, new Date(5_000)).follower.coverage_watermark).toMatchObject({ valid: false, invalidated_reason: 'config_differs' });
+    expect(sealShown(dir)).toMatchObject({ outcome: 'not_sealed', reason: 'config_differs' });
+  });
+
+  // A store that could not list its settings did not show they are equal: the same as settings that differ, never a
+  // failed read that keeps the watermark (readiness would stay green on a store nobody could read).
+  test('settings the store could not list (config_unreadable) also leave the watermark invalid', async () => {
+    const { dir } = await sealed({ refused: 'config_unreadable' });
+    expect(readFollowerFile(dir)!.seal).toBeUndefined();
+    expect(readFollowerFile(dir)!.watermark).toMatchObject({ valid: false, through: null, invalidated_reason: 'config_unreadable' });
+    expect(buildFollowStatus(dir, STATE, new Date(5_000)).follower.coverage_watermark).toMatchObject({ valid: false, invalidated_reason: 'config_unreadable' });
+    expect(sealShown(dir)).toMatchObject({ outcome: 'not_sealed', reason: 'config_unreadable' });
+  });
+
+  test('control: a close refused for another reason keeps the watermark it had', async () => {
+    const { dir } = await sealed({ refused: 'writes_since_verified' });
+    expect(readFollowerFile(dir)!.watermark).toMatchObject({ valid: true });
+    expect(sealShown(dir)).toMatchObject({ outcome: 'not_sealed', reason: 'writes_since_verified' });
+  });
+});
+
+/**
+ * The seal also compares the brain's `config` rows with the rows the copy was told and the settings the store holds.
+ * These sources hold no settings, so the stand-in answers the digest of no rows to both, and the existing cases keep
+ * their meaning.
+ */
+const noSettings = (async (method: string, args?: { relation?: string }) => {
+  if (method === 'relationDigest' && args?.relation === 'config') return { rows: 0, digest: intervalDigest([]).toString('hex') };
+  if (method !== 'configHeld') throw new Error(`unexpected rpc: ${method}`);
+  return heldConfig([]);
 }) as never;
 type SealArgs<F extends (d: never, t: string | null) => unknown> = Omit<Parameters<F>[0], 'rpc'> & { rpc?: unknown };
 const sealMark = (d: SealArgs<typeof sealMarkWith>, token: string | null) => sealMarkWith({ rpc: noSettings, ...d } as never, token);
@@ -475,15 +520,16 @@ const sealMark = (d: SealArgs<typeof sealMarkWith>, token: string | null) => sea
  * `confirmSeal` asks the child for the copy's settings digest inside each check read. The calls these cases pin are the
  * ones about the seal itself, so that question is answered here and never reaches (or is counted by) their rpc.
  */
-const confirmSeal = (d: Parameters<typeof sealConfirm>[0]) => sealConfirm({ ...d, rpc: ((method: string, args?: unknown, ms?: number) => (method === 'relationDigest' ? (noSettings as never as (m: string) => Promise<unknown>)(method) : (d.rpc as never as (m: string, a?: unknown, t?: number) => Promise<unknown>)(method, args, ms))) as never });
+const confirmSeal = (d: Parameters<typeof sealConfirm>[0]) => sealConfirm({ ...d, rpc: ((method: string, args?: { relation?: string }, ms?: number) => (method === 'configHeld' || (method === 'relationDigest' && args?.relation === 'config') ? (noSettings as never as (m: string, a?: unknown) => Promise<unknown>)(method, args) : (d.rpc as never as (m: string, a?: unknown, t?: number) => Promise<unknown>)(method, args, ms))) as never });
 const quietSince = (d: SealArgs<typeof sealQuietSince>, token: string | null) => sealQuietSince({ rpc: noSettings, ...d } as never, token);
 
 type Rows = Record<string, unknown>;
-interface FakeOptions { facts?: Rows | null; act?: Rows | null; rels?: Rows[]; uncovered?: number; tables?: string[]; hooked?: string[]; fail?: boolean; failFrom?: number; hang?: boolean; named?: number[] }
+interface FakeOptions { config?: Array<[key: string, value: string]>; facts?: Rows | null; act?: Rows | null; rels?: Rows[]; uncovered?: number; tables?: string[]; hooked?: string[]; fail?: boolean; failFrom?: number; hang?: boolean; named?: number[] }
 /**
  * A fake Postgres read source: answers the seal's queries by what they ask (server facts, activity, relations), the
  * writer evidence read (five parameters) with `uncovered` roles, and the hook catalog with `hooked` of `tables`.
- * `failFrom` makes every read from that many reads on fail (the second read of a confirmation).
+ * `failFrom` makes every read from that many reads on fail. Each check is two reads (the check, then its own settings
+ * read, opened after the activity read), so 2 is the second check of a confirmation.
  */
 function fakeReads(o: FakeOptions = {}): ReadSource & { sql: string[]; activityParams: unknown[][] } {
   const sql: string[] = [];
@@ -493,7 +539,7 @@ function fakeReads(o: FakeOptions = {}): ReadSource & { sql: string[]; activityP
   const tx = {
     executeRaw: async (q: string, params: unknown[]) => params?.[0] === 'config'
       ? [{ name: 'key', type: 'text', category: 'S', collatable: true, generated: false }, { name: 'value', type: 'text', category: 'S', collatable: true, generated: false }] // the settings table's columns
-      : q.includes('FROM "config"') ? [] // no settings rows
+      : q.includes('FROM "config"') ? (o.config ?? []).map(([key, value]) => ({ k0: key, c0: key, c1: value })) // the settings rows (none unless given)
       : params?.length === 5
       ? [{ hosts: 0, unresolved: 0, gaps: 0, unhooked: 0, uncovered_roles: o.uncovered ?? 0, legacy_write_writers: 0 }]
       : (params?.[0] === WRITER_HOOK_TRIGGER ? (o.hooked ?? tables) : tables).map((name) => ({ name })),
@@ -698,13 +744,13 @@ describe('seal.ts: the primary\'s change token', () => {
     expect(calls.map(([m]) => m)).toEqual(['state']);
     calls.length = 0;
     await confirmSeal({ dir: hooked(), reads: fakeReads(), postgres: true, rpc: rpcFor({ db_at: mark }) });
-    expect(calls).toEqual([['state', {}], ['confirmSeal', { db_at: mark, ok: true, reason: null }], ['commitSeal', { db_at: mark }]]); // read twice, quiet twice: committed, no revoke
+    expect(calls).toEqual([['state', {}], ['confirmSeal', { db_at: mark, ok: true, reason: null }], ['commitSeal', { db_at: mark, held: NO_HELD }]]); // read twice, quiet twice: committed, no revoke
     calls.length = 0;
     await confirmSeal({ dir: hooked(), reads: fakeReads({ rels: [rel('pages', { ins: '6' }), RELS[1]!] }), postgres: true, rpc: rpcFor({ db_at: mark }) });
     expect(calls.map(([m]) => m)).toEqual(['state', 'confirmSeal']);
     expect(calls[1]).toEqual(['confirmSeal', { db_at: mark, ok: false, reason: 'writes_since_seal' }]); // refused: nothing to revoke
     calls.length = 0;
-    await confirmSeal({ dir: hooked(), reads: fakeReads({ failFrom: 1 }), postgres: true, rpc: rpcFor({ db_at: mark }) });
+    await confirmSeal({ dir: hooked(), reads: fakeReads({ failFrom: 2 }), postgres: true, rpc: rpcFor({ db_at: mark }) });
     expect(calls.map(([m]) => m)).toEqual(['state', 'confirmSeal', 'revokeSeal']); // the second read failed: revoked, never committed
     expect(calls[2]).toEqual(['revokeSeal', { reason: 'read_failed' }]);
     await confirmSeal({ dir: hooked(), reads: fakeReads(), postgres: true, rpc: (async () => { throw new Error('child gone'); }) as never }); // never rejects
@@ -733,7 +779,7 @@ describe('revokeSeal: the serving process saw a writer after it confirmed the se
     const { dir, continuity } = await sealed();
     const s = next(dir);
     expect(await s.ask('confirmSeal', { db_at: 'mark-1', ok: true })).toMatchObject({ valid: false, confirmed: true });
-    expect(await s.ask('commitSeal', { db_at: 'mark-1' })).toMatchObject({ valid: true, confirmed: true });
+    expect(await s.ask('commitSeal', { db_at: 'mark-1', held: NO_HELD })).toMatchObject({ valid: true, confirmed: true });
     expect(await s.ask('revokeSeal', { reason: 'other_writer_open' })).toMatchObject({ valid: false });
     const st = await s.ask<State>('state');
     expect(st).toMatchObject({ valid: false, pending_seal: null });
@@ -803,7 +849,7 @@ describe('confirmSeal over the real child: an unacknowledged confirmation or rev
       if (method === 'revokeSeal') between = await s.ask<State>('state'); // what the child shows before the retry reaches it
       return s.ask(method, args ?? {});
     };
-    const result = await confirmSeal({ dir, reads: fakeReads({ failFrom: 1 }), postgres: true, rpc: rpc as never, revokeRetryMs: [0] } as never);
+    const result = await confirmSeal({ dir, reads: fakeReads({ failFrom: 2 }), postgres: true, rpc: rpc as never, revokeRetryMs: [0] } as never);
     expect(calls).toEqual(['state', 'confirmSeal', 'revokeSeal', 'revokeSeal']);
     expect(between).toMatchObject({ valid: false });
     expect(result).toEqual({ doubt: null });
@@ -899,7 +945,7 @@ describe('commitSeal: the child is valid only after the commit that follows the 
     await held();
     s.child.tick(); // the heartbeat: a forced write
     await held();
-    expect(await s.ask('commitSeal', { db_at: 'mark-1' })).toMatchObject({ valid: true, confirmed: true });
+    expect(await s.ask('commitSeal', { db_at: 'mark-1', held: NO_HELD })).toMatchObject({ valid: true, confirmed: true });
     expect(readFollowerFile(dir)!.watermark.valid).toBe(true); // written at once
     expect(await s.ask<State>('state')).toMatchObject({ valid: true, continuity, pending_seal: null });
     expect(sealShown(dir)).toMatchObject({ outcome: 'confirmed', reason: null });
@@ -910,13 +956,13 @@ describe('commitSeal: the child is valid only after the commit that follows the 
       const { dir, continuity } = await sealed();
       const s = next(dir);
       if (how === 'another mark') expect(await s.ask('confirmSeal', { db_at: 'mark-1', ok: true })).toMatchObject({ confirmed: true });
-      expect(await s.ask('commitSeal', { db_at: how === 'another mark' ? 'other-mark' : 'mark-1' })).toMatchObject({ valid: false, confirmed: false });
+      expect(await s.ask('commitSeal', { db_at: how === 'another mark' ? 'other-mark' : 'mark-1', held: NO_HELD })).toMatchObject({ valid: false, confirmed: false });
       expect(sealShown(dir)).toMatchObject({ outcome: 'refused', reason: 'seal_commit_mismatch' });
       const st = await s.ask<State>('state');
       expect(st).toMatchObject({ valid: false, pending_seal: null });
       expect(st.continuity).not.toBe(continuity);
       expect(await s.ask('confirmSeal', { db_at: 'mark-1', ok: true })).toMatchObject({ valid: false, confirmed: false }); // no second try
-      expect(await s.ask('commitSeal', { db_at: 'mark-1' })).toMatchObject({ valid: false, confirmed: false });
+      expect(await s.ask('commitSeal', { db_at: 'mark-1', held: NO_HELD })).toMatchObject({ valid: false, confirmed: false });
       expect(await s.ask('watermark', { valid: true, since: 6_000, relations: ['pages'] })).toMatchObject({ valid: false });
       expect(await s.ask('watermark', { valid: true, since: 6_000 })).toMatchObject({ valid: true });
     }
@@ -927,7 +973,7 @@ describe('commitSeal: the child is valid only after the commit that follows the 
     writeSeedRecord(dir, SEED);
     writeShadowState(dir, STATE);
     const s = next(dir);
-    expect(await s.ask('commitSeal', { db_at: 'mark-1' })).toMatchObject({ valid: false, confirmed: false });
+    expect(await s.ask('commitSeal', { db_at: 'mark-1', held: NO_HELD })).toMatchObject({ valid: false, confirmed: false });
   });
 
   test('a revoke while the confirmation waits for its commit leaves it invalid with a full obligation and a new continuity; a later commit is refused', async () => {
@@ -935,7 +981,7 @@ describe('commitSeal: the child is valid only after the commit that follows the 
     const s = next(dir);
     expect(await s.ask('confirmSeal', { db_at: 'mark-1', ok: true })).toMatchObject({ confirmed: true });
     expect(await s.ask('revokeSeal', { reason: 'other_writer_open' })).toMatchObject({ valid: false });
-    expect(await s.ask('commitSeal', { db_at: 'mark-1' })).toMatchObject({ valid: false, confirmed: false });
+    expect(await s.ask('commitSeal', { db_at: 'mark-1', held: NO_HELD })).toMatchObject({ valid: false, confirmed: false });
     const st = await s.ask<State>('state');
     expect(st).toMatchObject({ valid: false, pending_seal: null });
     expect(st.continuity).not.toBe(continuity);
@@ -1058,6 +1104,346 @@ describe('lostWriteRecorder: a lost write the serving process could not record a
     rec.stop();
     expect(size(dir)).toBeGreaterThan(0);
     expect(rec.pending()).toBeNull();
+  });
+});
+
+/**
+ * The settings check reads what the Rust store holds, not what it was told. The follow child's digest entries record
+ * the rows the reconciler handed the store, whether or not the store holds them now; a store whose settings were changed
+ * or dropped after that (a direct write to the store, a lost apply) still answers the told digest. Each case below
+ * answers the told digest of the database's own rows, so only a check of the held values can refuse it.
+ * Regression it catches: a seal (and a next-start confirmation) over a store whose settings differ from the database's.
+ */
+describe('the settings check compares the settings the store holds', () => {
+  const KEY = [{ name: 'key', type: 'text', category: 'S', collatable: true, generated: false }];
+  type Setting = [key: string, value: string];
+  /** The told digest: the interval digest of the database's own rows, as the reconciler would have left it. */
+  const told = (rows: Setting[]) => ({ rows: rows.length, digest: intervalDigest(rows.map(([key, value]) => ({ sort: sortKey(KEY, [key]), digest: rowDigest({ key, value }) }))).toString('hex') });
+  /** A real follow child over a store told `db` that holds `held` (no `held`: a store that cannot list its settings). */
+  /** `was`: the rows the store was told, when they are not the database's (no `was`: the database's own rows). */
+  /** `held` a real store: the follow child reads that store's own settings. */
+  function childOver(dir: string, db: Setting[], held: Record<string, string> | RustStore | null, was: Setting[] = db): (method: string, args?: Record<string, unknown>) => Promise<unknown> {
+    const brain = held && 'brain' in held ? (held as RustStore).brain : held ? listed(held as Record<string, string>) : null;
+    const st: FollowStore = { ...store(), relationDigest: async (_id, relation) => (relation === 'config' ? told(was) : { rows: 0, digest: '' }), brain: (brain ?? undefined) as never };
+    const lines: Array<Record<string, unknown>> = [];
+    const child = new FollowChild({ dir, store: async () => st, owner: () => true, writeControl: (l) => lines.push(JSON.parse(l)), now: () => 1_000 });
+    let id = 0;
+    return async (method, args = {}) => {
+      const n = ++id;
+      child.handle(rpc(n, method, args));
+      await child.close();
+      const line = lines.find((l) => l.id === n) as { ok: boolean; value?: unknown; error?: { code: string } };
+      // As the supervisor rejects a failed rpc (supervisor.ts): the child's error code on `code`.
+      if (!line.ok) throw Object.assign(new Error(line.error?.code ?? 'rpc failed'), { code: line.error?.code ?? 'rpc_failed' });
+      return line.value;
+    };
+  }
+  /** A stand-in store's settings, listed the ways a Rust store lists them: every key in order, then each key's value. */
+  function listed(held: Record<string, string>) {
+    const pairs = Object.entries(held).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    return {
+      listConfigKeys: async (prefix: string) => pairs.map(([key]) => key).filter((key) => key.startsWith(prefix)),
+      getConfigValues: async (keys: string[]) => pairs.filter(([key]) => keys.includes(key)).map(([key, value]) => ({ key, value })),
+    };
+  }
+  const check = async (db: Setting[], held: Record<string, string> | RustStore | null, was: Setting[] = db) => {
+    const dir = hooked();
+    const ask = childOver(dir, db, held, was);
+    return {
+      seal: await sealMarkWith({ dir, reads: fakeReads({ config: db }), postgres: true, rpc: ask } as never, mark),
+      since: await sealQuietSince({ dir, reads: fakeReads({ config: db }), postgres: true, rpc: ask } as never, mark),
+    };
+  };
+  const DB: Setting[] = [['access.owner_member', 'alice'], ['embedding_model', 'model-a']];
+
+  test('control: a store holding the database\'s settings seals, with its own version and the rows its open wrote that the database lacks', async () => {
+    expect(await check(DB, { 'access.owner_member': 'alice', embedding_model: 'model-a', version: '999', 'trust.backfill_completed_at': 'x', 'write_gate.scan_baseline': 'y' }))
+      .toEqual({ seal: { token: mark }, since: { ok: true } });
+  });
+
+  test('a value the store holds that differs from the database\'s refuses (config_differs)', async () => {
+    expect(await check(DB, { 'access.owner_member': 'mallory', embedding_model: 'model-a' }))
+      .toEqual({ seal: { refused: 'config_differs' }, since: { ok: false, reason: 'config_differs' } });
+  });
+
+  test('a setting the store dropped refuses (config_differs)', async () => {
+    expect(await check(DB, { embedding_model: 'model-a' }))
+      .toEqual({ seal: { refused: 'config_differs' }, since: { ok: false, reason: 'config_differs' } });
+  });
+
+  test('a setting only the store holds refuses (config_differs)', async () => {
+    expect(await check(DB, { 'access.owner_member': 'alice', embedding_model: 'model-a', 'access.owner_reads_restricted': 'true' }))
+      .toEqual({ seal: { refused: 'config_differs' }, since: { ok: false, reason: 'config_differs' } });
+  });
+
+  test('a row the store\'s open writes is compared when the database holds it too (config_differs)', async () => {
+    expect(await check([...DB, ['write_gate.scan_baseline', 'db-baseline']], { 'access.owner_member': 'alice', embedding_model: 'model-a', 'write_gate.scan_baseline': 'store-baseline' }))
+      .toEqual({ seal: { refused: 'config_differs' }, since: { ok: false, reason: 'config_differs' } });
+  });
+
+  /**
+   * The commit that makes a next session valid is checked against the settings the store held at the last check read:
+   * a setting written into the store after that read and before the commit (a write through the owner socket, which
+   * reaches the follow child as no event, or an apply still queued) refuses the commit (`config_changed`), and the
+   * session keeps its own full obligation. The serving process hands over the digest its second read compared.
+   */
+  describe('a setting written into the store between the last check and the commit', () => {
+    async function pendingOver(settings: Record<string, string>) {
+      const { dir } = await sealed();
+      // Listed live, so a write after the check read is seen by the commit (`listed` lists the settings it was given).
+      const live = { listConfigKeys: async () => Object.keys(settings).sort(), getConfigValues: async (keys: string[]) => keys.map((key) => ({ key, value: settings[key]! })) };
+      const s = session(dir, { clock: () => 5_000, store: { ...store(), brain: live as never } });
+      const held = await s.ask('configHeld');
+      expect(await s.ask('confirmSeal', { db_at: 'mark-1', ok: true })).toMatchObject({ valid: false, confirmed: true });
+      return { dir, s, held };
+    }
+
+    test('refuses the commit (config_changed): the watermark stays invalid with the session\'s own obligation', async () => {
+      const settings: Record<string, string> = { 'access.owner_member': 'alice' };
+      const { dir, s, held } = await pendingOver(settings);
+      settings['access.owner_member'] = 'mallory';
+      expect(await s.ask('commitSeal', { db_at: 'mark-1', held })).toMatchObject({ valid: false, invalidated_reason: 'follower_session_start', confirmed: false });
+      expect(await s.ask<State>('state')).toMatchObject({ valid: false, pending_seal: null });
+      expect(sealShown(dir)).toMatchObject({ outcome: 'refused', reason: 'config_changed' });
+    });
+
+    test('a commit that names no settings digest is refused the same way', async () => {
+      const { dir, s } = await pendingOver({ 'access.owner_member': 'alice' });
+      expect(await s.ask('commitSeal', { db_at: 'mark-1' })).toMatchObject({ valid: false, confirmed: false });
+      expect(sealShown(dir)).toMatchObject({ outcome: 'refused', reason: 'config_changed' });
+    });
+
+    test('a Rust internal_error in the commit re-read refuses the commit and reaches the Rust error recorder', async () => {
+      const settings: Record<string, string> = { 'access.owner_member': 'alice' };
+      const { dir } = await sealed();
+      let fail = false;
+      const seen: string[] = [];
+      const live = { listConfigKeys: async () => { if (fail) throw Object.assign(new Error('panic'), { code: 'internal_error' }); return Object.keys(settings).sort(); }, getConfigValues: async (keys: string[]) => keys.map((key) => ({ key, value: settings[key]! })) };
+      const s = session(dir, { clock: () => 5_000, store: { ...store(), brain: live as never }, onRustError: (_b, e) => seen.push(String((e as { code?: unknown }).code)) });
+      const held = await s.ask('configHeld');
+      expect(await s.ask('confirmSeal', { db_at: 'mark-1', ok: true })).toMatchObject({ valid: false, confirmed: true });
+      fail = true;
+      expect(await s.ask('commitSeal', { db_at: 'mark-1', held })).toMatchObject({ valid: false, confirmed: false });
+      expect(sealShown(dir)).toMatchObject({ outcome: 'refused', reason: 'config_changed' });
+      expect(seen).toContain('internal_error');
+    });
+
+    test('control: with no write in between the commit is taken', async () => {
+      const { dir, s, held } = await pendingOver({ 'access.owner_member': 'alice' });
+      expect(await s.ask('commitSeal', { db_at: 'mark-1', held })).toMatchObject({ valid: true, confirmed: true });
+      expect(sealShown(dir)).toMatchObject({ outcome: 'confirmed', reason: null });
+    });
+
+    test('confirmSeal hands the child the digest its second read compared, and a commit the child refused leaves no basis', async () => {
+      const dir = hooked();
+      const calls: Array<[string, unknown]> = [];
+      const rpcFor = (committed: boolean) => (async (method: string, args?: unknown) => {
+        calls.push([method, args]);
+        return method === 'state' ? { pending_seal: { db_at: mark } } : method === 'commitSeal' ? { confirmed: committed } : { confirmed: true };
+      }) as never;
+      expect(await confirmSeal({ dir, reads: fakeReads(), postgres: true, rpc: rpcFor(true) })).toEqual({ doubt: null, basis: mark });
+      expect(calls.at(-1)).toEqual(['commitSeal', { db_at: mark, held: heldConfig([]) }]);
+      calls.length = 0;
+      expect(await confirmSeal({ dir, reads: fakeReads(), postgres: true, rpc: rpcFor(false) })).toEqual({ doubt: null });
+      expect(calls.map(([m]) => m)).toEqual(['state', 'confirmSeal', 'commitSeal']); // refused by the child: its obligation stays, nothing to revoke
+    });
+  });
+
+  test('a store that cannot list its settings refuses with its own reason (config_unreadable), not read_failed', async () => {
+    expect(await check(DB, null)).toEqual({ seal: { refused: 'config_unreadable' }, since: { ok: false, reason: 'config_unreadable' } });
+  });
+
+  test('control: a child that fails for another reason is still read_failed', async () => {
+    const failing = (async (method: string) => { if (method === 'configHeld') throw Object.assign(new Error('gone'), { code: 'rpc_timeout' }); return { rows: 0, digest: intervalDigest([]).toString('hex') }; }) as never;
+    const at = { dir: hooked(), reads: fakeReads(), postgres: true, rpc: failing };
+    expect(await sealMarkWith(at as never, mark)).toEqual({ refused: 'read_failed' });
+    expect(await sealQuietSince(at as never, mark)).toEqual({ ok: false, reason: 'read_failed' });
+  });
+
+  // The close asks for the config digest before the held settings, so a store that cannot read its records fails there
+  // first. That rejection refuses as config_unreadable, which invalidates the watermark at close, never as read_failed,
+  // which keeps it. A child that does not answer, or refuses for another reason, is still read_failed.
+  const digestRejecting = (code: string | undefined) => (async (method: string) => {
+    if (method === 'relationDigest') throw Object.assign(new Error(code ?? 'timeout'), code === undefined ? {} : { code });
+    return heldConfig([]);
+  }) as never;
+  test.each(['store_corrupt', 'store_io', 'format_unknown', 'internal_error'])('the store rejecting the config digest (%s) refuses as config_unreadable', async (code) => {
+    const at = { dir: hooked(), reads: fakeReads(), postgres: true, rpc: digestRejecting(code) };
+    expect(await sealMarkWith(at as never, mark)).toEqual({ refused: 'config_unreadable' });
+    expect(await sealQuietSince(at as never, mark)).toEqual({ ok: false, reason: 'config_unreadable' });
+  });
+  test.each([undefined, 'child_unavailable', 'not_owner', 'rpc_failed'])('control: a config digest that fails with %s (no answer, or another refusal) is still read_failed', async (code) => {
+    const at = { dir: hooked(), reads: fakeReads(), postgres: true, rpc: digestRejecting(code) };
+    expect(await sealMarkWith(at as never, mark)).toEqual({ refused: 'read_failed' });
+    expect(await sealQuietSince(at as never, mark)).toEqual({ ok: false, reason: 'read_failed' });
+  });
+  // A real store's rejection reaches the child through the store wrapper (store.ts `call`, store-errors.ts
+  // `mapStoreError`), which renames the native code; the child then answers with the renamed code.
+  test.each(['store_corrupt', 'store_io', 'format_unknown'])('a %s rejection through the store wrapper and the child refuses the close as config_unreadable and leaves the watermark invalid', async (native) => {
+    const { dir } = await sealed();
+    const rejecting = { ...store(), relationDigest: async () => { throw mapStoreError(Object.assign(new Error('bad record'), { code: native }), { member: 'relationDigest' }); } };
+    const s = session(dir, { store: rejecting as never });
+    s.child.handle(rpc(97, 'relationDigest', { relation: 'config', lo: null, hi: null }));
+    await s.child.close();
+    const answer = s.lines.find((l) => l.id === 97) as { ok: boolean; error?: { code?: string } };
+    expect(answer.ok).toBe(false);
+    const at = { dir: hooked(), reads: fakeReads(), postgres: true, rpc: digestRejecting(answer.error?.code) };
+    const verdict = await sealMarkWith(at as never, mark) as { refused?: string };
+    expect(verdict).toEqual({ refused: 'config_unreadable' });
+    expect(await sealQuietSince(at as never, mark)).toEqual({ ok: false, reason: 'config_unreadable' });
+    // The close's child is handed that refusal: the watermark it leaves is invalid under that reason.
+    const closed = await sealed({ refused: verdict.refused });
+    expect(readFollowerFile(closed.dir)!.watermark).toMatchObject({ valid: false, invalidated_reason: 'config_unreadable' });
+  });
+  test('a Rust internal_error in the child\'s config digest reaches the Rust error recorder once, under its own code', async () => {
+    const { dir } = await sealed();
+    const seen: string[] = [];
+    const rejecting = { ...store(), relationDigest: async () => { throw Object.assign(new Error('panic'), { code: 'internal_error' }); } };
+    const s = session(dir, { store: rejecting as never, onRustError: (_b, e) => seen.push(String((e as { code?: unknown }).code)) });
+    s.child.handle(rpc(98, 'relationDigest', { relation: 'config', lo: null, hi: null }));
+    await s.child.close();
+    expect(s.lines.find((l) => l.id === 98)).toMatchObject({ ok: false, error: { code: 'internal_error' } });
+    expect(seen).toEqual(['internal_error']);
+  });
+
+  describe('a store transaction between listing the settings and reading them', () => {
+    /** A store whose settings change once, right after the first listing: `then` is what every later call sees. */
+    function moving(first: Record<string, string>, then: Record<string, string>) {
+      let now = first, listings = 0;
+      return {
+        listConfigKeys: async () => { const keys = Object.keys(now).sort(); if (listings++ === 0) now = then; return keys; },
+        getConfigValues: async (keys: string[]) => keys.filter((key) => key in now).map((key) => ({ key, value: now[key]! })),
+      };
+    }
+    async function heldAnswer(brain: unknown): Promise<{ ok: boolean; value?: unknown; error?: { code?: string } }> {
+      const { dir } = await sealed();
+      const s = session(dir, { store: { ...store(), brain: brain as never } });
+      s.child.handle(rpc(99, 'configHeld', {}));
+      await s.child.close();
+      return s.lines.find((l) => l.id === 99) as never;
+    }
+
+    test('a value corrected and a key added refuses (config_unreadable): the digest is never of a map the store did not hold', async () => {
+      const answer = await heldAnswer(moving({ 'access.owner_member': 'alice' }, { 'access.owner_member': 'mallory', 'access.owner_reads_restricted': 'true' }));
+      expect(answer).toMatchObject({ ok: false, error: { code: 'config_unreadable' } });
+    });
+
+    test('a key deleted refuses (config_unreadable)', async () => {
+      const answer = await heldAnswer(moving({ 'access.owner_member': 'alice', embedding_model: 'model-a' }, { embedding_model: 'model-a' }));
+      expect(answer).toMatchObject({ ok: false, error: { code: 'config_unreadable' } });
+    });
+
+    // A native read that fails (a corrupt or unreadable settings record) is a store that cannot list its settings: it
+    // refuses as config_unreadable, which invalidates the watermark at close, never as read_failed, which keeps it. The
+    // original error still reaches the Rust error recorder, so a panic there counts.
+    test.each(['listConfigKeys', 'getConfigValues'] as const)('%s rejecting (store_corrupt) refuses as config_unreadable and reports the original error', async (method) => {
+      const base = listed({ 'access.owner_member': 'alice' }) as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>;
+      const brain = { ...base, [method]: async () => { throw Object.assign(new Error('bad record'), { code: 'store_corrupt' }); } };
+      const { dir } = await sealed();
+      const seen: string[] = [];
+      const s = session(dir, { store: { ...store(), brain: brain as never }, onRustError: (_b, e) => seen.push(String((e as { code?: unknown }).code)) });
+      s.child.handle(rpc(99, 'configHeld', {}));
+      await s.child.close();
+      expect(s.lines.find((l) => l.id === 99)).toMatchObject({ ok: false, error: { code: 'config_unreadable' } });
+      expect(seen).toContain('store_corrupt');
+    });
+
+    test('control: a store that does not change answers the digest of what it holds', async () => {
+      const answer = await heldAnswer(listed({ 'access.owner_member': 'alice' }));
+      expect(answer).toMatchObject({ ok: true, value: heldConfig([['access.owner_member', 'alice']]) });
+    });
+  });
+
+  test('an opened setting the store imported that the database then deleted refuses (config_differs): the store still holds it, and the rows it was told name it', async () => {
+    expect(await check([['access.owner_member', 'alice']], { 'access.owner_member': 'alice', embedding_model: 'model-a' }, DB))
+      .toEqual({ seal: { refused: 'config_differs' }, since: { ok: false, reason: 'config_differs' } });
+  });
+
+  test('a database schema version the store was not told refuses (config_differs), though the store keeps its own version', async () => {
+    expect(await check([...DB, ['version', '2']], { 'access.owner_member': 'alice', embedding_model: 'model-a', version: '999' }, [...DB, ['version', '1']]))
+      .toEqual({ seal: { refused: 'config_differs' }, since: { ok: false, reason: 'config_differs' } });
+  });
+
+  test('a setting named __proto__ is a setting like any other: only the database holding it refuses (config_differs), both holding it seals', async () => {
+    expect(await check([['__proto__', 'db-only']], {}))
+      .toEqual({ seal: { refused: 'config_differs' }, since: { ok: false, reason: 'config_differs' } });
+    expect(await check([['__proto__', 'both']], { ['__proto__']: 'both' }))
+      .toEqual({ seal: { token: mark }, since: { ok: true } });
+  });
+
+  // The open writes the chunk strategy and embedding identity only when its caller names them, and no gbrain open does
+  // (src/core/rust-engine/store.ts opens with the schema version and creator alone). A store that holds one the database
+  // lacks was changed after its seed, and Rust would embed or chunk by it.
+  test('an embedding or chunk setting only the store holds refuses (config_differs): no gbrain open writes them', async () => {
+    for (const [key, value] of [['embedding_dimensions', '768'], ['embedding_model', 'model-b'], ['chunk_strategy', 'semantic']] as const) {
+      expect(await check([['access.owner_member', 'alice']], { 'access.owner_member': 'alice', [key]: value }), key)
+        .toEqual({ seal: { refused: 'config_differs' }, since: { ok: false, reason: 'config_differs' } });
+    }
+  });
+
+  /**
+   * The same check over a real Rust store's settings (the addon `bun run rust:build` writes, or the file
+   * GBRAIN_TEST_RUST_ENGINE_ADDON names; GBRAIN_TEST_RUST_ADDON_REQUIRED=1 makes a missing addon an error). The stand-in
+   * stores above list settings as a JavaScript object would; the addon's object form drops a key named `__proto__`.
+   */
+  describe('read from a real Rust store', () => {
+    const target = detectAddonTarget();
+    const built = process.env.GBRAIN_TEST_RUST_ENGINE_ADDON ?? join(import.meta.dir, '..', 'rust', 'target', 'addon', `gbrain_engine.${target ?? 'unsupported'}.node`);
+    const haveAddon = target !== null && existsSync(built);
+    if (!haveAddon && process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1') throw new Error(`GBRAIN_TEST_RUST_ADDON_REQUIRED=1 but ${built} does not exist; run bun run rust:build`);
+    const withAddon = test.skipIf(!haveAddon);
+    const opened: RustStore[] = [];
+    afterEach(async () => { for (const st of opened.splice(0)) await st.close(); });
+    /** A new store holding `rows` as well as the rows its open wrote. */
+    async function realStore(rows: Setting[]): Promise<RustStore> {
+      const addon = await loadRustAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: built } });
+      const at = mkdtempSync(join(tmpdir(), 'gbrain-held-native-'));
+      dirs.push(at);
+      const st = await openRustStore(addon, join(at, 'store'));
+      opened.push(st);
+      for (const [key, value] of rows) await st.brain.setConfig(key, value);
+      return st;
+    }
+
+    withAddon('a new store holds only its version and the rows the check excuses when the database lacks them', async () => {
+      const st = await realStore([]);
+      expect(await st.brain.listConfigKeys('')).toEqual(['trust.backfill_completed_at', 'version', 'write_gate.scan_baseline']);
+      expect(await check(DB, await realStore(DB))).toEqual({ seal: { token: mark }, since: { ok: true } });
+    });
+
+    withAddon('a setting named __proto__ that the store and the database both hold seals', async () => {
+      const db: Setting[] = [['__proto__', 'both'], ['access.owner_member', 'alice']];
+      expect(await check(db, await realStore(db))).toEqual({ seal: { token: mark }, since: { ok: true } });
+    });
+
+    withAddon('a setting written into a real store between the last check and the commit refuses the commit (config_changed)', async () => {
+      const st = await realStore(DB);
+      const { dir } = await sealed();
+      const s = session(dir, { clock: () => 5_000, store: { ...store(), brain: st.brain as never } });
+      const held = await s.ask('configHeld');
+      expect(await s.ask('confirmSeal', { db_at: 'mark-1', ok: true })).toMatchObject({ confirmed: true });
+      await st.brain.setConfig('access.owner_member', 'mallory');
+      expect(await s.ask('commitSeal', { db_at: 'mark-1', held })).toMatchObject({ valid: false, confirmed: false });
+      expect(sealShown(dir)).toMatchObject({ outcome: 'refused', reason: 'config_changed' });
+    });
+
+    withAddon('a setting named __proto__ that only the store holds refuses (config_differs)', async () => {
+      expect(await check(DB, await realStore([...DB, ['__proto__', 'store-only']])))
+        .toEqual({ seal: { refused: 'config_differs' }, since: { ok: false, reason: 'config_differs' } });
+    });
+  });
+
+  // The excused rows are the ones a new store's open writes: a row added there and not here would refuse every seal on a
+  // brain whose database lacks it, and a row listed here that the open no longer writes would be excused for nothing.
+  test('the opened rows match the list in rust/crates/gbrain-store/src/seed.rs', () => {
+    const root = join(import.meta.dir, '..', 'rust', 'crates', 'gbrain-store', 'src');
+    // test-reads-source-ok[structural]: the Rust open's row list and baseline key are the contract this list must equal; no TS export carries them.
+    const seed = readFileSync(join(root, 'seed.rs'), 'utf8');
+    const block = /let opened_config: Vec<Vec<u8>> = \[([\s\S]*?)\]/.exec(seed)?.[1] ?? '';
+    const baseline = /pub const WRITE_GATE_SCAN_BASELINE_KEY: &str = "([^"]+)";/.exec(readFileSync(join(root, 'lib.rs'), 'utf8'))?.[1];
+    const names = [...block.matchAll(/"([^"]+)"|crate::WRITE_GATE_SCAN_BASELINE_KEY/g)].map((m) => m[1] ?? baseline);
+    expect(names.length).toBeGreaterThan(0);
+    expect(names).toEqual([...STORE_OPENED_CONFIG]);
   });
 });
 

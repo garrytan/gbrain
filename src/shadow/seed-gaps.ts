@@ -8,12 +8,18 @@
  * counted only when the primary has the column). A swap to the seeded store is refused while any gap count is above zero.
  *
  * The count runs inside the seed's read-only snapshot through `query`, so it sees exactly the
- * rows the copy saw.
+ * rows the copy saw. Each count goes through `count`, which the seed makes carry its complete-read test in the same
+ * statement (seed-reads.ts `readsCompleteExpr`).
  */
 import type { SeedPlan } from '../core/rust-engine/store.ts';
 
 /** Runs one read in the seed's snapshot. */
 export type SeedQuery = (sql: string, params?: unknown[]) => Promise<Record<string, unknown>[]>;
+
+/** Runs one `SELECT count(*)::bigint::text AS n ...` statement over `table` and returns n; the seed passes one that guards each count. */
+export type SeedCount = (table: string, sql: string, params?: unknown[]) => Promise<number>;
+
+const plainCount = (query: SeedQuery): SeedCount => async (_table, sql, params) => Number((await query(sql, params))[0]?.n ?? 0);
 
 /** A table name or column name taken from the plan or the catalog, safe to quote. */
 const IDENTIFIER = /^[a-z_][a-z0-9_]*$/;
@@ -38,7 +44,7 @@ export async function primaryTables(query: SeedQuery): Promise<string[]> {
  * cover (named by the table), and one per `gap_rows` filter of a not-copied table. Zero counts are
  * included, so the report names every gap.
  */
-export async function countSeedGaps(plan: SeedPlan, query: SeedQuery): Promise<Record<string, number>> {
+export async function countSeedGaps(plan: SeedPlan, query: SeedQuery, count: SeedCount = plainCount(query)): Promise<Record<string, number>> {
   const covered = new Set<string>([
     ...plan.relations.map(r => r.relation),
     ...plan.carried.map(([table]) => table),
@@ -49,16 +55,15 @@ export async function countSeedGaps(plan: SeedPlan, query: SeedQuery): Promise<R
   const counts: Record<string, number> = {};
   for (const table of tables) {
     if (covered.has(table)) continue;
-    const [row] = await query(`SELECT count(*)::bigint::text AS n FROM ${quoted(table)}`);
-    counts[table] = Number(row?.n ?? 0);
+    counts[table] = await count(table, `SELECT count(*)::bigint::text AS n FROM ${quoted(table)}`);
   }
   for (const n of plan.not_copied) {
     if (!n.gap_rows || !present.has(n.table)) continue;
-    const [row] = await query(
+    counts[n.gap_rows.gap] = await count(
+      n.table,
       `SELECT count(*)::bigint::text AS n FROM ${quoted(n.table)} WHERE ${quoted(n.gap_rows.column)}::text = $1`,
       [n.gap_rows.equals],
     );
-    counts[n.gap_rows.gap] = Number(row?.n ?? 0);
   }
   for (const g of plan.gap_columns) {
     if (!present.has(g.table)) continue;
@@ -68,10 +73,7 @@ export async function countSeedGaps(plan: SeedPlan, query: SeedQuery): Promise<R
       [g.table, g.column],
     );
     if (!col) continue;
-    const [row] = await query(
-      `SELECT count(*)::bigint::text AS n FROM ${quoted(g.table)} WHERE ${quoted(g.column)} IS NOT NULL`,
-    );
-    counts[g.gap] = Number(row?.n ?? 0);
+    counts[g.gap] = await count(g.table, `SELECT count(*)::bigint::text AS n FROM ${quoted(g.table)} WHERE ${quoted(g.column)} IS NOT NULL`);
   }
   return Object.fromEntries(Object.entries(counts).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
 }

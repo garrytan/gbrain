@@ -73,7 +73,7 @@ const dirs: string[] = [];
       } finally { attached.supervisor.stop(); }
       const follower = buildFollowStatus(dir, state).follower;
       expect(follower.state).toBe('needs_reseed');
-      expect(follower.action).toContain('gbrain engine shadow stop --delete');
+      expect(follower.action).toContain('gbrain engine shadow reseed --plan');
     } finally {
       await closePg();
       await legacyTemplate.dispose();

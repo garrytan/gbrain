@@ -728,9 +728,7 @@ fn search_takes(
         {
             continue;
         }
-        if let Some(policy) = &options.exclude_private
-            && crate::facts::page_hidden(read, page, policy)?
-        {
+        if crate::takes::private_take(read, take, page, &options.exclude_private)? {
             continue;
         }
         if !trust.admits(read, "takes", take.id, take.trust.tier())? {

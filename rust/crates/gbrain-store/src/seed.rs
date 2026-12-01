@@ -39,6 +39,7 @@ pub(crate) use format_5::carry_over as carry_over_format_5;
 /// `RESEED_STEPS`).
 pub const RESEED_STEPS: &str = "gbrain engine shadow stop --delete (deletes the store, ledger and reports), then gbrain engine shadow seed, then gbrain engine shadow start --plan, then gbrain engine shadow start --yes --expect <plan_hash> to turn shadow mode on again";
 pub(crate) use follow::relation_digest_stream_until;
+pub(crate) use follow::row_mark_dropped;
 pub use follow::{
     AllocatorCheck, DigestInput, EntryInfo, FactFingerprints, FollowResult, IntervalDigest,
     KeyInput, MAX_ENTRIES, UNSUPPORTED, fact_fingerprints, relation_digest_stream,
@@ -366,8 +367,11 @@ fn claim(tx: &mut dyn KvWrite, seed_id: &str) -> Result<SeedManifest> {
             ),
         ));
     }
-    // This build keeps global marks and the held record: say so, or the mark state reads closed (owner_only_marks.rs).
-    tx.put(&keys::meta(crate::owner_only_marks::MIRROR_STAMP), b"1")?;
+    // This build keeps global marks, the held record and the marks of rows: say so, or the mark state reads closed (owner_only_marks.rs).
+    tx.put(
+        &keys::meta(crate::owner_only_marks::MIRROR_MARKER),
+        crate::owner_only_marks::MIRROR_VERSION,
+    )?;
     Ok(SeedManifest {
         seed_id: seed_id.to_owned(),
         started_at_us: crate::env::transaction_clock::transaction_now().unwrap_or_default(),
@@ -408,7 +412,8 @@ fn relation_spec(relation: &str) -> Result<&'static Relation> {
     }
 }
 
-/// Raises the id counter `name` past `id`.
+/// Raises the id counter `name` past `id`. An id whose successor does not fit a counter is `invalid_argument`, and the
+/// counter stays as it was.
 pub(crate) fn raise_counter(tx: &mut dyn KvWrite, name: &str, id: u64) -> Result<()> {
     let key = keys::meta(name);
     let current = match tx.get(&key)? {
@@ -417,7 +422,12 @@ pub(crate) fn raise_counter(tx: &mut dyn KvWrite, name: &str, id: u64) -> Result
         None => 1,
     };
     if id >= current {
-        tx.put(&key, &(id + 1).to_be_bytes())?;
+        let next = id.checked_add(1).ok_or_else(|| {
+            StoreError::invalid(format!(
+                "id {id} is beyond the supported id range of {name}"
+            ))
+        })?;
+        tx.put(&key, &next.to_be_bytes())?;
     }
     Ok(())
 }

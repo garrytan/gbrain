@@ -77,6 +77,20 @@ export interface FollowerFile {
 export const PGLITE_NO_DB_CONTINUITY = 'pglite_no_db_continuity';
 
 /**
+ * The copy's settings differ from the database's (a key added, deleted or changed, on either side): no seal (seal.ts),
+ * and a close refused for it leaves the watermark invalid (follow-child.ts `sealNow`).
+ */
+export const CONFIG_DIFFERS = 'config_differs';
+
+/**
+ * The copy could not say which settings its store holds (follow-child.ts `configHeld`: no listing, a settings read the
+ * store rejected, or a listing that moved while it was read; seal.ts `copyConfigDigest`: a config digest the store
+ * rejected): equality with the database's cannot be shown, so it is treated like `CONFIG_DIFFERS`, never
+ * as a failed read: no seal, and a close refused for it leaves the watermark invalid.
+ */
+export const CONFIG_UNREADABLE = 'config_unreadable';
+
+/**
  * The last seal decision: `sealed` / `not_sealed` at a close, `taken` / `refused` at the next owner's start, `confirmed`
  * / `refused` once its serving process checked the primary. `reason` is null for sealed, taken and confirmed.
  */
@@ -176,11 +190,12 @@ export function writeFollowerFile(dir: string, file: FollowerFile, o: { durable?
  * Appends a pass record once: a record whose pass id is already in the log is not appended again (one scan, one count).
  * Its `error` is made safe first, in place, so the stored line and the caller's copy carry no raw exception text
  * (`pass-error.ts`).
+ * `fresh`: the id was generated just now, so it cannot be in the log, and the log is not read (a close's bounded path).
  */
-export function appendPass(dir: string, pass: PassRecord): void {
+export function appendPass(dir: string, pass: PassRecord, o: { fresh?: boolean } = {}): void {
   if (pass.error) pass.error = safePassError(dir, pass.error);
   mkdirSync(join(dir, 'reconcile'), { recursive: true, mode: 0o700 });
-  if (readPasses(dir).some((p) => p.id === pass.id)) return;
+  if (!o.fresh && readPasses(dir).some((p) => p.id === pass.id)) return;
   const epoch_id = pass.epoch_id ?? readEpochRaw(dir)?.epoch_id; // raw: a pass is tagged with the epoch the child records under
   appendFileSync(passesPath(dir), JSON.stringify(epoch_id ? { ...pass, epoch_id } : pass) + '\n', { mode: 0o600 });
 }

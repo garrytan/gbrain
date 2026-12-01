@@ -448,7 +448,8 @@ evidenceSuite('piece seed: a policy tightened between the snapshot and the lock 
   const DATABASE_URL = process.env.DATABASE_URL;
   const READER = `gbrain_seed_reader_${randomUUID().replaceAll('-', '').slice(0, 10)}`;
   const POLICY = `${READER}_marks`;
-  const LOCK = 'LOCK TABLE public.owner_only_marks IN ACCESS SHARE MODE';
+  // The piece locks every table it reads in one statement, the marks among them (seed-reads.ts).
+  const LOCK = /^LOCK TABLE .*\bowner_only_marks\b/;
   let admin: PostgresEngine;
   let reader: PostgresEngine;
   let closeRace: () => Promise<void>;
@@ -480,8 +481,59 @@ evidenceSuite('piece seed: a policy tightened between the snapshot and the lock 
     const owner = new PostgresEngine();
     await owner.connect({ engine: 'postgres', database_url: DATABASE_URL!, poolSize: 1 } as never);
     await owner.executeRaw(`DROP ROLE IF EXISTS ${READER}`).catch(() => undefined);
+    await owner.executeRaw(`DROP ROLE IF EXISTS ${READER}_grp`).catch(() => undefined);
     await owner.disconnect();
   }, 60_000);
+
+  // Postgres checks role membership against the live catalog, and no table lock holds it still. A membership revoked
+  // just for the finish-line read of the marks (their highest key) and granted back before the seed's last check hid
+  // every mark from that read: the seed recorded the marks as empty and published a store without them.
+  evTest('a membership revoked for the finish-line read of the marks only stops the seed instead of publishing it without them', async () => {
+    const GROUP = `${READER}_grp`;
+    await admin.executeRaw(`ALTER POLICY ${POLICY} ON owner_only_marks USING (true)`);
+    await admin.executeRaw(`CREATE ROLE ${GROUP} NOLOGIN`);
+    await admin.executeRaw(`GRANT ${GROUP} TO ${READER}`);
+    await admin.executeRaw(`ALTER POLICY ${POLICY} ON owner_only_marks TO ${GROUP}`);
+    const FINISH = /\bowner_only_marks\b"? AS t\b[\s\S]*\bDESC LIMIT 1\b/;
+    let revoked = false;
+    const wrap = (tx: BrainEngine): BrainEngine => new Proxy(tx, {
+      get(target, prop, receiver) {
+        if (prop !== 'executeRaw') { const v = Reflect.get(target, prop, receiver); return typeof v === 'function' ? v.bind(target) : v; }
+        return async (sql: string, params?: unknown[], o?: unknown) => {
+          const run = () => (target.executeRaw as (s: string, p?: unknown[], x?: unknown) => Promise<unknown>)(sql, params ?? [], o);
+          if (revoked || !FINISH.test(sql)) return run();
+          revoked = true;
+          await admin.executeRaw(`REVOKE ${GROUP} FROM ${READER}`);
+          try { return await run(); } finally { await admin.executeRaw(`GRANT ${GROUP} TO ${READER}`); }
+        };
+      },
+    });
+    const racing = new Proxy(reader as unknown as BrainEngine, {
+      get(target, prop, receiver) {
+        if (prop === 'transaction') return <T>(fn: (tx: BrainEngine) => Promise<T>, o?: unknown) => (target.transaction as (f: (tx: BrainEngine) => Promise<T>, x?: unknown) => Promise<T>)((tx) => fn(wrap(tx)), o);
+        const v = Reflect.get(target, prop, receiver); return typeof v === 'function' ? v.bind(target) : v;
+      },
+    });
+    const dir = tempDir();
+    const store = await openRustStore(await loadRustAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: BUILT } }), join(dir, 'store'));
+    try {
+      const run: PieceSeedOptions = { dir, storePath: join(dir, 'store'), brain: 'host', primaryEngine: 'postgres', seedId: 'seed-member', addonBuild: 'test-build', batchRows: 3, budgetMs: null };
+      let error: unknown = null;
+      try { await runPieceSeed(racing, store as unknown as PieceTarget, run); } catch (e) { error = e; }
+      expect(revoked).toBe(true);
+      const outcome = error === null
+        ? { code: null, published: readSeedRecord(dir) !== null, marks: (await store.relationDigest('seed-member', 'owner_only_marks', null, null)).rows }
+        : { code: (error as { code?: unknown }).code, published: readSeedRecord(dir) !== null, marks: null };
+      expect(outcome).toEqual({ code: 'seed_marks_unreadable', published: false, marks: null });
+      // The membership is back: the next run copies the mark.
+      await runPieceSeed(reader, store as unknown as PieceTarget, run);
+      expect(readSeedRecord(dir)).not.toBeNull();
+      expect((await store.relationDigest('seed-member', 'owner_only_marks', null, null)).rows).toBe(1);
+    } finally {
+      await store.close();
+      await admin.executeRaw(`ALTER POLICY ${POLICY} ON owner_only_marks TO ${READER}`);
+    }
+  }, 120_000);
 
   evTest('a policy tightened before the marks lock stops the seed, and a later run copies every mark', async () => {
     expect((await reader.executeRaw<{ default_transaction_isolation: string }>(`SHOW default_transaction_isolation`))[0]?.default_transaction_isolation).toBe('repeatable read');
@@ -492,7 +544,7 @@ evidenceSuite('piece seed: a policy tightened between the snapshot and the lock 
       get(target, prop, receiver) {
         if (prop !== 'executeRaw') { const v = Reflect.get(target, prop, receiver); return typeof v === 'function' ? v.bind(target) : v; }
         return async (sql: string, params?: unknown[], o?: unknown) => {
-          if (!tightened && sql === LOCK) {
+          if (!tightened && LOCK.test(sql)) {
             tightened = true;
             await admin.executeRaw(`ALTER POLICY ${POLICY} ON owner_only_marks USING (false)`);
           }
@@ -525,4 +577,91 @@ evidenceSuite('piece seed: a policy tightened between the snapshot and the lock 
       await store.close();
     }
   }, 120_000);
+
+  // A table the login reads only in part (row-level security) would show the seed fewer rows than the primary holds. The
+  // piece seed refuses it with the typed refusal the single-snapshot seed gives (seed_reads_limited), as the one stop
+  // that names the tables; nothing reaches the store before the preflight's check.
+  const INPUTS = `${READER}_read`;
+  const limitInputs = (using: string): Promise<unknown> => admin.executeRaw(`ALTER POLICY ${INPUTS} ON derivation_inputs USING (${using})`);
+  const addInput = (): Promise<unknown> => admin.executeRaw(`INSERT INTO derivation_inputs (derived_table, derived_id, input_table, input_id) VALUES ('pages', '1', 'pages', '2')`);
+
+  /** Each case starts from a login that reads every row. */
+  const reset = async (): Promise<void> => {
+    await admin.executeRaw(`ALTER POLICY ${POLICY} ON owner_only_marks USING (true)`);
+    await admin.executeRaw(`GRANT SELECT ON derivation_inputs TO ${READER}`);
+    await limitInputs('true');
+    await admin.executeRaw(`DELETE FROM derivation_inputs`);
+  };
+
+  async function pieceSeed(primary: BrainEngine, extra: Partial<PieceSeedOptions> = {}, faults: PieceFaults = {}): Promise<{ error: unknown; dir: string; store: Store }> {
+    const dir = tempDir();
+    const store = await openRustStore(await loadRustAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: BUILT } }), join(dir, 'store')) as unknown as Store;
+    try {
+      await runPieceSeed(primary, store, { dir, storePath: join(dir, 'store'), brain: 'host', primaryEngine: 'postgres', addonBuild: 'test-build', batchRows: 3, budgetMs: null, faults, ...extra });
+      return { error: null, dir, store };
+    } catch (error) {
+      return { error, dir, store };
+    }
+  }
+
+  evTest('a table whose reads are limited: a filtered derivation_inputs policy refuses the seed before any row, naming the table and the way out', async () => {
+    await reset();
+    await addInput();
+    await limitInputs('false');
+    expect((await reader.executeRaw<{ n: string }>(`SELECT count(*)::text AS n FROM derivation_inputs`))[0]!.n).toBe('0');
+    const { error, dir, store } = await pieceSeed(reader);
+    try {
+      expect(error).toMatchObject({ code: 'seed_reads_limited', tables: ['public.derivation_inputs'], role: READER, schema: 'public', outcome: 'none' });
+      expect((error as { toJSON(): Record<string, unknown> }).toJSON()).toMatchObject({ doc: 'rust/docs/store/seed.md#seed_reads_limited', fix: expect.stringContaining('authorized complete-read login') });
+      expect(readSeedRecord(dir)).toBeNull();
+    } finally { await store.close(); }
+  }, 120_000);
+
+  evTest('a table whose reads are limited: a table the login cannot select is refused without a lock attempt on it', async () => {
+    await reset();
+    await addInput();
+    await admin.executeRaw(`REVOKE SELECT ON derivation_inputs FROM ${READER}`);
+    const log: string[] = [];
+    const wrap = (tx: BrainEngine): BrainEngine => new Proxy(tx, {
+      get(target, prop, receiver) {
+        if (prop !== 'executeRaw') { const v = Reflect.get(target, prop, receiver); return typeof v === 'function' ? v.bind(target) : v; }
+        return async (sql: string, params?: unknown[], o?: unknown) => { log.push(sql); return (target.executeRaw as (s: string, p?: unknown[], x?: unknown) => Promise<unknown>)(sql, params ?? [], o); };
+      },
+    });
+    const logged = new Proxy(reader as unknown as BrainEngine, {
+      get(target, prop, receiver) {
+        if (prop === 'transaction') return <T>(fn: (tx: BrainEngine) => Promise<T>, o?: unknown) => (target.transaction as (f: (tx: BrainEngine) => Promise<T>, x?: unknown) => Promise<T>)((tx) => fn(wrap(tx)), o);
+        const v = Reflect.get(target, prop, receiver); return typeof v === 'function' ? v.bind(target) : v;
+      },
+    });
+    const { error, dir, store } = await pieceSeed(logged);
+    try {
+      expect(error).toMatchObject({ code: 'seed_reads_limited', tables: ['public.derivation_inputs'], outcome: 'none' });
+      expect(log.filter(sql => /^LOCK TABLE /.test(sql)).some(sql => sql.includes('derivation_inputs'))).toBe(false);
+      expect(readSeedRecord(dir)).toBeNull();
+    } finally { await store.close(); }
+  }, 120_000);
+
+  evTest('a table whose reads are limited: a policy that limits a table after rows reached the store stops the next piece with outcome partial and publishes nothing', async () => {
+    await reset();
+    let limited = false;
+    const { error, dir, store } = await pieceSeed(reader, {}, {
+      afterImport: async () => {
+        if (limited) return;
+        limited = true;
+        await limitInputs('false');
+      },
+    });
+    try {
+      expect(limited).toBe(true);
+      expect(error).toMatchObject({ code: 'seed_reads_limited', tables: ['public.derivation_inputs'], outcome: 'partial' });
+      expect(readSeedRecord(dir)).toBeNull();
+      // The progress file keeps the copied rows: the run is resumable once the login reads every row.
+      expect(existsSync(seedProgressPath(dir))).toBe(true);
+      await limitInputs('true');
+      await runPieceSeed(reader, store, { dir, storePath: join(dir, 'store'), brain: 'host', primaryEngine: 'postgres', addonBuild: 'test-build', batchRows: 3, budgetMs: null });
+      expect(readSeedRecord(dir)).not.toBeNull();
+    } finally { await store.close(); }
+  }, 120_000);
 });
+

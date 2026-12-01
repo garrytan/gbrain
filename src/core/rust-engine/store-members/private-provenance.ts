@@ -280,14 +280,27 @@ export async function refuseUnmodelledLineage(
   opts: { slug?: string; rowLineage?: boolean } = {},
 ): Promise<void> {
   if (policy?.ownerOnly !== 'lineage') return;
-  const state: { closed?: boolean; rowSecurity?: boolean; held?: boolean } =
+  const state: { closed?: boolean; rowSecurity?: boolean; held?: boolean; mirrorGap?: string | null } =
     await storeCall({ member, slug: opts.slug }, () => brain.ownerOnlyMarkState());
+  // A copy an older seed wrote reports closed and held because it cannot know, not because of a mark: the store's own
+  // read would refuse it with `shadow_reseed_required`, so this refusal names that code and the way out too.
+  if (typeof state.mirrorGap === 'string') throw reseedRequired(member, state.mirrorGap);
   if (state.closed !== false || state.rowSecurity !== false) {
     refuseMember(member, 'excludePrivate while a global owner-only mark closes lineage: the store does not read lineage closed', 'owner_only_closed');
   }
   if (opts.rowLineage && state.held !== false) {
     refuseMember(member, 'excludePrivate on a brain that holds owner-only data: the store keeps no timeline-row lineage', 'owner_only_lineage');
   }
+}
+
+/** The refusal the store gives a function-form read of a copy whose seed did not copy the owner-only marks (owner_only.rs `reseed_required`). */
+function reseedRequired(member: string, found: string): Error {
+  return Object.assign(new Error(
+    `shadow_reseed_required: this shadow copy cannot answer a non-owner ${member} read. Its owner-only mirror marker is ${found}, `
+    + 'not the one this build writes: the seed that wrote it did not copy the owner-only marks, so the copy cannot tell which rows the '
+    + 'primary hides. Nothing was read or changed. See rust/docs/store/seed.md#shadow_reseed_required. Ask the brain owner to '
+    + 'confirm an authoritative primary and approve replacing this shadow copy, then follow the documented shadow reseed steps; '
+    + 'do not delete an authoritative Rust brain.'), { code: 'shadow_reseed_required' });
 }
 
 /**
