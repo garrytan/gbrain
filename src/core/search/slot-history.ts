@@ -31,7 +31,7 @@ import { namedEntity } from './entity-anchor.ts';
 import { pageReadFilter } from './read-policy-sql.ts';
 import { factRecency, poolUnbackedKeys, queryTerms, readEntityDatedFacts, readSlotRows, type FactCandidate, type FactPoolScope } from './fact-relevance.ts';
 import { hasHistoryCue, isCurrentValueQuery } from './facts-arm.ts';
-import { findTimeMentions, type DayRange } from '../temporal-grammar.ts';
+import { addDays, findTimeMentions, type DayRange } from '../temporal-grammar.ts';
 
 /** Words of a name key the question may hold, at most. */
 const MAX_KEY_WORDS = 5;
@@ -185,52 +185,110 @@ export function isTemporalHistoryQuery(query: string, asOf?: string): boolean {
   return matchedHistoryDimensions(query, asOf).length > 0 || hasExplicitHistoryCue(query, asOf);
 }
 
-/** Past date windows explicitly named in `query` (YYYY-MM-DD inclusive), empty for unbounded timeline questions. */
-export function extractTemporalWindows(query: string, asOf = today()): DayRange[] {
-  const ranges: DayRange[] = findTimeMentions(query, asOf, 'past')
-    .filter(m => m.start <= asOf)
-    .map(m => ({ start: m.start, end: m.end }));
-  if (ranges.length === 0) {
-    for (const m of query.matchAll(/\b((?:19|20)\d{2})\b(?!\s*(?:%|kg|km|mi|\$|k\b|m\b|b\b))/gi)) {
-      const y = m[1]!;
-      const start = `${y}-01-01`;
-      if (start <= asOf) ranges.push({ start, end: `${y}-12-31` });
-    }
+const MIN_WINDOW_DAY = '1900-01-01';
+const BEFORE_QUALIFIER_RE = /\b(?:before|prior\s+to|earlier\s+than|up\s+until|until|till|pre-)(?:\s+the)?\s*$/i;
+const AFTER_QUALIFIER_RE = /\b(?:after|following|post-)(?:\s+the)?\s*$/i;
+const SINCE_QUALIFIER_RE = /\bsince(?:\s+the)?\s*$/i;
+const PRESENT_TAIL_RE = /^\s+(?:to|until|till|through)\s+(?:today|now|the\s+present)\b/i;
+
+function applyDirection(query: string, matchStart: number, matchEnd: number, raw: DayRange, asOf: string): DayRange | null {
+  const prefix = query.slice(Math.max(0, matchStart - 28), matchStart);
+  const suffix = query.slice(matchEnd, Math.min(query.length, matchEnd + 28));
+  if (BEFORE_QUALIFIER_RE.test(prefix)) {
+    const end = addDays(raw.start, -1);
+    return end >= MIN_WINDOW_DAY ? { start: MIN_WINDOW_DAY, end } : null;
   }
-  return ranges;
+  if (AFTER_QUALIFIER_RE.test(prefix)) {
+    const start = addDays(raw.end, 1);
+    return start <= asOf ? { start, end: asOf } : null;
+  }
+  if (SINCE_QUALIFIER_RE.test(prefix) || (/\bfrom\s*$/i.test(prefix) && PRESENT_TAIL_RE.test(suffix))) {
+    return raw.start <= asOf ? { start: raw.start, end: asOf } : null;
+  }
+  return raw.start <= asOf ? raw : null;
 }
 
-function boundingWindow(windows: readonly DayRange[]): DayRange | undefined {
-  if (!windows.length) return undefined;
-  let start = windows[0]!.start;
-  let end = windows[0]!.end;
-  for (let i = 1; i < windows.length; i++) {
-    if (windows[i]!.start < start) start = windows[i]!.start;
-    if (windows[i]!.end > end) end = windows[i]!.end;
+/**
+ * Past date windows explicitly named in `query` (YYYY-MM-DD inclusive), preserving directional qualifiers
+ * ("before March 2020", "after 2021", "from 2020 to today") and disjoint multi-year comparisons ("2019 and 2023").
+ * Empty for unbounded timeline questions.
+ */
+export function extractTemporalWindows(query: string, asOf = today()): DayRange[] {
+  const mentions = findTimeMentions(query, asOf, 'past');
+  const covered: Array<[number, number]> = [];
+  const rawEntries: Array<{ pos: number; range: DayRange }> = [];
+  for (const m of mentions) {
+    const endIdx = m.index + m.cue.length;
+    covered.push([m.index, endIdx]);
+    if (m.kind === 'relative' && m.start === asOf && m.end === asOf) continue;
+    const adjusted = applyDirection(query, m.index, endIdx, { start: m.start, end: m.end }, asOf);
+    if (adjusted) rawEntries.push({ pos: m.index, range: adjusted });
   }
-  return { start, end };
+  for (const m of query.matchAll(/\b((?:19|20)\d{2})\b(?!\s*(?:%|kg|km|mi|\$|k\b|m\b|b\b))/gi)) {
+    const pos = m.index ?? 0;
+    const endIdx = pos + m[0].length;
+    if (covered.some(([a, b]) => pos >= a && endIdx <= b)) continue;
+    const y = m[1]!;
+    const adjusted = applyDirection(query, pos, endIdx, { start: `${y}-01-01`, end: `${y}-12-31` }, asOf);
+    if (adjusted) rawEntries.push({ pos, range: adjusted });
+  }
+  rawEntries.sort((a, b) => a.pos - b.pos);
+  const seen = new Set<string>();
+  const out: DayRange[] = [];
+  for (const { range } of rawEntries) {
+    const k = `${range.start}..${range.end}`;
+    if (seen.has(k)) continue;
+    seen.add(k);
+    out.push(range);
+  }
+  return out;
 }
 
 const isoDay = (v: Date | string | null | undefined): string | null =>
   v == null ? null : new Date(v).toISOString().slice(0, 10);
 
 /**
- * Point-in-time match tier for a fact validity interval against requested query windows:
- * 2 = observation started inside a requested window;
- * 1 = stint/fact started before a requested window and was still valid at window start;
- * 0 = outside all requested windows (or unbounded query with no requested windows).
+ * Point-in-time match tier and matched window index for a fact validity interval against requested query windows:
+ * tier 2 = observation started inside a requested window;
+ * tier 1 = stint/fact started before a requested window and was still valid at window start;
+ * tier 0 = outside all requested windows (or unbounded query with no requested windows).
  */
-function temporalWindowTier(validFrom: Date | string | null | undefined, validUntil: Date | string | null | undefined, windows: readonly DayRange[]): number {
-  if (!windows.length) return 0;
+function temporalWindowMatch(
+  validFrom: Date | string | null | undefined,
+  validUntil: Date | string | null | undefined,
+  windows: readonly DayRange[],
+): { tier: number; windowIdx: number } {
+  if (!windows.length) return { tier: 0, windowIdx: -1 };
   const from = isoDay(validFrom);
-  if (!from) return 0;
+  if (!from) return { tier: 0, windowIdx: -1 };
   const until = isoDay(validUntil);
-  let tier = 0;
-  for (const w of windows) {
-    if (from >= w.start && from <= w.end) return 2;
-    if (from < w.start && (until === null || until >= w.start)) tier = 1;
+  let coverIdx = -1;
+  for (let i = 0; i < windows.length; i++) {
+    const w = windows[i]!;
+    if (from >= w.start && from <= w.end) return { tier: 2, windowIdx: i };
+    if (coverIdx === -1 && from < w.start && (until === null || until >= w.start)) coverIdx = i;
   }
-  return tier;
+  return coverIdx >= 0 ? { tier: 1, windowIdx: coverIdx } : { tier: 0, windowIdx: -1 };
+}
+
+/** Round-robin interleave rows across disjoint requested windows within each positive dateTier so every side of a comparison survives caps. */
+function interleaveByWindow<T extends { dateTier: number; windowIdx: number }>(sorted: readonly T[], windowCount: number): T[] {
+  if (windowCount <= 1 || sorted.length <= 1) return [...sorted];
+  const perKeyCount = new Map<string, number>();
+  const tagged = sorted.map((item, idx) => {
+    let slot = 0;
+    if (item.dateTier > 0 && item.windowIdx >= 0) {
+      const k = `${item.dateTier}:${item.windowIdx}`;
+      slot = perKeyCount.get(k) ?? 0;
+      perKeyCount.set(k, slot + 1);
+    }
+    return { item, idx, slot };
+  });
+  tagged.sort((a, b) =>
+    b.item.dateTier - a.item.dateTier
+    || (a.item.dateTier > 0 ? a.slot - b.slot : 0)
+    || a.idx - b.idx);
+  return tagged.map(t => t.item);
 }
 
 /** Lightweight deterministic English stemmer for matching query topic terms against unslotted dated facts. */
@@ -290,7 +348,13 @@ function factStems(text: string): Set<string> {
 const isTransitionFact = (f: FactCandidate): boolean =>
   f.valid_until != null || CHANGE_CUE.test(f.fact);
 
-function orderSlotStints(rows: ReadonlyArray<Omit<FactCandidate, 'entity'>>, windows: readonly DayRange[] = []): FactCandidate[] {
+interface RankedHistoryEntry {
+  row: FactCandidate;
+  dateTier: number;
+  windowIdx: number;
+}
+
+function orderSlotStints(rows: ReadonlyArray<Omit<FactCandidate, 'entity'>>, windows: readonly DayRange[] = []): RankedHistoryEntry[] {
   const values = rows.map(r => ({ ...r, id: Number(r.id), entity: true }));
   const lastHashByDim = new Map<string, string | null | undefined>();
   const headsByDim = new Map<string, Array<{ row: FactCandidate; effectiveUntil: Date | string | null }>>();
@@ -311,16 +375,20 @@ function orderSlotStints(rows: ReadonlyArray<Omit<FactCandidate, 'entity'>>, win
       restatements.push(r);
     }
   }
-  if (!windows.length) return [...heads.map(h => h.row).reverse(), ...restatements.reverse()];
-  const sortedHeads = [...heads].sort((a, b) =>
-    temporalWindowTier(b.row.valid_from, b.effectiveUntil, windows) - temporalWindowTier(a.row.valid_from, a.effectiveUntil, windows)
-    || factRecency(b.row) - factRecency(a.row)
-    || b.row.id - a.row.id).map(h => h.row);
-  const sortedRestatements = [...restatements].sort((a, b) =>
-    temporalWindowTier(b.valid_from, b.valid_until, windows) - temporalWindowTier(a.valid_from, a.valid_until, windows)
-    || factRecency(b) - factRecency(a)
-    || b.id - a.id);
-  return [...sortedHeads, ...sortedRestatements];
+  if (!windows.length) {
+    return [...heads.map(h => h.row).reverse(), ...restatements.reverse()].map(row => ({ row, dateTier: 0, windowIdx: -1 }));
+  }
+  const scoredHeads: RankedHistoryEntry[] = heads.map(h => {
+    const m = temporalWindowMatch(h.row.valid_from, h.effectiveUntil, windows);
+    return { row: h.row, dateTier: m.tier, windowIdx: m.windowIdx };
+  });
+  scoredHeads.sort((a, b) => b.dateTier - a.dateTier || factRecency(b.row) - factRecency(a.row) || b.row.id - a.row.id);
+  const scoredRestatements: RankedHistoryEntry[] = restatements.map(row => {
+    const m = temporalWindowMatch(row.valid_from, row.valid_until, windows);
+    return { row, dateTier: m.tier, windowIdx: m.windowIdx };
+  });
+  scoredRestatements.sort((a, b) => b.dateTier - a.dateTier || factRecency(b.row) - factRecency(a.row) || b.row.id - a.row.id);
+  return [...interleaveByWindow(scoredHeads, windows.length), ...interleaveByWindow(scoredRestatements, windows.length)];
 }
 
 function selectTemporalFacts(
@@ -331,17 +399,21 @@ function selectTemporalFacts(
   datedRows: readonly FactCandidate[],
   hasSlotted: boolean,
   windows: readonly DayRange[] = [],
-): { tier1: FactCandidate[]; fallback: FactCandidate[] } {
+): { tier1: RankedHistoryEntry[]; fallback: FactCandidate[] } {
   if (!datedRows.length) return { tier1: [], fallback: [] };
   const topics = extractTopicStems(query, keys, entityTitle);
 
   if (dims.length === 0 && topics.length === 0) {
-    const ordered = [...datedRows].sort((a, b) =>
-      temporalWindowTier(b.valid_from, b.valid_until, windows) - temporalWindowTier(a.valid_from, a.valid_until, windows)
-      || Number(isTransitionFact(b)) - Number(isTransitionFact(a))
-      || factRecency(b) - factRecency(a)
-      || b.id - a.id);
-    return { tier1: ordered.slice(0, MAX_GENERAL_HISTORY_ROWS), fallback: [] };
+    const entries: RankedHistoryEntry[] = datedRows.map(row => {
+      const m = temporalWindowMatch(row.valid_from, row.valid_until, windows);
+      return { row, dateTier: m.tier, windowIdx: m.windowIdx };
+    });
+    entries.sort((a, b) =>
+      b.dateTier - a.dateTier
+      || Number(isTransitionFact(b.row)) - Number(isTransitionFact(a.row))
+      || factRecency(b.row) - factRecency(a.row)
+      || b.row.id - a.row.id);
+    return { tier1: interleaveByWindow(entries, windows.length).slice(0, MAX_GENERAL_HISTORY_ROWS), fallback: [] };
   }
 
   const dimSet = new Set(expandAllowedDimensions(dims));
@@ -357,8 +429,8 @@ function selectTemporalFacts(
     for (const t of topics) if (stems.has(t)) topicHits++;
     const direct = dimMatch || claimMatch || dimCueMatch || topicHits > 0;
     const rank = (dimMatch ? 4 : 0) + (claimMatch ? 4 : 0) + (dimCueMatch ? 2 : 0) + Math.min(topicHits, 4);
-    const dateTier = temporalWindowTier(row.valid_from, row.valid_until, windows);
-    return { row, direct, rank, dateTier };
+    const wm = temporalWindowMatch(row.valid_from, row.valid_until, windows);
+    return { row, direct, rank, dateTier: wm.tier, windowIdx: wm.windowIdx };
   });
 
   // Direct matches always stay ahead of co-group additions so sharing a metric/dimension never evicts matching evidence.
@@ -388,24 +460,28 @@ function selectTemporalFacts(
     || factRecency(b.row) - factRecency(a.row)
     || b.row.id - a.row.id);
 
-  const tier1 = [...directRows, ...coGroupRows]
-    .slice(0, MAX_GENERAL_HISTORY_ROWS)
-    .map(s => s.row);
+  const tier1 = [
+    ...interleaveByWindow(directRows, windows.length),
+    ...interleaveByWindow(coGroupRows, windows.length),
+  ].slice(0, MAX_GENERAL_HISTORY_ROWS).map(s => ({ row: s.row, dateTier: s.dateTier, windowIdx: s.windowIdx }));
 
   if (hasSlotted || tier1.length >= 2) return { tier1, fallback: [] };
 
-  const tier1Ids = new Set(tier1.map(r => r.id));
+  const tier1Ids = new Set(tier1.map(r => r.row.id));
   const cap = tier1.length === 0 ? MAX_FALLBACK_EMPTY_ROWS : MAX_FALLBACK_SPARSE_ROWS;
   const fallback = datedRows
     .filter(r => !tier1Ids.has(r.id))
+    .map(row => {
+      const m = temporalWindowMatch(row.valid_from, row.valid_until, windows);
+      return { row, dateTier: m.tier, windowIdx: m.windowIdx };
+    })
     .sort((a, b) =>
-      temporalWindowTier(b.valid_from, b.valid_until, windows) - temporalWindowTier(a.valid_from, a.valid_until, windows)
-      || Number(isTransitionFact(b) || b.claim_metric != null) - Number(isTransitionFact(a) || a.claim_metric != null)
-      || factRecency(b) - factRecency(a)
-      || b.id - a.id)
-    .slice(0, cap);
+      b.dateTier - a.dateTier
+      || Number(isTransitionFact(b.row) || b.row.claim_metric != null) - Number(isTransitionFact(a.row) || a.row.claim_metric != null)
+      || factRecency(b.row) - factRecency(a.row)
+      || b.row.id - a.row.id);
 
-  return { tier1, fallback };
+  return { tier1, fallback: interleaveByWindow(fallback, windows.length).slice(0, cap).map(f => f.row) };
 }
 
 /** The slugs a run of two to MAX_KEY_WORDS question words would carry as a name key. */
@@ -480,27 +556,35 @@ export async function readSlotHistory(
   if (!named) return null;
   const keys = await entityKeys(engine, named.source_id, named.entity_slug, readScope);
   const windows = extractTemporalWindows(query, asOf);
-  const targetWindow = boundingWindow(windows);
+  const targetWindows = windows.length ? windows : undefined;
 
   if (slotDims.length > 0) {
     const slotTargets = keys.slugs.flatMap(entity_slug => slotDims.map(dimension => ({ source_id: keys.source_id, entity_slug, dimension })));
     const [slotRows, datedRows] = await Promise.all([
       readSlotRows(engine, scope, slotTargets),
-      readEntityDatedFacts(engine, scope, keys.source_id, keys.slugs, { allowedDimensions: expandAllowedDimensions(allDims), targetWindow }),
+      readEntityDatedFacts(engine, scope, keys.source_id, keys.slugs, { allowedDimensions: expandAllowedDimensions(allDims), targetWindows }),
     ]);
     const slotted = orderSlotStints(slotRows, windows);
-    const slottedIds = new Set(slotted.map(r => r.id));
+    const slottedIds = new Set(slotted.map(e => e.row.id));
     const unslottedPool = datedRows.filter(r => !slottedIds.has(r.id));
     const { tier1, fallback } = selectTemporalFacts(query, allDims, keys, page?.title ?? null, unslottedPool, slotted.length > 0, windows);
-    return { keys, rows: [...slotted, ...tier1], fallbackRows: fallback };
+    if (!windows.length) {
+      return { keys, rows: [...slotted.map(e => e.row), ...tier1.map(e => e.row)], fallbackRows: fallback };
+    }
+    const merged = [
+      ...slotted.map((e, order) => ({ ...e, isSlotted: true, order })),
+      ...tier1.map((e, order) => ({ ...e, isSlotted: false, order })),
+    ];
+    merged.sort((a, b) => b.dateTier - a.dateTier || Number(b.isSlotted) - Number(a.isSlotted) || a.order - b.order);
+    return { keys, rows: interleaveByWindow(merged, windows.length).map(e => e.row), fallbackRows: fallback };
   }
 
   const datedRows = await readEntityDatedFacts(engine, scope, keys.source_id, keys.slugs, {
     allowedDimensions: allDims.length ? expandAllowedDimensions(allDims) : undefined,
-    targetWindow,
+    targetWindows,
   });
   const { tier1, fallback } = selectTemporalFacts(query, allDims, keys, page?.title ?? null, datedRows, false, windows);
-  return { keys, rows: tier1, fallbackRows: fallback };
+  return { keys, rows: tier1.map(e => e.row), fallbackRows: fallback };
 }
 
 /**

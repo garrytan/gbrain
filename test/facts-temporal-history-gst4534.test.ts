@@ -98,6 +98,14 @@ describe('GST-4534 widened SLOT_DIMENSIONS, normalizeSlot and deriveSlotEnds', (
     expect(hasHistoryCue("What is Acme Example's latest pricing since the changes?", AS_OF)).toBe(false);
     expect(hasHistoryCue("What changes did Acme Example make to its refund policy?", AS_OF)).toBe(true);
     expect(extractTemporalWindows('What was Acme Example volume in 2019?', AS_OF)).toEqual([{ start: '2019-01-01', end: '2019-12-31' }]);
+    expect(isCurrentValueQuery("How has Acme Example's price changed from 2020 to today?")).toBe(false);
+    expect(hasHistoryCue("How has Acme Example's price changed from 2020 to today?", AS_OF)).toBe(true);
+    expect(isTemporalHistoryQuery("How has Acme Example's price changed from 2020 to today?", AS_OF)).toBe(true);
+    expect(extractTemporalWindows('What role did Alice Example have before March 2020?', AS_OF)).toEqual([{ start: '1900-01-01', end: '2020-02-29' }]);
+    expect(extractTemporalWindows('Compare Acme Example policy in 2019 and 2023', AS_OF)).toEqual([
+      { start: '2019-01-01', end: '2019-12-31' },
+      { start: '2023-01-01', end: '2023-12-31' },
+    ]);
   });
 });
 
@@ -609,6 +617,63 @@ for (const backend of testBackends()) {
           __setChatTransportForTests(null);
           resetGateway();
         }
+      });
+
+      test('present-day timeline endpoints ("from 2020 to today") still admit ended prices', async () => {
+        const entity = 'companies/range-price-co';
+        await putPage(engine, sourceId, entity, page('company', 'Range Price Co', 'Pricing history company.'));
+        await insertFact('rp_old', 'Range Price Co charged $15/mo in 2020.', entity, '2020-01-01', {
+          factSource: 'cli:extract-facts',
+          validUntil: '2023-01-01',
+        });
+        await insertFact('rp_cur', 'Range Price Co changed pricing to $35/mo.', entity, '2023-01-01', {
+          factSource: 'cli:extract-facts',
+        });
+        const rendered = (await block("How has Range Price Co's price changed from 2020 to today?", [sourceId])).map(r => r.chunk_text ?? '').join('\n');
+        expect(rendered).toContain('$15/mo');
+        expect(rendered).toContain('$35/mo');
+      });
+
+      test('directional "before March 2020" ranks the preceding stint ahead of the March 1 stint', async () => {
+        const entity = 'people/claire-before-example';
+        await putPage(engine, sourceId, entity, page('person', 'Claire Before Example', 'Person profile.'));
+        await insertFact('cb_prior', 'Claire Before Example was Lead Designer.', entity, '2018-06-01', { slot: ['role', 'Lead Designer'] });
+        await insertFact('cb_mar', 'Claire Before Example was promoted to VP Design.', entity, '2020-03-01', { slot: ['role', 'VP Design'] });
+        const scope = { sourceIds: [sourceId], worldOnly: false, excludePrivate: false };
+        const res = await readSlotHistory(engine, 'What role did Claire Before Example have before March 2020?', scope, { sourceIds: [sourceId], excludePrivate: false }, '2026-11-17');
+        expect(res).not.toBeNull();
+        expect(res!.rows[0]?.fact).toContain('Lead Designer');
+      });
+
+      test('point-in-time query merges slotted and unslotted pools by window match so a March 2020 unslotted role beats a 2023 slotted role', async () => {
+        const entity = 'people/martin-merge-example';
+        await putPage(engine, sourceId, entity, page('person', 'Martin Merge Example', 'Person profile.'));
+        await insertFact('mm_2020', 'Martin Merge Example held the role of Staff Architect in March 2020.', entity, '2020-03-10', {
+          factSource: 'cli:extract-facts',
+        });
+        await insertFact('mm_2023', 'Martin Merge Example became CTO.', entity, '2023-04-01', { slot: ['role', 'CTO'] });
+        const scope = { sourceIds: [sourceId], worldOnly: false, excludePrivate: false };
+        const res = await readSlotHistory(engine, 'What role did Martin Merge Example hold in March 2020?', scope, { sourceIds: [sourceId], excludePrivate: false }, '2026-11-17');
+        expect(res).not.toBeNull();
+        expect(res!.rows[0]?.fact).toContain('Staff Architect');
+      });
+
+      test('disjoint multi-year comparison (2019 and 2023) reserves both years in SQL even behind 205 intervening 2022 rows', async () => {
+        const entity = 'companies/disjoint-policy-co';
+        await putPage(engine, sourceId, entity, page('company', 'Disjoint Policy Co', 'Policy archive.'));
+        await insertFact('dp_2019', 'Disjoint Policy Co refund policy was 60 days in 2019.', entity, '2019-05-01', { factSource: 'cli:extract-facts' });
+        await insertFact('dp_2023', 'Disjoint Policy Co refund policy was 14 days in 2023.', entity, '2023-05-01', { factSource: 'cli:extract-facts' });
+        for (let i = 0; i < 205; i++) {
+          const month = String((i % 12) + 1).padStart(2, '0');
+          const day = String((i % 28) + 1).padStart(2, '0');
+          await insertFact(`dp_2022_${i}`, `Disjoint Policy Co policy audit note ${i} in 2022.`, entity, `2022-${month}-${day}`, { factSource: 'cli:extract-facts' });
+        }
+        const scope = { sourceIds: [sourceId], worldOnly: false, excludePrivate: false };
+        const res = await readSlotHistory(engine, 'Compare Disjoint Policy Co policy in 2019 and 2023', scope, { sourceIds: [sourceId], excludePrivate: false }, '2026-11-17');
+        expect(res).not.toBeNull();
+        const topTwo = res!.rows.slice(0, 2).map(r => r.fact).join('\n');
+        expect(topTwo).toContain('60 days in 2019');
+        expect(topTwo).toContain('14 days in 2023');
       });
 
       test('a failed general temporal-history read marks rows history_unavailable and reports facts_history_unavailable', async () => {

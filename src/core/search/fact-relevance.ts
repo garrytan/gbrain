@@ -418,12 +418,12 @@ export async function readEntityDatedFacts(
   scope: FactPoolScope,
   sourceId: string,
   slugs: readonly string[],
-  opts: { allowedDimensions?: readonly string[]; limit?: number; targetWindow?: { start: string; end: string } } = {},
+  opts: { allowedDimensions?: readonly string[]; limit?: number; targetWindows?: ReadonlyArray<{ start: string; end: string }> } = {},
 ): Promise<FactCandidate[]> {
   if (!slugs.length) return [];
   const limit = opts.limit ?? MAX_ENTITY_DATED_FACTS;
   const dims = opts.allowedDimensions?.length ? [...opts.allowedDimensions] : null;
-  const targetWindow = opts.targetWindow ?? null;
+  const windows = opts.targetWindows?.length ? [...opts.targetWindows] : null;
   const active = poolPredicate(scope, undefined);
   const ended = poolPredicate(scope, { includeExpired: true });
   const build = (pred: { where: string; params: unknown[] }, extra: string) => {
@@ -434,21 +434,45 @@ export async function readEntityDatedFacts(
       params.push(dims);
       dimSql = ` AND (f.dimension IS NULL OR f.dimension = ANY($${nextParam++}::text[]))`;
     }
-    let orderPrefix = '';
-    if (targetWindow) {
-      const startParam = nextParam++;
-      const endNextParam = nextParam++;
-      params.push(`${targetWindow.start}T00:00:00Z`, `${addDays(targetWindow.end, 1)}T00:00:00Z`);
-      orderPrefix = `CASE WHEN f.valid_from >= $${startParam}::timestamptz AND f.valid_from < $${endNextParam}::timestamptz THEN 2 WHEN f.valid_from < $${startParam}::timestamptz AND (f.valid_until IS NULL OR f.valid_until >= $${startParam}::timestamptz) THEN 1 ELSE 0 END DESC, `;
+    const baseWhere = `${pred.where}${extra} AND COALESCE(f.dim_status, 'active') = 'active'
+         AND f.source_id = $${pred.params.length + 1} AND f.entity_slug = ANY($${pred.params.length + 2}::text[])
+         AND f.valid_from IS NOT NULL${dimSql}`;
+    if (!windows) {
+      params.push(limit);
+      return {
+        sql: `SELECT ${COLS} FROM facts f WHERE ${baseWhere} ORDER BY f.valid_from DESC, f.id DESC LIMIT $${nextParam}`,
+        params,
+      };
     }
+    const wStartsParam = nextParam++;
+    const wEndsParam = nextParam++;
+    params.push(
+      windows.map(w => `${w.start}T00:00:00Z`),
+      windows.map(w => `${addDays(w.end, 1)}T00:00:00Z`),
+    );
     params.push(limit);
     const limParam = `$${nextParam}`;
     return {
-      sql: `SELECT ${COLS} FROM facts f
-       WHERE ${pred.where}${extra} AND COALESCE(f.dim_status, 'active') = 'active'
-         AND f.source_id = $${pred.params.length + 1} AND f.entity_slug = ANY($${pred.params.length + 2}::text[])
-         AND f.valid_from IS NOT NULL${dimSql}
-       ORDER BY ${orderPrefix}f.valid_from DESC, f.id DESC LIMIT ${limParam}`,
+      sql: `WITH w(idx, s, e) AS (
+         SELECT idx, s, e FROM unnest($${wStartsParam}::timestamptz[], $${wEndsParam}::timestamptz[]) WITH ORDINALITY AS t(s, e, idx)
+       ), matched AS (
+         SELECT ${COLS},
+           COALESCE((SELECT MAX(CASE WHEN f.valid_from >= w.s AND f.valid_from < w.e THEN 2 WHEN f.valid_from < w.s AND (f.valid_until IS NULL OR f.valid_until >= w.s) THEN 1 ELSE 0 END) FROM w), 0) AS _wtier,
+           COALESCE(
+             (SELECT MIN(w.idx) FROM w WHERE f.valid_from >= w.s AND f.valid_from < w.e),
+             (SELECT MIN(w.idx) FROM w WHERE f.valid_from < w.s AND (f.valid_until IS NULL OR f.valid_until >= w.s)),
+             0
+           ) AS _widx
+         FROM facts f
+         WHERE ${baseWhere}
+       ), ranked AS (
+         SELECT f.*,
+           ROW_NUMBER() OVER (PARTITION BY f._wtier, f._widx ORDER BY f.valid_from DESC, f.id DESC) AS _wrank
+         FROM matched f
+       )
+       SELECT ${COLS} FROM ranked f
+       ORDER BY f._wtier DESC, CASE WHEN f._wtier > 0 THEN f._wrank ELSE 0 END ASC, f.valid_from DESC, f.id DESC
+       LIMIT ${limParam}`,
       params,
     };
   };
