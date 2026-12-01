@@ -24,6 +24,7 @@ import type { Check } from '../../doctor.ts';
 import { checkError, doctorVerify, withSkippedSegmented } from '../check-fix.ts';
 import { boundUnknownDetails } from '../bounded-unknown.ts';
 import { pricingSetArgv } from '../../../core/budget/no-pricing.ts';
+import { isMissingSchemaObject } from '../../../core/utils.ts';
 
 // --- v0.36.1.0 calibration doctor checks (T12) ---
 
@@ -539,7 +540,7 @@ export async function checkSubagentHealth(engine: BrainEngine): Promise<Check> {
         WHERE finished_at > now() - interval '24 hours'
           AND status = 'completed'
           AND name = 'subagent'`,
-    ).catch(() => [{ count: '0' }]);
+    );
     const completed = parseInt(completedRows[0]?.count ?? '0', 10);
     if (bounces >= 100 && completed === 0) {
       return {
@@ -554,15 +555,18 @@ export async function checkSubagentHealth(engine: BrainEngine): Promise<Check> {
       message: `Lease pressure: ${bounces} bounces in last 24h, ${completed} subagent jobs completed — backpressure is binding but throughput is healthy`,
     };
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    if (process.env.GBRAIN_DEBUG === '1') {
-      process.stderr.write(`[doctor] subagent_health skipped: ${msg}\n`);
+    if (isMissingSchemaObject(err, 'table', 'minion_lease_pressure_log')) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (process.env.GBRAIN_DEBUG === '1') {
+        process.stderr.write(`[doctor] subagent_health skipped: ${msg}\n`);
+      }
+      return {
+        name: 'subagent_health',
+        status: 'ok',
+        message: 'Skipped (minion_lease_pressure_log unavailable — pre-v0.41 brain)',
+      };
     }
-    return {
-      name: 'subagent_health',
-      status: 'ok',
-      message: 'Skipped (minion_lease_pressure_log unavailable — pre-v0.41 brain)',
-    };
+    return checkError('subagent_health', 'check subagent lease pressure', err);
   }
 }
 
