@@ -114,6 +114,8 @@ describe('40-turn gbrain-agent BEAM-10M cells (bn10-agent)', () => {
     for (const c of addons) {
       expect(definitionProblems(c, KINDS)).toEqual([]);
       expect(c.runner).toBe('in-process');
+      expect(c.descriptive_view).toBe(false);
+      expect(c.estimate.lines.judges).toBeUndefined();
       for (const a of c.arms) expect(a.frontier?.settings).toEqual(PER_READER_JUDGE_SETTINGS);
     }
     const [s1Agent, s1Particle, dryAgent, dryBase] = addons;
@@ -130,6 +132,10 @@ describe('40-turn gbrain-agent BEAM-10M cells (bn10-agent)', () => {
     expect(s1Particle.shards).toBe(10);
     expect(s1Particle.arms.map(a => [a.id, a.mode, a.readers])).toEqual([['whole-agent-particle', 'agent', [PARTICLE]]]);
     expect(frontierJudgesFor(s1Particle.arms[0]!, PARTICLE)).toEqual([OPUS]);
+    expect(s1Particle.brain_snapshot_reuse).toEqual({ source_cell: 's1.gbrain-defaults.bn10-agent', read_only: true });
+    expect(s1Particle.estimate.lines.ingest ?? 0).toBe(0);
+    expect(s1Particle.estimate.lines.extraction ?? 0).toBe(0);
+    expect(s1Particle.estimate.lines.fact_embeddings ?? 0).toBe(0);
 
     expect(s1Agent.configuration).toBe(BN10_AGENT_CONFIGURATION);
     expect(s1Agent.shards).toBe(10);
@@ -141,9 +147,11 @@ describe('40-turn gbrain-agent BEAM-10M cells (bn10-agent)', () => {
       expect(c.launch?.env.GBRAIN_SHA).toBe(BN10_AGENT_ASSUMPTIONS.gbrain_sha);
       expect(c.launch?.env.GBRAIN_PACKAGE_SHA256).toBe(BN10_AGENT_ASSUMPTIONS.gbrain_package_sha256);
       expect(c.gbrain_build).toEqual({ release: BN10_AGENT_ASSUMPTIONS.gbrain_version, commit: BN10_AGENT_ASSUMPTIONS.gbrain_sha });
-      expect(c.estimate.lines.extraction).toBeGreaterThan(0);
       expect(c.estimate.lines.agent).toBeGreaterThan(0);
       expect(c.estimate.lines.system_queries).toBeGreaterThan(0);
+    }
+    for (const c of [s1Agent, dryAgent]) {
+      expect(c.estimate.lines.extraction).toBeGreaterThan(0);
     }
     // BN10-agent-dry leases ($14 + $10) sum cleanly to the $24 block cap and exceed each cell's estimate.
     expect(dryAgent.lease?.usd).toBe(BN10_AGENT_DRY_GBRAIN_LEASE_USD);

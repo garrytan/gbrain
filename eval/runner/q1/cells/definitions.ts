@@ -234,6 +234,8 @@ export interface CellDefinition {
   week?: { launch: string; world_end: string; batch: string; worlds: string[] };
   /** The weekly line's gbrain cell: the gbrain release and commit it runs, the newest release on gbrain's master at launch. */
   gbrain_build?: { release: string; commit: string };
+  /** Verified read-only brain-snapshot reuse for an in-process gbrain-defaults cell (e.g. bn10-agent-particle reusing bn10-agent's verified v0.60.793.0 brain build). */
+  brain_snapshot_reuse?: { source_cell: string; read_only: true };
   /** A23: these shards rerun their conversations fresh, never using or carrying from a realization ingested before this instant (FRESH_OVERRIDES), and why. */
   fresh_before?: { at: string; shards: number[]; basis: string };
 }
@@ -901,12 +903,15 @@ export function estimateCell(def: Omit<CellDefinition, 'estimate'>): CellEstimat
   const add = (k: string, v: number) => { if (v) lines[k] = (lines[k] ?? 0) + v; };
   const measured = def.set in RS1_SETS ? RS1_ASSUMPTIONS.judge_usd_per_answer : null;
   const tokens = def.ingest_sessions ? set.corpus_tokens * Math.min(1, def.ingest_sessions / Math.max(1, set.sessions ?? def.ingest_sessions)) : set.corpus_tokens;
-  add('ingest', ingestRate(def) * tokens / 1e6);
-  const probe = ASSUMPTIONS.probe_usd[def.system];
-  if (probe) add('ingest_probes', Math.min(probe.max_per_conversation, probe.per_mtok * tokens / set.conversations / 1e6) * Math.min(set.conversations, def.probes.conversations ?? set.conversations));
-  if (runsF6(def)) {
-    add('extraction', f6ExtractionUsd(tokens));
-    add('fact_embeddings', tokens / 1e6 * F6_ASSUMPTIONS.facts_per_mtok * F6_ASSUMPTIONS.tokens_per_fact * embeddingPrice(F6_ASSUMPTIONS.embedding_model) / 1e6);
+  const reusesSnapshot = def.brain_snapshot_reuse?.read_only === true;
+  if (!reusesSnapshot) {
+    add('ingest', ingestRate(def) * tokens / 1e6);
+    const probe = ASSUMPTIONS.probe_usd[def.system];
+    if (probe) add('ingest_probes', Math.min(probe.max_per_conversation, probe.per_mtok * tokens / set.conversations / 1e6) * Math.min(set.conversations, def.probes.conversations ?? set.conversations));
+    if (runsF6(def)) {
+      add('extraction', f6ExtractionUsd(tokens));
+      add('fact_embeddings', tokens / 1e6 * F6_ASSUMPTIONS.facts_per_mtok * F6_ASSUMPTIONS.tokens_per_fact * embeddingPrice(F6_ASSUMPTIONS.embedding_model) / 1e6);
+    }
   }
   const policies = new Map(def.arms.filter(a => a.policy).map(a => [policyKey(a)!, a.retrieval?.op ?? 'query']));
   if (def.system === 'gbrain-defaults') for (const op of policies.values()) add('system_queries', set.questions * (op === 'recall' ? F6_ASSUMPTIONS.gbrain_recall_usd : ASSUMPTIONS.gbrain_query_usd));
@@ -1027,7 +1032,7 @@ export function hoursPerMtok(system: string, configuration: string, benchmark: s
 
 /** One cell. `extra`: F6 cells name their own block, probes and launch environment, BG1's gbrain cell its frozen launch, and the SOTA loop's gbrain agent its runner (Q1 cells pass none of these). */
 export function makeCell(set: SetId, system: string, configuration: string, armSpecs: ArmSpec[],
-  extra: { ingest_replicate?: number; block?: BlockId; probes?: CellDefinition['probes']; launch?: NonNullable<CellDefinition['launch']>; launchEnv?: Record<string, string>; keptUnits?: number; shards?: number; runner?: CellDefinition['runner']; descriptiveView?: false } = {}): CellDefinition {
+  extra: { ingest_replicate?: number; block?: BlockId; probes?: CellDefinition['probes']; launch?: NonNullable<CellDefinition['launch']>; launchEnv?: Record<string, string>; keptUnits?: number; shards?: number; runner?: CellDefinition['runner']; descriptiveView?: false; brainSnapshotReuse?: NonNullable<CellDefinition['brain_snapshot_reuse']> } = {}): CellDefinition {
   const s = ALL_SETS[set];
   const id = `${set.toLowerCase()}.${system}.${configuration}${extra.ingest_replicate && extra.ingest_replicate > 1 ? `.r${extra.ingest_replicate}` : ''}`;
   const runner = extra.runner ?? (SHIMS.has(system) ? 'shim' as const : 'in-process' as const);
@@ -1050,7 +1055,7 @@ export function makeCell(set: SetId, system: string, configuration: string, armS
   const shards = extra.shards ?? (extra.keptUnits ? Math.ceil(s.conversations / extra.keptUnits) : runner === 'shim' && (set === 'S1' || set === 'D8') ? s.conversations : runner === 'shim' && single > UNIT_LIMIT_HOURS ? Math.min(s.conversations, Math.ceil(single / 48)) : 1);
   const hours = Math.max(1, Math.ceil(single / shards));
   const base = { schema: CELL_SCHEMA as typeof CELL_SCHEMA, id, set, block: extra.block ?? s.block, benchmark: s.benchmark, split: s.split, selection: s.selection, exclusions: s.exclusions, system, configuration, runner,
-    ingest_replicate: extra.ingest_replicate ?? 1, effort: 'medium' as const, canonical_instrument: s.benchmark, ...(extra.descriptiveView === false ? { descriptive_view: false as const } : {}), probes: extra.probes ?? { sample: 20, seed: `q1-probes-${set.toLowerCase()}`, conversations: set === 'S4' || set === 'S4-slice' || set === 'S5' ? 50 : null },
+    ingest_replicate: extra.ingest_replicate ?? 1, effort: 'medium' as const, canonical_instrument: s.benchmark, ...(extra.descriptiveView === false ? { descriptive_view: false as const } : {}), ...(extra.brainSnapshotReuse ? { brain_snapshot_reuse: extra.brainSnapshotReuse } : {}), probes: extra.probes ?? { sample: 20, seed: `q1-probes-${set.toLowerCase()}`, conversations: set === 'S4' || set === 'S4-slice' || set === 'S5' ? 50 : null },
     ...(s.only_conversations ? { only_conversations: s.only_conversations } : {}), ...(extra.keptUnits ? { kept_units: extra.keptUnits } : {}), shards, expected_hours: HOURS_OVERRIDES[id]?.hours ?? Math.min(48, hours), ...(launch ? (runner === 'shim' ? shimCommands(system, launch) : { launch }) : {}), arms };
   return { ...base, estimate: estimateCell(base), ...(LEASE_OVERRIDES[id] ? { lease: LEASE_OVERRIDES[id] } : {}), ...(REANSWER_OVERRIDES[id] ? { reanswer_invalid_before: REANSWER_OVERRIDES[id] } : {}), ...(FRESH_OVERRIDES[id] ? { fresh_before: FRESH_OVERRIDES[id] } : {}) };
 }
@@ -1344,6 +1349,9 @@ export function definitionProblems(d: CellDefinition, kinds: ReadonlySet<string>
     if (!(Array.isArray(w) && w.length >= 1 && w.length <= BGW_WORLDS_PER_WEEK && new Set(w).size === w.length && w.every(id => bgwSlotOf(id) !== null))) p.push(`week.worlds must list 1 to ${BGW_WORLDS_PER_WEEK} distinct Set W world ids (bgw- and four digits)`);
   }
   if (d.gbrain_build !== undefined && !(d.system === 'gbrain-defaults' && d.launch?.env.GBRAIN_SHA === d.gbrain_build.commit)) p.push('gbrain_build names the build of a gbrain cell, whose launch GBRAIN_SHA is its commit');
+  if (d.brain_snapshot_reuse !== undefined && !(d.runner === 'in-process' && d.system === 'gbrain-defaults' && d.brain_snapshot_reuse.read_only === true && ID.test(d.brain_snapshot_reuse.source_cell ?? '') && d.brain_snapshot_reuse.source_cell !== d.id)) {
+    p.push('brain_snapshot_reuse is only valid on an in-process gbrain-defaults cell with read_only: true and a valid distinct source_cell id');
+  }
   if (d.system === 'gbrain-defaults' && runsF6(d)) {
     if (!(Number(d.launch?.env.GBRAIN_F6_EXTRACT_CAP_USD) > 0)) p.push('a gbrain cell on the F6 build (GBRAIN_F6=1) needs a positive GBRAIN_F6_EXTRACT_CAP_USD in its launch environment, the runaway cap on gbrain\'s own extraction');
     if (!(ingestRate(d) > 0)) p.push(`a gbrain cell on the F6 build needs a positive ingest rate for ${d.system}:${d.configuration} (F6_ASSUMPTIONS or RS1_ASSUMPTIONS ingest_usd_per_mtok), or its estimate and lease leave ingest out`);

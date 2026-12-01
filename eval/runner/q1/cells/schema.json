@@ -20,6 +20,8 @@
     "ingest_replicate": { "type": "integer", "minimum": 1, "description": "2 for the disclosed second LoCoMo ingest." },
     "effort": { "const": "medium" },
     "canonical_instrument": { "type": "string", "description": "The benchmark's instrument id in eval/runner/memory-qa/instruments.ts; its judgments are judge_replicate 0." },
+    "descriptive_view": { "const": false, "description": "False when no answer gets the canonical instrument's judge, so each answer's one grade is its per-reader gating judge." },
+    "brain_snapshot_reuse": { "type": "object", "required": ["source_cell", "read_only"], "additionalProperties": false, "properties": { "source_cell": { "type": "string", "pattern": "^[a-z0-9][a-z0-9.-]{0,79}$" }, "read_only": { "const": true } }, "description": "In-process gbrain-defaults cell reusing a verified read-only brain snapshot exported by source_cell instead of re-ingesting." },
     "probes": { "type": "object", "required": ["sample", "seed"], "properties": { "sample": { "type": "integer", "minimum": 0 }, "seed": { "type": "string" }, "held_back": { "type": "integer", "minimum": 1, "description": "Cost and speed: the last N sessions are held back from the bulk import and written one at a time as counted write-to-queryable probes." } }, "description": "Write-start-to-queryable probes: the last session plus `sample` sessions per conversation." },
     "only_conversations": { "type": "array", "minItems": 1, "items": { "type": "string" }, "description": "Dev smoke cells: only these conversations of the dev split run; the rest are never loaded." },
     "ingest_sessions": { "type": "integer", "minimum": 1, "description": "Ingest probes: write only the first N sessions of each conversation." },

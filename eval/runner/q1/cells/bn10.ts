@@ -21,10 +21,13 @@
  *
  * Judging: every single-shot answer gets BEAM's canonical judge (gpt-4.1-mini), the bridge view, and its per-reader
  * frontier judge (`frontierJudgeOf`: gpt-6.1-sol for claude-opus-5-5 and particle-1, claude-opus-5-5 for gpt-6.2-sol).
- * The new 40-turn `bn10-agent` cells keep the canonical bridge view (`gpt-4.1-mini`) and pin cross-family
- * current-generation frontier judges (`BN10_AGENT_JUDGES`: `openai:gpt-6.2-astra` for `claude-opus-5-5` and
- * `gemini-4-neon`, `anthropic:claude-opus-5-5` for `gpt-6.2-sol` and `particle-1`; never Google judging
- * `gemini-4-neon` and never `particle-1` judging), every call pinned to PER_READER_JUDGE_SETTINGS.
+ * The 40-turn `bn10-agent` cells set `descriptive_view: false` so the historical `gpt-4.1-mini` bridge stays
+ * strictly decoupled from counted gating and pilot completeness, and pin cross-family current-generation frontier
+ * judges (`BN10_AGENT_JUDGES`: `openai:gpt-6.2-astra` for `claude-opus-5-5` and `gemini-4-neon`,
+ * `anthropic:claude-opus-5-5` for `gpt-6.2-sol` and `particle-1`; never Google judging `gemini-4-neon` and never
+ * `particle-1` judging), every call pinned to PER_READER_JUDGE_SETTINGS. `s1.gbrain-defaults.bn10-agent-particle`
+ * declares verified read-only brain-snapshot reuse from `s1.gbrain-defaults.bn10-agent` so it never repeats the
+ * identical `v0.60.793.0` F6 extraction, ingest, and embedding build.
  *
  * `bun eval/runner/q1/cells/bn10.ts` regenerates bn10-cells.json; a test fails when the committed file is stale.
  */
@@ -114,6 +117,7 @@ const agentCell = (set: SetId, block: 'BN10-agent' | 'BN10-agent-dry') => {
     runner: 'in-process',
     shards: set === 'S1' ? ALL_SETS.S1.conversations : 1,
     launch: bn10AgentLaunch(set),
+    descriptiveView: false,
   });
   const leased = withLease({ ...built, gbrain_build: { release: BN10_AGENT_ASSUMPTIONS.gbrain_version, commit: BN10_AGENT_ASSUMPTIONS.gbrain_sha } });
   const bounded = block === 'BN10-agent-dry'
@@ -129,8 +133,11 @@ const agentParticleCell = (set: SetId): CellDefinition => {
     runner: 'in-process',
     shards: set === 'S1' ? ALL_SETS.S1.conversations : 1,
     launch: bn10AgentLaunch(set),
+    descriptiveView: false,
+    brainSnapshotReuse: { source_cell: `${set.toLowerCase()}.gbrain-defaults.${BN10_AGENT_CONFIGURATION}`, read_only: true },
   });
-  return withHours(withLease({ ...built, gbrain_build: { release: BN10_AGENT_ASSUMPTIONS.gbrain_version, commit: BN10_AGENT_ASSUMPTIONS.gbrain_sha } }));
+  // Snapshot-reusing particle shards skip the 26-hour F6 ingest and run only 20 agent Q&A turns per shard.
+  return withLease({ ...built, expected_hours: 3, gbrain_build: { release: BN10_AGENT_ASSUMPTIONS.gbrain_version, commit: BN10_AGENT_ASSUMPTIONS.gbrain_sha } });
 };
 
 const fileAgentDryCell = (): CellDefinition => {
@@ -139,6 +146,7 @@ const fileAgentDryCell = (): CellDefinition => {
     probes: { sample: 0, seed: 'bn10-agent-probes-s2b-ingest', conversations: 0 },
     runner: 'in-process',
     shards: 1,
+    descriptiveView: false,
   });
   return withHours({ ...built, lease: { usd: BN10_AGENT_DRY_BASELINE_LEASE_USD, basis: `BN10-agent-dry Stage-0 R139 headroom share ($${BN10_AGENT_DRY_BASELINE_LEASE_USD} of $${BN10_AGENT_STAGE0_CAP_USD} block cap)` } });
 };

@@ -202,15 +202,23 @@ describe('GbrainAgentSystem behind MeteringProxy + BudgetRun with GBRAIN_F6=1, q
     const rawDef = manifest.addon_cells!.find(c => c.id === 's2b-ingest.gbrain-defaults.bn10-agent')!;
     const rawParticle = manifest.addon_cells!.find(c => c.id === 's1.gbrain-defaults.bn10-agent-particle')!;
     const def: CellDefinition = { ...rawDef, selection: { kind: 'all' }, only_conversations: undefined };
-    const particleDef: CellDefinition = { ...rawParticle, split: 'dev', shards: 1, selection: { kind: 'all' }, only_conversations: undefined };
+    const particleWrongSource: CellDefinition = { ...rawParticle, split: 'dev', shards: 1, selection: { kind: 'all' }, only_conversations: undefined };
+    const particleDef: CellDefinition = { ...particleWrongSource, brain_snapshot_reuse: { source_cell: def.id, read_only: true } };
     const routeCaps = { caps: { ...DEFAULT_ROUTE_CAPS, extraction: 8192, ...pinnedJudgeRouteCaps([...def.arms, ...particleDef.arms]) }, slots: { ...DEFAULT_ROUTE_CLASSES }, defaultClass: 'extraction' };
     const proxy = new MeteringProxy({ hostname: '127.0.0.1', port: 0, upstream: keylessUpstream(fake.url), policy: { lease, env: keylessKeys(), routeCaps, streaming: 'refuse' } });
     proxy.start();
     const out = join(tmp, 'e2e-out');
     const outP1 = join(tmp, 'e2e-out-p1');
+    const snapDir = join(tmp, 'e2e-brain-snapshots');
     try {
-      await runCell(def, { out, providerProxy: `http://127.0.0.1:${proxy.port}`, keyless: true, probeIntervalMs: 5, probeTimeoutMs: 2000 }, { corpus: fixtureCorpus });
-      await runCell(particleDef, { out: outP1, providerProxy: `http://127.0.0.1:${proxy.port}`, keyless: true, probeIntervalMs: 5, probeTimeoutMs: 2000 }, { corpus: fixtureCorpus });
+      await runCell(def, { out, providerProxy: `http://127.0.0.1:${proxy.port}`, keyless: true, exportBrainSnapshot: snapDir, probeIntervalMs: 5, probeTimeoutMs: 2000 }, { corpus: fixtureCorpus });
+      // Amendment A1: particle cell refuses without --brain-snapshot-dir and refuses a mismatched source_cell_id, then answers via verified read-only reuse with zero F6 ingest calls.
+      await expect(runCell(particleDef, { out: join(tmp, 'e2e-out-p1-no-snap'), providerProxy: `http://127.0.0.1:${proxy.port}`, keyless: true, probeIntervalMs: 5, probeTimeoutMs: 2000 }, { corpus: fixtureCorpus })).rejects.toThrow(/brain_snapshot_reuse|--brain-snapshot-dir/i);
+      await expect(runCell(particleWrongSource, { out: join(tmp, 'e2e-out-p1-wrong-src'), providerProxy: `http://127.0.0.1:${proxy.port}`, keyless: true, brainSnapshotDir: snapDir, probeIntervalMs: 5, probeTimeoutMs: 2000 }, { corpus: fixtureCorpus })).rejects.toThrow(/source_cell_id/i);
+      const reqCountBeforeParticle = fake.requests.length;
+      await runCell(particleDef, { out: outP1, providerProxy: `http://127.0.0.1:${proxy.port}`, keyless: true, brainSnapshotDir: snapDir, probeIntervalMs: 5, probeTimeoutMs: 2000 }, { corpus: fixtureCorpus });
+      const particleRequests = fake.requests.slice(reqCountBeforeParticle);
+      expect(particleRequests.some(r => r.path === '/v1/messages' && r.model === 'claude-haiku-5-5')).toBe(false);
       // 1. Every request stayed loopback and carried zero outer sentinel keys
       expect(nonLoopbackAttempts).toEqual([]);
       for (const r of fake.requests) {
@@ -261,14 +269,25 @@ describe('GbrainAgentSystem behind MeteringProxy + BudgetRun with GBRAIN_F6=1, q
       expect(frontierAnswers.find(a => a.reader === SOL)!.tool_calls).toEqual({ recall: { calls: 1, failed: 0 } });
       expect(frontierAnswers.find(a => a.reader === NEON)!.tool_calls).toEqual({ search: { calls: 1, failed: 0 } });
       expect(particleAnswers[0]!.tool_calls).toEqual({ query: { calls: 1, failed: 0 } });
-      // 8. Receipt recorded real proxy metering across ingest/F6, reader, and judge phases
+      // 8. Receipt recorded real proxy metering across ingest/F6, reader, and judge phases, and decoupled canonical judge (descriptive_view: false)
       const receipt = JSON.parse(readFileSync(join(out, 'cells', `${def.id}.whole-agent`, 'receipt.json'), 'utf8'));
       expect(receipt.stopped).toBeNull();
+      expect(receipt.instrument.judge).toBeNull();
       expect(receipt.spend.source).not.toBeNull();
       expect(receipt.spend.total_usd).toBeGreaterThan(0);
       expect(receipt.spend.usd.ingest).toBeGreaterThan(0);
       expect(receipt.spend.usd.reader).toBeGreaterThan(0);
       expect(receipt.spend.usd.judge).toBeGreaterThan(0);
+      expect(fake.requests.some(r => r.model === 'gpt-4.1-mini')).toBe(false);
+      // 9. Particle realization recorded verified read-only snapshot reuse provenance with zero ingest spend
+      const p1Realizations = readFileSync(join(outP1, 'runs', particleDef.id, 'realizations.ndjson'), 'utf8').trim().split('\n').map(l => JSON.parse(l));
+      const p1Ingested = p1Realizations.find(r => r.event === 'ingested');
+      expect(p1Ingested.brain_snapshot.mode).toBe('read-only-reuse');
+      expect(p1Ingested.ingest.finish.f6_build.reused_snapshot).toBe(true);
+      const p1Receipt = JSON.parse(readFileSync(join(outP1, 'cells', `${particleDef.id}.whole-agent-particle`, 'receipt.json'), 'utf8'));
+      expect(p1Receipt.instrument.judge).toBeNull();
+      expect(p1Receipt.realizations[0]!.brain_snapshot.mode).toBe('read-only-reuse');
+      expect(p1Receipt.spend.usd.ingest).toBe(0);
     } finally {
       proxy.stop();
       await fake.close();
