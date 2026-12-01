@@ -4,15 +4,17 @@
   behind NVIDIA's Auto-Ontology. You should test a plain agent with SQL before you build an ontology layer.** On 686
   paired questions from NVIDIA's own evaluation datasets (BIRD Mini-Dev, FDABench-Lite and WWI), claude-opus-5-5 as the
   agent control (C2) answered 78.9% correctly and as Auto-Ontology (AO) 73.5%: 5.4 points lower (Holm-adjusted interval
-  8.0 to 2.9 lower). The same holds for gpt-6.2-sol (4.8 points lower) and on BIRD without its evidence field (3.8
-  lower). Against NVIDIA's own single-call control (C1), Auto-Ontology was 2.3 points lower (4.7 lower to 0.0), so
-  NVIDIA's advantage over its control did not reproduce with matched models.
+  8.0 to 2.9 lower). The same holds on BIRD without its evidence field (3.8 lower) and for gpt-6.2-sol (4.8 lower),
+  though Sol had less room to reason inside Auto-Ontology than Opus did (see the note under the descriptive rows).
+  Against NVIDIA's own single-call control (C1), Auto-Ontology was 2.3 points lower (4.7 lower to 0.0), so NVIDIA's
+  advantage over its control did not reproduce with matched models.
 - **We learned that gbrain over its exported schema pages does as well as the plain agent, and better than
-  Auto-Ontology, but its tools were seldom used, so the gains below don't come from what gbrain returned.** gbrain (GB)
-  beat Auto-Ontology by 6.7 points (3.8 to 9.6), and gbrain's tools added to the agent control (GB+) beat the control by
-  2.3 points (0.6 to 4.1). But Opus called gbrain in 12 of 500 BIRD questions in GB and found the schema through SQL in
-  the rest, and in GB+ it called gbrain in 3 of 710 questions, all on WWI. You should read GB as "matches a schema
-  agent" and GB+'s gain as an effect of the tool list or of run-to-run variation, which this design can't separate.
+  Auto-Ontology, but on BIRD and in GB+ its tools were seldom used, so those gains don't come from what gbrain
+  returned.** gbrain (GB) beat Auto-Ontology by 6.7 points (3.8 to 9.6), and gbrain's tools added to the agent control
+  (GB+) beat the control by 2.3 points (0.6 to 4.1). But Opus called gbrain in 12 of 500 BIRD questions in GB and found
+  the schema through SQL in the rest (it did call gbrain in 99 of 169 FDABench-Lite and 40 of 41 WWI questions), and in
+  GB+ it called gbrain in 3 of 710 questions, all on WWI. You should read GB as "matches a schema agent" and GB+'s gain
+  as an effect of the tool list or of run-to-run variation, which this design can't separate.
 - **We learned that particle-1 is far behind Opus on business SQL at a small fraction of the cost.** On gbrain's arm,
   particle-1 answered 55.2% to Opus's 80.2% (24.9 points lower, 28.4 to 21.4 lower) at about a twelfth of Opus's cost
   per correct answer, so we don't recommend it for structured-data development loops.
@@ -89,6 +91,7 @@ runs of the same prompt.
 
 | Model | Evidence | Contrast | Difference | Interval | Verdict |
 |---|---|---|---:|---|---|
+| claude-opus-5-5 | with | GB − C2 | +1.3 | −0.7 to +3.4 | matches |
 | claude-opus-5-5 | without (BIRD) | AO − C2 | −3.8 | −6.0 to −1.6 | hurts |
 | claude-opus-5-5 | without (BIRD) | GB+ − C2 | +1.8 | −0.2 to +3.8 | matches |
 | claude-opus-5-5 | without (BIRD) | GB − AO | +5.6 | +3.4 to +8.0 | helps |
@@ -104,11 +107,20 @@ BIRD without evidence has n = 498, and every other row n = 686. particle-1 is th
 over the agent control, by 3.1 points, still 22 points below Opus's agent control. Auto-Ontology as NVIDIA ships it
 (Sonnet 5.5 for its helper calls; WWI and BIRD only, outside every contrast) answered 423 of 537 (78.8%).
 
+gpt-6.2-sol had less room to reason inside Auto-Ontology than the other readers. Auto-Ontology's policy call asks for
+at most 1,024 output tokens; the harness raised that to 4,096 for Opus and 16,000 for particle-1 so their thinking fits,
+but sent 1,024 to Sol unchanged, and Sol's reasoning counts inside that limit. 21 of Sol's FDABench-Lite policy calls
+stopped at exactly 1,024 tokens (none on BIRD or WWI), against none for Opus or particle-1. That touches at most 21 of
+the 686 questions, so it could move Sol's AO rows by at most 3.1 points; read them as a lower bound. Sol's C1 rows have
+the opposite caveat: 22 of its 169 FDABench-Lite C1 replies (and 2 on WWI) gave no SQL that NVIDIA's extractor could
+parse, which Opus and particle-1 never hit, so Sol's AO − C1 lead may partly reflect the extractor.
+
 On WWI's full 41 questions, including the 11 whose gold query nearly copies a saved analysis, Opus answered 13 (C1), 18
 (C2), 14 (AO), 17 (GB) and 18 (GB+) of 39 scored.
 
 Every arm passed the health gate (at most 5% no output). The largest no-output rate was gpt-6.2-sol on C1, 25 of 710
-(3.5%). There were no provider refusals, transport errors or harness errors in any counted SQL row.
+(3.5%), 22 of them on FDABench-Lite (13% of that dataset). There were no provider refusals, transport errors or harness
+errors in any counted SQL row.
 
 ## BEAM lane (long-conversation memory, 100K tier)
 
@@ -141,21 +153,23 @@ the question, the criterion and the answer but no grade, system, cell or model n
 | gpt-6.2-sol (co-judge) | claude-opus-5-5 rows | Neon, Carbon, Claude Opus 5.5, Grok 4.7 | 124 of 130 | 6 (4.6%) | 0.811 (0.718 to 0.904) | 0.822 on 117 decided |
 | claude-opus-5-5 (co-judge) | gpt-6.2-sol and particle-1 rows | Neon, Carbon, GPT-6.2 Astra, Grok 4.7 | 126 of 130 | 4 (3.1%) | 0.794 (0.696 to 0.892) | 0.881 on 120 decided |
 
-All three pass (kappa of at least 0.6, at least 100 decided, can't-tell at most 15%, no voter failing more than 1% of its
-votes), so the BEAM numbers above count. The protocol judge is a Gemini model checked by a panel that includes two
+All three pass (kappa of at least 0.6, at least 100 decided, can't-tell at most 15%, no voter failing more than 1% of
+its votes), so the BEAM numbers above count. The protocol judge is a Gemini model checked by a panel that includes two
 Gemini models; without them, GPT-6.2 Astra and Claude Opus 5.5 agreed with each other on 117 of 130 items (90%).
 Dropping a judge's own family left the two co-judges' panels with two families, so Grok 4.7 was seated as the third. It
 ran as eight blind Capy subagents, each labelling one file of 31 to 33 prompts with no other files, and all 260 of its
 replies kept the reply format. Claude Opus 5.5 wrote a sentence before its JSON object on 5 of its 258 votes (3 on the
 protocol judge's items, 2 on Sol's); as the dated amendment records, each was asked once more with the same blind prompt
 plus "Output ONLY the single JSON object with no leading text.", and all 5 came back valid, each with the label the
-object at the end of its first reply had given. One Gemini 4 Carbon request timed out and counts as a failed vote.
+object at the end of its first reply had given. Three Gemini 4 Carbon requests timed out, one on each judge's items, and
+each counts as a failed vote (1 of 130 per judge, within the 1% gate).
 
 ## How the run went
 
-- **Interim look.** Taken as preregistered at 341 questions, on Opus with evidence. No efficacy bound was crossed
-  (|z| of 1.26, 3.27, 2.67 and 3.89 for P1, P2, P3a and P3b, all of which needed 2.80), and futility needed conditional
-  power under 10% on every contrast (P1's was 31.7%), so the run continued. After the look the final alpha is 0.0477.
+- **Interim look.** Taken as preregistered at 341 questions, on Opus with evidence. P2 and P3b crossed the efficacy
+  bound of |z| 2.80 (3.27 and 3.89) but P1 and P3a did not (1.26 and 2.67), and the preregistered stop needs all four;
+  futility needed conditional power under 10% on every contrast (P1's was 31.7%). So the run continued. After the look
+  the final alpha is 0.0477.
 - **Reruns.** All six C1 and AO interim cells on Opus ran a second time: the first attempt stopped before its ontology
   build because the BEAM lane's database held the port Auto-Ontology's catalog needs, and no model request was sent.
   Auto-Ontology runs then took a lock and ran one at a time. The reruns are in the interim look and the analysis.
@@ -163,8 +177,8 @@ object at the end of its first reply had given. One Gemini 4 Carbon request time
   machine (every catalog table's row hash matched); only the first line of the three ontology markers changed, to the
   copy's creation time.
 - **The judge check ran after the counted cells**, not before as the preregistration first said, from the saved judge
-  receipts; no grade changed. Grok 4.7 joined the panel and each format-broken panel vote got one re-ask, both under
-  the 2026-12-01 amendment.
+  receipts; no grade changed. Grok 4.7 joined the panel and each format-broken panel vote got one re-ask, both under the
+  2026-12-01 amendment.
 - **Left out:** BEAVER, decided before any paid request (the preregistration's first amendment).
 
 ## What changes
@@ -185,7 +199,10 @@ object at the end of its first reply had given. One Gemini 4 Carbon request time
 ## Reproduce
 
 The scored rows and the proxy's spend records of every counted SQL cell are in
-[2026-11-29-ontology-sql/runs](2026-11-29-ontology-sql/runs), and every SQL number above comes from:
+[2026-11-29-ontology-sql/runs](2026-11-29-ontology-sql/runs), and every SQL number above comes from the command below,
+except two descriptive rows that compare across arms or models outside stats.ts's families: Opus GB − C2 and
+particle-1 GB − Opus GB. Each is a paired bootstrap over the same 686 questions from the same scored rows, 10,000
+resamples stratified by dataset (seed 20261201), with the 2.5th and 97.5th percentiles as its interval.
 
 ```
 bun eval/runner/ontology-sql/stats.ts --scored docs/benchmarks/2026-11-29-ontology-sql/runs \
