@@ -655,4 +655,33 @@ mod tests {
             .is_none()
         );
     }
+
+    #[test]
+    fn a_held_event_and_a_key_of_a_hold_name_nothing_a_remote_caller_may_read() {
+        let hold = json!(["h", format!("L:{LT}"), "fact", "abc"]).to_string();
+        assert_eq!(key_refs(&hold), None);
+        assert!(
+            named_pages(
+                "fact",
+                "trust.held",
+                &hold,
+                Some(&json!({ "value_hash": "abc" })),
+                &json!({ "op": "put_page", "hold": "wh1" })
+            )
+            .is_none()
+        );
+        // A key of a hold is no better in a cause than as the subject.
+        let fact = json!(["f", format!("L:{LT}"), 2, "fp", "world"]).to_string();
+        let cause = json!({ "op": "trust.propagation", "inputs": [{ "subject_key": hold, "event_key": "ab" }] });
+        assert!(
+            named_pages(
+                "fact",
+                "trust.retiered",
+                &fact,
+                Some(&json!({ "from": "a", "to": "b" })),
+                &cause
+            )
+            .is_none()
+        );
+    }
 }

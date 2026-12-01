@@ -356,4 +356,77 @@ mod tests {
     fn an_unknown_class_is_refused() {
         parse("fact fact.asserted | a:nope | -");
     }
+
+    #[test]
+    #[should_panic(expected = "no class")]
+    fn a_value_field_with_no_class_is_refused() {
+        parse("fact fact.asserted | a | -");
+    }
+
+    #[test]
+    #[should_panic(expected = "no class")]
+    fn a_cause_field_with_no_class_is_refused() {
+        parse("fact fact.asserted | a:own | op");
+    }
+
+    #[test]
+    #[should_panic(expected = "no class")]
+    fn a_set_member_with_no_class_is_refused() {
+        parse("@SET op\nfact fact.asserted | a:own | @SET");
+    }
+
+    #[test]
+    fn every_leaf_of_the_table_text_has_an_explicit_class() {
+        let mut bare = Vec::new();
+        for raw in TABLE.lines() {
+            let line = raw.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let cells: Vec<&str> = if line.starts_with('@') {
+                vec![
+                    line.split_once(char::is_whitespace)
+                        .map_or("", |(_, rest)| rest),
+                ]
+            } else {
+                line.split('|').skip(1).collect()
+            };
+            for cell in cells {
+                for token in cell.split_whitespace() {
+                    if token != "-" && !token.starts_with('@') && !token.contains(':') {
+                        bare.push(format!("{token} in: {line}"));
+                    }
+                }
+            }
+        }
+        assert!(bare.is_empty(), "{bare:#?}");
+    }
+
+    #[test]
+    fn the_fields_that_commit_to_held_text_hide_the_event_and_a_bound_field_has_a_key_beside_it() {
+        for kind in ["fact trust.held", "take trust.held"] {
+            let held = shape(&kind.replace(" trust.held", ""), "trust.held", None).unwrap();
+            let Some(Field::Leaf(class)) = held.value.get("value_hash") else {
+                panic!("{kind}: value_hash is a leaf");
+            };
+            assert_eq!(format!("{class:?}"), "Hidden", "{kind}");
+        }
+        for (key, shape) in parse(TABLE) {
+            for fields in [&shape.value, &shape.cause] {
+                let mut objects = vec![fields];
+                while let Some(at) = objects.pop() {
+                    let has_key = at.values().any(|f| matches!(f, Field::Leaf(Class::Key)));
+                    for (name, field) in at {
+                        match field {
+                            Field::Leaf(class) if format!("{class:?}") == "Bound" => {
+                                assert!(has_key, "{key}: {name}");
+                            }
+                            Field::Object { fields, .. } => objects.push(fields),
+                            Field::Leaf(_) => {}
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
