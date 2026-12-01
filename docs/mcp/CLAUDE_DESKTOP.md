@@ -59,7 +59,12 @@ Desktop connect through a local thin-client stdio bridge:
 1. **Before starting `gbrain serve --http`** (while PGLite is unlocked),
    register an OAuth client:
    ```bash
+   # Single-user personal brain
    gbrain auth register-client claude-desktop --scopes "read write"
+
+   # Multi-user brain (serves several people): bind the client to your member id
+   # (without --member <id> or explicit --reads-unscoped --yes, registration is refused)
+   gbrain auth register-client claude-desktop --scopes "read write" --member <id>
    ```
 2. **Optional — widen source or private access** if your pages live in a named
    source (other than `default`) or use `visibility: private`. Newly registered
