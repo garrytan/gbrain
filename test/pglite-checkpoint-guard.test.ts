@@ -531,6 +531,17 @@ describe('autocommit write statements take the guard', () => {
       } finally { await engine.executeRaw('ROLLBACK'); }
     });
 
+    test('a run of BEGIN, LOCK TABLE, ROLLBACK checkpoints after its ROLLBACK, and the LOCK still leaves the isolation level settable', async () => {
+      const before = await arm();
+      for (let i = 0; i < 3; i++) {
+        await engine.executeRaw('BEGIN');
+        await engine.executeRaw('LOCK TABLE autocommit_probe IN ACCESS EXCLUSIVE MODE');
+        await engine.executeRaw('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
+        await engine.executeRaw('ROLLBACK');
+      }
+      expect(await redo()).not.toBe(before);
+    });
+
     test('SET TRANSACTION ISOLATION LEVEL right after BEGIN still works with the guard armed', async () => {
       await arm();
       await engine.executeRaw('BEGIN');
