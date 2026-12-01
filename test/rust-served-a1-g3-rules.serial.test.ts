@@ -590,21 +590,22 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g3 rules of t
   test('a long run of hidden belief events leaves no trace: a hidden-only subject, key list, window and cursor answer as absent ones, on both routes', async () => {
     // The `spare` source holds 600 events the caller may not read (more than any scan budget a server could set), then two it may.
     const incarnation = (await owner.readLedgerSource('spare'))!.incarnation;
-    // A fact key by the writers' grammar: a page by incarnation and slug (a page that does not exist hides nothing), a version, a fingerprint, a visibility.
-    // A fact key carries the fact's own visibility, as the writers make it: the late events are world facts, the rest private.
-    const fkey = (name: string) => JSON.stringify(['f', `S:${incarnation}:notes/run`, name, `fp-${name}`, name.startsWith('late-') ? 'world' : 'private']);
+    // A link key by the writers' grammar: a page lifetime, the target page by incarnation and slug (a page that does not exist hides nothing), a kind. Only page and link events are read remotely.
+    const SPARE_LT = '00000000-0000-4000-8000-0000000000e2';
+    await owner.mintBeliefLifetime({ lifetime: SPARE_LT, sourceId: 'spare', incarnation, slug: 'ledger/ref', pageId: Number((await owner.getPage('ledger/ref', { sourceId: 'spare' }))!.id) });
+    const lkey = (name: string) => JSON.stringify(['l', `L:${SPARE_LT}`, `S:${incarnation}:notes/${name}`, 'mentions', null, null]);
     const PUBLICATION = '00000000-0000-4000-8000-0000000000e1';
     const event = (n: number, over: Partial<BeliefEventInsertRow>): BeliefEventInsertRow => ({
-      event_key: n.toString(16).padStart(4, '0'), source_id: 'spare', source_incarnation: incarnation, page_lifetime: null, slug: 'notes/run', subject_kind: 'fact',
-      subject_key: fkey(`run-${n}`), event_type: 'fact.asserted', origin: 'live', trust_tier: 'owner', writer_tier: null, tier_basis: 'row', visibility: 'private',
-      publication_id: PUBLICATION, ord: n, source_time: null, valid_from: null, valid_until: null, value: JSON.stringify({ fact: `claim ${n}` }), value_hash: `vh${n}`,
-      prior_hash: null, state_hash: `sh${n}`, cause: JSON.stringify({ op: 'put_page' }), claim_fp: `fp${n}`, purged: false, redacted_fields: null, ...over,
+      event_key: n.toString(16).padStart(4, '0'), source_id: 'spare', source_incarnation: incarnation, page_lifetime: SPARE_LT, slug: 'ledger/ref', subject_kind: 'link',
+      subject_key: lkey(`run-${n}`), event_type: 'link.asserted', origin: 'live', trust_tier: 'owner', writer_tier: null, tier_basis: 'row', visibility: 'private',
+      publication_id: PUBLICATION, ord: n, source_time: null, valid_from: null, valid_until: null, value: JSON.stringify({ link_kind: 'mentions' }), value_hash: `vh${n}`,
+      prior_hash: null, state_hash: `sh${n}`, cause: JSON.stringify({ op: 'put_page' }), claim_fp: null, purged: false, redacted_fields: null, ...over,
     });
-    await owner.insertBeliefEvents(Array.from({ length: 600 }, (_, i) => event(0x100 + i, { subject_key: i % 2 === 0 ? fkey('run-even') : fkey('run-odd') })));
+    await owner.insertBeliefEvents(Array.from({ length: 600 }, (_, i) => event(0x100 + i, { subject_key: i % 2 === 0 ? lkey('run-even') : lkey('run-odd') })));
     await new Promise(resolve => setTimeout(resolve, 60));
     const hiddenOnly = new Date().toISOString();
     await new Promise(resolve => setTimeout(resolve, 60));
-    await owner.insertBeliefEvents([event(0x400, { visibility: 'world', subject_key: fkey('late-a') }), event(0x401, { visibility: 'world', subject_key: fkey('late-b') })]);
+    await owner.insertBeliefEvents([event(0x400, { visibility: 'world', subject_key: lkey('late-a') }), event(0x401, { visibility: 'world', subject_key: lkey('late-b') })]);
     await owner.markBeliefCommits([PUBLICATION]);
     const spec = (over: Row = {}) => ({ sourceId: 'spare', slug: null, subjectKey: null, afterId: 0, limit: 1, recordedAfter: null, recordedUntil: null, subjectKeys: null, beforeId: null, descending: false, ...over });
     const SPARE = claim('spare', ['spare']);
@@ -612,22 +613,22 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g3 rules of t
     const lastId = Number(((await owner.readBeliefHistoryRows(spec({ limit: 5000 }) as never)) as Row[]).at(-1)!.id);
     const ask = async (over: Row) => (await both('readBeliefHistoryRows', [spec(over)], SPARE, keys)).frame;
     const hiddenAsks = {
-      subjectKey: await ask({ subjectKey: fkey('run-even') }), subjectKeys: await ask({ subjectKeys: [fkey('run-even'), fkey('run-odd')] }),
+      subjectKey: await ask({ subjectKey: lkey('run-even') }), subjectKeys: await ask({ subjectKeys: [lkey('run-even'), lkey('run-odd')] }),
       window: await ask({ recordedAfter: '2000-01-01T00:00:00Z', recordedUntil: hiddenOnly }), after: await ask({ afterId: lastId }), descendingBefore: await ask({ descending: true, beforeId: 0x1ff }),
     };
     const absentAsks = {
-      subjectKey: await ask({ subjectKey: fkey('absent') }), subjectKeys: await ask({ subjectKeys: [fkey('absent'), fkey('none')] }),
+      subjectKey: await ask({ subjectKey: lkey('absent') }), subjectKeys: await ask({ subjectKeys: [lkey('absent'), lkey('none')] }),
       window: await ask({ recordedAfter: '2000-01-01T00:00:00Z', recordedUntil: '2001-01-01T00:00:00Z' }), after: await ask({ afterId: lastId + 100 }), descendingBefore: await ask({ descending: true, beforeId: 1 }),
     };
     expect(hiddenAsks).toEqual(absentAsks);
     expect(Object.values(absentAsks).flat()).toEqual([]);
     // With a limit of 1 the readable events are still found, one at a time, behind the whole run, and no marker is sent.
     const first = await ask({});
-    const afterFirst = await ask({ afterId: Number(((await owner.readBeliefHistoryRows(spec({ limit: 5000, subjectKeys: [fkey('late-a')] }) as never)) as Row[])[0]!.id) });
+    const afterFirst = await ask({ afterId: Number(((await owner.readBeliefHistoryRows(spec({ limit: 5000, subjectKeys: [lkey('late-a')] }) as never)) as Row[])[0]!.id) });
     const newest = await ask({ descending: true });
-    expect({ first, afterFirst, newest }).toEqual({ first: [fkey('late-a')], afterFirst: [fkey('late-b')], newest: [fkey('late-b')] });
+    expect({ first, afterFirst, newest }).toEqual({ first: [lkey('late-a')], afterFirst: [lkey('late-b')], newest: [lkey('late-b')] });
     const all = await ask({ limit: 5000 });
-    expect(all).toEqual([fkey('late-a'), fkey('late-b')]);
+    expect(all).toEqual([lkey('late-a'), lkey('late-b')]);
     // The caller's own reader walks the same way, a page at a time.
     const seen: string[] = [];
     let cursor = 0;
@@ -637,7 +638,7 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g3 rules of t
       if (page.lastScannedId === null || page.scanned < 1) break;
       cursor = page.lastScannedId;
     }
-    expect(seen).toEqual([fkey('late-a'), fkey('late-b')]);
+    expect(seen).toEqual([lkey('late-a'), lkey('late-b')]);
   });
 
   test('a belief link to a page of a source outside the grant is not sent, whether it names the page by lifetime, by slug or as its origin, on both routes', async () => {
@@ -688,7 +689,7 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g3 rules of t
     expect(await both('readBeliefHistoryRows', [spec({ subjectKey: JSON.stringify(['l', `L:${LT.open}`, `L:${bob}`, 'mentions', null, null]) })], RING, same)).toEqual(twice([]));
   });
 
-  test('a belief fact that names a page the caller may not read is not sent, whichever stream carries it, and nor is a link that names such a page by slug, on both routes', async () => {
+  test('a belief link that names a page the caller may not read is not sent, by lifetime or by slug, and no fact event is sent, on both routes', async () => {
     await createRustSource(owner, 'orbit', {});
     const ids: Record<string, number> = {};
     for (const [slug, frontmatter] of [['notes/orbit-open', {}], ['notes/orbit-near', {}], ['notes/orbit-hidden', HIDDEN], ['notes/orbit-bare', HIDDEN]] as const) {
@@ -702,22 +703,25 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g3 rules of t
     }
     const PUBLICATION = '00000000-0000-4000-8000-0000000000e3';
     const label = (entity: string | null) => JSON.stringify({ op: 'put_page', label: { subject_slug: 'notes/orbit-open', ...(entity ? { entity_slug: entity } : {}) } });
-    // A fact key by the writers' grammar: the open page by its lifetime, a version, a fingerprint, a visibility.
-    const orbitKey = (n: number) => JSON.stringify(['f', `L:${LT.open}`, `v${n}`, `ffp${n}`, 'world']);
+    // A link key by the writers' grammar: the open page by its lifetime, the target by lifetime or by incarnation and slug, a kind. A fact key names its page the same way.
+    const linkKey = (to: string) => JSON.stringify(['l', `L:${LT.open}`, to, 'mentions', null, null]);
+    const factKey = (n: number) => JSON.stringify(['f', `L:${LT.open}`, `v${n}`, `ffp${n}`, 'world']);
     const row = (n: number, over: Partial<BeliefEventInsertRow>) => ({
-      event_key: `c${n}`, source_id: 'orbit', source_incarnation: inc, page_lifetime: LT.open, slug: 'notes/orbit-open', subject_kind: 'fact', subject_key: orbitKey(n),
-      event_type: 'fact.asserted', origin: 'live', trust_tier: 'owner', writer_tier: null, tier_basis: 'row', visibility: 'world', publication_id: PUBLICATION, ord: n,
-      source_time: null, valid_from: null, valid_until: null, value: JSON.stringify({ fact: `claim ${n}` }), value_hash: `fvh${n}`, prior_hash: null, state_hash: `fsh${n}`,
-      cause: label(null), claim_fp: `ffp${n}`, purged: false, redacted_fields: null, ...over,
+      event_key: `c${n}`, source_id: 'orbit', source_incarnation: inc, page_lifetime: LT.open, slug: 'notes/orbit-open', subject_kind: 'link', subject_key: linkKey(`L:${LT.near}`),
+      event_type: 'link.asserted', origin: 'live', trust_tier: 'owner', writer_tier: null, tier_basis: 'row', visibility: 'world', publication_id: PUBLICATION, ord: n,
+      source_time: null, valid_from: null, valid_until: null, value: JSON.stringify({ link_kind: 'mentions' }), value_hash: `fvh${n}`, prior_hash: null, state_hash: `fsh${n}`,
+      cause: label(null), claim_fp: null, purged: false, redacted_fields: null, ...over,
     }) as BeliefEventInsertRow;
+    const linkRow = (n: number, to: string, toPage: string) => row(n, { subject_key: linkKey(to), cause: JSON.stringify({ op: 'put_page', label: { from: ['orbit', 'notes/orbit-open'], to: ['orbit', toPage] } }) });
+    const factRow = (n: number, over: Partial<BeliefEventInsertRow>) => row(n, { subject_kind: 'fact', event_type: 'fact.asserted', subject_key: factKey(n), value: JSON.stringify({ fact: `claim ${n}` }), claim_fp: `ffp${n}`, ...over });
     await owner.insertBeliefEvents([
-      row(1, { value: JSON.stringify({ fact: 'a', entity: `L:${LT.hidden}` }), cause: label('notes/orbit-hidden') }),
-      row(2, { event_type: 'fact.retracted', value: null, cause: label('notes/orbit-hidden') }),
-      row(3, { cause: label('notes/orbit-hidden') }),
-      row(4, { value: JSON.stringify({ fact: 'b', entity: `S:${inc}:notes/orbit-hidden` }) }),
-      row(5, { page_lifetime: null, slug: 'notes/orbit-hidden' }),
-      row(6, { subject_kind: 'link', event_type: 'link.asserted', subject_key: JSON.stringify(['l', `L:${LT.open}`, `S:${inc}:notes/orbit-bare`, 'mentions', null, null]), value: JSON.stringify({ link_kind: 'mentions' }), claim_fp: null }),
-      row(7, { value: JSON.stringify({ fact: 'c', entity: `L:${LT.near}` }), cause: label('notes/orbit-near') }),
+      linkRow(1, `L:${LT.hidden}`, 'notes/orbit-hidden'),
+      linkRow(2, `S:${inc}:notes/orbit-hidden`, 'notes/orbit-hidden'),
+      linkRow(3, `S:${inc}:notes/orbit-bare`, 'notes/orbit-bare'),
+      factRow(4, { value: JSON.stringify({ fact: 'b', entity: `S:${inc}:notes/orbit-hidden` }) }),
+      factRow(5, {}),
+      factRow(6, { cause: label('notes/orbit-near'), value: JSON.stringify({ fact: 'c', entity: `L:${LT.near}` }) }),
+      linkRow(7, `L:${LT.near}`, 'notes/orbit-near'),
     ]);
     await owner.markBeliefCommits([PUBLICATION]);
     const spec = (over: Row = {}) => ({ sourceId: 'orbit', slug: null, subjectKey: null, afterId: 0, limit: 100, recordedAfter: null, recordedUntil: null, subjectKeys: null, beforeId: null, descending: false, ...over });
@@ -726,12 +730,12 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g3 rules of t
     const text: Pick = v => JSON.stringify(v);
     expect({
       all: await both('readBeliefHistoryRows', [spec()], ORBIT, keys),
-      removal: await both('readBeliefHistoryRows', [spec({ subjectKey: orbitKey(2) })], ORBIT, same),
-    }).toEqual({ all: twice([orbitKey(7)]), removal: twice([]) });
+      removal: await both('readBeliefHistoryRows', [spec({ subjectKey: linkKey(`L:${LT.hidden}`) })], ORBIT, same),
+    }).toEqual({ all: twice([linkKey(`L:${LT.near}`)]), removal: twice([]) });
     const wire = await both('readBeliefHistoryRows', [spec()], ORBIT, text);
     expect(JSON.stringify(wire)).not.toMatch(new RegExp(`${LT.hidden}|orbit-hidden|orbit-bare`));
-    // The same read in process, with no server between, answers the same facts.
-    expect((await readBeliefHistoryPage(owner, { sourceId: 'orbit', remote: true })).rows.filter(r => r.subject_kind === 'fact' || r.subject_kind === 'link').map(r => r.subject_key)).toEqual([orbitKey(7)]);
+    // The same read in process, with no server between, answers the same link.
+    expect((await readBeliefHistoryPage(owner, { sourceId: 'orbit', remote: true })).rows.filter(r => r.subject_kind === 'fact' || r.subject_kind === 'link').map(r => r.subject_key)).toEqual([linkKey(`L:${LT.near}`)]);
   });
 
   test('a readable page event carries no totals of the subjects behind it, so a link to a private page adds nothing a caller can count, on both routes', async () => {

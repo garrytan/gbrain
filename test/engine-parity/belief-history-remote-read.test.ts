@@ -349,7 +349,7 @@ parityTest('a remote belief history read hides an event that names a private pag
   expect({ keys, walked: walked.filter(k => !k.startsWith('["p"')), named: all.some(r => r.text.includes('bh-q\\"hidden') || r.text.includes('bh-q"hidden')) })
     .toEqual({ keys: [seenLink('notes/bh-q"seen'), seenLink('notes/bh-q"nobody')], walked: keys, named: false });
   expect((await read({ subjectKey: fk('hide-q-value') })).length).toBe(0);
-  return { keys };
+  return { keys: keys.map(k => k.replaceAll(inc, 'INC')) };
 });
 
 parityTest('a remote belief history read hides an event that names a private page whose slug is longer than 4096 characters, in its key, value or cause', {
