@@ -193,6 +193,10 @@
         },
         "audiences": {
           "const": 1
+        },
+        "declared_jobs": {
+          "type": "integer",
+          "minimum": 1
         }
       }
     },

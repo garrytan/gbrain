@@ -19,7 +19,7 @@ use crate::env::iso;
 use crate::error::{Result, StoreError};
 use crate::facts::PrivacyPolicy;
 use crate::facts::md5_hex;
-use crate::facts::privacy::page_hidden_with;
+use crate::facts::privacy::{page_guarded, page_hidden_with};
 use crate::facts::purge_ledger::purges_under_subject;
 use crate::journal::RequestRecord;
 use crate::keys;
@@ -90,6 +90,9 @@ pub struct OriginClaimant {
     pub trust_tier: String,
     /// The page policy of `privatePagesFilterFragment('p')` keeps the page (its SQL value, whatever its name).
     pub private: bool,
+    /// The page names readers, sits under a folder rule, is hidden by a privacy rule or derives
+    /// from a restricted page: a merge could widen who reads what it holds.
+    pub guarded: bool,
     /// A fact withdrawal or purge is keyed to the page's slug.
     pub restricted: bool,
 }
@@ -423,6 +426,7 @@ impl Store {
                     .clone()
                     .unwrap_or_else(|| "unknown".to_owned()),
                 private: !page_hidden_with(read, &page, policy, &owner_only)?,
+                guarded: page_guarded(read, &page, policy.honor_aliases)?,
                 restricted,
                 revision: page.knowledge_revision,
                 slug: page.slug,

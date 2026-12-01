@@ -54,6 +54,9 @@ pub const WRITER_REJECTED: &str = "writer_rejected";
 pub const SOURCE_CHANGED: &str = "source_changed";
 /// A journal request is not in a state that allows the call.
 pub const INVALID_STATE: &str = "invalid_state";
+/// The store is fenced by an engine swap run until its route probe passes (`swap_fence.rs`). Nothing
+/// was written.
+pub const ENGINE_SWAP_WRITE_FENCED: &str = "engine_swap_write_fenced";
 /// Internal: an optimistic write transaction read something another transaction changed before
 /// it committed. `Store::write` runs the transaction again; callers do not see this code unless
 /// a write keeps losing until its retry budget is spent.
@@ -75,6 +78,14 @@ pub const UNMODELED_INPUT: &str = "unmodeled_input";
 /// A store snapshot was cancelled (`snapshot.rs`). It removed what it had written and released
 /// its read before this error returned.
 pub const SNAPSHOT_CANCELLED: &str = "snapshot_cancelled";
+
+/// A write to a row of a managed brain that its writer's scope does not cover (`write_scope.rs`,
+/// the SQL engines' `managed_writer_guard` trigger). The message is JSON
+/// `{message, table, constraint, detail}`; nothing was written.
+pub const MANAGED_WRITER_GUARD: &str = "managed_writer_guard";
+/// A write whose transaction passed a drain lease fence while the lock expired, was released or
+/// was taken by another holder (`write_scope.rs`). The message is the lock id; nothing was written.
+pub const LEASE_LOST: &str = "lease_lost";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoreError {

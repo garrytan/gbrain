@@ -28,7 +28,7 @@ export const listOriginClaimants: StoreMember<[sourceId: string, ids: readonly n
   if (!ids.every(id => Number.isSafeInteger(id) && id > 0)) refuseMember('listOriginClaimants', 'a page id that is not a positive integer');
   const rows = await storeCall({ member: 'listOriginClaimants', sourceId }, () =>
     brain.listOriginClaimants({ sourceId, ids: ids.map(Number), policy: pagePolicyFlags(privatePagesFilterFragment('p')) })) as OriginClaimantRow[];
-  return rows.map(row => ({ ...row, id: Number(row.id) }));
+  return rows.map(row => ({ ...row, id: Number(row.id), guarded: row.guarded !== false }));
 };
 
 export const countLiveFileBackedPages: StoreMember<[sourceId: string, opts?: { nonBlank?: boolean }], number> = async (brain, sourceId, opts = {}) =>

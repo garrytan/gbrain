@@ -44,7 +44,7 @@ import { writeCliError } from '../cli/cli-error.ts';
 import { hostedOptionMuted, hostedOptionNotice, writeHostedOption } from '../core/onboard/hosted-option.ts';
 import { writeJsonDocument } from '../core/cli-force-exit.ts';
 import { configDir, gbrainPath, isThinClient, loadConfig, loadConfigFileOnly, type GBrainConfig } from '../core/config.ts';
-import { resolveGbrainBin } from '../core/gbrain-bin.ts';
+import { absoluteGbrainBin, resolveGbrainBin } from '../core/gbrain-bin.ts';
 import { exitCodeForCode } from '../core/error-catalogue.ts';
 import { parseStdioMemberFlag } from '../core/stdio-member-flag.ts';
 import { isRegistrationSurface, isValidName, profileFlags, registeredAdvertise, registeredSurface, registrationAdvertise, registrationProfile, sameProfile, shellQuote, STARTER_PROFILE, stdioServeArgv, type RegistrationProfile } from '../core/mcp-registration.ts';
@@ -63,6 +63,9 @@ import { claudeUserSettingsPath, type ClaudeHookEvent } from '../core/bootstrap/
 import { readHarnessReceiptState } from '../core/bootstrap/format.ts';
 import { smokeStdioRegistration } from './doctor/checks/harness-wiring.ts';
 import { finishFreshSetupMigrations } from './setup-migrations.ts';
+import { memoryLine, type MemoryCheck } from './init-first-value.ts';
+import { parseTeamRoster, teamBlocked, teamPreflight, teamRules } from './access-team.ts';
+import { hostBrainChosen, runTeamServerSetup } from './setup-team-server.ts';
 import { loginOwnerId, readServesStatus, sharedStdioHarness, servesAfterLayout, servesApply, servesLines, servesOk, servesPreflight, type EntryBinding, type ServesOutcome, type ServesPlan } from './setup-serves.ts';
 import type { McpSurface } from '../mcp/surface.ts';
 import {
@@ -134,7 +137,7 @@ import {
 import { HARNESS_ADAPTERS } from '../core/harness/registry.ts';
 import { HISTORY_VALUE_FLAGS, historyFor, parseHistoryFlags, recordHistoryReceipt, withHistoryDecision, type HistoryFlags, type HistoryOutcome } from './setup-history.ts';
 import { parseSuggestionFlag, suggestionFor, type SuggestionMarker } from './setup-suggestion.ts';
-import { applyBrainLayout, askBrainShape, brainShapeDecision, describeLayout, layoutNotices, parseLayoutFlags, withBrainShape, type BrainShape, type LayoutOutcome } from './setup-brain-layout.ts';
+import { applyBrainLayout, askBrainShape, brainShapeDecision, chosenBrainEnv, describeLayout, layoutNotices, parseLayoutFlags, pinSetupBrain, withBrainShape, type BrainShape, type LayoutOutcome } from './setup-brain-layout.ts';
 import { isInteractive } from '../core/interaction.ts';
 import { SETUP_HELP } from './setup-help.ts';
 
@@ -195,13 +198,19 @@ interface SetupFlags {
   team?: boolean;
   /** H2, --shape household: --household-members, and --status [--receipt] or --resume <id> (household-template.ts). */
   householdRun?: { members?: string; status: boolean; resume?: string; receipt?: string };
+  /** O1 v1, --template team: a brand-new brain for a team (access-team.ts): --members and --groups. */
+  teamRun?: { members: string; groups?: string; ownerKey?: boolean };
   /** Onboarding PR 1: --history, --history-dir, --history-decision and --no-extract (setup-history.ts). */
   historyImport: HistoryFlags;
   /** Onboarding PR 2: --no-suggestion turns the first-session suggestion off for this install (setup-suggestion.ts). */
   noSuggestion: boolean;
 }
 
-export const VALUE_FLAGS = new Set(['--shape', '--notes', '--docs', '--transcripts', '--surface', '--advertise', '--scope', '--name', '--source', '--gbrain-bin', '--workspace', '--skill-loading', '--agent', '--live-fraction', '--pins-route', '--owner-sender', '--owner-skill', '--no-owner-skill', '--suggest-in', '--operator-rule', '--conversation-operator-rule', '--serves', '--members', '--members-file', '--stdio-member', '--owner', '--household-members', '--receipt', '--resume', ...HISTORY_VALUE_FLAGS]);
+export const VALUE_FLAGS = new Set(['--shape', '--notes', '--docs', '--transcripts', '--surface', '--advertise', '--scope', '--name', '--source', '--gbrain-bin', '--workspace', '--skill-loading', '--agent', '--live-fraction', '--pins-route', '--owner-sender', '--owner-skill', '--no-owner-skill', '--suggest-in', '--operator-rule', '--conversation-operator-rule', '--serves', '--members', '--members-file', '--stdio-member', '--owner', '--household-members', '--receipt', '--resume', '--template', '--groups', ...HISTORY_VALUE_FLAGS]);
+
+/** O1 v1: what --template team refuses: guests, call imports, history, conversions and shapes are not part of the first version. */
+export const TEAM_REFUSED_FLAGS = ['--guests', '--transcripts', '--shape', '--serves', '--members-file', '--labelled-only', '--open-history', '--household-members', '--status', '--resume', '--receipt',
+  '--stdio-member', '--no-stdio-member', '--notes', '--docs', '--team', '--solo', '--remove', '--instructions-only', '--no-extract', ...HISTORY_VALUE_FLAGS];
 
 function parseFlags(args: string[]): SetupFlags | string {
   const value = (flag: string): string | undefined => {
@@ -227,17 +236,28 @@ function parseFlags(args: string[]): SetupFlags | string {
   if (args.includes('--capture') && args.includes('--no-capture')) return 'pass --capture or --no-capture, not both';
   if (args.includes('--providers') && args.includes('--no-providers')) return 'pass --providers or --no-providers, not both';
   if (args.includes('--instructions') && args.includes('--no-instructions')) return 'pass --instructions or --no-instructions, not both';
+  const template = value('--template');
+  if (template !== undefined && template !== 'team') return `unknown --template '${template}'; pass team (a brand-new brain for a team)`;
+  const team = template === 'team';
+  if (team) {
+    for (const f of TEAM_REFUSED_FLAGS) if (args.some(a => a.split('=')[0] === f)) return `${f} is not part of --template team, which sets up a brand-new brain for a team (--members, --groups, --owner, --source); nothing was written`;
+    if (!['claude-code', 'codex'].includes(positionals[0] ?? '')) return '--template team sets up the brain behind gbrain setup claude-code or codex; nothing was written';
+    if (!value('--members')?.trim()) return '--template team needs --members <id,...>, the people on the team besides the owner; nothing was written';
+    try { teamRules(parseTeamRoster(value('--members'), value('--groups'), value('--owner') ?? loginOwnerId() ?? 'owner')); } catch (e) { return `${(e as Error).message} Nothing was written.`; }
+  }
+  if (args.includes('--groups') && !team) return '--groups names the groups of --template team';
   const serves = value('--serves');
   if (serves !== undefined && serves !== 'one' && serves !== 'several') return `unknown --serves '${serves}'; pass one or several`;
-  const named = args.includes('--members') || args.includes('--members-file');
+  const named = !team && (args.includes('--members') || args.includes('--members-file'));
   if (named && serves === 'one') return '--members and --members-file name the people of a brain that serves several; drop --serves one, or drop --members for a brain for one person';
+  // HARN-1 (harness-evals#616): naming the people turns per-member access rules on, with no --serves several needed.
   const several = named || serves === 'several';
   if (args.includes('--labelled-only') && !several) return '--labelled-only applies to the people of --serves several';
   if (args.includes('--open-history') && !several) return '--open-history applies to the people of --serves several';
   if (args.includes('--open-history') && args.includes('--labelled-only')) return 'pass --labelled-only (keep the history private) or --open-history (members read it), not both';
   const owner = value('--owner');
   const household = value('--shape') === 'household';
-  if (owner !== undefined && !several && !household) return '--owner names the brain owner of --serves several or --shape household';
+  if (owner !== undefined && !several && !household && !team) return '--owner names the brain owner of --serves several, --shape household or --template team';
   if (household && several) return '--shape household sets up the people of the household itself; drop --serves several and --members';
   for (const f of ['--household-members', '--status', '--resume', '--receipt']) if (args.includes(f) && !household) return `${f} applies to --shape household`;
   if (args.includes('--status') && args.includes('--resume')) return 'pass --status or --resume, not both';
@@ -322,7 +342,7 @@ function parseFlags(args: string[]): SetupFlags | string {
   const skillLoading = skillResolver === 'on' || skillResolver === 'shadow' ? (cursor ? undefined : 'off') : flagLoading;
   return {
     harness: positionals[0],
-    dryRun: args.includes('--dry-run') || (household && !args.includes('--yes')),
+    dryRun: args.includes('--dry-run') || ((household || team) && !args.includes('--yes')),
     json: args.includes('--json'),
     remove: args.includes('--remove'),
     noHooks: args.includes('--no-hooks'),
@@ -344,7 +364,7 @@ function parseFlags(args: string[]): SetupFlags | string {
     ...(agentFlags.length ? { agents: agentFlags } : args.includes('--all-agents') ? { agents: 'all' as const } : {}),
     ...(Object.keys(openclawTuning).length ? { openclawTuning } : {}),
     ...(several ? { serves: 'several' as const } : serves ? { serves: serves as 'one' | 'several' } : {}),
-    ...(value('--members') !== undefined ? { members: value('--members') } : {}),
+    ...(value('--members') !== undefined && !team ? { members: value('--members') } : {}),
     ...(value('--members-file') !== undefined ? { membersFile: value('--members-file') } : {}),
     ...(args.includes('--labelled-only') ? { labelledOnly: true } : {}),
     ...(args.includes('--open-history') ? { openHistory: true } : {}),
@@ -353,6 +373,7 @@ function parseFlags(args: string[]): SetupFlags | string {
     noStdioMember,
     ...layout,
     ...(household ? { householdRun: { members: value('--household-members'), status: args.includes('--status'), resume: value('--resume'), receipt: value('--receipt') } } : {}),
+    ...(team ? { teamRun: { members: value('--members')!, ...(value('--groups') !== undefined ? { groups: value('--groups') } : {}) } } : {}),
     historyImport,
     noSuggestion,
   };
@@ -382,7 +403,8 @@ function ownerConflict(reason: string, message: string, fix: Pick<Action, 'actor
 }
 
 interface Target {
-  brain: { kind: 'local-pglite' | 'local-postgres' | 'new-local-pglite'; path?: string; config_dir: string };
+  /** id: GST-4069, the brain the registration pins (GBRAIN_BRAIN_ID); absent, the session's directory picks it. */
+  brain: { kind: 'local-pglite' | 'local-postgres' | 'new-local-pglite'; path?: string; config_dir: string; id?: string };
   source: { id: string | null; pinned: boolean; from: 'flag' | 'env' | 'receipt' | 'brain-default' };
   transport: 'local-stdio';
   launcher: string;
@@ -436,7 +458,7 @@ function describeTarget(t: Target, out: Out, harness: SetupHarnessId = 'claude-c
   const brain = t.brain.kind === 'new-local-pglite' ? `new keyless PGLite brain at ${t.brain.path} (gbrain init --pglite --no-embedding)`
     : t.brain.kind === 'local-pglite' ? `existing PGLite brain at ${t.brain.path}` : 'existing Postgres brain (from this install\'s config)';
   say(out, `Target (${HARNESS_LABEL[harness]}, ${t.scope} scope):`);
-  say(out, `  brain      ${brain}`);
+  say(out, `  brain      ${brain}${t.brain.id ? `; pinned to brain '${t.brain.id}' (GBRAIN_BRAIN_ID)` : ''}`);
   say(out, `  source     ${t.source.id ? `'${t.source.id}' (pinned, from ${t.source.from === 'flag' ? '--source' : t.source.from === 'receipt' ? 'the setup receipt' : 'GBRAIN_SOURCE'})` : 'the brain\'s default source (unpinned)'}`);
   say(out, `  transport  stdio MCP: ${[hookLauncherPath(t.brain.config_dir), ...stdioServeArgv(t.launcher, t.surface, t.advertise ?? null, t.stdio_member)].join(' ')}${t.advertise ? ` (lists the ${t.advertise === 'verbs' ? 'memory verbs and request_tools' : `${t.advertise} tools`}; every ${t.surface} tool stays callable)` : ''}`);
   say(out, `  owner      ${t.registration_owner === 'setup' ? `this setup (${t.receipt_path})` : t.registration_owner === 'plugin' ? `the gbrain ${HARNESS_LABEL[harness]} plugin (MCP); setup adds hooks only` : `none yet; setup will own '${t.name}'`}`);
@@ -490,8 +512,8 @@ export async function runSetup(argv: string[], deps: { openclaw?: { bin?: string
           ...(guide ? { docs: guide } : {}) } }), out);
   }
 
-  const launcher = flags.gbrainBin ?? resolveGbrainBin();
-  if (!launcher || !launcher.startsWith('/')) {
+  const launcher = absoluteGbrainBin(flags.gbrainBin ?? resolveGbrainBin());
+  if (!launcher) {
     process.stderr.write('gbrain setup: cannot resolve an absolute gbrain launcher (GUI hosts inherit no PATH). Install gbrain globally (`bun install -g github:garrytan/gbrain`) or pass --gbrain-bin <absolute path>.\n');
     return 2;
   }
@@ -504,6 +526,29 @@ export async function runSetup(argv: string[], deps: { openclaw?: { bin?: string
     return 1;
   }
   const brainHome = configDir();
+  const teamSource = flags.source ?? (process.env.GBRAIN_SOURCE && isValidSourceId(process.env.GBRAIN_SOURCE) ? process.env.GBRAIN_SOURCE : null);
+  if (flags.teamRun && !cfg && teamSource && teamSource !== 'default') {
+    return refuse(opError('invalid_params', `A brand-new brain has only the source default, so the team template cannot use source ${teamSource}. Nothing was written.`,
+      `Drop --source ${teamSource} (and unset GBRAIN_SOURCE), or create the brain and add that source first (gbrain sources add ${teamSource} ...).`), out);
+  }
+  if (flags.teamRun && cfg) {
+    const refusal = teamPreflight(launcher, { ...flags.teamRun, owner: flags.owner ?? loginOwnerId(), source: teamSource, ownerKey: teamOnOneServer(flags, cfg) }, { ...process.env, ...chosenBrainEnv() });
+    if (refusal) return refuse(refusal, out);
+  }
+  if (teamOnOneServer(flags, cfg)) {
+    const harness = flags.harness as SetupHarnessId;
+    const plugin = harness === 'codex' ? codexPluginProvidesName(codexSetupPaths(flags.name).configPath, flags.name) : flags.name === 'gbrain' ? claudePluginProvidesName(claudeUserSettingsPath(), 'gbrain') : null;
+    const withKey: SetupFlags = { ...flags, teamRun: { ...flags.teamRun!, ownerKey: true } };
+    const consentNotes: string[] = [];
+    const consent = resolveConsent(flags, null, cfg, 'user', consentNotes);
+    return runTeamServerSetup({ harness, label: HARNESS_LABEL[harness], name: flags.name, scope: flags.scope ?? 'user', launcher, source: teamSource, fresh: !cfg, dryRun: flags.dryRun, plugin,
+      hooks: consent.wiring_scope.value.hooks !== 'none', capture: consent.capture.value === 'accepted', consentNotes, noInstructions: flags.instructions === false, shared: sharedStdioHarness() ?? (harness === 'claude-code' ? claudeCodeChannelPlugins().map((p) => `Claude Code's chat-channel plugin ${p}`)[0] ?? null : null), brainHome }, {
+      layout: () => layoutFor(harness, withKey, launcher, null, !cfg, teamSource),
+      init: () => runBrainInit([launcher, 'init', '--pglite', '--no-embedding', '--json'], out, harness),
+      finish: (doc) => finish(out, { ...doc, harness, launcher }),
+      refuse: (e) => refuse(e, out),
+    });
+  }
   if (flags.harness === 'codex') {
     if (flags.scope === 'project') {
       process.stderr.write('gbrain setup: codex is wired at user scope only (its hooks.json and config.toml live in CODEX_HOME); drop --scope project.\n');
@@ -534,7 +579,7 @@ export async function runSetup(argv: string[], deps: { openclaw?: { bin?: string
     if (envSurface && !isRegistrationSurface(envSurface)) notes.push(`GBRAIN_SURFACE='${envSurface}' is not verbs, starter or full; ignored.`);
     const chosenSurface = flags.surface ?? (isRegistrationSurface(envSurface) ? envSurface : undefined);
     const profile = registrationProfile('claude-code', cfg);
-    const surface: McpSurface = chosenSurface ?? prior?.surface ?? profile.surface;
+    let surface: McpSurface = chosenSurface ?? prior?.surface ?? profile.surface;
     const advertise = chosenSurface !== undefined ? flags.advertise ?? null : registrationAdvertise({ userChoseSurface: false, prior, profile });
     const sourceId = flags.source ?? (process.env.GBRAIN_SOURCE && isValidSourceId(process.env.GBRAIN_SOURCE) ? process.env.GBRAIN_SOURCE : null);
     let plan: ClaudeSetupPlan = {
@@ -548,17 +593,18 @@ export async function runSetup(argv: string[], deps: { openclaw?: { bin?: string
       const listed: ClaudeSetupPlan = { ...plan, advertise: null };
       const again = inspectClaudeSetup(listed);
       if (again.mcp.state === 'current') { plan = listed; found = again; }
-    }
+    } else if (found.mcp.state === 'adoptable' && chosenSurface === undefined) { surface = isRegistrationSurface(cfg?.mcp_surface) ? cfg.mcp_surface : 'full'; plan = { ...plan, surface, advertise: null }; }
     let binding = entryBinding(flags, found.mcp.stdioMember);
-    if (binding.member) { plan = { ...plan, stdioMember: binding.member }; found = inspectClaudeSetup(plan); }
+    const brainId = pinSetupBrain(prior?.brain_id, labelsPeople(flags, binding));
+    if (binding.member || brainId) { plan = { ...plan, ...(binding.member ? { stdioMember: binding.member } : {}), ...(brainId ? { brainId } : {}) }; found = inspectClaudeSetup(plan); }
     if (found.mcp.state === 'remote') return refuse(hostedConnection(found.mcp.url ?? 'a hosted brain', true, flags), out);
 
     const pluginOwner = flags.name === 'gbrain' ? claudePluginProvidesName(claudeUserSettingsPath(), 'gbrain') : null;
     if (pluginOwner && flags.stdioMember !== undefined) return refuse(pluginBindingRefusal(pluginOwner, 'claude-code', flags.stdioMember), out);
     const { dataDir, liveOwner } = liveOwnerOf(cfg, prior?.status === 'installed' && (found.mcp.state === 'current' || found.mcp.state === 'owned'));
     const target: Target = {
-      brain: !cfg ? { kind: 'new-local-pglite', path: gbrainPath('brain.pglite'), config_dir: brainHome }
-        : cfg.engine === 'pglite' ? { kind: 'local-pglite', path: dataDir, config_dir: brainHome } : { kind: 'local-postgres', config_dir: brainHome },
+      brain: { ...(!cfg ? { kind: 'new-local-pglite' as const, path: gbrainPath('brain.pglite') } : cfg.engine === 'pglite' ? { kind: 'local-pglite' as const, path: dataDir } : { kind: 'local-postgres' as const }),
+        config_dir: brainHome, ...(brainId && !pluginOwner ? { id: brainId } : {}) },
       source: { id: sourceId, pinned: sourceId !== null, from: flags.source ? 'flag' : sourceId ? 'env' : 'brain-default' },
       transport: 'local-stdio', launcher, surface, ...(plan.advertise ? { advertise: plan.advertise } : {}), ...(plan.stdioMember ? { stdio_member: plan.stdioMember } : {}),
       registration_owner: pluginOwner ? 'plugin' : prior ? 'setup' : 'none',
@@ -583,7 +629,7 @@ export async function runSetup(argv: string[], deps: { openclaw?: { bin?: string
         why: 'Preview removing the bootstrap harness wiring first, or keep it and skip setup.', verify: verifyDryRun('claude-code', flags.name) }), out);
     }
     const servesFlags = { ...flags, ...(sourceId ? { source: sourceId } : {}) };
-    const servesPlan = servesPreflight(servesFlags, launcher, 'claude-code', !!cfg, !!liveOwner?.ours, binding);
+    const servesPlan = servesPreflight(servesFlags, launcher, 'claude-code', !!cfg, !!liveOwner?.ours, flags.teamRun && !binding.member ? { ...binding, member: flags.owner ?? loginOwnerId() } : binding);
     if (servesPlan instanceof OperationError) return refuse(servesPlan, out);
     const tie = ownerTie(flags, servesPlan, binding, !!pluginOwner);
     const unbound = householdTieRefusal(flags, servesPlan, binding, !!pluginOwner, tie, 'claude-code');
@@ -604,7 +650,7 @@ export async function runSetup(argv: string[], deps: { openclaw?: { bin?: string
       const instructions = brainFirstFor('claude-code', flags, mcpAccess(flags.name, plan.advertise ?? surface, serves), { scope, projectDir });
       const skills = skillsFor('claude-code', flags, launcher, { scope, projectDir }, instructions);
       const resolver = await resolverFor('claude-code', flags, launcher);
-      const layout = await layoutFor('claude-code', flags, launcher, instructions, brainCreate);
+      const layout = await layoutFor('claude-code', flags, launcher, instructions, brainCreate, sourceId);
       const servesDone = servesAfterLayout(serves, servesFlags, launcher, servesPlan, layout.outcome);
       return finish(out, { dryRun: true, target, consent, steps, states: [], verify: null, notices: layout.notices([]), notes, instructions, skills, resolver, serves: servesDone, launcher, layout: layout.outcome });
     }
@@ -630,7 +676,7 @@ export async function runSetup(argv: string[], deps: { openclaw?: { bin?: string
     }
     const states = ['configured', ...(verify.ok ? ['connection-verified', 'native-pending'] : [])];
     const turnHook = plan.events.includes('UserPromptSubmit') && instructions?.decision.value === 'accepted' ? verifyTurnHook('claude-code', { projectDir }) : null;
-    const layout = await layoutFor('claude-code', flags, launcher, instructions, brainCreate);
+    const layout = await layoutFor('claude-code', flags, launcher, instructions, brainCreate, sourceId);
     const servesDone = servesAfterLayout(serves, servesFlags, launcher, servesPlan, layout.outcome);
     const history = await historyStep('claude-code', flags, launcher, brainCreate, !!liveOwner, scope === 'project' ? ['--scope', 'project'] : []);
     const suggestion = suggestionFor({ launcher, noSuggestion: flags.noSuggestion, dryRun: flags.dryRun, liveServe: liveOwner });
@@ -691,35 +737,41 @@ function liveServeConflict(live: NonNullable<Target['live_owner']>, harness: Set
 /**
  * GST-2731: the brain's shape for this run. An explicit --shape applies it; a brand-new brain without one asks
  * inline when a person is at the terminal, and otherwise adds the brain_shape decision to the first-run bundle
- * (nothing is written until it is answered, --yes included).
+ * (nothing is written until it is answered, --yes included). `source` is the source the registration pins (--source,
+ * GBRAIN_SOURCE, or on Codex its receipt), so the starter pages, the notes import and the household template land in
+ * the source the harness reads.
  */
-async function layoutFor(harness: SetupHarnessId, flags: SetupFlags, launcher: string, instructions: BrainFirstOutcome | null, brainCreate: boolean): Promise<{ outcome: LayoutOutcome | null; notices: (base: Notice[]) => Notice[] }> {
+async function layoutFor(harness: SetupHarnessId, flags: SetupFlags, launcher: string, instructions: BrainFirstOutcome | null, brainCreate: boolean, source: string | null): Promise<{ outcome: LayoutOutcome | null; notices: (base: Notice[]) => Notice[] }> {
   let shape: { brain?: BrainShape; notes?: string | null; docs?: string | null; transcripts?: string | null; team?: boolean } = { brain: flags.brain, notes: flags.notes, docs: flags.docs, transcripts: flags.transcripts, team: flags.team };
-  const ask = brainCreate && !shape.brain;
+  const ask = brainCreate && !shape.brain && !flags.teamRun;
   if (ask && !flags.json && isInteractive()) shape = await askBrainShape();
   const scope = flags.scope ?? 'user';
-  const source = flags.source ?? (process.env.GBRAIN_SOURCE && isValidSourceId(process.env.GBRAIN_SOURCE) ? process.env.GBRAIN_SOURCE : null);
   const outcome = applyBrainLayout({ harness, scope, source, launcher, instructionsPath: instructions?.path ?? null, instructionsDeclined: instructions?.decision.value === 'declined',
     flags: { brain: shape.brain, notes: shape.notes, docs: shape.docs, transcripts: shape.transcripts, team: shape.team, dryRun: flags.dryRun,
-      ...(shape.brain === 'household' ? { household: { members: flags.householdRun?.members, owner: flags.owner ?? loginOwnerId() ?? undefined } } : {}) } });
+      ...(shape.brain === 'household' ? { household: { members: flags.householdRun?.members, owner: flags.owner ?? loginOwnerId() ?? undefined } } : {}),
+      ...(flags.teamRun ? { teamTemplate: { ...flags.teamRun, owner: flags.owner ?? loginOwnerId() ?? undefined } } : {}) } });
   return { outcome, notices: (base) => [...(ask && !shape.brain ? withBrainShape(base, brainShapeDecision(harness, undefined, scope, source)) : base), ...layoutNotices(outcome, harness, scope, source)] };
 }
 
 /**
  * H2 (d8): `gbrain setup <harness> --shape household --status [--receipt <id>]` and `--resume <id> --yes`, as children of
- * the launcher, each naming this harness and source so a receipt written for another target refuses.
+ * the launcher on the brain setup was run against (chosenBrainEnv), each naming this harness and source so a receipt
+ * written for another target refuses.
  */
 async function runHouseholdReceipt(flags: SetupFlags, launcher: string, out: Out): Promise<number> {
   const h = flags.householdRun!;
   const target = ['--harness', flags.harness!, ...(flags.source ? ['--source', flags.source] : [])];
   const args = h.status ? ['household', 'template', '--status', ...(h.receipt ? ['--receipt', h.receipt] : []), ...target]
     : ['household', 'template', '--resume', h.resume!, ...target, ...(flags.dryRun ? [] : ['--yes'])];
-  const child = Bun.spawnSync([launcher, ...args, ...(out.json ? ['--json'] : [])], { stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', env: process.env });
+  const child = Bun.spawnSync([launcher, ...args, ...(out.json ? ['--json'] : [])], { stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', env: { ...process.env, ...chosenBrainEnv() } });
   const stdout = child.stdout?.toString() ?? '';
   process.stderr.write(child.stderr?.toString() ?? '');
   if (out.json) await writeJsonDocument(stdout, (t) => process.stdout.write(t)); else process.stdout.write(stdout);
   return child.exitCode ?? 1;
 }
+
+/** Design 2 (GST-3989): a team brain on local PGLite runs as one server on this computer (setup-team-server.ts). */
+const teamOnOneServer = (flags: SetupFlags, cfg: GBrainConfig | null): boolean => !!flags.teamRun && hostBrainChosen() && (!cfg || (!!liveOwnerOf(cfg, false).dataDir && !cfg.remote_mcp));
 
 /** Run the `gbrain init --json` child that creates a new keyless brain; returns setup's form of its first-run bundle. */
 function runBrainInit(initArgv: string[], out: Out, harness: SetupHarnessId): Notice[] {
@@ -735,20 +787,22 @@ function runBrainInit(initArgv: string[], out: Out, harness: SetupHarnessId): No
   process.stderr.write(finishFreshSetupMigrations(initArgv[0]!, initErr));
   const hosted = hostedOptionNotice('setup', hostedOptionMuted());
   try {
-    const doc = JSON.parse(initOut) as { path?: string; notices?: unknown[] };
+    const doc = JSON.parse(initOut) as { path?: string; notices?: unknown[]; first_value?: { memory_check?: MemoryCheck } };
     if (doc.path) say(out, `Brain ready at ${doc.path}`);
+    if (doc.first_value?.memory_check) say(out, `Memory check: ${memoryLine(doc.first_value.memory_check)}.`);
     return [...setupFirstRunNotices(doc.notices ?? [], HARNESS_LABEL[harness], { reportBack: wakeshiftPublished() }), ...(hosted ? [hosted] : [])];
   } catch { process.stderr.write(initOut); return hosted ? [hosted] : []; }
 }
 
 /** Onboarding PR 1: the install receipt, written once right after this run's gbrain init (setup-history.ts). */
 function historyReceipt(launcher: string, harness: SetupHarnessId, flags: SetupFlags, out: Out): void {
+  if (flags.teamRun) return;
   const r = recordHistoryReceipt(launcher, harness, flags);
   if (!r.ok) say(out, `note: the history import will not be offered (${r.code}: ${r.message})`);
 }
 
-const historyStep = (harness: SetupHarnessId, flags: SetupFlags, launcher: string, brainCreate: boolean, liveServe: boolean, extra: string[]): Promise<HistoryOutcome | null> =>
-  historyFor({ harness, launcher, flags: { ...flags.historyImport, notes: flags.notes, dryRun: flags.dryRun }, brainCreate, json: flags.json, liveServe,
+const historyStep = async (harness: SetupHarnessId, flags: SetupFlags, launcher: string, brainCreate: boolean, liveServe: boolean, extra: string[]): Promise<HistoryOutcome | null> =>
+  flags.teamRun ? null : historyFor({ harness, launcher, flags: { ...flags.historyImport, notes: flags.notes, dryRun: flags.dryRun }, brainCreate, json: flags.json, liveServe,
     setupArgv: ['gbrain', 'setup', harness, ...extra, ...(flags.name === 'gbrain' ? [] : ['--name', flags.name])], choices: setupChoices(flags) });
 
 /** The wiring choices this run was given, carried into the commands it prints, so accepting the offer keeps them. */
@@ -809,11 +863,12 @@ async function runCodexSetup(flags: SetupFlags, launcher: string, cfg: GBrainCon
         const again = inspectCodexSetup(listed);
         if (again.mcp.state === 'current') { plan = listed; found = again; break; }
       }
-    }
+    } else if (found.mcp.state === 'adoptable' && chosenSurface === undefined) plan = { ...plan, surface: isRegistrationSurface(cfg?.mcp_surface) ? cfg.mcp_surface : 'full', advertise: null, surfaceOrigin: 'explicit' };
     // An entry setup did not write but adopts (identical to its own) was chosen by whoever wrote it: it stays as it is.
     if (found.mcp.state === 'current' && !prior?.entry_hash && !prior?.pending_entry_hash) plan = { ...plan, surfaceOrigin: 'explicit' };
     let binding = entryBinding(flags, found.mcp.stdioMember);
-    if (binding.member) { plan = { ...plan, stdioMember: binding.member }; found = inspectCodexSetup(plan); }
+    const brainId = pinSetupBrain(prior?.brain_id, labelsPeople(flags, binding));
+    if (binding.member || brainId) { plan = { ...plan, ...(binding.member ? { stdioMember: binding.member } : {}), ...(brainId ? { brainId } : {}) }; found = inspectCodexSetup(plan); }
     if (found.mcp.state === 'remote') return refuse(hostedConnection(found.mcp.url ?? 'a hosted brain', true, flags, 'codex'), out);
 
     const pluginOwner = codexPluginProvidesName(paths.configPath, flags.name);
@@ -825,8 +880,8 @@ async function runCodexSetup(flags: SetupFlags, launcher: string, cfg: GBrainCon
     }
     const { dataDir, liveOwner } = liveOwnerOf(cfg, prior?.status === 'installed' && (found.mcp.state === 'current' || found.mcp.state === 'owned'));
     const target: Target = {
-      brain: !cfg ? { kind: 'new-local-pglite', path: gbrainPath('brain.pglite'), config_dir: brainHome }
-        : cfg.engine === 'pglite' ? { kind: 'local-pglite', path: dataDir, config_dir: brainHome } : { kind: 'local-postgres', config_dir: brainHome },
+      brain: { ...(!cfg ? { kind: 'new-local-pglite' as const, path: gbrainPath('brain.pglite') } : cfg.engine === 'pglite' ? { kind: 'local-pglite' as const, path: dataDir } : { kind: 'local-postgres' as const }),
+        config_dir: brainHome, ...(brainId && !pluginOwner ? { id: brainId } : {}) },
       source: { id: sourceId, pinned: sourceId !== null, from: flags.source ? 'flag' : sourceId && sourceId === process.env.GBRAIN_SOURCE ? 'env' : sourceId ? 'receipt' : 'brain-default' },
       transport: 'local-stdio', launcher, surface: plan.surface, ...(plan.surfaceOrigin ? { surface_origin: plan.surfaceOrigin } : {}), ...(plan.advertise ? { advertise: plan.advertise } : {}), ...(plan.stdioMember ? { stdio_member: plan.stdioMember } : {}),
       registration_owner: pluginOwner ? 'plugin' : prior ? 'setup' : 'none',
@@ -851,7 +906,7 @@ async function runCodexSetup(flags: SetupFlags, launcher: string, cfg: GBrainCon
         why: harnessLane ? 'Preview removing the bootstrap harness wiring first, or keep it and skip setup.' : 'Keep the bootstrap lane for those events and preview setup without them.', verify: verifyDryRun('codex', flags.name) }), out);
     }
     const servesFlags = { ...flags, ...(sourceId ? { source: sourceId } : {}) };
-    const servesPlan = servesPreflight(servesFlags, launcher, 'codex', !!cfg, !!liveOwner?.ours, binding);
+    const servesPlan = servesPreflight(servesFlags, launcher, 'codex', !!cfg, !!liveOwner?.ours, flags.teamRun && !binding.member ? { ...binding, member: flags.owner ?? loginOwnerId() } : binding);
     if (servesPlan instanceof OperationError) return refuse(servesPlan, out);
     const tie = ownerTie(flags, servesPlan, binding, !!pluginOwner);
     const unbound = householdTieRefusal(flags, servesPlan, binding, !!pluginOwner, tie, 'codex');
@@ -874,7 +929,7 @@ async function runCodexSetup(flags: SetupFlags, launcher: string, cfg: GBrainCon
       const instructions = brainFirstFor('codex', flags, mcpAccess(flags.name, plan.advertise ?? plan.surface, serves), {});
       const skills = skillsFor('codex', flags, launcher, {}, instructions);
       const resolver = await resolverFor('codex', flags, launcher);
-      const layout = await layoutFor('codex', flags, launcher, instructions, brainCreate);
+      const layout = await layoutFor('codex', flags, launcher, instructions, brainCreate, sourceId);
       const servesDone = servesAfterLayout(serves, servesFlags, launcher, servesPlan, layout.outcome);
       return finish(out, { harness: 'codex', dryRun: true, target, consent, steps, states: [], verify: null, notices: layout.notices([]), notes, instructions, skills, resolver, serves: servesDone, layout: layout.outcome });
     }
@@ -902,7 +957,7 @@ async function runCodexSetup(flags: SetupFlags, launcher: string, cfg: GBrainCon
     const push = capabilityRows('codex')[0]!.push;
     const states = ['configured', ...(verify.ok ? ['connection-verified', push === 'native-verified' && result.receipt.trust.owned.UserPromptSubmit ? 'native-verified' : 'native-pending'] : [])];
     const turnHook = plan.events.includes('UserPromptSubmit') && instructions?.decision.value === 'accepted' ? verifyTurnHook('codex') : null;
-    const layout = await layoutFor('codex', flags, launcher, instructions, brainCreate);
+    const layout = await layoutFor('codex', flags, launcher, instructions, brainCreate, sourceId);
     const servesDone = servesAfterLayout(serves, servesFlags, launcher, servesPlan, layout.outcome);
     const history = await historyStep('codex', flags, launcher, brainCreate, !!liveOwner, []);
     const suggestion = suggestionFor({ launcher, noSuggestion: flags.noSuggestion, dryRun: flags.dryRun, liveServe: liveOwner });
@@ -977,6 +1032,9 @@ function pluginBindingRefusal(plugin: string, harness: SetupHarnessId, member: s
     `Disable the '${plugin}' plugin and run gbrain setup ${harness} --stdio-member ${member}, or serve this brain over HTTP with one key per person (gbrain serve --http; for ${member}: gbrain auth create ${member}-key --member ${member}).`);
 }
 
+/** GST-4069: this run labels people (--serves several, --shape household) or binds the entry to a member, so its registration pins the brain they are on. */
+const labelsPeople = (flags: SetupFlags, entry: EntryBinding): boolean => flags.serves === 'several' || !!flags.householdRun || !!flags.teamRun || !!entry.member;
+
 /** GST-363: the --stdio-member the harness entry will carry: the one named, none for --no-stdio-member, else the one setup's own entry carries now. */
 function entryBinding(flags: SetupFlags, previous: string | undefined): EntryBinding {
   return { member: flags.noStdioMember ? null : flags.stdioMember ?? previous ?? null, previous: previous ?? null };
@@ -988,7 +1046,7 @@ function entryBinding(flags: SetupFlags, previous: string | undefined): EntryBin
  * attendees. Never where a plugin serves the entry, a shared-stdio harness is installed, or --no-stdio-member is given.
  */
 function ownerTie(flags: SetupFlags, plan: ServesPlan, entry: EntryBinding, plugin: boolean): string | null {
-  if (flags.householdRun && !flags.noStdioMember && !entry.member && !plugin) return sharedStdioHarness() ? null : plan.status?.owner ?? flags.owner ?? loginOwnerId() ?? null;
+  if ((flags.householdRun || flags.teamRun) && !flags.noStdioMember && !entry.member && !plugin) return sharedStdioHarness() || (flags.teamRun && flags.harness === 'claude-code' && claudeCodeChannelPlugins().length) ? null : plan.status?.owner ?? flags.owner ?? loginOwnerId() ?? null;
   if (flags.serves !== 'several' || (flags.brain !== 'company' && flags.brain !== 'both') || flags.noStdioMember || entry.member || plugin || !plan.tie) return null;
   return sharedStdioHarness() ? null : plan.tie;
 }
@@ -998,6 +1056,13 @@ function ownerTie(flags: SetupFlags, plan: ServesPlan, entry: EntryBinding, plug
  * leaves bound to nobody would read none of the household records, and every later setup run would refuse it.
  */
 function householdTieRefusal(flags: SetupFlags, plan: ServesPlan, entry: EntryBinding, plugin: boolean, tie: string | null, harness: string): OperationError | null {
+  const teamOwner = plan.status?.owner ?? flags.owner ?? loginOwnerId();
+  if (flags.teamRun && !tie && (plugin || !teamOwner || entry.member !== teamOwner)) {
+    const why = plugin ? `a gbrain plugin serves this host's ${harness} connection and binds it to no member` : entry.member ? `this host's ${harness} connection is already tied to ${entry.member}, not the owner ${teamOwner}`
+      : sharedStdioHarness() ? `${sharedStdioHarness()} is installed on this host, so setup ties no ${harness} connection to the owner` : harness === 'claude-code' && claudeCodeChannelPlugins().length ? `Claude Code's chat-channel plugin ${claudeCodeChannelPlugins()[0]} is enabled, so setup ties no ${harness} connection to the owner` : 'no owner is named to tie it to';
+    return opError('setup_team_unbound', `The team template sets this brain to serve several people, but ${why}; the owner's own agent would then not read as the owner. Nothing was written.`,
+      `Run the team template where setup can tie ${harness} to the owner, or set up the brain alone with gbrain access team and give the owner a key over HTTP (gbrain auth create ${teamOwner ?? 'owner'}-laptop --member ${teamOwner ?? 'owner'}).`);
+  }
   if (!flags.householdRun || tie || entry.member || plugin || plan.status?.stdio_member || flags.householdRun.members?.trim() === 'none') return null;
   const shared = sharedStdioHarness();
   if (!shared && !flags.noStdioMember) return null;
@@ -1430,7 +1495,9 @@ async function finish(out: Out, doc: {
   }
   const hh = doc.dryRun ? undefined : doc.layout?.household;
   const householdFailed = !!hh && (!hh.result || !!hh.result.error || hh.result.steps.some(s => s.state === 'blocked'));
-  const code = skillsFailed(doc.skills ?? null) || doc.resolver?.error || !servesOk(doc.serves ?? null) || importsFailed.length || householdFailed ? 1 : doc.history?.exit ?? 0;
+  const tm = doc.dryRun ? undefined : doc.layout?.team;
+  const teamFailed = !!tm && (!tm.result || !!tm.result.error || teamBlocked(tm.result));
+  const code = skillsFailed(doc.skills ?? null) || doc.resolver?.error || !servesOk(doc.serves ?? null) || importsFailed.length || householdFailed || teamFailed ? 1 : doc.history?.exit ?? 0;
   const plugins = harness === 'claude-code' && !doc.remove ? claudeCodeChannelPlugins() : [];
   const exposure = plugins.length ? sharedTokenNotice({ kind: 'stdio', harness }, { channelPlugins: plugins, serves: exposureServesVia(doc.launcher) }) : null;
   const notices = exposure ? [...doc.notices, exposure] : doc.notices;

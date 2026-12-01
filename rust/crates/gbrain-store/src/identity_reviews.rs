@@ -63,6 +63,11 @@ struct ReviewRecord {
     /// fingerprint was kept (a record written before the column existed reads as none).
     #[serde(default)]
     evidence: Option<Vec<String>>,
+    /// `never` on a people reject or hold built on private or owner-only evidence: reconcile and a
+    /// repository attach must never write it to git. None otherwise, and on a record written before
+    /// the mark existed.
+    #[serde(default)]
+    git_export: Option<String>,
 }
 
 impl ReviewRecord {
@@ -123,6 +128,9 @@ pub struct DecisionInput {
     /// Stored when it is not empty, else none.
     #[serde(default)]
     pub evidence: Option<Vec<String>>,
+    /// `never` or none (the SQL column's CHECK).
+    #[serde(default)]
+    pub git_export: Option<String>,
 }
 
 /// `applyIdentityDecisions(input)`.
@@ -346,6 +354,7 @@ impl Store {
                     "entity_id": r.entity_id, "canonical": canonical, "decided_by": r.decided_by,
                     "decided_at": timestamptz_text(r.decided_at_us), "origin": r.origin,
                     "home_source_id": r.home_source_id, "git_blob": r.git_blob, "evidence": r.evidence,
+                    "git_export": r.git_export,
                 })
             })
             .collect();
@@ -408,6 +417,11 @@ impl Store {
                     "{MEMBER}: verdict must be same or different"
                 )));
             }
+            if !matches!(d.git_export.as_deref(), None | Some("never")) {
+                return Err(StoreError::invalid(format!(
+                    "{MEMBER}: git_export must be never or null"
+                )));
+            }
             if !matches!(d.origin.as_str(), "database" | "git") {
                 return Err(StoreError::invalid(format!(
                     "{MEMBER}: origin must be database or git"
@@ -451,6 +465,7 @@ impl Store {
                     home_source_id: d.home_source_id.clone(),
                     git_blob: d.git_blob.clone(),
                     evidence: d.evidence.clone().filter(|e| !e.is_empty()),
+                    git_export: d.git_export.clone(),
                 };
                 put_json(tx, &review_key(&d.decision_id), &rec)?;
             }
@@ -620,6 +635,7 @@ mod tests {
             home_source_id: None,
             git_blob: None,
             evidence: None,
+            git_export: None,
         };
         let rows = vec![
             ("a".to_string(), rec("same", Some("e"))),
@@ -637,6 +653,7 @@ mod tests {
         });
         let rec: ReviewRecord = serde_json::from_value(old).unwrap();
         assert_eq!(rec.evidence, None);
+        assert_eq!(rec.git_export, None);
     }
 
     #[test]

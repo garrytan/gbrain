@@ -64,7 +64,8 @@ a remote connection cannot clear the problem itself).
 
 - **You, at your own terminal** (`gbrain correct` with no agent marker in the environment): you type a short code,
   and the rule is active and loaded by your agents straight away.
-- **Your own agent** (your credential speaking for itself, or the CLI run by an agent): the rule is active for search at once
+- **Your own agent** (your credential speaking for itself, the CLI run by an agent, or, on a brain with one user, an
+  MCP server your agent runs locally over stdio): the fact is fixed and the rule is active for search at once
   and reads as "you told your agent this". It joins the standing-rules section only after you approve that exact
   revision: `gbrain rules approve <id>@<revision>`. The receipt's `next` names the command. A call your credential
   makes for an audience, for an attested person, or through a subagent or slug fence proposes the rule instead, as
@@ -87,7 +88,9 @@ a remote connection cannot clear the problem itself).
   lock so calls sent together cannot pass it (`correct_proposals_capped`). A member's `me` rule loads only for that member's
   agents, never for yours; a shared credential acting for you saves your `me` rule private to you, and a connection that
   acts for no member cannot save a `me` rule (`invalid_params`), except on a brain with no owner set and no members,
-  where it is the brain's one user and the rule is proposed private for you to approve. A team rule
+  where it is the brain's one user and the rule is saved private to you. A brain has one user when it has no owner set,
+  no members, and `access.serves` is not `several`; there a local stdio MCP server counts as your own agent (above),
+  while a token that acts for no member still proposes and leaves the fact unchanged until you approve. A team rule
   a member proposes is readable by every agent of the brain, never only by the member who wrote it.
 - **Guests**, and calls made on behalf of a guest, cannot correct anything (`correct_guest_refused`). A rule page a caller
   cannot write (a member limited to labelled pages proposing a team rule, for example) fails the call and leaves no receipt.
@@ -117,7 +120,10 @@ approved in the last 7 days are named at the end.
 - `context_pack` with `include_rules: true` adds a `rules` field.
 - `gbrain compile-context --include-rules` adds them to a compiled context file (never into a file git tracks).
 - The session-start pack adds a standing-rules section only when you switch it on with
-  `gbrain config set rules.session_start on`. It is off by default until our cross-harness test shows it helps.
+  `gbrain config set rules.session_start on` (`off` switches it off again). It stays off by default because, tested in
+  Claude Code and Codex, it helped with one kind of rule only: agents already followed rules about roles and values
+  without it, but followed ways-of-working rules (how to do the work, such as "run the tests before you commit") clearly
+  more often with it on, and coding tasks went no worse. If most of your rules are ways of working, switch it on.
 
 ## Managing rules
 

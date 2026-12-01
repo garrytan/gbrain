@@ -13,6 +13,7 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { OWNER_ONLY_HELD } from '../core/access/owner-only.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import type { ColumnMeta } from '../core/persistence/engine-graduation.types.ts';
 import {
@@ -21,16 +22,43 @@ import {
 import type { SeedDigest, SeedImportResult, SeedPlan, SeedRow } from '../core/rust-engine/store.ts';
 import { rowDigest, sortKey, sortKeyUnsupported } from './follow-digest.ts';
 import type { ManagedStorageRecord } from './managed-gate.ts';
+import { lockOwnerOnlyMarks, ownerOnlyMarksPresent } from './read-pool.ts';
 import { countSeedGaps, primaryTables, type SeedQuery } from './seed-gaps.ts';
 
 export const SEED_RECORD_VERSION = 1;
 export const DEFAULT_SEED_BATCH_ROWS = 500;
 export const DEFAULT_SEED_BUDGET_MS = 30 * 60_000;
+/** The largest `--batch-rows`: one batch is held in memory twice (the read and the store call). */
+export const MAX_SEED_BATCH_ROWS = 10_000;
+/** Sets the seed budget in minutes when `--budget-minutes` is not given; `0` or `none` means no limit. */
+export const SEED_BUDGET_ENV = 'GBRAIN_SHADOW_SEED_BUDGET_MINUTES';
+
+/**
+ * A seed budget in minutes, as `--budget-minutes` or `GBRAIN_SHADOW_SEED_BUDGET_MINUTES` give it, in milliseconds:
+ * null for `0` or `none` (no limit), undefined for text that is not a number of minutes.
+ */
+export function parseSeedBudgetMs(raw: string): number | null | undefined {
+  const text = raw.trim().toLowerCase();
+  if (text === 'none') return null;
+  if (!/^\d+(\.\d+)?$/.test(text)) return undefined;
+  const minutes = Number(text);
+  if (minutes === 0) return null;
+  const ms = Math.max(1, Math.round(minutes * 60_000));
+  return Number.isFinite(ms) ? ms : undefined;
+}
+
+/** `30-minute`, `1.5-minute`: the budget as the error text names it. */
+function budgetText(budgetMs: number): string {
+  const minutes = budgetMs / 60_000;
+  return `${Number.isInteger(minutes) ? minutes : Number(minutes.toFixed(2))}-minute`;
+}
 
 /** The store calls the seed makes: `RustStore`'s seed methods. */
 export interface SeedTarget {
   seedPlan(): Promise<SeedPlan>;
   importRelation(seedId: string, relation: string, rows: SeedRow[], digests?: SeedDigest[]): Promise<SeedImportResult>;
+  /** The primary's owner-only held flag was set at the seed's snapshot: the store holds too. Resolves true when it wrote the record. */
+  holdOwnerOnly(seedId: string): Promise<boolean>;
 }
 
 export interface SeedRelationRecord {
@@ -80,16 +108,20 @@ export interface SeedOptions {
   /** The storage mode the caller read before the snapshot; recorded in `seed.json` as is. */
   storage?: ManagedStorageRecord;
   batchRows?: number;
-  budgetMs?: number;
+  /** The wall-clock budget in milliseconds; null means no limit, undefined the default (30 minutes). */
+  budgetMs?: number | null;
   now?: () => Date;
   seedId?: string;
   /** Called after each batch, for progress on stderr; the seed waits for a returned promise. */
   onBatch?: (relation: string, rowsRead: number) => void | Promise<void>;
 }
 
+/** What to run after a budget stop: a larger budget, with `--restart` to clear the partial store first. */
+export const SEED_BUDGET_FIX = `Raise the budget and seed again from the start: gbrain engine shadow seed --restart --budget-minutes <n> (or set ${SEED_BUDGET_ENV}; 0 or none means no limit). --restart deletes the partial Rust store first; nothing in the brain changes`;
+
 export class SeedBudgetError extends Error {
   constructor(readonly relation: string, readonly budgetMs: number) {
-    super(`the seed ran past its ${Math.round(budgetMs / 60_000)}-minute budget while copying ${relation}`);
+    super(`the seed ran past its ${budgetText(budgetMs)} budget while copying ${relation}, so it stopped; the Rust store holds a partial seed and no seed.json was written. ${SEED_BUDGET_FIX}`);
   }
 }
 
@@ -99,6 +131,34 @@ const PROJECTION_JOB_COLUMNS = [
   ['projection_job_reason', 'j.reason'],
   ['projection_job_updated_at', 'j.updated_at'],
 ] as const;
+
+/** The owner-only held flag (migration v322): a comment on `owner_only_marks`. False on a primary with no such table. */
+const OWNER_ONLY_HELD_SQL = "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_description d WHERE d.objoid = pg_catalog.to_regclass('public.owner_only_marks') AND d.classoid = 'pg_catalog.pg_class'::pg_catalog.regclass AND d.objsubid = 0 AND d.description = $1)::text AS held";
+
+/**
+ * Whether the primary's owner-only held flag is set. No row shows it, so neither a follow apply nor a relation digest
+ * can carry it: the seed reads it once, and every reconcile pass over `owner_only_marks` reads it again.
+ */
+export async function primaryOwnerOnlyHeld(query: SeedQuery): Promise<boolean> {
+  return (await query(OWNER_ONLY_HELD_SQL, [OWNER_ONLY_HELD]))[0]?.held === 'true';
+}
+
+/**
+ * Whether this login's reads of `owner_only_marks` are incomplete (row-level security limits them; v322
+ * `gbrain_owner_only_marks_denied('r')`), so a mark missing from what it reads may still exist. False on a primary that
+ * has no such check.
+ */
+export async function ownerOnlyMarksUnreadable(query: SeedQuery): Promise<boolean> {
+  const [check] = await query("SELECT (pg_catalog.to_regprocedure('public.gbrain_owner_only_marks_denied(text)') IS NOT NULL)::text AS present");
+  if (check?.present !== 'true') return false;
+  return (await query("SELECT public.gbrain_owner_only_marks_denied('r')::text AS denied"))[0]?.denied === 'true';
+}
+
+/** Throws `owner_only_marks_unreadable` when this login cannot read every owner-only mark (`ownerOnlyMarksUnreadable`). */
+async function refuseUnreadableMarks(query: SeedQuery): Promise<void> {
+  if (!await ownerOnlyMarksUnreadable(query)) return;
+  throw Object.assign(new Error('shadow seed: row-level security limits what this login reads of owner_only_marks; seed with a login that reads every mark'), { code: 'owner_only_marks_unreadable' });
+}
 
 const TERMINAL_JOB_STATUSES = ['completed', 'failed', 'dead', 'cancelled'];
 
@@ -138,22 +198,34 @@ async function countRows(query: SeedQuery, sql: string, params: unknown[] = []):
 
 /**
  * Seeds `target` from `primary` in one read-only snapshot and returns the record to write as `seed.json`.
- * Throws `SeedBudgetError` past the budget; the store then holds a partial seed and must be replaced.
+ * Throws `SeedBudgetError` past the budget; the store then holds a partial seed and must be replaced
+ * (`gbrain engine shadow seed --restart`). A seed never resumes into a partial store: every row it copies must come
+ * from the one snapshot it reads.
  */
 export async function runSeed(primary: BrainEngine, target: SeedTarget, opts: SeedOptions): Promise<SeedRecord> {
   const now = opts.now ?? (() => new Date());
   const batchRows = opts.batchRows ?? DEFAULT_SEED_BATCH_ROWS;
-  const budgetMs = opts.budgetMs ?? DEFAULT_SEED_BUDGET_MS;
+  const budgetMs = opts.budgetMs === undefined ? DEFAULT_SEED_BUDGET_MS : opts.budgetMs;
   const started = now();
   const seedId = opts.seedId ?? `seed-${started.toISOString().replace(/[-:.]/g, '')}-${randomUUID().slice(0, 8)}`;
   const plan = await target.seedPlan();
+  const marks = await ownerOnlyMarksPresent(primary);
 
   return primary.transaction(async tx => {
     const query = digestQuery(tx);
-    // The first statement of the transaction fixes its snapshot for every later read.
+    // The first non-utility statement of the transaction fixes its snapshot for every later read: the marks lock comes
+    // before it, so a row-level security policy on the marks cannot change between the snapshot and their read.
     await query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
+    if (marks) await lockOwnerOnlyMarks(query);
     await query(DIGEST_SESSION_SETTINGS);
     const tables = new Set(await primaryTables(query));
+    // A login whose reads of the marks row-level security limits would copy only some of them: a store seeded so reads
+    // rows the primary hides. The seed refuses, before any row and again after the last, so a policy that takes effect
+    // while it copies is seen too.
+    await refuseUnreadableMarks(query);
+    // The held flag is a catalog comment no row shows: a mark or owner-only source that set it may be gone. Copied before
+    // any row, so an addon that cannot hold refuses before the store is half seeded.
+    if (await primaryOwnerOnlyHeld(query)) await target.holdOwnerOnly(seedId);
 
     const relations: Record<string, SeedRelationRecord> = {};
     const values: Record<string, number> = {};
@@ -166,7 +238,7 @@ export async function runSeed(primary: BrainEngine, target: SeedTarget, opts: Se
       const digested = sortKeyUnsupported(read.key) === null;
       let after: readonly string[] | null = null;
       for (;;) {
-        if (now().getTime() - started.getTime() > budgetMs) throw new SeedBudgetError(relation, budgetMs);
+        if (budgetMs !== null && now().getTime() - started.getTime() > budgetMs) throw new SeedBudgetError(relation, budgetMs);
         const rows = await readKeysetRows(tx, read, after, batchRows);
         if (!rows.length) break;
         const result = await target.importRelation(seedId, relation, rows.map(r => r.values), digested
@@ -185,6 +257,7 @@ export async function runSeed(primary: BrainEngine, target: SeedTarget, opts: Se
       rec.unmapped_columns = [...unmapped].sort();
     }
 
+    await refuseUnreadableMarks(query);
     const gaps = await countSeedGaps(plan, query);
     const notCopied: SeedRecord['losses']['not_copied'] = [];
     for (const n of plan.not_copied) {

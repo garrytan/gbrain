@@ -6,10 +6,17 @@
  * against master's text). Discovery keeps master's four shapes: with or without the connector opt-out (its page types and
  * source kinds are the literal lists connector-atoms.ts spliced) and with or without the affected-slug filter. Discovery is
  * sync-21's text (GST-4020 #10542, #9888 #10483): the per-source opt-out, the still-current scan and atoms tests, and no
- * body column (cycle/extract-atoms-page-state.ts canonicalPageInputs reads each page's canonical snapshot).
+ * body column (cycle/extract-atoms-page-state.ts canonicalPageInputs reads each page's canonical snapshot). Since sync 24a
+ * (rust-engine/main 196d139ffc) it is master's GST-4061 text (14b8b27070, #10622): the predicate is
+ * `((TRUE <managed> <scan state> <atoms current>) OR <renamed-private re-offer>)`, and the managed test stays retryable
+ * after a newer world withdrawal. The re-offer is built per statement by the caller (`renamedReoffer`, the
+ * privacy fragment reads the current configuration) and replaces the slot each constant carries, as
+ * engine-sql/atom-backlog.ts does for the backlog count.
  * The Rust engine refuses `listExtractablePages` by name (rust/docs/store/extract-atoms.md): its store keeps none of the
  * sync-21 discovery state, so a Rust brain refuses the phase before discovery and before any model call.
  */
+import { RENAMED_REOFFER_SLOT } from './atom-backlog.ts'; // the backlog count's re-offer slot, shared so the two cannot drift
+
 type Raw = { executeRaw<R = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<R[]> };
 
 /** Discovery's inputs, all resolved by the caller. */
@@ -30,6 +37,11 @@ export interface ExtractablePageQuery {
    * for the page's current input pin and not a partial hold, is skipped by the phase and so is left out of discovery.
    */
   holdIds: readonly string[];
+  /**
+   * GST-4061: `renamedPrivateReofferSql()` (cycle/extract-atoms-page-state.ts), the test that offers a page renamed to
+   * private again whatever its content hash. The caller builds it per statement; null or absent offers no such page.
+   */
+  renamedReoffer?: string | null;
 }
 
 /** One extractable page with the identity its state rows pin to (its body is read from its canonical snapshot). */
@@ -55,12 +67,15 @@ export const EXTRACTABLE_PAGES_SQL = `
       AND COALESCE(p.frontmatter->>'dream_generated', '') <> 'true'
       AND NOT (p.type = 'source' AND COALESCE(p.frontmatter ? 'raw', false))
       AND (octet_length(p.compiled_truth) >= 4 * $3 OR (octet_length(p.compiled_truth) >= $3 AND length(p.compiled_truth) >= $3))
-      AND NOT EXISTS (SELECT 1 FROM op_checkpoints ac
+      AND ((TRUE AND NOT EXISTS (SELECT 1 FROM op_checkpoints ac
   WHERE ac.op='managed-atoms' AND ac.completed_keys->0->>'sourceId'=p.source_id
     AND ac.completed_keys->0->>'incarnation'=(SELECT incarnation::text FROM sources WHERE id=p.source_id)
     AND ac.completed_keys->0->>'kind'='page'
     AND ac.completed_keys->0->>'pageId'=p.id::text AND ac.completed_keys->0->>'contentHash'=p.content_hash
-    AND (ac.completed_keys->0->>'failure' IS NULL OR ac.completed_keys->0->>'held'='true'))
+    AND ((ac.completed_keys->0->>'failure' IS NULL AND NOT EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id=p.source_id
+        AND w.visibility='world' AND w.subject IN ('*', p.slug) AND w.withdrawn_at > CASE WHEN ac.completed_keys->0->'withdrawnAt' IS NOT NULL
+          THEN COALESCE((ac.completed_keys->0->>'withdrawnAt')::timestamptz, '-infinity'::timestamptz) ELSE ac.updated_at END))
+      OR ac.completed_keys->0->>'held'='true'))
       AND NOT EXISTS (
   SELECT 1 FROM extract_atoms_page_state scan
   WHERE scan.source_incarnation=(SELECT s.incarnation FROM sources s WHERE s.id=p.source_id)
@@ -73,13 +88,6 @@ export const EXTRACTABLE_PAGES_SQL = `
     SELECT 1 FROM fact_withdrawals w
     WHERE w.source_id=p.source_id AND w.visibility='world' AND w.subject IN ('*', p.slug) AND w.withdrawn_at > scan.updated_at)
 )
-      AND COALESCE(p.frontmatter->>'extract_atoms', '') <> 'false'
-      AND NOT EXISTS (SELECT 1 FROM sources xs WHERE xs.id = p.source_id AND xs.config->>'extract_atoms' = 'false')
-      AND NOT EXISTS (SELECT 1 FROM derived_generations dg
-        WHERE dg.source_id = p.source_id AND dg.kind = 'atom' AND dg.state = 'held' AND dg.owner_key = 'source_slug:' || p.slug
-          AND dg.hold_id = ANY($5::text[]) AND COALESCE(dg.held_context->>'partial', 'false') <> 'true'
-          AND dg.input_pin IN (p.content_hash, p.content_hash || ':' || p.id::text || ':' || p.knowledge_revision::text))
-      
       AND (NOT EXISTS (
     SELECT 1 FROM pages atom
     WHERE atom.type = 'atom' AND atom.source_id = p.source_id
@@ -97,7 +105,14 @@ export const EXTRACTABLE_PAGES_SQL = `
     JOIN fact_withdrawals w ON w.source_id=p.source_id AND w.visibility='world' AND w.subject IN ('*', p.slug) AND w.withdrawn_at > done.updated_at
     WHERE done.source_incarnation=(SELECT s.incarnation FROM sources s WHERE s.id=p.source_id)
       AND done.page_id=p.id AND done.content_hash=p.content_hash
-  ))
+  ))) OR FALSE /*renamed-reoffer*/)
+      AND COALESCE(p.frontmatter->>'extract_atoms', '') <> 'false'
+      AND NOT EXISTS (SELECT 1 FROM sources xs WHERE xs.id = p.source_id AND xs.config->>'extract_atoms' = 'false')
+      AND NOT EXISTS (SELECT 1 FROM derived_generations dg
+        WHERE dg.source_id = p.source_id AND dg.kind = 'atom' AND dg.state = 'held' AND dg.owner_key = 'source_slug:' || p.slug
+          AND dg.hold_id = ANY($5::text[]) AND COALESCE(dg.held_context->>'partial', 'false') <> 'true'
+          AND dg.input_pin IN (p.content_hash, p.content_hash || ':' || p.id::text || ':' || p.knowledge_revision::text))
+      
     ORDER BY p.updated_at DESC
     LIMIT $4
   `;
@@ -116,12 +131,15 @@ export const EXTRACTABLE_PAGES_FILTERED_SQL = `
       AND COALESCE(p.frontmatter->>'dream_generated', '') <> 'true'
       AND NOT (p.type = 'source' AND COALESCE(p.frontmatter ? 'raw', false))
       AND (octet_length(p.compiled_truth) >= 4 * $3 OR (octet_length(p.compiled_truth) >= $3 AND length(p.compiled_truth) >= $3))
-      AND NOT EXISTS (SELECT 1 FROM op_checkpoints ac
+      AND ((TRUE AND NOT EXISTS (SELECT 1 FROM op_checkpoints ac
   WHERE ac.op='managed-atoms' AND ac.completed_keys->0->>'sourceId'=p.source_id
     AND ac.completed_keys->0->>'incarnation'=(SELECT incarnation::text FROM sources WHERE id=p.source_id)
     AND ac.completed_keys->0->>'kind'='page'
     AND ac.completed_keys->0->>'pageId'=p.id::text AND ac.completed_keys->0->>'contentHash'=p.content_hash
-    AND (ac.completed_keys->0->>'failure' IS NULL OR ac.completed_keys->0->>'held'='true'))
+    AND ((ac.completed_keys->0->>'failure' IS NULL AND NOT EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id=p.source_id
+        AND w.visibility='world' AND w.subject IN ('*', p.slug) AND w.withdrawn_at > CASE WHEN ac.completed_keys->0->'withdrawnAt' IS NOT NULL
+          THEN COALESCE((ac.completed_keys->0->>'withdrawnAt')::timestamptz, '-infinity'::timestamptz) ELSE ac.updated_at END))
+      OR ac.completed_keys->0->>'held'='true'))
       AND NOT EXISTS (
   SELECT 1 FROM extract_atoms_page_state scan
   WHERE scan.source_incarnation=(SELECT s.incarnation FROM sources s WHERE s.id=p.source_id)
@@ -134,13 +152,6 @@ export const EXTRACTABLE_PAGES_FILTERED_SQL = `
     SELECT 1 FROM fact_withdrawals w
     WHERE w.source_id=p.source_id AND w.visibility='world' AND w.subject IN ('*', p.slug) AND w.withdrawn_at > scan.updated_at)
 )
-      AND COALESCE(p.frontmatter->>'extract_atoms', '') <> 'false'
-      AND NOT EXISTS (SELECT 1 FROM sources xs WHERE xs.id = p.source_id AND xs.config->>'extract_atoms' = 'false')
-      AND NOT EXISTS (SELECT 1 FROM derived_generations dg
-        WHERE dg.source_id = p.source_id AND dg.kind = 'atom' AND dg.state = 'held' AND dg.owner_key = 'source_slug:' || p.slug
-          AND dg.hold_id = ANY($5::text[]) AND COALESCE(dg.held_context->>'partial', 'false') <> 'true'
-          AND dg.input_pin IN (p.content_hash, p.content_hash || ':' || p.id::text || ':' || p.knowledge_revision::text))
-      AND p.slug = ANY($6::text[])
       AND (NOT EXISTS (
     SELECT 1 FROM pages atom
     WHERE atom.type = 'atom' AND atom.source_id = p.source_id
@@ -158,7 +169,14 @@ export const EXTRACTABLE_PAGES_FILTERED_SQL = `
     JOIN fact_withdrawals w ON w.source_id=p.source_id AND w.visibility='world' AND w.subject IN ('*', p.slug) AND w.withdrawn_at > done.updated_at
     WHERE done.source_incarnation=(SELECT s.incarnation FROM sources s WHERE s.id=p.source_id)
       AND done.page_id=p.id AND done.content_hash=p.content_hash
-  ))
+  ))) OR FALSE /*renamed-reoffer*/)
+      AND COALESCE(p.frontmatter->>'extract_atoms', '') <> 'false'
+      AND NOT EXISTS (SELECT 1 FROM sources xs WHERE xs.id = p.source_id AND xs.config->>'extract_atoms' = 'false')
+      AND NOT EXISTS (SELECT 1 FROM derived_generations dg
+        WHERE dg.source_id = p.source_id AND dg.kind = 'atom' AND dg.state = 'held' AND dg.owner_key = 'source_slug:' || p.slug
+          AND dg.hold_id = ANY($5::text[]) AND COALESCE(dg.held_context->>'partial', 'false') <> 'true'
+          AND dg.input_pin IN (p.content_hash, p.content_hash || ':' || p.id::text || ':' || p.knowledge_revision::text))
+      AND p.slug = ANY($6::text[])
     ORDER BY p.updated_at DESC
     LIMIT $4
   `;
@@ -177,12 +195,15 @@ export const EXTRACTABLE_PAGES_CONNECTORS_OUT_SQL = `
       AND COALESCE(p.frontmatter->>'dream_generated', '') <> 'true'
       AND NOT (p.type = 'source' AND COALESCE(p.frontmatter ? 'raw', false))
       AND (octet_length(p.compiled_truth) >= 4 * $3 OR (octet_length(p.compiled_truth) >= $3 AND length(p.compiled_truth) >= $3))
-      AND NOT EXISTS (SELECT 1 FROM op_checkpoints ac
+      AND ((TRUE AND NOT EXISTS (SELECT 1 FROM op_checkpoints ac
   WHERE ac.op='managed-atoms' AND ac.completed_keys->0->>'sourceId'=p.source_id
     AND ac.completed_keys->0->>'incarnation'=(SELECT incarnation::text FROM sources WHERE id=p.source_id)
     AND ac.completed_keys->0->>'kind'='page'
     AND ac.completed_keys->0->>'pageId'=p.id::text AND ac.completed_keys->0->>'contentHash'=p.content_hash
-    AND (ac.completed_keys->0->>'failure' IS NULL OR ac.completed_keys->0->>'held'='true'))
+    AND ((ac.completed_keys->0->>'failure' IS NULL AND NOT EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id=p.source_id
+        AND w.visibility='world' AND w.subject IN ('*', p.slug) AND w.withdrawn_at > CASE WHEN ac.completed_keys->0->'withdrawnAt' IS NOT NULL
+          THEN COALESCE((ac.completed_keys->0->>'withdrawnAt')::timestamptz, '-infinity'::timestamptz) ELSE ac.updated_at END))
+      OR ac.completed_keys->0->>'held'='true'))
       AND NOT EXISTS (
   SELECT 1 FROM extract_atoms_page_state scan
   WHERE scan.source_incarnation=(SELECT s.incarnation FROM sources s WHERE s.id=p.source_id)
@@ -195,14 +216,6 @@ export const EXTRACTABLE_PAGES_CONNECTORS_OUT_SQL = `
     SELECT 1 FROM fact_withdrawals w
     WHERE w.source_id=p.source_id AND w.visibility='world' AND w.subject IN ('*', p.slug) AND w.withdrawn_at > scan.updated_at)
 )
-      AND COALESCE(p.frontmatter->>'extract_atoms', '') <> 'false' AND NOT (p.type IN ('email','meeting') AND EXISTS (SELECT 1 FROM sources cs
-        WHERE cs.id = p.source_id AND cs.config->>'kind' IN ('google','github','meetings','slack','imessage','apple-contacts')))
-      AND NOT EXISTS (SELECT 1 FROM sources xs WHERE xs.id = p.source_id AND xs.config->>'extract_atoms' = 'false')
-      AND NOT EXISTS (SELECT 1 FROM derived_generations dg
-        WHERE dg.source_id = p.source_id AND dg.kind = 'atom' AND dg.state = 'held' AND dg.owner_key = 'source_slug:' || p.slug
-          AND dg.hold_id = ANY($5::text[]) AND COALESCE(dg.held_context->>'partial', 'false') <> 'true'
-          AND dg.input_pin IN (p.content_hash, p.content_hash || ':' || p.id::text || ':' || p.knowledge_revision::text))
-      
       AND (NOT EXISTS (
     SELECT 1 FROM pages atom
     WHERE atom.type = 'atom' AND atom.source_id = p.source_id
@@ -220,7 +233,15 @@ export const EXTRACTABLE_PAGES_CONNECTORS_OUT_SQL = `
     JOIN fact_withdrawals w ON w.source_id=p.source_id AND w.visibility='world' AND w.subject IN ('*', p.slug) AND w.withdrawn_at > done.updated_at
     WHERE done.source_incarnation=(SELECT s.incarnation FROM sources s WHERE s.id=p.source_id)
       AND done.page_id=p.id AND done.content_hash=p.content_hash
-  ))
+  ))) OR FALSE /*renamed-reoffer*/)
+      AND COALESCE(p.frontmatter->>'extract_atoms', '') <> 'false' AND NOT (p.type IN ('email','meeting') AND EXISTS (SELECT 1 FROM sources cs
+        WHERE cs.id = p.source_id AND cs.config->>'kind' IN ('google','github','meetings','slack','imessage','apple-contacts')))
+      AND NOT EXISTS (SELECT 1 FROM sources xs WHERE xs.id = p.source_id AND xs.config->>'extract_atoms' = 'false')
+      AND NOT EXISTS (SELECT 1 FROM derived_generations dg
+        WHERE dg.source_id = p.source_id AND dg.kind = 'atom' AND dg.state = 'held' AND dg.owner_key = 'source_slug:' || p.slug
+          AND dg.hold_id = ANY($5::text[]) AND COALESCE(dg.held_context->>'partial', 'false') <> 'true'
+          AND dg.input_pin IN (p.content_hash, p.content_hash || ':' || p.id::text || ':' || p.knowledge_revision::text))
+      
     ORDER BY p.updated_at DESC
     LIMIT $4
   `;
@@ -239,12 +260,15 @@ export const EXTRACTABLE_PAGES_CONNECTORS_OUT_FILTERED_SQL = `
       AND COALESCE(p.frontmatter->>'dream_generated', '') <> 'true'
       AND NOT (p.type = 'source' AND COALESCE(p.frontmatter ? 'raw', false))
       AND (octet_length(p.compiled_truth) >= 4 * $3 OR (octet_length(p.compiled_truth) >= $3 AND length(p.compiled_truth) >= $3))
-      AND NOT EXISTS (SELECT 1 FROM op_checkpoints ac
+      AND ((TRUE AND NOT EXISTS (SELECT 1 FROM op_checkpoints ac
   WHERE ac.op='managed-atoms' AND ac.completed_keys->0->>'sourceId'=p.source_id
     AND ac.completed_keys->0->>'incarnation'=(SELECT incarnation::text FROM sources WHERE id=p.source_id)
     AND ac.completed_keys->0->>'kind'='page'
     AND ac.completed_keys->0->>'pageId'=p.id::text AND ac.completed_keys->0->>'contentHash'=p.content_hash
-    AND (ac.completed_keys->0->>'failure' IS NULL OR ac.completed_keys->0->>'held'='true'))
+    AND ((ac.completed_keys->0->>'failure' IS NULL AND NOT EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id=p.source_id
+        AND w.visibility='world' AND w.subject IN ('*', p.slug) AND w.withdrawn_at > CASE WHEN ac.completed_keys->0->'withdrawnAt' IS NOT NULL
+          THEN COALESCE((ac.completed_keys->0->>'withdrawnAt')::timestamptz, '-infinity'::timestamptz) ELSE ac.updated_at END))
+      OR ac.completed_keys->0->>'held'='true'))
       AND NOT EXISTS (
   SELECT 1 FROM extract_atoms_page_state scan
   WHERE scan.source_incarnation=(SELECT s.incarnation FROM sources s WHERE s.id=p.source_id)
@@ -257,14 +281,6 @@ export const EXTRACTABLE_PAGES_CONNECTORS_OUT_FILTERED_SQL = `
     SELECT 1 FROM fact_withdrawals w
     WHERE w.source_id=p.source_id AND w.visibility='world' AND w.subject IN ('*', p.slug) AND w.withdrawn_at > scan.updated_at)
 )
-      AND COALESCE(p.frontmatter->>'extract_atoms', '') <> 'false' AND NOT (p.type IN ('email','meeting') AND EXISTS (SELECT 1 FROM sources cs
-        WHERE cs.id = p.source_id AND cs.config->>'kind' IN ('google','github','meetings','slack','imessage','apple-contacts')))
-      AND NOT EXISTS (SELECT 1 FROM sources xs WHERE xs.id = p.source_id AND xs.config->>'extract_atoms' = 'false')
-      AND NOT EXISTS (SELECT 1 FROM derived_generations dg
-        WHERE dg.source_id = p.source_id AND dg.kind = 'atom' AND dg.state = 'held' AND dg.owner_key = 'source_slug:' || p.slug
-          AND dg.hold_id = ANY($5::text[]) AND COALESCE(dg.held_context->>'partial', 'false') <> 'true'
-          AND dg.input_pin IN (p.content_hash, p.content_hash || ':' || p.id::text || ':' || p.knowledge_revision::text))
-      AND p.slug = ANY($6::text[])
       AND (NOT EXISTS (
     SELECT 1 FROM pages atom
     WHERE atom.type = 'atom' AND atom.source_id = p.source_id
@@ -282,7 +298,15 @@ export const EXTRACTABLE_PAGES_CONNECTORS_OUT_FILTERED_SQL = `
     JOIN fact_withdrawals w ON w.source_id=p.source_id AND w.visibility='world' AND w.subject IN ('*', p.slug) AND w.withdrawn_at > done.updated_at
     WHERE done.source_incarnation=(SELECT s.incarnation FROM sources s WHERE s.id=p.source_id)
       AND done.page_id=p.id AND done.content_hash=p.content_hash
-  ))
+  ))) OR FALSE /*renamed-reoffer*/)
+      AND COALESCE(p.frontmatter->>'extract_atoms', '') <> 'false' AND NOT (p.type IN ('email','meeting') AND EXISTS (SELECT 1 FROM sources cs
+        WHERE cs.id = p.source_id AND cs.config->>'kind' IN ('google','github','meetings','slack','imessage','apple-contacts')))
+      AND NOT EXISTS (SELECT 1 FROM sources xs WHERE xs.id = p.source_id AND xs.config->>'extract_atoms' = 'false')
+      AND NOT EXISTS (SELECT 1 FROM derived_generations dg
+        WHERE dg.source_id = p.source_id AND dg.kind = 'atom' AND dg.state = 'held' AND dg.owner_key = 'source_slug:' || p.slug
+          AND dg.hold_id = ANY($5::text[]) AND COALESCE(dg.held_context->>'partial', 'false') <> 'true'
+          AND dg.input_pin IN (p.content_hash, p.content_hash || ':' || p.id::text || ':' || p.knowledge_revision::text))
+      AND p.slug = ANY($6::text[])
     ORDER BY p.updated_at DESC
     LIMIT $4
   `;
@@ -325,7 +349,9 @@ export async function listExtractablePages(raw: Raw, query: ExtractablePageQuery
     : (filtered ? EXTRACTABLE_PAGES_FILTERED_SQL : EXTRACTABLE_PAGES_SQL);
   const params: unknown[] = [query.sourceId, query.types, query.minChars, query.limit, [...query.holdIds]];
   if (filtered) params.push(query.affectedSlugs);
-  return raw.executeRaw<ExtractablePageRow>(sql, params);
+  // A function replacer: the fragment is SQL text, and `$` sequences in it are not replacement patterns.
+  const text = query.renamedReoffer ? sql.replace(RENAMED_REOFFER_SLOT, () => query.renamedReoffer as string) : sql;
+  return raw.executeRaw<ExtractablePageRow>(text, params);
 }
 
 /** The `source_hash` of every live, unmanaged atom of `sourceId` among `hashes` (one row per atom). */

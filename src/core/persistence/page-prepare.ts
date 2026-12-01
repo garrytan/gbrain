@@ -43,7 +43,7 @@ import { admitPolicyFrontmatter } from '../policy/admission.ts';
 import { admitRuleFrontmatter } from '../rules/admission.ts';
 import { isTeamRuleSlug } from '../rules/record.ts';
 import { admitActionFrontmatter } from '../ledger/admission.ts';
-import { remoteLabelsChecked, defaultSourceMemberWriter, defaultSourceWriterIsOwner, defaultSourceWriterReaders, ownerRewriteOf, storedWriterReadsHeld } from './page-visibility.ts';
+import { remoteLabelsChecked, defaultSourceMemberWriter, defaultSourceWriterFolderShared, defaultSourceWriterIsOwner, defaultSourceWriterReaders, ownerRewriteOf, storedWriterReadsHeld } from './page-visibility.ts';
 import { loadFenceChunkOverlay } from '../eligibility/fence-overlay.ts';
 import { findLiveFileClaimants, type FileClaimant, type FileClaimTarget } from './file-claims.ts';
 import { digest, sha256 } from './digest.ts';
@@ -63,8 +63,8 @@ import { isStagingBodyRef, prepareStagedUpload } from './page-upload.ts';
 import { pipelined } from '../page-state/transactions.ts';
 import { overlayCanonicalBodiesTyped } from '../page-state/snapshot.ts';
 import { segmentedRevertRefusal } from '../page-state/versions.ts';
-import { bodyUnread, fenceBody, isSegmentedPage, pageBodySegmentedError, withoutBody } from '../page-body/page-shape.ts';
-import { fileBodyDigests, overlaidFileBodyDigests, storedBodyDigests, type ByteSource, type FileReading, type RegionDigests } from '../page-body/body-digests.ts';
+import { bodyUnread, fenceBody, isSegmentedPage, pageBodyBytes, pageBodySegmentedError, withoutBody } from '../page-body/page-shape.ts';
+import { fileBodyDigests, overlaidFileBodyDigests, rawFileBodyDigests, storedBodyDigests, type ByteSource, type FileReading, type RegionDigests } from '../page-body/body-digests.ts';
 import { ledgerApplies, type BodyLedger } from '../page-body/segment-ledger.ts';
 import { inferredHeadPrefix } from '../page-body/streamed-import.ts';
 import { fenceTooLargeError } from '../page-body/read-range.ts';
@@ -433,23 +433,37 @@ export function snapshotLedger(snapshot: PageSnapshot): BodyLedger {
 async function segmentedFileMatches(engine: BrainEngine, slug: string, bytes: ByteSource, snapshot: PageSnapshot,
   sourcePath: () => Promise<string>, activePack?: ParseOpts['activePack'], between?: () => Promise<void>): Promise<boolean> {
   const ledger = snapshotLedger(snapshot);
-  let stored: RegionDigests | undefined;
+  let stored: RegionDigests | undefined, storedRaw: RegionDigests | undefined;
   const matches = async (reading: FileReading, inferred: boolean) => {
     const file = fileBodyDigests(bytes, reading, slug, { activePack });
     await between?.();
     if (file.kind !== 'ok') return file.reason;
+    const same = (fileDigests: RegionDigests, storedDigests: RegionDigests) => {
+      const parsed = { ...file.parsed, compiled_truth: fileDigests.truth, timeline: fileDigests.timeline };
+      const type = importedFileType(parsed, snapshot.page, inferred);
+      return digest(canonical({ ...parsed, frontmatter: withoutSafetyAssessments(parsed.frontmatter), type }, parsed.tags))
+        === digest(canonical({ ...withoutBody(snapshot.page), frontmatter: withoutSafetyAssessments(snapshot.page.frontmatter ?? {}), compiled_truth: storedDigests.truth, timeline: storedDigests.timeline }, snapshot.tags));
+    };
+    if (!file.factsFence || !ledgerApplies(ledger)) {
+      stored ??= await storedBodyDigests(engine, Number(snapshot.page.id), ledger, between);
+      return same(file.digests, stored);
+    }
+    // #10589: the overlay is a function of the text and the ledger, so a file holding the stored bytes matches without
+    // it. Overlaying both copies sends each whole facts fence to the database twice, on every write to the page. A file
+    // whose regions differ in length from the stored body cannot hold its bytes, so it goes straight to the overlay.
+    const regionBytes = [...file.regions.truth, ...file.regions.timeline]
+      .reduce((n, piece) => n + ('text' in piece ? Buffer.byteLength(piece.text, 'utf8') : piece.end - piece.start), 0);
+    if (regionBytes === pageBodyBytes(snapshot.page)) {
+      storedRaw ??= await storedBodyDigests(engine, Number(snapshot.page.id), { withdrawals: [] }, between);
+      if (same(await rawFileBodyDigests(bytes, reading, file.regions, between), storedRaw)) return true;
+    }
     // A facts fence under a ledger that applies is compared overlaid, one complete fence block at a time; a fence longer
     // than FENCE_MAX_BYTES refuses, as the stored side's trusted read does.
-    const fileDigests = file.factsFence && ledgerApplies(ledger)
-      ? await overlaidFileBodyDigests(bytes, reading, file.regions, async text => (await overlayCanonicalBodiesTyped(engine, text, '',
-        ledger.withdrawals, { sourceId: snapshot.page.source_id, marker: ledger.globalPurges })).compiled_truth,
-      fence => fenceTooLargeError(slug, snapshot.page.source_id, fence), between)
-      : file.digests;
-    const parsed = { ...file.parsed, compiled_truth: fileDigests.truth, timeline: fileDigests.timeline };
-    const type = importedFileType(parsed, snapshot.page, inferred);
+    const fileDigests = await overlaidFileBodyDigests(bytes, reading, file.regions, async text => (await overlayCanonicalBodiesTyped(engine, text, '',
+      ledger.withdrawals, { sourceId: snapshot.page.source_id, marker: ledger.globalPurges })).compiled_truth,
+    fence => fenceTooLargeError(slug, snapshot.page.source_id, fence), between);
     stored ??= await storedBodyDigests(engine, Number(snapshot.page.id), ledger, between);
-    return digest(canonical({ ...parsed, frontmatter: withoutSafetyAssessments(parsed.frontmatter), type }, parsed.tags))
-      === digest(canonical({ ...withoutBody(snapshot.page), frontmatter: withoutSafetyAssessments(snapshot.page.frontmatter ?? {}), compiled_truth: stored.truth, timeline: stored.timeline }, snapshot.tags));
+    return same(fileDigests, stored);
   };
   const raw = await matches({ prefix: new Uint8Array(0), skip: 0 }, false);
   if (raw === true) return true;
@@ -479,19 +493,8 @@ export async function prepareFileTarget(engine: BrainEngine, row: Pick<WriteRequ
   // large-file.ts), and the push gate scans a staged file over the cap in bounded windows (workspace-push.ts).
   if (content !== null && !isStreamedContent(content) && Buffer.byteLength(content, 'utf-8') > PUSH_SCAN_MAX_FILE_BYTES) throw opError('request_too_large', 'The canonical file would exceed the pre-push secret-scan cap.',
     `Nothing was written. The rendered file of ${row.slug} is over ${PUSH_SCAN_MAX_FILE_BYTES} bytes, which the pre-push secret scan cannot scan, so it would block every push of source ${row.source_id}. Keep the page under the 24 MiB page ceiling (docs/guides/memory-boundaries.md#large-pages).`);
-  // #6212: a legacy slug (admitted only to delete or restore its existing row) never owns a file: its recorded
-  // source_uri or source_path may name the file of another page, such as the one sync now slugs it to.
-  if (!isOpPageSlug(row.slug)) return undefined;
-  // #5409: a read-only mirror's checkout belongs to its Git remote; nothing is written or removed there.
-  if (await sourceMirrorReadOnly(engine, row.source_id)) return undefined;
-  if (snapshot && !snapshot.page.source_path && await isMirrorOnlyPage(engine, row.source_id, row.slug)) return undefined;
-  // #5254: a page written while its source was unbound stays database-only in
-  // every state (live, tombstone, restore, revert, delete, purge); any file at
-  // its derived path is not its canonical file and is neither written nor removed.
-  if (snapshot && !snapshot.page.source_path && await isUnboundSourcePage(engine, row.source_id, row.slug)) return undefined;
-  // #6948: a page that gave its file up to a duplicate it was merged into never writes or removes a file again (restore,
-  // edit, purge); any file at its slug path is another page's.
-  if (snapshot && !snapshot.page.source_path && await isOriginTwinPage(engine, row.source_id, row.slug)) return undefined;
+  // A legacy slug, a read-only mirror, a mirror-only, unbound-source or origin-twin page owns no file (pageOwnsNoFile).
+  if (await pageOwnsNoFile(engine, row.source_id, row.slug, snapshot)) return undefined;
   const binding = await getWorktreeBinding(engine, row.source_id, hostId);
   if (!binding?.local_path) throw opError('owner_unavailable', 'The canonical worktree is unavailable on this host.',
     `This host does not hold source ${row.source_id}'s canonical worktree (or it has no local path), so the file of ${row.slug} was not written. Inspect the owner before resubmitting; the write publishes on the host that owns the source.`,
@@ -551,6 +554,25 @@ export async function prepareFileTarget(engine: BrainEngine, row: Pick<WriteRequ
   try {
     return await compareFileTarget(engine, row, snapshot, content, options, { root, path, mode, capturedPath, before });
   } finally { if (before instanceof FileBytes) before.close(); }
+}
+
+/**
+ * The database-only checks prepareFileTarget makes before it needs the source's worktree: true when the page owns no file
+ * in it. Admission runs the same reads before an automatic claim (page-mutations.ts), so a read that refuses (a raw
+ * statement on the Rust engine) refuses before the source is claimed.
+ */
+export async function pageOwnsNoFile(engine: BrainEngine, sourceId: string, slug: string, snapshot: PageSnapshot | null): Promise<boolean> {
+  // #6212: a legacy slug (admitted only to delete or restore its existing row) never owns a file: its recorded
+  // source_uri or source_path may name the file of another page, such as the one sync now slugs it to.
+  if (!isOpPageSlug(slug)) return true;
+  // #5409: a read-only mirror's checkout belongs to its Git remote; nothing is written or removed there.
+  if (await sourceMirrorReadOnly(engine, sourceId)) return true;
+  if (!snapshot || snapshot.page.source_path) return false;
+  // #5254: a page written while its source was unbound stays database-only in every state (live, tombstone, restore, revert,
+  // delete, purge); any file at its derived path is not its canonical file and is neither written nor removed.
+  // #6948: a page that gave its file up to a duplicate it was merged into never writes or removes a file again (restore,
+  // edit, purge); any file at its slug path is another page's.
+  return await isMirrorOnlyPage(engine, sourceId, slug) || await isUnboundSourcePage(engine, sourceId, slug) || await isOriginTwinPage(engine, sourceId, slug);
 }
 
 /** prepareFileTarget's comparison of the file at `path` (`before`, its bytes or a piecewise reading) with the snapshot. */
@@ -839,7 +861,8 @@ async function prepareDeletePageMutation(engine: BrainEngine, row: WriteRequest,
     error.detail = 'origin_twin';
     throw error;
   }
-  const prepared: PreparedMutation = { observedRevision, noop, file: committedFile ? undefined : file, ...await pageDatabaseOnlyPublication(engine, row, committedFile ? undefined : file),
+  // A shared file publishes as shared_origin (below), so the generic database-only classifier, whose answer that reason overrides, is not read for it.
+  const prepared: PreparedMutation = { observedRevision, noop, file: committedFile ? undefined : file, ...(shared ? {} : await pageDatabaseOnlyPublication(engine, row, committedFile ? undefined : file)),
     // W1: a purge bumps sources.purge_epoch, so it holds the source row exclusively from the start (retention bumps nothing, #26);
     // the derived rows' and cascaded links' streams are locked with the page.
     ...(purge && !preparedPurge?.retention ? { sourceExclusive: true } : {}),
@@ -1218,7 +1241,7 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
   // GST-2518: a lower-tier local write keeps the page's privacy labels it would widen (GST-2521: and the owner as a reader); its proposal carries the request.
   const labelGuard = await privacyLabelGuard(engine, row, trust, snapshot?.page ?? null, storedTier, incoming);
   let heldLabels: HeldPrivacyLabels | null = null;
-  const defaultSourceWriter = row.operation === 'restore_page' || row.operation === 'revert_version' ? null : await defaultSourceMemberWriter(engine, row.authority), defaultSourceOwner = await defaultSourceWriterIsOwner(engine, defaultSourceWriter), ownerRewrite = ['put_page', 'edit_page', 'append_page'].includes(row.operation) ? await ownerRewriteOf(engine, row.authority, row.source_id, row.slug, row.operation === 'put_page') : null;
+  const defaultSourceWriter = row.operation === 'restore_page' || row.operation === 'revert_version' ? null : await defaultSourceMemberWriter(engine, row.authority), defaultSourceOwner = await defaultSourceWriterIsOwner(engine, defaultSourceWriter) || await defaultSourceWriterFolderShared(engine, row.authority, row.source_id, row.slug, defaultSourceWriter), ownerRewrite = ['put_page', 'edit_page', 'append_page'].includes(row.operation) ? await ownerRewriteOf(engine, row.authority, row.source_id, row.slug, row.operation === 'put_page') : null;
   // The apply diet: the publisher's locked read of row.slug is the import base, and one read after the
   // last page write serves the read-back check, the seal, the core notice and the receipt (as sync does).
   const lean = options.coordinated === true && !targetDeleted && row.operation !== 'restore_page' && !versionTags;

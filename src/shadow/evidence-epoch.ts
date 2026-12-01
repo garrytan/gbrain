@@ -15,7 +15,9 @@ import { appendFileSync, closeSync, mkdirSync, openSync, readFileSync, renameSyn
 import { join } from 'node:path';
 import { detectAddonTarget } from '../core/rust-engine/addon-target.ts';
 import { VERSION } from '../version.ts';
+import { runningEpochInputs } from './epoch-inputs.ts';
 import { appendFault, type ShadowFault } from './ledger.ts';
+import { shadowAdapterVersion } from './adapter-identity.ts';
 
 export interface EpochInputs {
   seed_id: string;
@@ -67,7 +69,13 @@ export function capabilitySetHash(capabilities: Iterable<string>): string {
 
 /** What reading the manifest found: an epoch, no manifest file at all (no epoch has opened yet), or a manifest that is there and cannot be used (a read error, a torn or foreign file). The last is never the same as the second. */
 export type EpochRead = { kind: 'epoch'; epoch: EpochManifest } | { kind: 'absent' } | { kind: 'unreadable' };
-export function readEpochState(dir: string): EpochRead {
+
+/**
+ * The manifest as the file holds it, whatever build wrote it. ONLY for code that must see an epoch another build opened: the child that decides
+ * whether to rotate it and chains the new epoch from it (`ensureEpoch`), and the writers that tag what they record with the epoch the child
+ * counts under (the serving process, the reconcile and write-comparison passes). Anything that reports or counts evidence reads `readEpochState`.
+ */
+export function readEpochStateRaw(dir: string): EpochRead {
   let text: string;
   try { text = readFileSync(epochPath(dir), 'utf8'); } catch (e) { return (e as NodeJS.ErrnoException).code === 'ENOENT' ? { kind: 'absent' } : { kind: 'unreadable' }; }
   try {
@@ -80,10 +88,33 @@ export function readEpochState(dir: string): EpochRead {
   } catch { return { kind: 'unreadable' }; } // silent-read-ok: not silent; the caller that needs the manifest reads it as a failure, never as no epoch
 }
 
-/** The manifest, or null when it is absent or not a manifest. */
+/** The raw manifest (see {@link readEpochStateRaw}), or null when it is absent or not a manifest. */
+export function readEpochRaw(dir: string): EpochManifest | null {
+  const read = readEpochStateRaw(dir);
+  return read.kind === 'epoch' ? read.epoch : null; // silent-read-ok: no readable manifest is no epoch; the caller opens one or leaves every count absent
+}
+
+/** True when `inputs` are exactly the running build's (every one of the six). */
+function isRunningBuild(dir: string, inputs: EpochInputs): boolean {
+  const running = runningEpochInputs(dir);
+  return running !== null && canonical(running) === canonical(inputs); // inputs that cannot be computed here match nothing
+}
+
+/**
+ * What a reader that counts evidence finds: the manifest only while it names THIS build's candidate. After an upgrade the manifest on disk is the
+ * older build's until a child of this build opens a new epoch; its evidence is not this build's, so it reads as `absent` (no epoch, no shadow days,
+ * no write count: missing evidence, never unreadable and never current). Every input is compared, and an input that cannot be computed in this
+ * process (no seed, an addon that will not load) makes the manifest no evidence as well.
+ */
+export function readEpochState(dir: string): EpochRead {
+  const read = readEpochStateRaw(dir);
+  return read.kind === 'epoch' && !isRunningBuild(dir, read.epoch.inputs) ? { kind: 'absent' } : read;
+}
+
+/** The manifest of the running build's epoch (see {@link readEpochState}), or null when there is none yet or it belongs to another build. */
 export function readEpoch(dir: string): EpochManifest | null {
   const read = readEpochState(dir);
-  return read.kind === 'epoch' ? read.epoch : null; // silent-read-ok: no readable manifest is no epoch; the status leaves every count absent
+  return read.kind === 'epoch' ? read.epoch : null; // silent-read-ok: no readable current manifest is no epoch; the status leaves every count absent
 }
 
 const lockPath = (dir: string): string => join(dir, 'evidence', 'epoch.lock');
@@ -148,10 +179,10 @@ function withEpochLock<T>(dir: string, fn: () => T): T {
  * agree on one epoch. Throws (`epoch_lock_timeout`) when the lock stays held: the caller then has no epoch.
  */
 export function ensureEpoch(dir: string, inputs: EpochInputs, now: number = Date.now(), build?: EpochBuild): EpochManifest {
-  const quick = readEpoch(dir);
+  const quick = readEpochRaw(dir);
   if (quick && canonical(quick.inputs) === canonical(inputs)) return quick;
   return withEpochLock(dir, () => {
-    const current = readEpoch(dir);
+    const current = readEpochRaw(dir); // the manifest being replaced, whatever build opened it: the new epoch id chains from it
     if (current && canonical(current.inputs) === canonical(inputs)) return current;
     const next: EpochManifest = {
       version: 1, started_at: new Date(now).toISOString(), inputs, ...(build ? { build } : {}),
@@ -166,7 +197,7 @@ export function ensureEpoch(dir: string, inputs: EpochInputs, now: number = Date
 }
 
 /**
- * The epoch id a long-lived process sees: the manifest's, re-read at most every `ttlMs`. A serving process notes each
+ * The epoch id a long-lived process sees: the manifest's (raw: whatever build opened it, since this process tags what it records with the epoch the child counts under), re-read at most every `ttlMs`. A serving process notes each
  * call under the epoch current at that moment, so a rotation is seen within `ttlMs`.
  */
 export function epochWatch(dir: string, now: () => number = Date.now, ttlMs = 1_000): () => string | null {
@@ -174,20 +205,17 @@ export function epochWatch(dir: string, now: () => number = Date.now, ttlMs = 1_
   let id: string | null = null;
   return () => {
     const t = now();
-    if (t - checked >= ttlMs) { checked = t; id = readEpoch(dir)?.epoch_id ?? null; }
+    if (t - checked >= ttlMs) { checked = t; id = readEpochRaw(dir)?.epoch_id ?? null; }
     return id;
   };
 }
 
 /**
- * The version of the TS adapter that turns the Rust store's answers into engine results (src/core/rust-engine/
- * store-members/**, store-codec.ts, members.ts). It is an epoch input: bump it with any change to that mapping.
- * test/shadow-evidence.test.ts pins it to a digest of those files, so a change that forgets to bump it fails CI.
+ * The adapter identity an epoch records: the TS adapter version, the engine ABI and the addon's catalog version. The
+ * adapter version is computed from the adapter's source text and the shadow rule tags (adapter-identity.ts); nobody
+ * edits it by hand. `adapterVersion` replaces it (tests and the child's seams).
  */
-export const SHADOW_ADAPTER_VERSION = 42;
-
-/** The adapter identity an epoch records: the adapter version, the engine ABI and the addon's catalog version. */
-export function adapterIdentity(abi: number, catalog: string, adapterVersion: number = SHADOW_ADAPTER_VERSION): string {
+export function adapterIdentity(abi: number, catalog: string, adapterVersion: number | string = shadowAdapterVersion()): string {
   return `adapter${adapterVersion}.abi${abi}.catalog${catalog}`;
 }
 

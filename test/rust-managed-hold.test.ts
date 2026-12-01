@@ -42,6 +42,9 @@ import { engineStallProbe } from '../src/core/persistence/sync-drain.ts';
 import { retireOrphanSliceRecords } from '../src/core/persistence/sync-cursor-key.ts';
 import { resolveSlugRootMode } from '../src/core/sync-anchor.ts';
 import { eachStoredTimelineRow } from '../src/core/timeline-extract.ts';
+import { CONNECTOR_SYNC_STATEMENTS } from '../src/core/engine-sql/managed-connector-statements.ts';
+import { emptyConnectorState, readManagedConnectorState, writeManagedConnectorState } from '../src/core/persistence/connector-state.ts';
+import { sourceCanonicalGit } from '../src/core/persistence/git-door.ts';
 
 const refusal = (run: () => Promise<unknown>) => run().then(() => null, (e: { code?: string; detail?: unknown }) => ({
   code: e?.code ?? String(e), member: /member=(\w+)/.exec(String(e?.detail ?? ''))?.[1] ?? null, capability: /capability=(\w+)/.exec(String(e?.detail ?? ''))?.[1] ?? null }));
@@ -201,20 +204,44 @@ describe.skipIf(!rustArmRequested())('a Rust brain without managed_persistence k
       expect(await engine.getPage('notes/alice-example', { sourceId: 'work' })).toBeNull();
     }), 120_000);
 
-  test('a page with a source_path in a source-root source below its repository root is refused as before, and nothing is written', () =>
+  test('the managed connector statements (row 74) and their callers refuse as the executeRaw they replaced did; no state row appears', () =>
     withEnv({ GBRAIN_HOME: home, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined }, async () => {
       expect(engine.capabilities.has('managed_persistence')).toBe(false);
-      const repo = join(home, 'scoped-repo');
-      mkdirSync(join(repo, 'sub'), { recursive: true });
-      execFileSync('git', ['-C', repo, 'init', '-q', '-b', 'main']);
-      await createRustSource(engine, 'scoped', { slug_root_mode: 'source-root' }, join(repo, 'sub'));
-      const page = { type: 'note' as const, title: 'Below root', compiled_truth: 'x', timeline: '', source_path: 'one.md' };
-      const refused = await refusal(() => engine.putPage('notes/below-root', page, { sourceId: 'scoped' }));
-      expect(refused).toEqual({ code: 'engine_capability_missing', member: 'putPage', capability: 'pages' });
-      expect(await engine.getPage('notes/below-root', { sourceId: 'scoped' })).toBeNull();
-      // A page with no source_path is written as before.
-      await engine.putPage('notes/no-path', { type: 'note', title: 'No path', compiled_truth: 'x', timeline: '' }, { sourceId: 'scoped' });
-      expect((await engine.getPage('notes/no-path', { sourceId: 'scoped' }))?.slug).toBe('notes/no-path');
+      const out: Record<string, unknown> = {};
+      for (const name of Object.keys(CONNECTOR_SYNC_STATEMENTS) as SyncStatementName[]) out[name] = await refusal(() => engine.runSyncStatement(name, ['x', 'y', 'z', 'w', 'v', 'u']));
+      const incarnation = '00000000-0000-4000-8000-000000000001';
+      out.readState = await refusal(() => readManagedConnectorState(engine, 'work', incarnation));
+      out.writeState = await refusal(() => writeManagedConnectorState(engine, 'work', incarnation, emptyConnectorState()));
+      out.strict = await refusal(() => sourceCanonicalGit(engine, 'work'));
+      out.strictShared = await refusal(() => sourceCanonicalGit(engine, 'work', true));
+      expect(Object.entries(out).filter(([, value]) => JSON.stringify(value) !== JSON.stringify(RAW))).toEqual([]);
+      expect(Object.keys(out).length).toBe(Object.keys(CONNECTOR_SYNC_STATEMENTS).length + 4);
+    }), 120_000);
+
+  test('a page with a source_path in a source-root source below its repository root is refused as before, and nothing is written', () =>
+    withEnv({ GBRAIN_HOME: home, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined }, async () => {
+      // Its own brain: the tests above activate a writer on this describe's brain, and a managed brain refuses a source
+      // added outside writer administration (managed_writer_guard:topology), as Postgres does.
+      const plain = await openRustBrain();
+      try {
+        (plain.engine.capabilities as Set<string>).delete('managed_persistence');
+        const own = plain.engine as unknown as BrainEngine;
+        expect(own.capabilities.has('managed_persistence')).toBe(false);
+        const repo = join(home, 'scoped-repo');
+        mkdirSync(join(repo, 'sub'), { recursive: true });
+        execFileSync('git', ['-C', repo, 'init', '-q', '-b', 'main']);
+        await createRustSource(own, 'scoped', { slug_root_mode: 'source-root' }, join(repo, 'sub'));
+        const page = { type: 'note' as const, title: 'Below root', compiled_truth: 'x', timeline: '', source_path: 'one.md' };
+        const refused = await refusal(() => own.putPage('notes/below-root', page, { sourceId: 'scoped' }));
+        expect(refused).toEqual({ code: 'engine_capability_missing', member: 'putPage', capability: 'pages' });
+        expect(await own.getPage('notes/below-root', { sourceId: 'scoped' })).toBeNull();
+        // A page with no source_path is written as before.
+        await own.putPage('notes/no-path', { type: 'note', title: 'No path', compiled_truth: 'x', timeline: '' }, { sourceId: 'scoped' });
+        expect((await own.getPage('notes/no-path', { sourceId: 'scoped' }))?.slug).toBe('notes/no-path');
+      } finally {
+        await (plain.engine as unknown as BrainEngine).disconnect();
+        removeBrainDir(plain.dir);
+      }
     }), 120_000);
 });
 

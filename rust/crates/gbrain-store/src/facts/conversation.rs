@@ -51,8 +51,10 @@ use crate::trust::WriteTrust;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-/// `RELINKED_DERIVED_ROW`'s context marker.
+/// `RELINKED_DERIVED_ROW`'s context markers: the free conversation relink's, and a people promote's
+/// (`PROMOTE_NOTE` followed by the candidate id).
 const RELINKED_MARKER: &str = "entity relinked from ";
+const PROMOTE_MARKER: &str = "entity promoted from candidate ";
 
 /// A page of a source: the arguments of most page members.
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -176,12 +178,9 @@ pub(crate) fn derived_row(row: &FactRecord) -> bool {
 
 /// `RELINKED_DERIVED_ROW`.
 pub(crate) fn relinked(row: &FactRecord) -> bool {
+    let context = row.context.as_deref().unwrap_or("");
     row.entity_slug.is_some()
-        && row
-            .context
-            .as_deref()
-            .unwrap_or("")
-            .contains(RELINKED_MARKER)
+        && (context.contains(RELINKED_MARKER) || context.contains(PROMOTE_MARKER))
 }
 
 /// `UNSLOT_SQL`: the row gives up its slot.

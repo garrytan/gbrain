@@ -4,6 +4,9 @@
 import type { BrainEngine } from '../../engine.ts';
 import type { MinionHandler } from '../types.ts';
 
+/** GST-4183: the job an approved restricted purge runs as; it purges only its purge_targets, none when they are missing. */
+export const APPROVED_PURGE_JOB = 'purge-approved';
+
 export function makePurgeHandler(engine: BrainEngine): MinionHandler {
   return async (job) => {
     const scope = (typeof job.data.scope === 'string' && ['pages', 'sources', 'all'].includes(job.data.scope))
@@ -17,7 +20,10 @@ export function makePurgeHandler(engine: BrainEngine): MinionHandler {
     let sourcesPurged: string[] = [];
     if (scope === 'pages' || scope === 'all') {
       // #7130: the job runs without consent, so it keeps managed sync tombstones with no live twin, like the cycle phase.
-      const result = await (await import('../../persistence/purge-deleted.ts')).purgeDeletedPagesCoordinated(engine, olderThanHours, { automatic: true });
+      // GST-4183: a job an agent queued inside the restore window carries the pages its owner approved (guardPurgeJob).
+      const { approvedPurgeFilter, purgeDeletedPagesCoordinated } = await import('../../persistence/purge-deleted.ts');
+      const targets = Array.isArray(job.data.purge_targets) ? job.data.purge_targets.filter((t): t is string => typeof t === 'string') : job.name === APPROVED_PURGE_JOB ? [] : null;
+      const result = await purgeDeletedPagesCoordinated(engine, olderThanHours, { automatic: true, ...(targets ? { only: approvedPurgeFilter(targets) } : {}) });
       pagesPurged = result.count; pagesBlocked = result.blocked; pagesError = result.error?.message;
     }
     let sourcesBlocked: Array<{ id: string; reason: string }> = [];

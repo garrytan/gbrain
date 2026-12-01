@@ -94,6 +94,9 @@ mod lane_head;
 mod lane_head_tests;
 #[cfg(test)]
 mod lease_order_tests;
+mod managed_connector_store;
+#[cfg(test)]
+mod managed_connector_store_tests;
 mod managed_sync_run_store;
 mod managed_sync_status;
 mod managed_sync_store;
@@ -132,6 +135,7 @@ mod worktree_claim_tests;
 mod worktree_rows;
 mod worktrees;
 pub(crate) use worktrees::worktree_owner_host;
+pub(crate) use worktrees::{brain_managed_in, is_brain_mode_key};
 
 /// Whether the source holds a worktree binding at its current incarnation (the doctor's `bound`).
 pub(crate) fn is_source_claimed(read: &dyn KvRead, source_id: &str) -> Result<bool> {
@@ -192,7 +196,7 @@ pub use purge_effects::{
 pub use receipt_list::{IncarnationRequestFilter, WriteRequestListFilter};
 pub use refresh_store::{RefreshRead, RefreshWrite};
 pub use retention_purge::{
-    ExpiringOrigin, ManagedPurgeCandidate, PurgeFailureRow, ReleasedPurgeOrigin,
+    ExpiredPage, ExpiringOrigin, ManagedPurgeCandidate, PurgeFailureRow, ReleasedPurgeOrigin,
 };
 pub(crate) use retention_purge::{identity_downgrade_open, origin_parked};
 pub use sync_pass_pages::{SyncImportPageQuery, SyncImportPageWindow};

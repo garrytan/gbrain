@@ -48,6 +48,7 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'countPageChildOrphans', 'countPageChunks', 'countPageConversationFacts', 'countPageManifestRows',
   'countPagePurgeTombstones', 'countPageRows', 'countPageTrustTiers', 'countPageVersionRows', 'countPagesBy',
   'countPagesBySlugPrefix', 'countPagesByTypeAndOwner', 'countPagesByTypeForSource', 'countPagesDueForMentions',
+  'countPagesDueForMentionsAt',
   'countPagesHiddenByPrefix', 'countPagesWithMentionLinks', 'countParkedEffects', 'countPendingProjectionPages',
   'countPendingTextChunks', 'countPendingWakeForgets', 'countPeopleFolderPages', 'countPersistenceRequestRows',
   'countPurgeFingerprintResidue', 'countPurgeProbe', 'countPurgeReviewRows', 'countPurgeVersionsCarryingClaim',
@@ -93,7 +94,7 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'hasDrainableProjectionJob', 'hasEmbeddingSignatureDrift', 'hasExtractedEvents', 'hasFactWithdrawalForSubject',
   'hasFenceAbsentHold', 'hasFileWithHash', 'hasGuestSource', 'hasGuestSourceRow', 'hasHiddenFactCopy',
   'hasLabelledOnlyMember', 'hasLabelledOnlyMemberAmong', 'hasLiveFileBackedPage', 'hasLiveSegmentedPage',
-  'hasMcpLogRowsPastWindow', 'hasNotifierCoverage', 'hasOverdueWatchdogSuspect', 'hasPendingAutoChronicleRow',
+  'hasMcpLogRowsPastWindow', 'hasNonOwnerAccessHolder', 'hasNotifierCoverage', 'hasOverdueWatchdogSuspect', 'hasPendingAutoChronicleRow',
   'hasPendingFactsExtraction', 'hasPersistenceTable', 'hasPositionedPageFacts', 'hasQueuedProjectionWork',
   'hasRearmableTargets', 'hasSegmentStorage', 'hasSegmentedHistory', 'hasSegmentedPage', 'hasStaleSegmentChunks',
   'hasStoredVectors', 'hasSubagentToolExecution', 'hasSupersedeEdges', 'hasSynopsisFrontmatterOverride', 'hasTable',
@@ -316,7 +317,7 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'readChunkInputHashes', 'readChunkKeepState', 'readChunkRowsFingerprint', 'readChunkVectorColumn',
   'readClaimWithdrawal', 'readClientBudgetUsd', 'readClientOpUsage', 'readClockMillisText',
   'readCompanyBrainEvidenceRows', 'readConceptStatedKinds', 'readConfigForUpdate', 'readConsolidationTakesMaxRowNum',
-  'readContentReceiptBinding', 'readConversationSlotValueHash', 'readCounterDrift', 'readCounterRows',
+  'readContentReceiptBinding', 'readContentSetupSource', 'readConversationSlotValueHash', 'readCounterDrift', 'readCounterRows',
   'readCredentialBindingForUpdate', 'readCredentialMemberId', 'readCurrentWriteTrust', 'readCursorEdition',
   'readCycleListingInstant', 'readCycleLocks', 'readDatabaseClock', 'readDecideState', 'readDeletePageRequest',
   'readDeletedPageBody', 'readDeltaSessionRow', 'readDerivationPurgeState', 'readDoctorLastKnown', 'readDoctorSources',
@@ -339,6 +340,7 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'readFenceOverlayRows', 'readFencePassHorizon', 'readFenceRowNumHint', 'readFenceRowOccupant', 'readFenceScanRecord',
   'readFenceTrendRecords', 'readFieldUsageSamples', 'readFileOwner', 'readFirstDue', 'readFirstLiveSlugAtPath',
   'readFirstSourceId', 'readFolderAccess', 'readForecastPredictions', 'readForgetTarget',
+  'readFreshContentDatabase',
   'readGenerationActivationState', 'readGenerationFenceBlocks', 'readGenerationItemsByIds', 'readGenerationPageRows',
   'readGenerationRestored', 'readGenerationValve', 'readGitGapPageBatch', 'readGitGapSourceRow',
   'readGitGapSourceRows', 'readGitHoldCodeCountRows', 'readGitHoldListingRows', 'readGitHoldRecords',
@@ -468,6 +470,8 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'assertAtomStateStore', 'listAtomSourceHashes', 'listConversationPageFrontmatter', 'listExtractablePages',
   'listLiveTranscriptGenerations', 'listSourcePageAtomTitles', 'listTombstonedTranscripts', 'readAtomPageIdentity',
   'readLiveGenerationLocator', 'readLivePageSourcePath',
+  // The managed write path's file-claim reads: two typed members (store-members/file-claims.ts) that only read.
+  'listFileClaimCandidates', 'readSourceMaxPageId',
 ]);
 
 

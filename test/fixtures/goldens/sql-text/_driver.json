@@ -1538,7 +1538,7 @@
             "via": "unsafe"
           },
           {
-            "paramCount": 8,
+            "paramCount": 7,
             "unsafeOptions": {
               "prepare": false,
               "simple": false
@@ -1574,7 +1574,7 @@
             "via": "unsafe"
           },
           {
-            "paramCount": 10,
+            "paramCount": 9,
             "unsafeOptions": {
               "prepare": false,
               "simple": false
@@ -3671,6 +3671,30 @@
         "default": [
           {
             "paramCount": 12,
+            "unsafeOptions": {
+              "cancelFence": false,
+              "prepare": true,
+              "simple": false
+            },
+            "via": "unsafe"
+          }
+        ]
+      },
+      "listKnownNames": {
+        "person": [
+          {
+            "paramCount": 2,
+            "unsafeOptions": {
+              "cancelFence": false,
+              "prepare": true,
+              "simple": false
+            },
+            "via": "unsafe"
+          }
+        ],
+        "remote": [
+          {
+            "paramCount": 2,
             "unsafeOptions": {
               "cancelFence": false,
               "prepare": true,

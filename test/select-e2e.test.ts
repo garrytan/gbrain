@@ -30,6 +30,13 @@ describe("classify", () => {
   test("skills/ is NOT doc-only (Codex F4)", () => {
     expect(classify(["skills/RESOLVER.md"])).toBe("SRC");
   });
+  // R81: Markdown that agents load is code, so a change to it keeps full CI.
+  test("agent-loaded Markdown (AGENTS.md, CLAUDE.md, *_FOR_AGENTS.md, SKILL.md, CREW.md) is NOT doc-only", () => {
+    for (const path of ["AGENTS.md", "CLAUDE.md", "BOOTSTRAP_FOR_AGENTS.md", "INSTALL_FOR_AGENTS.md", "docs/integrations/example/SKILL.md", "docs/guides/AGENTS.md", "docs/crew/CREW.md"]) {
+      expect(classify(["README.md", path]), path).toBe("SRC");
+    }
+    expect(classify(["README.md", "CONTRIBUTING.md", "docs/guides/agents.md"])).toBe("DOC_ONLY");
+  });
 });
 
 describe("selectTests", () => {

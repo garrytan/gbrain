@@ -10,15 +10,17 @@
  * every other prior row of the batch, and
  * each inserted row with no entity whose claim matches one of them inherits
  * its entity and note. The relink holds, and the page never carries two active
- * copies of the claim.
+ * copies of the claim. A row `gbrain people promote` linked (#9906) is carried the
+ * same way and keeps its promote note.
  */
 import type { BrainEngine } from '../engine.ts';
 import { appendContextNote } from './subject-infer.ts';
-import { RELINKED_DERIVED_ROW } from '../engine-sql/facts-conversation.ts';
+import { PROMOTE_NOTE, RELINKED_DERIVED_ROW } from '../engine-sql/facts-conversation.ts';
 
-/** The SQL predicate (on alias `f`) of a derived row the free conversation relink linked (defined with the statements that read it, engine-sql/facts-conversation.ts). */
-export { RELINKED_DERIVED_ROW };
+/** The SQL predicate (on alias `f`) of a derived row the free conversation relink or a people promote linked (defined with the statements that read it, engine-sql/facts-conversation.ts). */
+export { RELINKED_DERIVED_ROW, PROMOTE_NOTE };
 const NOTE = /entity relinked from ([a-z]+)/;
+const PROMOTED = new RegExp(`${PROMOTE_NOTE} [0-9a-f]+`);
 
 /** `rows` with the entity a cleared relinked row of page `slug` carried for the same claim, when that entity page is still live. */
 export async function inheritRelinkedEntities<T extends { fact: string; entity_slug?: string | null; context?: string | null }>(
@@ -32,6 +34,7 @@ export async function inheritRelinkedEntities<T extends { fact: string; entity_s
   return rows.map(row => {
     const p = row.entity_slug ? undefined : byClaim.get(row.fact);
     if (!p?.carried) return row;
-    return { ...row, entity_slug: p.entity_slug, context: appendContextNote(row.context ?? null, `entity relinked from ${NOTE.exec(p.context)?.[1] ?? 'mention'}`) };
+    const note = PROMOTED.exec(p.context)?.[0] ?? `entity relinked from ${NOTE.exec(p.context)?.[1] ?? 'mention'}`;
+    return { ...row, entity_slug: p.entity_slug, context: appendContextNote(row.context ?? null, note) };
   });
 }

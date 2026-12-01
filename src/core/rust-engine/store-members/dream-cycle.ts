@@ -67,9 +67,9 @@ export const countDreamProvenancePages: StoreMember<
 export const listConsolidationClaimValues: StoreMember<[ids: number[]], DreamCycleSql.ConsolidationClaimValue[]> = (brain, ids) =>
   storeCall({ member: 'listConsolidationClaimValues' }, () => brain.listConsolidationClaimValues(numbers(ids)));
 
-export const setConsolidatedFactValidUntil: StoreMember<[validUntil: Date, id: number], void> = async (brain, validUntil, id) => {
+export const setConsolidatedFactValidUntil: StoreMember<[successorId: number, id: number], void> = async (brain, successorId, id) => {
   await storeCall({ member: 'setConsolidatedFactValidUntil' }, () =>
-    brain.setConsolidatedFactValidUntil(validUntil.toISOString(), Number(id)));
+    brain.setConsolidatedFactValidUntil(Number(successorId), Number(id)));
 };
 
 export const listReadersSourcedFactIds: StoreMember<[ids: number[]], Array<{ id: number }>> = (brain, ids) =>

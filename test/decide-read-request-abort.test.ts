@@ -89,6 +89,7 @@ const MOVED_CALLS: Record<string, (engine: BrainEngine) => Promise<unknown>> = {
   listActiveAccessMembers: (e) => e.listActiveAccessMembers(),
   hasLabelledOnlyMember: (e) => e.hasLabelledOnlyMember(),
   hasLabelledOnlyMemberAmong: (e) => e.hasLabelledOnlyMemberAmong(['alice-example']),
+  hasNonOwnerAccessHolder: (e) => e.hasNonOwnerAccessHolder('owner-a'),
   listAccessTokens: (e) => e.listAccessTokens(),
   hasNotifierCoverage: (e) => e.hasNotifierCoverage(),
   readOpCheckpointKeys: (e) => e.readOpCheckpointKeys('op', 'fingerprint'),

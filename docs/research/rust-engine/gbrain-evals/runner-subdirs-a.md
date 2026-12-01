@@ -1,3 +1,5 @@
+> This appendix is not yet refreshed. It describes gbrain-evals at `cd447b3ae` (2026-11-16), which pins gbrain at `6ce7195b44a0` (VERSION `0.60.733.0`), not current gbrain master `d97ddd139c`.
+
 > Appendix to [../gbrain-evals.md](../gbrain-evals.md). Detailed per-area notes from one research pass over gbrain-evals `cd447b3` (v0.10.237) and gbrain `6ce7195`. Paths are relative to the gbrain-evals root unless marked `gbrain:`. "G1" to "G10" in the text name the appendix files listed in the main map.
 
 # G5 runner group A: gbrain-evals eval/runner directories

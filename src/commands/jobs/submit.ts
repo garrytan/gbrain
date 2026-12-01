@@ -11,7 +11,7 @@ import { spendSubmitSummary, type SpendAuthorization } from '../../core/minions/
 export async function runJobsSubmit({ args, engine, queue }: JobsCommandContext): Promise<void> {
   // Lazy: jobs.ts imports this module statically, so a static import back would be a cycle.
   const { registerBuiltinHandlers } = await import('../jobs.ts');
-  const name = args[1]?.trim();
+  let name = args[1]?.trim();
   if (!name) {
     console.error('Error: job name required. Usage: gbrain jobs submit <name>');
     process.exit(1);
@@ -94,26 +94,30 @@ export async function runJobsSubmit({ args, engine, queue }: JobsCommandContext)
     return;
   }
 
-  // A4: an explicit embedding backfill submitted from the CLI is paid work (the worker-side handlers keep running unattended).
+  const { APPROVED_PURGE_JOB } = await import('../../core/minions/handlers/purge.ts');
+  if (name === 'purge' || name === APPROVED_PURGE_JOB) ({ name, data } = await (await import('../../core/persistence/purge-deleted.ts')).guardPurgeJob(engine, data));
+
+  // A4 + T8: queued paid work needs the user's authorization; it is stored on the row and the worker enforces its cap.
+  let spendAuthorization: SpendAuthorization | undefined;
+  // An explicit embedding backfill submitted from the CLI is paid work (the worker-side handlers keep running unattended).
   const { EMBED_BACKFILL_JOB_NAMES, requireEmbedBackfillConsent } = await import('../../core/embed-consent.ts');
   if (EMBED_BACKFILL_JOB_NAMES.has(name)) {
     const { isConsentRefusal, printConsentRefusal } = await import('../../core/consent.ts');
     const { setCliExitVerdict } = await import('../../core/cli-force-exit.ts');
+    const { jobSpendAuthorization } = await import('../../core/minions/spend-authorization.ts');
     const argv = ['gbrain', 'jobs', ...args.filter(a => a !== '--yes')];
     try {
-      await requireEmbedBackfillConsent(engine, {
+      const auth = await requireEmbedBackfillConsent(engine, {
         command: 'jobs submit', argv, preview_argv: [...argv, '--dry-run'], args,
         scope: { all: data.all === true, ...(typeof data.sourceId === 'string' ? { sourceId: data.sourceId } : {}), unestimated: Array.isArray(data.slugs) },
       });
+      if (auth?.cap_source === 'user' && Number.isFinite(auth.cap_usd)) spendAuthorization = jobSpendAuthorization(auth, { command: `jobs submit ${name}`, of: 1, argv });
     } catch (e) {
       if (!isConsentRefusal(e)) throw e;
       setCliExitVerdict(printConsentRefusal(e, { json: hasFlag(args, '--json') }));
       return;
     }
   }
-
-  // A4 + T8: queued paid enrich/subagent work needs the user's authorization; it is stored on the row and the worker enforces its cap.
-  let spendAuthorization: SpendAuthorization | undefined;
   // W4.5: a re-embedding reindex job carries the user's authorization too; its handler refuses a job without one.
   if (name === 'reindex' && data.dryRun !== true && data.noEmbed !== true) {
     const { requireReindexConsent } = await import('../../core/reindex-consent.ts');

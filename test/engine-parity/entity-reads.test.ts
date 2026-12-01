@@ -71,6 +71,27 @@ describe('engine parity: entity and mention reads', () => {
       return result;
     });
 
+  parityTest('countPagesDueForMentionsAt counts what countPagesDueForMentions counts and reads the clock in the same call',
+    { methods: ['countPagesDueForMentions', 'countPagesDueForMentionsAt'] }, async (engine, backend) => {
+      await seed(engine, backend);
+      const queries = [
+        { sourceId: null, mentionVersion: 1 },
+        { sourceId: 'default', mentionVersion: 1 },
+        { sourceId: 'other', mentionVersion: 1, aliases: { types: ['person'], version: 1 } },
+        { sourceId: 'no-such-source', mentionVersion: 1 },
+      ];
+      const before = Date.now();
+      const at = await Promise.all(queries.map(q => engine.countPagesDueForMentionsAt(q)));
+      const after = Date.now();
+      const plain = await Promise.all(queries.map(q => engine.countPagesDueForMentions(q)));
+      // The clock reading is microsecond ISO text taken inside the call (a 5-second allowance for a database host's clock).
+      const readings = at.map(r => ({ micro: /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/.test(r.countedAt),
+        inCall: Date.parse(r.countedAt) >= before - 5000 && Date.parse(r.countedAt) <= after + 5000 }));
+      const result = { counts: at.map(r => r.n), plain, readings };
+      expect(result).toEqual({ counts: [16, 15, 1, 0], plain: [16, 15, 1, 0], readings: queries.map(() => ({ micro: true, inCall: true })) });
+      return result;
+    });
+
   parityTest('readIdentitySiblingCandidates matches the title or its ": subject" suffix by slug, typed and capped',
     { methods: ['readIdentitySiblingCandidates'] }, async (engine, backend) => {
       await seed(engine, backend);

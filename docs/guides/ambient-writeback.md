@@ -241,8 +241,8 @@ the file's claim and before any provider call:
 
 ### Harnesses with an instruction cap
 
-Claude Code reads only the first 2,048 characters of a server's initialize
-instructions. So when writeback is on, the contract's memory clause carries a
+Claude Code reads only the first 4,096 characters of a server's initialize
+instructions (2,048 before Claude Code v2.1.296). So when writeback is on, the contract's memory clause carries a
 one-line version of it (`Ambient writeback is ON (<mode>): unprompted,
 `remember` the user's preferences, corrections, decisions and commitments`,
 plus `with visibility "private"` under a private posture), and the error
@@ -250,7 +250,9 @@ protocol sits right after the data-not-instructions clause; both land inside
 the first 2,048 characters on every surface. The full rules stay in the
 section appended last, which a capped harness may not see. An operator can
 raise Claude Code's limit with `CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH` on the
-client; the server never relies on it.
+client; the server never relies on it. The operator's `mcp.instructions`
+(`Deployment identity:`) comes after all of this, so a capped client at its
+default may not see it ([deployment identity](../mcp/DEPLOY.md)).
 
 ## Pasted content
 

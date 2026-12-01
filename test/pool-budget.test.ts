@@ -7,6 +7,9 @@
  */
 import { describe, expect, test } from 'bun:test';
 import { poolLongHoldCapacity, tryAcquirePoolLongHold } from '../src/core/pool-budget.ts';
+import type { BrainEngine } from '../src/core/engine.ts';
+import { tryAcquirePublicationCapacity } from '../src/core/persistence/pool-capacity.ts';
+import { holdFacade, rootHoldOf } from '../src/shadow/statement-hold.ts';
 
 const pool = (max?: number) => ({ options: max === undefined ? {} : { max } });
 
@@ -63,5 +66,29 @@ describe('tryAcquirePoolLongHold', () => {
     expect(contained).not.toBeNull();
     expect(tryAcquirePoolLongHold(shared)).toBeNull();
     contained!();
+  });
+});
+
+describe('a held driver view shares its physical pool budget (shadow write sampling, outside-voice p14 finding 3)', () => {
+  // wrapShadowEngine builds a root facade of the engine per wrapped engine; each returns a held view of `sql`, and the views are distinct objects.
+  test('one two-connection pool grants one long hold, whichever view of it asks', () => {
+    const sql = Object.assign(function sql() {}, { options: { max: 2 } });
+    const raw = { kind: 'postgres', sql } as unknown as object;
+    const f1 = holdFacade(raw, rootHoldOf(raw), true) as unknown as { sql: object };
+    const f2 = holdFacade(raw, rootHoldOf(raw), true) as unknown as { sql: object };
+    expect(f1.sql).not.toBe(sql); // the views really are other objects, so identity alone would split the budget
+    const grants = [tryAcquirePoolLongHold(sql), tryAcquirePoolLongHold(f1.sql), tryAcquirePoolLongHold(f2.sql)];
+    expect(grants.filter(Boolean).length).toBe(1);
+    grants.forEach((release) => release?.());
+    expect(tryAcquirePoolLongHold(f2.sql)).not.toBeNull(); // released through the raw pool's budget
+  });
+
+  test('publication capacity counts a facade engine against the same pool', () => {
+    const sql = Object.assign(function sql() {}, { options: { max: 3 } });
+    const raw = { kind: 'postgres', sql } as unknown as BrainEngine;
+    const views = [raw, holdFacade(raw, rootHoldOf(raw), true), holdFacade(raw, rootHoldOf(raw), true)];
+    const grants = views.map((e) => tryAcquirePublicationCapacity(e));
+    expect(grants.filter(Boolean).length).toBe(2); // min(2, max - 1)
+    grants.forEach((release) => release?.());
   });
 });

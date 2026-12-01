@@ -274,11 +274,11 @@ const PINS: Pin[] = [
     from: 'src/core/mentions/pass.ts:162 (at 0af1a6ecf0)',
     case: { method: 'writeMentionIndexStatus', variant: 'default', run: e => e.writeMentionIndexStatus('default', { state: 'pending', pending: null, lastPassAt: null, error: null, bumpGeneration: true, fingerprint: null, setFingerprint: false }) },
     texts: () => { return [`INSERT INTO mention_index_status (source_id, generation, state, pending, counted_at, last_pass_at, policy_fingerprint, error, updated_at)
-     VALUES ($1, CASE WHEN $6::boolean THEN 1 ELSE 0 END, $2, COALESCE($3::int, 0), now(), $4::timestamptz, $7, $5, now())
+     VALUES ($1, CASE WHEN $6::boolean THEN 1 ELSE 0 END, $2, COALESCE($3::int, 0), COALESCE($9::text::timestamptz, now()) - ($10::int * interval '1 second'), $4::timestamptz, $7, $5, now())
      ON CONFLICT (source_id) DO UPDATE SET
        state = EXCLUDED.state,
        pending = COALESCE($3::int, mention_index_status.pending),
-       counted_at = CASE WHEN $3::int IS NULL THEN mention_index_status.counted_at ELSE now() END,
+       counted_at = CASE WHEN $3::int IS NULL THEN mention_index_status.counted_at ELSE COALESCE($9::text::timestamptz, now()) - ($10::int * interval '1 second') END,
        last_pass_at = COALESCE($4::timestamptz, mention_index_status.last_pass_at),
        error = $5,
        generation = mention_index_status.generation + CASE WHEN $6::boolean THEN 1 ELSE 0 END,
@@ -900,6 +900,12 @@ const PINS: Pin[] = [
     from: 'src/core/ops/backlinks-paged.ts:50 targetSource (at 97bf5544dd)',
     case: { method: 'listReferrerTargetSources', variant: 'default', run: e => e.listReferrerTargetSources('companies/acme-example', ['default', 'other']) },
     texts: ['SELECT source_id FROM pages WHERE slug = $1 AND source_id = ANY($2::text[]) AND deleted_at IS NULL'],
+  },
+  {
+    // The caller-filtered lookup that ops/backlinks-paged.ts ran through executeRaw at c98d7f8f80 (PR 10558), now this member.
+    from: 'src/core/ops/backlinks-paged.ts:57 targetSource excludePrivate (at c98d7f8f80)',
+    case: { method: 'listReferrerTargetSources', variant: 'excludePrivate', run: e => e.listReferrerTargetSources('companies/acme-example', ['default', 'other'], { excludePrivate: true }) },
+    texts: () => [`SELECT p.source_id FROM pages p WHERE p.slug = $1 AND p.source_id = ANY($2::text[]) AND p.deleted_at IS NULL AND ${privatePagesFilterForCaller('p')}`],
   },
   ...([[false, false], [true, true]] as const).map(([excludePrivate, floored]): Pin => ({
     from: 'src/core/mentions/referrers.ts:143 readReferrerPage count (with referrersCte at mentions/referrers-sql.ts:43; lines at 97bf5544dd)',
@@ -1924,7 +1930,7 @@ const PINS: Pin[] = [
   {
     from: 'src/core/mentions/coverage.ts:43 readMentionCoverage',
     case: { method: 'readMentionIndexStatus', variant: 'default', run: e => e.readMentionIndexStatus(['default', 'other']) },
-    texts: [`SELECT source_id, state, pending, counted_at, last_pass_at, policy_fingerprint FROM mention_index_status WHERE source_id = ANY($1::text[])`],
+    texts: [`SELECT source_id, state, pending, to_char(counted_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS counted_at, last_pass_at, policy_fingerprint FROM mention_index_status WHERE source_id = ANY($1::text[])`],
   },
   {
     from: 'src/core/mentions/coverage.ts:54 readMentionCoverage',
@@ -1953,7 +1959,7 @@ const PINS: Pin[] = [
   {
     from: 'src/core/mentions/coverage.ts:63 readMentionCoverage (the recount write)',
     case: { method: 'recountMentionIndexStatus', variant: 'default', run: e => e.recountMentionIndexStatus('default', { pending: 2, fingerprint: 'h;v', expectedFingerprint: null }) },
-    texts: [`UPDATE mention_index_status SET pending = $2, counted_at = now(), policy_fingerprint = $3, updated_at = now(),
+    texts: [`UPDATE mention_index_status SET pending = $2, counted_at = COALESCE($5::text::timestamptz, now()) - ($6::int * interval '1 second'), policy_fingerprint = $3, updated_at = now(),
                 state = CASE WHEN state = 'complete' AND $2::int > 0 THEN 'pending' ELSE state END
           WHERE source_id = $1 AND policy_fingerprint IS NOT DISTINCT FROM $4`],
   },
@@ -2923,7 +2929,7 @@ const PINS: Pin[] = [
     case: { method: 'readHeldConceptRows', variant: 'default', run: e => e.readHeldConceptRows() },
     texts: () => [`SELECT p.id, p.source_id, p.slug,
     NOT ${privacyPartSql('p')} AS private,
-    EXISTS (SELECT 1 FROM derivation_inputs d JOIN pages m ON m.id::text = d.input_id AND d.input_table = 'pages'
+    EXISTS (SELECT 1 FROM derivation_inputs d JOIN pages m ON m.id = (CASE WHEN d.input_id ~ '^[0-9]{1,18}$' THEN d.input_id::bigint END) AND d.input_table = 'pages'
       WHERE d.derived_table = 'pages' AND d.derived_id = p.id::text AND m.deleted_at IS NULL AND NOT (${privatePagesFilterFragment('m')})) AS members_private
     FROM (SELECT $1::text AS owed_op) q, pages p WHERE ${HELD_CONCEPT_SQL} ORDER BY p.source_id, p.slug`],
   },
@@ -4562,16 +4568,16 @@ const PINS: Pin[] = [
     AND EXISTS (SELECT 1 FROM needs_rederive n WHERE n.derived_table = 'pages' AND n.derived_id = p.id::text AND n.marked_at = p.deleted_at)`],
   },
   {
-    from: 'src/core/persistence/purge-deleted.ts:450 purgeOwedPages, at 85ad984039',
+    from: 'src/core/persistence/purge-deleted.ts:528 purgeOwedPages, at master 2654c44399 (GST-4183 adds deleted_us)',
     case: { method: 'listOwedExpiredPages', variant: 'default', run: e => e.listOwedExpiredPages([1, 2], '72') },
-    texts: () => [`SELECT p.id, p.source_id, p.slug FROM pages p WHERE p.id = ANY($1::int[])
+    texts: () => [`SELECT p.id, p.source_id, p.slug, floor(extract(epoch FROM p.deleted_at)*1000000)::bigint::text AS deleted_us FROM pages p WHERE p.id = ANY($1::int[])
     AND p.deleted_at IS NOT NULL AND p.deleted_at < now() - ($2 || ' hours')::interval AND ${identityDowngradePurgeHold('p')} AND ${atomRetirementPurgeHold('p')}
     AND ${derivedRetirementPurgeHold('p')} AND ${derivedOriginPurgeHold('p')} ORDER BY p.deleted_at, p.id`],
   },
   {
-    from: 'src/core/persistence/purge-deleted.ts:494 purgeExpired (the only filter), at 85ad984039',
+    from: 'src/core/persistence/purge-deleted.ts:576 purgeExpired (the only filter, locked), at master 2654c44399 (GST-4183)',
     case: { method: 'listExpiredPages', variant: 'default', run: e => e.listExpiredPages('72') },
-    texts: [`SELECT id, source_id, slug FROM pages WHERE deleted_at IS NOT NULL AND deleted_at < now() - ($1 || ' hours')::interval`],
+    texts: [`SELECT id, source_id, slug, floor(extract(epoch FROM deleted_at)*1000000)::bigint::text AS deleted_us FROM pages WHERE deleted_at IS NOT NULL AND deleted_at < now() - ($1 || ' hours')::interval FOR UPDATE`],
   },
   {
     from: 'src/core/persistence/purge-deleted.ts:499 purgeExpired (the recheck), at 85ad984039',

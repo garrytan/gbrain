@@ -166,7 +166,9 @@ describe('Rust engine transaction lifetime', () => {
     try {
       const { tx, release } = await holdWriter(brain, 'o1/held');
       const writers = Array.from({ length: 40 }, (_, i) => { const p = client.setConfig(`o1_${i}`, '1'); p.catch(() => undefined); return p; });
-      await new Promise((resolve) => setTimeout(resolve, 500));
+      // Wait until the owner holds all 40 writes queued behind the open transaction, so the read below runs while they wait.
+      for (let polls = 0; polls < 500 && brain.engine.ownerStats()?.queued !== 40; polls++) await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(brain.engine.ownerStats()).toMatchObject({ active: 0, queued: 40 });
       const outcome = await within(client.getConfig('o1_none'), 2_000);
       release();
       expect(await within(tx, 5_000)).toBe('resolved');

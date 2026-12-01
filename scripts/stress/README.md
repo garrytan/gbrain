@@ -81,7 +81,12 @@ Every iteration writes an executed-test receipt (`<out>/receipts/<file>--i<n>/`:
 the receipt, its file list and Bun's JUnit report). The first iteration's
 executed tests are the expected set: a later iteration that does not run one
 of them is an unexpected skip and fails. A `postgres-arm` iteration whose fresh
-database served no transaction fails too (the arm never connected). Each
+database served no transaction fails too (the arm never connected), unless
+its test report records every test as skipped and the file's owning job sets
+its `GBRAIN_TEST_REQUIRE_*` variable, runs it through `run-with-receipt.sh`
+and fails that lane on zero executed tests (the Rust addon that job builds,
+say): that file is not stressed. No other skip rule excuses an arm that never
+connected. Each
 iteration has a 15-minute wall cap (`GBRAIN_STRESS_ITERATION_TIMEOUT_MS`).
 Seeds: iteration `n` exports `GBRAIN_TEST_SEED=<base>+n-1`; the base is
 `--seed` or a hash of the commit and file, and `--randomize` passes it to
@@ -153,9 +158,9 @@ since the previous night that the gate sampled out. Budget: at most 55-minute
 shards, 6 by default, growing to 12; past that every file runs at least 3
 iterations nightly and the spare capacity rotates by day, so each file still
 reaches 10 iterations within the week. When 3 iterations of every file do not
-fit 12 shards, every file runs 3 in up to 24 shards; the second 12 queue behind
-the first (`max-parallel: 12`), so the night runs longer on the same number of
-concurrent runners. Listed files take that floor before helper importers, so a
+fit 12 shards, every file runs 3 in up to 36 shards; each further 12 queue
+behind the ones before (`max-parallel: 12`), so the night runs longer on the
+same number of concurrent runners. Listed files take that floor before helper importers, so a
 widely imported helper never pushes a listed arm out. Files are never dropped: what does not
 fit fails the job with "race hunt over budget" and the unrun files. A red
 prints one `::error` line per failing file with its reproduce command, which
