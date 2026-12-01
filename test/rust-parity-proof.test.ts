@@ -5,7 +5,8 @@
  * Authoring gate (docs/TESTING.md#authoring-gate):
  * 1. Protects: the compare that decides whether Rust output is byte-identical to PGLite output.
  * 2. Fails when: the compare normalises again (sorts keys, tolerates a float, masks a value no named mask covers,
- *    ignores whitespace), a refusal passes, or a run with fewer equal cases than the floor passes.
+ *    ignores whitespace), a mask hides more than its value (another process id, a dropped key), a refusal or two
+ *    matching failures pass, or a run with fewer equal cases than the floor passes.
  * 3. Existing coverage: none; the serial parity file needs the Rust addon and a real CLI, so its compare had no test.
  * 4. Seams: none (pure functions).
  */
@@ -99,6 +100,28 @@ describe('named masks: the only rewriting', () => {
     expect(hits.get('request-id')).toBeUndefined();
   });
 
+  test('the serve-pid mask masks only the id of the serve that printed the output', () => {
+    const mask: ByteMask = { id: 'serve-pid', reason: 'the serve holding the brain', servePid: true };
+    const notice = (pid: number) => `{"fix":{"argv":["kill","${pid}"]},"why":"the stdio serve (PID ${pid}) holds this brain"}`;
+    const m = (t: string, servePid: number) => applyMasks(t, [mask], { surface: 'mcp', label: 'case', servePid });
+    expect(verdictFor(ok(m(notice(20960), 20960)), ok(m(notice(31337), 31337)), null)).toEqual({ verdict: 'equal' });
+    // A notice naming another process (an operator following it stops the wrong one) is not masked.
+    expect(verdictFor(ok(m(notice(20960), 20960)), ok(m(notice(4242), 31337)), null).verdict).toBe('diverged');
+    expect(m(notice(209601), 20960)).toBe(notice(209601));
+  });
+
+  test('a function mask that rewrites only numbers keeps keys: a dropped field still diverges', () => {
+    const mask: ByteMask = {
+      id: 'stage-timings', reason: 'wall-clock ms', pattern: /"timings":\{.*?\}\}/g,
+      replacement: (match) => match.replace(/(":)\d+/g, '$1<ms>'),
+    };
+    const m = (t: string) => applyMasks(t, [mask], { surface: 'mcp', label: 'case' });
+    expect(verdictFor(ok(m('{"timings":{"total_ms":101,"stages":{"a":3,"b":4}}}')), ok(m('{"timings":{"total_ms":7,"stages":{"a":1,"b":9}}}')), null))
+      .toEqual({ verdict: 'equal' });
+    expect(verdictFor(ok(m('{"timings":{"total_ms":101,"stages":{"a":3,"b":4}}}')), ok(m('{"timings":{"total_ms":7,"stages":{"a":1}}}')), null).verdict)
+      .toBe('diverged');
+  });
+
   test('a mask without the global flag is refused (it would replace only the first value)', () => {
     expect(() => applyMasks('x', [{ ...UUID_MASK, pattern: /x/ }], { surface: 'cli-json', label: 'case' })).toThrow('global');
   });
@@ -125,6 +148,25 @@ describe('refusals and the floor', () => {
     expect(refusedMemberIn("Error: Export failed: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran."))
       .toBe('executeRaw');
     expect(refusedMemberIn('{"error":"page_not_found","code":"page_not_found"}')).toBeNull();
+  });
+
+  test('a refusal that names an option, or only its typed code, is still refused', () => {
+    const line = "Error [engine_capability_missing]: This brain's engine does not support readPageSnapshot (option resolveAlias) yet (it needs the pages capability), so nothing ran.";
+    expect(refusedMemberIn(line)).toBe('readPageSnapshot (option resolveAlias)');
+    expect(refusedMemberIn('Error [engine_capability_missing]: some other wording')).toBe('unknown member');
+    expect(refusedMemberIn(JSON.stringify({ code: 'engine_capability_missing', message: "This brain's engine does not support readPageSnapshot (option resolveAlias) yet" })))
+      .toBe('readPageSnapshot (option resolveAlias)');
+  });
+
+  test('two runs that fail with the same exit code and stdout are unproven, not equal (stderr is not compared)', () => {
+    const v = verdictFor({ exitCode: 1, text: '' }, { exitCode: 1, text: '' }, null);
+    expect(v).toEqual({ verdict: 'unproven', exit: { want: 1, got: 1 } });
+    expect(passes(v)).toBe(false);
+    expect(checkEqualFloor([v], 1).ok).toBe(false);
+  });
+
+  test('a Rust success where PGLite fails diverges', () => {
+    expect(verdictFor({ exitCode: 1, text: '' }, { exitCode: 0, text: '' }, null)).toEqual({ verdict: 'diverged', exit: { want: 1, got: 0 } });
   });
 
   test('a run with fewer equal cases than the floor fails, at or above it passes', () => {

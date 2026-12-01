@@ -6,8 +6,9 @@
  *  - `applyMasks`: the only rewriting a compare may do. Each mask is a named regex with a one-line reason, listed in
  *    the test file; nothing else is normalised (no key sorting, no float tolerance, no JSON re-encoding).
  *  - `firstByteDiff`: where two outputs first differ, as a byte offset with both bytes and some context.
- *  - `verdictFor`: `equal` only when the exit codes and the masked bytes are the same. A typed refusal is `refused`,
- *    which proves nothing: it is reported and it fails, like `diverged`.
+ *  - `verdictFor`: `equal` only when both runs succeed with the same masked bytes. A typed refusal is `refused`, and
+ *    two runs that fail with the same exit code are `unproven` (stderr, where a failure is told, is not compared):
+ *    both prove nothing, and they are reported and fail, like `diverged`.
  *  - `checkEqualFloor`: the run fails when fewer cases are `equal` than the pinned floor.
  *
  * Outputs are read as latin1 text, so one character is one byte and an offset in the text is a byte offset.
@@ -27,9 +28,15 @@ export type ByteMask = {
   /** Case labels (exact) the mask applies to. */
   cases?: readonly string[];
 } & (
-  | { pattern: RegExp; replacement: string }
+  /** A function replacement rewrites inside the match (for example only the numbers of an object, keeping its keys). */
+  | { pattern: RegExp; replacement: string | ((match: string) => string) }
   /** Replace the literal temp paths of the brain that printed the output (`PathMark`s) with their marks. */
   | { brainPaths: true }
+  /**
+   * Replace the process id of the stdio `serve` that printed the output (`servePid`), only where a lock notice names it
+   * (`kill <pid>`, `(PID <pid>)`). Any other number there stays, so a notice naming another process diverges.
+   */
+  | { servePid: true }
 );
 
 /** A literal path a run carries because of where its brain lives, and the mark the `brainPaths` mask puts there. */
@@ -37,7 +44,7 @@ export interface PathMark { path: string; mark: string }
 
 export interface ArmOutput { exitCode: number; stdout: Buffer | Uint8Array | string; stderr?: Buffer | Uint8Array | string }
 
-export type Verdict = 'equal' | 'refused' | 'diverged';
+export type Verdict = 'equal' | 'refused' | 'diverged' | 'unproven';
 
 export interface ByteDiff {
   /** Offset in the masked output (a byte offset: the text is latin1). */
@@ -51,7 +58,7 @@ export interface ByteDiff {
 
 export interface CaseVerdict {
   verdict: Verdict;
-  /** The refusing member when `refused`. */
+  /** The refusing member when `refused`. `unproven`: both runs failed with the same exit code (`exit`). */
   member?: string;
   /** Why it is not equal: the exit codes, or the first differing byte of the masked stdout. */
   exit?: { want: number; got: number };
@@ -72,8 +79,8 @@ function applies(mask: ByteMask, surface: Surface, label: string): boolean {
  * `text` with each applicable mask applied in list order. `hits` counts, per mask id, how many values the mask
  * replaced, so a mask that never matches can be reported stale.
  */
-export function applyMasks(text: string, masks: readonly ByteMask[], scope: { surface: Surface; label: string; paths?: readonly PathMark[] },
-  hits?: Map<string, number>): string {
+export function applyMasks(text: string, masks: readonly ByteMask[],
+  scope: { surface: Surface; label: string; paths?: readonly PathMark[]; servePid?: number }, hits?: Map<string, number>): string {
   let out = text;
   for (const mask of masks) {
     if (!applies(mask, scope.surface, scope.label)) continue;
@@ -88,9 +95,18 @@ export function applyMasks(text: string, masks: readonly ByteMask[], scope: { su
       if (hits && n > 0) hits.set(mask.id, (hits.get(mask.id) ?? 0) + n);
       continue;
     }
+    if ('servePid' in mask) {
+      if (scope.servePid === undefined) continue;
+      const own = new RegExp(String.raw`(\bkill(?:\\?",\\?"| )|\(PID )${scope.servePid}(?!\d)`, 'g');
+      n = out.match(own)?.length ?? 0;
+      out = out.replace(own, '$1<pid>');
+      if (hits && n > 0) hits.set(mask.id, (hits.get(mask.id) ?? 0) + n);
+      continue;
+    }
     if (!mask.pattern.global) throw new Error(`mask ${mask.id}: the pattern must be global (/g)`);
     n = out.match(mask.pattern)?.length ?? 0;
-    out = out.replace(mask.pattern, mask.replacement);
+    const { replacement } = mask;
+    out = typeof replacement === 'string' ? out.replace(mask.pattern, replacement) : out.replace(mask.pattern, (m) => replacement(m));
     if (hits && n > 0) hits.set(mask.id, (hits.get(mask.id) ?? 0) + n);
   }
   return out;
@@ -123,13 +139,17 @@ export function describeDiff(d: ByteDiff): string {
 
 /**
  * The verdict for one case. `refusal` is the member a typed `engine_capability_missing` refusal named, or null.
- * `want`/`got` are the masked stdout texts. Equal means: no refusal, the same exit code and the same bytes.
+ * `want`/`got` are the masked stdout texts. Equal means: no refusal, both exit 0, and the same bytes. Two runs that
+ * fail with the same exit code are `unproven` whatever their stdout: the failure is told on stderr, which the proof does
+ * not compare, so a Rust failure of another kind (a refusal the parser misses, another error) would look the same.
  */
 export function verdictFor(want: { exitCode: number; text: string }, got: { exitCode: number; text: string }, refusal: string | null): CaseVerdict {
   if (refusal !== null) return { verdict: 'refused', member: refusal };
   const diff = firstByteDiff(want.text, got.text);
-  if (want.exitCode !== got.exitCode) return { verdict: 'diverged', exit: { want: want.exitCode, got: got.exitCode }, ...(diff ? { diff } : {}) };
-  return diff ? { verdict: 'diverged', diff } : { verdict: 'equal' };
+  const exit = { want: want.exitCode, got: got.exitCode };
+  if (want.exitCode !== got.exitCode) return { verdict: 'diverged', exit, ...(diff ? { diff } : {}) };
+  if (diff) return { verdict: 'diverged', diff };
+  return want.exitCode === 0 ? { verdict: 'equal' } : { verdict: 'unproven', exit };
 }
 
 /** A case passes only when it is `equal`: a refusal is reported and proves nothing. */
@@ -143,8 +163,12 @@ export function checkEqualFloor(verdicts: readonly CaseVerdict[], floor: number)
   return { ok: equal >= floor, equal, floor };
 }
 
+/** The member as a refusal names it: `readPageSnapshot`, `readPageSnapshot (option resolveAlias)`, `get_page for a remote caller`. */
+const MEMBER = String.raw`\S+(?: \(option [^)]*\))?(?: for a remote caller)?`;
 /** The human line a typed refusal prints where there is no JSON body (`get` without `--json`, `export`). */
-const REFUSAL_LINE = /engine does not support (\S+(?: for a remote caller)?) yet \(it needs the \S+ capability\)/;
+const REFUSAL_LINE = new RegExp(String.raw`engine does not support (${MEMBER}) yet \(it needs the \S+ capability\)`);
+/** The typed code in a human error line (`Error [engine_capability_missing]: ...`), whatever its wording. */
+const REFUSAL_CODE = /\[engine_capability_missing\]/;
 
 /**
  * The member a typed `engine_capability_missing` refusal names: in a JSON body (CLI stdout or an MCP tool result), or
@@ -152,13 +176,15 @@ const REFUSAL_LINE = /engine does not support (\S+(?: for a remote caller)?) yet
  */
 export function refusedMemberIn(text: string): string | null {
   let body: unknown;
-  try { body = JSON.parse(text); } catch { return REFUSAL_LINE.exec(text)?.[1] ?? null; }
+  try { body = JSON.parse(text); } catch {
+    return REFUSAL_LINE.exec(text)?.[1] ?? (REFUSAL_CODE.test(text) ? 'unknown member' : null);
+  }
   const holders = [body, (body as { error?: unknown } | null)?.error].filter((h): h is Record<string, unknown> => typeof h === 'object' && h !== null);
   for (const h of holders) {
     const code = h.code ?? (typeof h.error === 'string' ? h.error : undefined);
     if (code !== 'engine_capability_missing') continue;
-    const fromDetail = /member=(\S+(?: for a remote caller)?)/.exec(String(h.detail ?? ''))?.[1];
-    const fromMessage = /does not support (\S+) yet/.exec(String(h.message ?? ''))?.[1];
+    const fromDetail = new RegExp(String.raw`member=(${MEMBER})`).exec(String(h.detail ?? ''))?.[1];
+    const fromMessage = new RegExp(String.raw`does not support (${MEMBER}) yet`).exec(String(h.message ?? ''))?.[1];
     return fromDetail ?? fromMessage ?? 'unknown member';
   }
   return null;

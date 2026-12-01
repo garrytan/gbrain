@@ -57,7 +57,7 @@ import { openRustStore } from '../src/core/rust-engine/store.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { OWNER_MEMBER_KEY } from '../src/core/search/private-visibility.ts';
 import {
-  applyMasks, checkEqualFloor, describeDiff, latin1, refusedMemberIn, verdictFor,
+  applyMasks, checkEqualFloor, describeDiff, firstByteDiff, latin1, refusedMemberIn, verdictFor,
   type ByteMask, type CaseVerdict, type PathMark, type Surface,
 } from './helpers/rust-parity-proof.ts';
 
@@ -85,26 +85,27 @@ const MASKS: readonly ByteMask[] = [
     pattern: /(\\?"(?:latency_ms|elapsed_ms)\\?": ?)\d+/g, replacement: '$1<ms>',
   },
   {
-    id: 'query-stage-timings', reason: 'the MCP query result carries a per-stage timing object, all wall-clock milliseconds',
-    surfaces: ['mcp'], pattern: /(\\?"timings\\?":)\{\\?"total_ms.*?\}\}\}/g, replacement: '$1<timings>',
+    id: 'query-stage-timings',
+    reason: 'the MCP query result carries a per-stage timing object of wall-clock milliseconds; only its numbers are masked, its keys stay',
+    surfaces: ['mcp'], pattern: /\\?"timings\\?":\{\\?"total_ms.*?\}\}\}/g, replacement: (m) => m.replace(/(\\?":)\d+/g, '$1<ms>'),
   },
   {
     id: 'health-computed-at', reason: 'health stamps the instant it computed the report',
     pattern: /(\\?"computed_at\\?": ?\\?")\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z/g, replacement: '$1<instant>',
   },
   {
-    id: 'serve-pid', reason: 'a lock notice names the process id of the stdio serve that holds the brain (kill <pid>)',
-    surfaces: ['mcp'], pattern: /(\bkill(?:\\?",\\?"| )|\(PID )\d+/g, replacement: '$1<pid>',
+    id: 'serve-pid', reason: 'a lock notice names the process id of the stdio serve that holds the brain (kill <pid>); only that serve\'s own id is masked',
+    surfaces: ['mcp'], servePid: true,
   },
 ];
 
 /**
  * The fewest cases that must end `equal`. Pinned to the real count of the last full run with a fresh addon: raise it
- * when Rust proves more, never lower it to pass. 23 = 19 cli-json, 2 markdown (`get`, both exit 1), and the MCP
- * `initialize` and `tools/list`; all 56 others end `refused`. A Rust setup write is refused today, so these 23 compare a
- * Rust brain with a PGLite mirror that has no pages: they prove the empty-brain bytes, not the fixture reads.
+ * when Rust proves more, never lower it to pass. 21 = 19 cli-json and the MCP `initialize` and `tools/list`; all 58
+ * others end `refused`. A Rust setup write is refused today, so these 21 compare a Rust brain with a PGLite mirror that
+ * has no pages: they prove the empty-brain bytes, not the fixture reads.
  */
-const EQUAL_FLOOR = 23;
+const EQUAL_FLOOR = 21;
 
 // ---- brains --------------------------------------------------------------------------------------------------------
 
@@ -117,6 +118,8 @@ let root = '';
 const brains = {} as Record<BrainName, Brain>;
 /** Set when a Rust setup write was refused: reads are then compared with the mirror, not the full PGLite brain. */
 let useMirror = false;
+/** The process id of each brain's stdio `serve`, for the `serve-pid` mask. */
+const servePids = new Map<BrainName, number>();
 
 function childEnv(brain: { backend: Backend; home: string }): Record<string, string> {
   const out: Record<string, string> = {};
@@ -350,9 +353,11 @@ async function mcpSession(brain: Brain): Promise<Map<string, Out>> {
         if (id === message.id) break; // server notifications in between are not responses
       }
       if (line === null) throw new Error(`MCP serve on the ${brain.name} brain closed before answering ${name}: ${await stderr}`);
-      const body = parseJson(line.toString('utf8')) as { result?: { isError?: boolean; content?: Array<{ text?: string }> } } | undefined;
+      const body = parseJson(line.toString('utf8')) as { result?: { isError?: boolean; content?: Array<{ text?: string }> }; error?: unknown } | undefined;
       const text = body?.result?.content?.[0]?.text ?? '';
-      out.set(name, { exitCode: body?.result?.isError ? 1 : 0, text: latin1(line), refusal: refusedMemberIn(text), raw: Buffer.from(line), stderr: '' });
+      // A JSON-RPC error, a reply with no result, and a tool error are failures (exit 1): two of them are never `equal`.
+      const failed = !body?.result || body.error !== undefined || body.result.isError === true;
+      out.set(name, { exitCode: failed ? 1 : 0, text: latin1(line), refusal: refusedMemberIn(text), raw: Buffer.from(line), stderr: '' });
       if (message.method === 'initialize') {
         proc.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`);
         proc.stdin.flush();
@@ -363,6 +368,7 @@ async function mcpSession(brain: Brain): Promise<Map<string, Out>> {
     await proc.exited;
     clearTimeout(killer);
   }
+  servePids.set(brain.name, proc.pid);
   return out;
 }
 
@@ -407,14 +413,15 @@ function judge(surface: Surface, name: string, i: number, outs: { ref: Out; cont
   dump(surface, i, refBrain.name, outs.ref);
   dump(surface, i, ctlBrain.name, outs.control);
   dump(surface, i, 'rust', outs.rust);
-  const mask = (out: Out, brain: Brain, hits: Map<string, number>) => applyMasks(out.text, MASKS, { surface, label: name, paths: pathMarks(brain) }, hits);
+  const mask = (out: Out, brain: Brain, hits: Map<string, number>) =>
+    applyMasks(out.text, MASKS, { surface, label: name, paths: pathMarks(brain), servePid: surface === 'mcp' ? servePids.get(brain.name) : undefined }, hits);
   const want = { exitCode: outs.ref.exitCode, text: mask(outs.ref, refBrain, maskHits.reference) };
   const control = { exitCode: outs.control.exitCode, text: mask(outs.control, ctlBrain, maskHits.reference) };
   const vsMirror = useMirror ? 'vs mirror' : '';
-  const proof = verdictFor(want, control, null);
-  if (proof.verdict !== 'equal') {
-    const why = proof.diff ? `the PGLite control differs, a mask is missing: ${describeDiff(proof.diff).replace(/PGLite/g, 'reference').replace(/Rust/g, 'control')}`
-      : `the PGLite control exits ${proof.exit?.got}, the reference ${proof.exit?.want}`;
+  const controlDiff = firstByteDiff(want.text, control.text);
+  if (controlDiff || want.exitCode !== control.exitCode) {
+    const why = controlDiff ? `the PGLite control differs, a mask is missing: ${describeDiff(controlDiff).replace(/PGLite/g, 'reference').replace(/Rust/g, 'control')}`
+      : `the PGLite control exits ${control.exitCode}, the reference ${want.exitCode}`;
     const row: Row = { surface, command: name, state: 'unproven', note: [vsMirror, why].filter(Boolean).join(', ') };
     table.push(row);
     return row;
@@ -423,7 +430,7 @@ function judge(surface: Surface, name: string, i: number, outs: { ref: Out; cont
   const verdict = verdictFor(want, got, outs.rust.refusal);
   const note = verdict.verdict === 'refused' ? `member ${verdict.member}`
     : verdict.verdict === 'diverged' ? [verdict.exit ? `exit ${verdict.exit.got}, PGLite exit ${verdict.exit.want}` : '', verdict.diff ? describeDiff(verdict.diff) : ''].filter(Boolean).join('; ')
-      : want.exitCode !== 0 ? `both exit ${want.exitCode}` : '';
+      : verdict.verdict === 'unproven' ? `both exit ${want.exitCode}; a failure is told on stderr, which is not compared` : '';
   const row: Row = { surface, command: name, state: verdict.verdict, note: [vsMirror, note].filter(Boolean).join(', ') };
   table.push(row);
   verdicts.push(verdict);
@@ -484,47 +491,66 @@ describe.skipIf(!HAVE_ADDON)('a Rust brain prints the same bytes as a PGLite bra
     expect(setupRows.filter((r) => r.state === 'no-engine')).toEqual([]);
   });
 
-  const reference = () => (useMirror ? brains.mirror : brains.pglite);
-  const control = () => (useMirror ? brains['mirror-control'] : brains.control);
-  /** A build without the Rust engine value: the case is listed and fails (the setup test names the cause). */
-  const noEngine = (surface: Surface, name: string) => {
-    const row: Row = { surface, command: name, state: 'no-engine', note: '' };
-    table.push(row);
-    expectEqual(row);
+  /**
+   * Every case is judged here, in one fixed order (CLI, markdown, then the MCP sessions), so a test runner that
+   * shuffles tests cannot change a verdict: an MCP session on a mirror that no CLI read has opened yet lists fewer
+   * tools, and the floor and stale-mask checks must see every case. Each test below only asserts its stored row.
+   */
+  const caseRows = new Map<string, Row>();
+  /** The full PGLite answer of each cli-json case: it keeps the fixture and the command honest. */
+  const fullAnswers = new Map<string, { exitCode: number; json: boolean; stderr: string }>();
+  const key = (surface: Surface, name: string) => `${surface}: ${name}`;
+
+  beforeAll(async () => {
+    if (rustArm !== 'on') return;
+    const reference = useMirror ? brains.mirror : brains.pglite;
+    const control = useMirror ? brains['mirror-control'] : brains.control;
+    for (const [i, args] of COMMANDS.entries()) {
+      const [pg, ref, ctl, rust] = await Promise.all([
+        useMirror ? cli(brains.pglite, args) : null, cli(reference, args), cli(control, args), cli(brains.rust, args),
+      ]);
+      const full = pg ?? ref;
+      fullAnswers.set(label(args), { exitCode: full.exitCode, json: parseJson(full.stdout.toString('utf8')) !== undefined, stderr: full.exitCode === 0 ? '' : full.stderr });
+      caseRows.set(key('cli-json', label(args)), judge('cli-json', label(args), i, { ref: fromRun(ref), control: fromRun(ctl), rust: fromRun(rust) }));
+    }
+    for (const [i, args] of MARKDOWN.entries()) {
+      const [ref, ctl, rust] = await Promise.all([markdownRun(reference, args, i), markdownRun(control, args, i), markdownRun(brains.rust, args, i)]);
+      caseRows.set(key('markdown', label(args)), judge('markdown', label(args), i, { ref, control: ctl, rust }));
+    }
+    const [ref, ctl, rust] = await Promise.all([mcpSession(reference), mcpSession(control), mcpSession(brains.rust)]);
+    for (const [i, { label: name }] of mcpRequests().entries()) {
+      caseRows.set(key('mcp', name), judge('mcp', name, i, { ref: ref.get(name)!, control: ctl.get(name)!, rust: rust.get(name)! }));
+    }
+  }, 1_800_000);
+
+  /** The stored row of one case; a build without the Rust engine value lists the case as `no-engine`, which fails. */
+  const rowOf = (surface: Surface, name: string): Row => {
+    if (rustArm !== 'on') {
+      const row: Row = { surface, command: name, state: 'no-engine', note: '' };
+      table.push(row);
+      return row;
+    }
+    return caseRows.get(key(surface, name)) ?? { surface, command: name, state: 'unproven', note: 'the case was never judged' };
   };
 
-  COMMANDS.forEach((args, i) => {
-    test(`cli-json: ${label(args)}`, async () => {
-      if (rustArm !== 'on') { noEngine('cli-json', label(args)); return; }
-      const [pg, ref, ctl, rust] = await Promise.all([
-        useMirror ? cli(brains.pglite, args) : null, cli(reference(), args), cli(control(), args), cli(brains.rust, args),
-      ]);
-      // The full PGLite answer keeps the fixture and the command honest: it must succeed with JSON on stdout.
-      const full = pg ?? ref;
-      expect({ exitCode: full.exitCode, json: parseJson(full.stdout.toString('utf8')) !== undefined, stderr: full.exitCode === 0 ? '' : full.stderr })
-        .toEqual({ exitCode: 0, json: true, stderr: '' });
-      expectEqual(judge('cli-json', label(args), i, { ref: fromRun(ref), control: fromRun(ctl), rust: fromRun(rust) }));
-    }, 240_000);
+  COMMANDS.forEach((args) => {
+    test(`cli-json: ${label(args)}`, () => {
+      const full = fullAnswers.get(label(args));
+      if (full) expect(full).toEqual({ exitCode: 0, json: true, stderr: '' });
+      expectEqual(rowOf('cli-json', label(args)));
+    });
   });
 
-  MARKDOWN.forEach((args, i) => {
-    test(`markdown: ${label(args)}`, async () => {
-      if (rustArm !== 'on') { noEngine('markdown', label(args)); return; }
-      const [ref, ctl, rust] = await Promise.all([markdownRun(reference(), args, i), markdownRun(control(), args, i), markdownRun(brains.rust, args, i)]);
-      expectEqual(judge('markdown', label(args), i, { ref, control: ctl, rust }));
-    }, 240_000);
+  MARKDOWN.forEach((args) => {
+    test(`markdown: ${label(args)}`, () => {
+      expectEqual(rowOf('markdown', label(args)));
+    });
   });
 
-  let sessions: Promise<{ ref: Map<string, Out>; control: Map<string, Out>; rust: Map<string, Out> }> | null = null;
-  const mcp = () => (sessions ??= Promise.all([mcpSession(reference()), mcpSession(control()), mcpSession(brains.rust)])
-    .then(([ref, ctl, rust]) => ({ ref, control: ctl, rust })));
-
-  mcpRequests().forEach(({ label: name }, i) => {
-    test(`mcp: ${name}`, async () => {
-      if (rustArm !== 'on') { noEngine('mcp', name); return; }
-      const s = await mcp();
-      expectEqual(judge('mcp', name, i, { ref: s.ref.get(name)!, control: s.control.get(name)!, rust: s.rust.get(name)! }));
-    }, 600_000);
+  mcpRequests().forEach(({ label: name }) => {
+    test(`mcp: ${name}`, () => {
+      expectEqual(rowOf('mcp', name));
+    });
   });
 
   test(`at least EQUAL_FLOOR (${EQUAL_FLOOR}) cases are byte-equal`, () => {

@@ -77,6 +77,8 @@ on:
       - '**/scripts/rust-unit-arms.ts'
       - 'test/rust-cli-parity.serial.test.ts'
       - 'test/fixtures/rust-cli-parity-brain/**'
+      - 'test/helpers/rust-parity-proof.ts'
+      - 'test/rust-parity-proof.test.ts'
       - 'test/shadow-seed*.test.ts'
       - 'test/shadow-follow*.test.ts'
       - 'test/e2e/shadow-seed*.test.ts'
@@ -109,6 +111,8 @@ on:
       - '**/scripts/rust-unit-arms.ts'
       - 'test/rust-cli-parity.serial.test.ts'
       - 'test/fixtures/rust-cli-parity-brain/**'
+      - 'test/helpers/rust-parity-proof.ts'
+      - 'test/rust-parity-proof.test.ts'
       - '.github/workflows/rust-engine.yml'
   workflow_dispatch:
   schedule:
