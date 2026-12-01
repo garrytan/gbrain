@@ -333,6 +333,8 @@ function namesReadOnlySetting(sql: string, inBody = false, depth = 0): boolean {
   // A dotted name after it (SET LOCAL transaction.note) is a custom setting.
   if (inBody && tokens.some((token, at) => token.kind === 'word' && tokens[at + 1]?.text !== '.'
     && modeKeyword(token.text.toLowerCase(), nameOf(tokens[at - 1])))) return true;
+  // A U&'' string or U&"..." name in a DO body can spell either setting in escapes, so any one there counts.
+  if (body && tokens.some((token, at) => token.unicode === true || (token.kind === 'quoted' && tokens[at - 1]?.text === '&'))) return true;
   const skipped = new Set<number>();
   tokens.forEach((token, at) => {
     const name = nameOf(token);
@@ -349,8 +351,8 @@ function namesReadOnlySetting(sql: string, inBody = false, depth = 0): boolean {
       if (tokens[at + 3]?.text === ',' && constant(at + 4)) skipped.add(at + 4);
     }
   });
-  return tokens.some((token, at) => token.kind !== 'other' && !skipped.has(at)
-    // A U&'' string in a DO body keeps its escapes (one could end a comment), so any mention there counts.
+  // A name followed by a dot (transaction_read_only.note) is a qualifier or a custom setting, not either setting.
+  return tokens.some((token, at) => token.kind !== 'other' && !skipped.has(at) && (token.kind === 'string' || tokens[at + 1]?.text !== '.')
     && (body && token.kind === 'string' && !token.unicode ? namesReadOnlySetting(token.text, true, depth + 1) : /transaction_read_only/i.test(token.text)));
 }
 
@@ -543,7 +545,7 @@ export class PgliteStatementCache {
     }
     if (key === 'query') return (sql: string, params?: unknown[], options?: unknown) => {
       if (options !== undefined || (inTransaction && (target as Transaction).closed)) return this.observe(sql, () => query(sql, params as never[], options as never));
-      // The same call passed on: its text and its very parameter array, so another caller's same text never takes the probe.
+      // The same call passed on: its text and the parameter copy statementThen sent, which no other caller holds.
       const passed = inTransaction ? undefined : this.passedOn.find(entry => !entry.taken && entry.sql === sql && entry.params === params);
       if (!passed) return this.query(sql, params ?? [], inTransaction, () => query(sql, params as never[]));
       passed.taken = true;
@@ -579,8 +581,8 @@ export class PgliteStatementCache {
    * set its isolation level. `after` runs only when the statement succeeded and must not throw. Same cached path, stale-plan
    * retry and refusals as the root handle's query. When the caller passes another handle than the root one (`handle`: a
    * wrapper or recorder in front of `engine.db`), or the root handle carries an instance override of `query` (a test
-   * seam), that `query` owns the statement, as it would on the root handle; when it passes the same text and the same
-   * parameter array on to the root handle's `query`, that call runs the statement and the probe in one turn as above
+   * seam), that `query` owns the statement, as it would on the root handle; when it passes the same text and the
+   * parameter copy it was given on to the root handle's `query`, that call runs the statement and the probe in one turn as above
    * (`passedOn`). A wrapper that answers
    * without the root handle gets the probe in the next turn, inside an open transaction only when the statement wrote
    * and one was open when it was sent; a failure to take that turn does not fail the statement, which already ran.
@@ -592,10 +594,12 @@ export class PgliteStatementCache {
     const owner = handle ?? (Object.hasOwn(db, 'query') ? db : undefined);
     if (owner) {
       const openWhenSent = db.isInTransaction();
-      const entry = { sql, params, inTransaction, after, taken: false };
+      // A copy of the parameters only this call holds, so a direct caller that reuses the caller's array never takes the probe.
+      const sent = [...params];
+      const entry = { sql, params: sent, inTransaction, after, taken: false };
       this.passedOn.push(entry);
       const done = () => { this.passedOn.splice(this.passedOn.indexOf(entry), 1); };
-      return (owner.query(sql, params) as Promise<Results>).then(result => {
+      return (owner.query(sql, sent) as Promise<Results>).then(result => {
         done();
         if (entry.taken) return result;
         return db._runExclusiveTransaction(() => after(text => this.probeNow(text, inTransaction && openWhenSent))).then(() => result, () => result);

@@ -656,6 +656,33 @@ describe('handles and overrides around the guarded statement path', () => {
     expect(await engine.executeRaw('SELECT id FROM held_rows ORDER BY id')).toEqual([{ id: 1 }, { id: 2 }]);
   });
 
+  test('a wrapper holding a write back: a direct query reusing the same text and parameter array does not take that write\'s probe', async () => {
+    await engine.executeRaw('CREATE TABLE held_same_rows (id int)');
+    const spy = install(engine, { threshold: 0 });
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const root = Reflect.get(engine, 'db', engine) as { query(sql: string, params?: unknown[]): Promise<unknown> };
+    const facade = new Proxy(Object.create(engine) as PGLiteEngine, {
+      get(_target, prop, receiver) {
+        if (prop === 'db') {
+          return new Proxy(root, { get: (t, p) => p === 'query'
+            ? async (sql: string, params?: unknown[]) => { await gate; return t.query(sql, params); }
+            : (v => typeof v === 'function' ? v.bind(t) : v)(Reflect.get(t, p, t)) });
+        }
+        return Reflect.get(engine, prop, receiver);
+      },
+    });
+    const sql = 'INSERT INTO held_same_rows SELECT $1::int';
+    const params = [1];
+    const wrapped = facade.executeRaw(sql, params);
+    await root.query(sql, params);
+    const afterDirect = spy.checkpoints();
+    release();
+    await wrapped;
+    expect({ afterDirect, afterWrapped: spy.checkpoints() }).toEqual({ afterDirect: 0, afterWrapped: 1 });
+    expect(await engine.executeRaw('SELECT id FROM held_same_rows')).toEqual([{ id: 1 }, { id: 1 }]);
+  });
+
   test('a wrapper that answers a write itself: a failure to take the probe turn afterwards does not fail the write', async () => {
     await engine.executeRaw('CREATE TABLE answered_rows (id int)');
     (engine as unknown as Guarded)._checkpointGuard = new PgliteCheckpointGuard();

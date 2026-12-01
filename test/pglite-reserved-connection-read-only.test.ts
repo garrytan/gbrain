@@ -160,6 +160,9 @@ const READ_WRITE_FLIPS: Statement[] = [
   ['DO $$ BEGIN RESET ALL; END $$'],
   [String.raw`DO E'BEGIN -- comment'` + '\n' + String.raw`'\nSET LOCAL transaction_read_only = on; END'`],
   [String.raw`DO E'BEGIN -- it\'s'` + '\n' + String.raw`'\'\nSET LOCAL transaction_read_only = on; END'`],
+  [String.raw`DO $$ BEGIN SET LOCAL U&"transaction\005Fread_only" = on; END $$`],
+  [String.raw`DO $$ BEGIN EXECUTE U&'SET LOCAL transaction\005Fread_only = on'; END $$`],
+  [String.raw`DO U&'BEGIN SET LOCAL transaction\005Fread_only = on; END'`],
   ['SET LOCAL TRANSACTION READ ONLY'],
   ['SET SESSION TRANSACTION READ ONLY'],
   ['SET LOCAL SESSION CHARACTERISTICS AS TRANSACTION READ ONLY'],
@@ -271,6 +274,7 @@ describe('a withReservedConnection callback cannot change the read-only mode of 
         ['RESET "all".note'],
         ['DO $$ DECLARE transaction_count int; BEGIN transaction_count := 1; END $$'],
         ["DO $$ BEGIN SET LOCAL transaction.note = 'value'; END $$"],
+        ["DO $$ BEGIN SET LOCAL transaction_read_only.note TO 'kept'; END $$"],
         ["SELECT set_config('application_name', 'review', true), current_setting(E'transaction_read_only') AS mode"],
         ["; DO $$ BEGIN -- transaction_read_only stays as it is\n PERFORM set_config('statement_timeout', '2s', true); END $$"],
       ];
