@@ -15,7 +15,7 @@ export A1_SLICE_GATES_LOG_DIR
 mkdir -p "$A1_SLICE_GATES_LOG_DIR"
 summary="$A1_SLICE_GATES_LOG_DIR/summary.tsv"
 : > "$summary"
-while IFS=$'\t' read -r step cmd; do
+while IFS=$'\t' read -r step cmd || [ -n "$step" ]; do
   case "$step" in ''|'#'*|step) continue ;; esac
   bash -c "$cmd" > "$A1_SLICE_GATES_LOG_DIR/$step.log" 2>&1 < /dev/null
   rc=$?
