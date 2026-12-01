@@ -13,7 +13,7 @@ import { OperationError, opError } from '../core/ops/contract.ts';
 import { resolveSkillSaveDir, SAVE_HARNESSES, SaveDirUnresolved, type SaveHarness } from './skill-save-dir.ts';
 import { parseSavesCursor, readSaves, recordSkillSave, SAVER_RE, unrecordedNotice } from './skill-save-log.ts';
 import { OBSERVE_HARNESSES, observeSkills, type ObserveHarness, type ObserveResult } from './skill-observe.ts';
-import { lastHookOutcomes, listSaveHooks, runSaveHooks } from '../core/skills/save-hooks.ts';
+import { lastHookOutcomes, listSaveHooks, readHookBatchFile, removeHookBatchFile, runSaveHooks } from '../core/skills/save-hooks.ts';
 import { one, parseFlags, SKILLS_RESOLVER_CLI, usage, write } from './skill-resolver.ts';
 
 const CMD = 'skills';
@@ -193,15 +193,43 @@ export async function runHooks(args: string[]): Promise<void> {
     ].join('\n') + '\n');
     return;
   }
-  if (sub !== 'run' || rest.length !== 1) usage('gbrain skills hooks takes no argument, or run <cursor>.', 'Example: gbrain skills hooks, or gbrain skills hooks run v1.0123456789ab.4');
-  const cursor = rest[0]!;
-  const parsed = (() => { try { return parseSavesCursor(cursor); } catch (e) { exitCliError(e, CMD, { json }); } })();
-  if (parsed?.kind !== 'v1' || parsed.ordinal < 1) usage(`"${cursor}" does not name one save.`, 'Pass a cursor gbrain skills saves --json printed for a save.');
-  let save;
-  try { save = readSaves({ after: `v1.${parsed.generation}.${parsed.ordinal - 1}`, limit: 1 }).saves[0]; } catch (e) { exitCliError(e, CMD, { json }); }
-  if (!save || save.cursor !== cursor) exitCliError(opError('skill_saves_cursor_invalid', `No retained save has cursor ${cursor}.`, 'Pass a cursor gbrain skills saves --json lists.'), CMD, { json });
-  if (!['created', 'updated', 'restored', 'deleted'].includes(save!.event)) exitCliError(opError('skill_saves_cursor_invalid', `Save ${cursor} is ${save!.event}, not finished; hooks run only for a finished save.`, 'Pass the cursor of a created, updated, restored or deleted save.'), CMD, { json });
-  const { cursor: _c, ...line } = save!;
-  const r = await runSaveHooks(cursor, JSON.stringify(line), process.env);
-  await write(json ? `${JSON.stringify({ schema_version: 1, cursor, ...r })}\n` : r.busy ? `The hook outcomes file is locked by another gbrain, so no hook ran for ${cursor}; run gbrain skills hooks run ${cursor} again.\n` : r.already_run ? `The hooks for ${cursor} already ran; they run once per save.\n` : `Ran ${r.outcomes.length} hook(s) for ${cursor}: ${r.outcomes.map(o => `${o.hook} ${o.outcome}`).join(', ') || 'none would run'}.\n`);
+  const batch = one(p, '--batch');
+  if (sub !== 'run' || (batch === undefined && rest.length < 1) || (batch !== undefined && rest.length > 0)) usage('gbrain skills hooks takes no argument, or run <cursor>... .', 'Example: gbrain skills hooks, or gbrain skills hooks run v1.0123456789ab.4');
+  const cursors = batch !== undefined ? readHookBatchFile(batch, process.env) : rest;
+  if (!cursors || cursors.length === 0) exitCliError(opError('skill_saves_cursor_invalid', 'The hook batch file is missing, unreadable or empty.', 'Pass one or more save cursors from gbrain skills saves --json.'), CMD, { json });
+  if (cursors.length === 1 && batch === undefined) {
+    const cursor = cursors[0]!;
+    const parsed = (() => { try { return parseSavesCursor(cursor); } catch (e) { exitCliError(e, CMD, { json }); } })();
+    if (parsed?.kind !== 'v1' || parsed.ordinal < 1) usage(`"${cursor}" does not name one save.`, 'Pass a cursor gbrain skills saves --json printed for a save.');
+    let save;
+    try { save = readSaves({ after: `v1.${parsed.generation}.${parsed.ordinal - 1}`, limit: 1 }).saves[0]; } catch (e) { exitCliError(e, CMD, { json }); }
+    if (!save || save.cursor !== cursor) exitCliError(opError('skill_saves_cursor_invalid', `No retained save has cursor ${cursor}.`, 'Pass a cursor gbrain skills saves --json lists.'), CMD, { json });
+    if (!['created', 'updated', 'restored', 'deleted'].includes(save!.event)) exitCliError(opError('skill_saves_cursor_invalid', `Save ${cursor} is ${save!.event}, not finished; hooks run only for a finished save.`, 'Pass the cursor of a created, updated, restored or deleted save.'), CMD, { json });
+    const { cursor: _c, ...line } = save!;
+    const r = await runSaveHooks(cursor, JSON.stringify(line), process.env);
+    await write(json ? `${JSON.stringify({ schema_version: 1, cursor, ...r })}\n` : r.busy ? `The hook outcomes file is locked by another gbrain, so no hook ran for ${cursor}; run gbrain skills hooks run ${cursor} again.\n` : r.already_run ? `The hooks for ${cursor} already ran; they run once per save.\n` : `Ran ${r.outcomes.length} hook(s) for ${cursor}: ${r.outcomes.map(o => `${o.hook} ${o.outcome}`).join(', ') || 'none would run'}.\n`);
+    return;
+  }
+  const results: Array<{ cursor: string; already_run: boolean; busy?: true; skipped?: string; outcomes: Awaited<ReturnType<typeof runSaveHooks>>['outcomes'] }> = [];
+  for (const cursor of cursors) {
+    let parsed;
+    try { parsed = parseSavesCursor(cursor); } catch { results.push({ cursor, already_run: false, skipped: 'invalid_cursor', outcomes: [] }); continue; }
+    if (parsed.kind !== 'v1' || parsed.ordinal < 1) { results.push({ cursor, already_run: false, skipped: 'invalid_cursor', outcomes: [] }); continue; }
+    let save;
+    try { save = readSaves({ after: `v1.${parsed.generation}.${parsed.ordinal - 1}`, limit: 1 }).saves[0]; } catch { results.push({ cursor, already_run: false, skipped: 'read_failed', outcomes: [] }); continue; }
+    if (!save || save.cursor !== cursor || !['created', 'updated', 'restored', 'deleted'].includes(save.event)) {
+      results.push({ cursor, already_run: false, skipped: 'not_found_or_pending', outcomes: [] });
+      continue;
+    }
+    const { cursor: _c, ...line } = save;
+    const payload = JSON.stringify(line);
+    let r = await runSaveHooks(cursor, payload, process.env);
+    for (let attempt = 0; r.busy && attempt < 5; attempt++) {
+      await new Promise(resolve => setTimeout(resolve, 100 * (attempt + 1)));
+      r = await runSaveHooks(cursor, payload, process.env);
+    }
+    results.push({ cursor, ...r });
+  }
+  if (batch !== undefined && !results.some(r => r.busy)) removeHookBatchFile(batch, process.env);
+  await write(json ? `${JSON.stringify({ schema_version: 1, cursors, results })}\n` : `Ran hooks for ${results.length} save(s).\n`);
 }

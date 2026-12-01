@@ -480,7 +480,7 @@ export interface ReadStatementMembers {
   /** Resolved takes stamped `mcp:` by the MCP server, in the caller's source and holder scope. */
   countMcpResolvedTakes(spec: McpResolvedSpec): Promise<number>;
   /** A holder's 25 heaviest active resolved takes (the calibration pattern drill-down). */
-  listTopResolvedTakesForHolder(holder: string): Promise<HolderResolvedTakeRow[]>;
+  listTopResolvedTakesForHolder(holder: string, holders?: readonly string[]): Promise<HolderResolvedTakeRow[]>;
   /** The five oldest abandoned high-conviction takes (the calibration abandoned-threads card). */
   listAbandonedTakes(): Promise<AbandonedTakeRow[]>;
   /** Live pages of the sources with an inactive or `superseded by #` take, by page id. */

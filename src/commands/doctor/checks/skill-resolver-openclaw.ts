@@ -84,6 +84,9 @@ export interface OpenclawSkillView {
     owner_skills_outside_owner: number;
     /** The skill ids behind that count (at most 20). */
     owner_skills_outside_owner_ids: string[];
+    /** Index rebuild events logged in the last 24 hours, and their breakdown by structured rebuild_cause (unrecorded for pre-v14 lines). */
+    rebuilds: number;
+    rebuilds_by_cause: Record<string, number>;
     /** The plugin code version the gateway ran on the newest turn it logged (0: a version from before turns recorded it), null with no turn logged. */
     running_version: number | null };
 }
@@ -91,7 +94,7 @@ export interface OpenclawSkillView {
 /** `configSince`: when OpenClaw's config last changed; a memory audience logged before it says nothing about the gateway the config now describes (GST-4004). `ownerOnly`: per agent, whether a skill id is kept to the owner. */
 function recentOpenclaw(home: string, now: number, configSince: number, ownerOnly: Map<string, (id: string) => boolean>): OpenclawSkillView['recent'] {
   const recent: OpenclawSkillView['recent'] = { turns: 0, outcomes: {}, errors: {}, deadline_misses: 0, miss_rate: null, latency: null, missed_deadlines_ms: [], reads: 0, reads_of_suggested: 0, by_session_class: {}, by_source: {}, by_audience: {}, by_agent_audience: {},
-    by_owner_sender: { owner: 0, other: 0, unrecorded: 0 }, group_owner_turns: 0, owner_skills_outside_owner: 0, owner_skills_outside_owner_ids: [], running_version: null };
+    by_owner_sender: { owner: 0, other: 0, unrecorded: 0 }, group_owner_turns: 0, owner_skills_outside_owner: 0, owner_skills_outside_owner_ids: [], rebuilds: 0, rebuilds_by_cause: {}, running_version: null };
   const cls = (v: unknown) => (recent.by_session_class[typeof v === 'string' && v ? v : 'unknown'] ??= { turns: 0, suggested: 0, would_suggest: 0, reads: 0, reads_of_suggested: 0 });
   const src = (v: unknown) => (recent.by_source[typeof v === 'string' && v ? v : 'unknown'] ??= { suggested: 0, would_suggest: 0, reads: 0, reads_of_suggested: 0 });
   const dir = logsDir(home);
@@ -106,7 +109,7 @@ function recentOpenclaw(home: string, now: number, configSince: number, ownerOnl
     } catch { continue; }
     for (const line of text.split('\n')) {
       if (!line) continue;
-      let j: { at?: unknown; agent?: unknown; plugin?: unknown; outcome?: unknown; code?: unknown; ms?: unknown; deadline_ms?: unknown; suggested?: unknown; session_class?: unknown; audience?: unknown; owner_sender?: unknown; source?: unknown; sources?: unknown };
+      let j: { at?: unknown; agent?: unknown; plugin?: unknown; outcome?: unknown; rebuild_cause?: unknown; code?: unknown; ms?: unknown; deadline_ms?: unknown; suggested?: unknown; session_class?: unknown; audience?: unknown; owner_sender?: unknown; source?: unknown; sources?: unknown };
       try { j = JSON.parse(line); } catch { continue; }
       if (typeof j.outcome !== 'string' || typeof j.at !== 'string' || now - Date.parse(j.at) > OPENCLAW_LOG_WINDOW_MS) continue;
       if (typeof j.agent === 'string') recent.running_version = Number(j.plugin) || 0;
@@ -116,7 +119,13 @@ function recentOpenclaw(home: string, now: number, configSince: number, ownerOnl
         if (j.suggested === true) { recent.reads_of_suggested++; c.reads_of_suggested++; s.reads_of_suggested++; }
         continue;
       }
-      if (['rebuilt', 'compaction', 'refreshed'].includes(j.outcome)) continue;
+      if (j.outcome === 'rebuilt') {
+        recent.rebuilds++;
+        const cause = typeof j.rebuild_cause === 'string' && j.rebuild_cause ? j.rebuild_cause : 'unrecorded';
+        recent.rebuilds_by_cause[cause] = (recent.rebuilds_by_cause[cause] ?? 0) + 1;
+        continue;
+      }
+      if (['compaction', 'refreshed'].includes(j.outcome)) continue;
       if (j.session_class !== undefined || j.outcome !== 'error') {
         const c = cls(j.session_class);
         c.turns++;

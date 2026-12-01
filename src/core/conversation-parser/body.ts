@@ -32,7 +32,7 @@ export function readSummaryBody(page: Page): string {
   return `${compiled}\n\n${timeline}`;
 }
 
-function extractRawTranscriptPath(page: Page): string | null {
+export function extractRawTranscriptPath(page: Page): string | null {
   const raw = page.frontmatter?.raw_transcript;
   if (typeof raw !== 'string') return null;
   const trimmed = raw.trim();
@@ -140,9 +140,9 @@ export async function readConversationBodyForParsing(
 export async function readConversationInput(
   engine: BrainEngine,
   page: Page,
-  opts: { priorFacts?: () => Promise<number> } = {},
+  opts: { priorFacts?: () => Promise<number>; allowSidecar?: boolean } = {},
 ): Promise<SegmentedConversationInput & { sidecar?: true }> {
-  const rawTranscript = extractRawTranscriptPath(page);
+  const rawTranscript = opts.allowSidecar === false ? null : extractRawTranscriptPath(page);
   if (rawTranscript) {
     const resolved = await resolveTranscriptPath(engine, page, rawTranscript);
     if (resolved && existsSync(resolved)) {

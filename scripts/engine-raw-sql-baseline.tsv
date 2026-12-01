@@ -102,6 +102,9 @@ src/commands/serve-health.ts	execute_raw	1
 src/commands/serve-http-metrics.ts	execute_raw	1
 src/commands/serve-http-webhooks.ts	execute_raw	3
 src/commands/serve-http.ts	sql_template	1
+src/commands/skill-brain-bridge.ts	execute_raw	15	GST-4236 G2/G6: sources, persistence_brain, unmanaged precondition checks, unpolicied-source lockdown, and access_members lookups alongside sources/shared-skills raw SQL; converts with Track 2
+src/commands/skill-follow.ts	execute_raw	6	GST-4236 G2: shared_skill_policies/heads/packs lookups for personal skill follow alongside core/shared-skills raw SQL; converts with Track 2
+src/commands/skill-share.ts	execute_raw	7	GST-4236 G6: shared_skill_packs, cross-host persistence_requests pending lookup, and atomic FOR UPDATE proposal status transitions in config alongside core/shared-skills raw SQL; converts with Track 2
 src/commands/sources-add-next.ts	execute_raw	1
 src/commands/sources-canonical.ts	execute_raw	1
 src/commands/sources-git-reconcile.ts	execute_raw	1
@@ -155,7 +158,7 @@ src/core/backup/quarantine.ts	execute_raw	9
 src/core/backup/snapshot.ts	execute_raw	5
 src/core/belief/backfill.ts	execute_raw	6
 src/core/belief/changes.ts	execute_raw	2
-src/core/belief/coverage-report.ts	execute_raw	8
+src/core/belief/coverage-report.ts	execute_raw	9	GST-4658: batchSlugCuts batches slugCut over one ANY($3::text[]) pass (master); the Rust brain refuses it with engine_capability_missing until a typed batch member exists
 src/core/belief/identity.ts	execute_raw	2
 src/core/belief/ledger.ts	execute_raw	1
 src/core/belief/page-at-time.ts	execute_raw	8
@@ -185,6 +188,7 @@ src/core/context/compile-view.ts	execute_raw	1
 src/core/context/corpus-source.ts	execute_raw	1
 src/core/contextual-retrieval-service.ts	execute_raw	3
 src/core/conversation-parser/llm-base.ts	execute_raw	2
+src/core/cycle/calibration-profile.ts	execute_raw	2	GST-4658 (master): cold-start diagnostics over takes/take_horizons separating unresolved/undated bets from an unmapped holder; refused on the Rust brain until typed members exist
 src/core/cycle/concept-publication.ts	execute_raw	3
 src/core/cycle/concept-redirects.ts	execute_raw	2
 src/core/cycle/derived-write-through.ts	execute_raw	5
@@ -325,6 +329,7 @@ src/core/ops/trust.ts	execute_raw	1
 src/core/oversized-backfill.ts	execute_raw	6
 src/core/owned-folder/destination.ts	execute_raw	1	GST-3022 owned folders, no typed engine method yet: reads the default source's local_path and config
 src/core/owned-folder/status.ts	execute_raw	1	GST-3022 owned folders, no typed engine method yet: reads the owned-folder sources' rows for pages_in
+src/core/owner-holder.ts	execute_raw	3	GST-4658: trusted-local owner-page lookup and unique page_aliases lookup alongside identity/owner.ts; converts when owner-identity/alias reads move behind typed engine methods
 src/core/page-body/segment-derive.ts	execute_raw	25
 src/core/page-body/segment-facts.ts	execute_raw	1
 src/core/page-body/splice.ts	execute_raw	1
@@ -511,11 +516,13 @@ src/core/schema-pack/unify-types-handler.ts	execute_raw	1
 src/core/schema-verify.ts	execute_raw	2
 src/core/search-vector-backfill.ts	execute_raw	3
 src/core/search/dedup.ts	execute_raw	1
+src/core/search/fact-relevance.ts	execute_raw	1	GST-4534 (master): readEntityDatedFacts, the general dated-fact history read; the Rust brain refuses it with engine_capability_missing until a typed member exists
 src/core/search/projection-statistics.ts	execute_raw	11
 src/core/search/query-cache-gate.ts	execute_raw	2
 src/core/search/query-cache.ts	execute_raw	6
 src/core/search/safe-chunks.ts	execute_raw	1
 src/core/session-lane.ts	execute_raw	3
+src/core/shared-skills/catalog.ts	execute_raw	1	GST-4236 G2 (master): the owner-only source status lookup behind list_shared_skills source_status; the Rust brain refuses it until a typed member exists
 src/core/shared-skills/compatibility.ts	execute_raw	2
 src/core/shared-skills/migration-export.ts	execute_raw	7
 src/core/shared-skills/migration-projection.ts	execute_raw	2

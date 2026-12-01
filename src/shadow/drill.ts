@@ -28,7 +28,7 @@ import { takeFileLock } from './file-lock.ts';
 import { withRequestSignal } from '../core/request-signal.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { loadedAddonPath, type RustEngineAddonLoad } from '../core/rust-engine/addon-loader.ts';
-import { resolveHardExcludes } from '../core/search/source-boost.ts';
+import { isHardExcludedSlug, resolveHardExcludes } from '../core/search/source-boost.ts';
 import type { SnapshotStatus, SnapshotStoreOptions } from '../core/rust-engine/store-snapshot.ts';
 import type { StoreSnapshotManifest, StoreVerifyReport } from '../core/rust-engine/store.ts';
 import { backupRecordPath, drillsDir, DRILL_METHOD, DRILL_VERSION, pendingPath } from './drill-status.ts';
@@ -378,7 +378,7 @@ export async function probeCopy(engine: ProbeEngine, expectKeywordHit: boolean):
   const words = new Set<string>();
   // The exclusion runs in the listing, before its limit: pages the search never shows cannot fill the page budget.
   for (const page of await engine.listPages({ limit: PROBE_PAGES, excludeSlugPrefixes: excluded })) {
-    if (excluded.some(prefix => page.slug.startsWith(prefix))) continue;
+    if (isHardExcludedSlug(page.slug, excluded)) continue;
     for (const chunk of await engine.getChunks(page.slug, { sourceId: page.source_id })) {
       for (const w of chunk.chunk_text.split(/[^\p{L}\p{N}]+/u)) if (/^\p{L}{4,24}$/u.test(w) && !isEnglishStopword(w)) words.add(w.toLowerCase());
     }

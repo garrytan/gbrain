@@ -135,6 +135,7 @@ function parseLeafValue(leaf: string, value: string): { ok: true; value: boolean
  */
 export function runSkillResolverConfigKey(args: string[], home: string): boolean {
   if (args[1] === SKILL_SAVE_DIR_KEY) return runSkillSaveDirConfigKey(args, home);
+  if (args[1]?.startsWith(SKILL_FOLLOW_KEY_PREFIX)) return runSkillFollowConfigKey(args, home);
   const [action, key, ...rest] = args;
   if (!key?.startsWith(SKILL_RESOLVER_KEY_PREFIX) || !['set', 'unset', 'get'].includes(action ?? '')) return false;
   const leaf = key.slice(SKILL_RESOLVER_KEY_PREFIX.length);
@@ -233,5 +234,111 @@ export function runSkillSaveDirConfigKey(args: string[], home: string): boolean 
   if (Object.keys(doc).length === 0) { if (read.state === 'ok') unlinkSync(read.path); }
   else atomicWriteTextFile(read.path, text, { freshMode: 0o600 });
   console.log(action === 'set' ? `Set ${key} = ${JSON.stringify(skills.save_dir)} (file plane: ${read.path})` : `Unset ${key} (file plane)`);
+  return true;
+}
+
+export const SKILL_FOLLOW_KEY_PREFIX = 'skills.follow.';
+export const SKILL_FOLLOW_KEYS = ['enabled', 'publish', 'source'] as const;
+const FOLLOW_SOURCE_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+
+export interface SkillFollowConfig {
+  enabled?: boolean;
+  publish?: boolean;
+  source?: string;
+}
+
+/** Read skills.follow.* from config.json (engine-free, never throws). */
+export function readSkillFollowConfig(home: string): SkillFollowConfig {
+  const read = readResolverConfig(home);
+  if (read.state !== 'ok') return {};
+  const skills = isPlainObject(read.doc.skills) ? read.doc.skills : null;
+  const follow = skills && isPlainObject(skills.follow) ? skills.follow : null;
+  if (!follow) return {};
+  return {
+    ...(typeof follow.enabled === 'boolean' ? { enabled: follow.enabled } : {}),
+    ...(typeof follow.publish === 'boolean' ? { publish: follow.publish } : {}),
+    ...(typeof follow.source === 'string' && FOLLOW_SOURCE_RE.test(follow.source) ? { source: follow.source } : {}),
+  };
+}
+
+/** Update skills.follow.* in config.json atomically; null unsets a leaf. */
+export function writeSkillFollowConfig(home: string, patch: { enabled?: boolean | null; publish?: boolean | null; source?: string | null }): void {
+  if (patch.source === 'default') throw new Error('skills.follow.source cannot be "default"; use a dedicated personal skills source id.');
+  const read = readResolverConfig(home);
+  if (read.state === 'unreadable') throw new Error(`${read.path} cannot be read (${read.why})`);
+  const doc = read.state === 'ok' ? structuredClone(read.doc) : {};
+  const skills = isPlainObject(doc.skills) ? { ...doc.skills } : {};
+  const follow = isPlainObject(skills.follow) ? { ...skills.follow } : {};
+  for (const [k, v] of Object.entries(patch)) {
+    if (v === undefined) continue;
+    if (v === null) delete follow[k];
+    else follow[k] = v;
+  }
+  if (Object.keys(follow).length) skills.follow = follow; else delete skills.follow;
+  if (Object.keys(skills).length) doc.skills = skills; else delete doc.skills;
+  if (Object.keys(doc).length === 0) { if (read.state === 'ok') unlinkSync(read.path); }
+  else atomicWriteTextFile(read.path, `${JSON.stringify(doc, null, 2)}\n`, { freshMode: 0o600 });
+}
+
+/** Add (at the end, so harness user folders win name clashes) or remove a directory from skills.resolver.per_harness.<harness>.dirs. */
+export function setHarnessSkillDir(home: string, harness: 'claude-code' | 'codex', dir: string, present: boolean): boolean {
+  const read = readResolverConfig(home);
+  if (read.state === 'unreadable') return false;
+  const abs = normalize(dir);
+  const doc = read.state === 'ok' ? structuredClone(read.doc) : {};
+  const skills = isPlainObject(doc.skills) ? { ...doc.skills } : {};
+  const resolver = isPlainObject(skills.resolver) ? { ...skills.resolver } : {};
+  const perHarness = isPlainObject(resolver.per_harness) ? { ...resolver.per_harness } : {};
+  const entry = isPlainObject(perHarness[harness]) ? { ...(perHarness[harness] as Record<string, unknown>) } : {};
+  const before = Array.isArray(entry.dirs) ? entry.dirs.filter((x): x is string => typeof x === 'string') : [];
+  const next = present
+    ? (before.includes(abs) ? before : [...before, abs])
+    : before.filter(d => d !== abs);
+  if (JSON.stringify(next) === JSON.stringify(before)) return false;
+  if (next.length) entry.dirs = next; else delete entry.dirs;
+  if (Object.keys(entry).length) perHarness[harness] = entry; else delete perHarness[harness];
+  if (Object.keys(perHarness).length) resolver.per_harness = perHarness; else delete resolver.per_harness;
+  if (Object.keys(resolver).length) skills.resolver = resolver; else delete skills.resolver;
+  if (Object.keys(skills).length) doc.skills = skills; else delete doc.skills;
+  if (Object.keys(doc).length === 0) { if (read.state === 'ok') unlinkSync(read.path); }
+  else atomicWriteTextFile(read.path, `${JSON.stringify(doc, null, 2)}\n`, { freshMode: 0o600 });
+  return true;
+}
+
+/** G2: gbrain config set|unset|get skills.follow.<enabled|publish|source>, file plane and engine-free. */
+export function runSkillFollowConfigKey(args: string[], home: string): boolean {
+  const [action, key, ...rest] = args;
+  if (!key?.startsWith(SKILL_FOLLOW_KEY_PREFIX) || !['set', 'unset', 'get'].includes(action ?? '')) return false;
+  const leaf = key.slice(SKILL_FOLLOW_KEY_PREFIX.length);
+  const fail = (msg: string, exit = 1): true => { console.error(`[config] ${msg}`); setCliExitVerdict(exit); return true; };
+  if (!(SKILL_FOLLOW_KEYS as readonly string[]).includes(leaf)) {
+    return fail(`Unknown config key "${key}". skills.follow keys: ${SKILL_FOLLOW_KEYS.map(k => SKILL_FOLLOW_KEY_PREFIX + k).join(', ')}. Nothing was written.`, 2);
+  }
+  const read = readResolverConfig(home);
+  if (read.state === 'unreadable') return fail(`${read.path} cannot be read (${read.why}); fix it first (skill_resolver_config_unreadable). Nothing was written.`);
+  const cur = readSkillFollowConfig(home) as Record<string, unknown>;
+  if (action === 'get') {
+    if (cur[leaf] === undefined) return fail(`Config key not found: ${key}`);
+    console.log(typeof cur[leaf] === 'string' ? cur[leaf] : JSON.stringify(cur[leaf]));
+    return true;
+  }
+  if (action === 'unset') {
+    if (cur[leaf] === undefined) return fail(`Config key not found: ${key}`);
+    writeSkillFollowConfig(home, { [leaf]: null });
+    console.log(`Unset ${key} (file plane)`);
+    return true;
+  }
+  const raw = rest.find((a) => !a.startsWith('-'))?.trim();
+  if (raw === undefined) return fail(`usage: gbrain config set ${key} ${leaf === 'source' ? '<source_id>' : 'true|false'}`, 2);
+  if (leaf === 'enabled' || leaf === 'publish') {
+    if (raw !== 'true' && raw !== 'false') return fail(`${key} must be true or false; got "${raw}". Nothing was written.`, 2);
+    writeSkillFollowConfig(home, { [leaf]: raw === 'true' });
+    console.log(`Set ${key} = ${raw} (file plane: ${read.path})`);
+    return true;
+  }
+  if (!FOLLOW_SOURCE_RE.test(raw)) return fail(`${key} must be a lowercase source id (a-z, 0-9, _ and -, up to 64); got "${raw}". Nothing was written.`, 2);
+  if (raw === 'default') return fail(`${key} cannot be "default" (the default memory source stays untouched); use a dedicated source id such as personal-skills. Nothing was written.`, 2);
+  writeSkillFollowConfig(home, { source: raw });
+  console.log(`Set ${key} = ${JSON.stringify(raw)} (file plane: ${read.path})`);
   return true;
 }

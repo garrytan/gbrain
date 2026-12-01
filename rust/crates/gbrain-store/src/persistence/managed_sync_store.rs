@@ -827,8 +827,9 @@ fn run_read(read: &dyn KvRead, env: &dyn Env, name: &str, p: &[Value]) -> Result
                     let noop = json_text(outcome.and_then(|o| o.get("noop"))).is_some_and(|t| t == "true" || t == "t");
                     let chunks = json_text(outcome.and_then(|o| o.get("chunks"))).and_then(|n| n.trim().parse::<i64>().ok());
                     json!({
-                        "id": r.id, "state": r.state, "kind": kind_of(&r), "renamed": r.intent.get("renameFrom").is_some(),
-                        "status": json_text(outcome.and_then(|o| o.get("status"))), "noop": noop, "chunks": chunks,
+                        "id": r.id, "slug": r.slug, "page_id": r.page_id, "state": r.state, "kind": kind_of(&r), "renamed": r.intent.get("renameFrom").is_some(),
+                        "status": json_text(outcome.and_then(|o| o.get("status"))), "revision": json_text(outcome.and_then(|o| o.get("revision"))),
+                        "noop": noop, "chunks": chunks,
                     })
                 })
                 .collect())
@@ -1446,10 +1447,15 @@ fn run_read(read: &dyn KvRead, env: &dyn Env, name: &str, p: &[Value]) -> Result
             rows(all_requests(read)?
                 .into_iter()
                 .filter(|r| r.state == "committed" && ids.contains(&r.id.to_lowercase()))
-                .map(|r| json!({
-                    "id": r.id, "kind": kind_of(&r), "source_path": json_text(r.intent.get("sourcePath")),
-                    "renamed": r.intent.get("renameFrom").is_some(),
-                }))
+                .map(|r| {
+                    let outcome = r.outcome.as_ref();
+                    let noop = json_text(outcome.and_then(|o| o.get("noop"))).is_some_and(|t| t == "true" || t == "t");
+                    json!({
+                        "id": r.id, "slug": r.slug, "page_id": r.page_id, "kind": kind_of(&r), "source_path": json_text(r.intent.get("sourcePath")),
+                        "renamed": r.intent.get("renameFrom").is_some(), "noop": noop,
+                        "revision": json_text(outcome.and_then(|o| o.get("revision"))),
+                    })
+                })
                 .collect())
         }
         "page_origin_by_id" => {

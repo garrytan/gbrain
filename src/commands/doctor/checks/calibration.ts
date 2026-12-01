@@ -6,7 +6,7 @@
  */
 import type { BrainEngine } from '../../../core/engine.ts';
 import { startHeartbeat, type ProgressReporter } from '../../../core/progress.ts';
-import { resolveOwnerHolder } from '../../../core/owner-holder.ts';
+import { resolveOwnerHolders } from '../../../core/owner-holder.ts';
 import {
   extractEntityRefs,
   isGlobalBasenameEnabled,
@@ -17,13 +17,14 @@ import {
 // default search by the hard-exclude prefix policy. Reuses the canonical
 // exclude resolver + LIKE escaper + visibility clause so the doctor count can't
 // drift from what search actually filters.
-import { resolveHardExcludes, DEFAULT_HARD_EXCLUDES } from '../../../core/search/source-boost.ts';
+import { resolveHardExcludes, DEFAULT_HARD_EXCLUDES, RETIRED_ATOMS_EXCLUDE_PREFIX } from '../../../core/search/source-boost.ts';
 import { escapeLikePattern } from '../../../core/search/sql-ranking.ts';
 import type { Check } from '../../doctor.ts';
 import { checkError, doctorVerify, withSkippedSegmented } from '../check-fix.ts';
 import { boundUnknownDetails } from '../bounded-unknown.ts';
 import { capabilityRefusal, capabilityUnknownCheck } from '../budget.ts';
 import { pricingSetArgv } from '../../../core/budget/no-pricing.ts';
+import { isMissingSchemaObject } from '../../../core/utils.ts';
 
 // --- v0.36.1.0 calibration doctor checks (T12) ---
 
@@ -355,13 +356,19 @@ export async function checkAbandonedThreads(engine: BrainEngine, opts: { sourceI
  * brains see one row per source; this check uses the most recent across
  * all sources.
  */
-export async function checkCalibrationFreshness(engine: BrainEngine, opts: { sourceIds?: string[] } = {}): Promise<Check> {
+export async function checkCalibrationFreshness(engine: BrainEngine, opts: { sourceIds?: string[]; remote?: boolean } = {}): Promise<Check> {
   try {
-    const ownerHolder = resolveOwnerHolder({
+    const resolvedOwner = await resolveOwnerHolders(engine, {
       configValue: await engine.getConfig('emotional_weight.user_holder'),
+      remote: opts.remote !== false,
     });
+    const useList = resolvedOwner.holders.length > 1;
     // A remote caller's grant reads only its own sources' profiles.
-    const latest = await engine.getLatestCalibrationProfile({ holder: ownerHolder, ...(opts.sourceIds ? { sourceIds: opts.sourceIds } : {}) });
+    const latest = await engine.getLatestCalibrationProfile({
+      holder: resolvedOwner.canonical,
+      ...(useList ? { holders: resolvedOwner.holders } : {}),
+      ...(opts.sourceIds ? { sourceIds: opts.sourceIds } : {}),
+    });
     const generated = latest?.generated_at;
     if (!generated) {
       return {
@@ -469,7 +476,7 @@ export async function checkSubagentHealth(engine: BrainEngine): Promise<Check> {
       };
     }
     // 1-999 bounces: cross-check forward progress.
-    const completed = await engine.countRecentCompletedJobs('subagent', 86_400).catch(() => 0);
+    const completed = await engine.countRecentCompletedJobs('subagent', 86_400);
     if (bounces >= 100 && completed === 0) {
       return {
         name: 'subagent_health',
@@ -483,15 +490,18 @@ export async function checkSubagentHealth(engine: BrainEngine): Promise<Check> {
       message: `Lease pressure: ${bounces} bounces in last 24h, ${completed} subagent jobs completed — backpressure is binding but throughput is healthy`,
     };
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    if (process.env.GBRAIN_DEBUG === '1') {
-      process.stderr.write(`[doctor] subagent_health skipped: ${msg}\n`);
+    if (isMissingSchemaObject(err, 'table', 'minion_lease_pressure_log')) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (process.env.GBRAIN_DEBUG === '1') {
+        process.stderr.write(`[doctor] subagent_health skipped: ${msg}\n`);
+      }
+      return {
+        name: 'subagent_health',
+        status: 'ok',
+        message: 'Skipped (minion_lease_pressure_log unavailable — pre-v0.41 brain)',
+      };
     }
-    return {
-      name: 'subagent_health',
-      status: 'ok',
-      message: 'Skipped (minion_lease_pressure_log unavailable — pre-v0.41 brain)',
-    };
+    return checkError('subagent_health', 'check subagent lease pressure', err);
   }
 }
 

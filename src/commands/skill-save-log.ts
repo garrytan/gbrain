@@ -45,7 +45,7 @@ export interface SaveRecord {
   skill: string;
   dir: string;
   link_path?: string;
-  target: { kind: 'folder' | string };
+  target: { kind: 'folder' | 'brain_source' | string; source_id?: string; pack_id?: string };
   skill_md_sha256: string | null;
   files: string[] | null;
   files_truncated?: boolean;
@@ -56,6 +56,8 @@ export interface SaveRecord {
   prev_skill_md_sha256?: string | null;
   check?: { verdict: string; receipt_sha256: string };
   restored_from?: string;
+  /** Personal follow / remote save provenance (schema v1 additive). */
+  origin?: { kind: 'local' | 'followed' | 'remote'; principal?: string; machine?: string; qualified_id?: string; revision?: string };
   /** Finished saves other than deleted: the folder's content identity (tree-fingerprint.ts), which observed capture compares with the live folder. */
   tree_sha256?: string;
 }
@@ -66,9 +68,11 @@ export interface RecordSaveInput {
   event: 'saved' | 'pending' | 'restored' | 'deleted';
   /** The skill folder. */
   dir: string;
-  extra?: { skill?: string; save_dir_source?: string | null; harness?: string | null; agent?: string | null } & Pick<SaveRecord, 'prev_skill_md_sha256' | 'check' | 'restored_from'>;
+  extra?: { skill?: string; save_dir_source?: string | null; harness?: string | null; agent?: string | null; target?: SaveRecord['target'] } & Pick<SaveRecord, 'prev_skill_md_sha256' | 'check' | 'restored_from' | 'origin'>;
   /** With 'saved': the caller saw this folder hold the skill before (observed capture), so a folder the log has no line for records updated, not created. */
   existed?: boolean;
+  /** Set false when the caller batches detached hook delivery (observed capture). Defaults to true. */
+  startHooks?: boolean;
   env?: NodeJS.ProcessEnv;
   now?: () => Date;
   /** Tests: the rotation size and the lock wait. */
@@ -197,10 +201,11 @@ function prepare(input: RecordSaveInput, now: Date): SaveRecord {
   return {
     id: randomUUID(), at: now.toISOString(), event: 'pending', saver: input.saver, skill, dir,
     ...(real && real !== named ? { link_path: named } : {}),
-    target: { kind: 'folder' }, skill_md_sha256: sha, files, ...(truncated ? { files_truncated: true } : {}),
+    target: input.extra?.target ?? { kind: 'folder' }, skill_md_sha256: sha, files, ...(truncated ? { files_truncated: true } : {}),
     save_dir_source: input.extra?.save_dir_source ?? null, harness: input.extra?.harness ?? null, agent: input.extra?.agent ?? null,
     ...(input.extra?.prev_skill_md_sha256 !== undefined ? { prev_skill_md_sha256: input.extra.prev_skill_md_sha256 } : {}),
     ...(input.extra?.check ? { check: input.extra.check } : {}), ...(input.extra?.restored_from ? { restored_from: input.extra.restored_from } : {}),
+    ...(input.extra?.origin ? { origin: input.extra.origin } : {}),
     ...(tree ? { tree_sha256: tree } : {}),
   };
 }
@@ -285,7 +290,7 @@ export function recordSkillSave(input: RecordSaveInput): SaveRecord & { cursor: 
   } finally {
     lock.release();
   }
-  if (FINISHED.has(saved.event)) startSaveHooks(saved.cursor, env);
+  if (FINISHED.has(saved.event) && input.startHooks !== false) startSaveHooks(saved.cursor, env);
   return saved;
 }
 

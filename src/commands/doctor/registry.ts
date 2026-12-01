@@ -22,6 +22,7 @@
 import { resolverHealthEntry, retrievalReflexEntry, skillConformanceEntry } from './checks/skill-group.ts';
 import { skillHealthEntry } from './checks/skill-health.ts';
 import { skillSaveHooksEntry } from './checks/skill-save-hooks.ts';
+import { skillFollowHealthEntry } from './checks/skill-follow-health.ts';
 import {
   bootstrapChecksEntry,
   memorableRelayEntry,
@@ -232,6 +233,7 @@ export const DOCTOR_CHECK_REGISTRY: readonly DoctorEntry[] = [
   skillConformanceEntry,
   skillHealthEntry,
   skillSaveHooksEntry,
+  skillFollowHealthEntry,
   skillpackUpdateEntry,
   bootstrapChecksEntry,
   memorableRelayEntry,

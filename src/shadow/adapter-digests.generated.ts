@@ -65,7 +65,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/budget-ledger.ts", "20a0f04016892971af4f2d5828f5dea778e5451747851fae8f1058071600e312"],
 
-  ["store-members/calibration-profiles.ts", "efc4eb2489ea2d37bff5026857338723dd0ef38cd09ecd27b55ca05a4fab50d7"],
+  ["store-members/calibration-profiles.ts", "83d9f19d28c258253b6a9b321a70840886e306dc9124d15ea5a7025774e7b054"],
 
   ["store-members/catalog.ts", "5a8427f0367989111dc7dedddd347431e5ac43e2ad799911ebf6976bd863dacb"],
 
@@ -345,7 +345,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/links.ts", "e40f7b94b5c857e0b4d030f69bb07fc28a15f7cc105ab2a5b3a9c40e3d712a4b"],
 
-  ["store-members/list-reads.ts", "c3497d3cb1cdd4928721efa9643d69e900f9777527b2a74f4c99b8f0f7b5ba99"],
+  ["store-members/list-reads.ts", "b5810e4c6de1a58e53084d8867e1cf1d982855d6ef837cb1a6ee130c6888e4c9"],
 
   ["store-members/loop-mutes.ts", "2b9156c51cec58126b463765323868191e9cb1ad18524d5b29f3c2193f814d96"],
 
@@ -507,7 +507,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/take-proposals.ts", "8ef6348096e36ea76074921bf50a94d9bf6174b61ff708012fe44ac08b1fea9b"],
 
-  ["store-members/takes-reads.ts", "7c41dfd1cef4b903e38072ad95295788debfe9884b1f457e6916f9f017e3005a"],
+  ["store-members/takes-reads.ts", "95cc61c538b7e585cc114b6d766c42ab94a0b5f0a0c861bd66a49232ce202893"],
 
   ["store-members/takes.ts", "73a23effd38d9de3ac8475e0b619808bbb101fe1754295fd96dd9ff4925c9d9d"],
 

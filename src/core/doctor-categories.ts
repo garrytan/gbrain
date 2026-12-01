@@ -379,6 +379,8 @@ export const SKILL_CHECK_NAMES: ReadonlySet<string> = new Set([
   'skill_health',
   // Skill-saved hooks: unsafe hooks that never run, and each hook's last outcome (gbrain skills hooks).
   'skill_save_hooks',
+  // Personal skill follow state: quarantined revisions and revoked enrollments (gbrain skills follow-dir).
+  'skill_follow_health',
   // Skillpack update journals (crash-pending updates, kept backups).
   'skillpack_update_incomplete',
   'skillpack_backups',

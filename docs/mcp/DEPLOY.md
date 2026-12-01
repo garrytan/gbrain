@@ -71,7 +71,7 @@ other tool's schema. A bare `gbrain serve` lists everything. For a client that c
 catalog, `--surface verbs` exposes exactly the seven-verb memory protocol
 (`recall`, `remember`, `entity`, `synthesize`, `forget`, `context_pack`,
 `delta` — [MEMORY_VERBS v1](../protocol/MEMORY_VERBS_v1.md)) and `--surface
-starter` sits between (47 ops: the verbs plus the daily-driver set).
+starter` sits between (49 ops: the verbs plus the daily-driver set).
 
 On a Postgres brain, `gbrain serve --cli-socket` (off by default; or
 `gbrain config set serve.cli_socket true`) also lets this serve answer the

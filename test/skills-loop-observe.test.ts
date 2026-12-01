@@ -22,7 +22,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { readSaves, recordSkillSave } from '../src/commands/skill-save-log.ts';
 import { observedRoots, type ObserveResult } from '../src/commands/skill-observe.ts';
-import { hookRunnerArgv, listSaveHooks, readHookOutcomes, runSaveHooks, startSaveHooks } from '../src/core/skills/save-hooks.ts';
+import { hookRunnerArgv, listSaveHooks, readHookBatchFile, readHookOutcomes, removeHookBatchFile, runSaveHooks, startSaveHooks } from '../src/core/skills/save-hooks.ts';
 import { runCli } from './helpers/cli-spawn.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { skillSaveHooksEntry } from '../src/commands/doctor/checks/skill-save-hooks.ts';
@@ -366,5 +366,155 @@ describe('observed capture', () => {
     await fire();
     await until(() => observed(env).length > 0);
     expect(observed(env)).toEqual([['created', 'hand-made']]);
+  });
+
+  test('observed capture caps concurrent detached hook runners per capture while delivering every save', async () => {
+    const s = sandbox();
+    run(s.env); // seed baseline
+    const logFile = join(s.home, 'runner-pids.log');
+    hook(s.gb, '50-track', 'printf "%s %s\n" "$PPID" "$GBRAIN_SKILL_SAVE_CURSOR" >> ' + JSON.stringify(logFile));
+    for (let i = 1; i <= 12; i++) skill(s.skills, 'batch-skill-' + String(i).padStart(2, '0'));
+    const res = run(s.env);
+    expect(res.logged).toHaveLength(12);
+    const lines = await until(() => {
+      if (!existsSync(logFile)) return false;
+      const rows = readFileSync(logFile, 'utf8').trim().split('\n').filter(Boolean);
+      return rows.length >= 12 ? rows : false;
+    }, 60_000);
+    const seenCursors = new Set(lines.map(l => l.split(' ')[1]));
+    const runnerPids = new Set(lines.map(l => l.split(' ')[0]));
+    expect(seenCursors.size).toBe(12);
+    for (const entry of res.logged) expect(seenCursors.has(entry.cursor)).toBe(true);
+    expect(runnerPids.size).toBeLessThanOrEqual(4);
+    const okCount = await until(() => {
+      const outcomes = readHookOutcomes(s.env).filter((o): o is Extract<typeof o, { hook: string }> => 'hook' in o && o.hook === '50-track');
+      const ok = outcomes.filter(o => o.outcome === 'ok').length;
+      return ok >= 12 ? ok : false;
+    }, 60_000);
+    expect(okCount).toBeGreaterThanOrEqual(12);
+  });
+
+  test('out-of-order save-id burst across outcome trim preserves contiguous horizon within active window AND bounds stale gaps past 2100 saves', async () => {
+    const s = sandbox();
+    const outFile = join(s.home, 'horizon-hits.log');
+    hook(s.gb, '50-horizon', 'printf "%s\n" "$GBRAIN_SKILL_SAVE_CURSOR" >> ' + JSON.stringify(outFile));
+    const hookState = join(s.gb, 'skill-save-hooks');
+    mkdirSync(hookState, { recursive: true });
+    const gen = 'deadbeef0001';
+    const cur = (id: number) => `v1.${gen}.${id}`;
+    const makeSaveLine = (id: number) => JSON.stringify({
+      v: 1,
+      at: '2026-12-01T00:00:00.000Z',
+      saver: 'gbrain-observe',
+      event: 'saved',
+      skill: `s-${id}`,
+      dir: join(s.skills, `s-${id}`),
+      cursor: cur(id),
+    });
+
+    // Part A: Active out-of-order gap within MAX_OUT_OF_ORDER_GAP=128 (gap at 420 while dropped reaches 460 -> 40 < 128)
+    const priorActive: string[] = [];
+    for (let id = 1; id <= 660; id++) {
+      if (id === 420) continue;
+      priorActive.push(JSON.stringify({ at: '2026-12-01T00:00:00.000Z', cursor: cur(id), claimed: true }));
+    }
+    writeFileSync(join(hookState, 'outcomes.jsonl'), priorActive.join('\n') + '\n');
+    const rHigh = await runSaveHooks(cur(661), makeSaveLine(661), s.env);
+    expect(rHigh.already_run).toBe(false);
+    const afterTrimA = readHookOutcomes(s.env);
+    const horizonA = afterTrimA.find((o): o is Extract<typeof o, { horizon: true }> => 'horizon' in o && o.horizon === true);
+    expect(horizonA?.cursor).toBe(cur(419));
+    expect(afterTrimA.length).toBeLessThan(400);
+    // Save 420 (active gap above 419) MUST still run; save 1 (<= 419) MUST NOT replay!
+    const rGap = await runSaveHooks(cur(420), makeSaveLine(420), s.env);
+    expect(rGap.already_run).toBe(false);
+    const rOld = await runSaveHooks(cur(1), makeSaveLine(1), s.env);
+    expect(rOld.already_run).toBe(true);
+    expect(readFileSync(outFile, 'utf8').trim().split('\n').filter(Boolean)).toEqual([cur(661), cur(420)]);
+
+    // Part B (p2/red-team#4): Stale/abandoned save at ordinal 1 followed by 2100+ saves advances lowWater past stale gap,
+    // keeps outcomes.jsonl strictly bounded below OUTCOMES_TRIM_AT (400), and NEVER replays claimed saves (2, 100, 1500)!
+    const priorStale: string[] = [];
+    for (let id = 2; id <= 2105; id++) {
+      priorStale.push(JSON.stringify({ at: '2026-12-01T00:00:00.000Z', cursor: cur(id), claimed: true }));
+    }
+    writeFileSync(join(hookState, 'outcomes.jsonl'), priorStale.join('\n') + '\n');
+    const rStaleHigh = await runSaveHooks(cur(2106), makeSaveLine(2106), s.env);
+    expect(rStaleHigh.already_run).toBe(false);
+    const afterTrimB = readHookOutcomes(s.env);
+    expect(afterTrimB.length).toBeLessThan(400);
+    for (const replayId of [2, 100, 1500, 2105]) {
+      expect((await runSaveHooks(cur(replayId), makeSaveLine(replayId), s.env)).already_run).toBe(true);
+    }
+  });
+
+  test('hooks run --batch executes every cursor in order, unlinks the batch file, and rejects missing files', async () => {
+    const s = sandbox();
+    const outFile = join(s.home, 'batch-hits.log');
+    const d1 = skill(s.skills, 'batch-one');
+    const d2 = skill(s.skills, 'batch-two');
+    const c1 = recordSkillSave({ saver: 'gbrain-activate', event: 'saved', dir: d1, extra: { skill: 'batch-one' }, env: s.env })!.cursor;
+    const c2 = recordSkillSave({ saver: 'gbrain-activate', event: 'saved', dir: d2, extra: { skill: 'batch-two' }, env: s.env })!.cursor;
+    hook(s.gb, '50-batch', 'printf "%s\n" "$GBRAIN_SKILL_SAVE_CURSOR" >> ' + JSON.stringify(outFile));
+    const batchName = 'batch-112233445566aabb.json';
+    const hookState = join(s.gb, 'skill-save-hooks');
+    mkdirSync(hookState, { recursive: true, mode: 0o700 });
+    const batchPath = join(hookState, batchName);
+    writeFileSync(batchPath, JSON.stringify([c1, c2]), { mode: 0o600 });
+    expect(readHookBatchFile(batchName, s.env)).toEqual([c1, c2]);
+
+    const res = await runCli(['skills', 'hooks', 'run', '--batch', batchName, '--json'], { env: s.env, cwd: s.root });
+    expect(res.exitCode, res.stderr + res.stdout).toBe(0);
+    expect(existsSync(batchPath)).toBe(false);
+    expect(readFileSync(outFile, 'utf8').trim().split('\n')).toEqual([c1, c2]);
+
+    // Missing batch file exits non-zero cleanly
+    const missing = await runCli(['skills', 'hooks', 'run', '--batch', batchName, '--json'], { env: s.env, cwd: s.root });
+    expect(missing.exitCode).not.toBe(0);
+    removeHookBatchFile(batchName, s.env); // no-op when already gone
+  });
+
+  test('Pass 3 regression: active batch file prevents outcome-trim horizon from advancing past lagging batch cursors', async () => {
+    const s = sandbox();
+    const outFile = join(s.home, 'lagging-batch.log');
+    hook(s.gb, '50-lag', 'printf "%s\n" "$GBRAIN_SKILL_SAVE_CURSOR" >> ' + JSON.stringify(outFile));
+    const hookState = join(s.gb, 'skill-save-hooks');
+    mkdirSync(hookState, { recursive: true, mode: 0o700 });
+    const gen = 'cafebabe0002';
+    const cur = (id: number) => `v1.${gen}.${id}`;
+    const makeSaveLine = (id: number) => JSON.stringify({
+      v: 1,
+      at: '2026-12-01T00:00:00.000Z',
+      saver: 'gbrain-observe',
+      event: 'saved',
+      skill: `lag-${id}`,
+      dir: join(s.skills, `lag-${id}`),
+      cursor: cur(id),
+    });
+
+    // Lagging batch runner still holds cursor 5 while 600 later cursors (6..605) finish and trigger trim!
+    const batchName = 'batch-aabbccdd00112233.json';
+    writeFileSync(join(hookState, batchName), JSON.stringify([cur(5), cur(9)]), { mode: 0o600 });
+    const prior: string[] = [];
+    for (let id = 1; id <= 605; id++) {
+      if (id === 5 || id === 9) continue;
+      prior.push(JSON.stringify({ at: '2026-12-01T00:00:00.000Z', cursor: cur(id), claimed: true }));
+    }
+    writeFileSync(join(hookState, 'outcomes.jsonl'), prior.join('\n') + '\n');
+
+    // Trigger trim at 606 -> horizon MUST stay <= 4 (activeMin - 1) so lagging cursor 5 is NOT dropped!
+    const rHigh = await runSaveHooks(cur(606), makeSaveLine(606), s.env);
+    expect(rHigh.already_run).toBe(false);
+    const afterTrim = readHookOutcomes(s.env);
+    const horizon = afterTrim.find((o): o is Extract<typeof o, { horizon: true }> => 'horizon' in o && o.horizon === true);
+    expect(horizon?.cursor).toBe(cur(4));
+
+    const rLag5 = await runSaveHooks(cur(5), makeSaveLine(5), s.env);
+    expect(rLag5.already_run).toBe(false);
+    const rLag9 = await runSaveHooks(cur(9), makeSaveLine(9), s.env);
+    expect(rLag9.already_run).toBe(false);
+    // Already-claimed cursor 1 (<= 4) still dedupes!
+    expect((await runSaveHooks(cur(1), makeSaveLine(1), s.env)).already_run).toBe(true);
+    removeHookBatchFile(batchName, s.env);
   });
 });

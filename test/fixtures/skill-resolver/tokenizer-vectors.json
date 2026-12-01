@@ -1,30 +1,31 @@
 {
- "note": "Outputs of the Step 1 prototype lex() (gbrain-evals rank.ts). Product tokenizer must equal these exactly. cjk_inputs differ by design: the prototype keeps a CJK run as one token, the product splits CJK runs into overlapping bigrams.",
+ "note": "Frozen outputs of gbrain-skill-lex-v2 (CamelCase splitting, iterative suffix stripping with consonant undoubling and silent-e normalization, non-plural -s preservation). CJK runs become overlapping bigrams.",
+ "tokenizer": "gbrain-skill-lex-v2",
  "vectors": [
   {
    "input": "Summarize the meeting notes and email the attendees",
-   "prototype": [
-    "summarize",
+   "expected": [
+    "summariz",
     "meet",
-    "note",
+    "not",
     "email",
     "attendee"
    ]
   },
   {
    "input": "running tests, fixing builds; deployed services",
-   "prototype": [
-    "runn",
+   "expected": [
+    "run",
     "test",
     "fix",
     "build",
     "deploy",
-    "service"
+    "servic"
    ]
   },
   {
    "input": "The QUICK brown fox jumps over the lazy dogs!",
-   "prototype": [
+   "expected": [
     "quick",
     "brown",
     "fox",
@@ -35,7 +36,7 @@
   },
   {
    "input": "policies companies studies parties",
-   "prototype": [
+   "expected": [
     "policy",
     "company",
     "study",
@@ -44,7 +45,7 @@
   },
   {
    "input": "boxes matches wishes buzzes quizzes",
-   "prototype": [
+   "expected": [
     "box",
     "match",
     "wish",
@@ -54,7 +55,7 @@
   },
   {
    "input": "class bus analysis status gas",
-   "prototype": [
+   "expected": [
     "class",
     "bus",
     "analysis",
@@ -64,11 +65,11 @@
   },
   {
    "input": "is it a an the and or of to for in on at",
-   "prototype": []
+   "expected": []
   },
   {
    "input": "meeting-ingestion brain_ops gbrain:briefing",
-   "prototype": [
+   "expected": [
     "meet",
     "ingestion",
     "brain",
@@ -79,7 +80,7 @@
   },
   {
    "input": "v1.2.3 2026-11-07 42 x 7z",
-   "prototype": [
+   "expected": [
     "v1",
     "2026",
     "11",
@@ -90,16 +91,16 @@
   },
   {
    "input": "Café résumé naïve façade",
-   "prototype": [
+   "expected": [
     "café",
     "résumé",
-    "naïve",
-    "façade"
+    "naïv",
+    "façad"
    ]
   },
   {
    "input": "Привет мир, встреча завтра",
-   "prototype": [
+   "expected": [
     "привет",
     "мир",
     "встреча",
@@ -108,7 +109,7 @@
   },
   {
    "input": "emoji 👍 test 🚀 launch",
-   "prototype": [
+   "expected": [
     "emoji",
     "test",
     "launch"
@@ -116,7 +117,7 @@
   },
   {
    "input": "don't won't it's user's",
-   "prototype": [
+   "expected": [
     "don",
     "won",
     "user"
@@ -124,36 +125,39 @@
   },
   {
    "input": "URL https://example.com/path?q=1&r=2",
-   "prototype": [
+   "expected": [
     "url",
     "http",
-    "example",
+    "exampl",
     "com",
     "path"
    ]
   },
   {
    "input": "CamelCaseWord snake_case_word kebab-case-word",
-   "prototype": [
+   "expected": [
     "camelcaseword",
-    "snake",
-    "case",
+    "camel",
+    "cas",
+    "word",
+    "snak",
+    "cas",
     "word",
     "kebab",
-    "case",
+    "cas",
     "word"
    ]
   },
   {
    "input": "aa a bb b",
-   "prototype": [
+   "expected": [
     "aa",
     "bb"
    ]
   },
   {
    "input": "ingest ingested ingesting ingests",
-   "prototype": [
+   "expected": [
     "ingest",
     "ingest",
     "ingest",
@@ -162,16 +166,16 @@
   },
   {
    "input": "shipping shipped ships ship",
-   "prototype": [
-    "shipp",
-    "shipp",
+   "expected": [
+    "ship",
+    "ship",
     "ship",
     "ship"
    ]
   },
   {
    "input": "ranked ranking ranks",
-   "prototype": [
+   "expected": [
     "rank",
     "rank",
     "rank"
@@ -179,35 +183,35 @@
   },
   {
    "input": "  leading and trailing  ",
-   "prototype": [
+   "expected": [
     "lead",
     "trail"
    ]
   },
   {
    "input": "",
-   "prototype": []
+   "expected": []
   },
   {
    "input": "please just also any all some them they their there here its",
-   "prototype": []
+   "expected": []
   },
   {
    "input": "what which who how when where why",
-   "prototype": []
+   "expected": []
   },
   {
    "input": "Ünïcödé ÀÉÎÕÜ",
-   "prototype": [
+   "expected": [
     "ünïcödé",
     "àéîõü"
    ]
   },
   {
    "input": "tabs\tand\nnewlines\r\nhere",
-   "prototype": [
+   "expected": [
     "tab",
-    "newline"
+    "newlin"
    ]
   }
  ],

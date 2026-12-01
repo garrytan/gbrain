@@ -9,6 +9,7 @@
  */
 
 import { existsSync, lstatSync } from 'node:fs';
+import { classifyItemFailure } from '../item-failure.ts';
 import { detectAdapter, harnessRoots, type HarnessRoot } from './detect.ts';
 import { discoverTranscriptFiles } from './discover.ts';
 import { openclawGatewayReader } from './openclaw-gateway.ts';
@@ -26,22 +27,28 @@ export function fileReader(root: HarnessRoot): ArchiveReader {
     async *scan({ sinceMs, minMtimeMs, dayOf }) {
       const floor = minMtimeMs ?? sinceMs;
       const found = new Map<string, { harness: TranscriptFormat; sessionId: string; dayIds: Map<string, Set<string>>; newest?: string; paths: string[] }>();
+      let readerErr: unknown;
       for (const file of discoverTranscriptFiles([root], { includeArchived: true })) {
         if (floor !== undefined) {
           try { if (lstatSync(file.path).mtimeMs < floor) continue; } catch { continue; }
         }
-        for await (const session of parseFile(file.path, file.format)) {
-          const key = session.meta.harness + '\u0000' + session.meta.sessionId;
-          const seen = found.get(key) ?? { harness: session.meta.harness, sessionId: session.meta.sessionId, dayIds: new Map<string, Set<string>>(), paths: [] };
-          found.set(key, seen);
-          if (!seen.paths.includes(file.path)) seen.paths.push(file.path);
-          for (const m of session.messages) {
-            if (!m.timestamp) continue;
-            const day = dayOf(m.timestamp);
-            const ids = seen.dayIds.get(day) ?? new Set<string>();
-            seen.dayIds.set(day, ids.add(archiveMessageId(m)));
-            if (!seen.newest || m.timestamp > seen.newest) seen.newest = m.timestamp;
+        try {
+          for await (const session of parseFile(file.path, file.format, { strict: root.format === 'hermes' })) {
+            const key = session.meta.harness + '\u0000' + session.meta.sessionId;
+            const seen = found.get(key) ?? { harness: session.meta.harness, sessionId: session.meta.sessionId, dayIds: new Map<string, Set<string>>(), paths: [] };
+            found.set(key, seen);
+            if (!seen.paths.includes(file.path)) seen.paths.push(file.path);
+            for (const m of session.messages) {
+              if (!m.timestamp) continue;
+              const day = dayOf(m.timestamp);
+              const ids = seen.dayIds.get(day) ?? new Set<string>();
+              seen.dayIds.set(day, ids.add(archiveMessageId(m)));
+              if (!seen.newest || m.timestamp > seen.newest) seen.newest = m.timestamp;
+            }
           }
+        } catch (err) {
+          if (classifyItemFailure(err).scope === 'run') throw err;
+          if (readerErr === undefined) readerErr = err;
         }
       }
       for (const s of found.values()) {
@@ -51,19 +58,27 @@ export function fileReader(root: HarnessRoot): ArchiveReader {
           load: () => loadSession(s.harness, s.sessionId, s.paths),
         };
       }
+      if (readerErr !== undefined) throw readerErr;
     },
   };
 }
 
-export async function* parseFile(path: string, format: TranscriptFormat): AsyncGenerator<ParsedSession> {
+export async function* parseFile(path: string, format: TranscriptFormat, opts: { strict?: boolean } = {}): AsyncGenerator<ParsedSession> {
   const detected = detectAdapter(path, { explicitFormat: format });
   if (!detected.ok) return;
   const gen = detected.adapter.parse(path);
   try {
-    for (let step = await gen.next(); !step.done; step = await gen.next()) {
+    let step = await gen.next();
+    while (!step.done) {
       if (step.value.messages.length) yield step.value;
+      step = await gen.next();
     }
-  } catch {
+    if (opts.strict) {
+      const failure = step.value?.partialError ?? (step.value?.zeroSessionsReason?.startsWith('schema mismatch') ? step.value.zeroSessionsReason : undefined);
+      if (failure) throw new Error(failure);
+    }
+  } catch (err) {
+    if (opts.strict) throw err;
     // One unreadable or oversized file never stops the harness; ingest's drift report names it.
   }
 }

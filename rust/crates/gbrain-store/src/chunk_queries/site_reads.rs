@@ -505,10 +505,9 @@ impl Store {
                     .types
                     .as_ref()
                     .is_some_and(|types| !types.contains(&page.page_type))
-                || input
-                    .exclude_slug_prefixes
-                    .iter()
-                    .any(|prefix| page.slug.starts_with(prefix.as_str()))
+                || input.exclude_slug_prefixes.iter().any(|prefix| {
+                    crate::search::slug_matches_hard_exclude(&page.slug, prefix.as_str())
+                })
             {
                 continue;
             }
