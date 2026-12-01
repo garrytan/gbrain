@@ -591,7 +591,8 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g3 rules of t
     // The `spare` source holds 600 events the caller may not read (more than any scan budget a server could set), then two it may.
     const incarnation = (await owner.readLedgerSource('spare'))!.incarnation;
     // A fact key by the writers' grammar: a page by incarnation and slug (a page that does not exist hides nothing), a version, a fingerprint, a visibility.
-    const fkey = (name: string) => JSON.stringify(['f', `S:${incarnation}:notes/run`, name, `fp-${name}`, 'private']);
+    // A fact key carries the fact's own visibility, as the writers make it: the late events are world facts, the rest private.
+    const fkey = (name: string) => JSON.stringify(['f', `S:${incarnation}:notes/run`, name, `fp-${name}`, name.startsWith('late-') ? 'world' : 'private']);
     const PUBLICATION = '00000000-0000-4000-8000-0000000000e1';
     const event = (n: number, over: Partial<BeliefEventInsertRow>): BeliefEventInsertRow => ({
       event_key: n.toString(16).padStart(4, '0'), source_id: 'spare', source_incarnation: incarnation, page_lifetime: null, slug: 'notes/run', subject_kind: 'fact',
