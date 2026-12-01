@@ -391,13 +391,19 @@ describeAddon('the brain host\'s own serve --http on a multi-user Rust brain: me
     const calls: Array<{ probe: string; slug: string; sourceId: unknown; excludePrivate: unknown }> = [];
     let probe = '';
     hostEngine.getPage = (slug, opts) => { calls.push({ probe, slug, sourceId: opts?.sourceId, excludePrivate: opts?.excludePrivate }); return real(slug, opts); };
+    // The page-reading probes above, plus the name, path and outgoing-link reads they do not cover.
+    const probes: Array<[string, string, Record<string, unknown>]> = [...PROBES, ['find_pages notes/', 'find_pages', { pattern: 'notes/' }]];
+    for (const slug of ['notes/secret', 'notes/bob', 'notes/open']) probes.push([`entity ${slug}`, 'entity', { name: slug }], [`get_links ${slug}`, 'get_links', { slug }]);
+    const codes: Record<string, unknown> = {};
     try {
-      for (const [label, tool, args] of PROBES) { probe = label; await callMcp('secret-alice', tool, args); }
+      for (const [label, tool, args] of probes) { probe = label; const r = await callMcp('secret-alice', tool, args); codes[label] = r.isError ? r.code ?? 'error' : 'ok'; }
     } finally {
       if (own) hostEngine.getPage = real; else delete (hostEngine as { getPage?: unknown }).getPage;
     }
     const policyRead = (c: typeof calls[number]) => c.probe.startsWith('context_pack ') && c.slug === POLICY_SLUGS.company && c.sourceId === POLICY_SOURCE;
     expect(calls.filter(c => c.excludePrivate === true).length).toBeGreaterThan(0);
     expect(calls.filter(c => c.excludePrivate !== true && !policyRead(c))).toEqual([]);
+    // Each probe ran to its answer (a hidden page's get_page answers page_not_found), so none stopped before its reads.
+    expect(codes).toEqual(Object.fromEntries(probes.map(([label]) => [label, /^get_page notes\/(secret|bob) /.test(label) ? 'page_not_found' : 'ok'])));
   }, 300_000);
 });
