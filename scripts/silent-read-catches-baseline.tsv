@@ -1272,9 +1272,9 @@ src/core/repo-visibility.ts#writeVisibilityCache	catch_empty	1
 src/core/runtime-build.ts#installedVersion	catch_empty	1
 src/core/runtime-build.ts#runtimeInstallRoot	catch_empty	1
 src/core/rust-engine.ts#RustEngine._forceEnd	promise_catch_empty	2	sync 13b: Rust engine cleanup after a failure, where the original error is rethrown next; a failed rollback or close must not hide it
-src/core/rust-engine.ts#RustEngine._open	promise_catch_empty	1
-src/core/rust-engine.ts#RustEngine._open>onLock	promise_catch_empty	1	sync 13b: Rust engine cleanup after a failure, where the original error is rethrown next; a failed rollback or close must not hide it
-src/core/rust-engine.ts#RustEngine._open>onLock<anon@3>	promise_catch_empty	1	sync 13b: the read is a typed engine member on the Rust trunk; master's tree reads it through the sql tag or executeRaw, which this guard counts under another metric or not at all; the handler is unchanged from master
+src/core/rust-engine.ts#RustEngine._openAdmitted	promise_catch_empty	1
+src/core/rust-engine.ts#RustEngine._openAdmitted>onLock	promise_catch_empty	1	sync 13b: Rust engine cleanup after a failure, where the original error is rethrown next; a failed rollback or close must not hide it
+src/core/rust-engine.ts#RustEngine._openAdmitted>onLock<anon@3>	promise_catch_empty	1	sync 13b: the read is a typed engine member on the Rust trunk; master's tree reads it through the sql tag or executeRaw, which this guard counts under another metric or not at all; the handler is unchanged from master
 src/core/rust-engine.ts#RustEngine._openGatedTransaction	promise_catch_empty	4	sync 13b: Rust engine cleanup after a failure, where the original error is rethrown next; a failed rollback or close must not hide it
 src/core/rust-engine/addon-loader.ts#readCachedManifest	catch_empty	1
 src/core/rust-engine/chunk-input.ts#defaultModel	catch_empty	1

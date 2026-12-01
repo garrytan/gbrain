@@ -19,7 +19,7 @@ import { cachePaths, evalGatesPath, evalGatesUrl, fetchEvalGates, readEvalGatesV
 import { pinDir } from '../src/shadow/eval-gates.ts';
 import { shadowStatusDocument } from '../src/shadow/status-document.ts';
 import {
-  ADDON_SHA, BUILD, COMMIT, EVALS_COMMIT, EVALS_REF, evalUrl, gatesObject, OTHER_ADDON_SHA, OTHER_COMMIT, passGate, pinFor, sha256, TAG, TARGET, writeCache, writeEpoch,
+  ADDON_SHA, BUILD, COMMIT, EVALS_COMMIT, EVALS_REF, evalPath, evalUrl, gatesObject, OTHER_ADDON_SHA, OTHER_COMMIT, passGate, pinFor, sha256, TAG, TARGET, writeCache, writeEpoch,
   writeStoreFiles,
 } from './helpers/shadow-drill-fixtures.ts';
 
@@ -67,13 +67,13 @@ describe('eval gates verdict', () => {
     ['a release candidate tag marked FINAL', (f: Record<string, unknown>) => { f.gbrain_tag = 'v0.60.764.0-rc.1'; }, 'eval_gates_provisional'],
     ['another build\'s commit', (f: Record<string, unknown>) => { f.gbrain_commit = OTHER_COMMIT; }, 'eval_gates_pin_mismatch'],
     ['another addon file', (f: Record<string, unknown>) => { f.rust_addon_sha256 = OTHER_ADDON_SHA; }, 'eval_gates_addon_mismatch'],
-    ['another store format', (f: Record<string, unknown>) => { f.engine_format_version = 4; }, 'eval_gates_format_mismatch'],
+    ['another store format', (f: Record<string, unknown>) => { f.engine_format_version = '4'; }, 'eval_gates_format_mismatch'],
     ['E2 NOT_RUN', (f: Record<string, unknown>) => { (f.gates as Record<string, unknown>).E2 = { ...passGate(), verdict: 'NOT_RUN' }; }, 'eval_gates_not_run:E2'],
     ['E3 FAIL', (f: Record<string, unknown>) => { (f.gates as Record<string, unknown>).E3 = { ...passGate(), verdict: 'FAIL' }; }, 'eval_gates_failed:E3'],
     ['E1 with a verdict nobody defined', (f: Record<string, unknown>) => { (f.gates as Record<string, unknown>).E1 = { ...passGate(), verdict: 'MAYBE' }; }, 'eval_gates_unreadable'],
     ['a gate that is null', (f: Record<string, unknown>) => { (f.gates as Record<string, unknown>).E1 = null; }, 'eval_gates_unreadable'],
     ['a gate missing', (f: Record<string, unknown>) => { delete (f.gates as Record<string, unknown>).E3; }, 'eval_gates_unreadable'],
-    ['a measured value that is text', (f: Record<string, unknown>) => { (f.gates as Record<string, unknown>).E1 = { ...passGate(), measured: '0.95' }; }, 'eval_gates_unreadable'],
+    ['a threshold that is a number', (f: Record<string, unknown>) => { (f.gates as Record<string, unknown>).E1 = { ...passGate(), threshold: 0.95 }; }, 'eval_gates_unreadable'],
     ['an unknown schema version', (f: Record<string, unknown>) => { f.schema_version = 2; }, 'eval_gates_unreadable'],
     ['a null commit', (f: Record<string, unknown>) => { f.gbrain_commit = null; }, 'eval_gates_unreadable'],
   ])('%s is NOT READY with its reason', (_name, patch, reason) => {
@@ -423,5 +423,201 @@ describe('pinDir tells a directory from one that took its place (ext4 hands a fr
     const pin = pinDir(d)!;
     expect(readdirSync(d)).toEqual([]);
     pin.close();
+  });
+});
+
+/**
+ * The file gbrain-evals really emits (schema "engine-bench.eval-gates/1"), read from the published copy under
+ * test/fixtures/eval-gates (see its README for the source path and commit). Master's parser read an integer schema and
+ * plain numbers, so every real file was `eval_gates_unreadable` and swap criterion 10 could never pass.
+ */
+describe('the eval-gates file gbrain-evals emits', () => {
+  const FIXTURE = join(import.meta.dir, 'fixtures', 'eval-gates', 'v0.60.777.0-8e36959c52cf.json');
+  const REAL = readFileSync(FIXTURE, 'utf8');
+  const real = JSON.parse(REAL) as Record<string, any>;
+  const REAL_TAG = 'v0.60.777.0';
+  const REAL_FORMAT = 7;
+
+  /** The real file (or `patch`ed copy of it), pinned by its own digest, in a shadow whose epoch matches it except for the store format. */
+  function judgeReal(patch?: (f: Record<string, any>) => void, opts: { format?: number; text?: string } = {}) {
+    const text = opts.text ?? (patch ? JSON.stringify((() => { const f = JSON.parse(REAL); patch(f); return f; })()) : REAL);
+    const { dir, epoch } = shadow({ build: { gbrain_commit: real.gbrain_commit, gbrain_version: REAL_TAG.slice(1), addon_target: TARGET }, addon: real.rust_addon_sha256 });
+    writeStoreFiles(dir, 4096, opts.format ?? 19);
+    writeCache(dir, text, pinFor(text, p => {
+      p.gbrain_tag = REAL_TAG; p.gbrain_commit = real.gbrain_commit; p.evals_commit = real.evals_commit; p.path = evalPath(REAL_TAG, real.evals_commit);
+      p.url = evalUrl(EVALS_REF, REAL_TAG, real.evals_commit); p.target = real.target;
+    }));
+    const verdict = readEvalGatesVerdict(dir, epoch, TARGET);
+    return { verdict, status: buildDrillStatus(dir, epoch, TARGET).drills.eval_gates_reason };
+  }
+  /** One wrong shape: the real file, with the one field changed, is unreadable, where the unchanged file is read. */
+  const unreadable = (patch: (f: Record<string, any>) => void): void => {
+    expect(judgeReal().verdict.reason).toBe('eval_gates_format_mismatch');
+    expect(judgeReal(patch).verdict).toEqual({ passed: false, reason: 'eval_gates_unreadable' });
+  };
+
+  test('the fixture is the published file byte for byte', () => {
+    expect(sha256(REAL)).toBe('1cd7de69119fb5ed11cc4abff36307a7ce565f7652a77c237ded802ea61292e7');
+    expect(real.schema_version).toBe('engine-bench.eval-gates/1');
+    expect(real.engine_format_version).toBe(String(REAL_FORMAT));
+  });
+
+  test('is read, and the verdict moves past the parse step: its format "7" is not a store at FORMAT 19', () => {
+    const judged = judgeReal();
+    expect(judged.verdict).toEqual({ passed: false, reason: 'eval_gates_format_mismatch' });
+    expect(judged.status).toBe('eval_gates_format_mismatch');
+  });
+
+  test('with the store at its own format the next reason is the gates themselves: E1 FAIL, and never a pass', () => {
+    const judged = judgeReal(undefined, { format: REAL_FORMAT });
+    expect(judged.verdict).toEqual({ passed: false, reason: 'eval_gates_failed:E1' });
+    expect(judged.status).toBe('eval_gates_failed:E1');
+    expect(judgeReal(f => { for (const g of ['E1', 'E2', 'E3']) f.gates[g].verdict = 'PASS'; }, { format: REAL_FORMAT }).verdict).toEqual({ passed: true, reason: null });
+  });
+
+  test('the fields it carries beyond what the verdict reads do not change the verdict', () => {
+    const extra = (f: Record<string, any>): void => {
+      f.engine_modes = [{ engine: 'rust', multi_user: false }]; f.provisional_note = 'x'; f.design_source = 'y'; f.swap_readiness_criterion_8 = { gating: false };
+      f.something_new = { nested: [1, 2, 3] };
+    };
+    expect(judgeReal(extra).verdict.reason).toBe('eval_gates_format_mismatch');
+    expect(judgeReal(f => { delete f.swap_readiness_criterion_8; delete f.design_source; delete f.provisional; }).verdict.reason).toBe('eval_gates_format_mismatch');
+  });
+
+  test('a PROVISIONAL file leaves out gbrain_tag, is read, and is never a pass', () => {
+    const provisional = (f: Record<string, any>): void => { f.status = 'PROVISIONAL'; f.provisional = true; delete f.gbrain_tag; f.provisional_note = 'a diagnostic, not a result'; };
+    const probe = JSON.parse(REAL);
+    provisional(probe);
+    expect('gbrain_tag' in probe).toBe(false);
+    const judged = judgeReal(provisional, { format: REAL_FORMAT });
+    expect(judged.verdict).toEqual({ passed: false, reason: 'eval_gates_provisional' });
+    expect(judged.status).toBe('eval_gates_provisional');
+    expect(judgeReal(f => { provisional(f); for (const g of ['E1', 'E2', 'E3']) f.gates[g].verdict = 'PASS'; }, { format: REAL_FORMAT }).verdict.reason).toBe('eval_gates_provisional');
+  });
+
+  test('schema_version is the string "engine-bench.eval-gates/1" and nothing else', () => {
+    unreadable(f => { f.schema_version = 1; });
+    unreadable(f => { f.schema_version = 'engine-bench.eval-gates/2'; });
+    unreadable(f => { f.schema_version = 'engine-bench.eval-gates/1 '; });
+    unreadable(f => { delete f.schema_version; });
+  });
+
+  test.each([
+    ['an integer', 7],
+    ['a float', 7.5],
+    ['text with a decimal point', '7.0'],
+    ['text with a leading space', ' 7'],
+    ['text with a trailing newline', '7\n'],
+    ['empty text', ''],
+    ['a negative number as text', '-7'],
+    ['hex text', '0x7'],
+    ['a boolean', true],
+    ['an array', ['7']],
+  ])('engine_format_version that is %s is unreadable', (_name, value) => {
+    unreadable(f => { f.engine_format_version = value; });
+  });
+
+  test('engine_format_version is decimal text compared as text: "07" is read and does not match 7, null is read and matches nothing', () => {
+    expect(judgeReal(f => { f.engine_format_version = '07'; }, { format: REAL_FORMAT }).verdict.reason).toBe('eval_gates_format_mismatch');
+    expect(judgeReal(f => { f.engine_format_version = null; }, { format: REAL_FORMAT }).verdict.reason).toBe('eval_gates_format_mismatch');
+    expect(judgeReal(f => { f.engine_format_version = '19'; }, { format: 19 }).verdict.reason).toBe('eval_gates_failed:E1');
+  });
+
+  test.each([
+    ['a number', 0.9],
+    ['null', null],
+    ['an array', ['R@5']],
+    ['missing', undefined],
+  ])('a gate threshold that is %s is unreadable (it is the plan\'s sentence)', (_name, value) => {
+    unreadable(f => { if (value === undefined) delete f.gates.E2.threshold; else f.gates.E2.threshold = value; });
+  });
+
+  test('a gate measured value is whatever the emitter put there: an array, an object, null, a number or text', () => {
+    expect(Array.isArray(real.gates.E1.measured)).toBe(true);
+    expect(real.gates.E2.measured).toBeNull();
+    for (const measured of [[], { a: 1 }, null, 0.5, 'text', true]) {
+      expect(judgeReal(f => { f.gates.E3.measured = measured; }).verdict.reason).toBe('eval_gates_format_mismatch');
+    }
+  });
+
+  test.each(['E1', 'E2', 'E3'])('a gate with no measured key at all is unreadable, even when every gate passes (%s)', name => {
+    const allPass = (f: Record<string, any>): void => { for (const g of ['E1', 'E2', 'E3']) f.gates[g].verdict = 'PASS'; };
+    expect(judgeReal(allPass, { format: REAL_FORMAT }).verdict).toEqual({ passed: true, reason: null });
+    expect(judgeReal(f => { allPass(f); delete f.gates[name].measured; }, { format: REAL_FORMAT }).verdict).toEqual({ passed: false, reason: 'eval_gates_unreadable' });
+    expect(judgeReal(f => { allPass(f); f.gates[name].measured = null; }, { format: REAL_FORMAT }).verdict).toEqual({ passed: true, reason: null });
+  });
+
+  test.each(['gbrain_commit', 'rust_addon_sha256'])('a %s that is not text is unreadable, and reading it never throws', field => {
+    for (const value of [{ toString: null }, {}, [], [1], 7, true]) {
+      expect(() => judgeReal(f => { f[field] = value; })).not.toThrow();
+      expect(judgeReal(f => { f[field] = value; }).verdict).toEqual({ passed: false, reason: 'eval_gates_unreadable' });
+    }
+  });
+
+  test.each([
+    ['a number', 470],
+    ['null', null],
+    ['an object', { a: 1 }],
+    ['text', 'rows'],
+    ['missing', undefined],
+  ])('gate rows that are %s are unreadable', (_name, value) => {
+    unreadable(f => { if (value === undefined) delete f.gates.E1.rows; else f.gates.E1.rows = value; });
+  });
+
+  test.each([
+    ['a row with a verdict nobody defined', (r: Record<string, any>) => { r.verdict = 'MAYBE'; }],
+    ['a row with no verdict', (r: Record<string, any>) => { delete r.verdict; }],
+    ['a row whose id is a number', (r: Record<string, any>) => { r.id = 1; }],
+    ['a row whose benchmark is missing', (r: Record<string, any>) => { delete r.benchmark; }],
+    ['a row whose gating is text', (r: Record<string, any>) => { r.gating = 'true'; }],
+    ['a row whose reason is a number', (r: Record<string, any>) => { r.reason = 1; }],
+    ['a row whose measured is an array', (r: Record<string, any>) => { r.measured = [1]; }],
+    ['a row whose reading is an object', (r: Record<string, any>) => { r.reading = {}; }],
+    ['a row whose losses is a number', (r: Record<string, any>) => { r.losses = 1; }],
+    ['a row loss with no reason', (r: Record<string, any>) => { r.losses = [{ id: 'x' }]; }],
+  ])('%s is unreadable', (_name, mutate) => {
+    unreadable(f => { mutate(f.gates.E2.rows[0]); });
+    unreadable(f => { f.gates.E1.rows.push(((): Record<string, any> => { const r = { ...f.gates.E1.rows[0] }; mutate(r); return r; })()); });
+  });
+
+  test('a row that is not an object is unreadable', () => {
+    unreadable(f => { f.gates.E3.rows.push(null); });
+    unreadable(f => { f.gates.E3.rows.push('cat22'); });
+    unreadable(f => { f.gates.E3.rows.push([]); });
+  });
+
+  test.each([
+    ['null', null],
+    ['a number', 3],
+    ['a list of text', ['cat22']],
+    ['a loss with no gating flag', [{ id: 'cat22', reason: 'x' }]],
+  ])('gate losses that are %s are unreadable', (_name, value) => {
+    unreadable(f => { f.gates.E3.losses = value; });
+  });
+
+  test('every gate verdict is checked on the real file shape as well', () => {
+    unreadable(f => { f.gates.E3.verdict = 'MAYBE'; });
+    unreadable(f => { delete f.gates.E2; });
+  });
+
+  test.each([
+    ['a list of text, which is the old shape', ['https://example.test/receipt']],
+    ['a number', 1],
+    ['null', null],
+    ['an entry that is text', [...real.receipt_links, 'docs/x.json']],
+    ['an entry with no role', [{ path: 'a.json', sha256: 'a'.repeat(64) }]],
+    ['an entry with no path', [{ role: 'answers', sha256: 'a'.repeat(64) }]],
+    ['an entry whose role is a number', [{ role: 1, path: 'a.json', sha256: 'a'.repeat(64) }]],
+    ['an entry whose sha256 is 63 characters', [{ role: 'answers', path: 'a.json', sha256: 'a'.repeat(63) }]],
+    ['an entry whose sha256 is 65 characters', [{ role: 'answers', path: 'a.json', sha256: 'a'.repeat(65) }]],
+    ['an entry whose sha256 is uppercase', [{ role: 'answers', path: 'a.json', sha256: 'A'.repeat(64) }]],
+    ['an entry whose sha256 is not hex', [{ role: 'answers', path: 'a.json', sha256: 'z'.repeat(64) }]],
+    ['an entry with no sha256', [{ role: 'answers', path: 'a.json' }]],
+  ])('receipt_links that are %s are unreadable', (_name, value) => {
+    unreadable(f => { f.receipt_links = value; });
+  });
+
+  test('no receipt links at all is still a readable file', () => {
+    expect(judgeReal(f => { f.receipt_links = []; }).verdict.reason).toBe('eval_gates_format_mismatch');
   });
 });

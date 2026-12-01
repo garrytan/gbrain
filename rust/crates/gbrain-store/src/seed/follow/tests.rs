@@ -196,11 +196,11 @@ fn fact_fingerprints_give_the_normalized_and_the_raw_text_hash() {
 #[test]
 fn import_with_digests_stores_an_entry_per_row_stored_skipped_and_dropped() {
     let s = store();
-    // owner_only_marks drops the rows of any table but pages.
+    // owner_only_marks drops the rows of a table the store has no mark for.
     let rows = || {
         vec![
             row(&[("row_table", "pages"), ("row_id", "7")]),
-            row(&[("row_table", "facts"), ("row_id", "3")]),
+            row(&[("row_table", "sources"), ("row_id", "vault")]),
         ]
     };
     s.import_relation("seed-1", "pages", vec![]).unwrap();

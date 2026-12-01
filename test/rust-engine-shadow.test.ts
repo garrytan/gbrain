@@ -465,6 +465,27 @@ describe('supervisor', () => {
     rmSync(h.dir, { recursive: true, force: true });
   });
 
+  // An idle serving process sends nothing, so only the watchdog can notice `stop` and let the child release the store.
+  test('turning shadow mode off in state.json ends an idle child at the next watchdog check, with no send', () => {
+    let enabled = true;
+    const h = harness({ stillEnabled: () => enabled, stateCheckMs: 30_000 });
+    expect(h.sup.send('x\n')).toBe(true);
+    h.children[0].stdout.write('{"t":"hb"}\n');
+    h.advance(10_000);
+    h.sup.checkHang();
+    expect(h.sup.disabled).toBeNull(); // still enabled, and the check is not due again until the full spacing has passed
+    enabled = false;
+    h.advance(15_000);
+    h.sup.checkHang();
+    expect(h.sup.disabled).toBeNull(); // 25 s since the last check: not due yet
+    h.advance(10_000);
+    h.sup.checkHang();
+    expect(h.sup.disabled).toBe('stopped');
+    expect(h.children[0].stdin.writableEnded).toBe(true); // the child's input ended: it closes the store and exits
+    expect(h.faults.map((f) => f.kind)).not.toContain('child_hung');
+    rmSync(h.dir, { recursive: true, force: true });
+  });
+
   describe('a disable waits for the samples still being read back (the `settle` option) before the child\'s input ends', () => {
     const made: Array<ReturnType<typeof harness>> = [];
     const open = (overrides: Record<string, unknown>) => { const h = harness(overrides); made.push(h); return h; };

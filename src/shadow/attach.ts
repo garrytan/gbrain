@@ -136,7 +136,7 @@ export function attachShadowParts<E extends BrainEngine>(engine: E, dir: string,
   const reads = seeded ? openReadSource(engine) : undefined;
   // The child's questions (checks.ts) read the primary through a source of their own, opened on first use, on a brain that was never seeded.
   let own: ReadSource | undefined;
-  const askReads: ReadSource = reads ?? { pauseMs: 0, read: (fn) => (own ??= openReadSource(engine)).read(fn), close: async () => { await own?.close(); } };
+  const askReads: ReadSource = reads ?? { pauseMs: 0, read: (fn, opts) => (own ??= openReadSource(engine)).read(fn, opts), close: async () => { await own?.close(); } };
   watch = createLsnWatch(askReads);
   void watch.ready(); // the first freshness token, so a sample captured a moment later has one to be held to
   const asks = makeAskHandler({ engine, reads: askReads, dir, rpc, samples, watch, get follower() { return follower; } });
@@ -199,10 +199,12 @@ export function attachShadowParts<E extends BrainEngine>(engine: E, dir: string,
       // The repairs still owed get one bounded wait (they are not lost: a relation left owed is the next session's full pass), then stop.
       // A drain that ended on its bound leaves its pass blocked on a store call, which waiting cannot end (the supervisor stop below does), so the close does not wait for it again: the added wait is the bound, once.
       // PGLite gives the whole close one budget (pgliteCloseTimeoutMs) that the waits above and the pipe flush below also use, so the drain gets what is left of it after them, never more than its own bound.
-      const drainMs = state.primary_engine === 'pglite' ? Math.max(0, Math.min(DRAIN_AT_CLOSE_MS, pgliteCloseTimeoutMs() - (Date.now() - closeStarted) - CLOSE_AFTER_DRAIN_MS)) : DRAIN_AT_CLOSE_MS;
-      const capped = reconciler && drain ? await reconciler.drainThenStop(drainMs).catch(() => false) : false;
+      // The wait for a pass still in flight after the drain (a full pass, with nothing dirty) takes from the same budget.
+      const leftMs = (bound: number): number => state.primary_engine === 'pglite' ? Math.max(0, Math.min(bound, pgliteCloseTimeoutMs() - (Date.now() - closeStarted) - CLOSE_AFTER_DRAIN_MS)) : bound;
+      // On PGLite an admitted primary read cannot be cut short, so the drain starts only reads that fit what is left (`fitReads`).
+      const capped = reconciler && drain ? await reconciler.drainThenStop(leftMs(DRAIN_AT_CLOSE_MS), { fitReads: state.primary_engine === 'pglite' }).catch(() => false) : false;
       if (reconciler && !drain) reconciler.stop(); // shadow mode went off: no repair, just the stop
-      if (reconciler && !capped) await reconciler.idle(1_000); // a pass in flight stops at its next read and keeps its progress
+      if (reconciler && !capped) await reconciler.idle(leftMs(1_000)); // a pass in flight stops at its next read and keeps its progress
       follower?.close(); // from here a write is only recorded as lost
       // Seal: tell the child its store holds every write this process committed, so the next session can carry the
       // watermark on (follow-child.ts, seal.ts). Only when the follower finished, holds nothing, and no other writer may
