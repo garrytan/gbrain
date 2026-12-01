@@ -554,7 +554,7 @@ impl Store {
                     && !input
                         .exclude_slug_prefixes
                         .iter()
-                        .any(|p| !p.is_empty() && page.slug.starts_with(p.as_str()));
+                        .any(|p| crate::search::slug_matches_hard_exclude(&page.slug, p.as_str()));
                 if in_scope
                     && sources.live(&page.source_id)?
                     && match &input.exclude_private {

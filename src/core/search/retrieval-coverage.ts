@@ -22,6 +22,7 @@
  * cannot find them). Held files are counted by persistence/held-reads.ts.
  */
 import type { BrainEngine } from '../engine.ts';
+import { RETIRED_ATOMS_EXCLUDE_PREFIX } from './source-boost.ts';
 import { budgetRowAppliesFilter } from '../page-size-policy.ts';
 import { embeddingsDisabled } from '../embedding-disabled.ts';
 import { projectionClassSql, textClassSql } from '../page-state/projection-class.ts';
@@ -103,9 +104,13 @@ export function coverageScopeFilters(scope: ProjectionReadinessScope, params: un
     params.push(scope.types);
     filters.push(`p.type = ANY($${params.length}::text[])`);
   }
-  for (const prefix of scope.excludeSlugPrefixes ?? []) {
-    params.push(prefix);
-    filters.push(`LEFT(p.slug, LENGTH($${params.length}::text)) <> $${params.length}`);
+  for (const prefix of (scope.excludeSlugPrefixes ?? []).filter(Boolean)) {
+    if (prefix === RETIRED_ATOMS_EXCLUDE_PREFIX) {
+      filters.push("NOT (starts_with(p.slug, 'atoms/') AND strpos(p.slug, '/_') > 0)");
+    } else {
+      params.push(prefix);
+      filters.push(`LEFT(p.slug, LENGTH($${params.length}::text)) <> $${params.length}`);
+    }
   }
   return filters;
 }

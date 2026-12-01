@@ -213,7 +213,7 @@ pub(super) fn in_scope(
     if scope
         .exclude_slug_prefixes
         .iter()
-        .any(|prefix| page.slug.starts_with(prefix.as_str()))
+        .any(|prefix| crate::search::slug_matches_hard_exclude(&page.slug, prefix.as_str()))
     {
         return Ok(false);
     }

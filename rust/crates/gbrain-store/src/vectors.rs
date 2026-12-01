@@ -56,7 +56,7 @@ const DEFAULT_VECTOR_LIMIT: u64 = 20;
 /// `limit` default of `searchTakesVector` (`clampSearchLimit(opts.limit, 30, 100)`).
 const DEFAULT_TAKES_LIMIT: u64 = 30;
 /// The hard-exclude prefixes `resolveHardExcludes` starts from, for a caller that sends none.
-const DEFAULT_HARD_EXCLUDES: &[&str] = &["test/", "attachments/", ".raw/"];
+const DEFAULT_HARD_EXCLUDES: &[&str] = &["test/", "attachments/", ".raw/", "atoms/_"];
 /// Frontmatter keys that hide a page whatever their value is (`buildVisibilityClause`).
 const HIDING_FRONTMATTER_KEYS: &[&str] = &["quarantine", "pinned_question"];
 /// `text_projection_revision` of a page whose pre-activation index is still served
@@ -476,7 +476,7 @@ fn page_passes(
         || bounds
             .hard_excludes
             .iter()
-            .any(|p| !p.is_empty() && page.slug.starts_with(p.as_str()))
+            .any(|p| crate::search::slug_matches_hard_exclude(&page.slug, p.as_str()))
         || options
             .source_ids
             .as_ref()

@@ -45,7 +45,7 @@ export function selectionEligible(selection: SyncSelection, scope: string, slugM
     if (sub && !gitPath.startsWith(`${sub}/`)) return false;
     const sourceRelative = sub ? gitPath.slice(sub.length + 1) : gitPath;
     return !matchesAnyGlob(sourceRelative, selection.exclude) && !isReservedSkillBundlePath(slugMode === 'source-root' ? sourceRelative : gitPath)
-      && isSyncable(gitPath, { strategy: strategy as 'markdown', includeHidden, metafilePage });
+      && isSyncable(gitPath, { strategy: strategy as 'markdown', includeHidden, metafilePage, ...(sub ? { scopeRel: () => sourceRelative } : {}) });
   };
 }
 
