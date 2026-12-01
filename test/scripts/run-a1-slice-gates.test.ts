@@ -12,7 +12,7 @@
  * 4. Seams: none. The cases pass the runner a fixture manifest whose steps are `true`, `false` and `exit N`.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -64,6 +64,38 @@ describe('the A1 slice gate runner', () => {
     const r = run([]);
     expect(r.status).toBe(1);
     expect(r.out).toContain('ran no step');
+  });
+
+  test('a step with an empty command is red, not a pass', () => {
+    const r = run([['first', 'true'], ['blank', '']]);
+    expect(r.status).toBe(1);
+    expect(r.out).toContain('blank rc=');
+    expect(r.out).toContain('ran 2 of 2 steps, 1 red');
+  });
+
+  test('a summary file that cannot be written does not turn a red step green, even when an earlier green run left its rows in it', () => {
+    const logDir = join(dir, `logs-stale-${Math.random().toString(36).slice(2)}`);
+    mkdirSync(logDir);
+    const summary = join(logDir, 'summary.tsv');
+    writeFileSync(summary, 'one\t0\ntwo\t0\n');
+    chmodSync(summary, 0o444);
+    const manifest = join(dir, `manifest-stale-${Math.random().toString(36).slice(2)}.tsv`);
+    writeFileSync(manifest, 'step\tcommand\none\ttrue\ntwo\texit 5\n');
+    const r = spawnSync('bash', [SCRIPT, manifest], { cwd: ROOT, encoding: 'utf8', env: { ...process.env, A1_SLICE_GATES_LOG_DIR: logDir } });
+    // The file keeps its stale green rows; the run still says red.
+    expect(readFileSync(summary, 'utf8')).toBe('one\t0\ntwo\t0\n');
+    expect(r.status).not.toBe(0);
+    expect(r.stdout + r.stderr).toContain('two rc=5');
+  });
+
+  test('a summary that cannot be created is red before any step runs', () => {
+    const logDir = join(dir, `logs-noparent-${Math.random().toString(36).slice(2)}`);
+    mkdirSync(logDir);
+    mkdirSync(join(logDir, 'summary.tsv'));
+    const manifest = join(dir, `manifest-nosummary-${Math.random().toString(36).slice(2)}.tsv`);
+    writeFileSync(manifest, 'step\tcommand\none\ttrue\n');
+    const r = spawnSync('bash', [SCRIPT, manifest], { cwd: ROOT, encoding: 'utf8', env: { ...process.env, A1_SLICE_GATES_LOG_DIR: logDir } });
+    expect(r.status).toBe(1);
   });
 
   test('a missing manifest is refused', () => {
