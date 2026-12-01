@@ -6,7 +6,7 @@
 import type { Operation, OperationContext } from './contract.ts';
 import { opError } from './contract.ts';
 import { opTransport } from './op-fix.ts';
-import { parseSourceIdParam, slugOutsideCallerFence, sourceScopeOpts } from './context.ts';
+import { normalizeSlugPrefix, parseSourceIdParam, slugOutsideCallerFence, sourceScopeOpts } from './context.ts';
 import { requestSourceScope } from './search-source-scope.ts';
 import type { ViewReadOpts } from '../entity-views.ts';
 
@@ -17,12 +17,30 @@ async function readOpts(ctx: OperationContext, op: string, p: Record<string, unk
   const scope = sourceIdParam !== undefined ? await requestSourceScope(ctx, sourceIdParam, undefined) : sourceScopeOpts(ctx);
   if (scope.sourceIds?.length === 0) return null;
   const { resolveExcludePrivatePages, worldOnlyFacts } = await import('../search/private-visibility.ts');
-  const fenced = Boolean(ctx.auth?.boundSlugPrefixes) || ctx.viaSubagent === true;
+  const boundPrefixes = ctx.auth?.boundSlugPrefixes;
+  const subagentFenced = ctx.viaSubagent === true;
+  const fenced = Boolean(boundPrefixes) || subagentFenced;
+  const escLike = (s: string) => s.replace(/[\\%_]/g, '\\$&');
+  let allowedSlugLike: string[] | null = null;
+  if (boundPrefixes && !subagentFenced) {
+    allowedSlugLike = boundPrefixes.flatMap((bp) => {
+      const base = normalizeSlugPrefix(bp);
+      if (base === '') return [];
+      return base.endsWith('/') ? [`${escLike(base)}%`] : [escLike(base), `${escLike(base)}/%`];
+    });
+  } else if (subagentFenced && !boundPrefixes) {
+    const allow = ctx.allowedSlugPrefixes;
+    if (allow && allow.length > 0 && allow.every(p => !p.replace(/\/\*$/, '').includes('*'))) {
+      allowedSlugLike = allow.map(p => (p.endsWith('/*') ? `${escLike(p.slice(0, -1))}%` : escLike(p)));
+    } else if (!allow || allow.length === 0) {
+      allowedSlugLike = [`${escLike(`wiki/agents/${ctx.subagentId}/`)}%`];
+    }
+  }
   return {
     sourceIds: scope.sourceIds ?? (scope.sourceId ? [scope.sourceId] : null),
     worldOnlyFacts: worldOnlyFacts(ctx.remote),
     excludePrivate: await resolveExcludePrivatePages(ctx.engine, ctx.remote),
-    ...(fenced ? { pageAllowed: (slug: string) => !slugOutsideCallerFence(ctx, slug) } : {}),
+    ...(fenced ? { pageAllowed: (slug: string) => !slugOutsideCallerFence(ctx, slug), allowedSlugLike } : {}),
   };
 }
 
@@ -53,11 +71,11 @@ const find_conflicts: Operation = {
   mutating: false,
   idempotent: true,
   outputRedaction: 'retrieval',
-  description: 'Conflict view of one entity, zero LLM: attributes your notes and facts give two or more values for, such as a city, a role or a metric, each value with its citations (page#paragraph or fact id, event time, quote), newest first. Use before stating a disputed fact. Paid judge findings: find_contradictions.',
+  description: 'Zero-LLM conflict view of one entity: attributes where notes or facts give 2+ values, newest first with page#paragraph or fact citations. Call before stating a disputed fact. Paid judge: find_contradictions.',
   params: {
     slug: { type: 'string', required: true, description: 'Entity page slug, e.g. companies/acme-example.' },
-    source_id: { type: 'string', description: 'Read only this source.' },
-    limit: { type: 'number', description: 'Max conflicts (default 20, max 100).' },
+    source_id: { type: 'string', description: 'Read only this source.', fullSurfaceOnly: true },
+    limit: { type: 'number', description: 'Max conflicts (default 20, max 100).', fullSurfaceOnly: true },
   },
   scope: 'read',
   annotations: { title: 'find_conflicts (zero LLM)', readOnlyHint: true },
@@ -78,13 +96,13 @@ const entity_timeline: Operation = {
   mutating: false,
   idempotent: true,
   outputRedaction: 'retrieval',
-  description: 'Timeline view of one entity, zero LLM: its timeline entries, entries on other pages that name it, and its dated facts (superseded and ended marked), oldest first, each with a citation (page#paragraph, fact or timeline id). One page\'s own rows: get_timeline.',
+  description: 'Zero-LLM dated history of one entity: timeline entries, mentions on other pages, and dated facts (superseded/ended marked), oldest first with citations. One page only: get_timeline.',
   params: {
     slug: { type: 'string', required: true, description: 'Entity page slug, e.g. people/alice-example.' },
-    after: { type: 'string', description: 'Events on or after this date (YYYY-MM-DD).' },
-    before: { type: 'string', description: 'Events on or before this date (YYYY-MM-DD).' },
-    source_id: { type: 'string', description: 'Read only this source.' },
-    limit: { type: 'number', description: 'Max events, newest kept (default 50, max 200).' },
+    after: { type: 'string', description: 'Events on or after YYYY-MM-DD.' },
+    before: { type: 'string', description: 'Events on or before YYYY-MM-DD.' },
+    source_id: { type: 'string', description: 'Read only this source.', fullSurfaceOnly: true },
+    limit: { type: 'number', description: 'Max events, newest kept (default 50, max 200).', fullSurfaceOnly: true },
   },
   scope: 'read',
   annotations: { title: 'entity_timeline (zero LLM)', readOnlyHint: true },

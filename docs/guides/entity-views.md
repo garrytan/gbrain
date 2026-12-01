@@ -12,7 +12,7 @@ gbrain entity-timeline companies/acme-example      # dated events, oldest first
 gbrain entity-timeline people/alice-example --after 2026-01-01 --limit 20
 ```
 
-Over MCP they are `find_conflicts` and `entity_timeline` (read scope).
+Over MCP they are `find_conflicts` and `entity_timeline` (read scope, included on the default `starter` and `full` surfaces).
 
 ## Citations
 
@@ -28,8 +28,10 @@ Every value and event names where it came from:
 | `quote` | The sentence, up to 240 characters |
 
 A paragraph is a block of text between blank lines. Headings, comments and
-gbrain-managed blocks such as the facts fence are not paragraphs. Because the
-id is a hash of the text, it stays the same while the paragraph is unchanged,
+gbrain-managed blocks such as the facts fence are not paragraphs, though the
+enclosing heading stack supplies entity context for pronoun or subject-omitted
+notes underneath it without entering the hash. Because the id is a hash of the
+paragraph text alone, it stays the same while the paragraph is unchanged,
 whatever else happens to the page, and a changed paragraph gets a new id.
 Read the paragraph with `gbrain get <page_slug>`.
 

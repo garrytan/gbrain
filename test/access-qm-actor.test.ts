@@ -582,7 +582,7 @@ describe('serverInfo.description (GST-359 item 6)', () => {
     expect(MCP_SERVER_DESCRIPTION.length).toBeLessThanOrEqual(120);
     expect(MCP_SERVER_DESCRIPTION).toContain('gbrain');
     expect(MCP_SERVER_DESCRIPTION).toContain('remember');
-    // GBRA-219 (#7795): the memory_conversation_mode switch clause is the only change to the instructions since this pin.
-    expect(createHash('sha256').update(GBRAIN_MCP_INSTRUCTIONS).digest('hex')).toBe('5164ac196ce534a6fd981895b8566fa85c7c1567025096f47ba19678f934bf65');
+    // GST-4628: added the one-line find_conflicts/entity_timeline guidance clause to GBRAIN_MCP_INSTRUCTIONS.
+    expect(createHash('sha256').update(GBRAIN_MCP_INSTRUCTIONS).digest('hex')).toBe('beabe4c75a55b2e1e3c575a8b19af55d7efb8b9411928177a1204fa0f66aa6e1');
   });
 });
