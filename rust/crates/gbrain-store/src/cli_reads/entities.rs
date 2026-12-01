@@ -14,7 +14,7 @@ use crate::facts::{OwnerOnlyCache, PrivacyPolicy, like, page_hidden};
 use crate::kv::KvRead;
 use crate::link_queries::ranks;
 use crate::links::out_links;
-use crate::pages::{PageRecord, all_pages, read_page_by_id};
+use crate::pages::{PageRecord, all_pages, pages_of_source, read_page_by_id};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -861,10 +861,12 @@ impl Store {
         let read = self.read()?;
         let mut owner_only = OwnerOnlyCache::default();
         let mut origin_ok: BTreeMap<u64, bool> = BTreeMap::new();
-        let pages = all_pages(&*read)?;
-        let mut entity = pages.iter().find(|p| {
-            p.source_id == source_id && p.slug == entity_slug && p.deleted_at_us.is_none()
-        });
+        // The entity is one key lookup, and a hidden or missing entity under a policy answers before any other page is read; only
+        // the pages of this source are read after that, never the pages of every source.
+        let entity_page =
+            crate::get_json::<PageRecord>(&*read, &crate::keys::page(source_id, entity_slug))?
+                .filter(|p| p.deleted_at_us.is_none());
+        let mut entity = entity_page.as_ref();
         if let (Some(e), Some(policy)) = (entity, policy)
             && owner_only.page_hidden(&*read, e, policy)?
         {
@@ -887,6 +889,7 @@ impl Store {
                 names.push(chars);
             }
         }
+        let pages = pages_of_source(&*read, source_id)?;
         let mut hits: Vec<&PageRecord> = Vec::new();
         for p in &pages {
             if p.source_id != source_id
@@ -1037,7 +1040,7 @@ impl Store {
         prefix: &str,
     ) -> Result<Vec<AnchoredPageRow>> {
         let read = self.read()?;
-        let mut hits: Vec<PageRecord> = all_pages(&*read)?
+        let mut hits: Vec<PageRecord> = pages_of_source(&*read, source_id)?
             .into_iter()
             .filter(|p| {
                 p.source_id == source_id
@@ -1096,7 +1099,13 @@ impl Store {
                     false,
                     &mut |_, v| {
                         match serde_json::from_slice::<PageRecord>(v) {
-                            Ok(page) => pages.push(page),
+                            // Only a live page of a listed slug is kept, so a scan of a large source holds the pages asked for.
+                            Ok(page)
+                                if page.deleted_at_us.is_none() && slugs.contains(&page.slug) =>
+                            {
+                                pages.push(page)
+                            }
+                            Ok(_) => {}
                             Err(e) => failure = Some(StoreError::from(e)),
                         }
                         failure.is_none()

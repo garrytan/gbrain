@@ -190,6 +190,9 @@ pub(crate) fn all_records(read: &dyn KvRead) -> Result<Vec<(u64, IdentityRecord)
         .collect()
 }
 
+/// At most this many (source, slug) pairs are read by page lookup in `readEntityIdentityIdsForPages`; a longer list passes over the memberships.
+const IDENTITY_LOOKUPS: usize = 4096;
+
 /// The live page with this id: the read joins `pages` with `deleted_at IS NULL`.
 fn live_page(read: &dyn KvRead, page_id: u64) -> Result<Option<PageRecord>> {
     Ok(read_page_by_id(read, page_id)?.filter(|p| p.deleted_at_us.is_none()))
@@ -449,15 +452,33 @@ impl Store {
         let wanted: BTreeSet<&str> = slugs.iter().map(String::as_str).collect();
         let read = self.read()?;
         let mut hits = Vec::new();
-        for (page_id, rec) in all_records(&*read)? {
-            if !sources.contains(rec.source_id.as_str()) {
-                continue;
+        if sources.len().saturating_mul(wanted.len()) <= IDENTITY_LOOKUPS {
+            // A short list is one page lookup for every (source, slug) pair, not a pass over every membership of the store.
+            for source in &sources {
+                for slug in &wanted {
+                    let Some(page) =
+                        read_page(&*read, source, slug)?.filter(|p| p.deleted_at_us.is_none())
+                    else {
+                        continue;
+                    };
+                    if let Some(rec) =
+                        record(&*read, page.id)?.filter(|r| r.source_id == page.source_id)
+                    {
+                        hits.push((rec.source_id, page.slug, rec.entity_id));
+                    }
+                }
             }
-            let Some(page) = live_page(&*read, page_id)? else {
-                continue;
-            };
-            if page.source_id == rec.source_id && wanted.contains(page.slug.as_str()) {
-                hits.push((rec.source_id, page.slug, rec.entity_id));
+        } else {
+            for (page_id, rec) in all_records(&*read)? {
+                if !sources.contains(rec.source_id.as_str()) {
+                    continue;
+                }
+                let Some(page) = live_page(&*read, page_id)? else {
+                    continue;
+                };
+                if page.source_id == rec.source_id && wanted.contains(page.slug.as_str()) {
+                    hits.push((rec.source_id, page.slug, rec.entity_id));
+                }
             }
         }
         hits.sort();

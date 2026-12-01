@@ -25,6 +25,7 @@ its page records (`crates/gbrain-store/src/cli_reads/resolve_reads.rs`) and has 
 - **Similarity.** `lower(title) % $2` is the pg_trgm similarity (f32) against the 0.3 threshold, and
   `slug ILIKE '%' || $3 || '%'` keeps `%` and `_` in the fragment as wildcards. The rank is the larger of the title and
   slug similarities as a `real`, and `score` is that `real` as JavaScript reads it.
+- **Pages read.** `readTrigramCandidates`, `readPrefixCandidates`, `readPrefixDirs` and `readPrefixTitleMatches` decode the pages of the given source only (a prefix scan of that source, in key order), not the pages of every source. The answer is the same.
 - **Retired pages.** `readTrigramCandidates`, `readPrefixCandidates`, `readPrefixDirs`, `readPrefixTitleMatches` and `readNamedEntitySlugs` skip retired pages (`retiredPageSql`): canonical false or no, a
   `superseded_by` or `merged_into` value, or an alias or redirect status.
 - **Connection count.** A link counts when it may feed a ranking signal (`rankingLinkSql`: not an `amends` link), once

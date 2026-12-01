@@ -985,6 +985,29 @@ pub(crate) fn all_pages(read: &dyn KvRead) -> Result<Vec<PageRecord>> {
     failure.map_or(Ok(out), Err)
 }
 
+/// Every page record of one source (soft-deleted pages included) in key order, the order `all_pages` gives them in: a read of one
+/// source decodes that source's pages only, not the pages of every source.
+pub(crate) fn pages_of_source(read: &dyn KvRead, source_id: &str) -> Result<Vec<PageRecord>> {
+    let mut out = Vec::new();
+    let mut failure = None;
+    if source_id.contains('\0') {
+        return Ok(out);
+    }
+    scan_prefix(
+        read,
+        &keys::text(keys::PAGE, &[source_id, ""]),
+        false,
+        &mut |_, v| {
+            match serde_json::from_slice::<PageRecord>(v) {
+                Ok(record) => out.push(record),
+                Err(e) => failure = Some(StoreError::from(e)),
+            }
+            failure.is_none()
+        },
+    )?;
+    failure.map_or(Ok(out), Err)
+}
+
 /// The sources a read covers: `source_ids` when not empty, else `source_id`, else every source
 /// (`default` first).
 pub(crate) fn scope_sources(

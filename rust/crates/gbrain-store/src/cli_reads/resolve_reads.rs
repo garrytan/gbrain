@@ -11,7 +11,7 @@ use crate::facts::{OwnerOnlyCache, PrivacyPolicy, page_hidden};
 use crate::keyword::{TRGM_SIMILARITY_THRESHOLD, real_to_js, sql_ilike, sql_like, trgm_similarity};
 use crate::link_queries::ranks;
 use crate::links::{in_links, out_links};
-use crate::pages::{all_pages, read_page, read_page_by_id};
+use crate::pages::{pages_of_source, read_page, read_page_by_id};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -138,7 +138,7 @@ impl Store {
         let read = self.read()?;
         let pattern = format!("%{slug_fragment}%");
         let mut rows: Vec<(f32, TrigramCandidateRow)> = Vec::new();
-        for page in all_pages(&*read)? {
+        for page in pages_of_source(&*read, source_id)? {
             if page.source_id != source_id
                 || page.deleted_at_us.is_some()
                 || retired(&page.frontmatter)
@@ -192,7 +192,7 @@ impl Store {
         let mut owner_only = OwnerOnlyCache::default();
         let mut other_ok: BTreeMap<u64, bool> = BTreeMap::new();
         let mut rows = Vec::new();
-        for page in all_pages(&*read)? {
+        for page in pages_of_source(&*read, source_id)? {
             if page.source_id != source_id
                 || page.deleted_at_us.is_some()
                 || retired(&page.frontmatter)
@@ -283,7 +283,7 @@ impl Store {
         let read = self.read()?;
         let mut owner_only = OwnerOnlyCache::default();
         let mut dirs = BTreeSet::new();
-        for page in all_pages(&*read)? {
+        for page in pages_of_source(&*read, source_id)? {
             if page.source_id == source_id
                 && page.deleted_at_us.is_none()
                 && !retired(&page.frontmatter)
@@ -315,7 +315,7 @@ impl Store {
         let mut owner_only = OwnerOnlyCache::default();
         let wanted = pg_lower(title);
         let mut rows = Vec::new();
-        for page in all_pages(&*read)? {
+        for page in pages_of_source(&*read, source_id)? {
             if page.source_id == source_id
                 && page.deleted_at_us.is_none()
                 && !retired(&page.frontmatter)
