@@ -76,18 +76,19 @@ export function listSaveHooks(env: NodeJS.ProcessEnv): SaveHooksListing {
   return { dir, state: 'present', hooks };
 }
 
-/** argv that runs this gbrain: the compiled binary, or bun with src/cli.ts. */
-function selfArgv(args: string[]): string[] {
-  const cli = fileURLToPath(new URL('../../cli.ts', import.meta.url));
-  return cli.includes('$bunfs') || cli.includes('~BUN') ? [process.execPath, ...args] : [process.execPath, cli, ...args];
+/** argv of the detached runner: the compiled binary (its entry is a /$bunfs/ or ~BUN virtual path) runs itself, else bun runs src/cli.ts. */
+export function hookRunnerArgv(cursor: string): string[] {
+  const args = ['skills', 'hooks', 'run', cursor];
+  const entry = process.argv[1] ?? '';
+  return /^(\/\$bunfs\/|[A-Za-z]:[\\/]~BUN[\\/])/.test(entry) ? [process.execPath, ...args] : [process.execPath, fileURLToPath(new URL('../../cli.ts', import.meta.url)), ...args];
 }
 
 /** After a finished save: start the detached runner when a hook would run. Never throws; returns whether it started one. */
 export function startSaveHooks(cursor: string, env: NodeJS.ProcessEnv): boolean {
   try {
     if (!listSaveHooks(env).hooks.some(h => h.runs)) return false;
-    const [cmd, ...args] = selfArgv(['skills', 'hooks', 'run', cursor]);
-    const child = spawn(cmd!, args, { detached: true, stdio: 'ignore', env });
+    const [cmd, ...args] = hookRunnerArgv(cursor);
+    const child = spawn(cmd!, args, { detached: true, stdio: 'ignore', env, cwd: resolverHome(env) });
     child.on('error', () => { /* best effort: a runner that cannot start leaves no outcome, and the save is unaffected */ });
     child.unref();
     return true;
@@ -95,25 +96,40 @@ export function startSaveHooks(cursor: string, env: NodeJS.ProcessEnv): boolean 
 }
 
 /** The recorded outcomes, oldest first. */
-export function readHookOutcomes(env: NodeJS.ProcessEnv): Array<HookOutcome | { at: string; cursor: string; claimed: true }> {
+export function readHookOutcomes(env: NodeJS.ProcessEnv): Array<HookOutcome | { at: string; cursor: string; claimed: true } | { at: string; cursor: string; horizon: true }> {
   let text = '';
   try { text = readFileSync(outcomesFile(env), 'utf8'); } catch { return []; /* silent-read-ok: no outcomes file means no hook has run */ }
   return text.split('\n').flatMap(l => { try { const r = JSON.parse(l); return r && typeof r.cursor === 'string' && typeof r.at === 'string' ? [r] : []; } catch { return []; } });
 }
 
-/** Append lines to the outcomes file under its lock, keeping the newest OUTCOMES_KEEP once it passes OUTCOMES_TRIM_AT; with claim, refuse a cursor already recorded. */
+const cursorKey = (cursor: string) => { const m = /^v1\.([^.]+)\.(\d+)$/.exec(cursor); return m ? { gen: m[1]!, n: Number(m[2]) } : null; };
+
+/**
+ * Append lines to the outcomes file under its lock, keeping the newest
+ * OUTCOMES_KEEP once it passes OUTCOMES_TRIM_AT; with claim, refuse a cursor
+ * already recorded. Trimming drops claims, so the first kept line is a horizon:
+ * the newest dropped claim's cursor, and any cursor of that log generation at
+ * or below it counts as claimed (a trimmed save's hooks never run again).
+ */
 function appendOutcomes(env: NodeJS.ProcessEnv, lines: object[], claim?: string): 'written' | 'claimed_before' | 'busy' {
   const file = outcomesFile(env);
   const lock = acquireNativeLockSync(file + '.lock', { timeoutMs: 5000 });
   if (!lock) return 'busy';
   try {
     const rows = readHookOutcomes(env);
-    if (claim !== undefined && rows.some(r => r.cursor === claim)) return 'claimed_before';
+    if (claim !== undefined) {
+      const k = cursorKey(claim), h = cursorKey(rows.find(r => 'horizon' in r)?.cursor ?? '');
+      if (rows.some(r => r.cursor === claim) || (k && h && k.gen === h.gen && k.n <= h.n)) return 'claimed_before';
+    }
     const text = lines.map(l => JSON.stringify(l) + '\n').join('');
     if (rows.length + lines.length > OUTCOMES_TRIM_AT) {
+      const keep = OUTCOMES_KEEP - lines.length - 1;
+      const marks = rows.slice(0, -keep).filter(r => 'claimed' in r || 'horizon' in r).flatMap(r => cursorKey(r.cursor) ?? []);
+      const gen = marks.at(-1)?.gen;
+      const head = gen === undefined ? [] : [{ at: new Date().toISOString(), cursor: `v1.${gen}.${Math.max(...marks.filter(m => m.gen === gen).map(m => m.n))}`, horizon: true }];
       const tmp = file + '.tmp-' + randomBytes(4).toString('hex');
       const fd = openSync(tmp, 'wx', 0o600);
-      try { writeSync(fd, rows.slice(-(OUTCOMES_KEEP - lines.length)).map(r => JSON.stringify(r) + '\n').join('') + text); } finally { closeSync(fd); }
+      try { writeSync(fd, [...head, ...rows.slice(-keep).filter(r => !('horizon' in r))].map(r => JSON.stringify(r) + '\n').join('') + text); } finally { closeSync(fd); }
       renameSync(tmp, file);
     } else {
       const fd = openSync(file, 'a', 0o600);

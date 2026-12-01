@@ -5,8 +5,9 @@
  * top-level skillopt/ (optimizer history). The skill save log stamps it on each
  * finished save (tree_sha256), and observed capture compares it with the live
  * folder, so a helper-file edit counts as a change and a save gbrain itself
- * recorded is never observed again. treeStat lists the folder by stat alone so
- * an unchanged folder is never read; treeHash reads it. Bounded: 512 entries
+ * recorded is never observed again. treeStat lists the folder by stat alone
+ * (size, mtime, ctime and inode, so a write that restores the mtime still
+ * counts) so an unchanged folder is never read; treeHash reads it. Bounded: 512 entries
  * and 16 MB read, past which the identity covers what was seen plus a marker.
  * Engine-free and a leaf: it imports only node:.
  */
@@ -16,7 +17,7 @@ import { join } from 'node:path';
 
 const MAX_DEPTH = 4, MAX_ENTRIES = 512, MAX_BYTES = 16 * 1024 * 1024;
 
-interface TreeEntry { rel: string; link: string | null; size: number; mtimeMs: number; exec: boolean }
+interface TreeEntry { rel: string; link: string | null; size: number; mtimeMs: number; ctimeMs: number; ino: number; exec: boolean }
 export interface TreeStat { entries: TreeEntry[]; truncated: boolean; stat_key: string }
 
 /** The folder's files and symlinks by stat alone, and a key that moves when any of them changes. */
@@ -35,14 +36,14 @@ export function treeStat(dir: string): TreeStat {
       if (st.isSymbolicLink()) {
         let link = '';
         try { link = readlinkSync(join(dir, r)); } catch { truncated = true; }
-        entries.push({ rel: r, link, size: 0, mtimeMs: 0, exec: false });
-      } else if (st.isFile()) entries.push({ rel: r, link: null, size: st.size, mtimeMs: st.mtimeMs, exec: (st.mode & 0o100) !== 0 });
+        entries.push({ rel: r, link, size: 0, mtimeMs: 0, ctimeMs: 0, ino: 0, exec: false });
+      } else if (st.isFile()) entries.push({ rel: r, link: null, size: st.size, mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs, ino: st.ino, exec: (st.mode & 0o100) !== 0 });
       else if (st.isDirectory()) { if (depth < MAX_DEPTH) walk(r, depth + 1); else truncated = true; }
     }
   };
   walk('', 1);
   const key = createHash('sha256');
-  for (const e of entries) key.update(e.rel + '\0' + (e.link ?? '') + '\0' + e.size + '\0' + e.mtimeMs + '\0' + (e.exec ? 1 : 0) + '\n');
+  for (const e of entries) key.update(e.rel + '\0' + (e.link ?? '') + '\0' + e.size + '\0' + e.mtimeMs + '\0' + e.ctimeMs + '\0' + e.ino + '\0' + (e.exec ? 1 : 0) + '\n');
   return { entries, truncated, stat_key: key.update(truncated ? 't' : '').digest('hex') };
 }
 

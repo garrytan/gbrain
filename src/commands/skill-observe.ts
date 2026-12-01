@@ -29,13 +29,13 @@ import { ownSkillDirs } from '../core/skills/candidates.ts';
 import { configuredSkillDirs, readResolverSection } from '../core/skills/resolver/config.ts';
 import { writeFileDurable } from '../core/skills/resolver/fsutil.ts';
 import { resolverHome } from '../core/skills/resolver/paths.ts';
-import { treeHash, treeStat } from '../core/skills/tree-fingerprint.ts';
+import { treeFingerprint, treeHash, treeStat } from '../core/skills/tree-fingerprint.ts';
 import { lockSkill } from '../core/skills/versions.ts';
 import { readSaves, recordSkillSave, type SaveRecord } from './skill-save-log.ts';
 
 export const OBSERVE_HARNESSES = ['claude-code', 'codex'] as const;
 export type ObserveHarness = typeof OBSERVE_HARNESSES[number];
-const ROOTS_MAX = 32, SKILLS_PER_ROOT_MAX = 512, STATE_SKILLS_MAX = 8192;
+const SKILLS_PER_ROOT_MAX = 512, STATE_SKILLS_MAX = 8192;
 const PENDING_FRESH_MS = 3_600_000;
 const FOLDER_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const LOCK_NAME_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
@@ -67,7 +67,7 @@ export function observedRoots(harnesses: readonly ObserveHarness[], env: NodeJS.
     try { extra = configuredSkillDirs(section, harness); } catch { /* silent-read-ok: an invalid dirs value adds no folder; gbrain doctor reports the setting */ }
     for (const d of [...ownSkillDirs(harness, env), ...extra]) {
       const dir = real(d);
-      if (seen.has(dir) || out.length >= ROOTS_MAX) continue;
+      if (seen.has(dir)) continue;
       seen.add(dir);
       out.push({ dir, harness });
     }
@@ -88,6 +88,7 @@ function newestRecords(env: NodeJS.ProcessEnv): Map<string, SaveRecord> {
 }
 
 const isFinished = (r: SaveRecord | undefined) => !!r && r.event !== 'pending';
+const freshPending = (r: SaveRecord | undefined, now: Date) => r?.event === 'pending' && now.getTime() - Date.parse(r.at) < PENDING_FRESH_MS;
 
 /** Record what changed in the observed folders since the last capture. Throws only for an unreadable save log. */
 export function observeSkills(opts: { harnesses?: readonly ObserveHarness[]; env?: NodeJS.ProcessEnv; now?: Date } = {}): ObserveResult {
@@ -124,26 +125,27 @@ export function observeSkills(opts: { harnesses?: readonly ObserveHarness[]; env
         if (firstSeen) continue;
         const keepPrior = () => { if (prior) nextSkills[dir] = prior; else delete nextSkills[dir]; };
         const rec = newest.get(dir);
-        if (rec?.event === 'pending' && now.getTime() - Date.parse(rec.at) < PENDING_FRESH_MS) { result.skipped.push({ dir, reason: 'a save into this folder is in progress' }); keepPrior(); continue; }
-        const known = isFinished(rec) && rec!.event !== 'deleted' && rec!.tree_sha256 ? rec!.tree_sha256 : prior?.tree;
+        if (freshPending(rec, now)) { result.skipped.push({ dir, reason: 'a save into this folder is in progress' }); keepPrior(); continue; }
+        const deleted = isFinished(rec) && rec!.event === 'deleted';
+        const known = deleted ? undefined : isFinished(rec) && rec!.tree_sha256 ? rec!.tree_sha256 : prior?.tree;
         if (known === tree) continue;
-        const logged = logChange(dir, name, 'saved', tree, !!prior, env, result);
+        const logged = logChange(dir, name, 'saved', !!prior && !deleted, env, result, now);
         if (logged === null) keepPrior();
         else if (logged !== 'recorded') newest.set(dir, logged);
       }
-      for (const dir of Object.keys(state.skills)) {
+      const gone = firstSeen ? [] : [...new Set([...Object.keys(state.skills), ...[...newest].filter(([, r]) => isFinished(r) && r.event !== 'deleted').map(([d]) => d)])];
+      for (const dir of gone) {
         if (!dir.startsWith(root + sep) || live.has(dir) || dir.slice(root.length + 1).includes(sep)) continue;
-        if (existsSync(join(dir, 'SKILL.md'))) { nextSkills[dir] = state.skills[dir]!; continue; }
+        if (existsSync(join(dir, 'SKILL.md'))) { if (state.skills[dir]) nextSkills[dir] = state.skills[dir]; continue; }
         if (newest.get(dir)?.event === 'deleted') continue;
-        const name = dir.slice(root.length + 1);
-        if (!logChange(dir, name, 'deleted', null, true, env, result)) nextSkills[dir] = state.skills[dir]!;
+        if (logChange(dir, dir.slice(root.length + 1), 'deleted', true, env, result, now) === null && state.skills[dir]) nextSkills[dir] = state.skills[dir];
       }
       result.roots.push({ dir: root, harness, status: firstSeen ? 'first_seen' : 'scanned', skills: live.size });
       state.roots[root] = state.roots[root] ?? now.toISOString();
     }
-    const watched = new Set(roots.map(r => r.dir));
+    const observable = new Set(observedRoots(OBSERVE_HARNESSES, env).map(r => r.dir));
     for (const [d, s] of Object.entries(state.skills)) if (!roots.some(r => d.startsWith(r.dir + sep)) && Object.keys(nextSkills).length < STATE_SKILLS_MAX) nextSkills[d] = s;
-    const keptRoots = Object.fromEntries(Object.entries(state.roots).filter(([d]) => watched.has(d) || Object.keys(nextSkills).some(k => k.startsWith(d + sep))));
+    const keptRoots = Object.fromEntries(Object.entries(state.roots).filter(([d]) => observable.has(d) || Object.keys(nextSkills).some(k => k.startsWith(d + sep))));
     writeFileDurable(stateFile(env), JSON.stringify({ skill_observe: 1, roots: keptRoots, skills: Object.fromEntries(Object.entries(nextSkills).slice(0, STATE_SKILLS_MAX)) }) + '\n');
     return result;
   } finally { lock.release(); }
@@ -151,16 +153,19 @@ export function observeSkills(opts: { harnesses?: readonly ObserveHarness[]; env
 
 /**
  * Log one observed change under the skill's write lock, after checking again
- * that no save GBrain made in the meantime already holds it. Returns the record,
- * 'recorded' when the log already holds the change, or null when it could not
- * be logged (the reason is in result.skipped; the next capture tries again).
+ * (the folder as it is now, and the log) that no save GBrain made or started in
+ * the meantime already holds it. Returns the record, 'recorded' when the log
+ * already holds the change, or null when it was not logged (the reason is in
+ * result.skipped; the next capture looks again).
  */
-function logChange(dir: string, name: string, event: 'saved' | 'deleted', tree: string | null, existed: boolean, env: NodeJS.ProcessEnv, result: ObserveResult): SaveRecord | 'recorded' | null {
+function logChange(dir: string, name: string, event: 'saved' | 'deleted', existed: boolean, env: NodeJS.ProcessEnv, result: ObserveResult, now: Date): SaveRecord | 'recorded' | null {
   let held: { release(): void } | null = null;
   try {
     if (LOCK_NAME_RE.test(name)) held = lockSkill(name, env);
     const rec = newestRecords(env).get(dir);
-    if (event === 'saved' ? (isFinished(rec) && rec!.event !== 'deleted' && rec!.tree_sha256 === tree) : rec?.event === 'deleted') return 'recorded';
+    if (freshPending(rec, now)) { result.skipped.push({ dir, reason: 'a save into this folder is in progress' }); return null; }
+    if (existsSync(join(dir, 'SKILL.md')) !== (event === 'saved')) { result.skipped.push({ dir, reason: 'the folder changed during capture' }); return null; }
+    if (event === 'saved' ? (isFinished(rec) && rec!.event !== 'deleted' && rec!.tree_sha256 === treeFingerprint(dir)) : rec?.event === 'deleted') return 'recorded';
     const saved = recordSkillSave({ saver: 'observed', event, dir, existed, extra: { skill: name }, env });
     result.logged.push({ event: saved.event, skill: saved.skill, dir, cursor: saved.cursor });
     return saved;

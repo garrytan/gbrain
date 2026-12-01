@@ -23,6 +23,16 @@ const dirs: string[] = [];
 afterAll(() => { for (const d of dirs) fs.rmSync(d, { recursive: true, force: true }); });
 const tmp = () => { const d = fs.mkdtempSync(join(tmpdir(), 'skdurable-')); dirs.push(d); return d; };
 
+function spyFsync(onSync: (path: string, fd: number) => void) {
+  const open = fs.openSync, fsync = fs.fsyncSync;
+  const paths = new Map<number, string>();
+  const spies = [
+    spyOn(fs, 'openSync').mockImplementation(((p: fs.PathLike, ...rest: unknown[]) => { const fd = (open as (...a: unknown[]) => number)(p, ...rest); paths.set(fd, String(p)); return fd; }) as typeof fs.openSync),
+    spyOn(fs, 'fsyncSync').mockImplementation((fd: number) => { onSync(paths.get(fd) ?? '', fd); fsync(fd); }),
+  ];
+  return () => { for (const s of spies) s.mockRestore(); };
+}
+
 test('snapshotSkill fsyncs each stored file and the index before returning', () => {
   const root = tmp();
   const env = { ...process.env, GBRAIN_HOME: join(root, 'gh') };
@@ -30,19 +40,28 @@ test('snapshotSkill fsyncs each stored file and the index before returning', () 
   fs.mkdirSync(join(live, 'scripts'), { recursive: true });
   fs.writeFileSync(join(live, 'SKILL.md'), '---\nname: weekly-report\ndescription: Weekly report.\n---\nMake the list.\n');
   fs.writeFileSync(join(live, 'scripts', 'run.sh'), '#!/bin/sh\necho hi\n', { mode: 0o755 });
-  const fsync = fs.fsyncSync;
   const synced: string[] = [];
-  const spy = spyOn(fs, 'fsyncSync').mockImplementation((fd: number) => {
-    if (!fs.fstatSync(fd).isDirectory()) synced.push(fs.readlinkSync('/proc/self/fd/' + fd));
-    fsync(fd);
-  });
+  const restore = spyFsync(p => synced.push(p));
   try {
     const entry = snapshotSkill('weekly-report', live, 'retired', env);
     const ring = join(env.GBRAIN_HOME, '.gbrain', 'skill-versions', 'weekly-report');
     const names = synced.map(p => p.replace(/\/\.([^/]+)\.tmp-[0-9a-f]+$/, '/$1'));
     for (const f of entry.files) expect(names).toContain(join(ring, 'blobs', f.sha256));
     expect(names).toContain(join(ring, 'index.jsonl'));
-  } finally { spy.mockRestore(); }
+    for (const d of [join(ring, 'blobs'), ring, join(ring, '..'), join(env.GBRAIN_HOME, '.gbrain')]) expect(names).toContain(resolve(d));
+  } finally { restore(); }
+});
+
+test('snapshotSkill fails when a folder flush fails, so retire never deletes the live folder', () => {
+  const root = tmp();
+  const env = { ...process.env, GBRAIN_HOME: join(root, 'gh') };
+  const live = join(root, 'skills', 'weekly-report');
+  fs.mkdirSync(live, { recursive: true });
+  fs.writeFileSync(join(live, 'SKILL.md'), '---\nname: weekly-report\ndescription: Weekly report.\n---\nMake the list.\n');
+  const restore = spyFsync((_p, fd) => { if (fs.fstatSync(fd).isDirectory()) throw Object.assign(new Error('EIO: i/o error, fsync'), { code: 'EIO' }); });
+  try {
+    expect(() => snapshotSkill('weekly-report', live, 'retired', env)).toThrow('EIO');
+  } finally { restore(); }
 });
 
 test('a dismissal waits for the dismissals lock and refuses with skill_busy while another holds it', async () => {

@@ -10,7 +10,8 @@
  */
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { flushDirectory } from '../fs-durable.ts';
 import { acquireNativeLockSync } from '../persistence/native-lock.ts';
 import { writeFileDurable } from './resolver/fsutil.ts';
 import { resolverHome } from './resolver/paths.ts';
@@ -112,6 +113,7 @@ export function snapshotSkill(name: string, liveDir: string, event: VersionEvent
     writeFileDurable(join(ring, 'index.jsonl'), kept.map(({ legacy_id, ...e }) => JSON.stringify(legacy_id ? { ...e, inventory_sha256: legacy_id } : e) + '\n').join(''));
     const used = new Set(kept.flatMap(e => e.files.map(f => f.sha256)));
     for (const b of readdirSync(join(ring, 'blobs'))) if (!used.has(b)) rmSync(join(ring, 'blobs', b), { force: true });
+    for (let d = join(ring, 'blobs'); d.startsWith(resolverHome(env)); d = dirname(d)) flushDirectory(d);
     return entry;
   } finally {
     lock.release();

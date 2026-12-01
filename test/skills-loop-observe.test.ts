@@ -17,12 +17,12 @@
  * 3. Scratch GBRAIN_HOME and HOME, no brain, no key (repo-less).
  */
 import { afterAll, describe, expect, setDefaultTimeout, test } from 'bun:test';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { readSaves, recordSkillSave } from '../src/commands/skill-save-log.ts';
-import type { ObserveResult } from '../src/commands/skill-observe.ts';
-import { listSaveHooks, readHookOutcomes, runSaveHooks, startSaveHooks } from '../src/core/skills/save-hooks.ts';
+import { observedRoots, type ObserveResult } from '../src/commands/skill-observe.ts';
+import { hookRunnerArgv, listSaveHooks, readHookOutcomes, runSaveHooks, startSaveHooks } from '../src/core/skills/save-hooks.ts';
 import { runCli } from './helpers/cli-spawn.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { skillSaveHooksEntry } from '../src/commands/doctor/checks/skill-save-hooks.ts';
@@ -99,6 +99,45 @@ describe('skill-saved hooks', () => {
     expect(await runSaveHooks('v1.0123456789ab.1', '{}', s.env)).toMatchObject({ already_run: false, outcomes: [expect.objectContaining({ hook: '50-ok', outcome: 'ok' })] });
   });
 
+  test('a trimmed claim still counts: hooks never run again for a save whose claim left the outcomes file', async () => {
+    const s = sandbox();
+    for (let i = 1; i <= 450; i++) await runSaveHooks(`v1.0123456789ab.${i}`, '{}', s.env);
+    expect(readHookOutcomes(s.env).some(r => r.cursor === 'v1.0123456789ab.1')).toBe(false);
+    expect(await runSaveHooks('v1.0123456789ab.1', '{}', s.env)).toEqual({ already_run: true, outcomes: [] });
+    expect(await runSaveHooks('v1.0123456789ab.451', '{}', s.env)).toMatchObject({ already_run: false });
+  });
+
+  test('hooks run refuses a save that is not finished', async () => {
+    const s = sandbox();
+    hook(s.gb, '50-ok', 'exit 0');
+    const pending = recordSkillSave({ saver: 'skill-creator', event: 'pending', dir: join(s.skills, 'draft'), env: s.env });
+    const r = await runCli(['skills', 'hooks', 'run', pending.cursor, '--json'], { env: s.env, cwd: ROOT });
+    expect(r.exitCode).not.toBe(0);
+    expect(r.stdout + r.stderr).toContain('skill_saves_cursor_invalid');
+    expect(readHookOutcomes(s.env)).toEqual([]);
+  });
+
+  test('the runner starts a compiled binary as itself, and runs from GBRAIN_HOME so a project bunfig.toml never loads', async () => {
+    const entry = process.argv[1]!;
+    process.argv[1] = '/$bunfs/root/gbrain';
+    try {
+      expect(hookRunnerArgv('v1.0123456789ab.1')).toEqual([process.execPath, 'skills', 'hooks', 'run', 'v1.0123456789ab.1']);
+    } finally { process.argv[1] = entry; }
+    expect(hookRunnerArgv('v1.0123456789ab.1')[1]).toBe(CLI);
+    const s = sandbox();
+    hook(s.gb, '50-ok', 'exit 0');
+    const project = join(s.root, 'project');
+    mkdirSync(project);
+    writeFileSync(join(project, 'preload.ts'), `require('node:fs').writeFileSync(${JSON.stringify(join(s.root, 'preloaded'))}, '1');\n`);
+    writeFileSync(join(project, 'bunfig.toml'), 'preload = ["./preload.ts"]\n');
+    const dir = skill(s.skills, 'weekly-report');
+    const r = Bun.spawnSync([process.execPath, '--config=/dev/null', '-e', `const { recordSkillSave } = await import(${JSON.stringify(join(ROOT, 'src/commands/skill-save-log.ts'))}); console.log(recordSkillSave({ saver: 'manual', event: 'saved', dir: ${JSON.stringify(dir)}, env: process.env }).cursor);`], { cwd: project, env: s.env, stdout: 'pipe', stderr: 'pipe' });
+    const cursor = r.stdout.toString().trim();
+    expect(cursor, r.stderr.toString()).toMatch(/^v1\./);
+    await until(() => readHookOutcomes(s.env).find(o => 'hook' in o && o.cursor === cursor));
+    expect(existsSync(join(s.root, 'preloaded'))).toBe(false);
+  });
+
   test('a hook past its limit is killed with its process group, and the save did not wait for it', async () => {
     const s = sandbox();
     const env = { ...s.env, GBRAIN_TEST_SKILL_HOOK_TIMEOUT_MS: '400' };
@@ -162,8 +201,9 @@ describe('skill-saved hooks', () => {
 });
 
 describe('observed capture', () => {
-  const run = (env: NodeJS.ProcessEnv): ObserveResult => {
-    const r = Bun.spawnSync([process.execPath, CLI, 'skills', 'saves', '--refresh', '--harness', 'claude-code', '--limit', '0', '--json'], { env, cwd: ROOT, stdout: 'pipe', stderr: 'pipe' });
+  const argv = (harness: string) => [process.execPath, CLI, 'skills', 'saves', '--refresh', '--harness', harness, '--limit', '0', '--json'];
+  const run = (env: NodeJS.ProcessEnv, harness = 'claude-code'): ObserveResult => {
+    const r = Bun.spawnSync(argv(harness), { env, cwd: ROOT, stdout: 'pipe', stderr: 'pipe' });
     expect(r.exitCode, r.stderr.toString()).toBe(0);
     return JSON.parse(r.stdout.toString()).refresh;
   };
@@ -211,6 +251,74 @@ describe('observed capture', () => {
     } finally { await release(); }
     expect(run(s.env).logged.map(l => [l.event, l.skill])).toEqual([['updated', 'weekly-report']]);
     expect(observed(s.env)).toEqual([['updated', 'weekly-report']]);
+  });
+
+  test('a skill put back by hand after gbrain recorded its deletion is logged as created', () => {
+    const s = sandbox();
+    const dir = skill(s.skills, 'weekly-report');
+    run(s.env);
+    rmSync(dir, { recursive: true });
+    recordSkillSave({ saver: 'skill-creator', event: 'deleted', dir, env: s.env });
+    skill(s.skills, 'weekly-report');
+    expect(run(s.env).logged.map(l => [l.event, l.skill])).toEqual([['created', 'weekly-report']]);
+  });
+
+  test('a skill gbrain saved and then removed by hand before the next capture is logged as deleted', () => {
+    const s = sandbox();
+    run(s.env);
+    const dir = skill(s.skills, 'weekly-report');
+    recordSkillSave({ saver: 'skill-creator', event: 'saved', dir, env: s.env });
+    rmSync(dir, { recursive: true });
+    expect(run(s.env).logged.map(l => [l.event, l.skill])).toEqual([['deleted', 'weekly-report']]);
+  });
+
+  test('a refresh for one harness keeps the other harness\'s empty folder, so its first skill is logged', () => {
+    const s = sandbox();
+    const codex = join(s.home, '.agents', 'skills');
+    mkdirSync(codex, { recursive: true });
+    expect(run(s.env, 'codex').roots).toContainEqual(expect.objectContaining({ status: 'first_seen', skills: 0 }));
+    run(s.env);
+    skill(codex, 'weekly-report');
+    expect(run(s.env, 'codex').logged.map(l => [l.event, l.skill])).toEqual([['created', 'weekly-report']]);
+  });
+
+  test('an edit that keeps the size and puts the old mtime back is still logged', () => {
+    const s = sandbox();
+    const dir = skill(s.skills, 'weekly-report');
+    const file = join(dir, 'SKILL.md');
+    utimesSync(file, 1_700_000_000, 1_700_000_000);
+    run(s.env);
+    writeFileSync(file, readFileSync(file, 'utf8').replace('Steps.', 'Stepz.'));
+    utimesSync(file, 1_700_000_000, 1_700_000_000);
+    expect(run(s.env).logged.map(l => [l.event, l.skill])).toEqual([['updated', 'weekly-report']]);
+  });
+
+  test('every configured folder of every harness is observed', () => {
+    const s = sandbox();
+    const extra = Array.from({ length: 32 }, (_, i) => join(s.root, 'extra', String(i)));
+    mkdirSync(s.gb, { recursive: true });
+    writeFileSync(join(s.gb, 'config.json'), JSON.stringify({ skills: { resolver: { per_harness: { 'claude-code': { dirs: extra } } } } }));
+    const roots = observedRoots(['claude-code', 'codex'], s.env).map(r => r.dir);
+    expect(roots).toContain(join(s.home, '.agents', 'skills'));
+    expect(roots).toHaveLength(1 + 32 + 2);
+  });
+
+  test('a folder that changes while capture waits for its lock is looked at again, not logged from the old scan', async () => {
+    const s = sandbox();
+    const dir = skill(s.skills, 'weekly-report');
+    run(s.env);
+    writeFileSync(join(dir, 'notes.md'), 'a helper file\n');
+    const stateLock = join(s.gb, 'skill-observe', 'state.json.lock');
+    const native = JSON.stringify(join(ROOT, 'src/core/persistence/native-lock.ts'));
+    const release = await holdLock(`const { lockSkill } = await import(${JSON.stringify(join(ROOT, 'src/core/skills/versions.ts'))}); const { acquireNativeLockSync } = await import(${native}); const l = lockSkill('weekly-report', process.env); (async () => { for (;;) { const p = acquireNativeLockSync(${JSON.stringify(stateLock)}, { timeoutMs: 0 }); if (!p) break; p.release(); await new Promise(r => setTimeout(r, 20)); } await new Promise(r => setTimeout(r, 300)); require('node:fs').rmSync(${JSON.stringify(dir)}, { recursive: true }); l.release(); })()`, s.env);
+    try {
+      const child = Bun.spawn(argv('claude-code'), { env: s.env, cwd: ROOT, stdout: 'pipe', stderr: 'pipe' });
+      expect(await child.exited).toBe(0);
+      const first = JSON.parse(await new Response(child.stdout).text()).refresh as ObserveResult;
+      expect(first.logged).toEqual([]);
+      expect(first.skipped).toEqual([{ dir, reason: 'the folder changed during capture' }]);
+    } finally { await release(); }
+    expect(run(s.env).logged.map(l => [l.event, l.skill])).toEqual([['deleted', 'weekly-report']]);
   });
 
   test('a symlinked skill folder is not observed', () => {

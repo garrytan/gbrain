@@ -200,6 +200,7 @@ export async function runHooks(args: string[]): Promise<void> {
   let save;
   try { save = readSaves({ after: `v1.${parsed.generation}.${parsed.ordinal - 1}`, limit: 1 }).saves[0]; } catch (e) { exitCliError(e, CMD, { json }); }
   if (!save || save.cursor !== cursor) exitCliError(opError('skill_saves_cursor_invalid', `No retained save has cursor ${cursor}.`, 'Pass a cursor gbrain skills saves --json lists.'), CMD, { json });
+  if (!['created', 'updated', 'restored', 'deleted'].includes(save!.event)) exitCliError(opError('skill_saves_cursor_invalid', `Save ${cursor} is ${save!.event}, not finished; hooks run only for a finished save.`, 'Pass the cursor of a created, updated, restored or deleted save.'), CMD, { json });
   const { cursor: _c, ...line } = save!;
   const r = await runSaveHooks(cursor, JSON.stringify(line), process.env);
   await write(json ? `${JSON.stringify({ schema_version: 1, cursor, ...r })}\n` : r.busy ? `The hook outcomes file is locked by another gbrain, so no hook ran for ${cursor}; run gbrain skills hooks run ${cursor} again.\n` : r.already_run ? `The hooks for ${cursor} already ran; they run once per save.\n` : `Ran ${r.outcomes.length} hook(s) for ${cursor}: ${r.outcomes.map(o => `${o.hook} ${o.outcome}`).join(', ') || 'none would run'}.\n`);
