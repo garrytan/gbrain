@@ -571,10 +571,10 @@ d('the seal change token on Postgres', () => {
       return {
         pauseMs: r.pauseMs,
         close: () => r.close(),
-        read: (fn) => r.read((tx, query) => fn(tx, (async (sql: string, params?: unknown[]) => {
+        read: (fn, opts) => r.read((tx, query, marks) => fn(tx, (async (sql: string, params?: unknown[]) => {
           if (!ran && sql.includes(') AS recent,')) { ran = true; await hook(); }
           return query(sql as never, params as never);
-        }) as never)),
+        }) as never, marks), opts),
       };
     };
     afterEach(async () => { await closeCaptureReaders(); }, 30_000);
