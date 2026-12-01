@@ -1,0 +1,619 @@
+/**
+ * Regression suite for GST-4655: strictly opt-in (GBRAIN_F6=1) incremental
+ * conversation fact extraction across all incremental page write doors
+ * (put_page, edit_page, capture, append_page, put_pages, and incremental sync),
+ * on both unmanaged/repo-less and managed/git-backed brains, across PGLite and
+ * Postgres (via test/e2e/f6-incremental-extraction-postgres.test.ts).
+ */
+import { afterEach, expect, test } from 'bun:test';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import type { BrainEngine } from '../src/core/engine.ts';
+import type { OperationContext } from '../src/core/ops/contract.ts';
+import { operationsByName } from '../src/core/operations.ts';
+import { configureGateway, resetGateway, __setChatTransportForTests } from '../src/core/ai/gateway.ts';
+import { registerLocalWriter, withVerifiedLocalRegistration } from '../src/core/persistence/identity.ts';
+import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
+import { performSync } from '../src/commands/sync/perform.ts';
+import { CONVERSATION_FACTS_INTENT, CONVERSATION_FACTS_SOURCE_PREFIX } from '../src/core/facts/conversation-publication.ts';
+import { runExtractConversationFactsCore } from '../src/commands/extract-conversation-facts.ts';
+import { TERMINAL_AUDIT_SOURCE } from '../src/core/facts/audit-sources.ts';
+import { managedBrain, settleManagedGitEffects } from './helpers/managed-brain.ts';
+import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
+import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
+import { withEnv } from './helpers/with-env.ts';
+
+afterEach(() => {
+  __setChatTransportForTests(null);
+  resetGateway();
+});
+
+const CONVERSATION_BODY = (extra = '') => [
+  '---',
+  'title: Weekly product sync',
+  'type: conversation',
+  'date: 2026-10-12',
+  '---',
+  '**Alice Example:** We moved the Acme Example quarterly launch from October 15 to November 4.',
+  '**Bob Example:** Got it, I will update the roadmap and confirm the November 4 launch date with engineering.',
+  '**Alice Example:** Also remember that Acme Example uses blue-green deploys in us-west-2.',
+  `**Bob Example:** Logged. I will share the updated launch checklist on Friday.${extra ? ' ' + extra : ''}`,
+  '',
+].join('\n');
+
+function installStubChat(
+  replyFact: (prompt: string) => string | Array<{ fact: string; kind?: string; entity_slug?: string | null; notability?: string }>,
+  counter: { calls: number },
+  opts: { throwError?: Error } = {},
+) {
+  configureGateway({
+    chat_model: 'anthropic:claude-haiku-4-5',
+    env: { ANTHROPIC_API_KEY: 'test-key-placeholder' },
+  });
+  __setChatTransportForTests(async (req) => {
+    counter.calls++;
+    if (opts.throwError) throw opts.throwError;
+    const prompt = Array.isArray(req.messages)
+      ? req.messages.map((m: { content?: unknown }) => typeof m.content === 'string' ? m.content : '').join('\n')
+      : '';
+    const raw = replyFact(prompt);
+    const facts = typeof raw === 'string'
+      ? [{ fact: raw, kind: 'fact', confidence: 0.95, entity_slug: null, notability: 'high' }]
+      : raw.map(f => ({ kind: 'fact', confidence: 0.95, entity_slug: null, notability: 'high', ...f }));
+    return {
+      text: JSON.stringify({ facts }),
+      blocks: [],
+      stopReason: 'end',
+      usage: { input_tokens: 120, output_tokens: 60, cache_read_tokens: 0, cache_creation_tokens: 0 },
+      model: 'anthropic:claude-haiku-4-5',
+      providerId: 'anthropic',
+    };
+  });
+}
+
+async function extractedFacts(engine: BrainEngine, slug: string, sourceId = 'default') {
+  return engine.executeRaw<{ fact: string; visibility: string; source: string }>(
+    `SELECT fact, visibility, source FROM facts
+      WHERE source_id = $1
+        AND source_markdown_slug = $2
+        AND source LIKE $3
+        AND source <> $4
+        AND expired_at IS NULL
+      ORDER BY row_num`,
+    [sourceId, slug, `${CONVERSATION_FACTS_SOURCE_PREFIX}%`, TERMINAL_AUDIT_SOURCE],
+  );
+}
+
+async function withUnmanagedBrain(
+  databaseUrl: string | undefined,
+  run: (brain: { engine: BrainEngine; home: string; ctx: (overrides?: Partial<OperationContext>) => OperationContext }) => Promise<void>,
+) {
+  const home = mkdtempSync(join(tmpdir(), 'gbrain-f6-unmanaged-'));
+  try {
+    await withEnv({ GBRAIN_HOME: home, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined }, async () => {
+      const { engine, close } = await isolatedSharedSkillsEngine(databaseUrl);
+      try {
+        await engine.setConfig('facts.default_visibility', 'world');
+        const ctx = (overrides: Partial<OperationContext> = {}): OperationContext => ({
+          engine,
+          config: { engine: engine.kind, embedding_disabled: true },
+          sourceId: 'default',
+          remote: false,
+          dryRun: false,
+          logger: { info() {}, warn() {}, error() {} },
+          ...overrides,
+        });
+        await run({ engine, home, ctx });
+      } finally {
+        await disposePersistenceConsumer(engine);
+        await close();
+      }
+    });
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+}
+
+function initGitRepo(dir: string) {
+  execFileSync('git', ['init', '-b', 'main'], { cwd: dir, stdio: 'pipe' });
+  execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: dir, stdio: 'pipe' });
+  execFileSync('git', ['config', 'user.name', 'Test User'], { cwd: dir, stdio: 'pipe' });
+}
+
+function commitFile(dir: string, relPath: string, content: string, message: string) {
+  const full = join(dir, relPath);
+  mkdirSync(join(full, '..'), { recursive: true });
+  writeFileSync(full, content, 'utf8');
+  execFileSync('git', ['add', relPath], { cwd: dir, stdio: 'pipe' });
+  execFileSync('git', ['commit', '-m', message], { cwd: dir, stdio: 'pipe' });
+}
+
+for (const backend of testBackends()) {
+  const databaseUrl = backend === 'postgres' ? requirePostgresTestDatabase() : undefined;
+
+  test(`${backend}: GBRAIN_F6 unset or falsy makes zero LLM calls across incremental writes`, async () => {
+    await withUnmanagedBrain(databaseUrl, async ({ engine, home, ctx }) => {
+      const counter = { calls: 0 };
+      installStubChat(() => 'Acme Example moved launch to November 4.', counter);
+
+      for (const flag of [undefined, '', '0', 'false', 'off']) {
+        const label = flag === '' ? 'empty' : (flag ?? 'unset');
+        await withEnv({ GBRAIN_F6: flag }, async () => {
+          const slug = `conversations/2026-10-12/off-${label}`;
+          const putRes = await operationsByName.put_page.handler(ctx({ remote: true }), {
+            slug,
+            content: CONVERSATION_BODY(),
+            request_id: randomUUID(),
+            wait_ms: 10000,
+          }) as { state?: string; revision?: string };
+          expect(putRes.state ?? 'committed').toBe('committed');
+
+          await operationsByName.edit_page.handler(ctx(), {
+            slug,
+            expected_revision: putRes.revision,
+            edits: [{ old_text: 'checklist on Friday.', new_text: 'checklist on Friday morning.' }],
+            request_id: randomUUID(),
+          });
+
+          await operationsByName.append_page.handler(ctx(), {
+            slug,
+            text: '\n**Alice Example:** Confirmed Friday morning works for Acme Example.\n',
+            request_id: randomUUID(),
+            wait_ms: 10000,
+          });
+
+          await operationsByName.capture.handler(ctx(), {
+            content: CONVERSATION_BODY('Captured off-flag.'),
+            slug: `conversations/2026-10-12/cap-${label}`,
+            type: 'conversation',
+            request_id: randomUUID(),
+          });
+
+          await operationsByName.put_pages.handler(ctx(), {
+            request_id: randomUUID(),
+            pages: [{ slug: `conversations/2026-10-12/batch-${label}`, content: CONVERSATION_BODY('Batch off.') }],
+          });
+        });
+      }
+
+      const repoDir = join(home, 'repo-off');
+      mkdirSync(repoDir, { recursive: true });
+      initGitRepo(repoDir);
+      commitFile(repoDir, 'conversations/2026-10-12/sync-off.md', CONVERSATION_BODY('Sync off.'), 'add conv');
+      await withEnv({ GBRAIN_F6: undefined }, async () => {
+        await performSync(engine, { repoPath: repoDir, sourceId: 'default', noPull: true, noEmbed: true });
+      });
+
+      expect(counter.calls).toBe(0);
+      const allConvFacts = await engine.executeRaw<{ id: number }>(
+        'SELECT id FROM facts WHERE source LIKE $1',
+        [`${CONVERSATION_FACTS_SOURCE_PREFIX}%`],
+      );
+      expect(allConvFacts).toHaveLength(0);
+    });
+  }, 60_000);
+
+  test(`${backend}: GBRAIN_F6=1 extracts inline on put_page (local stdio MCP), query finds it immediately, unchanged body skips re-extraction, and no receipt page pollutes pages`, async () => {
+    await withUnmanagedBrain(databaseUrl, async ({ engine, ctx }) => {
+      const counter = { calls: 0 };
+      installStubChat(() => 'Acme Example rescheduled its quarterly launch to November 4 with zero-downtime cutover windows.', counter);
+
+      const slug = 'conversations/2026-10-12/sess-01';
+      await withEnv({ GBRAIN_F6: '1' }, async () => {
+        const stdioReg = await registerLocalWriter(engine, 'stdio');
+        const firstRequestId = randomUUID();
+        const putRes = await withVerifiedLocalRegistration(engine, stdioReg, () =>
+          operationsByName.put_page.handler(ctx({ remote: true, transport: 'stdio' }), {
+            slug,
+            content: CONVERSATION_BODY(),
+            request_id: firstRequestId,
+            wait_ms: 30000,
+          }),
+        ) as { state?: string; revision?: string };
+        expect(putRes.state ?? 'committed').toBe('committed');
+        expect(counter.calls).toBeGreaterThanOrEqual(1);
+
+        const facts = await extractedFacts(engine, slug);
+        expect(facts.length).toBeGreaterThanOrEqual(1);
+        expect(facts[0]!.fact).toContain('November 4');
+        expect(facts[0]!.visibility).toBe('world');
+
+        const receiptPages = await engine.listPages({ sourceId: 'default', slugPrefix: 'extracts/' });
+        expect(receiptPages).toHaveLength(0);
+
+        const meta: Record<string, unknown> = {};
+        const queryRows = await operationsByName.query.handler(ctx({
+          remote: true,
+          transport: 'stdio',
+          emitResponseMeta: (key, value) => { meta[key] = value; },
+        }), {
+          query: 'zero-downtime cutover windows',
+          limit: 5,
+        }) as Array<{ result_type?: string; chunk_text?: string }>;
+        const retrieval = meta.retrieval as { saved_facts?: Array<{ fact: string }> } | undefined;
+        const foundInFactsArm = queryRows.some(r => r.result_type === 'fact' && r.chunk_text?.includes('zero-downtime cutover windows'));
+        const foundInSavedFacts = retrieval?.saved_facts?.some(f => f.fact.includes('zero-downtime cutover windows')) === true;
+        expect(foundInFactsArm || foundInSavedFacts).toBe(true);
+
+        const callsAfterFirst = counter.calls;
+        // 1. Idempotent replay with same request_id makes 0 additional LLM calls
+        await withVerifiedLocalRegistration(engine, stdioReg, () =>
+          operationsByName.put_page.handler(ctx({ remote: true, transport: 'stdio' }), {
+            slug,
+            content: CONVERSATION_BODY(),
+            request_id: firstRequestId,
+            wait_ms: 30000,
+          }),
+        );
+        expect(counter.calls).toBe(callsAfterFirst);
+
+        // 2. Unchanged-body re-put with a new request_id and expected_revision makes 0 additional LLM calls
+        await withVerifiedLocalRegistration(engine, stdioReg, () =>
+          operationsByName.put_page.handler(ctx({ remote: true, transport: 'stdio' }), {
+            slug,
+            content: CONVERSATION_BODY(),
+            expected_revision: putRes.revision,
+            request_id: randomUUID(),
+            wait_ms: 30000,
+          }),
+        );
+        expect(counter.calls).toBe(callsAfterFirst);
+
+        // 3. Subsequent bulk extract-conversation-facts (like /finish) skips already-extracted page with 0 LLM calls
+        const bulkRes = await runExtractConversationFactsCore(engine, { sourceId: 'default', sleepMs: 0 });
+        expect(bulkRes.pages_skipped_completed).toBe(1);
+        expect(counter.calls).toBe(callsAfterFirst);
+
+        // 4. Explicit non-blocking wait_ms: 0 skips inline F6 extraction without blocking the write
+        await operationsByName.put_page.handler(ctx(), {
+          slug: 'conversations/2026-10-12/non-blocking',
+          content: CONVERSATION_BODY('non-blocking wait_ms=0'),
+          request_id: randomUUID(),
+          wait_ms: 0,
+        }).catch((err: { code?: string }) => {
+          if (err?.code !== 'write_pending') throw err;
+        });
+        expect(counter.calls).toBe(callsAfterFirst);
+      });
+    });
+  }, 60_000);
+
+  test(`${backend}: GBRAIN_F6=1 extracts on edit_page, append_page, capture, and put_pages`, async () => {
+    await withUnmanagedBrain(databaseUrl, async ({ engine, ctx }) => {
+      const counter = { calls: 0 };
+      installStubChat((prompt) => {
+        if (prompt.includes('Tokyo office')) return 'Alice Example opens the Tokyo office in Q1.';
+        if (prompt.includes('December 9')) return 'Acme Example delayed the beta freeze to December 9.';
+        if (prompt.includes('captured-turn')) return 'Bob Example adopted GraphQL federation for analytics.';
+        if (prompt.includes('batch-two')) return 'Acme Example signed a two-year cloud commitment.';
+        if (prompt.includes('batch-one')) return 'Alice Example schedules sprint planning on Tuesdays.';
+        return 'Acme Example moved launch to November 4.';
+      }, counter);
+
+      await withEnv({ GBRAIN_F6: '1' }, async () => {
+        const slug = 'conversations/2026-10-12/editable';
+        const putRes = await operationsByName.put_page.handler(ctx(), {
+          slug,
+          content: CONVERSATION_BODY(),
+          request_id: randomUUID(),
+        }) as { revision?: string };
+        const callsAfterPut = counter.calls;
+        expect(callsAfterPut).toBeGreaterThanOrEqual(1);
+
+        await operationsByName.edit_page.handler(ctx(), {
+          slug,
+          expected_revision: putRes.revision,
+          edits: [{ old_text: 'checklist on Friday.', new_text: 'checklist on Friday. Also the beta freeze moved to December 9.' }],
+          request_id: randomUUID(),
+        });
+        expect(counter.calls).toBeGreaterThan(callsAfterPut);
+        expect((await extractedFacts(engine, slug)).some(f => f.fact.includes('December 9'))).toBe(true);
+
+        const callsAfterEdit = counter.calls;
+        await operationsByName.append_page.handler(ctx(), {
+          slug,
+          text: '\n**Alice Example:** Confirming I will open the Tokyo office in Q1.\n',
+          request_id: randomUUID(),
+          wait_ms: 10000,
+        });
+        expect(counter.calls).toBeGreaterThan(callsAfterEdit);
+        expect((await extractedFacts(engine, slug)).some(f => f.fact.includes('Tokyo office'))).toBe(true);
+
+        const capSlug = 'conversations/2026-10-12/captured';
+        await operationsByName.capture.handler(ctx(), {
+          content: CONVERSATION_BODY('captured-turn GraphQL federation'),
+          slug: capSlug,
+          type: 'conversation',
+          request_id: randomUUID(),
+        });
+        expect((await extractedFacts(engine, capSlug)).some(f => f.fact.includes('GraphQL federation'))).toBe(true);
+
+        const batchSlug1 = 'conversations/2026-10-12/batch-1';
+        const batchSlug2 = 'conversations/2026-10-12/batch-2';
+        await operationsByName.put_pages.handler(ctx(), {
+          request_id: randomUUID(),
+          pages: [
+            { slug: batchSlug1, content: CONVERSATION_BODY('batch-one') },
+            { slug: batchSlug2, content: CONVERSATION_BODY('batch-two') },
+          ],
+        });
+        expect((await extractedFacts(engine, batchSlug1)).length).toBeGreaterThanOrEqual(1);
+        expect((await extractedFacts(engine, batchSlug2)).some(f => f.fact.includes('two-year cloud commitment'))).toBe(true);
+      });
+    });
+  }, 60_000);
+
+  test(`${backend}: GBRAIN_F6=1 extracts on unmanaged incremental git sync and respects noExtract / dryRun / no-op sync`, async () => {
+    await withUnmanagedBrain(databaseUrl, async ({ engine, home }) => {
+      const counter = { calls: 0 };
+      installStubChat((prompt) => {
+        if (prompt.includes('incremental sync conv')) return 'Bob Example enabled dark mode in the admin console.';
+        return 'Acme Example chose Rust for the telemetry collector.';
+      }, counter);
+
+      const repoDir = join(home, 'repo-sync');
+      mkdirSync(repoDir, { recursive: true });
+      initGitRepo(repoDir);
+      commitFile(repoDir, 'conversations/2026-10-12/sync-1.md', CONVERSATION_BODY('telemetry collector'), 'initial conv');
+
+      await withEnv({ GBRAIN_F6: '1' }, async () => {
+        await performSync(engine, { repoPath: repoDir, sourceId: 'default', noPull: true, noEmbed: true, dryRun: true });
+        expect(counter.calls).toBe(0);
+
+        const res1 = await performSync(engine, { repoPath: repoDir, sourceId: 'default', noPull: true, noEmbed: true });
+        expect(res1.status).toBe('first_sync');
+        expect(counter.calls).toBeGreaterThanOrEqual(1);
+        expect((await extractedFacts(engine, 'conversations/2026-10-12/sync-1')).some(f => f.fact.includes('telemetry collector'))).toBe(true);
+
+        const callsAfterFirst = counter.calls;
+        const res2 = await performSync(engine, { repoPath: repoDir, sourceId: 'default', noPull: true, noEmbed: true });
+        expect(res2.status).toBe('up_to_date');
+        expect(counter.calls).toBe(callsAfterFirst);
+
+        commitFile(repoDir, 'conversations/2026-10-12/sync-2.md', CONVERSATION_BODY('skipped by noExtract'), 'second conv');
+        await performSync(engine, { repoPath: repoDir, sourceId: 'default', noPull: true, noEmbed: true, noExtract: true });
+        expect(counter.calls).toBe(callsAfterFirst);
+
+        commitFile(repoDir, 'conversations/2026-10-12/sync-3.md', CONVERSATION_BODY('incremental sync conv'), 'third conv');
+        const res3 = await performSync(engine, { repoPath: repoDir, sourceId: 'default', noPull: true, noEmbed: true });
+        expect(res3.status).toBe('synced');
+        expect(counter.calls).toBeGreaterThan(callsAfterFirst);
+        expect((await extractedFacts(engine, 'conversations/2026-10-12/sync-3')).length).toBeGreaterThanOrEqual(1);
+      });
+    });
+  }, 60_000);
+
+  test(`${backend}: GBRAIN_F6=1 extracts on managed git-backed brain for CLI put_page, local stdio MCP put_page (no CLI escalation), and managed incremental sync`, async () => {
+    await managedBrain(async ({ engine, ctx, root }) => {
+      initGitRepo(root);
+      commitFile(root, 'README.md', '# Managed brain\n', 'init repo');
+      await engine.setConfig('facts.default_visibility', 'world');
+
+      const counter = { calls: 0 };
+      installStubChat((prompt) => {
+        if (prompt.includes('managed-stdio')) return 'Bob Example verified managed stdio fact publication.';
+        if (prompt.includes('managed-sync')) return 'Alice Example enabled managed incremental sync extraction.';
+        return 'Acme Example runs managed persistence cleanly.';
+      }, counter);
+
+      await withEnv({ GBRAIN_F6: '1' }, async () => {
+        const cliSlug = 'conversations/2026-10-12/managed-cli';
+        await operationsByName.put_page.handler(ctx, {
+          slug: cliSlug,
+          content: CONVERSATION_BODY('managed-cli'),
+          request_id: randomUUID(),
+        });
+        expect((await extractedFacts(engine, cliSlug)).some(f => f.fact.includes('managed persistence'))).toBe(true);
+
+        const stdioSlug = 'conversations/2026-10-12/managed-stdio';
+        const stdioReg = await registerLocalWriter(engine, 'stdio');
+        await withVerifiedLocalRegistration(engine, stdioReg, () =>
+          operationsByName.put_page.handler({ ...ctx, remote: true, transport: 'stdio' }, {
+            slug: stdioSlug,
+            content: CONVERSATION_BODY('managed-stdio'),
+            request_id: randomUUID(),
+            wait_ms: 30000,
+          }),
+        );
+        expect((await extractedFacts(engine, stdioSlug)).some(f => f.fact.includes('managed stdio fact publication'))).toBe(true);
+        const stdioReqs = await engine.executeRaw<{ principal_kind: string }>(
+          `SELECT principal_kind FROM persistence_requests
+            WHERE intent->>'kind' = $1
+              AND state = 'committed'
+              AND intent::text LIKE $2`,
+          [CONVERSATION_FACTS_INTENT, `%${stdioSlug}%`],
+        );
+        expect(stdioReqs.length).toBeGreaterThanOrEqual(1);
+        expect(stdioReqs.every(r => r.principal_kind === 'local_stdio')).toBe(true);
+
+        await settleManagedGitEffects(engine);
+        const syncSlug = 'conversations/2026-10-12/managed-sync';
+        commitFile(root, `${syncSlug}.md`, CONVERSATION_BODY('managed-sync'), 'add managed sync conv');
+        const syncRes = await performSync(engine, { repoPath: root, sourceId: 'default', noPull: true, noEmbed: true });
+        expect(['synced', 'first_sync']).toContain(syncRes.status);
+        expect((await extractedFacts(engine, syncSlug)).some(f => f.fact.includes('managed incremental sync extraction'))).toBe(true);
+      });
+    }, { databaseUrl });
+  }, 60_000);
+
+  test(`${backend}: fail-open on LLM error, keyless chat unavailable, spend cap exhaustion, and kill-switch without losing page writes`, async () => {
+    await withUnmanagedBrain(databaseUrl, async ({ engine, ctx }) => {
+      const errCounter = { calls: 0 };
+      installStubChat(() => '', errCounter, { throwError: new Error('upstream 503') });
+      await withEnv({ GBRAIN_F6: '1' }, async () => {
+        const slug = 'conversations/2026-10-12/llm-error';
+        const res = await operationsByName.put_page.handler(ctx(), {
+          slug,
+          content: CONVERSATION_BODY('llm-error'),
+          request_id: randomUUID(),
+        }) as { state?: string };
+        expect(res.state ?? 'committed').toBe('committed');
+        expect(await engine.getPage(slug, { sourceId: 'default' })).not.toBeNull();
+        expect(errCounter.calls).toBeGreaterThanOrEqual(1);
+      });
+
+      __setChatTransportForTests(null);
+      resetGateway();
+      await withEnv({ GBRAIN_F6: '1', ANTHROPIC_API_KEY: undefined, OPENAI_API_KEY: undefined, GEMINI_API_KEY: undefined }, async () => {
+        const slug = 'conversations/2026-10-12/keyless';
+        const res = await operationsByName.put_page.handler(ctx(), {
+          slug,
+          content: CONVERSATION_BODY('keyless'),
+          request_id: randomUUID(),
+        }) as { state?: string };
+        expect(res.state ?? 'committed').toBe('committed');
+        expect(await engine.getPage(slug, { sourceId: 'default' })).not.toBeNull();
+      });
+
+      const capCounter = { calls: 0 };
+      installStubChat(() => 'Should never be extracted.', capCounter);
+      await withEnv({ GBRAIN_F6: '1', GBRAIN_F6_EXTRACT_CAP_USD: '0' }, async () => {
+        const slug = 'conversations/2026-10-12/cap-zero';
+        const res = await operationsByName.put_page.handler(ctx(), {
+          slug,
+          content: CONVERSATION_BODY('cap-zero'),
+          request_id: randomUUID(),
+        }) as { state?: string };
+        expect(res.state ?? 'committed').toBe('committed');
+        expect(await engine.getPage(slug, { sourceId: 'default' })).not.toBeNull();
+      });
+      await withEnv({ GBRAIN_F6: '1', GBRAIN_F6_EXTRACT_CAP_USD: '0.0000001' }, async () => {
+        const slug = 'conversations/2026-10-12/cap-tiny';
+        const res = await operationsByName.put_page.handler(ctx(), {
+          slug,
+          content: CONVERSATION_BODY('cap-tiny'),
+          request_id: randomUUID(),
+        }) as { state?: string };
+        expect(res.state ?? 'committed').toBe('committed');
+        expect(await engine.getPage(slug, { sourceId: 'default' })).not.toBeNull();
+      });
+      expect(capCounter.calls).toBe(0);
+
+      await engine.setConfig('facts.extraction_enabled', 'false');
+      await withEnv({ GBRAIN_F6: '1' }, async () => {
+        const slug = 'conversations/2026-10-12/kill-switch';
+        const res = await operationsByName.put_page.handler(ctx(), {
+          slug,
+          content: CONVERSATION_BODY('kill-switch'),
+          request_id: randomUUID(),
+        }) as { state?: string };
+        expect(res.state ?? 'committed').toBe('committed');
+        expect(await engine.getPage(slug, { sourceId: 'default' })).not.toBeNull();
+      });
+      expect(capCounter.calls).toBe(0);
+    });
+  }, 60_000);
+
+  test(`${backend}: trust boundaries and page exclusions block untrusted remote HTTP, confined writers, subagents, excluded pages, and tighten private page visibility`, async () => {
+    await withUnmanagedBrain(databaseUrl, async ({ engine, ctx }) => {
+      const counter = { calls: 0 };
+      installStubChat(() => 'Acme Example private milestone.', counter);
+
+      await withEnv({ GBRAIN_F6: '1' }, async () => {
+        await engine.executeRaw(
+          `INSERT INTO oauth_clients (client_id, client_secret_hash, client_name, redirect_uris, grant_types, scope, token_endpoint_auth_method, client_id_issued_at, source_id)
+           VALUES ('client-http-f6', 'x', 'HTTP Client', '{}', '{client_credentials}', 'read write', 'client_secret_post', 0, 'default')`,
+        );
+        await operationsByName.put_page.handler(ctx({
+          remote: true,
+          transport: 'http',
+          auth: {
+            token: 'test-oauth-token',
+            clientId: 'client-http-f6',
+            scopes: ['read', 'write'],
+            principal: { kind: 'oauth_client', id: 'client-http-f6' },
+          },
+        }), {
+          slug: 'conversations/2026-10-12/http-remote',
+          content: CONVERSATION_BODY('http-remote'),
+          request_id: randomUUID(),
+        });
+        expect(counter.calls).toBe(0);
+
+        const confinedReg = await registerLocalWriter(engine, 'stdio', {
+          sourceIds: ['*'],
+          operations: null,
+          scopes: ['read', 'write'],
+          slugPrefixes: ['conversations/'],
+        }, true);
+        await withVerifiedLocalRegistration(engine, confinedReg, () =>
+          operationsByName.put_page.handler(ctx({ remote: true, transport: 'stdio' }), {
+            slug: 'conversations/2026-10-12/confined-stdio',
+            content: CONVERSATION_BODY('confined-stdio'),
+            request_id: randomUUID(),
+          }),
+        );
+        expect(counter.calls).toBe(0);
+
+        const opBoundReg = await registerLocalWriter(engine, 'stdio', {
+          sourceIds: ['*'],
+          operations: ['put_page'],
+          scopes: ['read', 'write'],
+          slugPrefixes: null,
+        }, true);
+        await withVerifiedLocalRegistration(engine, opBoundReg, () =>
+          operationsByName.put_page.handler(ctx({ remote: true, transport: 'stdio' }), {
+            slug: 'conversations/2026-10-12/op-bound-stdio',
+            content: CONVERSATION_BODY('op-bound-stdio'),
+            request_id: randomUUID(),
+          }),
+        );
+        expect(counter.calls).toBe(0);
+
+        await operationsByName.put_page.handler(ctx({
+          remote: true,
+          viaSubagent: true,
+          subagentId: 7,
+          allowedSlugPrefixes: ['wiki/agents/7/*'],
+        }), {
+          slug: 'wiki/agents/7/conv',
+          content: CONVERSATION_BODY('subagent-conv'),
+          request_id: randomUUID(),
+        });
+        expect(counter.calls).toBe(0);
+
+        const excludedCases: Array<{ slug: string; content: string }> = [
+          { slug: 'wiki/agents/scratch-conv', content: CONVERSATION_BODY('agent-scratch') },
+          {
+            slug: 'conversations/2026-10-12/dream-gen',
+            content: CONVERSATION_BODY('dream').replace('date: 2026-10-12', 'date: 2026-10-12\ndream_generated: true'),
+          },
+          {
+            slug: 'conversations/2026-10-12/opt-out-backstop',
+            content: CONVERSATION_BODY('optout').replace('date: 2026-10-12', 'date: 2026-10-12\nfacts_backstop: false'),
+          },
+          {
+            slug: 'conversations/2026-10-12/opt-out-parseable',
+            content: CONVERSATION_BODY('noparse').replace('date: 2026-10-12', 'date: 2026-10-12\nconversation_parseable: false'),
+          },
+          {
+            slug: 'people/alice-example',
+            content: '---\ntitle: Alice Example\ntype: person\n---\n**Alice Example:** Works at Acme Example.\n**Bob Example:** Engineering lead.\n',
+          },
+        ];
+        for (const c of excludedCases) {
+          await operationsByName.put_page.handler(ctx(), {
+            slug: c.slug,
+            content: c.content,
+            request_id: randomUUID(),
+          });
+        }
+        expect(counter.calls).toBe(0);
+
+        const privateSlug = 'conversations/2026-10-12/private-sync';
+        await operationsByName.put_page.handler(ctx(), {
+          slug: privateSlug,
+          content: CONVERSATION_BODY('private-only').replace('date: 2026-10-12', 'date: 2026-10-12\nvisibility: private'),
+          request_id: randomUUID(),
+        });
+        expect(counter.calls).toBeGreaterThanOrEqual(1);
+        const privFacts = await extractedFacts(engine, privateSlug);
+        expect(privFacts.length).toBeGreaterThanOrEqual(1);
+        expect(privFacts.every(f => f.visibility === 'private')).toBe(true);
+      });
+    });
+  }, 60_000);
+}

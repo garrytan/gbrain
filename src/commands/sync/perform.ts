@@ -31,13 +31,31 @@ import { performSyncInner } from './incremental.ts';
 import { syncIdentityDecisions } from '../../core/entities/identity-decisions.ts';
 import { isConnectorSourceKind } from '../../core/persistence/connector-kinds.ts';
 import { ignoredPrivacyLabelRunNotice } from '../../core/search/ignored-privacy-labels.ts';
+import { extractIncrementalF6ForSync } from '../../core/facts/f6-incremental.ts';
 
 export async function performSync(engine: BrainEngine, opts: SyncOpts): Promise<SyncResult> {
+  return performSyncWithRecursionFlag(engine, opts, false);
+}
+
+async function performSyncWithRecursionFlag(engine: BrainEngine, opts: SyncOpts, fromLockRecursion: boolean): Promise<SyncResult> {
   const since = opts.dryRun ? null : await syncStartedAt(engine);
   const result = await routeSync(engine, opts);
-  if (!opts.dryRun && result.status !== 'dry_run') await syncIdentityDecisions(engine, opts.sourceId ?? 'default', serr, result.status === 'first_sync' ? 'all' : await changedSlugs(engine, opts.sourceId ?? 'default', result, since));
+  const sourceId = opts.sourceId ?? 'default';
+  if (!opts.dryRun && result.status !== 'dry_run') await syncIdentityDecisions(engine, sourceId, serr, result.status === 'first_sync' ? 'all' : await changedSlugs(engine, sourceId, result, since));
+  if (!fromLockRecursion && !opts.dryRun && !opts.noExtract && result.status !== 'dry_run' && result.status !== 'up_to_date' && result.status !== 'blocked_by_failures') {
+    await extractIncrementalF6ForSync(engine, {
+      sourceId,
+      pagesAffected: result.pagesAffected ?? [],
+      since,
+      changedCount: (result.added ?? 0) + (result.modified ?? 0) + (result.renamed ?? 0),
+      firstSync: result.status === 'first_sync',
+      noExtract: opts.noExtract,
+      dryRun: opts.dryRun,
+      signal: opts.signal,
+    });
+  }
   if (!since || result.privacy_label_notice || result.status === 'up_to_date' || result.status === 'dry_run') return result;
-  const notice = await ignoredPrivacyLabelRunNotice(engine, opts.sourceId ?? 'default', result.pagesAffected?.length ? { slugs: result.pagesAffected } : { since }, 'sync');
+  const notice = await ignoredPrivacyLabelRunNotice(engine, sourceId, result.pagesAffected?.length ? { slugs: result.pagesAffected } : { since }, 'sync');
   return notice ? { ...result, privacy_label_notice: notice } : result;
 }
 
@@ -107,7 +125,7 @@ async function routeSync(engine: BrainEngine, opts: SyncOpts): Promise<SyncResul
     try {
       return finish(await withSourceFilesystemLock(engine, filesystemRoot, async () => {
         entered = true;
-        return result = await performSync(engine, opts);
+        return result = await performSyncWithRecursionFlag(engine, opts, true);
       }, { signal: opts.signal }));
     } catch (err) {
       if (err instanceof LockStolenError) throw err;

@@ -264,6 +264,10 @@ export interface ExtractConversationFactsCoreOpts {
   budgetTracker?: BudgetTracker;
   /** Bypass `facts.extraction_enabled=false`. Power-user escape. */
   overrideDisabled?: boolean;
+  /** Skip creating an unmanaged `extracts/` receipt page (used by inline incremental writes). */
+  skipReceiptPage?: boolean;
+  /** Pre-authorized managed maintenance authority (used by verified local stdio incremental writes). */
+  maintenanceAuthority?: import('../core/facts/conversation-publication.ts').MaintenanceAuthority;
   /**
    * v0.41.15.0 (D9 wrapper): in-process worker count for the per-page
    * fan-out. Default 1 (back-compat). Recommended 5-20 for LLM-bound
@@ -1424,7 +1428,7 @@ export async function runExtractConversationFactsCore(
       // Fall through to receipt+rollup write so the partial run is
       // still observable in extract_health doctor + extracts/ pages.
       // ...but not under --dry-run: a preview must not persist cache state.
-      if (!dryRun) await writeRunReceiptAndRollup(engine, sourceId, result, /* halted */ true);
+      if (!dryRun) await writeRunReceiptAndRollup(engine, sourceId, result, /* halted */ true, opts.skipReceiptPage === true);
       // Return partial result — caller (CLI / Minion) decides how to
       // surface. NOT a thrown failure.
       return result;
@@ -1455,12 +1459,7 @@ export async function runExtractConversationFactsCore(
   // --dry-run must not persist cache/knowledge state: skip the rollup UPSERT +
   // receipt-page write so a preview leaves no extract cache row behind.
   if (!dryRun) {
-    await writeRunReceiptAndRollup(
-      engine,
-      sourceId,
-      result,
-      /* halted */ result.budget_exhausted === true,
-    );
+    await writeRunReceiptAndRollup(engine, sourceId, result, /* halted */ result.budget_exhausted === true, opts.skipReceiptPage === true);
   }
 
   return result;
@@ -1481,6 +1480,7 @@ async function writeRunReceiptAndRollup(
   sourceId: string,
   result: ExtractConversationFactsResult,
   halted: boolean,
+  skipReceiptPage = false,
 ): Promise<void> {
   const now = new Date().toISOString();
   // run_id: stable-ish identifier for this run. Includes day so multiple
@@ -1489,7 +1489,7 @@ async function writeRunReceiptAndRollup(
   const runId = `ecf-${Date.now().toString(36)}-${sourceId.slice(0, 4)}`;
 
   // Receipt write: only when the run actually inserted facts (receipt pages are unmanaged-only, like extract_atoms).
-  if (result.facts_inserted > 0 && !await managedPersistenceEnabled(engine)) {
+  if (!skipReceiptPage && result.facts_inserted > 0 && !await managedPersistenceEnabled(engine)) {
     try {
       await writeReceipt(engine, {
         kind: 'facts.conversation',
