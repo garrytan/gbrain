@@ -1020,7 +1020,7 @@ export async function dispatchToolCall(
   // handler, cache, retry call or stored write intent sees it, and a trusted local caller's is ignored.
   // An engine without `access_control` (the Rust engine) answers only the trusted local caller (mcp/engine-access-refusal.ts).
   const session = opts.remote !== false ? opts.principalSession : undefined;
-  const accessRefusal = session ? sessionHeaderRefusal(opts) : remoteAccessRefusal(engine, name, opts.remote);
+  const accessRefusal = session ? sessionHeaderRefusal(opts, params) : remoteAccessRefusal(engine, name, opts.remote);
   if (accessRefusal) return errorResult(accessRefusal, opts, { op: name });
   const roomRead = readRoomDeclaration(opts.remote === false ? undefined : opts.room, params);
   params = roomRead.args;

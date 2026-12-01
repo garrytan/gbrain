@@ -59,10 +59,10 @@ async function token(name: string, secret: string, member: string | null, scopes
   await (engine as unknown as { insertAccessToken(r: unknown): Promise<unknown> }).insertAccessToken(row);
 }
 
-async function callMcp(bearer: string, name: string, args: Record<string, unknown>) {
+async function callMcp(bearer: string, name: string, args: Record<string, unknown>, meta?: Record<string, unknown>) {
   const response = await fetch(`http://127.0.0.1:${port}/mcp`, { method: 'POST',
     headers: { authorization: `Bearer ${bearer}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
-    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }) });
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args, ...(meta ? { _meta: meta } : {}) } }) });
   const raw = await response.text();
   let body: { result?: { isError?: boolean; content?: Array<{ text: string }> }; error?: { message?: string } } = {};
   try { body = JSON.parse(raw.startsWith('event:') ? raw.split('\ndata: ')[1]!.split('\n')[0]! : raw); } catch { /* not JSON */ }
@@ -222,6 +222,37 @@ describeAddon('the brain host\'s own serve --http on a multi-user Rust brain: me
       expect(await seen('secret-owner')).toEqual({ get_page: true, list_pages: true, search: true });
     } finally {
       if (own) hostEngine.readSharedSourceRows = real; else delete (hostEngine as { readSharedSourceRows?: unknown }).readSharedSourceRows;
+    }
+  }, 120_000);
+
+  // The session runs each call as its own key's member only. A shared-audience, room or actor declaration in the request would
+  // be ignored by the store session and answered unmarked with the member's own notes, so the call is refused before any read.
+  test('alice-example\'s call that declares an audience, a room or an actor is refused, and nothing is read', async () => {
+    const hostEngine = engine as unknown as { readPageSnapshot: (...a: unknown[]) => Promise<unknown> };
+    const own = Object.prototype.hasOwnProperty.call(hostEngine, 'readPageSnapshot');
+    const real = hostEngine.readPageSnapshot.bind(engine);
+    let reads = 0;
+    hostEngine.readPageSnapshot = (...a: unknown[]) => { reads++; return real(...a); };
+    try {
+      const declared: Array<[string, Record<string, unknown>, Record<string, unknown> | undefined]> = [
+        ['audience argument', { slug: 'notes/open', on_behalf_of: 'bob-example' }, undefined],
+        ['audience in argument _meta', { slug: 'notes/open', _meta: { on_behalf_of: 'bob-example' } }, undefined],
+        ['room argument', { slug: 'notes/open', room: 'alice-example,bob-example' }, undefined],
+        ['room in request _meta', { slug: 'notes/open' }, { room: 'alice-example,bob-example' }],
+        ['actor argument', { slug: 'notes/open', acting_user: 'alice-example' }, undefined],
+      ];
+      const outcomes: Record<string, unknown> = {};
+      for (const [label, args, meta] of declared) {
+        const r = await callMcp('secret-alice', 'get_page', args, meta);
+        outcomes[label] = { isError: r.isError, code: r.code, detail: r.text.includes('reason=session_identity_argument'), read: r.raw.includes(OPEN) };
+      }
+      expect(outcomes).toEqual(Object.fromEntries(declared.map(([label]) => [label, { isError: true, code: 'permission_denied', detail: true, read: false }])));
+      expect(reads).toBe(0);
+      // Positive control: the same call without the declaration reads the page, and the counter moves.
+      const plain = await callMcp('secret-alice', 'get_page', { slug: 'notes/open' });
+      expect({ read: plain.text.includes(OPEN), reads }).toEqual({ read: true, reads: 1 });
+    } finally {
+      if (own) hostEngine.readPageSnapshot = real; else delete (hostEngine as { readPageSnapshot?: unknown }).readPageSnapshot;
     }
   }, 120_000);
 
