@@ -402,7 +402,7 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
         }
       }
       const hooks: ServedHooks = {
-        encodeError: encodeErr,
+        encodeError: encodeErr, network,
         neverRan: () => { if (tracked) state.requests.abandon(tracked); },
         settle: async (call, ok, value) => {
           let outcome: StoredOutcome;
@@ -419,13 +419,11 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
           if (outcome.ok && call.write) replica.answerCommitted(call, req, outcome, position);
           else if (!call.done) call.reply({ t: 'result', id: call.id, ...outcome });
         },
-        network,
         wrapRun: fn => {
           const inScope = frame.scope && typeof frame.scope === 'object' ? () => withEngineScope(scopeFor((frame.scope as { sv?: unknown }).sv), fn) : fn;
           return remote ? withRemoteCaller(true, inScope) : inScope();
         },
-        staleCredential,
-        rebuildFunction: (wire, call) => rebuildFunction(wire, call),
+        staleCredential, rebuildFunction: (wire, call) => rebuildFunction(wire, call),
       };
       // A write that would wait for a replica past the budget is refused before it runs.
       const busy = await replica.busy(member, req, !ownerMemberOnlyReads(member) || kind === 'fn'); if (busy) { replyDirect(id, member, busy); return; }
