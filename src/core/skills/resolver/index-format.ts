@@ -57,6 +57,8 @@ export const MAX_TERMS_PER_SKILL = 4096;
 
 const MAGIC = 'GBSKIDX1';
 const PREFIX = 44;
+/** Term-dictionary prefix for exact selector lookup of stopword-only or distinct-id skills (never emitted by lexTerms/queryTerms, excluded from lens/avg). */
+export const EXACT_NAME_PREFIX = '\u0001';
 
 export function summaryOf(description: string): string {
   if (description.length <= HINT_CHARS) return description;
@@ -93,8 +95,10 @@ export function encodeIndex(records: readonly SkillRecord[], variant: Variant): 
   records.forEach((s, doc) => {
     const per = new Map<string, number[]>();
     let truncated = false;
+    let nameTokenSet: Set<string> | null = null;
     FIELDS.forEach((f, fi) => {
       const toks = lexTerms(fieldText(s, f, variant));
+      if (fi === 0) nameTokenSet = new Set(toks);
       lens[doc * 5 + fi] = toks.length;
       for (const t of toks) {
         let v = per.get(t);
@@ -106,6 +110,14 @@ export function encodeIndex(records: readonly SkillRecord[], variant: Variant): 
         if (v[fi]! < 0xffff) v[fi]!++;
       }
     });
+    for (const raw of new Set([s.id.normalize('NFKC').toLowerCase(), s.name.normalize('NFKC').toLowerCase()])) {
+      if (raw.length < 2 || raw.includes('\n')) continue;
+      const rawTerms = lexTerms(raw);
+      if (rawTerms.length === 0 || !rawTerms.some(t => nameTokenSet!.has(t))) {
+        const key = `${EXACT_NAME_PREFIX}${raw}`;
+        if (!per.has(key)) per.set(key, [1, 0, 0, 0, 0]);
+      }
+    }
     if (truncated) truncatedSkills++;
     for (const [t, tf] of per) {
       let d = termDocs.get(t);
@@ -257,9 +269,19 @@ export class IndexReader {
         throw incompatible(`format ${header.format}, ranker ${header.ranker?.id} v${header.ranker?.version}`, fixArgv);
       }
       const validRange = (v: unknown): v is [number, number] => Array.isArray(v) && v.length === 2 && Number.isSafeInteger(v[0]) && v[0] >= 0 && Number.isSafeInteger(v[1]) && v[1] >= 0;
-      const entries = header.sections && typeof header.sections === 'object' ? Object.values(header.sections) : [];
-      if (!Number.isInteger(header.n_skills) || header.n_skills < 0 || entries.length === 0 || !entries.every(validRange) || !validRange(header.sections.metaOff) || !validRange(header.sections.meta) || header.sections.metaOff[1] !== (header.n_skills + 1) * 4) {
+      const s = header.sections as Record<string, unknown> | undefined;
+      const entries = s && typeof s === 'object' ? Object.values(s) : [];
+      if (!Number.isSafeInteger(header.n_skills) || header.n_skills < 0 || entries.length === 0 || !entries.every(validRange) || !validRange(s?.metaOff) || !validRange(s?.meta) || s.metaOff[1] !== (header.n_skills + 1) * 4) {
         throw incompatible('a damaged metadata table', fixArgv);
+      }
+      if (requireCurrentRanker) {
+        const reqKeys = ['avg', 'lens', 'termOff', 'postOff', 'postDoc', 'postTf', 'terms'] as const;
+        if (!Number.isSafeInteger(header.n_terms) || header.n_terms < 0 || !Number.isSafeInteger(header.n_postings) || header.n_postings < 0 || !reqKeys.every(k => validRange(s?.[k]))) {
+          throw incompatible('a damaged index section table', fixArgv);
+        }
+        if (header.sections.avg[1] !== 40 || header.sections.lens[1] !== header.n_skills * 20 || header.sections.termOff[1] !== (header.n_terms + 1) * 4 || header.sections.postOff[1] !== (header.n_terms + 1) * 4 || header.sections.postDoc[1] !== header.n_postings * 4 || header.sections.postTf[1] !== header.n_postings * 10) {
+          throw incompatible('a damaged index section table', fixArgv);
+        }
       }
       const end = Math.max(...entries.map(([o, l]) => o + l));
       if (!Number.isFinite(end) || end > size || size - end > 8) throw incompatible('a truncated file', fixArgv);

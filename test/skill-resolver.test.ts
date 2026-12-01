@@ -1603,6 +1603,48 @@ describe('OpenClaw compact block, hub references and short-turn recall (ranker v
     writeFileSync(badFile, outBuf);
     expect(() => IndexReader.openMeta(badFile)).toThrow(/damaged metadata table/);
 
+    // 6c. IndexReader.open rejects a valid-checksum header missing ranking sections with skill_index_incompatible (not TypeError)
+    const truncSecHdr = JSON.parse(jbytes.subarray(44, 44 + jhLen).toString('utf8')) as { ranker: { version: number }; tokenizer: string; sections: Record<string, [number, number]> };
+    truncSecHdr.ranker.version = 2;
+    truncSecHdr.tokenizer = 'gbrain-skill-lex-v2';
+    truncSecHdr.sections = { metaOff: [400, 8], meta: [408, 0] };
+    const tsJson = Buffer.from(JSON.stringify(truncSecHdr), 'utf8');
+    const tsFile = join(tmp(), 'missing-rank-sections.bin');
+    const tsBuf = Buffer.alloc(408);
+    jbytes.copy(tsBuf, 0, 0, 8);
+    tsBuf.writeUInt32LE(tsJson.length, 8);
+    createHash('sha256').update(tsJson).digest().copy(tsBuf, 12);
+    tsJson.copy(tsBuf, 44);
+    writeFileSync(tsFile, tsBuf);
+    let openErr: unknown;
+    try { IndexReader.open(tsFile); } catch (e) { openErr = e; }
+    expect(openErr).toBeInstanceOf(ResolverError);
+    expect((openErr as ResolverError).code).toBe('skill_index_incompatible');
+
+    // 6d. Selector lookup covers plural 'skills', quoted '$do', compound stopword ids ('the-in'), and namespaced ids ('ns:alpha' with name 'beta'), without full-catalog metadata scans on mid-message paths
+    await jsonCatalog(home, 'sel11', [
+      { id: 'do', name: 'do', description: 'Run do workflow' },
+      { id: 'the-in', name: 'the-in', description: 'Run compound stopword workflow' },
+      { id: 'ns:alpha', name: 'beta', description: 'Namespaced skill with distinct id and name' },
+      ...Array.from({ length: 500 }, (_, i) => ({ id: `filler-skill-${i}`, name: `filler-skill-${i}`, description: `Routine filler skill number ${i} for catalog sizing` })),
+    ]);
+    for (const [msg, want] of [['skills do', 'do'], ['use "$do" now', 'do'], ['run the-in please', 'the-in'], ['invoke $ns:alpha', 'ns:alpha'], ['/ns:alpha', 'ns:alpha']] as const) {
+      const rSel = await resolveSkills({ message: msg, harness: 'openclaw', top_k: 3, min_match_strength: 'description' }, { home, catalogs: ['sel11'] });
+      expect(rSel.output.suggestions[0]).toMatchObject({ id: want, match_strength: 'named' });
+    }
+    const hSel = openCatalog(['sel11'], { home });
+    try {
+      const nfdMsg = 'e\u0301'.repeat(2500) + ' check /etc/hosts and $HOME for issues';
+      await hSel.resolve({ message: 'warm up', harness: 'openclaw', top_k: 3 });
+      const tNfd = performance.now();
+      const rNfd = await hSel.resolve({ message: nfdMsg, harness: 'openclaw', top_k: 3 }, { deadlineMs: 50 });
+      expect(rNfd.output.error).toBeUndefined();
+      expect(rNfd.output.suggestions).toEqual([]);
+      expect(performance.now() - tNfd).toBeLessThan(35);
+    } finally {
+      hSel.close();
+    }
+
     // 7. parseReferenceDoc handles single-line inline triple backticks and resets inTriggerSection on #### headings
     const parsedRef = parseReferenceDoc('Inline ```code``` here.\n## When to use\n- run nightly audit\n#### When NOT to use\n- never drop tables\n### Recovery Steps\nDone.\n', 'guide');
     expect(parsedRef.triggers.join(' ')).toContain('run nightly audit');
