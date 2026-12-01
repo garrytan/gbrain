@@ -249,7 +249,12 @@ fn the_anchored_page_read_drops_hidden_pages_before_its_limit_and_hides_a_hidden
         &store,
         "default",
         "notes/names-hush",
-        page("note", "Names", "Hush Example and hush-example were here.", json!({})),
+        page(
+            "note",
+            "Names",
+            "Hush Example and hush-example were here.",
+            json!({}),
+        ),
     );
     let read = |slug: &str, policy: Option<&PrivacyPolicy>| {
         store
