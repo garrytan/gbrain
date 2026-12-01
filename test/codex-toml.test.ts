@@ -416,5 +416,44 @@ describe('replaceCodexTomlTable', () => {
       },
     })).toBe('removed');
     expect(readFileSync(managedOnly, 'utf8')).toBe('');
+
+    // Quoted/spaced headers and single-quoted keys are located and synced cleanly.
+    const quoted = tmpConfig();
+    writeFileSync(quoted, [
+      '[ mcp_servers."gbrain" ]',
+      'command = "/opt/example/launcher"',
+      'args = ["serve"]',
+      '',
+      '[ mcp_servers."gbrain".env ]',
+      `'GBRAIN_HOME' = "/opt/example/home"`,
+      'USER_VAR = "keep"',
+      '',
+    ].join('\n'));
+    expect(codexToml.replaceCodexTomlTable(
+      quoted,
+      ['mcp_servers', 'gbrain'],
+      { command: '/opt/example/launcher', args: ['serve', '--surface', 'verbs'] },
+      'gbrain setup (gbrain): owned',
+      {
+        preserveSubtables: ['env', 'tools'],
+        syncSubtable: {
+          key: 'env',
+          managedKeys: new Set(['GBRAIN_HOME', 'GBRAIN_SOURCE', 'GBRAIN_BRAIN_ID']),
+          values: { GBRAIN_HOME: '/opt/example/home', GBRAIN_SOURCE: 'wiki' },
+        },
+      },
+    )).toBe('replaced');
+    expect((Bun.TOML.parse(readFileSync(quoted, 'utf8')) as any).mcp_servers.gbrain.env).toEqual({
+      GBRAIN_HOME: '/opt/example/home',
+      GBRAIN_SOURCE: 'wiki',
+      USER_VAR: 'keep',
+    });
+
+    // Dotted-key subtable definition is NOT reported as appendable subtables (appending [mcp_servers.gbrain] would fail TOML parse).
+    const dotted = tmpConfig();
+    writeFileSync(dotted, 'mcp_servers.gbrain.tools.search.approval_mode = "prompt"\n');
+    const dottedInsp = codexToml.inspectCodexTomlTable(dotted, ['mcp_servers', 'gbrain']);
+    expect(dottedInsp.hasOwnHeader).toBe(false);
+    expect(dottedInsp.subtables).toBeUndefined();
   });
 });

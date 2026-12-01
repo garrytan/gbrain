@@ -172,13 +172,13 @@ test('killTree kills descendants on Linux even when ps fails and catches late-fo
     if (grandchild1 > 0) try { process.kill(grandchild1, 'SIGKILL'); } catch { /* gone */ }
   }
 
-  // Forced probe 2: child traps TERM briefly to fork a late grandchild right before exiting; PGID + final re-scan catches it.
+  // Forced probe 2: child forks a new closed-stdio grandchild during its SIGTERM trap and stays alive until SIGKILL escalation; re-scan catches it.
   const lateScript = join(dir, 'killtree-late-fork.sh');
   const lateReady = join(dir, 'killtree-late-fork.ready');
   const latePidFile = join(dir, 'killtree-late-fork.pid');
   writeFileSync(lateScript, [
     '#!/bin/sh',
-    `on_term() { sleep 30 </dev/null >/dev/null 2>&1 & echo $! > '${latePidFile}.tmp' && mv '${latePidFile}.tmp' '${latePidFile}'; exit 143; }`,
+    `on_term() { sleep 30 </dev/null >/dev/null 2>&1 & echo $! > '${latePidFile}.tmp' && mv '${latePidFile}.tmp' '${latePidFile}'; wait; }`,
     'trap on_term TERM',
     `touch '${lateReady}'`,
     'while :; do sleep 0.05; done',
@@ -187,7 +187,7 @@ test('killTree kills descendants on Linux even when ps fails and catches late-fo
   const abort2 = new AbortController();
   let grandchild2 = 0;
   try {
-    const run = execFileBounded(lateScript, [], { timeout: 30_000, termGraceMs: 5_000, signal: abort2.signal, killTree: true });
+    const run = execFileBounded(lateScript, [], { timeout: 30_000, termGraceMs: 250, signal: abort2.signal, killTree: true });
     for (const until = performance.now() + 10_000; !existsSync(lateReady) && performance.now() < until;) await Bun.sleep(10);
     expect(existsSync(lateReady)).toBe(true);
     abort2.abort();

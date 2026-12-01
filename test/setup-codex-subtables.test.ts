@@ -157,7 +157,7 @@ describe('gbrain setup codex: preserves [mcp_servers.<name>.tools.*] and [mcp_se
     expect(again.doc.steps.find((s: any) => s.step === 'mcp').action).toBe('keep');
   }, 60_000);
 
-  test('fresh install and --remove tolerate pre-existing [mcp_servers.gbrain.tools.*] and preserve them', async () => {
+  test('fresh install tolerates pre-existing [mcp_servers.gbrain.tools.*]; --remove preserves server until user deletes subtables, then removes cleanly', async () => {
     const b = box();
     mkdirSync(codexDir(b), { recursive: true });
     const guardOnly = '# gskills guard\n[mcp_servers.gbrain.tools.put_page]\napproval_mode = "prompt"\n';
@@ -168,22 +168,32 @@ describe('gbrain setup codex: preserves [mcp_servers.<name>.tools.*] and [mcp_se
     expect(toml(b).mcp_servers.gbrain.command).toBe(launcher(b));
     expect(toml(b).mcp_servers.gbrain.tools).toEqual({ put_page: { approval_mode: 'prompt' } });
 
-    const removed = await setup(b, ['codex', '--remove', '--json']);
-    expect(removed.exitCode, removed.stdout + removed.stderr).toBe(0);
-    expect(removed.doc.preserved).toEqual([]);
-    expect(readFileSync(codexToml(b), 'utf8')).toBe(guardOnly);
+    // --remove preserves the functioning server entry rather than leaving an orphaned tools subtable with no transport.
+    const firstRemove = await setup(b, ['codex', '--remove', '--json']);
+    expect(firstRemove.exitCode, firstRemove.stdout + firstRemove.stderr).toBe(0);
+    expect(firstRemove.doc.preserved).toContainEqual({ kind: 'mcp', reason: 'conflict' });
+    expect(toml(b).mcp_servers.gbrain.command).toBe(launcher(b));
+    expect(toml(b).mcp_servers.gbrain.tools).toEqual({ put_page: { approval_mode: 'prompt' } });
+    expect(existsSync(codexReceipt(b))).toBe(true);
+
+    // Once the user deletes the subtable, re-running --remove deletes [mcp_servers.gbrain] and the receipt cleanly.
+    writeFileSync(codexToml(b), readFileSync(codexToml(b), 'utf8').replace(guardOnly, ''));
+    const secondRemove = await setup(b, ['codex', '--remove', '--json']);
+    expect(secondRemove.exitCode, secondRemove.stdout + secondRemove.stderr).toBe(0);
+    expect(secondRemove.doc.preserved).toEqual([]);
+    expect(toml(b).mcp_servers?.gbrain).toBeUndefined();
     expect(existsSync(codexReceipt(b))).toBe(false);
   }, 60_000);
 
-  test('--remove strips setup-written managed env keys from [mcp_servers.gbrain.env] so reinstall with a different plan succeeds', async () => {
+  test('--remove preserves server when [mcp_servers.gbrain.env] has user keys, allows later setup updates, and drops managed-only env subtable cleanly', async () => {
     const b = box();
     expect((await setup(b, ['codex', '--json'])).exitCode).toBe(0);
 
-    // Move GBRAIN_HOME into [mcp_servers.gbrain.env] alongside a user key, then add --source default.
+    // Move GBRAIN_HOME into [ mcp_servers."gbrain".env ] (quoted/spaced header + single-quoted key) alongside a user key, then add --source default.
     const withoutInlineEnv = readFileSync(codexToml(b), 'utf8').replace(/^env = .*\n/m, '');
     writeFileSync(
       codexToml(b),
-      `${withoutInlineEnv}\n# user env overrides\n[mcp_servers.gbrain.env]\nGBRAIN_HOME = ${JSON.stringify(b.gbrainHome)}\nUSER_FLAG = "keep"\n`,
+      `${withoutInlineEnv}\n# user env overrides\n[ mcp_servers."gbrain".env ]\n'GBRAIN_HOME' = ${JSON.stringify(b.gbrainHome)}\nUSER_FLAG = "keep"\n`,
     );
     const withSource = await setup(b, ['codex', '--source', 'default', '--json']);
     expect(withSource.exitCode, withSource.stdout + withSource.stderr).toBe(0);
@@ -193,29 +203,36 @@ describe('gbrain setup codex: preserves [mcp_servers.<name>.tools.*] and [mcp_se
       USER_FLAG: 'keep',
     });
 
-    // --remove strips setup-owned GBRAIN_HOME and GBRAIN_SOURCE while keeping USER_FLAG verbatim.
-    const removed = await setup(b, ['codex', '--remove', '--json']);
-    expect(removed.exitCode, removed.stdout + removed.stderr).toBe(0);
-    expect(removed.doc.preserved).toEqual([]);
-    expect(toml(b).mcp_servers.gbrain.env).toEqual({ USER_FLAG: 'keep' });
-    expect(readFileSync(codexToml(b), 'utf8')).toContain('# user env overrides');
-
-    // Reinstalling without --source now succeeds without setup_owner_conflict and preserves USER_FLAG.
-    const reinstalled = await setup(b, ['codex', '--json']);
-    expect(reinstalled.exitCode, reinstalled.stdout + reinstalled.stderr).toBe(0);
+    // --remove preserves the functioning server + env subtable (no orphan, no deleted pre-existing keys) and keeps entry_hash in receipt.
+    const kept = await setup(b, ['codex', '--remove', '--json']);
+    expect(kept.exitCode, kept.stdout + kept.stderr).toBe(0);
+    expect(kept.doc.preserved).toContainEqual({ kind: 'mcp', reason: 'conflict' });
     expect(toml(b).mcp_servers.gbrain.env).toEqual({
       GBRAIN_HOME: b.gbrainHome,
+      GBRAIN_SOURCE: 'default',
       USER_FLAG: 'keep',
     });
 
-    // When [mcp_servers.gbrain.env] has only managed keys, --remove drops the empty subtable too.
+    // Re-running setup still recognizes ownership (updating --surface cleanly) while preserving the existing source pin and USER_FLAG.
+    const reinstalled = await setup(b, ['codex', '--surface', 'verbs', '--json']);
+    expect(reinstalled.exitCode, reinstalled.stdout + reinstalled.stderr).toBe(0);
+    expect(toml(b).mcp_servers.gbrain.args).toContain('verbs');
+    expect(toml(b).mcp_servers.gbrain.env).toEqual({
+      GBRAIN_HOME: b.gbrainHome,
+      GBRAIN_SOURCE: 'default',
+      USER_FLAG: 'keep',
+    });
+
+    // When [mcp_servers.gbrain.env] has only managed keys, --remove drops both server and empty env subtable cleanly.
     writeFileSync(
       codexToml(b),
       readFileSync(codexToml(b), 'utf8').replace(/^# user env overrides\n/m, '').replace(/^USER_FLAG = .*\n/m, ''),
     );
     const removedClean = await setup(b, ['codex', '--remove', '--json']);
     expect(removedClean.exitCode, removedClean.stdout + removedClean.stderr).toBe(0);
+    expect(removedClean.doc.preserved).toEqual([]);
     expect(toml(b).mcp_servers?.gbrain).toBeUndefined();
+    expect(existsSync(codexReceipt(b))).toBe(false);
   }, 60_000);
 
   test('still refuses genuine foreign conflicts even when valid subtables are present', async () => {
@@ -253,7 +270,18 @@ describe('gbrain setup codex: preserves [mcp_servers.<name>.tools.*] and [mcp_se
     expect(rHome.doc).toMatchObject({ code: 'setup_owner_conflict', reason: 'unowned_entry' });
     expect(readFileSync(codexToml(otherHome), 'utf8')).toBe(swappedHome);
 
-    // 4. Dotted-key plain serve entry (no [mcp_servers.gbrain] header) refuses cleanly with coded conflict and no stray receipt
+    // 4. GBRAIN_DATABASE_URL in [mcp_servers.gbrain.env] routes to another DB -> refused as setup_owner_conflict
+    const dbUrlBox = box();
+    expect((await setup(dbUrlBox, ['codex', '--json'])).exitCode).toBe(0);
+    const withDbUrl = readFileSync(codexToml(dbUrlBox), 'utf8').replace(/^env = .*\n/m, '')
+      + `\n[mcp_servers.gbrain.env]\nGBRAIN_HOME = ${JSON.stringify(dbUrlBox.gbrainHome)}\nGBRAIN_DATABASE_URL = "postgres://example.invalid/other"\n`;
+    writeFileSync(codexToml(dbUrlBox), withDbUrl);
+    const rDbUrl = await setup(dbUrlBox, ['codex', '--json']);
+    expect(rDbUrl.exitCode).toBe(1);
+    expect(rDbUrl.doc).toMatchObject({ code: 'setup_owner_conflict', reason: 'unowned_entry' });
+    expect(readFileSync(codexToml(dbUrlBox), 'utf8')).toBe(withDbUrl);
+
+    // 5. Dotted-key plain serve entry and dotted-key subtable both refuse cleanly with coded conflict and no stray receipt
     const dotted = box();
     mkdirSync(codexDir(dotted), { recursive: true });
     const dottedCfg = `mcp_servers.gbrain.command = ${JSON.stringify(dotted.bin)}\nmcp_servers.gbrain.args = ["serve"]\n`;
@@ -263,5 +291,15 @@ describe('gbrain setup codex: preserves [mcp_servers.<name>.tools.*] and [mcp_se
     expect(rDotted.doc).toMatchObject({ code: 'setup_owner_conflict', reason: 'unowned_entry' });
     expect(readFileSync(codexToml(dotted), 'utf8')).toBe(dottedCfg);
     expect(existsSync(codexReceipt(dotted))).toBe(false);
+
+    const dottedSub = box();
+    mkdirSync(codexDir(dottedSub), { recursive: true });
+    const dottedSubCfg = 'mcp_servers.gbrain.tools.search.approval_mode = "prompt"\n';
+    writeFileSync(codexToml(dottedSub), dottedSubCfg);
+    const rDottedSub = await setup(dottedSub, ['codex', '--json'], DEFAULT_HOME);
+    expect(rDottedSub.exitCode).toBe(1);
+    expect(rDottedSub.doc).toMatchObject({ code: 'setup_owner_conflict', reason: 'unowned_entry' });
+    expect(readFileSync(codexToml(dottedSub), 'utf8')).toBe(dottedSubCfg);
+    expect(existsSync(codexReceipt(dottedSub))).toBe(false);
   }, 60_000);
 });

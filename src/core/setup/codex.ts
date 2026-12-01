@@ -238,25 +238,27 @@ function desiredTrust(hooksPath: string, groups: Partial<Record<CodexSetupEvent,
 
 /** Subtables beneath [mcp_servers.<name>] that setup preserves verbatim (user env overrides and Codex/GSkills tool policy). */
 const TOLERATED_CODEX_SUBTABLES = ['env', 'tools'] as const;
-/** Env keys owned by `gbrain setup codex` inside [mcp_servers.<name>] (or its .env subtable); every other string key in a .env subtable is a user override. */
+/** Env keys written and updated by `gbrain setup codex` inside [mcp_servers.<name>] (or its .env subtable). */
 const MANAGED_CODEX_ENV_KEYS = new Set(['GBRAIN_HOME', 'GBRAIN_SOURCE', 'GBRAIN_BRAIN_ID']);
+/** Env keys that select which brain or database gbrain opens; any conflict stays in the ownership fingerprint so setup never reports a misrouted server as current. */
+const ROUTING_CODEX_ENV_KEYS = new Set(['GBRAIN_HOME', 'GBRAIN_SOURCE', 'GBRAIN_BRAIN_ID', 'GBRAIN_DATABASE_URL', 'DATABASE_URL']);
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const isStringRecord = (v: unknown): v is Record<string, string> => isRecord(v) && Object.values(v).every((val) => typeof val === 'string');
 
 /**
- * Strip valid, separately-declared `[mcp_servers.<name>.tools.*]` and non-managed keys of
+ * Strip valid, separately-declared `[mcp_servers.<name>.tools.*]` and non-routing keys of
  * `[mcp_servers.<name>.env]` subtables so ownership fingerprinting compares only what setup owns,
- * while preserving genuine conflicts on server keys or managed routing env pins.
+ * while preserving genuine conflicts on server keys or brain/database routing env pins.
  */
 function coreCodexMcpEntry(entry: unknown, subtables: Record<string, unknown> | undefined): unknown {
   if (!isRecord(entry) || !subtables) return entry;
   const core: Record<string, unknown> = { ...entry };
   if ('tools' in subtables && codexToolPolicy(entry.tools) !== null) delete core.tools;
   if ('env' in subtables && isStringRecord(entry.env)) {
-    const managed: Record<string, string> = {};
-    for (const [k, v] of Object.entries(entry.env)) if (MANAGED_CODEX_ENV_KEYS.has(k)) managed[k] = v;
-    if (Object.keys(managed).length > 0) core.env = managed;
+    const routing: Record<string, string> = {};
+    for (const [k, v] of Object.entries(entry.env)) if (ROUTING_CODEX_ENV_KEYS.has(k)) routing[k] = v;
+    if (Object.keys(routing).length > 0) core.env = routing;
     else delete core.env;
   }
   return core;
@@ -264,13 +266,13 @@ function coreCodexMcpEntry(entry: unknown, subtables: Record<string, unknown> | 
 
 function managedEnvMatches(subtableEnv: unknown, desiredEnv: Record<string, string> | undefined): boolean {
   if (!isStringRecord(subtableEnv)) return false;
-  for (const key of MANAGED_CODEX_ENV_KEYS) {
+  for (const key of ROUTING_CODEX_ENV_KEYS) {
     if (subtableEnv[key] !== desiredEnv?.[key]) return false;
   }
   return true;
 }
 
-/** True when config.toml has no `[mcp_servers.<name>]` server definition, only valid tolerated subtables compatible with `desired`. */
+/** True when config.toml has no `[mcp_servers.<name>]` server definition, only valid appendable tolerated subtables compatible with `desired`. */
 function isToleratedSubtablesOnly(
   entry: unknown,
   subtables: Record<string, unknown> | undefined,
@@ -282,12 +284,21 @@ function isToleratedSubtablesOnly(
   if ('tools' in entry && codexToolPolicy(entry.tools) === null) return false;
   if ('env' in entry) {
     if (!isStringRecord(entry.env)) return false;
-    // Allow an existing .env subtable without a server table if its managed routing keys don't conflict with this install.
-    for (const key of MANAGED_CODEX_ENV_KEYS) {
+    // Allow an existing .env subtable without a server table only if no routing key conflicts with this install.
+    for (const key of ROUTING_CODEX_ENV_KEYS) {
       if (key in entry.env && entry.env[key] !== desiredEnv?.[key]) return false;
     }
   }
   return true;
+}
+
+/** User-owned subtable names that would be left orphaned without a server transport if `[mcp_servers.<name>]` were removed. */
+function orphanedSubtableNames(name: string, subtables: Record<string, unknown> | undefined): string[] {
+  if (!subtables) return [];
+  const names: string[] = [];
+  if (isRecord(subtables.tools) && Object.keys(subtables.tools).length > 0) names.push(`[mcp_servers.${name}.tools.*]`);
+  if (isRecord(subtables.env) && Object.keys(subtables.env).some((k) => !MANAGED_CODEX_ENV_KEYS.has(k))) names.push(`[mcp_servers.${name}.env]`);
+  return names;
 }
 
 /** Read-only: what setup would find and own. Throws on an unparseable config or hooks file. */
@@ -583,7 +594,8 @@ export async function removeCodexSetup(receipt: CodexSetupReceipt, receiptPath: 
     const entry = inspected.value;
     const core = coreCodexMcpEntry(entry, inspected.subtables);
     const entryFp = core === undefined ? null : ownedEntryFingerprint(core);
-    const serverAbsent = entry === undefined || (!inspected.hasOwnHeader && isRecord(entry) && Object.keys(entry).every((k) => k === 'env' || k === 'tools'));
+    const serverAbsent = entry === undefined || (!inspected.hasOwnHeader && inspected.subtables !== undefined && isRecord(entry) && Object.keys(entry).every((k) => k === 'env' || k === 'tools'));
+    const orphaned = orphanedSubtableNames(receipt.name, inspected.subtables);
     if (receipt.mcp_plugin) {
       steps.push({ step: 'mcp', action: 'skip', detail: `the '${receipt.mcp_plugin}' plugin serves '${receipt.name}'; setup wrote no table` });
     } else if (serverAbsent) {
@@ -592,7 +604,11 @@ export async function removeCodexSetup(receipt: CodexSetupReceipt, receiptPath: 
       preserved.push({ kind: 'mcp', reason: 'adopted' });
       steps.push({ step: 'mcp', action: 'preserve', detail: `[mcp_servers.${receipt.name}] existed before setup ran; kept` });
     } else if ([receipt.entry_hash, receipt.pending_entry_hash].includes(entryFp)) {
-      if (removeCodexTomlTable(receipt.config_path, ['mcp_servers', receipt.name], {
+      if (orphaned.length > 0) {
+        // Parity with src/core/harness/install.ts: Codex rejects a server table whose subtables lack command/url.
+        preserved.push({ kind: 'mcp', reason: 'conflict' });
+        steps.push({ step: 'mcp', action: 'preserve', detail: `[mcp_servers.${receipt.name}] has subtable settings (${orphaned.join(', ')}) outside setup's table; removing the server would leave them without a transport. Delete those tables in ${receipt.config_path}, then re-run --remove.` });
+      } else if (removeCodexTomlTable(receipt.config_path, ['mcp_servers', receipt.name], {
         dryRun: opts.dryRun,
         preserveSubtables: TOLERATED_CODEX_SUBTABLES,
         syncSubtable: { key: 'env', managedKeys: MANAGED_CODEX_ENV_KEYS, values: {}, dropIfEmpty: true },
@@ -605,7 +621,8 @@ export async function removeCodexSetup(receipt: CodexSetupReceipt, receiptPath: 
       steps.push({ step: 'mcp', action: 'preserve', detail: `[mcp_servers.${receipt.name}] in ${receipt.config_path} changed after setup wrote it; kept` });
     }
 
-    if (receipt.startup_grace === 'written') {
+    const mcpKeptOwned = preserved.some((p) => p.kind === 'mcp' && p.reason === 'conflict');
+    if (receipt.startup_grace === 'written' && !mcpKeptOwned) {
       const grace = readCodexTomlTable(receipt.config_path, [CODEX_STARTUP_GRACE_KEY]);
       if (grace === 0 && graceOwnedElsewhere(receiptPath)) {
         steps.push({ step: 'mcp', action: 'keep', detail: `${CODEX_STARTUP_GRACE_KEY} in ${receipt.config_path}: another gbrain setup install in this config still uses it` });
@@ -618,10 +635,13 @@ export async function removeCodexSetup(receipt: CodexSetupReceipt, receiptPath: 
 
     let receiptRemoved = false;
     if (!opts.dryRun) {
-      if (preserved.some((p) => p.reason === 'edited')) {
-        writeReceipt(receiptPath, { ...receipt, status: 'removed', entry_hash: null, pending_entry_hash: null,
+      if (mcpKeptOwned || preserved.some((p) => p.reason === 'edited')) {
+        writeReceipt(receiptPath, { ...receipt, status: 'removed',
+          entry_hash: mcpKeptOwned ? entryFp : null,
+          pending_entry_hash: null,
+          startup_grace: mcpKeptOwned ? receipt.startup_grace : undefined,
           hooks: { owned: {}, pending: {}, edited }, trust: { owned: {}, pending: {}, edited: trustEdited }, updated_at: new Date().toISOString() });
-        steps.push({ step: 'receipt', action: 'write', detail: `${receiptPath} (removed; remembers the edited entries so a later setup leaves them alone)` });
+        steps.push({ step: 'receipt', action: 'write', detail: `${receiptPath} (removed; remembers the preserved entries so a later setup or --remove still sees them)` });
       } else {
         if (existsSync(receiptPath)) unlinkSync(receiptPath);
         receiptRemoved = true;

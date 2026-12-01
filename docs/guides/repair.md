@@ -5567,9 +5567,12 @@ The message names the guide for the harness you asked for (OpenClaw:
   start through its launcher with the surface it served (`mcp_surface`, else
   `full`, unless you pass `--surface`) and keeps it on `--remove`. On Codex,
   valid `[mcp_servers.<name>.env]` user env override subtables (without a
-  conflicting `GBRAIN_HOME`, `GBRAIN_SOURCE` or `GBRAIN_BRAIN_ID`) and
+  conflicting brain or database selector such as `GBRAIN_HOME`, `GBRAIN_SOURCE`,
+  `GBRAIN_BRAIN_ID`, `GBRAIN_DATABASE_URL` or `DATABASE_URL`) and
   `[mcp_servers.<name>.tools.*]` tool-policy subtables are preserved verbatim
-  rather than treated as an edited entry. Any other bare
+  rather than treated as an edited entry; `--remove` preserves the server entry
+  whenever user subtables remain so Codex is never left with an orphaned
+  transport-less server. Any other bare
   `claude mcp add` or `codex mcp add` registration is the usual cause: keep
   it and run `gbrain setup <claude-code|codex> --instructions-only`, which
   adds the brain-first block and the per-turn hook and leaves the entry alone.

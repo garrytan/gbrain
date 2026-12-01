@@ -425,13 +425,37 @@ const tableAt = (doc: unknown, path: string[]): unknown => path.reduce<unknown>(
 
 function isTableHeaderLine(line: string, path: string[]): boolean {
   const trimmed = line.trim();
-  const header = codexTomlHeader(path);
-  const quoted = `[${path.map((seg) => tomlString(seg)).join('.')}]`;
-  for (const candidate of [header, quoted]) {
-    if (trimmed === candidate) return true;
-    if (trimmed.startsWith(candidate) && /^\s*#/.test(trimmed.slice(candidate.length))) return true;
+  if (!trimmed.startsWith('[') || trimmed.startsWith('[[')) return false;
+  let parsed: Record<string, unknown>;
+  try { parsed = parseToml(trimmed); } catch { return false; }
+  let node: unknown = parsed;
+  for (const seg of path) {
+    if (!isTable(node)) return false;
+    const keys = Object.keys(node);
+    if (keys.length !== 1 || keys[0] !== seg) return false;
+    node = node[seg];
   }
-  return false;
+  return isTable(node) && Object.keys(node).length === 0;
+}
+
+function assignmentKeyOf(line: string): string | null {
+  const trimmed = line.trim();
+  if (!trimmed || trimmed.startsWith('#') || trimmed.startsWith('[')) return null;
+  let parsed: Record<string, unknown>;
+  try { parsed = parseToml(trimmed); } catch { return null; }
+  const keys = Object.keys(parsed);
+  return keys.length === 1 ? keys[0]! : null;
+}
+
+function canAppendTableHeader(text: string, before: Record<string, unknown>, path: string[]): boolean {
+  const probeKey = '__gbrain_append_probe__';
+  const body = text.replace(/\n*$/, '');
+  const candidate = `${body ? `${body}\n\n` : ''}${codexTomlHeader(path)}\n${probeKey} = true\n`;
+  let after: Record<string, unknown>;
+  try { after = parseToml(candidate); } catch { return false; }
+  if (canonicalJson(withoutPath(after, path)) !== canonicalJson(withoutPath(before, path))) return false;
+  const table = tableAt(after, path);
+  return isTable(table) && table[probeKey] === true;
 }
 
 function removeTableSpan(lines: string[], path: string[]): string | null {
@@ -470,7 +494,10 @@ export function inspectCodexTomlTable(configPath: string, path: string[]): Codex
   const value = tableAt(before, path);
   if (value === undefined) return { value: undefined, hasOwnHeader: false, subtables: undefined };
   const stripped = removeTableSpan(text.split('\n'), path);
-  if (stripped === null) return { value, hasOwnHeader: false, subtables: isTable(value) ? value : undefined };
+  if (stripped === null) {
+    const appendable = isTable(value) && canAppendTableHeader(text, before, path);
+    return { value, hasOwnHeader: false, subtables: appendable ? value : undefined };
+  }
   let after: Record<string, unknown>;
   try { after = parseToml(stripped); } catch { return { value, hasOwnHeader: false, subtables: undefined }; }
   if (canonicalJson(withoutPath(after, path)) !== canonicalJson(withoutPath(before, path))) {
@@ -554,8 +581,7 @@ function syncTableKeysText(
   const bodyLines: string[] = [];
   for (let i = start + 1; i < bodyEnd; i++) {
     const line = lines[i]!;
-    const eq = line.indexOf('=');
-    const lhs = eq > 0 ? line.slice(0, eq).trim().replace(/^"(.*)"$/, '$1') : null;
+    const lhs = assignmentKeyOf(line);
     if (lhs !== null && managedKeys.has(lhs)) {
       if (lhs in values && !seen.has(lhs)) {
         bodyLines.push(`${tomlKey(lhs)} = ${tomlString(values[lhs]!)}`);
