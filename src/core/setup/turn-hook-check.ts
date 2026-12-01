@@ -20,7 +20,7 @@ import { readCodexTomlTable } from '../bootstrap/codex-toml.ts';
 import { classifyHarnessHook, hookEntryHash } from '../bootstrap/hooks.ts';
 import { localSetupRecords } from './local-receipts.ts';
 import { CLAUDE_SETTINGS_FILE_RELPATH, GBRAIN_HOOK_MARKER_KEY, GBRAIN_SETUP_MARKER_VALUE, claudeManagedSettingsPaths, claudeUserSettingsPath, codexConfigPath, codexHooksPath } from '../bootstrap/host-specs.ts';
-import { hookLauncherInCommand, hookLauncherState, type HookLauncherState } from './hook-launcher.ts';
+import { gitBashPath, hookLauncherInCommand, hookLauncherState, type HookLauncherState } from './hook-launcher.ts';
 import type { LauncherLane } from './launcher-lanes.ts';
 import { enabledPluginLanes } from '../bootstrap/plugin-lanes.ts';
 import { brainFirstTarget, openclawConfigPath, parseJson5ish, readBrainFirstLedger } from './brain-first.ts';
@@ -235,7 +235,7 @@ export interface TurnHookVerdict { ok: boolean; state: TurnHookState; reason: st
  * its runtime inspect; Hermes runs `hermes hooks doctor`. A harness binary
  * that is not on PATH leaves the file-level answer standing.
  */
-export function verifyTurnHook(harness: string, opts: { projectDir?: string; run?: Run; which?: (bin: string) => string | null } = {}): TurnHookVerdict {
+export function verifyTurnHook(harness: string, opts: { projectDir?: string; run?: Run; which?: (bin: string) => string | null; platform?: NodeJS.Platform; bash?: () => string | null } = {}): TurnHookVerdict {
   const run = opts.run ?? defaultRun;
   const find = opts.which ?? which;
   const state = inspectTurnHook(harness, opts);
@@ -247,7 +247,10 @@ export function verifyTurnHook(harness: string, opts: { projectDir?: string; run
   if ((harness === 'claude-code' || harness === 'codex') && state.command) {
     // A command from a project's settings file is the repo's, not the user's: never run it.
     if (harness === 'claude-code' && state.source !== claudeUserSettingsPath()) return { ok: true, state, reason: 'project_unverified', message: `${state.detail}; a hook outside the user settings file (project or managed) is not run here, so check it with ${state.native_inspect}` };
-    const r = run(['sh', '-c', state.command], JSON.stringify({ hook_event_name: 'UserPromptSubmit', prompt: '', session_id: 'gbrain-install-check' }));
+    // Windows has no `sh` on the PATH Bun searches; the harness runs hooks through Git Bash, so does this check.
+    const shell = (opts.platform ?? process.platform) === 'win32' ? (opts.bash ?? gitBashPath)() : 'sh';
+    if (!shell) return fail('hook_failed', 'on Windows the harness runs the hook through Git Bash, and no bash.exe was found; install Git for Windows, or set CLAUDE_CODE_GIT_BASH_PATH to its bin\\bash.exe');
+    const r = run([shell, '-c', state.command], JSON.stringify({ hook_event_name: 'UserPromptSubmit', prompt: '', session_id: 'gbrain-install-check' }));
     if (!r.ok) return fail('hook_failed', `the UserPromptSubmit hook exited non-zero (${r.output.trim().split('\n').at(-1) || 'no output'})`);
     if (!r.output.includes('GBrain: before answering')) return fail('no_rule', 'the UserPromptSubmit hook ran but did not add the brain-first rule (is the brain-first block installed for this harness?)');
     return { ok: true, state, reason: 'ran', message: `${state.detail}; it ran and added the rule` };
