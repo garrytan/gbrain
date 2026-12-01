@@ -264,7 +264,7 @@ class ScorerAdditions(unittest.TestCase):
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
             port = s.getsockname()[1]
-        self.assertEqual(score.run_postgres(f"postgresql://u:p@127.0.0.1:{port}/db", "SELECT 1", 5.0), (None, score.UNAVAILABLE))
+        self.assertEqual(score.run_postgres(f"postgresql://127.0.0.1:{port}/db", "SELECT 1", 5.0), (None, score.UNAVAILABLE))
 
 
 if __name__ == "__main__":
