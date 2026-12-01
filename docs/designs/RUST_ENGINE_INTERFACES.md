@@ -146,17 +146,17 @@ Rules:
   | Format | Change | Head | State |
   | --- | --- | --- | --- |
   | 8 | The format on `rust-engine/main` | `rust-engine/main` | landed |
-  | 9 | Keyed lookups (PR 10277) | `7896376b` | planned, lands after the Nov 26 shadow release |
-  | 10 | `vector-rank-key` | `4930072d` | planned, lands after the Nov 26 shadow release |
-  | 11 | Refresh evidence reads (head 2) | `66e6c7ae` | planned |
-  | 12 | Keyed lookups 2 (PR 10328, stacked on PR 10277) | `7896376b` | planned, lands after the Nov 26 shadow release |
-  | 13 | Pending keyword records (`rust-engine/lean-keyword-writes`, PR 10468, merges PR 10328) | `7896376b` | shipped on its branch, lands in order |
+  | 9 | Keyed lookups (PR 10277) | its branch | planned, lands after the Nov 26 shadow release |
+  | 10 | `vector-rank-key` | its branch | planned, lands after the Nov 26 shadow release |
+  | 11 | Refresh evidence reads (head 2) | its branch | planned |
+  | 12 | Keyed lookups 2 (PR 10328, stacked on PR 10277) | its branch | planned, lands after the Nov 26 shadow release |
+  | 13 | Pending keyword records (`rust-engine/lean-keyword-writes`, PR 10468, merges PR 10328) | its branch | shipped on its branch, lands in order |
   | 14 | Drop the legacy word index (`rust-engine/drop-legacy-word-index`, PR 10354, merges PR 10468) | its branch | shipped on its branch, lands in order |
-  | 15 | Core-edit notices (lane 13, W6, `rust-engine/core-edit-notices-rust`) | lane 13 | allotted |
-  | 16 | Multi-user commit log (`rust-engine/mu-commit-log-format16`) | its lane | allotted |
-  | 17 | extract_atoms ledgers (`rust-engine/extract-atoms-state`) | its lane | allotted |
-  | 18 | Multi-user commit log (`rust-engine/multiuser`) and page generation index (`rust-engine/refresh-evidence-reads-h2`) | their lanes | allotted (two claims) |
-  | 19 | Another lane whose seeded stores are not pushed yet | its lane | allotted |
+  | 15 | Core-edit notices (`rust-engine/core-edit-notices-rust`) | its branch | allotted |
+  | 16 | Multi-user commit log (`rust-engine/mu-commit-log-format16`) | its branch | allotted |
+  | 17 | extract_atoms ledgers (`rust-engine/extract-atoms-state`) | its branch | allotted |
+  | 18 | Multi-user commit log (`rust-engine/multiuser`) and page generation index (`rust-engine/refresh-evidence-reads-h2`) | their branches | allotted (two claims) |
+  | 19 | Another branch whose seeded stores are not pushed yet | its branch | allotted |
   | 20 | The single-writer keyword pre-fold (`vorflux/rust-fold-prefold`, `keyword/prefold.rs`) | this change | shipped on its branch, lands in order |
 
   The next free number is 21. A head that takes a number that is not its own in this table renumbers before it lands.
@@ -168,24 +168,24 @@ Rules:
 
   | Version | Tree |
   | --- | --- |
-  | 6 | `rust-engine/main` f9592f7a7e (sync 17) |
-  | 7 | Batch 14, 7c85d5696f (persistence binding reads, store listings, sync identity share, stored spellings, phone, repair kinds) |
-  | 8 | `rust-engine/main` a597e7a6c6 (batch 14 plus sync 18: master's profile-facet trajectory filter, the snapshot refusals) |
-  | 9 | Batch 15 (soak counter, request index states, page window chunk reads, concept rebuild, slug-spelling repair, loud search refusals and the members tail) |
-  | 10 | Sync 19, dac09d5610 (batch 15 merged with master c341d40de3) |
-  | 11 | Batch 15b (labelled-only policy on Rust, the purge-receipt and purge-ledger members of the fact purge path) |
+  | 6 | `rust-engine/main` f9592f7a7e (a master merge) |
+  | 7 | 7c85d5696f (persistence binding reads, store listings, sync identity share, stored spellings, phone, repair kinds) |
+  | 8 | `rust-engine/main` a597e7a6c6 (version 7's work plus a master merge: master's profile-facet trajectory filter, the snapshot refusals) |
+  | 9 | The next trunk merge (soak counter, request index states, page window chunk reads, concept rebuild, slug-spelling repair, loud search refusals and the members tail) |
+  | 10 | dac09d5610 (version 9's work merged with master c341d40de3) |
+  | 11 | The following trunk merge (labelled-only policy on Rust, the purge-receipt and purge-ledger members of the fact purge path) |
   | 12 | `rust-engine/labelled-only-reads-rust` (row 32e-b-2: labelled-only and lineage reads, `callerReference` in `private-provenance.ts`). Provisional, main's 11 plus one; the trunk renumbers at intake. `rust-engine/enforced-member-writes-rust` claims a provisional number too | this branch, merged with `rust-engine/main` 85ad984039 |
   | 12 | `rust-engine/enforced-member-writes-rust` (provisional, main's 11 plus one; the trunk renumbers at intake): the enforced member CLI's four reads in `store-members/page-mutation-reads.ts` |
   | 12 | `rust-engine/enforced-member-writes-rust` claims a provisional number (main's 11 plus one; the trunk renumbers at intake): the enforced member CLI's four reads in `store-members/page-mutation-reads.ts` |
   | 13 | `rust-engine/labelled-only-create-rust` (row 32e-b-3, landed on `rust-engine/main`; it claimed a provisional 12 on its branch, and the trunk renumbered it at intake): the writer's hidden-page read `readPageHiddenFromWriter` in `store-members/remote-links.ts` |
   | 14 | `rust-engine/owner-fact-reads` claims a provisional number (main's 13 plus one; the trunk renumbers at intake): the owner's lineage read flag `ownerLineage` that `storePrivacyPolicy` in `store-members/private-provenance.ts` sends |
-  | 15 | `rust-engine/member-page-readable-rust` (row ec05 stop pin: the enforced member page read `readMemberPageReadable` in `store-members/page-mutation-reads.ts` sends `labelledOnlyTerms`); it claimed a provisional 14 on its branch; `rust-engine/owner-fact-reads` landed 14 first in batch 17, so the trunk renumbered it at intake |
-  | 16 | `rust-engine/lineage-fact-reads-rust` (row 32e-b-4: a member's fact reads under `access.members_read_lineage`, the provenance judgment in `store-members/private-provenance.ts`), merged with `rust-engine/owner-fact-reads` (14) and the sync 21 gate head 34636529a1, and the remote owner's read floor (the owner's `sources_not_readable` test) served as a caller record with `owner_only` off, and the owner lineage flags sent only with the first fact form (the plain form keeps the owner read rule for its entity gate). It claimed a provisional 15 on its branch; `rust-engine/member-page-readable-rust` landed 15 first in batch 17, so the trunk renumbered it at intake |
-  | 30 | Batch 17 (`rust-engine/main` after this batch): owner-fact-reads, lane 15, collate, ec05, lane 12's owner-only-once fact policy, 32e-b-4, the shared-skill pack row (PR 10527), the doctor raw reads, guest promotion and the OAuth fallback, folded over sync 21's 22; one number above every in-flight head (29) at the batch's final re-pin. Lane 14's doctor keyword index and lane 7 leave this batch and take a new number at their batch 18 re-merge |
+  | 15 | `rust-engine/member-page-readable-rust` (row ec05 stop pin: the enforced member page read `readMemberPageReadable` in `store-members/page-mutation-reads.ts` sends `labelledOnlyTerms`); it claimed a provisional 14 on its branch; `rust-engine/owner-fact-reads` landed 14 first, so the trunk renumbered it at intake |
+  | 16 | `rust-engine/lineage-fact-reads-rust` (row 32e-b-4: a member's fact reads under `access.members_read_lineage`, the provenance judgment in `store-members/private-provenance.ts`), merged with `rust-engine/owner-fact-reads` (14) and the master-merge follow-up 34636529a1, and the remote owner's read floor (the owner's `sources_not_readable` test) served as a caller record with `owner_only` off, and the owner lineage flags sent only with the first fact form (the plain form keeps the owner read rule for its entity gate). It claimed a provisional 15 on its branch; `rust-engine/member-page-readable-rust` landed 15 first, so the trunk renumbered it at intake |
+  | 30 | The trunk merge that brought in owner-fact-reads, one more work branch, collate, the enforced member page read (row ec05-1), the owner-only-once fact policy, row 32e-b-4, the shared-skill pack row (PR 10527), the doctor raw reads, guest promotion and the OAuth fallback (`rust-engine/main` after that merge), on top of version 22 from the master merge before it; one number above every in-flight head (29) at the final re-pin. The doctor keyword index and the chunk-id work left that merge and take a new number when they merge again |
   | 39 | `rust-engine/eval-scan-parity` (provisional: the typed `listReferrerTargetSources` member takes the caller's `excludePrivate`, so `get_backlinks` answers a hidden target like a missing one on Rust; `countPagesBy` serves the caller's `untrusted` read policy). The counted set (master, `rust-engine/main`, `rust-engine/multiuser` and open PRs) had 37 as its highest number on 2026-11-29, and 38 is reserved for another open PR, so this branch takes 39; the trunk renumbers at intake |
-  | 55 | Sync 22 (`rust-engine/main` after this sync): master c2c04a57e0 merged over batch 17, the managed-row port (rows 61a, 64, 74) and the nightly-red test fixes; the number is the counted-set maximum plus one (master, `rust-engine/main`, `rust-engine/multiuser`, open PRs and the numbers 46 to 54 fixed for master, open PRs and `rust-engine/multiuser`: 54 on Nov 29) |
-  | 56 | B18 part 1 (`vorflux/trunk-b18-p1`): `vorflux/trunk-b18` (the b18 Rust init re-port and the undated-fact fence overflow fix), `vorflux/l5-main-ports` (the swap fence through a running owner, the constant-time token digest compare, the resumed swap's run-record re-read), PR 10656 (second-process saves to a Rust brain's owner) and PR 10670 (the Rust eval harness scan parity, which held a provisional 39), merged over sync 22's 55; the number is fixed by the allocation (55 sync 22, 56 b18 part 1, 57 lane E) |
-  | 30 | `rust-engine/memory-recall-dates-rust` (row 32e-b-7, which carries row 32e-b-4) and `rust-engine/labelled-only-floors-rust` (row 32e-b-5, which merges it and then batch 17) share number 30 with batch 17 above, provisional (the trunk assigns max(main, master, in-flight)+1 at intake and re-pins the digest): row 32e-b-7 serves the two reads of memory_recall that were raw SQL, `readFactWrittenDates` and `readOwnMemberFactIds`, in `store-members/facts-recall.ts`; and, on top of the lineage row, the member-page admission of `readOwnMemberFactIds` and of a fact list's widened visibility judged for a member under `access.members_read_lineage` (the caller reference of `private-provenance.ts`) and for the remote owner (`ownerMemberRecords` in `private-provenance.ts`, used by `fact-visibility.ts` and `facts-recall.ts`); `readOwnMemberFactIds` always sends the member page policy in the caller record's form, so a pending prefix that became live after the request captured the record does not hide the member's own page |
+  | 55 | The master merge that brought in master c2c04a57e0 (`rust-engine/main` after that merge), on top of the version-30 trunk merge, the managed-row port (rows 61a, 64, 74) and the nightly-red test fixes; the number is the counted-set maximum plus one (master, `rust-engine/main`, `rust-engine/multiuser`, open PRs and the numbers 46 to 54 fixed for master, open PRs and `rust-engine/multiuser`: 54 on Nov 29) |
+  | 56 | The first part of the next trunk merge: the Rust init re-port and the undated-fact fence overflow fix; the swap fence through a running owner, the constant-time token digest compare and the resumed swap's run-record re-read; PR 10656 (second-process saves to a Rust brain's owner) and PR 10670 (the Rust eval harness scan parity, which held a provisional 39), merged over version 55; the number is fixed by the allocation (55 for the master merge, 56 for this merge, 57 for the next branch) |
+  | 30 | `rust-engine/memory-recall-dates-rust` (row 32e-b-7, which carries row 32e-b-4) and `rust-engine/labelled-only-floors-rust` (row 32e-b-5, which merges it and then the version-30 trunk merge) share number 30 with that trunk merge above, provisional (the trunk assigns max(main, master, in-flight)+1 at intake and re-pins the digest): row 32e-b-7 serves the two reads of memory_recall that were raw SQL, `readFactWrittenDates` and `readOwnMemberFactIds`, in `store-members/facts-recall.ts`; and, on top of the lineage row, the member-page admission of `readOwnMemberFactIds` and of a fact list's widened visibility judged for a member under `access.members_read_lineage` (the caller reference of `private-provenance.ts`) and for the remote owner (`ownerMemberRecords` in `private-provenance.ts`, used by `fact-visibility.ts` and `facts-recall.ts`); `readOwnMemberFactIds` always sends the member page policy in the caller record's form, so a pending prefix that became live after the request captured the record does not hide the member's own page |
 
 Reserved tags:
 
@@ -281,15 +281,15 @@ branch, and the reserved ones, with the owner who claimed it. The rules:
 
 | Tag | Constant | Owner | Status |
 |---|---|---|---|
-| `x` | `ACCESS_MEMBERS` | interfaces lane | branch rust-engine/access-rules-rust (row 32a-1) and the access branches stacked on it |
+| `x` | `ACCESS_MEMBERS` | the access-members work | branch rust-engine/access-rules-rust (row 32a-1) and the access branches stacked on it |
 | `y` | `SESSION_STATE` | not named on the branch; the trunk names it at intake | branch rust-engine/sync-checkpoint and the branches that contain 4601da37e0 |
-| `0` | `GUEST_SOURCE` | lane 6 (guest sources, row 32m-3) | branch rust-engine/guest-sources-rust (from rust-engine/collate-equal 4573663d7f) |
-| `3` | `SECRET_STORE` | lane 10 | reserved (the trunk holds it for the secret store) |
+| `0` | `GUEST_SOURCE` | the guest-sources work (row 32m-3) | branch rust-engine/guest-sources-rust (from rust-engine/collate-equal) |
+| `3` | `SECRET_STORE` | the secret-store work | reserved (the trunk holds it for the secret store) |
 | `~` | `FAMILY_ESCAPE` | core | main once this lands: the escape for two-byte family tags |
-| `~k` | `KEYED_INDEX` | the keyed-lookups lane (the keyed lookups of `keyed_index.rs`, store formats 9 and 12) | branch rust-engine/keyed-lookups |
-| `~e` | `PAGE_EXTRACTION_STATE` | lane 8 (rust-members-tail) | branch rust-engine/rust-members-tail: the `page_extraction_state` family (the extraction watermark and partial-input receipt of a page); a hard page delete removes the page's rows; the tag `2` stays free |
-| `~g` | `GUEST_MARK` | lane 6 (guest-note save) | branch rust-engine/guest-note-save-rust: the `guest_marks` family (who a guest note was saved for); a hard page delete removes the page's mark |
-| `~p` | `GUEST_PROMOTION` | lane 6 (guest promote) | branch rust-engine/guest-promote-rust: the `guest_promotions` family (the owner kept a guest page as an owner page); a hard delete of the guest page removes its rows |
+| `~k` | `KEYED_INDEX` | the keyed-lookups work (the keyed lookups of `keyed_index.rs`, store formats 9 and 12) | branch rust-engine/keyed-lookups |
+| `~e` | `PAGE_EXTRACTION_STATE` | the members-tail work | branch rust-engine/rust-members-tail: the `page_extraction_state` family (the extraction watermark and partial-input receipt of a page); a hard page delete removes the page's rows; the tag `2` stays free |
+| `~g` | `GUEST_MARK` | the guest-note save work | branch rust-engine/guest-note-save-rust: the `guest_marks` family (who a guest note was saved for); a hard page delete removes the page's mark |
+| `~p` | `GUEST_PROMOTION` | the guest promotion work | branch rust-engine/guest-promote-rust: the `guest_promotions` family (the owner kept a guest page as an owner page); a hard delete of the guest page removes its rows |
 
 Free one-byte tags: the digit `0` (released: the guest-source claim of rust-engine/collate-equal did not land, and guest sources stay refused on Rust), the digits `4` to `9` (approved rows only) and punctuation other than `~`, which stays unclaimed
 unless a reviewed change to this table names it.
@@ -1035,7 +1035,7 @@ Facts and their supersession chains.
     so `lockFactForWithdrawal`, `queueWithdrawalReview`, `listSegmentedPagesBySlug`, `bumpWithdrawnPageRevisions` and
     `readPageRevisions` have no caller in `src/` yet. Still raw on Rust: the purge sweep's commit transaction and
     post-commit work (`facts/purge.ts`) and the forget's post-commit chunk rebuild (`page-state/projections.ts`).
-    The write-request forget (lane 4) reaches these members and the typed `lockSourceRow`, `readFactWithdrawalClaim`,
+    The write-request forget reaches these members and the typed `lockSourceRow`, `readFactWithdrawalClaim`,
     `applyDecideReviewQueue` and `insertWithdrawalEffects` calls, so `recordFactWithdrawal` makes no raw statement but the
     ledger and fence reads.
   - The purge plan, dry run and `--match` reads are typed (`engine-sql/facts-purge.ts` from `purgeSubjectPageLive` to
