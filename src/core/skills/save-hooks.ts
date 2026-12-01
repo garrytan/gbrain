@@ -101,14 +101,14 @@ export function readHookOutcomes(env: NodeJS.ProcessEnv): Array<HookOutcome | { 
   return text.split('\n').flatMap(l => { try { const r = JSON.parse(l); return r && typeof r.cursor === 'string' && typeof r.at === 'string' ? [r] : []; } catch { return []; } });
 }
 
-/** Append lines to the outcomes file under its lock, keeping the newest OUTCOMES_KEEP once it passes OUTCOMES_TRIM_AT; with claim, refuse (false) a cursor already recorded. */
-function appendOutcomes(env: NodeJS.ProcessEnv, lines: object[], claim?: string): boolean {
+/** Append lines to the outcomes file under its lock, keeping the newest OUTCOMES_KEEP once it passes OUTCOMES_TRIM_AT; with claim, refuse a cursor already recorded. */
+function appendOutcomes(env: NodeJS.ProcessEnv, lines: object[], claim?: string): 'written' | 'claimed_before' | 'busy' {
   const file = outcomesFile(env);
   const lock = acquireNativeLockSync(file + '.lock', { timeoutMs: 5000 });
-  if (!lock) return false;
+  if (!lock) return 'busy';
   try {
     const rows = readHookOutcomes(env);
-    if (claim !== undefined && rows.some(r => r.cursor === claim)) return false;
+    if (claim !== undefined && rows.some(r => r.cursor === claim)) return 'claimed_before';
     const text = lines.map(l => JSON.stringify(l) + '\n').join('');
     if (rows.length + lines.length > OUTCOMES_TRIM_AT) {
       const tmp = file + '.tmp-' + randomBytes(4).toString('hex');
@@ -120,7 +120,7 @@ function appendOutcomes(env: NodeJS.ProcessEnv, lines: object[], claim?: string)
       try { writeSync(fd, text); } finally { closeSync(fd); }
     }
     flushFile(file);
-    return true;
+    return 'written';
   } finally { lock.release(); }
 }
 
@@ -152,11 +152,14 @@ function runOne(hook: SaveHook, line: string, cursor: string, env: NodeJS.Proces
 /**
  * The detached runner's body: claim the cursor, run every eligible hook at once
  * with stdin = line, record one outcome each. already_run when the cursor was
- * claimed before (a save's hooks never run twice).
+ * claimed before (a save's hooks never run twice); busy, with nothing run or
+ * claimed, when the outcomes file stayed locked.
  */
-export async function runSaveHooks(cursor: string, line: string, env: NodeJS.ProcessEnv): Promise<{ already_run: boolean; outcomes: HookOutcome[] }> {
+export async function runSaveHooks(cursor: string, line: string, env: NodeJS.ProcessEnv): Promise<{ already_run: boolean; busy?: true; outcomes: HookOutcome[] }> {
   const hooks = listSaveHooks(env).hooks.filter(h => h.runs);
-  if (!appendOutcomes(env, [{ at: new Date().toISOString(), cursor, claimed: true }], cursor)) return { already_run: true, outcomes: [] };
+  const claim = appendOutcomes(env, [{ at: new Date().toISOString(), cursor, claimed: true }], cursor);
+  if (claim === 'busy') return { already_run: false, busy: true, outcomes: [] };
+  if (claim === 'claimed_before') return { already_run: true, outcomes: [] };
   const raw = Number(env.GBRAIN_TEST_SKILL_HOOK_TIMEOUT_MS);
   const timeoutMs = Number.isInteger(raw) && raw > 0 ? raw : SAVE_HOOK_TIMEOUT_MS;
   const outcomes = await Promise.all(hooks.map(h => runOne(h, line, cursor, env, timeoutMs)));

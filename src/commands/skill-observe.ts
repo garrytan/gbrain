@@ -122,12 +122,14 @@ export function observeSkills(opts: { harnesses?: readonly ObserveHarness[]; env
         const tree = prior && prior.stat_key === stat.stat_key ? prior.tree : treeHash(dir, stat);
         nextSkills[dir] = { tree, stat_key: stat.stat_key };
         if (firstSeen) continue;
+        const keepPrior = () => { if (prior) nextSkills[dir] = prior; else delete nextSkills[dir]; };
         const rec = newest.get(dir);
-        if (rec?.event === 'pending' && now.getTime() - Date.parse(rec.at) < PENDING_FRESH_MS) { result.skipped.push({ dir, reason: 'a save into this folder is in progress' }); continue; }
+        if (rec?.event === 'pending' && now.getTime() - Date.parse(rec.at) < PENDING_FRESH_MS) { result.skipped.push({ dir, reason: 'a save into this folder is in progress' }); keepPrior(); continue; }
         const known = isFinished(rec) && rec!.event !== 'deleted' && rec!.tree_sha256 ? rec!.tree_sha256 : prior?.tree;
         if (known === tree) continue;
         const logged = logChange(dir, name, 'saved', tree, !!prior, env, result);
-        if (logged) newest.set(dir, logged);
+        if (logged === null) keepPrior();
+        else if (logged !== 'recorded') newest.set(dir, logged);
       }
       for (const dir of Object.keys(state.skills)) {
         if (!dir.startsWith(root + sep) || live.has(dir) || dir.slice(root.length + 1).includes(sep)) continue;
@@ -150,14 +152,15 @@ export function observeSkills(opts: { harnesses?: readonly ObserveHarness[]; env
 /**
  * Log one observed change under the skill's write lock, after checking again
  * that no save GBrain made in the meantime already holds it. Returns the record,
- * or null when nothing was logged (the reason is in result.skipped).
+ * 'recorded' when the log already holds the change, or null when it could not
+ * be logged (the reason is in result.skipped; the next capture tries again).
  */
-function logChange(dir: string, name: string, event: 'saved' | 'deleted', tree: string | null, existed: boolean, env: NodeJS.ProcessEnv, result: ObserveResult): SaveRecord | null {
+function logChange(dir: string, name: string, event: 'saved' | 'deleted', tree: string | null, existed: boolean, env: NodeJS.ProcessEnv, result: ObserveResult): SaveRecord | 'recorded' | null {
   let held: { release(): void } | null = null;
   try {
     if (LOCK_NAME_RE.test(name)) held = lockSkill(name, env);
     const rec = newestRecords(env).get(dir);
-    if (event === 'saved' ? (isFinished(rec) && rec!.event !== 'deleted' && rec!.tree_sha256 === tree) : rec?.event === 'deleted') return null;
+    if (event === 'saved' ? (isFinished(rec) && rec!.event !== 'deleted' && rec!.tree_sha256 === tree) : rec?.event === 'deleted') return 'recorded';
     const saved = recordSkillSave({ saver: 'observed', event, dir, existed, extra: { skill: name }, env });
     result.logged.push({ event: saved.event, skill: saved.skill, dir, cursor: saved.cursor });
     return saved;

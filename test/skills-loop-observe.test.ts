@@ -22,7 +22,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { readSaves, recordSkillSave } from '../src/commands/skill-save-log.ts';
 import type { ObserveResult } from '../src/commands/skill-observe.ts';
-import { listSaveHooks, readHookOutcomes, startSaveHooks } from '../src/core/skills/save-hooks.ts';
+import { listSaveHooks, readHookOutcomes, runSaveHooks, startSaveHooks } from '../src/core/skills/save-hooks.ts';
 import { runCli } from './helpers/cli-spawn.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { skillSaveHooksEntry } from '../src/commands/doctor/checks/skill-save-hooks.ts';
@@ -61,6 +61,12 @@ async function until<T>(f: () => T | undefined | false, ms = 15_000): Promise<T>
   for (;;) { const v = f(); if (v) return v; if (Date.now() > end) throw new Error('timed out waiting'); await Bun.sleep(50); }
 }
 const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+async function holdLock(code: string, env?: NodeJS.ProcessEnv) {
+  const holder = Bun.spawn([process.execPath, '-e', `${code}; console.log(l ? 'held' : 'busy'); await new Promise(r => setTimeout(r, 15000)); l?.release();`], { env, stdout: 'pipe', stderr: 'ignore' });
+  const { value } = await holder.stdout.getReader().read();
+  expect(new TextDecoder().decode(value).trim()).toBe('held');
+  return async () => { holder.kill(); await holder.exited; };
+}
 
 describe('skill-saved hooks', () => {
   test('a hook gets the save line on stdin with a scrubbed environment, once per save, and its outcome is recorded', async () => {
@@ -80,6 +86,17 @@ describe('skill-saved hooks', () => {
     expect(JSON.parse(again.stdout)).toMatchObject({ already_run: true, outcomes: [] });
     const listed = JSON.parse((await runCli(['skills', 'hooks', '--json'], { env: s.env, cwd: ROOT })).stdout);
     expect(listed.hooks).toEqual([expect.objectContaining({ name: '50-capture', runs: true, last: expect.objectContaining({ outcome: 'ok', cursor: saved.cursor }) })]);
+  });
+
+  test('a busy outcomes file runs no hook and reports busy, not already run, so a later run still runs them', async () => {
+    const s = sandbox();
+    hook(s.gb, '50-ok', 'exit 0');
+    mkdirSync(join(s.gb, 'skill-save-hooks'), { recursive: true, mode: 0o700 });
+    const release = await holdLock(`const { acquireNativeLockSync } = await import(${JSON.stringify(join(ROOT, 'src/core/persistence/native-lock.ts'))}); const l = acquireNativeLockSync(${JSON.stringify(join(s.gb, 'skill-save-hooks', 'outcomes.jsonl.lock'))}, { timeoutMs: 5000 })`);
+    try {
+      expect(await runSaveHooks('v1.0123456789ab.1', '{}', s.env)).toEqual({ already_run: false, busy: true, outcomes: [] });
+    } finally { await release(); }
+    expect(await runSaveHooks('v1.0123456789ab.1', '{}', s.env)).toMatchObject({ already_run: false, outcomes: [expect.objectContaining({ hook: '50-ok', outcome: 'ok' })] });
   });
 
   test('a hook past its limit is killed with its process group, and the save did not wait for it', async () => {
@@ -181,6 +198,19 @@ describe('observed capture', () => {
     expect(r.logged).toEqual([]);
     expect(r.skipped).toEqual([{ dir: join(s.skills, 'draft-in-progress'), reason: 'a save into this folder is in progress' }]);
     expect(observed(s.env)).toEqual([]);
+  });
+
+  test('a change that could not be logged is logged by the next capture', async () => {
+    const s = sandbox();
+    const dir = skill(s.skills, 'weekly-report');
+    run(s.env);
+    writeFileSync(join(dir, 'notes.md'), 'a helper file\n');
+    const release = await holdLock(`const { lockSkill } = await import(${JSON.stringify(join(ROOT, 'src/core/skills/versions.ts'))}); const l = lockSkill('weekly-report', process.env)`, s.env);
+    try {
+      expect(run(s.env)).toMatchObject({ status: 'partial', logged: [], skipped: [{ dir, reason: 'skill_busy' }] });
+    } finally { await release(); }
+    expect(run(s.env).logged.map(l => [l.event, l.skill])).toEqual([['updated', 'weekly-report']]);
+    expect(observed(s.env)).toEqual([['updated', 'weekly-report']]);
   });
 
   test('a symlinked skill folder is not observed', () => {
