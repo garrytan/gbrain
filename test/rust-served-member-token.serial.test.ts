@@ -11,7 +11,7 @@
  *
  * 1. Protects:
  *    - with the wire closed, a member key is refused (member_wire_closed) and names `gbrain serve --http`; an unbound key
- *      and a removed member's key are refused token_not_owner whether the wire is open or closed;
+ *      (token_not_owner) and a removed member's key (token_invalid) are refused whether the wire is open or closed;
  *    - the hello answer tells the client its connection is remote, so a local caller's call runs as a remote caller's
  *      instead of refusing remote_mismatch; a raw frame that claims local trust still refuses remote_mismatch;
  *    - a member's call runs under the store's record: the owner's private page and another member's page read null; the
@@ -19,6 +19,7 @@
  *    - a member's call runs under the store's member claim: a frame that claims another source reads nothing there;
  *    - a member's whole operation runs under the stored grant: a claimed admin scope or another member's binding never
  *      applies;
+ *    - a member's CLI (a trusted local caller of a served client) sends its writes whole, under the stored grant;
  *    - a revoked member key stops new work within the recheck interval.
  * 2. Fails on: a server that admits a member key before the pins land, trusts a client's record, claim or grant for a
  *    member, or never tells the client its connection is remote.
@@ -41,6 +42,7 @@ import { addMember, bindCredential, removeMember } from '../src/core/access/memb
 import { setOwner } from '../src/core/access/owner.ts';
 import { mintLegacyToken } from '../src/core/token-mint.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
+import { operationsByName } from '../src/core/operations.ts';
 import { createRustSource, loadRustArmAddon, rustArmAddonPath } from './engine-parity/rust-arm.ts';
 
 const HAVE_ADDON = existsSync(rustArmAddonPath());
@@ -139,7 +141,8 @@ describeAddon('a member key on the protocol v3 wire', () => {
       wireOpen = open;
       const stray = await failure(connect(keys.stray));
       const carol = await failure(connect(keys.carol));
-      expect({ open, stray: stray?.reason, carol: carol?.reason }).toEqual({ open, stray: 'token_not_owner', carol: 'token_not_owner' });
+      // The bearer check itself refuses a removed member's binding, so that key is not a valid token at all.
+      expect({ open, stray: stray?.reason, carol: carol?.reason }).toEqual({ open, stray: 'token_not_owner', carol: 'token_invalid' });
     }
   });
 
@@ -192,6 +195,19 @@ describeAddon('a member key on the protocol v3 wire', () => {
     expect({ own, takenRan: taken === null, doctor: doctor?.reason }).toEqual({ own: null, takenRan: false, doctor: 'scope_missing' });
     expect({ fresh: await bodyOf('notes/bob-new'), alice: await bodyOf('notes/alice-only'), team: (await owner.getPage('notes/bob-new', { sourceId: 'team' } as never)) === null })
       .toEqual({ fresh: 'Fresh.', alice: 'Alice.', team: true });
+  });
+
+  test('a member\'s CLI on a served client sends its write whole, and it lands under the stored grant', async () => {
+    wireOpen = true;
+    const client = openRustEngine({ addon: await loadRustArmAddon(), databasePath: dir, served: { url: url(), token: keys.bob } });
+    await client.connect({ engine: 'rust', database_path: dir } as never);
+    try {
+      const ctx = { engine: client, config: { engine: 'rust' }, remote: false, dryRun: false, logger: { info() {}, warn() {}, error() {} } };
+      const put = (slug: string, body: string) => failure(Promise.resolve(operationsByName.put_page!.handler(ctx as never,
+        { slug, content: `---\ntitle: Note\nreadable_by: [${MEMBER}]\n---\n${body}` } as never)));
+      expect(await put('notes/bob-cli', 'From the CLI.')).toBeNull();
+      expect(await bodyOf('notes/bob-cli')).toBe('From the CLI.');
+    } finally { await client.disconnect().catch(() => undefined); }
   });
 
   test('a revoked member key stops new work within the recheck interval', async () => {
