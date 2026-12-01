@@ -185,6 +185,10 @@ const PROVEN_NOT_A_SKIP: Readonly<Record<string, { reason: string; test: string 
 
 /** Files that state the single-writer model or name a SQL lock, and hold no skip of their own: why. */
 const NOT_A_SKIP: Readonly<Record<string, string>> = {
+  'rust/crates/gbrain-napi/src/families/seed.rs': 'napi doc of the seed plan read: it opens no store and takes no lock; `advisory` means the answer is advice, the fence step decides',
+  'rust/crates/gbrain-store/src/occ_kv_counter_tests.rs': 'tests of the optimistic counter merge; "one writer" names a test actor, not the single-writer model',
+  'rust/crates/gbrain-store/src/write_scope.rs': 'the write-scope fence doc compares with the Postgres subtransaction row lock and `FOR KEY SHARE`; the fence is checked in the read set, no lock skip',
+  'src/core/rust-engine/store.ts': 'doc of the seed plan read: `Advisory` means the answer is advice the fence step of the swap re-reads, not an advisory lock',
   'rust/crates/gbrain-napi/src/families/access_rules.rs': 'napi doc of lockAccessPolicy; the store fn asserts (access_policy.rs)',
   'rust/crates/gbrain-napi/src/families/served_position.rs': 'the published commit position (protocol v3), not a lock: `exact` is false on the optimistic store',
   'rust/crates/gbrain-napi/src/families/transactions.rs': 'napi doc of the commit position index (I-2), not a lock skip',
