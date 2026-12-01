@@ -3539,6 +3539,8 @@
     "skill_resolver_plugin_not_installed": 3,
     "skill_resolver_plugin_outdated": 1,
     "skill_resolver_selftest_failed": 1,
+    "skill_resolver_send_guard_outdated": 1,
+    "skill_resolver_send_guard_set": 3,
     "skill_resolver_setup_incomplete": 1,
     "skill_resolver_state_missing": 1,
     "skill_resolver_worker_crash": 1,

@@ -10,8 +10,9 @@
 
 import { DEFAULT_TOOL_MAP, prefilterLines } from '../policy/tool-map.ts';
 import { LARGE_CATALOG_DEADLINE_MS, LARGE_CATALOG_SKILLS, WARM_DEADLINE_MS } from '../skills/resolver/limits.ts';
+import { SEND_GUARD_LOADER_JS } from './openclaw-send-guard.ts';
 
-export const OPENCLAW_SKILL_PLUGIN_CODE_VERSION = 12;
+export const OPENCLAW_SKILL_PLUGIN_CODE_VERSION = 13;
 
 export interface LoaderConstants { home: string; libDir: string; statePath: string; logDir: string; gbrainBin: string; gbrainHomeEnv: string | null }
 
@@ -793,20 +794,22 @@ async function policyGuard(call) {
   return undefined;
 }
 
-// before_tool_call runs every guard on the same call: the first block wins, otherwise the first approval request.
-const TOOL_GUARDS = [policyGuard];
+${SEND_GUARD_LOADER_JS}
+// before_tool_call runs every guard on the same call, the agent policy first: the first block wins, otherwise one
+// approval request that carries every guard's (mergeApprovals). Each guard gets the parsed call and the hook's event and context.
+const TOOL_GUARDS = [policyGuard, sendGuard];
 
 async function onBeforeToolCall(event, ctx) {
   let call;
   try { call = toolCallOf(event, ctx); } catch { return undefined; }
-  let approval;
+  const approvals = [];
   for (const guard of TOOL_GUARDS) {
     let r;
-    try { r = await guard(call); } catch { r = undefined; }
+    try { r = await guard(call, event, ctx); } catch { r = undefined; }
     if (r && r.block) return r;
-    if (r && r.requireApproval && !approval) approval = r;
+    if (r && r.requireApproval) approvals.push(r.requireApproval);
   }
-  return approval;
+  return approvals.length ? { requireApproval: mergeApprovals(approvals) } : undefined;
 }
 
 function onPolicyAfter(event, ctx) {

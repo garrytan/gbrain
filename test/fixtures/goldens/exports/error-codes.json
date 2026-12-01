@@ -765,6 +765,8 @@
     "skill_resolver_plugin_not_installed",
     "skill_resolver_plugin_outdated",
     "skill_resolver_selftest_failed",
+    "skill_resolver_send_guard_outdated",
+    "skill_resolver_send_guard_set",
     "skill_resolver_setup_incomplete",
     "skill_resolver_state_missing",
     "skill_resolver_worker_crash",
