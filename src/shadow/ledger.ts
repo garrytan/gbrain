@@ -11,7 +11,7 @@
  * query, page content or source id. Every file is mode 0600. Each child owns its own summary file, so several
  * serving processes (CLI, serve, workers) never race on one file; `readShadowSummary` adds them up.
  */
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { ShadowOutcome } from './classify.ts';
 import { newMirrorCounters, type MirrorCounters } from './mirror.ts';
@@ -105,6 +105,49 @@ export function appendLedgerRows(shadowDir: string, rows: readonly ShadowLedgerR
     byDay.set(day, lines);
   }
   for (const [day, lines] of byDay) appendFileSync(join(dir, `${day}.jsonl`), lines.join('\n') + '\n', { mode: 0o600 });
+}
+
+/** What a child writes down BEFORE it risks a ledger append (`evidence/ledger-pending.<child id>.json`): the epochs whose rows are in flight. */
+export interface LedgerWriteObligation { v: 1; child_id: string; epoch_ids: string[]; ts: string }
+const OBLIGATION_FILE = /^ledger-pending\.[^/]+\.json$/;
+function obligationPath(shadowDir: string, childId: string): string { return join(shadowDir, 'evidence', `ledger-pending.${childId}.json`); }
+
+/**
+ * Writes the obligation, before a flush's rows are appended or dropped: the swap check reads an outstanding one as lost evidence
+ * (evidence.ts), so a flush that fails, or a child that dies mid-append, can never leave the evidence looking cleaner. Throws when the
+ * file cannot be written (the caller then neither appends nor drops anything); a deleted shadow directory is not recreated.
+ */
+export function armLedgerObligation(shadowDir: string, childId: string, epochIds: readonly string[], now: Date): void {
+  if (!ensureDir(join(shadowDir, 'evidence'), shadowDir)) return;
+  const record: LedgerWriteObligation = { v: 1, child_id: childId, epoch_ids: [...epochIds].sort(), ts: now.toISOString() };
+  writeFileSync(obligationPath(shadowDir, childId), JSON.stringify(record) + '\n', { mode: 0o600 });
+}
+
+/** Removes the obligation once its rows or the loss marker are durable. Throws when it cannot be removed (it then stays, and the epoch stays closed). */
+export function clearLedgerObligation(shadowDir: string, childId: string): void {
+  try { unlinkSync(obligationPath(shadowDir, childId)); } catch (error) { if ((error as { code?: string }).code !== 'ENOENT') throw error; }
+}
+
+/**
+ * The outstanding obligations that count against an epoch: those naming it, and an unparsable one (a torn write) written after the
+ * epoch started. Null when the directory cannot be read (missing evidence is never read as none); a missing directory is none.
+ */
+export function outstandingLedgerObligations(shadowDir: string, epochId: string, epochStartedAtMs: number): number | null {
+  const dir = join(shadowDir, 'evidence');
+  let names: string[];
+  try { names = readdirSync(dir); } catch (error) { return (error as { code?: string }).code === 'ENOENT' ? 0 : null; }
+  let n = 0;
+  for (const name of names) {
+    if (!OBLIGATION_FILE.test(name)) continue;
+    try {
+      const parsed = JSON.parse(readFileSync(join(dir, name), 'utf8')) as Partial<LedgerWriteObligation>;
+      if (Array.isArray(parsed.epoch_ids) ? parsed.epoch_ids.includes(epochId) : true) n++;
+    } catch (error) {
+      if ((error as { code?: string }).code === 'ENOENT') continue; // cleared between the listing and the read
+      try { if (statSync(join(dir, name)).mtimeMs >= epochStartedAtMs) n++; } catch { /* cleared meanwhile */ }
+    }
+  }
+  return n;
 }
 
 export function writeSummaryFile(shadowDir: string, summary: ShadowSummaryFile): void {

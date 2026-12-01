@@ -75,7 +75,7 @@ export interface ShadowStatus {
   };
   privacy_diverged?: number;
   bench?: { pairs?: number; rust_no_worse?: boolean; filtered_vector_margin_met?: boolean; losses?: string[] };
-  child?: { panics?: number; faults?: number; evidence_writes_lost?: number };
+  child?: { panics?: number; faults?: number; evidence_writes_lost?: number; evidence_writes_pending?: number };
   drills?: {
     backup_restore_passed?: boolean;
     eval_gates_e1_e3?: boolean;
@@ -308,12 +308,16 @@ function zeroCounts(r: Reader, fields: Array<[string, string]>): Check {
   });
 }
 
-/** Criterion 9: no panics or child faults. A failed ledger write (shadow/child.ts) is a child fault, and its detail says what was lost. */
+/** Criterion 9: no panics or child faults. A failed or unconfirmed ledger write (shadow/child.ts) is a child fault, and its detail says what was lost. */
 function childHealth(r: Reader): Check {
   const check = zeroCounts(r, [['child.panics', 'panics'], ['child.faults', 'child faults']]);
+  if (check.state !== 'fail') return check;
   const lost = r.peek<number>('child.evidence_writes_lost');
-  if (check.state !== 'fail' || !count(lost) || lost === 0) return check;
-  return { ...check, detail: `${check.detail}; ${lost} failed ledger write(s) lost evidence of this epoch, which may hide mismatches (only a new epoch clears it)` };
+  const pending = r.peek<number>('child.evidence_writes_pending');
+  const why: string[] = [];
+  if (count(lost) && lost > 0) why.push(`${lost} failed ledger write(s) lost evidence of this epoch, which may hide mismatches (only a new epoch clears it)`);
+  if (count(pending) && pending > 0) why.push(`${pending} ledger write(s) begun and not confirmed, so rows may be missing from this epoch's evidence (it clears when the write is confirmed, or a new epoch starts)`);
+  return why.length ? { ...check, detail: `${check.detail}; ${why.join('; ')}` } : check;
 }
 
 function searchArms(r: Reader): Check {

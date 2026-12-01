@@ -7,7 +7,8 @@
  * either, the loss stays in the child's memory: the next flush writes the fault line first, and no row is appended while a
  * loss is unrecorded. Reads the files raw so it does not depend on the aggregator beyond the status it asserts on.
  */
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterEach, describe, expect, spyOn, test } from 'bun:test';
+import * as fsm from 'node:fs';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -24,6 +25,7 @@ manifestIsRunningBuild();
 const dirs: string[] = [];
 afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
 const tick = (): Promise<void> => new Promise((r) => setImmediate(r));
+async function until(cond: () => boolean, ms = 3_000): Promise<boolean> { const end = Date.now() + ms; while (Date.now() < end) { try { if (cond()) return true; } catch { /* the epoch manifest is not written yet */ } await new Promise((r) => setTimeout(r, 10)); } return cond(); }
 
 const SEED = { version: 1, seed_id: 'seed-1', started_at: '2026-01-01T00:00:00.000Z', finished_at: '2026-01-01T00:01:00.000Z', unseeded_gap_rows_total: 0, unseeded_gap_rows: {}, relations: {}, digests: true } as unknown as SeedRecord;
 const ADDON = async () => ({ ok: true as const, addon: { target: 'linux-x64-glibc', engineAbi: 1, engineBuild: 'b1', catalogVersion: 3 } as never });
@@ -131,5 +133,114 @@ describe('a failed evidence write keeps the swap check closed', () => {
     const { criterion9 } = swapCheck(dir);
     expect(criterion9.state).toBe('fail');
     expect(ledgerRows(dir).map((r) => [r.op, r.outcome])).toContainEqual(['getPage', 'match']); // the held and later rows are written once the loss is on record
+  });
+});
+
+describe('an unconfirmed or unrecorded evidence write is visible on disk, not only in the child', () => {
+  const obligation = (dir: string): string => join(dir, 'evidence', 'ledger-pending.c1.json');
+  const match = (slug: string, at: number): string => read('getPage', [slug], { slug }, at);
+  const open = (dir: string, input: PassThrough, flushMs: number) => runShadowChild(dir, { input, writeControl: () => {}, ...BASE, flushMs, openEngine: () => engineOf({ getPage: async (s: string) => ({ slug: s }) }) as never });
+
+  // Refuses appends to faults.jsonl only (the file stays readable, so the status still reads the fault history); `fail.on` turns it off.
+  function refuseFaultAppends(): { fail: { on: boolean; hits: number }; restore: () => void } {
+    const real = fsm.appendFileSync;
+    const fail = { on: true, hits: 0 };
+    const spy = spyOn(fsm, 'appendFileSync').mockImplementation(((path: string, ...rest: unknown[]) => {
+      if (fail.on && String(path).endsWith('/faults.jsonl')) { fail.hits++; throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' }); }
+      return (real as (...a: unknown[]) => unknown)(path, ...rest);
+    }) as never);
+    return { fail, restore: () => spy.mockRestore() };
+  }
+
+  test('the ledger append and the fault line both fail, the child stays alive: the swap check reads the outstanding write and fails criterion 9', async () => {
+    const dir = seeded();
+    mkdirSync(join(dir, 'ledger', '2026-11-23.jsonl'), { recursive: true });
+    const hook = refuseFaultAppends();
+    const input = new PassThrough();
+    const done = open(dir, input, 20);
+    try {
+      input.write(match('a', D1));
+      expect(await until(() => hook.fail.hits > 0)).toBe(true); // the marker write was tried and refused
+      expect(existsSync(join(dir, 'evidence', 'epoch.json'))).toBe(true);
+      const { evidence, criterion9 } = swapCheck(dir);
+      expect(faults(dir)).toEqual([]); // nothing on record in faults.jsonl
+      expect(criterion9.state).toBe('fail'); // before the fix: pass, the loss lived only in the child's memory
+      expect(criterion9.detail).toMatch(/ledger write\(s\) begun and not confirmed/);
+      expect(evidence.child?.evidence_writes_pending).toBe(1);
+      expect(existsSync(obligation(dir))).toBe(true);
+      expect(renderEvidenceStatus(evidence).join('\n')).toContain('evidence write outstanding');
+    } finally { input.end(); await done; hook.restore(); }
+  });
+
+  test('an idle child retries its unrecorded loss with no further event, then clears the obligation', async () => {
+    const dir = seeded();
+    mkdirSync(join(dir, 'ledger', '2026-11-23.jsonl'), { recursive: true });
+    const hook = refuseFaultAppends();
+    const input = new PassThrough();
+    const done = open(dir, input, 20);
+    try {
+      input.write(match('a', D1));
+      expect(await until(() => hook.fail.hits > 0)).toBe(true); // the first flush failed on both files
+      const hitsBefore = hook.fail.hits;
+      expect(await until(() => hook.fail.hits > hitsBefore)).toBe(true); // before the fix: the idle child never tried the marker again
+      hook.fail.on = false; // the disk recovers; stdin stays open and no event arrives
+      expect(await until(() => faults(dir).some((f) => f.kind === 'evidence_write_lost'))).toBe(true);
+      expect(await until(() => !existsSync(obligation(dir)))).toBe(true); // the loss is on record: the note is cleared
+      const { criterion9 } = swapCheck(dir);
+      expect(criterion9.state).toBe('fail'); // the lost rows keep the epoch closed
+      expect(criterion9.detail).toMatch(/failed ledger write\(s\) lost evidence/);
+    } finally { input.end(); await done; hook.restore(); }
+  });
+
+  test('an obligation that cannot be written appends and drops nothing: the rows are held and written once it can be', async () => {
+    const dir = seeded();
+    mkdirSync(obligation(dir), { recursive: true }); // writing the note fails (EISDIR)
+    const input = new PassThrough();
+    const done = open(dir, input, 20);
+    try {
+      input.write(match('a', D1));
+      await new Promise((r) => setTimeout(r, 300)); // several flushes
+      expect(existsSync(join(dir, 'ledger', '2026-11-23.jsonl'))).toBe(false); // before the fix: appended with no note on disk
+      expect(faults(dir)).toEqual([]); // and nothing was dropped
+      rmSync(obligation(dir), { recursive: true });
+      expect(await until(() => ledgerRows(dir).length === 1)).toBe(true);
+      expect(await until(() => !existsSync(obligation(dir)))).toBe(true);
+      expect(faults(dir)).toEqual([]);
+      expect(swapCheck(dir).criterion9.state).toBe('pass');
+    } finally { input.end(); await done; }
+  });
+
+  // One flush holding two days: the loss gate is rechecked before each day's append, and the marker is tried right after a loss.
+  async function twoDaysInOneFlush(blockFaults: boolean): Promise<string[]> {
+    const dir = seeded();
+    mkdirSync(join(dir, 'ledger', '2026-11-23.jsonl'), { recursive: true }); // day 1 refuses its append
+    if (blockFaults) mkdirSync(join(dir, 'faults.jsonl'), { recursive: true });
+    const real = fsm.appendFileSync;
+    const order: string[] = [];
+    const spy = spyOn(fsm, 'appendFileSync').mockImplementation(((path: string, ...rest: unknown[]) => {
+      const p = String(path);
+      if (p.includes('/ledger/') || p.endsWith('/faults.jsonl')) order.push(p.slice(dir.length + 1));
+      return (real as (...a: unknown[]) => unknown)(path, ...rest);
+    }) as never);
+    try {
+      const input = new PassThrough();
+      const done = open(dir, input, 600_000);
+      input.write(match('a', D1));
+      input.write(match('b', D2));
+      input.end();
+      await done; // the only flush is the closing one: both days are in it
+    } finally { spy.mockRestore(); }
+    return order;
+  }
+
+  test('the marker is written between day 1 failing and day 2 appending', async () => {
+    const order = await twoDaysInOneFlush(false);
+    expect(order).toEqual(['ledger/2026-11-23.jsonl', 'faults.jsonl', 'ledger/2026-11-24.jsonl']); // before the fix: day 2, then the marker
+  });
+
+  test('when the marker cannot be written after day 1 fails, day 2 is not appended', async () => {
+    const order = await twoDaysInOneFlush(true);
+    expect(order.slice(0, 2)).toEqual(['ledger/2026-11-23.jsonl', 'faults.jsonl']);
+    expect(order).not.toContain('ledger/2026-11-24.jsonl'); // the marker is tried again before day 2, fails again, and day 2 is not appended
   });
 });
