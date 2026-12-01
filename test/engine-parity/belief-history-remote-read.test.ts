@@ -279,6 +279,16 @@ parityTest('a remote belief history read hides an event whose key or cause names
   const read = async (over: Record<string, unknown>) => (await engine.readBeliefHistoryRows({ sourceId: 'default', slug: null, subjectKey: null, afterId: 0, limit: 50, recordedAfter: null, recordedUntil: null,
     subjectKeys: null, beforeId: null, descending: false, remote: true, ...over } as never)).map(r => String(r.subject_key)).filter(k => !k.startsWith('["p"'));
   expect(await read({})).toEqual(['fact:seen-from', 'fact:seen-purge', 'fact:seen-plain']);
-  expect(await read({ limit: 1 })).toEqual(['fact:seen-from']);
+  // One at a time, the cursor passes the hidden events and lands only on events the caller may read.
+  const walked: string[] = [];
+  let cursor = 0;
+  for (let i = 0; i < 10; i += 1) {
+    const one = (await engine.readBeliefHistoryRows({ sourceId: 'default', slug: null, subjectKey: null, afterId: cursor, limit: 1, recordedAfter: null, recordedUntil: null,
+      subjectKeys: null, beforeId: null, descending: false, remote: true } as never));
+    if (one.length === 0) break;
+    walked.push(String(one[0]!.subject_key));
+    cursor = Number(one[0]!.id);
+  }
+  expect(walked.filter(k => !k.startsWith('["p"'))).toEqual(['fact:seen-from', 'fact:seen-purge', 'fact:seen-plain']);
   return { all: await read({}) };
 });

@@ -256,7 +256,9 @@ export async function readBeliefHistoryRows(tx: Raw, q: BeliefHistoryRowQuery): 
   // by slug (`S:<incarnation>:<slug>`) must lie in the incarnation of a granted source. A link key that is no list of lifetimes names none
   // the caller can check and hides its event. A page named by slug that exists must pass the floor. A fact is held to the same for the
   // entity its value names and the entity its label names (with the pages a bare name key reads as), and, with no page lifetime, for the
-  // page of its stream; a page that does not exist hides nothing.
+  // page of its stream; a page that does not exist hides nothing. Every other page an event names, in its key, value or cause (the key
+  // and lifetime of the fact a fact moved from or was replaced by, an ontology fact's entity), is held to the same: a lifetime that names a
+  // page must be open with a page the caller may read in the grant, a slug ref must name no page the caller may not read.
   return rows(tx, sqlFragment`SELECT x.* FROM (${events}) x
     WHERE x.visibility = 'world' AND NOT x.later_private
       AND (x.subject_kind <> 'take' OR (x.take_holder IS NOT NULL AND x.take_holder = ANY(${holders}::text[])))
@@ -271,12 +273,21 @@ export async function readBeliefHistoryRows(tx: Raw, q: BeliefHistoryRowQuery): 
               AND p.deleted_at IS NULL AND (l.page_id IS NULL OR p.id = l.page_id)
               WHERE l.page_lifetime::text = lower(substr(el.v #>> '{}', 3)) AND l.ended_at IS NULL AND ${trustedSql(remoteReadFloorSql('p'))}
                 AND (${granted}::text[] IS NULL OR p.source_id = ANY(${granted}::text[]))))
-            OR ((el.v #>> '{}') LIKE 'S:%' AND ((${granted}::text[] IS NOT NULL AND NOT EXISTS (SELECT 1 FROM sources gs
-                WHERE gs.id = ANY(${granted}::text[]) AND gs.incarnation::text = lower(split_part(substr(el.v #>> '{}', 3), ':', 1))))
-              OR EXISTS (SELECT 1 FROM sources ns JOIN pages np ON np.source_id = ns.id
-                AND np.slug = substr(substr(el.v #>> '{}', 3), length(split_part(substr(el.v #>> '{}', 3), ':', 1)) + 2)
-                WHERE ns.incarnation::text = lower(split_part(substr(el.v #>> '{}', 3), ':', 1)) AND NOT ${trustedSql(remoteReadFloorSql('np'))})))))
+            OR ((el.v #>> '{}') LIKE 'S:%' AND ${granted}::text[] IS NOT NULL AND NOT EXISTS (SELECT 1 FROM sources gs
+                WHERE gs.id = ANY(${granted}::text[]) AND gs.incarnation::text = lower(split_part(substr(el.v #>> '{}', 3), ':', 1))))))
       END
+      AND NOT EXISTS (SELECT 1 FROM regexp_matches(x.subject_key || ' ' || COALESCE(x.value::text, '') || ' ' || x.cause::text,
+          '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}', 'g') AS m(u)
+        WHERE EXISTS (SELECT 1 FROM belief_page_lifetimes kl WHERE kl.page_lifetime::text = lower(m.u[1]))
+          AND NOT EXISTS (SELECT 1 FROM belief_page_lifetimes l JOIN pages p ON p.source_id = l.source_id AND p.slug = l.slug
+            AND p.deleted_at IS NULL AND (l.page_id IS NULL OR p.id = l.page_id)
+            WHERE l.page_lifetime::text = lower(m.u[1]) AND l.ended_at IS NULL AND ${trustedSql(remoteReadFloorSql('p'))}
+              AND (${granted}::text[] IS NULL OR p.source_id = ANY(${granted}::text[]))))
+      AND NOT EXISTS (SELECT 1 FROM regexp_matches(x.subject_key || ' ' || COALESCE(x.value::text, '') || ' ' || x.cause::text,
+          'S:([0-9a-fA-F-]{36}):([^"' || chr(92) || chr(92) || ']+)', 'g') AS sr(g)
+        WHERE (${granted}::text[] IS NOT NULL AND NOT EXISTS (SELECT 1 FROM sources gs WHERE gs.id = ANY(${granted}::text[]) AND gs.incarnation::text = lower(sr.g[1])))
+          OR EXISTS (SELECT 1 FROM sources ns JOIN pages np ON np.source_id = ns.id AND np.slug = sr.g[2]
+            WHERE ns.incarnation::text = lower(sr.g[1]) AND NOT ${trustedSql(remoteReadFloorSql('np'))}))
       AND CASE WHEN x.subject_kind = 'fact' THEN
         NOT EXISTS (SELECT 1 FROM pages ep WHERE ep.source_id = ${q.sourceId} AND NOT ${trustedSql(remoteReadFloorSql('ep'))}
           AND ep.slug = ANY(ARRAY[x.cause #>> '{label,entity_slug}']::text[]

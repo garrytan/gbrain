@@ -17,6 +17,9 @@
 //! - the pages an event names: a link names its endpoints and origin; a fact names its entity (in its value, and in its label
 //!   with the pages a bare name key reads as) and, with no page lifetime, its own stream page. Each such page, named by lifetime
 //!   or by slug, must pass the floor; a page that does not exist hides nothing.
+//!   Every other page an event names, in its key, value or cause (the key and lifetime of the fact a fact moved from or was
+//!   replaced by, an ontology fact's entity), is held to the same: a lifetime that is a page lifetime must be open with a
+//!   page that passes the floor in a granted source, and a slug ref must name no page that fails the floor.
 //! - the `derived.hidden` test: the subject index under every incarnation of the source.
 //!
 //! Text order is byte order, as PGLite's `C` collation gives it.
@@ -253,6 +256,62 @@ fn link_refs(subject_key: &str) -> Option<Vec<String>> {
     )
 }
 
+/// Every uuid (`8-4-4-4-12` hex digits) in `text`, lower case, in order and without overlap.
+fn uuids_in(text: &str) -> Vec<String> {
+    let b = text.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i + 36 <= b.len() {
+        let w = &b[i..i + 36];
+        let ok = w.iter().enumerate().all(|(k, c)| {
+            if matches!(k, 8 | 13 | 18 | 23) {
+                *c == b'-'
+            } else {
+                c.is_ascii_hexdigit()
+            }
+        });
+        if ok {
+            out.push(text[i..i + 36].to_ascii_lowercase());
+            i += 36;
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+/// Every `S:<incarnation>:<slug>` in `text` as `(incarnation, slug)`: the incarnation is 36 hex digits and hyphens, the slug
+/// runs to the next quote or backslash (the end of a JSON string, or of a key quoted inside one).
+fn slug_refs_in(text: &str) -> Vec<(String, String)> {
+    let b = text.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i + 39 <= b.len() {
+        let inc = &b[i + 2..i + 38];
+        if b[i] == b'S'
+            && b[i + 1] == b':'
+            && b[i + 38] == b':'
+            && inc.iter().all(|c| c.is_ascii_hexdigit() || *c == b'-')
+        {
+            let start = i + 39;
+            let end = b[start..]
+                .iter()
+                .position(|c| matches!(c, b'"' | b'\\'))
+                .map_or(b.len(), |n| start + n);
+            if end > start {
+                out.push((
+                    text[i + 2..i + 38].to_ascii_lowercase(),
+                    text[start..end].to_owned(),
+                ));
+                i = end;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
 const OP: &str = "readBeliefHistoryRows";
 
 impl RowFacts<'_> {
@@ -459,14 +518,41 @@ impl RowFacts<'_> {
         for reference in refs {
             let named = match (reference.strip_prefix("L:"), reference.strip_prefix("S:")) {
                 (Some(lifetime), _) => self.lifetime_visible(lifetime)?,
-                (None, Some(slug)) => self.slug_in_grant(slug)? && !self.slug_ref_hidden(slug)?,
+                (None, Some(slug)) => self.slug_in_grant(slug)?,
                 (None, None) => true,
             };
             if !named {
                 return Ok(false);
             }
         }
-        Ok(true)
+        Ok(!self.names_hidden_page(e)?)
+    }
+
+    /// Whether a lifetime or a slug ref anywhere in the event's key, value or cause names a page the caller may not read: a
+    /// lifetime that is a page lifetime must be open with a live page that passes the floor (and lies in a granted source), and
+    /// a slug ref must lie in a granted incarnation and name no page that fails the floor. A uuid that is no page lifetime names
+    /// nothing, and neither does a slug ref of a page that does not exist.
+    fn names_hidden_page(&mut self, e: &EventRecord) -> Result<bool> {
+        let text = format!(
+            "{} {} {}",
+            e.subject_key,
+            e.value.as_ref().map(Value::to_string).unwrap_or_default(),
+            e.cause
+        );
+        for lifetime in uuids_in(&text) {
+            if get_json::<LifetimeRecord>(self.read, &record_key(&lifetime))?.is_some()
+                && !self.lifetime_visible(&lifetime)?
+            {
+                return Ok(true);
+            }
+        }
+        for (incarnation, slug) in slug_refs_in(&text) {
+            let reference = format!("{incarnation}:{slug}");
+            if !self.slug_in_grant(&reference)? || self.slug_ref_hidden(&reference)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Whether a page named by `<incarnation>:<slug>` exists, in a source of that incarnation, and fails the floor: the
