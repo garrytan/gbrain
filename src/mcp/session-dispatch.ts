@@ -8,11 +8,15 @@ import { audienceInArguments } from '../core/access/audience.ts';
 import { ACTOR_ARGUMENT } from '../core/access/actor-model.ts';
 import { boundIdentity } from '../core/access/caller.ts';
 import { boundMemberId, memberFloorScope, type ReadScopeOpts } from '../core/access/member-sources.ts';
+import { ownerMemberId } from '../core/access/owner.ts';
+import { collectReturnedPages, recordAccessRead, resultCode } from '../core/access/read-log.ts';
 import { readRoomDeclaration } from '../core/access/room.ts';
 import { opError, type OperationError } from '../core/ops/contract.ts';
 import type { DispatchOpts } from './dispatch.ts';
 
 export interface PrincipalSessionRunner {
+  /** The member the session's key is bound to (principal-session.ts); absent on a front that opens no store session. */
+  readonly memberId?: string | null;
   run<T>(member: string, opts: { readOnly: boolean; privateReadableSources?: readonly string[]; privateFactSources?: readonly string[] }, fn: () => Promise<T>): Promise<T>;
 }
 
@@ -26,15 +30,27 @@ export function runInSession<T>(session: PrincipalSessionRunner, name: string, r
 export const floorMember = (engine: BrainEngine, opts: DispatchOpts) => async (): Promise<string | null> =>
   boundMemberId(await boundIdentity(engine, opts.auth, opts.transport, opts.transport === 'stdio' && !opts.auth ? opts.stdioMember : undefined));
 
+type ToolResultLike = { isError?: boolean; content?: Array<{ text?: string }> };
+
 /**
  * Runs one call in the session. A read first takes the narrowing the ordinary path gives a member's no-source-list key (another
  * member's personal source leaves its federated floor, memberFloorScope), outside the session, so both paths read the same sources.
+ * A read logged as the ordinary path logs it (`call.logRead`: a non-mutating call whose caller did not turn the log off) by a
+ * session bound to a member other than the owner records that member and the pages it returned (access/read-log.ts), so
+ * `gbrain access who-read` shows it; the owner's reads are not logged on either path.
  */
-export async function runSessionCall<T extends ReadScopeOpts, R>(session: PrincipalSessionRunner, engine: BrainEngine, name: string,
-  call: { readOnly: boolean; readScope: boolean; privateSources: readonly string[] | undefined; privateFactSources: readonly string[] | undefined },
+export async function runSessionCall<T extends ReadScopeOpts, R extends ToolResultLike>(session: PrincipalSessionRunner, engine: BrainEngine, name: string,
+  call: { readOnly: boolean; readScope: boolean; privateSources: readonly string[] | undefined; privateFactSources: readonly string[] | undefined; logRead?: { transport: string } },
   resolved: T, member: () => Promise<string | null>, fn: (scoped: T) => Promise<R>): Promise<R> {
   const scoped = call.readScope ? await memberFloorScope(engine, resolved, member) : resolved;
-  return runInSession(session, name, call.readOnly, call.privateSources, call.privateFactSources, () => fn(scoped));
+  const reader = call.logRead && typeof session.memberId === 'string' && session.memberId !== await ownerMemberId(engine) ? session.memberId : null;
+  if (!reader || !call.logRead) return runInSession(session, name, call.readOnly, call.privateSources, call.privateFactSources, () => fn(scoped));
+  const { transport } = call.logRead;
+  return runInSession(session, name, call.readOnly, call.privateSources, call.privateFactSources, async () => {
+    const { value, pageIds } = await collectReturnedPages(true, () => fn(scoped));
+    recordAccessRead(engine, { member: reader, audience: null, operation: name, transport, result_code: resultCode(value), page_ids: pageIds });
+    return value;
+  });
 }
 
 /**

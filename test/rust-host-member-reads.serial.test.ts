@@ -371,9 +371,11 @@ describeAddon('the brain host\'s own serve --http on a multi-user Rust brain: me
   test('alice-example\'s read in her session appears in gbrain access who-read for that page', async () => {
     const r = await callMcp('secret-alice', 'get_page', { slug: 'notes/open' });
     expect(r.text.includes(OPEN)).toBe(true);
+    expect((await callMcp('secret-owner', 'get_page', { slug: 'notes/open' })).text.includes(OPEN)).toBe(true); // the owner's read is not logged
     await flushAccessReadLog();
     const seen = await whoRead(engine as never, 'notes/open', {});
     expect(seen.readers.map(x => x.who)).toContain('alice-example');
+    expect(seen.readers.map(x => x.who)).not.toContain('owner-example');
     expect(seen.reads.some(e => e.member === 'alice-example' && e.operation === 'get_page' && e.result_code === 'ok')).toBe(true);
   }, 120_000);
 
