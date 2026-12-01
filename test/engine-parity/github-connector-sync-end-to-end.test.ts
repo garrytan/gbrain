@@ -121,8 +121,9 @@ describe('engine parity: a managed GitHub connector sync end to end', () => {
     const third = await sync();
     const multiuser = (engine as { multiuser?: boolean }).multiuser === true;
     if (!rustServedRequested()) expect(multiuser).toBe(backend === 'rust' && rustArmMultiuser() !== 'off');
-    // A served client has no store of its own: the owner behind it is the arm named.
-    else if (backend === 'rust') expect((servedOwnerOf(engine) as { multiuser?: boolean } | undefined)?.multiuser === true).toBe(rustArmMultiuser() !== 'off');
+    // A served client has no store of its own: the owner behind it always runs multi-user (openRustBrain sets
+    // GBRAIN_RUST_MULTIUSER=1 for a served owner), whichever multi-user arm is named.
+    else if (backend === 'rust') expect((servedOwnerOf(engine) as { multiuser?: boolean } | undefined)?.multiuser === true).toBe(true);
     // Run ids are random per arm: each becomes the number of the sync that wrote it.
     const runs = new Map<string, string>();
     const label = (run: string) => runs.get(run) ?? (runs.set(run, `sync ${runs.size + 1}`), runs.get(run)!);

@@ -177,9 +177,10 @@ describe('engine parity: a managed connector retry approval whose transaction ru
     const { seen, multiuser, restore } = forceRerun(engine, failed!.request_id, () => second!.importMarkdown(sourcePath, content));
     try { await first!.importMarkdown(sourcePath, content); } finally { restore(); }
     if (!rustServedRequested()) expect(multiuser).toBe(backend === 'rust' && rustArmMultiuser() !== 'off');
-    // A served client has no store of its own, so it takes the rollback-and-run-again path; the owner behind it is the arm named.
+    // A served client has no store of its own, so it takes the rollback-and-run-again path; the owner behind it always runs
+    // multi-user (openRustBrain sets GBRAIN_RUST_MULTIUSER=1 for a served owner), whichever multi-user arm is named.
     else if (backend === 'rust') expect({ client: multiuser, owner: (servedOwnerOf(engine) as { multiuser?: boolean } | undefined)?.multiuser === true })
-      .toEqual({ client: false, owner: rustArmMultiuser() !== 'off' });
+      .toEqual({ client: false, owner: true });
     const [pointer] = await engine.runSyncStatement<{ completed_keys: Array<Record<string, unknown>> }>('checkpoint_keys', ['managed-connector-retry', failed!.request_id]);
     const out = {
       baseline: baseline.status, failed: failed!.state,
