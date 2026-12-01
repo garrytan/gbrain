@@ -241,7 +241,27 @@ begin and commit and callback answers pass the same check (a commit after revoca
 started is not undone. Such a connection runs with the owner's
 trusted local view (`Scope::trusted_local`, I-6). A frame's caller access record and `remote: true` only narrow it:
 a remote caller reads through the remote read allow-list and sends no writes or whole operations, on both sides.
-`remote: false` refuses for a principal whose floor is remote (none exists before M2).
+`remote: false` refuses for a principal whose floor is remote.
+
+### Member keys (M2, built; off until the server pins land)
+
+A live key (a legacy token or an OAuth client) bound to an enabled member of a brain in multi-user mode is a member
+principal (`served/auth.ts`). Ruling A1 (2026-12-01) keeps member keys off the wire until the server pins for the rows
+of `a1-arg-guards.tsv` land: until then the hello refuses a member key `permission_denied` (`member_wire_closed`), and
+the message names the brain host's `gbrain serve --http`, which serves members with the same key. An unbound key
+refuses `token_not_owner`; a key bound to a disabled or removed member fails the bearer check (`token_invalid`).
+When the wire opens (`MEMBER_KEYS_ON_SERVED_WIRE`), a member principal works like this:
+
+- Its floor is remote. The hello answer carries `floor: 'remote'`, so the client runs every call as a remote caller's
+  (a local CLI's too) and sends its writes as whole operations. A frame with `remote: false` refuses `remote_mismatch`.
+- The client sends no access record and no member claim. The server applies the record it builds from the stored
+  grant (`remoteCallerAccess`, the one the HTTP server's dispatch builds) and the member claim of that grant; a frame
+  that sends a different record refuses `access_mismatch` (B3).
+- A whole operation runs under the stored grant: the server puts it in place of the claimed one, takes the source and
+  takes-holder list from it, and drops the client's federated source list; `verifyRemoteClaim` checks the result.
+- The record and grant are rebuilt at every recheck (2 s); a revoked key stops new work as for an owner token.
+- Not on this path yet: act-for bindings (refused `token_not_owner`), private-page grant reads and lineage (the record
+  is built with no private sources and not read-only), and the protocol v3 follower.
 
 ### Request ids, positions and busy owners
 
@@ -332,7 +352,7 @@ How one crosses:
   the one audience principal of the caller's access record.
 - K (owner-ipc/remote-check.ts) lets a remote whole operation through only on the served wire and only when it is on the
   list; on the owner socket (v2) every remote whole operation is still refused. The served session refuses it for any
-  principal other than the brain owner's floor (until ruling A1 lifts, that is every other principal).
+  principal other than the brain owner's floor or a member key; a member key's runs under its stored grant (above).
 - The server runs the operation's own handler with `ctx.remote` true and the remote caller mark on, under the access record
   B3 proved for the connection (for the owner's floor: the client's narrowing claim). The claimed grant is a narrowing claim
   too: the server checks the operation's scope against it again and refuses `permission_denied` before anything runs.
@@ -583,6 +603,7 @@ included), and nothing more until the hello is answered; at most 32 connections 
 | Code | Reason | When | Next step |
 |---|---|---|---|
 | `permission_denied` | `token_missing`, `token_invalid`, `token_not_owner`, `token_expired`, `remote_mismatch` | the hello or a call's credential | mint an owner server token on the server host; nothing ran |
+| `permission_denied` | `member_wire_closed` | a member key's hello, until the server pins land | connect through the brain host's `gbrain serve --http`; nothing ran |
 | `owner_ipc_protocol` | `hello_timeout`, `hello_too_large`, `frame_malformed`, `budget_exhausted` | a connection broke a v3 rule | upgrade the client; `budget_exhausted` is retryable |
 | `owner_unavailable` | `server_unreachable`, `tls_untrusted` | the client could not reach or trust the server | check `rust_server.url` and `ca_file`; no token was sent |
 | `owner_unavailable` | `outcome_unknown` | a retried write the server has no record of | run the confirming read the error names |
