@@ -323,4 +323,29 @@ for (const backend of backends) {
     expect(await signatureOf(engine, 'source-a/stall-tail-1')).toBe(signature);
     expect(tail1).toBeGreaterThan(tail0);
   }, 60_000);
+
+  test(`[${backend}] timeBudgetMs stops mid-window and banks the last processed page cursor`, async () => {
+    const { engine, reset } = ctx(); await reset();
+    const { dims } = await activeDims(engine);
+    const signature = `${MODEL}:${dims}`;
+
+    const ids: number[] = [];
+    for (let i = 0; i < 6; i++) ids.push(await seedPage(engine, `source-a/budget-${i}`, dims, { chunks: 1 }));
+
+    __setRestampBeforeStampForTests(async () => { await Bun.sleep(35); });
+    const r1 = (await restampCurrentSpaceSignatures(engine, signature, { scanWindow: 6, maxScanPages: 6, timeBudgetMs: 60 }))!;
+    expect(r1.capped).toBe(true);
+    expect(r1.pages).toBeGreaterThanOrEqual(1);
+    expect(r1.pages).toBeLessThan(6);
+    expect(r1.cursor).toBe(ids[r1.pages - 1]);
+    const saved = JSON.parse((await engine.getConfig(EMBEDDING_RESTAMP_CURSOR_KEY))!);
+    expect(saved.cursor).toBe(r1.cursor);
+
+    __setRestampBeforeStampForTests(null);
+    const r2 = (await restampCurrentSpaceSignatures(engine, signature, { scanWindow: 6, maxScanPages: 6 }))!;
+    expect(r2).toMatchObject({ pages: 6 - r1.pages, chunks: 6 - r1.pages, capped: false, cursor: 0 });
+    for (let i = 0; i < 6; i++) {
+      expect(await signatureOf(engine, `source-a/budget-${i}`)).toBe(signature);
+    }
+  }, 60_000);
 }

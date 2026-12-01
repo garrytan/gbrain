@@ -189,7 +189,7 @@ export async function restampCurrentSpaceSignatures(engine: BrainEngine, signatu
           stoppedEarly = true;
           break;
         }
-        if (attempted >= maxPages) {
+        if (attempted >= maxPages || ((attempted > 0 || batches > 1) && Date.now() >= deadline)) {
           result.capped = true;
           stoppedEarly = true;
           break;
