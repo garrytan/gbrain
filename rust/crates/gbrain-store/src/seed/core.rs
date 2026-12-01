@@ -82,7 +82,11 @@ fn import_source(tx: &mut dyn KvWrite, row: &Row, _: &mut Losses) -> Result<Outc
     // timestamp) holds nothing there, and a restore can leave an owner-only source the primary never held for. So the row
     // holds nothing here; the seed, the follow and the reconcile copy the primary's own flag (`seedOwnerOnlyHeld`).
     let stored = read_source(&*tx, &record.id)?;
-    if stored.is_some_and(|s| serde_json::to_value(&s).ok() == serde_json::to_value(&record).ok()) {
+    // The config's Postgres digits count too: a Value compares a 20-digit integer through f64.
+    if stored.is_some_and(|s| {
+        serde_json::to_value(&s).ok() == serde_json::to_value(&record).ok()
+            && s.config.pg_text() == record.config.pg_text()
+    }) {
         return Ok(Outcome::Skipped);
     }
     put_json(tx, &source_key(&record.id), &record)?;

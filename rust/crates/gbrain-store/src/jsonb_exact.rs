@@ -102,9 +102,91 @@ fn overlay_map(kept: Option<&Jsonb>, map: &Map<String, Value>) -> Jsonb {
     )
 }
 
-/// Whether numeric text `text` reads as the number `n` (both through serde_json's f64).
+/// Whether numeric text `text` reads as the number `n`. Two integers compare exactly. Otherwise
+/// both compare through serde_json's f64 (`1.50` and `1.5`, a 20-digit integer and its nearest
+/// f64), unless either is an integer past 2^53, which f64 cannot hold: `9007199254740993` is not
+/// `9007199254740992`, though both read as the same f64.
 fn same_number(text: &str, n: &Number) -> bool {
-    serde_json::from_str::<Number>(text).is_ok_and(|k| k.as_f64() == n.as_f64())
+    let Ok(kept) = serde_json::from_str::<Number>(text) else {
+        return false;
+    };
+    let int = |x: &Number| {
+        x.as_i64()
+            .map(i128::from)
+            .or_else(|| x.as_u64().map(i128::from))
+    };
+    match (int(&kept), int(n)) {
+        (Some(a), Some(b)) => a == b,
+        (a, b) => {
+            let past_f64 = |i: Option<i128>| i.is_some_and(|i| i.unsigned_abs() > 1 << 53);
+            !past_f64(a) && !past_f64(b) && kept.as_f64() == n.as_f64()
+        }
+    }
+}
+
+/// How `value` prints after the store writes it with serde_json and reads it back. Without the
+/// `float_roundtrip` feature serde_json can read its own text of an f64 one bit off, so a value
+/// that prints Postgres's digits now (`29149138723805094000`) can print others after a reopen.
+fn reread<T: JsonbColumn>(value: &T) -> String {
+    serde_json::to_string(value)
+        .ok()
+        .and_then(|text| serde_json::from_str::<T>(&text).ok())
+        .map_or_else(|| value.render(), |back| back.ordered().render())
+}
+
+/// Whether serde_json reads its own text of `n` back as `n`. Without `float_roundtrip` it can
+/// read a few f64 texts one bit off (`2.9149138723805094e19`).
+fn rereads_as_itself(n: &Number) -> bool {
+    serde_json::from_str::<Number>(&n.to_string()).is_ok_and(|back| back == *n)
+}
+
+/// The jsonb text of `kept` with each number at its least scale (`1.50` as `1.5`), so two texts
+/// are equal exactly when jsonb `=` holds: numeric equality ignores scale but not digits.
+fn least_scale(kept: Jsonb) -> String {
+    fn walk(kept: Jsonb) -> Jsonb {
+        match kept {
+            Jsonb::Number(text) if text.contains('.') => {
+                let text = text.trim_end_matches('0').trim_end_matches('.');
+                Jsonb::Number(if text == "-0" {
+                    "0".into()
+                } else {
+                    text.into()
+                })
+            }
+            Jsonb::Array(items) => Jsonb::Array(items.into_iter().map(walk).collect()),
+            Jsonb::Object(entries) => {
+                Jsonb::Object(entries.into_iter().map(|(k, v)| (k, walk(v))).collect())
+            }
+            other => other,
+        }
+    }
+    walk(kept).text()
+}
+
+/// `kept` with each number serde_json could have written as JSON null, so no value takes its
+/// digits: its text is serde's spelling of the number it reads as (`1.0`, `100`, `4815162342.0`).
+fn without_serde_numbers(kept: Jsonb) -> Jsonb {
+    match kept {
+        Jsonb::Number(text) => {
+            let serde_spelling = serde_json::from_str::<Number>(&text).ok().is_some_and(|n| {
+                rereads_as_itself(&n)
+                    && pg_jsonb::parse(&n.to_string()).is_some_and(|n| n.text() == text)
+            });
+            if serde_spelling {
+                Jsonb::Null
+            } else {
+                Jsonb::Number(text)
+            }
+        }
+        Jsonb::Array(items) => Jsonb::Array(items.into_iter().map(without_serde_numbers).collect()),
+        Jsonb::Object(entries) => Jsonb::Object(
+            entries
+                .into_iter()
+                .map(|(k, v)| (k, without_serde_numbers(v)))
+                .collect(),
+        ),
+        other => other,
+    }
 }
 
 /// A jsonb column's value, with Postgres's text of it when the value lost digits.
@@ -123,12 +205,16 @@ impl<T: JsonbColumn> Exact<T> {
     }
 
     /// `value`, parsed from `raw`, with `raw`'s jsonb text kept when the value prints other digits.
+    /// A number serde_json itself could have written (`4815162342.0` for an f64 whole number) is
+    /// not kept: a stored record written without kept text holds serde's spelling, which is not
+    /// Postgres's. So a Postgres number spelled the way serde spells an f64 (`1.0`) prints as the
+    /// value does, as it did before this module.
     fn with_text(value: T, raw: &str) -> Self {
         let text = if may_lose_digits(raw) {
             pg_jsonb::parse(raw)
-                .map(|parsed| parsed.text())
-                .filter(|text| *text != value.render())
-                .map(String::into_boxed_str)
+                .map(without_serde_numbers)
+                .filter(|kept| value.overlay(kept).text() != reread(&value))
+                .map(|kept| kept.text().into_boxed_str())
         } else {
             None
         };
@@ -150,9 +236,31 @@ impl<T: JsonbColumn> Exact<T> {
     pub(crate) fn into_inner(self) -> T {
         self.value
     }
+
+    /// Drops the kept digits of top-level `key`, so the value's own number text prints there.
+    fn forget_key(&mut self, key: &str) {
+        if let Some(Jsonb::Object(mut entries)) = self.kept() {
+            entries.retain(|(k, _)| k != key);
+            self.text = Some(Jsonb::Object(entries).text().into_boxed_str());
+        }
+    }
 }
 
 impl Exact<Value> {
+    /// `column || jsonb_build_object(key, value)` on an object value: `key` takes `value` with
+    /// `value`'s own digits, and every other key keeps Postgres's. False, with nothing changed, when
+    /// the column is not an object.
+    pub(crate) fn set_field(&mut self, key: String, value: Value) -> bool {
+        if !self.value.is_object() {
+            return false;
+        }
+        self.forget_key(&key);
+        if let Value::Object(map) = &mut self.value {
+            map.insert(key, value);
+        }
+        true
+    }
+
     /// The object column of a JSON object value, with its kept text; None for any other value.
     pub(crate) fn into_object(self) -> Option<Exact<Map<String, Value>>> {
         match self.value {
@@ -166,6 +274,14 @@ impl Exact<Value> {
 }
 
 impl Exact<Map<String, Value>> {
+    /// `column || jsonb_build_object(key, value)`: `key` takes `value` with `value`'s own digits,
+    /// and every other key keeps Postgres's. A plain `insert` through `DerefMut` keeps the old
+    /// digits when the new number equals the old one by value (`1.50` stays for a new `1.5`).
+    pub(crate) fn set(&mut self, key: String, value: Value) {
+        self.forget_key(&key);
+        self.value.insert(key, value);
+    }
+
     /// `column ->> key`: the string itself, jsonb's text of any other value, None for a missing
     /// key or JSON null. The digits are the kept text's when there is one.
     pub(crate) fn field_text(&self, key: &str) -> Option<String> {
@@ -202,8 +318,8 @@ fn may_lose_digits(raw: &str) -> bool {
                     at += 1;
                 }
                 let token = &raw[start..at];
-                let same =
-                    serde_json::from_str::<Number>(token).is_ok_and(|n| number_text(&n) == token);
+                let same = serde_json::from_str::<Number>(token)
+                    .is_ok_and(|n| number_text(&n) == token && rereads_as_itself(&n));
                 if !same {
                     return true;
                 }
@@ -235,17 +351,30 @@ impl<T> DerefMut for Exact<T> {
     }
 }
 
-impl<T: PartialEq> PartialEq for Exact<T> {
-    /// jsonb equality compares numbers by value (`1.50 = 1.5`), so the kept text does not count.
+impl<T: JsonbColumn + PartialEq> PartialEq for Exact<T> {
+    /// jsonb equality: numbers compare by value, so scale does not count (`1.50 = 1.5`), but
+    /// every kept digit does (`98765432109876543210 != 98765432109876543211`, though both read
+    /// as one f64).
     fn eq(&self, other: &Self) -> bool {
         self.value == other.value
+            && (self.text.is_none() && other.text.is_none()
+                || same_jsonb(self.kept(), other.kept(), &self.value))
     }
 }
 
-impl<T: PartialEq> PartialEq<T> for Exact<T> {
+impl<T: JsonbColumn + PartialEq> PartialEq<T> for Exact<T> {
     fn eq(&self, other: &T) -> bool {
-        self.value == *other
+        self.value == *other && (self.text.is_none() || same_jsonb(self.kept(), None, other))
     }
+}
+
+/// Whether two kept texts are jsonb-equal; a side with no kept text is `value` as it prints.
+fn same_jsonb<T: JsonbColumn>(a: Option<Jsonb>, b: Option<Jsonb>, value: &T) -> bool {
+    let text = |kept: Option<Jsonb>| {
+        kept.or_else(|| pg_jsonb::parse(&value.render()))
+            .map(least_scale)
+    };
+    text(a) == text(b)
 }
 
 impl<T: JsonbColumn> Serialize for Exact<T> {

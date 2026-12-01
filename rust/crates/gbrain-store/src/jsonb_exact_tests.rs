@@ -22,11 +22,41 @@ fn postgres_text_with_lost_digits_is_kept_and_printed() {
     );
 
     let array: Exact<Value> =
-        Exact::from_pg_text("[1.50, 100, 98765432109876543210, 1.0, 0.0]").unwrap();
+        Exact::from_pg_text("[1.50, 100, 98765432109876543210, 1.00, 0.10]").unwrap();
     assert_eq!(
         array.pg_text(),
-        "[1.50, 100, 98765432109876543210, 1.0, 0.0]"
+        "[1.50, 100, 98765432109876543210, 1.00, 0.10]"
     );
+}
+
+#[test]
+fn a_number_spelled_as_serde_spells_an_f64_is_not_kept() {
+    // A record stored without kept text holds serde's `4815162342.0` for an f64 whole number,
+    // which a native write sends for an integer past 2^32. It reads back as the value prints.
+    #[derive(Serialize, Deserialize)]
+    struct Record {
+        frontmatter: Exact<Map<String, Value>>,
+    }
+    let mut fm = Map::new();
+    fm.insert("id".into(), json!(4815162342.0_f64));
+    fm.insert("price".into(), json!(1.5));
+    let bytes = serde_json::to_vec(&Record {
+        frontmatter: fm.into(),
+    })
+    .unwrap();
+    assert!(String::from_utf8_lossy(&bytes).contains("4815162342.0"));
+    let back: Record = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        back.frontmatter.field_text("id").as_deref(),
+        Some("4815162342")
+    );
+    assert_eq!(
+        back.frontmatter.pg_text(),
+        r#"{"id": 4815162342, "price": 1.5}"#
+    );
+    // The named limit: Postgres's own `1.0` prints as the value does, as before this module.
+    let one = exact_map(r#"{"a": 1.0, "b": 1.50}"#);
+    assert_eq!(one.pg_text(), r#"{"a": 1, "b": 1.50}"#);
 }
 
 #[test]
@@ -136,8 +166,10 @@ fn the_scan_flags_only_numbers_outside_strings_that_print_other_digits() {
 fn equality_is_by_value_and_a_new_value_keeps_no_text() {
     let fm = exact_map(PG_TEXT);
     let plain: Map<String, Value> = fm.clone().into_inner();
-    assert_eq!(fm, Exact::from(plain.clone()));
-    assert_eq!(fm, plain);
+    // The plain value prints 98765432109876540000, which jsonb `=` tells from the kept integer.
+    assert_ne!(fm, Exact::from(plain.clone()));
+    assert_ne!(fm, plain);
+    assert_eq!(fm, fm.clone());
     let fresh = Exact::from(plain);
     assert!(fresh.text.is_none());
     assert_eq!(fresh.pg_text(), fm.render());
@@ -152,4 +184,69 @@ fn equality_is_by_value_and_a_new_value_keeps_no_text() {
             .into_object()
             .is_none()
     );
+}
+
+#[test]
+fn an_adjacent_integer_replaces_the_kept_one_and_survives_a_reopen() {
+    // 9007199254740993 and 9007199254740992 read as the same f64; the new integer must win.
+    for set in [false, true] {
+        let mut fm = exact_map(r#"{"n": 9007199254740993, "x": 1.50}"#);
+        if set {
+            fm.set("n".into(), json!(9007199254740992_u64));
+        } else {
+            fm.insert("n".into(), json!(9007199254740992_u64));
+        }
+        assert_eq!(fm.pg_text(), r#"{"n": 9007199254740992, "x": 1.50}"#);
+        let back: Exact<Map<String, Value>> =
+            serde_json::from_slice(&serde_json::to_vec(&fm).unwrap()).unwrap();
+        assert_eq!(back["n"], json!(9007199254740992_u64));
+        assert_eq!(back.pg_text(), r#"{"n": 9007199254740992, "x": 1.50}"#);
+    }
+}
+
+#[test]
+fn set_gives_the_key_the_new_digits_and_keeps_every_other_key() {
+    let mut fm = exact_map(PG_TEXT);
+    fm.set("price".into(), json!(1.5));
+    assert_eq!(
+        fm.pg_text(),
+        r#"{"big": 98765432109876543210, "count": 100, "price": 1.5, "title": "x"}"#
+    );
+    let mut col: Exact<Value> = Exact::from_pg_text(PG_TEXT).unwrap();
+    assert!(col.set_field("added".into(), json!(2)));
+    assert_eq!(
+        col.pg_text(),
+        r#"{"big": 98765432109876543210, "added": 2, "count": 100, "price": 1.50, "title": "x"}"#
+    );
+    let mut array: Exact<Value> = Exact::from_pg_text("[1.50]").unwrap();
+    assert!(!array.set_field("a".into(), json!(1)));
+    assert_eq!(array.pg_text(), "[1.50]");
+}
+
+#[test]
+fn a_kept_integer_survives_a_reopen_that_reads_serde_text_one_bit_off() {
+    let text = r#"{"id": 29149138723805094000}"#;
+    let fm = exact_map(text);
+    assert_eq!(fm.pg_text(), text);
+    let back: Exact<Map<String, Value>> =
+        serde_json::from_slice(&serde_json::to_vec(&fm).unwrap()).unwrap();
+    assert_eq!(back.pg_text(), text);
+    assert_eq!(
+        back.field_text("id").as_deref(),
+        Some("29149138723805094000")
+    );
+}
+
+#[test]
+fn equality_counts_kept_digits_but_not_scale() {
+    let a = exact_map(r#"{"id": 98765432109876543210, "p": 1.50}"#);
+    let b = exact_map(r#"{"id": 98765432109876543211, "p": 1.50}"#);
+    let c = exact_map(r#"{"id": 98765432109876543210, "p": 1.5}"#);
+    assert_ne!(a, b);
+    assert_eq!(a, c);
+    assert_eq!(a, a.clone());
+    let plain = exact_map(r#"{"p": 1.5}"#);
+    assert_eq!(exact_map(r#"{"p": 1.50}"#), plain);
+    assert_eq!(exact_map(r#"{"p": 1.50}"#), plain.clone().into_inner());
+    assert_ne!(a, a.clone().into_inner());
 }

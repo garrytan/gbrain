@@ -5,7 +5,6 @@
 //! pages a full sync reconciles, and the stored side a rename's identity check compares.
 //! `listQuarantinedSlugs` names the live pages its link and timeline extraction skips.
 
-use crate::cli_reads::pg_text::fm_text;
 use crate::error::{CONSTRAINT_VIOLATION, Result, StoreError};
 use crate::kv::{KvRead, scan_prefix};
 use crate::pages::PageRecord;
@@ -142,7 +141,7 @@ struct PageOrigin {
     #[serde(default)]
     title: Option<String>,
     #[serde(default)]
-    frontmatter: Map<String, Value>,
+    frontmatter: crate::jsonb_exact::Exact<Map<String, Value>>,
     #[serde(default)]
     source_path: Option<String>,
     #[serde(default)]
@@ -281,7 +280,7 @@ impl Store {
         let read = self.read()?;
         let mut rows = Vec::new();
         scan_live_origins(&*read, source_id, &mut |page| {
-            let fm_id = fm_text(&page.frontmatter, "id");
+            let fm_id = page.frontmatter.field_text("id");
             let by_id = fm_id.as_deref().is_some_and(|id| ids.contains(id));
             let by_title = page
                 .title

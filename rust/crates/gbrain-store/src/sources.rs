@@ -360,7 +360,7 @@ impl Store {
                 return Ok(false);
             };
             for (key, value) in patch {
-                record.config.insert(key.clone(), value.clone());
+                record.config.set(key.clone(), value.clone());
             }
             // The sources trigger holds on the new config only: opening an owner-only source holds nothing.
             if owner_only_config(&record.config) {

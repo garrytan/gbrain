@@ -180,7 +180,7 @@ impl Store {
                 }
                 let before = page.frontmatter.clone();
                 for (k, v) in &spec.entries {
-                    page.frontmatter.insert(k.clone(), v.clone());
+                    page.frontmatter.set(k.clone(), v.clone());
                 }
                 if page.frontmatter == before {
                     continue;

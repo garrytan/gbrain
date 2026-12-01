@@ -753,13 +753,16 @@ impl Store {
                 if t.revoked_at.is_some() || t.name != name {
                     continue;
                 }
-                let mut fields = match *t.permissions {
-                    Value::Null => serde_json::Map::new(),
-                    Value::Object(ref m) => m.clone(),
-                    _ => continue,
-                };
-                fields.insert("setup_reads".to_owned(), json!(reads));
-                t.permissions = Value::Object(fields).into();
+                if t.permissions.is_null() {
+                    t.permissions = Value::Object(serde_json::Map::new()).into();
+                }
+                // Every other permission keeps Postgres's digits (`jsonb_exact`).
+                if !t
+                    .permissions
+                    .set_field("setup_reads".to_owned(), json!(reads))
+                {
+                    continue;
+                }
                 put_json(tx, &token_key(&t.id), &t)?;
             }
             Ok(())
