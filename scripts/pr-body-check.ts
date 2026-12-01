@@ -9,7 +9,8 @@
  *   internal-word  lane, Captain, autobot, crew, train or stamp (or a plural)
  *                  anywhere in the body, any case, as a whole word. URLs are
  *                  skipped. Each hit says where it sits: visible (before the
- *                  first fold), folded, or code (a fenced block). A phrase
+ *                  first fold), folded, or code (a fenced or indented code
+ *                  block). A phrase
  *                  wrapped onto the next line is found at the line it starts
  *                  on; one split by inline formatting (`**Acme** Example`) is
  *                  found in the text `marked` renders and has no line number.
