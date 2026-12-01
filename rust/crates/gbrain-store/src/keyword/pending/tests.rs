@@ -1,5 +1,5 @@
 //! Pending keyword postings: reads answer as the scan while records are pending, a failed fold
-//! keeps the store as it was, a brain at format 8, 9, 12 or 13 opens at this build's format with the
+//! keeps the store as it was, a brain at format 8, 9, 12, 13 or 14 opens at this build's format with the
 //! same answers, an older build refuses a brain this build wrote, and a damaged pending record is
 //! refused.
 
@@ -130,11 +130,11 @@ fn a_fold_that_fails_keeps_the_store_as_it_was() {
     });
 }
 
-/// A brain at every format this build opens from 8 on (8, 9, 12 and 13) opens at this build's format
+/// A brain at every format this build opens from 8 on (8, 9, 12, 13 and 14) opens at this build's format
 /// with the same answers, and its next writes stage pending records that every read applies.
 #[test]
 fn a_brain_at_each_earlier_format_from_8_opens_at_this_format_with_the_same_answers() {
-    assert_eq!(earlier_formats(), [8, 9, 12, 13]);
+    assert_eq!(earlier_formats(), [8, 9, 12, 13, 14]);
     for version in earlier_formats() {
         let kv = mem_kv();
         let store = open(&kv).unwrap();
@@ -235,10 +235,10 @@ fn a_format_12_brain_upgrades_writing_only_the_format_record() {
 }
 
 /// A build that stops at any earlier format this build opens from 8 on (its list ends there: 8,
-/// 9, 12 or 13) refuses a brain this build wrote, before it changes anything.
+/// 9, 12, 13 or 14) refuses a brain this build wrote, before it changes anything.
 #[test]
 fn every_build_that_stops_before_this_format_refuses_a_brain_this_build_wrote() {
-    assert_eq!(earlier_formats(), [8, 9, 12, 13]);
+    assert_eq!(earlier_formats(), [8, 9, 12, 13, 14]);
     let kv = mem_kv();
     let store = open(&kv).unwrap();
     with_fold_at(i64::MAX, || {
@@ -516,4 +516,75 @@ fn a_document_past_the_staging_cap_writes_its_postings_at_once() {
         );
         assert!(members(&store) > 0);
     });
+}
+
+/// `n` words from a vocabulary of about 450,000, picked by `seed`, so the postings of a corpus
+/// spread over many pages of the record file, as a real brain's do.
+fn wide_words(seed: u64, n: usize) -> String {
+    let mut x = seed
+        .wrapping_mul(6_364_136_223_846_793_005)
+        .wrapping_add(1_442_695_040_888_963_407);
+    let mut out = String::new();
+    for _ in 0..n {
+        x = x
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        let mut v = (x >> 33) % 456_976;
+        out.push('k');
+        for _ in 0..4 {
+            out.push(char::from(b'a' + (v % 26) as u8));
+            v /= 26;
+        }
+        out.push(' ');
+    }
+    out
+}
+
+/// The most distinct 4 KB pages one page save may write (its own records, its share of the
+/// keyword maintenance and the tree pages above them). Before the pre-fold, the save that
+/// reached the fold threshold rewrote the postings of every pending document in one commit.
+const MAX_PAGES_PER_SAVE: usize = 600;
+
+/// No single-writer page save writes more than `MAX_PAGES_PER_SAVE` distinct pages, counted at
+/// the file, across enough saves to pass the old fold threshold several times.
+#[test]
+fn no_page_save_writes_more_than_the_page_budget() {
+    let file = crate::test_support::CountingFile::default();
+    let store = crate::test_support::store_on_counting_file(&file);
+    for i in 0..1_500u64 {
+        put(
+            &store,
+            &format!("seed/p{i}"),
+            &format!("Seed {i}"),
+            &wide_words(i, 120),
+            "",
+            json!({}),
+        );
+    }
+    file.take_pages();
+    let mut pages = Vec::new();
+    for i in 0..200u64 {
+        put(
+            &store,
+            &format!("writes/w{i}"),
+            &format!("Write {i}"),
+            &wide_words(1_000_000 + i, 120),
+            "",
+            json!({}),
+        );
+        pages.push(file.take_pages());
+    }
+    let worst = pages.iter().copied().max().unwrap();
+    let mut sorted = pages.clone();
+    sorted.sort_unstable();
+    eprintln!(
+        "pages per save: p50 {} p99 {} max {worst} (limit {MAX_PAGES_PER_SAVE})",
+        sorted[sorted.len() / 2],
+        sorted[sorted.len() * 99 / 100]
+    );
+    assert!(
+        worst <= MAX_PAGES_PER_SAVE,
+        "a page save wrote {worst} distinct 4 KB pages (limit {MAX_PAGES_PER_SAVE}); per save: {pages:?}"
+    );
+    assert!(members(&store) > 0);
 }

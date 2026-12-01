@@ -45,7 +45,7 @@ fn write_state(store: &Store, state: &IndexState) {
 }
 
 /// A fresh store whose index is complete from its first write, as a fresh store is seeded.
-fn indexed(store: Store) -> Store {
+pub(crate) fn indexed(store: Store) -> Store {
     write_state(
         &store,
         &IndexState {
@@ -57,7 +57,7 @@ fn indexed(store: Store) -> Store {
     store
 }
 
-fn text<T: Serialize>(result: Result<T>) -> String {
+pub(crate) fn text<T: Serialize>(result: Result<T>) -> String {
     match result {
         Ok(v) => serde_json::to_string(&v).unwrap(),
         Err(e) => format!("error {}: {}", e.code, e.message),
@@ -380,13 +380,14 @@ pub(crate) fn members(store: &Store) -> usize {
     by_index + fuzzy_members(store)
 }
 
-/// Every `R` record but the state and the pending count.
+/// Every `R` record but the state, the pending count and the pre-fold's cursor.
 pub(crate) fn postings(store: &Store) -> BTreeMap<Vec<u8>, Vec<u8>> {
     let read = store.read().unwrap();
     let mut out = BTreeMap::new();
     scan_prefix(&*read, &[keys::TRIGRAM], false, &mut |k, v| {
         if k != keys::keyword_index_state().as_slice()
             && k != keys::keyword_pending_count().as_slice()
+            && k != keys::keyword_prefold_cursor().as_slice()
         {
             out.insert(k.to_vec(), v.to_vec());
         }
@@ -399,7 +400,7 @@ pub(crate) fn postings(store: &Store) -> BTreeMap<Vec<u8>, Vec<u8>> {
 /// Asserts the postings the writes kept, with the pending records folded in, equal the postings
 /// rebuilt from every page and chunk; first, that `verify` finds the index as kept (pending records
 /// included) in step.
-fn assert_fresh(store: &Store) {
+pub(crate) fn assert_fresh(store: &Store) {
     let report = super::super::index_build::verify(&*store.read().unwrap(), None).unwrap();
     assert!(report.ok, "verify before the fold: {report:?}");
     store.write(|w| super::super::pending::fold_all(w)).unwrap();

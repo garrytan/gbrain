@@ -265,7 +265,7 @@ describe('Rust engine on the store', () => {
     }
   });
 
-  withAddon('readRemoteForgetTier under the remote floor serves no caller record, a restricted or unrestricted brain and the owner, and refuses labelled-only and folder coverage', async () => {
+  withAddon('readRemoteForgetTier under the remote floor serves no caller record, a restricted or unrestricted brain, the owner, a labelled-only caller and folder coverage, and refuses a labelled-only audience', async () => {
     const { engine } = await open();
     await engine.putPage('notes/a', page);
     const { ids } = await engine.insertFacts([{ fact: 'f', entity_slug: 'people/a-example', source_markdown_slug: 'notes/a', row_num: 1, kind: 'fact', visibility: 'world', source: 'fence' }] as never, { source_id: 'default' });
@@ -275,9 +275,14 @@ describe('Rust engine on the store', () => {
       expect([kind, await withCallerAccess(access, read)]).toEqual([kind, expect.any(String)]);
     }
     expect(await read()).toEqual(expect.any(String));
-    // A labelled-only caller or pending folder coverage renders a floor the store has no form for.
-    expect(await code(() => withCallerAccess({ labelledOnly: true }, read))).toBe('engine_capability_missing');
-    expect(await code(() => withCallerAccess({ folderCoverage: [{ source_id: 'default', prefix: 'team/' }] }, read))).toBe('engine_capability_missing');
+    // A labelled-only caller reads a fact only where it is labelled (row 32e-b-5): this fact sits on an open page, so it reads none.
+    // Pending folder coverage hides a fact whose page is under the prefix, in its source only.
+    expect(await withCallerAccess({ labelledOnly: true }, read)).toBeNull();
+    expect(await withCallerAccess({ folderCoverage: [{ source_id: 'default', prefix: 'notes/' }] }, read)).toBeNull();
+    expect(await withCallerAccess({ folderCoverage: [{ source_id: 'default', prefix: 'team/' }] }, read)).toEqual(expect.any(String));
+    expect(await withCallerAccess({ folderCoverage: [{ source_id: 'other', prefix: 'notes/' }] }, read)).toEqual(expect.any(String));
+    // An audience of several identities has no store form yet.
+    expect(await code(() => withCallerAccess({ labelledOnly: true, audienceIdentities: [['member:a'], ['member:b']] }, read))).toBe('engine_capability_missing');
   });
 
   withAddon('a chunk vector of the wrong width is refused, and writes nothing', async () => {

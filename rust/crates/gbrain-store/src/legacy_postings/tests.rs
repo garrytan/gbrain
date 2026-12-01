@@ -139,12 +139,13 @@ fn old_brain(version: u32) -> (Arc<dyn Kv>, usize, Vec<Value>) {
     (kv, postings, said)
 }
 
-/// The formats this build opens from 8 on below its own: each one an older build stopped at.
+/// The formats this build opens from 8 on that still kept legacy postings: each one an older build
+/// stopped at.
 fn earlier_formats() -> Vec<u32> {
     crate::FORMAT_VERSIONS
         .iter()
         .copied()
-        .filter(|v| *v >= 8 && *v < crate::FORMAT_VERSION)
+        .filter(|v| *v >= 8 && *v < DROPPED_AT_FORMAT)
         .collect()
 }
 
@@ -231,7 +232,10 @@ fn an_upgrade_that_fails_at_its_commit_leaves_the_format_8_brain_and_runs_again(
 #[test]
 fn a_format_13_brain_keeps_its_pending_records_and_loses_its_legacy_postings() {
     assert!(earlier_formats().contains(&13));
+    // A store that folds only at the threshold, so the brain keeps pending records.
+    crate::keyword::FOLD_AT_OVERRIDE.with(|c| c.set(Some(i64::MAX)));
     let (kv, postings, said) = old_brain(13);
+    crate::keyword::FOLD_AT_OVERRIDE.with(|c| c.set(None));
     assert!(postings > 0);
     let pending = pending_records(&*kv);
     assert!(
@@ -406,7 +410,7 @@ fn a_concurrent_open_of_a_format_8_directory_upgrades_it() {
 /// again: a record under the legacy tag in a brain at this build's format survives it.
 #[test]
 fn a_later_format_s_upgrade_does_not_run_the_legacy_delete_again() {
-    assert_eq!(DROPPED_AT_FORMAT, crate::FORMAT_VERSION);
+    const { assert!(DROPPED_AT_FORMAT <= crate::FORMAT_VERSION) };
     let kv = crate::test_support::mem_kv();
     let store = Store::open_kv(kv.clone(), env(), OpenOptions::default()).unwrap();
     let mut key = vec![keys::POSTING];

@@ -357,7 +357,10 @@ fn a_state_without_the_build_has_nothing_to_do() {
 fn verify_finds_a_wrong_pending_set_and_a_drifted_pending_count() {
     let kv = mem_kv();
     let store = open(&kv, false).unwrap();
+    // Folding never runs, so the corpus leaves its pages pending.
+    crate::keyword::pending::FOLD_AT_OVERRIDE.with(|c| c.set(Some(i64::MAX)));
     crate::keyword::index::tests::corpus(&store);
+    crate::keyword::pending::FOLD_AT_OVERRIDE.with(|c| c.set(None));
     let read = || store.read().unwrap();
     let report = super::verify(&*read(), None).unwrap();
     assert!(report.ok, "{report:?}");

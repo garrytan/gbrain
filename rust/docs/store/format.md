@@ -4,8 +4,8 @@ Part of the store contract in [rust/README.md](../../README.md) ("The brain stor
 
 A brain's store format is the number in `FORMAT` and in the format record inside `records.redb`
 (`format_version`). A build opens the formats in `FORMAT_VERSIONS` (`addon.formatVersions`), which is
-every format from 1 to `FORMAT_VERSION` except the `allotted` ones in the registry below (formats 1 to 9, 12, 13
-and 14 today; `crates/gbrain-store/src/format.rs`). A brain at an older format is
+every format from 1 to `FORMAT_VERSION` except the `allotted` ones in the registry below (formats 1 to 9, 12, 13,
+14 and 20 today; `crates/gbrain-store/src/format.rs`). A brain at an older format is
 upgraded to `FORMAT_VERSION` when it opens, every step in one write transaction (`upgrade_format` in
 `crates/gbrain-store/src/lib.rs`); a brain at a newer format, or at a format the build does not list, is refused.
 
@@ -37,6 +37,9 @@ row is a number the trunk holds for another lane's branch, and this build neithe
 | 15 | allotted | Held by the trunk for lane 13 (W6) core-edit notices; this build does not open it. Allotted, renumber at intake (EMBER-format:1505-PST): batch 17 does not ship this number. | rust-engine/core-edit-notices-rust (lane 13, W6) | Defined on that branch. |
 | 16 | allotted | Held by the trunk for the multi-user commit log; this build does not open it. Allotted, renumber at intake (EMBER-format:1505-PST): batch 17 does not ship this number. | rust-engine/mu-commit-log-format16 | Defined on that branch. |
 | 17 | allotted | Held by the trunk for the extract_atoms page and transcript ledgers; this build does not open it. | rust-engine/extract-atoms-state | Defined on that branch. |
+| 18 | allotted | Claimed by two other lanes' branches: the multi-user commit log and the page generation index; this build does not open it. | rust-engine/multiuser (commit log, opt-in) and rust-engine/refresh-evidence-reads-h2 (page generation) | Defined on those branches. |
+| 19 | allotted | Claimed by another lane whose seeded stores are local and not pushed yet, so no branch census shows it; this build does not open it. | another lane (not pushed) | Defined on that branch. |
+| 20 | shipped | On a store with one writer, each write that stages keyword postings moves a budgeted slice of the pending records into the postings (`keyword/prefold.rs`), so no save folds every pending record at once. A pending document's posting keys may then hold terms its forward record does not list; every keyword read still takes the pending record, so results are unchanged, and whatever replaces or drops a pending record first deletes those keys (`pending::clear_prefolded`). The walk's position is a record of its own (`R 0x0A`), written in the step's commit, so a process per save goes on where the last one stopped. A statement of an explicit transaction stages and steps the same way, and a rollback takes the step and its position back with it. Store format 20 is the next free number above the census maximum when this change was pushed (19 is claimed by a lane whose stores are not pushed yet); the trunk may renumber it at merge by landing order, by changing `FORMAT_VERSION`. | vorflux/rust-fold-prefold, the commit "Saves no longer stall when keyword records fold" | Nothing to convert: a format-14 brain has no pre-folded key, so the step writes only the format record, and every other record stays byte for byte. A build that stops at format 14 refuses a format-20 brain as newer, because its next edit of a partly pre-folded document would leave a dropped term's key behind; going back means a re-seed. |
 
 ## Older builds
 

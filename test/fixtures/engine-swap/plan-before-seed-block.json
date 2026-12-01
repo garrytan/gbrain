@@ -535,7 +535,7 @@
       "No read call returns a fact's fence row, event type, dimension or attribution (facts.row_num, source_markdown_slug, event_type, dimension, value, value_hash, dim_status, attributed_to), so a fact added on Rust after the swap makes failback refuse by name."
     ],
     "remote_limits": [
-      "On a Rust brain the remote fact floors of a labelled-only member, and of any caller whose record holds a pending folder prefix, refuse by name (engine_capability_missing, RUST_ENGINE.md row 32e-b-5); the brain owner, other remote callers and the local CLI read as on the old engine.",
+      "On a Rust brain a labelled-only member with an audience of several identities, and an audience of several identities of ordinary members, refuse by name (engine_capability_missing, fail closed, RUST_ENGINE.md row 32e-b-5); the brain owner, other remote callers and the local CLI read as on the old engine.",
       "On Rust, OAuth apps must sign in again each time their access token expires, until refresh-token family revoke ships on Rust."
     ],
     "fingerprint_rule": "Fingerprint rule (the probe's own rule, both directions): where the Postgres or PGLite engine's lower() or whitespace class differs from the Rust engine on some characters, the run stops only if a stored fact holds one; with no such character, any probe mismatch stops it. Stock Postgres differs on dozens of rare characters (for example U+0085, next line), so its probe always reports mismatches; a brain whose facts hold none of them is not affected."

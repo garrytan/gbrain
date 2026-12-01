@@ -202,8 +202,9 @@ export function storePrivacyPolicy(
     const open = currentCallerAccess().restricted === false;
     const text = normalizeConceptInputs(rendered());
     for (const form of FACT_FORMS) {
-      const baseline = renderForStoreCaller(open ? { restricted: false } : {}, () => form.sql('facts'));
-      if (text === normalizeConceptInputs(baseline)) return factPolicyFlags(baseline);
+      const base = open ? { restricted: false } : {};
+      const baseline = renderForStoreCaller(base, () => form.sql('facts'));
+      if (text === normalizeConceptInputs(baseline)) return { ...factPolicyFlags(baseline), ...recordRenderingFlag(base) };
     }
     if (!opts.callerReaders) return undefined;
     const own = readers.identity.find(p => p.startsWith('member:'))?.slice('member:'.length);
@@ -252,9 +253,10 @@ export function storePrivacyPolicy(
         // only its entity gate reads the owner's lineage, so it is served as `ownerRead` with `provenanceLineage` false
         // (the provenance page judged with no identity), never `ownerLineage`.
         const ownerLineageFlags = record.lineage === true && record.owner === true
-          ? (form.memberCase ? { ownerRead: true, ownerLineage: true } : { ownerRead: true, provenanceLineage: false })
+          ? (form.memberCase ? { ownerRead: true, ownerLineage: true, callerRecord: true } : { ownerRead: true, provenanceLineage: false, callerRecord: true })
           : {};
-        return { ...factPolicyFlags(canonical), ...readers, ...(withFolders ? stored : {}), ...(judged ? { memberPage } : {}), ...(provenancePrivacyOff ? { provenancePrivacyOff: true } : {}), ...reference.flags, ...lineageFlags, ...ownerLineageFlags };
+        const recordFlags = recordRenderingFlag(record);
+        return { ...factPolicyFlags(canonical), ...readers, ...(withFolders ? stored : {}), ...(judged ? { memberPage } : {}), ...(provenancePrivacyOff ? { provenancePrivacyOff: true } : {}), ...reference.flags, ...recordFlags, ...lineageFlags, ...ownerLineageFlags };
       }
     }
     return undefined;
@@ -280,7 +282,40 @@ export function storeFloorPolicy(member: string): StorePrivacyPolicy {
   const { restricted, owner } = currentCallerAccess();
   const fresh = renderForStoreCaller({ restricted, owner }, () => remoteProvenanceFloorSql('facts'));
   if (text === normalizeConceptInputs(fresh)) return floor(fresh, !restricted);
-  refuseMember(member, 'the remote provenance floor for a caller whose labelled-only grant, folder coverage or relaxed privacy changes it');
+  const record = matchFloorRecord(text);
+  if (record) return { ...floor(record.sql, !restricted), ...record.flags };
+  refuseMember(member, 'the remote provenance floor for a caller whose labelled-only audience, relaxed privacy or other grants change it');
+}
+
+/**
+ * The remote provenance floor of a caller that is labelled-only (its member pages and lineage, `labelledOnlyFactSql`) or whose record
+ * holds pending folder prefixes (`coverageSql`), when the caller's own text equals the floor rendered for a fresh record of exactly
+ * those grants: the caller's `restricted` and `owner` flags, its folder coverage, and for a labelled-only caller its identity,
+ * satisfied folder rules, actor and lineage read (`callerReference`). The text match is the proof: a floor text this does not
+ * reproduce is not one the store models. Undefined for any other caller (the plain floors above decide), for a labelled-only
+ * audience of several identities (`callerReference` is null) and for an owner that is also labelled-only. `flags` is what the store
+ * policy and the remote floor hold; the floor never reads the caller's identity except through the labelled-only terms, and a
+ * record's folder rules are read by those terms alone, so a labelled-only floor is always sent as a caller record.
+ */
+export function matchFloorRecord(text: string): { sql: string; flags: Pick<StorePrivacyPolicy, 'labelledOnly' | 'folderCoverage' | 'callerRecord'> } | undefined {
+  const access = currentCallerAccess();
+  const labelled = access.labelledOnly === true;
+  const folderCoverage = access.folderCoverage.map(c => ({ source_id: c.source_id, prefix: c.prefix }));
+  if (!labelled && folderCoverage.length === 0) return undefined;
+  if (labelled && access.owner) return undefined;
+  const reference = callerReference();
+  if (!reference) return undefined;
+  const record: Partial<CallerAccess> = {
+    restricted: access.restricted, owner: access.owner, ...(folderCoverage.length ? { folderCoverage } : {}),
+    ...(labelled ? { identity: [...access.identity], satisfiedRuleIds: [...access.satisfiedRuleIds], ...(access.actor ? { actor: access.actor } : {}), ...reference.record } : {}),
+  };
+  const sql = renderForStoreCaller(record, () => remoteProvenanceFloorSql('facts'));
+  if (text !== normalizeConceptInputs(sql)) return undefined;
+  const labelledOnly = labelled ? reference.flags.labelledOnly : undefined;
+  return {
+    sql,
+    flags: { ...(labelledOnly ? { labelledOnly } : {}), ...(folderCoverage.length ? { folderCoverage } : {}), callerRecord: true },
+  };
 }
 
 /**
@@ -629,6 +664,31 @@ export function callerFoldersPagePolicy(readers: StoreCallerReaders, folders: Re
 }
 
 /**
+ * The remote owner's records a member-page admission is compared with (memberFactAdmitSql inside a fact list's visibility or
+ * `readOwnMemberFactIds`): the owner record, and for the owner's lineage read (GST-2490, the opt-in off, no audience) the same
+ * record with `lineage`. `record` is what the caller's text is rendered from, `policy` the page policy the store judges the member
+ * page by, as storePageTextPolicy serves an owner (`callerRecord`, and `ownerRead` for the lineage read). Empty for a caller that
+ * is not the owner.
+ */
+export function ownerMemberRecords(readers: StoreCallerReaders): Array<{ record: Partial<CallerAccess>; policy: StorePrivacyPolicy }> {
+  const access = currentCallerAccess();
+  if (!access.owner) return [];
+  const folders = callerFolders();
+  const stored = {
+    ...(folders.satisfiedRuleIds.length ? { satisfiedRuleIds: folders.satisfiedRuleIds } : {}),
+    ...(folders.folderCoverage.length ? { folderCoverage: folders.folderCoverage } : {}),
+  };
+  const base: Partial<CallerAccess> = { ...readers, ...folders, hidePrivate: access.hidePrivate, restricted: access.restricted !== false, owner: true,
+    ...(access.ownerReads ? { ownerReads: access.ownerReads } : {}) };
+  const records: Array<{ record: Partial<CallerAccess>; ownerRead: boolean }> = [{ record: base, ownerRead: false }];
+  if (access.lineage && !access.ownerReadsRestricted && access.audienceKindMembers.length === 0) records.push({ record: { ...base, lineage: true }, ownerRead: true });
+  return records.map(({ record, ownerRead }) => {
+    const canonical = renderForStoreCaller(record, () => privatePagesFilterForCaller('p'));
+    return { record, policy: { ...pagePolicyFlags(canonical), ...readers, ...stored, callerRecord: true, ...(ownerRead ? { ownerRead: true } : {}) } };
+  });
+}
+
+/**
  * `render` for a fresh caller record of just `record`, as a reference the caller's text is compared with. The record
  * keeps the caller's remote policy, whose schema version picks the owner-only and concept-input forms
  * (readSchemaVersion), so a request whose engine scope has not recorded the version renders its reference in the
@@ -636,8 +696,7 @@ export function callerFoldersPagePolicy(readers: StoreCallerReaders, folders: Re
  * remote policy renders outside any caller record, as the no-caller baseline always has.
  */
 export function renderForStoreCaller<T>(record: Partial<CallerAccess>, render: () => T): T {
-  const remotePolicy = currentCallerAccess().remotePolicy;
-  const fresh: Partial<CallerAccess> = { ...(remotePolicy ? { remotePolicy } : {}), ...record };
+  const fresh = storeCallerRecord(record);
   return withoutCallerAccess(() => Object.keys(fresh).length === 0 ? render() : withCallerAccess(fresh, render));
 }
 /**
@@ -675,6 +734,20 @@ export async function refuseUnmodelledLineage(
 function callerStoreRecord(access: ReturnType<typeof currentCallerAccess>): boolean {
   return !access.owner && !access.lineage && !access.labelledOnly && !access.ownerReadsRestricted && access.hidePrivate
     && access.audience === null && access.audienceIdentities.length === 0 && access.audienceKindMembers.length === 0 && access.actor === null;
+}
+
+function storeCallerRecord(record: Partial<CallerAccess>): Partial<CallerAccess> {
+  const remotePolicy = currentCallerAccess().remotePolicy;
+  return { ...(remotePolicy ? { remotePolicy } : {}), ...record };
+}
+
+/**
+ * `callerRecord` for a policy whose text renderForStoreCaller(record) rendered: set when it renders inside a caller record. There
+ * `coverageSql` reads the record's own folder coverage (empty when it holds none) and never the live pending prefixes, so the store
+ * must judge folder state by the record that the request captured, not by a narrowing that became pending after it.
+ */
+export function recordRenderingFlag(record: Partial<CallerAccess>): { callerRecord?: true } {
+  return Object.keys(storeCallerRecord(record)).length > 0 ? { callerRecord: true } : {};
 }
 
 /** The process-setting flags of a rendered page policy, and its owner-only form. */

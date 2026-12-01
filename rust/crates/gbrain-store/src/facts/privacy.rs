@@ -643,6 +643,18 @@ pub(crate) fn version_hidden(
     !(readers_allow && privacy_allows)
 }
 
+/// Whether the snapshot policy of `pickValidTimeEdition` hides a version of `page`: [`version_hidden`] and, for a labelled-only
+/// policy, the labelled-only conjunct of a version ([`version_unlabelled`], `live_labelled` from [`live_labelled`]).
+pub(crate) fn edition_hidden(
+    page: &PageRecord,
+    page_type: &str,
+    fm: &Map<String, Value>,
+    policy: &PrivacyPolicy,
+    live_labelled: Option<bool>,
+) -> bool {
+    version_hidden(page, page_type, fm, policy) || version_unlabelled(fm, policy, live_labelled)
+}
+
 /// Whether `getVersions` under a caller page policy hides a version of `page`:
 /// `callerReadersAllowedSql(pv, 'snapshot')` judges the version's readers by the policy's identity,
 /// then, with `entity_privacy`, `privacyForCaller(p, privateSnapshotFilterFragment(pv))` judges its
@@ -1153,7 +1165,7 @@ fn declared_items(frontmatter: &Map<String, Value>) -> Option<Vec<Option<String>
 /// `labelledOnlyFactSql`: the fact sits on the caller's own member page ([`own_page_fact`]) or, with lineage on, on a provenance
 /// page (the fact's source and `source_markdown_slug`, a soft-deleted page included, as the SQL has no `deleted_at` test) that
 /// `labelledOnlySql` passes ([`page_labelled`]). With no such page the second arm is false, and `own` alone decides.
-fn fact_labelled(
+pub(crate) fn fact_labelled(
     read: &dyn KvRead,
     row: &FactRecord,
     labelled: &LabelledOnly,
@@ -1391,6 +1403,50 @@ mod tests {
     use crate::pages::{PageInput, PutPageOptions};
     use crate::test_support::store;
     use serde_json::{Map, Value, json};
+
+    /// A labelled-only policy hides an edition that no reader names unless its live page is labelled for the caller; an edition that
+    /// names readers none of which is the caller stays hidden whatever its live page; a policy with no labelled-only terms hides
+    /// by the version's own fields alone.
+    #[test]
+    fn an_edition_under_a_labelled_only_policy_needs_its_own_name_or_a_labelled_live_page() {
+        let policy: PrivacyPolicy = serde_json::from_value(json!({
+            "honorAliases": true, "entityPrivacy": true, "identity": ["member:carol-example"],
+            "labelledOnly": { "identity": ["member:carol-example", "carol-example"] },
+        }))
+        .unwrap();
+        let page = put(&store(), "notes/edition");
+        let fm = |value: Value| value.as_object().unwrap().clone();
+        let none = fm(json!({}));
+        let names_carol = fm(json!({ "readable_by": ["member:carol-example"] }));
+        let names_dana = fm(json!({ "readable_by": ["member:dana-example"] }));
+        let hidden = |fm: &Map<String, Value>, live: Option<bool>| {
+            edition_hidden(&page, "note", fm, &policy, live)
+        };
+        assert!(
+            hidden(&none, Some(false)),
+            "no reader names it and the live page is not labelled"
+        );
+        assert!(
+            !hidden(&none, Some(true)),
+            "the live page is labelled for the caller"
+        );
+        assert!(
+            !hidden(&names_carol, Some(false)),
+            "the edition names the caller"
+        );
+        assert!(
+            hidden(&names_dana, Some(true)),
+            "an edition that names another reader alone"
+        );
+        let plain = PrivacyPolicy {
+            labelled_only: None,
+            ..policy.clone()
+        };
+        assert!(
+            !edition_hidden(&page, "note", &none, &plain, None),
+            "no labelled-only terms: the version's own fields judge"
+        );
+    }
 
     fn readers(value: Value) -> Option<Vec<String>> {
         let mut frontmatter = Map::new();
