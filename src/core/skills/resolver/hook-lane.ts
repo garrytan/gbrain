@@ -457,7 +457,7 @@ async function laneTurn(event: 'user-prompt' | 'session-start', harness: LaneHar
   const posted = await askWorker(worker, { input: { message: prompt, harness, ...turnSettings, ...(sessionId ? { session_id: sessionId } : {}), ...(reset ? { reset_session: true } : {}) }, home, catalogs, deadlineMs: Math.max(1, turnLeft() - COMMIT_RESERVE_MS), router });
   if (posted.error || !posted.output) return { outcome: 'error', code: posted.error?.code ?? 'skill_resolver_internal', catalogs };
   const out = posted.output;
-  if (out.meta.index_stale && settings.autoRebuild) await scheduleStaleRebuilds(home, catalogs, spawnFn);
+  if ((out.meta.index_stale || out.error?.code === 'skill_index_incompatible') && settings.autoRebuild) await scheduleStaleRebuilds(home, catalogs, spawnFn, out.error?.code === 'skill_index_incompatible');
   const routerLog: LaneRouterLog | undefined = out.router ? { by: out.router.answered_by, ...(out.router.fallback ? { code: out.router.fallback.code } : {}), ms: out.router.ms } : undefined;
   const vectors: LaneVectorsLog | undefined = out.vectors ? { used: out.vectors.used, ...(out.vectors.fallback ? { code: out.vectors.fallback.code } : {}), ms: out.vectors.ms } : undefined;
   if (out.error) return { outcome: 'error', code: out.error.code, catalogs, router: routerLog, vectors };
@@ -533,11 +533,11 @@ async function projectCatalog(harness: 'claude-code' | 'codex', root: string, ho
   } catch { return null; }
 }
 
-/** Rebuild each catalog the turn marked stale (stale.stamp) from its receipt's recorded command; an adapter-owned (stdin) catalog has none and is skipped. */
-async function scheduleStaleRebuilds(home: string, catalogs: string[], spawnFn: (argv: string[]) => void): Promise<void> {
+/** Rebuild each catalog the turn marked stale (stale.stamp), or incompatible after an upgrade, from its receipt's recorded command; an adapter-owned (stdin) catalog has none and is skipped. */
+async function scheduleStaleRebuilds(home: string, catalogs: string[], spawnFn: (argv: string[]) => void, includeIncompatible = false): Promise<void> {
   for (const name of catalogs) {
     try {
-      await stat(catalogFile(home, name, 'stale.stamp'));
+      if (!includeIncompatible) await stat(catalogFile(home, name, 'stale.stamp'));
       const receipt = await readJsonFile(catalogFile(home, name, 'receipt.json')) as { build?: { rebuild_argv?: unknown } };
       const argv = receipt.build?.rebuild_argv;
       if (!Array.isArray(argv) || argv[0] !== 'gbrain' || argv.some(a => typeof a !== 'string')) continue;

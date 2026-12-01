@@ -33,16 +33,21 @@ import type { SkillJob } from './frontmatter.ts';
 
 export const INDEX_FORMAT = 1;
 export const RANKER_ID = 'bm25f-a5';
-export const RANKER_VERSION = 1;
+export const RANKER_VERSION = 2;
 export const FIELDS = ['name', 'description', 'triggers', 'routing', 'body'] as const;
 export type Field = (typeof FIELDS)[number];
 export type Variant = 'D' | 'T';
 export interface Bm25Params { k1: number; b: number; w: Record<Field, number> }
 
-/** Frozen on the Step 1 dev split (gbrain-evals docs/benchmarks/2026-11-07-skill-ranker-offline, results/calibration.json, arm A5). */
+/**
+ * BM25F v2 parameters: both variants index and weight triggers and routing rows
+ * (so hubs and triggered skills in mixed catalogs are never silenced), with lower
+ * k1 and sub-linear per-field length normalization in rank.ts so short turns clear
+ * top_gate and large consolidated hubs are not crushed against small leaf skills.
+ */
 export const VARIANT_PARAMS: Readonly<Record<Variant, Bm25Params>> = {
-  D: { k1: 1.6, b: 0.75, w: { name: 2, description: 1, triggers: 0, routing: 0, body: 0.2 } },
-  T: { k1: 0.9, b: 0.75, w: { name: 1, description: 1, triggers: 3, routing: 3, body: 0.2 } },
+  D: { k1: 1.2, b: 0.35, w: { name: 2.2, description: 1.1, triggers: 2.2, routing: 2.2, body: 0.35 } },
+  T: { k1: 1.2, b: 0.35, w: { name: 1.8, description: 1.1, triggers: 2.4, routing: 2.4, body: 0.35 } },
 };
 /** sha256 of the Step 1 dev split (data/dev.jsonl) the constants were tuned on. */
 export const CALIBRATION_SPLIT_SHA256 = '7b39cb156940ea522d0d7053c67a550c40ef18170df4499f2961cf163742ba76';
@@ -60,12 +65,12 @@ export function summaryOf(description: string): string {
   return `${(sp > 40 ? c.slice(0, sp) : c).replace(/[\s,.;:]+$/, '')}…`;
 }
 
-export function fieldText(s: SkillRecord, f: Field, variant: Variant): string {
+export function fieldText(s: SkillRecord, f: Field, _variant: Variant): string {
   if (f === 'name') return s.name.replace(/[-_:]/g, ' ');
-  if (f === 'description') return s.whenToUse ? `${s.description} ${s.whenToUse}` : s.description;
-  if (f === 'triggers') return variant === 'D' ? '' : s.triggers.join(' . ');
-  if (f === 'routing') return variant === 'D' ? '' : s.routing.join(' . ');
-  return s.body;
+  if (f === 'description') return [s.description, s.whenToUse, s.refDescription].filter(Boolean).join(' ');
+  if (f === 'triggers') return [...s.triggers, ...(s.refTriggers ?? [])].join(' . ');
+  if (f === 'routing') return s.routing.join(' . ');
+  return s.refBody ? `${s.body}\n${s.refBody}` : s.body;
 }
 
 /** aud: 1 marks an `audience: owner` skill, never offered outside its owner's sessions; jobs is its `gbrain_jobs`, written only when it declares some. */
@@ -112,8 +117,12 @@ export function encodeIndex(records: readonly SkillRecord[], variant: Variant): 
   const avg = new Float64Array(5);
   for (let fi = 0; fi < 5; fi++) {
     let sum = 0;
-    for (let d = 0; d < n; d++) sum += lens[d * 5 + fi]!;
-    avg[fi] = Math.max(1e-9, n ? sum / n : 0);
+    let count = 0;
+    for (let d = 0; d < n; d++) {
+      const l = lens[d * 5 + fi]!;
+      if (l > 0) { sum += l; count++; }
+    }
+    avg[fi] = Math.max(1e-9, count ? sum / count : 0);
   }
   const terms = [...termDocs.keys()].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   const termStr = terms.join('\n');

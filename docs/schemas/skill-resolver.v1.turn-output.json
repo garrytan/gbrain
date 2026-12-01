@@ -159,7 +159,10 @@
           "const": "bm25f-a5"
         },
         "version": {
-          "const": 1
+          "enum": [
+            1,
+            2
+          ]
         },
         "variant": {
           "type": [

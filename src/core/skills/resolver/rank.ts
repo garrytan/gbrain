@@ -13,7 +13,10 @@
  * best skill scores below it over maxIdf.
  */
 import { FIELDS, type IndexReader } from './index-format.ts';
-import { lexTerms } from './tokenize.ts';
+import { queryTerms } from './tokenize.ts';
+
+/** Per-field b multipliers (name, description, triggers, routing, body): list-like trigger/routing fields normalize gently so large multi-workflow hubs are not crushed. */
+const FIELD_B_SCALE = [1.0, 0.75, 0.4, 0.4, 0.85] as const;
 
 export interface Ranked { doc: number; score: number; norm: number }
 export interface RankResult {
@@ -78,16 +81,17 @@ const byName = (ix: IndexReader) => (a: Ranked, b: Ranked) => {
 export function rankIndex(ix: IndexReader, message: string, check: () => void = () => {}): RankResult {
   const p = ix.header.ranker.params;
   const w = FIELDS.map(f => p.w[f]);
+  const bf = FIELD_B_SCALE.map(s => p.b * s);
   const scores = new Float64Array(ix.n);
   const nameHits = new Set<number>();
   const seenTerms: { term: string; docs: Uint32Array; tfs: Uint16Array }[] = [];
   let idfSum = 0;
-  for (const q of new Set(lexTerms(message))) {
+  for (const { term: q, weight: qw, direct } of queryTerms(message)) {
     const ti = ix.termIndex(q);
     if (ti < 0) continue;
     const df = ix.df(ti);
     const idf = Math.log(1 + (ix.n - df + 0.5) / (df + 0.5));
-    idfSum += idf;
+    idfSum += qw * idf;
     const { docs, tfs } = ix.postings(ti);
     seenTerms.push({ term: q, docs, tfs });
     for (let k = 0; k < docs.length; k++) {
@@ -97,10 +101,12 @@ export function rankIndex(ix: IndexReader, message: string, check: () => void = 
       for (let f = 0; f < 5; f++) {
         const tf = tfs[k * 5 + f]!;
         if (!tf) continue;
-        t += (w[f]! * tf) / (1 - p.b + (p.b * ix.lens[doc * 5 + f]!) / ix.avg[f]!);
+        const ratio = ix.lens[doc * 5 + f]! / ix.avg[f]!;
+        const dampRatio = ratio > 1 ? 1 + Math.log(ratio) : ratio;
+        t += (w[f]! * tf) / (1 - bf[f]! + bf[f]! * dampRatio);
       }
-      scores[doc] += (idf * t) / (p.k1 + t);
-      if (tfs[k * 5]! > 0) nameHits.add(doc);
+      scores[doc] += (qw * idf * t) / (p.k1 + t);
+      if (direct && tfs[k * 5]! > 0) nameHits.add(doc);
     }
     check();
   }

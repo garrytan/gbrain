@@ -106,7 +106,9 @@ const bodyHash = (s: SkillRecord) => sha(s.body);
 
 /** sha256 over every effective input that affects ranking, eligibility or loading. */
 export function catalogHash(skills: readonly SkillRecord[], skipped: readonly SkippedSkill[], routingRows: number, scope: string): string {
-  const rows = skills.map(s => [s.id, s.name, s.description, s.whenToUse ?? '', s.triggers, s.routing, bodyHash(s), s.path ?? '', s.namespace ?? '', ...(s.deprecated ? [{ deprecated: s.replacedBy ?? true }] : []), ...(s.audience ? [{ audience: s.audience }] : []), ...(s.jobs ? [{ jobs: s.jobs }] : [])]);
+  const rows = skills.map(s => [s.id, s.name, s.description, s.whenToUse ?? '', s.triggers, s.routing, bodyHash(s), s.path ?? '', s.namespace ?? '',
+    ...(s.refTriggers || s.refDescription || s.refBody ? [{ refs: [s.refTriggers ?? [], s.refDescription ?? '', s.refBody ? sha(s.refBody) : ''] }] : []),
+    ...(s.deprecated ? [{ deprecated: s.replacedBy ?? true }] : []), ...(s.audience ? [{ audience: s.audience }] : []), ...(s.jobs ? [{ jobs: s.jobs }] : [])]);
   const skips = skipped.map(k => [k.reason, k.id ?? '', k.path ?? '', k.kept ?? '']).sort((a, b) => (JSON.stringify(a) < JSON.stringify(b) ? -1 : 1));
   return sha(JSON.stringify({ v: 1, skills: rows, skipped: skips, routing_rows: routingRows, scope }));
 }
@@ -154,7 +156,7 @@ async function readSource(input: BuildInput): Promise<SourceRead> {
   if (input.bundled) return readBundledSource();
   const text = input.fromJsonStdin ? input.fromJson! : (() => {
     const b = readBounded(input.fromJson!, JSON_INPUT_CAP_BYTES);
-    if (b === 'too_large') throw new ResolverError('skill_source_invalid', 'The JSON catalog is over 64 MB.', { suggestion: 'Pass at most 10,000 skills in at most 64 MB; bodies past 4 KB are trimmed.' });
+    if (b === 'too_large') throw new ResolverError('skill_source_invalid', 'The JSON catalog is over 64 MB.', { suggestion: 'Pass at most 10,000 skills in at most 64 MB; bodies past 12 KB are trimmed.' });
     return b.toString('utf8');
   })();
   const json = readJsonSource(text);
@@ -320,6 +322,7 @@ export async function catalogStatus(name: string, opts: { home?: string } = {}):
   try { indexVerified = sha(readFileSync(join(dir, 'index.bin'))) === r.index.index_hash; } catch { /* missing */ }
   let staleReason: string | null = indexVerified ? null : 'index_hash_mismatch';
   if (!staleReason && r.gbrain_version !== VERSION) staleReason = 'gbrain_version_changed';
+  if (!staleReason && (r.ranker?.id !== RANKER_ID || r.ranker?.version !== RANKER_VERSION || r.ranker?.tokenizer !== TOKENIZER_ID)) staleReason = 'ranker_changed';
   if (!staleReason) {
     try {
       const src = r.catalog.source;
