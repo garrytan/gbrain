@@ -8,7 +8,8 @@
 //! - `stream_visible`: the open lifetime and its live page (same source and slug, the page id when
 //!   the lifetime has one) under the remote read floor ([`PrivacyPolicy`]), and for a fact or take
 //!   the page not quarantined; null when there is no such page.
-//! - `later_private`: the claim index, a later private event of the same claim and subject kind.
+//! - `later_private`: the claim index, a later private event of the same claim and subject kind (the newest private
+//!   event of a claim is found once, so a long claim costs a few entries per event).
 //! - `take_holder`: the event's `value->>'holder'`, else the newest earlier take event of the same
 //!   subject that names one (the subject index).
 //! - the grant: with `granted_sources`, a link's lifetime must belong to a page of a granted source and a slug ref must lie in
@@ -42,6 +43,8 @@ const HIDDEN: &str = "derived.hidden";
 pub(super) const COVERAGE_KEY: &str = "[\"coverage\"]";
 /// How many candidate events the history read takes per scan.
 const BATCH: usize = 256;
+/// Entries of a claim's index read at a time while looking for its newest private event.
+const CHUNK: usize = 64;
 
 /// `readBeliefHistoryRows`' query (`BeliefHistoryRowQuery`) and the floor the member read.
 #[derive(Debug, Clone, Deserialize)]
@@ -139,6 +142,22 @@ pub(super) fn index_entries(
     Ok(out)
 }
 
+/// The newest `limit` entries of an index range, as `index_entries` reads them, newest first.
+fn index_chunk(
+    read: &dyn KvRead,
+    (start, end): (Vec<u8>, Vec<u8>),
+    limit: usize,
+) -> Result<Vec<(String, u64)>> {
+    let mut out = Vec::new();
+    read.scan(&start, &end, true, &mut |k, v| {
+        if let Some(id) = key_id(k) {
+            out.push((String::from_utf8_lossy(v).into_owned(), id));
+        }
+        out.len() < limit
+    })?;
+    Ok(out)
+}
+
 pub(super) fn load_event(
     read: &dyn KvRead,
     op: &str,
@@ -188,6 +207,11 @@ struct RowFacts<'a> {
     hidden: HashMap<(String, String), Vec<u64>>,
     /// Whether each lifetime a link key names is open with a live page that passes the floor (and lies in a granted source).
     lifetimes: HashMap<String, bool>,
+    /// The newest private event id of each claim `(claim fingerprint, incarnation, subject kind)`, `None` with none:
+    /// a later private event exists exactly when it is above the event's own id. Found once per claim.
+    private_claims: HashMap<(String, String, String), Option<u64>>,
+    /// The take events of each `(subject key, incarnation)` that name a holder, as `(id, holder)` in id order.
+    holders: HashMap<(String, String), Vec<(u64, String)>>,
     /// The granted sources, when the read has a grant.
     granted: Option<BTreeSet<String>>,
     /// The incarnations of the granted sources, read when a link key names a page by slug.
@@ -260,41 +284,78 @@ impl RowFacts<'_> {
             .any(|&h| h != e.id && (h > e.id || e.origin == "backfill")))
     }
 
-    fn later_private(&self, e: &EventRecord) -> Result<bool> {
+    /// Whether a later event of the same claim and subject kind is private. The newest private event of the claim
+    /// is looked for once, newest first, and stops at the first one, so each event of a long claim asks a map and
+    /// not the rest of the claim's index.
+    fn later_private(&mut self, e: &EventRecord) -> Result<bool> {
         let Some(fp) = &e.claim_fp else {
             return Ok(false);
         };
-        let prefix = part_key(&[keys::TRUST, CLAIMS], &[&e.source_id, fp], None);
-        let range = id_range(&prefix, e.id.saturating_add(1), None);
-        for (inc, id) in index_entries(self.read, range, false)? {
-            if inc != e.source_incarnation {
-                continue;
-            }
-            let v = load_event(self.read, OP, &e.source_id, &inc, id)?;
-            if v.subject_kind == e.subject_kind && v.visibility == "private" {
-                return Ok(true);
-            }
+        let claim = (
+            fp.clone(),
+            e.source_incarnation.clone(),
+            e.subject_kind.clone(),
+        );
+        if !self.private_claims.contains_key(&claim) {
+            let newest = self.newest_private(e, fp)?;
+            self.private_claims.insert(claim.clone(), newest);
         }
-        Ok(false)
+        Ok(self.private_claims[&claim].is_some_and(|newest| newest > e.id))
     }
 
-    fn take_holder(&self, e: &EventRecord) -> Result<Option<String>> {
+    /// The newest private event of `e`'s claim, incarnation and subject kind, read newest first in chunks and
+    /// stopped at the first.
+    fn newest_private(&self, e: &EventRecord, fp: &str) -> Result<Option<u64>> {
+        let prefix = part_key(&[keys::TRUST, CLAIMS], &[&e.source_id, fp], None);
+        let mut below = None;
+        loop {
+            let chunk = index_chunk(self.read, id_range(&prefix, 0, below), CHUNK)?;
+            let Some(&(_, oldest)) = chunk.last() else {
+                return Ok(None);
+            };
+            for (inc, id) in &chunk {
+                if *inc != e.source_incarnation {
+                    continue;
+                }
+                let v = load_event(self.read, OP, &e.source_id, inc, *id)?;
+                if v.subject_kind == e.subject_kind && v.visibility == "private" {
+                    return Ok(Some(*id));
+                }
+            }
+            if chunk.len() < CHUNK {
+                return Ok(None);
+            }
+            below = Some(oldest);
+        }
+    }
+
+    /// The take holder: the event's own, else the newest earlier take event of its key that names one, in its
+    /// incarnation. The events of a key that name a holder are read once.
+    fn take_holder(&mut self, e: &EventRecord) -> Result<Option<String>> {
         if e.subject_kind != "take" {
             return Ok(None);
         }
         if let Some(h) = holder(&e.value) {
             return Ok(Some(h));
         }
-        let prefix = subject_prefix(&e.source_id, "take", &e.subject_key);
-        for (inc, id) in index_entries(self.read, id_range(&prefix, 0, Some(e.id)), true)? {
-            if inc != e.source_incarnation {
-                continue;
+        let key = (e.subject_key.clone(), e.source_incarnation.clone());
+        if !self.holders.contains_key(&key) {
+            let prefix = subject_prefix(&e.source_id, "take", &e.subject_key);
+            let mut named = Vec::new();
+            for (inc, id) in index_entries(self.read, id_range(&prefix, 0, None), false)? {
+                if inc == e.source_incarnation {
+                    if let Some(h) =
+                        holder(&load_event(self.read, OP, &e.source_id, &inc, id)?.value)
+                    {
+                        named.push((id, h));
+                    }
+                }
             }
-            if let Some(h) = holder(&load_event(self.read, OP, &e.source_id, &inc, id)?.value) {
-                return Ok(Some(h));
-            }
+            self.holders.insert(key.clone(), named);
         }
-        Ok(None)
+        let named = &self.holders[&key];
+        let before = named.partition_point(|(id, _)| *id < e.id);
+        Ok(before.checked_sub(1).map(|i| named[i].1.clone()))
     }
 
     fn facts(&mut self, e: &EventRecord) -> Result<Facts> {
@@ -474,6 +535,8 @@ impl Store {
             streams: HashMap::new(),
             hidden: HashMap::new(),
             lifetimes: HashMap::new(),
+            private_claims: HashMap::new(),
+            holders: HashMap::new(),
             granted: q
                 .granted_sources
                 .as_ref()
@@ -515,6 +578,10 @@ impl Store {
                     break;
                 }
                 if facts.hidden_by_later(&e)? {
+                    continue;
+                }
+                // A private event is never sent to a remote caller: no fact of it needs reading.
+                if holders.is_some() && e.visibility != "world" {
                     continue;
                 }
                 let f = facts.facts(&e)?;
