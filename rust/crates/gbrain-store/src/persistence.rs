@@ -139,6 +139,7 @@ mod worktree_claim_tests;
 mod worktree_rows;
 mod worktrees;
 pub(crate) use worktrees::worktree_owner_host;
+pub(crate) use worktrees::{brain_managed_in, is_brain_mode_key};
 
 /// Whether the source holds a worktree binding at its current incarnation (the doctor's `bound`).
 pub(crate) fn is_source_claimed(read: &dyn KvRead, source_id: &str) -> Result<bool> {

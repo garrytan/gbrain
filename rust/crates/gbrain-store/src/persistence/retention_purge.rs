@@ -63,27 +63,14 @@ pub struct ExpiringOrigin {
     pub slug: String,
 }
 
-/// One expired tombstone (`listExpiredPages`, `listOwedExpiredPages`): `deleted_us` is its soft-delete time in microseconds
-/// as text (`floor(extract(epoch FROM deleted_at)*1000000)::bigint::text`), what an approval binds a purge to.
+/// One expired tombstone (`listExpiredPages`, `listOwedExpiredPages`): its soft-delete time in whole microseconds as
+/// decimal text, the instant an approved purge binds (GST-4183 `purgeTargetOf`).
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct ExpiredPage {
     pub id: u64,
     pub source_id: String,
     pub slug: String,
     pub deleted_us: String,
-}
-
-impl ExpiredPage {
-    /// `None` for a live page: only a tombstone is listed.
-    fn of(page: PageRecord) -> Option<Self> {
-        let deleted_us = deleted_us(&page)?;
-        Some(Self {
-            id: page.id,
-            source_id: page.source_id,
-            slug: page.slug,
-            deleted_us,
-        })
-    }
 }
 
 /// The new fields of `recordPurgeFailureRecord`: `first` is the `[park]` JSON text the first failure stores.
@@ -611,8 +598,15 @@ impl Store {
         let cutoff = cutoff_us(self.env.now_micros(), hours)?;
         let mut pages: Vec<ExpiredPage> = all_pages(&*read)?
             .into_iter()
-            .filter(|p| p.deleted_at_us.is_some_and(|at| at < cutoff))
-            .filter_map(ExpiredPage::of)
+            .filter_map(|p| match p.deleted_at_us {
+                Some(at) if at < cutoff => Some(ExpiredPage {
+                    id: p.id,
+                    source_id: p.source_id,
+                    slug: p.slug,
+                    deleted_us: at.to_string(),
+                }),
+                _ => None,
+            })
             .collect();
         pages.sort_by_key(|p| p.id);
         Ok(pages)
@@ -628,7 +622,7 @@ impl Store {
     }
 
     /// `listOwedExpiredPages(ids, hours)`: the tombstones among `ids` deleted before now minus `hours` that no
-    /// identity-downgrade, atom-retirement, derived-retirement or origin-park hold keeps, by `deleted_at`, then id, with their `deleted_us`.
+    /// identity-downgrade, atom-retirement, derived-retirement or origin-park hold keeps, by `deleted_at`, then id.
     pub fn list_owed_expired_pages(&self, ids: &[i64], hours: &str) -> Result<Vec<ExpiredPage>> {
         let read = self.read()?;
         let read: &dyn KvRead = &*read;
@@ -650,7 +644,15 @@ impl Store {
             }
         }
         kept.sort_by(|a, b| a.deleted_at_us.cmp(&b.deleted_at_us).then(a.id.cmp(&b.id)));
-        Ok(kept.into_iter().filter_map(ExpiredPage::of).collect())
+        Ok(kept
+            .into_iter()
+            .map(|p| ExpiredPage {
+                deleted_us: p.deleted_at_us.unwrap_or_default().to_string(),
+                id: p.id,
+                source_id: p.source_id,
+                slug: p.slug,
+            })
+            .collect())
     }
 }
 

@@ -16,6 +16,10 @@
  *  - Seam: none. Real engines, typed members only (no executeRaw: D18). Status rows are written with
  *    writeMentionIndexStatus, the member the mention pass writes them with. "Missing" is the same brain after the
  *    private pages are soft-deleted.
+ *  - Timing: a status row saves its count time less MENTION_COUNT_MARGIN_SECONDS, and coverage adds the due pages
+ *    written since then, so a page written inside the margin before a status write is counted again. The cases that
+ *    write a status row wait one second past the margin first (pastMargin), so the pages seeded before it are older
+ *    than the saved count time and each count stays exact. A longer wait gives the same result.
  */
 import { describe, expect } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
@@ -26,7 +30,7 @@ import { operations } from '../../src/core/operations.ts';
 import { parityArms } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { readMentionCoverage, type MentionCoverage } from '../../src/core/mentions/coverage.ts';
-import { INDEX_VERSION_STAMP } from '../../src/core/mentions/pass.ts';
+import { INDEX_VERSION_STAMP, MENTION_COUNT_MARGIN_SECONDS } from '../../src/core/mentions/pass.ts';
 import { buildEntityCard } from '../../src/core/verbs/entity-card.ts';
 import { lookupEntityNames } from '../../src/core/verbs/entity-names.ts';
 
@@ -53,6 +57,11 @@ async function seedWorld(engine: BrainEngine): Promise<void> {
 async function seedPrivate(engine: BrainEngine): Promise<void> {
   await engine.putPage(PRIVATE[0]!, page('Secret', { compiled_truth: 'Secret about Acme Example.', frontmatter: { visibility: 'private' } }));
   await engine.putPage(PRIVATE[1]!, page('Hidden', { frontmatter: { visibility: 'private' } }));
+}
+
+/** Wait until the pages written so far are older than a status row written next would save as its count time. */
+async function pastMargin(): Promise<void> {
+  await Bun.sleep((MENTION_COUNT_MARGIN_SECONDS + 1) * 1000);
 }
 
 async function dropPrivate(engine: BrainEngine): Promise<void> {
@@ -100,6 +109,7 @@ describe('engine parity: mention coverage for a caller that may not read private
     { methods: ['putPage', 'setPageAliases', 'addLinksBatch', 'softDeletePage', 'writeMentionIndexStatus', 'readMentionIndexStatus', 'countMentionDueSince'] },
     async (engine: BrainEngine) => {
       await seedWorld(engine);
+      await pastMargin();
       await writeStatus(engine, 'complete', 0);
       const before = { remote: await remote(engine), local: await local(engine) };
       await seedPrivate(engine);
@@ -119,6 +129,7 @@ describe('engine parity: mention coverage for a caller that may not read private
     async (engine: BrainEngine) => {
       await seedWorld(engine);
       await seedPrivate(engine);
+      await pastMargin();
       // The pass saved the whole-source count: 3 world pages and 2 private pages, none scanned yet.
       await writeStatus(engine, 'pending', 5);
       const hidden = { remote: await remote(engine), local: await local(engine) };
@@ -138,6 +149,7 @@ describe('engine parity: mention coverage for a caller that may not read private
     async (engine: BrainEngine) => {
       await seedWorld(engine);
       await seedPrivate(engine);
+      await pastMargin();
       await writeStatus(engine, 'complete', 0, 'v0.0');
       const hidden = await remote(engine);
       const row = (await engine.readMentionIndexStatus(['default']))[0];
@@ -158,6 +170,7 @@ describe('engine parity: mention coverage for a caller that may not read private
     { methods: ['putPage', 'setPageAliases', 'addLinksBatch', 'writeMentionIndexStatus', 'readMentionIndexStatus', 'countMentionDueSince'] },
     async (engine: BrainEngine) => {
       await seedWorld(engine);
+      await pastMargin();
       await writeStatus(engine, 'complete', 0);
       await seedPrivate(engine);
       const run = async (isRemote: boolean) => {

@@ -283,7 +283,7 @@ fn owned_key(owner: i64, id: i64) -> Vec<u8> {
 /// The id prefix of every page embedding lease (page-embedding-lease.ts `PAGE_EMBEDDING_LEASE_PREFIX`).
 const PAGE_EMBEDDING_LEASE_PREFIX: &str = "embed-page:";
 
-fn lock_key(id: &str) -> Vec<u8> {
+pub(crate) fn lock_key(id: &str) -> Vec<u8> {
     let mut k = prefix(LOCK);
     k.extend_from_slice(id.as_bytes());
     k

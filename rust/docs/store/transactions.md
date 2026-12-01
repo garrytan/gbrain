@@ -3,11 +3,10 @@
 Part of the store contract in [rust/README.md](../../README.md) ("The brain store"): the rules there apply to every method here.
 
 The native store and addon provide explicit transaction handles, savepoints, commit, rollback and page-key
-holds (`crates/gbrain-napi/src/families/transactions.rs`). The TypeScript side is not landed: the current
-`src/core/rust-engine/store-members/transactions.ts` exports no BrainEngine member, so `engine.transaction`,
-`engine.transactionDirect`, `engine.lockPageKeys`, `readTransactionSettings` and `applyTransactionSettings` refuse
-with `engine_capability_missing` on this landing. The JavaScript callback, gating, re-entry and disconnect behaviour
-below is the intended adapter contract, not BrainEngine behaviour available now.
+holds (`crates/gbrain-napi/src/families/transactions.rs`). `src/core/rust-engine/store-members/transactions.ts`
+serves them as `engine.transaction`, `engine.transactionDirect`, `engine.lockPageKeys`, `readTransactionSettings`
+and `applyTransactionSettings`. The JavaScript callback, gating, re-entry and disconnect behaviour below is that
+adapter's contract.
 
 `engine.transaction(fn, opts?)`, `engine.transactionDirect(fn)` and `engine.lockPageKeys(keys)` are meant to run on
 the Rust engine with PGLite's observable behaviour. `fn` gets a transaction engine (a clone of the
@@ -60,18 +59,18 @@ becomes visible to the brain in one commit, or not at all.
     `readTransactionSettings(names)` are `set_config(name, value, true)` and
     `current_setting(name, true)`:
     - Inside a transaction, a setting reads back what was last applied in it. The six write trust
-      settings and the three attribution settings (`gbrain.write_request`,
-      `gbrain.write_principal_kind`, `gbrain.write_principal_id`) go to the write context on the
-      transaction's handle ([`write_trust.md`](write_trust.md)). `gbrain.write_sources`,
-      `gbrain.git_protocol`, `gbrain.persistence_protocol` and `gbrain.writer_quiesced` stay on
+      settings, the three attribution settings (`gbrain.write_request`,
+      `gbrain.write_principal_kind`, `gbrain.write_principal_id`), `gbrain.guest_note` and the three
+      managed writer scope settings (`gbrain.write_sources`, `gbrain.git_protocol`,
+      `gbrain.topology_change`) go to the write context on the transaction's handle
+      ([`write_trust.md`](write_trust.md)); the managed writer guard reads the scope settings
+      there. `gbrain.persistence_protocol` and `gbrain.writer_quiesced` stay on
       the transaction in TypeScript (`RustTransactionScope.settings`).
-      `gbrain.git_protocol` and `gbrain.persistence_protocol` stay on the transaction in
-      TypeScript (`RustTransactionScope.settings`).
     - Any other custom name Postgres accepts, `gbrain` and one or more simple identifiers
       (`^gbrain(\.[a-z_][a-z0-9_]*)+$`), stays on the transaction too, unless schema SQL reads it.
       The names the schema's triggers and functions read and no store writer reads yet
-      (`gbrain.materializing_revision`, `writer_quiesced`, `topology_change`, `refresh_barrier`,
-      `trust_generation_bumped`, `guest_note`, `graduation_run`) refuse, so a caller never sets
+      (`gbrain.materializing_revision`, `refresh_barrier`,
+      `trust_generation_bumped`, `graduation_run`) refuse, so a caller never sets
       one that changes Postgres and nothing here.
     - `plan_cache_mode` stays on the transaction too, for the belief batch probe
       (`readLedgerSource` with `batch`). It reads `auto` when unset, inside a transaction or not,

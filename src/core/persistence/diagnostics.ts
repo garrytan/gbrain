@@ -163,13 +163,14 @@ export async function readWriterDiagnostics(engine: BrainEngine) {
   const { worktrees, counters, blockers: blockerRows, queue, effects, failures } = await engine.readWriterDiagnosticRows(
     abandonedClaimCutoff(engine)?.toISOString() ?? null, ['fence', ...SOURCE_CHANGED_ORIGINS]);
   const blockers = blockerRows as Array<typeof blockerRows[number] & { state: WriteRequestState } & Omit<ClaimRow, 'state'>>;
-  // GST-3519: the typed read still names the worktree stamp `heartbeat_at`; it is reported as `owner_stamped_at` because it changes only
-  // on a claim and a consumer's clean stop, so it reads as a frozen heartbeat while the owner works. owner_live and owner_last_active
-  // come from the owner's consumer heartbeats and committed receipts (null when unread or no owner).
+  // GST-3519: heartbeat_at changes only on a claim and a consumer's clean stop, so it reads as a frozen heartbeat while the owner works;
+  // it is reported as owner_stamped_at (the row set's column keeps its name on both arms), and owner_live and owner_last_active come from
+  // the owner's consumer heartbeats and committed receipts (null when unread or no owner).
   const owners = await ownerActivity(engine, worktrees.map(w => w.id)).catch(() => null);
-  const worktreeRows = worktrees.map(({ heartbeat_at, ...w }) => {
+  const worktreeRows = worktrees.map(w => {
     const owner = owners?.get(w.id);
-    return { ...w, owner_stamped_at: heartbeat_at, owner_live: owner ? owner.live : null, owner_last_active: owner?.last_active ?? null };
+    const stamped = Object.fromEntries(Object.entries(w).map(([key, value]) => [key === 'heartbeat_at' ? 'owner_stamped_at' : key, value]));
+    return { ...stamped, owner_live: owner ? owner.live : null, owner_last_active: owner?.last_active ?? null };
   });
   const limits = await readJournalLimits(engine);
   // #6278: the budgets, ceiling, attempt limit and switch in effect, next to every running blocker's step age.

@@ -746,7 +746,7 @@ describe('the managed sync store sends the statements the sync built, fragments 
     expect(SYNC_STATEMENTS.tail_slugs.sql.endsWith(') imported LIMIT 1001')).toBe(true);
     // #10605: the receipt arm names the key its (source, passId) index serves, in the text the tail's own export carries.
     expect(SYNC_STATEMENTS.tail_slugs.sql).toContain("AND r.intent ? 'passId' AND r.intent->>'passId'=p.run_id");
-    expect(SYNC_STATEMENTS.tail_slugs.sql).toBe(SYNC_TAIL_IMPORTED_SLUGS_SQL);
+    expect(SYNC_STATEMENTS.tail_slugs.sql as string).toBe(SYNC_TAIL_IMPORTED_SLUGS_SQL);
   });
   test('the in-flight statements carry the request-naming predicate', () => {
     const names = `r.page_id=ANY($2::int[]) OR r.intent->>'sourcePath'=ANY($3::text[]) OR r.intent->>'path'=ANY($3::text[])`;

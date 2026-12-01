@@ -4,8 +4,8 @@
  * socket code.
  */
 
-/** Sent whole whenever the owner reports persistence_journal. */
-export const OWNER_FORWARDED_OPERATIONS: ReadonlySet<string> = new Set(['put_page']);
+/** Sent whole, in any mode, whenever the owner reports persistence_journal. */
+export const OWNER_FORWARDED_OPERATIONS: ReadonlySet<string> = new Set(['put_page', 'add_tag', 'remove_tag']);
 
 /**
  * Multi-user mode only: more registry writes a client sends whole, because their handlers open a transaction (the

@@ -172,10 +172,10 @@ export async function listConsolidationClaimValues(raw: EngineRawRead, ids: numb
 }
 
 /**
- * Closes a consolidated fact's interval at its successor's effective time (GST-4049): `valid_until` becomes the earlier of its own
- * expiry (`remember --ttl`) and the successor's `COALESCE(valid_from, created_at)`, which the statement reads itself so the close
- * keeps the column's full precision. A no-op when that is already its `valid_until` or the successor is missing: only an UPDATE
- * that would change the value runs, so `updated_at` does not churn and a stable re-run affects zero rows.
+ * Closes the consolidated fact `id` at the effective time of its successor `successorId` (GST-4049): `LEAST(valid_until,
+ * COALESCE(valid_from, created_at))`, so a close never moves an expiry the fact already carries (`remember --ttl`) later.
+ * The successor's time is read in SQL, so the close keeps its full precision. Only UPDATE when the value would actually
+ * change: no updated_at churn, and zero affected rows on a stable re-run (or when the successor is gone).
  */
 export async function setConsolidatedFactValidUntil(raw: EngineRawRead, successorId: number, id: number): Promise<void> {
   await raw(

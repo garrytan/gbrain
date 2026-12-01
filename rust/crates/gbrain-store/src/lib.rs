@@ -75,6 +75,7 @@ pub mod slug_spelling_repair;
 pub mod slug_spellings;
 pub mod snapshot;
 pub mod sources;
+pub mod swap_fence;
 pub mod takeover;
 #[cfg(test)]
 mod test_support;
@@ -91,6 +92,7 @@ pub mod chronicle_ledger;
 pub mod chronicle_state;
 pub mod chunk_queries;
 pub mod code_edges;
+pub mod content_setup;
 pub mod contradictions;
 pub mod cycle_window;
 #[cfg(test)]
@@ -178,6 +180,7 @@ pub mod write_guards;
 pub mod write_misc;
 pub mod write_origin;
 mod write_receipt;
+pub(crate) mod write_scope;
 pub mod write_trust;
 
 use serde::Serialize;
@@ -1185,7 +1188,9 @@ impl Store {
             let fencer = self.fencer();
             return tx.statement(|w| {
                 let fence = fencer.fence(&*w)?;
-                let value = write_chain(w, &mut f)?;
+                // Each statement reads the scope and the lease fences again.
+                let scope = self.write_context.scope(|| self.env.now_micros());
+                let value = write_chain(w, &scope, &mut f)?;
                 if let Some(meta) = with_fence(meta.meta(), fence) {
                     w.set_commit_meta(meta);
                 }
@@ -1220,7 +1225,11 @@ impl Store {
                 let _trust = crate::write_trust::stamp_context::open(trust);
                 let fence = fencer.fence(&*tx);
                 let body = std::time::Instant::now();
-                match fence.and_then(|fence| write_chain(&mut *tx, &mut f).map(|v| (v, fence))) {
+                // Each attempt reads the scope and the lease fences again.
+                let scope = self.write_context.scope(|| self.env.now_micros());
+                match fence
+                    .and_then(|fence| write_chain(&mut *tx, &scope, &mut f).map(|v| (v, fence)))
+                {
                     Ok((value, fence)) => {
                         commit_profile::note_write_body(body);
                         if let Some(meta) = with_fence(meta.meta(), fence) {
@@ -1483,18 +1492,24 @@ fn activate_log(
 /// Runs `f` on the store's write handle chain over `inner`: every `Store::write` run (one OCC
 /// attempt, or one bound statement) goes through it, and it ends the run's handle work before
 /// the run is kept. Today the chain is
-/// `keyword::IndexingWriter(access_flag::FlaggingWriter(keyed_index::KeyedWriter(inner)))`; a wrapper added later
+/// `keyword::IndexingWriter(write_scope::ScopeGuardWriter(access_flag::FlaggingWriter(keyed_index::KeyedWriter(inner))))`;
+/// the scope guard checks every guarded row change the run makes against `scope` (`write_scope.rs`)
+/// and writes nothing of its own. A wrapper added later
 /// goes inside the flagging writer, and each wrapper forwards the special `KvWrite` primitives (`allocate`,
 /// `raise_counter`, `add_i64`, `counter_below`). The keyed writer flushes last, after the keyword postings, so it
 /// sees every record the run wrote.
 fn write_chain<T>(
     inner: &mut dyn KvWrite,
+    scope: &write_scope::WriteScope,
     f: &mut impl FnMut(&mut dyn KvWrite) -> Result<T>,
 ) -> Result<T> {
+    // The engine swap's fence, read on this run's own transaction so the read joins its read set.
+    swap_fence::check(&*inner)?;
     let mut keyed = keyed_index::KeyedWriter::new(inner);
     let value = {
         let mut flagging = access_flag::FlaggingWriter(&mut keyed);
-        let mut indexing = keyword::IndexingWriter::new(&mut flagging);
+        let mut guard = write_scope::ScopeGuardWriter::new(&mut flagging, scope);
+        let mut indexing = keyword::IndexingWriter::new(&mut guard);
         let value = f(&mut indexing)?;
         indexing.flush()?;
         value

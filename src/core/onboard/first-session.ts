@@ -53,7 +53,7 @@ export interface ProposalState {
  * The ranked list a `gbrain propose` listing printed last (per entry its estimate and a hash of its pages), so
  * `accept <rank>` resolves against what the owner saw.
  */
-export interface ProposeListReceipt { list_id: string; at: string; days: number; entries: Array<{ signal: string; estimate: Estimate | null; items?: string | null }> }
+export interface ProposeListReceipt { list_id: string; at: string; days: number; entries: Array<{ signal: string; estimate: Estimate | null; items?: string | null; count?: number }> }
 interface Reservation { token: string; session: string; harness: string; at: string; expires_at: string }
 export interface FirstSessionRecord {
   version: 1; install_id: string; delivered: Delivered[]; reservations: Reservation[];

@@ -5,7 +5,8 @@
  *                              pause, routes, disk and the plan hash (S5a);
  *   --yes --expect <hash>      runs the persisted states (src/core/engine-swap/run.ts) when the plan for the same brain
  *                              state has that hash and nothing refuses;
- *   --resume                   continues the recorded run from its last state;
+ *   --resume [--expect <hash>] continues the recorded run from its last state; --expect approves the current managed plan
+ *                              for a run approved before the brain used managed storage;
  *   --status [--json]          prints the run record, without opening any engine.
  *
  * Dispatched before connectEngine() from `gbrain engine`. Without `--yes` the run gives `confirmation_required`
@@ -25,25 +26,31 @@ import { loadConfig, loadConfigFileOnly, toEngineConfig, type GBrainConfig } fro
 import { getCliOptions } from '../core/cli-options.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { noBrainError } from '../core/engine-connect.ts';
-import { opError, type OperationError } from '../core/ops/contract.ts';
+import { opError, OperationError } from '../core/ops/contract.ts';
+import type { SwapFenceMarker } from '../core/rust-engine/store.ts';
 import { inspectLockHolder } from '../core/pglite-lock.ts';
 import { localHostId } from '../core/persistence/identity.ts';
 import { blockerRefusal } from '../core/engine-swap/gates.ts';
-import { readSwapRecord, swapRecordPath, swapRunDir, type SwapRecord } from '../core/engine-swap/record.ts';
-import { routeOverrideRefusal, subprocessProber, withServedCheck, type RouteProber } from '../core/engine-swap/route.ts';
+import { readSwapRecord, REAL_FS, swapRecordPath, swapRunDir, writeSwapRecord, type SwapRecord } from '../core/engine-swap/record.ts';
+import { routeOverrideRefusal, savedDatabaseUrl, subprocessProber, withServedCheck, type RouteProber } from '../core/engine-swap/route.ts';
 import { storeProbeCredential } from '../core/engine-swap/probe-token.ts';
 import { plannedProbeTarget, probeServedUntil, probeUrl, SERVED_PROBE_WINDOW_MS, type ProbeWindow, type ServedProbeInput, type ServedProbeVerdict } from '../core/engine-swap/served-probe.ts';
 import { RUST_SERVER_TLS_CERT_ENV } from '../core/rust-engine/served/listener.ts';
 import { RUST_SERVER_TOKEN_ENV } from '../core/rust-engine/served/engine.ts';
-import { runSwapStates, startRecord, type RustSide, type SwapRunDeps } from '../core/engine-swap/run.ts';
+import { recordedPrevious, runSwapStates, startRecord, type RustSide, type SwapRunDeps } from '../core/engine-swap/run.ts';
+import { registerGraduationRunInProcess } from '../core/persistence/graduation-custody.ts';
 import { readConfiguredShadowStatus } from '../shadow/status-document.ts';
+import { freshGapEvidence, type GapEvidenceReader } from '../core/engine-swap/seed-gap-recheck.ts';
 import type { ShadowStatus } from '../core/engine-swap/readiness.ts';
 import { shadowBrainKey, shadowDirFor } from '../shadow/state.ts';
-import { ENGINE_SELECTING_ENV, planEngineSwap, type ServiceDefinition, type SwapPlan, type SwapPlanInputs } from '../core/engine-swap/plan.ts';
+import { ENGINE_SELECTING_ENV, MANAGED_SWAP_ENV, planEngineSwap, type ServiceDefinition, type SwapPlan, type SwapPlanInputs } from '../core/engine-swap/plan.ts';
+import {
+  managedReapprovalError, managedResumeError, mountedBrainError, nothingToResumeError, swapRefusal, SWAP_RECOVERY, type ResumeFence,
+} from '../core/engine-swap/refusals.ts';
+import { primaryFenceState } from '../core/engine-swap/fence.ts';
 import { configDestination, resolveSwapDestination, type SwapDestinationProbe } from '../core/engine-swap/destination.ts';
 import { readStoreBrainId, swapStoreDir } from '../shadow/store-identity.ts';
 import { rustMultiuserOfBrain } from '../core/rust-engine/multiuser-switch.ts';
-import { mountedBrainError, swapRefusal, SWAP_RECOVERY } from '../core/engine-swap/refusals.ts';
 import { HOST_BRAIN_ID } from '../core/brain-registry.ts';
 import { failbackRecordPath, runEngineFailback, type FailbackCliDeps } from './engine-swap-failback.ts';
 import { resolveBrainId } from '../core/brain-resolver.ts';
@@ -77,6 +84,7 @@ const HELP = `gbrain engine swap — move this brain to the Rust engine, or back
   gbrain engine swap --to rust --plan [--json]            the plan and its hash; writes nothing
   gbrain engine swap --to rust --yes --expect <hash>     run the swap the plan describes
   gbrain engine swap --to rust --resume [--json]         continue a stopped run from its last state
+  gbrain engine swap --to rust --resume --expect <hash>  continue it, approving the current managed plan for the run
   gbrain engine swap --status [--json]                   the recorded run, without opening the brain
   gbrain engine swap --to pglite|postgres --plan [--json]   failback: what is copied back and every loss; writes nothing
   gbrain engine swap --to pglite|postgres --yes --expect <hash>   copy Rust's writes back, verify, move authority back
@@ -105,6 +113,10 @@ export function renderPlanText(p: SwapPlan): string {
     `Readiness policy: ${p.policy.text} (policy ${p.policy.hash})`,
     ...(p.policy.brain_ref ? [`Brain reference (binds a dated override): ${p.policy.brain_ref}`] : []),
     `Capability report: Rust serves ${p.capability_report.served.length} capabilities; ${p.capability_report.lost.length ? `not served: ${p.capability_report.lost.map(l => `${l.capability} (${l.members.length} member(s))`).join(', ')}` : 'nothing this brain uses is lost'}`,
+    p.seed.gaps.source === 'fresh'
+      ? `Seed gaps: ${p.seed.gaps.total} row(s) with no home in the Rust store, counted on the primary at ${p.seed.gaps.observed_at}${p.seed.gaps.total ? ` (${Object.entries(p.seed.gaps.by_gap).map(([g, n]) => `${g} ${n}`).join(', ')})` : ''}`
+      : `Seed gaps: the count on the primary failed (${p.seed.gaps.fresh_error}); the seed counted ${p.seed.gaps.total ?? 'unknown'} at ${p.seed.gaps.observed_at ?? 'an unknown time'}, so criterion 1 has no evidence`,
+    ...p.seed.named_losses,
     `Expected write pause: about ${p.write_pause.seconds} s (${p.write_pause.basis})`,
     ...p.blockers.map(b => `Blocked: ${b.reason} (${b.detail}): ${SWAP_RECOVERY[b.reason].blocker}`),
     ...(p.managed_known_losses ?? []).map(loss => `Managed mode on a Rust brain, known loss: ${loss}`),
@@ -155,7 +167,7 @@ function freeBytes(path: string): number | null {
   try { const s = statfsSync(path); return Number(s.bavail) * Number(s.bsize); } catch { return null; }
 }
 
-export interface EngineSwapCliDeps extends Pick<SwapPlanInputs, 'readShadowStatus' | 'readEpochId' | 'now' | 'policy' | 'rustServes' | 'clock' | 'sleep'> {
+export interface EngineSwapCliDeps extends Pick<SwapPlanInputs, 'readShadowStatus' | 'readEpochId' | 'now' | 'policy' | 'rustServes' | 'clock' | 'sleep' | 'readGapEvidence'> {
   env?: Readonly<Record<string, string | undefined>>;
   home?: string;
   /** Directory whose file system the plan reports free space for (default: home). */
@@ -182,7 +194,7 @@ export interface EngineSwapCliDeps extends Pick<SwapPlanInputs, 'readShadowStatu
   err?: (text: string) => void;
   writeError?: (e: unknown, opts: { json: boolean }) => number;
   /** The run's seams (tests): the Rust side of state 3, the route probe, the addon check, the lock check. */
-  run?: Partial<Pick<SwapRunDeps, 'openRust' | 'prober' | 'probeCredential' | 'fs' | 'beforeState' | 'intervalRows'>> & {
+  run?: Partial<Pick<SwapRunDeps, 'openRust' | 'storeFence' | 'prober' | 'probeCredential' | 'fs' | 'beforeState' | 'onStep' | 'intervalRows'>> & {
     addonCheck?: () => Promise<OperationError | null>;
     brainInUse?: (databasePath: string) => boolean;
     /** A Postgres brain: other gbrain sessions on its database (default: pg_stat_activity by application_name). */
@@ -203,13 +215,18 @@ function loadedConfig(): GBrainConfig {
   return config;
 }
 
-async function openConfiguredEngine(): Promise<BrainEngine> {
-  const engineConfig = toEngineConfig(loadedConfig());
-  // Read only: PGLite runs initdb on a directory with no PG_VERSION, so a missing store is refused, never made.
+/** Refuses a PGLite config whose data directory does not exist: PGLite runs initdb on a directory with no PG_VERSION,
+ * so connecting would make a fresh empty brain. A swap only reads and fences the brain it found, never makes one. */
+function refuseMissingPglite(engineConfig: ReturnType<typeof toEngineConfig>): void {
   if (!engineConfig.database_url && (!engineConfig.database_path || !existsSync(join(engineConfig.database_path, 'PG_VERSION')))) {
     throw opError('no_brain', `No brain exists at ${engineConfig.database_path ?? '(no path configured)'}; the swap plan creates nothing.`,
       'Check the configured path with `gbrain engine status --json`; nothing was created.', { docs: 'docs/guides/engine-swap.md#plan' });
   }
+}
+
+async function openConfiguredEngine(): Promise<BrainEngine> {
+  const engineConfig = toEngineConfig(loadedConfig());
+  refuseMissingPglite(engineConfig);
   const { createEngine } = await import('../core/engine-factory.ts');
   const engine = await createEngine(engineConfig);
   await engine.connect(engineConfig);
@@ -228,6 +245,46 @@ function configuredStoreBrainId(): string | null {
   return store ? readStoreBrainId(store) : null;
 }
 
+/** The swap run a `--resume` on a brain whose config already names the Rust store continues: a run killed after its
+ * switch was published and before `succeeded`. Null when there is none (the brain finished its swap or never had one). */
+function unfinishedRustRun(config: GBrainConfig): { record: SwapRecord; path: string } | null {
+  const path = failbackRecordPath(config);
+  const record = path ? readSwapRecord(path) : null;
+  return path && record && (record.state === 'verified' || record.state === 'switched') ? { record, path } : null;
+}
+
+/** The old engine's config for a run resumed from the Rust route: the recorded previous authority and the private
+ * database_url saved for this run (never the Rust store the config names now). */
+function recordedSourceConfig(config: GBrainConfig, record: SwapRecord): GBrainConfig {
+  const previous = recordedPrevious(record, { brainKey: record.brain.key });
+  const url = previous.database_url_saved ? savedDatabaseUrl({ runDir: swapRunDir(record.brain.key), runId: record.run_id }) : null;
+  if (previous.database_url_saved && !url) {
+    throw swapRefusal('verification_incomplete', 'the database_url the swap saved for the old primary is missing.', 'The run cannot reopen the old Postgres primary without it. Nothing was written.');
+  }
+  const next: Record<string, unknown> = { ...config, engine: previous.engine, database_path: previous.database_path };
+  delete next.database_url;
+  if (!previous.database_path) delete next.database_path;
+  if (url) next.database_url = url;
+  return next as unknown as GBrainConfig;
+}
+
+/** Opens the old primary for a run resumed from the Rust route. A run past cutover is the only connection the old
+ * primary's gate admits, so this process carries the run's custody first. */
+async function openRecordedPrimary(source: GBrainConfig, record: SwapRecord): Promise<{ engine: BrainEngine; release: () => void }> {
+  const engineConfig = toEngineConfig(source);
+  refuseMissingPglite(engineConfig);
+  const release = registerGraduationRunInProcess(record.run_id);
+  try {
+    const { createEngine } = await import('../core/engine-factory.ts');
+    const engine = await createEngine(engineConfig);
+    await engine.connect(engineConfig);
+    return { engine, release };
+  } catch (error) {
+    release();
+    throw error;
+  }
+}
+
 /** The brain key of the configured brain (the shadow directory name), without opening it. */
 function brainKeyOf(config: GBrainConfig): string {
   const key = shadowBrainKey(toEngineConfig(config));
@@ -239,6 +296,52 @@ async function defaultAddonCheck(): Promise<OperationError | null> {
   const { loadRustEngineAddon } = await import('../core/rust-engine/addon-loader.ts');
   const load = await loadRustEngineAddon();
   return load.ok ? null : opError(load.code, load.message, 'Install the Rust engine addon for this gbrain release, then run the plan again.', { reason: load.reason });
+}
+
+/** How many times a fence call is tried when the store's owner went away under it (a shadow child that is exiting). */
+const STORE_FENCE_ATTEMPTS = 3;
+
+/**
+ * Production store-fence call (rust-engine/swap-fence-op.ts): a client of the process that owns the Rust store (a
+ * `gbrain serve`, a shadow child) sends it whole; with no owner, this process opens the store (never creating it), runs
+ * it and closes the store. Every op is idempotent for one run, so an owner that went away mid-call is tried again.
+ */
+export function defaultStoreFence(
+  rustStore: string,
+  deps: { sleep?: (ms: number) => Promise<void>; env?: Record<string, string | undefined> } = {},
+): NonNullable<SwapRunDeps['storeFence']> {
+  return async (op, runId) => {
+    const [{ loadRustAddon }, { openRustEngine }, { forwardWholeOperation }, { engineSwapFence }] = await Promise.all([
+      import('../core/rust-engine/addon-loader.ts'), import('../core/rust-engine.ts'),
+      import('../core/rust-engine/owner-ipc/whole-op.ts'), import('../core/rust-engine/swap-fence-op.ts'),
+    ]);
+    const addon = await loadRustAddon(deps.env ? { env: deps.env } : undefined);
+    const sleep = deps.sleep ?? ((ms: number) => new Promise<void>(r => setTimeout(r, ms)));
+    const once = async (): Promise<SwapFenceMarker | null> => {
+      const engine = openRustEngine({ addon, databasePath: rustStore, createStore: false });
+      try {
+        await engine.connect({ engine: 'rust', database_path: rustStore, create_store: false } as never);
+        return await (forwardWholeOperation<SwapFenceMarker | null>(engine, 'engineSwapFence', [op, runId]) ?? engineSwapFence(engine, op, runId));
+      } finally {
+        await engine.disconnect().catch(() => undefined);
+      }
+    };
+    const ownerWentAway = (error: unknown) => error instanceof OperationError && error.code === 'owner_unavailable';
+    const attempt = (n: number): Promise<SwapFenceMarker | null> => once().catch(async (error: unknown) => {
+      if (n >= STORE_FENCE_ATTEMPTS || !ownerWentAway(error)) throw error;
+      await sleep(250 * n);
+      return attempt(n + 1);
+    });
+    return attempt(1);
+  };
+}
+
+/** The plan's fresh gap count: the addon's seed plan, read without a store, counted on the primary. */
+async function defaultGapEvidence(engine: BrainEngine): ReturnType<GapEvidenceReader> {
+  const [{ loadRustEngineAddon }, { readSeedPlanWithoutStore }] = await Promise.all([import('../core/rust-engine/addon-loader.ts'), import('../core/rust-engine/store.ts')]);
+  const load = await loadRustEngineAddon();
+  if (!load.ok) throw Object.assign(new Error(load.message), { code: load.code });
+  return freshGapEvidence(engine, () => readSeedPlanWithoutStore(load.addon));
 }
 
 /** The Rust store as an engine (the probe token's mint and removal): its owner, or a client of the owner that serves it. */
@@ -316,6 +419,57 @@ function renderStatus(r: SwapRecord | null): string {
   return lines.filter(Boolean).join('\n');
 }
 
+function previewChanged(planHash: string, expect: string | undefined): OperationError {
+  return opError('preview_changed', `The plan changed: its hash is ${planHash}, not ${expect}. Nothing was written.`,
+    'Read the plan again and confirm the new hash.', { docs: 'docs/guides/engine-swap.md#plan',
+      fix: { argv: ['gbrain', 'engine', 'swap', '--to', 'rust', '--plan', '--json'], consent: [], actor: 'agent', requires_exclusive: false, why: 'Reads the current plan and its hash.' } });
+}
+
+interface PreRunChecks { plan: SwapPlan; runDeps: SwapRunDeps; brainKey: string; engine: BrainEngine; postgresSource: boolean; deps: EngineSwapCliDeps }
+
+/**
+ * The refusals a run passes before its first write: what the Rust engine cannot serve, readiness, routes, the addon and, for a
+ * run that has not written its checkpoint yet (`checkpoint`), the Postgres checkpoint precheck. A new run and a resume whose
+ * write fence is not up both pass them: the plan is read again on every invocation, and nothing the plan refuses may start.
+ */
+async function preRunChecks(c: PreRunChecks, checkpoint: boolean): Promise<void> {
+  const { plan } = c;
+  if (plan.blockers.length) throw blockerRefusal(plan.blockers[0]!);
+  if (plan.reason) {
+    throw swapRefusal(plan.reason, `the readiness verdict is NOT READY (${plan.criteria.filter(x => x.gating && x.state !== 'pass').map(x => `criterion ${x.n} ${x.state}`).join(', ')}).`,
+      'There is no override: keep the shadow running and read the report until the plan says READY.',
+      plan.reason === 'not_ready' ? { argv: ['gbrain', 'engine', 'shadow', 'report', '--json'], consent: [], actor: 'agent', requires_exclusive: false, docs: SWAP_RECOVERY.not_ready.anchor, why: 'The shadow report lists what each criterion still needs.' } : undefined);
+  }
+  const override = c.runDeps.routeCheck();
+  if (override) throw override;
+  const addon = await (c.deps.run?.addonCheck ?? defaultAddonCheck)();
+  if (addon) throw addon;
+  if (checkpoint && c.postgresSource) {
+    const short = await postgresCheckpointUnavailable(c.engine, swapRunDir(c.brainKey), { tools: c.deps.run?.pgTools, freeBytes: c.deps.run?.checkpointFreeBytes });
+    if (short) throw short;
+  }
+}
+
+/**
+ * The record `--resume` continues. A run whose write fence is not fully up (`planned`, `checkpointed`; down or partial)
+ * passes the pre-run refusals again (preRunChecks). A run approved without managed mode (`managed` false, or missing on an older record) on a
+ * brain that is managed now continues only when the user approves the current managed plan with `--expect <hash>`; the
+ * record then says `managed` and every managed check of the run still applies.
+ */
+async function resumeRecord(existing: SwapRecord, expect: string | undefined, c: PreRunChecks): Promise<SwapRecord> {
+  const fence = await primaryFenceState(c.engine, existing.run_id);
+  if (expect !== undefined && expect !== c.plan.plan_hash) throw previewChanged(c.plan.plan_hash, expect);
+  if (c.plan.managed_known_losses !== undefined && existing.managed !== true) {
+    if (expect === undefined) throw managedReapprovalError(existing, c.plan.plan_hash, fence);
+    existing.managed = true;
+    existing.updated_at = (c.runDeps.now?.() ?? new Date()).toISOString();
+    writeSwapRecord(c.runDeps.recordPath, existing, c.runDeps.fs ?? REAL_FS);
+  }
+  // A partial fence leaves tables writable, so a blocker (an OAuth client, a token) can appear there since the stop too.
+  if (fence.state !== 'up' && (existing.state === 'planned' || existing.state === 'checkpointed')) await preRunChecks(c, existing.state === 'planned');
+  return existing;
+}
+
 /** Runs the command; returns the exit code. */
 export async function runEngineSwap(args: readonly string[], deps: EngineSwapCliDeps = {}): Promise<number> {
   const parsed = parseEngineSwapArgs(args);
@@ -324,12 +478,17 @@ export async function runEngineSwap(args: readonly string[], deps: EngineSwapCli
   const writeError = deps.writeError ?? ((e: unknown, o: { json: boolean }) => writeCliError(e, 'engine swap', o));
   if (parsed.help) { out(HELP.trimEnd()); return 0; }
   if (parsed.unsupported.length) return writeError(usage(`Not a flag of engine swap: ${parsed.unsupported.join(' ')}.`), parsed);
-  const modes = [parsed.plan, parsed.yes || parsed.expect !== undefined, parsed.resume, parsed.status].filter(Boolean).length;
+  // `--resume --expect <hash>` approves the managed plan for a recorded run (managedReapprovalError); --expect is its own mode otherwise.
+  const modes = [parsed.plan, parsed.yes || (parsed.expect !== undefined && !parsed.resume), parsed.resume, parsed.status].filter(Boolean).length;
   if (modes > 1) return writeError(usage('Use one of --plan, --yes --expect <hash>, --resume or --status.'), parsed);
   if (!parsed.status && parsed.to !== 'rust' && parsed.to !== 'pglite' && parsed.to !== 'postgres') {
     return writeError(usage(`--to ${parsed.to ?? '(missing)'} is not an engine: use rust, or pglite / postgres to fail back.`), parsed);
   }
   if (parsed.yes && !parsed.expect) return writeError(usage('--yes needs --expect <plan hash>: read it with gbrain engine swap --to rust --plan.'), parsed);
+  // A failback resumes on the hash its record approved, so it would ignore a supplied one: refuse it instead.
+  if (parsed.resume && parsed.expect !== undefined && parsed.to !== 'rust') {
+    return writeError(usage(`--resume --expect <hash> approves the managed plan of a swap to rust only; resume a failback with gbrain engine swap --to ${parsed.to} --resume.`), parsed);
+  }
   let brainId: string;
   // The global --brain flag is stripped into getCliOptions() before dispatch; a local one wins.
   const explicitBrain = parsed.brain ?? (deps.cliBrain !== undefined ? deps.cliBrain : getCliOptions().brain) ?? null;
@@ -353,8 +512,14 @@ export async function runEngineSwap(args: readonly string[], deps: EngineSwapCli
   }
   const running = parsed.yes || parsed.resume;
   let engine: BrainEngine | null = null;
+  /** The graduation custody a run resumed from the Rust route carries in this process; released when the command ends. */
+  let releaseCustody: (() => void) | null = null;
   try {
-    const config = running ? loadedConfig() : null;
+    const loaded = running ? loadedConfig() : null;
+    // A run killed after its switch was published resumes from the Rust route: the old engine, brain key, shadow
+    // directory and store come from its record, and no new plan runs against the Rust brain.
+    const resumed = parsed.resume && loaded && swapSourceKind(loaded) === 'rust' ? unfinishedRustRun(loaded) : null;
+    const config = resumed && loaded ? recordedSourceConfig(loaded, resumed.record) : loaded;
     if (running && config) {
       const path = toEngineConfig(config).database_path;
       const kind = swapSourceKind(config);
@@ -373,7 +538,21 @@ export async function runEngineSwap(args: readonly string[], deps: EngineSwapCli
           'The swap holds the brain for the whole run, so the writer must stop first. Stop it (gbrain serve stop, or end the command), then run the swap again.');
       }
     }
-    engine = await (deps.openEngine ?? openConfiguredEngine)();
+    if (resumed && config) {
+      const opened = await openRecordedPrimary(config, resumed.record);
+      engine = opened.engine;
+      releaseCustody = opened.release;
+      // The record was read before the old primary's lock was ours: read it again now, so a run another process moved
+      // on in between is continued from where it is, and a record replaced by another run is not resumed at all.
+      const now = readSwapRecord(resumed.path);
+      if (!now || now.run_id !== resumed.record.run_id) {
+        throw swapRefusal('brain_in_use', 'another process changed this swap\'s run record while this resume started.',
+          'Read gbrain engine swap --status, then run gbrain engine swap --to rust --resume again if the run is not finished.');
+      }
+      resumed.record = now;
+    } else {
+      engine = await (deps.openEngine ?? openConfiguredEngine)();
+    }
     const postgresSource = running && config && swapSourceKind(config) === 'postgres';
     if (postgresSource && (await (deps.run?.postgresSessions ?? postgresSessionsInUse)(engine)) > 0) {
       throw swapRefusal('brain_in_use', 'another gbrain process is connected to this brain\'s database (a gbrain serve, a worker, a shadow-serving process or a running command).',
@@ -394,23 +573,35 @@ export async function runEngineSwap(args: readonly string[], deps: EngineSwapCli
     const envNames = ENGINE_SELECTING_ENV.filter(v => (env[v] ?? '') !== '');
     const services = home ? serviceDefinitions(home) : [];
     const configured = config ?? loadConfig();
-    const brainKey = configured ? shadowBrainKey(toEngineConfig(configured)) : null;
-    const shadowDir = brainKey ? shadowDirFor(brainKey) : '';
-    const plan = await planEngineSwap(engine, {
+    const brainKey = resumed ? resumed.record.brain.key : configured ? shadowBrainKey(toEngineConfig(configured)) : null;
+    const shadowDir = resumed ? resumed.record.shadow_dir : brainKey ? shadowDirFor(brainKey) : '';
+    const primary = engine;
+    // A run that succeeded has nothing left to resume, whatever the brain's mode now (a failback can move the config back).
+    // A resume from the Rust route re-read its record under the old primary's lock: a run another process finished in
+    // between is reported finished, not refused.
+    const recorded = resumed ? resumed.record : parsed.resume && brainKey ? readSwapRecord(swapRecordPath(brainKey)) : null;
+    if (!resumed && recorded?.state === 'succeeded') throw nothingToResumeError(recorded);
+    const plan = resumed ? null : await planEngineSwap(primary, {
       // The one status builder `gbrain engine shadow status --json` prints (src/shadow/status-document.ts).
       readShadowStatus: deps.readShadowStatus ?? (async (primary) => (await readConfiguredShadowStatus(() => (configured ? toEngineConfig(configured) : null), deps.now, primary)) as ShadowStatus | null),
-      readEpochId: deps.readEpochId,
-      now: deps.now, policy: deps.policy, rustServes: deps.rustServes, clock: deps.clock, sleep: deps.sleep,
+      readEpochId: deps.readEpochId, now: deps.now, policy: deps.policy, rustServes: deps.rustServes, clock: deps.clock, sleep: deps.sleep,
       destination,
       envNames, services,
       disk: { path: dataDir, free_bytes: dataDir ? (deps.freeBytes ?? freeBytes)(dataDir) : null },
       remoteMcpConfigured: !!configured?.remote_mcp,
+      readGapEvidence: deps.readGapEvidence ?? defaultGapEvidence,
+      managedSwapEnv: env[MANAGED_SWAP_ENV],
+    }).catch(async (e: unknown) => {
+      // A refused resume names the recorded run and the fence as the primary has it, never "nothing changed"
+      // (refusals.ts managedResumeError). A fence that cannot be read counts as up: the message never claims writes work.
+      if (!recorded || !(e instanceof OperationError) || e.reason !== 'managed_storage') throw e;
+      throw managedResumeError(e, recorded, await primaryFenceState(primary, recorded.run_id).catch((): ResumeFence => ({ state: 'up' })));
     });
-    if (!running && parsed.plan) {
+    if (!running && parsed.plan && plan) {
       out(parsed.json ? JSON.stringify(plan, null, 2) : renderPlanText(plan));
       return 0;
     }
-    if (!running) {
+    if (!running && plan) {
       // No approval: the plan's hash and how to approve it; nothing ran (the graduation contract).
       throw opError('confirmation_required', `The swap needs your approval of plan ${plan.plan_hash} (verdict ${plan.verdict}). Nothing was written.`,
         `Read it with gbrain engine swap --to rust --plan, then run gbrain engine swap --to rust --yes --expect ${plan.plan_hash}.`,
@@ -418,46 +609,33 @@ export async function runEngineSwap(args: readonly string[], deps: EngineSwapCli
           why: 'Moves this brain to the Rust engine under the plan the user read.', user_message: `Run the engine swap the plan describes (plan ${plan.plan_hash})?` } });
     }
     if (!brainKey || !config) throw noBrainError();
-    const recordPath = swapRecordPath(brainKey);
+    const recordPath = resumed ? resumed.path : swapRecordPath(brainKey);
     const runDeps: SwapRunDeps = {
-      primary: engine, config, brainKey, shadowDir, rustStore: join(shadowDir, 'store'), hostId: localHostId(),
+      primary: engine, config, brainKey, shadowDir, rustStore: resumed ? resumed.record.rust_store : join(shadowDir, 'store'), hostId: localHostId(),
       ...(postgresSource && config?.database_url ? { postgres: { url: config.database_url, tools: deps.run?.pgTools } } : {}),
       openRust: deps.run?.openRust ?? defaultOpenRust(engine, shadowDir),
+      storeFence: deps.run?.storeFence ?? (defaultStoreFence(resumed ? resumed.record.rust_store : join(shadowDir, 'store'))),
       prober: runProber(deps.run?.prober ?? subprocessProber(), evidence, env, deps.run?.servedProbe ?? probeServedUntil, line => err(line)),
       // Only a plan with a served destination checks the brain server, so only it mints a probe token.
-      ...(plannedProbeTarget(evidence) ? { probeCredential: deps.run?.probeCredential ?? storeProbeCredential(() => openRustStoreEngine(join(shadowDir, 'store'))) } : {}),
+      ...(plannedProbeTarget(evidence) ? { probeCredential: deps.run?.probeCredential ?? storeProbeCredential(() => openRustStoreEngine(resumed ? resumed.record.rust_store : join(shadowDir, 'store'))) } : {}),
       routeCheck: () => routeOverrideRefusal(envNames, services),
       recordPath, fs: deps.run?.fs, now: deps.now ? () => deps.now! : undefined,
-      progress: line => err(line), beforeState: deps.run?.beforeState, intervalRows: deps.run?.intervalRows,
+      progress: line => err(line), beforeState: deps.run?.beforeState, onStep: deps.run?.onStep, intervalRows: deps.run?.intervalRows,
+      managedSwapEnv: env[MANAGED_SWAP_ENV],
     };
     let record: SwapRecord;
     if (parsed.resume) {
-      const existing = readSwapRecord(recordPath);
-      if (!existing) throw usage('No swap run of this brain is recorded; start one with --yes --expect <plan hash>.');
-      record = existing;
+      if (!recorded) throw usage('No swap run of this brain is recorded; start one with --yes --expect <plan hash>.');
+      // A run resumed from the Rust route is past cutover: it has no plan to check again (the run's own steps still refuse).
+      record = plan ? await resumeRecord(recorded, parsed.expect, { plan, runDeps, brainKey, engine, postgresSource: !!postgresSource, deps }) : recorded;
+    } else if (!plan) {
+      throw usage('A swap run resumed from the Rust route takes --resume only.');
     } else {
       // Every refusal comes before the first write: the hash, then what the Rust engine cannot serve, then readiness,
       // then routes and the addon.
-      if (parsed.expect !== plan.plan_hash) {
-        throw opError('preview_changed', `The plan changed: its hash is ${plan.plan_hash}, not ${parsed.expect}. Nothing was written.`,
-          'Read the plan again and confirm the new hash.', { docs: 'docs/guides/engine-swap.md#plan',
-            fix: { argv: ['gbrain', 'engine', 'swap', '--to', 'rust', '--plan', '--json'], consent: [], actor: 'agent', requires_exclusive: false, why: 'Reads the current plan and its hash.' } });
-      }
-      if (plan.blockers.length) throw blockerRefusal(plan.blockers[0]!);
-      if (plan.reason) {
-        throw swapRefusal(plan.reason, `the readiness verdict is NOT READY (${plan.criteria.filter(c => c.gating && c.state !== 'pass').map(c => `criterion ${c.n} ${c.state}`).join(', ')}).`,
-          'There is no override: keep the shadow running and read the report until the plan says READY.',
-          plan.reason === 'not_ready' ? { argv: ['gbrain', 'engine', 'shadow', 'report', '--json'], consent: [], actor: 'agent', requires_exclusive: false, docs: SWAP_RECOVERY.not_ready.anchor, why: 'The shadow report lists what each criterion still needs.' } : undefined);
-      }
-      const override = runDeps.routeCheck();
-      if (override) throw override;
-      const addon = await (deps.run?.addonCheck ?? defaultAddonCheck)();
-      if (addon) throw addon;
-      if (postgresSource) {
-        const short = await postgresCheckpointUnavailable(engine, swapRunDir(brainKey), { tools: deps.run?.pgTools, freeBytes: deps.run?.checkpointFreeBytes });
-        if (short) throw short;
-      }
-      record = startRecord(runDeps, plan.plan_hash, plan.policy.hash);
+      if (parsed.expect !== plan.plan_hash) throw previewChanged(plan.plan_hash, parsed.expect);
+      await preRunChecks({ plan, runDeps, brainKey, engine, postgresSource: !!postgresSource, deps }, true);
+      record = startRecord(runDeps, plan.plan_hash, plan.policy.hash, plan.managed_known_losses !== undefined, plan.seed.gaps.plan_digest);
     }
     const done = await runSwapStates(record, runDeps);
     out(parsed.json ? JSON.stringify({ schema_version: 1, run: done }, null, 2) : `${renderStatus(done)}\nThe brain now runs on the Rust engine; the old engine stays fenced as the way back.`);
@@ -466,5 +644,6 @@ export async function runEngineSwap(args: readonly string[], deps: EngineSwapCli
     return writeError(e, parsed);
   } finally {
     if (engine) await engine.disconnect().catch(() => undefined);
+    releaseCustody?.();
   }
 }

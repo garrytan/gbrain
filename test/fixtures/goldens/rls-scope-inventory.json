@@ -702,6 +702,17 @@
         ],
         "flagOnScopes": []
       },
+      "countPagesDueForMentionsAt#sourceId+aliases": {
+        "flagOffLanes": [
+          "pool"
+        ],
+        "flagOffOpensTransaction": false,
+        "flagOn": "unscoped",
+        "flagOnLanes": [
+          "pool"
+        ],
+        "flagOnScopes": []
+      },
       "countPeopleFolderPages#default": {
         "flagOffLanes": [
           "pool"
@@ -9889,6 +9900,7 @@
         "countPagesByTypeAndOwner": "none",
         "countPagesByTypeForSource": "none",
         "countPagesDueForMentions": "none",
+        "countPagesDueForMentionsAt": "none",
         "countPagesHiddenByPrefix": "none",
         "countPagesWithMentionLinks": "none",
         "countParkedEffects": "none",
@@ -10252,6 +10264,7 @@
         "hasMcpLogRowsPastWindow": "none",
         "hasNewQuestionFacts": "none",
         "hasNewQuestionPages": "none",
+        "hasNonOwnerAccessHolder": "none",
         "hasNotifierCoverage": "none",
         "hasOAuthBoundSourceColumn": "none",
         "hasOverdueWatchdogSuspect": "none",
@@ -11362,6 +11375,7 @@
         "readConfigForUpdate": "none",
         "readConsolidationTakesMaxRowNum": "none",
         "readContentReceiptBinding": "none",
+        "readContentSetupSource": "none",
         "readConversationSlotValueHash": "none",
         "readCounterDrift": "none",
         "readCounterRows": "none",
@@ -11462,6 +11476,7 @@
         "readFolderAccess": "none",
         "readForecastPredictions": "none",
         "readForgetTarget": "none",
+        "readFreshContentDatabase": "none",
         "readGenerationActivationState": "none",
         "readGenerationFenceBlocks": "none",
         "readGenerationItemsByIds": "none",

@@ -173,7 +173,7 @@ pub struct WorldFactCount {
     pub suppress_flagged: bool,
 }
 
-/// The shape `[0-9]{4}-[0-9]{2}-[0-9]{2}` starts at `at` (`ISO_DATE`, src/core/engine-sql/facts-cycle.ts).
+/// `ISO_DATE` (`[0-9]{4}-[0-9]{2}-[0-9]{2}`) starts at `at`.
 fn iso_at(chars: &[char], at: usize) -> bool {
     let shape = b"dddd-dd-dd";
     if at + shape.len() > chars.len() {
@@ -193,55 +193,54 @@ fn date_at(chars: &[char], at: usize) -> bool {
     iso_at(chars, at) && chars.get(at + 10).is_none_or(|c| !c.is_ascii_digit())
 }
 
-/// `fact !~ DATE_IN_REFERENCE` is false (#9886): somewhere the text has a date inside a wiki link (`[[` then no `]` or
-/// line break up to a date), inside a Markdown link destination (`](` then plain characters or one-level parenthesised
-/// groups up to a date) or right before a quoted title (a date, spaces or tabs, then an opening quote).
-fn date_in_reference(chars: &[char]) -> bool {
-    // `[^\]\r\n]*` consumes characters up to the date, so no terminator may come before it.
-    let wiki = |from: usize| {
-        let mut k = from;
-        loop {
-            if iso_at(chars, k) {
-                return true;
-            }
-            match chars.get(k) {
-                Some(']' | '\r' | '\n') | None => return false,
-                Some(_) => k += 1,
-            }
-        }
-    };
-    let link = |from: usize| {
-        let mut k = from;
-        loop {
-            if iso_at(chars, k) {
-                return true;
-            }
-            match chars.get(k) {
-                Some('(') => {
-                    let close = chars[k + 1..]
-                        .iter()
-                        .position(|c| matches!(c, '(' | ')' | '\r' | '\n'));
-                    match close {
-                        Some(n) if chars[k + 1 + n] == ')' => k += n + 2,
-                        _ => return false,
-                    }
-                }
-                Some(')' | '\r' | '\n') | None => return false,
-                Some(_) => k += 1,
-            }
-        }
-    };
-    let quoted = |at: usize| {
-        iso_at(chars, at)
-            && chars[at + 10..]
-                .iter()
-                .find(|c| !matches!(c, ' ' | '\t'))
-                .is_some_and(|c| matches!(c, '「' | '『' | '《' | '“' | '"'))
-    };
+/// `fact ~ DATE_IN_REFERENCE` (src/core/engine-sql/facts-cycle.ts, #9886): an ISO date inside a wiki link
+/// (`[[` then anything but `]` and a line break, then the date), inside a Markdown link destination (`](`, then
+/// characters or one-level `(...)` groups free of line breaks, then the date), or right before a quoted title
+/// (the date, spaces or tabs, then one of `「『《“"`).
+fn date_in_reference(text: &str) -> bool {
+    let chars: Vec<char> = text.chars().collect();
+    let line_break = |c: char| c == '\r' || c == '\n';
     (0..chars.len()).any(|i| {
-        (chars[i..].starts_with(&['[', '[']) && wiki(i + 2))
-            || (chars[i..].starts_with(&[']', '(']) && link(i + 2))
-            || quoted(i)
+        if chars[i] == '[' && chars.get(i + 1) == Some(&'[') {
+            let mut at = i + 2;
+            loop {
+                if iso_at(&chars, at) {
+                    return true;
+                }
+                match chars.get(at) {
+                    Some(&c) if c != ']' && !line_break(c) => at += 1,
+                    _ => break,
+                }
+            }
+        }
+        if chars[i] == ']' && chars.get(i + 1) == Some(&'(') {
+            let mut at = i + 2;
+            loop {
+                if iso_at(&chars, at) {
+                    return true;
+                }
+                match chars.get(at) {
+                    Some('(') => {
+                        let close = chars[at + 1..]
+                            .iter()
+                            .position(|&c| c == '(' || c == ')' || line_break(c));
+                        match close {
+                            Some(k) if chars[at + 1 + k] == ')' => at += k + 2,
+                            _ => break,
+                        }
+                    }
+                    Some(&c) if c != ')' && !line_break(c) => at += 1,
+                    _ => break,
+                }
+            }
+        }
+        iso_at(&chars, i) && {
+            let mut after = i + 10;
+            while matches!(chars.get(after), Some(' ' | '\t')) {
+                after += 1;
+            }
+            matches!(chars.get(after), Some('「' | '『' | '《' | '“' | '"'))
+        }
     })
 }
 
@@ -266,13 +265,13 @@ fn date_tokens(text: &str) -> Vec<String> {
 }
 
 /// `claimDateSql(fact, day)`: the fact's only date token is a real calendar date from 1900-01-01 up to the day before `day`,
-/// and the text does not match `DATE_IN_REFERENCE` (#9886).
+/// and not a date inside a reference (`date_in_reference`).
 fn dated_claim(fact: &str, day: &str) -> bool {
     let tokens = date_tokens(fact);
     let [token] = tokens.as_slice() else {
         return false;
     };
-    if date_in_reference(&fact.chars().collect::<Vec<_>>()) {
+    if date_in_reference(fact) {
         return false;
     }
     let number = |range: std::ops::Range<usize>| token[range].parse::<u32>().unwrap_or(0);
@@ -720,7 +719,35 @@ impl Store {
 
 #[cfg(test)]
 mod tests {
-    use super::slug_segment_match;
+    use super::{date_in_reference, slug_segment_match};
+
+    #[test]
+    fn a_date_inside_a_reference_is_found_as_the_sql_regex_does() {
+        // `DATE_IN_REFERENCE` (src/core/engine-sql/facts-cycle.ts): wiki link, link destination, quoted title.
+        for text in [
+            "See [[records/2024-03-14]] for it",
+            "[[meetings/2024-03-14|the kickoff]]",
+            "See [previous session](records/2024-03-14)",
+            "See [minutes](records/(draft)/2024-03-14)",
+            "what 2024-03-14 \"Planning notes\" promised",
+            "what 2024-03-14\t\u{201c}Planning notes\u{201d}",
+            "\u{8fd9} 2024-03-14\u{300c}\u{793a}\u{4f8b}\u{300d}",
+        ] {
+            assert!(date_in_reference(text), "{text}");
+        }
+        for text in [
+            "closed a seed round on 2025-03-14",
+            "on 2025-03-14, see [[companies/acme-example]]",
+            "On 2025-03-14 signed with [Alice Example](people/alice-example)",
+            "[[a]] 2025-03-14",
+            "[[a\n2025-03-14]]",
+            "[x](a\n2025-03-14)",
+            "[x](a(b(c)) 2025-03-14)",
+            "2025-03-14 and then \"quoted\"",
+        ] {
+            assert!(!date_in_reference(text), "{text}");
+        }
+    }
 
     #[test]
     fn a_token_matches_a_slug_segment_start_as_the_regex_does() {

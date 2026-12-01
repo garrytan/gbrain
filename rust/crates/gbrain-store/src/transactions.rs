@@ -1615,6 +1615,13 @@ impl Store {
             .is_some_and(|tx| lock(&tx.state).base.is_some())
     }
 
+    /// The depth of the innermost open savepoint: 0 outside every savepoint or transaction.
+    pub(crate) fn savepoint_depth(&self) -> u32 {
+        self.bound
+            .as_ref()
+            .map_or(0, |tx| lock(&tx.state).savepoints.len() as u32)
+    }
+
     /// Opens a savepoint and returns its depth (1 for the first).
     pub fn savepoint(&self) -> Result<u32> {
         let tx = self.transaction()?;
@@ -1647,8 +1654,9 @@ impl Store {
         Self::top_savepoint(&state, depth)?;
         let layer = state.savepoints.pop().unwrap_or_default();
         let merged = state.merge_down(layer);
-        if let Err(error) = &merged {
-            tx.doom(error);
+        match &merged {
+            Err(error) => tx.doom(error),
+            Ok(()) => self.write_context.release_fences(depth),
         }
         merged
     }
@@ -1669,6 +1677,7 @@ impl Store {
                 dropped.locks.iter().filter(|k| !still.contains(*k)),
             );
         }
+        self.write_context.roll_back_fences(depth);
         // The dropped writes take the vector generation back with them; the cached index was
         // built from them.
         self.vectors.clear();

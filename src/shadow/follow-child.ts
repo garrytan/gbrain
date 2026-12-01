@@ -37,7 +37,9 @@ import { readSeedRecord } from './seed.ts';
 import { readShadowState } from './state.ts';
 
 /** The store calls the follower makes; RustStore has them all. */
-export type FollowStore = Pick<RustStore, 'replaceRelationRows' | 'replaceInterval' | 'relationDigest' | 'relationEntries' | 'allocatorCheck' | 'allocatorAdvance' | 'factFingerprints' | 'seedPlan' | 'holdOwnerOnly'>;
+export type FollowStore = Pick<RustStore, 'replaceRelationRows' | 'replaceInterval' | 'relationDigest' | 'relationEntries' | 'allocatorCheck' | 'allocatorAdvance' | 'factFingerprints' | 'seedPlan' | 'holdOwnerOnly'>
+  // The engine swap's store fence (docs/guides/engine-swap.md#write-fence); a store without it refuses the call.
+  & Partial<Pick<RustStore, 'swapFence'>>;
 
 export const FOLLOW_CHILD_QUEUE_BOUND = 1024;
 const WRITE_EVERY_MS = 1_000;
@@ -724,6 +726,10 @@ export class FollowChild {
       }
       // The same for a reset: the earlier passing probe is off the disk before reconcile moves on.
       case 'probeReset': file.probe = NOT_RUN_PROBE; this.recorded(); return file.probe;
+      // The engine swap's store fence (rust/docs/store/swap-fence.md): installed before the authority switch, accepted after the route probe passes.
+      case 'swapFence':
+        if (!store.swapFence) throw new Error('this Rust store has no swap fence');
+        return store.swapFence(a.op as 'install' | 'accept' | 'read', a.runId as string | undefined);
       // The facts a reconcile interval repaired, with the primary's fingerprints of each (reconcile.ts `checkFacts`).
       case 'factCheck': {
         const texts = a.texts as string[];

@@ -30,22 +30,25 @@ export const addTimelineEntriesBatch: StoreMember<[entries: TimelineBatchInput[]
  * to each entry's event page (engine-sql/timeline.ts `privatePagesFilterForCaller('p')` and
  * `privateTimelineEventFilterForCaller('te')`); a caller whose policy is wider than the store's refuses
  * (private-provenance.ts). `eligibility` is `projectionEligibleSql('timeline_entries', 'te', ..)`: any policy object
- * hides the rows of a soft-deleted or quarantined page, `floor` hides rows below the tier and `suppressFlagged` hides
- * rows by their write-gate receipts. A store seeded from a primary has no receipts (the shadow seed does not copy them,
- * seed/not_copied.rs), so `suppressFlagged` refuses there (`suppress_flagged_unseeded`) rather than show a row the
- * primary hides. `requireSafeChunks` and `takesHoldersAllowList` (readPolicyOpts) are never read by the timeline SQL, so
- * they change nothing here either (engine-sql/timeline.ts getTimeline).
+ * hides the rows of a soft-deleted or quarantined page and `floor` hides rows below the tier. `suppressFlagged` hides rows
+ * by their write-gate receipts: a store that holds its brain writes its own receipts and applies it (suppress_flagged,
+ * held to PGLite by test/engine-parity/timeline.test.ts), but a seeded store holds none of the primary's (the seed does
+ * not copy them, seed/not_copied.rs) and would show a row the primary hides, so there it refuses. `requireSafeChunks`
+ * and `takesHoldersAllowList` (readPolicyOpts) are never read by the timeline SQL, so they change nothing here either. The top-level `minTrust` and `suppressFlagged` still refuse.
  */
-function timelineOptions(brain: StoreBrain, opts: TimelineOpts | undefined): Record<string, unknown> & { excludePrivate: StorePrivacyPolicy | null } {
-  const { eligibility, ...taken } = takeOptions('getTimeline', opts,
-    ['limit', 'after', 'before', 'sourceId', 'sourceIds', 'excludePrivate', 'eligibility'], ['requireSafeChunks', 'takesHoldersAllowList']);
-  const policy = eligibility as TimelineOpts['eligibility'];
-  if (policy?.suppressFlagged && storeFoldersUnseeded(brain)) {
+function timelineOptions(brain: StoreBrain, opts: TimelineOpts | undefined): Record<string, unknown> & { excludePrivate?: StorePrivacyPolicy } {
+  const scope = takeOptions('getTimeline', opts, ['limit', 'after', 'before', 'sourceId', 'sourceIds'],
+    ['excludePrivate', 'eligibility', 'requireSafeChunks', 'takesHoldersAllowList']);
+  const excludePrivate = storePagePolicy('getTimeline', opts?.excludePrivate, pageReadOpts(brain, CALLER_RECORD));
+  const eligibility = opts?.eligibility;
+  if (eligibility?.suppressFlagged && storeFoldersUnseeded(brain)) {
     refuseMember('getTimeline', 'eligibility.suppressFlagged: the store holds no write-gate receipts of a seeded brain', 'suppress_flagged_unseeded');
   }
   return {
-    ...taken, excludePrivate: storePagePolicy('getTimeline', taken.excludePrivate, pageReadOpts(brain, CALLER_RECORD)) ?? null,
-    eligibleOnly: Boolean(policy), minTrust: policy?.floor ?? null, suppressFlagged: policy?.suppressFlagged === true,
+    ...scope,
+    ...(excludePrivate ? { excludePrivate } : {}),
+    // The SQL tests the option for truth, so null and undefined add no clause.
+    ...(eligibility ? { eligibleOnly: true, minTrust: eligibility.floor || null, ...(eligibility.suppressFlagged ? { suppressFlagged: true } : {}) } : {}),
   };
 }
 
@@ -61,7 +64,7 @@ function timelineOptions(brain: StoreBrain, opts: TimelineOpts | undefined): Rec
  */
 export const getTimeline: StoreMember<[slug: string, opts?: TimelineOpts], TimelineEntry[]> = async (brain, slug, opts) => {
   const scope = timelineOptions(brain, opts);
-  await refuseUnmodelledLineage(brain, 'getTimeline', scope.excludePrivate ?? undefined, { slug, rowLineage: storeFoldersUnseeded(brain) });
+  await refuseUnmodelledLineage(brain, 'getTimeline', scope.excludePrivate, { slug, rowLineage: storeFoldersUnseeded(brain) });
   const rows: TimelineEntry[] = await storeCall({ member: 'getTimeline', slug }, () => brain.getTimeline(slug, scope));
   return rows.map((row) => toTimelineEntry(row));
 };

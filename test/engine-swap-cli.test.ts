@@ -8,7 +8,7 @@
  * refresh gate has its own test (engine-swap-refresh-drain.test.ts). (4) No seam beyond injected env, home and status.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
@@ -17,6 +17,7 @@ import { renderCliError } from '../src/core/agent-output.ts';
 import { runEngineSwap, serviceDefinitions, type EngineSwapCliDeps } from '../src/commands/engine-swap.ts';
 import { existsSync } from 'node:fs';
 import { withEnv } from './helpers/with-env.ts';
+import { isGraduationRunInProcess } from '../src/core/persistence/graduation-custody.ts';
 import { CODES } from '../src/core/error-registry.ts';
 import { SWAP_RECOVERY, SWAP_REFUSAL_REASONS } from '../src/core/engine-swap/refusals.ts';
 import { WRITE_BOOKKEEPING_TABLES, WRITE_COVERAGE_LIMIT, WRITE_COVERAGE_LOSS, WRITE_COVERAGE_NAMED, WRITE_NOT_VERIFIED, WRITE_SIDE_TABLES, WRITE_TABLE_LOSS, type ShadowStatus } from '../src/core/engine-swap/readiness.ts';
@@ -86,7 +87,7 @@ describe('engine swap --plan', () => {
     expect(plan.routes.env).toEqual(['GBRAIN_DATABASE_URL']);
     expect(plan.routes.services).toEqual([{ name: 'com.gbrain.serve.plist', kind: 'launchd', sets: ['GBRAIN_DATABASE_URL'] }]);
     expect(typeof plan.disk.free_bytes).toBe('number');
-    // The policy in force at the real clock: the B1 override's 2 days until the end of Dec 13 PST, 14 days after.
+    // The policy in force at the real clock: the opt-in override's 2 days until the end of Dec 13 PST, 14 days after.
     expect(plan.policy.text).toMatch(/minimum shadow duration (2 days until 2026-12-14T08:00:00\.000Z|14 days)/);
     expect(plan.policy.hash).toMatch(/^[0-9a-f]{16}$/);
     expect(Array.isArray(plan.capability_report.served)).toBe(true);
@@ -151,6 +152,9 @@ describe('engine swap --plan', () => {
   test.each([
     [['--to', 'rust', '--yes'], '--yes needs --expect'],
     [['--to', 'rust', '--plan', '--resume'], 'Use one of'],
+    // Failback resumes on the hash its record approved, so a supplied hash would be ignored: refuse it instead.
+    [['--to', 'pglite', '--resume', '--expect', 'abcd1234abcd1234'], '--resume --expect'],
+    [['--to', 'postgres', '--resume', '--expect', 'abcd1234abcd1234'], '--resume --expect'],
     [['--to', 'rust', '--bogus'], 'Not a flag of engine swap: --bogus'],
     [['--to', 'mysql', '--plan'], '--to mysql is not an engine'],
     [['--plan'], '--to (missing) is not an engine'],
@@ -222,6 +226,94 @@ describe('engine swap --plan opens only the host brain, and only if it exists', 
       expect(existsSync(missing)).toBe(false);
     } finally { rmSync(gh, { recursive: true, force: true }); }
   });
+
+  test('a resume from the Rust route whose recorded PGLite primary is gone is refused, creates nothing, and leaves no custody behind', async () => {
+    const gh = mkdtempSync(join(tmpdir(), 'gbrain-swap-resume-gone-'));
+    const missing = join(gh, 'gone-brain.pglite');
+    const store = join(gh, 'shadow', 'store');
+    const runId = '00000000-0000-4000-8000-0000000000aa';
+    mkdirSync(join(gh, '.gbrain', 'engine-swap', 'pglite-gone'), { recursive: true });
+    writeFileSync(join(gh, '.gbrain', 'config.json'), JSON.stringify({ engine: 'rust', database_path: store }));
+    const at = new Date().toISOString();
+    writeFileSync(join(gh, '.gbrain', 'engine-swap', 'pglite-gone', 'run.json'), JSON.stringify({
+      version: 1, run_id: runId, plan_hash: 'p', policy_hash: 'q', brain: { key: 'pglite-gone', engine: 'pglite', database_path: missing },
+      rust_store: store, shadow_dir: join(gh, 'shadow'), state: 'switched', started_at: at, updated_at: at, error: null,
+      switch: { previous: { engine: 'pglite', database_path: missing }, at },
+    }));
+    try {
+      let error = '';
+      const code = await withEnv({ GBRAIN_HOME: gh, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined, GBRAIN_BRAIN_ID: undefined }, () => runEngineSwap(['--to', 'rust', '--resume', '--json'], {
+        resolveBrain: () => 'host', env: {}, home: '', out: () => undefined, run: { brainInUse: () => false },
+        writeError: (e, o) => { const r = renderCliError(e, { json: o.json, command: 'engine swap', tty: false }); error = r.stdout ?? ''; return r.exitCode; },
+      }));
+      expect(code).not.toBe(0);
+      expect(JSON.parse(error).code).toBe('no_brain');
+      expect(existsSync(missing)).toBe(false);
+      expect(isGraduationRunInProcess(runId)).toBe(false);
+    } finally { rmSync(gh, { recursive: true, force: true }); }
+  });
+});
+
+describe('a resume from the Rust route reads its run record again once the old primary is locked', () => {
+  // One initialised PGLite brain, copied as each test's old primary.
+  let template = '';
+  let seed: PGLiteEngine;
+  beforeAll(async () => {
+    template = mkdtempSync(join(tmpdir(), 'gbrain-swap-resume-template-'));
+    seed = new PGLiteEngine();
+    await seed.connect({ engine: 'pglite', database_path: join(template, 'brain.pglite') });
+    await seed.initSchema();
+    await seed.disconnect();
+  });
+  afterAll(async () => { await seed.disconnect(); rmSync(template, { recursive: true, force: true }); });
+
+  /** A real PGLite old primary, a Rust config and a `switched` record; `race` rewrites the record between the first read and the lock. */
+  async function resumeWith(race: (record: Record<string, unknown>) => Record<string, unknown>) {
+    const gh = mkdtempSync(join(tmpdir(), 'gbrain-swap-resume-race-'));
+    const old = join(gh, 'old-brain.pglite');
+    cpSync(join(template, 'brain.pglite'), old, { recursive: true });
+    const store = join(gh, 'shadow', 'store');
+    const runId = '00000000-0000-4000-8000-0000000000bb';
+    const recordPath = join(gh, '.gbrain', 'engine-swap', 'pglite-race', 'run.json');
+    mkdirSync(join(gh, '.gbrain', 'engine-swap', 'pglite-race'), { recursive: true });
+    writeFileSync(join(gh, '.gbrain', 'config.json'), JSON.stringify({ engine: 'rust', database_path: store }));
+    const at = new Date().toISOString();
+    const record = {
+      version: 1, run_id: runId, plan_hash: 'p', policy_hash: 'q', brain: { key: 'pglite-race', engine: 'pglite', database_path: old },
+      rust_store: store, shadow_dir: join(gh, 'shadow'), state: 'switched', started_at: at, updated_at: at, error: null,
+      switch: { previous: { engine: 'pglite', database_path: old }, at },
+    };
+    writeFileSync(recordPath, JSON.stringify(record));
+    let stdout = '';
+    let error = '';
+    try {
+      const code = await withEnv({ GBRAIN_HOME: gh, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined, GBRAIN_BRAIN_ID: undefined }, () => runEngineSwap(['--to', 'rust', '--resume', '--json'], {
+        resolveBrain: () => 'host', env: {}, home: '', out: t => { stdout += t; },
+        run: { brainInUse: () => { writeFileSync(recordPath, JSON.stringify(race({ ...record }))); return false; } },
+        writeError: (e, o) => { const r = renderCliError(e, { json: o.json, command: 'engine swap', tty: false }); error = r.stdout ?? ''; return r.exitCode; },
+      }));
+      return { code, stdout, error, onDisk: JSON.parse(readFileSync(recordPath, 'utf8')), custody: isGraduationRunInProcess(runId) };
+    } finally { rmSync(gh, { recursive: true, force: true }); }
+  }
+
+  test('a run another process finished in between is reported finished, and its record is not rewritten', async () => {
+    const r = await resumeWith(rec => ({ ...rec, state: 'succeeded', updated_at: 'finished-elsewhere' }));
+    expect(r.error).toBe('');
+    expect(r.code).toBe(0);
+    expect(JSON.parse(r.stdout).run.state).toBe('succeeded');
+    expect(r.onDisk.state).toBe('succeeded');
+    expect(r.onDisk.updated_at).toBe('finished-elsewhere');
+    expect(r.custody).toBe(false);
+  }, 120_000);
+
+  test('a record another run replaced in between is refused brain_in_use and left as the other run wrote it', async () => {
+    const r = await resumeWith(rec => ({ ...rec, run_id: '00000000-0000-4000-8000-0000000000cc', state: 'planned' }));
+    expect(r.code).not.toBe(0);
+    expect(JSON.parse(r.error).reason).toBe('brain_in_use');
+    expect(r.onDisk.run_id).toBe('00000000-0000-4000-8000-0000000000cc');
+    expect(r.onDisk.state).toBe('planned');
+    expect(r.custody).toBe(false);
+  }, 120_000);
 });
 
 describe('engine_swap_refused recovery table', () => {
@@ -348,15 +440,12 @@ describe('the swap report names each write type criterion 5 does not compare', (
     const NOW = new Date('2026-12-20T12:00:00Z');
     const doc = (byFamily: Record<string, number>) => ({
       write_comparisons: { state: 'measured', sample_rate: 1, comparable: 575, unexplained_difference: 0, uncomparable: 0, capability_missing: 6822, capability_missing_by_family: byFamily,
-        // The trunk's criterion 5 needs the qualifying-write history (write-bar.ts): 20 days of 200 calls a day put the bar at its
-        // ceiling of 1,000, as in that run.
-        qualifying_writes: { by_day: Object.fromEntries(Array.from({ length: 20 }, (_, i) => [new Date(NOW.getTime() - i * 86_400_000).toISOString().slice(0, 10), 200])),
-          first_seen: new Date(NOW.getTime() - 20 * 86_400_000).toISOString() } },
+        // 1,000 qualifying writes a day for 20 days up to the evaluation time: the bar is its 1,000 cap whatever the policy's window, so 575 compared writes fail it.
+        qualifying_writes: { by_day: Object.fromEntries(Array.from({ length: 20 }, (_, i) => [new Date(Date.now() - i * 86_400_000).toISOString().slice(0, 10), 1000])), first_seen: new Date(Date.now() - 20 * 86_400_000).toISOString() } },
     }) as unknown as ShadowStatus;
     const rows = await Promise.all([before, after].map(async b => ((await plan(doc(b), true, NOW)) as { criteria: Array<Record<string, unknown>> }).criteria.find(c => c.n === 5)!));
     for (const row of rows) {
       expect(row.state).toBe('fail');
-      // The trunk's criterion 5 detail opens with the compared writes against the bar (master words it as comparable write comparisons).
       expect(String(row.detail).startsWith('575 of 1000 compared writes; ')).toBe(true);
       // Only the not-verified line speaks of the comparable count or the bar, and it says none of these counts toward them.
       expect((row.lines as string[]).filter(l => /comparable|write bar|toward/.test(l))).toEqual([NOT_VERIFIED]);
@@ -409,8 +498,11 @@ describe('the swap report names each write type criterion 5 does not compare', (
       'chronicle_page_state',
       // The guest-source record, guest marks and trust allow rules (src/shadow/write-map.ts) are non-pilot writes counted on the other line.
       'guest_sources', 'guest_marks', 'trust_allow_rules',
+      // remove_link's manual transition cleanup (removeManualLinkTransitions, src/shadow/write-map.ts) writes link_transitions only: a side table, on the side tables line.
       // The guest promotion link (linkGuestPromotion, src/shadow/write-map.ts) is a non-pilot write counted on the other line.
-      'guest_promotions']);
+      'guest_promotions',
+      // A consumer's worktree heartbeat stamp (stampWorktreeHeartbeats, src/shadow/write-map.ts) is counted on the other line, as its raw statement was.
+      'persistence_worktrees']);
     const stray = Object.keys(WRITE_MAP).filter(op => !PILOT_WRITES.has(op)).map(op => writeFamily(op))
       .filter(f => !named.has(f) && !grouped.has(f) && !other.has(f) && !/^(pages|links):[A-Za-z]+$/.test(f));
     expect(stray).toEqual([]);

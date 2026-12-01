@@ -87,7 +87,8 @@ export async function deletePurgedSlugHolds(
 }
 
 /** The slug-store members over a raw executor (a transaction handle inside an engine's own SQL), for the purge orchestrators. */
-export type SlugStoreScrubber = Pick<BrainEngine, 'executeRaw' | 'deletePurgedSlugStoreRows' | 'listPageSecretOccurrences' | 'deletePurgedSlugHolds'>;
+/** `kind` is absent on the SQL engines' own transaction (always SQL) and 'rust' on a Rust brain's. */
+export type SlugStoreScrubber = Pick<BrainEngine, 'executeRaw' | 'deletePurgedSlugStoreRows' | 'listPageSecretOccurrences' | 'deletePurgedSlugHolds'> & { kind?: BrainEngine['kind'] };
 export function slugStoreScrubber(tx: Raw): SlugStoreScrubber {
   return {
     executeRaw: tx.executeRaw.bind(tx) as Raw['executeRaw'],

@@ -552,12 +552,11 @@ async function purgeExpired(engine: BrainEngine, olderThanHours: number, opts: {
     const reparked = [...recorded.reparked];
     const result = await maintenanceTransaction(engine, async tx => {
       await declarePersistenceProtocol(tx);
-      // The pages the filter approves are read FOR UPDATE (listExpiredPages): a page restored (and deleted again) while this runs waits,
-      // and the delete is limited to those locked pages, so a page soft-deleted after this read is never purged under the approval.
-      const hours = String(Math.max(0, Math.floor(olderThanHours)));
-      const approved = opts.only ? (await tx.listExpiredPages(hours)).filter(page => opts.only!(page)).map(page => Number(page.id)) : undefined;
+      // FOR UPDATE: a page restored (and deleted again) while this runs waits, and the delete is limited to the locked pages
+      // the filter approved, so a page soft-deleted after this read is never purged under the approval.
+      const approved = opts.only ? (await tx.listExpiredPages(String(Math.max(0, Math.floor(olderThanHours))))).filter(page => opts.only!(page)).map(page => page.id) : undefined;
       const skip = new Set(exclude);
-      const expiring = approved ?? await tx.listExpiredPageIds(hours);
+      const expiring = approved ?? await tx.listExpiredPageIds(String(Math.max(0, Math.floor(olderThanHours))));
       // GST-2689: the recheck parks, in this transaction, each origin a page written after the carry still depends on; the delete's hold skips it.
       reparked.push(...await parkUncarriedInPurge(tx, expiring.filter(id => !skip.has(id))));
       const purged = await tx.purgeDeletedPages(olderThanHours, { ...(exclude.length ? { excludeIds: exclude } : {}), ...(approved ? { onlyIds: approved } : {}) });

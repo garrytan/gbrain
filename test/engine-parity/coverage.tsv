@@ -7,6 +7,7 @@
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
 # covered: 2575/2607
+# covered: 2568/2606
 # lifecycle: 21/22
 # pages: 153/155
 # search: 8/8
@@ -37,7 +38,7 @@
 # label_door: 6/6
 # page_purge: 47/47
 # mention_pass: 40/40
-# entity_reads: 34/35
+# entity_reads: 35/36
 # cycle_locks: 10/10
 # minion_jobs: 10/10
 # minion_queue: 141/143
@@ -81,6 +82,8 @@
 # cli_reads_import: 27/27
 # wanted_links: 2/2
 # write_misc: 140/154
+# content_setup: 1/2
+# write_misc: 137/155
 # repair_bookkeeping: 59/59
 # write_attribution: 5/5
 # telemetry: 14/14
@@ -170,7 +173,7 @@ listPageIdSlugs	lifecycle	yes	1	no	yes	yes	serves
 hasTable	lifecycle	yes	1	no	yes	yes	serves
 hasColumn	lifecycle	yes	2	no	yes	yes	serves
 listTextBearingColumns	lifecycle	yes	1	no	yes	yes	serves
-scanTextColumns	lifecycle	yes	14	no	yes	yes	serves
+scanTextColumns	lifecycle	yes	18	no	yes	yes	serves
 pauseManagedPersistence	lifecycle	yes	2	no	yes	yes	serves
 restoreManagedPersistence	lifecycle	no	0	no	-	-	-
 withManagedPersistencePaused	lifecycle	yes	10	no	yes	yes	serves
@@ -216,14 +219,14 @@ listSourcePathRows	pages	yes	2	no	yes	yes	serves
 readPlainSyncSource	pages	yes	3	no	yes	yes	serves
 readOwnerOnlySourcesPresent	pages	yes	1	no	yes	yes	serves
 readOwnerOnlySourceConfig	pages	yes	1	no	yes	yes	serves
-listSourceRoutingRows	pages	yes	1	no	yes	yes	serves
+listSourceRoutingRows	pages	yes	2	no	yes	yes	serves
 countDefaultSourceSplit	pages	yes	1	no	yes	yes	serves
 listStaleSyncSourceIds	pages	yes	1	no	yes	yes	serves
 listSourceIds	pages	yes	3	no	yes	yes	serves
 readSoleSourceId	pages	yes	1	no	yes	yes	serves
 readFirstSourceId	pages	yes	1	no	yes	yes	serves
 lockAllSourceRows	pages	yes	1	no	yes	yes	serves
-readSourceRow	pages	yes	11	no	yes	yes	serves
+readSourceRow	pages	yes	10	no	yes	yes	serves
 lockSourceRow	pages	yes	8	no	yes	yes	serves
 lockSourceForUpdate	pages	yes	4	no	yes	yes	serves
 advanceSourceCommit	pages	yes	8	no	yes	yes	serves
@@ -377,7 +380,7 @@ readReferrerGroupRows	link_temporal	yes	6	no	yes	yes	serves
 readReferrerPageDetails	link_temporal	yes	4	no	yes	yes	serves
 readPageReferenceDate	link_temporal	yes	3	no	yes	yes	serves
 readReferrerTargetCounts	link_temporal	yes	4	no	yes	yes	serves
-listReferrerTargetSources	link_temporal	yes	4	no	yes	yes	serves
+listReferrerTargetSources	link_temporal	yes	7	no	yes	yes	serves
 countReferrerRows	link_temporal	yes	7	no	yes	yes	serves
 readReferrerRows	link_temporal	yes	7	no	yes	yes	serves
 readReferrerRecordCandidates	link_temporal	yes	4	no	yes	yes	serves
@@ -537,7 +540,7 @@ repointSupersededToKept	ontology	yes	1	no	yes	yes	serves
 clearOntologySlots	ontology	yes	1	no	yes	yes	serves
 deleteRekeyLosers	ontology	yes	1	no	yes	yes	serves
 restoreOntologyFact	ontology	yes	2	no	yes	yes	serves
-putRawData	raw_files	yes	24	yes	yes	yes	serves
+putRawData	raw_files	yes	25	yes	yes	yes	serves
 getRawData	raw_files	yes	10	yes	yes	yes	serves
 upsertFile	raw_files	yes	21	no	yes	yes	serves
 getFile	raw_files	yes	5	no	yes	yes	serves
@@ -733,7 +736,7 @@ hasPositionedPageFacts	facts	yes	1	no	yes	yes	serves
 hasFenceAbsentHold	facts	yes	1	no	yes	yes	serves
 listPageTakeRowNums	facts	yes	1	no	yes	yes	serves
 expireFenceFacts	facts	yes	2	no	yes	yes	serves
-refreshFenceFactFields	facts	yes	3	no	yes	yes	serves
+refreshFenceFactFields	facts	yes	4	no	yes	yes	serves
 clearChangedTakeResolutions	facts	yes	2	no	yes	yes	serves
 writeFenceTakeResolutions	facts	yes	4	no	yes	yes	serves
 detachFenceFactRows	facts	yes	1	no	yes	yes	serves
@@ -949,7 +952,7 @@ clearTieHeldGenerationRows	persistence_journal	yes	1	no	yes	yes	serves
 readGenerationValve	persistence_journal	yes	1	no	yes	yes	serves
 bumpGenerationValve	persistence_journal	yes	1	no	yes	yes	serves
 scrubGenerationPageRows	persistence_journal	yes	1	no	yes	yes	serves
-scrubGenerationTextRows	persistence_journal	yes	3	no	yes	yes	serves
+scrubGenerationTextRows	persistence_journal	yes	4	no	yes	yes	serves
 recordGenerationActivation	persistence_journal	yes	4	no	yes	yes	serves
 markGenerationActivated	persistence_journal	yes	2	no	yes	yes	serves
 readGenerationActivationState	persistence_journal	yes	1	no	yes	yes	serves
@@ -1050,7 +1053,7 @@ countUnreferencedSecretEntries	persistence_journal	yes	3	no	yes	yes	serves
 readRestorePageHit	persistence_journal	yes	2	no	yes	yes	serves
 markSecretEntryAllowed	persistence_journal	yes	2	no	yes	yes	serves
 readPageRedactionRow	persistence_journal	yes	5	no	yes	yes	serves
-readPageRedactionRows	persistence_journal	yes	4	no	yes	yes	serves
+readPageRedactionRows	persistence_journal	yes	5	no	yes	yes	serves
 listTimelineDedupRows	persistence_journal	yes	3	no	yes	yes	serves
 listVersionBodiesForRedaction	persistence_journal	yes	2	no	yes	yes	serves
 countPageVersionRows	persistence_journal	yes	2	no	yes	yes	serves
@@ -1059,7 +1062,7 @@ listChunkTextsForRedaction	persistence_journal	yes	2	no	yes	yes	serves
 deleteChunksByIds	persistence_journal	yes	2	no	yes	yes	serves
 setRedactedPageFields	persistence_journal	yes	2	no	yes	yes	serves
 readRawDataValue	persistence_journal	yes	2	no	yes	yes	serves
-setRawDataValue	persistence_journal	yes	3	no	yes	yes	serves
+setRawDataValue	persistence_journal	yes	4	no	yes	yes	serves
 setRedactedRowText	persistence_journal	yes	2	no	yes	yes	serves
 moveTwinRelationships	persistence_journal	yes	4	no	yes	yes	serves
 moveTwinPageChildren	persistence_journal	yes	4	no	yes	yes	serves
@@ -1259,7 +1262,8 @@ readMentionIndexStatus	entity_reads	yes	11	no	yes	yes	serves
 countLivePagesInSource	entity_reads	yes	5	no	yes	yes	serves
 countMentionDueSince	entity_reads	yes	6	no	yes	yes	serves
 recountMentionIndexStatus	entity_reads	yes	2	no	yes	yes	serves
-countPagesDueForMentions	entity_reads	yes	3	no	yes	yes	serves
+countPagesDueForMentions	entity_reads	yes	4	no	yes	yes	serves
+countPagesDueForMentionsAt	entity_reads	yes	1	no	yes	yes	serves
 readIdentitySiblingCandidates	entity_reads	yes	5	no	yes	yes	serves
 readSiblingGroupRows	entity_reads	yes	2	no	yes	yes	serves
 findExactSlug	entity_reads	yes	1	no	yes	yes	serves
@@ -1556,7 +1560,7 @@ listFreshExtractionOutcomes	facts_cycle	yes	1	no	yes	yes	serves
 listFenceRowGroups	facts_cycle	yes	1	no	yes	yes	serves
 readFactSubject	facts_cycle	yes	1	no	yes	yes	serves
 factsOrAliasesMayMatch	facts_cycle	yes	1	no	yes	yes	serves
-listFactsForPage	facts_cycle	yes	23	no	yes	yes	serves
+listFactsForPage	facts_cycle	yes	24	no	yes	yes	serves
 countLegacyFactsPending	facts_cycle	yes	1	no	yes	yes	serves
 countUnconsolidatedFactsBySource	facts_cycle	yes	2	no	yes	yes	serves
 findBulkFactDays	facts_cycle	yes	2	no	yes	yes	serves
@@ -2050,7 +2054,7 @@ appendFactForgetReason	trust	yes	2	no	yes	yes	serves
 readFactWithdrawnRow	trust	yes	1	no	yes	yes	serves
 readFactWithdrawnBacking	trust	yes	1	no	yes	yes	serves
 upsertWriteGateReceipt	trust	yes	36	no	yes	yes	serves
-upsertPageWriteGateReceipt	trust	yes	17	no	yes	yes	serves
+upsertPageWriteGateReceipt	trust	yes	20	no	yes	yes	serves
 deleteStalePageWriteGateReceipts	trust	yes	1	no	yes	yes	serves
 listWriteGateReceiptsFor	trust	yes	12	no	yes	yes	serves
 deleteStaleWriteGateReceipts	trust	yes	1	no	yes	yes	serves
@@ -2115,6 +2119,8 @@ listStoredTimelineRows	cli_reads_import	yes	8	no	yes	yes	serves
 filterPagesAtRevision	cli_reads_import	yes	1	no	yes	yes	serves
 lockRegisteredSourceIds	wanted_links	yes	1	no	yes	yes	serves
 replaceWantedLinkRows	wanted_links	yes	11	no	yes	yes	serves
+readFreshContentDatabase	content_setup	no	0	no	-	-	-
+readContentSetupSource	content_setup	yes	1	no	yes	yes	serves
 listMarkdownPageSlugs	write_misc	yes	1	no	yes	yes	serves
 isSourceClaimed	write_misc	yes	5	no	yes	yes	serves
 readSourceState	write_misc	yes	25	no	yes	yes	serves
@@ -2154,6 +2160,7 @@ readSlugFolderRules	write_misc	yes	3	no	yes	yes	serves
 readHiddenPageSlugs	write_misc	yes	4	no	yes	yes	serves
 listActiveAccessMembers	write_misc	yes	7	no	yes	yes	serves
 hasLabelledOnlyMember	write_misc	yes	1	no	yes	yes	serves
+hasNonOwnerAccessHolder	write_misc	no	0	no	-	-	-
 listAccessTokens	write_misc	yes	8	no	yes	yes	serves
 readOpCheckpointKeys	write_misc	yes	8	no	yes	yes	serves
 writeOpCheckpointKeys	write_misc	yes	8	no	yes	yes	serves
@@ -2193,7 +2200,7 @@ addPersistenceCounters	write_misc	yes	4	no	yes	yes	serves
 persistenceUpkeepStore	write_misc	yes	4	no	yes	yes	serves
 gitDurabilityStore	write_misc	yes	6	no	yes	yes	serves
 gitEffectStore	write_misc	no	0	no	-	-	-
-topologyStore	write_misc	yes	9	no	yes	yes	serves
+topologyStore	write_misc	yes	10	no	yes	yes	serves
 refreshStore	write_misc	no	0	no	-	-	-
 groupPublishStore	write_misc	no	0	no	-	-	-
 manualLinkStore	write_misc	no	0	no	-	-	-

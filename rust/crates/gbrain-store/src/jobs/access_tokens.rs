@@ -102,6 +102,13 @@ fn private_default() -> String {
     "none".to_string()
 }
 
+/// Compares a stored token digest with the one a bearer check asks for in time that depends only on their lengths, so
+/// how long a sign-in takes does not tell how many leading characters of a stored digest matched.
+fn digests_equal(stored: &str, asked: &str) -> bool {
+    let (a, b) = (stored.as_bytes(), asked.as_bytes());
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |diff, (x, y)| diff | (x ^ y)) == 0
+}
+
 fn refuse_check(constraint: &str) -> StoreError {
     StoreError::new(
         CONSTRAINT_VIOLATION,
@@ -134,18 +141,39 @@ impl TokenRecord {
 
 pub(super) fn all_tokens(read: &dyn KvRead) -> Result<Vec<TokenRecord>> {
     let mut rows = Vec::new();
-    let mut bad = None;
-    scan_prefix(read, &prefix(TOKEN), false, &mut |_, v| {
-        match serde_json::from_slice::<TokenRecord>(v) {
-            Ok(r) => rows.push(r),
-            Err(e) => {
-                bad = Some(StoreError::invalid(format!("unreadable token record: {e}")));
-                return false;
-            }
-        }
+    each_token(read, &mut |r| {
+        rows.push(r);
         true
     })?;
-    bad.map_or(Ok(rows), Err)
+    Ok(rows)
+}
+
+/// Whether some token matches `pred`; the scan stops at the first match.
+pub(super) fn any_token(read: &dyn KvRead, pred: impl Fn(&TokenRecord) -> bool) -> Result<bool> {
+    let mut hit = false;
+    each_token(read, &mut |r| {
+        hit = pred(&r);
+        !hit
+    })?;
+    Ok(hit)
+}
+
+/// Visit every token in key order until `f` returns `false`.
+fn each_token(read: &dyn KvRead, f: &mut dyn FnMut(TokenRecord) -> bool) -> Result<()> {
+    let mut bad = None;
+    scan_prefix(
+        read,
+        &prefix(TOKEN),
+        false,
+        &mut |_, v| match serde_json::from_slice::<TokenRecord>(v) {
+            Ok(r) => f(r),
+            Err(e) => {
+                bad = Some(StoreError::invalid(format!("unreadable token record: {e}")));
+                false
+            }
+        },
+    )?;
+    bad.map_or(Ok(()), Err)
 }
 
 /// The shadow seed (`seed/state.rs`): stores a token copied from another engine, as the primary holds it: its own id, hash,
@@ -518,7 +546,9 @@ impl Store {
         let (mut found, mut target_unreadable) = (None, None);
         scan_prefix(&*read, &prefix(TOKEN), false, &mut |_, v| {
             match serde_json::from_slice::<TokenRecord>(v) {
-                Ok(t) if t.revoked_at.is_none() && t.token_hash == hash => found = Some(t),
+                Ok(t) if t.revoked_at.is_none() && digests_equal(&t.token_hash, hash) => {
+                    found = Some(t)
+                }
                 Ok(_) => {}
                 Err(e) => {
                     let is_target = match serde_json::from_slice::<Value>(v) {
@@ -972,5 +1002,17 @@ mod tests {
             row["last_used_at"].as_str().map(str::to_owned),
             Some(iso(clock.0.load(SeqCst)))
         );
+    }
+
+    #[test]
+    fn digests_equal_matches_only_the_same_digest() {
+        let d = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
+        assert!(digests_equal(d, d));
+        assert!(digests_equal("", ""));
+        assert!(!digests_equal(d, &d[..63]));
+        assert!(!digests_equal(&d[..63], d));
+        assert!(!digests_equal(d, &format!("{}9", &d[..63])));
+        assert!(!digests_equal(d, &format!("0{}", &d[1..])));
+        assert!(!digests_equal(d, ""));
     }
 }

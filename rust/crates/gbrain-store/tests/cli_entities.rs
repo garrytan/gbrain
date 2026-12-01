@@ -180,6 +180,7 @@ fn mention_coverage_reads_see_no_status_rows_before_a_pass_ran() {
             pending: 4,
             fingerprint: "h;v".into(),
             expected_fingerprint: None,
+            counted_at: None,
         })
         .unwrap();
     assert!(status(&["default"]).is_empty());
@@ -1131,8 +1132,16 @@ fn a_page_written_in_the_counts_millisecond_is_due_only_from_the_ms_cut_bound() 
         json!({"type": "note", "title": "Late", "compiled_truth": "body", "frontmatter": {}}),
     );
     clock.0.store(T0 + 900, Ordering::SeqCst);
-    let patch: gbrain_store::mention_state::MentionStatusPatch =
-        serde_json::from_value(json!({"state": "pending", "pending": 1})).unwrap();
+    // The row saves its count's time less the margin, so this count is taken one margin after the
+    // instants below: the saved `counted_at` is still `T0 + 900`.
+    let patch: gbrain_store::mention_state::MentionStatusPatch = serde_json::from_value(json!({
+        "state": "pending",
+        "pending": 1,
+        "countedAt": gbrain_store::env::iso(
+            T0 + 900 + gbrain_store::mention_state::MENTION_COUNT_MARGIN_US
+        ),
+    }))
+    .unwrap();
     store.write_mention_index_status("default", &patch).unwrap();
     let rows = store
         .read_mention_index_status(&MentionIndexStatusQuery {

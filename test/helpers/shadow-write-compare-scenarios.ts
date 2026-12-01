@@ -49,7 +49,8 @@ import { createWriteComparer } from '../../src/shadow/write-compare-child.ts';
 import { openRustEngine, type RustEngineAddonHandle } from '../../src/core/rust-engine.ts';
 import { LOST_NONQUALIFYING, MAX_PRE_LINKS, QUALIFYING_LINE_REASONS, readWriteTally, WRITE_SAMPLE_FORMAT, WriteTally, type WriteEvent } from '../../src/shadow/write-compare.ts';
 import { encodeArgs } from '../../src/shadow/codec.ts';
-import { ensureEpoch, readEpoch, SHADOW_ADAPTER_VERSION } from '../../src/shadow/evidence-epoch.ts';
+import { ensureEpoch, readEpoch } from '../../src/shadow/evidence-epoch.ts';
+import { shadowAdapterVersion } from '../../src/shadow/adapter-identity.ts';
 import { withEnv } from './with-env.ts';
 import { withStoredSlug } from '../../src/core/utils.ts';
 import { fillSeedFixture as fillSharedFixture, seedInto } from './shadow-seed-fixture.ts';
@@ -89,10 +90,10 @@ export function tallyOn(dir: string, pid: number = process.pid) {
 
 const UNWRITTEN = { slug: 'people/before-the-write-example', title: 'Before the write' };
 /** A comparer over fake scratch engines: `imported` shapes the import result, `put` stands for the Rust write and `connect` for the store open (it gets the store path). `counts()` is what its tally holds; `tally` replaces the real one; `pid` is the child the tally stands for. */
-export function fakeComparer(dir: string, over: { imported?: (rows: number) => Record<string, unknown>; put?: () => Promise<void>; page?: unknown; connect?: (path: string) => Promise<void>; scratchRoot?: string; alive?: () => boolean; tally?: WriteTally; pid?: number } = {}) {
+export function fakeComparer(dir: string, over: { imported?: (rows: number) => Record<string, unknown>; put?: () => Promise<void>; page?: unknown; connect?: (path: string) => Promise<void>; scratchRoot?: string; alive?: () => boolean; tally?: WriteTally; pid?: number; adapterVersion?: number | string } = {}) {
   const on = tallyOn(dir, over.pid);
   const comparer = createWriteComparer({
-    dir, tally: over.tally ?? on.tally, alive: over.alive ?? (() => true), load: { ok: true, addon: {} } as never, scratchRoot: over.scratchRoot,
+    dir, tally: over.tally ?? on.tally, alive: over.alive ?? (() => true), load: { ok: true, addon: {} } as never, scratchRoot: over.scratchRoot, adapterVersion: over.adapterVersion,
     // Each replay opens a fresh scratch store, so whether the Rust write ran is per store (outside-voice p16 finding 5).
     openEngine: (_addon, path) => { let wrote = false; return {
       connect: async () => { await over.connect?.(path); }, disconnect: async () => {},
@@ -349,7 +350,7 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
 
     test('a write that names no page to compare is uncomparable (target_unresolved), never comparable (it read back nothing from both sides)', async () => {
       const empty = { sources: [], pages: [], links: [] };
-      const tally = await lone({ t: 'write', op: 'addLinksBatch', v: WRITE_SAMPLE_FORMAT, producer_adapter_version: SHADOW_ADAPTER_VERSION, args: encodeArgs([[]]), pre: empty, post: { pages: [], links: [] }, moved: false });
+      const tally = await lone({ t: 'write', op: 'addLinksBatch', v: WRITE_SAMPLE_FORMAT, producer_adapter_version: shadowAdapterVersion(), args: encodeArgs([[]]), pre: empty, post: { pages: [], links: [] }, moved: false });
       expect(tally).toMatchObject({ comparable: 0, unexplained_difference: 0, uncomparable: 1, uncomparable_by_reason: { target_unresolved: 1 } });
     }, 60_000);
 
@@ -358,7 +359,7 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
       for (const reason of ['target_unresolved', 'nothing_to_compare']) { expect(QUALIFYING_LINE_REASONS.has(reason)).toBe(false); expect(LOST_NONQUALIFYING.has(reason)).toBe(false); }
       const noop = (await replay(async (e) => { await e.removeLink('companies/acme-example', 'people/alice-example', 'member_of'); }, 1)).inbox[0]!; // the link runs the other way
       const empty = { sources: [], pages: [], links: [] };
-      const unnamed: WriteEvent = { t: 'write', op: 'addLinksBatch', v: WRITE_SAMPLE_FORMAT, producer_adapter_version: SHADOW_ADAPTER_VERSION, args: encodeArgs([[]]), pre: empty, post: { pages: [], links: [] }, moved: false };
+      const unnamed: WriteEvent = { t: 'write', op: 'addLinksBatch', v: WRITE_SAMPLE_FORMAT, producer_adapter_version: shadowAdapterVersion(), args: encodeArgs([[]]), pre: empty, post: { pages: [], links: [] }, moved: false };
       const dir = ctx.tempDir(); const on = tallyOn(dir);
       on.tally.note('comparable'); on.tally.note('unexplained_difference'); on.tally.save();
       let before = on.counts();
@@ -590,7 +591,7 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
         dir, tally: on.tally, alive: () => true, load: { ok: true, addon: {} } as never, scratchRoot: ctx.tempDir(),
         openEngine: () => ({ connect: async () => {}, disconnect: async () => {}, storeFor: async () => ({ brain: {}, importRelation: async (_s: string, _r: string, rows: unknown[]) => ({ imported: rows.length, skipped: 0, dropped: 0, unmapped_columns: [], losses: {} }) }), putPage: async () => {}, getPage: async () => null, getLinks: async () => [] }),
       });
-      await settle(comparer, [{ t: 'write', op: 'putPage', v: WRITE_SAMPLE_FORMAT, producer_adapter_version: SHADOW_ADAPTER_VERSION, args: encodeArgs(['people/x-example', page('X Example')]), pre: { sources: [], pages: [], links: [] }, post: { pages: [null], links: [] }, moved: false }]);
+      await settle(comparer, [{ t: 'write', op: 'putPage', v: WRITE_SAMPLE_FORMAT, producer_adapter_version: shadowAdapterVersion(), args: encodeArgs(['people/x-example', page('X Example')]), pre: { sources: [], pages: [], links: [] }, post: { pages: [null], links: [] }, moved: false }]);
       expect(on.counts()).toMatchObject({ comparable: 0, uncomparable: 1, uncomparable_by_reason: { addon_unavailable: 1 } });
     });
 
@@ -779,11 +780,10 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
       ];
       const tally = await tallyOf(events);
       expect(tally).toMatchObject({ comparable: 0, unexplained_difference: 0, uncomparable: reasons.length, capability_missing: 1 });
-      const row = row5({ write_comparisons: { state: 'measured', sample_rate: 1, comparable: tally.comparable, unexplained_difference: tally.unexplained_difference, uncomparable: tally.uncomparable, capability_missing: tally.capability_missing, capability_missing_by_family: tally.capability_missing_by_family,
-        // The trunk's criterion 5 needs the qualifying-write history (write-bar.ts): 20 days of 200 calls a day put the bar at its ceiling of 1,000.
-        qualifying_writes: { by_day: Object.fromEntries(Array.from({ length: 20 }, (_, i) => [new Date(NOW.getTime() - i * 86_400_000).toISOString().slice(0, 10), 200])), first_seen: new Date(NOW.getTime() - 20 * 86_400_000).toISOString() } } as ShadowStatus['write_comparisons'] });
+      const row = row5({ write_comparisons: { state: 'measured', sample_rate: 1, comparable: tally.comparable, unexplained_difference: tally.unexplained_difference, uncomparable: tally.uncomparable, capability_missing: tally.capability_missing, capability_missing_by_family: tally.capability_missing_by_family, qualifying_writes: { by_day: {}, first_seen: null } } as ShadowStatus['write_comparisons'] });
+      // The trunk's criterion 5 reads its bar from the write history (write-bar.ts): with no writes counted it is the 100 floor.
       expect(row.state).toBe('fail');
-      expect(row.detail).toContain('0 of 1000 compared writes');
+      expect(row.detail).toContain('0 of 100 compared writes');
     });
 
     test('samples the pipe refused are counted uncomparable on the next one (a full queue is never comparable)', async () => {
@@ -952,7 +952,7 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
 
     test('a write that names more pages than a copy can hold is refused before anything is read, and still goes through', async () => {
       await ctx.reset();
-      const links = Array.from({ length: 30 }, (_, i) => ({ from_slug: `people/m${i}-example`, to_slug: `people/n${i}-example`, link_type: 'knows' }));
+      const links = Array.from({ length: 30 }, (_, i) => ({ from_slug: `people/m${i}-example`, to_slug: `people/n${i}-example`, link_type: 'knows' })); // pregate-literal: SHADOW_ADAPTER_VERSION=30 an unrelated 30 (a count, size or delay), not the adapter version
       const watch = watchPreimage(primary());
       const getPage = spyOn(primary(), 'getPage');
       try {
@@ -2268,7 +2268,7 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
       const [out, err] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
       expect(await proc.exited, err).toBe(0);
       const said = JSON.parse(out.trim().split('\n').at(-1)!) as { sent: number; refused: number };
-      await until(() => existsSync(done), (readerSleep + 30) * 1000); // the child outlives its parent: it reads what the pipe holds, then counts what it was never sent
+      await until(() => existsSync(done), (readerSleep + 30) * 1000); // the child outlives its parent: it reads what the pipe holds, then counts what it was never sent // pregate-literal: SHADOW_ADAPTER_VERSION=30 an unrelated 30 (a count, size or delay), not the adapter version
       const t = readWriteTally(home, readEpoch(home)!.epoch_id)!;
       // `cut`: the pipe holds a prefix of the stream, so at most its LAST line can be cut short (seen on macOS, whose pipe takes part of a write); the child reads that line, cannot parse it and settles it
       // `line_unreadable` (src/shadow/child.ts), so it is neither received whole nor lost in the pipe, and it is still counted.

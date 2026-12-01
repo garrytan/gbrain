@@ -274,9 +274,9 @@ describe('engine parity: a labelled-only member\'s create of a page that names n
   const rule = (id: string, prefix: string, ...readers: string[]) => ({ id, prefix, readable_by: readers });
   const LISTED = `member:${LABELLED}`;
   const OTHER = `member:${OWNER}`;
-  // A slug with no live row under folder rules is created only when every rule over it lists the member (a page under folder rules is
-  // read only by whom every covering rule lists, GST-3989), whatever the page names. Each shape is a put_page and a capture of one
-  // slug, answered the same on every arm.
+  // A slug with no live row under folder rules is created only when every rule over it lists the member (a page under folder
+  // rules is read only by whom every covering rule lists, master's team-template rule), whatever the page names. Each shape is a
+  // put_page and a capture of one slug, answered the same on every arm.
   const shapes: Array<{ name: string; slug: string; rules: ReturnType<typeof rule>[]; answer: 'written' | 'access_labelled_only_unnamed' }> = [
     { name: 'a folder rule that lists the member', slug: 'ruled/page', rules: [rule('team', 'ruled/', LISTED)], answer: 'written' },
     { name: 'a folder rule that lists only another member', slug: 'ruled/page', rules: [rule('others', 'ruled/', OTHER)], answer: 'access_labelled_only_unnamed' },

@@ -57,12 +57,6 @@ pub struct TerminalRules {
     pub page_removal_operations: Vec<String>,
     /// `CONNECTOR_RETRY_LINEAGE_MAX_DEPTH`.
     pub connector_lineage_max_depth: u32,
-    /// `SYNC_PAGE_WRITE_KIND_LIST` of persistence/supersession-sql.ts (GST-3450): the intent kinds of a
-    /// managed-sync page import or delete.
-    pub sync_page_write_kinds: Vec<String>,
-    /// `PAGE_CONTENT_WRITE_LIST` of persistence/supersession-sql.ts (GST-3450): the caller operations that
-    /// publish or remove a page's content.
-    pub page_content_writes: Vec<String>,
 }
 
 /// The arguments of `readTerminalFailureGroups`.
@@ -260,6 +254,17 @@ fn historical_by_build(c: &Columns, r: &Request, rules: &TerminalRules) -> bool 
                 || c.intent_kind.as_deref() == Some("managed_grandfather")))
 }
 
+/// GST-3450: the intent kinds of a managed-sync page import or delete, which a later committed write of the page settles.
+const SYNC_PAGE_WRITE_KINDS: [&str; 2] = ["managed_sync_import", "managed_sync_delete"];
+/// GST-3450: the caller operations that publish or remove a page's content (`PAGE_CONTENT_WRITES` of supersession-sql.ts).
+const SYNC_PAGE_CONTENT_WRITES: [&str; 5] = [
+    "put_page",
+    "edit_page",
+    "append_page",
+    "delete_page",
+    "purge_page",
+];
+
 /// The requests by `(source, slug)` and by `(principal, request id)`, for the supersession reads.
 struct Journal<'a> {
     by_page: HashMap<(&'a str, &'a str), Vec<&'a Request>>,
@@ -334,32 +339,17 @@ impl<'a> Journal<'a> {
                 && c.intent
                     .as_object()
                     .is_some_and(|o| !o.contains_key("kind")))
-            || self.page_content_settled(r, c, r_kind, rules)
+            || (r.operation == "submit_job"
+                && committed
+                && (SYNC_PAGE_CONTENT_WRITES.contains(&c.operation.as_str())
+                    || (c.operation == "submit_job"
+                        && c.extra.get("worktree_id").and_then(Value::as_str).is_some()
+                        && (r.slug != "__managed_sync_checkpoint__"
+                            || intent_kind(c)
+                                .as_deref()
+                                .is_some_and(|k| SYNC_PAGE_WRITE_KINDS.contains(&k)))))
+                && r_kind.is_some_and(|k| SYNC_PAGE_WRITE_KINDS.contains(&k)))
             || self.connector_retry(r, c, r_kind, rules)
-    }
-
-    /// GST-3450: a refused managed-sync page import or delete (`r_kind` one of the sync page write kinds) is
-    /// settled by a later committed write of the page's content: a caller page write or removal, or a request
-    /// bound to a worktree (a sync import or delete; never a database-only job such as take extraction). On the
-    /// checkpoint slug only a sync page write counts. A compacted request keeps no intent, so has no kind.
-    fn page_content_settled(
-        &self,
-        r: &Request,
-        c: &Request,
-        r_kind: Option<&str>,
-        rules: &TerminalRules,
-    ) -> bool {
-        let sync_kind = |kind: Option<&str>| {
-            kind.is_some_and(|k| rules.sync_page_write_kinds.iter().any(|known| known == k))
-        };
-        r.operation == "submit_job"
-            && c.state == "committed"
-            && (rules.page_content_writes.contains(&c.operation)
-                || (c.operation == "submit_job"
-                    && !extra_is_null(c, "worktree_id")
-                    && (r.slug != "__managed_sync_checkpoint__"
-                        || sync_kind(intent_kind(c).as_deref()))))
-            && sync_kind(r_kind)
     }
 
     /// `connectorRetrySql(r, c, rKind)`.
@@ -478,8 +468,7 @@ struct Receipt<'a> {
     r: &'a Request,
     in_window: bool,
     resolved: bool,
-    /// GST-3450: a committed write of the page's content superseded it (or its pass was superseded): it is
-    /// history, so it leaves the last-24-hours and daily counts.
+    /// A committed later write replaced it, or its sync pass was superseded: the 24 hour and daily counts leave it out.
     settled: bool,
     historical_build: bool,
 }
@@ -592,11 +581,12 @@ impl Store {
             let pass_superseded = !c.has_recovery
                 && r.error_code.as_deref() == Some(q.rules.sync_pass_superseded.as_str());
             let resolved = !superseding.is_empty() || pass_superseded;
+            let settled = superseding.iter().any(|c| c.state == "committed") || pass_superseded;
             let receipt = Receipt {
                 r,
                 in_window: c.has_recovery || ended > now - q.window_days.saturating_mul(DAY_US),
                 resolved,
-                settled: pass_superseded || superseding.iter().any(|l| l.state == "committed"),
+                settled,
                 historical_build: historical_by_build(&c, r, &q.rules),
             };
             let key = Key {
@@ -770,8 +760,6 @@ mod tests {
             "syncPassSuperseded": "p", "legacyPublicationPrefix": "l", "grandfatherRetired": "g", "fixedKnockOn": "1.0.0",
             "fixedFenceUnrenderable": "1.0.0", "connectorKinds": ["connector_v2_import"], "pageRemovalOperations": [],
             "connectorLineageMaxDepth": 2,
-            "syncPageWriteKinds": ["managed_sync_import", "managed_sync_delete"],
-            "pageContentWrites": ["put_page", "edit_page", "append_page", "delete_page", "purge_page"],
         }))
         .unwrap();
         let (a, b, c) = (
@@ -835,8 +823,6 @@ mod tests {
             "syncPassSuperseded": "p", "legacyPublicationPrefix": "l", "grandfatherRetired": "g", "fixedKnockOn": "1.0.0",
             "fixedFenceUnrenderable": "1.0.0", "connectorKinds": [], "pageRemovalOperations": ["delete_page", "purge_page"],
             "connectorLineageMaxDepth": 2,
-            "syncPageWriteKinds": ["managed_sync_import", "managed_sync_delete"],
-            "pageContentWrites": ["put_page", "edit_page", "append_page", "delete_page", "purge_page"],
         }))
         .unwrap()
     }

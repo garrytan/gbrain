@@ -5,11 +5,11 @@
 //! concept or question that names it first, and `gbrain_owner_only_lineage_strict` reads those marks. This is that record.
 //!
 //! Keys: `M owner_only_mark/<table>/<row id>` -> `1` (`pages`, `facts`, `takes`, `timeline_entries`). Row ids are never
-//! reused, so a mark never names another row.
-//! `M owner_only_mark/global/<row id>` -> `1` mirrors a `('*', <row id>)` mark (`unguarded`, `row_security`, or a name this
-//! build does not know), and `M owner_only_mark/held` -> `1` is the sticky record of the SQL held flag: every point where SQL
-//! sets the flag writes it, and nothing removes it (a seed batch drops the holds its own rows wrote: the seed copies the
-//! primary's flag from its catalog instead). The trigger's guard (a brain that never held owner-only data stores nothing) is kept: `mark_before_delete` returns before it
+//! reused, so a mark never names another row. `M owner_only_mark/global/<row id>` -> `1` mirrors a `('*', <row id>)` mark
+//! (`unguarded`, `row_security`, or a name this build does not know), and `M owner_only_mark/held` -> `1` is the sticky
+//! record of the SQL held flag: every point where SQL sets the flag writes it, and nothing removes it (a seed batch drops
+//! the holds its own rows wrote: the seed copies the primary's flag from its catalog instead). The trigger's guard (a
+//! brain that never held owner-only data stores nothing) is kept: `mark_before_delete` returns before it
 //! reads a link when no source is owner-only and no mark exists, and a read that finds neither takes the unmarked path.
 //!
 //! A page delete marks, as `gbrain_owner_only_mark_derived` does, the page, its takes and timeline rows, every row derived
@@ -18,10 +18,9 @@
 //! DELETE trigger on `facts`, `takes` and `timeline_entries`): a row that is owner-only by its own lineage, or (a take or a
 //! timeline row) whose page is, is marked with every row derived from it, before it goes. Every store path that deletes one
 //! of those rows calls it (`facts::delete_fact`, `takes::delete_take`, the timeline deletes); the shadow follow does not,
-//! as it copies the primary's marks. The row-security and unguarded marks stay unwritten here: the store has no row-level
-//! security and no trigger that can be missing; the shadow seed keeps every `('*', <row id>)` mark as a global key
-//! (`seed_global_mark`), so the held flag and `owner_only_mark_state` still see them. Every write of a mark holds the
-//! brain first (`hold`). Nothing here marks on a link delete or a source config
+//! as it copies the primary's marks. The store writes no `unguarded` or `row_security` mark itself: it has no row-level
+//! security and no trigger that can be missing. Only the shadow seed carries one, as a global key, so the held flag and
+//! `owner_only_mark_state` still see it. Nothing here marks on a link delete or a source config
 //! change, because SQL has no trigger on `links` and its sources trigger marks only a source that is deleted. The source
 //! delete (`sources::archive`) removes each page of the source through `pages::remove_page` first, and the
 //! source is still owner-only then, so each page goes through `mark_before_delete`.
