@@ -1,7 +1,8 @@
 /**
  * The Rust arm's own check (test/engine-parity/harness.ts `checkRustArm`) must not let a case pass for the wrong reason.
- * These tests feed it fabricated outcomes: the honest ones pass, and the two false passes the first version allowed
- * (a refusal caught earlier excusing an unrelated failure, and a divergence row excusing any thrown error) now fail.
+ * These tests feed it fabricated outcomes: the honest ones pass, and the false passes earlier versions allowed (a
+ * refusal caught earlier excusing an unrelated failure, a divergence row excusing any thrown error, and a refusal
+ * accepted before the declared target ran) now fail.
  */
 import { describe, expect, test } from 'bun:test';
 import { checkRustArm, type RustCase, type RustTally } from './engine-parity/harness.ts';
@@ -61,6 +62,26 @@ describe('the Rust arm check', () => {
       refusals: [refusal(capability)], // the case caught this one and carried on ...
       run: async () => { throw new Error('something unrelated broke'); }, // ... and then failed for another reason
     }), t)).rejects.toThrow('something unrelated broke');
+    expect(t).toEqual({ compared: 0, refused: 0, diverged: 0 });
+  });
+
+  test('FALSE PASS 3: a refusal from a step before the target no longer passes as refused', async () => {
+    // The case declares SERVED as its target, but a setup step (raw SQL) refuses first, so SERVED never runs.
+    const t = tally();
+    await expect(checkRustArm(rustCase({
+      opts: { methods: [SERVED] as never }, calls: new Set([REFUSED]),
+      run: async () => { throw refusal(rustMemberCapability(REFUSED)!); },
+    }), t)).rejects.toThrow('declaredButNotCalled');
+    expect(t).toEqual({ compared: 0, refused: 0, diverged: 0 });
+  });
+
+  test('FALSE PASS 4: the capability of a declared member that never ran no longer excuses a refusal', async () => {
+    // Nothing reached the engine, yet the refusal names the declared member's capability.
+    const t = tally();
+    await expect(checkRustArm(rustCase({
+      opts: { methods: [REFUSED] as never }, calls: new Set<string>(),
+      run: async () => { throw refusal(rustMemberCapability(REFUSED)!); },
+    }), t)).rejects.toThrow('declaredButNotCalled');
     expect(t).toEqual({ compared: 0, refused: 0, diverged: 0 });
   });
 

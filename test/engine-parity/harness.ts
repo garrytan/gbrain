@@ -352,8 +352,10 @@ export function parityArms(backends: readonly TestBackend[]): ParitySuite {
           if (!runs) {
             // The arm lacks a `refuses` capability: the scenario must stop on the typed refusal.
             const refusal = await scenario(recordingEngine(arm.engine, calls), arm.backend, ctx).then(() => null, (e: unknown) => e);
-            expect({ backend: arm.backend, refused: isCapabilityRefusal(refusal, opts.requires!) })
-              .toEqual({ backend: arm.backend, refused: true });
+            // The target ran before the refusal is accepted, as on the Rust arm (checkRustArm).
+            const notCalled = opts.methods.filter((m) => !calls.has(m));
+            expect({ backend: arm.backend, refused: isCapabilityRefusal(refusal, opts.requires!), declaredButNotCalled: notCalled })
+              .toEqual({ backend: arm.backend, refused: true, declaredButNotCalled: [] });
             continue;
           }
           value = await scenario(recordingEngine(arm.engine, calls), arm.backend, ctx);
@@ -426,14 +428,20 @@ export async function checkRustArm<T>(c: RustCase<T>, tally: RustTally): Promise
   const refusedBy = (e: unknown) => [...capabilities].some((capability) => isCapabilityRefusal(e, capability as EngineCapability));
   const caught = c.refusals.filter(refusedBy).length;
 
-  if ('error' in outcome) {
-    // Only the terminal outcome counts: a refusal caught earlier does not excuse a different failure.
-    if (!refusedBy(outcome.error)) {
-      if (outcome.error instanceof Error) {
-        outcome.error.message = `[rust] ${outcome.error.message}${caught > 0 ? ` (the case had caught ${caught} typed refusal(s) before this)` : ''}`;
-      }
-      throw outcome.error;
+  // Only the terminal outcome counts: a refusal caught earlier does not excuse a different failure.
+  if ('error' in outcome && !refusedBy(outcome.error)) {
+    if (outcome.error instanceof Error) {
+      outcome.error.message = `[rust] ${outcome.error.message}${caught > 0 ? ` (the case had caught ${caught} typed refusal(s) before this)` : ''}`;
     }
+    throw outcome.error;
+  }
+  // The target ran before any refusal is accepted: every declared method was called on the engine. A refusal from a
+  // step before the target (a setup write, a helper) leaves the target unproven, and the capability of a declared
+  // method that never ran must not excuse it.
+  const missing = c.opts.methods.filter((m) => !c.calls.has(m));
+  expect({ backend: 'rust', case: c.name, declaredButNotCalled: missing }).toEqual({ backend: 'rust', case: c.name, declaredButNotCalled: [] });
+
+  if ('error' in outcome) {
     if (c.divergence) {
       throw new Error(`[rust] "${c.name}" has a row in test/rust-expected-divergence/ (${c.divergence.reason}) but now stops on a typed refusal; remove the row`);
     }
@@ -444,8 +452,6 @@ export async function checkRustArm<T>(c: RustCase<T>, tally: RustTally): Promise
   // It returned. A case that reaches a refusing member, or caught a refusal, must not finish as if nothing happened.
   expect({ backend: 'rust', case: c.name, reachesRefusingMember: refusing.length > 0 && capabilities.size > 0, caughtRefusals: caught })
     .toEqual({ backend: 'rust', case: c.name, reachesRefusingMember: false, caughtRefusals: 0 });
-  const missing = c.opts.methods.filter((m) => !c.calls.has(m));
-  expect({ backend: 'rust', declaredButNotCalled: missing }).toEqual({ backend: 'rust', declaredButNotCalled: [] });
   const reference = c.reference!;
   let same = true;
   try {
