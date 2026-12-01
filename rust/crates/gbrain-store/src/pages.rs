@@ -550,7 +550,12 @@ pub fn validate_slug(slug: &str) -> Result<String> {
     }
     // The one slug normal form (`normalizeSlug`, src/core/utils.ts): lowercase, then Unicode NFC. NFC runs last because
     // lowercasing can leave a sequence that is not composed.
-    Ok(unicode_normalization::UnicodeNormalization::nfc(lower.as_str()).collect())
+    Ok(normal_slug(&lower))
+}
+
+/// `normalizeSlug`: lowercase, then Unicode NFC.
+fn normal_slug(slug: &str) -> String {
+    unicode_normalization::UnicodeNormalization::nfc(slug.to_lowercase().as_str()).collect()
 }
 
 fn blank(text: &str) -> bool {
@@ -1558,8 +1563,16 @@ impl Store {
     /// page is not visible in the scope.
     pub fn read_page_snapshot(&self, slug: &str, scope: &ReadScope) -> Result<Option<Value>> {
         let read = self.read()?;
-        let slug = slug.to_lowercase();
-        let Some(page) = snapshot_page(&*read, &slug, scope)? else {
+        // Writes store the normal slug (lowercase, then NFC; `validate_slug`), so a read names it by that
+        // spelling. A page stored before slugs were composed keeps its lowercase-only decomposed key, which
+        // still opens by its own spelling (the TypeScript read tries the caller's spellings the same way).
+        let normal = normal_slug(slug);
+        let lower = slug.to_lowercase();
+        let mut found = snapshot_page(&*read, &normal, scope)?;
+        if found.is_none() && lower != normal {
+            found = snapshot_page(&*read, &lower, scope)?;
+        }
+        let Some(page) = found else {
             return Ok(None);
         };
         let incarnation = crate::sources::read_source(&*read, &page.source_id)?

@@ -529,9 +529,12 @@ fn index_keys(r: &FactRecord) -> Vec<(Vec<u8>, Option<&'static str>)> {
         &r.value_hash,
         &r.source_markdown_slug,
     ) {
-        let mut key = text_key(STINT, &[&r.source_id, entity, dim, hash, slug]);
-        key.extend_from_slice(&time_bytes(r.valid_from_us));
-        out.push((key, Some(STINT_INDEX)));
+        // A NULL `valid_from` is distinct from every other in the unique index: an undated row holds no stint.
+        if r.valid_from().is_some() {
+            let mut key = text_key(STINT, &[&r.source_id, entity, dim, hash, slug]);
+            key.extend_from_slice(&time_bytes(r.valid_from_us));
+            out.push((key, Some(STINT_INDEX)));
+        }
     }
     out
 }
@@ -632,6 +635,9 @@ pub(crate) fn stint_holder(
     slug: &str,
     valid_from_us: i64,
 ) -> Result<Option<u64>> {
+    if valid_from_us == UNDATED_US {
+        return Ok(None);
+    }
     let mut key = text_key(STINT, &[source_id, entity, dimension, value_hash, slug]);
     key.extend_from_slice(&time_bytes(valid_from_us));
     Ok(read.get(&key)?.as_deref().and_then(keys::be8))
@@ -2426,7 +2432,8 @@ fn drop_rekey_duplicates(
             sms?,
             r.dimension.clone()?,
             r.value_hash.clone()?,
-            r.valid_from_us,
+            // `dropRekeyDuplicates` ranks only rows with `valid_from IS NOT NULL`.
+            r.valid_from()?,
         ))
     };
     let moving_ids: HashSet<u64> = moving.iter().map(|r| r.id).collect();

@@ -275,7 +275,9 @@ impl Store {
 
     /// `setRedactedPageFields(pageId, fields)`: the page's title, frontmatter, body, timeline and content hash, stamped
     /// updated now. A changed field takes a new knowledge revision and clears the text projection seal, as the
-    /// revision trigger does; a write that changes none keeps the revision. A missing page changes nothing.
+    /// revision trigger does; a write that changes none keeps the revision. A missing page changes nothing. A segmented
+    /// page refuses with `pages_body_storage_chk` before anything is written: the SQL `UPDATE` sets inline body columns
+    /// the check forbids there (the TS repair flips a segmented body through `applySegmentedBody` instead).
     pub fn set_redacted_page_fields(
         &self,
         page_id: i64,
@@ -300,6 +302,14 @@ impl Store {
             let Some(mut page) = read_page_by_id(&*tx, page_id)? else {
                 return Ok(());
             };
+            if crate::page_body::read_body_state(&*tx, page.id)?
+                .is_some_and(|s| s.body_storage == "segmented")
+            {
+                return Err(StoreError::new(
+                    crate::error::CONSTRAINT_VIOLATION,
+                    crate::pages::BODY_STORAGE_CHECK,
+                ));
+            }
             let changed = page.title != fields.title
                 || page.compiled_truth != fields.compiled_truth.as_str()
                 || page.timeline != fields.timeline.as_str()
@@ -408,5 +418,80 @@ impl Store {
                 put_link(tx, &link)
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::error::CONSTRAINT_VIOLATION;
+    use crate::page_body::ShellOptions;
+    use crate::pages::{PageInput, PutPageOptions, read_page_by_id};
+
+    fn fields(truth: &str) -> RedactedPageFields {
+        serde_json::from_value(
+            json!({ "title": "Redacted", "frontmatter": {}, "compiledTruth": truth,
+            "timeline": "", "contentHash": "redacted-hash" }),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_segmented_page_refuses_the_inline_body_write_and_keeps_its_row_as_it_was() {
+        let store = crate::test_support::store();
+        let id = store
+            .create_segmented_page_shell(
+                "notes/seg",
+                &serde_json::from_value(json!({ "type": "note", "title": "Seg" })).unwrap(),
+                &ShellOptions {
+                    source_id: Some("default".into()),
+                },
+            )
+            .unwrap()["id"]
+            .as_i64()
+            .unwrap();
+        let before = read_page_by_id(&*store.read().unwrap(), id as u64)
+            .unwrap()
+            .unwrap();
+        let err = store
+            .set_redacted_page_fields(id, &fields("the secret is gone"))
+            .expect_err("the redaction body write of a segmented page must refuse");
+        assert_eq!(err.code, CONSTRAINT_VIOLATION, "{err:?}");
+        assert!(
+            err.message.contains("pages_body_storage_chk"),
+            "unexpected refusal: {err:?}"
+        );
+        // Atomic: nothing was written (title, body, hash, revision all as before).
+        let after = read_page_by_id(&*store.read().unwrap(), id as u64)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(&after).unwrap(),
+            serde_json::to_value(&before).unwrap()
+        );
+        assert!(after.compiled_truth.is_null());
+    }
+
+    #[test]
+    fn an_inline_page_still_takes_the_redacted_fields() {
+        let store = crate::test_support::store();
+        let input: PageInput = serde_json::from_value(
+            json!({ "type": "note", "title": "Inline", "compiled_truth": "the secret" }),
+        )
+        .unwrap();
+        let id = store
+            .put_page("notes/inline", &input, &PutPageOptions::default())
+            .unwrap()["id"]
+            .as_i64()
+            .unwrap();
+        store
+            .set_redacted_page_fields(id, &fields("the secret is gone"))
+            .unwrap();
+        let page = read_page_by_id(&*store.read().unwrap(), id as u64)
+            .unwrap()
+            .unwrap();
+        assert_eq!(page.title, "Redacted");
+        assert_eq!(page.compiled_truth, "the secret is gone");
+        assert_eq!(page.content_hash.as_deref(), Some("redacted-hash"));
     }
 }

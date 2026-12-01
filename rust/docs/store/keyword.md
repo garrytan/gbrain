@@ -101,7 +101,8 @@ read guard is on.
 
 Any global mark (`unguarded`, `row_security` or a name this build does not know), or a seeded store without the
 `M owner_only_mirror` record, closes lineage for every read, as SQL's `gbrain_owner_only_read_mode()` returns `closed`
-for any `'*'` mark: every concept and question counts as owner-only lineage, whatever its provenance. The closure
+for any `'*'` mark: every concept and question, and every page, fact, take or timeline row with a recorded derivation
+input, counts as owner-only lineage, whatever its provenance or its inputs. The closure
 is for reads only: a delete decides its marks by the strict lineage, which ignores global marks as SQL's
 `gbrain_owner_only_lineage_strict` does, so a global mark never writes a permanent page mark. The
 store has no database logins and no row-level security, so no login reads lineage closed (`closedLogins`) or cannot

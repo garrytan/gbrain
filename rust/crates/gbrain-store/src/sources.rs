@@ -336,6 +336,8 @@ impl Store {
                 record.name = input.name.clone();
             }
             if input.local_path.is_some() {
+                // The `UPDATE OF local_path` guard trigger: a source with a guest row takes no local path.
+                crate::guest_sources::refuse_local_path_on_guest(&*tx, &record.id)?;
                 record.local_path = input.local_path.clone();
             }
             if last_sync.is_some() {
@@ -620,6 +622,78 @@ impl Store {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn attaching_a_path_to_a_guest_source_is_refused_and_changes_nothing() {
+        let store = crate::test_support::store();
+        let guests = super::SourceInput {
+            id: "guests".into(),
+            ..Default::default()
+        };
+        store.upsert_source(&guests).unwrap();
+        store
+            .upsert_guest_source("guests", &["w".into()], "unknown")
+            .unwrap();
+        let refused = store
+            .attach_source_path("guests", "/tmp/repo", Some("renamed"), Some(true))
+            .unwrap_err();
+        assert!(
+            refused.message.contains("guest_source_database_only"),
+            "{refused:?}"
+        );
+        let record = super::read_source(&*store.read().unwrap(), "guests")
+            .unwrap()
+            .unwrap();
+        assert_eq!(record.local_path, None);
+        assert_eq!(record.name, None);
+        assert!(record.config.is_empty());
+        // A source with no guest row takes the path.
+        store
+            .upsert_source(&super::SourceInput {
+                id: "plain".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(
+            store
+                .attach_source_path("plain", "/tmp/other", None, None)
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn a_path_on_a_guest_source_is_refused_as_the_guard_trigger_does() {
+        let store = crate::test_support::store();
+        let guests = super::SourceInput {
+            id: "guests".into(),
+            ..Default::default()
+        };
+        store.upsert_source(&guests).unwrap();
+        store
+            .upsert_guest_source("guests", &["w".into()], "unknown")
+            .unwrap();
+        let with_path = super::SourceInput {
+            local_path: Some("/tmp/repo".into()),
+            ..guests.clone()
+        };
+        let refused = store.upsert_source(&with_path).unwrap_err();
+        assert!(
+            refused.message.contains("guest_source_database_only"),
+            "{refused:?}"
+        );
+        let read = store.read().unwrap();
+        let record = super::read_source(&*read, "guests").unwrap().unwrap();
+        assert_eq!(record.local_path, None);
+        drop(read);
+        // A write that sets no path is no UPDATE OF local_path, and a non-guest source takes one.
+        store.upsert_source(&guests).unwrap();
+        let plain = super::SourceInput {
+            id: "plain".into(),
+            local_path: Some("/tmp/other".into()),
+            ..Default::default()
+        };
+        store.upsert_source(&plain).unwrap();
+    }
+
     use super::SourceRecord;
 
     #[test]
