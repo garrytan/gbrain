@@ -57,7 +57,7 @@ rows of every reader. gbrain's cost includes its Voyage embedding and rerank req
 |---|---:|---:|---:|---|---:|---:|---|
 | P1 AO − C1 | 73.5% | 75.8% | −2.3 | −4.7 to 0.0 | 25 / 41 | 0.064 | matches |
 | P2 AO − C2 | 73.5% | 78.9% | −5.4 | −8.0 to −2.9 | 9 / 46 | <0.0001 | hurts |
-| P3a GB+ − C2 | 81.2% | 78.9% | +2.3 | +0.6 to +4.1 | 22 / 6 | 0.0074 | helps |
+| P3a GB+ − C2 | 81.2% | 78.9% | +2.3 | +0.6 to +4.1 | 22 / 6 | 0.0074 | helps, but not from gbrain's answers: GB+ called gbrain on 3 of 710 questions (below) |
 | P3b GB − AO | 80.2% | 73.5% | +6.7 | +3.8 to +9.6 | 56 / 10 | <0.0001 | helps |
 
 n = 686 paired questions. Intervals are 10,000-resample bootstraps stratified by dataset; p values are exact McNemar
