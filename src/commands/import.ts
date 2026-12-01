@@ -27,8 +27,7 @@ import {
   isImageFilePath as isImageFilePathFromSync,
   matchesAnyGlob,
   pruneDir,
-  isPathPruned,
-  isRetiredAtomPath,
+  isPathPruned, isRetiredAtomPath,
   isSyncMetafile,
   DEFAULT_METAFILE_PAGES_MODE, readMetafilePagesMode, type MetafilePagesMode,
   type SyncStrategy,
@@ -1479,8 +1478,7 @@ export function collectSyncableFiles(dir: string, opts: CollectOpts = {}): strin
       }
 
       if (stat.isDirectory()) {
-        const relDir = relative(dir, full).split(sep).join('/');
-        if (isRetiredAtomPath(relDir) && !(opts.includeHidden && opts.includeHidden.length > 0)) continue;
+        if (!opts.includeHidden?.length && isRetiredAtomPath(relative(dir, full).split(sep).join('/'))) continue;
         const inodeKey = `${stat.dev}:${stat.ino}`;
         if (visitedInodes.has(inodeKey)) {
           console.warn(`[gbrain] walker cycle detected at ${full}; skipping`);
