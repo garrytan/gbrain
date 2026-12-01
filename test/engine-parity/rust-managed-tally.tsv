@@ -371,7 +371,7 @@ test/engine-parity/refusal-swallow-sites.test.ts	9	0
 test/engine-parity/refusal-swallow-sources.test.ts	4	0
 test/engine-parity/refusal-swallows-lane4.test.ts	2	0
 test/engine-parity/relational-reads.test.ts	4	0
-test/engine-parity/relationship-note-origin-dates.test.ts	3	0
+test/engine-parity/relationship-note-origin-dates.test.ts	4	0
 test/engine-parity/relationship-note-origin-source.test.ts	1	0
 test/engine-parity/remember-members.test.ts	9	0
 test/engine-parity/remember-meta.test.ts	3	0

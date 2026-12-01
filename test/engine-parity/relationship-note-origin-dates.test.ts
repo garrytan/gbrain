@@ -1,6 +1,6 @@
 /**
  * BrainEngine parity: a remote relationship-note read carries no dates and never reads the stored relationship projection (slice
- * g3, review pass 12 follow-up, then review pass 13).
+ * g3, review pass 12 follow-up, review passes 13 and 14).
  *
  * Authoring gate (docs/TESTING.md#authoring-gate):
  *  - Contract: on every arm (PGLite, Postgres, the Rust arms) a remote world-only caller reads a relationship row whose temporal
@@ -134,4 +134,53 @@ parityTest('a local relationship note read keeps the dates of a pack-defined sta
   const dates = rows.map(r => ({ to: r.to_slug, type: r.link_type, ranges: r.temporal_ranges, first: r.temporal_first_start, end: r.last_end }));
   expect(dates).toEqual([{ to: 'people/ron-boss', type: 'reports_to', ranges: '{[2021-02-03,2023-04-05)}', first: '2021-02-03', end: '2023-04-05' }]);
   return dates;
+});
+
+parityTest('a remote relationship note read carries no dates and the same rows with or without a deleted dated origin, on a strict and on a relaxed brain, in and out of a held transaction', {
+  methods: ['putPage', 'addLink', 'addLinksBatch', 'writeManualLinkTransitions', 'applyLinkTemporalRows', 'readLinkRelationshipEvidence',
+    'writeLinkRelationshipState', 'linkRelationshipKeysForOrigin', 'listRelationshipNoteRows', 'setConfig', 'softDeletePage', 'transaction'],
+  timeout: 240_000,
+}, async (engine: BrainEngine) => {
+  // A relaxed brain forwards the client's page privacy flag as sent (false): the read has no page policy, yet the caller is remote.
+  await engine.setConfig('search.remote_private_pages', 'visible');
+  await engine.putPage(ALICE, page('Ron Alice', 'person'));
+  await engine.putPage(ACME, page('Ron Acme', 'company'));
+  await engine.addLink(ALICE, ACME, 'works at', 'works_at', 'manual');
+  await writeManualTransitions(engine, { from: ALICE, to: ACME, linkType: 'works_at', sourceId: 'default' }, { validFrom: '2020-01-01', validUntil: '2022-06-30' });
+  const subjects = [{ slug: ALICE, source_id: 'default' }];
+  const modes = { strict: true, relaxed: false } as const;
+  const readIn = (db: BrainEngine, excludePrivate: boolean) => withRemoteCaller(true, () => (excludePrivate
+    ? withCallerAccess({ identity: [], audience: null, audienceIdentities: [] }, () => withMemberClaim(CLAIM, () =>
+      db.listRelationshipNoteRows(subjects, { excludePrivate, targetSources: ['default'], originSources: ['default'] } as never)))
+    : withMemberClaim(CLAIM, () => db.listRelationshipNoteRows(subjects, { excludePrivate, targetSources: ['default'], originSources: ['default'] } as never))));
+  const readAll = async () => {
+    const out: Record<string, string> = {};
+    for (const [mode, excludePrivate] of Object.entries(modes)) {
+      out[`${mode}`] = JSON.stringify(await readIn(engine, excludePrivate));
+      out[`${mode}-held`] = JSON.stringify(await engine.transaction(tx => readIn(tx, excludePrivate)));
+    }
+    return out;
+  };
+  const assertFrom = async (slug: string, frontmatter: Record<string, unknown>, since: string) => {
+    const origin = await engine.putPage(slug, page(slug, 'note', { ...frontmatter, employer: [{ slug: ALICE, since }] }));
+    const rows: LinkBatchInput[] = [{ from_slug: ALICE, to_slug: ACME, link_type: 'works_at', context: 'frontmatter.employer', link_source: 'frontmatter',
+      origin_slug: slug, origin_field: 'employer', from_source_id: 'default', to_source_id: 'default', origin_source_id: 'default' }];
+    await engine.addLinksBatch(rows);
+    await applyTemporalEvidence(engine, origin, rows, await relationshipKeysForOrigin(engine, Number(origin.id)));
+  };
+  const before = await readAll();
+  for (const [key, text] of Object.entries(before)) {
+    const rows = JSON.parse(text);
+    expect({ key, n: rows.length }).toEqual({ key, n: 1 });
+    expect({ key, row: rows[0] }).toMatchObject({ key, row: NO_DATES });
+  }
+  // A readable origin with a different dated start, then deleted; and an origin private from the start, then deleted.
+  await assertFrom('notes/ron-dated-origin', {}, '2014-04-04');
+  await assertFrom('notes/ron-hush-dated-origin', { visibility: 'private' }, '2013-03-03');
+  await engine.softDeletePage('notes/ron-dated-origin');
+  await engine.softDeletePage('notes/ron-hush-dated-origin');
+  const after = await readAll();
+  expect(after).toEqual(before);
+  expect(JSON.stringify(after)).not.toMatch(/2014-04-04|2013-03-03|2020-01-01|2022-06-30/);
+  return { rows: Object.keys(before).length, unchanged: true };
 });
