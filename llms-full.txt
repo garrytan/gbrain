@@ -3774,7 +3774,7 @@ assuming these items are still open.
 **Prerequisites:** macOS or Linux with Bun 1.4.4+ (Windows: [docs/INSTALL.md](docs/INSTALL.md)).
 
 > [!WARNING]
-> **Not on npm.** Install only from GitHub or the release binary below—the npm package named `gbrain` is unrelated. Installed it by mistake? Run `gbrain doctor` for the fix. If `bun install -g` aborts or `gbrain doctor` reports `schema_version: 0`, run `gbrain apply-migrations --yes --no-autopilot-install` (still behind: `gbrain doctor --json` and [docs/INSTALL.md](docs/INSTALL.md)).
+> **Not on npm.** Install only from GitHub or the release binary below—the npm package named `gbrain` is unrelated. Installed it by mistake? Remove it first (`npm uninstall -g gbrain` or `bun remove -g gbrain`), then install below (`gbrain doctor` flags any leftover copy). If `bun install -g` aborts or `gbrain doctor` reports `schema_version: 0`, run `gbrain apply-migrations --yes --no-autopilot-install` (still behind: `gbrain doctor --json` and [docs/INSTALL.md](docs/INSTALL.md)).
 
 **1. Install and connect your agent** (swap `claude-code` for `codex`, or `hermes` via [docs/mcp/HERMES.md](docs/mcp/HERMES.md)):
 
@@ -3796,9 +3796,9 @@ f="$(mktemp)" && curl -fsSL https://raw.githubusercontent.com/garrytan/gbrain/st
 </details>
 
 <details>
-<summary>Cursor, Claude Desktop, OpenClaw, or other stdio MCP clients</summary>
+<summary>Cursor, Claude Desktop, or other stdio MCP clients</summary>
 
-After installing above, initialize a keyless local brain, check the binary path, and add GBrain to your client's MCP config (for example `~/.cursor/mcp.json`, replacing `<path-to-gbrain>` with `which gbrain` output; use the compiled release binary above or a launcher when running in untrusted repos per [SECURITY.md](SECURITY.md); see [all client guides](docs/mcp/README.md) and [OpenClaw](docs/mcp/OPENCLAW.md)):
+After installing above, initialize a keyless local brain, check the binary path, and add GBrain to your client's MCP config (for example `~/.cursor/mcp.json`, replacing `<path-to-gbrain>` with `which gbrain` output; use the compiled release binary above or a launcher when running in untrusted repos per [SECURITY.md](SECURITY.md); for [OpenClaw](docs/mcp/OPENCLAW.md) or clients that do not reload `tools/list`, use `--surface full`; see [all client guides](docs/mcp/README.md)):
 
 ```bash
 gbrain init --pglite --no-embedding
@@ -3863,7 +3863,7 @@ Cursor (`~/.cursor/mcp.json`) and other HTTP MCP clients:
 }
 ```
 
-Optional: install the CLI (`bun install -g github:garrytan/gbrain#stable`) and run `gbrain setup claude-code --instructions-only` (or `codex --instructions-only`) so your agent checks GBrain automatically each turn without changing your MCP entry.
+Optional: install the CLI (`bun install -g github:garrytan/gbrain#stable`) and run `gbrain setup claude-code --instructions-only` (or `gbrain setup codex --instructions-only`) so your agent checks GBrain automatically each turn without changing your MCP entry.
 
 **Verify in a live agent session (both paths):** Open your connected agent and say *"Remember that the Q3 launch moved to October 12."* Open a **new** session and ask *"When is the Q3 launch?"*—it should return the saved fact with its source.
 
