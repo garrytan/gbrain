@@ -106,7 +106,9 @@ const bodyHash = (s: SkillRecord) => sha(s.body);
 
 /** sha256 over every effective input that affects ranking, eligibility or loading. */
 export function catalogHash(skills: readonly SkillRecord[], skipped: readonly SkippedSkill[], routingRows: number, scope: string): string {
-  const rows = skills.map(s => [s.id, s.name, s.description, s.whenToUse ?? '', s.triggers, s.routing, bodyHash(s), s.path ?? '', s.namespace ?? '', ...(s.deprecated ? [{ deprecated: s.replacedBy ?? true }] : []), ...(s.audience ? [{ audience: s.audience }] : []), ...(s.jobs ? [{ jobs: s.jobs }] : [])]);
+  const rows = skills.map(s => [s.id, s.name, s.description, s.whenToUse ?? '', s.triggers, s.routing, bodyHash(s), s.path ?? '', s.namespace ?? '',
+    ...(s.refTriggers || s.refDescription || s.refBody ? [{ refs: [s.refTriggers ?? [], s.refDescription ?? '', s.refBody ? sha(s.refBody) : ''] }] : []),
+    ...(s.deprecated ? [{ deprecated: s.replacedBy ?? true }] : []), ...(s.audience ? [{ audience: s.audience }] : []), ...(s.jobs ? [{ jobs: s.jobs }] : [])]);
   const skips = skipped.map(k => [k.reason, k.id ?? '', k.path ?? '', k.kept ?? '']).sort((a, b) => (JSON.stringify(a) < JSON.stringify(b) ? -1 : 1));
   return sha(JSON.stringify({ v: 1, skills: rows, skipped: skips, routing_rows: routingRows, scope }));
 }
@@ -154,7 +156,7 @@ async function readSource(input: BuildInput): Promise<SourceRead> {
   if (input.bundled) return readBundledSource();
   const text = input.fromJsonStdin ? input.fromJson! : (() => {
     const b = readBounded(input.fromJson!, JSON_INPUT_CAP_BYTES);
-    if (b === 'too_large') throw new ResolverError('skill_source_invalid', 'The JSON catalog is over 64 MB.', { suggestion: 'Pass at most 10,000 skills in at most 64 MB; bodies past 4 KB are trimmed.' });
+    if (b === 'too_large') throw new ResolverError('skill_source_invalid', 'The JSON catalog is over 64 MB.', { suggestion: 'Pass at most 10,000 skills in at most 64 MB; bodies past 12 KB are trimmed.' });
     return b.toString('utf8');
   })();
   const json = readJsonSource(text);
@@ -173,10 +175,10 @@ interface Prepared { records: SkillRecord[]; skipped: SkippedSkill[]; source: So
 export const RACY_MTIME_MS = 25;
 const RACY_REREADS = 2;
 
-function newestStat(source: SourceRead, routing: [string, number, number] | undefined): number {
-  let newest = routing?.[2] ?? -Infinity;
-  for (const [, m] of source.fingerprint?.dirs ?? []) if (m > newest) newest = m;
-  for (const [, , m] of source.fingerprint?.files ?? []) if (m > newest) newest = m;
+function newestStat(source: SourceRead, routing: [string, number, number] | undefined, nowMs: number): number {
+  let newest = routing && routing[2] <= nowMs ? routing[2] : -Infinity;
+  for (const [, m] of source.fingerprint?.dirs ?? []) if (m > newest && m <= nowMs) newest = m;
+  for (const [, , m] of source.fingerprint?.files ?? []) if (m > newest && m <= nowMs) newest = m;
   return newest;
 }
 
@@ -184,9 +186,10 @@ async function prepare(input: BuildInput): Promise<Prepared> {
   let source = await readSource(input);
   let routingInfo = input.routing ? applyRouting(source.skills, input.routing) : null;
   for (let reread = 0; source.fingerprint && reread < RACY_REREADS; reread++) {
-    const wait = newestStat(source, routingInfo?.stat) + RACY_MTIME_MS - Date.now();
+    const nowMs = Date.now();
+    const wait = newestStat(source, routingInfo?.stat, nowMs) + RACY_MTIME_MS - nowMs;
     if (wait <= 0) break;
-    await new Promise(r => setTimeout(r, wait));
+    await new Promise(r => setTimeout(r, Math.min(wait, RACY_MTIME_MS)));
     source = await readSource(input);
     routingInfo = input.routing ? applyRouting(source.skills, input.routing) : null;
   }
@@ -319,6 +322,7 @@ export async function catalogStatus(name: string, opts: { home?: string } = {}):
   let indexVerified = false;
   try { indexVerified = sha(readFileSync(join(dir, 'index.bin'))) === r.index.index_hash; } catch { /* missing */ }
   let staleReason: string | null = indexVerified ? null : 'index_hash_mismatch';
+  if (!staleReason && (r.ranker?.id !== RANKER_ID || r.ranker?.version !== RANKER_VERSION || r.ranker?.tokenizer !== TOKENIZER_ID)) staleReason = 'ranker_changed';
   if (!staleReason && r.gbrain_version !== VERSION) staleReason = 'gbrain_version_changed';
   if (!staleReason) {
     try {

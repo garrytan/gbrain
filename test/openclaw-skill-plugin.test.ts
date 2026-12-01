@@ -589,13 +589,13 @@ describe.skipIf(!NODE)('every skill source OpenClaw loads', () => {
     expect(readState(b).agents.main).toMatchObject({ path_reads: 'workspace', workspace_dir: realpathSync(join(b.state, 'workspace')) });
     const out = drive(b, [['turn', { text: 'create and send a customer invoice', session: 'agent:main:w1' }], ['turn', { text: 'triage the email inbox', session: 'agent:main:w2' }]]);
     expect(out[0].appendContext).toContain('invoice-maker');
-    expect(out[0].appendContext).toContain('To use one, load it with skills_read({name})');
+    expect(out[0].appendContext).toContain('Load: skills_read({name})');
     expect(out[1].appendContext).toContain('email-triage');
-    expect(out[1].appendContext).toContain('To use one, read the SKILL.md at its path with read before acting');
+    expect(out[1].appendContext).toContain('Load: read(path); else skills_read({name})');
     expect((await runCli(['skills', 'pin', 'add', 'invoice-maker', '--catalog', 'openclaw-main'], { env: b.env })).exitCode).toBe(0);
     const pinned = readState(b).agents.main.pinned_block;
-    expect(pinned).toContain('To use one, load it with skills_read({name})');
-    expect(pinned).not.toContain('read the SKILL.md at its path');
+    expect(pinned).toContain('Load: skills_read({name})');
+    expect(pinned).not.toContain('read(path)');
   });
 
   test('listing off (maxSkillsPromptChars 0) with the resolver live: doctor reads "listing off, resolver live", splits counts by session class and source, names the gbrain home, and a load cut a path read still reaches does not warn', async () => {
@@ -1517,10 +1517,10 @@ describe.skipIf(!NODE)('session classes and the session-start brief', () => {
     expectExit(await setup(b, ['--skill-loading', 'resolve']), 0);
     expect(readState(b).agents.main.path_reads).toBe('none');
     await pin(b, 'deploy-service');
-    expect(readState(b).agents.main.pinned_block).toContain('To use one, load it with skills_read({name})');
+    expect(readState(b).agents.main.pinned_block).toContain('Load: skills_read({name})');
     const out = drive(b, [['turn', { text: 'triage the email inbox', ctx: OWNER }]]);
-    expect(out[0].appendContext).toContain('To use one, load it with skills_read({name})');
-    expect(out[0].appendContext).not.toContain('read the SKILL.md at its path');
+    expect(out[0].appendContext).toContain('Load: skills_read({name})');
+    expect(out[0].appendContext).not.toContain('read(path)');
   });
 
   test('a non-main agent kept to its workspace with no workspace entry reads only OpenClaw\'s default workspace for it, never any path', async () => {

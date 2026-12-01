@@ -55,13 +55,14 @@ afterAll(async () => {
 // Two more engines for the close tests added after the pool above was sized (drain_capped refusal, shadow-off plain stop).
 beforeAll(() => { for (let i = 0; i < 2; i++) engines.push(new PGLiteEngine()); });
 
-/** A fake follow store that remembers the rows of the last interval it was handed for each relation. */
-function recordingStore(digest: () => Promise<void> = async () => undefined) {
+/** A fake follow store that remembers the rows of the last interval it was handed for each relation. `extra`: more store calls, over the rig's defaults. */
+function recordingStore(digest: () => Promise<void> = async () => undefined, extra: Record<string, unknown> = {}) {
   const intervals: Array<{ relation: string; rows: unknown[][] }> = [];
   const store = {
     relationDigest: async () => { await digest(); return { rows: 0, digest: '' }; },
     replaceInterval: async (_id: unknown, relation: unknown, _generation: unknown, _lo: unknown, _hi: unknown, rows: unknown) => { intervals.push({ relation: String(relation), rows: rows as unknown[][] }); return APPLIED; },
     seedPlan: async () => ({ relations: [{ relation: 'timeline_entries', key: ['id'], removable: true }, { relation: 'wanted_links', key: ['id'], removable: true }], carried: [], not_copied: [], gap_columns: [] }) as never,
+    ...extra,
   };
   return { store, held: (relation: string, text: string): boolean => intervals.some((i) => i.relation === relation && JSON.stringify(i.rows).includes(text)) };
 }
@@ -69,7 +70,7 @@ function recordingStore(digest: () => Promise<void> = async () => undefined) {
 interface Session { rig: Rig; primary: PGLiteEngine; dir: string; held: (relation: string, text: string) => boolean; dirtied: string[]; page: { id: number; source_id: string } }
 
 /** `spawn`: a session with no child, whose supervisor reports every spawn it is asked for (the child never starts). */
-async function open(digest?: () => Promise<void>, spawn?: () => never, checks: typeof sealChecks = sealChecks): Promise<Session> {
+async function open(digest?: () => Promise<void>, spawn?: () => never, checks: typeof sealChecks = sealChecks, extra: Record<string, unknown> = {}): Promise<Session> {
   const dir = mkdtempSync(join(root, 'dir-'));
   const dataDir = mkdtempSync(join(root, 'db-'));
   cleanups.push(() => { rmSync(dir, { recursive: true, force: true }); rmSync(dataDir, { recursive: true, force: true }); });
@@ -79,7 +80,7 @@ async function open(digest?: () => Promise<void>, spawn?: () => never, checks: t
   if (!primary) throw new Error(`more than ${ENGINES_NEEDED} sessions in this file: raise ENGINES_NEEDED`);
   await primary.connect({ engine: 'pglite', database_path: dataDir } as never);
   await primary.initSchema();
-  const { store, held } = recordingStore(digest);
+  const { store, held } = recordingStore(digest, extra);
   const rig = await startRig({ primary, dir, state: STATE as never, store: store as never, attach: { sealChecks: checks }, ...(spawn ? { supervisor: { spawn } } : {}) });
   cleanups.push(() => { rig.attached.supervisor.stop(); rig.attached.reconciler?.stop(); });
   const reconciler = rig.attached.reconciler!;
@@ -164,10 +165,19 @@ describe('a raw write just before close reaches the shadow store (PGLite, in-pro
 
   // A full pass in flight that ends inside the bound: the drain waits for it, then repairs what is still pending in one
   // coalesced dirty pass (the row was written after the full pass read its relation, so only the dirty pass can carry it).
+  // The pass is held at the store call of its fingerprint probe, after its walk and after its primary probe read (the
+  // slowest read of a full pass, about 0.6 s here). Held any earlier, that read runs inside the close's 2 s bound, and a
+  // slower runner ends the pass as `stopped` (the drain's bound or its read fit), which is the next test's case, not this one.
+  // The store's allocator check comes only from a full pass, just before its probe: the probe the first batch asks for
+  // (attach.ts `onFirstBatch`) is not held.
   test('a relation still pending behind a full pass that ends inside the bound is repaired by one final dirty pass', async () => {
     const hold = gate();
+    let fullPassChecked = false;
     let entered = false;
-    const s = await open(async () => { entered = true; await hold.wait; });
+    const s = await open(undefined, undefined, sealChecks, {
+      allocatorCheck: async () => { fullPassChecked = true; return []; },
+      factFingerprints: async (texts: string[]) => { if (fullPassChecked && !entered) { entered = true; await hold.wait; } return texts.map(() => ({ fingerprint: 'a', fingerprint_v1: 'b' })); },
+    });
     cleanups.push(() => hold.open());
     const full = s.rig.attached.reconciler!.run('full');
     await until(() => entered);
