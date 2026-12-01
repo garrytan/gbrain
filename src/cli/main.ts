@@ -509,6 +509,8 @@ async function main() {
     }
     const curated = await curatedFlagError(command, subArgs);
     if (curated) exitCliError(curated, command);
+    // serve reads --port past a bare `--` (args.indexOf), so check it the way serve reads it.
+    if (command === 'serve' && subArgs.includes('--http')) try { (await import('../commands/serve-http-listen.ts')).parseServePort(subArgs); } catch (e) { exitCliError(e, command); }
   }
 
   // DB-free durability pull (v0.42.44 D2): the harden cron calls
