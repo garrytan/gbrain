@@ -43,17 +43,19 @@ const LT = { open: '00000000-0000-4000-8000-0000000000a1', other: '00000000-0000
 function event(incarnation: string, key: string, ord: number, over: Partial<BeliefEventInsertRow>): BeliefEventInsertRow {
   return {
     event_key: key, source_id: 'default', source_incarnation: incarnation, page_lifetime: LT.open, slug: 'notes/bl-open', subject_kind: 'fact',
-    subject_key: `fact:${ord}`, event_type: 'fact.asserted', origin: 'live', trust_tier: 'owner', writer_tier: null, tier_basis: 'row',
+    subject_key: JSON.stringify(['f', `L:${LT.open}`, 2, `claim${ord}`, 'world']), event_type: 'fact.asserted', origin: 'live', trust_tier: 'owner', writer_tier: null, tier_basis: 'row',
     visibility: 'world', publication_id: PUB, ord, source_time: null, valid_from: null, valid_until: null,
     value: JSON.stringify({ fact: `claim ${ord}` }), value_hash: `vh${ord}`, prior_hash: null, state_hash: `sh${ord}`,
     cause: JSON.stringify({ op: 'put_page' }), claim_fp: `fp${ord}`, purged: false, redacted_fields: null, ...over,
   };
 }
 
+/** A link key as the writers make it (belief/keys.ts linkKey). */
+const linkKey = (from: string, to: string) => JSON.stringify(['l', `L:${from}`, `L:${to}`, 'mentions', null, null]);
 const link = (from: string, to: string, fromSlug: string, toSlug: string) => ({
   subject_kind: 'link', event_type: 'link.asserted', page_lifetime: from === LT.hidden ? LT.hidden : LT.open, slug: fromSlug,
-  subject_key: JSON.stringify([`L:${from}`, `L:${to}`, '', 'mentions']),
-  value: JSON.stringify({ link_type: 'mentions' }), cause: JSON.stringify({ op: 'put_page', label: { from: ['', fromSlug], to: ['', toSlug] } }),
+  subject_key: linkKey(from, to),
+  value: JSON.stringify({ link_type: 'mentions' }), cause: JSON.stringify({ op: 'put_page', label: { from: ['default', fromSlug], to: ['default', toSlug] } }),
 });
 
 parityTest('the belief history a remote delta pages through keeps the world fact and the link between readable pages, and none of a private event, page or link', {
@@ -85,7 +87,7 @@ parityTest('the belief history a remote delta pages through keeps the world fact
   const history = await worldOnly(() => readBeliefHistoryPage(engine, { sourceId: 'default', remote: true, afterId: 0, limit: 50, recordedAfter: since }));
   const kept = history.rows.map(r => ({ type: r.event_type, kind: r.subject_kind, key: r.subject_key, value: r.value }));
   expect(kept.filter(r => r.kind === 'fact').map(r => r.value?.fact)).toEqual(['beliefmark open claim']);
-  expect(kept.filter(r => r.kind === 'link').map(r => r.key)).toEqual([JSON.stringify([`L:${LT.open}`, `L:${LT.other}`, '', 'mentions'])]);
+  expect(kept.filter(r => r.kind === 'link').map(r => r.key)).toEqual([linkKey(LT.open, LT.other)]);
   expect(JSON.stringify(kept)).not.toMatch(/beliefmark (private|hidden)|a3/);
   const coverage = (await worldOnly(() => engine.readBeliefCoverageEvents('default'))).map(e => e.event_type);
   expect(coverage).toEqual(['coverage.started', 'coverage.complete']);

@@ -682,10 +682,10 @@ Slice g1 also fixed these (coordinator rulings EMBER-L3:0912-PST and EMBER-L3-g1
     take holder the caller may read, a visible stream, and every page a link key names (each endpoint and the origin)
     open with a visible page in a source of the caller's grant (the server sends it as `grantedSources`; a page named by
     slug, with no lifetime, must lie in the incarnation of a granted source, and a page that exists there must pass the floor too). A fact is held to the same: the entity it names in its value, the entity its label names (with the pages a bare name key reads as), and, with no page lifetime, the page of its stream, must each be a page the caller may read, so a fact of a readable stream does not carry a private entity's slug or lifetime, and neither does its removal event, which has a label but no value. A page that does not exist hides nothing. Every other page an event names, in its key, value or cause (the key and lifetime of the fact a fact moved from or was replaced by, an ontology fact's entity), is held to the same: a lifetime that is a page lifetime must be open with a readable page in the grant, and a slug ref must name no page the caller may not read; a uuid that is no page lifetime names nothing. A fact moved from a page that is gone is therefore not sent. A link recorded in a granted source to a
-    page of an ungranted one is hidden, so that page's lifetime id, source and slug never cross. A slug may hold a quote, and the
-    end of a slug ref is not marked in the stored text, so a slug ref is checked at each place it could end, on the stored text and
-    on the text with one and two levels of string escaping undone (a key stored in a cause is escaped twice): a private page named
-    `notes/a"b` hides the event even when no page `notes/a` exists. A hidden
+    page of an ungranted one is hidden, so that page's lifetime id, source and slug never cross. The pages an event names are
+    read by the grammar its writers use (see "The pages a belief event names" below), never by scanning its text: a slug ref
+    parses to exactly one slug, whatever the slug holds (a quote, a backslash, a colon) and however long it is, and an event
+    that does not parse is hidden. A private page named `notes/a"b` hides the event even when no page `notes/a` exists. A hidden
     event takes no place under the limit, moves no cursor and leaves no marker, so a subject key, key list, time
     window or cursor that holds only hidden events answers `[]`, exactly as one that matches nothing does, however many
     hidden events lead the history (`test/engine-parity/belief-history-remote-read.test.ts` on all eight arms, and the
@@ -750,6 +750,37 @@ it may not see, a source its grant does not name) and its `request_tools` persis
 `test/rust-served-nonowner-claims.serial.test.ts` drives each refusal with raw frames. No operation joined
 `REMOTE_WHOLE_OPERATIONS`. A connection whose own principal is not the owner (A1 at the connection, L4's gate) stays
 refused; once it lifts, the same check bounds its claims, next to the record the session proved for it (frame-access.ts).
+
+### The pages a belief event names
+
+The remote belief history read (`readBeliefHistoryRows`) decides what an event names by the grammar its writers use
+(`src/core/belief/keys.ts`, `subjects.ts`, `ledger.ts`), in both stores (`src/core/engine-sql/belief-history-refs.ts`,
+`rust/crates/gbrain-store/src/trust/belief_history/refs.rs`). It never scans the text of an event for a slug. Each
+reference is parsed from the one string that holds it, so it yields exactly one page whatever the slug holds, the work for
+an event is linear in its size, and no length cut applies.
+
+- A page reference is `L:<uuid>` (a page lifetime) or `S:<incarnation>:<slug>` (a page with no lifetime). The incarnation is
+  a uuid of 36 characters, then a colon, then the rest of the string is the slug whole. The slug may be empty, may hold a
+  quote, a colon or a backslash, and has no length limit.
+- A subject key is a JSON array, read by its first element. `["p", ref]`, `["f", ref, version, fingerprint, visibility]`,
+  `["t", ref, claim, ordinal]` and `["h", ref, kind, fingerprint]` name one page. `["o", entity, dimension, value,
+  origin|null, from|null]` names its entity and its origin (when not null). `["l", from, to, type, source|null,
+  origin|null]` names its two endpoints and its origin (when not null). `["lt", <an "l" array>, kind, occurred, producer]` is
+  a transition of a link and names what its inner link names (the inner one must be `l`; a transition does not nest).
+  `["coverage"]` names nothing.
+- A value is an object or null. Only a fact's `entity` is a reference (a text, or absent or null).
+- A cause is an object or null. `replaces`, `replaced_by` and `from_key` are subject keys, each `inputs[].subject_key` is a
+  subject key, and `from_lifetime` is a page lifetime uuid. Its `label` names pages by slug: `subject_slug`, `entity_slug`
+  and `slug` are slugs of the event's own source, and `from`, `to` and `origin` are `[source id, slug]` pairs.
+- An event whose key, value or cause does not parse by this grammar is hidden (the read fails closed). Free text (a
+  fact's text, a context, a cause `note`, and any field not listed above) is never read, so a private slug typed into free
+  text is not a reference.
+- A lifetime reference must be an open page lifetime in a source of the caller's grant with a page that passes the floor.
+  A slug reference must lie in the incarnation of a granted source and must name no page the caller may not read.
+  Deliberately, a slug reference of a page that does not exist hides nothing, so facts about an entity with no page stay
+  readable. A label pair names a source, which must be in the grant, and a slug that names no readable page there.
+- A future writer that puts a page reference in a field this list does not name is not checked. This list is the
+  contract: a new reference field joins it, in both stores, before it is written.
 
 ### Client file limits
 

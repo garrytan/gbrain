@@ -14,12 +14,14 @@
 //!   subject that names one (the subject index).
 //! - the grant: with `granted_sources`, a link's lifetime must belong to a page of a granted source and a slug ref must lie in
 //!   the incarnation of a granted source.
-//! - the pages an event names: a link names its endpoints and origin; a fact names its entity (in its value, and in its label
-//!   with the pages a bare name key reads as) and, with no page lifetime, its own stream page. Each such page, named by lifetime
-//!   or by slug, must pass the floor; a page that does not exist hides nothing.
-//!   Every other page an event names, in its key, value or cause (the key and lifetime of the fact a fact moved from or was
-//!   replaced by, an ontology fact's entity), is held to the same: a lifetime that is a page lifetime must be open with a
-//!   page that passes the floor in a granted source, and a slug ref must name no page that fails the floor.
+//! - the pages an event names, read by the grammar its writers use (refs.rs, and "The pages a belief event names" in
+//!   docs/designs/rust-engine/multi-user-server.md), never by scanning text: its key, its value (a fact's entity) and the cause
+//!   fields that hold keys, lifetimes and slugs are parsed, and each reference gives exactly one lifetime or one slug. A lifetime
+//!   must be open with a live page that passes the floor in a granted source; a slug ref must lie in the incarnation of a granted
+//!   source and name no page of it that fails the floor; a page that does not exist at a slug hides nothing. A fact's label names
+//!   its subject, entity and page slugs (with the pages a bare name key reads as), a link's label names `[source, slug]` pairs, and
+//!   a fact with no page lifetime sits on its own stream's page: each must pass the floor. An event whose key, value or cause does
+//!   not parse by the grammar is hidden. Free text (a claim, a note, a context) is never read for references.
 //! - the `derived.hidden` test: the subject index under every incarnation of the source.
 //!
 //! Text order is byte order, as PGLite's `C` collation gives it.
@@ -40,7 +42,7 @@ use crate::sources::{all_sources, read_source};
 use crate::{Store, get_json, keys};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 
 /// The frontmatter key that hides a fact or take stream (`quarantineFilterFragment`).
 const QUARANTINE_KEY: &str = "quarantine";
@@ -226,7 +228,7 @@ struct RowFacts<'a> {
     /// Whether a page of a source, named by slug, exists and fails the floor, by `(source, slug)`.
     slugs: HashMap<(String, String), bool>,
     /// Whether a page named by `<incarnation>:<slug>` (in any source of that incarnation) exists and fails the floor.
-    slug_refs: HashMap<String, bool>,
+    slug_refs: HashMap<(String, String), bool>,
     /// The ids of every source by the lower-cased incarnation it holds, read once for the whole read, the first time a slug ref
     /// is judged: a new slug under a known incarnation then costs no pass over the source catalog.
     sources_by_incarnation: Option<HashMap<String, Vec<String>>>,
@@ -239,116 +241,8 @@ struct Facts {
     take_holder: Option<String>,
 }
 
-/// `linkLifetimes` (src/core/belief/history.ts): the pages a link key names, as the `L:<uuid>` (lifetime) and
-/// `S:<incarnation>:<slug>` (slug) components of its array (or of the array that follows a leading `lt`). A key that
-/// is not such an array names none that can be checked, so the caller reads no event of it.
-fn link_refs(subject_key: &str) -> Option<Vec<String>> {
-    let parts: Value = serde_json::from_str(subject_key).ok()?;
-    let parts = parts.as_array()?;
-    let flat = if parts.first().and_then(Value::as_str) == Some("lt") {
-        parts.get(1)?.as_array()?
-    } else {
-        parts
-    };
-    Some(
-        flat.iter()
-            .filter_map(Value::as_str)
-            .filter(|p| p.starts_with("L:") || p.starts_with("S:"))
-            .map(str::to_owned)
-            .collect(),
-    )
-}
-
-/// Every uuid (`8-4-4-4-12` hex digits) in `text`, lower case, in order and without overlap.
-fn uuids_in(text: &str) -> Vec<String> {
-    let b = text.as_bytes();
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i + 36 <= b.len() {
-        let w = &b[i..i + 36];
-        let ok = w.iter().enumerate().all(|(k, c)| {
-            if matches!(k, 8 | 13 | 18 | 23) {
-                *c == b'-'
-            } else {
-                c.is_ascii_hexdigit()
-            }
-        });
-        if ok {
-            out.push(text[i..i + 36].to_ascii_lowercase());
-            i += 36;
-        } else {
-            i += 1;
-        }
-    }
-    out
-}
-
-/// `text` with one level of JSON string escaping undone (an escaped quote and an escaped backslash each become the one character),
-/// the form a key has once the JSON string that holds it is read: a key stored inside a value or a cause is escaped once for each
-/// string it sits in.
-fn unescape_once(text: &str) -> String {
-    let b = text.as_bytes();
-    let mut out = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        if b[i] == b'\\' && i + 1 < b.len() && matches!(b[i + 1], b'"' | b'\\') {
-            out.push(b[i + 1]);
-            i += 2;
-        } else {
-            out.push(b[i]);
-            i += 1;
-        }
-    }
-    String::from_utf8(out).unwrap_or_default()
-}
-
-/// Every `S:<incarnation>:<slug>` in `text` as `(incarnation, slug)`: the incarnation is 36 hex digits and hyphens. A slug may
-/// hold a quote, and the end of the slug is not marked in the text (a quote ends a JSON string, and an escape of one in the text
-/// is part of the slug), so each place where a slug could end (before a quote or a backslash, and at the end of the text) gives a
-/// candidate slug, and the text is read as it is stored and with each of the first two levels of string escaping undone. A
-/// candidate that names no page hides nothing, so the extra ones only make the check stricter.
-fn slug_refs_in(text: &str) -> Vec<(String, String)> {
-    let mut out: Vec<(String, String)> = Vec::new();
-    let mut seen: HashSet<(String, String)> = HashSet::new();
-    let mut level = text.to_owned();
-    for depth in 0..3 {
-        if depth > 0 {
-            level = unescape_once(&level);
-        }
-        let b = level.as_bytes();
-        let mut i = 0;
-        while i + 39 <= b.len() {
-            let inc = &b[i + 2..i + 38];
-            if b[i] == b'S'
-                && b[i + 1] == b':'
-                && b[i + 38] == b':'
-                && inc.iter().all(|c| c.is_ascii_hexdigit() || *c == b'-')
-            {
-                let start = i + 39;
-                let mut ends: Vec<usize> = b[start..]
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, c)| matches!(c, b'"' | b'\\'))
-                    .map(|(n, _)| start + n)
-                    .collect();
-                ends.push(b.len());
-                for end in ends {
-                    if end > start && level.is_char_boundary(start) && level.is_char_boundary(end) {
-                        let pair = (
-                            level[i + 2..i + 38].to_ascii_lowercase(),
-                            level[start..end].to_owned(),
-                        );
-                        if seen.insert(pair.clone()) {
-                            out.push(pair);
-                        }
-                    }
-                }
-            }
-            i += 1;
-        }
-    }
-    out
-}
+mod refs;
+use refs::PageRef;
 
 const OP: &str = "readBeliefHistoryRows";
 
@@ -492,9 +386,9 @@ impl RowFacts<'_> {
         Ok(seen)
     }
 
-    /// Whether a page a link key names by slug (`S:<incarnation>:<slug>`) lies in a granted source: the incarnation is
-    /// the incarnation of one of them. With no grant, any is.
-    fn slug_in_grant(&mut self, reference: &str) -> Result<bool> {
+    /// Whether a page named by slug lies in a granted source: the incarnation (lower case) is the incarnation of one of them.
+    /// With no grant, any is.
+    fn incarnation_granted(&mut self, incarnation: &str) -> Result<bool> {
         let Some(granted) = &self.granted else {
             return Ok(true);
         };
@@ -507,11 +401,10 @@ impl RowFacts<'_> {
             }
             self.granted_incarnations = Some(found);
         }
-        let incarnation = reference.split(':').next().unwrap_or_default();
         Ok(self
             .granted_incarnations
             .as_ref()
-            .is_some_and(|found| found.contains(&incarnation.to_ascii_lowercase())))
+            .is_some_and(|found| found.contains(incarnation)))
     }
 
     /// `remoteVisibleBeliefRows` (src/core/belief/history.ts): whether a remote caller reading the take holders
@@ -532,74 +425,37 @@ impl RowFacts<'_> {
         if !stream {
             return Ok(false);
         }
-        let mut refs = Vec::new();
-        if matches!(e.subject_kind.as_str(), "link" | "link_transition") {
-            let Some(named) = link_refs(&e.subject_key) else {
-                return Ok(false);
+        // The pages the event names, by the grammar of its writers (refs.rs): an event that does not parse by it is not read.
+        let Some(named) =
+            refs::named_pages(&e.subject_kind, &e.subject_key, e.value.as_ref(), &e.cause)
+        else {
+            return Ok(false);
+        };
+        if self.label_pages_hidden(e, &named)? {
+            return Ok(false);
+        }
+        for reference in &named.refs {
+            let hidden = match reference {
+                PageRef::Lifetime(lifetime) => !self.lifetime_visible(lifetime)?,
+                PageRef::Slug { incarnation, slug } => {
+                    !self.incarnation_granted(incarnation)?
+                        || self.slug_ref_hidden(incarnation, slug)?
+                }
             };
-            refs = named;
-        } else if e.subject_kind == "fact" {
-            // A fact names its entity in its value and in its label, and a fact with no page lifetime sits on its stream's page
-            // itself: each page must be one the caller may read, as the page a fact is read on is (`privateEntityFilterForCaller`).
-            if let Some(entity) = e
-                .value
-                .as_ref()
-                .and_then(|v| v.get("entity"))
-                .and_then(Value::as_str)
-            {
-                refs.push(entity.to_owned());
-            }
-            if self.fact_pages_hidden(e)? {
+            if hidden {
                 return Ok(false);
             }
         }
-        for reference in refs {
-            let named = match (reference.strip_prefix("L:"), reference.strip_prefix("S:")) {
-                (Some(lifetime), _) => self.lifetime_visible(lifetime)?,
-                (None, Some(slug)) => self.slug_in_grant(slug)?,
-                (None, None) => true,
-            };
-            if !named {
-                return Ok(false);
-            }
-        }
-        Ok(!self.names_hidden_page(e)?)
+        Ok(true)
     }
 
-    /// Whether a lifetime or a slug ref anywhere in the event's key, value or cause names a page the caller may not read: a
-    /// lifetime that is a page lifetime must be open with a live page that passes the floor (and lies in a granted source), and
-    /// a slug ref must lie in a granted incarnation and name no page that fails the floor. A uuid that is no page lifetime names
-    /// nothing, and neither does a slug ref of a page that does not exist.
-    fn names_hidden_page(&mut self, e: &EventRecord) -> Result<bool> {
-        let text = format!(
-            "{} {} {}",
-            e.subject_key,
-            e.value.as_ref().map(Value::to_string).unwrap_or_default(),
-            e.cause
-        );
-        for lifetime in uuids_in(&text) {
-            if get_json::<LifetimeRecord>(self.read, &record_key(&lifetime))?.is_some()
-                && !self.lifetime_visible(&lifetime)?
-            {
-                return Ok(true);
-            }
-        }
-        for (incarnation, slug) in slug_refs_in(&text) {
-            let reference = format!("{incarnation}:{slug}");
-            if !self.slug_in_grant(&reference)? || self.slug_ref_hidden(&reference)? {
-                return Ok(true);
-            }
-        }
-        Ok(false)
-    }
-
-    /// Whether a page named by `<incarnation>:<slug>` exists, in a source of that incarnation, and fails the floor: the
-    /// page a link or a fact names by slug when the page has no lifetime. A page that does not exist hides nothing.
-    fn slug_ref_hidden(&mut self, reference: &str) -> Result<bool> {
-        if let Some(seen) = self.slug_refs.get(reference) {
+    /// Whether a page of an incarnation named by slug exists, in a source of that incarnation, and fails the floor: the page an
+    /// event names by slug when the page has no lifetime. A page that does not exist hides nothing.
+    fn slug_ref_hidden(&mut self, incarnation: &str, slug: &str) -> Result<bool> {
+        let key = (incarnation.to_owned(), slug.to_owned());
+        if let Some(seen) = self.slug_refs.get(&key) {
             return Ok(*seen);
         }
-        let (incarnation, slug) = reference.split_once(':').unwrap_or((reference, ""));
         if self.sources_by_incarnation.is_none() {
             let mut by: HashMap<String, Vec<String>> = HashMap::new();
             for source in all_sources(self.read)? {
@@ -612,7 +468,7 @@ impl RowFacts<'_> {
         let sources = self
             .sources_by_incarnation
             .as_ref()
-            .and_then(|by| by.get(&incarnation.to_ascii_lowercase()))
+            .and_then(|by| by.get(incarnation))
             .cloned()
             .unwrap_or_default();
         let mut hidden = false;
@@ -622,7 +478,7 @@ impl RowFacts<'_> {
                 break;
             }
         }
-        self.slug_refs.insert(reference.to_owned(), hidden);
+        self.slug_refs.insert(key, hidden);
         Ok(hidden)
     }
 
@@ -640,28 +496,33 @@ impl RowFacts<'_> {
         Ok(hidden)
     }
 
-    /// Whether a page a fact event names outside its value fails the floor: the page its label names as the entity (and the
-    /// pages a bare name key reads as), and, with no page lifetime, the page of its stream.
-    fn fact_pages_hidden(&mut self, e: &EventRecord) -> Result<bool> {
-        if e.page_lifetime.is_none() && self.slug_hidden(&e.source_id, &e.slug)? {
+    /// Whether a page an event names by slug in its label fails the floor: the slugs of its own source (the page of its stream when
+    /// it has no page lifetime, the label's subject, entity and page slugs, and the pages a bare entity name reads as), and the
+    /// `[source, slug]` pairs of a link's label, whose source must be a granted one.
+    fn label_pages_hidden(&mut self, e: &EventRecord, named: &refs::Named) -> Result<bool> {
+        if e.subject_kind == "fact"
+            && e.page_lifetime.is_none()
+            && self.slug_hidden(&e.source_id, &e.slug)?
+        {
             return Ok(true);
         }
-        let Some(entity) = e
-            .cause
-            .get("label")
-            .and_then(|l| l.get("entity_slug"))
-            .and_then(Value::as_str)
-        else {
-            return Ok(false);
-        };
-        if self.slug_hidden(&e.source_id, entity)? {
-            return Ok(true);
+        for slug in &named.own_slugs {
+            if self.slug_hidden(&e.source_id, slug)? {
+                return Ok(true);
+            }
         }
-        if !entity.contains('/') {
+        if let Some(entity) = named.entity_slug.as_deref().filter(|s| !s.contains('/')) {
             for dir in NAME_KEY_PAGE_DIRS {
                 if self.slug_hidden(&e.source_id, &format!("{dir}/{entity}"))? {
                     return Ok(true);
                 }
+            }
+        }
+        for (source, slug) in &named.label_pages {
+            if self.granted.as_ref().is_some_and(|g| !g.contains(source))
+                || self.slug_hidden(source, slug)?
+            {
+                return Ok(true);
             }
         }
         Ok(false)
@@ -917,46 +778,6 @@ mod tests {
     use crate::trust::belief_events::EventInsert;
     use crate::trust::belief_lifetimes::LifetimeMint;
 
-    #[test]
-    fn a_slug_ref_with_a_quote_or_a_backslash_is_named_whole() {
-        let inc = "7da4f4ad-b08d-4744-8e03-ba552aac0348";
-        let named = |text: &str, slug: &str| {
-            slug_refs_in(text).contains(&(inc.to_owned(), slug.to_owned()))
-        };
-        // A key, a value and a cause as they are stored: serialized once, and a key inside a string serialized twice.
-        let key = serde_json::to_string(&json!(["l", format!("S:{inc}:notes/a\"b")])).unwrap();
-        assert!(named(&key, "notes/a\"b"));
-        let value = json!({ "entity": format!("S:{inc}:notes/a\"b") }).to_string();
-        assert!(named(&value, "notes/a\"b"));
-        let cause = json!({ "from_key": json!(["f", format!("S:{inc}:notes/a\"b")]).to_string() })
-            .to_string();
-        assert!(named(&cause, "notes/a\"b"));
-        assert!(named(
-            &json!({ "entity": format!("S:{inc}:notes/a\\b") }).to_string(),
-            "notes/a\\b"
-        ));
-        // The short slug stays a candidate, a slug with no quote is named as before, and an empty slug names nothing.
-        assert!(named(&value, "notes/a"));
-        assert!(named(
-            &json!({ "entity": format!("S:{inc}:notes/plain") }).to_string(),
-            "notes/plain"
-        ));
-        assert!(slug_refs_in(&format!("S:{inc}:")).is_empty());
-    }
-
-    #[test]
-    fn a_slug_ref_followed_by_many_quotes_is_one_reference() {
-        // An ordinary fact text with one ref and a run of quotes. Each reference is one slug, so the work for the text is the
-        // length of the text and the number of refs stays one however many quotes follow it.
-        let inc = "7da4f4ad-b08d-4744-8e03-ba552aac0348";
-        let text = format!("S:{inc}:notes/a {}", "\"".repeat(2000));
-        assert!(
-            slug_refs_in(&text).len() <= 4,
-            "{} candidate slugs for one ref",
-            slug_refs_in(&text).len()
-        );
-    }
-
     const PUB: &str = "22222222-2222-2222-2222-222222222222";
     const L1: &str = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
     const L2: &str = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb";
@@ -1105,36 +926,65 @@ mod tests {
         let private = page(&store, "people/p", json!({"visibility": "private"}));
         mint(&store, L1, "people/a", open);
         mint(&store, L2, "people/p", private);
+        // Keys are the ones the writers make (refs.rs): a fact key, a take key and link keys, each over the lifetimes.
+        let fkey = |name: &str, lifetime: &str| {
+            json!(["f", format!("L:{lifetime}"), 2, name, "world"]).to_string()
+        };
+        let tkey = |claim: &str| json!(["t", format!("L:{L1}"), claim, 0]).to_string();
+        let lkey = |from: &str, to: &str| {
+            json!([
+                "l",
+                format!("L:{from}"),
+                format!("L:{to}"),
+                "mentions",
+                null,
+                null
+            ])
+        };
+        let hidden = fkey("hidden", L2);
+        // A fact on a page with no lifetime: named by slug, and a page that does not exist hides nothing.
+        let seen = json!([
+            "f",
+            format!("S:{}:people/none", incarnation(&store)),
+            2,
+            "seen",
+            "world"
+        ])
+        .to_string();
         let fact = |key: &str, lifetime: Value| json!({"subject_kind": "fact", "subject_key": key, "page_lifetime": lifetime});
         // Ids 1..=6 are events the caller may not read: a private page's stream, a private event, a take of another
         // holder, a link that names the private page's lifetime and one with a key that is no list.
-        event(&store, "a1", fact("hidden", json!(L2)));
+        event(&store, "a1", fact(&hidden, json!(L2)));
         event(
             &store,
             "a2",
-            json!({"subject_kind": "fact", "subject_key": "hidden", "visibility": "private"}),
+            json!({"subject_kind": "fact", "subject_key": hidden, "visibility": "private"}),
         );
         event(
             &store,
             "a3",
-            json!({"subject_kind": "take", "subject_key": "t", "value": "{\"holder\": \"eve\"}", "page_lifetime": L1}),
+            json!({"subject_kind": "take", "subject_key": tkey("t"), "value": "{\"holder\": \"eve\"}", "page_lifetime": L1}),
         );
         let link =
             |key: &str| json!({"subject_kind": "link", "subject_key": key, "page_lifetime": L1});
         event(
             &store,
             "a4",
-            link(&format!("[\"lt\", [\"L:{L2}\", \"L:{L1}\"]]")),
+            link(&json!(["lt", lkey(L2, L1), "kind", "2026-01-01", "producer"]).to_string()),
         );
-        event(&store, "a5", link(&format!("[\"L:{L1}\", \"L:{L2}\"]")));
+        event(&store, "a5", link(&lkey(L1, L2).to_string()));
         event(&store, "a6", link("not a list"));
         // Ids 7..=9 are readable: a fact with no page, a link between open pages, a take of the holder `world`.
-        event(&store, "b1", fact("seen", Value::Null));
-        event(&store, "b2", link(&format!("[\"lt\", [\"L:{L1}\"]]")));
+        event(&store, "b1", fact(&seen, Value::Null));
+        event(
+            &store,
+            "b2",
+            link(&json!(["lt", lkey(L1, L1), "kind", "2026-01-01", "producer"]).to_string()),
+        );
         event(
             &store,
             "b3",
-            json!({"subject_kind": "take", "subject_key": "w", "value": "{\"holder\": \"world\"}", "page_lifetime": L1}),
+            json!({"subject_kind": "take", "subject_key": tkey("w"), "value": "{\"holder\": \"world\"}", "page_lifetime": L1}),
         );
         let remote = |extra: Value| {
             let mut base = json!({"remote": true});
@@ -1168,8 +1018,8 @@ mod tests {
         );
         // A subject, a window and a key list that match only hidden events answer as ones that match nothing.
         let nothing = [
-            json!({"subjectKey": "hidden"}),
-            json!({"subjectKeys": ["hidden", "no-such-key"]}),
+            json!({"subjectKey": hidden}),
+            json!({"subjectKeys": [hidden, "no-such-key"]}),
             json!({"recordedAfter": "2999-01-01T00:00:00Z"}),
             json!({"slug": "people/none"}),
         ];

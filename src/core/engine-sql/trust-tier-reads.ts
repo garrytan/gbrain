@@ -25,12 +25,12 @@ import type { BrainEngine } from '../engine.ts';
 import type { ReadEligibility } from '../eligibility/policy.ts';
 import { activationSuppressedSql, pageEligibleSql, rederiveHiddenSql } from '../eligibility/sql.ts';
 import { quarantineFilterFragment } from '../quarantine.ts';
-import { NAME_KEY_PAGE_DIRS } from '../entities/basename-dirs.ts';
 import {
   callerReadersAllowedSql, privacyForCaller, privateLinkOriginFilterFragment, privatePagesFilterForCaller, privatePagesFilterFragment,
   privateSnapshotFilterFragment, remoteReadFloorSql,
 } from '../search/private-visibility.ts';
 import { validDateSql } from '../valid-time.ts';
+import { readRemoteBeliefRows } from './belief-history-remote.ts';
 import { renderFragment, sqlFragment, trustedSql, type SqlFragment } from './fragment.ts';
 import { replacedBecauseSql } from './pages.ts';
 
@@ -212,8 +212,9 @@ export interface BeliefHistoryRowQuery {
   /** The take holders a remote caller may read; `world` when absent. */
   takesHolders?: readonly string[] | null;
   /**
-   * The sources a remote caller is granted (a brain server sends its member claim's). With `remote`, a link event is read only when every
-   * page its key names (each endpoint and the origin, by lifetime or by slug) is in one of them; absent: no source limit.
+   * The sources a remote caller is granted (a brain server sends its member claim's). With `remote`, an event is read only when every
+   * page it names (by the grammar of belief-history-refs.ts: each lifetime or slug in its key, value and cause) is in one of them;
+   * absent: no source limit.
    */
   grantedSources?: readonly string[] | null;
 }
@@ -226,7 +227,7 @@ export interface BeliefHistoryRowQuery {
  */
 export async function readBeliefHistoryRows(tx: Raw, q: BeliefHistoryRowQuery): Promise<Array<Record<string, unknown>>> {
   const order = trustedSql(q.descending ? 'DESC' : 'ASC');
-  const events = sqlFragment`SELECT e.id, e.slug, e.page_lifetime::text AS page_lifetime,
+  const events = (after: number, before: number | null) => sqlFragment`SELECT e.id, e.slug, e.page_lifetime::text AS page_lifetime,
       e.subject_kind, e.subject_key, e.event_type, e.origin, e.trust_tier, e.writer_tier, e.tier_basis, e.visibility, e.recorded_at, e.source_time,
       e.value, e.value_hash, e.prior_hash, e.state_hash, e.cause, e.purged, e.redacted_fields,
       (SELECT ${trustedSql(remoteReadFloorSql('p'))} AND (e.subject_kind NOT IN ('fact', 'take') OR ${trustedSql(quarantineFilterFragment('p'))})
@@ -240,72 +241,18 @@ export async function readBeliefHistoryRows(tx: Raw, q: BeliefHistoryRowQuery): 
         ORDER BY t.id DESC LIMIT 1)) END AS take_holder
     FROM belief_events e
     WHERE e.source_id = ${q.sourceId} AND e.source_incarnation = (SELECT s.incarnation FROM sources s WHERE s.id = ${q.sourceId})
-      AND (${q.slug}::text IS NULL OR e.slug = ${q.slug}) AND (${q.subjectKey}::text IS NULL OR e.subject_key = ${q.subjectKey}) AND e.id > ${q.afterId}
+      AND (${q.slug}::text IS NULL OR e.slug = ${q.slug}) AND (${q.subjectKey}::text IS NULL OR e.subject_key = ${q.subjectKey}) AND e.id > ${after}
       AND (${q.recordedAfter}::timestamptz IS NULL OR e.recorded_at > ${q.recordedAfter}::timestamptz)
       AND (${q.recordedUntil}::timestamptz IS NULL OR e.recorded_at <= ${q.recordedUntil}::timestamptz)
       AND (${q.subjectKeys ? [...q.subjectKeys] : null}::text[] IS NULL OR e.subject_key = ANY(${q.subjectKeys ? [...q.subjectKeys] : null}::text[]))
-      AND (${q.beforeId}::bigint IS NULL OR e.id < ${q.beforeId}::bigint)
+      AND (${before}::bigint IS NULL OR e.id < ${before}::bigint)
       AND NOT EXISTS (SELECT 1 FROM belief_events h WHERE h.source_id = e.source_id AND h.subject_kind = e.subject_kind AND h.subject_key = e.subject_key
         AND h.event_type = 'derived.hidden' AND h.id <> e.id AND (h.id > e.id OR e.origin = 'backfill'))`;
-  if (q.remote !== true) return rows(tx, sqlFragment`${events} ORDER BY e.id ${order} LIMIT ${q.limit}`);
-  const holders = [...(q.takesHolders ?? ['world'])];
-  const granted = q.grantedSources ? [...q.grantedSources] : null;
-  // The same rule as belief/history.ts remoteVisibleBeliefRows, judged in the read: the event and the claim's later events are world,
-  // a take's holder is one the caller may read, the stream's page is visible now (a fact has no page lifetime and needs none), and
-  // every lifetime a link key names is open with a page that passes the floor and, with a grant, lies in a granted source; a page named
-  // by slug (S:incarnation:slug) must lie in the incarnation of a granted source. A link key that is no list of lifetimes names none
-  // the caller can check and hides its event. A page named by slug that exists must pass the floor. A fact is held to the same for the
-  // entity its value names and the entity its label names (with the pages a bare name key reads as), and, with no page lifetime, for the
-  // page of its stream; a page that does not exist hides nothing. Every other page an event names, in its key, value or cause (the key
-  // and lifetime of the fact a fact moved from or was replaced by, an ontology fact's entity), is held to the same: a lifetime that names a
-  // page must be open with a page the caller may read in the grant, a slug ref must name no page the caller may not read.
-  return rows(tx, sqlFragment`SELECT x.* FROM (${events}) x
-    WHERE x.visibility = 'world' AND NOT x.later_private
-      AND (x.subject_kind <> 'take' OR (x.take_holder IS NOT NULL AND x.take_holder = ANY(${holders}::text[])))
-      AND CASE WHEN x.page_lifetime IS NULL THEN x.subject_kind = 'fact' ELSE COALESCE(x.stream_visible, false) END
-      AND CASE WHEN x.subject_kind IN ('link', 'link_transition') AND jsonb_typeof(CASE WHEN x.subject_key::jsonb -> 0 = '"lt"'::jsonb THEN x.subject_key::jsonb -> 1 ELSE x.subject_key::jsonb END) <> 'array' THEN false
-        ELSE NOT EXISTS (SELECT 1 FROM jsonb_array_elements(CASE
-            WHEN x.subject_kind IN ('link', 'link_transition') THEN CASE WHEN x.subject_key::jsonb -> 0 = '"lt"'::jsonb THEN x.subject_key::jsonb -> 1 ELSE x.subject_key::jsonb END
-            WHEN x.subject_kind = 'fact' AND jsonb_typeof(x.value -> 'entity') = 'string' THEN jsonb_build_array(x.value -> 'entity')
-            ELSE '[]'::jsonb END) AS el(v)
-          WHERE jsonb_typeof(el.v) = 'string' AND (
-            ((el.v #>> '{}') LIKE 'L:%' AND NOT EXISTS (SELECT 1 FROM belief_page_lifetimes l JOIN pages p ON p.source_id = l.source_id AND p.slug = l.slug
-              AND p.deleted_at IS NULL AND (l.page_id IS NULL OR p.id = l.page_id)
-              WHERE l.page_lifetime::text = lower(substr(el.v #>> '{}', 3)) AND l.ended_at IS NULL AND ${trustedSql(remoteReadFloorSql('p'))}
-                AND (${granted}::text[] IS NULL OR p.source_id = ANY(${granted}::text[]))))
-            OR ((el.v #>> '{}') LIKE 'S:%' AND ${granted}::text[] IS NOT NULL AND NOT EXISTS (SELECT 1 FROM sources gs
-                WHERE gs.id = ANY(${granted}::text[]) AND gs.incarnation::text = lower(split_part(substr(el.v #>> '{}', 3), ':', 1))))))
-      END
-      AND NOT EXISTS (SELECT 1 FROM regexp_matches(x.subject_key || ' ' || COALESCE(x.value::text, '') || ' ' || x.cause::text,
-          '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}', 'g') AS m(u)
-        WHERE EXISTS (SELECT 1 FROM belief_page_lifetimes kl WHERE kl.page_lifetime::text = lower(m.u[1]))
-          AND NOT EXISTS (SELECT 1 FROM belief_page_lifetimes l JOIN pages p ON p.source_id = l.source_id AND p.slug = l.slug
-            AND p.deleted_at IS NULL AND (l.page_id IS NULL OR p.id = l.page_id)
-            WHERE l.page_lifetime::text = lower(m.u[1]) AND l.ended_at IS NULL AND ${trustedSql(remoteReadFloorSql('p'))}
-              AND (${granted}::text[] IS NULL OR p.source_id = ANY(${granted}::text[]))))
-      -- A page named by slug (S:incarnation:slug) in the key, value or cause. A slug may hold a quote and its end is not marked in
-      -- the stored text, so every place it could end (before a quote or a backslash, or at the end) is a candidate (a slug is at most 4096
-      -- characters), read on the stored text and on the text with one and two levels of JSON string escaping undone (t1, t2: an escaped
-      -- quote or backslash becomes one character; a key stored in a cause is escaped twice). A candidate that names no page hides nothing.
-      AND NOT EXISTS (SELECT 1
-        FROM (SELECT x.subject_key || ' ' || COALESCE(x.value::text, '') || ' ' || x.cause::text AS t0) a
-        CROSS JOIN LATERAL (SELECT replace(replace(replace(a.t0, chr(92) || chr(92), chr(1)), chr(92) || chr(34), chr(34)), chr(1), chr(92)) AS t1) b
-        CROSS JOIN LATERAL (SELECT replace(replace(replace(b.t1, chr(92) || chr(92), chr(1)), chr(92) || chr(34), chr(34)), chr(1), chr(92)) AS t2) c
-        CROSS JOIN LATERAL unnest(ARRAY[a.t0, b.t1, c.t2]) AS lv(txt)
-        CROSS JOIN LATERAL regexp_split_to_table(lv.txt, 'S:(?=[0-9a-fA-F-]{36}:)') WITH ORDINALITY AS pc(piece, n)
-        CROSS JOIN LATERAL generate_series(1, LEAST(length(substr(pc.piece, 38)), 4096)) AS cut(i)
-        CROSS JOIN LATERAL (SELECT lower(substr(pc.piece, 1, 36)) AS inc, left(substr(pc.piece, 38), cut.i) AS slug) sr
-        WHERE pc.n > 1 AND (cut.i = length(substr(pc.piece, 38)) OR substr(substr(pc.piece, 38), cut.i + 1, 1) IN (chr(34), chr(92)))
-          AND ((${granted}::text[] IS NOT NULL AND NOT EXISTS (SELECT 1 FROM sources gs WHERE gs.id = ANY(${granted}::text[]) AND gs.incarnation::text = sr.inc))
-            OR EXISTS (SELECT 1 FROM sources ns JOIN pages np ON np.source_id = ns.id AND np.slug = sr.slug
-              WHERE ns.incarnation::text = sr.inc AND NOT ${trustedSql(remoteReadFloorSql('np'))})))
-      AND CASE WHEN x.subject_kind = 'fact' THEN
-        NOT EXISTS (SELECT 1 FROM pages ep WHERE ep.source_id = ${q.sourceId} AND NOT ${trustedSql(remoteReadFloorSql('ep'))}
-          AND ep.slug = ANY(ARRAY[x.cause #>> '{label,entity_slug}']::text[]
-            || CASE WHEN strpos(x.cause #>> '{label,entity_slug}', '/') = 0 THEN ARRAY(SELECT d || '/' || (x.cause #>> '{label,entity_slug}') FROM unnest(${[...NAME_KEY_PAGE_DIRS]}::text[]) AS d) ELSE ARRAY[]::text[] END
-            || CASE WHEN x.page_lifetime IS NULL THEN ARRAY[x.slug]::text[] ELSE ARRAY[]::text[] END))
-      ELSE true END
-    ORDER BY x.id ${order} LIMIT ${q.limit}`);
+  if (q.remote !== true) return rows(tx, sqlFragment`${events(q.afterId, q.beforeId)} ORDER BY e.id ${order} LIMIT ${q.limit}`);
+  // The rule of belief/history.ts remoteVisibleBeliefRows, judged in the read (belief-history-remote.ts): the cheap rules in SQL, and
+  // the pages an event names by the grammar of its writers, in chunks.
+  return readRemoteBeliefRows(tx, { sourceId: q.sourceId, limit: q.limit, descending: q.descending, afterId: q.afterId, beforeId: q.beforeId,
+    takesHolders: q.takesHolders ?? null, grantedSources: q.grantedSources ?? null }, events);
 }
 
 /** The listed page lifetimes that are live and whose page passes the remote read floor, in lifetime order. */
