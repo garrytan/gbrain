@@ -61,17 +61,24 @@ Desktop connect through a local thin-client stdio bridge:
    ```bash
    gbrain auth register-client claude-desktop --scopes "read write"
    ```
-2. **Grant source and private-page access** if your pages live in a named
+2. **Optional — widen source or private access** if your pages live in a named
    source (other than `default`) or use `visibility: private`. Newly registered
    clients default to `default` and `private-pages: none`, which otherwise
-   returns zero results on named sources and private pages:
+   returns zero results on named sources and private pages. `--sources` names
+   the write source first, so keep `default` first (or use `--read-sources` for
+   read-only expansion) unless you intend to redirect default-routed writes into
+   `<your-source>`:
    ```bash
-   gbrain auth rescope --client <client_id> \
-     --sources <your-source>,default \
-     --private-pages granted-sources \
-     --private-facts granted-sources \
-     --read-shared on
+   # Read a named public source while keeping `default` as the write source
+   gbrain auth rescope --client <client_id> --read-sources default,<your-source>
    ```
+   Opt in explicitly only if this credential also needs:
+   - **Writes to `<your-source>` as well as reads:** replace `--read-sources`
+     with `--sources <your-source>,default` (or `--sources default,<your-source>`
+     to keep `default` as the write target).
+   - **Private pages/facts in granted sources:** add
+     `--private-pages granted-sources --private-facts granted-sources`.
+   - **All shared sources (now and future):** add `--read-shared on`.
 3. **Create a thin-client config (`0600`)** at
    `~/.gbrain/thin-client/.gbrain/config.json`:
    ```json
@@ -106,8 +113,11 @@ Desktop connect through a local thin-client stdio bridge:
    ```
 
 Claude Desktop now relays every MCP call over HTTP to `http://localhost:3131/mcp`
-without touching the PGLite file lock, so `/admin`, Claude Desktop, and Claude
-Code work side by side.
+without touching the PGLite file lock, so `/admin` and Claude Desktop work side
+by side. If you also use Claude Code against the same PGLite brain, reconfigure
+Claude Code off direct local stdio onto the same HTTP server (see
+[CLAUDE_CODE.md](CLAUDE_CODE.md) — via `gbrain bootstrap harness` or the same
+thin-client `GBRAIN_HOME`) so it does not compete for the PGLite lock.
 
 ## Remote setup (Tailscale / HTTPS)
 
@@ -205,9 +215,13 @@ switch Claude Desktop to the local thin-client bridge (Option B above) instead
 of opening PGLite directly.
 
 **Connected, but `recall` / `search` returns 0 results** — a newly registered
-OAuth client defaults to source `default` and `private-pages: none`. Run
-`gbrain auth rescope --client <client_id> --sources <your-source>,default --private-pages granted-sources --private-facts granted-sources --read-shared on`
-while PGLite is unlocked, then restart `gbrain serve --http`.
+OAuth client defaults to source `default` and `private-pages: none`. While
+PGLite is unlocked, widen reads with
+`gbrain auth rescope --client <client_id> --read-sources default,<your-source>`
+(keeping `default` as the write source), and opt in to
+`--private-pages granted-sources` / `--private-facts granted-sources` or
+`--read-shared on` only if that client should read private items or all shared
+sources; then restart `gbrain serve --http`.
 
 **Using claude_desktop_config.json for remote HTTPS servers** — Claude Desktop
 only launches local stdio commands from that file. Remote HTTPS servers must be
