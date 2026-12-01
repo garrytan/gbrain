@@ -140,6 +140,9 @@ import { resolveReflectMaxTokens, type ReflectCap } from './output-cap.ts';
 import { preflight, formatPreflightReport } from './preflight.ts';
 import { isRejected, loadRejectedBuffer, makeRejectedEntry, saveRejectedBuffer } from './rejected-buffer.ts';
 import { runReflect, runOneShotRewrite, describeJudges, type SkillBodyTruncation } from './reflect.ts';
+import { createRunAdmission, runStage2Step, unscoredGate, type RunAdmission } from './admission.ts';
+import { wordCount, writeProposedScripts, type ProposedScript } from './efficient-skill.ts';
+import type { PerTaskMedians } from './guard.ts';
 import { buildRemediation, errorCode } from './remediation.ts';
 import {
   buildResumeCommand,
@@ -158,7 +161,7 @@ import {
 } from './version-store.ts';
 import { runValidationGate } from './validate-gate.ts';
 import { ROLLOUT_SUCCESS_THRESHOLD, VALIDATION_RUNS_PER_TASK } from './types.ts';
-import type { SkillOptOpts, EditOp, RunReceipt, BenchmarkTask, RolloutPhase } from './types.ts';
+import type { SkillOptOpts, EditOp, RunReceipt, BenchmarkTask, GateResult, RolloutPhase } from './types.ts';
 
 export interface RunSkillOptResult {
   outcome: 'accepted' | 'no_improvement' | 'aborted' | 'errored';
@@ -626,7 +629,16 @@ async function runOptimizationLoop(
     }
     finalText = text;
   };
-  const promote = (text: string, selScore: number, epoch: number, step: number, edits: EditOp[]) => {
+  // GUARD + safety admission and SIM memory for every candidate this run gates.
+  const admission = createRunAdmission({
+    skillsDir, skillName, baselineText, optimizerModel: opts.optimizerModel, deferWrites,
+    benchmarkId: `${opts.benchmarkPath?.split(/[\\/]/).pop() ?? 'tasks'}@${bench.benchmark_sha8}`,
+    disableGuard: opts.disableValidationGate === true, incumbentPerTask: checkpoint.best_per_task,
+  });
+  let stage2: RunReceipt['stage2'];
+  let stage2Scripts: { text: string; scripts: ProposedScript[] } | undefined;
+  const promote = (text: string, selScore: number, epoch: number, step: number, edits: EditOp[], perTask: PerTaskMedians) => {
+    checkpoint!.best_per_task = admission.promoted(perTask);
     if (deferWrites) {
       const prev = checkpoint!.champion;
       checkpoint!.champion = { epoch, step, steps: (prev?.steps ?? 0) + 1, edits: [...(prev?.edits ?? []), ...edits] };
@@ -651,6 +663,7 @@ async function runOptimizationLoop(
         saveCheckpoint(skillsDir, skillName, checkpoint!);
       }
       baselineSelScore = baselineGate.selScore;
+      admission.setBaseline(baselineGate.perTaskMedians, checkpoint!.best_skill_text === baselineText, checkpoint!.best_sel_score !== baselineGate.selScore);
 
       // ── E1 one-shot rewrite (the default) ─────────────────────────────────
       // The loop's first step with a whole-body rewrite instead of edits:
@@ -660,47 +673,14 @@ async function runOptimizationLoop(
       if (opts.optimizerMode === 'one-shot-rewrite' && resumeCursor(checkpoint!, stepsPerEpoch).epoch <= opts.epochs) {
         stepStartTally = structuredClone(tally);
         totalStepsRun = 1;
-        const incumbent = checkpoint!.best_skill_text;
-        const { body: incumbentBody, bodyStart } = splitFrontmatter(incumbent);
-        const fwd = await score('train_forward', incumbent, split.train.slice(0, opts.batchSize), { runsPerTask: 1, epoch: 1, step: 1 });
-        const rewrite = await runOneShotRewrite({
-          skillBodyText: incumbentBody,
-          successes: fwd.scoredRollouts.filter((r) => r.score >= ROLLOUT_SUCCESS_THRESHOLD),
-          failures: fwd.scoredRollouts.filter((r) => r.score < ROLLOUT_SUCCESS_THRESHOLD),
-          rejected: [],
-          criteria: benchmarkCriteria,
-          optimizerModel: opts.optimizerModel,
-          maxTokens: reflectCap.maxTokens,
+        const step = await oneShotStep({
+          opts, incumbent: checkpoint!.best_skill_text, best: () => ({ text: checkpoint!.best_skill_text, score: checkpoint!.best_sel_score }), trainBatch: split.train.slice(0, opts.batchSize), sel: split.sel,
+          criteria: benchmarkCriteria, maxTokens: reflectCap.maxTokens, admission, tally, score, promote,
+          stage1Settled: () => { stepStartTally = structuredClone(tally); },
+          logStep: (fields) => logEvent({ kind: 'step', run_id: runId, skill: skillName, ...fields, cumulative_cost_usd: tracker.snapshot().cumulativeCostUsd } as never),
         });
-        recordOptimizerStep(tally, {
-          calls: 1,
-          usableReplies: rewrite.error ? 0 : 1,
-          errors: rewrite.error ? [rewrite.error] : [],
-          invalidEditsDropped: 0,
-        });
-        if (rewrite.error) process.stderr.write(`[skillopt] one-shot rewrite produced no candidate (${rewrite.error})\n`);
-        if (rewrite.newBody) {
-          const candidate = incumbent.slice(0, bodyStart) + rewrite.newBody;
-          const gate = await score('sel_gate', candidate, split.sel, { bestScore: checkpoint!.best_sel_score, epoch: 1, step: 1 });
-          // Ablation (cat31 config D): disableValidationGate promotes regardless.
-          const accepted = opts.disableValidationGate === true || gate.accepted;
-          logEvent({
-            kind: 'step',
-            run_id: runId,
-            skill: skillName,
-            epoch: 1,
-            step: 1,
-            sel_score_median: gate.selScore,
-            sel_score_runs: gate.perTaskMedians.map((t) => t.median),
-            accepted,
-            edits_attempted: 1,
-            edits_applied: 1,
-            delta: gate.selScore - checkpoint!.best_sel_score,
-            ...(accepted ? {} : { reason: gate.reason ?? 'rejected' }),
-            cumulative_cost_usd: tracker.snapshot().cumulativeCostUsd,
-          } as never);
-          if (accepted) promote(candidate, gate.selScore, 1, 1, []);
-        }
+        stage2 = step.stage2;
+        stage2Scripts = step.scripts;
         advanceCursor(checkpoint!, opts.epochs, stepsPerEpoch, stepsPerEpoch); // no-op the epoch loop below
         bankAccounting(checkpoint!, prior, tracker.snapshot());
         saveCheckpoint(skillsDir, skillName, checkpoint!);
@@ -822,24 +802,28 @@ async function runOptimizationLoop(
               break stepBody;
             }
 
+            // Safety first, so a refused candidate never reaches the target model; then the
             // VALIDATION GATE (D12 median-of-3 + epsilon=0.05, D4 parallel).
-            const gate = await score('sel_gate', applied.newText, split.sel, { bestScore: checkpoint!.best_sel_score, epoch, step });
+            const safety = admission.safetyCheck(applied.newText, globalStep);
+            const gate = safety.safe ? await score('sel_gate', applied.newText, split.sel, { bestScore: checkpoint!.best_sel_score, epoch, step }) : unscoredGate(checkpoint!.best_sel_score);
 
-            // Ablation (cat31 config D): disableValidationGate greedy-accepts any
-            // applied edit, bypassing the D12 median+epsilon check. We still ran
-            // the gate above to GET the score (so sel_score tracking is honest),
-            // but ignore its accept verdict.
-            const stepAccepted = opts.disableValidationGate === true ? true : gate.accepted;
+            // GUARD + safety admission. Ablation (cat31 config D):
+            // disableValidationGate greedy-accepts any applied edit that passes
+            // the safety gate. We still ran the gate above to GET the score (so
+            // sel_score tracking is honest), but ignore its accept verdict.
+            const verdict = admission.admit(checkpoint!.best_skill_text, applied.newText, gate, globalStep, safety);
+            const stepAccepted = verdict.accepted;
+            const rejectReason = verdict.reason ?? gate.reason ?? 'rejected';
             const delta = gate.selScore - checkpoint!.best_sel_score;
             if (stepAccepted) {
               // ACCEPT: D8 commit via version-store (mutate) OR write proposed.md
               // for the --no-mutate / bundled-without-allow paths; with a
               // held-out set the write waits for the final held-out check (D2).
-              promote(applied.newText, gate.selScore, epoch, step, appliedEdits);
+              promote(applied.newText, gate.selScore, epoch, step, appliedEdits, gate.perTaskMedians);
             } else {
               // REJECT: file the applied edits (and apply failures) in the rejected buffer.
               saveRejectedBuffer(skillsDir, skillName, [
-                ...appliedEdits.map((e) => makeRejectedEntry(checkpoint!.best_skill_text, [e], `validation_gate_${gate.reason ?? 'rejected'}`)),
+                ...appliedEdits.map((e) => makeRejectedEntry(checkpoint!.best_skill_text, [e], `validation_gate_${rejectReason}`)),
                 ...applyFailed,
               ]);
             }
@@ -855,7 +839,7 @@ async function runOptimizationLoop(
               edits_attempted: fresh.length,
               edits_applied: appliedEdits.length,
               delta,
-              ...(stepAccepted ? {} : { reason: gate.reason ?? 'rejected' }),
+              ...(stepAccepted ? {} : { reason: rejectReason }),
               cumulative_cost_usd: tracker.snapshot().cumulativeCostUsd,
               ...(reflectResult.invalidEditsDropped > 0 ? { invalid_edits_dropped: reflectResult.invalidEditsDropped } : {}),
             } as never);
@@ -894,9 +878,11 @@ async function runOptimizationLoop(
       // baseline, before anything is written. The proposer never sees its
       // verdict, so the held-out set never becomes a second selection set.
       // A refused champion is dropped: the skill stays at the baseline.
+      // A champion restored from a checkpoint written before the safety gate existed is checked here, before any rollout.
       const champion = checkpoint!.champion;
       if (champion) {
-        const ho = await runHeldOutGate({
+        const safe = admission.safetyCheck(checkpoint!.best_skill_text, champion.step).safe;
+        const ho = safe ? await runHeldOutGate({
           engine: opts.engine,
           operationContext: opts.operationContext,
           candidateSkillText: checkpoint!.best_skill_text,
@@ -906,15 +892,22 @@ async function runOptimizationLoop(
           targetModel: opts.targetModel,
           judgeModel: opts.judgeModel,
           ...(hook ? { rolloutHook: hook } : {}),
-        });
-        rollouts.held_out += heldOutTasks.length * VALIDATION_RUNS_PER_TASK * 2;
-        heldOut = { baseline_score: ho.baselineScore, candidate_score: ho.candidateScore, passed: ho.passed };
-        logEvent({ kind: 'held_out', run_id: runId, skill: skillName, ...heldOut } as never);
-        if (ho.passed) {
+        }) : undefined;
+        if (ho) {
+          rollouts.held_out += heldOutTasks.length * VALIDATION_RUNS_PER_TASK * 2;
+          heldOut = { baseline_score: ho.baselineScore, candidate_score: ho.candidateScore, passed: ho.passed };
+          logEvent({ kind: 'held_out', run_id: runId, skill: skillName, ...heldOut } as never);
+        }
+        const passed = ho?.passed === true;
+        const reset = admission.heldOut(passed);
+        if (reset) checkpoint!.best_per_task = reset;
+        if (passed) {
           writeCandidate(checkpoint!.best_skill_text, checkpoint!.best_sel_score, champion.epoch, champion.step, champion.edits);
           tally.accepted_steps += champion.steps;
         } else {
-          process.stderr.write(`[skillopt] held-out check refused the champion (${ho.candidateScore.toFixed(3)} < baseline ${ho.baselineScore.toFixed(3)}); skill unchanged\n`);
+          process.stderr.write(ho
+            ? `[skillopt] held-out check refused the champion (${ho.candidateScore.toFixed(3)} < baseline ${ho.baselineScore.toFixed(3)}); skill unchanged\n`
+            : '[skillopt] safety gate refused the checkpoint champion; skill unchanged\n');
           checkpoint!.best_skill_text = baselineText;
           checkpoint!.best_sel_score = baselineSelScore;
         }
@@ -950,6 +943,14 @@ async function runOptimizationLoop(
     checkpoint.tally = tally;
   }
 
+  const admitted = admission.finish();
+  if (stage2Scripts && tally.accepted_steps > 0 && checkpoint.best_skill_text === stage2Scripts.text) {
+    try {
+      writeProposedScripts(skillsDir, skillName, stage2Scripts.scripts);
+    } catch (err) {
+      process.stderr.write(`[skillopt] script proposals not saved (${err instanceof Error ? err.message : String(err)})\n`);
+    }
+  }
   const { outcome, stopReason, abortReason, abortDetail } = resolveRunOutcome({ caught, tally, earlyStopped });
   if (outcome === 'errored' && !caught) {
     logEvent({ kind: 'abort', run_id: runId, skill: skillName, reason: 'error', detail: abortDetail } as never);
@@ -1032,6 +1033,8 @@ async function runOptimizationLoop(
     optimizer_calls: tally.reflect_calls,
     cost_scope: hook ? 'optimizer_only' : 'all',
     ...(heldOut ? { held_out: heldOut } : {}),
+    ...(stage2 ? { stage2 } : {}),
+    ...admitted,
   };
 
   logEvent({
@@ -1062,6 +1065,77 @@ async function runOptimizationLoop(
     ...(proposedPath ? { proposedPath } : {}),
   };
 }
+
+/** One-shot rewrite (E1 default): forward pass, one rewrite, GUARD + safety admission, then EfficientSkill Stage 2 when asked. */
+async function oneShotStep(s: {
+  opts: SkillOptOpts;
+  incumbent: string;
+  best: () => { text: string; score: number };
+  trainBatch: BenchmarkTask[];
+  sel: BenchmarkTask[];
+  criteria: string;
+  maxTokens: number;
+  admission: RunAdmission;
+  tally: ReflectTally;
+  score: (phase: RolloutPhase, text: string, tasks: BenchmarkTask[], o?: { bestScore?: number; runsPerTask?: number; epoch?: number; step?: number }) => Promise<GateResult>;
+  promote: (text: string, selScore: number, epoch: number, step: number, edits: EditOp[], perTask: PerTaskMedians) => void;
+  /** Stage 1 is done: an abort in Stage 2 keeps its accepted write in the tally. */
+  stage1Settled: () => void;
+  logStep: (fields: Record<string, unknown>) => void;
+}): Promise<{ stage2?: RunReceipt['stage2']; scripts?: { text: string; scripts: ProposedScript[] } }> {
+  const { opts, incumbent, admission } = s;
+  const recordCall = (error?: string) => recordOptimizerStep(s.tally, { calls: 1, usableReplies: error ? 0 : 1, errors: error ? [error] : [], invalidEditsDropped: 0 });
+  const { body: incumbentBody, bodyStart } = splitFrontmatter(incumbent);
+  const fwd = await s.score('train_forward', incumbent, s.trainBatch, { runsPerTask: 1, epoch: 1, step: 1 });
+  const failures = fwd.scoredRollouts.filter((r) => r.score < ROLLOUT_SUCCESS_THRESHOLD);
+  const rewrite = await runOneShotRewrite({
+    skillBodyText: incumbentBody,
+    successes: fwd.scoredRollouts.filter((r) => r.score >= ROLLOUT_SUCCESS_THRESHOLD),
+    failures,
+    rejected: [],
+    criteria: s.criteria,
+    optimizerModel: opts.optimizerModel,
+    maxTokens: s.maxTokens,
+    memory: admission.memoryPrompt,
+    checklist: admission.checklist(incumbent),
+  });
+  recordCall(rewrite.error);
+  if (rewrite.error) process.stderr.write(`[skillopt] one-shot rewrite produced no candidate (${rewrite.error})\n`);
+  if (rewrite.newBody) {
+    const candidate = incumbent.slice(0, bodyStart) + rewrite.newBody;
+    const before = s.best().score;
+    // Safety before scoring, so a refused candidate never reaches the target model; then GUARD
+    // (the cat31 ablation's disableValidationGate skips GUARD, never safety).
+    const safety = admission.safetyCheck(candidate, 1);
+    const gate = safety.safe ? await s.score('sel_gate', candidate, s.sel, { bestScore: before, epoch: 1, step: 1 }) : unscoredGate(before);
+    const verdict = admission.admit(incumbent, candidate, gate, 1, safety);
+    admission.rememberRewrite({
+      failures, rollouts: fwd.scoredRollouts.length, meta: rewrite.meta, candidate, before,
+      incumbentWords: wordCount(incumbentBody), candidateWords: wordCount(rewrite.newBody), gate, admission: verdict, baseText: incumbent,
+    });
+    s.logStep({
+      epoch: 1, step: 1, sel_score_median: gate.selScore, sel_score_runs: gate.perTaskMedians.map((t) => t.median),
+      accepted: verdict.accepted, edits_attempted: 1, edits_applied: 1, delta: gate.selScore - before,
+      ...(verdict.accepted ? {} : { reason: verdict.reason ?? gate.reason ?? 'rejected' }),
+    });
+    if (verdict.accepted) s.promote(candidate, gate.selScore, 1, 1, [], gate.perTaskMedians);
+  }
+  if (!opts.efficientStage2) return {};
+  s.stage1Settled();
+  const anchor = s.best();
+  const stage2 = await runStage2Step({
+    admission, skillsDir: opts.skillsDir, skillName: opts.skillName, seedText: incumbent, anchorText: anchor.text, anchorScore: anchor.score,
+    optimizerModel: opts.optimizerModel, maxTokens: s.maxTokens, recordCall,
+    score: (c) => s.score('sel_gate', c, s.sel, { bestScore: anchor.score, epoch: 1, step: 2 }),
+    promote: (c, g) => s.promote(c, g.selScore, 1, 2, [], g.perTaskMedians),
+    log: (e) => s.logStep({
+      epoch: 1, step: 2, sel_score_median: e.gate.selScore, sel_score_runs: e.gate.perTaskMedians.map((t) => t.median),
+      accepted: e.accepted, edits_attempted: 1, edits_applied: 1, delta: e.delta, ...(e.reason ? { reason: e.reason } : {}),
+    }),
+  });
+  return { stage2: stage2.receipt, ...(stage2.scripts ? { scripts: stage2.scripts } : {}) };
+}
+
 
 // Re-export parseSplit so the CLI can validate flags without importing
 // benchmark.ts directly.

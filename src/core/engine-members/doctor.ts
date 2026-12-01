@@ -58,8 +58,12 @@ export interface DoctorMembers {
   countAppliedTakeGrades(sourceIds: readonly string[] | null): Promise<number>;
 
   // Doctor reads, second set (engine-sql/doctor-derived.ts): the statements more doctor checks and their repairs ran through executeRaw.
-  /** The ignored-privacy-label values of live pages by key (at most 50 keys, 100001 pages scanned); `sourceIds` narrows it. */
-  readIgnoredPrivacyLabelCounts(opts: { sourceIds?: string[]; timeoutMs: number }): Promise<DoctorDerivedSql.IgnoredPrivacyLabelRow[]>;
+  /**
+   * The ignored-privacy-label values of live pages by key (at most 1000 values on PGLite and Postgres, 50 on the Rust
+   * engine; 100001 pages scanned); `sourceIds` narrows it, `honorAliases: false` counts alias values too (PGLite and
+   * Postgres; the Rust store still applies the alias rule).
+   */
+  readIgnoredPrivacyLabelCounts(opts: { sourceIds?: string[]; timeoutMs: number; honorAliases?: boolean }): Promise<DoctorDerivedSql.IgnoredPrivacyLabelRow[]>;
   /** Live pages of unarchived sources chunked below the safe-chunk fence: the ones a repair rebuilds and the ones it keeps. */
   countSafeIndexPending(sourceIds?: string[]): Promise<DoctorDerivedSql.RebuildableCounts>;
   /** Live pages whose text projection is behind and whose body holds a private key block: rebuildable and kept. */

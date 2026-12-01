@@ -68,6 +68,7 @@ const load_timeline = () => import('./ops/timeline.ts') as Promise<Record<string
 const load_transcripts = () => import('./ops/transcripts.ts') as Promise<Record<string, unknown>>;
 const load_trust = () => import('./ops/trust.ts') as Promise<Record<string, unknown>>;
 const load_usage = () => import('./ops/usage.ts') as Promise<Record<string, unknown>>;
+const load_views = () => import('./ops/views.ts') as Promise<Record<string, unknown>>;
 const load_wakeshift = () => import('./ops/wakeshift.ts') as Promise<Record<string, unknown>>;
 const load_whois = () => import('./ops/whois.ts') as Promise<Record<string, unknown>>;
 const load_verbs = () => import('./verbs.ts') as Promise<Record<string, unknown>>;
@@ -120,6 +121,8 @@ export const OPERATION_LOADERS: Record<string, readonly [() => Promise<Record<st
   "wanted_pages": [load_links, "linksOperations"],
   "add_timeline_entry": [load_timeline, "timelineOperations"],
   "get_timeline": [load_timeline, "timelineOperations"],
+  "find_conflicts": [load_views, "viewsOperations"],
+  "entity_timeline": [load_views, "viewsOperations"],
   "get_stats": [load_admin, "adminOperations"],
   "get_health": [load_admin, "adminOperations"],
   "run_doctor": [load_admin, "adminOperations"],
@@ -173,6 +176,7 @@ export const OPERATION_LOADERS: Record<string, readonly [() => Promise<Record<st
   "correct": [load_correct, "correctOperations"],
   "policy_check": [load_policy, "policyOperations"],
   "agent_policy": [load_policy, "policyOperations"],
+  "policy_snapshot": [load_policy, "policyOperations"],
   "capabilities": [load_policy, "policyOperations"],
   "log_action": [load_ledger, "ledgerOperations"],
   "ledger": [load_ledger, "ledgerOperations"],

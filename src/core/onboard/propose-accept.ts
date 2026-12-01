@@ -89,6 +89,8 @@ export interface FirstUnitBrief {
   /** Page refs only (never titles or text); for a remote caller, only pages it may read. */
   items: Cite[];
   command: string;
+  /** The installed skill the listing names for this job, when it names one, with the job line the skill declared. */
+  skill?: { id: string; name: string; catalog: string; job?: string };
 }
 
 const BRIEF_ACTION: Record<ProposeSignal, string> = {
@@ -129,6 +131,7 @@ export async function answerProposal(engine: BrainEngine, opts: {
   let estimate: Estimate | null = opts.estimate ?? null;
   let items: JobItem[] = [];
   let current: Estimate | null = null;
+  let skill: FirstUnitBrief['skill'];
   if (opts.decision === 'accepted') {
     const found = new Map<ProposeSignal, JobItem[]>();
     const r = await proposeJobs(engine, { days, now: opts.now, sourceIds: opts.sourceIds, forCaller: opts.forCaller, maxJobs: PROPOSE_SIGNALS.length, items: found });
@@ -143,6 +146,8 @@ export async function answerProposal(engine: BrainEngine, opts: {
     }
     estimate ??= job?.estimate ?? null;
     current = job?.estimate ?? null;
+    const h = job?.handled_by;
+    if (h?.kind === 'skill') skill = { id: h.id, name: h.name, catalog: h.catalog, ...(h.declared ? { job: h.declared.job } : {}) };
     items = found.get(opts.signal) ?? [];
   }
   const d = await decideProposal(engine, { signal: opts.signal, decision: opts.decision, by: opts.by, now: opts.now, estimate, items });
@@ -152,7 +157,7 @@ export async function answerProposal(engine: BrainEngine, opts: {
     // A remote caller sees the estimate under its own scope, never one stored from the owner's wider view or rate.
     estimate: state?.decision !== 'accepted' ? null : opts.forCaller ? current : state.estimate ?? null, accepted_at: state?.decision === 'accepted' ? state.at : null,
   };
-  if (opts.decision === 'accepted') out.brief = { preview: true, signal: opts.signal, action: BRIEF_ACTION[opts.signal], items: items.slice(0, opts.signal === 'meeting_prep' ? 1 : 3).map(i => ({ source_id: i.source_id, slug: i.slug })), command: CORE_COMMAND[opts.signal] };
+  if (opts.decision === 'accepted') out.brief = { preview: true, signal: opts.signal, action: BRIEF_ACTION[opts.signal], items: items.slice(0, opts.signal === 'meeting_prep' ? 1 : 3).map(i => ({ source_id: i.source_id, slug: i.slug })), command: CORE_COMMAND[opts.signal], ...(skill ? { skill } : {}) };
   return out;
 }
 

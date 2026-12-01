@@ -164,9 +164,10 @@ const TERMINAL_JOB_STATUSES = ['completed', 'failed', 'dead', 'cancelled'];
 
 /**
  * The keyset read of one relation: every stored column as text, keyed by the plan's key columns. `extra` are further
- * SELECT expressions (aliased by the caller) that ride along without being part of the row.
+ * SELECT expressions (aliased by the caller) that ride along without being part of the row. `from` names a FROM item to read a relation
+ * from instead of the table itself (the write capture's before picture, capture-hooks.ts `capturedFrom`); a relation it leaves undefined is read as it is.
  */
-export async function relationRead(tx: BrainEngine, relation: string, keyNames: readonly string[], extra: readonly string[] = []): Promise<DigestPlan> {
+export async function relationRead(tx: BrainEngine, relation: string, keyNames: readonly string[], extra: readonly string[] = [], from?: (relation: string) => string | undefined): Promise<DigestPlan> {
   const all = await tableColumns(tx, relation);
   // A generated column and a tsvector are derived by the store from kept columns; they are never sent.
   const columns: ColumnMeta[] = all.filter(c => !c.generated && c.type !== 'tsvector');
@@ -179,16 +180,16 @@ export async function relationRead(tx: BrainEngine, relation: string, keyNames: 
     ...key.map((k, i) => `t.${quoteIdent(k.name)}::text AS ${quoteIdent(`k${i}`)}`),
     ...columns.map((c, i) => `t.${quoteIdent(c.name)}::text AS ${quoteIdent(`c${i}`)}`),
   ];
-  let from = `${quoteIdent(relation)} AS t`;
+  let fromItem = `${from?.(relation) ?? quoteIdent(relation)} AS t`;
   if (relation === 'pages') {
     for (const [name, expr] of PROJECTION_JOB_COLUMNS) {
       list.push(`${expr}::text AS ${quoteIdent(`c${columns.length}`)}`);
       columns.push({ name, type: 'text', category: 'S', collatable: true, generated: false });
     }
-    from += ' LEFT JOIN sources AS s ON s.id = t.source_id'
-      + ' LEFT JOIN page_projection_jobs AS j ON j.source_incarnation = s.incarnation AND j.slug = t.slug';
+    fromItem += ` LEFT JOIN ${from?.('sources') ?? 'sources'} AS s ON s.id = t.source_id`
+      + ` LEFT JOIN ${from?.('page_projection_jobs') ?? 'page_projection_jobs'} AS j ON j.source_incarnation = s.incarnation AND j.slug = t.slug`;
   }
-  return { relation, columns, key, select: `SELECT ${[...list, ...extra].join(', ')} FROM ${from}`, filter: '' };
+  return { relation, columns, key, select: `SELECT ${[...list, ...extra].join(', ')} FROM ${fromItem}`, filter: '' };
 }
 
 async function countRows(query: SeedQuery, sql: string, params: unknown[] = []): Promise<number> {

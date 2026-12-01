@@ -200,6 +200,8 @@ const PARAM_FACTORY: Record<string, Record<string, unknown>> = {
   chronicle_last_seen: { entity: WORLD_PAGE_SLUG },
   find_experts: { topic: 'WORLDSWEEP' },
   find_trajectory: { entity_slug: WORLD_PAGE_SLUG },
+  find_conflicts: { slug: WORLD_PAGE_SLUG },
+  entity_timeline: { slug: WORLD_PAGE_SLUG },
   learned: { since: '2000-01-01' },
   find_contradictions: {},
   search_by_image: {},
@@ -320,6 +322,7 @@ const EXPECTED_OUTCOME: Record<string, Outcome> = {
   propose_jobs: 'error', // propose_owner_only: the sweep's remote caller is not the install's owner
   propose_decide: 'error', // propose_owner_only, as above
   agent_policy: 'ok',
+  policy_snapshot: 'ok',
   capabilities: 'ok',
   ledger: 'ok',
   get_action: 'error', // ledger_action_not_found: the sweep's caller passes an action_id that names no action
@@ -334,6 +337,8 @@ const EXPECTED_OUTCOME: Record<string, Outcome> = {
   find_contradictions: 'ok',
   find_experts: 'ok',
   find_trajectory: 'ok',
+  find_conflicts: 'ok',
+  entity_timeline: 'ok',
   learned: 'ok',
   find_anomalies: 'ok',
   get_recent_salience: 'ok',
