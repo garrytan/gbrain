@@ -950,6 +950,7 @@
     "writer_not_initialized",
     "writer_not_quiesced",
     "writer_pool_capacity",
+    "writer_registration_pending",
     "writer_registration_required",
     "writer_regrant_required",
     "writer_transfer_conflict",
