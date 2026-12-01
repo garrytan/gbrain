@@ -39,16 +39,6 @@ type Raw = Pick<BrainEngine, 'executeRaw'>;
 const json = (v: unknown): unknown => (typeof v === 'string' ? JSON.parse(v) : v);
 const none = sqlFragment``;
 
-/** The longest slug a page holds, in characters: a longer run after `S:<incarnation>:` is no slug ref. */
-const MAX_REF_SLUG_CHARS = 4096;
-
-/**
- * `text` with one level of JSON string escaping undone (an escaped quote and an escaped backslash each become one character): the
- * form a key has once the JSON string that holds it is read. A key stored inside a value or a cause is escaped once for each
- * string it sits in, so a slug ref that holds a quote is read whole at one of the first two levels.
- */
-const unescaped = (text: string) => `replace(replace(replace(${text}, chr(92) || chr(92), chr(1)), chr(92) || chr(34), chr(34)), chr(1), chr(92))`;
-
 async function rows<T>(tx: Raw, fragment: SqlFragment): Promise<T[]> {
   const { text, params } = renderFragment(fragment);
   return tx.executeRaw<T>(text, params);
@@ -263,7 +253,7 @@ export async function readBeliefHistoryRows(tx: Raw, q: BeliefHistoryRowQuery): 
   // The same rule as belief/history.ts remoteVisibleBeliefRows, judged in the read: the event and the claim's later events are world,
   // a take's holder is one the caller may read, the stream's page is visible now (a fact has no page lifetime and needs none), and
   // every lifetime a link key names is open with a page that passes the floor and, with a grant, lies in a granted source; a page named
-  // by slug (`S:<incarnation>:<slug>`) must lie in the incarnation of a granted source. A link key that is no list of lifetimes names none
+  // by slug (S:incarnation:slug) must lie in the incarnation of a granted source. A link key that is no list of lifetimes names none
   // the caller can check and hides its event. A page named by slug that exists must pass the floor. A fact is held to the same for the
   // entity its value names and the entity its label names (with the pages a bare name key reads as), and, with no page lifetime, for the
   // page of its stream; a page that does not exist hides nothing. Every other page an event names, in its key, value or cause (the key
@@ -293,13 +283,17 @@ export async function readBeliefHistoryRows(tx: Raw, q: BeliefHistoryRowQuery): 
             AND p.deleted_at IS NULL AND (l.page_id IS NULL OR p.id = l.page_id)
             WHERE l.page_lifetime::text = lower(m.u[1]) AND l.ended_at IS NULL AND ${trustedSql(remoteReadFloorSql('p'))}
               AND (${granted}::text[] IS NULL OR p.source_id = ANY(${granted}::text[]))))
+      -- A page named by slug (S:incarnation:slug) in the key, value or cause. A slug may hold a quote and its end is not marked in
+      -- the stored text, so every place it could end (before a quote or a backslash, or at the end) is a candidate (a slug is at most 4096
+      -- characters), read on the stored text and on the text with one and two levels of JSON string escaping undone (t1, t2: an escaped
+      -- quote or backslash becomes one character; a key stored in a cause is escaped twice). A candidate that names no page hides nothing.
       AND NOT EXISTS (SELECT 1
         FROM (SELECT x.subject_key || ' ' || COALESCE(x.value::text, '') || ' ' || x.cause::text AS t0) a
-        CROSS JOIN LATERAL (SELECT ${trustedSql(unescaped('a.t0'))} AS t1) b
-        CROSS JOIN LATERAL (SELECT ${trustedSql(unescaped('b.t1'))} AS t2) c
+        CROSS JOIN LATERAL (SELECT replace(replace(replace(a.t0, chr(92) || chr(92), chr(1)), chr(92) || chr(34), chr(34)), chr(1), chr(92)) AS t1) b
+        CROSS JOIN LATERAL (SELECT replace(replace(replace(b.t1, chr(92) || chr(92), chr(1)), chr(92) || chr(34), chr(34)), chr(1), chr(92)) AS t2) c
         CROSS JOIN LATERAL unnest(ARRAY[a.t0, b.t1, c.t2]) AS lv(txt)
         CROSS JOIN LATERAL regexp_split_to_table(lv.txt, 'S:(?=[0-9a-fA-F-]{36}:)') WITH ORDINALITY AS pc(piece, n)
-        CROSS JOIN LATERAL generate_series(1, LEAST(length(substr(pc.piece, 38)), ${trustedSql(String(MAX_REF_SLUG_CHARS))})) AS cut(i)
+        CROSS JOIN LATERAL generate_series(1, LEAST(length(substr(pc.piece, 38)), 4096)) AS cut(i)
         CROSS JOIN LATERAL (SELECT lower(substr(pc.piece, 1, 36)) AS inc, left(substr(pc.piece, 38), cut.i) AS slug) sr
         WHERE pc.n > 1 AND (cut.i = length(substr(pc.piece, 38)) OR substr(substr(pc.piece, 38), cut.i + 1, 1) IN (chr(34), chr(92)))
           AND ((${granted}::text[] IS NOT NULL AND NOT EXISTS (SELECT 1 FROM sources gs WHERE gs.id = ANY(${granted}::text[]) AND gs.incarnation::text = sr.inc))
