@@ -185,6 +185,8 @@ const PROVEN_NOT_A_SKIP: Readonly<Record<string, { reason: string; test: string 
 
 /** Files that state the single-writer model or name a SQL lock, and hold no skip of their own: why. */
 const NOT_A_SKIP: Readonly<Record<string, string>> = {
+  'src/core/rust-engine/served/remote-arg-scope.ts': 'the served arg scope refuses a remote caller\'s locked readScopeSourceConfigs (scope_source_lock_refused); "row locks" names what it refuses, it takes and skips no lock',
+  'src/core/rust-engine/served/remote-member-policy.ts': 'doc of the served member policy: "row locks" names arguments the server sets from the frame; it takes and skips no lock',
   'rust/crates/gbrain-napi/src/families/seed.rs': 'napi doc of the seed plan read: it opens no store and takes no lock; `advisory` means the answer is advice, the fence step decides',
   'rust/crates/gbrain-store/src/occ_kv_counter_tests.rs': 'tests of the optimistic counter merge; "one writer" names a test actor, not the single-writer model',
   'rust/crates/gbrain-store/src/write_scope.rs': 'the write-scope fence doc compares with the Postgres subtransaction row lock and `FOR KEY SHARE`; the fence is checked in the read set, no lock skip',
