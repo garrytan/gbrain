@@ -237,6 +237,42 @@ export function registerEntityViewSuite(label: string, getEngine: () => BrainEng
         ($1, '2026-05-02', 'test', 'Opened a branch.', '')`, [sync!.id]);
       const view = await local(engine, sourceId, 'entity_timeline', { slug: ENTITY });
       expect(view.events.map((e: { text: string }) => e.text)).toEqual([]);
+
+      // Reversed heading order (Acme FIRST, Beta SECOND) must ALSO reject duplicate summary as ambiguous
+      await putPage(engine, sourceId, 'notes/weekly-sync-rev', page('note', 'Weekly Sync Rev',
+        '# Weekly Sync Rev\n\n## Acme example\n\nOpened a branch.\n\n## Beta Corp\n\nOpened a branch.', 'date: 2026-05-03\n'));
+      const [rev] = await engine.executeRaw<{ id: number }>('SELECT id FROM pages WHERE source_id = $1 AND slug = $2', [sourceId, 'notes/weekly-sync-rev']);
+      await engine.executeRaw(`INSERT INTO timeline_entries (page_id, date, source, summary, detail) VALUES ($1, '2026-05-03', 'test', 'Opened a branch.', '')`, [rev!.id]);
+      const viewRev = await local(engine, sourceId, 'entity_timeline', { slug: ENTITY });
+      expect(viewRev.events.map((e: { text: string }) => e.text)).toEqual([]);
+    });
+
+    run('Pass-2 review fixes: retention-purged slug reuse hides old superseded facts and out-of-fence facts do not displace visible timeline rows', async (engine) => {
+      const sourceId = await seed(engine);
+      // 1. Out-of-fence facts must NOT displace an older in-fence fact before LIMIT
+      const inFence = await engine.executeRaw<{ id: string }>(
+        `INSERT INTO facts (source_id, entity_slug, fact, kind, source, visibility, confidence, valid_from, source_markdown_slug)
+         VALUES ($1, $2, 'Acme example opened Porto plant.', 'fact', 'test', 'world', 1, '2024-01-10T00:00:00Z', $2) RETURNING id`, [sourceId, ENTITY]);
+      for (const [slug, dt] of [['notes/secret-a', '2026-01-10T00:00:00Z'], ['notes/secret-b', '2026-02-10T00:00:00Z']] as const) {
+        await engine.executeRaw(
+          `INSERT INTO facts (source_id, entity_slug, fact, kind, source, visibility, confidence, valid_from, source_markdown_slug)
+           VALUES ($1, $2, 'Acme example private note fact.', 'fact', 'test', 'world', 1, $3::timestamptz, $4)`, [sourceId, ENTITY, dt, slug]);
+      }
+      const fenced = { ...localCtx(engine, sourceId), auth: { boundSlugPrefixes: ['companies/'] } } as never;
+      const fencedView = await operationsByName.entity_timeline!.handler(fenced, { slug: ENTITY, limit: 1 }) as Record<string, any>;
+      expect(fencedView.events.map((e: any) => Number(e.citation.fact_id))).toEqual([Number(inFence[0]!.id)]);
+      expect(fencedView.truncated).toBe(false);
+
+      // 2. A retention-purged page's superseded fact must NOT resurrect when a brand-new replacement page reuses that slug
+      await putPage(engine, sourceId, 'notes/reused-slug', page('note', 'Old Private Note', 'Old content.', 'visibility: private\n'));
+      const oldFact = await engine.executeRaw<{ id: string }>(
+        `INSERT INTO facts (source_id, entity_slug, fact, kind, source, visibility, confidence, valid_from, expired_at, superseded_by, source_markdown_slug)
+         VALUES ($1, $2, 'Acme example secret pre-purge deal.', 'fact', 'test', 'world', 1, '2023-01-01T00:00:00Z', '2023-06-01T00:00:00Z', $3, 'notes/reused-slug') RETURNING id`,
+        [sourceId, ENTITY, Number(inFence[0]!.id)]);
+      await engine.executeRaw('DELETE FROM pages WHERE source_id = $1 AND slug = $2', [sourceId, 'notes/reused-slug']);
+      await putPage(engine, sourceId, 'notes/reused-slug', page('note', 'New Public Note', 'Fresh unrelated content.'));
+      const afterReuse = await local(engine, sourceId, 'entity_timeline', { slug: ENTITY });
+      expect(afterReuse.events.some((e: any) => Number(e.citation.fact_id) === Number(oldFact[0]!.id))).toBe(false);
     });
 
     run('a remote caller does not see a private fact on the timeline', async (engine) => {

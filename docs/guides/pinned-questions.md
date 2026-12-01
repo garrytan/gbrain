@@ -211,7 +211,7 @@ Scheduled refreshes run in the `standing_questions` cycle phase (part of
 | `cycle.standing_questions.budget_usd` | `1.00` | Spend cap per run (`0` spends nothing) |
 | `cycle.standing_questions.max_per_cycle` | `5` | Refreshes per run |
 | `cycle.standing_questions.cooldown_days` | `1` | Minimum days between scheduled refreshes of one pin |
-| `cycle.standing_questions.max_output_tokens` | `8192` | Output cap of one refresh call; an answer longer than this fails `answer_too_long` |
+| `cycle.standing_questions.max_output_tokens` | `8192` | Output cap of one refresh call (also reserved up front by the budget meter, fitting ~5 Opus 5.5 refreshes per $1.00 run; raise `consent.preapprove.paid.max_usd_per_run` if below ~$0.20 or lower this cap); an answer longer than this fails `answer_too_long` |
 | `cycle.standing_questions.allow_unpriced` | `false` | Let a model with no known price run uncapped |
 | `cycle.standing_questions.enabled` | `true` | `false` stops the phase |
 | `models.standing_questions` | deep tier | The answer model |

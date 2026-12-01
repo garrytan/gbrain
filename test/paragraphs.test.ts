@@ -292,4 +292,33 @@ describe('textClaims', () => {
     expect(textClaims('Acme example employs 2025 people.', names)).toMatchObject([{ attribute: '@ employs _ people', value: '2025' }]);
     expect(textClaims("Acme example's pricing is $2025.", names)).toMatchObject([{ attribute: '@ pricing is', value: '2025' }]);
   });
+
+  test('Pass-2 review fixes: possessive third-party subjects, rescheduled launch dates, proposed relocations, telegraphic milestones, and duplicate paragraph headings', () => {
+    // Possessive third-party subjects must NOT attribute their location or counts to the owning entity
+    expect(textClaims("Acme example's partner Beta Corp is based in Berlin.", names).some(c => c.attribute === 'based in' || c.value === 'berlin')).toBe(false);
+    expect(textClaims("Acme example's supplier is based in Boston.", names).some(c => c.attribute === 'based in' || c.value === 'boston')).toBe(false);
+    expect(textClaims("Acme example's supplier employs 500 people.", names).some(c => c.value === '500')).toBe(false);
+    expect(textClaims("Acme example's lead investor is Fund A.", names)).toMatchObject([{ attribute: 'lead investor is', value: 'fund a' }]);
+    expect(textClaims("Acme example's supplier is Beta Corp.", names)).toMatchObject([{ attribute: '@ supplier is', value: 'beta corp' }]);
+
+    // Rescheduled milestone dates remain extractable while recurring dated logs stay suppressed
+    expect(textClaims('Acme example launches on 2026-12-01.', names)).toMatchObject([{ attribute: '@ launches on', value: '2026-12-01' }]);
+    expect(textClaims('Acme example launches on 2026-12-15.', names)).toMatchObject([{ attribute: '@ launches on', value: '2026-12-15' }]);
+
+    // Proposed relocations must NOT normalize into accomplished 'based in'
+    expect(textClaims('Acme example planned to move its headquarters to Boston.', names).some(c => c.attribute === 'based in')).toBe(false);
+    expect(textClaims('Acme example moved its headquarters to Boston.', names)).toMatchObject([{ attribute: 'based in', value: 'boston' }]);
+
+    // Ordinary subject-omitted milestones under an entity heading are NOT competing companies
+    expect(hasCompetingSubject('Signed a lease.', names)).toBe(false);
+    expect(hasCompetingSubject('Closed its seed round.', names)).toBe(false);
+    expect(hasCompetingSubject('Completed the audit.', names)).toBe(false);
+    expect(hasCompetingSubject('Beta Corp opened a branch.', names)).toBe(true);
+    expect(hasCompetingSubject('Constructor builds widgets.', names)).toBe(true);
+
+    // Duplicate paragraph text keeps all heading stacks without changing its immutable id
+    const dup = pageParagraphs('## Acme example\n\nOpened a branch.\n\n## Beta Corp\n\nOpened a branch.');
+    expect(dup).toHaveLength(1);
+    expect(dup[0]!.allHeadings).toEqual([['Acme example'], ['Beta Corp']]);
+  });
 });

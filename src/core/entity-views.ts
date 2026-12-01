@@ -15,8 +15,10 @@
  */
 import type { BrainEngine } from './engine.ts';
 import { PINNED_QUESTION_MARKER } from './questions/identity.ts';
-import { canonicalClaimAttribute, entityNames, hasCompetingSubject, headingMatchesEntity, normalizeParagraph, pageParagraphs, paragraphAnchor, textClaims, QUOTE_CHARS } from './paragraphs.ts';
+import { canonicalClaimAttribute, entityNames, hasCompetingSubject, headingMatchesEntity, normalizeParagraph, pageParagraphs, paragraphAnchor, paragraphHeadingStacks, textClaims, QUOTE_CHARS } from './paragraphs.ts';
 import { claimKeySql } from './questions/contradictions.ts';
+import { CONVERSATION_SLOT_SQL } from './chronicle/ontology.ts';
+import { PAGE_EXTRACTION_SOURCE_LIST, contextHeadSql } from './facts/gone-page-facts.ts';
 import { quarantineFilterFragment, quarantinedProvenanceFilterFragment } from './quarantine.ts';
 import { privateFactFilterForReader, privatePagesFilterForCaller, privateTimelineEventFilterForCaller } from './search/private-visibility.ts';
 import { ENDED_FACT_SQL } from './search/fact-relevance.ts';
@@ -79,15 +81,22 @@ const factGate = (a: string, o: ViewReadOpts) => `${o.worldOnlyFacts ? `AND ${a}
 const factAllowed = (f: { source_markdown_slug: string | null }, o: ViewReadOpts) => !o.pageAllowed || !f.source_markdown_slug || o.pageAllowed(f.source_markdown_slug);
 const readablePage = (a: string) => `${a}.deleted_at IS NULL AND ${a}.type NOT IN ('question', 'synthesis') AND NOT (${a}.frontmatter ? '${PINNED_QUESTION_MARKER}') AND ${quarantineFilterFragment(a)}`;
 
-async function resolveEntity(engine: BrainEngine, slug: string, o: ViewReadOpts): Promise<EntityRow | null> {
+const TIMELINE_SUPERSEDED_FACT_SQL = `(${ENDED_FACT_SQL})
+  AND (f.source_markdown_slug IS NULL OR (f.dimension IS NOT NULL AND NOT ${CONVERSATION_SLOT_SQL})
+    OR EXISTS (SELECT 1 FROM pages hp WHERE hp.source_id = f.source_id AND hp.slug = f.source_markdown_slug AND hp.deleted_at IS NULL AND hp.created_at <= f.expired_at))
+  AND (f.source_markdown_slug IS NOT NULL OR f.source NOT IN (${PAGE_EXTRACTION_SOURCE_LIST.map(s => `'${s}'`).join(', ')})
+    OR EXISTS (SELECT 1 FROM pages hp WHERE hp.source_id = f.source_id AND hp.slug = ${contextHeadSql('f')} AND hp.deleted_at IS NULL AND hp.created_at <= f.expired_at))`;
+
+async function resolveEntity(engine: BrainEngine, slug: string, o: ViewReadOpts, includeSuperseded = false): Promise<EntityRow | null> {
   if (o.pageAllowed && !o.pageAllowed(slug)) return null;
   const [page] = await engine.executeRaw<{ id: number; slug: string; source_id: string; title: string | null; aliases: unknown }>(
     `SELECT p.id, p.slug, p.source_id, p.title, p.frontmatter->'aliases' AS aliases FROM pages p
      WHERE p.slug = $1 AND ($2::text[] IS NULL OR p.source_id = ANY($2::text[])) AND ${readablePage('p')} ${pageGate('p', o)}
      ORDER BY COALESCE(array_position($2::text[], p.source_id), 0), p.source_id LIMIT 1`, [slug, o.sourceIds]);
   if (page) return { id: Number(page.id), slug, source_id: page.source_id, title: page.title, names: entityNames(slug, page.title, page.aliases) };
+  const factState = includeSuperseded ? `(f.expired_at IS NULL OR (${TIMELINE_SUPERSEDED_FACT_SQL}))` : 'f.expired_at IS NULL';
   const facts = await engine.executeRaw<{ source_id: string; source_markdown_slug: string | null }>(
-    `SELECT f.source_id, f.source_markdown_slug FROM facts f WHERE f.entity_slug = $1 AND ($2::text[] IS NULL OR f.source_id = ANY($2::text[])) AND f.expired_at IS NULL
+    `SELECT f.source_id, f.source_markdown_slug FROM facts f WHERE f.entity_slug = $1 AND ($2::text[] IS NULL OR f.source_id = ANY($2::text[])) AND ${factState}
        AND ${quarantinedProvenanceFilterFragment('f')} AND ${projectionEligibleSql('facts', 'f', undefined)} ${factGate('f', o)}
      ORDER BY COALESCE(array_position($2::text[], f.source_id), 0), f.source_id, f.id LIMIT ${VIEWS_MAX_FACTS}`, [slug, o.sourceIds]);
   const fact = facts.find(f => factAllowed(f, o));
@@ -135,7 +144,7 @@ export async function entityConflicts(engine: BrainEngine, slug: string, o: View
     const ownPage = p.slug === e.slug;
     for (const para of pageParagraphs(p.body ?? '')) {
       paragraphs++;
-      const headingEntity = headingMatchesEntity(para.headings, e.names, ownPage);
+      const headingEntity = paragraphHeadingStacks(para).some(h => headingMatchesEntity(h, e.names, ownPage));
       for (const c of textClaims(para.text, e.names, { headingEntity })) {
         add('text', canonicalClaimAttribute(c.attribute), c.value, c.display, c.change_cue, { source_id: e.source_id, page_slug: p.slug, paragraph_id: para.id, anchor: paragraphAnchor(p.slug, para.id),
           fact_id: null, timeline_id: null, event_ts: iso(p.event_ts), quote: c.quote });
@@ -165,7 +174,7 @@ export async function entityConflicts(engine: BrainEngine, slug: string, o: View
 }
 
 export async function entityTimeline(engine: BrainEngine, slug: string, o: ViewReadOpts & { limit?: number; after?: string; before?: string }): Promise<TimelineView> {
-  const e = await resolveEntity(engine, slug, o);
+  const e = await resolveEntity(engine, slug, o, true);
   if (!e) return { found: false, entity: null, events: [], truncated: false };
   const limit = Math.min(Math.max(1, Math.trunc(o.limit ?? TIMELINE_DEFAULT_LIMIT)), TIMELINE_MAX_LIMIT);
   const headingRowLimit = Math.max(limit + 1, VIEWS_MAX_FACTS);
@@ -200,13 +209,16 @@ export async function entityTimeline(engine: BrainEngine, slug: string, o: ViewR
      )
      SELECT * FROM direct_rows UNION ALL SELECT * FROM heading_rows`,
     [e.source_id, e.slug, pattern, o.after ?? null, o.before ?? null, headingPattern, sqlFence]);
+  const factRowLimit = o.pageAllowed && !sqlFence ? VIEWS_MAX_FACTS : limit + 1;
   const facts = await engine.executeRaw<{ id: string | number; fact: string; source_markdown_slug: string | null; event_ts: unknown; superseded: boolean; ended: boolean }>(
     `SELECT f.id, f.fact, f.source_markdown_slug, f.valid_from AS event_ts, f.superseded_by IS NOT NULL AS superseded,
        (f.valid_until IS NOT NULL AND f.valid_until <= now()) AS ended
-     FROM facts f WHERE f.source_id = $1 AND f.entity_slug = $2 AND (f.expired_at IS NULL OR (${ENDED_FACT_SQL})) AND f.valid_from IS NOT NULL
+     FROM facts f WHERE f.source_id = $1 AND f.entity_slug = $2 AND (f.expired_at IS NULL OR (${TIMELINE_SUPERSEDED_FACT_SQL})) AND f.valid_from IS NOT NULL
+       AND ($5::text[] IS NULL OR f.source_markdown_slug IS NULL OR f.source_markdown_slug LIKE ANY($5::text[]))
        AND ${quarantinedProvenanceFilterFragment('f')} AND ${projectionEligibleSql('facts', 'f', undefined)} ${factGate('f', o)}
        AND ($3::date IS NULL OR f.valid_from >= $3::date) AND ($4::date IS NULL OR f.valid_from < ($4::date + 1))
-     ORDER BY f.valid_from DESC, f.id DESC LIMIT ${limit + 1}`, [e.source_id, e.slug, o.after ?? null, o.before ?? null]);
+     ORDER BY f.valid_from DESC, f.id DESC LIMIT ${factRowLimit}`, [e.source_id, e.slug, o.after ?? null, o.before ?? null, sqlFence]);
+  const visibleFacts = facts.filter(f => factAllowed(f, o));
   const allowedTimeline = timeline.filter(t => !o.pageAllowed || o.pageAllowed(t.slug));
   const directCount = allowedTimeline.filter(t => t.direct).length;
   const headingCount = allowedTimeline.length - directCount;
@@ -237,19 +249,19 @@ export async function entityTimeline(engine: BrainEngine, slug: string, o: ViewR
       let para = candidates[0];
       if (!t.direct) {
         if (hasCompetingSubject(t.summary, e.names)) return [];
-        const entityMatches = candidates.filter(p => headingMatchesEntity(p.headings, e.names, false));
+        const entityMatches = candidates.filter(p => paragraphHeadingStacks(p).every(h => headingMatchesEntity(h, e.names, false)));
         if (entityMatches.length === 0 || entityMatches.length !== candidates.length) return [];
         para = entityMatches[0];
       }
       return [{ event_ts: iso(t.date)!, kind: 'timeline', text: t.summary.slice(0, QUOTE_CHARS), status: 'active', citation: { source_id: e.source_id, page_slug: t.slug,
         paragraph_id: para?.id ?? null, anchor: para ? paragraphAnchor(t.slug, para.id) : null, fact_id: null, timeline_id: Number(t.id), event_ts: iso(t.date), quote: t.summary.slice(0, QUOTE_CHARS) } }];
     }),
-    ...facts.filter(f => factAllowed(f, o)).map((f): TimelineEvent => ({ event_ts: iso(f.event_ts)!, kind: 'fact', text: f.fact.slice(0, QUOTE_CHARS), status: f.superseded ? 'superseded' : f.ended ? 'ended' : 'active',
+    ...visibleFacts.map((f): TimelineEvent => ({ event_ts: iso(f.event_ts)!, kind: 'fact', text: f.fact.slice(0, QUOTE_CHARS), status: f.superseded ? 'superseded' : f.ended ? 'ended' : 'active',
       citation: { source_id: e.source_id, page_slug: f.source_markdown_slug, paragraph_id: null, anchor: null, fact_id: Number(f.id), timeline_id: null, event_ts: iso(f.event_ts), quote: f.fact.slice(0, QUOTE_CHARS) } })),
   ];
   const order = (a: TimelineEvent, b: TimelineEvent) => a.event_ts.localeCompare(b.event_ts) || a.kind.localeCompare(b.kind)
     || (a.citation.timeline_id ?? a.citation.fact_id ?? 0) - (b.citation.timeline_id ?? b.citation.fact_id ?? 0);
   const newest = events.sort((a, b) => order(b, a)).slice(0, limit);
   return { found: true, entity: viewEntity(e), events: newest.sort(order),
-    truncated: events.length > limit || directCount > limit || headingCount >= headingRowLimit || headingPagesCapped };
+    truncated: events.length > limit || directCount > limit || visibleFacts.length > limit || headingCount >= headingRowLimit || headingPagesCapped };
 }

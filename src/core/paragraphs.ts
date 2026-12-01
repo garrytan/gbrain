@@ -25,7 +25,11 @@ export interface Paragraph {
   line_end: number;
   text: string;
   headings: string[];
+  /** Every heading stack where this exact paragraph appeared when repeated verbatim on the same page. */
+  allHeadings?: string[][];
 }
+
+export const paragraphHeadingStacks = (p: Pick<Paragraph, 'headings' | 'allHeadings'>): readonly (readonly string[])[] => p.allHeadings ?? [p.headings];
 
 export interface TextClaim {
   /** The attribute words in front of the value, lowercase; `@` is the entity. */
@@ -93,7 +97,7 @@ function quotableBody(body: string): string {
 export function pageParagraphs(body: string): Paragraph[] {
   const lines = quotableBody((body ?? '').replace(/\r\n?/g, '\n').replace(FRONTMATTER, blankOut)).split('\n');
   const out: Paragraph[] = [];
-  const seen = new Set<string>();
+  const byId = new Map<string, Paragraph>();
   const headingStack: Array<{ level: number; text: string }> = [];
   let start = -1;
   let kept: string[] = [];
@@ -102,9 +106,15 @@ export function pageParagraphs(body: string): Paragraph[] {
     const joined = normalizeParagraph(kept.join('\n'));
     if (start >= 0 && joined) {
       const id = paragraphId(joined);
-      if (!seen.has(id)) {
-        seen.add(id);
-        out.push({ id, ordinal: out.length + 1, line_start: start + 1, line_end: end + 1, text: joined, headings: headingStack.map(h => h.text) });
+      const stack = headingStack.map(h => h.text);
+      const existing = byId.get(id);
+      if (!existing) {
+        const entry: Paragraph = { id, ordinal: out.length + 1, line_start: start + 1, line_end: end + 1, text: joined, headings: stack };
+        byId.set(id, entry);
+        out.push(entry);
+      } else {
+        existing.allHeadings ??= [existing.headings];
+        existing.allHeadings.push(stack);
       }
     }
     start = -1;
@@ -189,11 +199,18 @@ const HQ_NOUNS = new Set(['headquarters', 'hq', 'home', 'base']);
 const ATTR_ACRONYMS = new Set(['hq', 'arr', 'mrr']);
 const COPULA_WORDS = new Set(['is', 'was', 'are', 'were', 'became', 'becomes', 'remains', 'remained']);
 const TEMPORAL_PREPS = new Set(['in', 'on', 'during', 'at', 'for', 'since', 'from', 'through', 'throughout', 'after', 'before', 'until', 'by', 'between', 'around', 'over', 'within']);
+const DURATION_PREPS = new Set(['during', 'for', 'through', 'throughout']);
 const PERIOD_NOUNS = new Set(['week', 'wk', 'month', 'quarter', 'year', 'sprint', 'cycle', 'day']);
 const SINGULAR_DATE_VERBS = new Set(['founded', 'incorporated', 'established', 'born']);
+const LOG_ROUTINE_WORDS = new Set(['weekly', 'daily', 'monthly', 'quarterly', 'check', 'checks', 'review', 'reviews', 'audit', 'audits', 'sync', 'syncs', 'log', 'logs', 'report', 'reports', 'passed', 'cleanly', 'completed', 'ran', 'finished', 'closed', 'ok', 'green', 'healthy', 'status', 'sprint', 'backup', 'backups', 'heartbeat', 'digest', 'standup', 'retro', 'meeting', 'call']);
+const ISO_WEEK_TOKEN = /^(?:\d{4}-w\d{2}|w\d{2})$/;
 const TEMPORAL_PERIOD_TOKEN = /^(?:\d{4}-w\d{2}|\d{4}-q[1-4]|\d{4}-\d{2}(?:-\d{2})?|\d{1,2}\/\d{1,2}\/\d{2,4}|q[1-4](?:[-\/]?\d{2,4})?|w\d{2}|fy\d{2,4})$/;
 const YEAR_TOKEN = /^(?:19|20)\d{2}$/;
 const DAY_OF_MONTH_TOKEN = /^(?:[1-9]|[12]\d|3[01])(?:st|nd|rd|th)?$/i;
+const PROSPECTIVE_MARKERS = new Set(['to', 'will', 'would', 'may', 'might', 'could', 'should', 'must', 'plan', 'plans', 'planned', 'planning', 'consider', 'considers', 'considered', 'considering', 'propose', 'proposes', 'proposed', 'proposing', 'intend', 'intends', 'intended', 'aim', 'aims', 'aimed', 'hope', 'hopes', 'hoped', 'refuse', 'refuses', 'refused', 'decline', 'declines', 'declined']);
+const CLAUSE_PREDICATE_VERBS = new Set([...COPULA_WORDS, 'has', 'have', 'had', 'employs', 'employ', 'builds', 'built', 'manufactures', 'produces', 'makes', 'made', 'operates', 'lives', 'resides', 'works', 'worked', 'serves', 'served', 'moved', 'relocated', 'raised', 'launched', 'opened', 'closed', 'signed', 'based', 'headquartered', 'located', 'situated']);
+const RELATIONAL_THIRD_PARTY = new Set(['partner', 'partners', 'supplier', 'suppliers', 'vendor', 'vendors', 'customer', 'customers', 'client', 'clients', 'competitor', 'competitors', 'rival', 'rivals', 'investor', 'investors', 'subsidiary', 'subsidiaries', 'affiliate', 'affiliates', 'parent', 'distributor', 'contractor', 'auditor', 'lender', 'sponsor', 'counterparty', 'acquirer', 'buyer', 'seller', 'neighbor', 'neighbour']);
+const TELEGRAPHIC_FOLLOWERS = new Set(['a', 'an', 'the', 'its', 'their', 'his', 'her', 'our', 'new', 'all', 'both', 'more', 'most', 'some', 'no', 'in', 'on', 'to', 'for', 'with', 'over', 'under', 'into', 'out', 'up', 'down', 'off', 'from', 'at', 'by', 'as']);
 
 const TOKEN = /(?:(?<![\p{L}\p{N}])[+−-](?=[$€£¥]?\p{N})[$€£¥]?)?[\p{L}\p{N}](?:(?:[\p{L}\p{N}'’&.-]|(?<=\p{N}),(?=\p{N}))*[\p{L}\p{N}])?(?:(?<=\p{N})%)?/gu;
 const VALUE_BREAK = /[,()[\]:;]/;
@@ -550,7 +567,6 @@ function normalizeAttribute(ctxWords: string[], right: string | null): string {
       || /^@ (?:moved|relocated) to$/.test(joined)
       || /^(?:moved|relocated) (?:its |their |his |her |the )?(?:headquarters|hq|head office) to$/.test(joined)
       || /^(?:@ )?(?:its |their |the )?(?:headquarters|hq|head office) (?:moved|relocated) to$/.test(joined)
-      || /^(?:its |their |the )?(?:headquarters|hq|head office) to$/.test(joined)
       || /^(?:@ )?(?:its |their |the )?(?:headquarters|hq|head office) is(?: in)?$/.test(joined)
       || /^(?:the )?(?:headquarters|hq|head office) of @ is(?: in)?$/.test(joined)
       || /^(?:@ )?has (?:its |their )?(?:headquarters|hq|head office) in$/.test(joined)) {
@@ -565,24 +581,22 @@ function normalizeAttribute(ctxWords: string[], right: string | null): string {
   return `${wordsNorm.join(' ')} _ ${right}`;
 }
 
-function isDatedLogTimestamp(ctx: readonly Tok[], span: readonly Tok[], right: string | null): boolean {
+function isDatedLogTimestamp(ctx: readonly Tok[], span: readonly Tok[], right: string | null, prevBreak: boolean): boolean {
   const last = ctx[ctx.length - 1]?.lower ?? '';
   const prev = ctx[ctx.length - 2]?.lower ?? '';
   const singularOrigin = (last === 'in' || last === 'on') && SINGULAR_DATE_VERBS.has(prev);
+  if (COPULA_WORDS.has(last) || singularOrigin) return false;
+  const routineCtx = prevBreak || DURATION_PREPS.has(last) || DURATION_PREPS.has(prev) || ctx.some(t => LOG_ROUTINE_WORDS.has(t.lower));
   const allPeriod = span.every(t => TEMPORAL_PERIOD_TOKEN.test(t.lower) || YEAR_TOKEN.test(t.raw));
-  if (allPeriod && span.some(t => TEMPORAL_PERIOD_TOKEN.test(t.lower))) {
-    return !COPULA_WORDS.has(last) && !singularOrigin;
-  }
+  if (allPeriod && span.some(t => ISO_WEEK_TOKEN.test(t.lower))) return true;
+  if (allPeriod && span.some(t => TEMPORAL_PERIOD_TOKEN.test(t.lower))) return routineCtx;
   if (right !== null || span.length !== 1) return false;
   const raw = span[0]!.raw;
+  if (TEMPORAL_PREPS.has(prev) && PERIOD_NOUNS.has(last) && /^\d+$/.test(raw)) return true;
   if (YEAR_TOKEN.test(raw)) {
-    if (singularOrigin) return false;
-    return TEMPORAL_PREPS.has(last) || (TEMPORAL_PREPS.has(prev) && (CALENDAR.has(last) || PERIOD_NOUNS.has(last)));
+    return routineCtx && (TEMPORAL_PREPS.has(last) || (TEMPORAL_PREPS.has(prev) && (CALENDAR.has(last) || PERIOD_NOUNS.has(last))));
   }
-  if (TEMPORAL_PREPS.has(prev)) {
-    if (CALENDAR.has(last) && DAY_OF_MONTH_TOKEN.test(raw)) return true;
-    if (PERIOD_NOUNS.has(last) && /^\d+$/.test(raw)) return true;
-  }
+  if (TEMPORAL_PREPS.has(prev) && CALENDAR.has(last) && DAY_OF_MONTH_TOKEN.test(raw)) return routineCtx;
   return false;
 }
 
@@ -643,6 +657,9 @@ export function hasCompetingSubject(text: string, names: readonly string[]): boo
   if ((seq[0]!.lower === 'the' || seq[0]!.lower === 'this') && seq[1] && ENTITY_NOUNS.has(seq[1]!.lower)) return false;
   if (TELEGRAPHIC_STARTERS.has(seq[0]!.lower) || SENTENCE_INITIAL_STOP.has(seq[0]!.lower) || SINGLE_COMPANY_ROLES.has(seq[0]!.lower)) return false;
   if (seq[0]!.value && !/\d/.test(seq[0]!.raw)) {
+    // Subject-omitted telegraphic milestones ("Signed a lease.", "Closed its seed round.", "Raised $10M.") start with a single capitalized verb followed by a determiner/preposition/number.
+    const next = seq[1];
+    if (next && ((!next.value && TELEGRAPHIC_FOLLOWERS.has(next.lower)) || /\d/.test(next.raw))) return false;
     // Allow heading-scoped subject-position role statements like "Alice Example became CEO." (no other org named).
     const person = readPersonSpan(seq, 0);
     if (person) {
@@ -659,15 +676,21 @@ export function hasCompetingSubject(text: string, names: readonly string[]): boo
   return false;
 }
 
-function hasCompetingInterveningSubject(seq: readonly Tok[], from: number, to: number): boolean {
+function hasCompetingInterveningSubject(seq: readonly Tok[], from: number, to: number, possessiveEntity = false): boolean {
   for (let m = from; m < to; m++) {
     const t = seq[m]!;
+    if (possessiveEntity && RELATIONAL_THIRD_PARTY.has(t.lower)) {
+      for (let v = m + 1; v < to; v++) {
+        const vw = seq[v]!.lower;
+        if (CLAUSE_PREDICATE_VERBS.has(vw) && (!COPULA_WORDS.has(vw) || to > v + 1)) return true;
+      }
+    }
     if (!t.value || t.entity || /\d/.test(t.raw) || ALL_ROLE_TOKENS.has(t.lower)) continue;
     let end = m;
     while (end + 1 < to && seq[end + 1]!.value && !seq[end + 1]!.entity && !/\d/.test(seq[end + 1]!.raw) && !seq[end]!.breakAfter) end++;
     const before = m > 0 ? seq[m - 1]!.lower : '';
     const after = seq[end + 1]?.lower ?? '';
-    if (seq[end]!.breakAfter || RELATIVE_PRONOUNS.has(after) || REPORTING_WORDS.has(before)) return true;
+    if (seq[end]!.breakAfter || RELATIVE_PRONOUNS.has(after) || REPORTING_WORDS.has(before) || CLAUSE_PREDICATE_VERBS.has(after)) return true;
     m = end;
   }
   return false;
@@ -729,14 +752,17 @@ export function textClaims(text: string, names: readonly string[], opts?: TextCl
         }
         if (lastEntity < 0 && !clause.inheritedEntity) continue;
         const guardStart = lastEntity >= 0 ? lastEntity + 1 : 0;
-        if (hasCompetingInterveningSubject(cSeq, guardStart, k)) continue;
+        const possessiveEntity = lastEntity >= 0 && cSeq[lastEntity]!.possessive === true;
+        if (hasCompetingInterveningSubject(cSeq, guardStart, k, possessiveEntity)) continue;
         if (hasNegation(cSeq.slice(Math.max(guardStart, k - 6), k))) continue;
         const ctx: Tok[] = [];
+        let ctxStartIdx = k;
         let inspected = 0;
         for (let j = k - 1; j >= 0 && inspected < 5 && !cSeq[j]!.value; j--) {
           const tok = cSeq[j]!;
           if (TEMPORAL_ADVERBS.has(tok.lower)) continue;
           ctx.unshift(tok);
+          ctxStartIdx = j;
           inspected++;
           const content = ctx.some(t => !t.entity && (t.attrWord || ATTR_ACRONYMS.has(t.lower) || (t.lower.length >= 3 && !STOP.has(t.lower))));
           if (ctx.length >= 3 && content) break;
@@ -749,8 +775,18 @@ export function textClaims(text: string, names: readonly string[], opts?: TextCl
         const hasAttrWord = ctx.some(t => !t.entity && (t.attrWord || ATTR_ACRONYMS.has(t.lower) || (t.lower.length >= 3 && !STOP.has(t.lower))))
           || (right !== null && (ATTR_ACRONYMS.has(right) || (right.length >= 3 && !STOP.has(right))));
         if (ctx.length < 2 || !hasAttrWord) continue;
-        if (isDatedLogTimestamp(ctx, span, right)) continue;
-        const attribute = normalizeAttribute(ctx.map(t => t.lower), right);
+        if (isDatedLogTimestamp(ctx, span, right, Boolean(cSeq[k - 1]?.breakAfter))) continue;
+        const ctxWords = ctx.map(t => t.lower);
+        if (/^(?:its |their |his |her |the )?(?:headquarters|hq|head office) to$/.test(ctxWords.join(' '))) {
+          let vIdx = ctxStartIdx - 1;
+          while (vIdx >= 0 && TEMPORAL_ADVERBS.has(cSeq[vIdx]!.lower)) vIdx--;
+          const verb = cSeq[vIdx]?.lower;
+          let pIdx = vIdx - 1;
+          while (pIdx >= 0 && TEMPORAL_ADVERBS.has(cSeq[pIdx]!.lower)) pIdx--;
+          const prevMarker = cSeq[pIdx]?.lower ?? '';
+          if ((verb === 'moved' || verb === 'relocated') && !PROSPECTIVE_MARKERS.has(prevMarker)) ctxWords.unshift(verb);
+        }
+        const attribute = normalizeAttribute(ctxWords, right);
         const value = span.map(t => t.lower).join(' ');
         emit(attribute, value, span.map(t => t.raw).join(' '));
       }
