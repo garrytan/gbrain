@@ -107,7 +107,7 @@ if (process.env.GBRAIN_TEST_REQUIRE_RUST_ADDON === '1' && !hasDatabase()) {
  * 1. Protects: sampling never changes what the primary writes; a sample is never comparable when it proves nothing (no row on either side), hides a real
  *    difference (an affected-row count, the chunk seal, the temporal state the SQL engines keep beside a link) or was made in another sample format; another
  *    writer is caught (a competing transaction on a named page is capture_ambiguous, and a putPage another transaction changed is moved) and the write's own change
- *    is not (a deleted origin page); a void root write (deletePage, addLink, refreshPageBody, setPageEmbeddingSignature) is capture_unowned, never compared; the
+ *    is not (a deleted origin page); a void root write (deletePage, refreshPageBody, setPageEmbeddingSignature) is capture_unowned, never compared (a root addLink is owned by its link row); the
  *    comparison never waits on a lock past the capture deadline. Tests of the preimage read, the held statements and the read-back hooks run on PGLite only.
  * 2. Regression it catches: each finding of the review, as the baseline commit showed it (each test fails there; the PR lists the runs).
  * 3. Existing coverage: the shared scenarios drive the same capture, but none mutates arguments after the call, links a hub, holds a lock during the
@@ -367,13 +367,13 @@ const ACME = 'companies/acme-example';
     } finally { hook.mockRestore(); if (holder) await holder.exited; }
   }, 120_000);
 
-  test('a link write on a type with temporal state is uncomparable (temporal_state) outside a transaction; inside one the root addLink is capture_unowned (a void write)', async () => {
+  test('a link write on a type with temporal state is uncomparable (temporal_state), outside a transaction and inside one', async () => {
     await primary().addLink(ALICE, ACME, 'works at', 'works_at');
     const { inbox, wrapped } = await prod();
     expect(await wrapped.removeLink(ALICE, ACME, 'works_at')).toBe(1);
     await wrapped.transaction(async (tx) => { await tx.addLink(ALICE, ACME, 'works at again', 'works_at'); });
     await until(() => inbox.length >= 2);
-    expect(inbox.map((e) => [e.op, e.outcome, e.reason])).toEqual([['removeLink', 'uncomparable', 'temporal_state'], ['addLink', 'uncomparable', 'capture_unowned']]); // a lone void write in a transaction: capture_unowned
+    expect(inbox.map((e) => [e.op, e.outcome, e.reason])).toEqual([['removeLink', 'uncomparable', 'temporal_state'], ['addLink', 'uncomparable', 'temporal_state']]);
   }, 120_000);
 
   /*

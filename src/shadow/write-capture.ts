@@ -232,8 +232,12 @@ const SOFT_DELETE_WRITES: ReadonlySet<string> = new Set(['softDeletePage', 'soft
 export const PUT_PAGE_OPTIONS: ReadonlySet<string> = new Set(['sourceId', 'allowEmptyOverwrite', 'expectedRevision', 'force', 'inline', 'contextualRetrieval']);
 const knownOptions = (name: string, args: unknown[]): boolean => name !== 'putPage' || Object.keys((args[2] as object | undefined) ?? {}).every((k) => PUT_PAGE_OPTIONS.has(k));
 const STAMP = 'updatePageContextualRetrievalState'; // changes a compared page column (contextual_retrieval_mode) after the page write: the replay runs the same call (WriteEvent.then)
-/** Writes after a sampled putPage in its transaction that leave the compared page row and links as the write made them (chunks are not compared). */
-const LATER_WRITES: ReadonlySet<string> = new Set(['upsertChunks', 'deleteChunks', 'deleteChunksExcept', 'moveChunkIndexes', 'setPageAliases', 'replaceDerivedAliases', 'pruneFrontmatterTags', 'addPageTagsById', 'writeTextProjectionSeal', STAMP]);
+/**
+ * Writes after a sampled putPage in its transaction that leave the compared page row and links as the write made them (chunks are not compared).
+ * `replaceDerivedLinks` rewrites only the links the page's own markdown derives, which the replay derives the same way; one that touches a link outside
+ * the write's own footprint (a self-link) is caught by the read-back (write-compare.ts `movedOutsideFootprint`, run by pg-capture.ts) and booked `in_transaction_other_write`.
+ */
+const LATER_WRITES: ReadonlySet<string> = new Set(['upsertChunks', 'deleteChunks', 'deleteChunksExcept', 'moveChunkIndexes', 'setPageAliases', 'replaceDerivedAliases', 'pruneFrontmatterTags', 'addPageTagsById', 'writeTextProjectionSeal', 'replaceDerivedLinks', STAMP]);
 /**
  * Tables only the writer's own bookkeeping touches; nothing the comparison reads. A raw write is benign when every table it writes is one of these. `timeline_entries`, `takes`
  * and `content_chunks` are not compared, nor is `wanted_links` (the links effect's rows for mention targets that do not exist yet): the read-back's getPage and getLinks never read it.
@@ -458,11 +462,14 @@ function captureSampling(env: CaptureEnv) {
   const hold = (bytes: number): number => { held.samples++; held.bytes += bytes; return bytes; };
   const unhold = (bytes: number | undefined): void => { if (bytes === undefined) return; held.samples--; held.bytes -= bytes; };
   const uncomparable = (op: string, reason: string, token?: number): void => send({ t: 'write', op, outcome: 'uncomparable', reason }, token);
-  /** Why the outcome of a call already rules its sample out, or null. A write that is neither a putPage nor counts rows cannot name its transaction outside one (`capture_unowned`). */
+  /**
+   * Why the outcome of a call already rules its sample out, or null. A write that is neither a putPage nor counts rows cannot name its transaction outside one
+   * (`capture_unowned`), except addLink: its one-row upsert names its transaction by the links image of that row (pg-capture.ts `candidates`).
+   */
   const ruledOut = (name: string, out: { failed: boolean; kept?: Kept; changed: boolean }, root: boolean): string | null =>
     out.failed ? 'primary_write_failed' : out.changed ? 'args_changed' : !out.kept ? 'readback_failed'
       : name !== 'putPage' && out.kept.said.affected === 0 ? 'zero_effect'
-        : root && name !== 'putPage' && typeof out.kept.said.affected !== 'number' ? 'capture_unowned' : null;
+        : root && name !== 'putPage' && name !== 'addLink' && typeof out.kept.said.affected !== 'number' ? 'capture_unowned' : null;
   /** `tokens[i]`: the reservation of `job.items[i]` (none when it could not be reserved): each item's one event consumes it. */
   const run = (job: { mark: CaptureMark | undefined; startedAt: number; doneAt: number; inTransaction: boolean; items: CapturedWrite[]; bytes: number }, tokens: Array<number | undefined>, alive: () => boolean): Promise<void> => {
     const reader = shared.reader;

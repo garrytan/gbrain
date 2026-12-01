@@ -2,14 +2,15 @@
  * One-shot CLI writes on a real Postgres primary with the shadow on at write rate 1 (lane-owner ruling EMBER-swapgap-plan-doit:1828-PST).
  * 1. Protects: a `gbrain put`, `gbrain link` and `gbrain unlink` process, each opening the brain for one write and exiting, gets its write
  *    compared: the put's page write with its in-transaction links step, a lone link add (an unconditional single-row upsert), and an unlink made
- *    right after the process starts. A self-link the links step adds or removes is still caught (in_transaction_other_write), a repeat link add is
- *    nothing_to_compare, and the CLI prints the same output, exits the same way and leaves the same rows with the shadow on as with it off.
+ *    right after the process starts. A [[link]] to the page itself writes no self-link and compares (a self-link written in the transaction is
+ *    in_transaction_other_write: test/e2e/shadow-pg-capture.test.ts), a repeat link add is nothing_to_compare, and the CLI prints the same output, exits the same way and leaves the same rows with the shadow on as with it off.
  * 2. Regression it catches: the put's `replaceDerivedLinks` booked as a later write (in_transaction_later_write), the root addLink booked
  *    capture_unowned because it returns no count, and the unlink booked capture_unbounded because the capture reader's first tick ran before the
  *    primary connected and the next one came 250 ms later, after the process had already written. Red on 927179577e: each test below fails there.
  * 3. Existing coverage: test/e2e/shadow-write-compare.test.ts runs `gbrain serve` (a long-lived process) and checks only that no sample is lost;
  *    test/e2e/shadow-pg-capture.test.ts drives the wrapper in process. None runs a short CLI process per write and reads its verdict.
- * 4. No production seam: it uses only the CLI and the status JSON, on two fresh databases (shadow on, shadow off).
+ * 4. No production seam: it uses only the CLI and the status JSON, on two fresh databases (shadow on, shadow off). The second describe drives
+ *    the connect hook in process on a real Postgres clone, with a stand-in reader that never becomes ready.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
@@ -161,9 +162,9 @@ describeIf('one-shot CLI writes are compared on Postgres', () => {
     { name: 'a new page with no links', args: ['put', 'notes/b'], input: page('Target B', 'Plain page.'), comparable: 1, reasons: none },
     { name: 'a new page with [[links]]', args: ['put', 'notes/a'], input: page('Page A', 'See [[notes/b]] and [[notes/missing]].'), comparable: 1, reasons: none },
     { name: 'an update that changes its links', args: ['put', 'notes/a', '--force'], input: page('Page A', 'Now see [[notes/b]] only.'), comparable: 1, reasons: none },
-    // A self-link the links step adds or removes changes a link among the compared pages after the page write: caught, never compared.
-    { name: 'an update that adds a self-link', args: ['put', 'notes/a', '--force'], input: page('Page A', 'See [[notes/b]] and [[notes/a]].'), comparable: 0, reasons: { in_transaction_other_write: 1 } },
-    { name: 'an update that removes the self-link', args: ['put', 'notes/a', '--force'], input: page('Page A', 'See [[notes/b]].'), comparable: 0, reasons: { in_transaction_other_write: 1 } },
+    // A [[link]] to the page itself: the links step writes no self-link, so the page write compares (test/e2e/shadow-pg-capture.test.ts covers a self-link one does write).
+    { name: 'an update whose [[link]] names the page itself', args: ['put', 'notes/a', '--force'], input: page('Page A', 'See [[notes/b]] and [[notes/a]].'), comparable: 1, reasons: {} },
+    { name: 'an update that drops the link to itself', args: ['put', 'notes/a', '--force'], input: page('Page A', 'See [[notes/b]].'), comparable: 1, reasons: {} },
     { name: 'gbrain link', args: ['link', 'notes/b', 'notes/a'], comparable: 1, reasons: none },
     // The repeat rewrites the same row on both sides (an upsert): nothing differs before and after, so there is nothing to compare.
     { name: 'the same gbrain link again', args: ['link', 'notes/b', 'notes/a'], comparable: 0, reasons: { nothing_to_compare: 1 } },

@@ -128,20 +128,20 @@ const reason = (e: Ev): string => e.reason ?? (e.pre !== undefined ? (e.moved ? 
     } finally { await other.end({ timeout: 5 }); await removeCaptureHooks(e, d); }
   }, 120_000);
 
-  test('void root writes are capture_unowned, a write that changes nothing is zero_effect, and no event is postgres_sampling_off', async () => {
+  test('a void root write is capture_unowned, a root addLink is compared (its one row names its transaction), a write that changes nothing is zero_effect, and no event is postgres_sampling_off', async () => {
     const e = clones[1]!.engine;
     await e.putPage(SLUG, page('initial'));
     await e.putPage('notes/capture-other', page('other'));
     const { wrapped, events, sampler, d } = await shadowed(e);
     try {
+      await wrapped.addLink(SLUG, 'notes/capture-other', 'ctx', 'mentions'); // first: a write after the mark it is compared under would move it
       await wrapped.setPageEmbeddingSignature(SLUG, { signature: 'first' });
-      await wrapped.addLink(SLUG, 'notes/capture-other', 'ctx', 'mentions');
       await wrapped.removeLink(SLUG, 'notes/capture-missing-target');
       await sampler.settle(10_000);
-      const reasons = events.map(reason);
-      expect(reasons).not.toContain('postgres_sampling_off');
-      expect(reasons).toEqual(['capture_unowned', 'capture_unowned', 'zero_effect']);
-      expect(events.every((ev) => ev.outcome === 'uncomparable')).toBe(true); // never comparable: they never count toward the write bar
+      const byOp = Object.fromEntries(events.map((ev) => [ev.op, [reason(ev), ev.outcome === 'uncomparable']]));
+      expect(events.map(reason)).not.toContain('postgres_sampling_off');
+      // The uncomparable two never count toward the write bar.
+      expect(byOp).toEqual({ addLink: ['compared', false], setPageEmbeddingSignature: ['capture_unowned', true], removeLink: ['zero_effect', true] });
     } finally { await removeCaptureHooks(e, d); }
   }, 120_000);
 
@@ -169,6 +169,31 @@ const reason = (e: Ev): string => e.reason ?? (e.pre !== undefined ? (e.moved ? 
       await withImportTransaction(wrapped, { slug: SLUG, page: page('import'), hadExisting: true } as never);
       await sampler.settle(10_000);
       expect(events.filter((ev) => ev.op === 'putPage').map(reason)).toEqual(['compared']);
+    } finally { await removeCaptureHooks(e, d); }
+  }, 120_000);
+
+  test('a page write and then its derived-link replacement in one transaction compare; a replacement that adds or removes a self-link is in_transaction_other_write', async () => {
+    const e = clones[1]!.engine;
+    await e.putPage(SLUG, page('initial'));
+    await e.putPage('notes/capture-other', page('other'));
+    const { wrapped, events, sampler, d } = await shadowed(e);
+    const link = (to: string) => ({ from_slug: SLUG, to_slug: to, link_type: 'mentions', link_source: 'markdown', context: to });
+    const save = (body: string, links: Array<ReturnType<typeof link>>) => wrapped.transaction(async (tx) => {
+      await tx.putPage(SLUG, page(body));
+      const snap = (await tx.readPageSnapshot(SLUG))!;
+      await tx.replaceDerivedLinks({ slug: SLUG, sourceId: 'default', expectedRevision: snap.revision, sourceIncarnation: snap.sourceIncarnation }, links as never);
+    });
+    const selfLinks = async () => (await e.getLinks(SLUG)).filter((l) => l.to_slug === SLUG).length;
+    try {
+      const verdicts: Array<[string, number]> = [];
+      for (const [body, links] of [['links another page', [link('notes/capture-other')]], ['adds a self-link', [link('notes/capture-other'), link(SLUG)]], ['removes the self-link', [link('notes/capture-other')]]] as const) {
+        await save(body, [...links]);
+        await sampler.settle(10_000);
+        verdicts.push([events.filter((ev) => ev.op === 'putPage').map(reason).join(','), await selfLinks()]);
+        events.length = 0;
+      }
+      // The derived links of a page's own markdown are what the replay derives too; a self-link is a link among the compared pages the page write did not make.
+      expect(verdicts).toEqual([['compared', 0], ['in_transaction_other_write', 1], ['in_transaction_other_write', 0]]);
     } finally { await removeCaptureHooks(e, d); }
   }, 120_000);
 

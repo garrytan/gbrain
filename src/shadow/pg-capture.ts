@@ -14,13 +14,16 @@ import { isTemporalLinkType } from '../core/link-validity.ts';
 import { CAPTURE_GAPS, CAPTURE_IMAGES, CAPTURE_LOST, CAPTURE_MARKED_SQL, CAPTURE_STATE, CAPTURE_TRIGGERS, CAPTURED_RELATIONS, CAPTURE_FUNCTION, captureUncoveredSql, renewCaptureMarker } from './capture-hooks.ts';
 import { CAPTURE_BUDGET_BYTES, encodeArgs, encodeValue } from './codec.ts';
 import { shadowAdapterVersion } from './adapter-identity.ts';
-import { MAX_PRE_PAGES, movedOutsideFootprint, pageRefs, pageSet, readBack, temporalLinkWrite, WRITE_SAMPLE_FORMAT, type PageRef, type PreImage, type WriteEvent } from './write-compare.ts';
+import { addLinkEnds, MAX_PRE_PAGES, movedOutsideFootprint, pageRefs, pageSet, readBack, temporalLinkWrite, WRITE_SAMPLE_FORMAT, type PageRef, type PreImage, type WriteEvent } from './write-compare.ts';
 import type * as WriteCapture from './write-capture.ts';
 
 /** How often the ticker takes a snapshot: a write's mark is at most this old plus one tick's round trip (four snapshot reads a second). */
 export const TICK_MS = 250;
 /** How often the ticker runs while there is no capture (never installed, or stopped while this process runs): a mark then only says "no capture". */
 const IDLE_TICK_MS = 5_000;
+/** Ticks that fail (the reader cannot connect yet) are retried this soon, this many times in a row, before start() stops waiting and the ticker falls back to TICK_MS. */
+const RETRY_MS = 20;
+const FAST_RETRIES = 5;
 /** A mark older than this (the reader's connection is stuck or gone) bounds nothing: the sample is `capture_unbounded`. */
 const MARK_MAX_AGE_MS = 10_000;
 /** Most jobs waiting, and most bytes of arguments they hold: past either, a sample is `capture_queue_full`. */
@@ -166,13 +169,17 @@ function newReader(primary: BrainEngine): CaptureReader {
   let renewedAt = -Infinity;
   /** This process's own proven write transactions and when their call was done: a later call's transaction saw them committed. */
   const known: Array<{ xid: string; doneAt: number }> = [];
+  /** Ticks failed in a row: start()'s callers wait through the first FAST_RETRIES of them. */
+  let failures = 0;
 
   const connect = (): Promise<BrainEngine> => {
     if (closed) return Promise.reject(new Error('capture reader is closed'));
     engine ??= (async () => {
+      const url = (primary as { connectedDatabaseUrl?: string }).connectedDatabaseUrl;
+      if (!url) throw new Error('the primary is not connected yet'); // never fall back to an ambient database URL
       const { PostgresEngine } = await import('../core/postgres-engine.ts');
       const own = new PostgresEngine();
-      await own.connect({ engine: 'postgres', database_url: (primary as { connectedDatabaseUrl?: string }).connectedDatabaseUrl, poolSize: 1 })
+      await own.connect({ engine: 'postgres', database_url: url, poolSize: 1 })
         .catch(async (error) => { await own.disconnect().catch(() => undefined); throw error; }); // a half-opened pool must not outlive the attempt
       if (!closed) connected = own; // one that opens after close() is closed there, never offered to the seal
       return own;
@@ -201,13 +208,19 @@ function newReader(primary: BrainEngine): CaptureReader {
       latest = { snap: row!.snap, generation: null, trig: '', intact: false, at: performance.now(), uncovered: 0, lost: '', lostXmax: null };
     }
   };
+  /** One tick for the callers waiting when it began. A tick that fails keeps them waiting for the next one, FAST_RETRIES times in a row (close() wakes them all). */
   const once = (): Promise<void> => {
     const woken = waiting; waiting = [];
-    return tick().catch(() => undefined).finally(() => { for (const wake of woken) wake(); });
+    const wake = (): void => { for (const w of woken) w(); };
+    return tick().then(() => { failures = 0; wake(); }, () => {
+      failures++;
+      if (failures <= FAST_RETRIES && !closed) waiting = [...woken, ...waiting]; else wake();
+    });
   };
   const loop = (): void => {
     if (closed) return;
-    timer = setTimeout(() => { void once().finally(loop); }, latest && latest.generation === null ? IDLE_TICK_MS : TICK_MS);
+    const delay = failures > 0 && failures <= FAST_RETRIES ? RETRY_MS : latest && latest.generation === null ? IDLE_TICK_MS : TICK_MS;
+    timer = setTimeout(() => { void once().finally(loop); }, delay);
     (timer as { unref?: () => void }).unref?.();
   };
 
@@ -334,7 +347,8 @@ export function untilLate(tx: BrainEngine, late: () => boolean): BrainEngine {
 }
 const uncomparable = (op: string, reason: string): WriteEvent => ({ t: 'write', op, outcome: 'uncomparable', reason });
 const pageAlt = (r: PageRef): string => `${r.source}${SEP}${r.slug}`;
-const VOID_OF_PROOF = (item: CapturedWrite): boolean => item.op !== 'putPage' && typeof item.kept.said.affected !== 'number';
+/** A write that returns nothing to name its transaction by: neither a putPage (its revision) nor addLink (its one row) nor a write that counts rows. */
+const VOID_OF_PROOF = (item: CapturedWrite): boolean => item.op !== 'putPage' && item.op !== 'addLink' && typeof item.kept.said.affected !== 'number';
 
 /**
  * Why nothing in the job's window can be compared, or null: the capture must have been on, unchanged, from the mark to S (the same generation, its marker
@@ -360,13 +374,28 @@ async function windowBroken(q: Q, mark: CaptureMark, before: string[]): Promise<
   return null;
 }
 
-/** The transactions that may be this write's: for a putPage the one whose image of the page carries the revision it returned; for a write that counts rows, any later one that changed its pages or their links. */
+/**
+ * The transactions that may be this write's: for a putPage the one whose image of the page carries the revision it returned; for an addLink the ones that
+ * wrote its one row (the links image of exactly its from, to and origin page, an upsert's new row or an update's old and new); for a write that counts
+ * rows, any later one that changed its pages or their links.
+ */
 export async function candidates(q: Q, mark: CaptureMark, item: CapturedWrite, targets: PageRef[], before: string[]): Promise<string[]> {
   const later = `i.xid >= pg_snapshot_xmin($1::text::pg_snapshot) AND NOT pg_visible_in_snapshot(i.xid, $1::text::pg_snapshot) AND NOT (i.xid::text = ANY($2::text[]))`;
   if (item.op === 'putPage') {
     if (typeof item.kept.revision !== 'string') return [];
     return (await q<{ xid: string }>(`/* shadow capture owner */ SELECT DISTINCT i.xid::text AS xid FROM ${CAPTURE_IMAGES} i WHERE ${later}
       AND i.rel = 'pages' AND i.op IN ('I', 'U') AND i.alt && $3::text[] AND i.n->>'knowledge_revision' = $4 LIMIT 2`, [mark.snap, before, targets.slice(0, 1).map(pageAlt), item.kept.revision])).map((r) => r.xid);
+  }
+  if (item.op === 'addLink') {
+    // The ends as the upsert looked them up (exact slug, the named source or 'default'), never the lower-cased refs: a slug that is not lower case names no proof.
+    const ends = addLinkEnds(item.seen);
+    if (!ends[0] || !ends[1] || ends.some((r) => r !== null && r.slug !== r.slug.toLowerCase())) return [];
+    const idOf = async (r: PageRef | null): Promise<string | null> => (r ? (await q<{ id: string }>(`/* shadow capture ids */ SELECT id::text AS id FROM pages WHERE source_id = $1 AND slug = $2`, [r.source, r.slug]))[0]?.id ?? null : null);
+    const [from, to, origin] = [await idOf(ends[0]), await idOf(ends[1]), await idOf(ends[2])];
+    if (!from || !to) return [];
+    const row = origin ? [from, to, origin] : [from, to]; // capture-hooks.ts: a links image's alt is its from, to and origin page ids, nulls left out
+    return (await q<{ xid: string }>(`/* shadow capture owner */ SELECT DISTINCT i.xid::text AS xid FROM ${CAPTURE_IMAGES} i WHERE ${later}
+      AND i.rel = 'links' AND i.op IN ('I', 'U') AND (i.alt = $3::text[] OR i.alt = $3::text[] || $3::text[]) LIMIT 2`, [mark.snap, before, row])).map((r) => r.xid);
   }
   const ids = await targetIds(q, targets);
   return (await q<{ xid: string }>(`/* shadow capture owner */ SELECT DISTINCT i.xid::text AS xid FROM ${CAPTURE_IMAGES} i WHERE ${later} AND i.op IN ('I', 'U', 'D')

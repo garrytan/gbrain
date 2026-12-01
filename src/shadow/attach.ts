@@ -240,8 +240,26 @@ export function attachShadowParts<E extends BrainEngine>(engine: E, dir: string,
   // writes the tally, whose lock could stall a write; see recordLost). With no epoch yet there is no lost line to write: the count is owed in a record of its own instead (samplerLossHooks).
   const sampling = reads && deps.recordsWriteComparisons && hasCapability(engine, 'postgres_admin');
   const writes = sampling ? createWriteSampler({ rate: writeSampleRate(state), random: deps.random, send: (line, token) => supervisor.send(line, token), reserve: () => supervisor.reserve(), release: (token) => supervisor.release(token), generation: writeGeneration(follower), active: () => supervisor.active(), owe: (n) => supervisor.owe(n), ...samplerLossHooks(dir, supervisor) }) : undefined;
-  void writes?.prepare(engine).catch(() => undefined); // the capture reader's first tick: a write before it is capture_unbounded
-  return { engine: wrapShadowEngine(engine, sink, { sampleRate: state.sample_rate, random: deps.random, follow, onCommittedWrite, writes }), queue, supervisor, follower, reconciler, observer, lsnWatch: watch };
+  // The capture reader's first tick needs the primary's database URL: it starts after the first public connect that succeeds (attach runs before the
+  // factory connects), or now for an engine already connected. A write before its first tick is capture_unbounded.
+  const afterConnect = writes ? captureOnConnect(writes, engine) : undefined;
+  if (afterConnect && (engine as { connectedDatabaseUrl?: string }).connectedDatabaseUrl) void afterConnect();
+  return { engine: wrapShadowEngine(engine, sink, { sampleRate: state.sample_rate, random: deps.random, follow, onCommittedWrite, writes, afterConnect }), queue, supervisor, follower, reconciler, observer, lsnWatch: watch };
+}
+
+/** How long a connect waits for the capture reader's first tick: a one-shot command's first write then has a mark; a reader slower than this never holds the connect longer. */
+export const CAPTURE_START_BUDGET_MS = 500;
+
+/**
+ * The connect hook (wrapper.ts `afterConnect`) that starts the capture reader: once, whatever the number of connects, waiting for its first tick at most
+ * `budgetMs`. Fail-open: a reader that fails or is stuck never fails the connect.
+ */
+export function captureOnConnect(writes: { prepare(engine: BrainEngine): Promise<void> }, engine: BrainEngine, budgetMs = CAPTURE_START_BUDGET_MS): () => Promise<void> {
+  let ready: Promise<void> | undefined;
+  return () => (ready ??= Promise.race([
+    writes.prepare(engine).catch(() => undefined),
+    new Promise<void>((resolve) => { const t = setTimeout(resolve, budgetMs); (t as { unref?: () => void }).unref?.(); }),
+  ]));
 }
 
 /**

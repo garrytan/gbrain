@@ -64,6 +64,8 @@ const exact = (slug: unknown, source: unknown): PageRef | null => (typeof slug =
 /** A link end as the SQL link writes look it up: the slug exactly as given, and the source given (`??` / `||` default, as each write defaults it) or `default`; null with no slug. */
 const asWritten = (slug: unknown, source: unknown, orEmpty = false): PageRef | null =>
   (typeof slug === 'string' && slug ? { source: typeof source === 'string' && (source || !orEmpty) ? source : 'default', slug } : null);
+/** addLink's from, to and origin as its upsert looks them up (engine-sql/links.ts addLink): the exact slug, in the source each names or 'default'. */
+export const addLinkEnds = (args: any[]): [PageRef | null, PageRef | null, PageRef | null] => { const o = (args[OPTS_AT.addLink!] ?? {}) as Record<string, unknown>; return [asWritten(args[0], o.fromSourceId), asWritten(args[1], o.toSourceId), asWritten(args[5], o.originSourceId)]; };
 /** removeLink's two ends as its delete matches them (engine-sql/links.ts removeLink). */
 const removalEnds = (args: any[]): [PageRef | null, PageRef | null] => { const o = (args[OPTS_AT.removeLink!] ?? {}) as Record<string, unknown>; return [asWritten(args[0], o.fromSourceId), asWritten(args[1], o.toSourceId)]; };
 const unique = (refs: PageRef[]): PageRef[] => [...new Map(refs.map((r) => [`${r.source}\0${r.slug}`, r])).values()];
