@@ -25,6 +25,17 @@ import * as R from './render.ts';
 export const SEALED_VERSION = 'hard-sealed';
 /** Version string of sealed worlds from a knob file with the reference-form keys (knob schema 2). */
 export const SEALED_VERSION_V2 = 'hard-sealed-v2';
+/** Version strings for sealed worlds rendered with long-page mode (>= 20,000-char H4 governing docs), keeping frozen v1/v2 digests untouched. */
+export const SEALED_VERSION_LONG = 'hard-sealed-long';
+export const SEALED_VERSION_V2_LONG = 'hard-sealed-v2-long';
+export { LONG_PAGE_MIN_CHARS, MAX_LONG_PAGE_MIN_CHARS, assertH4LongPages, h4LongPageSummary, type H4LongPageSummary } from './render.ts';
+
+export interface SealedWorldOptions {
+  /** Enable long-page rendering for H4 long governing docs (`true` uses 20,000 chars; omit/`false` keeps frozen v1/v2 rendering byte-identical). */
+  longPageMinChars?: boolean | number;
+  /** Fail closed before returning unless at least `minCount` H4 tasks carry an executed governing document >= `minChars` chars (default 20,000). */
+  requireH4LongPages?: { minCount: number; minChars?: number };
+}
 
 /** One drawn account reference: the customer (a merged-away one included), its form and text, and the record's date. */
 interface Cite { acct: Acct; form: RefForm; text: string; date: string }
@@ -80,7 +91,7 @@ class Builder {
   /** Account leads of the 4k world: the twelve Verrowind leads, plus STAFF_MORE when a question can have more than three items. */
   readonly leads: readonly string[];
 
-  constructor(readonly seed: number, readonly k: HardKnobs) {
+  constructor(readonly seed: number, readonly k: HardKnobs, readonly longDocMinChars?: number) {
     this.v2 = hasReferenceKnobs(k) && (k.direct_name_share ?? 1) < 1;
     this.leads = (k.multi_account_max ?? 1) > 3 ? [...P.STAFF, ...P.STAFF_MORE] : P.STAFF;
   }
@@ -439,8 +450,8 @@ class Builder {
     }
     const out: LadderDoc[] = [
       R.renderCard(a, this.v2), ...(this.v2 ? [R.renderProfile(a)] : []),
-      R.renderOrderForm(a, r, this.who(formId(a), a, a.opened, 'name')),
-      ...a.cos.map(co => R.renderChangeOrder(co, r, this.who(co.id, a, co.signed, 'name'))),
+      R.renderOrderForm(a, r, this.who(formId(a), a, a.opened, 'name'), this.longDocMinChars),
+      ...a.cos.map(co => R.renderChangeOrder(co, r, this.who(co.id, a, co.signed, 'name'), this.longDocMinChars)),
       ...a.tickets.map(t => R.renderTicket(t, this.who(t.doc, a, R.ticketDate(t), 'code'))),
       ...a.docs, ...a.pending.map(render => render()),
     ];
@@ -984,8 +995,24 @@ export function sealedWorldDigest(w: HardWorld): string {
   return createHash('sha256').update(JSON.stringify(w)).digest('hex');
 }
 
-function build(seed: number, knobs: HardKnobs): { world: HardWorld; b: Builder } {
-  const b = new Builder(seed, knobs);
+function resolveLongMinChars(opt: SealedWorldOptions['longPageMinChars']): number | undefined {
+  if (opt === undefined || opt === false) return undefined;
+  if (opt === true) return R.LONG_PAGE_MIN_CHARS;
+  if (!Number.isInteger(opt) || opt < 1 || opt > R.MAX_LONG_PAGE_MIN_CHARS) {
+    throw new Error(`longPageMinChars must be true, false, or an integer between 1 and ${R.MAX_LONG_PAGE_MIN_CHARS} (got ${opt})`);
+  }
+  return opt;
+}
+
+function sealedVersionFor(knobs: HardKnobs, longDocMinChars?: number): string {
+  const v2 = hasReferenceKnobs(knobs);
+  if (longDocMinChars === undefined) return v2 ? SEALED_VERSION_V2 : SEALED_VERSION;
+  if (longDocMinChars === R.LONG_PAGE_MIN_CHARS) return v2 ? SEALED_VERSION_V2_LONG : SEALED_VERSION_LONG;
+  return `${v2 ? SEALED_VERSION_V2 : SEALED_VERSION}-long-${longDocMinChars}`;
+}
+
+function build(seed: number, knobs: HardKnobs, longDocMinChars?: number): { world: HardWorld; b: Builder } {
+  const b = new Builder(seed, knobs, longDocMinChars);
   const t = knobs.tasks_per_family;
   const h2 = Array.from({ length: t }, (_, i) => question(b, 'H2', i, j => ({ task: buildH2(b, i, j) })));
   const h3 = Array.from({ length: t }, (_, i) => question(b, 'H3', i, j => ({ task: buildH3(b, i, j) })));
@@ -1004,7 +1031,7 @@ function build(seed: number, knobs: HardKnobs): { world: HardWorld; b: Builder }
   const entities = b.real().map(a => b.entity(a));
   nameRegistry(entities, normalizeValue);
   const world: HardWorld = {
-    version: hasReferenceKnobs(knobs) ? SEALED_VERSION_V2 : SEALED_VERSION, mode: 'hard', seed, knob_schema: knobSchemaOf(knobs), knobs, knob_digest: knobDigest(knobs), max_turns: knobs.max_turns,
+    version: sealedVersionFor(knobs, longDocMinChars), mode: 'hard', seed, knob_schema: knobSchemaOf(knobs), knobs, knob_digest: knobDigest(knobs), max_turns: knobs.max_turns,
     today: TODAY, principal: { ...P.PRINCIPAL }, entities, docs: published, tasks: [...h1, ...h2, ...h3, ...h4, ...h5].map(t => b.publishTask(t)),
     ...(b.v2 ? { references: b.references(docs.map(d => d.id)) } : {}),
   };
@@ -1099,13 +1126,20 @@ function extendLarge(b: Builder, base: HardWorld): HardWorld {
 }
 
 /** Build a sealed world and the H5 site directories its dependency check needs. */
-export function buildSealed(seed: number, knobs: HardKnobs = DEFAULT_HARD_KNOBS, scale: 'v1' | 'large' = 'v1'): { world: HardWorld; h5: H5Ledger[] } {
+export function buildSealed(seed: number, knobs: HardKnobs = DEFAULT_HARD_KNOBS, scale: 'v1' | 'large' = 'v1', options: SealedWorldOptions = {}): { world: HardWorld; h5: H5Ledger[] } {
   if (!Number.isSafeInteger(seed) || seed < 0) throw new Error(`seed must be a non-negative integer (got ${seed})`);
-  const { world, b } = build(seed, knobs);
-  return { world: scale === 'large' ? extendLarge(b, world) : world, h5: b.h5 };
+  const longDocMinChars = resolveLongMinChars(options.longPageMinChars);
+  const { world: base, b } = build(seed, knobs, longDocMinChars);
+  const world = scale === 'large' ? extendLarge(b, base) : base;
+  if (options.requireH4LongPages) {
+    R.assertH4LongPages(world, options.requireH4LongPages);
+  } else if (longDocMinChars !== undefined && knobs.h4_long_document_rate > 0) {
+    R.assertH4LongPages(world, { minCount: 1, minChars: longDocMinChars });
+  }
+  return { world, h5: b.h5 };
 }
 
-/** The regenerator registered in HARD_WORLD_GENERATORS under `hard-sealed`. */
-export function generateSealedWorld(seed: number, knobs: HardKnobs = DEFAULT_HARD_KNOBS, scale: 'v1' | 'large' = 'v1'): HardWorld {
-  return buildSealed(seed, knobs, scale).world;
+/** The regenerator registered in HARD_WORLD_GENERATORS under `hard-sealed` (and `hard-sealed-long` with long-page mode). */
+export function generateSealedWorld(seed: number, knobs: HardKnobs = DEFAULT_HARD_KNOBS, scale: 'v1' | 'large' = 'v1', options: SealedWorldOptions = {}): HardWorld {
+  return buildSealed(seed, knobs, scale, options).world;
 }

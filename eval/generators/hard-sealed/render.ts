@@ -5,6 +5,7 @@
  * key-value blocks, assistant scratchpads and ops bulletins.
  */
 import type { LadderDoc } from '../model-ladder-gen.ts';
+import type { HardWorld } from '../hard/schema.ts';
 import { COMPANY, COMPANY_DOMAIN, GIVEN, FAMILY, STAFF, SUPPORT_STAFF, TOPICS } from './pools.ts';
 import { cardId, changesId, descriptorOf, formId, longDate, mailDate, minDate, nameAt, addDays, profileId, type Acct, type ChangeOrder, type ChangeRow, type Ticket, type Who, TODAY } from './ledger.ts';
 import type { Rng } from './rng.ts';
@@ -120,13 +121,112 @@ const BOILERPLATE = [
   'This order may be signed in counterparts, and an electronic signature counts as an original.',
 ];
 
+/** Default rendered-body length floor (gbrain `search.long_page_min_chars`) for sealed long-page mode. */
+export const LONG_PAGE_MIN_CHARS = 20_000;
+/** Practical upper bound on custom long-page thresholds to prevent memory exhaustion on malformed worlds or CLI flags. */
+export const MAX_LONG_PAGE_MIN_CHARS = 1_000_000;
+
+const ORDER_FORM_SECTIONS = [
+  '## Part A. General terms',
+  '## Part B. Service operations and availability',
+  '## Part C. Governing commercial terms',
+  '## Part D. Compliance and data handling',
+  '## Part E. Administrative provisions',
+] as const;
+
+const CHANGE_ORDER_SECTIONS = [
+  '## Section 1. Restated general terms',
+  '## Section 2. Operational schedules',
+  '## Section 3. Amended commercial terms',
+  '## Section 4. Compliance and continuity',
+  '## Section 5. Closing provisions',
+] as const;
+
 function boilerplate(r: Rng, n: number, startAt: number): string[] {
   const out: string[] = [];
   for (let i = 0; i < n; i++) out.push(`Clause ${startAt + i}. ${r.pick(BOILERPLATE)}`);
   return out;
 }
 
-export function renderOrderForm(a: Acct, r: Rng, w: Who): LadderDoc {
+/** Render structured ATX-heading boilerplate sections guaranteed to reach at least `minChars` with `deciding` placed mid-document. */
+function longBoilerplateSections(r: Rng, deciding: string, minChars: number, headings: readonly string[]): string[] {
+  if (!Number.isInteger(minChars) || minChars < 1) throw new Error(`longDocMinChars must be a positive integer (got ${minChars})`);
+  const clauses: string[] = [];
+  let n = 0;
+  let chars = 0;
+  while (chars < minChars) {
+    const line = `Clause ${++n}. ${r.pick(BOILERPLATE)} ${r.pick(BOILERPLATE)}`;
+    clauses.push(line);
+    chars += line.length + 1;
+  }
+  const midHeading = Math.floor(headings.length / 2);
+  const perSection = Math.max(1, Math.ceil(clauses.length / headings.length));
+  const out: string[] = [];
+  let clauseNo = 1;
+  for (let s = 0; s < headings.length; s++) {
+    out.push(headings[s]!);
+    const slice = clauses.slice(s * perSection, s === headings.length - 1 ? clauses.length : (s + 1) * perSection);
+    const insertAt = s === midHeading ? Math.floor(slice.length / 2) : -1;
+    for (let i = 0; i < slice.length; i++) {
+      if (i === insertAt) out.push(`Clause ${clauseNo++}. ${deciding}`);
+      out.push(slice[i]!.replace(/^Clause \d+\./, `Clause ${clauseNo++}.`));
+    }
+    if (s === midHeading && slice.length === 0) out.push(`Clause ${clauseNo++}. ${deciding}`);
+    out.push('');
+  }
+  return out;
+}
+
+export interface H4LongPageSummary {
+  minChars: number;
+  totalH4: number;
+  qualifyingTasks: number;
+  qualifyingDocs: number;
+  maxBodyChars: number;
+  tasks: Array<{ taskId: string; maxBodyChars: number; qualifyingDocIds: string[] }>;
+}
+
+/** Count H4 tasks whose executed governing contract or amendment reaches `minChars` rendered body characters. */
+export function h4LongPageSummary(world: Pick<HardWorld, 'docs' | 'tasks'>, minChars = LONG_PAGE_MIN_CHARS): H4LongPageSummary {
+  if (!Number.isInteger(minChars) || minChars < 1) throw new Error(`minChars must be a positive integer (got ${minChars})`);
+  const byId = new Map(world.docs.map(d => [d.id, d]));
+  const h4Tasks = world.tasks.filter(t => t.family === 'H4');
+  let qualifyingTasks = 0;
+  let qualifyingDocs = 0;
+  let maxBodyChars = 0;
+  const tasks: H4LongPageSummary['tasks'] = [];
+  for (const t of h4Tasks) {
+    const qualifyingDocIds: string[] = [];
+    let taskMax = 0;
+    for (const docId of t.gold.evidence) {
+      const d = byId.get(docId);
+      if (!d || (d.type !== 'contract' && d.type !== 'amendment')) continue;
+      if (/UNSIGNED DRAFT|Status:\s*Draft/i.test(d.body)) continue;
+      if (d.body.length > taskMax) taskMax = d.body.length;
+      if (d.body.length >= minChars) qualifyingDocIds.push(d.id);
+    }
+    if (taskMax > maxBodyChars) maxBodyChars = taskMax;
+    if (qualifyingDocIds.length > 0) { qualifyingTasks++; qualifyingDocs += qualifyingDocIds.length; }
+    tasks.push({ taskId: t.id, maxBodyChars: taskMax, qualifyingDocIds });
+  }
+  return { minChars, totalH4: h4Tasks.length, qualifyingTasks, qualifyingDocs, maxBodyChars, tasks };
+}
+
+/** Fail closed before minting if fewer than `minCount` H4 tasks carry an executed governing document >= `minChars` chars. */
+export function assertH4LongPages(world: Pick<HardWorld, 'docs' | 'tasks'>, opts: { minCount: number; minChars?: number }): H4LongPageSummary {
+  if (!Number.isInteger(opts.minCount) || opts.minCount < 1) throw new Error(`requireH4LongPages.minCount must be a positive integer (got ${opts.minCount})`);
+  const minChars = opts.minChars ?? LONG_PAGE_MIN_CHARS;
+  const summary = h4LongPageSummary(world, minChars);
+  if (summary.qualifyingTasks < opts.minCount) {
+    throw new Error(
+      `H4 long-page pre-mint guard failed: ${summary.qualifyingTasks} of ${summary.totalH4} H4 tasks have an executed governing document >= ${minChars} chars ` +
+      `(required >= ${opts.minCount}; longest governing body is ${summary.maxBodyChars} chars). Enable --long-page (longPageMinChars >= ${minChars}) or adjust knobs before minting.`,
+    );
+  }
+  return summary;
+}
+
+export function renderOrderForm(a: Acct, r: Rng, w: Who, longDocMinChars?: number): LadderDoc {
   const formNo = w.code ? `VF-${w.code}` : null;
   const renewal = a.renewal[0]?.value;
   const long = a.formLongLabel;
@@ -139,8 +239,12 @@ export function renderOrderForm(a: Acct, r: Rng, w: Who): LadderDoc {
     ``,
   ];
   if (long) {
-    const before = r.int(18, 40), after = r.int(18, 40);
-    parts.push(`Part A. General terms`, ...boilerplate(r, before, 1), `Clause ${before + 1}. ${long}: ${a.form[long]}, which applies from commencement unless a later executed change order replaces it.`, ...boilerplate(r, after, before + 2), ``);
+    if (longDocMinChars !== undefined) {
+      parts.push(...longBoilerplateSections(r, `${long}: ${a.form[long]}, which applies from commencement unless a later executed change order replaces it.`, longDocMinChars, ORDER_FORM_SECTIONS));
+    } else {
+      const before = r.int(18, 40), after = r.int(18, 40);
+      parts.push(`Part A. General terms`, ...boilerplate(r, before, 1), `Clause ${before + 1}. ${long}: ${a.form[long]}, which applies from commencement unless a later executed change order replaces it.`, ...boilerplate(r, after, before + 2), ``);
+    }
   }
   parts.push(
     `Schedule 1. Commercial terms`,
@@ -155,7 +259,7 @@ export function renderOrderForm(a: Acct, r: Rng, w: Who): LadderDoc {
   return { id: formId(a), title: formNo ? `Order form ${formNo}` : `Order form: ${w.text}`, type: 'contract', date: a.opened, author: 'contracts-desk', body: parts.join('\n') };
 }
 
-export function renderChangeOrder(co: ChangeOrder, r: Rng, w: Who): LadderDoc {
+export function renderChangeOrder(co: ChangeOrder, r: Rng, w: Who, longDocMinChars?: number): LadderDoc {
   const state = co.state === 'executed'
     ? `Execution state: EXECUTED. ${COMPANY} and the customer each signed it on ${longDate(co.signed)}.`
     : `Execution state: UNSIGNED DRAFT, circulated for review on ${longDate(co.signed)}. Nobody has signed it.`;
@@ -173,6 +277,9 @@ export function renderChangeOrder(co: ChangeOrder, r: Rng, w: Who): LadderDoc {
   ];
   const body = co.long
     ? (() => {
+      if (longDocMinChars !== undefined) {
+        return [...head, ...longBoilerplateSections(r, `Amended item ${items.join(' ')}`, longDocMinChars, CHANGE_ORDER_SECTIONS)];
+      }
       const before = r.int(20, 45), after = r.int(20, 45);
       return [...head, `Restated terms`, ...boilerplate(r, before, 1), `Clause ${before + 1}. Amended item ${items.join(' ')}`, ...boilerplate(r, after, before + 2)];
     })()

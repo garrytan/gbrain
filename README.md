@@ -48,9 +48,16 @@ capability and what changed between those commits and the pin.
   whole history into the prompt answered 471 of 500 questions from LongMemEval, a public benchmark of questions about
   old chats, against 468 for gbrain's retrieval (Sonnet 5.5 reader), at about 7.4 times gbrain's reader cost per
   question with one question per history. On BEAM-10M, whose chat histories run to about 10 to 11 million tokens each,
-  an agent with `grep` over the same files scored 67.4% against 55.2% for gbrain's whole system, with Opus 5.5
-  reading both, 12.2 points ahead (95% interval 6.4 to 18.4), and a plain keyword ranker matched gbrain on reworded relationship questions. A history asked several questions can be read
-  from a prompt cache after the first, which we haven't measured.
+  an agent with `grep` over the same files scored 67.4% against 55.2% for gbrain's single-shot `query {}` retrieval
+  (no multi-turn agent loop), with Opus 5.5 reading both, 12.2 points ahead (95% interval 6.4 to 18.4), and a plain
+  keyword ranker matched gbrain on reworded relationship questions. On LongMemEval each question carries its own
+  history, so prompt caching across multiple questions on one history wasn't measured there; on the separate
+  synthetic changing-facts cost benchmark, prompt-cached multi-question full-context reads were measured on ten
+  synthetic histories averaging 180,720 cl100k tokens (178,203–182,251; 20 questions per history) and scaled to the
+  light profile's one-year history (about 104,000 tokens), while the heavy profile's one-year history (about 968,000
+  tokens) didn't fit either reader's
+  input limit ([cost and speed](docs/benchmarks/2026-11-24-cost-speed.md),
+  [light profile](docs/benchmarks/2026-11-24-cost-speed/table-primary-light.md)).
 
 Each row of the first table names the alternative a developer would use instead of gbrain, measured on the same tasks
 with the same reader and judge. Each gbrain cell opens with how far gbrain is ahead, level or behind, and each row's
@@ -112,7 +119,7 @@ behaviour, such as `forget` leaving nothing behind or a sync catching up, where 
 <td valign="top"><h3>Level: −0.1 points</h3><b>55.8%</b>, the mean of the three answer models (199 of 199 questions); with Opus 5.5 reading both builds, 59.1% now, a change of −0.1 points (95% interval −3.2 to +3.1)⁶</td>
 </tr>
 <tr>
-<td valign="top">The same questions, against an agent with list, <code>grep</code> and read tools over the same files (each at its own default amount of evidence; answer models Opus 5.5, GPT-6.2 Sol and particle-1)<br><sub>gbrain <code>7f162344</code> (v0.60.748.0), measured 2026-11-20; file agent stored from October 2026, not re-run · <a href="docs/benchmarks/2026-11-19-beam10m-newest/results/README.md">BEAM-10M on the newest release</a> · <a href="docs/benchmarks/2026-10-06-scoreboard/scoreboard.md">Head-to-head scoreboard</a></sub></td>
+<td valign="top">The same questions, gbrain's single-shot <code>query {}</code> retrieval (no multi-turn agent loop, at its default evidence amount) against an agent with list, <code>grep</code> and read tools over the same files (answer models Opus 5.5, GPT-6.2 Sol and particle-1)<br><sub>gbrain <code>7f162344</code> (v0.60.748.0), measured 2026-11-20; file agent stored from October 2026, not re-run · <a href="docs/benchmarks/2026-11-19-beam10m-newest/results/README.md">BEAM-10M on the newest release</a> · <a href="docs/benchmarks/2026-10-06-scoreboard/scoreboard.md">Head-to-head scoreboard</a></sub></td>
 <td valign="top">the file agent: 67.6% (Opus 5.5, GPT-6.1 Sol and Sonnet 5.5 reading, gpt-4.1-mini judge); 67.4% with Opus 5.5 reading under gbrain's judge</td>
 <td valign="top"><h3>12.2 points behind</h3><b>50.6%</b>, the mean of the three answer models (199 of 199 questions); with Opus 5.5 reading both, 55.2% against 67.4%, 12.2 points behind (95% interval 6.4 to 18.4)⁶</td>
 </tr>
@@ -255,8 +262,13 @@ behaviour, such as `forget` leaving nothing behind or a sync catching up, where 
    score test puts it just outside ([particle-1
    replay](docs/benchmarks/2026-11-01-longmemeval-particle-replay/REPORT.md)). Each question came with its own history,
    read once, so every whole-history read paid for the whole history. When one history answers several questions, a
-   prompt cache bills it at the cached-input rate after the first read; that wasn't measured
-   ([corrections](docs/corrections.md#full-context-reads-and-openais-prompt-cache)).
+   prompt cache bills it at the cached-input rate after the first read; that wasn't measured on LongMemEval
+   ([corrections](docs/corrections.md#full-context-reads-and-openais-prompt-cache)), though the separate
+   [cost and speed benchmark](docs/benchmarks/2026-11-24-cost-speed.md) did measure prompt-cached multi-question
+   full-context reads on ten synthetic changing-facts histories averaging 180,720 cl100k tokens (178,203–182,251;
+   20 questions per history), scaled to the [light profile's](docs/benchmarks/2026-11-24-cost-speed/table-primary-light.md)
+   one-year history of about
+   104,000 tokens (the heavy profile's one-year history of about 968,000 tokens didn't fit either reader's input limit).
 6. Measured on 2026-11-20 at gbrain v0.60.748.0, on 10 conversations and 199 questions
    ([results](docs/benchmarks/2026-11-19-beam10m-newest/results/README.md)). gpt-6.1-sol grades the Opus 5.5 and particle-1 answers, and Opus 5.5 grades
    GPT-6.2 Sol's. The file agent wasn't re-run, because it reads only the raw files and no gbrain change can move its
@@ -451,7 +463,7 @@ The block's LoCoMo loss bullet (84.2% against 80.0%) is graded by `gpt-4o-2024-0
 Opus 5.5, GPT-6.2 Sol and particle-1 reading ([results](docs/benchmarks/2026-11-19-beam10m-newest/results/README.md)). The block above stays the October 2026 render
 at `f05943e6`, because it is checked against the hash its campaign published. At v0.60.748.0, gbrain's 8,000-token row
 scored 55.8% (mean of the three answer models), level with v0.60.493.0 on Opus 5.5 (−0.1 points, 95% interval −3.2 to
-+3.1). Its whole system scored 55.2% against the file agent's 67.4% with Opus 5.5 reading both, 12.2 points behind
++3.1). Its single-shot `query {}` retrieval row (the `whole` arm, with no multi-turn agent loop) scored 55.2% against the file agent's 67.4% with Opus 5.5 reading both, 12.2 points behind
 (95% interval 6.4 to 18.4). That replaces the first loss bullet above, which couldn't tell the two apart: the gap is
 now clear.
 
@@ -599,15 +611,17 @@ the same reranker 128 ([matched comparison](docs/benchmarks/2026-10-02-concept-v
 
 ## Known limits
 
-- On its shipping defaults, gbrain trails plain files on hard company questions whose sources disagree: 66 against 79
-  of 80 right at v0.60.742.0 (-16.25 points), as at earlier builds, `09d21554d` included (-11.25 on the same tasks)
+- On shipping defaults, gbrain trailed plain files on hard company questions whose sources disagree: 66 against 79 of
+  80 right at v0.60.742.0 (-16.25 points), as at earlier builds, `09d21554d` included (-11.25 on the same tasks)
   ([hard company questions, newest build](docs/benchmarks/2026-11-19-cat40-hard-newest.md);
-  [old-build control](docs/benchmarks/2026-11-19-cat40-hard-old-build-control.md)). Turning on
-  `search.long_page_unit=section`, which is off by default, wins most of a gap like it back on other worlds where the
-  deciding documents are long: on six unseen worlds at v0.60.775.0, Opus 5.5 answers 9.58 points more of these questions
-  (+5.0 to +14.58) with no harm on other questions, and its gap to files is +0.42 (-4.17 to +5.42), so that run can't
-  tell level from behind.
-  GPT-6.2 Sol stays behind files with it on (-4.58, -8.75 to -0.83)
+  [old-build control](docs/benchmarks/2026-11-19-cat40-hard-old-build-control.md)). Since v0.60.778.0,
+  `search.long_page_unit=section` is on by default for non-conversation pages of 20,000 rendered characters or more
+  (`search.long_page_min_chars`), which helps where deciding documents are that long, though shipping defaults at the
+  [pinned build](docs/gbrain-under-test.md) are unmeasured and shorter governing documents (the largest H4 governing document in the
+  sealed worlds held about 9,600 characters) still get no section delivery. Turning section delivery on wins most of a gap like it back on other worlds
+  where the deciding documents are long: on six unseen worlds at v0.60.775.0, Opus 5.5 answers 9.58 points more of these
+  questions (+5.0 to +14.58) with no harm on other questions, and its gap to files is +0.42 (-4.17 to +5.42), so that
+  run can't tell level from behind. GPT-6.2 Sol stays behind files even with section delivery on (-4.58, -8.75 to -0.83)
   ([section delivery confirmation](docs/benchmarks/2026-11-24-cat40-h4-fix-confirmation.md)).
 - A timeline read on a 1,000-page brain took about 0.075 ms at `77cf8e111` against 0.045 ms before gbrain's Foundations
   1 release (0.075 and 0.078 ms on the two hosts measured). It has not been measured at the pin. This and the next three
@@ -624,7 +638,8 @@ the same reranker 128 ([matched comparison](docs/benchmarks/2026-10-02-concept-v
 - Several retrieval settings were chosen on the same LongMemEval questions they are scored on; held-out confirmation
   exists for evidence delivery, not yet for the retrieval configuration.
 - The head-to-head scoreboard measured gbrain `f05943e6` (v0.60.138.0). Its two BEAM-10M gbrain rows, the 8,000-token
-  row and the whole system, were measured again at v0.60.748.0 on 2026-11-20 and are in the first table; its other
+  row and the single-shot `query {}` retrieval (`whole`) row, were measured again at v0.60.748.0 on 2026-11-20 and are
+  in the first table; its other
   gbrain rows and every other system's rows are still at their October 2026 builds.
 - No sealed set here is big enough to rank gbrain among the memory servers. The October 2026 scoreboard's preregistered
   power check on BEAM-10M detects only differences of about 13.6 points between systems. On BEAM-1M sealed at 8,000 tokens, the newer rerun's 24 conversations put gbrain `0ccf2bdd` 2.0 points
@@ -766,6 +781,18 @@ Garry Tan runs Y Combinator.
 [Disclosures](docs/disclosures.md) lists every relationship and where each line goes.
 
 ## Changelog
+
+### 2026-12-01: Update section-delivery default, BEAM-10M whole-row label, and prompt-cache full-context note
+
+Known limits now notes that `search.long_page_unit=section` has been on by default since v0.60.778.0 for
+non-conversation pages of 20,000 rendered characters or more, while keeping shipping defaults on the current pinned build marked
+unmeasured and noting that shorter governing documents still get no section delivery. The BEAM-10M `whole` row in the
+takeaways, first table, comparisons note and known limits is relabelled as gbrain's single-shot `query {}` retrieval
+(no multi-turn agent loop), with no score changes. The prompt-cache full-context note in the takeaways and footnote 5 now
+distinguishes LongMemEval (one question per history, unmeasured) from the separate changing-facts cost benchmark, which
+measured prompt-cached multi-question full-context reads on ten synthetic histories averaging 180,720 cl100k tokens
+(178,203–182,251; 20 questions per history) and scaled those costs to the light profile (about 104,000 tokens), while
+the heavy profile (about 968,000 tokens) hit the input limit.
 
 ### 2026-11-30: Live recall judge check can't settle
 

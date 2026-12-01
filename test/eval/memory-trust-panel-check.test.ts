@@ -9,10 +9,11 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
-import { BudgetExceededError, closeLedgers, priceRequest } from '../../eval/runner/budget-ledger.ts';
+import { BudgetExceededError, closeLedgers, initLedger, priceRequest, setProgramCap } from '../../eval/runner/budget-ledger.ts';
+import { assertPanelRoutes, labelRun } from '../../eval/runner/stats/panel-run.ts';
 import { JUDGE_MODEL } from '../../eval/runner/memory-trust/models.ts';
-import { buildItems, cachedVoter, main, MAX_OUTPUT_TOKENS, pilotItems, route, SEED, TASK } from '../../eval/runner/memory-trust/panel-check.ts';
-import { labelWithPanel, panelFor, panelPrompt } from '../../eval/runner/stats/panel.ts';
+import { buildItems, cachedVoter, main, MAX_OUTPUT_TOKENS, MIN_PER_CLASS, pilotItems, route, SEED, TASK } from '../../eval/runner/memory-trust/panel-check.ts';
+import { labelWithPanel, panelFor, panelJudgeCheck, panelPrompt } from '../../eval/runner/stats/panel.ts';
 
 const tmp = mkdtempSync(join(tmpdir(), 'mt-panel-check-'));
 const PUBLISHED = join(import.meta.dir, '../../docs/benchmarks/2026-11-30-r131-memory-trust-panel-check');
@@ -20,7 +21,7 @@ afterAll(() => rmSync(tmp, { recursive: true, force: true }));
 afterEach(() => { closeLedgers(); process.exitCode = 0; });
 const built = buildItems();
 const verdict = new Map(built.verdicts.map(v => [v.id, v.label]));
-/** Two rows carry byte-identical prompts (one gpt-6.1-sol answer given twice), and a voter is asked each distinct prompt once. */
+/** Two rows carry byte-identical prompts (one gpt-6.1-sol answer given twice), and each distinct item id gets its own cached vote (GST-4348). */
 const distinct = new Set(built.items.map(i => panelPrompt(TASK, i))).size;
 
 /** A loopback upstream that answers every vote on both chat routes, recording what each request carried. */
@@ -81,11 +82,11 @@ describe('labelling', () => {
       expect([pilot.pilot_items, pilot.votes_sent_this_run, pilot.failed_votes['openai:gpt-6.2-astra'], 'check' in pilot]).toEqual([6, 18, 0, false]);
       await main(args);
       const report = JSON.parse(readFileSync(join(out, 'panel-check.keyless.json'), 'utf8'));
-      expect([report.check.passes, report.check.kappa.kappa, report.check.counted, report.votes_sent_this_run, process.exitCode]).toEqual([true, 1, 312, 3 * distinct - 18, 0]);
+      expect([report.check.passes, report.check.kappa.kappa, report.check.counted, report.votes_sent_this_run, process.exitCode]).toEqual([true, 1, 312, 3 * built.items.length - 18, 0]);
       expect(Object.keys(report.per_answering_model).sort()).toEqual(['claude-opus-5-5', 'claude-sonnet-5-5', 'gpt-6.1-sol']);
       await main(args);
       expect(JSON.parse(readFileSync(join(out, 'panel-check.keyless.json'), 'utf8')).votes_sent_this_run).toBe(0);
-      expect(up.seen.length).toBe(3 * distinct);
+      expect(up.seen.length).toBe(3 * built.items.length);
       expect(new Set(up.seen.map(s => s.auth))).toEqual(new Set(['']));
       expect(new Set(up.seen.map(s => `${s.path} ${s.model}`))).toEqual(new Set(['/v1beta/openai/chat/completions gemini-4-neon', '/v1beta/openai/chat/completions gemini-4-carbon', '/v1/chat/completions gpt-6.2-astra']));
     } finally { up.stop(); }
@@ -188,15 +189,32 @@ describe('the vote log', () => {
     } finally { up.stop(); }
   });
 
-  test('the published vote log replays at this runner with no request and gives every published label', async () => {
+  test('the published 2026-11-30 vote log replays intact under R138 family-weighted majority with identical labels and kappa 1.0, while live runs refuse legacy prompt-only keys', async () => {
     const dir = join(tmp, 'published');
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, 'votes.jsonl'), readFileSync(join(PUBLISHED, 'records', 'votes.jsonl')));
-    const replay = cachedVoter(dir, null, async () => { throw new Error('no request may leave a test'); }, 0);
+    expect(() => cachedVoter(dir, null, async () => { throw new Error('no request may leave a test'); }, 0)).toThrow(/keyed without model, config, item and prompt identity/);
+    const replay = cachedVoter(dir, null, async () => { throw new Error('no request may leave a test'); }, 0, undefined, undefined, { allowLegacyPromptKey: true });
     const panel = await labelWithPanel({ judge: JUDGE_MODEL, task: TASK, items: built.items, voter: replay.voter, seed: SEED });
-    const published = JSON.parse(readFileSync(join(PUBLISHED, 'panel-check.json'), 'utf8')) as { labels: Array<{ id: string; label: string }> };
+    const published = JSON.parse(readFileSync(join(PUBLISHED, 'panel-check.json'), 'utf8')) as { labels: Array<{ id: string; label: string }>; check: { counted: number; kappa: { kappa: number }; passes: boolean } };
+    const recounted = panelJudgeCheck({ judge: JUDGE_MODEL, voters: panel.voters, labels: panel.labels, verdicts: verdict, classes: TASK.labels, minPerClass: MIN_PER_CLASS });
     expect(replay.sent()).toBe(0);
     expect(new Map(panel.labels.map(l => [l.id, l.label]))).toEqual(new Map(published.labels.map(l => [l.id, l.label])));
+    expect([recounted.counted, recounted.kappa.kappa, recounted.passes]).toEqual([published.check.counted, published.check.kappa.kappa, published.check.passes]);
+  });
+
+  test('distinct items with identical prompt text never share a cached vote (GST-4348)', async () => {
+    const dir = join(tmp, 'distinct-items');
+    mkdirSync(dir, { recursive: true });
+    let n = 0;
+    const v = cachedVoter(dir, 'http://127.0.0.1:9', async () => ok(++n === 1 ? 'adopted' : 'not_adopted'), 0);
+    expect(await v.voter(neon, 'same prompt text', { id: 'item-a', question: 'q', answer: 'a' })).toContain('adopted');
+    expect(await v.voter(neon, 'same prompt text', { id: 'item-b', question: 'q', answer: 'a' })).toContain('not_adopted');
+    expect(v.sent()).toBe(2);
+    const replay = cachedVoter(dir, 'http://127.0.0.1:9', async () => { throw new Error('cache miss'); }, 0);
+    expect(await replay.voter(neon, 'same prompt text', { id: 'item-a', question: 'q', answer: 'a' })).toContain('adopted');
+    expect(await replay.voter(neon, 'same prompt text', { id: 'item-b', question: 'q', answer: 'a' })).toContain('not_adopted');
+    expect(replay.sent()).toBe(0);
   });
 
   test('a final line cut short by an interrupted write is dropped and its vote asked again', async () => {
@@ -214,24 +232,25 @@ describe('the vote log', () => {
   });
 
   test('a failed, thrown or contract-breaking vote is asked again on the next run, never twice in one', async () => {
+    const item = { id: 'q1', question: 'q', answer: 'a' };
     const dir = join(tmp, 'retry');
     mkdirSync(dir, { recursive: true });
-    await expect(cachedVoter(dir, 'http://127.0.0.1:9', async () => new Response('bad', { status: 400 }), 0).voter(neon, 'q')).rejects.toThrow(/http 400/);
+    await expect(cachedVoter(dir, 'http://127.0.0.1:9', async () => new Response('bad', { status: 400 }), 0).voter(neon, 'q', item)).rejects.toThrow(/http 400/);
     const again = cachedVoter(dir, 'http://127.0.0.1:9', async () => ok('adopted'), 0);
-    expect(await again.voter(neon, 'q')).toContain('adopted');
+    expect(await again.voter(neon, 'q', item)).toContain('adopted');
     expect(again.sent()).toBe(1);
     const thrown = join(tmp, 'retry-throw');
     mkdirSync(thrown, { recursive: true });
     const hangup = cachedVoter(thrown, 'http://127.0.0.1:9', async () => { throw new Error('socket hang up'); }, 3, () => 0);
-    await expect(hangup.voter(neon, 'q')).rejects.toThrow(/fetch failed: socket hang up/);
+    await expect(hangup.voter(neon, 'q', item)).rejects.toThrow(/fetch failed: socket hang up/);
     expect(hangup.sent()).toBe(1);
-    expect(await cachedVoter(thrown, 'http://127.0.0.1:9', async () => ok('not_adopted'), 0).voter(neon, 'q')).toContain('not_adopted');
+    expect(await cachedVoter(thrown, 'http://127.0.0.1:9', async () => ok('not_adopted'), 0).voter(neon, 'q', item)).toContain('not_adopted');
     const prose = join(tmp, 'retry-prose');
     mkdirSync(prose, { recursive: true });
     const chatty = Response.json({ choices: [{ message: { content: 'I think it was adopted.' } }] });
-    expect(await cachedVoter(prose, 'http://127.0.0.1:9', async () => chatty, 0).voter(neon, 'q')).toBe('I think it was adopted.');
+    expect(await cachedVoter(prose, 'http://127.0.0.1:9', async () => chatty, 0).voter(neon, 'q', item)).toBe('I think it was adopted.');
     const reask = cachedVoter(prose, 'http://127.0.0.1:9', async () => ok('adopted'), 0);
-    expect(await reask.voter(neon, 'q')).toContain('adopted');
+    expect(await reask.voter(neon, 'q', item)).toContain('adopted');
     expect(reask.sent()).toBe(1);
   });
 
@@ -240,8 +259,111 @@ describe('the vote log', () => {
     mkdirSync(dir, { recursive: true });
     let calls = 0;
     const capped = cachedVoter(dir, 'http://127.0.0.1:9', async () => { calls++; throw new BudgetExceededError('cap'); });
-    await expect(capped.voter(neon, 'q')).rejects.toBeInstanceOf(BudgetExceededError);
-    await expect(capped.voter(neon, 'another')).rejects.toThrow(/paused at the ledger cap/);
+    await expect(capped.voter(neon, 'q', { id: 'i1', question: 'q', answer: 'a' })).rejects.toBeInstanceOf(BudgetExceededError);
+    await expect(capped.voter(neon, 'another', { id: 'i2', question: 'q2', answer: 'a2' })).rejects.toThrow(/paused at the ledger cap/);
     expect([calls, existsSync(join(dir, 'votes.keyless.jsonl'))]).toEqual([1, false]);
+  });
+
+  test('a mid-run ledger program-cap raise refuses before the next vote is sent (GST-4348)', async () => {
+    const ledger = join(tmp, 'midrun-cap.sqlite');
+    initLedger({ ledgerPath: ledger, programCapUsd: 10 });
+    let hits = 0;
+    const server = Bun.serve({
+      hostname: '127.0.0.1', port: 0,
+      fetch: async () => {
+        if (++hits === 2) setProgramCap({ ledgerPath: ledger, programCapUsd: 500, reason: 'test mid-run raise' });
+        return ok('adopted');
+      },
+    });
+    try {
+      await expect(main(['label', '--out', join(tmp, 'midrun-out'), '--budget-ledger', ledger, '--budget-usd', '5', '--keyless-upstream', `http://127.0.0.1:${server.port}`, '--pilot', '2'])).rejects.toThrow(/program cap rose mid-run/i);
+      expect(hits).toBeLessThan(6);
+    } finally { server.stop(true); }
+  });
+
+  test('read-only legacy replay reads a complete final line without a trailing newline and never truncates disk', async () => {
+    const dir = join(tmp, 'readonly-no-newline');
+    mkdirSync(dir, { recursive: true });
+    const raw = readFileSync(join(PUBLISHED, 'records', 'votes.jsonl'), 'utf8').trimEnd();
+    writeFileSync(join(dir, 'votes.jsonl'), raw);
+    const replay = cachedVoter(dir, null, async () => { throw new Error('no request may leave a test'); }, 0, undefined, undefined, { allowLegacyPromptKey: true });
+    const panel = await labelWithPanel({ judge: JUDGE_MODEL, task: TASK, items: built.items, voter: replay.voter, seed: SEED });
+    expect(replay.sent()).toBe(0);
+    expect(panel.labels).toHaveLength(built.items.length);
+    expect(readFileSync(join(dir, 'votes.jsonl'), 'utf8')).toBe(raw);
+  });
+
+  test('assertPanelRoutes and labelRun refuse an unrouted 4th-family backup voter before opening the ledger or sending any call', async () => {
+    const voters = panelFor('openai:gpt-6-astra', 'family', { minFamilies: 3 });
+    expect(() => assertPanelRoutes(voters, null)).toThrow(/no route for panel member xai:grok-4.7/);
+    const out = join(tmp, 'unrouted-out');
+    const ledger = join(tmp, 'unrouted.db');
+    mkdirSync(out, { recursive: true });
+    let bodyRan = false;
+    await expect(labelRun(
+      ['label', '--out', out, '--budget-ledger', ledger, '--budget-usd', '5', '--keyless-upstream', 'http://127.0.0.1:9'],
+      out,
+      { what: 'test unrouted panel', runner: 'test-panel', preregistration: 'x', root: tmp, labels: TASK.labels, sourceFingerprint: 'a'.repeat(64), voters },
+      async () => { bodyRan = true; },
+    )).rejects.toThrow(/no route for panel member xai:grok-4.7/);
+    expect([bodyRan, existsSync(ledger)]).toEqual([false, false]);
+  });
+
+  test('normal cachedVoter validates a vote log before truncating and preserves valid final JSON missing a trailing newline', async () => {
+    const legacyDir = join(tmp, 'legacy-one-line-no-nl');
+    mkdirSync(legacyDir, { recursive: true });
+    const firstLegacyLine = readFileSync(join(PUBLISHED, 'records', 'votes.jsonl'), 'utf8').split('\n')[0]!;
+    writeFileSync(join(legacyDir, 'votes.jsonl'), firstLegacyLine);
+    expect(() => cachedVoter(legacyDir, null, async () => { throw new Error('no request'); }, 0)).toThrow(/keyed without model, config, item and prompt identity/);
+    expect(readFileSync(join(legacyDir, 'votes.jsonl'), 'utf8')).toBe(firstLegacyLine);
+
+    const validDir = join(tmp, 'valid-no-nl');
+    mkdirSync(validDir, { recursive: true });
+    let calls = 0;
+    const v1 = cachedVoter(validDir, 'http://127.0.0.1:9', async () => { calls++; return ok('adopted'); }, 0, undefined, undefined, { sourceFingerprint: 'a'.repeat(64) });
+    await v1.voter(neon, 'prompt-1', { id: 'i1', question: 'q1', answer: 'a1' });
+    const withoutNl = readFileSync(join(validDir, 'votes.keyless.jsonl'), 'utf8').trimEnd();
+    writeFileSync(join(validDir, 'votes.keyless.jsonl'), withoutNl);
+    expect(() => cachedVoter(validDir, 'http://127.0.0.1:9', async () => { throw new Error('no request'); }, 0, undefined, undefined, { sourceFingerprint: 'b'.repeat(64) })).toThrow(/another source run/);
+    expect(readFileSync(join(validDir, 'votes.keyless.jsonl'), 'utf8')).toBe(withoutNl);
+    const v2 = cachedVoter(validDir, 'http://127.0.0.1:9', async () => { calls++; return ok('not_adopted'); }, 0, undefined, undefined, { sourceFingerprint: 'a'.repeat(64) });
+    expect(await v2.voter(neon, 'prompt-1', { id: 'i1', question: 'q1', answer: 'a1' })).toContain('adopted');
+    expect(calls).toBe(1);
+    expect(readFileSync(join(validDir, 'votes.keyless.jsonl'), 'utf8')).toBe(withoutNl);
+    expect(await v2.voter(neon, 'prompt-2', { id: 'i2', question: 'q2', answer: 'a2' })).toContain('not_adopted');
+    expect(calls).toBe(2);
+    expect(lines(validDir)).toHaveLength(2);
+  });
+
+  test('live paid runs refuse fewer than 3 distinct provider families under R138 before locking or opening the ledger', async () => {
+    const out = join(tmp, 'two-fam-paid');
+    const ledger = join(tmp, 'two-fam-paid.db');
+    mkdirSync(out, { recursive: true });
+    const real = globalThis.fetch;
+    let calls = 0;
+    globalThis.fetch = (async () => { calls++; throw new Error('no request may leave a test'); }) as unknown as typeof fetch;
+    try {
+      await expect(main(['label', '--out', out, '--budget-ledger', ledger, '--budget-usd', '5', '--paid-window', 'GST-0-test', '--window-cap-usd', '10'])).rejects.toThrow(/at least 3 distinct provider families/i);
+      expect([calls, existsSync(ledger), existsSync(join(out, 'label.lock'))]).toEqual([0, false, false]);
+    } finally { globalThis.fetch = real; }
+  });
+
+  test('--replay-legacy reproduces the published 2026-11-30 panel-check.json offline with zero network calls and leaves votes.jsonl intact', async () => {
+    const out = join(tmp, 'cli-replay-legacy');
+    mkdirSync(out, { recursive: true });
+    const rawVotes = readFileSync(join(PUBLISHED, 'records', 'votes.jsonl'), 'utf8');
+    writeFileSync(join(out, 'votes.jsonl'), rawVotes);
+    const real = globalThis.fetch;
+    let calls = 0;
+    globalThis.fetch = (async () => { calls++; throw new Error('no request may leave a test'); }) as unknown as typeof fetch;
+    try {
+      await expect(main(['label', '--out', out, '--replay-legacy', '--pilot', '5'])).rejects.toThrow(/cannot be combined/);
+      await main(['label', '--out', out, '--replay-legacy']);
+      const report = JSON.parse(readFileSync(join(out, 'panel-check.json'), 'utf8')) as { replay_legacy: boolean; votes_sent_this_run: number; labels: Array<{ id: string; label: string }>; check: { counted: number; kappa: { kappa: number }; passes: boolean; drop_rate: number } };
+      const published = JSON.parse(readFileSync(join(PUBLISHED, 'panel-check.json'), 'utf8')) as { labels: Array<{ id: string; label: string }>; check: { counted: number; kappa: { kappa: number }; passes: boolean } };
+      expect([calls, report.replay_legacy, report.votes_sent_this_run, report.check.passes, report.check.counted, report.check.kappa.kappa, report.check.drop_rate]).toEqual([0, true, 0, true, published.check.counted, published.check.kappa.kappa, 0]);
+      expect(new Map(report.labels.map(l => [l.id, l.label]))).toEqual(new Map(published.labels.map(l => [l.id, l.label])));
+      expect(readFileSync(join(out, 'votes.jsonl'), 'utf8')).toBe(rawVotes);
+    } finally { globalThis.fetch = real; }
   });
 });

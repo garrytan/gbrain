@@ -6,7 +6,9 @@
  * never one of them.
  */
 import { describe, expect, test } from 'bun:test';
-import { readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { resolve } from 'node:path';
 import { DEFAULT_HARD_KNOBS, H5_SESSIONS, HARD_FAMILIES, HARD_V2_KNOB_KEYS, RECORDED, knobDigest, validateKnobs, type HardEntity, type HardKnobs, type HardReference, type HardTask, type HardWorld } from '../../eval/generators/hard/schema.ts';
 import { managerKnownOn, managerReadingsOn, managerReference, nameRegistry, type UserStatement, type ValueEvent } from '../../eval/generators/hard/semantics.ts';
@@ -14,9 +16,9 @@ import { STAFF, STAFF_MORE } from '../../eval/generators/hard-sealed/pools.ts';
 import { hardWorldProblems } from '../../eval/generators/hard/validate.ts';
 import { normalizeValue } from '../../eval/runner/cat40/score.ts';
 import { scoreHardTask } from '../../eval/runner/cat40/score-hard.ts';
-import { HARD_WORLD_GENERATORS, checkHardWorld } from '../../eval/runner/cat40/hard.ts';
+import { HARD_WORLD_GENERATORS, checkHardWorld, hardWorldGenerator } from '../../eval/runner/cat40/hard.ts';
 import { generateHardWorld } from '../../eval/generators/model-ladder-hard.ts';
-import { buildSealed, generateSealedWorld, resolveH5, sealedWorldDigest, SEALED_VERSION, SEALED_VERSION_V2 } from '../../eval/generators/hard-sealed/generate.ts';
+import { assertH4LongPages, buildSealed, generateSealedWorld, h4LongPageSummary, LONG_PAGE_MIN_CHARS, MAX_LONG_PAGE_MIN_CHARS, resolveH5, sealedWorldDigest, SEALED_VERSION, SEALED_VERSION_LONG, SEALED_VERSION_V2, SEALED_VERSION_V2_LONG } from '../../eval/generators/hard-sealed/generate.ts';
 
 const SEEDS = [101, 202, 303];
 const SMALL_LARGE: HardKnobs = { ...DEFAULT_HARD_KNOBS, large_extra_accounts: 300, large_nondeciding_per_account: 2 };
@@ -675,5 +677,67 @@ describe('sealed generator: round-5 knobs (3 to 4 items per question)', () => {
     expect(large.docs.slice(0, base.docs.length)).toEqual(base.docs);
     large.tasks.forEach((t, i) => expect(t.gold).toEqual(base.tasks[i].gold));
     checkOracle(large);
+  }, 60_000);
+});
+
+describe('sealed generator: long-page mode and pre-mint H4 document-length guard', () => {
+  test('frozen default worlds keep exact pre-existing digests and fail closed when requireH4LongPages is demanded', () => {
+    expect(sealedWorldDigest(generateSealedWorld(101, DEFAULT_HARD_KNOBS))).toBe('1413fe31f4c62396a49988733e189ae37f0e5dbd69934b8bbdee95b1f5128293');
+    const frozenSummary = h4LongPageSummary(generateSealedWorld(101, R3));
+    expect(frozenSummary.qualifyingTasks).toBe(0);
+    expect(frozenSummary.maxBodyChars).toBeLessThan(LONG_PAGE_MIN_CHARS);
+    expect(() => generateSealedWorld(101, R3, 'v1', { requireH4LongPages: { minCount: 1 } })).toThrow(/H4 long-page pre-mint guard failed: 0 of 20/i);
+  });
+
+  test('long-page mode renders >= 20,000-char H4 governing pages with ATX headings, passes all invariants and regenerator checks, and fails closed if minCount is unreachable', () => {
+    const wV1 = generateSealedWorld(101, DEFAULT_HARD_KNOBS, 'v1', { longPageMinChars: true, requireH4LongPages: { minCount: 5 } });
+    expect(wV1.version).toBe(SEALED_VERSION_LONG);
+    expect(hardWorldProblems(wV1)).toEqual([]);
+    expect(() => checkHardWorld(wV1, 'sealed-long-v1')).not.toThrow();
+    const sumV1 = h4LongPageSummary(wV1);
+    expect(sumV1.qualifyingTasks).toBeGreaterThanOrEqual(5);
+    expect(sumV1.maxBodyChars).toBeGreaterThanOrEqual(LONG_PAGE_MIN_CHARS);
+    const byId = new Map(wV1.docs.map(d => [d.id, d]));
+    for (const taskInfo of sumV1.tasks.filter(t => t.qualifyingDocIds.length > 0)) {
+      const doc = byId.get(taskInfo.qualifyingDocIds[0]!)!;
+      expect(doc.body.length).toBeGreaterThanOrEqual(LONG_PAGE_MIN_CHARS);
+      expect((doc.body.match(/^## /gm) ?? []).length).toBeGreaterThanOrEqual(5);
+    }
+
+    const wR3 = generateSealedWorld(101, R3, 'v1', { longPageMinChars: LONG_PAGE_MIN_CHARS, requireH4LongPages: { minCount: 5 } });
+    expect(wR3.version).toBe(SEALED_VERSION_V2_LONG);
+    expect(hardWorldProblems(wR3)).toEqual([]);
+    expect(() => checkHardWorld(wR3, 'sealed-long-r3')).not.toThrow();
+    const wCustom = generateSealedWorld(101, DEFAULT_HARD_KNOBS, 'v1', { longPageMinChars: 24_000, requireH4LongPages: { minChars: 24_000, minCount: 5 } });
+    expect(wCustom.version).toBe('hard-sealed-long-24000');
+    expect(() => checkHardWorld(wCustom, 'sealed-long-custom')).not.toThrow();
+    expect(() => checkHardWorld({ ...wCustom, docs: wCustom.docs.map((d, i) => (i === 0 ? { ...d, body: d.body + 'x' } : d)) }, 'sealed-long-custom-bad')).toThrow(/HARD_WORLD_MISMATCH/);
+    checkResolvable(wR3);
+    checkOracle(wR3);
+    expect(() => assertH4LongPages(wR3, { minCount: 21 })).toThrow(/H4 long-page pre-mint guard failed/i);
+    expect(() => generateSealedWorld(101, DEFAULT_HARD_KNOBS, 'v1', { longPageMinChars: MAX_LONG_PAGE_MIN_CHARS + 1 })).toThrow(/between 1 and/);
+    expect(hardWorldGenerator(`hard-sealed-long-${MAX_LONG_PAGE_MIN_CHARS + 1}`)).toBeUndefined();
+    expect(() => checkHardWorld({ ...world, version: 'hard-sealed-long-2000000000' }, 'sealed-unbounded')).toThrow(/HARD_WORLD_MISMATCH/);
+    const cli = Bun.spawnSync(['bun', 'eval/generators/hard-sealed/cli.ts', '--seed', '101', '--out', join(tmpdir(), 'unused'), '--digest-only', '--long-page-min-chars', '2000000000']);
+    expect(cli.exitCode).toBe(2);
+    expect(cli.stderr.toString()).toContain('between 1 and');
+  }, 60_000);
+
+  test('CLI --require-h4-long-pages fails closed without writing output on frozen knobs and succeeds with --long-page', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'hard-sealed-cli-'));
+    try {
+      const badOut = join(dir, 'must-not-exist');
+      const bad = Bun.spawnSync([process.execPath, 'eval/generators/hard-sealed/cli.ts', '--seed', '101', '--out', badOut, '--require-h4-long-pages', '1'], { cwd: resolve(import.meta.dir, '../..') });
+      expect(bad.exitCode).toBe(2);
+      expect(bad.stderr.toString()).toContain('H4 long-page pre-mint guard failed');
+      expect(existsSync(badOut)).toBe(false);
+
+      const ok = Bun.spawnSync([process.execPath, 'eval/generators/hard-sealed/cli.ts', '--seed', '101', '--out', join(dir, 'ok'), '--digest-only', '--long-page', '--require-h4-long-pages', '5'], { cwd: resolve(import.meta.dir, '../..') });
+      expect(ok.exitCode).toBe(0);
+      expect(ok.stdout.toString()).toContain(`version ${SEALED_VERSION_LONG}`);
+      expect(ok.stdout.toString()).toContain('h4 long governing docs >= 20000 chars:');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   }, 60_000);
 });

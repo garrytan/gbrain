@@ -449,6 +449,7 @@ docs/benchmarks/2026-11-01-skillopt-method/probe/frontier/f0b-sol/
 docs/benchmarks/2026-11-06-live-recall-batch1/attempt2-scorecard.json
 docs/benchmarks/2026-11-07-live-recall-batch2/b2-593-scorecard.json
 docs/benchmarks/2026-11-07-skill-ranker-offline/.gitignore
+docs/benchmarks/2026-11-09-live-recall-phase2/scorecard.json
 docs/benchmarks/2026-11-10-beam-item-support/public-items.json
 docs/benchmarks/2026-11-10-live-recall-batch3/b3-641-scorecard.json
 docs/benchmarks/2026-11-15-changing-facts-battleground-results/verdict.json
@@ -572,6 +573,7 @@ docs/benchmarks/2026-11-23-weekly-outcome-line/pilot/named-200k/memory-bank/judg
 docs/benchmarks/2026-11-23-weekly-outcome-line/pilot/named-200k/memory-bank/leases/bgw-pilot.ext-memory-bank.recipe-a1-b30bcc55.json
 docs/benchmarks/2026-11-23-weekly-outcome-line/pilot/named-200k/memory-bank/receipt.json
 docs/benchmarks/2026-11-24-person-isolation/
+docs/benchmarks/2026-11-30-r131-live-recall-panel-check/summary.json
 docs/benchmarks/2026-11-30-r131-memory-trust-panel-check/panel-check.json
 docs/benchmarks/2026-11-30-r131-memory-trust-panel-check/records/votes.jsonl
 docs/benchmarks/cat40-hard/accepted-drift.json

@@ -9,7 +9,7 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, wr
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { closeLedgers, priceRequest } from '../../eval/runner/budget-ledger.ts';
-import { drawItems, main, MODELS, PANEL_JUDGE, PER_MODEL, stripSlugs, TASK } from '../../eval/runner/live-recall/panel-check.ts';
+import { drawItems, fingerprintSourceRun, main, MODELS, PANEL_JUDGE, PER_MODEL, stripSlugs, TASK, verifyCountedPhase2Run } from '../../eval/runner/live-recall/panel-check.ts';
 import { episodeKey } from '../../eval/runner/live-recall/task-arms.ts';
 import { judgeFor } from '../../eval/runner/live-recall/task-judge.ts';
 import { FIXTURE_TASKS, parseTasks } from '../../eval/runner/live-recall/tasks.ts';
@@ -22,13 +22,13 @@ afterEach(() => { closeLedgers(); process.exitCode = 0; });
 
 const PAGE_TEXT = 'PAGE-TEXT-NEVER-SHOWN';
 const source = readFileSync(FIXTURE_TASKS, 'utf8');
-const tasks = parseTasks(source).map(t => t.task).slice(0, 10);
+const tasks = parseTasks(source).map(t => t.task).slice(0, 12);
 
-/** A run directory: 80 episodes per model on 10 fixture tasks, some not answered, judged with an error, or judged before the answer. */
-function runDir(name: string) {
+/** A run directory: 96 episodes per model on 12 fixture tasks, some not answered, judged with an error, or judged before the answer. */
+function runDir(name: string, runMeta: Record<string, unknown> = {}) {
   const dir = join(tmp, name);
   mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, 'run.json'), JSON.stringify({ tasks_path: FIXTURE_TASKS, tasks_sha256: createHash('sha256').update(source).digest('hex'), kept_ids: tasks.map(t => t.id) }));
+  writeFileSync(join(dir, 'run.json'), JSON.stringify({ tasks_path: FIXTURE_TASKS, tasks_sha256: createHash('sha256').update(source).digest('hex'), kept_ids: tasks.map(t => t.id), ...runMeta }));
   const lines: unknown[] = [];
   let n = 0;
   for (const task of tasks) for (const form of ['paraphrase', 'exact'] as const) for (const arm of ['A', 'B', 'C', 'D'] as const) for (const model of [...MODELS, 'gpt-6.1-sol']) {
@@ -44,14 +44,15 @@ function runDir(name: string) {
 }
 
 /** A loopback upstream that answers every vote on the Gemini and Anthropic routes with the given label. */
-function upstream(answer: (truth: string) => string, drawn: ReturnType<typeof drawItems>) {
-  const truth = new Map(drawn.items.map(i => [panelPrompt(TASK, i), drawn.verdicts.find(v => v.id === i.id)!.label]));
+function upstream(answer: (truth: string, model: string, index: number) => string, drawn: ReturnType<typeof drawItems>) {
+  const byPrompt = new Map(drawn.items.map((i, idx) => [panelPrompt(TASK, i), { truth: drawn.verdicts.find(v => v.id === i.id)!.label, idx }]));
   const seen: Array<{ path: string; auth: string; model: string }> = [];
   const server = Bun.serve({ port: 0, hostname: '127.0.0.1', async fetch(req) {
     const body = await req.json() as { model: string; messages: Array<{ content: string }> };
     const path = new URL(req.url).pathname;
     seen.push({ path, auth: (req.headers.get('authorization') ?? '') + (req.headers.get('x-api-key') ?? ''), model: body.model });
-    const content = JSON.stringify({ label: answer(truth.get(body.messages[0]!.content)!), reason: 'fake' });
+    const meta = byPrompt.get(body.messages[0]!.content)!;
+    const content = JSON.stringify({ label: answer(meta.truth, body.model, meta.idx), reason: 'fake' });
     return path === '/v1/messages'
       ? Response.json({ content: [{ type: 'text', text: content }], usage: { input_tokens: 300, output_tokens: 20 } })
       : Response.json({ choices: [{ message: { content } }], usage: { prompt_tokens: 300, completion_tokens: 20, total_tokens: 320 } });
@@ -60,14 +61,15 @@ function upstream(answer: (truth: string) => string, drawn: ReturnType<typeof dr
 }
 
 describe('the draw', () => {
-  test('50 answered, Astra-judged episodes per model, seeded, with no slug and no page text shown', () => {
+  test('60 answered, Astra-judged episodes per model (120 total for R138 tie headroom), seeded, with no slug and no page text shown', () => {
+    expect(PER_MODEL).toBe(60);
     const dir = runDir('draw');
     const drawn = drawItems(dir);
     expect(drawn.items.length).toBe(2 * PER_MODEL);
     expect(MODELS.map(m => drawn.verdicts.filter(v => v.model === m).length)).toEqual([PER_MODEL, PER_MODEL]);
     expect(drawItems(dir)).toEqual(drawn);
     for (const model of MODELS) expect(drawn.eligible[model]).toBeGreaterThanOrEqual(PER_MODEL);
-    expect(drawn.eligible['claude-opus-5-5']! + drawn.eligible['particle-1']!).toBeLessThan(160);
+    expect(drawn.eligible['claude-opus-5-5']! + drawn.eligible['particle-1']!).toBeLessThan(192);
     const shown = JSON.stringify(drawn.items);
     expect(shown).not.toContain(PAGE_TEXT);
     expect(shown).not.toMatch(/people\/someone-|notes\/private-|bare-\d/);
@@ -105,9 +107,10 @@ describe('labelling', () => {
       expect([pilot.items, pilot.votes_sent_this_run, process.exitCode ?? 0]).toEqual([10, 30, 0]);
       await main(args);
       const summary = JSON.parse(readFileSync(join(out, 'summary.keyless.json'), 'utf8'));
-      expect([summary.check.passes, summary.check.kappa.kappa, summary.check.counted, summary.votes_sent_this_run, process.exitCode ?? 0]).toEqual([true, 1, 100, 270, 0]);
+      expect([summary.check.passes, summary.check.kappa.kappa, summary.check.counted, summary.votes_sent_this_run, process.exitCode ?? 0]).toEqual([true, 1, 120, 330, 0]);
       expect(summary.per_answering_model['particle-1'].n).toBe(PER_MODEL);
-      expect(summary.usage['anthropic:claude-opus-5-5']).toEqual({ votes: 100, input_tokens: 30000, output_tokens: 2000 });
+      expect(summary.usage['anthropic:claude-opus-5-5']).toEqual({ votes: 120, input_tokens: 36000, output_tokens: 2400 });
+      expect(summary.source_fingerprint).toBe(fingerprintSourceRun(dir));
       expect(new Set(up.seen.map(s => s.auth))).toEqual(new Set(['']));
       expect(new Set(up.seen.map(s => `${s.path} ${s.model}`))).toEqual(new Set(['/v1beta/openai/chat/completions gemini-4-neon', '/v1beta/openai/chat/completions gemini-4-carbon', '/v1/messages claude-opus-5-5']));
       const text = readFileSync(join(out, 'summary.keyless.json'), 'utf8') + readFileSync(join(out, 'pilot-summary.keyless.json'), 'utf8');
@@ -128,10 +131,80 @@ describe('labelling', () => {
     } finally { up.stop(); }
   });
 
-  test('a real-key run is refused before any request without a window or above its cap', async () => {
+  test('oversampling to 60 per model (120 total) absorbs R138 1.0-vs-1.0 family ties and still settles >= 100 decided items', async () => {
+    const dir = runDir('ties');
+    const drawn = drawItems(dir);
+    const up = upstream((t, model, idx) => (idx < 12 && model.includes('claude') ? (t === 'correct' ? 'not_correct' : 'correct') : t), drawn);
+    const out = join(tmp, 'ties-out');
+    try {
+      await main(['label', '--run', dir, '--out', out, '--budget-ledger', join(tmp, 'ties.db'), '--budget-usd', '5', '--keyless-upstream', up.url]);
+      const summary = JSON.parse(readFileSync(join(out, 'summary.keyless.json'), 'utf8'));
+      expect([summary.check.passes, summary.check.counted, summary.check.cant_tell, summary.check.drop_rate, process.exitCode ?? 0]).toEqual([true, 108, 12, 0.1, 0]);
+    } finally { up.stop(); }
+  });
+
+  test('source-run fingerprinting refuses mixing votes across different source runs and verifies counted phase 2 metadata (GST-4348)', async () => {
+    const dirA = runDir('fp-a');
+    const dirB = runDir('fp-b', { runner_commit: 'different-commit' });
+    const drawnA = drawItems(dirA);
+    const up = upstream(t => t, drawnA);
+    const out = join(tmp, 'fp-out');
+    try {
+      await main(['label', '--run', dirA, '--out', out, '--budget-ledger', join(tmp, 'fp.db'), '--budget-usd', '5', '--keyless-upstream', up.url, '--pilot', '2']);
+      await expect(main(['label', '--run', dirB, '--out', out, '--budget-ledger', join(tmp, 'fp.db'), '--budget-usd', '5', '--keyless-upstream', up.url, '--pilot', '2'])).rejects.toThrow(/another source run/);
+    } finally { up.stop(); }
+    expect(() => verifyCountedPhase2Run(dirA, drawnA)).toThrow(/does not match the counted live recall phase 2 scorecard/);
+    const scorecard = JSON.parse(readFileSync(join(import.meta.dir, '../../docs/benchmarks/2026-11-09-live-recall-phase2/scorecard.json'), 'utf8'));
+    const cellCounts: Record<string, { eligible: number; correct: number }> = {};
+    for (const form of ['paraphrase', 'exact']) {
+      for (const [armName, arm] of Object.entries(scorecard.cells[form]) as Array<[string, Record<string, any>]>) {
+        for (const model of MODELS) {
+          const c = arm[model];
+          cellCounts[`${form}|${armName}|${model}`] = { eligible: c.counted - c.rates.no_answer.k, correct: c.rates.correct.k };
+        }
+      }
+    }
+    const matchingDir = runDir('fp-match', {
+      identity: {
+        control: false,
+        labellers: null,
+        started_at: scorecard.run.started_at,
+        finished_at: scorecard.run.finished_at,
+        runner_commit: scorecard.run.runner_commit,
+        harness_digest: scorecard.run.harness_digest,
+        gbrain_loaded_commit: scorecard.run.gbrain_loaded_commit,
+        tool_defs_digest: scorecard.run.tool_defs_digest,
+      },
+      tasks_sha256: scorecard.tasks.sha_prefix + '0'.repeat(52),
+      kept_ids: Array.from({ length: scorecard.tasks.kept_at_run }, (_, i) => `t-${i}`),
+    });
+    const syntheticDrawn = { ...drawnA, eligible: { 'claude-opus-5-5': 785, 'particle-1': 766 }, cellCounts };
+    expect(() => verifyCountedPhase2Run(matchingDir, syntheticDrawn)).not.toThrow();
+    expect(() => verifyCountedPhase2Run(matchingDir, { ...syntheticDrawn, eligible: { 'claude-opus-5-5': 784, 'particle-1': 766 } })).toThrow(/eligible/);
+    const flippedVerdict = { ...cellCounts, 'paraphrase|A|claude-opus-5-5': { ...cellCounts['paraphrase|A|claude-opus-5-5']!, correct: cellCounts['paraphrase|A|claude-opus-5-5']!.correct + 1 } };
+    expect(() => verifyCountedPhase2Run(matchingDir, { ...syntheticDrawn, cellCounts: flippedVerdict })).toThrow(/correct is/);
+    const wrongTimeDir = runDir('fp-wrong-time', {
+      identity: {
+        control: false,
+        labellers: null,
+        started_at: '2026-11-10T00:00:00.000Z',
+        finished_at: scorecard.run.finished_at,
+        runner_commit: scorecard.run.runner_commit,
+        harness_digest: scorecard.run.harness_digest,
+        gbrain_loaded_commit: scorecard.run.gbrain_loaded_commit,
+        tool_defs_digest: scorecard.run.tool_defs_digest,
+      },
+      tasks_sha256: scorecard.tasks.sha_prefix + '0'.repeat(52),
+      kept_ids: Array.from({ length: scorecard.tasks.kept_at_run }, (_, i) => `t-${i}`),
+    });
+    expect(() => verifyCountedPhase2Run(wrongTimeDir, syntheticDrawn)).toThrow(/identity\.started_at/);
+  });
+
+  test('a real-key run is refused before any request without a window, above its cap, or against an unverified source run', async () => {
     const dir = runDir('refused');
     const base = ['label', '--run', dir, '--out', join(tmp, 'refused-out'), '--budget-ledger', join(tmp, 'refused.db')];
     await expect(main([...base, '--budget-usd', '5'])).rejects.toThrow(/needs --paid-window/);
     await expect(main([...base, '--budget-usd', '16', '--paid-window', 'GST-0-test', '--window-cap-usd', '15'])).rejects.toThrow(/above paid window GST-0-test's cap/);
+    await expect(main([...base, '--budget-usd', '5', '--paid-window', 'GST-0-test', '--window-cap-usd', '15'])).rejects.toThrow(/does not match the counted live recall phase 2 scorecard/);
   });
 });

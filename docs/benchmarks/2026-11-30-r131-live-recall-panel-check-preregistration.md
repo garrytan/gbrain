@@ -122,3 +122,26 @@ Only aggregates leave the machine that ran it, published under `docs/benchmarks/
 `pilot-summary.json` and `summary.json` (counts per class and voter, failed votes, token usage per voter, kappa and
 interval overall and per answering model, the confusion counts). The items, the vote log and the item-level report stay
 there, readable only by their owner. The results page is `docs/benchmarks/2026-11-30-r131-live-recall-panel-check.md`.
+
+## Amendment (2026-12-01)
+
+The 2026-11-30 run drew 50 episodes per model (100 items total) under the original 2-of-3 rule, reported kappa 0.958
+(95% CI 0.90 to 1.02) on 96 counted items, and could not settle because 4 `cant_tell` items left it below the 100-item
+floor; its published `summary.json` stands as that run's record.
+
+Before any follow-up paid run under this registration:
+
+- **Draw (post-look extension note):** oversampled to 60 episodes per model (120 items total, seed 4259; stopping if
+  either model has fewer than 60 eligible episodes) so `cant_tell` ties still leave at least 100 counted items.
+  Because the seed is unchanged and the 96-item kappa (0.958) was already seen, this 120-item draw is a post-look
+  extension whose first 100 items repeat the 2026-11-30 draw alongside 20 new items (10 per model); an independent
+  fresh draw requires selecting a new seed before opening its paid window.
+- **Panel label and drop-rate bar (R138):** each active provider family holds total weight 1.0 (`gemini-4-neon` and
+  `gemini-4-carbon` split Google's 1.0 vote at 0.5 each; `claude-opus-5-5` holds 1.0), requiring a strict majority
+  (`> 50%` of active family weight) with ties counted as `cant_tell`, and calibration fails if `cant_tell / items`
+  exceeds 15%.
+- **Run isolation and third-family refusal:** any follow-up paid run uses a fresh output directory, verifies `--run`
+  against the counted phase 2 scorecard timestamps and per-cell counts, and requires a new granted paid window.
+  `labelRun` now refuses live paid runs seating fewer than 3 distinct provider families; opening the follow-up paid
+  window requires wiring an authorized 4th-family route, ledger pricing, and private-notes authorization
+  (`panelFor(..., { minFamilies: 3 })`) first.
