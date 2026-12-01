@@ -21,7 +21,7 @@ import { newMirrorCounters } from '../../src/shadow/mirror.ts';
 import { wrapShadowEngine } from '../../src/shadow/wrapper.ts';
 import { createWriteSampler } from '../../src/shadow/write-capture.ts';
 import { CAPTURE_TABLES, CAPTURE_TRIGGERS, captureIntact, captureManifestPath, ensureCaptureHooks, installCaptureHooks, removeCaptureHooks } from '../../src/shadow/capture-hooks.ts';
-import { closeCaptureReaders } from '../../src/shadow/pg-capture.ts';
+import { TICK_MS, captureReader, closeCaptureReader, closeCaptureReaders } from '../../src/shadow/pg-capture.ts';
 import { persistencePostgresTemplate } from '../helpers/persistence-postgres.ts';
 import { assertSafeE2eDatabaseUrl } from '../helpers/db-guard.ts';
 import { hasDatabase } from './helpers.ts';
@@ -290,6 +290,32 @@ const reason = (e: Ev): string => e.reason ?? (e.pre !== undefined ? (e.moved ? 
       expect(events.map(reason)).toEqual(['capture_off']);
     } finally { await other.end({ timeout: 5 }); await removeCaptureHooks(e, d); }
   }, 120_000);
+
+  // One-shot CLI writes (lane-owner ruling EMBER-swapgap-plan-doit:1828-PST): the reader's first tick could run before the primary connected.
+  test('a reader whose first connects fail keeps start() waiting and retries soon: start() resolves with a mark once a tick succeeds', async () => {
+    const e = clones[1]!.engine;
+    const d = dir();
+    await installCaptureHooks(e, d);
+    const late = { connectedDatabaseUrl: undefined as string | undefined } as unknown as PostgresEngine; // not connected yet, as at attach time in a CLI process
+    const reader = captureReader(late);
+    try {
+      setTimeout(() => { (late as unknown as { connectedDatabaseUrl: string }).connectedDatabaseUrl = urlOf(e); }, 40);
+      const t0 = performance.now();
+      await reader.start();
+      const waited = performance.now() - t0;
+      expect({ mark: reader.mark() !== undefined, generation: reader.mark()?.generation !== null, fast: waited < TICK_MS }).toEqual({ mark: true, generation: true, fast: true });
+    } finally { await closeCaptureReader(late); await removeCaptureHooks(e, d); }
+  }, 60_000);
+
+  test('a reader that can never connect ends start() within the fast retries, with no mark', async () => {
+    const never = { connectedDatabaseUrl: undefined } as unknown as PostgresEngine;
+    const reader = captureReader(never);
+    try {
+      const t0 = performance.now();
+      await reader.start();
+      expect({ mark: reader.mark(), bounded: performance.now() - t0 < 2_000 }).toEqual({ mark: undefined, bounded: true });
+    } finally { await closeCaptureReader(never); }
+  }, 60_000);
 
   test('every sample reserved at sampling time (B1 item 11) is consumed by exactly one line, at the root and in transactions, committed or rolled back', () => {
     expect(tokens.reserved).toBeGreaterThan(10); // the tests above reserved samples on every path

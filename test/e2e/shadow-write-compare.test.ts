@@ -34,9 +34,9 @@ import { newMirrorCounters } from '../../src/shadow/mirror.ts';
 import { wrapShadowEngine } from '../../src/shadow/wrapper.ts';
 import { createWriteSampler } from '../../src/shadow/write-capture.ts';
 import { installCaptureHooks } from '../../src/shadow/capture-hooks.ts';
-import { closeCaptureReader, closeCaptureReaders } from '../../src/shadow/pg-capture.ts';
+import { candidates, captureReader, closeCaptureReader, closeCaptureReaders, type CaptureMark } from '../../src/shadow/pg-capture.ts';
 import { createWriteComparer } from '../../src/shadow/write-compare-child.ts';
-import { MAX_PRE_LINKS, STATE_COLUMNS, WRITE_SAMPLE_FORMAT, type WriteEvent } from '../../src/shadow/write-compare.ts';
+import { MAX_PRE_LINKS, STATE_COLUMNS, WRITE_SAMPLE_FORMAT, pageRefs, type WriteEvent } from '../../src/shadow/write-compare.ts';
 import { fillSeedFixture } from '../helpers/shadow-seed-fixture.ts';
 import { page, settle, tallyOn, until } from '../helpers/shadow-write-compare-scenarios.ts';
 import { persistencePostgresTemplate } from '../helpers/persistence-postgres.ts';
@@ -1054,6 +1054,58 @@ const ACME = 'companies/acme-example';
     expect([sample.outcome, sample.reason, Boolean(sample.moved)]).toEqual(['uncomparable', 'capture_unowned', false]);
     const [after] = await primary().executeRaw<{ origin: string | null }>(`SELECT l.origin_page_id::text AS origin FROM links l JOIN pages f ON f.id = l.from_page_id WHERE f.slug = 'people/bob-example'`);
     expect(after!.origin).toBeNull();
+  }, 120_000);
+
+  /*
+   * A root addLink (review finding F3, lane-owner ruling EMBER-swapgap-plan-doit:1828-PST): it returns no count, but its SQL is one unconditional upsert
+   * of one row, so the transaction that wrote a links image of exactly that row (its from page, its to page, its origin) is the write's. Nothing
+   * else names it: not a page image of its ends, not a link with only one of its ends, the reverse link, or the same ends in another source.
+   */
+  const addLinkOwners = async (args: unknown[], mark: CaptureMark): Promise<string[]> =>
+    candidates((sql, params) => primary().executeRaw(sql, params as never), mark, { op: 'addLink', seen: args, encoded: [], kept: { said: {} } }, pageRefs('addLink', args), []);
+  const freshMark = async (): Promise<CaptureMark> => { const r = captureReader(primary()); await r.start(); await r.start(); return r.mark()!; };
+
+  test('F3 a root addLink is owned only by a links image of its exact row: page images, one-end links, the reverse link and another source name no owner; two writers of the row are two', async () => {
+    await primary().executeRaw("INSERT INTO sources (id, name) VALUES ('src-b', 'src-b') ON CONFLICT DO NOTHING");
+    for (const slug of [ALICE, ACME]) await primary().putPage(slug, page(`${slug} in src-b`), { sourceId: 'src-b' } as never);
+    await primary().putPage('notes/origin-example', page('origin'));
+    await primary().putPage('people/bob-example', page('bob'));
+    const mark = await freshMark();
+    const own = [ALICE, ACME, 'again', 'member_of'];
+    await primary().executeRaw(`UPDATE pages SET title = title || ' (renamed)' WHERE slug = ANY($1::text[]) AND source_id = 'default'`, [[ALICE, ACME]]); // a page image of both ends
+    await primary().addLink(ALICE, 'people/bob-example', 'one end', 'member_of'); // a link with only the from end
+    await primary().addLink(ACME, ALICE, 'reverse', 'member_of'); // the reverse link
+    await primary().addLink(ALICE, ACME, 'src-b', 'member_of', undefined, undefined, undefined, { fromSourceId: 'src-b', toSourceId: 'src-b' }); // the same slugs in another source
+    await primary().addLink(ALICE, ACME, 'with an origin', 'member_of', 'manual', 'notes/origin-example'); // the same ends, another row (its origin)
+    const noise = { owners: await addLinkOwners(own, mark), mixedCase: await addLinkOwners([ALICE.toUpperCase(), ACME, 'x', 'member_of'], mark) };
+    await primary().addLink(ALICE, ACME, 'again', 'member_of');
+    const one = await addLinkOwners(own, mark);
+    const withOrigin = await addLinkOwners([ALICE, ACME, 'with an origin', 'member_of', 'manual', 'notes/origin-example'], mark);
+    const otherSource = await addLinkOwners([ALICE, ACME, 'src-b', 'member_of', undefined, undefined, undefined, { fromSourceId: 'src-b', toSourceId: 'src-b' }], mark);
+    await primary().addLink(ALICE, ACME, 'and again', 'member_of'); // a second transaction writes the same row
+    const two = await addLinkOwners(own, mark);
+    expect({ noise, one: one.length, withOrigin: withOrigin.length, otherSource: otherSource.length, distinct: new Set([...one, ...withOrigin, ...otherSource]).size, two: two.length, twoHoldsOne: two.includes(one[0]!) })
+      .toEqual({ noise: { owners: [], mixedCase: [] }, one: 1, withOrigin: 1, otherSource: 1, distinct: 3, two: 2, twoHoldsOne: true });
+  }, 120_000);
+
+  test('F3 a sampled root addLink of a type with no temporal state reaches the real Rust replay: a new link compares, a repeat is nothing_to_compare, and another writer of the row makes it capture_ambiguous', async () => {
+    await primary().putPage('people/bob-example', page('bob'));
+    const { inbox, wrapped } = await prod();
+    await wrapped.addLink(ALICE, 'people/bob-example', 'knows Bob', 'member_of'); // a new row
+    await until(() => inbox.length >= 1);
+    await wrapped.addLink(ALICE, 'people/bob-example', 'knows Bob', 'member_of'); // the same row again: an upsert that changes nothing
+    await until(() => inbox.length >= 2);
+    const raw = primary().addLink.bind(primary());
+    const other = spyOn(primary(), 'addLink').mockImplementationOnce(async (...args: Parameters<BrainEngine['addLink']>) => {
+      await primary().executeRaw(`UPDATE links SET context = 'another writer' WHERE context = 'knows Bob'`); // another transaction writes the row after the mark
+      return raw(...args);
+    });
+    try { await wrapped.addLink(ALICE, 'people/bob-example', 'knows Bob, again', 'member_of'); } finally { other.mockRestore(); }
+    await until(() => inbox.length >= 3);
+    expect(inbox.map((e) => [e.op, e.outcome ?? (e.pre !== undefined ? 'sample' : undefined), e.reason])).toEqual([['addLink', 'sample', undefined], ['addLink', 'sample', undefined], ['addLink', 'uncomparable', 'capture_ambiguous']]);
+    const first = await compare(inbox.slice(0, 1));
+    const repeat = await compare(inbox.slice(1, 2));
+    expect({ first: [first.comparable, first.unexplained_difference], repeat: repeat.uncomparable_by_reason }).toEqual({ first: [1, 0], repeat: { nothing_to_compare: 1 } });
   }, 120_000);
 });
 

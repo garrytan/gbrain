@@ -361,7 +361,7 @@ async function windowBroken(q: Q, mark: CaptureMark, before: string[]): Promise<
 }
 
 /** The transactions that may be this write's: for a putPage the one whose image of the page carries the revision it returned; for a write that counts rows, any later one that changed its pages or their links. */
-async function candidates(q: Q, mark: CaptureMark, item: CapturedWrite, targets: PageRef[], before: string[]): Promise<string[]> {
+export async function candidates(q: Q, mark: CaptureMark, item: CapturedWrite, targets: PageRef[], before: string[]): Promise<string[]> {
   const later = `i.xid >= pg_snapshot_xmin($1::text::pg_snapshot) AND NOT pg_visible_in_snapshot(i.xid, $1::text::pg_snapshot) AND NOT (i.xid::text = ANY($2::text[]))`;
   if (item.op === 'putPage') {
     if (typeof item.kept.revision !== 'string') return [];
