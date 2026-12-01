@@ -25,6 +25,7 @@ import type { OperationContext } from '../ops/contract.ts';
 import { opError, OperationError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
 import { faultPoint } from '../persistence/fault-points.ts';
+import { scrubCapturedPages } from '../persistence/capture-scrub.ts';
 import { contentHash, rowToPage } from '../utils.ts';
 import { rewriteLiveSegmentedFences, rewriteSegmentedGeneration, segmentedBodyContains } from '../page-body/segment-rewrite.ts';
 import { continueDerivationPurges, derivationPurgeState, recordDerivationPurge } from '../page-body/segment-derive.ts';
@@ -306,6 +307,9 @@ export async function rewritePageBodies(tx: BrainEngine, sourceId: string, pages
       WHERE source_id=$1 AND id=$2`, [sourceId, page.id, compiled, timeline, hash]));
     out.rewritten.push(page.slug);
   }
+  // The shadow write capture copied each affected page's old bodies, purged rows included: those copies go in this transaction (nothing without a
+  // capture). Every affected page, rewritten or not: an earlier edit may have dropped the row from the live body while its old body stays captured.
+  await scrubCapturedPages(tx, sourceId, pages.map(p => p.slug), pages.map(p => p.page_id));
   return out;
 }
 
