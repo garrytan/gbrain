@@ -22,7 +22,7 @@ the operator, so each message names the next action instead of only describing t
 
 | Goal | Command | Cost | Target time |
 |---|---|---:|---:|
-| Read the current verdict | README, "How gbrain compares" | $0 | under 2 minutes |
+| Read the current verdict | README, "How gbrain compares" (current summary) and [archived October 2026 Q1 tables](benchmarks/2026-10-06-scoreboard/scoreboard.md) | $0 | under 2 minutes |
 | Verify the published tables, or regenerate every table and aggregate from a receipt's rows | `bun run eval:scoreboard check` | $0 | under 2 minutes after `bun install` |
 | Run the whole pipeline on the fake system | `bun run eval:scoreboard fixture` | $0 | under 5 minutes |
 | See the chain behind one number | `bun run eval:scoreboard explain <row> <column>` | $0 | seconds |
@@ -35,8 +35,10 @@ The time targets are measured by a fresh agent on a fresh machine before publica
 byte differs. It also scans receipts for provider keys and keeps the receipt tree under its size budget. The Q1
 publication releases aggregates only (preregistration amendment A25): the README headline block, `scoreboard.md` and a
 `SHA256SUMS` file on the results branch, with the full receipt sealed in custody until the current-master rerun (F6).
-Without the receipt, `check --sums <SHA256SUMS>` (or `check --commit <results-branch commit>`) checks the published
-README block and `scoreboard.md` against the committed hashes; the full recompute from rows is `check --receipt <dir>`.
+Without the receipt, `check --sums <SHA256SUMS>` (or `check --commit <results-branch commit>`) checks the archived
+README headline block ([readme-headline-archive.txt](benchmarks/2026-10-06-scoreboard/readme-headline-archive.txt),
+declared in `publication.json`'s `archived_render_targets`) and `scoreboard.md` against the committed hashes; the full
+recompute from rows is `check --receipt <dir>`.
 [The report](benchmarks/2026-10-06-scoreboard-report.md#provenance) records the commit and hash.
 
 **`fixture`** runs the protocol's reference fake system end to end with no provider key and no Docker: the Python
@@ -208,6 +210,13 @@ preregistration.
 
 How this page changed, newest first. Measurement history lives in the dated reports and in
 [CHANGELOG.md](../CHANGELOG.md).
+
+### 2026-12-01: Archived October headline block
+
+The October 2026 Q1 headline block moved out of `README.md` into
+`docs/benchmarks/2026-10-06-scoreboard/readme-headline-archive.txt` (declared in `publication.json`'s
+`archived_render_targets`). `check --sums` and `check --commit` resolve archived targets from that map so the
+published `SHA256SUMS` still verifies byte for byte.
 
 ### 2026-11-26: one ledger per paid window
 

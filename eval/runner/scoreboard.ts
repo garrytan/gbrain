@@ -287,6 +287,7 @@ export interface CampaignManifest {
   tables?: string;
   disclosures: string[];
   render_targets: string[];
+  archived_render_targets?: Record<string, string>;
 }
 
 export interface CostSpeedFile {
@@ -1157,24 +1158,48 @@ export function strayHedgeFiles(receipt: string, campaign: CampaignManifest, ren
   return campaign.cells.map(c => join(receipt, HEDGE_FILE.replace('<cell_id>', c.cell_id))).filter(p => existsSync(p) && !written.has(p));
 }
 
-export function renderAll(receipt: string, d: Derivation, campaign: CampaignManifest): Rendered {
+function resolveArchivedRenderTarget(target: string, campaign?: Pick<CampaignManifest, 'campaign_id' | 'archived_render_targets'>, publicationPath = join(ROOT, 'docs/benchmarks/2026-10-06-scoreboard/publication.json')): string {
+  const direct = campaign?.archived_render_targets?.[target];
+  if (typeof direct === 'string' && direct.trim()) return direct;
+  if (campaign?.campaign_id === 'q1-scoreboard' && existsSync(publicationPath)) {
+    const pub = JSON.parse(readFileSync(publicationPath, 'utf8')) as { archived_render_targets?: Record<string, string> };
+    const fallback = pub.archived_render_targets?.[target];
+    if (typeof fallback === 'string' && fallback.trim()) return fallback;
+  }
+  return target;
+}
+
+export function renderAll(receipt: string, d: Derivation, campaign: CampaignManifest, publicationPath = join(ROOT, 'docs/benchmarks/2026-10-06-scoreboard/publication.json')): Rendered {
   const sb = d.scoreboard;
   const files = [{ path: join(receipt, 'scoreboard.json'), text: scoreboardJson(sb) }, { path: join(receipt, 'scoreboard.md'), text: renderReport(sb) }, ...d.hedge.map(h => ({ path: join(receipt, HEDGE_FILE.replace('<cell_id>', h.cell_id)), text: h.text }))];
+  const reservedPaths = new Set<string>([
+    ...files.map(f => resolve(f.path)),
+    resolve(receipt, SUMS_FILE),
+    resolve(receipt, 'campaign.json'),
+    resolve(receipt, 'power.json'),
+  ]);
   const commitments: Array<{ name: string; text: string }> = [];
+  const targetPaths = new Set<string>();
   for (const t of campaign.render_targets) {
-    const path = resolve(ROOT, t);
-    const base = campaign.receipt_base ?? relative(dirname(path), receipt);
-    const tables = campaign.tables ? relative(dirname(path), resolve(ROOT, campaign.tables)) : null;
+    const logicalPath = resolve(ROOT, t);
+    const outTarget = resolveArchivedRenderTarget(t, campaign, publicationPath);
+    const path = resolve(ROOT, outTarget);
+    if (reservedPaths.has(path) || targetPaths.has(path)) {
+      throw invalid(receipt, `render target ${t} resolves to ${outTarget}, which collides with another rendered output`, 'two render targets or receipt outputs must not write to the same destination path', { next: 'report', user_message: `give ${t} its own destination path in archived_render_targets so no two outputs share ${outTarget}` });
+    }
+    targetPaths.add(path);
+    const base = campaign.receipt_base ?? relative(dirname(logicalPath), receipt);
+    const tables = campaign.tables ? relative(dirname(logicalPath), resolve(ROOT, campaign.tables)) : null;
     if (t.endsWith('/scoreboard.md')) { const text = renderReport(sb, base, tables); files.push({ path, text }); commitments.push({ name: `render/${t}`, text }); continue; }
     const current = existsSync(path) ? readFileSync(path, 'utf8') : '';
     const block = renderHeadline(sb, base, tables);
     commitments.push({ name: `render/${t}#scoreboard:headline`, text: block });
     const next = replaceBlock(current, block);
-    if (next === null) throw invalid(receipt, `${t} has no ${README_BEGIN} … ${README_END} block`, 'the README headline is generated into a marked block so check can compare it byte for byte', { next: 'report', user_message: `add the two marker lines to ${t} where the headline belongs, then run render` });
+    if (next === null) throw invalid(receipt, `${outTarget} has no ${README_BEGIN} … ${README_END} block`, 'the README headline is generated into a marked block so check can compare it byte for byte', { next: 'report', user_message: `add the two marker lines to ${outTarget} where the headline belongs, then run render` });
     files.push({ path, text: next });
   }
   const sealedIds = campaign.sets.filter(s => s.sealed).flatMap(s => s.scheduled.map(q => q.question_id));
-  for (const f of files.filter(x => x.path.endsWith('.md') || campaign.render_targets.some(t => resolve(ROOT, t) === x.path))) {
+  for (const f of files.filter(x => x.path.endsWith('.md') || targetPaths.has(x.path))) {
     const n = sealedIds.filter(id => f.text.includes(id)).length;
     if (n) throw new ScoreboardError({ code: 'SEALED_ID_IN_PUBLIC_FILE', message: `${rel(f.path)} would print ${n} question id${n === 1 ? '' : 's'} of a sealed set`, why: 'a held-out set\'s question ids stay in custody; public files carry counts by reason', fix: { next: 'report', user_message: 'find the table or disclosure that prints question ids and make it print counts; nothing was written', verify: checkArgv(receipt) } });
   }
@@ -1199,9 +1224,9 @@ export function sha256Sums(receipt: string, rendered: Array<{ path: string; text
 }
 
 /** A render target's committed public text as SHA256SUMS commits it: the full file, or the README headline block. */
-function committedRender(name: string): string | null {
+function committedRender(name: string, archivedTargets: Record<string, string> = {}): string | null {
   const [t, block] = name.slice('render/'.length).split('#');
-  const path = resolve(ROOT, t);
+  const path = resolve(ROOT, archivedTargets[t] ?? t);
   if (!existsSync(path)) return null;
   const text = readFileSync(path, 'utf8');
   if (!block) return text;
@@ -1214,7 +1239,8 @@ function committedRender(name: string): string | null {
  * and every `render/` line matches the committed public file it names. The full receipt is checked in custody.
  */
 export function checkSums(sums: string, publicationPath = join(ROOT, 'docs/benchmarks/2026-10-06-scoreboard/publication.json')): CheckResult {
-  const pub = (JSON.parse(readFileSync(publicationPath, 'utf8')) as { published: { sha256: string | null } }).published;
+  const pubConfig = JSON.parse(readFileSync(publicationPath, 'utf8')) as { published: { sha256: string | null }; archived_render_targets?: Record<string, string> };
+  const pub = pubConfig.published;
   const verify = ['bun', 'eval/runner/scoreboard.ts', 'check', '--sums', rel(sums)];
   const messages: ScoreboardMessage[] = [];
   const text = readFileSync(sums);
@@ -1222,7 +1248,7 @@ export function checkSums(sums: string, publicationPath = join(ROOT, 'docs/bench
   const renders = text.toString('utf8').split('\n').filter(Boolean).map(l => l.split('  ')).filter(([, name]) => name?.startsWith('render/'));
   if (!renders.length) messages.push({ code: 'RECEIPT_INVALID', message: `${rel(sums)} commits no rendered public file`, why: 'an aggregate publication is checked through its render lines', fix: { next: 'report', user_message: 're-render the receipt in custody with the current scoreboard.ts', verify } });
   for (const [hash, name] of renders) {
-    const committed = committedRender(name);
+    const committed = committedRender(name, pubConfig.archived_render_targets);
     if (committed !== null && sha256(committed) === hash) continue;
     messages.push({ code: 'SCOREBOARD_STALE', message: `${name.slice('render/'.length)} ${committed === null ? 'is missing' : 'does not match the published SHA256SUMS'}`, why: 'the committed public tables must be the ones the custody receipt rendered', fix: { next: 'report', user_message: 'restore the rendered file from the custody render; never edit generated tables by hand', verify } });
   }

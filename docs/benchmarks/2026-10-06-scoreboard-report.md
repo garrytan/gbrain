@@ -1,8 +1,9 @@
 # The head-to-head memory scoreboard (Q1): report layout
 
 **Status: published, aggregates only (A25).** This page fixes where each part of the Q1 report goes and records how the
-published tables are checked. The generated tables are in [scoreboard.md](2026-10-06-scoreboard/scoreboard.md) and the
-README headline block; nothing on this page is a result.
+published tables are checked. The generated tables are in [scoreboard.md](2026-10-06-scoreboard/scoreboard.md) and the archived
+README headline block ([readme-headline-archive.txt](2026-10-06-scoreboard/readme-headline-archive.txt)); nothing on
+this page is a result.
 The rules it follows are in the [preregistration](2026-10-06-scoreboard-preregistration.md); every system is named
 by kind, and products appear only on [comparisons and their protocols](../comparison-systems.md).
 
@@ -49,7 +50,8 @@ headline block between its markers), so its hash commits the receipt and the pub
 **How it is checked.** In custody, `bun eval/runner/scoreboard.ts check --receipt <dir> --custody` recomputes every table
 from the rows. Anywhere, `bun eval/runner/scoreboard.ts check --commit <commit>` reads `published/q1-scoreboard/` at that
 results-branch commit, refuses a `SHA256SUMS` hash other than the one `publication.json` records, and checks the
-committed README block and `scoreboard.md` against their `render/` lines; `check --sums <SHA256SUMS>` does the same from
+archived README headline block (resolved through `publication.json`'s `archived_render_targets`) and `scoreboard.md`
+against their `render/` lines; `check --sums <SHA256SUMS>` does the same from
 a local copy. When the full receipt is released, `check --commit` recomputes it from the rows.
 
 | Field | Value |

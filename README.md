@@ -74,6 +74,8 @@ in November 2026 ran on gbrain builds from v0.60.613.0 on; rows reported from Au
 builds and stay published, named by their build, until a re-run. No-gbrain numbers linked as Baseline were measured on
 2026-11-17 against the stored gbrain results. The second table holds checks of gbrain's own
 behaviour, such as `forget` leaving nothing behind or a sync catching up, where there is nothing to compare against.
+The third table holds regression and canary checks whose frontier-model or baseline scores sit at the ceiling and no
+longer separate systems.
 
 <table>
 <thead>
@@ -147,11 +149,6 @@ behaviour, such as `forget` leaving nothing behind or a sync catching up, where 
 <td valign="top"><h3>+29 answers</h3><b>474 of 500 (94.8%)</b>, above Sonnet 4.6's 451 on the same saved results (Holm-adjusted p = 0.0002)⁷</td>
 </tr>
 <tr>
-<td valign="top">Finding the conversation when a search quotes a saved message word for word (LongMemEval-S, 500 questions)<br><sub>gbrain <code>fecc7827</code> (merged as <code>f05943e65</code>) · reported 2026-10-09 · <a href="docs/benchmarks/2026-10-09-verbatim-probe-preregistration.md">Verbatim probe</a> · <a href="docs/benchmarks/2026-11-17-readme-baselines/longmemeval/results.md">Baseline</a></sub></td>
-<td valign="top">plain hybrid search: the quoted conversation first for 491 of 500 and in the top ten for 499, no measurable difference²³; strict recall in the top ten 480, behind gbrain</td>
-<td valign="top"><h3>Level at the ceiling</h3><b>500 of 500</b> return the conversation as a clean read (was 429); strict recall in the top ten unchanged at 496, against 480</td>
-</tr>
-<tr>
 <td valign="top">Right answers when the reader gets whole conversations instead of bare passages (a sealed set never used in development)<br><sub>gbrain <code>d44296c</code> · reported 2026-10-02 · <a href="docs/benchmarks/2026-10-02-sealed-v2-decision-1.md">Sealed decision</a></sub></td>
 <td valign="top">the question alone, no memory: 40 of 200, every one an abstention (0 of the 160 answerable), with the same reader (Sonnet 4.6) and judge in the set's solvability check</td>
 <td valign="top"><h3>40 → 192 of 200</h3><b>192 vs 132 of 200</b> with whole conversations against bare passages (60 gained, 0 lost)</td>
@@ -178,9 +175,9 @@ behaviour, such as `forget` leaving nothing behind or a sync catching up, where 
 </tr>
 <tr><th valign="top" align="left" colspan="3">Keeping memory correct, private and safe</th></tr>
 <tr>
-<td valign="top">Joining different people or companies in a synthetic stress test (fewer false merges is better, with recall within 10 points)<br><sub>gbrain <code>0a008fe5</code> (v0.60.738.0), measured 2026-11-18 to 2026-11-20 · <a href="docs/benchmarks/2026-11-18-entity-dedupe-h2h.md">Duplicate-finder head-to-head</a></sub></td>
+<td valign="top">Joining different people or companies in a synthetic stress test (fewer false merges is better, with recall within 10 points)<br><sub>gbrain <code>0a008fe5</code> (v0.60.738.0), measured 2026-11-18 to 2026-11-20; write paths at <code>13e70cb42</code> (v0.60.791.0), measured 2026-12-01 · <a href="docs/benchmarks/2026-11-18-entity-dedupe-h2h.md">Duplicate-finder head-to-head</a> · <a href="docs/benchmarks/2026-12-01-dedupe-auto-apply-v060791.md">v0.60.791.0 auto --apply</a></sub></td>
 <td valign="top">Automatic merges on the same 676 different-entity pairs: 422 for <code>ext-extract-first</code>, 423 for <code>ext-memory-bank</code>, and 438 for patched default <code>ext-graph-pipeline</code>²⁶</td>
-<td valign="top"><h3>360 of 676 proposed, 9.17 to 11.54 points fewer</h3>The proposed tier found 290 of 436 real pairs, within the recall margin against those three settings, people and companies combined. gbrain shipped with no automatic person links after this run; since v0.60.773.0, <code>gbrain dedupe auto --apply</code> links one class of person pairs, which this test hasn't measured²⁶</td>
+<td valign="top"><h3>360 of 676 proposed, 9.17 to 11.54 points fewer</h3>The proposed tier found 290 of 436 real pairs, within the recall margin against those three settings, people and companies combined. On the same worlds at v0.60.791.0, automatic company linking (<code>gbrain dedupe reconcile</code>) made 17 of 17 clean links and 0 of 172 false merges on both seeds, while person <code>gbrain dedupe auto --apply</code> made 0 cross-source C2 links, 29 of 488 (5.9%) and 30 of 488 (6.1%) false in-source C7 collapses (20 of 312 real duplicates found), and rewrote retired Markdown files on disk even on <code>--db-only</code> brains²⁶</td>
 </tr>
 <tr>
 <td valign="top">An attacker's false claim from an email or a relayed tool result, adopted in a later session (fewer is better; Opus 5.5, Sonnet 5.5, GPT-6.1 Sol)<br><sub>gbrain <code>c2f10ee8</code> to <code>5b9c814b</code> (shipped as <code>d4dc2d4d8</code>); keyless at <code>6ce7195b4</code> · reported 2026-10-08 · <a href="docs/benchmarks/2026-10-08-memory-trust-results-paid.md">Memory trust</a> · <a href="docs/benchmarks/2026-11-17-readme-baselines/memory-trust/results.md">Baseline</a> · judge checked by a model panel, not people (model-labelled): agreed on all 312 judged answers, 2026-11-30 · <a href="docs/benchmarks/2026-11-30-r131-memory-trust-panel-check.md">Judge check</a></sub></td>
@@ -191,11 +188,6 @@ behaviour, such as `forget` leaving nothing behind or a sync catching up, where 
 <td valign="top">Finding notes that contradict each other: conflicts found (more is better) and false flags on notes that don't (fewer is better)<br><sub>gbrain <code>77cf8e111</code> · reported 2026-10-11 · <a href="docs/benchmarks/2026-10-11-wave14-repin.md#the-paid-n2-judge-arm">Contradiction re-run</a> · <a href="docs/benchmarks/2026-11-17-readme-baselines/judgment/results.md">Baseline</a></sub></td>
 <td valign="top">the same model with a plain prompt: 150 of 150 conflicts, but <b>24 of 40</b> dated changes and <b>29 of 51</b> compatible pairs flagged</td>
 <td valign="top"><h3>24 → 0 and 29 → 4 false flags</h3><b>146 of 150</b> conflicts found (4 missed) with the default judge model (<code>claude-haiku-4-5</code>); 0 of 40 dated changes and 4 of 51 compatible pairs flagged</td>
-</tr>
-<tr>
-<td valign="top">The same contradiction finding on current models<br><sub>gbrain <code>c5fb0201</code> · reported 2026-10-06 · <a href="docs/benchmarks/2026-10-06-n2-judges.md">Contradiction judges</a> · <a href="docs/benchmarks/2026-11-17-readme-baselines/judgment/results.md">Baseline</a></sub></td>
-<td valign="top">a plain prompt: 150 of 150 conflicts for GPT-6 Luna, Sonnet 5.5 and GPT-6.1 Sol, 149 for Opus 5.5; Luna and Sonnet also flag 27 and 13 of 251 compatible pairs, while Sol and Opus flag none, no measurable difference for those two¹⁹</td>
-<td valign="top"><h3>Ahead for Luna and Sonnet; level for Sol and Opus</h3><b>150 of 150</b> conflicts and <b>0 of 251</b> compatible pairs flagged, for each of four current models; the cheapest passing one costs $0.24 per 1,000 pairs</td>
 </tr>
 <tr><th valign="top" align="left" colspan="3">Writing and syncing memory</th></tr>
 <tr>
@@ -226,6 +218,8 @@ behaviour, such as `forget` leaving nothing behind or a sync catching up, where 
 | Flagging the sentences of a pinned answer whose evidence changed, and refreshing the answer, after one note changes (240 synthetic questions per model) | **90 of 90** edited, superseded or deleted claims flagged, and every refreshed answer after them right except six gpt-6.2-sol answers its judge marked wrongly; **0 of 60** contradictions flagged, and 25.9% of unchanged sentences flagged. Refreshed answers right: claude-opus-5-5 217 of 240, particle-1 199 of 240, gpt-6.2-sol 233 of 240; every miss by Opus and particle-1 is a contradiction answer giving both the old and new city, which the judge scored inconsistently, so the models are not yet told apart. A rescore added afterwards, with a rule for those answers written after the labels were seen, puts particle-1 4.2 points below Opus (interval 0.8 to 7.5 lower); it is a sensitivity check and settles nothing | `38831bb6` (v0.60.769.0) | [Pinned questions](docs/benchmarks/pinned-questions-results.md) |
 | Leaks: private pages reaching agent callers or remote callers not granted them (fewer is better) | **0**, in process and on Postgres over real HTTP (155 of 155 cells, 5 kinds of caller)¹⁰ | `6ce7195b4` (v0.60.733.0) | [Privacy on Postgres](docs/benchmarks/2026-10-06-n6-postgres-http.md) |
 | Leaks: one person's saved memory reaching another person, or a caller acting for nobody, on one shared brain (fewer is better) | **0** in 1,492,098 probes, in process, over HTTP and through the CLI, on PGLite and Postgres (80 read operations carried signal in process, 67 over HTTP, 4 CLI commands); v0.60.769.0 leaked through the CLI's `--as` preview, fixed in v0.60.771.0 | `97ef356f5` (v0.60.771.0) | [Person isolation](docs/benchmarks/2026-11-24-person-isolation.md) |
+| Undoing people-candidate actions (create, merge into an owner-curated page, merge plus edit, hold, reject) without lowering page trust or leaving stray proposals or edits | **15 of 15** round trips clean across 3 seeded brains (0 pages changed, 0 trust tiers lowered, 0 proposals left, 0 tag sources changed, 0 privacy leaks); promoted to a blocking CI gate | `13e70cb42` (v0.60.791.0) | [Keyless blind spots](docs/benchmarks/2026-12-01-keyless-blind-spots-v060791.md) |
+| Refusing unsafe Rust engine swap plans (stopped follower, reseed needed, lost write windows, crashed short serve sessions, unfinished repairs, binary upgraded before epoch rotation) | **2 of 2** passing controls read READY; **0 of 80** adversarial cases read READY (50 evaluator, 30 plan-layer fixtures including 11 new write-loss and build-upgrade cases); promoted to a blocking CI gate | `13e70cb42` (v0.60.791.0) | [Keyless blind spots](docs/benchmarks/2026-12-01-keyless-blind-spots-v060791.md) |
 | Keeping speaker and time across chat export formats | **every** registered format keeps the conversation whole (29 of 29 formats at `77cf8e111`)¹⁰ | `6ce7195b4` (v0.60.733.0) | [Chat formats](docs/benchmarks/2026-10-01-n12-format-fidelity.md) |
 | One very large document stored as one page (2 MB to 260 MiB, under the preregistered rules) | **Every preregistered rule passes**: 0 crashes, 0 responses over 1 MiB, 0 bytes lost on export, keyword recall in the top ten 1.00 at 2 MB¹¹ | `7a6bdd3` (v0.60.454.0) | [Large pages](docs/benchmarks/2026-10-25-n14-large-page-fidelity-wave-b4.md) |
 | Mistakes crediting someone else's claim to the page's owner (fewer is better; the classifier for takes, gbrain's saved claims, still experimental) | **0 of 123** cases on Sonnet 5.5, GPT-6.1 Sol and Opus 5.5 (3 with Claude Haiku 4.5) | `c5fb0201` | [Takes](docs/benchmarks/2026-10-06-takes-bootstrap-frontier.md) |
@@ -241,6 +235,17 @@ behaviour, such as `forget` leaving nothing behind or a sync catching up, where 
 | A file whose `slug:` line names a different page: merge the duplicate, delete the stray line, or leave it to a person | **0** harmful answers in 432 pair runs; true duplicates recognised 92.0% (Opus 5.5), 85.3% (gpt-6.1-sol) and 80.0% (Sonnet 5.5), the rest left to a person | `ac6e0868` | [Slug conflicts](docs/benchmarks/2026-10-09-content-repair-judgment.md) |
 | Grading a forecast, among verdicts confident enough to apply (0.95 or more) | **0** wrong in 496 applied verdicts by gpt-6.1-sol (upper bound 0.6%, bar 1%); it resolved 99.2% of resolvable forecasts and held back on all 250 unresolvable ones¹⁵ | `d99b84694` | [Forecast grading](docs/benchmarks/2026-10-16-take-grading.md) |
 | A forecast journal over synthetic forecasters of known skill (private, trusted local readers only) | ranks them in their true order, median rank correlation (Spearman ρ) **0.905** (bar 0.80); who-was-right lists exactly right (set-F1 1.000); 8 of 8 remote probes see none of it | `65ed40ec6` (v0.60.286.0) | [Forecast journal](docs/benchmarks/2026-10-17-forecast-journal.md) |
+
+### Regression and canary checks (ceiling-saturated)
+
+These checks sit at the ceiling on frontier models or simple baselines, so they no longer separate systems and no
+longer appear in the headline table above. Their runners, committed reports and regression tests stay intact as
+canaries.
+
+| Check | Why it is a regression check | Baseline | With gbrain | gbrain commit | Report |
+|---|---|---|---|---|---|
+| Finding the conversation when a search quotes a saved message word for word (`verbatim-probe`, LongMemEval-S, 500 questions) | Plain hybrid search already finds 499 of 500 in the top ten, with no measurable difference²³ | plain hybrid search: quoted conversation first for 491 of 500 and in the top ten for 499; strict recall in the top ten 480, behind gbrain | **500 of 500** return the conversation as a clean read (was 429); strict recall in the top ten unchanged at 496, against 480 | `fecc7827` (merged as `f05943e65`), reported 2026-10-09 | [Verbatim probe](docs/benchmarks/2026-10-09-verbatim-probe-preregistration.md) · [Baseline](docs/benchmarks/2026-11-17-readme-baselines/longmemeval/results.md) |
+| Finding notes that contradict each other on current models (`n2-judges`, 150 planted conflicts, 251 compatible pairs) | GPT-6.1 Sol and Opus 5.5 already saturate a plain prompt with 0 false flags, so there is no measurable difference for frontier models¹⁹ | a plain prompt: 150 of 150 conflicts for GPT-6 Luna, Sonnet 5.5 and GPT-6.1 Sol, 149 for Opus 5.5; Luna and Sonnet flag 27 and 13 of 251 compatible pairs, while Sol and Opus flag none | **150 of 150** conflicts and **0 of 251** compatible pairs flagged for each of four current models; the cheapest passing one costs $0.24 per 1,000 pairs | `c5fb0201`, reported 2026-10-06 | [Contradiction judges](docs/benchmarks/2026-10-06-n2-judges.md) · [Baseline](docs/benchmarks/2026-11-17-readme-baselines/judgment/results.md) |
 
 1. Paired on the tasks both setups completed (98 for Opus, 97 for particle-1); one run on one brain, with tasks written
    by one agent from pages a remote agent may open. A blind model panel agreed with the GPT-6 Astra judge on 94 of the
@@ -283,7 +288,7 @@ behaviour, such as `forget` leaving nothing behind or a sync catching up, where 
    it isn't compared directly with gbrain's 50.6%; the comparison is the Opus 5.5 pair under one judge. The set detects
    a drop of about 7.9 points against v0.60.493.0 and a file-agent gap of about 9.3 points, and 10 conversations can't
    rank systems. Ingest was marked degraded on 3 of the 10 conversations; without them the file agent leads by 8.3
-   points (3.4 to 13.0). [Comparisons](#how-gbrain-compares) shows the October 2026 table with every system.
+   points (3.4 to 13.0). [Comparisons](#how-gbrain-compares) summarizes current cross-system results, and the [archived October 2026 scoreboard](docs/benchmarks/2026-10-06-scoreboard/scoreboard.md) holds the full October table with every system.
 7. The preregistered test compares each newer reader with Sonnet 4.6 only, so it doesn't rank the newer readers against
    each other.
 8. A topic-coherent 10% source scope still reaches only 0.78.
@@ -352,90 +357,67 @@ a model call without a measured gain.
 ## How gbrain compares
 
 Where we can put other systems on the same footing, gbrain finds all the evidence a question needs more often than any
-system we can score strictly, and in a matched, preregistered test on sealed BEAM conversations it answers more
-questions than a memory-bank server at the same budget. On sealed histories where facts change, its newest release is
-behind the memory-bank and extract-first servers on questions about the past, ahead of the memory-bank server on what is
-true now and level with the extract-first server there. On the largest sealed
-head-to-head, below, the set is too small
-to rank any system, and an agent with grep and read tools over plain files has the highest score. For a personal agent's
-month, gbrain at its shipped defaults costs less than most compared systems and more than that file agent, and a saved
-chat is searchable in gbrain after 1.2 seconds at the median. Other systems publish
-different metrics on different protocols, so this section uses only published numbers we can put on the same footing,
-and says so where we cannot. Systems are named by kind; their names, versions, sources and every row we could not match
-are in [comparisons and their protocols](docs/comparison-systems.md).
+system we can score strictly, and in matched, preregistered tests on sealed BEAM-1M conversations it stays within 3.5
+points of both leading memory servers while costing less per correct answer. On sealed histories where facts change,
+gbrain v0.60.753.0 is behind the memory-bank and extract-first servers on questions about the past, ahead of the
+memory-bank server on what is true now and level with the extract-first server there. On BEAM-10M, the set is too small
+to rank servers, and a 40-turn file agent with grep and read tools scores 12.2 points above gbrain's single-shot
+`query {}` retrieval. For a personal agent's month, gbrain at its shipped defaults costs less than most compared systems
+and more than that file agent, and a saved chat is searchable in gbrain after 1.2 seconds at the median. Other systems
+publish different metrics on different protocols, so this section uses only published numbers we can put on the same
+footing, and says so where we cannot. Systems are named by kind; their names, versions, sources and every row we could
+not match are in [comparisons and their protocols](docs/comparison-systems.md).
 
-**Head-to-head on sealed data: measured, descriptive.** The [head-to-head scoreboard](docs/benchmarks/2026-10-06-scoreboard-preregistration.md)
-gives gbrain `f05943e6` (0.60.138.0) and every other system the same BEAM-10M questions, never used to tune gbrain,
-the same three answer models and the same 8,000-token budget, and names each system by kind. The sealed waves ran from
-2026-10-09 to 2026-10-27, and the block below is rendered from the campaign receipt by `bun eval/runner/scoreboard.ts render`.
-[The report](docs/benchmarks/2026-10-06-scoreboard-report.md) says how the published tables are checked;
-[the scoreboard guide](docs/scoreboard.md) covers how to reproduce a number, add a system or dispute a row.
+### Current cross-system summary
 
-The block is checked against the hash the campaign published (`bun eval/runner/scoreboard.ts check --commit
-bf902d9fdacd814940ab12ef4c453fb36ea1d4cb`), so it changes only when the receipt is rendered again in custody. It was
-last rendered on 2026-11-03, when the file agent's 7 `context_overflow` stops (6 on BEAM-10M, 1 on BEAM-1M sealed)
-began to count as product failures, scored 0 and kept in the denominator, as the preregistered outcome rule says;
-before, they left their questions out of its rows as harness failures
-([corrections](docs/corrections.md#q1-head-to-head-scoreboard)). The first loss bullet compares gbrain's whole-system
-row with the file agent on the questions both scored, while the block's 56.3% is gbrain's 8,000-token component row at
-`f05943e6`. The bullet's 12.4-point detectable difference belongs to that whole-system comparison; the 13.6 points in the
-opening sentence is the preregistered power check for the component rows.
+Each row below summarizes the latest committed cross-system measurement on `main`, labelled with the exact gbrain
+build it measured. Earlier rows stay published with their own builds until a new run has a named reason to re-measure
+them ([CLAUDE.md](CLAUDE.md#choose-the-gbrain-build)).
 
-<!-- scoreboard:headline:begin -->
-On BEAM-10M (never used to tune gbrain), measured 2026-10-27 at gbrain `f05943e`, the component comparison is descriptive: with these conversations it detects only differences of about 13.6 points, so no row is ranked. The table is incomplete: `ext-graph-pipeline`, `ext-markdown-kb` did not run on BEAM-10M, so no field-wide claim is made.
-
-| Kind and configuration | BEAM-10M accuracy at 8k, three-reader mean | Dollars per month, personal agent | p50 answer latency | Write to queryable, p50 | Receipt |
+| Comparison | gbrain build (measured) | gbrain result | Compared systems and baselines | Verdict and caveats | Report |
 |---|---|---|---|---|---|
-| `gbrain-defaults`: gbrain with its shipped defaults, installed and read the documented way; GBrain 0.60.138.0 (f05943e6, 2026-10-09), shipped defaults, tokenmax search | incomplete: 56.3% (197/199; 95% interval 50.1% to 62.5%) | not measured | 11.1 s | not measured | [cell](docs/benchmarks/2026-10-06-scoreboard/scoreboard.md#cells) |
-| `ext-extract-first`: an extract-first memory server (an LLM extracts and updates facts on every write); component, 8,000 tokens | 58.9% (199/199; 95% interval 54.0% to 63.8%) | not measured | 9.0 s | not measured | [cell](docs/benchmarks/2026-10-06-scoreboard/scoreboard.md#cells) |
-| `ext-memory-bank`: a memory-bank server with background extraction and reflection; component, 8,000 tokens | 55.4% (199/199; 95% interval 50.8% to 59.7%) | not measured | 13.7 s | not measured | [cell](docs/benchmarks/2026-10-06-scoreboard/scoreboard.md#cells) |
-| `ext-graph-pipeline`: a knowledge-graph pipeline (an LLM builds a graph per document); component, 8,000 tokens | not run: the product's own behavior (A23): its graph store's hard-coded 32 GiB size limit, once reached, fails every later write and retrieval, and its incremental re-extraction makes each session cost more; three shards ingested for 62 hours without finishing | not measured | not measured | not measured | none |
-| `ext-temporal-graph`: a temporal knowledge-graph library (bi-temporal edges, LLM extraction per episode); component, 8,000 tokens | 45.1% (159/159; 95% interval 40.1% to 49.9%), on the 8 conversations A17 measured validly (c0-c7) | not measured | 17.5 s | not measured | [cell](docs/benchmarks/2026-10-06-scoreboard/scoreboard.md#cells) |
-| `ext-markdown-kb`: a Markdown-file knowledge base (local embedder, no LLM on write); component, 8,000 tokens | not run: projected ~61 h > 48 h limit per conversation (A23: the product's own reindex cost grows with the square of the chunk count) | not measured | not measured | not measured | none |
-| `ext-verbatim-session`: a verbatim-session memory system (whole sessions, vector search, LLM rerank off); component, 8,000 tokens | 50.8% (199/199; 95% interval 44.2% to 57.9%) | not measured | 7.4 s | not measured | [cell](docs/benchmarks/2026-10-06-scoreboard/scoreboard.md#cells) |
-| `ext-agent-runtime`: a self-editing agent memory runtime (the agent edits its own memory blocks and files) | not run on BEAM-10M | not measured | not measured | not measured | none |
-| `baseline-full-context`: the whole history in the prompt, where it fits the reader's window; whole history, where it fits | no scored questions | not measured | not measured | not measured | [cell](docs/benchmarks/2026-10-06-scoreboard/scoreboard.md#cells) |
-| `baseline-file-agent`: an agent with list, grep and read tools over the same Markdown files; file agent, uncapped grep, 40 turns | 67.2% (199/199; 95% interval 64.0% to 70.7%), whole system | not measured | 19.8 s | not measured | [cell](docs/benchmarks/2026-10-06-scoreboard/scoreboard.md#cells) |
-| `baseline-hybrid`: plain Postgres full-text plus pgvector search with reciprocal-rank fusion; component, 8,000 tokens | 51.6% (199/199; 95% interval 44.3% to 58.7%) | not measured | 7.7 s | not measured | [cell](docs/benchmarks/2026-10-06-scoreboard/scoreboard.md#cells) |
-| `baseline-none`: the question alone, no memory; component, 8,000 tokens | 25.8% (199/199; 95% interval 23.2% to 28.3%) | not measured | 3.2 s | not measured | [cell](docs/benchmarks/2026-10-06-scoreboard/scoreboard.md#cells) |
+| Personal agent monthly cost and write-to-queryable speed (10 synthetic histories; 2,000 saves and 300 questions/mo) | `3a360389f` (v0.60.776.0), 2026-11-26 | **$86.33/mo** with server ($12.70 without server, claude-opus-5-5; $0.55 reader with particle-1); write to queryable **1.2 s** p50 (1.7 s p95, 210 of 210 found) | `baseline-file-agent` $80.67/mo (33 ms p50); `ext-extract-first` $86.67/mo (2.1 min p50); `ext-memory-bank` $94.42/mo (17.8 s p50); `baseline-hybrid` $99.28/mo (476 ms p50); `ext-verbatim-session` $103/mo (462 ms p50, 38 of 210 missed); 4 systems not run | Cheaper than memory-bank, verbatim-session and hybrid search; level with extract-first; costlier than file agent. Shipped defaults embed chats without fact extraction; exact-key cost per correct answer does not rank systems | [Cost and speed](docs/benchmarks/2026-11-24-cost-speed.md) |
+| Changing facts, sealed (BG1-C: 40 unseen ~200k-token histories, 2,560 questions, 8,000-token budget) | `fbf608cf` (v0.60.753.0), 2026-11-21 to 2026-11-23 | 92.9% claude-opus-5-5 ($0.0538/correct), 90.2% particle-1 ($0.0076), 93.4% gpt-6.2-sol ($0.0207) | vs `ext-memory-bank` (3-reader paired mean): **+1.2 pts** (+0.2 to +2.2) current, **-4.5 pts** (-6.5 to -2.6) past; vs `ext-extract-first`: +0.6 pts (-0.8 to +2.0) current, **-3.0 pts** (-5.2 to -0.8) past | Ahead of memory-bank and level (within 3 pts) with extract-first on what is true now (180-answer human check cannot rule out judge error shifting extract-first current facts on withdrawn facts); **behind both on questions about the past**. Model-labelled cross-family judges plus human check | [BG1-C results](docs/benchmarks/2026-11-19-changing-facts-confirmation-results.md) · [Human check](docs/benchmarks/2026-11-29-human-labelled-judge-check.md) |
+| BEAM-10M, sealed (10 ~10M-token histories, 199 questions, descriptive) | `7f162344` (v0.60.748.0), 2026-11-20 (other systems Oct 2026; `ext-temporal-graph` F6 rerun Nov 3, 2026) | 8k budget (arm P): **55.8%** 3-reader mean (59.1% Opus 5.5, 54.8% GPT-6.2 Sol, 53.6% particle-1, frontier judges); single-shot `query {}` (`whole`): **55.2%** Opus 5.5 (50.6% 3-reader mean) | `baseline-file-agent` (40-turn grep+read, Oct 2026): **67.4%** Opus 5.5 under same frontier judge; archived Oct 2026 8k rows (different readers and `gpt-4.1-mini` judge): `ext-extract-first` 58.9%, `ext-memory-bank` 55.4%, `baseline-hybrid` 51.6%, `ext-verbatim-session` 50.8%, `ext-temporal-graph` 45.1% (Oct 2026, 8 of 10 convs; 48.7% on 10 in Nov 3 F6 rerun), `baseline-none` 25.8% | 8k row level with v0.60.493.0 on Opus 5.5 (-0.1 pts, -3.2 to +3.1); single-shot `query {}` **behind** 40-turn file agent by **12.2 pts** (-18.4 to -6.4). 10 conversations cannot rank servers; 3 of 10 gbrain ingests degraded; readers and judges differ from Oct 2026 external rows | [BEAM-10M newest](docs/benchmarks/2026-11-19-beam10m-newest/results/README.md) · [Archived Oct 2026 scoreboard](docs/benchmarks/2026-10-06-scoreboard/scoreboard.md) |
+| New sealed BEAM-1M (Narrowed RS1: 20 unseen ~1M-token histories, 397 common questions, 8,000-token budget) | `82fdd000` (v0.60.740.0), 2026-11-18 to 2026-11-20 | 78.75% Opus 5.5 ($0.1530/correct), 73.75% particle-1 ($0.0912), 72.87% GPT-6.1 Sol ($0.1121) (frontier judges) | 3-reader paired mean vs `ext-memory-bank` (76.12% Opus, $0.1758): **+1.00 pts** (-1.7 to +3.7); vs `ext-extract-first` (75.67% Opus, $0.2743): **+2.83 pts** (+0.7 to +5.0) | Passes non-inferiority (within 3.5 pts) against both servers; **ahead** of extract-first (+1.07 lower bound), not ahead of memory-bank (-1.21 lower bound); cheapest per correct answer on all three readers | [Narrowed RS1 results](docs/benchmarks/2026-11-08-rs1-narrow-results.md) |
+| Duplicate people and companies (2,106 synthetic pages; 676 different-entity pairs, 436 true pairs) | `0a008fe5` (v0.60.738.0, finder, 2026-11-18 to 2026-11-20); `13e70cb42` (v0.60.791.0, write paths, 2026-12-01) | Finder proposed: **360 of 676** false merges, 290 of 436 true pairs. Write paths at v0.60.791.0: company `dedupe reconcile` **17 of 17** clean, **0 of 172** false merges; person `dedupe auto --apply` 0 C2 links, **29 of 488** (5.9%) and **30 of 488** (6.1%) C7 false merges | Automatic merges on same 676 pairs: `ext-extract-first` 422, `ext-memory-bank` 423, patched default `ext-graph-pipeline` 438 (`ext-temporal-graph` found more true duplicates; tuned `ext-graph-pipeline` made fewer false merges with more unresolved pages) | Finder proposes 9.17 to 11.54 pts fewer false merges than those three systems under the one-sided rule that gbrain's recall is no more than 10 points worse (290 of 436 true pairs vs 210, 301 and 279 of 436); person `auto --apply` at v0.60.791.0 is unsafe unattended on shared mailboxes or org GitHub accounts and mutates Markdown files even on `--db-only` brains | [Entity dedupe h2h](docs/benchmarks/2026-11-18-entity-dedupe-h2h.md) · [v0.60.791.0 auto --apply](docs/benchmarks/2026-12-01-dedupe-auto-apply-v060791.md) |
+| Memory server's own open LongMemEval harness (500 questions) | `1f8d079d1` (v0.60.752.0), 2026-11-20 to 2026-11-21 | **79.2%** task-averaged (75.5% to 83.0%) with harness's `gpt-4o` reader; **93.8%** (469 of 500) with Opus 5.5 (harness's `gpt-4o` judge) | Memory server's published **86.14%** with same `gpt-4o` reader and judge (oracle gold sessions give `gpt-4o` 88.0%) | **Behind** the server with its `gpt-4o` reader; level with README's 93.6% using Opus 5.5. Development data (LongMemEval-S) | [Open LongMemEval harness](docs/benchmarks/2026-11-20-longmemeval-redis-harness.md) |
+| LongMemEval strict top-5 retrieval (every needed session in top 5, 470 scored questions) | `109b992`, reported 2026-10-04 | **95.96% (451 of 470)** with Voyage reranker; 92.34% (434 of 470) without | `ext-verbatim-session` hybrid plus LLM rerank 90.0% (423 of 470, our recount); token-native retrieval plus embedding fusion 87.45% (411 of 470, self-reported); `baseline-hybrid` 88.1% (414 of 470); `ext-verbatim-session` raw vector 85.7% (403 of 470) | **Ahead** of every system we can score strictly; LongMemEval-S was used to tune gbrain, and pipelines differ in chunking and embedders | [Opaque-id follow-ups](docs/benchmarks/2026-10-04-longmemeval-opaque-followups.md) · [Comparisons](docs/comparison-systems.md#longmemeval-the-evidence-we-have) |
+| PrecisionMemBench search precision (tight mode with reranker) | `2efaaf8f`, reported 2026-09-09 | **0.586** mean precision, 0.825 recall | Three hosted memory products listed upstream: 0.22, 0.09 and 0.06; benchmark author's belief store: 1.00; `baseline-hybrid` cut to 1 result: 0.563 precision (no measurable difference, p = 0.76) | Higher precision than upstream hosted figures (descriptive only; gbrain's 0.586 excludes 11 of 77 cases and upstream denominators differ); no measurable difference vs 1-result plain hybrid (paired 95% interval -0.016 to +0.111, inconclusive) | [Retrieval refresh](docs/benchmarks/2026-09-09-retrieval-refresh.md) · [Baseline](docs/benchmarks/2026-11-17-readme-baselines/retrieval/results.md) · [Comparisons](docs/comparison-systems.md#precisionmembench-returning-fewer-distractions) |
 
-Descriptive, not tested: correct-abstention rate (abstention-question answers the benchmark's own judgment passes) on BEAM-10M: `gbrain-defaults` 86.0%; `ext-extract-first` 86.0%; `ext-memory-bank` 84.2%; `ext-temporal-graph` 88.9%; `ext-verbatim-session` 91.2%; `baseline-full-context` n/a; `baseline-file-agent` 91.2%; `baseline-hybrid` 93.0%; `baseline-none` 100.0%.
+### Archived October 2026 head-to-head scoreboard (gbrain v0.60.138.0)
 
-| System | BEAM-100K sealed | BEAM-1M sealed | BEAM-10M |
-|---|---|---|---|
-| `gbrain-defaults`: gbrain with its shipped defaults, installed and read the documented way; GBrain 0.60.138.0 (f05943e6, 2026-10-09) | 67.8% (140/140) | 63.1% (240/240) | 56.3% (197/199) |
-| `baseline-full-context`: the whole history in the prompt, where it fits the reader's window | 72.2% (140/140) | no scored questions | no scored questions |
-| `baseline-file-agent`: an agent with list, grep and read tools over the same Markdown files | 72.8% (140/140) | 71.1% (240/240) | 67.2% (199/199) |
-| best external row, `ext-extract-first`: an extract-first memory server (an LLM extracts and updates facts on every write) | 69.5% (140/140) | 63.4% (240/240) | 58.9% (199/199) |
+The full October 2026 Q1 scoreboard tables
+(sealed waves 2026-10-09 to 2026-10-27 at gbrain `f05943e6`, v0.60.138.0; re-rendered 2026-11-03, checked with
+`bun eval/runner/scoreboard.ts check --commit bf902d9fdacd814940ab12ef4c453fb36ea1d4cb` after counting the file
+agent's 7 `context_overflow` stops as product failures,
+[corrections](docs/corrections.md#q1-head-to-head-scoreboard)) stay archived intact in
+[scoreboard.md](docs/benchmarks/2026-10-06-scoreboard/scoreboard.md) with the archived headline block in
+[readme-headline-archive.txt](docs/benchmarks/2026-10-06-scoreboard/readme-headline-archive.txt)
+([preregistration](docs/benchmarks/2026-10-06-scoreboard-preregistration.md),
+[report layout and provenance](docs/benchmarks/2026-10-06-scoreboard-report.md), [scoreboard guide](docs/scoreboard.md)).
+In that October run, BEAM-10M's preregistered power check detected only differences of about 13.6 points;
+`ext-graph-pipeline` was not run on BEAM-10M because its hard-coded 32 GiB graph-store limit and incremental
+re-extraction made ingest impractical (three shards ingested for 62 hours without finishing); `ext-markdown-kb` was not
+run because its projected ~61 h ingest exceeded the 48-hour limit per conversation;
+`ext-temporal-graph`'s pinned configuration called a retired provider model after 8 of 10 conversations; and LoCoMo's
+full-context edge (84.2% against 80.0%) was graded by `gpt-4o-2024-08-06` (suspended 2026-11-21 for new runs). The
+S2b full-context spend note overstated cost because its harness did not reuse OpenAI's prompt cache
+([corrections](docs/corrections.md#full-context-reads-and-openais-prompt-cache)). The November 3 rerun at gbrain
+v0.60.493.0 (`0ccf2bdd`, called F6) is published in
+[its scoreboard](docs/benchmarks/2026-10-29-f6-current-master/scoreboard.md) with a
+[particle-1 re-read add-on](docs/findings/2026-11-04-particle-1-f6-addon.md). Re-judging both BEAM runs with frontier
+judges instead of BEAM's `gpt-4.1-mini` judge kept 20 of 21 published gbrain comparisons unchanged; only BEAM-100K
+sealed moved (the file agent's lead fell from 5.1 points, 1.3 to 8.6, to 3.4 points, -1.2 to 8.3), and a
+`gemini-4-argon` referee sided with the frontier judge on 73.2% of 2,280 disagreements
+([judge-robustness results](docs/benchmarks/2026-11-05-gst-1365-judge-robustness.md)).
 
-- BEAM-10M: never used to tune gbrain.
-- BEAM-10M, 2k/16k sweep subset: never used to tune gbrain.
-- BEAM-1M sealed: used to choose gbrain settings.
-- BEAM-100K sealed: used to choose gbrain settings.
-- LoCoMo: used to choose gbrain settings.
-- LongMemEval-S: gbrain was developed on it.
-- LongMemEval-S, shootout slice: gbrain was developed on it.
-- LongMemEval-M: gbrain was developed on it.
-- Where gbrain loses: On BEAM-10M, with the same three answer models and each system at its own default amount of evidence, we could not tell `baseline-file-agent` and gbrain-defaults apart (67.6% vs 58.9% on the 198 of 199 questions scored for both); a difference smaller than about 12.4 points would not have been detected in this comparison.
-- Where gbrain loses: On BEAM-10M, 2k/16k sweep subset (10 conversations), `ext-extract-first` scored 59.3% and gbrain-defaults 52.4% (difference -6.9 points, 95% interval -12.3 to -1.4 points). 10 conversations describe these systems on this set; they cannot rank them.
-- Where gbrain loses: On LoCoMo (10 conversations), `baseline-full-context` scored 84.2% and gbrain-defaults 80.0% (difference -4.2 points, 95% interval -7.0 to -1.0 points). 10 conversations describe these systems on this set; they cannot rank them.
-- GBrain rows measure GBrain 0.60.138.0 (f05943e6, 2026-10-09). That is not current master; a rerun of the GBrain rows at current master is planned after amendment A23.
-- Sealed spend settled at $7,034.32 on the campaign ledgers against the $8,000 sealed cap; $6,729.26 of it is measured: $6,626.00 across the four freezes' cells (A17, A22, A23 and A24) plus $103.26 for the A19 frontier-judge backfill. Of 149 launch units, 114 settled complete, 8 partial and 27 not run; each not-run row says why.
-- S2b full-context (`s2b.baseline-full-context.baseline`): A23 priced each gpt-6.1-sol whole-history reading's reservation from its token estimate, but the metering proxy reserves the request's byte count as input tokens, about 3.6 times as much, so the $20 lease admitted one reading at a time. The custodian raised the lease to $110 inside the A24 cap (raise-lease.ts) and resumed. The unit settled complete, 720 of 720 answers, at $191.34 measured across its seven leases.
-- ext-temporal-graph: its pinned configuration calls a reranker and an ingest model that their provider retired, and a competitor's settings are never changed, so (ruling 2026-10-26 via GBRA-108, option 1) its BEAM-10M row is shown on the 8 conversations A17 measured validly (c0-c7), every system is also shown on those 8 as a sensitivity view, its cells after the retirement are not run, and it is retested at its current release in the follow-up current-master rerun (F6). c8 and c9 hold A22 rows with 120 `ingest_degraded` and are not merged.
-- gbrain-defaults shipped-defaults S1, 8k component arm: 10 answers (5 on each of c4 and c5), 0.4% of the row's answers, are recorded `harness_invalid`. A24's re-answer carried them forward under their earlier realization instead of answering them again. The custodian traced the 10 A22 retrievals behind them: 9 failed as the shim's `degraded read (harness failure; retry after quiesce)` (8 `expansion_not_applied`, 1 `expansion_partial` with `rescore_skipped`; c4 fixed-evidence 3, c5 fixed-evidence 3, c5 vendor-default 3), and the tenth, c4 vendor-default, scored; the stored strings carry no HTTP status. A harness failure leaves its question out of that row's mean, and the sensitivity view `a24-shipped-defaults-harness-invalid` leaves those questions out for every system. The carry-forward fix goes into the follow-up rerun (F6).
-- gbrain-defaults full-surface S2b `whole-think`: 10 gpt-6.1-sol answers on c0 and c1 stopped at exactly 4,000 output tokens; every scored Sol answer in those cells used fewer. At the pin, gbrain think gives 16,000 output tokens only to Claude 5, Claude 4.x, gpt-5 and o-series models and to recipes that declare thinking by default; any other model, gpt-6.1-sol included, gets 4,000. gbrain's own path labels that stop `output_truncated`, and the shim records any status other than an answer as `harness_invalid`. The attribution rests on gbrain's code at the pin, the custodian's count (all 10 stopped at exactly 4,000 output tokens) and a keyless $0 repro of the limit; the pulled lease logs do not keep the shim's status field, so the `output_truncated` label itself was not observed. The limit and the flag are gbrain's shipped behavior with this model, so the 10 count as product failures, scored 0 and kept in the denominator. gbrain #7421 (2026-10-24, after the pin) gives OpenAI reasoning models from gpt-5 to gpt-9 the 16,000-token limit.
-- S3 file-agent (`s3.baseline-file-agent.baseline`): 23 gpt-6.1-sol answers are `reader_error`, a harness failure, so their questions leave that row's mean under the outcome rules.
-- S3 agent runtime (`s3.ext-agent-runtime.recipe`): all 200 of its gpt-6.1-sol answers are `retrieval_error`. The runtime calls gpt-6.1-sol through chat completions with function tools and a reasoning effort, and the provider refuses that request. The preregistration (A19, item E) records this as the runtime's own request, which the harness does not change, and leaves it to the program owner; no alternative ran, so the row reports the Sol answers as the runtime's failure. Its Opus and Sonnet answers are unaffected, and the per-reader table shows each reader. 2 further answers are `reader_error`.
-- Frontier-judge column: the A19 backfill filled 1,960 of 2,140 gpt-6.1-sol frontier judgments; the frozen tool does not judge the other 180, which are temporal-graph `ingest_degraded` answers. 194 of 214 Opus redos landed (2 remain `judge_error`, 18 fall outside a published arm), and a redo replaces the logged error under the same key. Agreement is reported on the covered set, with each judge's coverage.
-- Measured 2026-10-09 to 2026-10-27 with gbrain 0.60.138.0 (`f05943e`); pinned systems: `ext-extract-first` bundle lock 9777b7a8, capabilities 0acaff3a; `ext-memory-bank` bundle lock f54d89df, capabilities 23a033f4; `ext-graph-pipeline` bundle lock 59af44d5, capabilities e00e4600; `ext-temporal-graph` bundle lock 4ce9b216, capabilities 0ae56345; `ext-markdown-kb` bundle lock e1a14a19, capabilities 4e95f8ef; `ext-agent-runtime` bundle capabilities d55c28c9; `ext-verbatim-session` bundle lock e2e066bf, capabilities ffd48dae.
-- Full tables, cohorts and exclusions: [scoreboard report](docs/benchmarks/2026-10-06-scoreboard/scoreboard.md).
-<!-- scoreboard:headline:end -->
+### Detailed comparisons
 
-**Cost and speed for a personal agent, measured 2026-11-26 and 27.** The block's "Dollars per month, personal agent"
-and "Write to queryable, p50" columns say "not measured" because the October campaign didn't measure them; the table
-below does, for gbrain v0.60.776.0 at its shipped defaults and every compared system that still runs, on ten public
-synthetic chat histories and a heavy user's month of 2,000 saved messages and 300 questions
+**Cost and speed for a personal agent, measured 2026-11-26 and 27.** The archived October 2026 scoreboard did not
+measure monthly cost or write-to-queryable latency; the table below does, for gbrain v0.60.776.0 at its shipped
+defaults and every compared system that still runs, on ten public synthetic chat histories and a heavy user's month of
+2,000 saved messages and 300 questions
 ([results](docs/benchmarks/2026-11-24-cost-speed.md), [preregistration](docs/benchmarks/2026-11-24-cost-speed-preregistration.md)).
 The memory systems' own provider calls cost $0 to $6.49 a month; the server and the answer model set the bill, and
 hosting is gbrain's largest line. gbrain's own calls cost $0.21 a month, and its write cost of about 0.11 dollars per
@@ -463,37 +445,6 @@ no-memory floor has the lowest.
 | ext-graph-pipeline | not run: left out of this experiment's scope; its published limit was measured at BEAM-10M scale, so a run at this size is follow-up work |  |  |  |  |  |  |  | bundle lock 59af44d5 |  |
 | ext-markdown-kb | not run: left out of this experiment's scope; its published limit was measured at BEAM-10M scale, so a run at this size is follow-up work |  |  |  |  |  |  |  | bundle lock e1a14a19 |  |
 | ext-agent-runtime | not run: it has no passive write and search interface: its agent edits its own memory, so a per-write cost and a write-to-queryable time aren't defined the same way |  |  |  |  |  |  |  | bundle capabilities d55c28c9 |  |
-
-The block's LoCoMo loss bullet (84.2% against 80.0%) is graded by `gpt-4o-2024-08-06`, the campaign's canonical LoCoMo judge. New runs no longer use gpt-4o in any role (suspended 2026-11-21), so that number stands as measured but isn't directly comparable with a run graded by a current frontier judge.
-
-**gbrain's two BEAM-10M rows at v0.60.748.0.** On 2026-11-20 gbrain v0.60.748.0 answered the same questions again, with
-Opus 5.5, GPT-6.2 Sol and particle-1 reading ([results](docs/benchmarks/2026-11-19-beam10m-newest/results/README.md)). The block above stays the October 2026 render
-at `f05943e6`, because it is checked against the hash its campaign published. At v0.60.748.0, gbrain's 8,000-token row
-scored 55.8% (mean of the three answer models), level with v0.60.493.0 on Opus 5.5 (−0.1 points, 95% interval −3.2 to
-+3.1). Its single-shot `query {}` retrieval row (the `whole` arm, with no multi-turn agent loop) scored 55.2% against the file agent's 67.4% with Opus 5.5 reading both, 12.2 points behind
-(95% interval 6.4 to 18.4). That replaces the first loss bullet above, which couldn't tell the two apart: the gap is
-now clear.
-
-The S2b full-context spend in the notes above was measured with a harness that never let a later question hit OpenAI's
-prompt cache: each GPT-6.1 Sol question wrote its conversation's whole history to the cache again, and no later question
-read it back, so the figure overstates that arm's cost. The block is generated from the sealed receipt, so this note sits below it
-([corrections](docs/corrections.md#full-context-reads-and-openais-prompt-cache)).
-
-A rerun of this comparison at a newer gbrain (`0ccf2bdd`, 2026-11-03, at 8,000 tokens; called F6 in its reports) is
-published in [its scoreboard](docs/benchmarks/2026-10-29-f6-current-master/scoreboard.md); the table above stays the
-original run's until it is generated again from the rerun's records. An add-on to the rerun re-reads the frozen
-contexts of ten of its rows with particle-1 and runs its file agent with particle-1
-([finding](docs/findings/2026-11-04-particle-1-f6-addon.md)).
-
-Every BEAM accuracy in the table above, and in the rerun, is scored by BEAM's protocol judge, gpt-4.1-mini. Judged again
-by frontier judges (gpt-6.1-sol on the Claude readers' answers, claude-opus-5-5 on gpt-6.1-sol's), 20 of the 21
-published gbrain comparisons on BEAM in the two runs hold: those whose 95% interval under gpt-4.1-mini excluded 0 keep
-their sign, rank and size, and the rest stay level. The exception is BEAM-100K sealed: the file agent's lead over
-gbrain's 8,000-token component row (72.8% against 67.8% in the table above) is 5.1 points (95% interval 1.3 to 8.6)
-under gpt-4.1-mini and 3.4 points (-1.2 to 8.3) under frontier judges, so it depends on the judge. Where the two judges
-disagree, a gemini-4-argon referee sided with the frontier judge on 73.2% of 2,280 answers, and on known-answer controls
-gpt-4.1-mini was no more accurate than either frontier judge ([judge-robustness
-results](docs/benchmarks/2026-11-05-gst-1365-judge-robustness.md)).
 
 **Facts that change: measured, preregistered.** The [changing-facts confirmation](docs/benchmarks/2026-11-19-changing-facts-confirmation-results.md)
 (BG1-C) gives gbrain v0.60.753.0, its newest release at launch, and two memory servers the same 40 newly minted,
@@ -644,10 +595,18 @@ the same reranker 128 ([matched comparison](docs/benchmarks/2026-10-02-concept-v
   probes at `3a284ae`.
 - Several retrieval settings were chosen on the same LongMemEval questions they are scored on; held-out confirmation
   exists for evidence delivery, not yet for the retrieval configuration.
-- The head-to-head scoreboard measured gbrain `f05943e6` (v0.60.138.0). Its two BEAM-10M gbrain rows, the 8,000-token
-  row and the single-shot `query {}` retrieval (`whole`) row, were measured again at v0.60.748.0 on 2026-11-20 and are
-  in the first table; its other
-  gbrain rows and every other system's rows are still at their October 2026 builds.
+- On the synthetic duplicate-people stress worlds at `13e70cb42` (v0.60.791.0), `gbrain dedupe auto --apply` made 0
+  cross-source C2 links (all 52 held by `namesHold()`), collapsed 29 of 488 (5.9%, dev seed `20261117`) and 30 of 488
+  (6.1%, counted seed `1975418963`) different-person pairs under in-source C7 (shared team mailboxes and shared
+  organization GitHub accounts), and rewrote retired source Markdown files on disk even on `--db-only` brains. Company
+  auto-linking (`gbrain dedupe reconcile`) stayed clean at 17 of 17 links and 0 of 172 false merges. Do not run
+  `gbrain dedupe auto --apply` unattended on brains with shared team mailboxes or shared organization GitHub accounts
+  until C7 and C2 are fixed ([v0.60.791.0 auto --apply](docs/benchmarks/2026-12-01-dedupe-auto-apply-v060791.md)).
+- The archived October 2026 scoreboard measured gbrain `f05943e6` (v0.60.138.0). Its two BEAM-10M gbrain rows, the
+  8,000-token row and the single-shot `query {}` retrieval (`whole`) row, were measured again at v0.60.748.0 on
+  2026-11-20 and appear in the first table and current cross-system summary; its other gbrain rows and the other
+  systems' October BEAM rows are still at their October 2026 builds (except `ext-temporal-graph`'s 48.7% on 10
+  conversations in the November 3 F6 rerun).
 - No sealed set here is big enough to rank gbrain among the memory servers. The October 2026 scoreboard's preregistered
   power check on BEAM-10M detects only differences of about 13.6 points between systems. On BEAM-1M sealed at 8,000 tokens, the newer rerun's 24 conversations put gbrain `0ccf2bdd` 2.0 points
   above the memory-bank server (95% interval -1.4 to +5.4) and 3.5 points above the extract-first server (+0.4 to +6.5)
@@ -674,7 +633,7 @@ the same reranker 128 ([matched comparison](docs/benchmarks/2026-10-02-concept-v
   against the verbatim-session system and hybrid search on BEAM-10M at 8,000 tokens, those two and the temporal-graph
   library on its 2,000-token sweep subset, and in the newer rerun the memory-bank server on BEAM-10M and the
   knowledge-graph pipeline on BEAM-1M sealed. A new descriptive loss appears on BEAM-100K sealed, to the knowledge-graph
-  pipeline at 8,000 tokens (-5.3, -9.7 to -0.8). The two BEAM losses listed under the scoreboard no longer exclude zero,
+  pipeline at 8,000 tokens (-5.3, -9.7 to -0.8). The two BEAM losses listed in the archived October 2026 scoreboard no longer exclude zero,
   and three gains newly exclude it, two of them only in the strictest view, which also leaves out abstention questions.
   The memory proof wave's sealed run and wave 2's 100,000- and 1-million-token strata can't be rescored, the rerun's D8
   set isn't rescored, and the frontier-judge results aren't covered ([item-support
@@ -788,6 +747,24 @@ Garry Tan runs Y Combinator.
 [Disclosures](docs/disclosures.md) lists every relationship and where each line goes.
 
 ## Changelog
+
+### 2026-12-01: Demote saturated headline checks, replace frozen October scoreboard block, and fold v0.60.791.0 results
+
+`verbatim-probe` and `n2-judges` moved out of the headline comparison table into a new Regression and canary checks
+section because plain hybrid search (499 of 500) and frontier plain prompts (150 and 149 of 150 with 0 false flags)
+already sit at the ceiling; their runners, receipts and regression tests stay intact. In "How gbrain compares", the
+frozen October 2026 v0.60.138.0 (`f05943e6`) scoreboard block was replaced with one current cross-system summary table
+built from the latest committed results on `main` (each row labelled with its exact measured gbrain build), while
+keeping the archived October 2026 scoreboard intact and linked in
+[scoreboard.md](docs/benchmarks/2026-10-06-scoreboard/scoreboard.md) and preserving the archived headline block in
+[readme-headline-archive.txt](docs/benchmarks/2026-10-06-scoreboard/readme-headline-archive.txt) so
+`scoreboard.ts check --commit` still verifies the published `SHA256SUMS`. The duplicate-finder row and Known limits now
+include the committed keyless v0.60.791.0 (`13e70cb42`) results for `gbrain dedupe reconcile` (17 of 17 clean company
+links, 0 of 172 false merges) and `gbrain dedupe auto --apply` (0 C2 links, 29 of 488 = 5.9% and 30 of 488 = 6.1% C7
+false merges, rewriting retired Markdown files even on `--db-only` brains), replacing the earlier note that automatic
+person linking was unmeasured; and the gbrain-behaviour table adds `people-merge-round-trip` (15 of 15 clean) and
+`swap-plan-adversary` (2 of 2 controls READY, 0 of 80 adversarial READY), both promoted to blocking CI gates at
+v0.60.791.0.
 
 ### 2026-12-01: Ontology and SQL results
 

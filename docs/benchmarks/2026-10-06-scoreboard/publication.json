@@ -317,5 +317,8 @@
   "render_targets": [
     "README.md",
     "docs/benchmarks/2026-10-06-scoreboard/scoreboard.md"
-  ]
+  ],
+  "archived_render_targets": {
+    "README.md": "docs/benchmarks/2026-10-06-scoreboard/readme-headline-archive.txt"
+  }
 }

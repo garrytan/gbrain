@@ -326,6 +326,7 @@ docs/benchmarks/2026-10-06-scoreboard/campaign/q1-scoreboard-public-v3-s2.json
 docs/benchmarks/2026-10-06-scoreboard/campaign/q1-scoreboard-sealed.json
 docs/benchmarks/2026-10-06-scoreboard/power.json
 docs/benchmarks/2026-10-06-scoreboard/publication.json
+docs/benchmarks/2026-10-06-scoreboard/readme-headline-archive.txt
 docs/benchmarks/2026-10-07-longmemeval-w10a-current-pin/arms/w10a-sonnet55-notes/rows.ndjson
 docs/benchmarks/2026-10-07-longmemeval-w10a-current-pin/capture/captures.ndjson.gz
 docs/benchmarks/2026-10-07-longmemeval-w10a-current-pin/capture/harness-rows.ndjson.gz
