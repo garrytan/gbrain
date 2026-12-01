@@ -23,7 +23,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["members/ledgers.ts", "6c60bb181e25a8b023c965f17ba188fdf3b2cd5399dd2c572698258a6944991c"],
 
-  ["members/pages.ts", "ae47409c3ff17cd9747e3bad85532cb53a7742c9dca42a465bbb3c0d0afd97de"],
+  ["members/pages.ts", "5a6471b95dd3b7952dcaad0841c1f8218e162098a3f37a7799a9be2d5ff7b8e6"],
 
   ["members/persistence.ts", "24efcb5e8adec7e8b69e22e16869215fa28779fea3effb47056897cba5397bf1"],
 
@@ -131,7 +131,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/doctor-brain.ts", "e0140c759122cc1ae5de40ac0f4c1989918800f50acead7bf962d7b56a6fda8c"],
 
-  ["store-members/doctor-checkpoints.ts", "89bb183a9f92e2b5d3c8748a0eacb5b2f640920cb51b19ac11cfc50be9c5ecac"],
+  ["store-members/doctor-checkpoints.ts", "18b44e2ada76d8526654c24bc2ebbddd7a4923be3d8251264d1e8bae612289f0"],
 
   ["store-members/doctor-derived.ts", "5833ebbf0ad628e763ee6968c3882d1a640c8b006589e2c4efc75754d6112527"],
 
@@ -449,7 +449,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/repair-applies.ts", "5dc1cdec0b670e5c4038aeb8f0a3ed80b9eedc4dd770fa9c47cf913381b4ffb2"],
 
-  ["store-members/repair-bookkeeping.ts", "5b063955ac752db516a46a4956386bdb7f73ef3045643f8295ba31f33fb5bf63"],
+  ["store-members/repair-bookkeeping.ts", "55745c57e24d62ac14f266a7b15f7022b69b4e1f199de59fa5bdbcd4d9dcd491"],
 
   ["store-members/repair-fence-scans.ts", "3abb70edcbe9979ce154f3799f641799bdd4bbf6ca132ac01b37bbf9484b8309"],
 
