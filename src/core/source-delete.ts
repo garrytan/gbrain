@@ -1,6 +1,7 @@
 import type { BrainEngine } from './engine.ts';
 import { opError } from './ops/contract.ts';
 import { readFix } from './ops/op-fix.ts';
+import { scrubCapturedSource } from './persistence/capture-scrub.ts';
 
 /**
  * An archived source is purge-eligible only when both archive timestamps are real
@@ -66,6 +67,7 @@ export async function deleteSourceRow(
   const stranded = rows.find(row => row.id === null);
   if (stranded) throw sourcePagesRemain(id, Number(stranded.stranded));
   if (!rows.length) return false;
+  await scrubCapturedSource(engine, id); // the cascade's capture images hold the pages' bodies (shadow write capture)
   await engine.executeRaw(`WITH ${removedSourceScrubCtes('NOT EXISTS (SELECT 1 FROM sources WHERE id = $1)')} SELECT 1`, [id]);
   return true;
 }
