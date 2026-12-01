@@ -42,7 +42,7 @@ export const P0_CHECK_NAMES: ReadonlySet<string> = new Set([
   // Hard outage: the brain cannot connect, migrate, serve, write, sync or run its workers until someone acts.
   'connection', 'embed_backfill_stalled', 'embedding_restamp_stalled', 'global_maintenance_stalled',
   'legacy_job_authority', 'managed_guard_schema_drift', 'managed_sync_blocked', 'managed_sync_not_moving', 'minions_migration', 'pages_upsert_arbiter',
-  'runtime_build_skew', 'schema_missing_tables', 'schema_version', 'wedged_queue', 'worker_oom_loop',
+  'runtime_build_skew', 'schema_missing_tables', 'schema_version', 'topology_recovery_stopped', 'wedged_queue', 'worker_oom_loop',
   // Money: a paid loop that keeps spending until it is stopped.
   'dream_paid_loop',
 ]);
