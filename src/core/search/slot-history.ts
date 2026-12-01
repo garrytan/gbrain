@@ -1,9 +1,18 @@
 /**
- * GBRA-574 F (part B): the slot-history arm of the query facts block. A question that asks for history (hasHistoryCue,
- * "oldest first", "held", or a dimension named in the plural) about exactly one slot dimension (facts/slots.ts:
- * role, employer, location), and not for the current value, gets every readable active slot value of the one entity it
- * names in that dimension, oldest first, each with its read-time window, inside the block's own row count and token
- * share. No model call, no writes.
+ * GBRA-574 F (part B) + GST-4534: the slot-history and general temporal-history arm of the query facts block.
+ *
+ * A question that asks for history (hasHistoryCue, "oldest first", "newest first", "held", "every X ... had/used",
+ * or a singular-per-entity slot dimension named in the plural) and not for the current value gets every readable
+ * dated stint of the one entity it names, oldest first, inside the block's own row count and token share. No model
+ * call, no writes, zero schema migrations.
+ *
+ * Two complementary deterministic paths run under the same entity resolution and read policy:
+ * 1. Slotted path: covers all single-valued dimensions in SLOT_DIMENSIONS (facts/slots.ts), single or multi-dimension,
+ *    reading active conversation slot rows (fact-relevance.ts readSlotRows) with read-time windows (deriveSlotEnds).
+ * 2. General temporal-history path: covers unslotted dated facts (dimension IS NULL) and open-attribute / timeline
+ *    queries beyond the fixed slot vocabulary via readEntityDatedFacts (active + ENDED_FACT_SQL non-retired rows),
+ *    prioritizing dimension cues, typed claim_metric co-groups, and topic matches with a bounded entity-dated fallback
+ *    when lexical overlap is sparse.
  *
  * The entity is the one page the question names (entity-anchor.ts namedEntity, under the caller's page read policy)
  * or, when none, the one unbacked name key (D1): a bare slug of two or more words with an active fact in the
@@ -11,17 +20,16 @@
  * matched key is the same mention, and two candidates (two names, or one name in two sources) match none. Its fact
  * keys are the page's (mentions/siblings.ts factEntitySlugs: the page, its siblings, its title subject and its
  * unclaimed basename) or, for a key the one readable live <dir>/<key> page claims, that page's; the read-time windows
- * (deriveSlotEnds) group every key of one entity as that entity. Rows are read under the pool's read policy
- * (fact-relevance.ts readSlotRows): withdrawn, superseded and expired rows never show.
+ * (deriveSlotEnds) group every key of one entity as that entity.
  */
 import type { BrainEngine } from '../engine.ts';
 import type { PageReadScope } from '../types.ts';
-import { deriveSlotEnds, SLOT_DIMENSIONS } from '../facts/slots.ts';
+import { CHANGE_CUE, deriveSlotEnds, SLOT_DIMENSIONS } from '../facts/slots.ts';
 import { factEntitySlugs } from '../mentions/siblings.ts';
 import { BASENAME_DIRS, fallbackSlugify } from '../entities/resolve.ts';
 import { namedEntity } from './entity-anchor.ts';
 import { pageReadFilter } from './read-policy-sql.ts';
-import { poolUnbackedKeys, readSlotRows, type FactCandidate, type FactPoolScope } from './fact-relevance.ts';
+import { factRecency, poolUnbackedKeys, queryTerms, readEntityDatedFacts, readSlotRows, type FactCandidate, type FactPoolScope } from './fact-relevance.ts';
 import { hasHistoryCue } from './facts-arm.ts';
 
 /** Words of a name key the question may hold, at most. */
@@ -30,27 +38,270 @@ const MAX_KEY_WORDS = 5;
 const MAX_KEY_SCAN_WORDS = 64;
 /** Unbacked keys read per question, at most; past one the match is ambiguous anyway. */
 const MAX_KEY_MATCHES = 8;
+/** Maximum Tier 1 dated facts returned by the general temporal-history arm. */
+const MAX_GENERAL_HISTORY_ROWS = 40;
+/** Bounded Tier 2 entity-dated fallback when Tier 1 finds 0 or 1 matching facts. */
+const MAX_FALLBACK_EMPTY_ROWS = 16;
+const MAX_FALLBACK_SPARSE_ROWS = 12;
 
 const LIST_CUE = /\b(oldest first|newest first|held)\b/i;
-const CURRENT_CUE = /\b(now|nowadays|currently|current|today|these days|at the moment|at present|presently)\b/i;
-const DIMENSION_CUES: ReadonlyArray<readonly [string, RegExp, RegExp]> = [
+const CURRENT_CUE = /\b(now|nowadays|currently|current|latest(?!\s+first)|most recent(?:ly)?|newest(?!\s+first)|today|these days|at the moment|at present|presently|as of (?:today|now))\b/i;
+
+const EVERY_UNIT_BLOCK = '(?:day|days|week|weeks|month|months|year|years|hour|hours|minute|minutes|morning|mornings|afternoon|evening|night|weekday|weekdays|weekend|weekends|monday|tuesday|wednesday|thursday|friday|saturday|sunday|time|single|other)';
+const EVERY_STINT_CUE = new RegExp(
+  `\\bevery\\s+(?!${EVERY_UNIT_BLOCK}\\b)[\\p{L}\\p{N}_-]+(?:\\s+[\\p{L}\\p{N}_-]+){0,4}\\b.*\\b(had|held|used|worked|lived|been|was|were|did|ever|over time|history|stints?)\\b`
+  + `|\\b(all|every)\\s+(?:of\\s+)?(?:the\\s+)?(?:past\\s+)?(stints?|versions?|changes?|updates?|roles|titles|jobs|positions|employers|companies|cities|salaries|managers|addresses|valuations)\\b`,
+  'iu',
+);
+
+/**
+ * Each entry: [canonical dimension in SLOT_DIMENSIONS, query cue regex, plural-implies-history regex or null].
+ * Only strictly single-valued-per-entity dimensions carry a non-null plural regex; dimensions routinely asked in the
+ * plural about current state (plans, prices, policies, projects, advisors, etc.) require an explicit history cue.
+ */
+const DIMENSION_CUES: ReadonlyArray<readonly [string, RegExp, RegExp | null]> = [
   ['role', /\b(roles?|titles?|jobs?|positions?)\b/i, /\b(roles|titles|jobs|positions)\b/i],
   ['employer', /\b(employers?|compan(?:y|ies)|work(?:s|ed|ing)? (?:at|for))\b/i, /\b(employers|companies)\b/i],
-  ['location', /\b(cit(?:y|ies)|lived|lives?|living|based in|moved)\b/i, /\b(cities)\b/i],
+  ['location', /\b(cit(?:y|ies)|locations?|lived|lives?|living|based in|relocat(?:ed|es|ing)|moved)\b/i, /\b(cities|locations)\b/i],
+  ['team', /\b(teams|departments?|divisions?|squads?|(?:which|what|every|each|the|his|her|their|'s)\s+team)\b/i, null],
+  ['manager', /\b(managers?|boss(?:es)?|supervisors?|report(?:s|ed|ing)? to)\b/i, /\b(managers|bosses|supervisors)\b/i],
+  ['compensation', /\b(compensations?|salar(?:y|ies)|wages?|stipends?|paychecks?|pay bands?)\b/i, /\b(compensations|salaries|wages|stipends|paychecks|pay bands)\b/i],
+  ['education', /\b(education|schools?|universit(?:y|ies)|colleges?|degrees?|alma maters?)\b/i, null],
+  ['advisor', /\b(advisors?|advisers?|mentors?|coaches?)\b/i, null],
+  ['board', /\b(boards?|board seats?|board members?)\b/i, null],
+  ['relation', /\b(relationships?|marital status|spouses?|partners?)\b/i, null],
+  ['status', /\b(status(?:es)?|stages?|phases?)\b/i, null],
+  ['plan', /\b(plans?|tiers?|subscriptions?|packages?)\b/i, null],
+  ['pricing', /\b(pric(?:e|es|ing)|fees?|rates?)\b/i, null],
+  ['valuation', /\b(valuations?|market caps?)\b/i, /\b(valuations|market caps)\b/i],
+  ['budget', /\b(budgets?|spending limits?|spend caps?)\b/i, null],
+  ['owner', /\b(owners?|points? of contact|dris?|project leads?|team leads?)\b/i, null],
+  ['policy', /\b(polic(?:y|ies)|rules?|refund windows?|return windows?|slas?|quotas?|thresholds?)\b/i, null],
+  ['deadline', /\b(deadlines?|due dates?|target dates?|launch dates?|renewal dates?)\b/i, null],
+  ['address', /\b(address(?:es)?|headquarters|hq)\b/i, /\b(addresses)\b/i],
+  ['project', /\b(projects|initiatives?|(?:which|what|every|each|'s)\s+project)\b/i, null],
 ];
+
+/** Deterministic fact-text cues used to match unslotted dated facts when a query names a slot dimension. */
+const DIMENSION_FACT_CUES: ReadonlyMap<string, RegExp> = new Map([
+  ['role', /\b(roles?|titles?|jobs?|positions?|promoted|hired as|joined as|became|worked as|began as|started (?:out )?as|named|appointed|ceo|cto|cfo|coo|vp|director|manager|engineer|analyst|intern|lead|architect|head of|chief)\b/i],
+  ['employer', /\b(employers?|compan(?:y|ies)|works? (?:at|for)|worked (?:at|for)|joined|left|quit|resigned|hired (?:by|at)|employed (?:by|at))\b/i],
+  ['location', /\b(cit(?:y|ies)|locations?|lived|lives?|living|based in|relocat(?:ed|es|ing)|moved to|resides? in|headquartered in)\b/i],
+  ['team', /\b(teams?|departments?|divisions?|squads?|orgs?|unit)\b/i],
+  ['manager', /\b(managers?|boss(?:es)?|supervisors?|report(?:s|ed|ing)? to|managed by)\b/i],
+  ['compensation', /\b(compensations?|salar(?:y|ies)|wages?|stipends?|paychecks?|pay bands?|bonus(?:es)?|raises?|earns?|paid|comp)\b|\$\s*\d/i],
+  ['education', /\b(education|schools?|universit(?:y|ies)|colleges?|degrees?|graduated|studied|enrolled|mba|phd|bachelor|master)\b/i],
+  ['advisor', /\b(advisors?|advisers?|mentors?|coaches?|advising|advised by)\b/i],
+  ['board', /\b(boards?|board seats?|board members?|board of directors)\b/i],
+  ['relation', /\b(relationships?|married|divorced|engaged|single|spouses?|partners?|dating|husband|wife)\b/i],
+  ['status', /\b(status(?:es)?|stages?|phases?|seed|series [a-z]|active|paused|closed|archived|beta|ga|launched|deprecated|retired|on hold)\b/i],
+  ['plan', /\b(plans?|tiers?|subscriptions?|packages?|free|starter|pro|enterprise|basic|premium|upgraded|downgraded)\b/i],
+  ['pricing', /\b(pric(?:e|es|ing)|fees?|rates?|charges?|costs?)\b|\$\s*\d/i],
+  ['valuation', /\b(valuations?|valued at|market caps?|worth)\b/i],
+  ['budget', /\b(budgets?|spending limits?|spend caps?|allocated|allocation)\b/i],
+  ['owner', /\b(owners?|owned by|dris?|points? of contact|led by|took over|handed off|reassigned)\b/i],
+  ['policy', /\b(polic(?:y|ies)|rules?|refunds?|returns?|windows?|slas?|quotas?|thresholds?|terms?)\b/i],
+  ['deadline', /\b(deadlines?|due dates?|target dates?|launch dates?|renewal dates?|due (?:on|by)|slipped|pushed|extended|delayed|ship date)\b/i],
+  ['address', /\b(address(?:es)?|headquarters|hq|street|ave(?:nue)?|blvd|suite|office at)\b/i],
+  ['project', /\b(projects?|initiatives?|programs?|working on|assigned to)\b/i],
+]);
+
+const HISTORY_FRAME_WORDS = new Set([
+  'before', 'earlier', 'earliest', 'previous', 'previously', 'prior', 'former', 'formerly',
+  'used', 'originally', 'first', 'last', 'history', 'historically', 'ever', 'over', 'time',
+  'order', 'chronological', 'chronologically', 'sequence', 'ago', 'back', 'then', 'longer',
+  'anymore', 'past', 'oldest', 'newest', 'held', 'timeline', 'change', 'changed', 'changes',
+  'changing', 'evolve', 'evolved', 'evolving', 'evolution', 'progression', 'trajectory',
+  'stint', 'stints', 'years', 'year', 'every', 'version', 'versions', 'list', 'show',
+  'plain', 'words', 'been', 'had', 'were', 'was', 'did', 'does', 'has', 'have', 'throughout',
+  'beginning', 'start', 'started', 'since', 'until', 'between', 'from', 'during', 'when',
+]);
+
+const SLUG_DIR_WORDS = new Set(['people', 'person', 'companies', 'company', 'orgs', 'org', 'projects', 'project', 'teams', 'team', 'concepts', 'notes', 'memory']);
+const DATE_OR_NUMBER_RE = /^\d{4}(-\d{2}(-\d{2})?)?$|^\d+$/;
+const FACT_WORD_RE = /[\p{L}\p{N}][\p{L}\p{N}'-]+/gu;
+
+function hasExplicitHistoryCue(query: string, asOf?: string): boolean {
+  return LIST_CUE.test(query) || EVERY_STINT_CUE.test(query) || hasHistoryCue(query, asOf);
+}
+
+/**
+ * Every slot dimension (SLOT_DIMENSIONS) a history question asks about, or empty when the question asks for a current
+ * value or carries neither an explicit history cue nor a singular-per-entity plural dimension cue.
+ */
+export function slotHistoryDimensions(query: string, asOf?: string): string[] {
+  if (CURRENT_CUE.test(query)) return [];
+  const matched = DIMENSION_CUES.filter(([dimension, cue]) => SLOT_DIMENSIONS.has(dimension) && cue.test(query));
+  if (!matched.length) return [];
+  const explicit = hasExplicitHistoryCue(query, asOf);
+  if (!explicit && !matched.some(([, , plural]) => plural !== null && plural.test(query))) return [];
+  return matched.map(([dimension]) => dimension);
+}
 
 /**
  * The one slot dimension a history question asks about, or null: no history cue (hasHistoryCue, "oldest first",
- * "held", or the dimension named in the plural), a present-tense cue ("now", "currently", "these days"), or no or
- * several dimensions.
+ * "held", "every X ... had/used", or a singular-per-entity dimension named in the plural), a present-tense cue ("now",
+ * "currently", "latest", "these days"), or no or several dimensions.
  */
 export function slotHistoryDimension(query: string, asOf?: string): string | null {
-  if (CURRENT_CUE.test(query)) return null;
-  const named = DIMENSION_CUES.filter(([, cue]) => cue.test(query));
-  if (named.length !== 1) return null;
-  const [dimension, , plural] = named[0]!;
-  if (!SLOT_DIMENSIONS.has(dimension)) return null;
-  return plural.test(query) || LIST_CUE.test(query) || hasHistoryCue(query, asOf) ? dimension : null;
+  const dims = slotHistoryDimensions(query, asOf);
+  return dims.length === 1 ? dims[0]! : null;
+}
+
+/**
+ * Whether `query` asks for historical stints, changes, or a timeline (and not a current value), whether or not it
+ * names a dimension in SLOT_DIMENSIONS.
+ */
+export function isTemporalHistoryQuery(query: string, asOf?: string): boolean {
+  if (CURRENT_CUE.test(query)) return false;
+  return slotHistoryDimensions(query, asOf).length > 0 || hasExplicitHistoryCue(query, asOf);
+}
+
+/** Lightweight deterministic English stemmer for matching query topic terms against unslotted dated facts. */
+function stemToken(raw: string): string {
+  let w = raw.toLowerCase().replace(/['’]s$/, '').replace(/^'+|'+$/g, '');
+  if (w.length >= 5 && w.endsWith('ies')) w = w.slice(0, -3) + 'y';
+  else if (w.length >= 5 && /(ss|sh|ch|x|z)es$/.test(w)) w = w.slice(0, -2);
+  else if (w.length >= 4 && w.endsWith('s') && !/(ss|us|is)$/.test(w)) w = w.slice(0, -1);
+  if (w.length >= 6 && w.endsWith('ing')) w = w.slice(0, -3);
+  else if (w.length >= 5 && w.endsWith('ed') && !w.endsWith('eed')) w = w.slice(0, -2);
+  if (w.length >= 5 && w.endsWith('e')) w = w.slice(0, -1);
+  return w;
+}
+
+function entityTokens(keys: EntityKeys, entityTitle: string | null): Set<string> {
+  const out = new Set<string>();
+  const addText = (s: string) => {
+    for (const part of s.toLowerCase().split(/[^\p{L}\p{N}]+/u)) {
+      if (part.length >= 2 && !SLUG_DIR_WORDS.has(part)) {
+        out.add(part);
+        out.add(stemToken(part));
+      }
+    }
+  };
+  for (const slug of keys.slugs) {
+    const tail = slug.includes('/') ? slug.slice(slug.indexOf('/') + 1) : slug;
+    addText(tail);
+  }
+  if (entityTitle) addText(entityTitle);
+  return out;
+}
+
+function extractTopicStems(query: string, keys: EntityKeys, entityTitle: string | null): string[] {
+  const skip = entityTokens(keys, entityTitle);
+  const stems = new Set<string>();
+  for (const term of queryTerms(query)) {
+    const clean = term.replace(/['’]s$/, '');
+    if (!clean || DATE_OR_NUMBER_RE.test(clean) || HISTORY_FRAME_WORDS.has(clean)) continue;
+    const s = stemToken(clean);
+    if (s.length < 3 || skip.has(clean) || skip.has(s) || HISTORY_FRAME_WORDS.has(s)) continue;
+    stems.add(s);
+  }
+  return [...stems];
+}
+
+function factStems(text: string): Set<string> {
+  const out = new Set<string>();
+  for (const w of text.toLowerCase().match(FACT_WORD_RE) ?? []) {
+    const clean = w.replace(/['’]s$/, '');
+    if (clean.length < 2) continue;
+    out.add(clean);
+    out.add(stemToken(clean));
+  }
+  return out;
+}
+
+const isTransitionFact = (f: FactCandidate): boolean =>
+  f.valid_until != null || CHANGE_CUE.test(f.fact);
+
+function orderSlotStints(rows: ReadonlyArray<Omit<FactCandidate, 'entity'>>): FactCandidate[] {
+  const values = rows.map(r => ({ ...r, id: Number(r.id), entity: true }));
+  const lastHashByDim = new Map<string, string | null | undefined>();
+  const heads: FactCandidate[] = [];
+  const restatements: FactCandidate[] = [];
+  for (const r of values) {
+    const dimKey = r.dimension ?? '';
+    if (!lastHashByDim.has(dimKey) || lastHashByDim.get(dimKey) !== r.value_hash) {
+      heads.push(r);
+      lastHashByDim.set(dimKey, r.value_hash);
+    } else {
+      restatements.push(r);
+    }
+  }
+  return [...heads.reverse(), ...restatements.reverse()];
+}
+
+function selectTemporalFacts(
+  query: string,
+  dims: readonly string[],
+  keys: EntityKeys,
+  entityTitle: string | null,
+  datedRows: readonly FactCandidate[],
+  hasSlotted: boolean,
+): { tier1: FactCandidate[]; fallback: FactCandidate[] } {
+  if (!datedRows.length) return { tier1: [], fallback: [] };
+  const topics = extractTopicStems(query, keys, entityTitle);
+
+  if (dims.length === 0 && topics.length === 0) {
+    const ordered = [...datedRows].sort((a, b) =>
+      Number(isTransitionFact(b)) - Number(isTransitionFact(a))
+      || factRecency(b) - factRecency(a)
+      || b.id - a.id);
+    return { tier1: ordered.slice(0, MAX_GENERAL_HISTORY_ROWS), fallback: [] };
+  }
+
+  const dimSet = new Set(dims);
+  const dimFactRegexes = dims.map(d => DIMENSION_FACT_CUES.get(d)).filter((r): r is RegExp => !!r);
+  const scored = datedRows.map(row => {
+    const stems = factStems(row.fact);
+    const dimMatch = row.dimension != null && dimSet.has(row.dimension);
+    const metricNorm = row.claim_metric ? stemToken(row.claim_metric) : '';
+    const metricRaw = row.claim_metric?.toLowerCase() ?? '';
+    const claimMatch = !!metricRaw && topics.some(t => metricNorm === t || metricRaw === t || metricRaw.includes(t));
+    const dimCueMatch = dimFactRegexes.some(re => re.test(row.fact));
+    let topicHits = 0;
+    for (const t of topics) if (stems.has(t)) topicHits++;
+    const matched = dimMatch || claimMatch || dimCueMatch || topicHits > 0;
+    const rank = (dimMatch ? 4 : 0) + (claimMatch ? 4 : 0) + (dimCueMatch ? 2 : 0) + Math.min(topicHits, 4);
+    return { row, matched, rank };
+  });
+
+  // Co-group expansion: pull all dated stints sharing a claim_metric or dimension with any Tier 1 match.
+  const matchedMetrics = new Set<string>();
+  const matchedDims = new Set<string>();
+  for (const s of scored) {
+    if (!s.matched) continue;
+    if (s.row.claim_metric) matchedMetrics.add(s.row.claim_metric.toLowerCase());
+    if (s.row.dimension) matchedDims.add(s.row.dimension);
+  }
+  for (const s of scored) {
+    if (s.matched) continue;
+    if ((s.row.claim_metric && matchedMetrics.has(s.row.claim_metric.toLowerCase()))
+      || (s.row.dimension && matchedDims.has(s.row.dimension))) {
+      s.matched = true;
+      s.rank = 3;
+    }
+  }
+
+  const tier1 = scored
+    .filter(s => s.matched)
+    .sort((a, b) => b.rank - a.rank || Number(isTransitionFact(b.row)) - Number(isTransitionFact(a.row)) || factRecency(b.row) - factRecency(a.row) || b.row.id - a.row.id)
+    .slice(0, MAX_GENERAL_HISTORY_ROWS)
+    .map(s => s.row);
+
+  if (hasSlotted || tier1.length >= 2) return { tier1, fallback: [] };
+
+  const tier1Ids = new Set(tier1.map(r => r.id));
+  const cap = tier1.length === 0 ? MAX_FALLBACK_EMPTY_ROWS : MAX_FALLBACK_SPARSE_ROWS;
+  const fallback = datedRows
+    .filter(r => !tier1Ids.has(r.id))
+    .sort((a, b) =>
+      Number(isTransitionFact(b) || b.claim_metric != null) - Number(isTransitionFact(a) || a.claim_metric != null)
+      || factRecency(b) - factRecency(a)
+      || b.id - a.id)
+    .slice(0, cap);
+
+  return { tier1, fallback };
 }
 
 /** The slugs a run of two to MAX_KEY_WORDS question words would carry as a name key. */
@@ -94,26 +345,52 @@ export async function entityKeys(engine: BrainEngine, sourceId: string, slug: st
   return { source_id: sourceId, canonical: slug, slugs: await factEntitySlugs(engine, sourceId, slug, { excludePrivate }) };
 }
 
-export interface SlotHistory { keys: EntityKeys; rows: FactCandidate[] }
+export interface SlotHistory {
+  keys: EntityKeys;
+  /** Tier 1 pinned history rows (slotted stints and/or topic-matched dated facts), newest-first for budget packing. */
+  rows: FactCandidate[];
+  /** Bounded Tier 2 entity-dated fallback placed after scored pool candidates when lexical overlap is sparse. */
+  fallbackRows?: FactCandidate[];
+}
 
 /**
- * The arm's rows for a history question about one slot dimension of one named entity, or null when it does not fire:
- * the first row of each value's stint newest first, then the restatements newest first, so a tight budget keeps the
- * latest values (the block shows what it keeps oldest first).
+ * The arm's rows for a history question about one named entity (slotted across SLOT_DIMENSIONS and/or general
+ * unslotted dated facts), or null when the query is not a history question or names zero/several entities.
  * Throws on a read error (the block reports facts_history_unavailable).
  */
-export async function readSlotHistory(engine: BrainEngine, query: string, scope: FactPoolScope, readScope: PageReadScope): Promise<SlotHistory | null> {
-  const dimension = slotHistoryDimension(query);
-  if (!dimension) return null;
+export async function readSlotHistory(
+  engine: BrainEngine,
+  query: string,
+  scope: FactPoolScope,
+  readScope: PageReadScope,
+  asOf?: string,
+): Promise<SlotHistory | null> {
+  const dims = slotHistoryDimensions(query, asOf);
+  const isGeneral = dims.length === 0 && isTemporalHistoryQuery(query, asOf);
+  if (!dims.length && !isGeneral) return null;
+
   const sourceIds = scope.sourceIds?.length ? scope.sourceIds : [scope.sourceId ?? 'default'];
   const page = await namedEntity(engine, query, { ...readScope, sourceId: undefined, sourceIds });
   const named = page ? { source_id: page.source_id, entity_slug: page.slug } : await matchUnbackedKey(engine, query, scope);
   if (!named) return null;
   const keys = await entityKeys(engine, named.source_id, named.entity_slug, readScope);
-  const rows = await readSlotRows(engine, scope, keys.slugs.map(entity_slug => ({ source_id: keys.source_id, entity_slug, dimension })));
-  const values = rows.map(r => ({ ...r, id: Number(r.id), entity: true }));
-  const heads = values.filter((r, i) => i === 0 || values[i - 1]!.value_hash !== r.value_hash);
-  return { keys, rows: [...heads.reverse(), ...values.filter(r => !heads.includes(r)).reverse()] };
+
+  if (dims.length > 0) {
+    const slotTargets = keys.slugs.flatMap(entity_slug => dims.map(dimension => ({ source_id: keys.source_id, entity_slug, dimension })));
+    const [slotRows, datedRows] = await Promise.all([
+      readSlotRows(engine, scope, slotTargets),
+      readEntityDatedFacts(engine, scope, keys.source_id, keys.slugs, { allowedDimensions: dims }),
+    ]);
+    const slotted = orderSlotStints(slotRows);
+    const slottedIds = new Set(slotted.map(r => r.id));
+    const unslottedPool = datedRows.filter(r => !slottedIds.has(r.id));
+    const { tier1, fallback } = selectTemporalFacts(query, dims, keys, page?.title ?? null, unslottedPool, slotted.length > 0);
+    return { keys, rows: [...slotted, ...tier1], fallbackRows: fallback };
+  }
+
+  const datedRows = await readEntityDatedFacts(engine, scope, keys.source_id, keys.slugs);
+  const { tier1, fallback } = selectTemporalFacts(query, [], keys, page?.title ?? null, datedRows, false);
+  return { keys, rows: tier1, fallbackRows: fallback };
 }
 
 /**

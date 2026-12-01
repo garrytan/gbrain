@@ -403,6 +403,53 @@ export async function readSlotRows(engine: BrainEngine, scope: FactPoolScope, sl
     [...params, slots.map(s => s.source_id), slots.map(s => s.entity_slug), slots.map(s => s.dimension)]);
 }
 
+/** Maximum dated facts read per branch for one entity in the general temporal-history arm. */
+export const MAX_ENTITY_DATED_FACTS = 200;
+
+/**
+ * GST-4534: readable dated facts (`valid_from IS NOT NULL`) of one entity across all its keys (active rows plus
+ * ended non-retired-conversation-slot rows under ENDED_FACT_SQL), enforcing the exact pool read policy and active
+ * dim_status (quarantined ontology rows excluded). When `allowedDimensions` is non-empty, slotted rows are restricted
+ * to those dimensions while unslotted rows (`dimension IS NULL`) stay eligible.
+ */
+export async function readEntityDatedFacts(
+  engine: BrainEngine,
+  scope: FactPoolScope,
+  sourceId: string,
+  slugs: readonly string[],
+  opts: { allowedDimensions?: readonly string[]; limit?: number } = {},
+): Promise<FactCandidate[]> {
+  if (!slugs.length) return [];
+  const limit = opts.limit ?? MAX_ENTITY_DATED_FACTS;
+  const dims = opts.allowedDimensions?.length ? [...opts.allowedDimensions] : null;
+  const active = poolPredicate(scope, undefined);
+  const ended = poolPredicate(scope, { includeExpired: true });
+  const build = (pred: { where: string; params: unknown[] }, extra: string) => {
+    const params = [...pred.params, sourceId, [...slugs], ...(dims ? [dims] : []), limit];
+    const n = pred.params.length;
+    const dimSql = dims ? ` AND (f.dimension IS NULL OR f.dimension = ANY($${n + 3}::text[]))` : '';
+    const limParam = dims ? `$${n + 4}` : `$${n + 3}`;
+    return {
+      sql: `SELECT ${COLS} FROM facts f
+       WHERE ${pred.where}${extra} AND COALESCE(f.dim_status, 'active') = 'active'
+         AND f.source_id = $${n + 1} AND f.entity_slug = ANY($${n + 2}::text[])
+         AND f.valid_from IS NOT NULL${dimSql}
+       ORDER BY f.valid_from DESC, f.id DESC LIMIT ${limParam}`,
+      params,
+    };
+  };
+  const a = build(active, '');
+  const e = build(ended, ` AND ${ENDED_FACT_SQL} AND NOT (f.dimension IS NOT NULL AND ${CONVERSATION_SLOT_SQL} AND (f.expired_at IS NOT NULL OR f.superseded_by IS NOT NULL))`);
+  const runBranch = (q: { sql: string; params: unknown[] }) => engine.executeRaw<FactCandidate>(q.sql, q.params);
+  const [activeRows, endedRows] = await Promise.all([runBranch(a), runBranch(e)]);
+  const byId = new Map<number, FactCandidate>();
+  for (const r of [...activeRows, ...endedRows]) {
+    const id = Number(r.id);
+    if (!byId.has(id)) byId.set(id, { ...r, id, entity: true });
+  }
+  return [...byId.values()].sort((x, y) => factRecency(y) - factRecency(x) || y.id - x.id);
+}
+
 /**
  * GBRA-574 F (D1): the distinct (source_id, entity_slug) pairs among `keys` that hold an active fact in the pool under
  * its read policy and have no live page at that slug (an unbacked name key), at most `limit`, by source then slug.

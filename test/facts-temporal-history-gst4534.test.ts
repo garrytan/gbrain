@@ -1,0 +1,488 @@
+/**
+ * GST-4534: widened SLOT_DIMENSIONS / slotHistoryDimension and the general temporal-history arm for unslotted dated
+ * facts. Keyless, no network, no model call, zero schema migrations.
+ *
+ * Protects:
+ * - Widened single-valued temporal dimensions (team, manager, compensation, education, advisor, board, relation,
+ *   status, plan, pricing, valuation, budget, owner, policy, deadline, address, project) normalize with aliases,
+ *   derive read-time windows across pages on state-change verbs (preserving G4 when no change cue is present), and
+ *   expose all stints oldest-first via slotHistoryDimension and applySlotEnds.
+ * - Unslotted dated facts (dimension IS NULL) reach the facts block on history / all-stint queries — including
+ *   topic-specific unslotted dimension queries, open-attribute queries beyond any fixed enum (even past the 40-row
+ *   entity pool cap), zero-lexical-overlap fallback queries, typed claim_metric co-grouping, multi-dimension queries,
+ *   and general entity timelines — on both page-backed entities (with unclaimed basename adoption) and unbacked keys.
+ * - Current-value and present-tense queries (including present-tense plurals like plans/prices/policies/projects/
+ *   advisors and frequency phrases like 'every day') never fire the history arm and never leak ended historical stints.
+ * - Read policy: remote callers never see private facts or private pages (including unbacked keys later claimed by a
+ *   private page), member-scoped callers see only their readable_by pages, and forgotten, withdrawn, purged-page,
+ *   expired-without-successor and quarantined ontology rows never show.
+ * - Budget and row caps stay bounded, and entity-views.ts (Timeline / Conflict) remains independent and intact.
+ * PGLite (repo-less) and Postgres through test/e2e/facts-temporal-history-gst4534-postgres.test.ts.
+ */
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import type { BrainEngine } from '../src/core/engine.ts';
+import { handleToolCall } from '../src/mcp/server.ts';
+import { dispatchToolCall } from '../src/mcp/dispatch.ts';
+import { valueHash } from '../src/core/chronicle/ontology.ts';
+import { deriveSlotEnds, normalizeSlot, SLOT_DIMENSIONS, type SlotRow } from '../src/core/facts/slots.ts';
+import { applyFactsBlock, QUERY_FACTS_BLOCK_SHARE } from '../src/core/search/facts-arm.ts';
+import { applySlotEnds } from '../src/core/search/slot-ends.ts';
+import { isTemporalHistoryQuery, readSlotHistory, slotHistoryDimension, slotHistoryDimensions } from '../src/core/search/slot-history.ts';
+import { resultTokens } from '../src/core/search/token-budget.ts';
+import { entityConflicts, entityTimeline } from '../src/core/entity-views.ts';
+import { __resetPrivateVisibilityCacheForTests, withCallerAccess } from '../src/core/search/private-visibility.ts';
+import { persistencePostgresTemplate } from './helpers/persistence-postgres.ts';
+import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
+import { newSource, page, putPage } from './helpers/pinned-questions-fixture.ts';
+
+type Row = { result_type?: string; chunk_text?: string; fact_row?: { history_unavailable?: true } };
+const CONVERSATION = 'cli:extract-conversation-facts:v1';
+const head = (from: string, until = 'unknown', observed = 'unknown') => '[observed ' + observed + '; valid ' + from + ' to ' + until + ']';
+const logger = { info() {}, warn() {}, error() {} };
+
+describe('GST-4534 widened SLOT_DIMENSIONS, normalizeSlot and deriveSlotEnds', () => {
+  test('SLOT_DIMENSIONS includes high-value single-valued temporal dimensions and normalizes aliases', () => {
+    for (const d of [
+      'location', 'employer', 'role',
+      'team', 'manager', 'compensation', 'education', 'advisor', 'board', 'relation',
+      'status', 'plan', 'pricing', 'valuation', 'budget', 'owner', 'policy', 'deadline', 'address', 'project',
+    ]) {
+      expect(SLOT_DIMENSIONS.has(d)).toBe(true);
+    }
+    expect(normalizeSlot('salary', '$180,000', 'people/alice-example')).toEqual({ dimension: 'compensation', value: '$180,000' });
+    expect(normalizeSlot('department', 'Platform', 'people/alice-example')).toEqual({ dimension: 'team', value: 'Platform' });
+    expect(normalizeSlot('price', '$49/mo', 'companies/acme-example')).toEqual({ dimension: 'pricing', value: '$49/mo' });
+    expect(normalizeSlot('tier', 'Enterprise', 'companies/acme-example')).toEqual({ dimension: 'plan', value: 'Enterprise' });
+    expect(normalizeSlot('due date', '2026-06-01', 'projects/apollo-example')).toEqual({ dimension: 'deadline', value: '2026-06-01' });
+    expect(normalizeSlot('school', 'State University', 'people/alice-example')).toEqual({ dimension: 'education', value: 'State University' });
+    expect(normalizeSlot('boss', 'Bob Example', 'people/alice-example')).toEqual({ dimension: 'manager', value: 'Bob Example' });
+    expect(normalizeSlot('relationship', 'married', 'people/alice-example')).toEqual({ dimension: 'relation', value: 'married' });
+    expect(normalizeSlot('stage', 'Series B', 'companies/acme-example')).toEqual({ dimension: 'status', value: 'Series B' });
+    expect(normalizeSlot('hobby', 'chess', 'people/alice-example')).toBeNull();
+    expect(normalizeSlot('favorite_color', 'blue', 'people/alice-example')).toBeNull();
+  });
+
+  test('deriveSlotEnds closes widened-dimension stints on state-change verbs while preserving G4 without one', () => {
+    const row = (id: number, dim: string, val: string, from: string, slug: string, fact: string): SlotRow => ({
+      id, source_id: 's', entity_slug: 'companies/acme-example', dimension: dim, value_hash: valueHash(val),
+      valid_from: from + 'T00:00:00Z', source_markdown_slug: slug, fact,
+    });
+    const ends = deriveSlotEnds([
+      row(1, 'pricing', '$29/mo', '2023-01-01', 'chats/1', 'Acme Example charges $29/mo for Pro.'),
+      row(2, 'pricing', '$49/mo', '2024-01-01', 'chats/2', 'Acme Example raised Pro pricing to $49/mo.'),
+      row(3, 'pricing', '$79/mo', '2025-01-01', 'chats/3', 'Acme Example updated Pro pricing to $79/mo.'),
+      row(4, 'policy', '30 days', '2023-01-01', 'chats/1', 'Acme Example offers a 30-day refund window.'),
+      row(5, 'policy', '14 days', '2024-01-01', 'chats/2', 'Acme Example offers a 14-day refund window.'),
+    ]);
+    expect(ends.get(1)?.toISOString().slice(0, 10)).toBe('2024-01-01');
+    expect(ends.get(2)?.toISOString().slice(0, 10)).toBe('2025-01-01');
+    expect(ends.has(3)).toBe(false);
+    expect(ends.has(4)).toBe(false);
+  });
+});
+
+describe('GST-4534 widened slotHistoryDimension', () => {
+  const AS_OF = '2026-11-17';
+  test('matches single widened dimensions on history queries', () => {
+    expect(slotHistoryDimension("How has Alice Example's compensation changed over time?", AS_OF)).toBe('compensation');
+    expect(slotHistoryDimension("List Alice Example's salaries, oldest first.", AS_OF)).toBe('compensation');
+    expect(slotHistoryDimension("List Alice Example's salaries, newest first.", AS_OF)).toBe('compensation');
+    expect(slotHistoryDimension('Which teams has Alice Example been on before?', AS_OF)).toBe('team');
+    expect(slotHistoryDimension("How has Acme Example's pricing changed over time?", AS_OF)).toBe('pricing');
+    expect(slotHistoryDimension("What is the history of Acme Example's refund policy?", AS_OF)).toBe('policy');
+    expect(slotHistoryDimension("Show the timeline of Acme Example's valuation.", AS_OF)).toBe('valuation');
+    expect(slotHistoryDimension('Every deadline Project Apollo has had', AS_OF)).toBe('deadline');
+    expect(slotHistoryDimension('What subscription plans has Acme Example used previously?', AS_OF)).toBe('plan');
+    expect(slotHistoryDimension("List Alice Example's managers over the years.", AS_OF)).toBe('manager');
+    expect(slotHistoryDimension("What has Project Apollo's status been over time?", AS_OF)).toBe('status');
+  });
+
+  test('never fires on current-value queries, present-tense plurals, frequency phrases, or multi-dimension queries', () => {
+    expect(slotHistoryDimension("What is Acme Example's current pricing?", AS_OF)).toBeNull();
+    expect(slotHistoryDimension("What is Acme Example's latest valuation?", AS_OF)).toBeNull();
+    expect(slotHistoryDimension("What is Alice Example's salary now?", AS_OF)).toBeNull();
+    expect(slotHistoryDimension("What is Acme Example's refund policy?", AS_OF)).toBeNull();
+    expect(slotHistoryDimension("What are Acme Example's plans?", AS_OF)).toBeNull();
+    expect(slotHistoryDimension("What are Acme Example's prices?", AS_OF)).toBeNull();
+    expect(slotHistoryDimension("What are Acme Example's policies?", AS_OF)).toBeNull();
+    expect(slotHistoryDimension("What are Alice Example's projects?", AS_OF)).toBeNull();
+    expect(slotHistoryDimension("Who are Acme Example's advisors?", AS_OF)).toBeNull();
+    expect(slotHistoryDimension('What does Alice Example do every day?', AS_OF)).toBeNull();
+    expect(slotHistoryDimension("After the policy changed, what is Acme Example's refund window now?", AS_OF)).toBeNull();
+    expect(slotHistoryDimension("List Alice Example's job titles and employers over time.", AS_OF)).toBeNull();
+  });
+
+  test('slotHistoryDimensions and isTemporalHistoryQuery handle multi-dimension and open-attribute history queries', () => {
+    expect(slotHistoryDimensions("List Alice Example's job titles and employers over time.", AS_OF)).toEqual(['role', 'employer']);
+    expect(isTemporalHistoryQuery("List Alice Example's job titles and employers over time.", AS_OF)).toBe(true);
+    expect(isTemporalHistoryQuery("How has Acme Example's primary database changed over time?", AS_OF)).toBe(true);
+    expect(isTemporalHistoryQuery('Every cloud provider Nova Example has used', AS_OF)).toBe(true);
+    expect(isTemporalHistoryQuery("Show Dana Example's timeline.", AS_OF)).toBe(true);
+    expect(isTemporalHistoryQuery('List all stints for Alice Example.', AS_OF)).toBe(true);
+    expect(isTemporalHistoryQuery("What are Acme Example's plans?", AS_OF)).toBe(false);
+    expect(isTemporalHistoryQuery("What is Acme Example's current pricing?", AS_OF)).toBe(false);
+    expect(isTemporalHistoryQuery("What is Acme Example's latest valuation?", AS_OF)).toBe(false);
+    expect(isTemporalHistoryQuery('What does Alice Example do every day?', AS_OF)).toBe(false);
+    expect(isTemporalHistoryQuery("After the policy changed, what is Acme Example's refund window now?", AS_OF)).toBe(false);
+  });
+});
+
+for (const backend of testBackends()) {
+  describe(backend, () => {
+    let engine: BrainEngine;
+    let sourceId: string;
+    let otherSource: string;
+    let close: (() => Promise<void>) | undefined;
+    let dispose: (() => Promise<void>) | undefined;
+    const ids: Record<string, number> = {};
+
+    async function insertFact(
+      key: string,
+      text: string,
+      entity: string,
+      validFrom: string,
+      opts: {
+        slot?: [string, string];
+        visibility?: 'world' | 'private';
+        page?: string;
+        source?: string;
+        factSource?: string;
+        validUntil?: string;
+        claimMetric?: string;
+        claimValue?: number;
+        claimUnit?: string;
+        claimPeriod?: string;
+        dimStatus?: string;
+      } = {},
+    ) {
+      const [row] = await engine.executeRaw<{ id: number }>(
+        'INSERT INTO facts (source_id, entity_slug, fact, kind, source, visibility, confidence, valid_from, valid_until, source_markdown_slug, dimension, value, value_hash, dim_status, claim_metric, claim_value, claim_unit, claim_period) ' +
+        'VALUES ($1, $2, $3, \'fact\', $4, $5, 1, $6::timestamptz, $7::timestamptz, $8, $9, $10, $11, $12, $13, $14, $15, $16) RETURNING id',
+        [
+          opts.source ?? sourceId,
+          entity,
+          text,
+          opts.factSource ?? CONVERSATION,
+          opts.visibility ?? 'world',
+          validFrom + 'T00:00:00Z',
+          opts.validUntil ? opts.validUntil + 'T00:00:00Z' : null,
+          opts.page ?? null,
+          opts.slot?.[0] ?? null,
+          opts.slot?.[1] ?? null,
+          opts.slot ? valueHash(opts.slot[1]) : null,
+          opts.dimStatus ?? (opts.slot ? 'active' : null),
+          opts.claimMetric ?? null,
+          opts.claimValue ?? null,
+          opts.claimUnit ?? null,
+          opts.claimPeriod ?? null,
+        ],
+      );
+      ids[key] = Number(row!.id);
+    }
+
+    const local = async (query: string, source = sourceId) =>
+      (await handleToolCall(engine, 'query', { query, expand: false, use_cache: false, source_id: source, limit: 50, token_budget: 5500 }) as Row[])
+        .filter(r => r.result_type === 'fact').map(r => r.chunk_text ?? '');
+
+    const remote = async (query: string) => {
+      __resetPrivateVisibilityCacheForTests();
+      const auth = { token: 't', clientId: 'temporal-history-remote', scopes: ['read'], sourceId, allowedSources: [sourceId] };
+      const r = await dispatchToolCall(engine, 'query', { query, expand: false, use_cache: false, limit: 50, token_budget: 5500 },
+        { remote: true, transport: 'stdio', sourceId, auth, config: { engine: engine.kind } as never, logger });
+      return r.content.map(c => (c as { text?: string }).text ?? '').join('\n');
+    };
+
+    const asMember = async (member: string, query: string) => {
+      __resetPrivateVisibilityCacheForTests();
+      const rows = await withCallerAccess({ identity: ['member:' + member] }, () => applyFactsBlock(engine, query, [],
+        { sourceIds: [sourceId], remote: true, readScope: { sourceIds: [sourceId], excludePrivate: true }, budget: 5500, tokenBudget: 5500, rowCap: async () => 50 }));
+      return (rows as Row[]).filter(r => r.result_type === 'fact').map(r => r.chunk_text ?? '');
+    };
+
+    const block = async (query: string, sourceIds: string[], budget = 5500, rowCap = 50) =>
+      ((await applyFactsBlock(engine, query, [], { sourceIds, remote: false, budget, tokenBudget: budget, rowCap: async () => rowCap })) as Row[])
+        .filter(r => r.result_type === 'fact');
+
+    const rowOf = (rows: string[], text: string) => rows.find(r => r.includes(text));
+    const headOf = (rows: string[], text: string) => rowOf(rows, text)?.split('\n')[0];
+
+    beforeAll(async () => {
+      if (backend === 'postgres') {
+        const template = await persistencePostgresTemplate(requirePostgresTestDatabase());
+        const c = await template.clone();
+        engine = c.engine; close = c.close; dispose = template.dispose;
+      } else {
+        const pglite = new PGLiteEngine();
+        await pglite.connect({});
+        await pglite.initSchema();
+        engine = pglite;
+      }
+      sourceId = await newSource(engine);
+      otherSource = await newSource(engine);
+
+      await putPage(engine, sourceId, 'companies/acme-example', page('company', 'Acme Example', 'Acme Example builds developer tools.'));
+      await putPage(engine, sourceId, 'companies/nova-example', page('company', 'Nova Example', 'Nova Example operates cloud software.'));
+      await putPage(engine, sourceId, 'people/dana-example', page('person', 'Dana Example', 'Dana Example is an engineering leader.'));
+      await putPage(engine, sourceId, 'people/erin-example', page('person', 'Erin Example', 'Erin Example is private.', 'visibility: private\n'));
+      await putPage(engine, sourceId, 'memory/members/alice-example', page('note', 'Memory of alice-example', 'Private member notes.', 'readable_by: [alice-example]\n'));
+      await putPage(engine, sourceId, 'conversations/talk-1', page('conversation', 'Talk 1', 'Session 1.', 'date: 2023-01-01\n'));
+      await putPage(engine, sourceId, 'conversations/talk-2', page('conversation', 'Talk 2', 'Session 2.', 'date: 2024-01-01\n'));
+      await putPage(engine, sourceId, 'conversations/talk-3', page('conversation', 'Talk 3', 'Session 3.', 'date: 2025-01-01\n'));
+
+      await insertFact('acme_p1', 'Acme Example charges $29/mo for the Pro tier.', 'companies/acme-example', '2023-01-01', { slot: ['pricing', '$29/mo'], page: 'conversations/talk-1' });
+      await insertFact('acme_p2', 'Acme Example raised Pro pricing to $49/mo.', 'companies/acme-example', '2024-01-01', { slot: ['pricing', '$49/mo'], page: 'conversations/talk-2' });
+      await insertFact('acme_p3', 'Acme Example updated Pro pricing to $79/mo.', 'companies/acme-example', '2025-01-01', { slot: ['pricing', '$79/mo'], page: 'conversations/talk-3' });
+      await insertFact('acme_addr', 'Acme Example opened an office at 100 Market Street.', 'companies/acme-example', '2023-02-01', { slot: ['address', '100 Market Street'], page: 'conversations/talk-1' });
+
+      await insertFact('acme_db1', 'Acme Example runs its primary database on MySQL.', 'companies/acme-example', '2022-01-15');
+      await insertFact('acme_db2', 'Acme Example migrated its primary database to Postgres.', 'companies/acme-example', '2023-07-10');
+      await insertFact('acme_db3', 'Acme Example switched its primary database to CockroachDB.', 'companies/acme-example', '2025-02-20');
+
+      await insertFact('acme_mrr1', 'Acme Example reached $50k in monthly recurring revenue.', 'companies/acme-example', '2023-03-01', { claimMetric: 'mrr', claimValue: 50000, claimUnit: 'USD', claimPeriod: 'monthly' });
+      await insertFact('acme_mrr2', 'Acme Example grew MRR to $120k.', 'companies/acme-example', '2024-03-01', { claimMetric: 'mrr', claimValue: 120000, claimUnit: 'USD', claimPeriod: 'monthly' });
+      await insertFact('acme_mrr3', 'Acme Example hit $240k MRR.', 'companies/acme-example', '2025-03-01', { claimMetric: 'mrr', claimValue: 240000, claimUnit: 'USD', claimPeriod: 'monthly' });
+
+      await insertFact('acme_plan_old', 'Acme Example offered a Legacy Bronze plan.', 'companies/acme-example', '2022-05-01', { validUntil: '2023-05-01' });
+      await insertFact('acme_plan_cur', 'Acme Example offers Starter, Pro, and Enterprise plans.', 'companies/acme-example', '2025-04-01');
+
+      for (let i = 1; i <= 55; i++) {
+        const month = String(((i - 1) % 12) + 1).padStart(2, '0');
+        const day = String(((i - 1) % 28) + 1).padStart(2, '0');
+        await insertFact('acme_noise_' + i, 'Acme Example completed primary operations standup #' + i + '.', 'companies/acme-example', '2025-' + month + '-' + day);
+      }
+
+      await insertFact('bob_c1', 'Bob Example started at $120,000 compensation.', 'bob-example', '2022-01-01', { slot: ['compensation', '$120,000'], page: 'conversations/talk-1' });
+      await insertFact('bob_c2', 'Bob Example increased compensation to $155,000.', 'bob-example', '2023-06-01', { slot: ['compensation', '$155,000'], page: 'conversations/talk-2' });
+      await insertFact('bob_c3', 'Bob Example raised compensation to $190,000.', 'bob-example', '2025-01-01', { slot: ['compensation', '$190,000'], page: 'conversations/talk-3' });
+      await insertFact('bob_other', 'Bob Example earns $99,000 in another source.', 'bob-example', '2024-01-01', { slot: ['compensation', '$99,000'], source: otherSource });
+
+      await insertFact('carol_s1', 'Carol Example earns $110,000.', 'carol-example', '2022-02-01');
+      await insertFact('carol_s2', 'Carol Example received a raise to $135,000.', 'carol-example', '2023-08-01');
+      await insertFact('carol_s3', 'Carol Example is paid $165,000.', 'carol-example', '2025-01-15');
+      await insertFact('carol_pet', 'Carol Example adopted a golden retriever named Sunny.', 'carol-example', '2024-05-01');
+      await insertFact('carol_priv', 'Carol Example received a private bonus of $40,000.', 'carol-example', '2025-02-01', { visibility: 'private' });
+
+      await insertFact('nova_aws', 'Nova Example hosts production on AWS.', 'companies/nova-example', '2022-04-01');
+      await insertFact('nova_gcp', 'Nova Example migrated production to GCP.', 'companies/nova-example', '2024-09-01');
+
+      await insertFact('alice_r1', 'Alice Example joined as junior analyst.', 'alice-example', '2021-01-01', { slot: ['role', 'Junior Analyst'] });
+      await insertFact('alice_e1', 'Alice Example joined Northstar Labs.', 'alice-example', '2021-01-01', { slot: ['employer', 'Northstar Labs'] });
+      await insertFact('alice_r2', 'Alice Example was promoted to staff lead.', 'alice-example', '2023-05-01', { slot: ['role', 'Staff Lead'] });
+      await insertFact('alice_e2', 'Alice Example switched to Apex Systems.', 'alice-example', '2023-05-01', { slot: ['employer', 'Apex Systems'] });
+      await insertFact('alice_addr', 'Alice Example lives at 42 Oak Avenue.', 'alice-example', '2022-01-01', { slot: ['address', '42 Oak Avenue'] });
+
+      await insertFact('dana_base', 'Dana Example worked on the Payments initiative.', 'dana-example', '2021-03-01');
+      await insertFact('dana_old', 'Dana Example led the Mobile division.', 'people/dana-example', '2022-06-01');
+      await insertFact('dana_new', 'Dana Example transitioned to leading the Platform division.', 'people/dana-example', '2024-02-01');
+      await insertFact('dana_forgot', 'Dana Example briefly evaluated a secret prototype.', 'people/dana-example', '2023-01-01');
+      await insertFact('dana_withdrawn', 'Dana Example led the Hardware division.', 'people/dana-example', '2023-04-01');
+      await insertFact('dana_quarantined', 'Dana Example astrological sign is Leo.', 'people/dana-example', '2024-05-01', {
+        factSource: 'manual', slot: ['zodiac', 'Leo'], dimStatus: 'quarantined',
+      });
+      await engine.executeRaw('UPDATE facts SET expired_at = now(), superseded_by = $2, valid_until = $3::timestamptz WHERE id = $1',
+        [ids.dana_old, ids.dana_new, '2024-02-01T00:00:00Z']);
+      const forgotRes = await dispatchToolCall(engine, 'forget_fact', { id: ids.dana_forgot }, { remote: false, sourceId });
+      expect(forgotRes.isError).toBeFalsy();
+      await engine.executeRaw('UPDATE facts SET expired_at = now(), superseded_by = $2, valid_until = $3::timestamptz WHERE id = $1',
+        [ids.dana_withdrawn, ids.dana_new, '2024-02-01T00:00:00Z']);
+      await engine.executeRaw(
+        "INSERT INTO fact_withdrawals (source_id, visibility, subject, fact_hash) VALUES ($1, 'world', $2, gbrain_fact_fingerprint('Dana Example led the Hardware division.'))",
+        [sourceId, 'people/dana-example'],
+      );
+
+      await insertFact('erin_u1', 'Erin Example changed deployment region to eu-west.', 'people/erin-example', '2024-01-01');
+
+      await insertFact('frank_w', 'Frank Example used the Basic billing tier.', 'frank-example', '2023-01-01');
+      await insertFact('frank_m', 'Frank Example upgraded to the Custom billing tier.', 'frank-example', '2024-06-01', {
+        visibility: 'private', page: 'memory/members/alice-example',
+      });
+    }, 300_000);
+
+    afterAll(async () => { await close?.(); await dispose?.(); if (backend === 'pglite') await engine?.disconnect(); }, 60_000);
+
+    describe('widened slotted dimensions', () => {
+      test('pricing history surfaces all stints oldest-first with derived windows and excludes other dimensions', async () => {
+        const rows = await local("How has Acme Example's pricing changed over time?");
+        const order = ['$29/mo', '$49/mo', '$79/mo'].map(v => rows.findIndex(r => r.includes(v)));
+        expect(order.every(i => i >= 0)).toBe(true);
+        expect([...order].sort((a, b) => a - b)).toEqual(order);
+        expect(headOf(rows, '$29/mo')).toBe(head('2023-01-01', '2024-01-01', '2023-01-01'));
+        expect(headOf(rows, '$49/mo')).toBe(head('2024-01-01', '2025-01-01', '2024-01-01'));
+        expect(headOf(rows, '$79/mo')).toBe(head('2025-01-01', 'unknown', '2025-01-01'));
+        expect(rows.join('\n')).not.toContain('100 Market Street');
+      });
+
+      test('compensation history works on an unbacked key and applySlotEnds drops ended stints for activeOnly', async () => {
+        const rows = await local("List Bob Example's salaries, oldest first.");
+        const order = ['$120,000', '$155,000', '$190,000'].map(v => rows.findIndex(r => r.includes(v)));
+        expect(order.every(i => i >= 0)).toBe(true);
+        expect([...order].sort((a, b) => a - b)).toEqual(order);
+        expect(headOf(rows, '$120,000')).toBe(head('2022-01-01', '2023-06-01', '2023-01-01'));
+        expect(headOf(rows, '$155,000')).toBe(head('2023-06-01', '2025-01-01', '2024-01-01'));
+        expect(rows.join('\n')).not.toContain('$99,000');
+
+        const active = await applySlotEnds(
+          engine,
+          { sourceId, worldOnly: false, excludePrivate: false },
+          [
+            { id: ids.bob_c1!, source_id: sourceId, entity_slug: 'bob-example', valid_until: null, dimension: 'compensation' },
+            { id: ids.bob_c2!, source_id: sourceId, entity_slug: 'bob-example', valid_until: null, dimension: 'compensation' },
+            { id: ids.bob_c3!, source_id: sourceId, entity_slug: 'bob-example', valid_until: null, dimension: 'compensation' },
+          ],
+          { activeOnly: true },
+        );
+        expect(active.map(r => r.id)).toEqual([ids.bob_c3!]);
+      });
+
+      test('ambiguous unbacked key across two sources returns none', async () => {
+        const both = (await block("List Bob Example's salaries, oldest first.", [sourceId, otherSource])).map(r => r.chunk_text ?? '').join('\n');
+        expect(both).not.toContain('$120,000');
+        expect(both).not.toContain('$99,000');
+      });
+    });
+
+    describe('general temporal-history arm for unslotted dated facts', () => {
+      test('unslotted dimension-cue query surfaces all stints even without repeating the query word or slots', async () => {
+        const rows = await local("In plain words, what is the history of Carol Example's salary over time?");
+        const order = ['$110,000', '$135,000', '$165,000'].map(v => rows.findIndex(r => r.includes(v)));
+        expect(order.every(i => i >= 0)).toBe(true);
+        expect([...order].sort((a, b) => a - b)).toEqual(order);
+        expect(rows.join('\n')).not.toContain('golden retriever');
+      });
+
+      test('open-attribute unslotted query surfaces all stints even past the 40-row entity pool cutoff', async () => {
+        const rows = await local("In plain words, how has Acme Example's primary database changed over time?");
+        const order = ['MySQL', 'Postgres', 'CockroachDB'].map(v => rows.findIndex(r => r.includes(v)));
+        expect(order.every(i => i >= 0)).toBe(true);
+        expect([...order].sort((a, b) => a - b)).toEqual(order);
+      });
+
+      test('zero-lexical-overlap unslotted query recovers all stints via bounded entity-dated fallback', async () => {
+        const rows = await local('Which cloud providers has Nova Example used over time?');
+        const order = ['AWS', 'GCP'].map(v => rows.findIndex(r => r.includes(v)));
+        expect(order.every(i => i >= 0)).toBe(true);
+        expect([...order].sort((a, b) => a - b)).toEqual(order);
+      });
+
+      test('typed claim_metric co-groups every dated stint including differently phrased rows', async () => {
+        const rows = await local("How has Acme Example's MRR changed over time?");
+        const order = ['monthly recurring revenue', '$120k', '$240k'].map(v => rows.findIndex(r => r.includes(v)));
+        expect(order.every(i => i >= 0)).toBe(true);
+        expect([...order].sort((a, b) => a - b)).toEqual(order);
+      });
+
+      test('multi-dimension history query surfaces both dimensions oldest-first and skips unrelated dimensions', async () => {
+        const rows = await local("List Alice Example's job titles and employers over time.");
+        const text = rows.join('\n');
+        for (const expected of ['junior analyst', 'Northstar Labs', 'staff lead', 'Apex Systems']) {
+          expect(text).toContain(expected);
+        }
+        expect(headOf(rows, 'junior analyst')).toBe(head('2021-01-01', '2023-05-01'));
+        expect(headOf(rows, 'Northstar Labs')).toBe(head('2021-01-01', '2023-05-01'));
+        expect(text).not.toContain('42 Oak Avenue');
+      });
+
+      test('general entity timeline includes unclaimed basename and ended facts, excludes forgotten, withdrawn and quarantined', async () => {
+        const q = "In plain words, show Dana Example's timeline over time.";
+        const direct = await readSlotHistory(engine, q, { sourceIds: [sourceId], worldOnly: false, excludePrivate: false }, { sourceIds: [sourceId], excludePrivate: false });
+        expect(direct).not.toBeNull();
+        expect(direct!.rows.map(r => r.fact).join('\n')).not.toContain('astrological sign');
+        const rows = await local(q);
+        const order = ['Payments initiative', 'Mobile division', 'Platform division'].map(v => rows.findIndex(r => r.includes(v)));
+        expect(order.every(i => i >= 0)).toBe(true);
+        expect([...order].sort((a, b) => a - b)).toEqual(order);
+        const text = rows.join('\n');
+        expect(text).not.toContain('secret prototype');
+        expect(text).not.toContain('Hardware division');
+        expect(text).not.toContain('astrological sign');
+      });
+    });
+
+    describe('current-value non-regression and budget bounds', () => {
+      test('present-tense and current-value queries never surface ended historical stints', async () => {
+        const curPlans = (await local("What are Acme Example's plans?")).join('\n');
+        expect(curPlans).toContain('Starter, Pro, and Enterprise');
+        expect(curPlans).not.toContain('Legacy Bronze');
+
+        const curPricing = (await local("What is Acme Example's current pricing?")).join('\n');
+        expect(curPricing).not.toContain('100 Market Street');
+
+        const curComp = (await local('In plain words, which salary does Bob Example receive at the moment?')).join('\n');
+        expect(curComp).not.toContain('$120,000');
+        expect(curComp).not.toContain('$155,000');
+
+        const curSalary = (await local('In plain words, what salary does Carol Example receive at the moment?')).join('\n');
+        expect(curSalary).not.toContain('$110,000');
+      });
+
+      test('general temporal-history arm stays strictly inside row cap and token share', async () => {
+        const budget = 1200;
+        const rows = await block("How has Acme Example's primary database changed over time?", [sourceId], budget, 2);
+        expect(rows.length).toBeGreaterThan(0);
+        expect(rows.length).toBeLessThanOrEqual(2);
+        expect(rows.reduce((n, r) => n + resultTokens(r as never), 0)).toBeLessThanOrEqual(Math.floor(budget * QUERY_FACTS_BLOCK_SHARE));
+      });
+    });
+
+    describe('read policy and entity-views decoupling', () => {
+      test('remote caller sees no private unslotted dated facts and no history of a private page', async () => {
+        const carolRemote = await remote("What is the history of Carol Example's salary?");
+        expect(carolRemote).toContain('$110,000');
+        expect(carolRemote).toContain('$165,000');
+        expect(carolRemote).not.toContain('private bonus');
+
+        expect((await local("Show Erin Example's timeline.")).join('\n')).toContain('eu-west');
+        const erinRemote = await remote("Show Erin Example's timeline.");
+        expect(erinRemote).not.toContain('eu-west');
+      });
+
+      test('a private page written later at an unbacked key hides its unslotted history from remote callers', async () => {
+        await insertFact('grace_u1', 'Grace Example switched cloud hosting to Fly.', 'grace-example', '2024-01-01');
+        expect(await remote("Show Grace Example's timeline.")).toContain('Fly');
+        await putPage(engine, sourceId, 'people/grace-example', page('person', 'Grace Example', 'Private profile.', 'visibility: private\n'));
+        expect((await local("Show Grace Example's timeline.")).join('\n')).toContain('Fly');
+        expect(await remote("Show Grace Example's timeline.")).not.toContain('Fly');
+      });
+
+      test('member-scoped caller sees unslotted history on its own readable_by page; another member does not', async () => {
+        const q = "How has Frank Example's billing tier changed over time?";
+        const alice = (await asMember('alice-example', q)).join('\n');
+        expect(alice).toContain('Basic billing tier');
+        expect(alice).toContain('Custom billing tier');
+        const bob = (await asMember('bob-example', q)).join('\n');
+        expect(bob).toContain('Basic billing tier');
+        expect(bob).not.toContain('Custom billing tier');
+      });
+
+      test('entityTimeline and entityConflicts remain independent and intact on widened dimensions', async () => {
+        const viewOpts = { sourceIds: [sourceId], worldOnlyFacts: false, excludePrivate: false };
+        const tl = await entityTimeline(engine, 'companies/acme-example', { ...viewOpts, limit: 200 });
+        expect(tl.found).toBe(true);
+        expect(tl.events.some(e => e.text.includes('$79/mo'))).toBe(true);
+        const cf = await entityConflicts(engine, 'companies/acme-example', viewOpts);
+        expect(cf.found).toBe(true);
+        expect(cf.conflicts.some(c => c.attribute === 'dimension:pricing')).toBe(true);
+      });
+
+      test('a failed general temporal-history read marks rows history_unavailable and reports facts_history_unavailable', async () => {
+        const q = "In plain words, how has Acme Example's primary database changed over time?";
+        const failing = new Proxy(engine, {
+          get(target, prop) {
+            if (prop === 'executeRaw') {
+              return (sql: string, params?: unknown[]) => sql.includes("COALESCE(f.dim_status, 'active') = 'active'")
+                ? Promise.reject(new Error('general history read failed'))
+                : target.executeRaw(sql, params);
+            }
+            const v = (target as unknown as Record<string, unknown>)[prop as string];
+            return typeof v === 'function' ? (v as (...a: unknown[]) => unknown).bind(target) : v;
+          },
+        }) as BrainEngine;
+        const rows = ((await applyFactsBlock(failing, q, [], { sourceIds: [sourceId], remote: false, budget: 5500, tokenBudget: 5500, rowCap: async () => 50 })) as Row[])
+          .filter(r => r.result_type === 'fact');
+        expect(rows.length).toBeGreaterThan(0);
+        expect(rows.every(r => r.fact_row?.history_unavailable)).toBe(true);
+      });
+    });
+  });
+}

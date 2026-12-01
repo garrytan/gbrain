@@ -7,14 +7,39 @@
  */
 import { normalizeDimension } from '../chronicle/ontology.ts';
 
-/** The dimensions a conversation fact may carry, after normalizeDimension's aliases. Each holds one value at a time. */
-export const SLOT_DIMENSIONS: ReadonlySet<string> = new Set(['location', 'employer', 'role']);
+/** The dimensions a conversation fact may carry, after normalizeDimension and slot aliases. Each holds one value at a time. */
+export const SLOT_DIMENSIONS: ReadonlySet<string> = new Set([
+  'location', 'employer', 'role',
+  'team', 'manager', 'compensation', 'education', 'advisor', 'board', 'relation',
+  'status', 'plan', 'pricing', 'valuation', 'budget', 'owner', 'policy', 'deadline', 'address', 'project',
+]);
+
+const SLOT_DIMENSION_ALIASES: Readonly<Record<string, string>> = {
+  department: 'team', division: 'team', squad: 'team', org_unit: 'team',
+  boss: 'manager', supervisor: 'manager', reports_to: 'manager',
+  salary: 'compensation', pay: 'compensation', comp: 'compensation', wage: 'compensation', stipend: 'compensation',
+  school: 'education', university: 'education', college: 'education', degree: 'education', alma_mater: 'education',
+  adviser: 'advisor', mentor: 'advisor', coach: 'advisor',
+  board_seat: 'board', board_member: 'board', board_role: 'board',
+  stage: 'status', phase: 'status', state: 'status',
+  tier: 'plan', subscription: 'plan', package: 'plan',
+  price: 'pricing', fee: 'pricing', rate: 'pricing',
+  market_cap: 'valuation',
+  spending_limit: 'budget', spend_cap: 'budget', spending_cap: 'budget',
+  lead: 'owner', dri: 'owner', point_of_contact: 'owner',
+  rule: 'policy', sla: 'policy', quota: 'policy', threshold: 'policy', refund_window: 'policy', return_window: 'policy',
+  due_date: 'deadline', target_date: 'deadline', launch_date: 'deadline', renewal_date: 'deadline',
+  mailing_address: 'address', office_address: 'address', home_address: 'address', headquarters: 'address', hq: 'address',
+  initiative: 'project', program: 'project',
+};
+
 export const MAX_SLOT_VALUE_CHARS = 80;
 
 /** The slot a fact keeps, or null: a dimension outside the vocabulary, an empty or over-long value, or no entity. */
 export function normalizeSlot(dimension: unknown, value: unknown, entity: string | null | undefined): { dimension: string; value: string } | null {
   if (!entity || typeof dimension !== 'string' || typeof value !== 'string') return null;
-  const d = normalizeDimension(dimension);
+  const normalized = normalizeDimension(dimension);
+  const d = SLOT_DIMENSION_ALIASES[normalized] ?? normalized;
   const v = value.trim();
   return SLOT_DIMENSIONS.has(d) && v && v.length <= MAX_SLOT_VALUE_CHARS ? { dimension: d, value: v } : null;
 }
@@ -23,7 +48,7 @@ export function normalizeSlot(dimension: unknown, value: unknown, entity: string
  * G4 (GBRA-108): across source pages, a newer value ends the one before it only when its fact states the change in
  * plain English; otherwise both stay open.
  */
-export const CHANGE_CUE = /\b(?:moved|relocated|left|quit|joined|switched|transferred|promoted|resigned|retired|now (?:works|lives|is based|based)|started (?:at|as|working)|took over|stepped down|became|no longer|used to|formerly)\b/i;
+export const CHANGE_CUE = /\b(?:moved|relocated|left|quit|joined|switched|transferred|promoted|resigned|retired|now (?:works|lives|is based|based|leads|manages|earns|charges|costs|uses|has|is)|started (?:at|as|working|leading|managing)|took over|stepped down|became|no longer|used to|formerly|changed|updated|revised|adjusted|shifted|increased|raised|decreased|reduced|lowered|upgraded|downgraded|extended|shortened|replaced|appointed|reassigned|migrated|graduated)\b/i;
 
 export interface SlotRow {
   id: number; source_id: string; entity_slug: string; dimension: string; value_hash: string;
