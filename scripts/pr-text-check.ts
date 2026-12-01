@@ -35,7 +35,6 @@ export interface CheckInput { title?: string; body: string; checkFold?: boolean 
 export const MAX_LINES_BEFORE_FOLD = 3;
 const INTERNAL_WORD = /\b(?:lane|crew|captain|autobot|train|stamp)s?\b/gi;
 const HEADING = /^ {0,3}#{1,6}(?:\s|$)/;
-const CODE_SPAN = /(?<!`)(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)/g;
 
 // Approval claims and the owner go-ahead form.
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -43,97 +42,120 @@ const MONTH = '(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|Jul
 const DATE_ANY = new RegExp(`\\b${MONTH} \\d{1,2}\\b|\\b\\d{4}-\\d{2}-\\d{2}\\b`);
 const GO_AHEAD_FORM = new RegExp(
   '^[\\s>*_-]*Owner go-ahead:? ["“][^"”]+["”],? (?<h>\\d{1,2}):(?<min>\\d{2})(?: ?(?<ap>[AP]M))? [A-Z]{2,5},? ' +
-  `(?:(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)[a-z]{0,6} )?(?:(?<mon>${MONTH}) (?<d>\\d{1,2})|(?<iso>\\d{4}-\\d{2}-\\d{2}))\\b`,
+  `(?:(?<wd>Mon|Tue|Wed|Thu|Fri|Sat|Sun)[a-z]{0,6} )?(?:(?<mon>${MONTH}) (?<d>\\d{1,2})|(?<iso>\\d{4}-\\d{2}-\\d{2}))\\b`,
 );
 const CLAIMS = [
-  /\bgo-?ahead\b|\bgo ahead\b/i,
+  /\bowner go-?ahead\b|\bgo-?ahead\s*:|\b(?:got|get|gets|have|has|had|given|gave|give|received|with|per)\s+(?:the |a |his |her |their )?(?:owner'?s? )?go[- ]?ahead\b/i,
+  /^[\s>*_-]*approved\s*[.!]?\s*$/i,
   /\b(?:approved|ok'd|signed off) by\b/i,
   /^[\s>*_-]*(?:approved|approval)\s*(?::|on\b|by\b|at\b)/i,
-  /:\s*approved\b/i,
+  /:\s*approved\s*(?:[.,;(]|$)/i,
   /\b(?:owner|reviewers?|maintainers?|I|we|they|he|she)\s+(?:has |have |had )?approved\b/i,
 ];
 
 // Names and Slack places.
 const NAME = String.raw`(?!(?:Owner|The|CI|GitHub)\b)[A-Z][a-z]+(?:\s[A-Z][a-z]+)?\b`;
 const VERBS = '(?:[Rr]eviewed|[Aa]pproved|[Cc]onfirmed|[Rr]equested|[Aa]sked|[Ss]uggested|[Rr]eported|[Ww]ritten|[Aa]uthored|[Cc]o-authored|[Ss]igned[- ]off|[Tt]hanks|[Cc]c)';
-// `names: true` patterns look for a name outside the quoted words.
-interface Detector { re: RegExp; names?: boolean }
+interface Detector { re: RegExp }
 const ALWAYS: Detector[] = [
   { re: /(?<![\w@./+<-])@(?![\w-]*\/)[A-Za-z0-9][\w-]*(?![\w-])/g }, // @mention; not an npm scope (@types/node)
   { re: /[\w.+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+/g }, // email
-  { re: new RegExp(`\\b${VERBS}(?:\\s+(?:by|to)|:)\\s+${NAME}`, 'g'), names: true }, // Reviewed by Alice Example
-  { re: /<[@#][A-Z0-9]+(?:\|[^>]*)?>/g }, // Slack mention syntax
+  { re: new RegExp(`\\b${VERBS}(?:\\s+(?:by|to)|:)\\s+["“]?${NAME}`, 'g') }, // Reviewed by Alice Example
+  { re: /<(?:[@#]|!subteam\^)[A-Z0-9]+(?:\|[^>]*)?>/g }, // Slack mention and user-group syntax
   { re: /\b[CUWDGT]0[A-Z0-9]{3,}\b|\b[CUWDGT](?=[A-Z0-9]*\d)[A-Z0-9]{8,}\b/g }, // Slack ids (C0..., U123ABC456)
   { re: /\b\d{10}\.\d{6}\b/g }, // Slack message timestamp
   { re: /(?<=^|\s)#[a-z][a-z0-9]*[-_][\w-]+/g }, // #private-review
 ];
 const ON_CLAIM: Detector[] = [
-  { re: new RegExp(`\\b(?:[Bb]y|from|per)\\s+${NAME}`, 'g'), names: true },
+  { re: new RegExp(`\\b(?:[Bb]y|from|per)\\s+["“]?${NAME}`, 'g') },
   { re: /(?<=^|\s)#[a-z][\w-]*/g },
   { re: /\bslack\b/gi },
 ];
 
 interface Line { no: number; text: string; code: boolean; prose: string }
 
-const blank = (s: string) => s.replace(/[^\n]/g, ' ');
-const maskSpans = (s: string) => s.replace(CODE_SPAN, blank);
+const blank = (s: string) => ' '.repeat(s.length);
+const quoteDepth = (raw: string) => (/^(?: {0,3}>)+/.exec(raw)?.[0].split('>').length ?? 1) - 1;
+const stripQuote = (raw: string) => raw.replace(/^(?: {0,3}>)+ ?/, '');
 
-/** Blank HTML comments in one line; `open` says the line starts inside a comment. */
-function blankComments(line: string, open: boolean): { text: string; open: boolean } {
-  const masked = maskSpans(line);
-  let text = '';
-  let pos = 0;
-  while (pos < line.length) {
-    if (open) {
-      const end = line.indexOf('-->', pos);
-      const to = end < 0 ? line.length : end + 3;
-      text += ' '.repeat(to - pos);
-      pos = to;
-      open = end < 0;
-    } else {
-      const start = masked.indexOf('<!--', pos);
-      if (start < 0) { text += line.slice(pos); break; }
-      text += line.slice(pos, start) + '    ';
-      pos = start + 4;
-      open = true;
+/**
+ * Read text in Markdown order. Fences first (a fence in a blockquote ends with the quote),
+ * then, left to right, HTML comments and code spans (equal backtick runs, up to the end of
+ * the paragraph). `text` has comments blanked, `prose` also has code spans blanked. Line
+ * numbers are kept.
+ */
+function scan(source: string): Line[] {
+  const raws = source.split('\n');
+  const lines: Line[] = [];
+  let fence: { ch: string; len: number; depth: number } | null = null;
+  let comment = false;
+  let span = 0; // length of the open code span's backtick run, 0 = none
+  const closesSpan = (n: number, from: number, i: number): boolean => {
+    let rest = raws[i]!.slice(from);
+    for (let j = i + 1; ; j++) {
+      if (new RegExp('(?<!`)`{' + n + '}(?!`)').test(rest)) return true;
+      if (j >= raws.length || raws[j]!.trim() === '') return false;
+      rest = raws[j]!;
     }
-  }
-  return { text, open };
-}
-
-/** Read text in Markdown order: fences, then HTML comments, then code spans. Line numbers are kept. */
-function scan(text: string): Line[] {
-  let fence: { ch: string; len: number } | null = null;
-  let inComment = false;
-  const lines: Line[] = text.split('\n').map((raw, i) => {
+  };
+  for (let i = 0; i < raws.length; i++) {
+    const raw = raws[i]!;
     const no = i + 1;
-    if (inComment) {
-      const r = blankComments(raw, true);
-      inComment = r.open;
-      return { no, text: r.text, code: false, prose: '' };
+    const inner = stripQuote(raw);
+    if (!comment && !span) {
+      if (fence && quoteDepth(raw) < fence.depth) fence = null;
+      if (fence) {
+        const close = /^ {0,3}(`+|~+)\s*$/.exec(inner)?.[1];
+        if (close && close[0] === fence.ch && close.length >= fence.len) fence = null;
+        lines.push({ no, text: raw, code: true, prose: '' });
+        continue;
+      }
+      const open = /^ {0,3}(`{3,}|~{3,})/.exec(inner)?.[1];
+      if (open) {
+        fence = { ch: open[0]!, len: open.length, depth: quoteDepth(raw) };
+        lines.push({ no, text: raw, code: true, prose: '' });
+        continue;
+      }
     }
-    const inner = raw.replace(/^(?: {0,3}>)+ ?/, '');
-    const open = /^ {0,3}(`{3,}|~{3,})/.exec(inner)?.[1];
-    if (fence) {
-      const close = /^ {0,3}(`+|~+)\s*$/.exec(inner)?.[1];
-      if (close && close[0] === fence.ch && close.length >= fence.len) fence = null;
-      return { no, text: raw, code: true, prose: '' };
+    let text = '';
+    let prose = '';
+    let pos = 0;
+    while (pos < raw.length) {
+      if (comment) {
+        const end = raw.indexOf('-->', pos);
+        const to = end < 0 ? raw.length : end + 3;
+        text += blank(raw.slice(pos, to));
+        prose += blank(raw.slice(pos, to));
+        pos = to;
+        comment = end < 0;
+      } else if (span) {
+        const close = new RegExp('(?<!`)`{' + span + '}(?!`)').exec(raw.slice(pos));
+        const to = close ? pos + close.index + span : raw.length;
+        text += raw.slice(pos, to);
+        prose += blank(raw.slice(pos, to));
+        pos = to;
+        if (close) span = 0;
+      } else {
+        const next = /<!--|`+/.exec(raw.slice(pos));
+        if (!next) { text += raw.slice(pos); prose += raw.slice(pos); break; }
+        const at = pos + next.index;
+        const lit = raw.slice(pos, at);
+        text += lit; prose += lit;
+        if (next[0] === '<!--') {
+          comment = true;
+          text += '    '; prose += '    ';
+          pos = at + 4;
+        } else if (closesSpan(next[0].length, at + next[0].length, i)) {
+          span = next[0].length;
+          text += next[0]; prose += blank(next[0]);
+          pos = at + next[0].length;
+        } else {
+          text += next[0]; prose += next[0];
+          pos = at + next[0].length;
+        }
+      }
     }
-    if (open) {
-      fence = { ch: open[0]!, len: open.length };
-      return { no, text: raw, code: true, prose: '' };
-    }
-    const r = blankComments(raw, false);
-    inComment = r.open;
-    return { no, text: r.text, code: false, prose: '' };
-  });
-  // Code spans can run over several lines of one paragraph.
-  for (let i = 0; i < lines.length; ) {
-    if (lines[i]!.code || lines[i]!.text.trim() === '') { i++; continue; }
-    let j = i;
-    while (j < lines.length && !lines[j]!.code && lines[j]!.text.trim() !== '') j++;
-    maskSpans(lines.slice(i, j).map((l) => l.text).join('\n')).split('\n').forEach((p, k) => { lines[i + k]!.prose = p; });
-    i = j;
+    lines.push({ no, text, code: false, prose });
   }
   return lines;
 }
@@ -151,9 +173,10 @@ function privacy(lines: Line[], part: Finding['part']): Finding[] {
   return lines.flatMap((l) => {
     if (l.code || !l.prose.trim()) return [];
     const claim = isClaim(l.prose);
-    const unquoted = l.prose.replace(/["“][^"”]*["”]/g, blank);
-    const hits = (claim ? [...ALWAYS, ...ON_CLAIM] : ALWAYS).flatMap(({ re, names }) => {
-      return [...(names ? unquoted : l.prose).matchAll(re)].map((m) => ({ at: m.index!, end: m.index! + m[0].length, word: m[0].trim() }));
+    // Only the quoted words of an owner go-ahead are exempt: they are the owner's own words.
+    const prose = l.prose.replace(/(?<=\bOwner go-?ahead:? )["“][^"”]*["”]/i, blank);
+    const hits = (claim ? [...ALWAYS, ...ON_CLAIM] : ALWAYS).flatMap(({ re }) => {
+      return [...prose.matchAll(re)].map((m) => ({ at: m.index!, end: m.index! + m[0].length, word: m[0].trim() }));
     });
     const covered = (h: (typeof hits)[number], i: number) =>
       hits.some((o, j) => j !== i && o.at <= h.at && o.end >= h.end && (o.end - o.at > h.end - h.at || j < i));
@@ -171,7 +194,8 @@ function validStamp(g: Record<string, string | undefined>): boolean {
   if (g.iso) {
     const [y, m, d] = g.iso.split('-').map(Number) as [number, number, number];
     const t = new Date(Date.UTC(y, m - 1, d));
-    return t.getUTCFullYear() === y && t.getUTCMonth() === m - 1 && t.getUTCDate() === d;
+    const weekday = g.wd ? ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][t.getUTCDay()] : g.wd;
+    return t.getUTCFullYear() === y && t.getUTCMonth() === m - 1 && t.getUTCDate() === d && weekday === g.wd;
   }
   const days = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][MONTHS.indexOf(g.mon!.slice(0, 3))]!;
   return Number(g.d) >= 1 && Number(g.d) <= days;
@@ -225,6 +249,7 @@ export function main(argv: string[], io: { stdin?: () => string; log?: (line: st
     else if (a === '--no-fold') checkFold = false;
     else if (a === '--title') {
       const value = argv[++i];
+      if (title !== undefined) { log(`pr-text-check: --title given twice\n${USAGE}`); return 2; }
       if (value === undefined || value.startsWith('--')) { log(`pr-text-check: --title needs a value\n${USAGE}`); return 2; }
       title = value;
     } else if (a.startsWith('--')) { log(USAGE); return 2; }

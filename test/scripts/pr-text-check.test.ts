@@ -168,6 +168,48 @@ describe('names and Slack places (any prose, not only approval lines)', () => {
   });
 });
 
+describe('review round 2', () => {
+  test('a fence inside a blockquote ends when the blockquote ends', () => {
+    expect(rules('> ```\n> sample\n\nThanks to Alice Example.')).toEqual(['privacy:body:4:Thanks to Alice Example']);
+    expect(rules('> ```\n> lane\n> ```\nThe crew.')).toEqual(['internal-word:body:4:crew']);
+    expect(rules('> ```\n> lane\nlazy line\nThe crew.')).toEqual(['internal-word:body:4:crew']);
+    expect(rules('```\n> still code\nlane\n```\nafter')).toEqual([]);
+  });
+  test('code spans and HTML comments are resolved in source order across a paragraph', () => {
+    expect(rules('Use ``` `literal\n<!-- marker` ``` here.\nThanks to Alice Example.')).toEqual(['privacy:body:3:Thanks to Alice Example']);
+    expect(rules('Use ``a `literal\n<!-- marker`` here.\nThanks to Alice Example.')).toEqual(['privacy:body:3:Thanks to Alice Example']);
+    expect(rules('A <!-- note `x --> lane `y` then crew.')).toEqual(['internal-word:body:1:lane', 'internal-word:body:1:crew']);
+    expect(rules('Before <!-- a ` tick\nlane\n--> after `crew` and train.')).toEqual(['internal-word:body:3:train']);
+    expect(rules('A lone ` tick\n<!-- hidden lane -->\nThe crew.')).toEqual(['internal-word:body:3:crew']);
+  });
+  test('quoted names are caught in ordinary attributions; only the owner go-ahead quote is exempt', () => {
+    expect(rules('Thanks to "Alice Example".')).toEqual(['privacy:body:1:Thanks to "Alice Example']);
+    expect(rules('Reviewed by \u201cAlice Example\u201d.')).toEqual(['privacy:body:1:Reviewed by \u201cAlice Example']);
+    expect(rules('Approved: "do it", 10:14 PM PST Mon Nov 30, from "Alice Example"').map((r) => r.split(':')[0])).toContain('privacy');
+    expect(rules('Owner go-ahead: "Thanks to Alice Example", 10:14 PM PST Mon Nov 30')).toEqual([]);
+  });
+  test('Slack user-group mentions are caught, with or without a label', () => {
+    expect(rules('See <!subteam^S123ABC456>.')).toEqual(['privacy:body:1:<!subteam^S123ABC456>']);
+    expect(rules('See <!subteam^S123ABC456|@fake-team>.')).toEqual(['privacy:body:1:<!subteam^S123ABC456|@fake-team>']);
+  });
+  test('a second --title is a usage error (exit 2)', () => {
+    const out: string[] = [];
+    expect(main(['--title', 'lane', '--title', 'Clean', '--strict'], { stdin: () => 'x', log: (l) => out.push(l) })).toBe(2);
+    expect(out.join('\n')).toContain('usage');
+  });
+  test('go-ahead and approved as plain words, and a bare Approved', () => {
+    expect(rules('Add a go-ahead button.')).toEqual([]);
+    expect(rules('Status: approved items appear first.')).toEqual([]);
+    expect(rules('Approved')).toEqual(['approval:body:1:Approved']);
+    expect(rules('Owner go-ahead 2026-11-30: "Do it"')).toEqual(['approval:body:1:Owner go-ahead 2026-11-30: "Do it"']);
+  });
+  test('a weekday that does not match the date is flagged', () => {
+    const found = checkPrText({ body: 'Owner go-ahead: "Do it", 10:14 PM PST Monday 2026-12-01', checkFold: false });
+    expect(found.map((f) => f.message)).toEqual([expect.stringContaining('impossible')]);
+    expect(rules('Owner go-ahead: "Do it", 10:14 PM PST Tuesday 2026-12-01')).toEqual([]);
+  });
+});
+
 describe('command line', () => {
   const run = (args: string[], stdin: string) =>
     spawnSync('bun', ['scripts/pr-text-check.ts', ...args], { input: stdin, encoding: 'utf8' });
