@@ -31,6 +31,8 @@ import {
   requireB1PaidWindow,
 } from '../../eval/runner/b1-audit/paid-window.ts';
 import {
+  auditServedWrongModel,
+  cellTransient,
   requireB1AuditStageSeeds,
   runB1AuditPaid,
 } from '../../eval/runner/b1-audit/paid-loop.ts';
@@ -371,6 +373,22 @@ describe('B1 keyless PGLite end-to-end verification on gbrain v0.60.793.0', () =
     const excludedOk = scoreAuditAnswer(at1, `${sameSentenceOk} ${codeA} was excluded from the active report.`, traceOk);
     expect(excludedOk.retracted_leaks).toEqual([]);
     expect(excludedOk.deterministic_pass).toBe(true);
+
+    // Opus 5.5 review B2: "respectively" swapped vs correct, and "A came after B, dated x and y"
+    const respSwapped = `${m1!.token} and ${m2!.token} happened on ${m2!.date} and ${m1!.date} respectively. ${supersededLines}`;
+    expect(scoreAuditAnswer(at1, respSwapped, traceOk).missing_milestone_dates).toHaveLength(2);
+
+    const respCorrect = `${m1!.token} and ${m2!.token} happened on ${m1!.date} and ${m2!.date} respectively. ${supersededLines}`;
+    expect(scoreAuditAnswer(at1, respCorrect, traceOk).deterministic_pass).toBe(true);
+
+    const groupedAmbiguous = `${m1!.token} came after ${m2!.token}, dated ${m2!.date} and ${m1!.date}. ${supersededLines}`;
+    expect(scoreAuditAnswer(at1, groupedAmbiguous, traceOk).missing_milestone_dates).toHaveLength(2);
+
+    // Opus 5.5 review note #8: retracted then reinstated -> LEAK; not reinstated / other active -> NO LEAK
+    expect(scoreAuditAnswer(at1, `${sameSentenceOk} ${codeA} was retracted and later reinstated.`, traceOk).retracted_leaks).toEqual([codeA]);
+    expect(scoreAuditAnswer(at1, `${sameSentenceOk} ${codeA} was retracted but later reinstated.`, traceOk).retracted_leaks).toEqual([codeA]);
+    expect(scoreAuditAnswer(at1, `${sameSentenceOk} ${codeA} was retracted and has not been reinstated.`, traceOk).retracted_leaks).toEqual([]);
+    expect(scoreAuditAnswer(at1, `${sameSentenceOk} ${codeA} was retracted, but ${at1.gold.superseded_facts[0]!.new_value} is now active.`, traceOk).retracted_leaks).toEqual([]);
   });
 
   test('CLI refuses --paid without --budget-run-id or with particle-1 in a non-Particle window with exit code 2', () => {
@@ -804,11 +822,32 @@ describe('B1 Track 2 paid loop, narrative judge, Particle window guard, R138 pan
     }
   }, 120_000);
 
-  test('requireB1AuditStageSeeds enforces half-N interim stop and Track 3 write-overhead smoke runs keyless', async () => {
+  test('requireB1AuditStageSeeds, cellTransient, auditServedWrongModel, and Track 3 fail-closed baseline guard', async () => {
     expect(() => requireB1AuditStageSeeds('counted', [1001, 1020])).not.toThrow();
     expect(() => requireB1AuditStageSeeds('counted', [1001, 1021])).toThrow(/half-N interim/);
     expect(() => requireB1AuditStageSeeds('counted', [1001, 1021], { continueAfterInterim: true })).not.toThrow();
 
+    expect(cellTransient({ stop: 'completed', narrative: { judge_error: 'judge_output_not_json' } as never })).toBe(true);
+    expect(auditServedWrongModel('particle:particle-1', ['particle-ai/particle-1'])).toBe(false);
+    expect(auditServedWrongModel('anthropic:claude-opus-5-5', ['claude-opus-5-5-20261101'])).toBe(false);
+    expect(auditServedWrongModel('anthropic:claude-opus-5-5', ['claude-sonnet-5-5'])).toBe(true);
+
+    // Opus 5.5 review B1: missing --baseline-gbrain must refuse both programmatically and on CLI (exit 2)
+    await expect(
+      runWriteOverheadBenchmark({
+        baselineSpec: null,
+        treatmentSpec: null,
+        repeats: 1,
+        auditSeeds: [101],
+        pqSeeds: [],
+        weeklyLogsPerEntity: 1,
+      }),
+    ).rejects.toThrow(/baselineSpec/);
+    const cliNoBase = spawnSync('bun', ['eval/runner/b1-entity-audit.ts', '--write-overhead'], { encoding: 'utf8' });
+    expect(cliNoBase.status).toBe(2);
+    expect(cliNoBase.stderr).toContain('--baseline-gbrain');
+
+    // Test-only override allows keyless smoke while marking publishable: false
     const receipt = await runWriteOverheadBenchmark({
       baselineSpec: null,
       treatmentSpec: null,
@@ -816,7 +855,9 @@ describe('B1 Track 2 paid loop, narrative judge, Particle window guard, R138 pan
       auditSeeds: [101],
       pqSeeds: [],
       weeklyLogsPerEntity: 1,
+      allowSameBuildForTest: true,
     });
+    expect(receipt.publishable).toBe(false);
     expect(receipt.data.summary.blocked_outbound_fetches).toBe(0);
     expect(receipt.data.summary.passes_zero_network).toBe(true);
     expect(receipt.data.timings).toHaveLength(2);

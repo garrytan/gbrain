@@ -126,17 +126,16 @@ export function median(values: readonly number[]): number {
 }
 
 async function measureDbBytes(engine: BrainEngine): Promise<number> {
-  try {
-    const rows = await (engine as unknown as {
-      executeRaw: <T>(sql: string) => Promise<T[]>;
-    }).executeRaw<{ bytes: string | number }>(
-      "SELECT COALESCE(SUM(pg_total_relation_size(c.oid)), 0) AS bytes FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND c.relkind IN ('r','p','m')",
-    );
-    const val = Number(rows[0]?.bytes ?? 0);
-    return Number.isFinite(val) ? val : 0;
-  } catch {
-    return 0;
+  const rows = await (engine as unknown as {
+    executeRaw: <T>(sql: string) => Promise<T[]>;
+  }).executeRaw<{ bytes: string | number }>(
+    "SELECT COALESCE(SUM(pg_total_relation_size(c.oid)), 0) AS bytes FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND c.relkind IN ('r','p','m')",
+  );
+  const val = Number(rows[0]?.bytes);
+  if (!Number.isFinite(val) || val <= 0) {
+    throw new Error(`measureDbBytes returned invalid byte count: ${String(rows[0]?.bytes)}`);
   }
+  return val;
 }
 
 async function ingestPinnedQuestionsCorpus(
@@ -266,6 +265,9 @@ function pctDelta(treatment: number, baseline: number): number {
   return Number((((treatment - baseline) / baseline) * 100).toFixed(2));
 }
 
+export const EXPECTED_TRACK3_BASELINE_VERSION = '0.60.792.0';
+export const EXPECTED_TRACK3_TREATMENT_VERSION = '0.60.793.0';
+
 export async function runWriteOverheadBenchmark(opts: {
   treatmentSpec?: string | null;
   baselineSpec: string | null;
@@ -275,6 +277,8 @@ export async function runWriteOverheadBenchmark(opts: {
   weeklyLogsPerEntity?: number;
   pqCompanies?: number;
   outputPath?: string;
+  /** Test-only escape hatch allowing baselineSpec === null / same build in keyless unit tests; never publishable. */
+  allowSameBuildForTest?: boolean;
   log?: (line: string) => void;
 }): Promise<WriteOverheadReceipt> {
   const startedAt = new Date().toISOString();
@@ -285,8 +289,25 @@ export async function runWriteOverheadBenchmark(opts: {
   const pqCompanies = opts.pqCompanies ?? 24;
   const log = opts.log ?? (() => {});
 
+  if (!opts.allowSameBuildForTest && !opts.baselineSpec) {
+    throw new Error(
+      `write-overhead: baselineSpec (--baseline-gbrain <checkout>@v${EXPECTED_TRACK3_BASELINE_VERSION}) is required so baseline and treatment never compare the same build`,
+    );
+  }
   const treatmentGut = resolveGbrainUnderTest(opts.treatmentSpec ?? null);
   const baselineGut = resolveGbrainUnderTest(opts.baselineSpec);
+  if (!opts.allowSameBuildForTest) {
+    if (baselineGut.version === treatmentGut.version) {
+      throw new Error(
+        `write-overhead: baseline (${baselineGut.version}) and treatment (${treatmentGut.version}) resolved to the same gbrain version; refusing to publish a vacuous 0% overhead pass`,
+      );
+    }
+    if (baselineGut.version !== EXPECTED_TRACK3_BASELINE_VERSION || treatmentGut.version !== EXPECTED_TRACK3_TREATMENT_VERSION) {
+      throw new Error(
+        `write-overhead: preregistered B1 Track 3 compares baseline v${EXPECTED_TRACK3_BASELINE_VERSION} against treatment v${EXPECTED_TRACK3_TREATMENT_VERSION}; got baseline=${baselineGut.version}, treatment=${treatmentGut.version}`,
+      );
+    }
+  }
 
   const auditWorlds = auditSeeds.map(seed => generateB1AuditWorld({ seed, weeklyLogsPerEntity }));
   const pqWorlds = pqSeeds.map(seed => generatePinnedQuestionsWorld({ seed, companies: pqCompanies }));
@@ -325,7 +346,7 @@ export async function runWriteOverheadBenchmark(opts: {
   const blockedTotal = timings.reduce((sum, t) => sum + t.blocked_outbound_fetches, 0);
   const medianOverheadPct = pctDelta(treatMed, baseMed);
   const p95OverheadPct = pctDelta(treatP95, baseP95);
-  const passesOverhead = medianOverheadPct < WRITE_OVERHEAD_BAR_PCT;
+  const passesOverhead = medianOverheadPct < WRITE_OVERHEAD_BAR_PCT && p95OverheadPct < WRITE_OVERHEAD_BAR_PCT;
   const passesZeroNet = blockedTotal === 0;
 
   const summary: WriteOverheadSummary = {
@@ -374,7 +395,7 @@ export async function runWriteOverheadBenchmark(opts: {
     n_scored: nTotal,
     completion_rate: nTotal > 0 ? 1 : 0,
     errors: [],
-    publishable: passesZeroNet,
+    publishable: passesZeroNet && !opts.allowSameBuildForTest,
     accounting: {
       planned: nTotal,
       attempted: nTotal,

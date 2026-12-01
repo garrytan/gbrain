@@ -254,7 +254,13 @@ export function readB1PanelReceipt(
     if (!Array.isArray(entry.voters) || !Array.isArray(entry.labels) || !entry.verdicts || typeof entry.verdicts !== 'object') {
       return refuse(`arm ${arm} is missing raw voters, labels, or verdicts required for independent recomputation`);
     }
-    const voterFamilies = new Set(entry.voters.map(v => v.family));
+    for (const v of entry.voters) {
+      const derived = panelFamilyOf(v.model);
+      if (v.family !== derived) {
+        return refuse(`arm ${arm} voter ${v.model} declared family "${v.family}" != derived "${derived}"`);
+      }
+    }
+    const voterFamilies = new Set(entry.voters.map(v => panelFamilyOf(v.model)));
     if (voterFamilies.size < 3) {
       return refuse(`arm ${arm} seated only ${voterFamilies.size} provider families; R138 requires >= 3`);
     }

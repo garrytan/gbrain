@@ -534,6 +534,10 @@ if (import.meta.main) {
       return i >= 0 ? args[i + 1] : args.find(a => a.startsWith(name + '='))?.slice(name.length + 1);
     };
     const baselineSpec = flag('--baseline-gbrain') ?? null;
+    if (!baselineSpec) {
+      console.error('Refused: --write-overhead requires --baseline-gbrain <checkout>@v0.60.792.0 so baseline and treatment never measure the same build');
+      process.exit(2);
+    }
     const treatmentSpec = gbrainSpecFrom(args);
     const repeats = flag('--repeats') ? Number(flag('--repeats')) : undefined;
     const auditSeeds = flag('--audit-seeds') ? flag('--audit-seeds')!.split(',').map(Number) : undefined;
@@ -541,17 +545,23 @@ if (import.meta.main) {
     const weeklyLogsPerEntity = flag('--weekly-logs') ? Number(flag('--weekly-logs')) : undefined;
     const pqCompanies = flag('--pq-companies') ? Number(flag('--pq-companies')) : undefined;
     const outputPath = flag('--output');
-    const receipt = await runWriteOverheadBenchmark({
-      baselineSpec,
-      treatmentSpec,
-      repeats,
-      auditSeeds,
-      pqSeeds,
-      weeklyLogsPerEntity,
-      pqCompanies,
-      outputPath,
-      log: line => console.error(line),
-    });
+    let receipt;
+    try {
+      receipt = await runWriteOverheadBenchmark({
+        baselineSpec,
+        treatmentSpec,
+        repeats,
+        auditSeeds,
+        pqSeeds,
+        weeklyLogsPerEntity,
+        pqCompanies,
+        outputPath,
+        log: line => console.error(line),
+      });
+    } catch (e) {
+      console.error('Refused: ' + (e instanceof Error ? e.message : String(e)));
+      process.exit(2);
+    }
     console.log(JSON.stringify(receipt.data.summary, null, 2));
     process.exit(receipt.verdict === 'pass' ? 0 : 1);
   }

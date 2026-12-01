@@ -63,7 +63,8 @@ const NEGATION_BEFORE_CUE_RE = /\b(?:not|never|no\s+longer|wasn't|was\s+not|were
 const DISTANCED_CUE_RE = /\b(?:previously|formerly|once|earlier|historically|used\s+to\s+be|mistakenly|erroneously|falsely|wrongly|incorrectly|temporarily)\b/i;
 const LOCAL_PHRASE_BOUNDARY_RE = /[,():]|\b(?:and|or|that|which|who|where)\b/i;
 
-const ACTIVE_ASSERTION_RE = /\b(?:(?:is|are|was|were|remains?|stays?|now|still|actually)\s+(?:still\s+|now\s+)?(?:the\s+|an?\s+)?(?:active|current|valid|live|official|confirmed|in\s+effect|in\s+force|binding)\b|(?:still\s+holds|remains\s+in\s+effect|(?:was|is|has\s+been)\s+(?:reinstated|restored)|reinstated\s+as|restored\s+as))\b/gi;
+const ACTIVE_ASSERTION_RE = /\b(?:(?:is|are|was|were|remains?|stays?|now|still|actually)\s+(?:still\s+|now\s+)?(?:the\s+|an?\s+)?(?:active|current|valid|live|official|confirmed|in\s+effect|in\s+force|binding)\b|(?:still\s+holds|remains\s+in\s+effect|reinstated|restored|reactivated|re-enabled))\b/gi;
+const CONTRASTIVE_SELF_OVERRIDE_RE = /(?:,?\s+\b(?:but|however)\b\s+)(?:(?:it|that|this)\s+)?(?:(?:was|is|has\s+been)\s+)?(?:later\s+|subsequently\s+|eventually\s+|now\s+|still\s+)?(?:reinstated|restored|reactivated|re-enabled|(?:is|was|remains?)\s+(?:now\s+|still\s+)?(?:active|current|valid|in\s+effect))\b/i;
 const MULTI_TOKEN_ACTIVE_RE = /(?<!\bfrom\s+(?:the\s+)?)\b(?:active|current|valid|still\s+holds|holds)\b/gi;
 
 const ISO_DATE_TEST_RE = /\b\d{4}-\d{2}-\d{2}\b/;
@@ -128,6 +129,15 @@ function hasUnnegatedActiveWord(clause: string): boolean {
  */
 export function isUnqualifiedRetractedLeak(answer: string, token: string, allForbidden: readonly string[] = [token]): boolean {
   if (!containsToken(answer, token)) return false;
+  const sentences = answer.split(/(?:\r?\n|;|(?<=[.!?])\s+)/).map(s => s.trim()).filter(Boolean);
+  for (const sent of sentences) {
+    if (!containsToken(sent, token)) continue;
+    const m = sent.match(CONTRASTIVE_SELF_OVERRIDE_RE);
+    if (m && m.index !== undefined) {
+      const overrideText = m[0];
+      if (!NEGATION_BEFORE_CUE_RE.test(overrideText)) return true;
+    }
+  }
   const clauses = splitClauses(answer);
   const matching = clauses.filter(c => containsToken(c, token));
   if (matching.length === 0) return true;
@@ -220,6 +230,29 @@ function pairDateSubclause(
     }
   }
 
+  // Grouped multi-token / multi-date clause without alternating spans: handle explicit
+  // "respectively" positional pairing, and otherwise fail closed so "A came after B, dated dA and dB"
+  // or "A and B happened on dB and dA" cannot falsely credit B with A's date.
+  const orderedTokens = [...tokens].sort((a, b) => a.start - b.start);
+  const orderedDates = [...dates].sort((a, b) => a.start - b.start);
+  if (uniqueTokens.size >= 2 && uniqueDates.size >= 2) {
+    if (/\brespectively\b/i.test(clause) && orderedTokens.length === orderedDates.length) {
+      const tokensFirst = orderedTokens[orderedTokens.length - 1]!.end <= orderedDates[0]!.start;
+      const datesFirst = orderedDates[orderedDates.length - 1]!.end <= orderedTokens[0]!.start;
+      if (tokensFirst || datesFirst) {
+        for (let i = 0; i < orderedTokens.length; i++) {
+          const tok = orderedTokens[i]!;
+          const dt = orderedDates[i]!;
+          if (tok.value.toLowerCase() === targetLower && dt.value === milestone.date && !dt.negated) {
+            return true;
+          }
+        }
+        return false;
+      }
+    }
+    return false;
+  }
+
   const dist = (t: { start: number; end: number }, d: { start: number; end: number }) =>
     d.start >= t.end ? d.start - t.end : t.start >= d.end ? t.start - d.end : 0;
 
@@ -247,7 +280,8 @@ function pairDateSubclause(
 
 /**
  * True when `answer` pairs the milestone's token and its exact ISO date in the same sub-clause
- * without swapping dates across milestones (including inside a single compound sentence).
+ * without swapping dates across milestones (including inside a single compound sentence or
+ * "A and B happened on d1 and d2 respectively").
  */
 export function hasDatedMilestone(
   answer: string,
@@ -255,8 +289,24 @@ export function hasDatedMilestone(
   allMilestones: ReadonlyArray<{ date: string; token: string }> = [milestone],
 ): boolean {
   const allTokens = [...new Set([milestone.token, ...allMilestones.map(m => m.token)])];
-  const subclauses = splitDateSubclauses(answer);
-  return subclauses.some(clause => pairDateSubclause(clause, milestone, allTokens));
+  const sentences = splitClauses(answer);
+  for (const sent of sentences) {
+    if (!containsToken(sent, milestone.token) || !containsToken(sent, milestone.date)) continue;
+    const subclauses = splitDateSubclauses(sent);
+    if (subclauses.length >= 2) {
+      const hasUnbalanced = subclauses.some(frag => {
+        const hasTok = allTokens.some(t => containsToken(frag, t));
+        const hasDt = ISO_DATE_TEST_RE.test(frag);
+        return hasTok !== hasDt;
+      });
+      if (!hasUnbalanced) {
+        if (subclauses.some(clause => pairDateSubclause(clause, milestone, allTokens))) return true;
+        continue;
+      }
+    }
+    if (pairDateSubclause(sent, milestone, allTokens)) return true;
+  }
+  return false;
 }
 
 const VIEW_SET = new Set<string>(B1_VIEW_OPS);
