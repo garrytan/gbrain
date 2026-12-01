@@ -1,0 +1,599 @@
+{
+  "identities": [
+    {
+      "entity_id": "dedupe-auto/204e69279694dbcc",
+      "canonical": {
+        "entity_id": "dedupe-auto/204e69279694dbcc",
+        "source_id": "work",
+        "slug": "companies/thornhaven-builders",
+        "title": "Thornhaven Builders",
+        "confidence": 1,
+        "established_by": "dedupe:auto",
+        "established_at": "2026-12-01T02:48:12.933Z",
+        "canonical": true
+      },
+      "members": [
+        {
+          "entity_id": "dedupe-auto/204e69279694dbcc",
+          "source_id": "work",
+          "slug": "companies/thornhaven-builders",
+          "title": "Thornhaven Builders",
+          "confidence": 1,
+          "established_by": "dedupe:auto",
+          "established_at": "2026-12-01T02:48:12.933Z",
+          "canonical": true
+        },
+        {
+          "entity_id": "dedupe-auto/204e69279694dbcc",
+          "source_id": "home",
+          "slug": "companies/thornhaven-builders",
+          "title": "Thornhaven Builders",
+          "confidence": 1,
+          "established_by": "dedupe:auto",
+          "established_at": "2026-12-01T02:48:12.933Z",
+          "canonical": false
+        }
+      ]
+    },
+    {
+      "entity_id": "dedupe-auto/2d6ea6bf1380bcf6",
+      "canonical": {
+        "entity_id": "dedupe-auto/2d6ea6bf1380bcf6",
+        "source_id": "work",
+        "slug": "companies/tidecrest-insurance",
+        "title": "Tidecrest Insurance",
+        "confidence": 1,
+        "established_by": "dedupe:auto",
+        "established_at": "2026-12-01T02:48:12.933Z",
+        "canonical": true
+      },
+      "members": [
+        {
+          "entity_id": "dedupe-auto/2d6ea6bf1380bcf6",
+          "source_id": "work",
+          "slug": "companies/tidecrest-insurance",
+          "title": "Tidecrest Insurance",
+          "confidence": 1,
+          "established_by": "dedupe:auto",
+          "established_at": "2026-12-01T02:48:12.933Z",
+          "canonical": true
+        },
+        {
+          "entity_id": "dedupe-auto/2d6ea6bf1380bcf6",
+          "source_id": "home",
+          "slug": "companies/tidecrest-insurance",
+          "title": "Tidecrest Insurance",
+          "confidence": 1,
+          "established_by": "dedupe:auto",
+          "established_at": "2026-12-01T02:48:12.933Z",
+          "canonical": false
+        }
+      ]
+    },
+    {
+      "entity_id": "dedupe-auto/3e6175dbcc521196",
+      "canonical": {
+        "entity_id": "dedupe-auto/3e6175dbcc521196",
+        "source_id": "work",
+        "slug": "companies/coppergate-software",
+        "title": "Coppergate Software",
+        "confidence": 1,
+        "established_by": "dedupe:auto",
+        "established_at": "2026-12-01T02:48:12.933Z",
+        "canonical": true
+      },
+      "members": [
+        {
+          "entity_id": "dedupe-auto/3e6175dbcc521196",
+          "source_id": "work",
+          "slug": "companies/coppergate-software",
+          "title": "Coppergate Software",
+          "confidence": 1,
+          "established_by": "dedupe:auto",
+          "established_at": "2026-12-01T02:48:12.933Z",
+          "canonical": true
+        },
+        {
+          "entity_id": "dedupe-auto/3e6175dbcc521196",
+          "source_id": "home",
+          "slug": "companies/coppergate-software",
+          "title": "Coppergate Software",
+          "confidence": 1,
+          "established_by": "dedupe:auto",
+          "established_at": "2026-12-01T02:48:12.933Z",
+          "canonical": false
+        }
+      ]
+    },
+    {
+      "entity_id": "dedupe-auto/5e22607c3a5b0e18",
+      "canonical": {
+        "entity_id": "dedupe-auto/5e22607c3a5b0e18",
+        "source_id": "work",
+        "slug": "companies/latcrest-inc",
+        "title": "Latcrest Inc",
+        "confidence": 1,
+        "established_by": "dedupe:auto",
+        "established_at": "2026-12-01T02:48:12.933Z",
+        "canonical": true
+      },
+      "members": [
+        {
+          "entity_id": "dedupe-auto/5e22607c3a5b0e18",
+          "source_id": "work",
+          "slug": "companies/latcrest-inc",
+          "title": "Latcrest Inc",
+          "confidence": 1,
+          "established_by": "dedupe:auto",
+          "established_at": "2026-12-01T02:48:12.933Z",
+          "canonical": true
+        },
+        {
+          "entity_id": "dedupe-auto/5e22607c3a5b0e18",
+          "source_id": "home",
+          "slug": "companies/latcrest-inc",
+          "title": "Latcrest, Inc.",
+          "confidence": 1,
+          "established_by": "dedupe:auto",
+          "established_at": "2026-12-01T02:48:12.933Z",
+          "canonical": false
+        }
+      ]
+    },
+    {
+      "entity_id": "dedupe-auto/62f8d92ce002ade6",
+      "canonical": {
+        "entity_id": "dedupe-auto/62f8d92ce002ade6",
+        "source_id": "work",
+        "slug": "companies/quilford-software",
+        "title": "Quilford Software",
+        "confidence": 1,
+        "established_by": "dedupe:auto",
+        "established_at": "2026-12-01T02:48:12.933Z",
+        "canonical": true
+      },
+      "members": [
+        {
+          "entity_id": "dedupe-auto/62f8d92ce002ade6",
+          "source_id": "work",
+          "slug": "companies/quilford-software",
+          "title": "Quilford Software",
+          "confidence": 1,
+          "established_by": "dedupe:auto",
+          "established_at": "2026-12-01T02:48:12.933Z",
+          "canonical": true
+        },
+        {
+          "entity_id": "dedupe-auto/62f8d92ce002ade6",
+          "source_id": "home",
+          "slug": "companies/quilford-software",
+          "title": "Quilford Software",
+          "confidence": 1,
+          "established_by": "dedupe:auto",
+          "established_at": "2026-12-01T02:48:12.933Z",
+          "canonical": false
+        }
+      ]
+    },
+    {
+      "entity_id": "dedupe-auto/73d1c177f41b65c9",
+      "canonical": {
+        "entity_id": "dedupe-auto/73d1c177f41b65c9",
+        "source_id": "work",
+        "slug": "companies/sableford-freight",
+        "title": "Sableford Freight",
+        "confidence": 1,
+        "established_by": "dedupe:auto",
+        "established_at": "2026-12-01T02:48:12.933Z",
+        "canonical": true
+      },
+      "members": [
+        {
+          "entity_id": "dedupe-auto/73d1c177f41b65c9",
+          "source_id": "work",
+          "slug": "companies/sableford-freight",
+          "title": "Sableford Freight",
+          "confidence": 1,
+          "established_by": "dedupe:auto",
+          "established_at": "2026-12-01T02:48:12.933Z",
+          "canonical": true
+        },
+        {
+          "entity_id": "dedupe-auto/73d1c177f41b65c9",
+          "source_id": "home",
+          "slug": "companies/sableford-freight",
+          "title": "Sableford Freight",
+          "confidence": 1,
+          "established_by": "dedupe:auto",
+          "established_at": "2026-12-01T02:48:12.933Z",
+          "canonical": false
+        }
+      ]
+    },
+    {
+      "entity_id": "dedupe-auto/7433ab57338e74c3",
+      "canonical": {
+        "entity_id": "dedupe-auto/7433ab57338e74c3",
+        "source_id": "work",
+        "slug": "companies/rookwood-media",
+        "title": "Rookwood Media",
+        "confidence": 1,
+        "established_by": "dedupe:auto",
+        "established_at": "2026-12-01T02:48:12.933Z",
+        "canonical": true
+      },
+      "members": [
+        {
+          "entity_id": "dedupe-auto/7433ab57338e74c3",
+          "source_id": "work",
+          "slug": "companies/rookwood-media",
+          "title": "Rookwood Media",
+          "confidence": 1,
+          "established_by": "dedupe:auto",
+          "established_at": "2026-12-01T02:48:12.933Z",
+          "canonical": true
+        },
+        {
+          "entity_id": "dedupe-auto/7433ab57338e74c3",
+          "source_id": "home",
+          "slug": "companies/rookwood-media",
+          "title": "Rookwood Media",
+          "confidence": 1,
+          "established_by": "dedupe:auto",
+          "established_at": "2026-12-01T02:48:12.933Z",
+          "canonical": false
+        }
+      ]
+    },
+    {
+      "entity_id": "dedupe-auto/833c6918d93a0dad",
+      "canonical": {
+        "entity_id": "dedupe-auto/833c6918d93a0dad",
+        "source_id": "work",
+        "slug": "companies/halgate-media",
+        "title": "Halgate Media",
+        "confidence": 1,
+        "established_by": "dedupe:auto",
+        "established_at": "2026-12-01T02:48:12.933Z",
+        "canonical": true
+      },
+      "members": [
+        {
+          "entity_id": "dedupe-auto/833c6918d93a0dad",
+          "source_id": "work",
+          "slug": "companies/halgate-media",
+          "title": "Halgate Media",
+          "confidence": 1,
+          "established_by": "dedupe:auto",
+          "established_at": "2026-12-01T02:48:12.933Z",
+          "canonical": true
+        },
+        {
+          "entity_id": "dedupe-auto/833c6918d93a0dad",
+          "source_id": "home",
+          "slug": "companies/halgate-media",
+          "title": "Halgate Media",
+          "confidence": 1,
+          "established_by": "dedupe:auto",
+          "established_at": "2026-12-01T02:48:12.933Z",
+          "canonical": false
+        }
+      ]
+    },
+    {
+      "entity_id": "dedupe-auto/8eca43b1dc1611d8",
+      "canonical": {
+        "entity_id": "dedupe-auto/8eca43b1dc1611d8",
+        "source_id": "work",
+        "slug": "companies/yardale-llc",
+        "title": "Yardale LLC",
+        "confidence": 1,
+        "established_by": "dedupe:auto",
+        "established_at": "2026-12-01T02:48:12.933Z",
+        "canonical": true
+      },
+      "members": [
+        {
+          "entity_id": "dedupe-auto/8eca43b1dc1611d8",
+          "source_id": "work",
+          "slug": "companies/yardale-llc",
+          "title": "Yardale LLC",
+          "confidence": 1,
+          "established_by": "dedupe:auto",
+          "established_at": "2026-12-01T02:48:12.933Z",
+          "canonical": true
+        },
+        {
+          "entity_id": "dedupe-auto/8eca43b1dc1611d8",
+          "source_id": "home",
+          "slug": "companies/yardale-l-l-c",
+          "title": "Yardale, L.L.C.",
+          "confidence": 1,
+          "established_by": "dedupe:auto",
+          "established_at": "2026-12-01T02:48:12.933Z",
+          "canonical": false
+        }
+      ]
+    },
+    {
+      "entity_id": "dedupe-auto/907bef673f981320",
+      "canonical": {
+        "entity_id": "dedupe-auto/907bef673f981320",
+        "source_id": "work",
+        "slug": "companies/brightstone-design",
+        "title": "Brightstone Design",
+        "confidence": 1,
+        "established_by": "dedupe:auto",
+        "established_at": "2026-12-01T02:48:12.933Z",
+        "canonical": true
+      },
+      "members": [
+        {
+          "entity_id": "dedupe-auto/907bef673f981320",
+          "source_id": "work",
+          "slug": "companies/brightstone-design",
+          "title": "Brightstone Design",
+          "confidence": 1,
+          "established_by": "dedupe:auto",
+          "established_at": "2026-12-01T02:48:12.933Z",
+          "canonical": true
+        },
+        {
+          "entity_id": "dedupe-auto/907bef673f981320",
+          "source_id": "home",
+          "slug": "companies/brightstone-design",
+          "title": "Brightstone Design",
+          "confidence": 1,
+          "established_by": "dedupe:auto",
+          "established_at": "2026-12-01T02:48:12.933Z",
+          "canonical": false
+        }
+      ]
+    },
+    {
+      "entity_id": "dedupe-auto/94ea3a2ec61fb81c",
+      "canonical": {
+        "entity_id": "dedupe-auto/94ea3a2ec61fb81c",
+        "source_id": "work",
+        "slug": "companies/holmere-design",
+        "title": "Holmere Design",
+        "confidence": 1,
+        "established_by": "dedupe:auto",
+        "established_at": "2026-12-01T02:48:12.933Z",
+        "canonical": true
+      },
+      "members": [
+        {
+          "entity_id": "dedupe-auto/94ea3a2ec61fb81c",
+          "source_id": "work",
+          "slug": "companies/holmere-design",
+          "title": "Holmere Design",
+          "confidence": 1,
+          "established_by": "dedupe:auto",
+          "established_at": "2026-12-01T02:48:12.933Z",
+          "canonical": true
+        },
+        {
+          "entity_id": "dedupe-auto/94ea3a2ec61fb81c",
+          "source_id": "home",
+          "slug": "companies/holmere-design",
+          "title": "Holmere Design",
+          "confidence": 1,
+          "established_by": "dedupe:auto",
+          "established_at": "2026-12-01T02:48:12.933Z",
+          "canonical": false
+        }
+      ]
+    },
+    {
+      "entity_id": "dedupe-auto/b1605d3de8a97b19",
+      "canonical": {
+        "entity_id": "dedupe-auto/b1605d3de8a97b19",
+        "source_id": "work",
+        "slug": "companies/yarstone-design",
+        "title": "Yarstone Design",
+        "confidence": 1,
+        "established_by": "dedupe:auto",
+        "established_at": "2026-12-01T02:48:12.933Z",
+        "canonical": true
+      },
+      "members": [
+        {
+          "entity_id": "dedupe-auto/b1605d3de8a97b19",
+          "source_id": "work",
+          "slug": "companies/yarstone-design",
+          "title": "Yarstone Design",
+          "confidence": 1,
+          "established_by": "dedupe:auto",
+          "established_at": "2026-12-01T02:48:12.933Z",
+          "canonical": true
+        },
+        {
+          "entity_id": "dedupe-auto/b1605d3de8a97b19",
+          "source_id": "home",
+          "slug": "companies/yarstone-design",
+          "title": "Yarstone Design",
+          "confidence": 1,
+          "established_by": "dedupe:auto",
+          "established_at": "2026-12-01T02:48:12.933Z",
+          "canonical": false
+        }
+      ]
+    },
+    {
+      "entity_id": "dedupe-auto/c357f520854853f1",
+      "canonical": {
+        "entity_id": "dedupe-auto/c357f520854853f1",
+        "source_id": "work",
+        "slug": "companies/nimvale-robotics",
+        "title": "Nimvale Robotics",
+        "confidence": 1,
+        "established_by": "dedupe:auto",
+        "established_at": "2026-12-01T02:48:12.933Z",
+        "canonical": true
+      },
+      "members": [
+        {
+          "entity_id": "dedupe-auto/c357f520854853f1",
+          "source_id": "work",
+          "slug": "companies/nimvale-robotics",
+          "title": "Nimvale Robotics",
+          "confidence": 1,
+          "established_by": "dedupe:auto",
+          "established_at": "2026-12-01T02:48:12.933Z",
+          "canonical": true
+        },
+        {
+          "entity_id": "dedupe-auto/c357f520854853f1",
+          "source_id": "home",
+          "slug": "companies/nimvale-robotics",
+          "title": "Nimvale Robotics",
+          "confidence": 1,
+          "established_by": "dedupe:auto",
+          "established_at": "2026-12-01T02:48:12.933Z",
+          "canonical": false
+        }
+      ]
+    },
+    {
+      "entity_id": "dedupe-auto/f2ed0de856462add",
+      "canonical": {
+        "entity_id": "dedupe-auto/f2ed0de856462add",
+        "source_id": "work",
+        "slug": "companies/kelford-dental",
+        "title": "Kelford Dental",
+        "confidence": 1,
+        "established_by": "dedupe:auto",
+        "established_at": "2026-12-01T02:48:12.933Z",
+        "canonical": true
+      },
+      "members": [
+        {
+          "entity_id": "dedupe-auto/f2ed0de856462add",
+          "source_id": "work",
+          "slug": "companies/kelford-dental",
+          "title": "Kelford Dental",
+          "confidence": 1,
+          "established_by": "dedupe:auto",
+          "established_at": "2026-12-01T02:48:12.933Z",
+          "canonical": true
+        },
+        {
+          "entity_id": "dedupe-auto/f2ed0de856462add",
+          "source_id": "home",
+          "slug": "companies/kelford-dental",
+          "title": "Kelford Dental",
+          "confidence": 1,
+          "established_by": "dedupe:auto",
+          "established_at": "2026-12-01T02:48:12.933Z",
+          "canonical": false
+        }
+      ]
+    },
+    {
+      "entity_id": "dedupe-auto/f98107b74e6ff0f6",
+      "canonical": {
+        "entity_id": "dedupe-auto/f98107b74e6ff0f6",
+        "source_id": "work",
+        "slug": "companies/tidestone-design",
+        "title": "Tidestone Design",
+        "confidence": 1,
+        "established_by": "dedupe:auto",
+        "established_at": "2026-12-01T02:48:12.933Z",
+        "canonical": true
+      },
+      "members": [
+        {
+          "entity_id": "dedupe-auto/f98107b74e6ff0f6",
+          "source_id": "work",
+          "slug": "companies/tidestone-design",
+          "title": "Tidestone Design",
+          "confidence": 1,
+          "established_by": "dedupe:auto",
+          "established_at": "2026-12-01T02:48:12.933Z",
+          "canonical": true
+        },
+        {
+          "entity_id": "dedupe-auto/f98107b74e6ff0f6",
+          "source_id": "home",
+          "slug": "companies/tidestone-design",
+          "title": "Tidestone Design",
+          "confidence": 1,
+          "established_by": "dedupe:auto",
+          "established_at": "2026-12-01T02:48:12.933Z",
+          "canonical": false
+        }
+      ]
+    },
+    {
+      "entity_id": "dedupe-auto/fd1d4ce31dec293f",
+      "canonical": {
+        "entity_id": "dedupe-auto/fd1d4ce31dec293f",
+        "source_id": "work",
+        "slug": "companies/orvcrest-software",
+        "title": "Orvcrest Software",
+        "confidence": 1,
+        "established_by": "dedupe:auto",
+        "established_at": "2026-12-01T02:48:12.933Z",
+        "canonical": true
+      },
+      "members": [
+        {
+          "entity_id": "dedupe-auto/fd1d4ce31dec293f",
+          "source_id": "work",
+          "slug": "companies/orvcrest-software",
+          "title": "Orvcrest Software",
+          "confidence": 1,
+          "established_by": "dedupe:auto",
+          "established_at": "2026-12-01T02:48:12.933Z",
+          "canonical": true
+        },
+        {
+          "entity_id": "dedupe-auto/fd1d4ce31dec293f",
+          "source_id": "home",
+          "slug": "companies/orvcrest-software",
+          "title": "Orvcrest Software",
+          "confidence": 1,
+          "established_by": "dedupe:auto",
+          "established_at": "2026-12-01T02:48:12.933Z",
+          "canonical": false
+        }
+      ]
+    },
+    {
+      "entity_id": "dedupe-auto/fd8f98f8ed23484b",
+      "canonical": {
+        "entity_id": "dedupe-auto/fd8f98f8ed23484b",
+        "source_id": "work",
+        "slug": "companies/larkfield-inc",
+        "title": "Larkfield Inc",
+        "confidence": 1,
+        "established_by": "dedupe:auto",
+        "established_at": "2026-12-01T02:48:12.933Z",
+        "canonical": true
+      },
+      "members": [
+        {
+          "entity_id": "dedupe-auto/fd8f98f8ed23484b",
+          "source_id": "work",
+          "slug": "companies/larkfield-inc",
+          "title": "Larkfield Inc",
+          "confidence": 1,
+          "established_by": "dedupe:auto",
+          "established_at": "2026-12-01T02:48:12.933Z",
+          "canonical": true
+        },
+        {
+          "entity_id": "dedupe-auto/fd8f98f8ed23484b",
+          "source_id": "home",
+          "slug": "companies/larkfield-inc",
+          "title": "Larkfield, Inc.",
+          "confidence": 1,
+          "established_by": "dedupe:auto",
+          "established_at": "2026-12-01T02:48:12.933Z",
+          "canonical": false
+        }
+      ]
+    }
+  ]
+}

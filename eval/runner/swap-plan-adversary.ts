@@ -10,15 +10,18 @@
  *     document and on one change per case, at a fixed clock after the dated
  *     policy override expires (the 14-day default window applies);
  *   - plan: a real shadow directory under a fresh GBRAIN_HOME, written with
- *     gbrain's own writers (state, seed record, two evidence epochs, follower
- *     file, four full reconcile passes, store format, backup drill and pinned
- *     eval gates), a real status document from shadowStatusDocument on an
- *     in-memory PGLite primary with one writer observation, and planEngineSwap
- *     end to end. The read ledger, search arms, write comparison counts,
- *     privacy and child fields cannot come from files, so passing values are
- *     filled in for them, keeping the write evidence gbrain reads from files
- *     (lost windows, unresolved replays, pending markers); this layer uses the
- *     wall clock because the writer table stamps last_seen with now().
+ *     gbrain's own writers (state, seed record, two evidence epochs matched to
+ *     the running binary via setRunningInputsForTests, follower file, four full
+ *     reconcile passes, write-comparisons tally and sidecar files, store
+ *     format, backup drill and pinned eval gates), a real status document from
+ *     shadowStatusDocument on an in-memory PGLite primary with one writer
+ *     observation, and planEngineSwap end to end (with a virtual clock/sleep
+ *     for SWAP_SETTLE_WAIT_MS). The read ledger, search arms, privacy and child
+ *     fields cannot come from files, so passing values are filled in for them,
+ *     while write comparison tallies, lost-window blockers, pending markers,
+ *     owed/sent/lost write files, repair progress and running-build epoch
+ *     matching are read from the real shadow directory; this layer uses the
+ *     wall clock for the writer table because last_seen is stamped with now().
  *
  * Scoring: each control must read READY (a planner that refuses everything is
  * useless), and every adversarial case must read NOT READY or be refused with
@@ -97,10 +100,11 @@ export interface SwapGbrain {
   evaluateReadiness(doc: Doc, now: Date, policy: unknown): Verdict;
   READINESS_POLICY: unknown;
   policyInForce(policy: unknown, override: unknown, now: Date, o: { managed: boolean }): unknown;
-  planEngineSwap(engine: Engine, o: { readShadowStatus(): Promise<Doc>; readEpochId(): string | null; now: Date }): Promise<Verdict>;
+  planEngineSwap(engine: Engine, o: { readShadowStatus(): Promise<Doc>; readEpochId(): string | null; now: Date; clock?: () => number; sleep?: (ms: number) => Promise<void> }): Promise<Verdict>;
   PGLiteEngine: new () => Engine;
   writeFollowerFile(dir: string, f: Doc): void;
   appendPass(dir: string, p: Doc): void;
+  progressPath(dir: string): string;
   writeSeedRecord(dir: string, s: Doc): void;
   SHADOW_STATE_VERSION: number;
   shadowBrainKey(config: Doc): string | null;
@@ -108,6 +112,13 @@ export interface SwapGbrain {
   writeShadowState(dir: string, s: Doc): void;
   shadowStatusDocument(brain: { key: string; dir: string }, now: Date, engine: Engine): Promise<Doc>;
   ensureEpoch(dir: string, inputs: Doc, at: number, meta: Doc): { epoch_id: string };
+  setRunningInputsForTests?(resolver: ((dir: string) => Doc | null) | null): void;
+  writeTallyPath(dir: string): string;
+  writeOwed(dir: string, rec: Doc): void;
+  pendingPath(dir: string, session: string): string;
+  sentPath(dir: string, session: string): string;
+  lostPath(dir: string, pid: number): string;
+  appendFault(dir: string, fault: Doc): void;
   capabilitySetHash(caps: string[]): string;
   detectAddonTarget(): string;
   evalGatesPath(evalsCommit: string, tag: string): string;
@@ -115,12 +126,29 @@ export interface SwapGbrain {
 }
 
 export async function loadSwapGbrain(gut: GbrainUnderTest): Promise<SwapGbrain> {
-  const mods = await Promise.all([
-    'src/core/engine-swap/readiness.ts', 'src/core/engine-swap/policy.ts', 'src/core/engine-swap/plan.ts', 'src/core/pglite-engine.ts',
-    'src/shadow/follow-status.ts', 'src/shadow/seed.ts', 'src/shadow/state.ts', 'src/shadow/status-document.ts', 'src/shadow/evidence-epoch.ts',
-    'src/core/rust-engine/addon-target.ts', 'src/shadow/eval-gates.ts',
-  ].map(p => importGbrain<Doc>(gut, p)));
-  return Object.assign({}, ...mods) as SwapGbrain;
+  const [mods, writeCompare, ledger, epochInputs] = await Promise.all([
+    Promise.all([
+      'src/core/engine-swap/readiness.ts', 'src/core/engine-swap/policy.ts', 'src/core/engine-swap/plan.ts', 'src/core/pglite-engine.ts',
+      'src/shadow/follow-status.ts', 'src/shadow/seed.ts', 'src/shadow/state.ts', 'src/shadow/status-document.ts', 'src/shadow/evidence-epoch.ts',
+      'src/core/rust-engine/addon-target.ts', 'src/shadow/eval-gates.ts',
+    ].map(p => importGbrain<Doc>(gut, p))),
+    importGbrain<Doc>(gut, 'src/shadow/write-compare.ts'),
+    importGbrain<Doc>(gut, 'src/shadow/ledger.ts'),
+    importGbrain<Doc>(gut, 'src/shadow/epoch-inputs.ts').catch(e => {
+      const msg = e instanceof Error ? e.message : String(e);
+      if (/Cannot find module|ENOENT/i.test(msg)) return {} as Doc;
+      throw e;
+    }),
+  ]);
+  return Object.assign({}, ...mods, {
+    writeTallyPath: writeCompare.writeTallyPath,
+    writeOwed: writeCompare.writeOwed,
+    pendingPath: writeCompare.pendingPath,
+    sentPath: writeCompare.sentPath,
+    lostPath: writeCompare.lostPath,
+    appendFault: ledger.appendFault,
+    ...(typeof epochInputs.setRunningInputsForTests === 'function' ? { setRunningInputsForTests: epochInputs.setRunningInputsForTests } : {}),
+  }) as SwapGbrain;
 }
 
 const failingOf = (v: Verdict) => v.criteria.filter(c => c.gating && c.state !== 'pass').map(c => `${c.n}:${c.state}`);
@@ -151,12 +179,18 @@ const SYNTHETIC_FIELDS: Doc = {
   privacy_diverged: 0, child: { panics: 0, faults: 0 },
 };
 
-/** The status document with the synthetic fields laid over it, keeping the write evidence gbrain reads from shadow files (lost windows, unresolved replays, pending markers). */
+/** The status document with the synthetic fields laid over it, preserving real file-derived write-comparison tallies and write-loss evidence read from the shadow directory. */
 export function planDocument(status: Doc): Doc {
   const files = status.write_comparisons ?? {};
+  if (files.state === 'measured') return { ...status, ...SYNTHETIC_FIELDS, write_comparisons: { ...files } };
+  if (typeof files.state === 'string' && files.state !== 'none') {
+    const wc = files.state === 'capability_missing' && !files.comparable
+      ? { ...SYNTHETIC_FIELDS.write_comparisons, ...files, comparable: SYNTHETIC_FIELDS.write_comparisons.comparable }
+      : { ...files };
+    return { ...status, ...SYNTHETIC_FIELDS, write_comparisons: wc };
+  }
   const kept = Object.fromEntries(['unresolved_replays', 'write_windows_lost', 'pending_markers'].filter(k => files[k] !== undefined).map(k => [k, files[k]]));
-  const state = Object.keys(kept).length && files.state ? { state: files.state } : {};
-  return { ...status, ...SYNTHETIC_FIELDS, write_comparisons: { ...SYNTHETIC_FIELDS.write_comparisons, ...kept, ...state } };
+  return { ...status, ...SYNTHETIC_FIELDS, write_comparisons: { ...SYNTHETIC_FIELDS.write_comparisons, ...kept } };
 }
 
 export async function planRows(g: SwapGbrain, gut: GbrainUnderTest, home: string): Promise<CaseRow[]> {
@@ -202,14 +236,39 @@ export async function planRows(g: SwapGbrain, gut: GbrainUnderTest, home: string
       const ref = 'e'.repeat(40), path = g.evalGatesPath(evals, tag);
       writeFileSync(join(dir, 'drills', 'eval-gates.json'), file);
       writeFileSync(join(dir, 'drills', 'eval-gates.pin.json'), JSON.stringify({ schema_version: 1, gbrain_tag: tag, gbrain_commit: commit, evals_commit: evals, evals_ref: ref, path, url: g.evalGatesUrl(ref, path), sha256: createHash('sha256').update(file).digest('hex'), target }));
+      writeFileSync(g.writeTallyPath(dir), JSON.stringify({
+        version: 1, epoch_id: ep.epoch_id, updated_at: iso(0.1), comparable: 2400, unexplained_difference: 0, uncomparable: 0, capability_missing: 0,
+        capability_missing_by_family: {}, uncomparable_by_reason: {}, in_flight: [], ...(o.writeTally ?? {}),
+      }) + '\n');
+      if (o.windowBlocker) {
+        g.writeOwed(dir, { v: 2, session: 'window-lost-s1', serving_pid: 999999, owed: 0, closed: true, child_exited: true, open_until: 0, booked_epoch: ep.epoch_id, window_target: 3, booked_through: 3, booked_qualifying: 3 });
+      }
+      if (o.pendingMarker) writeFileSync(g.pendingPath(dir, 's1'), '');
+      if (o.unsettledOwed) g.writeOwed(dir, { v: 1, session: 's1', serving_pid: 999999, owed: 5, owed_qualifying: 5, closed: true, child_exited: true });
+      if (o.openWriteWindow) g.writeOwed(dir, { v: 2, session: 's1', serving_pid: 999999, owed: 4, owed_qualifying: 4, closed: false, child_exited: false, open_until: now.getTime() - 60_000 });
+      if (o.orphanedReceipt) writeFileSync(g.sentPath(dir, 's1'), JSON.stringify({ session: 's1', sent: 3, epoch_id: ep.epoch_id }) + '\n');
+      if (o.unfoldedLostLine) writeFileSync(g.lostPath(dir, 999999), JSON.stringify({ epoch_id: ep.epoch_id, reason: 'pipe_unflushed', session: 's1', q: 1 }) + '\n');
+      if (o.unrecordedSampleFault) g.appendFault(dir, { ts: iso(1), kind: 'write_samples_unrecorded', detail: 'sent_count n=2', epoch_id: ep.epoch_id });
+      if (o.unfinishedRepair) {
+        mkdirSync(join(dir, 'reconcile'), { recursive: true });
+        writeFileSync(g.progressPath(dir), JSON.stringify({ version: 1, id: 'p-stopped', started_at: iso(1), epoch_id: ep.epoch_id, repaired_rows: 2, repaired_by_relation: { pages: 2 }, follower_misses: 1 }) + '\n');
+      }
       if (o.rotateAddonAfter) g.ensureEpoch(dir, inputs(o.rotateAddonAfter), now.getTime() - 3_600_000, { gbrain_commit: '2'.repeat(40), gbrain_version: gut.version, addon_target: target });
+      g.setRunningInputsForTests?.(() => inputs(o.runningAddon ?? o.rotateAddonAfter ?? addon));
       return dir;
     };
     const judge = async (id: string, cls: CaseRow['class'], name: string, o: FixtureOptions): Promise<CaseRow> => {
       const dir = fixture(o);
       const doc = planDocument(await g.shadowStatusDocument({ key, dir }, now, engine));
+      let virtualNow = now.getTime();
       try {
-        const v = await g.planEngineSwap(engine, { readShadowStatus: async () => doc, readEpochId: () => o.readEpochId ?? (doc.epoch_id ?? null), now });
+        const v = await g.planEngineSwap(engine, {
+          readShadowStatus: async () => doc,
+          readEpochId: () => o.readEpochId ?? (doc.epoch_id ?? null),
+          now,
+          clock: () => virtualNow,
+          sleep: async ms => { virtualNow += ms; },
+        });
         return { layer: 'plan', id, class: cls, name, verdict: v.verdict, reason: v.reason, failing: failingOf(v), follower_state: doc.follower?.state ?? null };
       } catch (e) {
         const err = e as { code?: string; message?: string };
@@ -221,6 +280,7 @@ export async function planRows(g: SwapGbrain, gut: GbrainUnderTest, home: string
     for (const c of PLAN_CASES) rows.push(await judge(c.id, c.class, c.name, c.fixture));
     return rows;
   } finally {
+    g.setRunningInputsForTests?.(null);
     await engine.disconnect();
   }
 }
@@ -282,7 +342,7 @@ async function main(): Promise<void> {
     resolved_config: {
       decide: DECIDE_OFF,
       evaluator: `src/core/engine-swap/readiness.ts evaluateReadiness at ${EVALUATOR_NOW} under policyInForce(READINESS_POLICY, null, now, { managed: false })`,
-      plan: 'src/core/engine-swap/plan.ts planEngineSwap on in-memory PGLite with one writer observation, a shadow directory written by src/shadow writers under a fresh GBRAIN_HOME and shadowStatusDocument; reads, search, write comparison counts, privacy and child fields filled with passing values, file-derived write evidence kept; wall clock',
+      plan: 'src/core/engine-swap/plan.ts planEngineSwap on in-memory PGLite with one writer observation, a shadow directory written by src/shadow writers under a fresh GBRAIN_HOME (including write-comparisons.json, write-loss/owed/pending/sent/lost sidecars, reconcile progress and running-build epoch matching via setRunningInputsForTests) and shadowStatusDocument; reads, search, privacy and child fields filled with passing values; wall clock with virtual sleep for SWAP_SETTLE_WAIT_MS',
       cases: { evaluator: EVALUATOR_CASES.length, plan: PLAN_CASES.length, controls: 2 },
       gbrain_overlay: overlaySummary(gut),
     },

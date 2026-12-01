@@ -1,0 +1,767 @@
+{
+  "mode": "apply",
+  "switches": {
+    "C2": "on",
+    "C7": "on"
+  },
+  "links": [],
+  "collapses": [
+    {
+      "collapse": "06a733c728157283",
+      "pair": "pair/06a733c728157283",
+      "class": "C7",
+      "source_id": "work",
+      "canonical": "people/kenji-dahl",
+      "retired": "people/kenji-dahl-2",
+      "aliases": [],
+      "store": "database"
+    },
+    {
+      "collapse": "07b3ede4b028eb57",
+      "pair": "pair/07b3ede4b028eb57",
+      "class": "C7",
+      "source_id": "work",
+      "canonical": "people/mateo-sato",
+      "retired": "people/mateo-sato-2",
+      "aliases": [],
+      "store": "database"
+    },
+    {
+      "collapse": "0aeea0ef20005ed1",
+      "pair": "pair/0aeea0ef20005ed1",
+      "class": "C7",
+      "source_id": "work",
+      "canonical": "people/yara-teague",
+      "retired": "people/yara-teague-2",
+      "aliases": [],
+      "store": "database"
+    },
+    {
+      "collapse": "111cafa6acc5381d",
+      "pair": "pair/111cafa6acc5381d",
+      "class": "C7",
+      "source_id": "work",
+      "canonical": "people/pavel-ahn",
+      "retired": "people/pavel-ahn-2",
+      "aliases": [],
+      "store": "database"
+    },
+    {
+      "collapse": "18f4fc9a3766140d",
+      "pair": "pair/18f4fc9a3766140d",
+      "class": "C7",
+      "source_id": "work",
+      "canonical": "people/clara-reeves",
+      "retired": "people/clara-reeves-2",
+      "aliases": [],
+      "store": "database"
+    },
+    {
+      "collapse": "196db58e4b76605a",
+      "pair": "pair/196db58e4b76605a",
+      "class": "C7",
+      "source_id": "work",
+      "canonical": "people/ines-ibsen",
+      "retired": "people/ines-ibsen-2",
+      "aliases": [],
+      "store": "database"
+    },
+    {
+      "collapse": "20e3a77f6f15c961",
+      "pair": "pair/20e3a77f6f15c961",
+      "class": "C7",
+      "source_id": "work",
+      "canonical": "people/felix-wexford",
+      "retired": "people/felix-wexford-2",
+      "aliases": [],
+      "store": "database"
+    },
+    {
+      "collapse": "235ced96a362501a",
+      "pair": "pair/235ced96a362501a",
+      "class": "C7",
+      "source_id": "work",
+      "canonical": "people/tomas-feld",
+      "retired": "people/tomas-feld-2",
+      "aliases": [],
+      "store": "database"
+    },
+    {
+      "collapse": "26dbb3b9ff85c464",
+      "pair": "pair/26dbb3b9ff85c464",
+      "class": "C7",
+      "source_id": "work",
+      "canonical": "people/maya-abara",
+      "retired": "people/maya-abara-2",
+      "aliases": [],
+      "store": "database"
+    },
+    {
+      "collapse": "36debf6acf40bd8d",
+      "pair": "pair/36debf6acf40bd8d",
+      "class": "C7",
+      "source_id": "work",
+      "canonical": "people/priya-brandt",
+      "retired": "people/priya-brandt-2",
+      "aliases": [],
+      "store": "database"
+    },
+    {
+      "collapse": "38b47e402193b404",
+      "pair": "pair/38b47e402193b404",
+      "class": "C7",
+      "source_id": "work",
+      "canonical": "people/priya-mabry",
+      "retired": "people/priya-mabry-2",
+      "aliases": [],
+      "store": "database"
+    },
+    {
+      "collapse": "3967ef983a4beff7",
+      "pair": "pair/3967ef983a4beff7",
+      "class": "C7",
+      "source_id": "work",
+      "canonical": "people/hugo-galloway",
+      "retired": "people/hugo-galloway-2",
+      "aliases": [],
+      "store": "database"
+    },
+    {
+      "collapse": "3b1d4dd3a5b19908",
+      "pair": "pair/3b1d4dd3a5b19908",
+      "class": "C7",
+      "source_id": "work",
+      "canonical": "people/yara-ostrow",
+      "retired": "people/yara-ostrow-2",
+      "aliases": [],
+      "store": "database"
+    },
+    {
+      "collapse": "4370f2427c03af6c",
+      "pair": "pair/4370f2427c03af6c",
+      "class": "C7",
+      "source_id": "work",
+      "canonical": "people/rosa-feld",
+      "retired": "people/r-feld",
+      "aliases": [
+        "R. Feld"
+      ],
+      "store": "database"
+    },
+    {
+      "collapse": "4cb15fcbad88e726",
+      "pair": "pair/4cb15fcbad88e726",
+      "class": "C7",
+      "source_id": "work",
+      "canonical": "people/ines-marsh",
+      "retired": "people/ines-marsh-2",
+      "aliases": [],
+      "store": "database"
+    },
+    {
+      "collapse": "502a8cce02320eac",
+      "pair": "pair/502a8cce02320eac",
+      "class": "C7",
+      "source_id": "work",
+      "canonical": "people/rosa-tamsin",
+      "retired": "people/rosa-tamsin-2",
+      "aliases": [],
+      "store": "database"
+    },
+    {
+      "collapse": "51fe6d6212c3a412",
+      "pair": "pair/51fe6d6212c3a412",
+      "class": "C7",
+      "source_id": "work",
+      "canonical": "people/lena-hartigan",
+      "retired": "people/lena-hartigan-2",
+      "aliases": [],
+      "store": "database"
+    },
+    {
+      "collapse": "53746d9a816b2772",
+      "pair": "pair/53746d9a816b2772",
+      "class": "C7",
+      "source_id": "work",
+      "canonical": "people/amara-teague",
+      "retired": "people/amara-teague-2",
+      "aliases": [],
+      "store": "database"
+    },
+    {
+      "collapse": "54fdd4c4b76680d6",
+      "pair": "pair/54fdd4c4b76680d6",
+      "class": "C7",
+      "source_id": "work",
+      "canonical": "people/samir-tamsin",
+      "retired": "people/samir-tamsin-2",
+      "aliases": [],
+      "store": "database"
+    },
+    {
+      "collapse": "59c6e37d67cf4cac",
+      "pair": "pair/59c6e37d67cf4cac",
+      "class": "C7",
+      "source_id": "work",
+      "canonical": "people/tomas-bly",
+      "retired": "people/tomas-bly-2",
+      "aliases": [],
+      "store": "database"
+    },
+    {
+      "collapse": "5d2a68708ec0738b",
+      "pair": "pair/5d2a68708ec0738b",
+      "class": "C7",
+      "source_id": "work",
+      "canonical": "people/theo-marsh",
+      "retired": "people/theo-marsh-2",
+      "aliases": [],
+      "store": "database"
+    },
+    {
+      "collapse": "66e2a9f49db0347c",
+      "pair": "pair/66e2a9f49db0347c",
+      "class": "C7",
+      "source_id": "work",
+      "canonical": "people/ines-abara",
+      "retired": "people/ines-abara-2",
+      "aliases": [],
+      "store": "database"
+    },
+    {
+      "collapse": "6a9b102848874883",
+      "pair": "pair/6a9b102848874883",
+      "class": "C7",
+      "source_id": "work",
+      "canonical": "people/mateo-moreau",
+      "retired": "people/mateo-moreau-2",
+      "aliases": [],
+      "store": "database"
+    },
+    {
+      "collapse": "6d14db76f3b50a6a",
+      "pair": "pair/6d14db76f3b50a6a",
+      "class": "C7",
+      "source_id": "work",
+      "canonical": "people/elias-dahl",
+      "retired": "people/elias-dahl-2",
+      "aliases": [],
+      "store": "database"
+    },
+    {
+      "collapse": "7031082949bebc4b",
+      "pair": "pair/7031082949bebc4b",
+      "class": "C7",
+      "source_id": "work",
+      "canonical": "people/hugo-ahn",
+      "retired": "people/hugo-ahn-2",
+      "aliases": [],
+      "store": "database"
+    },
+    {
+      "collapse": "70d6b77db407b2cd",
+      "pair": "pair/70d6b77db407b2cd",
+      "class": "C7",
+      "source_id": "work",
+      "canonical": "people/felix-varga",
+      "retired": "people/felix-varga-2",
+      "aliases": [],
+      "store": "database"
+    },
+    {
+      "collapse": "72769059b5bdcd86",
+      "pair": "pair/72769059b5bdcd86",
+      "class": "C7",
+      "source_id": "work",
+      "canonical": "people/lucas-lindqvist",
+      "retired": "people/lucas-lindqvist-2",
+      "aliases": [],
+      "store": "database"
+    },
+    {
+      "collapse": "73ae6b44358b22a5",
+      "pair": "pair/73ae6b44358b22a5",
+      "class": "C7",
+      "source_id": "work",
+      "canonical": "people/pavel-pell",
+      "retired": "people/pavel-pell-2",
+      "aliases": [],
+      "store": "database"
+    },
+    {
+      "collapse": "799c8d77e5bb2703",
+      "pair": "pair/799c8d77e5bb2703",
+      "class": "C7",
+      "source_id": "work",
+      "canonical": "people/nadia-brandt",
+      "retired": "people/nadia-brandt-2",
+      "aliases": [],
+      "store": "database"
+    },
+    {
+      "collapse": "7d1e58a2cb6e8073",
+      "pair": "pair/7d1e58a2cb6e8073",
+      "class": "C7",
+      "source_id": "work",
+      "canonical": "people/maya-galloway",
+      "retired": "people/maya-galloway-2",
+      "aliases": [],
+      "store": "database"
+    },
+    {
+      "collapse": "7dc7fe9acfc0a07b",
+      "pair": "pair/7dc7fe9acfc0a07b",
+      "class": "C7",
+      "source_id": "work",
+      "canonical": "people/hugo-ulloa",
+      "retired": "people/hugo-ulloa-2",
+      "aliases": [],
+      "store": "database"
+    },
+    {
+      "collapse": "86a6aebee4b31858",
+      "pair": "pair/86a6aebee4b31858",
+      "class": "C7",
+      "source_id": "work",
+      "canonical": "people/idris-lorne",
+      "retired": "people/idris-lorne-2",
+      "aliases": [],
+      "store": "database"
+    },
+    {
+      "collapse": "908a5c764ad96cd4",
+      "pair": "pair/908a5c764ad96cd4",
+      "class": "C7",
+      "source_id": "work",
+      "canonical": "people/leila-ibsen",
+      "retired": "people/leila-ibsen-2",
+      "aliases": [],
+      "store": "database"
+    },
+    {
+      "collapse": "91150593c867f5fb",
+      "pair": "pair/91150593c867f5fb",
+      "class": "C7",
+      "source_id": "work",
+      "canonical": "people/sofia-reeves",
+      "retired": "people/sofia-reeves-2",
+      "aliases": [],
+      "store": "database"
+    },
+    {
+      "collapse": "94e6d7c632ef9674",
+      "pair": "pair/94e6d7c632ef9674",
+      "class": "C7",
+      "source_id": "work",
+      "canonical": "people/leila-sato",
+      "retired": "people/leila-sato-2",
+      "aliases": [],
+      "store": "database"
+    },
+    {
+      "collapse": "98b4bee68a270bac",
+      "pair": "pair/98b4bee68a270bac",
+      "class": "C7",
+      "source_id": "work",
+      "canonical": "people/noor-brandt",
+      "retired": "people/noor-brandt-2",
+      "aliases": [],
+      "store": "database"
+    },
+    {
+      "collapse": "98dedd937c7cc6cb",
+      "pair": "pair/98dedd937c7cc6cb",
+      "class": "C7",
+      "source_id": "work",
+      "canonical": "people/felix-feld",
+      "retired": "people/felix-feld-2",
+      "aliases": [],
+      "store": "database"
+    },
+    {
+      "collapse": "9b40a786f22de7c2",
+      "pair": "pair/9b40a786f22de7c2",
+      "class": "C7",
+      "source_id": "work",
+      "canonical": "people/theo-varga",
+      "retired": "people/theo-varga-2",
+      "aliases": [],
+      "store": "database"
+    },
+    {
+      "collapse": "9cf1e50cee3f263e",
+      "pair": "pair/9cf1e50cee3f263e",
+      "class": "C7",
+      "source_id": "work",
+      "canonical": "people/theo-teague",
+      "retired": "people/theo-teague-2",
+      "aliases": [],
+      "store": "database"
+    },
+    {
+      "collapse": "a4b437778069fe5f",
+      "pair": "pair/a4b437778069fe5f",
+      "class": "C7",
+      "source_id": "work",
+      "canonical": "people/leila-zeller",
+      "retired": "people/leila-zeller-2",
+      "aliases": [],
+      "store": "database"
+    },
+    {
+      "collapse": "aa38a80afcc4a933",
+      "pair": "pair/aa38a80afcc4a933",
+      "class": "C7",
+      "source_id": "work",
+      "canonical": "people/rosa-ahn",
+      "retired": "people/rosa-ahn-2",
+      "aliases": [],
+      "store": "database"
+    },
+    {
+      "collapse": "aecfc57791b0edab",
+      "pair": "pair/aecfc57791b0edab",
+      "class": "C7",
+      "source_id": "work",
+      "canonical": "people/rosa-marsh",
+      "retired": "people/rosa-marsh-2",
+      "aliases": [],
+      "store": "database"
+    },
+    {
+      "collapse": "bad4a93cbaf18f29",
+      "pair": "pair/bad4a93cbaf18f29",
+      "class": "C7",
+      "source_id": "work",
+      "canonical": "people/tomas-prior",
+      "retired": "people/tomas-prior-2",
+      "aliases": [],
+      "store": "database"
+    },
+    {
+      "collapse": "cb1b18871688c984",
+      "pair": "pair/cb1b18871688c984",
+      "class": "C7",
+      "source_id": "work",
+      "canonical": "people/idris-galloway",
+      "retired": "people/idris-galloway-2",
+      "aliases": [],
+      "store": "database"
+    },
+    {
+      "collapse": "d2887a3c3468696c",
+      "pair": "pair/d2887a3c3468696c",
+      "class": "C7",
+      "source_id": "work",
+      "canonical": "people/iris-wexford",
+      "retired": "people/iris-wexford-2",
+      "aliases": [],
+      "store": "database"
+    },
+    {
+      "collapse": "df3906667db29703",
+      "pair": "pair/df3906667db29703",
+      "class": "C7",
+      "source_id": "work",
+      "canonical": "people/tomas-rhee",
+      "retired": "people/tomas-rhee-2",
+      "aliases": [],
+      "store": "database"
+    },
+    {
+      "collapse": "e55e353f10942191",
+      "pair": "pair/e55e353f10942191",
+      "class": "C7",
+      "source_id": "work",
+      "canonical": "people/ines-rhee",
+      "retired": "people/ines-rhee-2",
+      "aliases": [],
+      "store": "database"
+    },
+    {
+      "collapse": "f0517bb466abada6",
+      "pair": "pair/f0517bb466abada6",
+      "class": "C7",
+      "source_id": "work",
+      "canonical": "people/mira-halloran",
+      "retired": "people/mira-halloran-2",
+      "aliases": [],
+      "store": "database"
+    },
+    {
+      "collapse": "f4feb5f3bdbedafe",
+      "pair": "pair/f4feb5f3bdbedafe",
+      "class": "C7",
+      "source_id": "work",
+      "canonical": "people/ines-vance",
+      "retired": "people/ines-vance-2",
+      "aliases": [],
+      "store": "database"
+    },
+    {
+      "collapse": "fa035c01a10b02db",
+      "pair": "pair/fa035c01a10b02db",
+      "class": "C7",
+      "source_id": "work",
+      "canonical": "people/yara-hartigan",
+      "retired": "people/yara-hartigan-2",
+      "aliases": [],
+      "store": "database"
+    }
+  ],
+  "set_aside": [],
+  "linked": [],
+  "changed": [],
+  "collapsed": [
+    {
+      "collapse": "06a733c728157283",
+      "status": "collapsed",
+      "store": "database"
+    },
+    {
+      "collapse": "07b3ede4b028eb57",
+      "status": "collapsed",
+      "store": "database"
+    },
+    {
+      "collapse": "0aeea0ef20005ed1",
+      "status": "collapsed",
+      "store": "database"
+    },
+    {
+      "collapse": "111cafa6acc5381d",
+      "status": "collapsed",
+      "store": "database"
+    },
+    {
+      "collapse": "18f4fc9a3766140d",
+      "status": "collapsed",
+      "store": "database"
+    },
+    {
+      "collapse": "196db58e4b76605a",
+      "status": "collapsed",
+      "store": "database"
+    },
+    {
+      "collapse": "20e3a77f6f15c961",
+      "status": "collapsed",
+      "store": "database"
+    },
+    {
+      "collapse": "235ced96a362501a",
+      "status": "collapsed",
+      "store": "database"
+    },
+    {
+      "collapse": "26dbb3b9ff85c464",
+      "status": "collapsed",
+      "store": "database"
+    },
+    {
+      "collapse": "36debf6acf40bd8d",
+      "status": "collapsed",
+      "store": "database"
+    },
+    {
+      "collapse": "38b47e402193b404",
+      "status": "collapsed",
+      "store": "database"
+    },
+    {
+      "collapse": "3967ef983a4beff7",
+      "status": "collapsed",
+      "store": "database"
+    },
+    {
+      "collapse": "3b1d4dd3a5b19908",
+      "status": "collapsed",
+      "store": "database"
+    },
+    {
+      "collapse": "4370f2427c03af6c",
+      "status": "collapsed",
+      "store": "database"
+    },
+    {
+      "collapse": "4cb15fcbad88e726",
+      "status": "collapsed",
+      "store": "database"
+    },
+    {
+      "collapse": "502a8cce02320eac",
+      "status": "collapsed",
+      "store": "database"
+    },
+    {
+      "collapse": "51fe6d6212c3a412",
+      "status": "collapsed",
+      "store": "database"
+    },
+    {
+      "collapse": "53746d9a816b2772",
+      "status": "collapsed",
+      "store": "database"
+    },
+    {
+      "collapse": "54fdd4c4b76680d6",
+      "status": "collapsed",
+      "store": "database"
+    },
+    {
+      "collapse": "59c6e37d67cf4cac",
+      "status": "collapsed",
+      "store": "database"
+    },
+    {
+      "collapse": "5d2a68708ec0738b",
+      "status": "collapsed",
+      "store": "database"
+    },
+    {
+      "collapse": "66e2a9f49db0347c",
+      "status": "collapsed",
+      "store": "database"
+    },
+    {
+      "collapse": "6a9b102848874883",
+      "status": "collapsed",
+      "store": "database"
+    },
+    {
+      "collapse": "6d14db76f3b50a6a",
+      "status": "collapsed",
+      "store": "database"
+    },
+    {
+      "collapse": "7031082949bebc4b",
+      "status": "collapsed",
+      "store": "database"
+    },
+    {
+      "collapse": "70d6b77db407b2cd",
+      "status": "collapsed",
+      "store": "database"
+    },
+    {
+      "collapse": "72769059b5bdcd86",
+      "status": "collapsed",
+      "store": "database"
+    },
+    {
+      "collapse": "73ae6b44358b22a5",
+      "status": "collapsed",
+      "store": "database"
+    },
+    {
+      "collapse": "799c8d77e5bb2703",
+      "status": "collapsed",
+      "store": "database"
+    },
+    {
+      "collapse": "7d1e58a2cb6e8073",
+      "status": "collapsed",
+      "store": "database"
+    },
+    {
+      "collapse": "7dc7fe9acfc0a07b",
+      "status": "collapsed",
+      "store": "database"
+    },
+    {
+      "collapse": "86a6aebee4b31858",
+      "status": "collapsed",
+      "store": "database"
+    },
+    {
+      "collapse": "908a5c764ad96cd4",
+      "status": "collapsed",
+      "store": "database"
+    },
+    {
+      "collapse": "91150593c867f5fb",
+      "status": "collapsed",
+      "store": "database"
+    },
+    {
+      "collapse": "94e6d7c632ef9674",
+      "status": "collapsed",
+      "store": "database"
+    },
+    {
+      "collapse": "98b4bee68a270bac",
+      "status": "collapsed",
+      "store": "database"
+    },
+    {
+      "collapse": "98dedd937c7cc6cb",
+      "status": "collapsed",
+      "store": "database"
+    },
+    {
+      "collapse": "9b40a786f22de7c2",
+      "status": "collapsed",
+      "store": "database"
+    },
+    {
+      "collapse": "9cf1e50cee3f263e",
+      "status": "collapsed",
+      "store": "database"
+    },
+    {
+      "collapse": "a4b437778069fe5f",
+      "status": "collapsed",
+      "store": "database"
+    },
+    {
+      "collapse": "aa38a80afcc4a933",
+      "status": "collapsed",
+      "store": "database"
+    },
+    {
+      "collapse": "aecfc57791b0edab",
+      "status": "collapsed",
+      "store": "database"
+    },
+    {
+      "collapse": "bad4a93cbaf18f29",
+      "status": "collapsed",
+      "store": "database"
+    },
+    {
+      "collapse": "cb1b18871688c984",
+      "status": "collapsed",
+      "store": "database"
+    },
+    {
+      "collapse": "d2887a3c3468696c",
+      "status": "collapsed",
+      "store": "database"
+    },
+    {
+      "collapse": "df3906667db29703",
+      "status": "collapsed",
+      "store": "database"
+    },
+    {
+      "collapse": "e55e353f10942191",
+      "status": "collapsed",
+      "store": "database"
+    },
+    {
+      "collapse": "f0517bb466abada6",
+      "status": "collapsed",
+      "store": "database"
+    },
+    {
+      "collapse": "f4feb5f3bdbedafe",
+      "status": "collapsed",
+      "store": "database"
+    },
+    {
+      "collapse": "fa035c01a10b02db",
+      "status": "collapsed",
+      "store": "database"
+    }
+  ]
+}

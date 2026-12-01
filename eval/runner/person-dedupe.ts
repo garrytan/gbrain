@@ -30,6 +30,15 @@
  *                        with `--finder-imports <file>` holding the
  *                        `gbrain import --json` summaries, one per line, so
  *                        the run fails unless the finder saw every page.
+ *   auto-apply           `--auto-json <file>`: the output of
+ *                        `gbrain dedupe auto --apply --json` on this world
+ *                        (C2 person links + C7 in-source collapses that
+ *                        actually applied), with `--finder-build` and
+ *                        `--finder-imports`.
+ *   reconcile            `--identities-json <file>`: the output of
+ *                        `gbrain entity-identity-list --json` after
+ *                        `gbrain dedupe reconcile`, scoring automatic
+ *                        `dedupe:auto` company links.
  *
  * A finder-shaped output is scored under two selections: auto-link (kind
  * cross_source and class clean, what automatic linking would join) and
@@ -360,6 +369,75 @@ export function parseFinderOutput(raw: unknown, known: ReadonlySet<string>): Gro
   });
 }
 
+interface AutoApplyOutput {
+  mode: string;
+  links: Array<{ pair?: string; class: string; decision: string; members: Array<{ source_id: string; slug: string }> }>;
+  collapses: Array<{ collapse: string; pair?: string; class: string; source_id: string; canonical: string; retired: string }>;
+  linked?: string[];
+  collapsed?: Array<{ collapse: string; status: string; reason?: string; note?: string }>;
+}
+
+interface IdentityListEntry {
+  entity_id?: string;
+  canonical?: { established_by?: string };
+  members?: Array<{ source_id: string; slug: string; established_by?: string }>;
+}
+
+const normMemberKey = (sourceId: string, slug: string, known: ReadonlySet<string>, label: string): string => {
+  const k = `${sourceId}:${slug.replace(/^people\//, '')}`;
+  if (!known.has(k)) throw new Error(`person-dedupe: ${label} names ${k}, which the world does not have`);
+  return k;
+};
+
+/** Reads `gbrain dedupe auto --apply --json` into the groups that actually applied (C2 links + C7 collapses). */
+export function parseAutoApplyOutput(raw: unknown, known: ReadonlySet<string>): Group[] {
+  const o = raw as AutoApplyOutput | null;
+  if (!o || typeof o !== 'object') throw new Error('person-dedupe: auto-apply output is not an object');
+  if (o.mode !== 'apply') throw new Error(`person-dedupe: auto-apply output has mode ${JSON.stringify(o.mode)}, expected "apply" (run gbrain dedupe auto --apply --json)`);
+  if (!Array.isArray(o.links) || !Array.isArray(o.collapses) || !Array.isArray(o.linked) || !Array.isArray(o.collapsed)) {
+    throw new Error('person-dedupe: auto-apply output must carry links, collapses, linked and collapsed arrays');
+  }
+  for (const c of o.collapsed) {
+    if (c && c.reason === 'failed') {
+      throw new Error(`person-dedupe: auto-apply collapse ${c.collapse} failed with unresolved partial state${c.note ? ` (${c.note})` : ''}`);
+    }
+  }
+  const appliedLinks = new Set(o.linked);
+  const appliedCollapses = new Set(o.collapsed.filter(c => c && c.status === 'collapsed').map(c => c.collapse));
+  const groups: Group[] = [];
+  for (const l of o.links) {
+    if (!appliedLinks.has(l.decision)) continue;
+    if (!Array.isArray(l.members) || l.members.length < 2) throw new Error(`person-dedupe: auto-apply link ${l.decision} has fewer than 2 members`);
+    const members = [...new Set(l.members.map(m => normMemberKey(m.source_id, m.slug, known, `auto-apply link ${l.decision}`)))].sort();
+    groups.push({ members, kind: 'cross_source', class: 'clean', rules: [`dedupe:auto:${l.class}`] });
+  }
+  for (const c of o.collapses) {
+    if (!appliedCollapses.has(c.collapse)) continue;
+    const a = normMemberKey(c.source_id, c.canonical, known, `auto-apply collapse ${c.collapse}`);
+    const b = normMemberKey(c.source_id, c.retired, known, `auto-apply collapse ${c.collapse}`);
+    groups.push({ members: [a, b].sort(), kind: 'in_source', class: 'clean', rules: [`dedupe:auto:${c.class}`] });
+  }
+  return groups;
+}
+
+/** Reads `gbrain entity-identity-list --json` into automatic `dedupe:auto` groups (company auto-links from sync/reconcile). */
+export function parseAutoIdentitiesOutput(raw: unknown, known: ReadonlySet<string>): Group[] {
+  const rows: IdentityListEntry[] = Array.isArray(raw)
+    ? raw as IdentityListEntry[]
+    : (raw && typeof raw === 'object' && Array.isArray((raw as { identities?: unknown }).identities))
+      ? (raw as { identities: IdentityListEntry[] }).identities
+      : (() => { throw new Error('person-dedupe: identities output must be an array or { identities: [...] }'); })();
+  const groups: Group[] = [];
+  for (const g of rows) {
+    const autoMembers = (Array.isArray(g.members) ? g.members : []).filter(m => m && m.established_by === 'dedupe:auto');
+    if (autoMembers.length < 2) continue;
+    const members = [...new Set(autoMembers.map(m => normMemberKey(m.source_id, m.slug, known, `identity ${g.entity_id ?? '?'}`)))].sort();
+    if (members.length < 2) continue;
+    groups.push({ members, kind: 'cross_source', class: 'clean', rules: ['dedupe:auto'] });
+  }
+  return groups;
+}
+
 /** A page key's slug as the finder prints it: people/<slug>, or companies/<slug> as the key already carries it. */
 const finderSlug = (key: string) => { const rest = key.slice(key.indexOf(':') + 1); return rest.startsWith('companies/') ? rest : `people/${rest}`; };
 
@@ -516,7 +594,7 @@ function isConfirm(g: Group): boolean {
 export interface TypeResult { score: Score; verdict: ReturnType<typeof verdictOf> }
 
 export interface ArmResult {
-  id: string; system: 'reference' | 'contract-emulator' | 'finder'; arm: string | null; selection: string; description: string;
+  id: string; system: 'reference' | 'contract-emulator' | 'finder' | 'auto-apply' | 'reconcile'; arm: string | null; selection: string; description: string;
   /** What the arm does on company pages; null for the finder, which brings its own rules. */
   company_rule: string | null;
   build: string | null;
@@ -528,7 +606,7 @@ export interface ArmResult {
   cross_type_merges: number;
 }
 
-export function runPersonDedupe(ledger: Ledger, opts: { companies?: CompanyLedger; finderJson?: unknown; finderBuild?: string } = {}): ArmResult[] {
+export function runPersonDedupe(ledger: Ledger, opts: { companies?: CompanyLedger; finderJson?: unknown; autoJson?: unknown; identitiesJson?: unknown; finderBuild?: string } = {}): ArmResult[] {
   const peopleLedger = opts.companies?.founders?.length ? { ...ledger, pages: [...ledger.pages, ...opts.companies.founders] } : ledger;
   const people = deriveGold(peopleLedger);
   const companies = opts.companies ? deriveCompanyGold(opts.companies) : new Map<string, string>();
@@ -555,6 +633,11 @@ export function runPersonDedupe(ledger: Ledger, opts: { companies?: CompanyLedge
   const arms = REFERENCE_MATCHERS.map(m => arm(m.id, 'reference', null, 'all', m.description, m.run(pages), null, m.company));
   for (const [armId, a] of Object.entries(ARMS)) arms.push(...finderArms('contract-emulator', armId, parseFinderOutput(JSON.parse(JSON.stringify(emulateFinder(pages, a.rule))), known), null, armId === '1' ? Object.keys(SELECTIONS) : ['auto-link', 'proposed', 'confirm-list', 'auto-link+confirm-list']));
   if (opts.finderJson !== undefined) arms.push(...finderArms('finder', null, parseFinderOutput(opts.finderJson, known), opts.finderBuild ?? null, Object.keys(SELECTIONS)));
+  const autoGroups = opts.autoJson !== undefined ? parseAutoApplyOutput(opts.autoJson, known) : null;
+  const reconcileGroups = opts.identitiesJson !== undefined ? parseAutoIdentitiesOutput(opts.identitiesJson, known) : null;
+  if (autoGroups) arms.push(arm('auto-apply:applied', 'auto-apply', null, 'auto-link', 'pairs linked or collapsed by gbrain dedupe auto --apply (C2 links + C7 collapses)', autoGroups, opts.finderBuild ?? null, null));
+  if (reconcileGroups) arms.push(arm('reconcile:company-auto-link', 'reconcile', null, 'auto-link', 'company groups linked automatically by gbrain dedupe reconcile (established_by dedupe:auto)', reconcileGroups, opts.finderBuild ?? null, 'clean cross-source company groups sharing a LinkedIn company page or own domain with no country clash'));
+  if (autoGroups && reconcileGroups) arms.push(arm('auto-apply+reconcile:applied', 'auto-apply', null, 'auto-link', 'combined automatic actions: gbrain dedupe auto --apply (people) plus gbrain dedupe reconcile (companies)', [...autoGroups, ...reconcileGroups], opts.finderBuild ?? null, null));
   return arms;
 }
 
@@ -639,10 +722,13 @@ async function main(): Promise<void> {
   const receiptFile = outputDir ? join(resolve(outputDir), 'receipt.json') : receiptPath(RECEIPT_STEM);
   if (outputDir) mkdirSync(resolve(outputDir), { recursive: true });
   const finderFile = argValue(argv, '--finder-json');
+  const autoFile = argValue(argv, '--auto-json');
+  const identitiesFile = argValue(argv, '--identities-json');
   const finderBuild = argValue(argv, '--finder-build');
-  if (finderFile && !finderBuild) throw new Error('person-dedupe: --finder-json needs --finder-build <tag or sha>');
+  const hasRealInput = Boolean(finderFile || autoFile || identitiesFile);
+  if (hasRealInput && !finderBuild) throw new Error('person-dedupe: --finder-json/--auto-json/--identities-json needs --finder-build <tag or sha>');
   const importsFile = argValue(argv, '--finder-imports');
-  if (finderFile && !importsFile) throw new Error('person-dedupe: --finder-json needs --finder-imports <file of gbrain import --json summaries, one per line>');
+  if (hasRealInput && !importsFile) throw new Error('person-dedupe: --finder-json/--auto-json/--identities-json needs --finder-imports <file of gbrain import --json summaries, one per line>');
   const companyAutolink = argv.includes('--company-autolink');
   if (companyAutolink && (seed !== PERSON_DEDUPE_DEFAULT_SEED || generatorVersion !== PERSON_DEDUPE_GENERATOR_VERSION)) {
     throw new Error(`person-dedupe: --company-autolink runs only on the dev seed ${PERSON_DEDUPE_DEFAULT_SEED} at generator version ${PERSON_DEDUPE_GENERATOR_VERSION}, not seed ${seed} at version ${generatorVersion}`);
@@ -664,8 +750,18 @@ async function main(): Promise<void> {
   }
 
   if (importsFile) checkFinderCoverage(readFileSync(importsFile, 'utf8').split('\n').filter(l => l.trim()).map(l => JSON.parse(l)), [...ledger.pages, ...founders, ...companies.pages]);
-  const arms = runPersonDedupe(ledger, { companies, finderJson: finderFile ? JSON.parse(readFileSync(finderFile, 'utf8')) : undefined, finderBuild });
-  const headline = arms.find(a => a.id === 'finder:auto-link') ?? arms.find(a => a.id === 'contract-emulator[arm 1]:auto-link')!;
+  const arms = runPersonDedupe(ledger, {
+    companies,
+    finderJson: finderFile ? JSON.parse(readFileSync(finderFile, 'utf8')) : undefined,
+    autoJson: autoFile ? JSON.parse(readFileSync(autoFile, 'utf8')) : undefined,
+    identitiesJson: identitiesFile ? JSON.parse(readFileSync(identitiesFile, 'utf8')) : undefined,
+    finderBuild,
+  });
+  const headline = arms.find(a => a.id === 'finder:auto-link')
+    ?? arms.find(a => a.id === 'auto-apply+reconcile:applied')
+    ?? arms.find(a => a.id === 'auto-apply:applied')
+    ?? arms.find(a => a.id === 'reconcile:company-auto-link')
+    ?? arms.find(a => a.id === 'contract-emulator[arm 1]:auto-link')!;
   const count = (ps: readonly DesignedPair[]) => { const d = ps.filter(p => p.label === 'different').length; return `${ps.length} designed pairs (${d} different, ${ps.length - d} same)`; };
 
   log('# BrainBench person-dedupe: are really different people and companies kept apart?\n');

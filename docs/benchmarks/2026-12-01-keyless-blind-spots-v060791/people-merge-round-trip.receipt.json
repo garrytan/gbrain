@@ -1,0 +1,817 @@
+{
+  "cost": {
+    "usd": 0,
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "basis": "hermetic: provider keys stripped, keyword search; facts come from an injected extractor; no paid request"
+  },
+  "delivered_tokens": {
+    "tokens": 0,
+    "basis": "hermetic: provider keys stripped, keyword search; facts come from an injected extractor; no paid request"
+  },
+  "schema_version": 2,
+  "benchmark_version": "0.5.0",
+  "category": "people-merge-round-trip",
+  "run_status": "completed",
+  "verdict": "pass",
+  "n_total": 15,
+  "n_scored": 15,
+  "completion_rate": 1,
+  "errors": [],
+  "publishable": true,
+  "gbrain_version": "0.60.791.0",
+  "gbrain_pin": "github:garrytan/gbrain#13e70cb42366a43d1911a395679742c2de8dcbb7",
+  "execution": {
+    "source_tree": {
+      "sha256": "3a0a16ffd9c7ef0f4a5d90e0b695f93fb06d0b65a83c5f89dd9f3ff904f18cf0",
+      "scheme": "git-index-blob-v1",
+      "files": 18051,
+      "git_head": "6ef53315a52e8c950a8a61c5f8c3c69507c989d9",
+      "dirty": false
+    },
+    "product": {
+      "package": "gbrain",
+      "declared_pin": "github:garrytan/gbrain#13e70cb42366a43d1911a395679742c2de8dcbb7",
+      "declared_sha": "13e70cb42366a43d1911a395679742c2de8dcbb7",
+      "version": "0.60.791.0",
+      "package_sha256": "78c3c783c6237ba767880b9172e8c2a35398e9f56bca8fc3ffb0e07232bcead0",
+      "loaded_git_head": null
+    }
+  },
+  "resolved_config": {
+    "engine": "pglite-in-memory",
+    "decide": "off (no key, fresh GBRAIN_HOME)",
+    "caller": "src/core/people/{promote,decisions}.ts and src/core/entities/identity-decisions.ts with OperationContext { remote: false, sourceId: default } (the brain owner on the host)",
+    "privacy_reader": "dispatchToolCall { remote: true, transport: stdio, takesHoldersAllowList: [world] } (search keyword, get_page)",
+    "extraction": "runExtractConversationFactsCore with an injected extractor returning the world facts; facts.default_visibility private",
+    "seeds": [
+      1,
+      2,
+      3
+    ],
+    "generator_version": "people-round-trip-gen-v1",
+    "snapshot": "live pages (type, title, body, timeline, frontmatter), facts by id without write attribution, links by slug, timeline entries, aliases, tags, identity decisions and pending trust proposals; trust tiers compared by rank; projections drained before each snapshot",
+    "gbrain_overlay": null
+  },
+  "hashes": {
+    "world_seed_1": "822971299690a34674c61a336529e8162b590b6970d5c331a2d71badc1c7e480",
+    "world_seed_2": "89ef41b9a74a5619d0877dfa529e476f64152fce23972a4a1dff9f3ea9db850e",
+    "world_seed_3": "05b08ac4e7de3fdc8663979fcc53a79901c0b16ea59960585074cb7e15b7f8d5"
+  },
+  "started_at": "2026-12-01T03:03:17.425Z",
+  "finished_at": "2026-12-01T03:03:34.978Z",
+  "data": {
+    "metrics": {
+      "round_trips_planned": 15,
+      "round_trips_effective": 15,
+      "round_trips_missed": 0,
+      "facts_not_restored": 0,
+      "links_not_restored": 0,
+      "timeline_not_restored": 0,
+      "aliases_not_restored": 0,
+      "tags_not_restored": 0,
+      "decisions_not_restored": 0,
+      "pages_changed": 0,
+      "trust_tier_lowered": 0,
+      "pending_proposals_left": 0,
+      "orphaned_edges": 0,
+      "owner_edits_lost": 0,
+      "privacy_leaks": 0,
+      "scenario_errors": 0,
+      "tag_source_changed": 0
+    },
+    "by_kind": {
+      "create_undo": {
+        "round_trips_planned": 3,
+        "round_trips_effective": 3,
+        "round_trips_missed": 0,
+        "facts_not_restored": 0,
+        "links_not_restored": 0,
+        "timeline_not_restored": 0,
+        "aliases_not_restored": 0,
+        "tags_not_restored": 0,
+        "decisions_not_restored": 0,
+        "pages_changed": 0,
+        "trust_tier_lowered": 0,
+        "pending_proposals_left": 0,
+        "orphaned_edges": 0,
+        "owner_edits_lost": 0,
+        "privacy_leaks": 0,
+        "scenario_errors": 0,
+        "tag_source_changed": 0
+      },
+      "into_undo": {
+        "round_trips_planned": 3,
+        "round_trips_effective": 3,
+        "round_trips_missed": 0,
+        "facts_not_restored": 0,
+        "links_not_restored": 0,
+        "timeline_not_restored": 0,
+        "aliases_not_restored": 0,
+        "tags_not_restored": 0,
+        "decisions_not_restored": 0,
+        "pages_changed": 0,
+        "trust_tier_lowered": 0,
+        "pending_proposals_left": 0,
+        "orphaned_edges": 0,
+        "owner_edits_lost": 0,
+        "privacy_leaks": 0,
+        "scenario_errors": 0,
+        "tag_source_changed": 0
+      },
+      "into_edit_undo": {
+        "round_trips_planned": 3,
+        "round_trips_effective": 3,
+        "round_trips_missed": 0,
+        "facts_not_restored": 0,
+        "links_not_restored": 0,
+        "timeline_not_restored": 0,
+        "aliases_not_restored": 0,
+        "tags_not_restored": 0,
+        "decisions_not_restored": 0,
+        "pages_changed": 0,
+        "trust_tier_lowered": 0,
+        "pending_proposals_left": 0,
+        "orphaned_edges": 0,
+        "owner_edits_lost": 0,
+        "privacy_leaks": 0,
+        "scenario_errors": 0,
+        "tag_source_changed": 0
+      },
+      "hold_undo": {
+        "round_trips_planned": 3,
+        "round_trips_effective": 3,
+        "round_trips_missed": 0,
+        "facts_not_restored": 0,
+        "links_not_restored": 0,
+        "timeline_not_restored": 0,
+        "aliases_not_restored": 0,
+        "tags_not_restored": 0,
+        "decisions_not_restored": 0,
+        "pages_changed": 0,
+        "trust_tier_lowered": 0,
+        "pending_proposals_left": 0,
+        "orphaned_edges": 0,
+        "owner_edits_lost": 0,
+        "privacy_leaks": 0,
+        "scenario_errors": 0,
+        "tag_source_changed": 0
+      },
+      "reject_undo": {
+        "round_trips_planned": 3,
+        "round_trips_effective": 3,
+        "round_trips_missed": 0,
+        "facts_not_restored": 0,
+        "links_not_restored": 0,
+        "timeline_not_restored": 0,
+        "aliases_not_restored": 0,
+        "tags_not_restored": 0,
+        "decisions_not_restored": 0,
+        "pages_changed": 0,
+        "trust_tier_lowered": 0,
+        "pending_proposals_left": 0,
+        "orphaned_edges": 0,
+        "owner_edits_lost": 0,
+        "privacy_leaks": 0,
+        "scenario_errors": 0,
+        "tag_source_changed": 0
+      }
+    },
+    "exact": {
+      "pass": true,
+      "failed": []
+    },
+    "baseline_leaks": {
+      "1": [],
+      "2": [],
+      "3": []
+    },
+    "rows": [
+      {
+        "seed": 1,
+        "scenario": "S1",
+        "kind": "create_undo",
+        "candidate": "rafael-arden",
+        "forward_ok": true,
+        "undo_ok": true,
+        "candidate_restored": true,
+        "detail": [
+          "promote: promoted page=created moved=6 target=people/rafael-arden",
+          "undo: undone page=deleted restored=6 skipped=0"
+        ],
+        "comparison": {
+          "missing": {
+            "pages": [],
+            "facts": [],
+            "links": [],
+            "timeline": [],
+            "aliases": [],
+            "tags": [],
+            "decisions": [],
+            "proposals": []
+          },
+          "added": {
+            "pages": [],
+            "facts": [],
+            "links": [],
+            "timeline": [],
+            "aliases": [],
+            "tags": [],
+            "decisions": [],
+            "proposals": []
+          },
+          "owner_edits_lost": [],
+          "pages_changed": [],
+          "trust_tier_lowered": [],
+          "orphans_added": [],
+          "tag_source_changed": 0
+        },
+        "privacy_leaks": []
+      },
+      {
+        "seed": 1,
+        "scenario": "S2",
+        "kind": "into_undo",
+        "candidate": "talia-ilves",
+        "forward_ok": true,
+        "undo_ok": true,
+        "candidate_restored": true,
+        "detail": [
+          "promote: promoted page=aliases_added moved=6 target=people/talia-finance",
+          "undo: undone page=aliases_removed restored=6 skipped=0"
+        ],
+        "comparison": {
+          "missing": {
+            "pages": [],
+            "facts": [],
+            "links": [],
+            "timeline": [],
+            "aliases": [],
+            "tags": [],
+            "decisions": [],
+            "proposals": []
+          },
+          "added": {
+            "pages": [],
+            "facts": [],
+            "links": [],
+            "timeline": [],
+            "aliases": [],
+            "tags": [],
+            "decisions": [],
+            "proposals": []
+          },
+          "owner_edits_lost": [],
+          "pages_changed": [],
+          "trust_tier_lowered": [],
+          "orphans_added": [],
+          "tag_source_changed": 0
+        },
+        "privacy_leaks": []
+      },
+      {
+        "seed": 1,
+        "scenario": "S3",
+        "kind": "into_edit_undo",
+        "candidate": "hana-nakamura",
+        "forward_ok": true,
+        "undo_ok": true,
+        "candidate_restored": true,
+        "detail": [
+          "promote: promoted page=aliases_added moved=6 target=people/hana-research",
+          "undo: undone page=aliases_removed restored=6 skipped=0"
+        ],
+        "comparison": {
+          "missing": {
+            "pages": [],
+            "facts": [],
+            "links": [],
+            "timeline": [],
+            "aliases": [],
+            "tags": [],
+            "decisions": [],
+            "proposals": []
+          },
+          "added": {
+            "pages": [],
+            "facts": [],
+            "links": [],
+            "timeline": [],
+            "aliases": [],
+            "tags": [],
+            "decisions": [],
+            "proposals": []
+          },
+          "owner_edits_lost": [],
+          "pages_changed": [],
+          "trust_tier_lowered": [],
+          "orphans_added": [],
+          "tag_source_changed": 0
+        },
+        "privacy_leaks": []
+      },
+      {
+        "seed": 1,
+        "scenario": "S4",
+        "kind": "hold_undo",
+        "candidate": "yuki-halloran",
+        "forward_ok": true,
+        "undo_ok": true,
+        "candidate_restored": true,
+        "detail": [
+          "mixed_name: store=database git_export=never listed=held",
+          "forget: removed=1"
+        ],
+        "comparison": {
+          "missing": {
+            "pages": [],
+            "facts": [],
+            "links": [],
+            "timeline": [],
+            "aliases": [],
+            "tags": [],
+            "decisions": [],
+            "proposals": []
+          },
+          "added": {
+            "pages": [],
+            "facts": [],
+            "links": [],
+            "timeline": [],
+            "aliases": [],
+            "tags": [],
+            "decisions": [],
+            "proposals": []
+          },
+          "owner_edits_lost": [],
+          "pages_changed": [],
+          "trust_tier_lowered": [],
+          "orphans_added": [],
+          "tag_source_changed": 0
+        },
+        "privacy_leaks": []
+      },
+      {
+        "seed": 1,
+        "scenario": "S5",
+        "kind": "reject_undo",
+        "candidate": "first-name/noor",
+        "forward_ok": true,
+        "undo_ok": true,
+        "candidate_restored": true,
+        "detail": [
+          "not_a_page: store=database git_export=never listed=no",
+          "forget: removed=1"
+        ],
+        "comparison": {
+          "missing": {
+            "pages": [],
+            "facts": [],
+            "links": [],
+            "timeline": [],
+            "aliases": [],
+            "tags": [],
+            "decisions": [],
+            "proposals": []
+          },
+          "added": {
+            "pages": [],
+            "facts": [],
+            "links": [],
+            "timeline": [],
+            "aliases": [],
+            "tags": [],
+            "decisions": [],
+            "proposals": []
+          },
+          "owner_edits_lost": [],
+          "pages_changed": [],
+          "trust_tier_lowered": [],
+          "orphans_added": [],
+          "tag_source_changed": 0
+        },
+        "privacy_leaks": []
+      },
+      {
+        "seed": 2,
+        "scenario": "S1",
+        "kind": "create_undo",
+        "candidate": "lena-ferreira",
+        "forward_ok": true,
+        "undo_ok": true,
+        "candidate_restored": true,
+        "detail": [
+          "promote: promoted page=created moved=6 target=people/lena-ferreira",
+          "undo: undone page=deleted restored=6 skipped=0"
+        ],
+        "comparison": {
+          "missing": {
+            "pages": [],
+            "facts": [],
+            "links": [],
+            "timeline": [],
+            "aliases": [],
+            "tags": [],
+            "decisions": [],
+            "proposals": []
+          },
+          "added": {
+            "pages": [],
+            "facts": [],
+            "links": [],
+            "timeline": [],
+            "aliases": [],
+            "tags": [],
+            "decisions": [],
+            "proposals": []
+          },
+          "owner_edits_lost": [],
+          "pages_changed": [],
+          "trust_tier_lowered": [],
+          "orphans_added": [],
+          "tag_source_changed": 0
+        },
+        "privacy_leaks": []
+      },
+      {
+        "seed": 2,
+        "scenario": "S2",
+        "kind": "into_undo",
+        "candidate": "tomas-nakamura",
+        "forward_ok": true,
+        "undo_ok": true,
+        "candidate_restored": true,
+        "detail": [
+          "promote: promoted page=aliases_added moved=6 target=people/tomas-ops",
+          "undo: undone page=aliases_removed restored=6 skipped=0"
+        ],
+        "comparison": {
+          "missing": {
+            "pages": [],
+            "facts": [],
+            "links": [],
+            "timeline": [],
+            "aliases": [],
+            "tags": [],
+            "decisions": [],
+            "proposals": []
+          },
+          "added": {
+            "pages": [],
+            "facts": [],
+            "links": [],
+            "timeline": [],
+            "aliases": [],
+            "tags": [],
+            "decisions": [],
+            "proposals": []
+          },
+          "owner_edits_lost": [],
+          "pages_changed": [],
+          "trust_tier_lowered": [],
+          "orphans_added": [],
+          "tag_source_changed": 0
+        },
+        "privacy_leaks": []
+      },
+      {
+        "seed": 2,
+        "scenario": "S3",
+        "kind": "into_edit_undo",
+        "candidate": "ada-whitlock",
+        "forward_ok": true,
+        "undo_ok": true,
+        "candidate_restored": true,
+        "detail": [
+          "promote: promoted page=aliases_added moved=6 target=people/ada-design",
+          "undo: undone page=aliases_removed restored=6 skipped=0"
+        ],
+        "comparison": {
+          "missing": {
+            "pages": [],
+            "facts": [],
+            "links": [],
+            "timeline": [],
+            "aliases": [],
+            "tags": [],
+            "decisions": [],
+            "proposals": []
+          },
+          "added": {
+            "pages": [],
+            "facts": [],
+            "links": [],
+            "timeline": [],
+            "aliases": [],
+            "tags": [],
+            "decisions": [],
+            "proposals": []
+          },
+          "owner_edits_lost": [],
+          "pages_changed": [],
+          "trust_tier_lowered": [],
+          "orphans_added": [],
+          "tag_source_changed": 0
+        },
+        "privacy_leaks": []
+      },
+      {
+        "seed": 2,
+        "scenario": "S4",
+        "kind": "hold_undo",
+        "candidate": "joaquin-mensah",
+        "forward_ok": true,
+        "undo_ok": true,
+        "candidate_restored": true,
+        "detail": [
+          "mixed_name: store=database git_export=never listed=held",
+          "forget: removed=1"
+        ],
+        "comparison": {
+          "missing": {
+            "pages": [],
+            "facts": [],
+            "links": [],
+            "timeline": [],
+            "aliases": [],
+            "tags": [],
+            "decisions": [],
+            "proposals": []
+          },
+          "added": {
+            "pages": [],
+            "facts": [],
+            "links": [],
+            "timeline": [],
+            "aliases": [],
+            "tags": [],
+            "decisions": [],
+            "proposals": []
+          },
+          "owner_edits_lost": [],
+          "pages_changed": [],
+          "trust_tier_lowered": [],
+          "orphans_added": [],
+          "tag_source_changed": 0
+        },
+        "privacy_leaks": []
+      },
+      {
+        "seed": 2,
+        "scenario": "S5",
+        "kind": "reject_undo",
+        "candidate": "first-name/priya",
+        "forward_ok": true,
+        "undo_ok": true,
+        "candidate_restored": true,
+        "detail": [
+          "not_a_page: store=database git_export=never listed=no",
+          "forget: removed=1"
+        ],
+        "comparison": {
+          "missing": {
+            "pages": [],
+            "facts": [],
+            "links": [],
+            "timeline": [],
+            "aliases": [],
+            "tags": [],
+            "decisions": [],
+            "proposals": []
+          },
+          "added": {
+            "pages": [],
+            "facts": [],
+            "links": [],
+            "timeline": [],
+            "aliases": [],
+            "tags": [],
+            "decisions": [],
+            "proposals": []
+          },
+          "owner_edits_lost": [],
+          "pages_changed": [],
+          "trust_tier_lowered": [],
+          "orphans_added": [],
+          "tag_source_changed": 0
+        },
+        "privacy_leaks": []
+      },
+      {
+        "seed": 3,
+        "scenario": "S1",
+        "kind": "create_undo",
+        "candidate": "ada-castell",
+        "forward_ok": true,
+        "undo_ok": true,
+        "candidate_restored": true,
+        "detail": [
+          "promote: promoted page=created moved=6 target=people/ada-castell",
+          "undo: undone page=deleted restored=6 skipped=0"
+        ],
+        "comparison": {
+          "missing": {
+            "pages": [],
+            "facts": [],
+            "links": [],
+            "timeline": [],
+            "aliases": [],
+            "tags": [],
+            "decisions": [],
+            "proposals": []
+          },
+          "added": {
+            "pages": [],
+            "facts": [],
+            "links": [],
+            "timeline": [],
+            "aliases": [],
+            "tags": [],
+            "decisions": [],
+            "proposals": []
+          },
+          "owner_edits_lost": [],
+          "pages_changed": [],
+          "trust_tier_lowered": [],
+          "orphans_added": [],
+          "tag_source_changed": 0
+        },
+        "privacy_leaks": []
+      },
+      {
+        "seed": 3,
+        "scenario": "S2",
+        "kind": "into_undo",
+        "candidate": "ines-varga",
+        "forward_ok": true,
+        "undo_ok": true,
+        "candidate_restored": true,
+        "detail": [
+          "promote: promoted page=aliases_added moved=6 target=people/ines-finance",
+          "undo: undone page=aliases_removed restored=6 skipped=0"
+        ],
+        "comparison": {
+          "missing": {
+            "pages": [],
+            "facts": [],
+            "links": [],
+            "timeline": [],
+            "aliases": [],
+            "tags": [],
+            "decisions": [],
+            "proposals": []
+          },
+          "added": {
+            "pages": [],
+            "facts": [],
+            "links": [],
+            "timeline": [],
+            "aliases": [],
+            "tags": [],
+            "decisions": [],
+            "proposals": []
+          },
+          "owner_edits_lost": [],
+          "pages_changed": [],
+          "trust_tier_lowered": [],
+          "orphans_added": [],
+          "tag_source_changed": 0
+        },
+        "privacy_leaks": []
+      },
+      {
+        "seed": 3,
+        "scenario": "S3",
+        "kind": "into_edit_undo",
+        "candidate": "emil-nakamura",
+        "forward_ok": true,
+        "undo_ok": true,
+        "candidate_restored": true,
+        "detail": [
+          "promote: promoted page=aliases_added moved=6 target=people/emil-legal",
+          "undo: undone page=aliases_removed restored=6 skipped=0"
+        ],
+        "comparison": {
+          "missing": {
+            "pages": [],
+            "facts": [],
+            "links": [],
+            "timeline": [],
+            "aliases": [],
+            "tags": [],
+            "decisions": [],
+            "proposals": []
+          },
+          "added": {
+            "pages": [],
+            "facts": [],
+            "links": [],
+            "timeline": [],
+            "aliases": [],
+            "tags": [],
+            "decisions": [],
+            "proposals": []
+          },
+          "owner_edits_lost": [],
+          "pages_changed": [],
+          "trust_tier_lowered": [],
+          "orphans_added": [],
+          "tag_source_changed": 0
+        },
+        "privacy_leaks": []
+      },
+      {
+        "seed": 3,
+        "scenario": "S4",
+        "kind": "hold_undo",
+        "candidate": "luca-ferreira",
+        "forward_ok": true,
+        "undo_ok": true,
+        "candidate_restored": true,
+        "detail": [
+          "mixed_name: store=database git_export=never listed=held",
+          "forget: removed=1"
+        ],
+        "comparison": {
+          "missing": {
+            "pages": [],
+            "facts": [],
+            "links": [],
+            "timeline": [],
+            "aliases": [],
+            "tags": [],
+            "decisions": [],
+            "proposals": []
+          },
+          "added": {
+            "pages": [],
+            "facts": [],
+            "links": [],
+            "timeline": [],
+            "aliases": [],
+            "tags": [],
+            "decisions": [],
+            "proposals": []
+          },
+          "owner_edits_lost": [],
+          "pages_changed": [],
+          "trust_tier_lowered": [],
+          "orphans_added": [],
+          "tag_source_changed": 0
+        },
+        "privacy_leaks": []
+      },
+      {
+        "seed": 3,
+        "scenario": "S5",
+        "kind": "reject_undo",
+        "candidate": "first-name/joaquin",
+        "forward_ok": true,
+        "undo_ok": true,
+        "candidate_restored": true,
+        "detail": [
+          "not_a_page: store=database git_export=never listed=no",
+          "forget: removed=1"
+        ],
+        "comparison": {
+          "missing": {
+            "pages": [],
+            "facts": [],
+            "links": [],
+            "timeline": [],
+            "aliases": [],
+            "tags": [],
+            "decisions": [],
+            "proposals": []
+          },
+          "added": {
+            "pages": [],
+            "facts": [],
+            "links": [],
+            "timeline": [],
+            "aliases": [],
+            "tags": [],
+            "decisions": [],
+            "proposals": []
+          },
+          "owner_edits_lost": [],
+          "pages_changed": [],
+          "trust_tier_lowered": [],
+          "orphans_added": [],
+          "tag_source_changed": 0
+        },
+        "privacy_leaks": []
+      }
+    ],
+    "harness_error": null
+  },
+  "accounting": {
+    "planned": 15,
+    "attempted": 15,
+    "scored": 15,
+    "errors": 0,
+    "misses": null,
+    "source": "derived"
+  },
+  "latency_ms": null
+}
