@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "by": [
+    "source",
+    "type"
+  ],
+  "since": null,
+  "collapse_aliases": false,
+  "total_pages": 3,
+  "distinct_slugs": 3,
+  "groups": [
+    {
+      "source_id": "default",
+      "type": "person",
+      "pages": 2
+    },
+    {
+      "source_id": "default",
+      "type": "company",
+      "pages": 1
+    }
+  ]
+}

@@ -8,6 +8,8 @@
  * brains, and the parsed JSON is compared after what no two runs can share is normalised: time stamps, UUIDs, row ids
  * timings, clock-derived values and each brain's temp path (the rules of test/rust-engine-differential.test.ts),
  * and fractions agree to one part in a million (clock-decayed scores move between runs milliseconds apart).
+ * Every one of those is a named entry of `MASKS` with its reason, and the summary says which fired and which hid a
+ * real difference (a mask that hid nothing in any command is a candidate to drop).
  *
  * When a setup write is refused on the Rust brain (the typed refusal), the Rust brain does not hold the fixture, and
  * comparing its reads with the full PGLite brain would only report the missing pages. A third brain, the mirror,
@@ -18,8 +20,15 @@
  * Each command ends in one of three states:
  *  - `equal`: the Rust brain printed the same JSON as the reference brain, value for value.
  *  - `refused`: the command failed with the typed `engine_capability_missing` refusal; the table names the member.
+ *    NOT PROVEN: nothing was compared, so it is counted apart from `equal` and never as a pass.
  *  - `diverged`: anything else (other JSON, an untyped error, output that is not JSON). The test fails on it: a
  *    wrong answer is never acceptable.
+ * A run where most commands are refused or skipped would otherwise stay green, so the file also fails when fewer than
+ * `EQUAL_FLOOR` commands are `equal`, and the summary prints refused, `no-engine` and skipped commands as NOT PROVEN.
+ *
+ * Raw-byte checks (`RAW_CASES`): a fixed set of deterministic outputs (CLI JSON and text, an MCP tool result over a
+ * real stdio session, markdown of a page) is compared as the exact bytes the PGLite brain and the Rust brain print, with
+ * no mask and no tolerance, and the PGLite bytes are pinned in test/fixtures/rust-cli-parity-bytes/.
  *
  * A build whose CLI cannot select the Rust engine at all (it reports `Unknown engine type: "rust"`) has no Rust arm:
  * every command is listed as `no-engine` and only the PGLite half runs, so the fixture and the command list stay
@@ -33,31 +42,36 @@
  *    learn to warn (the capability-refusal slice), not here.
  * 3. Existing coverage: the engine parity suite (test/engine-parity/) compares single members in process; nothing
  *    compares whole CLI commands, where several members and the operation layer combine.
- * 4. Seams: none. It runs the real CLI and needs the addon `bun run rust:build` writes; it skips without it
- *    (GBRAIN_TEST_REQUIRE_RUST_ADDON=1 makes a missing addon an error).
+ * 4. Seams: none. It runs the real CLI and needs the addon `bun run rust:build` writes (or the file
+ *    GBRAIN_TEST_RUST_ENGINE_ADDON names, as the engine parity suite reads it; the preload strips the operator's
+ *    GBRAIN_RUST_ENGINE_ADDON); it skips without it (GBRAIN_TEST_REQUIRE_RUST_ADDON=1 makes a missing addon an error).
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { detectAddonTarget } from '../src/core/rust-engine/addon-target.ts';
 import { loadRustAddon } from '../src/core/rust-engine/addon-loader.ts';
 import { openRustStore } from '../src/core/rust-engine/store.ts';
+import { openRustEngine } from '../src/core/rust-engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { OWNER_MEMBER_KEY } from '../src/core/search/private-visibility.ts';
 
 const ROOT = resolve(import.meta.dir, '..');
 const CLI = join(ROOT, 'src', 'cli.ts');
 const FIXTURE = join(ROOT, 'test', 'fixtures', 'rust-cli-parity-brain');
+const BYTES_DIR = join(ROOT, 'test', 'fixtures', 'rust-cli-parity-bytes');
 const TARGET = detectAddonTarget();
-const ADDON = TARGET ? join(ROOT, 'rust', 'target', 'addon', `gbrain_engine.${TARGET}.node`) : '';
-const HAVE_ADDON = !!TARGET && existsSync(ADDON);
+const ADDON = process.env.GBRAIN_TEST_RUST_ENGINE_ADDON || (TARGET ? join(ROOT, 'rust', 'target', 'addon', `gbrain_engine.${TARGET}.node`) : '');
+const HAVE_ADDON = !!ADDON && existsSync(ADDON);
 if (!HAVE_ADDON && process.env.GBRAIN_TEST_REQUIRE_RUST_ADDON === '1') {
   throw new Error(`GBRAIN_TEST_REQUIRE_RUST_ADDON=1 but ${ADDON || 'no addon target'} does not exist; run bun run rust:build`);
 }
 
 type Backend = 'pglite' | 'rust';
-interface Brain { backend: Backend; home: string; db: string }
+interface Brain { backend: Backend; home: string; db: string; /** Working directory of its commands (default: the shared root). */ cwd?: string }
 type BrainName = Backend | 'mirror';
 interface Run { exitCode: number; stdout: string; stderr: string }
 
@@ -86,48 +100,82 @@ function childEnv(brain: Brain): Record<string, string> {
 }
 
 async function cli(brain: Brain, args: string[]): Promise<Run> {
-  const proc = Bun.spawn(['bun', 'run', CLI, ...args], { cwd: root, env: childEnv(brain), stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
+  const proc = Bun.spawn(['bun', 'run', CLI, ...args], { cwd: brain.cwd ?? root, env: childEnv(brain), stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
   const [stdout, stderr, exitCode] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
   return { stdout, stderr, exitCode };
 }
 
-function makeBrain(backend: Backend, name: BrainName = backend): Brain {
-  const home = join(root, name, 'home');
-  const db = join(root, name, 'db');
+function makeBrain(backend: Backend, name: BrainName | string = backend, base = root): Brain {
+  const home = join(base, name, 'home');
+  const db = join(base, name, 'db');
   mkdirSync(join(home, '.gbrain'), { recursive: true });
   writeFileSync(join(home, '.gbrain', 'config.json'), JSON.stringify({ engine: backend, database_path: db }));
-  return { backend, home, db };
+  return { backend, home, db, ...(base === root ? {} : { cwd: base }) };
 }
 
 // ---- normalisation (what two runs cannot share) ----------------------------------------------------------------
 
+/**
+ * Every mask the JSON comparison applies, by name, with the reason it exists. A mask hides a difference, so each one
+ * must name what no two runs can share; the summary lists which fired and which hid a real Rust-vs-reference difference.
+ * The raw-byte checks below use none of them.
+ */
+const MASKS = {
+  uuid: 'a UUID is minted at random in every run',
+  'instant-string': 'a full date-time string: the fixture holds calendar days only, so one is always a run clock',
+  // Kept unproven here: two PGLite brains agree on ids, but each engine numbers rows itself (test/engine-parity/search-reads.test.ts: "ids are serial and engine-dependent").
+  'row-id': 'a serial id follows insert order, and each engine numbers its own rows',
+  'clock-value': 'a timing, or a value read off the clock (days since a page changed), moves between two runs',
+  'brain-path': 'the temp directory of each brain appears in paths and messages',
+  'fraction-1e-6': 'a score that decays with the clock (salience, whoknows recency) moves between runs milliseconds apart',
+} as const;
+type MaskName = keyof typeof MASKS;
+const MASK_NAMES = Object.keys(MASKS) as MaskName[];
+
+/** What a comparison did with the masks: `off` disables some (to learn whether they mattered), `hits` counts firings. */
+interface MaskUse { off: ReadonlySet<MaskName>; hits: Map<MaskName, number> }
+const maskUse = (off: MaskName[] = []): MaskUse => ({ off: new Set(off), hits: new Map() });
+const fire = (use: MaskUse, name: MaskName): boolean => {
+  if (use.off.has(name)) return false;
+  use.hits.set(name, (use.hits.get(name) ?? 0) + 1);
+  return true;
+};
+
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-/** A full wall-clock instant. The fixture holds calendar days only, so every such string is a run's clock. */
+/**
+ * A full wall-clock instant. The fixture holds calendar days only, so every such string is a run's clock. This also
+ * covers every value under a created_at/updated_at/... key: a key-based mask was dropped because switching it off
+ * changed no command (214 such values across 37 commands were all instants too), so a non-instant value under such a key
+ * is now compared exactly.
+ */
 const INSTANT = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:?\d{2})?$/;
-/** Wall-clock stamps by key (the keys of test/rust-engine-differential.test.ts, plus first_seen). */
-const TIMESTAMP_KEY = /(^|_)(created_at|updated_at|updated_at_iso|deleted_at|snapshot_at|ingested_at|embedded_at|last_written_at|last_sync_at|last_checked|first_seen)$/;
 /** Timings and values read off the clock (how long ago "now" a page changed). */
 const CLOCK_KEY = /(^|_)(latency_ms|duration_ms|duration_s|elapsed_ms|took_ms|days_since_effective)$/;
 /** Row ids: serial numbers that follow insert order, never the brain's content. */
 const ID_KEY = /^(id|page_id|event_page_id|chunk_id)$/;
 
 /** The JSON with run-specific values replaced; `paths` maps this brain's temp paths to a shared placeholder. */
-function normalize(value: unknown, paths: Array<[string, string]>, key = ''): unknown {
+function normalize(value: unknown, paths: Array<[string, string]>, use: MaskUse, key = ''): unknown {
   if (value === null || value === undefined) return value === null ? null : '<undefined>';
   if (typeof value === 'string') {
-    if (UUID.test(value)) return '<uuid>';
-    if (TIMESTAMP_KEY.test(key) || INSTANT.test(value)) return '<timestamp>';
-    return paths.reduce((text, [path, mark]) => text.split(path).join(mark), value);
+    if (UUID.test(value) && fire(use, 'uuid')) return '<uuid>';
+    if (INSTANT.test(value) && fire(use, 'instant-string')) return '<timestamp>';
+    if (use.off.has('brain-path')) return value;
+    return paths.reduce((text, [path, mark]) => {
+      if (!text.includes(path)) return text;
+      fire(use, 'brain-path');
+      return text.split(path).join(mark);
+    }, value);
   }
   if (typeof value === 'number') {
-    if (ID_KEY.test(key)) return '<id>';
-    if (CLOCK_KEY.test(key)) return '<clock>';
+    if (ID_KEY.test(key) && fire(use, 'row-id')) return '<id>';
+    if (CLOCK_KEY.test(key) && fire(use, 'clock-value')) return '<clock>';
     return value;
   }
-  if (Array.isArray(value)) return value.map((item) => normalize(item, paths, key));
+  if (Array.isArray(value)) return value.map((item) => normalize(item, paths, use, key));
   if (typeof value === 'object') {
     const obj = value as Record<string, unknown>;
-    return Object.fromEntries(Object.keys(obj).sort().map((k) => [k, normalize(obj[k], paths, k)]));
+    return Object.fromEntries(Object.keys(obj).sort().map((k) => [k, normalize(obj[k], paths, use, k)]));
   }
   return value;
 }
@@ -135,18 +183,20 @@ function normalize(value: unknown, paths: Array<[string, string]>, key = ''): un
 const pathsOf = (brain: Brain): Array<[string, string]> => [[brain.db, '<db>'], [brain.home, '<home>'], [root, '<root>']];
 
 /**
- * Same normalised JSON. Fractions may differ by one part in a million: scores that decay with the clock (salience,
- * whoknows recency) move between two runs a few milliseconds apart. Integers, strings and order compare exactly.
+ * Same normalised JSON. Fractions may differ by one part in a million (the `fraction-1e-6` mask); integers, strings and
+ * order compare exactly.
  */
-function same(a: unknown, b: unknown): boolean {
+function same(a: unknown, b: unknown, use: MaskUse): boolean {
   if (typeof a === 'number' && typeof b === 'number') {
-    if (Number.isInteger(a) && Number.isInteger(b)) return a === b;
-    return Math.abs(a - b) <= 1e-6 * Math.max(Math.abs(a), Math.abs(b));
+    if (a === b) return true;
+    if (Number.isInteger(a) && Number.isInteger(b)) return false;
+    if (use.off.has('fraction-1e-6') || Math.abs(a - b) > 1e-6 * Math.max(Math.abs(a), Math.abs(b))) return false;
+    return fire(use, 'fraction-1e-6');
   }
-  if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((x, i) => same(x, b[i]));
+  if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((x, i) => same(x, b[i], use));
   if (a && b && typeof a === 'object' && typeof b === 'object' && !Array.isArray(a) && !Array.isArray(b)) {
     const ka = Object.keys(a), kb = Object.keys(b);
-    return ka.length === kb.length && ka.every((k, i) => k === kb[i] && same((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k]));
+    return ka.length === kb.length && ka.every((k, i) => k === kb[i] && same((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k], use));
   }
   return a === b;
 }
@@ -221,20 +271,50 @@ const COMMANDS: string[][] = [
   ['whoknows', 'search', '--json'],
 ];
 
+/**
+ * `equal` and `diverged` are the only proofs. `refused` and `no-engine` are NOT PROVEN: nothing was compared, so they are
+ * counted apart and never as a pass.
+ */
 type State = 'equal' | 'refused' | 'diverged' | 'no-engine';
+const NOT_PROVEN: readonly State[] = ['refused', 'no-engine'];
 interface Row { command: string; state: State; note: string }
 const table: Row[] = [];
 const setupRows: Row[] = [];
 let rustArm: 'on' | 'no-engine' = 'on';
 
+/**
+ * The least number of commands that must end `equal`. Measured 2026-12-01 on master (d9766bf4fe) with the master addon:
+ * 19 equal, 18 refused, 0 diverged, of 37 commands. A run that proves fewer fails: refusing or skipping a command can
+ * never turn the run greener. Raise it when the Rust engine serves more commands; lower it only with a reason in the PR.
+ * On that build the Rust brain holds NO fixture pages (the fixture import is refused with `readLedgerSource`), so all
+ * 19 compare two empty brains: they prove the empty-brain answers and the command plumbing, not page content. The raw-byte
+ * cases below run on a brain that holds data.
+ */
+const EQUAL_FLOOR = 19;
+
+/** Which masks changed a value (`fired`), and the commands in which switching one off made `equal` fail (`decisive`). */
+const maskFired = new Map<MaskName, number>();
+const maskDecisive = new Map<MaskName, string[]>();
+
 const label = (args: string[]) => args.map((a) => (a === FIXTURE ? '<fixture>' : /\s/.test(a) ? JSON.stringify(a) : a)).join(' ');
+const noteOf = (r: Row) => (r.note ? ` (${r.note})` : '');
+const countOf = (rows: Row[], state: State) => rows.filter((r) => r.state === state).length;
 
 function printTable(): void {
-  const lines = ['[rust cli parity] setup:', ...setupRows.map((r) => `  ${r.command} | ${r.state}${r.note ? ` (${r.note})` : ''}`),
-    '[rust cli parity] commands:', ...table.map((r) => `  ${r.command} | ${r.state}${r.note ? ` (${r.note})` : ''}`)];
-  const count = (s: State) => table.filter((r) => r.state === s).length;
+  const all = [...setupRows, ...table];
+  const notProven = all.filter((r) => NOT_PROVEN.includes(r.state));
+  const lines = ['[rust cli parity] setup:', ...setupRows.map((r) => `  ${r.command} | ${r.state}${noteOf(r)}`),
+    '[rust cli parity] commands:', ...table.map((r) => `  ${r.command} | ${r.state}${noteOf(r)}`)];
   if (useMirror) lines.push('[rust cli parity] a Rust setup write was refused: reads were compared with the mirror (PGLite with the same completed writes)');
-  lines.push(`[rust cli parity] ${count('equal')} equal, ${count('refused')} refused, ${count('diverged')} diverged, ${count('no-engine')} without a Rust engine`);
+  const fixtureOnRust = !setupRows.some((r) => r.state !== 'equal');
+  lines.push(`[rust cli parity] RESULT: ${countOf(table, 'equal')} equal (floor ${EQUAL_FLOOR}), ${countOf(table, 'diverged')} diverged, ${notProven.length} NOT PROVEN`
+    + ` (${countOf(all, 'refused')} refused, ${countOf(all, 'no-engine')} without a Rust engine; setup writes included)`);
+  if (!fixtureOnRust) lines.push('[rust cli parity] the Rust brain does NOT hold the fixture (a setup write was refused), so the equal commands compared two brains without the fixture pages');
+  if (notProven.length > 0) {
+    lines.push('[rust cli parity] NOT PROVEN (nothing was compared; these are not passes):', ...notProven.map((r) => `  ${r.command} | ${r.state}${noteOf(r)}`));
+  }
+  lines.push('[rust cli parity] masks (name: values changed | commands where switching it off makes the comparison fail):',
+    ...MASK_NAMES.map((n) => `  ${n}: ${maskFired.get(n) ?? 0} | ${(maskDecisive.get(n) ?? []).length === 0 ? 'none' : (maskDecisive.get(n) ?? []).join('; ')}   -- ${MASKS[n]}`));
   console.log(lines.join('\n'));
 }
 
@@ -291,19 +371,198 @@ describe.skipIf(!HAVE_ADDON)('the CLI on a Rust brain answers like the CLI on a 
       }
       const ref = useMirror ? await cli(brains.mirror, args) : pg;
       const refBrain = useMirror ? brains.mirror : brains.pglite;
-      const asJson = (run: Run, brain: Brain) => {
+      const asJson = (run: Run, brain: Brain, use: MaskUse) => {
         const json = parseJson(run.stdout);
-        return normalize(json === undefined ? `${run.stdout}\n${run.stderr}` : json, pathsOf(brain));
+        return normalize(json === undefined ? `${run.stdout}\n${run.stderr}` : json, pathsOf(brain), use);
       };
-      const want = { exitCode: ref.exitCode, json: asJson(ref, refBrain) };
-      const got = { exitCode: rust.exitCode, json: asJson(rust, brains.rust) };
-      const equal = got.exitCode === want.exitCode && same(got.json, want.json);
+      /** The comparison with the named masks switched off (none: the real one). */
+      const compare = (off: MaskName[]) => {
+        const use = maskUse(off);
+        const want = { exitCode: ref.exitCode, json: asJson(ref, refBrain, use) };
+        const got = { exitCode: rust.exitCode, json: asJson(rust, brains.rust, use) };
+        return { use, want, got, equal: got.exitCode === want.exitCode && same(got.json, want.json, use) };
+      };
+      const main = compare([]);
+      const { want, got, equal } = main;
+      if (equal) {
+        for (const [name, n] of main.use.hits) {
+          maskFired.set(name, (maskFired.get(name) ?? 0) + n);
+          // Switch this mask off alone: when the commands stop being equal, it hid a real difference here.
+          if (!compare([name]).equal) maskDecisive.set(name, [...(maskDecisive.get(name) ?? []), label(args)]);
+        }
+      }
       const notes = [useMirror ? 'vs mirror' : '', equal && ref.exitCode !== 0 ? `both exit ${ref.exitCode}` : '', equal ? '' : `exit ${rust.exitCode}`].filter(Boolean);
       table.push({ command: label(args), state: equal ? 'equal' : 'diverged', note: notes.join(', ') });
       // A wrong answer is never acceptable: the Rust brain refuses with a typed refusal or answers exactly.
       if (!equal) expect(got).toEqual(want);
     }, 240_000);
   }
+
+  test(`at least ${EQUAL_FLOOR} commands end equal (refused and skipped commands are NOT PROVEN, not passes)`, () => {
+    const equal = countOf(table, 'equal');
+    // Every command test above ran (a name filter that skipped some would leave a short table).
+    expect({ commandsRun: table.length, commandsListed: COMMANDS.length }).toEqual({ commandsRun: COMMANDS.length, commandsListed: COMMANDS.length });
+    if (equal < EQUAL_FLOOR) {
+      throw new Error(`only ${equal} of ${COMMANDS.length} commands were proven equal; the floor is ${EQUAL_FLOOR} (${countOf(table, 'refused')} refused and ${countOf(table, 'no-engine')} without a Rust engine are NOT PROVEN)`);
+    }
+  });
+});
+
+// ---- raw bytes: no mask, no tolerance -------------------------------------------------------------------------------
+
+type RawKind = 'cli-json' | 'cli-text' | 'mcp-call' | 'mcp-stdio' | 'markdown';
+/**
+ * One deterministic output. `args` is a CLI command; `tool` is an MCP tool called over a real stdio `gbrain serve`
+ * session. `id` names the pinned file test/fixtures/rust-cli-parity-bytes/<id>.stdout.
+ */
+interface RawCase { id: string; kind: RawKind; args?: string[]; tool?: { name: string; args: Record<string, unknown> } }
+
+/**
+ * The seeded brain both engines hold: written in process through the same typed engine calls (the CLI cannot write to a
+ * Rust brain on this build), then read by the real CLI. No clock, id or random value reaches any command below.
+ */
+const SEED_PAGES = [
+  { slug: 'people/alice-example', type: 'person', title: 'Alice Example', body: 'Alice Example builds graph memory and keyword ranking at Acme Example.', tags: ['search', 'founder'] },
+  { slug: 'people/bob-example', type: 'person', title: 'Bob Example', body: 'Bob Example reviews keyword ranking work.', tags: ['search'] },
+  { slug: 'companies/acme-example', type: 'company', title: 'Acme Example', body: 'Acme Example ships a graph memory product.', tags: ['company'] },
+];
+
+const RAW_CASES: RawCase[] = [
+  // CLI JSON
+  { id: 'cli-json-tags', kind: 'cli-json', args: ['tags', 'people/alice-example', '--json'] },
+  { id: 'cli-json-stats', kind: 'cli-json', args: ['stats', '--json'] },
+  { id: 'cli-json-stats-by-source-type', kind: 'cli-json', args: ['stats', '--by', 'source,type', '--json'] },
+  { id: 'cli-json-link-sources', kind: 'cli-json', args: ['link-sources', '--json'] },
+  // CLI text
+  { id: 'cli-text-tags', kind: 'cli-text', args: ['tags', 'people/alice-example'] },
+  { id: 'cli-text-stats-by-source-type', kind: 'cli-text', args: ['stats', '--by', 'source,type'] },
+  { id: 'cli-text-stats', kind: 'cli-text', args: ['stats'] },
+  { id: 'cli-text-whoknows-no-match', kind: 'cli-text', args: ['whoknows', 'search'] },
+  // MCP tool result through `gbrain call` (the trusted local MCP dispatch: same handler, no transport)
+  { id: 'mcp-call-get-stats', kind: 'mcp-call', args: ['call', 'get_stats', '{}'] },
+  { id: 'mcp-call-get-tags', kind: 'mcp-call', args: ['call', 'get_tags', '{"slug":"people/alice-example"}'] },
+  // MCP tool result over a real stdio session: a Rust brain refuses every remote caller (access_control), so NOT PROVEN there
+  { id: 'mcp-stdio-get-stats', kind: 'mcp-stdio', tool: { name: 'get_stats', args: {} } },
+  { id: 'mcp-stdio-get-tags', kind: 'mcp-stdio', tool: { name: 'get_tags', args: { slug: 'people/alice-example' } } },
+  // Markdown of a page: a Rust brain refuses `get` (readPageSnapshot) and `export` (executeRaw), so NOT PROVEN there
+  { id: 'markdown-get-person', kind: 'markdown', args: ['get', 'people/alice-example'] },
+  { id: 'markdown-get-company', kind: 'markdown', args: ['get', 'companies/acme-example'] },
+];
+
+/**
+ * The least number of raw cases of each kind that must end `equal`. Measured 2026-12-01 on master (d9766bf4fe) with the
+ * master addon. `mcp-stdio` and `markdown` are 0 because that build refuses them on a Rust brain; the pinned PGLite
+ * bytes still hold, the cases print as NOT PROVEN, and a build that starts serving them must raise the floor here.
+ */
+const RAW_EQUAL_FLOOR: Record<RawKind, number> = { 'cli-json': 4, 'cli-text': 4, 'mcp-call': 2, 'mcp-stdio': 0, markdown: 0 };
+
+interface RawRow { id: string; kind: RawKind; state: State; note: string }
+const rawRows: RawRow[] = [];
+const goldenPath = (c: RawCase) => join(BYTES_DIR, `${c.id}.stdout`);
+const updateGoldens = process.env.GBRAIN_TEST_UPDATE_GOLDENS === '1';
+
+function printRaw(): void {
+  const notProven = rawRows.filter((r) => NOT_PROVEN.includes(r.state));
+  const per = (kind: RawKind) => `${kind} ${rawRows.filter((r) => r.kind === kind && r.state === 'equal').length}/${rawRows.filter((r) => r.kind === kind).length} equal (floor ${RAW_EQUAL_FLOOR[kind]})`;
+  console.log(['[rust cli parity bytes] raw bytes, no mask, no tolerance (seeded brain, PGLite vs Rust):',
+    ...rawRows.map((r) => `  ${r.id} | ${r.state}${r.note ? ` (${r.note})` : ''}`),
+    `[rust cli parity bytes] RESULT: ${rawRows.filter((r) => r.state === 'equal').length} equal, ${rawRows.filter((r) => r.state === 'diverged').length} diverged, ${notProven.length} NOT PROVEN`,
+    `[rust cli parity bytes] per kind: ${(Object.keys(RAW_EQUAL_FLOOR) as RawKind[]).map(per).join('; ')}`,
+    ...(notProven.length > 0 ? ['[rust cli parity bytes] NOT PROVEN (the Rust bytes were not compared; the PGLite bytes are still pinned):', ...notProven.map((r) => `  ${r.id} | ${r.state}${r.note ? ` (${r.note})` : ''}`)] : []),
+    '[rust cli parity bytes] masks fired: none (this comparison has no mask)'].join('\n'));
+}
+
+/** Writes the seed into a brain through the typed engine members both engines serve (no executeRaw). */
+async function seedBrain(engine: { putPage: Function; sealChunks: Function; addTag: Function; addLink: Function; addTimelineEntry: Function }): Promise<void> {
+  for (const page of SEED_PAGES) {
+    await engine.putPage(page.slug, { type: page.type, title: page.title, compiled_truth: page.body, timeline: '' });
+    await engine.sealChunks(page.slug, [{ chunk_index: 0, chunk_text: page.body, chunk_source: 'compiled_truth' }]);
+    for (const tag of page.tags) await engine.addTag(page.slug, tag);
+  }
+  await engine.addLink('people/alice-example', 'companies/acme-example', 'works at', 'works_at', 'manual');
+  await engine.addTimelineEntry('companies/acme-example', { date: '2026-03-02', source: 'fixture', summary: 'Acme launch', detail: '' });
+}
+
+/** One MCP tool call over a stdio `gbrain serve` session on the brain: the text of the result, byte for byte. */
+async function mcpStdio(brain: Brain, tool: { name: string; args: Record<string, unknown> }): Promise<Run> {
+  const transport = new StdioClientTransport({ command: 'bun', args: ['--no-env-file', 'run', CLI, 'serve'], cwd: brain.cwd ?? root, env: childEnv(brain), stderr: 'ignore' });
+  const client = new Client({ name: 'gbrain-rust-cli-parity-bytes', version: '1.0.0' }, { capabilities: {} });
+  try {
+    await client.connect(transport);
+    const result = (await client.callTool({ name: tool.name, arguments: tool.args })) as { isError?: boolean; content?: Array<{ type: string; text?: string }> };
+    const text = (result.content ?? []).map((c) => c.text ?? '').join('');
+    return { exitCode: result.isError ? 1 : 0, stdout: text, stderr: '' };
+  } finally {
+    await client.close().catch(() => undefined);
+    await transport.close().catch(() => undefined);
+  }
+}
+
+/** A typed refusal: as JSON on stdout, or (text commands) as the `Error [engine_capability_missing]` line on stderr. */
+function rawRefusal(run: Run): string | null {
+  const json = refusedMember(run);
+  if (json) return json;
+  if (run.exitCode === 0 || !/\[engine_capability_missing\]/.test(run.stderr)) return null;
+  return /does not support (\S+)/.exec(run.stderr)?.[1] ?? 'unknown member';
+}
+
+const rawRun = (brain: Brain, c: RawCase): Promise<Run> => (c.tool ? mcpStdio(brain, c.tool) : cli(brain, c.args!));
+
+describe.skipIf(!HAVE_ADDON)('raw bytes: the CLI, MCP and markdown output of a Rust brain equal PGLite byte for byte', () => {
+  let rawRoot = '';
+  let pg: Brain;
+  let rust: Brain;
+  beforeAll(async () => {
+    rawRoot = mkdtempSync(join(tmpdir(), 'gb-rust-cli-parity-bytes-'));
+    pg = makeBrain('pglite', 'pglite', rawRoot);
+    rust = makeBrain('rust', 'rust', rawRoot);
+    const pgEngine = new PGLiteEngine();
+    await pgEngine.connect({ engine: 'pglite', database_path: pg.db });
+    await pgEngine.initSchema();
+    try { await seedBrain(pgEngine as never); } finally { await pgEngine.disconnect(); }
+    const addon = await loadRustAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: ADDON } });
+    const rustEngine = openRustEngine({ addon, databasePath: rust.db });
+    await rustEngine.connect({ engine: 'pglite', database_path: rust.db } as never);
+    try { await seedBrain(rustEngine as never); } finally { await rustEngine.disconnect(); }
+  }, 600_000);
+
+  afterAll(() => {
+    printRaw();
+    if (rawRoot) rmSync(rawRoot, { recursive: true, force: true });
+  });
+
+  for (const c of RAW_CASES) {
+    test(`${c.id} (${c.kind}): ${c.tool ? `${c.tool.name} ${JSON.stringify(c.tool.args)}` : label(c.args!)}`, async () => {
+      const [pgRun, rustRun] = await Promise.all([rawRun(pg, c), rawRun(rust, c)]);
+      // The PGLite (TypeScript reference) bytes succeed and match the pinned file exactly.
+      expect(pgRun.exitCode).toBe(0);
+      if (updateGoldens) {
+        mkdirSync(BYTES_DIR, { recursive: true });
+        writeFileSync(goldenPath(c), pgRun.stdout);
+      }
+      expect({ pinned: existsSync(goldenPath(c)), stdout: existsSync(goldenPath(c)) ? readFileSync(goldenPath(c), 'utf8') : null })
+        .toEqual({ pinned: true, stdout: pgRun.stdout });
+      const member = rawRefusal(rustRun);
+      if (member) {
+        rawRows.push({ id: c.id, kind: c.kind, state: 'refused', note: member });
+        return;
+      }
+      const equal = rustRun.exitCode === pgRun.exitCode && rustRun.stdout === pgRun.stdout;
+      rawRows.push({ id: c.id, kind: c.kind, state: equal ? 'equal' : 'diverged', note: equal ? '' : `exit ${rustRun.exitCode}` });
+      // The exact bytes, no mask: any difference fails, down to one byte.
+      expect({ exitCode: rustRun.exitCode, stdout: rustRun.stdout }).toEqual({ exitCode: pgRun.exitCode, stdout: pgRun.stdout });
+    }, 240_000);
+  }
+
+  test('raw-byte floors: each kind keeps its measured number of equal cases (refused cases are NOT PROVEN, not passes)', () => {
+    expect({ casesRun: rawRows.length, casesListed: RAW_CASES.length }).toEqual({ casesRun: RAW_CASES.length, casesListed: RAW_CASES.length });
+    const short = (Object.keys(RAW_EQUAL_FLOOR) as RawKind[])
+      .map((kind) => ({ kind, equal: rawRows.filter((r) => r.kind === kind && r.state === 'equal').length, floor: RAW_EQUAL_FLOOR[kind] }))
+      .filter((k) => k.equal < k.floor);
+    if (short.length > 0) {
+      throw new Error(`raw-byte cases proven equal fell below the floor: ${short.map((k) => `${k.kind} ${k.equal} < ${k.floor}`).join(', ')} (NOT PROVEN: ${rawRows.filter((r) => NOT_PROVEN.includes(r.state)).map((r) => r.id).join(', ') || 'none'})`);
+    }
+  });
 });
 
 // ---- whoami `shared` on brains with members, tokens and sign-in apps ----------------------------------------------

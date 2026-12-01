@@ -4,7 +4,7 @@
  * (a refusal caught earlier excusing an unrelated failure, and a divergence row excusing any thrown error) now fail.
  */
 import { describe, expect, test } from 'bun:test';
-import { checkRustArm, type RustCase, type RustTally } from './engine-parity/harness.ts';
+import { checkRustArm, rustTallyReport, type RustCase, type RustTally } from './engine-parity/harness.ts';
 import { DIVERGENCE_NORMALIZERS, readDivergences, rustMemberCapability, rustRefusal } from './engine-parity/rust-arm.ts';
 
 // A member the store serves, and one it does not (its capability is what a refusal must name). The refused member is
@@ -51,6 +51,22 @@ describe('the Rust arm check', () => {
       run: async () => { throw refusal(capability); },
     }), t);
     expect(t).toEqual({ compared: 0, refused: 1, diverged: 0 });
+  });
+
+  test('a refused case is reported by name as NOT PROVEN, apart from the equal ones, never as a pass', async () => {
+    const capability = rustMemberCapability(REFUSED)!;
+    const t: RustTally = { compared: 0, refused: 0, diverged: 0, refusedCases: [], skippedCases: ['skipped case'] };
+    await checkRustArm(rustCase({ run: async () => ({ a: 1 }), reference: { backend: 'pglite', value: { a: 1 } } }), t);
+    await checkRustArm(rustCase({
+      name: 'refused case', opts: { methods: [REFUSED] as never }, calls: new Set([REFUSED]),
+      run: async () => { throw refusal(capability); },
+    }), t);
+    expect(t).toEqual({ compared: 1, refused: 1, diverged: 0, refusedCases: ['refused case'], skippedCases: ['skipped case'] });
+    expect(rustTallyReport('test/engine-parity/x.test.ts', t).split('\n')).toEqual([
+      '[rust arm] test/engine-parity/x.test.ts: 1 equal to PGLite, 0 expected divergences, 2 NOT PROVEN (1 stopped on a typed refusal, 1 skipped as not applicable to Rust; neither was compared)',
+      '[rust arm]   NOT PROVEN, refused: refused case',
+      '[rust arm]   NOT PROVEN, skipped: skipped case',
+    ]);
   });
 
   test('FALSE PASS 1: a refusal caught earlier no longer excuses a different failure', async () => {

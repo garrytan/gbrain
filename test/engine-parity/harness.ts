@@ -299,7 +299,7 @@ export function parityArms(backends: readonly TestBackend[]): ParitySuite {
   let arms: ParityArm[] = [];
   const selected: ParityBackend[] = [...backends, ...(rustArmRequested() ? ['rust' as const] : [])];
   const testFile = callerTestFile(new Error().stack);
-  const tally: RustTally = { compared: 0, refused: 0, diverged: 0 };
+  const tally: RustTally = { compared: 0, refused: 0, diverged: 0, refusedCases: [], skippedCases: [] };
   beforeAll(async () => {
     const opened: ParityArm[] = [];
     try {
@@ -315,7 +315,7 @@ export function parityArms(backends: readonly TestBackend[]): ParitySuite {
     arms = [];
     for (const arm of closing) await arm.close();
     if (closing.some((arm) => arm.backend === 'rust')) {
-      console.log(`[rust arm] ${testFile}: ${tally.compared} equal to PGLite, ${tally.refused} stopped on a typed refusal, ${tally.diverged} expected divergences`);
+      console.log(rustTallyReport(testFile, tally));
     }
   }, 60_000);
 
@@ -336,7 +336,10 @@ export function parityArms(backends: readonly TestBackend[]): ParitySuite {
           },
         };
         const runs = armHas(arm.backend, opts.requires);
-        if (!runs && missingCapability(opts.requires!).kind === 'n/a') continue;
+        if (!runs && missingCapability(opts.requires!).kind === 'n/a') {
+          if (arm.backend === 'rust') tally.skippedCases?.push(name);
+          continue;
+        }
         if (arm.backend === 'rust') {
           const divergence = readDivergences().find((row) => row.file === testFile && row.name === name);
           try {
@@ -384,8 +387,23 @@ function callerTestFile(stack: string | undefined): string {
   return found?.[0] ?? '';
 }
 
-/** What the Rust arm did with each case of one file, printed when the file finishes. */
-export interface RustTally { compared: number; refused: number; diverged: number }
+/**
+ * What the Rust arm did with each case of one file, printed when the file finishes. Only `compared` cases are proven
+ * equal. A refused case (it ended on the typed refusal, so its answer was never compared) and a skipped case (the arm's
+ * capability is `n/a`) pass the run but are NOT PROVEN: they are counted and named apart from the equal ones.
+ */
+export interface RustTally { compared: number; refused: number; diverged: number; refusedCases?: string[]; skippedCases?: string[] }
+
+/** The line the Rust arm prints for a file: proven equal first, then every case that was not compared, by name. */
+export function rustTallyReport(testFile: string, tally: RustTally): string {
+  const refused = tally.refusedCases ?? [];
+  const skipped = tally.skippedCases ?? [];
+  const notProven = tally.refused + skipped.length;
+  const lines = [`[rust arm] ${testFile}: ${tally.compared} equal to PGLite, ${tally.diverged} expected divergences, ${notProven} NOT PROVEN (${tally.refused} stopped on a typed refusal, ${skipped.length} skipped as not applicable to Rust; neither was compared)`];
+  for (const name of refused) lines.push(`[rust arm]   NOT PROVEN, refused: ${name}`);
+  for (const name of skipped) lines.push(`[rust arm]   NOT PROVEN, skipped: ${name}`);
+  return lines.join('\n');
+}
 
 export interface RustCase<T> {
   name: string;
@@ -438,6 +456,7 @@ export async function checkRustArm<T>(c: RustCase<T>, tally: RustTally): Promise
       throw new Error(`[rust] "${c.name}" has a row in test/rust-expected-divergence/ (${c.divergence.reason}) but now stops on a typed refusal; remove the row`);
     }
     tally.refused++;
+    tally.refusedCases?.push(c.name);
     return;
   }
 
