@@ -1,14 +1,14 @@
 /**
  * privacy_label_ignored doctor check (GST-2462): live pages with no `visibility` whose `access` or
  * `confidentiality` value gbrain does not honor, counted by key and value. Pages restricted by `readable_by` or a
- * folder rule are excluded for remote-read exposure (and completely excluded on repo-less brains), while git-backed
- * sources still check restricted pages for unrecognized labels that can reach git because member and folder access do
- * not govern git placement. A value whose plain meaning is private (plainlyPrivate: standalone, plain ending, or
- * compound private term, not negated) warns; any other value is information. With visibility.honor_aliases off, remote
- * reads honor no alias, so alias values count too (while canonical-git placement still keeps recognized alias values
- * out of git; ordinary non-canonical checkouts do not). The git sentence appears only when a source in scope keeps a
- * git checkout (a repo-less brain has none). Nothing is rewritten: the fix is the read-only listing of the top warned
- * value's pages (`gbrain list --where <key>=<value> --json`).
+ * folder rule are excluded for remote-read exposure (and completely excluded on repo-less sources), while git-backed
+ * sources still check restricted pages on those git-backed sources for labels that can reach git because member and
+ * folder access do not govern git placement. A value whose plain meaning is private (plainlyPrivate: standalone, plain
+ * ending, or compound private term, not negated) warns; any other value is information. With visibility.honor_aliases
+ * off, remote reads honor no alias, so alias values count too (while canonical-git placement still keeps recognized
+ * alias values out of git; ordinary non-canonical checkouts do not). The git sentence appears only when a source in
+ * scope keeps a git checkout (a repo-less brain has none). Nothing is rewritten: the fix is the read-only listing of
+ * the top warned value's pages (`gbrain list --where <key>=<value> --json`).
  *
  * Bounded for large brains: the initial scan goes through the GIN index on pages.frontmatter (the label keys' `?`
  * prefilter), stops after SCAN_CAP matching pages, and classifies up to CLASSIFY_ROWS distinct values. If that initial
@@ -48,7 +48,14 @@ const WHERE_VALUE_CHARS = 256;
 
 interface LabelRow { key: string; raw: string; is_string: boolean; pages: number; scanned: number; groups: number }
 interface CandidateBatchRow { id: number; key: string; raw: string; is_string: boolean }
-interface ScopeRepoMode { hasRepo: boolean; canonicalGit: boolean; nonCanonicalRepo: boolean }
+interface ScopeRepoMode {
+  hasRepo: boolean;
+  canonicalGit: boolean;
+  nonCanonicalRepo: boolean;
+  canonicalSourceIds: string[];
+  /** Non-canonical repo source ids, or null on read failure (fail-safe: scan whole scope). */
+  nonCanonicalSourceIds: string[] | null;
+}
 
 interface ParsedLabel {
   key: string;
@@ -185,6 +192,7 @@ async function scanCandidatesBounded(
     }
   } catch (err) {
     rethrowCapabilityRefusal(err);
+    if ((err as { code?: string } | null)?.code !== '57014') throw err;
     const parsed = [...counts.values()].map(opts.toLabel);
     const warned = parsed.filter(l => l.plainly_private);
     return { warned, overflow: warned.length ? null : 'deadline', candidateGroups: counts.size };
@@ -196,45 +204,75 @@ async function scanCandidatesBounded(
   return { warned, overflow: null, candidateGroups: counts.size };
 }
 
+function mergeLabels(lists: ParsedLabel[][]): ParsedLabel[] {
+  const byKeyValue = new Map<string, ParsedLabel>();
+  for (const list of lists) {
+    for (const item of list) {
+      const k = `${item.key}\u0000${item.value}`;
+      const prev = byKeyValue.get(k);
+      if (prev) {
+        prev.pages += item.pages;
+        if (item.plainly_private) prev.plainly_private = true;
+        prev.recognized_alias = prev.recognized_alias && item.recognized_alias;
+        if (!prev.listable && item.listable) prev.listable = item.listable;
+      } else {
+        byKeyValue.set(k, { ...item });
+      }
+    }
+  }
+  return [...byKeyValue.values()].sort(
+    (a, b) => Number(b.plainly_private) - Number(a.plainly_private) || b.pages - a.pages || a.key.localeCompare(b.key) || a.value.localeCompare(b.value),
+  );
+}
+
 /**
- * Whether any source in scope keeps pages in a git checkout, and whether canonical-git vs non-canonical checkouts are
- * present. Single SQL query (no 50-source cap), handles object or JSON-string `sources.config`, and uses its own
- * floor timeout so a slow main scan never turns a found warning into an unreadable error.
+ * Per-source git checkout classification for the doctor scope: splits repo-backed sources into canonical-git and
+ * non-canonical ids in one SQL query (no 50-source cap, handles object or JSON-string `sources.config`) so restricted
+ * git scans never spill onto repo-less sources or mix canonical and non-canonical alias rules. Uses its own floor
+ * timeout so a slow main scan never erases a found warning.
  */
 async function scopeRepoMode(engine: BrainEngine, sourceIds: string[] | undefined, timeoutMs: number): Promise<ScopeRepoMode> {
   try {
     const boundMs = Math.max(REPO_CHECK_FLOOR_MS, timeoutMs);
     const [row] = await engine.executeRaw<{
-      has_repo: boolean;
-      has_canonical_git: boolean;
-      has_non_canonical_repo: boolean;
+      canonical_ids: string[] | null;
+      non_canonical_ids: string[] | null;
       has_default: boolean;
       default_is_canonical: boolean;
     }>(
       `SELECT
-         COALESCE(bool_or(COALESCE(local_path, '') <> '' OR ${CANONICAL_GIT_SQL}), false) AS has_repo,
-         COALESCE(bool_or(${CANONICAL_GIT_SQL}), false) AS has_canonical_git,
-         COALESCE(bool_or(COALESCE(local_path, '') <> '' AND NOT ${CANONICAL_GIT_SQL}), false) AS has_non_canonical_repo,
+         COALESCE(array_agg(id) FILTER (WHERE ${CANONICAL_GIT_SQL}), ARRAY[]::text[]) AS canonical_ids,
+         COALESCE(array_agg(id) FILTER (WHERE COALESCE(local_path, '') <> '' AND NOT ${CANONICAL_GIT_SQL}), ARRAY[]::text[]) AS non_canonical_ids,
          COALESCE(bool_or(id = 'default'), false) AS has_default,
          COALESCE(bool_or(id = 'default' AND ${CANONICAL_GIT_SQL}), false) AS default_is_canonical
        FROM sources${sourceIds ? ' WHERE id = ANY($1::text[])' : ''}`,
       sourceIds ? [sourceIds] : [],
       { timeoutMs: boundMs },
     );
-    let hasRepo = row?.has_repo === true;
-    const canonicalGit = row?.has_canonical_git === true;
-    let nonCanonicalRepo = row?.has_non_canonical_repo === true;
-    if (!nonCanonicalRepo && row?.has_default && !row?.default_is_canonical) {
+    const canonicalSourceIds = Array.isArray(row?.canonical_ids) ? [...row.canonical_ids] : [];
+    const nonCanonicalSourceIds = Array.isArray(row?.non_canonical_ids) ? [...row.non_canonical_ids] : [];
+    if (row?.has_default && !row?.default_is_canonical && !nonCanonicalSourceIds.includes('default')) {
       const repoPath = await engine.getConfig('sync.repo_path', { timeoutMs: boundMs });
-      if ((repoPath ?? '') !== '') {
-        hasRepo = true;
-        nonCanonicalRepo = true;
-      }
+      if ((repoPath ?? '') !== '') nonCanonicalSourceIds.push('default');
     }
-    return { hasRepo, canonicalGit, nonCanonicalRepo };
+    const canonicalGit = canonicalSourceIds.length > 0;
+    const nonCanonicalRepo = nonCanonicalSourceIds.length > 0;
+    return {
+      hasRepo: canonicalGit || nonCanonicalRepo,
+      canonicalGit,
+      nonCanonicalRepo,
+      canonicalSourceIds,
+      nonCanonicalSourceIds,
+    };
   } catch (err) {
     rethrowCapabilityRefusal(err);
-    return { hasRepo: true, canonicalGit: false, nonCanonicalRepo: true };
+    return {
+      hasRepo: true,
+      canonicalGit: false,
+      nonCanonicalRepo: true,
+      canonicalSourceIds: [],
+      nonCanonicalSourceIds: sourceIds ? [...sourceIds] : null,
+    };
   }
 }
 
@@ -296,52 +334,80 @@ export async function privacyLabelIgnoredCheck(
 
     const repo = await scopeRepoMode(engine, sourceIds, remainingMs());
 
-    // On git-backed sources, readable_by and folder rules govern MCP reads only — they do not keep pages out of git.
-    // Scan restricted pages for labels that can still reach git (unrecognized values, or alias values on non-canonical
-    // checkouts when honor_aliases is off) so git exposure is never silently dropped.
+    // On git-backed sources ONLY (never repo-less sources in a mixed brain), readable_by and folder rules govern MCP
+    // reads only and do not keep pages out of git. Canonical-git sources check unrecognized labels (honorAliases=true
+    // because isPrivacyDerivationPrivate keeps recognized aliases out of git); non-canonical checkouts use the brain's
+    // honorAliases. Budget exhaustion here preserves any main-scan warning instead of turning it into check_errored.
     let restrictedScanned = 0;
     let restrictedCapped = false;
-    let restrictedLabels: ParsedLabel[] = [];
-    let restrictedWarned: ParsedLabel[] = [];
-    if (repo.hasRepo) {
-      const restrictedHonorAliases = repo.nonCanonicalRepo ? honorAliases : true;
-      const rQuery = buildGroupScanSql({
-        sourceIds,
-        values,
-        honorAliases: restrictedHonorAliases,
-        restrictedOnly: true,
-        limit: classifyRows,
-        scanCap,
-      });
-      const rRows = await runScanQuery<LabelRow>(engine, rQuery.sql, rQuery.params, remainingMs());
-      restrictedScanned = Math.min(rRows[0]?.scanned ?? 0, scanCap);
-      restrictedCapped = (rRows[0]?.scanned ?? 0) > scanCap;
-      restrictedLabels = rRows.map(r => toLabel(r, true));
-      restrictedWarned = restrictedLabels.filter(l => l.plainly_private);
-      if (!restrictedWarned.length && (restrictedCapped || (rRows[0]?.groups ?? 0) > classifyRows)) {
-        const rCand = await scanCandidatesBounded(engine, {
-          sourceIds,
-          values,
-          honorAliases: restrictedHonorAliases,
-          restrictedOnly: true,
-          classifyRows,
-          batchRows: candidateBatchRows,
-          deadlineAt,
-          toLabel: r => toLabel(r, true),
-        });
-        if (rCand.warned.length) restrictedWarned = rCand.warned;
-        else if (rCand.overflow && !candidateOverflow) {
-          candidateOverflow = rCand.overflow;
-          candidateGroups = Math.max(candidateGroups, rCand.candidateGroups);
-        }
-      }
+    const restrictedBuckets: ParsedLabel[][] = [];
+    const restrictedWarned: ParsedLabel[] = [];
+    const restrictedArms: Array<{ ids: string[] | undefined; armHonorAliases: boolean }> = [];
+    if (repo.canonicalSourceIds.length > 0) {
+      restrictedArms.push({ ids: repo.canonicalSourceIds, armHonorAliases: true });
+    }
+    if (repo.nonCanonicalSourceIds === null) {
+      restrictedArms.push({ ids: sourceIds, armHonorAliases: honorAliases });
+    } else if (repo.nonCanonicalSourceIds.length > 0) {
+      restrictedArms.push({ ids: repo.nonCanonicalSourceIds, armHonorAliases: honorAliases });
     }
 
-    const allLabels = [...labels, ...restrictedLabels];
-    const allWarned = [...warned, ...restrictedWarned];
+    try {
+      for (const arm of restrictedArms) {
+        if (Date.now() >= deadlineAt) {
+          if (!warned.length && !restrictedWarned.length && !candidateOverflow) candidateOverflow = 'deadline';
+          break;
+        }
+        const rQuery = buildGroupScanSql({
+          sourceIds: arm.ids,
+          values,
+          honorAliases: arm.armHonorAliases,
+          restrictedOnly: true,
+          limit: classifyRows,
+          scanCap,
+        });
+        const rRows = await runScanQuery<LabelRow>(engine, rQuery.sql, rQuery.params, remainingMs());
+        const armScanned = Math.min(rRows[0]?.scanned ?? 0, scanCap);
+        const armCapped = (rRows[0]?.scanned ?? 0) > scanCap;
+        restrictedScanned += armScanned;
+        restrictedCapped = restrictedCapped || armCapped;
+        const armLabels = rRows.map(r => toLabel(r, true));
+        restrictedBuckets.push(armLabels);
+        const armWarned = armLabels.filter(l => l.plainly_private);
+        if (armWarned.length) {
+          restrictedWarned.push(...armWarned);
+        } else if (armCapped || (rRows[0]?.groups ?? 0) > classifyRows) {
+          const rCand = await scanCandidatesBounded(engine, {
+            sourceIds: arm.ids,
+            values,
+            honorAliases: arm.armHonorAliases,
+            restrictedOnly: true,
+            classifyRows,
+            batchRows: candidateBatchRows,
+            deadlineAt,
+            toLabel: r => toLabel(r, true),
+          });
+          if (rCand.warned.length) {
+            restrictedWarned.push(...rCand.warned);
+            restrictedBuckets.push(rCand.warned);
+          } else if (rCand.overflow && !candidateOverflow) {
+            candidateOverflow = rCand.overflow;
+            candidateGroups = Math.max(candidateGroups, rCand.candidateGroups);
+          }
+        }
+      }
+    } catch (err) {
+      rethrowCapabilityRefusal(err);
+      if ((err as { code?: string } | null)?.code !== '57014') throw err;
+      if (!warned.length && !restrictedWarned.length && !candidateOverflow) candidateOverflow = 'deadline';
+    }
+
+    const restrictedLabels = mergeLabels(restrictedBuckets);
+    const allLabels = mergeLabels([labels, restrictedLabels]);
+    const allWarned = mergeLabels([warned, restrictedWarned]).filter(l => l.plainly_private);
     const totalScanned = scanned + restrictedScanned;
     const anyCapped = capped || restrictedCapped;
-    const totalGroups = Math.max((rows[0]?.groups ?? 0) + restrictedLabels.length, allLabels.length);
+    const totalGroups = Math.max(rows[0]?.groups ?? 0, allLabels.length);
 
     const details = {
       pages: totalScanned,
@@ -383,9 +449,9 @@ export async function privacyLabelIgnoredCheck(
         ? ` ${restrictedScanned}${restrictedCapped ? '+' : ''} additional page(s) have readable_by or a folder rule (limiting remote callers only, not git placement).`
         : '';
       lead = honorAliases
-        ? `${totalScanned}${anyCapped ? '+' : ''} page(s) carry an access or confidentiality value gbrain does not recognize and no visibility: ${shown}${more}. `
+        ? `${scanned}${capped ? '+' : ''} page(s) carry an access or confidentiality value gbrain does not recognize and no visibility: ${shown}${more}. `
           + `gbrain ignores these values, so remote callers read these pages like unlabelled ones${gitSentence}.${restrictedNote} `
-        : `${totalScanned}${anyCapped ? '+' : ''} page(s) carry an access or confidentiality value gbrain does not honor for remote reads and no visibility: ${shown}${more}. `
+        : `${scanned}${capped ? '+' : ''} page(s) carry an access or confidentiality value gbrain does not honor for remote reads and no visibility: ${shown}${more}. `
           + 'visibility.honor_aliases is off, so gbrain reads no access or confidentiality value as private for remote callers, not even private, restricted, confidential or secret. '
           + `Remote callers read these pages like unlabelled ones${gitSentence}.${restrictedNote} `;
     }

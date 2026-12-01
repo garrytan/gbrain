@@ -538,6 +538,64 @@ describe('6 & 8. doctor + put_page + sync/import alignment on readable_by, folde
     expect(doctor.details?.canonical_git).toBe(true);
   });
 
+  test('mixed git-backed + repo-less brain: restricted pages on a repo-less source stay ok (no false git warning)', async () => {
+    await engine.executeRaw(`UPDATE sources SET local_path = '/tmp/brain-example', config = '{"canonical":"git"}'::jsonb WHERE id = 'default'`);
+    await engine.executeRaw(`INSERT INTO sources (id, name, config) VALUES ('dbonly', 'dbonly', '{}'::jsonb)`);
+    await engine.executeRaw(
+      `INSERT INTO pages (slug, source_id, type, title, compiled_truth, frontmatter, content_hash, created_at, updated_at)
+       VALUES ('notes/dbonly-shared', 'dbonly', 'note', 'dbonly-shared', 'body', $1::jsonb, 'h-dbonly', now(), now())`,
+      [JSON.stringify({ access: 'personal', readable_by: ['member:alice-example'] })],
+    );
+    const doctor = await privacyLabelIgnoredCheck(engine);
+    expect(doctor.status).toBe('ok');
+    expect(doctor.details?.pages).toBe(0);
+  });
+
+  test('mixed git-backed canonical + unrestricted and restricted pages do not double-count or duplicate values', async () => {
+    await engine.executeRaw(`UPDATE sources SET local_path = '/tmp/brain-example', config = '{"canonical":"git"}'::jsonb WHERE id = 'default'`);
+    await seedPage('notes/open-personal', { access: 'personal' });
+    await seedPage('notes/restricted-personal', { access: 'personal', readable_by: ['member:alice-example'] });
+    const doctor = await privacyLabelIgnoredCheck(engine);
+    expect(doctor.status).toBe('warn');
+    expect(doctor.details?.pages).toBe(2);
+    expect(doctor.details?.restricted_git_pages).toBe(1);
+    expect(doctor.details?.value_count).toBe(1);
+    expect(doctor.message).toContain('1 page(s) carry');
+    expect(doctor.message).toContain('1 additional page(s) have readable_by or a folder rule');
+  });
+
+  test('git-backed candidate scan that exhausts budget after finding main warn preserves warn instead of check_errored', async () => {
+    await engine.executeRaw(`UPDATE sources SET local_path = '/tmp/brain-example', config = '{"canonical":"git"}'::jsonb WHERE id = 'default'`);
+    await seedPage('notes/open-secret', { access: 'topsecret' });
+    // Budget 0ms is already expired when the restricted arm starts; the found main warning must be kept.
+    const doctor = await privacyLabelIgnoredCheck(engine, undefined, { statementMs: 0 });
+    expect(doctor.status).toBe('warn');
+    expect(doctor.fix_unavailable_reason).toBeUndefined();
+    expect(doctor.message).toContain('access: "topsecret"');
+  });
+
+  test('non-timeout SQL error during candidate scan surfaces check_errored rather than masking as deadline', async () => {
+    for (let i = 0; i < 6; i++) await seedPage(`notes/team-${i}`, { access: 'team-only' });
+    let calls = 0;
+    const failingCandidateEngine = new Proxy(engine, {
+      get(target, key) {
+        if (key === 'executeRaw') {
+          return async (sql: string, params?: unknown[], opts?: Parameters<typeof target.executeRaw>[2]) => {
+            calls++;
+            if (calls === 2 && sql.includes('~*')) throw new Error('permission denied for table pages');
+            return target.executeRaw(sql, params, opts);
+          };
+        }
+        const v = Reflect.get(target, key, target);
+        return typeof v === 'function' ? v.bind(target) : v;
+      },
+    }) as BrainEngine;
+    const doctor = await privacyLabelIgnoredCheck(failingCandidateEngine, undefined, { scanCap: 2 });
+    expect(doctor.status).toBe('warn');
+    expect(doctor.fix_unavailable_reason).toBe('check_errored');
+    expect(doctor.message).toContain('permission denied for table pages');
+  });
+
   test('repo-less brain with >50 DB-only sources still reports git=false and omits the git sentence', async () => {
     for (let i = 0; i < 55; i++) {
       await engine.executeRaw(`INSERT INTO sources (id, name, config) VALUES ($1, $1, '{}'::jsonb)`, [`src-repoless-${i}`]);
