@@ -8,7 +8,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { closeLedgers } from '../../eval/runner/budget-ledger.ts';
-import { census, chunks, draw, externalVote, FOURTH, JUDGES, main, PER_JUDGE, promptParts, TASK, votersFor, weightedMajority, type Unit } from '../../eval/runner/ontology-sql/beam-judge-check.ts';
+import { census, chunks, draw, externalVote, FOURTH, JUDGES, main, PER_JUDGE, promptParts, REASK_LINE, TASK, trailingLabel, votersFor, weightedMajority, type Unit } from '../../eval/runner/ontology-sql/beam-judge-check.ts';
+import { ledgerStatus } from '../../eval/runner/budget-ledger.ts';
 import { CANT_TELL, panelPrompt, type Vote } from '../../eval/runner/stats/panel.ts';
 
 const tmp = mkdtempSync(join(tmpdir(), 'osql-bjc-'));
@@ -175,5 +176,59 @@ describe('a keyless run', () => {
     const report = JSON.parse(readFileSync(join(out, 'judge-check.keyless.json'), 'utf8'));
     expect(report.judges.every((j: any) => !j.r138.passes)).toBe(true);
     expect(report.judges[1].r138.failures.join('; ')).toMatch(/xai:grok-4.7 failed 130 of 130 votes/);
+  });
+});
+
+describe('reask', () => {
+  test('a trailing object is found only when it keeps the contract', () => {
+    expect(trailingLabel('It is positive.\n\n{"label": "complete", "reason": "r"}')).toBe('complete');
+    expect(trailingLabel('{"label": "none", "reason": "r"}')).toBe('none');
+    expect(trailingLabel('no object {"label": "maybe", "reason": "r"}')).toBeNull();
+    expect(trailingLabel(null)).toBeNull();
+  });
+
+  test('each format-broken vote is asked once, blind, with both replies kept, and a second reask sends nothing', async () => {
+    const out = join(tmp, 'reask');
+    await main(['items', '--cells', join(tmp, 'cells'), '--expect-cells', 'beam-100k-a,beam-100k-b', '--out', out]);
+    const units = JSON.parse(readFileSync(join(out, 'items.json'), 'utf8')).drawn as Record<string, Unit[]>;
+    const truth = new Map(Object.values(units).flat().map(u => [panelPrompt(TASK, u.item), u.verdict]));
+    const broken = new Set(units['openai:gpt-6.2-sol'].slice(0, 2).map(u => panelPrompt(TASK, u.item)));
+    const asked: string[] = [];
+    const server = Bun.serve({ port: 0, hostname: '127.0.0.1', async fetch(req) {
+      const body = await req.json() as { model: string; messages: Array<{ content: string }> };
+      const prompt = body.messages[0].content, reask = prompt.endsWith(`\n\n${REASK_LINE}`);
+      const base = reask ? prompt.slice(0, -(REASK_LINE.length + 2)) : prompt;
+      if (reask) asked.push(prompt);
+      const json = JSON.stringify({ label: truth.get(base)!, reason: 'fake' });
+      const text = body.model === 'claude-opus-5-5' && broken.has(base) && !reask ? `The criterion is positive.\n\n${json}` : json;
+      return new URL(req.url).pathname === '/v1/messages' ? Response.json({ content: [{ type: 'text', text }], usage: { input_tokens: 1, output_tokens: 1 } }) : Response.json({ choices: [{ message: { content: text } }], usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } });
+    } });
+    const ledgerPath = join(tmp, 'reask.db');
+    const args = ['--out', out, '--budget-ledger', ledgerPath, '--budget-usd', '5', '--keyless-upstream', `http://127.0.0.1:${server.port}`];
+    try {
+      await main(['label', ...args]);
+      await main(['report', '--out', out, '--keyless']);
+      const before = JSON.parse(readFileSync(join(out, 'judge-check.keyless.json'), 'utf8'));
+      expect(before.judges[1].format_failures.before_reask).toEqual({ 'anthropic:claude-opus-5-5': 2 });
+      expect(before.judges[1].r138.failures.join('; ')).toMatch(/claude-opus-5-5 failed 2 of 130/);
+      await main(['reask', ...args]);
+      expect(asked.length).toBe(2);
+      for (const p of asked) expect(broken.has(p.slice(0, -(REASK_LINE.length + 2)))).toBe(true);
+      const requests = ledgerStatus({ ledgerPath }).totals?.requests;
+      await main(['reask', ...args]);
+      expect(asked.length).toBe(2);
+      expect(ledgerStatus({ ledgerPath }).totals?.requests).toBe(requests);
+    } finally { server.stop(true); }
+    const reask = JSON.parse(readFileSync(join(out, 'reask.keyless.json'), 'utf8'));
+    expect(reask.votes_sent_this_run).toBe(0);
+    expect(reask.rows.map((x: any) => [x.model, x.sent, x.label !== null, x.matches_first_trailing, x.first_reply.startsWith('The criterion'), x.reask_reply.startsWith('{')]))
+      .toEqual([['anthropic:claude-opus-5-5', false, true, true, true, true], ['anthropic:claude-opus-5-5', false, true, true, true, true]]);
+    const lines = readFileSync(join(out, 'votes.keyless.jsonl'), 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l));
+    expect(lines.filter(l => l.model === 'anthropic:claude-opus-5-5' && l.error === 'reply breaks the JSON contract').length).toBe(2);
+    await main(['report', '--out', out, '--keyless']);
+    const after = JSON.parse(readFileSync(join(out, 'judge-check.keyless.json'), 'utf8'));
+    expect(after.judges[1].format_failures).toEqual({ before_reask: { 'anthropic:claude-opus-5-5': 2 }, after_reask: {} });
+    expect(after.judges[1].r138.failures.filter((f: string) => /claude-opus-5-5 failed/.test(f))).toEqual([]);
+    expect(after.reask).toEqual({ line: REASK_LINE, reasked: 2, fixed: 2, matches_first_trailing: 2 });
   });
 });

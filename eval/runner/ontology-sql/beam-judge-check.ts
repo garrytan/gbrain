@@ -6,6 +6,8 @@
  *   bun eval/runner/ontology-sql/beam-judge-check.ts items  --cells <BEAM cells dir> --expect-cells <cell,...> --out <dir>
  *   bun eval/runner/ontology-sql/beam-judge-check.ts label  --out <dir> --budget-ledger <file> --budget-usd <n>
  *       (--paid-window <unit> --window-cap-usd <n> | --keyless-upstream <loopback url>)
+ *   bun eval/runner/ontology-sql/beam-judge-check.ts reask  --out <dir> --budget-ledger <file> --budget-usd <n>
+ *       (--paid-window <unit> --window-cap-usd <n> | --keyless-upstream <loopback url>)
  *   bun eval/runner/ontology-sql/beam-judge-check.ts import --out <dir> --file <replies.jsonl> [--keyless]
  *   bun eval/runner/ontology-sql/beam-judge-check.ts report --out <dir> [--keyless]
  *
@@ -24,9 +26,14 @@
  * Vote   R138: each family carries 1.0, split evenly among its seated models (Neon and Carbon 0.5 each); an item's
  *        label is the one carrying more than half the seated weight, failed votes counted in the denominator,
  *        otherwise cant_tell.
+ * Reask  after the label run, each ledger vote whose reply broke the JSON contract (not a failed request) is asked once
+ *        more: the same blind prompt with one plain line asking for the JSON object alone, never the first reply.
+ *        Both raw replies stay in the vote log; a vote already re-asked is read back from the log, never sent again.
+ *        reask.json records each pair and whether the new label matches a valid object trailing the first reply.
  * Gates  per judge: at least three families seated, at least 100 decided items, Cohen's kappa of the judge against
  *        the panel at least 0.6 with no refusal (each class at least 5 panel labels), cant_tell on at most 15% of
- *        drawn items, and every seated voter failing at most 1% of its votes. `report` exits 0 only when every
+ *        drawn items, and every seated voter failing at most 1% of its votes after the reask (the report also
+ *        counts format failures before it). `report` exits 0 only when every
  *        judge passes on a paid label run. It also carries the ledger-only panel (no Grok) as a sensitivity row
  *        and, for the Gemini judge, Astra and Opus's agreement. The result is "checked by a model panel, not people".
  */
@@ -208,6 +215,22 @@ const readJsonl = <T>(path: string): T[] => (existsSync(path) ? readFileSync(pat
 interface ItemsFile { seed: number; per_judge: number; census: Record<string, number>; census_sha256: string; drawn: Record<Judge, Unit[]> }
 const loadItems = (out: string) => JSON.parse(readFileSync(join(out, 'items.json'), 'utf8')) as ItemsFile;
 
+export const BROKEN = 'reply breaks the JSON contract';
+export const REASK_LINE = 'Output ONLY the single JSON object with no leading text.';
+export const reaskPrompt = (item: PanelItem) => `${panelPrompt(TASK, item)}\n\n${REASK_LINE}`;
+
+/** The label of a valid {label, reason} object that ends a reply, or null: a transparency check on a re-asked vote. */
+export function trailingLabel(text: string | null): string | null {
+  if (!text) return null;
+  for (let i = text.lastIndexOf('{'); i >= 0; i = i === 0 ? -1 : text.lastIndexOf('{', i - 1)) {
+    const label = parsePanelReply(text.slice(i), TASK.labels);
+    if (label !== null) return label;
+  }
+  return null;
+}
+
+export interface Reask { id: string; model: string; first_reply: string | null; reask_reply: string | null; label: string | null; error: string | null; sent: boolean; first_trailing_label: string | null; matches_first_trailing: boolean }
+
 /** The fourth family's blind chunks: {id, prompt} lines in a seeded order, carrying no verdict, cell or model. */
 export function chunks(drawn: Record<Judge, Unit[]>, size = CHUNK): Array<{ name: string; judge: Judge; lines: Array<{ id: string; prompt: string }> }> {
   const out: Array<{ name: string; judge: Judge; lines: Array<{ id: string; prompt: string }> }> = [];
@@ -237,7 +260,7 @@ export function externalVote(line: string): { id: string | null; vote: Vote } {
 export async function main(argv: string[]) {
   const [cmd] = argv;
   const out = flag(argv, '--out');
-  if (!out || !['items', 'label', 'import', 'report'].includes(cmd)) throw new Error('usage: beam-judge-check.ts items|label|import|report --out <dir> ...');
+  if (!out || !['items', 'label', 'reask', 'import', 'report'].includes(cmd)) throw new Error('usage: beam-judge-check.ts items|label|reask|import|report --out <dir> ...');
   mkdirSync(out, { recursive: true });
 
   if (cmd === 'items') {
@@ -276,6 +299,33 @@ export async function main(argv: string[]) {
     return;
   }
 
+  if (cmd === 'reask') {
+    await labelRun(argv, out, { what: 'ontology-sql BEAM judge-check reask', runner: 'ontology-sql-beam-judge-check', preregistration: PREREGISTRATION, root: ROOT, labels: TASK.labels }, async r => {
+      const ledger = JSON.parse(readFileSync(join(out, `ledger-votes${r.suffix}.json`), 'utf8')) as { votes: Record<string, Vote[]> };
+      const units = new Map(JUDGES.flatMap(j => items.drawn[j]).map(u => [u.id, u]));
+      const logged = readJsonl<{ key: string; text: string | null; error: string | null }>(join(out, r.upstream === null ? 'votes.jsonl' : 'votes.keyless.jsonl'));
+      const last = (model: string, prompt: string) => logged.filter(l => l.key === `${model}:${sha(prompt).slice(0, 16)}`).at(-1);
+      const rows: Reask[] = [];
+      for (const [id, vs] of Object.entries(ledger.votes)) for (const v of vs) {
+        if (v.error !== BROKEN) continue;
+        const u = units.get(id)!, member = LEDGER_PANEL.find(m => m.model === v.model)!, prompt = reaskPrompt(u.item);
+        const first = last(v.model, panelPrompt(TASK, u.item))?.text ?? null, before = last(v.model, prompt);
+        let text: string | null = before ? before.text : null, error: string | null = before ? before.error : null;
+        if (!before) {
+          try { text = await r.voter(member, prompt); } catch (e) { error = e instanceof Error ? e.message : String(e); }
+        }
+        const label = text === null ? null : parsePanelReply(text, TASK.labels), trailing = trailingLabel(first);
+        rows.push({ id, model: v.model, first_reply: first, reask_reply: text, label, error: label === null ? (text === null ? error ?? 'not sent' : BROKEN) : null, sent: !before,
+          first_trailing_label: trailing, matches_first_trailing: label !== null && label === trailing });
+      }
+      if (r.exhausted()) { console.error(`paused at the ledger cap (${r.ledgerPath}): no reask written; extend the cap and rerun`); process.exitCode = 8; return; }
+      const status = ledgerStatus({ ledgerPath: r.ledgerPath, runId: r.runId });
+      writeFileSync(join(out, `reask${r.suffix}.json`), JSON.stringify({ line: REASK_LINE, votes_sent_this_run: r.sent(), ledger: { run_id: r.runId, run_committed_usd: status.run?.committed_usd ?? null }, rows }, null, 1) + '\n');
+      console.log(JSON.stringify({ reasked: rows.length, sent: r.sent(), fixed: rows.filter(x => x.label !== null).length, matches_first_trailing: rows.filter(x => x.matches_first_trailing).length, run_committed_usd: status.run?.committed_usd ?? null }));
+    });
+    return;
+  }
+
   if (cmd === 'label') {
     await labelRun(argv, out, { what: 'ontology-sql BEAM judge-check label', runner: 'ontology-sql-beam-judge-check', preregistration: PREREGISTRATION, root: ROOT, labels: TASK.labels }, async r => {
       const votes: Record<string, Vote[]> = {};
@@ -301,19 +351,32 @@ export async function main(argv: string[]) {
   }
 
   const ledger = JSON.parse(readFileSync(join(out, `ledger-votes${suffix}.json`), 'utf8')) as { keyless: boolean; votes: Record<string, Vote[]> };
-  const merged = new Map<string, Vote[]>(Object.entries(ledger.votes).map(([id, vs]) => [id, [...vs]]));
+  const reaskFile = join(out, `reask${suffix}.json`);
+  const reasks = existsSync(reaskFile) ? (JSON.parse(readFileSync(reaskFile, 'utf8')) as { rows: Reask[] }).rows : [];
+  const reasked = new Map(reasks.map(x => [`${x.id}|${x.model}`, x]));
+  const merged = new Map<string, Vote[]>(Object.entries(ledger.votes).map(([id, vs]) => [id, vs.map(v => {
+    const x = reasked.get(`${id}|${v.model}`);
+    return x ? { model: v.model, label: x.label, error: x.error } : v;
+  })]));
+  const formatFailures = (units: readonly Unit[], votes: (id: string) => readonly Vote[] | undefined) => {
+    const n: Record<string, number> = {};
+    for (const u of units) for (const v of votes(u.id) ?? []) if (v.error === BROKEN) n[v.model] = (n[v.model] ?? 0) + 1;
+    return n;
+  };
   for (const v of readJsonl<{ id: string } & Vote>(join(out, `external-votes${suffix}.jsonl`))) (merged.get(v.id) ?? merged.set(v.id, []).get(v.id)!).push({ model: v.model, label: v.label, error: v.error });
   const judges = JUDGES.map(judge => {
     const units = items.drawn[judge], seat = votersFor(judge);
     const vote = (id: string, model: string) => merged.get(id)?.find(v => v.model === model)?.label;
     const both = judge === 'gemini:gemini-3.5-flash' ? units.map(u => [vote(u.id, 'openai:gpt-6.2-astra'), vote(u.id, 'anthropic:claude-opus-5-5')]).filter(([a, b]) => a && b && a !== CANT_TELL && b !== CANT_TELL) : null;
-    return { judge, r138: checkJudge(judge, units, merged, [...seat.ledger, ...seat.external]),
+    return { judge, format_failures: { before_reask: formatFailures(units, id => ledger.votes[id]), after_reask: formatFailures(units, id => merged.get(id)) },
+      r138: checkJudge(judge, units, merged, [...seat.ledger, ...seat.external]),
       ledger_only: seat.external.length ? checkJudge(judge, units, merged, seat.ledger) : null,
       astra_opus: both && { both_decided: both.length, agree: both.filter(([a, b]) => a === b).length, agreement: both.length ? both.filter(([a, b]) => a === b).length / both.length : null } };
   });
   const passes = !ledger.keyless && judges.every(j => j.r138.passes);
   const manifest = join(out, 'chunks.json');
   writeFileSync(join(out, `judge-check${suffix}.json`), JSON.stringify({ preregistration: PREREGISTRATION, seed: SEED, per_judge: PER_JUDGE, census: items.census, census_sha256: items.census_sha256, keyless: ledger.keyless,
+    reask: { line: REASK_LINE, reasked: reasks.length, fixed: reasks.filter(x => x.label !== null).length, matches_first_trailing: reasks.filter(x => x.matches_first_trailing).length },
     fourth_family: { model: FOURTH.model, route: 'blind Capy subagents labelling chunk files', chunks: existsSync(manifest) ? JSON.parse(readFileSync(manifest, 'utf8')).chunks : [] },
     task: TASK, judges, passes, disclosure: PANEL_DISCLOSURE }, null, 1) + '\n');
   console.log(JSON.stringify({ passes, judges: judges.map(j => ({ judge: j.judge, kappa: j.r138.kappa, decided: j.r138.decided, cant_tell_share: j.r138.cant_tell_share, failures: j.r138.failures, ledger_only_kappa: j.ledger_only?.kappa ?? null, astra_opus: j.astra_opus })) }));

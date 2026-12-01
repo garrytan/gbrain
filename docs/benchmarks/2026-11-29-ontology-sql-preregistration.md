@@ -490,6 +490,14 @@ as not checked. The check is `eval/runner/ontology-sql/beam-judge-check.ts`, and
    families) beside the three-family result, and for the gemini-3.5-flash judge how often Astra and Opus agree. It says
    the judges were checked by a model panel, not people.
 
+5. **One reask for a reply that breaks the format** (added during the label run). Claude Opus 5.5 sometimes wrote one
+   sentence before its JSON object, which the reply contract counts as a failed vote. After the label run, each ledger
+   vote whose reply broke the contract (not a failed request) is asked once more with the same blind prompt plus one
+   line, "Output ONLY the single JSON object with no leading text.", and never with the first reply. Both raw replies
+   stay in the vote log, a vote already re-asked is never sent again, and the 1% gate counts votes still broken after
+   that one retry. The results page reports the format failures before and after the reask, and how often the new label
+   matches a valid object at the end of the first reply.
+
 ## Disclosures
 
 gbrain is Garry Tan's own project. Disclosure: Y Combinator, which Garry Tan runs, is an investor in Particle, which
