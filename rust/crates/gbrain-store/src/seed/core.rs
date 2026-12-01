@@ -52,6 +52,7 @@ static SOURCES: Relation = Relation {
         ("incarnation", Kept),
         ("created_at", Kept),
         ("chunker_version", Kept),
+        ("last_commit", Kept),
         ("trust_frontmatter_overrides", Unmapped(Some("false"))),
         ("purge_epoch", Unmapped(Some("0"))),
     ],
@@ -74,7 +75,7 @@ fn import_source(tx: &mut dyn KvWrite, row: &Row, _: &mut Losses) -> Result<Outc
         upstream_checked_at_us: None,
         upstream_commit: None,
         upstream_behind: None,
-        last_commit: None,
+        last_commit: row.text("last_commit"),
         newest_content_at_us: None,
         purge_epoch: 0,
     };

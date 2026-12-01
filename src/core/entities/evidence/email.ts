@@ -87,7 +87,7 @@ function jaccard(x: Set<string>, y: Set<string>, drop: string[]): number {
 /** The email signals of a pair, or `disabled` with the reason when a role or crowded address turns email evidence off. */
 export function emailSignals(index: EmailIndex, carriers: Map<string, string[]>, a: PersonPage, b: PersonPage): { signals: EmailSignal[]; disabled?: string } {
   const handles = [...a.handles, ...b.handles].filter(h => h.startsWith('e:'));
-  if (handles.some(isRoleHandle)) return { signals: [], disabled: 'role address' };
+  if (handles.some(h => isRoleHandle(h, [a.title, b.title]))) return { signals: [], disabled: 'role address' };
   if (handles.some(h => (carriers.get(h)?.length ?? 0) > CROWDED_LIMIT)) return { signals: [], disabled: 'shared address' };
   if (!index.pages) return { signals: [] };
   const xs = own(a, b);

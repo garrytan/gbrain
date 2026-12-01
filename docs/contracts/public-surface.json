@@ -3567,6 +3567,7 @@
     "setup_serves_unreadable": 1,
     "setup_team_unbound": 1,
     "shadow_drill_failed": 1,
+    "shadow_reseed_refused": 1,
     "shared_skills_unavailable": 1,
     "shared_skills_unmanifested": 1,
     "shared_skills_unsupported": 1,

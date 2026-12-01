@@ -20,6 +20,7 @@ use crate::error::{CONSTRAINT_VIOLATION, INVALID_ARGUMENT, Result, StoreError};
 use crate::facts::{PrivacyPolicy, page_hidden};
 use crate::kv::{KvRead, KvWrite, prefix_end, scan_prefix};
 use crate::links::{missing, no_nul};
+use crate::owner_only::OwnerOnlyForm;
 use crate::pages::{PageRecord, clean, next_id, read_page, read_page_by_id, scope_sources};
 use crate::sources::DEFAULT_SOURCE;
 use crate::trust::TrustPolicy;
@@ -361,14 +362,20 @@ pub(crate) fn remove_page_timeline(tx: &mut dyn KvWrite, page_id: u64) -> Result
     tx.delete(&keys::timeline_latest(page_id))
 }
 
-/// `privateTimelineEventFilterForCaller(te)`: an entry with no event page passes. Otherwise its
-/// event page, read by id whatever its source or deleted state (the SQL is an `EXISTS` on the id
-/// alone), must exist and pass the page policy.
+/// `privateTimelineEventFilterForCaller(te)`: the entry is hidden when it is marked owner-only
+/// (`ownerOnlyTimelineAllowedSql`, a seeded mark: `owner_only_marks.rs`). An entry with no event
+/// page passes the rest. Otherwise its event page, read by id whatever its source or deleted
+/// state (the SQL is an `EXISTS` on the id alone), must exist and pass the page policy.
 pub(crate) fn event_visible(
     read: &dyn KvRead,
     entry: &TimelineRecord,
     policy: &PrivacyPolicy,
 ) -> Result<bool> {
+    if policy.owner_only == OwnerOnlyForm::Fn
+        && crate::owner_only::row_owner_only(read, policy.owner_only, "timeline_entries", entry.id)?
+    {
+        return Ok(false);
+    }
     let Some(id) = entry.event_page_id else {
         return Ok(true);
     };

@@ -22,7 +22,7 @@
 use super::*;
 use crate::cli_reads::pg_text::jsonb_value;
 use crate::env::{civil_from_days, days_from_civil};
-use crate::facts::{PrivacyPolicy, fact_fingerprint, page_hidden, read_fact};
+use crate::facts::{PrivacyPolicy, fact_fingerprint, read_fact};
 use crate::timeline::parse_date;
 use crate::timeline_queries::timestamptz_text;
 
@@ -398,9 +398,7 @@ impl Store {
             if !in_scope(&input.source_ids, &page.source_id) {
                 continue;
             }
-            if let Some(policy) = &input.exclude_private
-                && page_hidden(&*read, page, policy)?
-            {
+            if private_take(&*read, &take, page, &input.exclude_private)? {
                 continue;
             }
             n += 1;

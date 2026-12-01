@@ -141,6 +141,37 @@ describe('planPins', () => {
   });
 });
 
+describe('the file gbrain-evals really emits (test/fixtures/eval-gates, see its README)', () => {
+  const REAL = readFileSync(join(import.meta.dir, 'fixtures', 'eval-gates', 'v0.60.777.0-8e36959c52cf.json'), 'utf8');
+  const real = JSON.parse(REAL) as Record<string, any>;
+  const TAG = 'v0.60.777.0';
+  const NAME = `${real.evals_commit}.json`;
+
+  test('is pinned: buildPin reads it, and the pin carries its own digest, tag, commit and target', () => {
+    const pin = buildPin(TAG, REAL, NAME, EVALS_REF, real.gbrain_commit);
+    expect(pin).toEqual({
+      schema_version: 1, gbrain_tag: TAG, gbrain_commit: real.gbrain_commit, evals_commit: real.evals_commit, evals_ref: EVALS_REF,
+      path: `eval/results/engine-bench/eval-gates/${TAG}/${NAME}`,
+      url: `https://raw.githubusercontent.com/garrytan/gbrain-evals/${EVALS_REF}/eval/results/engine-bench/eval-gates/${TAG}/${NAME}`,
+      sha256: '1cd7de69119fb5ed11cc4abff36307a7ce565f7652a77c237ded802ea61292e7', target: 'linux-x64-glibc',
+    });
+    expect(parsePin(JSON.stringify(pin))).not.toBeNull();
+  });
+
+  test('the publisher plans a pin for it, and a copy with a wrong-shaped field pins nothing', async () => {
+    const source = (text: string): PinSource => world({ releases: [release(TAG)], files: { [TAG]: [{ name: NAME, text }] }, tags: { [TAG]: real.gbrain_commit } });
+    const plan = await planPins(source(REAL));
+    expect(plan.publish.map(p => p.tag)).toEqual([TAG]);
+    expect(plan.publish[0]!.pin.evals_commit).toBe(real.evals_commit);
+    expect(plan.conflicts).toEqual([]);
+    const mutated = (patch: (f: Record<string, any>) => void): string => { const f = JSON.parse(REAL); patch(f); return JSON.stringify(f); };
+    for (const text of [
+      mutated(f => { f.schema_version = 1; }), mutated(f => { f.engine_format_version = 7; }), mutated(f => { f.gates.E1.threshold = 0.9; }),
+      mutated(f => { f.gates.E1.rows = 3; }), mutated(f => { f.receipt_links = ['a']; }),
+    ]) expect((await planPins(source(text))).publish).toEqual([]);
+  });
+});
+
 describe('githubSource', () => {
   test('a failed HTTP call throws instead of reading as "no file", and a missing directory is empty', async () => {
     const answer = (status: number): typeof fetch => (async () => new Response('{}', { status })) as unknown as typeof fetch;

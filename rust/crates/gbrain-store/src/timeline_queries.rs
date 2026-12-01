@@ -410,7 +410,8 @@ fn who_names(page: &PageRecord, slug: &str) -> bool {
 /// With a `policy` (`excludePrivate`), an entry drops when the policy hides its depth page
 /// (`privatePagesFilterForCaller('p')`) or its event page (`privateTimelineEventFilterForCaller`,
 /// an `EXISTS` on the event page by id: it judges the event page whatever its source or deleted
-/// state, so an event page outside the scope still hides the row).
+/// state, so an event page outside the scope still hides the row). A policy in the function form
+/// also drops an entry that is marked owner-only (`ownerOnlyTimelineAllowedSql`, a seeded mark).
 fn joined_entries(
     read: &dyn KvRead,
     scope: &Option<BTreeSet<String>>,
@@ -451,7 +452,13 @@ fn joined_entries(
             continue;
         }
         if let Some(policy) = policy
-            && page_hidden(read, &depth, policy)?
+            && (page_hidden(read, &depth, policy)?
+                || crate::owner_only::row_owner_only(
+                    read,
+                    policy.owner_only,
+                    "timeline_entries",
+                    entry.id,
+                )?)
         {
             continue;
         }
