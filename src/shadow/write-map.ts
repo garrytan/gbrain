@@ -395,7 +395,7 @@ export const UNMAPPED_WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'deleteTakesByIds', 'deleteTerminalJob', 'deleteUnkeptChunks', 'deleteUnreferencedPurgedTexts',
   'deleteUnstagedSegmentChunks', 'deriveAccessReaders', 'detachChildJob', 'detachPageOrigin', 'endBeliefLifetime',
   'endWakeWatches', 'enrollSharedSkillMember', 'ensureAccessPolicyState', 'ensureDreamMapConfigRow',
-  'ensureFactsKeywordIndex', 'expireAllOauthCredentials', 'expireAndDetachFact', 'expireCapturedFacts',
+  'ensureFactsKeywordIndex', 'expireAllOauthCredentials', 'expireAndDetachFact', 'expireCapturedFacts', 'expireConnectorFacts',
   'expireDerivedFacts', 'expireFactAtDate', 'expireFactInPlace', 'expireFactRows', 'expireFactSuperseded',
   'expireFactWithNote', 'expireFactsByIds', 'expireFactsByWithdrawal', 'expireFactsOfGonePages', 'expirePageFactsBySource',
   'expireSourceFactNow', 'expireSpendReservations', 'expireSupersededFact', 'failEffectRow',

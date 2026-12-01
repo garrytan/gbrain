@@ -19,10 +19,10 @@
  *    cannot import. Two have no typed writer on a Rust brain: the managed-sync cursor header (its writer runs inside the
  *    sync's own statements) and the managed-atom hold (its writer is the atom admission transaction, raw SQL). Those rows
  *    are written through the typed `writeOpCheckpointRecord` in exactly the shape the writers store (documented at the call).
- *    Normalised: timestamps and generated ids; the machine-speed telemetry (timings_ms, duration_ms); and, in a managed sync's pass row,
- *    two counters that record how the sync's own writer ran, not what the reads return: obligations.converged.request_hwm (3 on Rust, 2 on
- *    the other arms) and telemetry.levels, whose whole and patched counts are collapsed to their sum, `rounds` (round 2 counts whole reads on
- *    Rust, patched reads elsewhere; `levels` counts rounds, not files). Cause, found on origin/rust-engine/main and not caused by this
+ *    Normalised: timestamps and generated ids, and the machine-speed telemetry (timings_ms, duration_ms). One exact exception, on the
+ *    Rust arm only, for the clean source's managed-sync pass row: obligations.converged.request_hwm is 3 (2 on the other arms) and
+ *    telemetry.levels is whole 2 / patched 0 (whole 1 / patched 1 elsewhere; `levels` counts rounds, not files). The test asserts those
+ *    exact Rust values, then compares the row with the other arms' values. Cause, found on origin/rust-engine/main and not caused by this
  *    branch: on Rust the confirm proof is refused (sync-pass-confirm.ts:155 no_xids; sync-pass.ts:1063 forces round(false)), so round 2
  *    counts reads.whole instead of patched (sync-pass-run.ts:1036), and sync-pass-run.ts:1087 does not fold the end stamp, so stampAt
  *    (sync-pass-run.ts:969-976) admits a separate __managed_sync_checkpoint__ request (seq 3). The final state is identical on every arm
@@ -282,17 +282,20 @@ describe('the managed-sync and checkpoint reads, on rows a brain really keeps', 
             const incarnation = { blocked: (await engine.readSourceMembership('blocked'))!.incarnation, clean: (await engine.readSourceMembership('clean'))!.incarnation };
             const label = (value: unknown) => JSON.parse(Object.entries(incarnation).reduce((text, [name, id]) => text.split(id).join(`<${name}>`), JSON.stringify(value))
               .replace(/\b[0-9a-f]{40}\b/g, '<sha>').replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/g, '<uuid>'));
-            // The telemetry that depends on the machine's speed (timings and durations) is not compared. Two more fields record how the sync's own
-            // writer ran, not what the reads return (see the header): the request high-water mark, and the level counts, where `levels` counts
-            // rounds (level reads), not files, and the whole/patched split of those rounds is collapsed to their sum. Every other field of a pass
-            // row is compared.
-            const steady = (value: unknown): unknown => {
-              const row = value as { telemetry?: { timings_ms?: unknown; duration_ms?: unknown; levels?: Record<string, unknown> }; obligations?: { converged?: Record<string, unknown> } } | null;
+            // The telemetry that depends on the machine's speed (timings and durations) is not compared. One more exception, and only this one:
+            // on the Rust arm, the clean source's pass row records the confirm-proof cause named in the header (TODOS.md:
+            // rust-managed-sync-confirm-proof). Its request high-water mark is 3, not 2, and its round 2 is a whole read, not a patched one.
+            // Those exact Rust values are asserted and then replaced by the other arms' values; no other field, row or arm is touched, so the
+            // test fails here (and this exception must be removed) the day the Rust store proves the confirm round.
+            const steady = (value: unknown, sourceId: string): unknown => {
+              const row = value as { telemetry?: Record<string, unknown> & { levels?: unknown }; obligations?: { converged?: Record<string, unknown> } } | null;
               if (!row?.telemetry) return value;
-              const { timings_ms: _t, duration_ms: _d, levels, ...telemetry } = row.telemetry as Record<string, unknown> & { levels?: Record<string, unknown> };
-              const converged = row.obligations?.converged && { ...row.obligations.converged, request_hwm: '<hwm>' };
-              return { ...row, ...(row.obligations ? { obligations: { ...row.obligations, ...(converged ? { converged } : {}) } } : {}),
-                telemetry: { ...telemetry, ...(levels ? { levels: { heads: levels.heads, rounds: Number(levels.whole) + Number(levels.patched) } } : {}) } };
+              const { timings_ms: _t, duration_ms: _d, ...telemetry } = row.telemetry;
+              if (backend !== 'rust' || sourceId !== 'clean') return { ...row, telemetry };
+              expect(row.obligations?.converged?.request_hwm).toBe('3');
+              expect(telemetry.levels).toEqual({ heads: 1, whole: 2, patched: 0 });
+              return { ...row, obligations: { ...row.obligations, converged: { ...row.obligations!.converged, request_hwm: '2' } },
+                telemetry: { ...telemetry, levels: { heads: 1, whole: 1, patched: 1 } } };
             };
             const stops = await engine.listManagedSyncPassStops();
             const single = await engine.readManagedSyncPassRow(MANAGED_SYNC_PASS_OP, `blocked:${incarnation.blocked}`);
@@ -310,7 +313,7 @@ describe('the managed-sync and checkpoint reads, on rows a brain really keeps', 
             expect(live.map((row) => [row.source_id, row.value.telemetry.outcome])).toEqual([['blocked', 'blocked'], ['clean', 'synced']]);
             expect(liveScoped).toEqual(['clean']);
             expect(blocked.map((b) => [b.source_id, b.code])).toEqual([['blocked', 'invalid_params']]);
-            return shape(label({ statuses, stops, single: single && { ...single, value: steady(single.value) }, live: live.map((row) => ({ ...row, value: steady(row.value) })), blocked }));
+            return shape(label({ statuses, stops, single: single && { ...single, value: steady(single.value, 'blocked') }, live: live.map((row) => ({ ...row, value: steady(row.value, row.source_id) })), blocked }));
           } finally { await disposePersistenceConsumer(engine); }
         });
       } finally { rmSync(home, { recursive: true, force: true }); }
