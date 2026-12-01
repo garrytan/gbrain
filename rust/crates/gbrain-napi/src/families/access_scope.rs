@@ -171,7 +171,7 @@ impl Brain {
 
     /// `scopeCallerRecord(handle, inputs)`: the caller record the store builds for a live session's principal
     /// (`gbrain_store::access_record`), from which every privacy policy of its calls is derived. Refuses
-    /// `permission_denied` for a dead handle.
+    /// `permission_denied` for a dead handle, and when the token is no longer bound to the session's member.
     #[napi]
     pub fn scope_caller_record<'env>(
         &self,
@@ -193,7 +193,7 @@ impl Brain {
             let principal = scope.principal().ok_or_else(refused)?;
             let inputs: RecordInputs =
                 crate::store_binding::required(inputs, "scopeCallerRecord inputs")?;
-            s.token_caller_record(principal.token_id(), &inputs)
+            s.scope_caller_record(principal, &inputs)
         })
     }
 

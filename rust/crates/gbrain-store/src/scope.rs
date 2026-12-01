@@ -75,7 +75,7 @@ pub struct Scope {
 }
 
 /// The one refusal every gate failure gives.
-fn refused() -> StoreError {
+pub(crate) fn refused() -> StoreError {
     StoreError::new(
         "permission_denied",
         "this credential cannot open a multi-user session on this brain",

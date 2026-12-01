@@ -175,6 +175,37 @@ fn a_change_after_admission_refuses_the_next_call() {
 }
 
 #[test]
+fn a_rebind_after_the_last_check_never_becomes_the_reader() {
+    // The server checks the scope, then asks for the caller record: two store calls. A rebind committed between them
+    // keeps the revision, so only the record build can see it; it refuses rather than read as the new member.
+    let s = brain();
+    member(&s, "bob-example");
+    let id = token(&s, "alice-key", "secret-alice", Some("alice-example"));
+    let p = s.authenticate_bearer("secret-alice").unwrap();
+    let scope = Scope::from_principal(&s, &p).unwrap();
+    let inputs = crate::access_record::RecordInputs::default();
+    let record = s
+        .scope_caller_record(scope.principal().unwrap(), &inputs)
+        .unwrap();
+    assert_eq!(
+        record["identity"],
+        serde_json::json!(["member:alice-example"])
+    );
+    scope.revalidate(&s).unwrap();
+    let bob = crate::jobs::CredentialBinding {
+        member: Some("bob-example".into()),
+        ..Default::default()
+    };
+    s.write_credential_binding(crate::jobs::CredentialKind::Token, &id, &bob)
+        .unwrap();
+    denied(s.scope_caller_record(scope.principal().unwrap(), &inputs));
+    denied(scope.revalidate(&s));
+    // The diagnostic read with no session still reports the binding as it is now.
+    let now = s.token_caller_record(&id, &inputs).unwrap();
+    assert_eq!(now["identity"], serde_json::json!(["member:bob-example"]));
+}
+
+#[test]
 fn the_embedded_caller_is_trusted_as_today() {
     let s = store();
     let scope = Scope::trusted_local(&serde_json::json!({ "identity": [] }));
