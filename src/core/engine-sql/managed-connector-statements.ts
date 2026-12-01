@@ -148,13 +148,13 @@ export const CONNECTOR_SYNC_STATEMENTS = {
   // The enrich pass (enrich.ts proposeEnrichment): the source's contact cards, the person pages linked to them outside
   // the connectors, a person page's active facts from other writers, and the Google contact pages.
   apple_contacts_cards: { kind: 'read', sql: `SELECT id, slug, frontmatter FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND frontmatter ? 'apple_contact_id' ORDER BY slug COLLATE "C"` },
-  apple_contacts_card_people: { kind: 'read', sql: `SELECT DISTINCT ec.page_id AS card_page, p.source_id, p.slug, p.frontmatter
+  apple_contacts_card_people: { kind: 'read', sql: `SELECT * FROM (SELECT DISTINCT ec.page_id AS card_page, p.source_id, p.slug, p.frontmatter
        FROM entity_identities ec
        JOIN entity_identities ep ON ep.entity_id = ec.entity_id AND ep.page_id <> ec.page_id
        JOIN pages p ON p.id = ep.page_id AND p.deleted_at IS NULL AND p.type = 'person'
        JOIN sources s ON s.id = p.source_id AND s.archived IS NOT TRUE AND COALESCE(s.config->>'kind','') <> ALL($2::text[])
-      WHERE ec.source_id = $1
-      ORDER BY 1, 2, 3` },
+      WHERE ec.source_id = $1) q
+      ORDER BY q.card_page, q.source_id COLLATE "C", q.slug COLLATE "C"` },
   apple_contacts_person_page_facts: { kind: 'read', sql: `SELECT fact, trust_tier, write_origin FROM facts WHERE source_id=$1 AND entity_slug=$2 AND expired_at IS NULL AND (valid_until IS NULL OR valid_until > now()) AND source NOT LIKE 'apple-contacts:%' AND source <> $3 ORDER BY id` },
   apple_contacts_google_contacts: { kind: 'read', sql: `SELECT p.source_id, p.slug, p.title, p.frontmatter FROM pages p JOIN sources s ON s.id = p.source_id
       WHERE s.config->>'kind' = 'google' AND s.archived IS NOT TRUE AND p.deleted_at IS NULL AND p.frontmatter ? 'google_contact_id' ORDER BY p.source_id COLLATE "C", p.slug COLLATE "C"` },
