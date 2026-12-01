@@ -395,6 +395,13 @@ export class RustEngine implements BrainEngine {
    */
   get ownerRole(): 'owner' | 'client' | null { return this._claiming ? 'owner' : this._owner?.role ?? null; }
 
+  /**
+   * True for a client of a brain server (`OpenRustEngineOptions.served`, rust-engine/served/engine.ts): it runs no owner
+   * election and has no owner socket, so `ownerRole` stays null, and its transactions cross protocol v3 (`txn`), so it
+   * can publish what it admits (persistence/consumer-election.ts `ownerSocketRole`).
+   */
+  get servedClient(): boolean { return this._served !== undefined; }
+
   /** The owner's call pool, when this process owns the brain. */
   ownerStats(): OwnerServerStats | null { return this._owner?.role === 'owner' ? this._owner.server.stats() : null; }
 

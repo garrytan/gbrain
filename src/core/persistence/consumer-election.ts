@@ -77,10 +77,16 @@ export function resetOwnConsumerForTest(): void { ownConsumerForced = null; }
 /**
  * The owner-socket role of an engine that has one (the Rust engine: `owner` when this process opened the store,
  * `client` when it reaches the owner over its socket, null mid-election), or undefined for an engine with no owner
- * socket (PGLite, Postgres).
+ * socket (PGLite, Postgres, and a Rust client of a brain server).
+ *
+ * A client of a brain server (multi-user trunk, rust-engine/served/engine.ts) never elects, so its `ownerRole` stays null
+ * for good; read as mid-election, its consumer would back off forever and every write it admits would stay queued
+ * (`write_pending`). Its transactions cross protocol v3, unlike the owner socket's, so it publishes what it admits with
+ * the full consumer it ran before the owner-role rule.
  */
 export function ownerSocketRole(engine: object): 'owner' | 'client' | null | undefined {
-  return 'ownerRole' in engine ? (engine as { ownerRole: 'owner' | 'client' | null }).ownerRole : undefined;
+  if (!('ownerRole' in engine) || (engine as { servedClient?: unknown }).servedClient === true) return undefined;
+  return (engine as { ownerRole: 'owner' | 'client' | null }).ownerRole;
 }
 
 /** The owner a waiter defers to, as its status and the `writer_pending` envelope name it. */
