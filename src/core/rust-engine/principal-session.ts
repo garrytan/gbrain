@@ -106,7 +106,8 @@ export async function openPrincipalSession(store: RustStore, bearer: string, add
           readOnly: opts.readOnly, privateReadableSources: [...opts.privateReadableSources ?? []],
           privateFactSources: [...opts.privateFactSources ?? []], processPrivacyRelaxed: remotePrivacyHatch(),
         }) as Record<string, unknown>;
-      } catch (error) { released = true; asDenied(error, `reason=record member=${member}`); }
+        // A refused record leaves the session in the store's capped table (only a failed check removes it): free it here.
+      } catch (error) { released = true; brain.releaseScope(handle); asDenied(error, `reason=record member=${member}`); }
       // The owner-only form's schema version is the store's own: the one in the record it built (A12).
       const version = (record.remotePolicy as { schemaVersion?: unknown } | undefined)?.schemaVersion;
       const storeSchemaVersion = typeof version === 'number' && Number.isInteger(version) ? version : null;
