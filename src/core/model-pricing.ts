@@ -293,8 +293,8 @@ export const CANONICAL_PRICING: Record<string, ModelPricing> = {
   // and estimates use peak. `deepseek-flash` (DeepSeek-V4.1-Flash) is the
   // current name; the legacy `deepseek-v4-flash` is served by the same model
   // and billed at the Flash price, so the pair stays in lockstep.
-  'deepseek:deepseek-flash':              { input:  0.30, output:  1.20 },
-  'deepseek:deepseek-v4-flash':           { input:  0.30, output:  1.20 },
+  'deepseek:deepseek-flash':              { input:  0.30, output:  1.20, cache_read: 0.006 },
+  'deepseek:deepseek-v4-flash':           { input:  0.30, output:  1.20, cache_read: 0.006 },
   'deepseek:deepseek-v4.1-flash-1017':    { input:  0.30, output:  1.20, cache_read: 0.006 },
   'deepseek:deepseek-v4-pro':             { input:  1.74, output:  3.48, cache_read: 0.145 },
   // xAI / Meta frontier models (checked 2026-12-01; standard tier + cache read).

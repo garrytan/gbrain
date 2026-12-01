@@ -205,6 +205,10 @@ describe("chat({ thinking: 'off' }) capability table: native Google and OpenAI (
     ['gemini-3-flash-preview', { thinkingLevel: 'minimal' }, H],
     ['gemini-3.5-flash-lite', { thinkingLevel: 'minimal' }, H],
     ['gemini-3.1-pro-preview', { thinkingLevel: 'low' }, H],
+    ['gemini-4-hydrogen', { thinkingLevel: 'low' }, H],
+    ['gemini-4-carbon', { thinkingLevel: 'low' }, H],
+    ['gemini-4-argon', { thinkingLevel: 'low' }, H],
+    ['gemini-4-neon', { thinkingLevel: 'low' }, H],
     ['gemini-4-flash', undefined, H],
   ];
   for (const [model, thinkingConfig, cap] of google) {

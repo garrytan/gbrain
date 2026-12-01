@@ -24,6 +24,10 @@ import { ENTITY, QUESTION, localCtx, seedBrain, stubAnswer, stubChat } from './h
 import { google } from '../src/core/ai/recipes/google.ts';
 import { anthropic } from '../src/core/ai/recipes/anthropic.ts';
 import { claudeCli } from '../src/core/ai/recipes/claude-cli.ts';
+import { thinkingOffControl } from '../src/core/ai/thinking-off.ts';
+import { THINKING_MODEL_MAX_OUTPUT_TOKENS, thinkingOffOutputCap } from '../src/core/ai/gateway.ts';
+import { rankOpenAIChatModels } from '../src/core/ai/openai-latest.ts';
+import { pickerChat, pickerReasons } from '../src/core/skills/resolver/router-http.ts';
 
 interface ExpectedFrontierRow {
   provider: string;
@@ -271,5 +275,112 @@ describe('GST-4681 — pinned-questions mode:full refresh on Gemini 4 models', (
       // Verify meter.totalSpent used exact model pricing (8,000 est input + 8,192 default max output), not fallback.
       expect(meter.totalSpent).toBeCloseTo((8_000 / 1_000_000) * inputRate + (8_192 / 1_000_000) * outputRate, 10);
     }
+  });
+});
+
+describe('GST-4681 — Gemini 4 thinking-off floor, skill-resolver Google thinkingLevel, gpt-6.1-terra metered-only, DeepSeek Flash lockstep', () => {
+  test('Gemini 4 tiers receive thinkingLevel:low and 32k headroom in thinking-off', () => {
+    for (const model of [
+      'google:gemini-4-neon',
+      'google:gemini-4-carbon',
+      'google:gemini-4-argon',
+      'google:gemini-4-hydrogen',
+      'google:gemini-3.8-flash',
+    ]) {
+      expect(thinkingOffControl(model)).toEqual({
+        set: { namespace: 'google', options: { thinkingConfig: { thinkingLevel: 'low' } } },
+        disables: false,
+      });
+      expect(thinkingOffOutputCap(model, 2000)).toBe(THINKING_MODEL_MAX_OUTPUT_TOKENS);
+    }
+    expect(thinkingOffControl('google:gemini-4-neon-image')).toBeUndefined();
+  });
+
+  test('skill-resolver router-http uses thinkingLevel:low and pickerReasons:true for Gemini 4 and 3.7/3.8-flash/3*-pro while keeping minimal for 3.5-flash-lite', async () => {
+    for (const lowModel of [
+      'google:gemini-4-neon',
+      'google:gemini-4-carbon',
+      'google:gemini-4-argon',
+      'google:gemini-4-hydrogen',
+      'google:gemini-3.8-flash',
+      'google:gemini-3.7-flash',
+      'google:gemini-3.1-pro',
+    ]) {
+      expect(pickerReasons(lowModel)).toBe(true);
+    }
+    expect(pickerReasons('google:gemini-3.5-flash-lite')).toBe(false);
+
+    const captured: Array<{ path: string; body: any }> = [];
+    const srv = Bun.serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      async fetch(req) {
+        captured.push({ path: new URL(req.url).pathname, body: await req.json() });
+        return Response.json({
+          candidates: [{ content: { parts: [{ text: '{"needed":false,"skills":[]}' }] }, finishReason: 'STOP' }],
+          usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 5, thoughtsTokenCount: 2 },
+        });
+      },
+    });
+    try {
+      const env = { GOOGLE_GENERATIVE_AI_BASE_URL: `http://127.0.0.1:${srv.port}` } as unknown as NodeJS.ProcessEnv;
+      for (const [model, expectedLevel] of [
+        ['google:gemini-4-neon', 'low'],
+        ['google:gemini-3.8-flash', 'low'],
+        ['google:gemini-3.5-flash-lite', 'minimal'],
+      ] as const) {
+        await pickerChat(
+          { model, system: 'sys', message: 'hi', maxTokens: 1024, signal: new AbortController().signal },
+          'stub-key',
+          env,
+        );
+        const last = captured[captured.length - 1]!;
+        expect(last.body.generationConfig.thinkingConfig).toEqual({ thinkingLevel: expectedLevel });
+      }
+    } finally {
+      srv.stop(true);
+    }
+  });
+
+  test('rankOpenAIChatModels treats gpt-6.1-terra as metered-only so pricing it does not flip OpenAI defaults', () => {
+    const withSix = rankOpenAIChatModels([
+      'gpt-6.2-sol',
+      'gpt-6.2-astra',
+      'gpt-6.1-terra',
+      'gpt-6.1-sol',
+      'gpt-6-luna',
+    ]);
+    expect(withSix.tiers).toEqual({
+      utility: 'openai:gpt-6-luna',
+      reasoning: 'openai:gpt-6.2-sol',
+      deep: 'openai:gpt-6.2-sol',
+      subagent: 'openai:gpt-6.2-sol',
+    });
+    expect(withSix.newestUnpriced).toBeUndefined();
+
+    // Account with gpt-6.1-terra alongside gpt-5.6 must not let gpt-6.1-terra hijack all four tiers.
+    const withFive = rankOpenAIChatModels([
+      'gpt-6.1-terra',
+      'gpt-5.6-sol',
+      'gpt-5.6-terra',
+      'gpt-5.6-luna',
+    ]);
+    expect(withFive.tiers).toEqual({
+      utility: 'openai:gpt-5.6-luna',
+      reasoning: 'openai:gpt-5.6-terra',
+      deep: 'openai:gpt-5.6-sol',
+      subagent: 'openai:gpt-5.6-terra',
+    });
+    expect(withFive.newestUnpriced).toBeUndefined();
+
+    // Account exposing only gpt-6.1-terra returns null tiers rather than adopting it as default.
+    expect(rankOpenAIChatModels(['gpt-6.1-terra'])).toEqual({ tiers: null });
+  });
+
+  test('DeepSeek Flash aliases stay in lockstep with deepseek-v4.1-flash-1017 including cache_read', () => {
+    const expected = { input: 0.30, output: 1.20, cache_read: 0.006 };
+    expect(CANONICAL_PRICING['deepseek:deepseek-flash']).toEqual(expected);
+    expect(CANONICAL_PRICING['deepseek:deepseek-v4-flash']).toEqual(expected);
+    expect(CANONICAL_PRICING['deepseek:deepseek-v4.1-flash-1017']).toEqual(expected);
   });
 });
