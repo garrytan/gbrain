@@ -7,13 +7,16 @@
  *   bun eval/runner/live-recall/tasks.ts freeze (--fixture | --tasks <private.jsonl> --gbrain <checkout>@<commit>
  *     [--database-url-env LIVE_RECALL_DATABASE_URL]) --out <freeze.json>
  *   bun eval/runner/live-recall/tasks.ts estimate --tasks <private.jsonl> --freeze <freeze.json> --smoke <smoke run dir>
- *     --smoke-check <smoke judge-check dir> --gbrain <checkout>@<commit> [--database-url-env ...] [--out <estimate.json>]
+ *     --smoke-check <smoke judge-check dir> --gbrain <checkout>@<commit> [--arms A,B,C,D,grep] [--models <ids>] [--database-url-env ...] [--out <estimate.json>]
  *   bun eval/runner/live-recall/tasks.ts judge-check (--fixture | --tasks <private.jsonl> --freeze <freeze.json> --gbrain ...)
  *     --budget-usd <dollars> --budget-ledger <ledger> [--limit 20] [--out <judge-check dir>] [--resume [--window-note <id>]]
  *     [--truncation-waiver <GBEV-3 note>]
+ *   bun eval/runner/live-recall/tasks.ts export-dry-run (--fixture | --gbrain <checkout>@<commit> [--database-url-env ...])
+ *     [--export-root /data/tmp] [--max-export-bytes 20GiB] [--max-disk-usage-pct 80] [--out <dry-run.json>]
  *   bun eval/runner/live-recall/tasks.ts run (--fixture | --tasks <private.jsonl> --freeze <freeze.json> --gbrain ...
  *     --judge-check <judge-check.json> [--judge-check-waiver <GBEV-3 note>]) --budget-usd <dollars> --budget-ledger <ledger>
- *     [--forms paraphrase,exact] [--arms A,B,C,D] [--models <ids>] [--limit <tasks>] [--concurrency 4] [--out <run dir>]
+ *     [--forms paraphrase,exact] [--arms A,B,C,D,grep] [--models <ids>] [--limit <tasks>] [--concurrency 4] [--out <run dir>]
+ *     [--export-root /data/tmp] [--max-export-bytes 20GiB] [--max-disk-usage-pct 80] [--dry-run-export]
  *     [--resume [--window-note <id>] [--truncation-waiver <GBEV-3 note>]]
  *   bun eval/runner/live-recall/tasks.ts judge <run dir> [--window-note <extension id> --budget-usd <new cap>]
  *     [--truncation-waiver <GBEV-3 note>]
@@ -32,23 +35,25 @@
  * the steps, abort codes and recovery are in RUN-KIT.md, "Phase 2". Exit status: 0 complete, 1 incomplete, 2 usage error,
  * 3 abort, 4 unexpected error, 5 a freeze under 60 kept tasks, 6 cap stop, 7 a judge check that did not pass (R78).
  */
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join, resolve } from 'node:path';
 import { budgetOptionsFrom, closeRun, readLedger, setRunBudget, type BudgetRun, type PaidRequestGuard } from '../budget-ledger.ts';
 import { priceUsage, provider, type Usage } from '../cat40/loop.ts';
 import { gbrainSpecFrom, importGbrain, resolveGbrainUnderTest, type GbrainUnderTest } from '../gbrain-under-test.ts';
 import { gbrainPin } from '../gbrain-version.ts';
 import { isCapStop, openBudgetItem } from '../refresh-barrier/ledger.ts';
 import { ABORT_CODES, LiveRecallAbort, checkSchema, installGuards, openPostgresBrain, verifyReadOnly, type GuardCounters } from './brain.ts';
+import { GREP_TOOLS, indexConfinedFiles, resolveRipgrepBin } from './grep-arm.ts';
+import { DEFAULT_MAX_DISK_USAGE_PCT, DEFAULT_MAX_EXPORT_BYTES, EXPORT_DIR_PREFIX, defaultExportRoot, deleteAndVerifyExportDir, exportRemoteAccessiblePages, openExportedBrain, parseByteLimit, type DiskSpaceInfo, type ExportHandle } from './grep-export.ts';
 import { FAILURE_STAGES, FIXTURE_DIR, GOLD_MISSING_CAP, PREFLIGHT_PROBE, buildFixtureBrain, captureOutput } from './run.ts';
 import { GOLD_FOUND_BY } from './scorecard.ts';
 import {
-  ARMS, EFFORT, FORMS, MAX_ATTEMPTS, MAX_OUTPUT_TOKENS, MAX_TURNS, PASTE_CHARS, PASTE_PAGES, TOOL_RESULT_CHARS, episodeKey, judgeEpisode, openReader, runEpisode,
+  ALL_ARMS, ARMS, EFFORT, FORMS, MAX_ATTEMPTS, MAX_OUTPUT_TOKENS, MAX_TURNS, PASTE_CHARS, PASTE_PAGES, TOOL_RESULT_CHARS, episodeKey, judgeEpisode, openReader, runEpisode,
   type AnswerRecord, type EpisodeContext, type GbrainReader, type JudgeRecord, type Task, type TaskArm, type TaskForm,
 } from './task-arms.ts';
-import { JUDGE_PAGE_CHARS, LABELLERS, LABEL_EFFORT, MODELS, judgeFor, secondJudgeFor } from './task-judge.ts';
+import { JUDGE_PAGE_CHARS, LABELLERS, LABEL_EFFORT, MODELS, SUPPORTED_MODELS, judgeFor, secondJudgeFor } from './task-judge.ts';
 import { JUDGE_CHECK_KAPPA, JUDGE_CHECK_MIN_LABELS, JUDGE_CHECK_SCHEMA, SEED, TRUNCATION_CAP, TYPES, buildTaskScorecard, checkOutbound, goldClusterSummary, judgeCheck, primaryMdd, renderTaskMarkdown, taskNeedles } from './task-scorecard.ts';
 
 const REPO_ROOT = resolve(import.meta.dir, '../../..');
@@ -74,9 +79,10 @@ export const JUDGE_CHECK_CAP_USD = 200;
 /** The cost gate: the projected paraphrase pass may use at most this share of the cap, and the total at most the cap. */
 export const COST_GATE_SHARE = 0.75;
 export const TASK_CONCURRENCY = 4;
+export const MAX_CONCURRENCY = 8;
 export const PROVIDER_CONCURRENCY = 4;
 /** The descriptive second judge reads particle-1's paraphrase rows of these arms. */
-export const SECOND_JUDGE_ARMS: readonly TaskArm[] = ['B', 'C', 'D'];
+export const SECOND_JUDGE_ARMS: readonly TaskArm[] = ['B', 'C', 'D', 'grep'];
 /**
  * Run identity a --resume must share with the session that started the run directory: the harness, gbrain, the barrier
  * kind, the reader's source (run.json's local source_id, which the scorecard never carries), the brain's configured
@@ -84,12 +90,13 @@ export const SECOND_JUDGE_ARMS: readonly TaskArm[] = ['B', 'C', 'D'];
  */
 const RESUME_IDENTITY = [
   'harness_digest', 'gbrain_loaded_version', 'gbrain_loaded_commit', 'schema_version', 'barrier', 'source_id', 'search_mode', 'reranker_enabled', 'reranker_model', 'embedding_model',
-  'crag_escalation', 'crag_think', 'result_cache', 'tool_defs_digest', 'models', 'arms', 'forms', 'kept_ids', 'judges', 'labellers', 'label_effort',
+  'crag_escalation', 'crag_think', 'result_cache', 'tool_defs_digest', 'export_sha256', 'models', 'arms', 'forms', 'kept_ids', 'judges', 'labellers', 'label_effort',
 ] as const;
 const AUDIT_ROWS = 30;
 const KEY_ENV = { anthropic: 'ANTHROPIC_API_KEY', openai: 'OPENAI_API_KEY', particle: 'PARTICLE_API_KEY', gemini: 'GEMINI_API_KEY' } as const;
 export const HARNESS_FILES = [
   'eval/runner/live-recall/tasks.ts', 'eval/runner/live-recall/task-arms.ts', 'eval/runner/live-recall/task-judge.ts', 'eval/runner/live-recall/task-scorecard.ts',
+  'eval/runner/live-recall/grep-export.ts', 'eval/runner/live-recall/grep-arm.ts',
   'eval/runner/live-recall/brain.ts', 'eval/runner/live-recall/run.ts', 'eval/runner/live-recall/scorecard.ts', 'eval/runner/cat40/loop.ts',
   'eval/runner/budget-ledger.ts', 'eval/runner/refresh-barrier/ledger.ts', 'eval/runner/providers/openai-compatible.ts', 'eval/runner/stats/paired.ts', 'eval/runner/q2/stats.ts',
   'eval/runner/q1/usage.ts', 'eval/runner/usage-receipt.ts', 'eval/runner/metering-proxy.ts', 'eval/runner/metrics.ts',
@@ -539,6 +546,20 @@ export interface RunOptions {
   judgeCheckPath?: string | null; judgeCheckWaiver?: string | null;
   /** GBEV-3's note lifting an LR_JUDGE_TRUNCATED stop for the truncations recorded so far. */
   truncationWaiver?: string | null;
+  /** Root directory for the confined grep baseline export (defaults to /data/tmp when present, else os.tmpdir()). */
+  exportRoot?: string;
+  /** Maximum bytes permitted for the grep baseline Markdown export (default 20 GiB). */
+  maxExportBytes?: number;
+  /** Maximum filesystem usage percentage permitted on exportRoot (default 80%). */
+  maxDiskUsagePct?: number;
+  /** Optional ripgrep binary override (defaults to /usr/bin/rg, falling back to rg on PATH). */
+  rgBin?: string;
+  /** Test hook for deterministic disk usage cap checks. */
+  diskUsagePct?: (dir: string) => number;
+  /** Test hook for deterministic projected disk space checks. */
+  diskSpace?: (dir: string) => DiskSpaceInfo;
+  /** Test hook overriding deleteAndVerifyExportDir for cleanup-failure tests. */
+  deleteExportDir?: (dir: string) => boolean;
 }
 
 interface RunFile {
@@ -546,7 +567,10 @@ interface RunFile {
   tasks_path: string; tasks_sha256: string; kept_ids: string[]; source_id: string;
   task_summary: { submitted: number; kept_at_freeze: number; dropped_unreachable: number; gold_missing_at_run: number; sha_prefix: string; n_frozen: number };
   gold_page_chars_mean: number;
-  custody: { readonly_verified_start: boolean; readonly_verified_end: boolean | null; guard_refusals: Record<string, number> };
+  custody: { readonly_verified_start: boolean; readonly_verified_end: boolean | null; guard_refusals: Record<string, number>; export_sha256?: string | null; export_file_count?: number | null; export_bytes?: number | null; export_deleted?: boolean | null };
+  export_sha256?: string | null; export_file_count?: number | null; export_bytes?: number | null; export_deleted?: boolean | null;
+  /** Local paths of all grep export directories ever created for this run (stays on box in run.json). */
+  export_dirs?: string[];
   budget: { runner: string; run_id: string; ledger_path: string; cap_usd: number; extensions?: CapExtension[] };
   forms: TaskForm[]; arms: TaskArm[]; models: string[];
   /** The judge check a counted run started from: its file hash, verdicts and any waiver. */
@@ -560,7 +584,150 @@ interface RunFile {
 /** One extension past a cap stop: the cap it lifted, the new cap, GBEV-3's extension id and the cap stop it supersedes. */
 interface CapExtension { from_usd: number; to_usd: number; window_note: string; at: string; cap_stop: Record<string, unknown> }
 
-export const paths = (dir: string) => ({ run: join(dir, 'run.json'), records: join(dir, 'records.local.jsonl'), capStop: join(dir, 'cap-stop.json'), auditKey: join(dir, 'audit-key.local.json'), auditRows: join(dir, 'audit-rows.local.jsonl'), judgeCheck: join(dir, 'judge-check.json') });
+export const paths = (dir: string) => ({
+  run: join(dir, 'run.json'),
+  records: join(dir, 'records.local.jsonl'),
+  capStop: join(dir, 'cap-stop.json'),
+  auditKey: join(dir, 'audit-key.local.json'),
+  auditRows: join(dir, 'audit-rows.local.jsonl'),
+  judgeCheck: join(dir, 'judge-check.json'),
+  grepExports: join(dir, 'grep-exports.local.json'),
+  runLock: join(dir, '.run.lock'),
+});
+
+function isPidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException)?.code === 'EPERM';
+  }
+}
+
+const RUN_LOCK_CORRUPT_GRACE_MS = 5_000;
+
+/**
+ * Acquire an exclusive per-run-directory lock held across stale-export
+ * reconciliation, export creation, episode execution, scoring and cleanup.
+ * Reclaims locks left behind by dead PIDs; refuses overlapping live invocations
+ * with LR_RUN_LOCKED so two runs on the same --out can never delete each
+ * other's active export directory.
+ */
+export function acquireRunDirLock(dir: string): () => void {
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const lockPath = paths(dir).runLock;
+  const token = randomBytes(12).toString('hex');
+  const payload = JSON.stringify({ pid: process.pid, token, started_at: new Date().toISOString() }) + '\n';
+
+  for (let attempt = 0; attempt < 3; attempt++) {
+    let fd: number | null = null;
+    try {
+      fd = openSync(lockPath, 'wx', 0o600);
+      writeFileSync(fd, payload, 'utf8');
+      closeSync(fd);
+      fd = null;
+      let released = false;
+      const release = () => {
+        if (released) return;
+        released = true;
+        process.off('exit', release);
+        try {
+          const cur = JSON.parse(readFileSync(lockPath, 'utf8'));
+          if (cur?.token === token) unlinkSync(lockPath);
+        } catch {
+          // Lock already removed or no longer owned by this invocation.
+        }
+      };
+      process.on('exit', release);
+      return release;
+    } catch (err) {
+      if (fd !== null) {
+        try { closeSync(fd); } catch { /* ignore */ }
+      }
+      if ((err as NodeJS.ErrnoException)?.code !== 'EEXIST') throw err;
+      let raw: string;
+      let mtimeMs: number;
+      try {
+        mtimeMs = statSync(lockPath).mtimeMs;
+        raw = readFileSync(lockPath, 'utf8');
+      } catch (readErr) {
+        if ((readErr as NodeJS.ErrnoException)?.code === 'ENOENT') continue;
+        throw new LiveRecallAbort('LR_RUN_LOCKED', 'run directory ' + dir + ' lock is unreadable');
+      }
+      let holderPid: number | null = null;
+      try {
+        const parsed = JSON.parse(raw);
+        if (typeof parsed?.pid === 'number' && Number.isInteger(parsed.pid) && parsed.pid > 0) holderPid = parsed.pid;
+      } catch {
+        holderPid = null;
+      }
+      if (holderPid !== null && isPidAlive(holderPid)) {
+        throw new LiveRecallAbort('LR_RUN_LOCKED', 'run directory ' + dir + ' is locked by active process pid ' + holderPid);
+      }
+      if (holderPid === null && Date.now() - mtimeMs < RUN_LOCK_CORRUPT_GRACE_MS) {
+        throw new LiveRecallAbort('LR_RUN_LOCKED', 'run directory ' + dir + ' is currently being locked by another process');
+      }
+      const stalePath = lockPath + '.stale.' + process.pid + '.' + token;
+      try {
+        renameSync(lockPath, stalePath);
+        rmSync(stalePath, { force: true });
+      } catch (reclaimErr) {
+        if ((reclaimErr as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+          throw new LiveRecallAbort('LR_RUN_LOCKED', 'could not reclaim stale run lock in ' + dir);
+        }
+      }
+    }
+  }
+  throw new LiveRecallAbort('LR_RUN_LOCKED', 'run directory ' + dir + ' is locked by another invocation');
+}
+
+/** Read all run-owned export directories persisted across sessions/crashes for this run directory. */
+export function readTrackedExportDirs(dir: string, previous?: Pick<RunFile, 'export_dirs'> | null): string[] {
+  const seen = new Set<string>();
+  const add = (list: unknown) => {
+    if (!Array.isArray(list)) return;
+    for (const item of list) if (typeof item === 'string' && item.length > 0) seen.add(item);
+  };
+  add(previous?.export_dirs);
+  const tracker = paths(dir).grepExports;
+  if (existsSync(tracker)) {
+    try {
+      add(JSON.parse(readFileSync(tracker, 'utf8'))?.dirs);
+    } catch {
+      // Ignore torn tracker; run.json export_dirs still carries prior paths.
+    }
+  }
+  return [...seen];
+}
+
+function writeTrackedExportDirs(dir: string, dirs: readonly string[]): void {
+  writeJson(paths(dir).grepExports, { dirs: [...new Set(dirs)] });
+}
+
+/** Delete and verify removal of every tracked run-owned grep export directory. */
+export function reconcileTrackedExportDirs(dir: string, previous?: Pick<RunFile, 'export_dirs'> | null, strict = true): { dirs: string[]; allDeleted: boolean } {
+  const dirs = readTrackedExportDirs(dir, previous);
+  let allDeleted = true;
+  for (const d of dirs) {
+    if (!basename(d).startsWith(EXPORT_DIR_PREFIX)) {
+      allDeleted = false;
+      if (strict) throw new LiveRecallAbort('LR_EXPORT_CLEANUP', 'tracked export path does not carry expected prefix');
+      continue;
+    }
+    try {
+      if (strict) {
+        if (!deleteAndVerifyExportDir(d)) allDeleted = false;
+      } else {
+        rmSync(d, { recursive: true, force: true });
+        if (existsSync(d)) allDeleted = false;
+      }
+    } catch (e) {
+      allDeleted = false;
+      if (strict) throw e;
+    }
+  }
+  return { dirs, allDeleted };
+}
 export const readRun = (dir: string): RunFile => JSON.parse(readFileSync(paths(dir).run, 'utf8'));
 const writeJson = (path: string, value: unknown) => writeFileSync(path, JSON.stringify(value, null, 2) + '\n', { mode: 0o600 });
 
@@ -645,6 +812,8 @@ export type RunResult = 'complete' | 'incomplete' | 'cap_stop';
 export async function runTaskSet(o: RunOptions, say: (line: string) => void): Promise<{ result: RunResult; scorecard: string; markdown: string }> {
   const p = paths(o.out);
   mkdirSync(o.out, { recursive: true, mode: 0o700 });
+  const releaseRunLock = acquireRunDirLock(o.out);
+  try {
   const store = new RecordStore(p.records);
   const waivers = truncationWaivers(existsSync(p.run) ? readRun(o.out).truncation_waivers : null, o.truncationWaiver, store.calls), waived = waivedOf(waivers);
   checkTruncation(store.calls, TRUNCATION_FLOOR, waived);
@@ -662,11 +831,22 @@ export async function runTaskSet(o: RunOptions, say: (line: string) => void): Pr
   const previous = o.resume && existsSync(p.run) ? readRun(o.out) : null;
   if (previous && previous.tasks_sha256 !== sha256(source)) throw new LiveRecallAbort('LR_FREEZE_MISMATCH', 'the resumed run was made on another task file');
   const judgeCheckRef = o.fixture || o.judgeCheck ? null : previous?.judge_check ?? readJudgeCheck(o.judgeCheckPath, source, o.judgeCheckWaiver, { models: o.models, arms: o.arms });
+  if (!Number.isInteger(o.concurrency) || o.concurrency < 1 || o.concurrency > MAX_CONCURRENCY) throw new Error('concurrency must be an integer between 1 and ' + MAX_CONCURRENCY);
+  const usesGrep = o.arms.includes('grep');
+  const usesGbrainRetrieval = o.arms.some(a => a === 'B' || a === 'C' || a === 'D');
+  if (usesGrep) resolveRipgrepBin(o.rgBin);
   const startedAt = new Date().toISOString();
   const refusals = watchRefusals();
   const brain = await openBrain(o, refusals.capped).catch(e => { refusals.restore(); throw e; });
   say('gbrain ' + o.gut.version + ', schema ' + brain.schemaVersion + ', barrier ' + brain.barrier + ', connection ' + brain.connection + '; read-only verified; private pages hidden from remote callers');
+  let exported: ExportHandle | null = null;
+  let runWritten = false;
+  let trackedExportDirs = readTrackedExportDirs(o.out, previous);
+  let runErr: unknown = null;
   try {
+    if (usesGrep && brain.reader.sourceId !== 'default') {
+      throw new LiveRecallAbort('LR_NON_DEFAULT_SOURCE', 'grep arm requires source default, got ' + brain.reader.sourceId);
+    }
     let candidates: Array<{ line: number; task: Task }>, summary: RunFile['task_summary'];
     if (o.fixture) {
       const { kept, dropped, reachable, gold } = await goldCheck(brain.reader, parsed);
@@ -693,44 +873,85 @@ export async function runTaskSet(o: RunOptions, say: (line: string) => void): Pr
       tasks = tasks.filter(t => ids.has(t.id));
     }
     say(summary.submitted + ' tasks submitted, ' + summary.kept_at_freeze + ' kept at the freeze, ' + summary.dropped_unreachable + ' dropped as unreachable to a remote caller, ' + summary.gold_missing_at_run + ' lost since; running ' + tasks.length);
-    await preflight(brain.reader);
-    refusals.check();
-    say('preflight passed: the public probe query ran clean through D\'s search and B\'s query tool');
     const pinCommit = (gbrainPin().split('#')[1] ?? 'unknown').toLowerCase();
     const hex = (v: string) => (/^[0-9a-f]{7,64}$/.test(v) ? v : 'unknown');
+    const baseIdentity: Record<string, unknown> = {
+      started_at: previous?.identity.started_at ?? startedAt, finished_at: null,
+      runner_commit: git(['rev-parse', 'HEAD']) || 'unknown', runner_dirty: git(['status', '--porcelain', '--untracked-files=no']) !== '', harness_digest: harnessDigest(),
+      gbrain_pin_version: JSON.parse(readFileSync(join(REPO_ROOT, 'node_modules/gbrain/package.json'), 'utf8')).version, gbrain_pin_commit: hex(pinCommit),
+      gbrain_loaded_version: o.gut.version, gbrain_loaded_commit: o.gut.overlay?.build.commit ?? hex(pinCommit), gbrain_overlay: o.gut.overlay !== null,
+      schema_version: brain.schemaVersion, engine: o.fixture ? 'pglite' : 'postgres', barrier: brain.barrier, connection: brain.connection, control: o.fixture,
+      search_mode: String(brain.knobs.resolved_mode), reranker_enabled: Boolean(brain.knobs.reranker_enabled), reranker_model: String(brain.knobs.reranker_model), embedding_model: brain.embeddingModel,
+      source_scope_default: brain.reader.sourceId === 'default', privacy_posture: 'remote', remote_private_pages: false,
+      crag_escalation: brain.crag.escalation, crag_think: brain.crag.think, result_cache: brain.resultCache, tool_defs_digest: sha256(JSON.stringify(usesGrep ? [...brain.reader.tools, ...GREP_TOOLS] : brain.reader.tools)),
+      models: o.models, arms: o.arms, forms: o.forms, judges: Object.fromEntries(o.models.map(m => [m, judgeFor(m)])), second_judge_model: o.judgeCheck ? null : 'claude-opus-5-5',
+      labellers: o.judgeCheck ? [...LABELLERS] : null, label_effort: o.judgeCheck ? LABEL_EFFORT : null,
+      effort: EFFORT, max_output_tokens: MAX_OUTPUT_TOKENS, max_turns: MAX_TURNS, tool_result_chars: TOOL_RESULT_CHARS, paste_pages: PASTE_PAGES, paste_chars: PASTE_CHARS,
+      budget_usd: previous?.identity.budget_usd ?? o.paid.capUsd, window_note: o.windowNote, concurrency: o.concurrency, openai_store: false,
+    };
+    const norm = (v: unknown) => JSON.stringify(Array.isArray(v) ? [...v].sort() : v);
+    if (previous) {
+      const was: Record<string, unknown> = { ...previous.identity, kept_ids: previous.kept_ids, source_id: previous.source_id };
+      const now: Record<string, unknown> = { ...baseIdentity, kept_ids: tasks.map(t => t.id), source_id: brain.reader.sourceId };
+      const changed = RESUME_IDENTITY.filter(k => k !== 'export_sha256' && !(o.judgeCheck && k === 'kept_ids') && norm(was[k]) !== norm(now[k]));
+      if (changed.length) throw new LiveRecallAbort('LR_FREEZE_MISMATCH', 'the resume differs from the first session in ' + changed.join(', '));
+    }
+    if (usesGbrainRetrieval) {
+      await preflight(brain.reader);
+      refusals.check();
+      say('preflight passed: the public probe query ran clean through D\'s search and B\'s query tool');
+    }
+    if (usesGrep) {
+      // Clean up any stale run-owned export dirs left behind by a prior crashed session before creating a new one.
+      if (trackedExportDirs.length > 0) reconcileTrackedExportDirs(o.out, previous, true);
+      exported = await openExportedBrain({
+        gut: o.gut, engine: brain.engine, sourceId: brain.reader.sourceId,
+        exportRoot: o.exportRoot, maxExportBytes: o.maxExportBytes, maxDiskUsagePct: o.maxDiskUsagePct, diskUsagePct: o.diskUsagePct, diskSpace: o.diskSpace,
+        deleteDir: o.deleteExportDir,
+        onBeforeExport: dir => {
+          trackedExportDirs = [...new Set([...trackedExportDirs, dir])];
+          writeTrackedExportDirs(o.out, trackedExportDirs);
+        },
+        onSignalCleanup: () => {
+          const { allDeleted } = reconcileTrackedExportDirs(o.out, previous, false);
+          if (runWritten && existsSync(p.run)) {
+            const latest = readRun(o.out);
+            latest.export_deleted = allDeleted;
+            latest.custody.export_deleted = allDeleted;
+            writeJson(p.run, latest);
+          }
+          releaseRunLock();
+        },
+      });
+      say('grep export ready: ' + exported.stats.export_file_count + ' files, ' + exported.stats.export_bytes + ' bytes, sha256 ' + exported.stats.export_sha256.slice(0, 12) + ' (' + exported.stats.redacted_url_count + ' signed URL(s) redacted)');
+    }
+    const exportFields = exported ? { export_sha256: exported.stats.export_sha256, export_file_count: exported.stats.export_file_count, export_bytes: exported.stats.export_bytes, export_deleted: false } : {};
     const run: RunFile = {
-      identity: {
-        started_at: previous?.identity.started_at ?? startedAt, finished_at: null,
-        runner_commit: git(['rev-parse', 'HEAD']) || 'unknown', runner_dirty: git(['status', '--porcelain', '--untracked-files=no']) !== '', harness_digest: harnessDigest(),
-        gbrain_pin_version: JSON.parse(readFileSync(join(REPO_ROOT, 'node_modules/gbrain/package.json'), 'utf8')).version, gbrain_pin_commit: hex(pinCommit),
-        gbrain_loaded_version: o.gut.version, gbrain_loaded_commit: o.gut.overlay?.build.commit ?? hex(pinCommit), gbrain_overlay: o.gut.overlay !== null,
-        schema_version: brain.schemaVersion, engine: o.fixture ? 'pglite' : 'postgres', barrier: brain.barrier, connection: brain.connection, control: o.fixture,
-        search_mode: String(brain.knobs.resolved_mode), reranker_enabled: Boolean(brain.knobs.reranker_enabled), reranker_model: String(brain.knobs.reranker_model), embedding_model: brain.embeddingModel,
-        source_scope_default: brain.reader.sourceId === 'default', privacy_posture: 'remote', remote_private_pages: false,
-        crag_escalation: brain.crag.escalation, crag_think: brain.crag.think, result_cache: brain.resultCache, tool_defs_digest: sha256(JSON.stringify(brain.reader.tools)),
-        models: o.models, arms: o.arms, forms: o.forms, judges: Object.fromEntries(o.models.map(m => [m, judgeFor(m)])), second_judge_model: o.judgeCheck ? null : 'claude-opus-5-5',
-        labellers: o.judgeCheck ? [...LABELLERS] : null, label_effort: o.judgeCheck ? LABEL_EFFORT : null,
-        effort: EFFORT, max_output_tokens: MAX_OUTPUT_TOKENS, max_turns: MAX_TURNS, tool_result_chars: TOOL_RESULT_CHARS, paste_pages: PASTE_PAGES, paste_chars: PASTE_CHARS,
-        budget_usd: previous?.identity.budget_usd ?? o.paid.capUsd, window_note: o.windowNote, concurrency: o.concurrency, openai_store: false,
-      },
+      identity: baseIdentity,
       tasks_path: resolve(o.tasksPath), tasks_sha256: sha256(source), kept_ids: tasks.map(t => t.id), source_id: brain.reader.sourceId, task_summary: summary,
       gold_page_chars_mean: await goldPageChars(brain.reader, tasks),
-      custody: { readonly_verified_start: true, readonly_verified_end: null, guard_refusals: brain.counters.refusals },
+      custody: { readonly_verified_start: true, readonly_verified_end: null, guard_refusals: brain.counters.refusals, ...exportFields },
+      ...exportFields,
+      ...(trackedExportDirs.length > 0 ? { export_dirs: trackedExportDirs } : {}),
       budget: { runner: o.paid.runner, run_id: o.paid.run.runId, ledger_path: o.paid.ledgerPath, cap_usd: ledgerSpend(o.paid.ledgerPath, o.paid.run.runId).cap_usd, extensions: previous?.budget.extensions ?? [] },
       forms: o.forms, arms: o.arms, models: o.models, judge_check: judgeCheckRef,
       judge_check_steps: o.judgeCheck ? [...new Set([...(previous?.judge_check_steps ?? []), tasks.length])] : null,
       truncation_waivers: waivers,
     };
     if (previous) {
-      const was: Record<string, unknown> = { ...previous.identity, kept_ids: previous.kept_ids, source_id: previous.source_id }, now: Record<string, unknown> = { ...run.identity, kept_ids: run.kept_ids, source_id: run.source_id };
-      const norm = (v: unknown) => JSON.stringify(Array.isArray(v) ? [...v].sort() : v);
+      const was: Record<string, unknown> = { ...previous.identity, kept_ids: previous.kept_ids, source_id: previous.source_id, export_sha256: previous.export_sha256 }, now: Record<string, unknown> = { ...run.identity, kept_ids: run.kept_ids, source_id: run.source_id, export_sha256: run.export_sha256 };
       const changed = RESUME_IDENTITY.filter(k => !(o.judgeCheck && k === 'kept_ids') && norm(was[k]) !== norm(now[k]));
       if (changed.length) throw new LiveRecallAbort('LR_FREEZE_MISMATCH', 'the resume differs from the first session in ' + changed.join(', '));
     }
     writeJson(p.run, run);
+    runWritten = true;
     if (store.torn) say(store.torn + ' torn record line(s) from an interrupted write were skipped');
 
-    const ctx: EpisodeContext = { reader: brain.reader, limit: limiter(), capCheck: refusals.check };
+    const grepFileIndex = exported ? indexConfinedFiles(exported.rootReal) : undefined;
+    const grepOptions = exported || o.rgBin
+      ? { ...(o.rgBin ? { rgBin: o.rgBin } : {}), ...(grepFileIndex ? { cachedFiles: grepFileIndex } : {}) }
+      : undefined;
+    const ctx: EpisodeContext = { reader: brain.reader, grepRoot: exported?.dir ?? null, grepOptions, limit: limiter(), capCheck: refusals.check };
     const halt: { cap: Error | null; fatal: unknown } = { cap: null, fatal: null };
     const stopped = () => halt.cap !== null || halt.fatal !== null;
     const cell = async (form: TaskForm, task: Task, arm: TaskArm, model: string) => {
@@ -779,13 +1000,53 @@ export async function runTaskSet(o: RunOptions, say: (line: string) => void): Pr
     run.identity.finished_at = new Date().toISOString();
     writeJson(p.run, run);
     if (!o.judgeCheck && !halt.cap) checkTruncation(store.calls, 1, waived);
+  } catch (e) {
+    runErr = e;
+    throw e;
   } finally {
-    refusals.restore();
-    await brain.close();
+    let cleanupErr: unknown = null;
+    try {
+      if (exported) {
+        let currentDeleted = false;
+        try {
+          currentDeleted = exported.cleanup();
+        } catch (ce) {
+          cleanupErr = ce;
+        }
+        const { allDeleted } = reconcileTrackedExportDirs(o.out, previous, false);
+        const deleted = currentDeleted && allDeleted;
+        if (runWritten && existsSync(p.run)) {
+          const latest = readRun(o.out);
+          latest.export_deleted = deleted;
+          latest.custody.export_deleted = deleted;
+          latest.export_dirs = readTrackedExportDirs(o.out, previous);
+          writeJson(p.run, latest);
+        }
+      }
+    } finally {
+      refusals.restore();
+      await brain.close();
+    }
+    if (cleanupErr) {
+      if (runErr !== null) {
+        const origMsg = runErr instanceof Error ? runErr.message : String(runErr);
+        const cleanMsg = cleanupErr instanceof Error ? cleanupErr.message : String(cleanupErr);
+        const combined = new LiveRecallAbort(
+          'LR_EXPORT_CLEANUP',
+          'failed to clean up export directory (' + cleanMsg + ') after run error: ' + origMsg,
+        );
+        (combined as Error & { cause?: unknown }).cause = runErr;
+        throw combined;
+      }
+      throw cleanupErr;
+    }
   }
   const scored = scoreRunDir(o.out);
   const result: RunResult = existsSync(p.capStop) ? 'cap_stop' : scored.complete ? 'complete' : 'incomplete';
   return { result, scorecard: scored.scorecard, markdown: scored.markdown };
+  } finally {
+    releaseRunLock();
+  }
 }
 
 // ─── judge, audit, score ───────────────────────────────────────────────────────────────────────────────────────────
@@ -921,7 +1182,7 @@ export function writeJudgeCheck(dir: string) {
   const r4 = (x: number) => Math.round(x * 1e4) / 1e4;
   const steps = (run.judge_check_steps ?? [run.kept_ids.length]).map(n => {
     const ids = new Set(run.kept_ids.slice(0, n));
-    const c = judgeCheck(records.filter(r => ids.has(r.key.split('|')[1]!)));
+    const c = judgeCheck(records.filter(r => ids.has(r.key.split('|')[1]!)), run.models);
     return { n_tasks: n, labels: Object.fromEntries(Object.entries(c.judges).map(([j, x]: [string, any]) => [j, { correct: x.correct.n_labelled, correct_grounded: x.correct_grounded.n_labelled }])) };
   });
   const store = new RecordStore(paths(dir).records);
@@ -931,7 +1192,7 @@ export function writeJudgeCheck(dir: string) {
     return a.status !== 'answered' || [store.judges.get(key), ...LABELLERS.map(l => store.labels.get(key + '|' + l))].every(j => judgedAfter(a, j));
   }))));
   const stop = existsSync(paths(dir).capStop) ? 'LR_CAP_STOP' : null, complete = stop === null && finished.length === run.kept_ids.length;
-  const measured = judgeCheck(records);
+  const measured = judgeCheck(records, run.models);
   const check = {
     ...measured, passed: measured.passed && complete, tasks_sha256: run.tasks_sha256, n_tasks_checked: finished.length, complete, steps, stop,
     run: {
@@ -999,7 +1260,10 @@ export interface Estimate {
  * page; the judge and the labellers: a cited page); A, C's answerer and every output stay as measured. Each judge's cost
  * is shown on its own line. The smoke must have been judged by today's judges.
  */
-export function estimateCost(smoke: RunRecord[], smokePageChars: number, pageChars: number, n: number, forms: number, capUsd: number, models: readonly string[] = MODELS, arms: readonly TaskArm[] = ARMS, check: RunRecord[] | null = null): Estimate {
+export function estimateCost(smoke: RunRecord[], smokePageChars: number, pageChars: number, n: number, forms: number | readonly TaskForm[], capUsd: number, models: readonly string[] = MODELS, arms: readonly TaskArm[] = ARMS, check: RunRecord[] | null = null): Estimate {
+  const formsCount = typeof forms === 'number' ? forms : forms.length;
+  const hasParaphrase = typeof forms === 'number' ? forms > 0 : forms.includes('paraphrase');
+  const nonParaphraseCount = typeof forms === 'number' ? Math.max(0, forms - 1) : forms.filter(f => f !== 'paraphrase').length;
   const factor = (cap: number) => Math.max(1, Math.min(pageChars, cap) / Math.max(1, Math.min(smokePageChars, cap)));
   const f = { tool: factor(TOOL_RESULT_CHARS), paste: factor(PASTE_CHARS), judge: factor(JUDGE_PAGE_CHARS) };
   const scale = (u: Usage, k: number): Usage => ({ input: u.input * k, cache_read: u.cache_read * k, cache_write: u.cache_write * k, output: u.output, requests: u.requests });
@@ -1019,7 +1283,7 @@ export function estimateCost(smoke: RunRecord[], smokePageChars: number, pageCha
     const answer = mean(rows.flatMap(a => (a.roles.answer ? [a.roles.answer.usage] : [])));
     const judge = judgesOf(smoke, 'judge', keys, judgeFor(model));
     if (!answer || !judge) throw new Error('the smoke has no ' + (answer ? 'judged ' : '') + 'episode for arm ' + arm + ' and ' + model);
-    perTaskForm += priceUsage(model, scale(answer, arm === 'B' ? f.tool : arm === 'D' ? f.paste : 1));
+    perTaskForm += priceUsage(model, scale(answer, arm === 'B' || arm === 'grep' ? f.tool : arm === 'D' ? f.paste : 1));
     if (arm === 'C') {
       const summariser = mean(rows.flatMap(a => (a.roles.summariser ? [a.roles.summariser.usage] : [])));
       if (!summariser) throw new Error('the smoke has no summariser call for ' + model);
@@ -1028,7 +1292,7 @@ export function estimateCost(smoke: RunRecord[], smokePageChars: number, pageCha
     const judged = priceUsage(judgeFor(model), scale(judge, arm === 'A' ? 1 : f.judge));
     perTaskForm += judged;
     byJudge[judgeFor(model)] = (byJudge[judgeFor(model)] ?? 0) + judged;
-    const second = secondJudgeFor(model);
+    const second = hasParaphrase ? secondJudgeFor(model) : null;
     if (second && SECOND_JUDGE_ARMS.includes(arm)) {
       const j2 = judgesOf(smoke, 'judge2', keys, second);
       if (!j2) throw new Error('the smoke has no second-judge call for arm ' + arm);
@@ -1048,8 +1312,10 @@ export function estimateCost(smoke: RunRecord[], smokePageChars: number, pageCha
   }
   const checkTasks = Math.min(JUDGE_CHECK_TASKS, n);
   const judgeCheckUsd = labels === null ? null : checkTasks * (perTaskForm + labels);
-  const paraphrase = n * (perTaskForm + secondJudge);
-  const total = paraphrase + (forms > 1 ? n * perTaskForm * (forms - 1) : 0);
+  const paraphrase = hasParaphrase ? n * (perTaskForm + secondJudge) : 0;
+  const total = hasParaphrase
+    ? paraphrase + (nonParaphraseCount > 0 ? n * perTaskForm * nonParaphraseCount : 0)
+    : n * perTaskForm * formsCount;
   const r2 = (x: number) => Math.round(x * 100) / 100;
   return {
     per_task_form_usd: r2(perTaskForm), judge_per_task_form_usd: Object.fromEntries(Object.entries(byJudge).map(([j, x]) => [j, r2(x)])), second_judge_per_task_usd: r2(secondJudge),
@@ -1068,8 +1334,8 @@ function flag(argv: string[], name: string): string | undefined {
   return at >= 0 ? argv[at + 1] : undefined;
 }
 
-function list<T extends string>(raw: string | undefined, all: readonly T[], name: string): T[] {
-  if (raw === undefined) return [...all];
+function list<T extends string>(raw: string | undefined, all: readonly T[], name: string, defaults: readonly T[] = all): T[] {
+  if (raw === undefined) return [...defaults];
   const xs = raw.split(',').map(s => s.trim()).filter(Boolean);
   const bad = xs.filter(x => !(all as readonly string[]).includes(x));
   if (bad.length || !xs.length) throw new Error(name + ' takes a comma list of ' + all.join(', '));
@@ -1153,9 +1419,18 @@ export async function main(argv: string[]): Promise<number> {
         if (frozen?.schema !== FREEZE_SCHEMA || frozen.tasks_sha256 !== sha256(source)) throw new LiveRecallAbort('LR_FREEZE_MISMATCH', 'task file hash differs from the freeze');
         const lines = new Set<number>(frozen.kept_lines);
         const kept = parsed.filter(t => lines.has(t.line)).map(t => t.task);
+        let estModels: string[], estArms: TaskArm[], estForms: TaskForm[];
+        try {
+          estModels = list(flag(argv, '--models'), SUPPORTED_MODELS, '--models', MODELS);
+          estArms = list(flag(argv, '--arms'), ALL_ARMS, '--arms', ARMS);
+          estForms = list(flag(argv, '--forms'), FORMS, '--forms');
+        } catch (err) {
+          console.error('live-recall: ' + (err as Error).message);
+          return 2;
+        }
         const smokeDir = flag(argv, '--smoke')!, checkDir = flag(argv, '--smoke-check')!;
         const smokeRun = readRun(smokeDir);
-        const e = estimateCost(loadRecords(paths(smokeDir).records).records, smokeRun.gold_page_chars_mean, await goldPageChars(brain.reader, kept), kept.length, FORMS.length, COUNTED_CAP_USD, MODELS, ARMS, loadRecords(paths(checkDir).records).records);
+        const e = estimateCost(loadRecords(paths(smokeDir).records).records, smokeRun.gold_page_chars_mean, await goldPageChars(brain.reader, kept), kept.length, estForms, COUNTED_CAP_USD, estModels, estArms, loadRecords(paths(checkDir).records).records);
         if (out) writeJson(out, e);
         say('estimate: $' + e.per_task_form_usd.toFixed(2) + ' per task form, of which judges ' + Object.entries(e.judge_per_task_form_usd).map(([j, x]) => j + ' $' + x.toFixed(2)).join(', ') + ' (+$' + e.second_judge_per_task_usd.toFixed(2) + ' second judge per paraphrase task), page factors ' + JSON.stringify(e.page_factor) + '; projected paraphrase pass $' + e.paraphrase_usd.toFixed(2) + ', total $' + e.total_usd.toFixed(2) + ' against the $' + e.cap_usd + ' cap');
         say('judge check: ' + e.judge_check_tasks + ' tasks at $' + (e.judge_check_labels_per_task_usd ?? 0).toFixed(2) + ' of labels per task, projected $' + (e.judge_check_usd ?? 0).toFixed(2) + ' ($' + (e.judge_check_max_usd ?? 0).toFixed(2) + ' if the label floor adds tasks up to ' + JUDGE_CHECK_MAX_TASKS + ') against its $' + e.judge_check_cap_usd + ' cap');
@@ -1204,16 +1479,43 @@ export async function main(argv: string[]): Promise<number> {
       return command === 'judge' && existsSync(paths(dir).capStop) ? 6 : 0;
     });
   }
-  if (command !== 'run' && command !== 'judge-check') { console.error('usage: tasks.ts check|freeze|estimate|judge-check|run|judge|audit|score (see the header of this file)'); return 2; }
+  const exportRoot = flag(argv, '--export-root') ?? defaultExportRoot();
+  const maxExportBytes = flag(argv, '--max-export-bytes') !== undefined ? parseByteLimit(flag(argv, '--max-export-bytes')!) : DEFAULT_MAX_EXPORT_BYTES;
+  const maxDiskUsagePct = flag(argv, '--max-disk-usage-pct') !== undefined ? Number(flag(argv, '--max-disk-usage-pct')) : DEFAULT_MAX_DISK_USAGE_PCT;
+  if (!Number.isFinite(maxExportBytes) || maxExportBytes <= 0) { console.error('live-recall: --max-export-bytes must be a positive number of bytes'); return 2; }
+  if (!Number.isFinite(maxDiskUsagePct) || maxDiskUsagePct <= 0 || maxDiskUsagePct > 100) { console.error('live-recall: --max-disk-usage-pct must be between 1 and 100'); return 2; }
+  if (command === 'export-dry-run' || (command === 'run' && argv.includes('--dry-run-export'))) {
+    const out = flag(argv, '--out');
+    const logDir = out ? (out.endsWith('.json') ? dirname(resolve(out)) : resolve(out)) : join(REPO_ROOT, 'eval/reports/live-recall-tasks', new Date().toISOString().replace(/[:.]/g, '-') + '-export-dry-run');
+    return withLog(logDir, async say => {
+      const gut = resolveGbrainUnderTest(gbrainSpecFrom(argv));
+      const brain = await openBrain({ fixture, gut, databaseUrlEnv }, () => false);
+      try {
+        if (brain.reader.sourceId !== 'default') {
+          throw new LiveRecallAbort('LR_NON_DEFAULT_SOURCE', 'grep export requires source default, got ' + brain.reader.sourceId);
+        }
+        const stats = await exportRemoteAccessiblePages({ gut, engine: brain.engine, sourceId: brain.reader.sourceId, exportRoot, dryRun: true, maxExportBytes, maxDiskUsagePct });
+        const summary = { ...stats, barrier: brain.barrier, connection: brain.connection, source_scope_default: brain.reader.sourceId === 'default', guard_refusals: brain.counters.refusals };
+        if (out) writeJson(out.endsWith('.json') ? resolve(out) : join(resolve(out), 'export-dry-run.json'), summary);
+        say('export dry-run: ' + stats.export_file_count + ' files, ' + stats.export_bytes + ' bytes (' + (stats.export_bytes / (1024 ** 3)).toFixed(3) + ' GiB), sha256 ' + stats.export_sha256 + ', redacted_urls ' + stats.redacted_url_count + ', disk ' + stats.disk_usage_pct.toFixed(1) + '% (projected ' + stats.projected_disk_usage_pct.toFixed(1) + '%), within_export_cap ' + stats.within_export_cap + ', within_disk_cap ' + stats.within_disk_cap);
+        return stats.within_export_cap && stats.within_disk_cap ? 0 : 3;
+      } finally {
+        await brain.close();
+      }
+    });
+  }
+  if (command !== 'run' && command !== 'judge-check') { console.error('usage: tasks.ts check|freeze|estimate|export-dry-run|judge-check|run|judge|audit|score (see the header of this file)'); return 2; }
   const checking = command === 'judge-check';
   if (!tasksPath) { console.error('usage: tasks.ts ' + command + ' (--fixture | --tasks <file> --freeze <freeze.json> --gbrain <checkout>@<commit>' + (checking ? '' : ' --judge-check <judge-check.json>') + ') --budget-usd <dollars> --budget-ledger <ledger>'); return 2; }
   const out = resolve(flag(argv, '--out') ?? join(REPO_ROOT, 'eval/reports/live-recall-tasks', new Date().toISOString().replace(/[:.]/g, '-') + (checking ? '-judge-check' : '') + (fixture ? '-fixture' : '')));
   let models: string[], forms: TaskForm[], arms: TaskArm[];
   try {
-    models = list(flag(argv, '--models'), MODELS, '--models');
+    models = list(flag(argv, '--models'), SUPPORTED_MODELS, '--models', MODELS);
     forms = checking ? ['paraphrase'] : list(flag(argv, '--forms'), FORMS, '--forms');
-    arms = list(flag(argv, '--arms'), ARMS, '--arms');
+    arms = list(flag(argv, '--arms'), ALL_ARMS, '--arms', ARMS);
   } catch (e) { console.error('live-recall: ' + (e as Error).message); return 2; }
+  const concurrency = flag(argv, '--concurrency') !== undefined ? Number(flag(argv, '--concurrency')) : TASK_CONCURRENCY;
+  if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > MAX_CONCURRENCY) { console.error('live-recall: --concurrency must be an integer between 1 and ' + MAX_CONCURRENCY); return 2; }
   const missing = [...new Set([...models, ...models.map(judgeFor), ...(checking ? LABELLERS : [])].map(m => KEY_ENV[provider(m)]))].filter(k => !process.env[k]);
   if (missing.length) { console.error('live-recall: set ' + missing.join(', ') + ' (test -n only; never print them)'); return 2; }
   const capUsd = fixture ? SMOKE_CAP_USD : checking ? JUDGE_CHECK_CAP_USD : COUNTED_CAP_USD;
@@ -1229,9 +1531,10 @@ export async function main(argv: string[]): Promise<number> {
     try {
       const opts: RunOptions = {
         out, gut, fixture, tasksPath, freezePath: flag(argv, '--freeze') ?? null, databaseUrlEnv, forms, arms, models,
-        limit: flag(argv, '--limit') ? Number(flag(argv, '--limit')) : checking ? JUDGE_CHECK_TASKS : null, concurrency: Number(flag(argv, '--concurrency') ?? TASK_CONCURRENCY),
+        limit: flag(argv, '--limit') ? Number(flag(argv, '--limit')) : checking ? JUDGE_CHECK_TASKS : null, concurrency,
         resume: argv.includes('--resume'), windowNote: flag(argv, '--window-note') ?? null, paid,
         judgeCheckPath: flag(argv, '--judge-check') ?? null, judgeCheckWaiver: flag(argv, '--judge-check-waiver') ?? null, truncationWaiver: flag(argv, '--truncation-waiver') ?? null,
+        exportRoot, maxExportBytes, maxDiskUsagePct,
       };
       if (checking) {
         const { result, check } = await runJudgeCheck(opts, say);

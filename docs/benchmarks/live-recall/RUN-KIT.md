@@ -383,6 +383,50 @@ that have no verdict, reruns only episodes with no record or an unfinished harne
 answer that may have been billed. A cap stop pauses the run at its cap instead: it continues the same way once GBEV-3
 extends the cap, with the extension id and the new cap ([`LR_CAP_STOP`](#lr_cap_stop)).
 
+### Phase 2: grep+read baseline arm (Wintermute)
+
+The `grep` arm runs natively via `bun` (no Docker) against the dedicated read-only Postgres role
+(`default_transaction_read_only = on`). Inside one consistent `REPEATABLE READ` read-only transaction, it exports
+only remote-accessible, trust-eligible `default`-source pages from SQL into a mode-`0700` temporary directory under
+`/data/tmp/live-recall-grep-<id>/` (`umask 077`), applies gbrain's remote fence sanitizer and private-key redaction
+projection, strips signed storage URLs before writing Markdown to disk (R60), runs `/usr/bin/rg` without `-L` plus
+confined `read_file` and `list_files` tools under `--concurrency <= 8`, reads citation judge snapshots strictly from
+the exported files, and reconciles and deletes every run-owned export directory in `finally` and signal traps,
+recording `export_sha256`, `export_file_count`, `export_bytes` and `export_deleted: true` in `run.json`. It never
+reads `/data/brain` or runs `git` against any brain working tree. For a resumable counted `grep` run, run against a
+frozen `snapshot.sh` copy so `export_sha256` stays constant across `--resume`.
+
+1. **Dry-run the export size first** (keyless, writes zero files, checks the 20 GiB export limit and 80% disk usage limit):
+
+   ```bash
+   /data/ops/box-lock.sh -- nice -n 10 ionice -c2 -n7 \
+     bun eval/runner/live-recall/tasks.ts run \
+       --arms grep --dry-run-export \
+       --gbrain /data/gbrain@<commit> --database-url-env LIVE_RECALL_DATABASE_URL \
+       --export-root /data/tmp --max-export-bytes 20GiB --max-disk-usage-pct 80 \
+       --out <dry-run-dir>/export-dry-run.json
+   ```
+
+2. **Run the counted grep+read baseline** against the frozen 99 Phase 2 paraphrased questions (hold `/data/ops/box-lock.sh` around role creation, export/run, and role teardown; keep `--concurrency` at `4` to `8` on the shared host):
+
+   ```bash
+   /data/ops/box-lock.sh -- nice -n 10 ionice -c2 -n7 \
+     bun eval/runner/live-recall/tasks.ts run \
+       --tasks <tasks.jsonl> --freeze <freeze.json> \
+       --gbrain /data/gbrain@<commit> --database-url-env LIVE_RECALL_DATABASE_URL \
+       --judge-check <judge-check.json> \
+       --forms paraphrase --arms grep --models claude-opus-5-5,particle-1 \
+       --concurrency 4 --export-root /data/tmp --max-export-bytes 20GiB --max-disk-usage-pct 80 \
+       --budget-usd <cap> --budget-ledger <ledger> --out <run dir>
+   ```
+
+3. **Confirm export cleanup and build the redacted public scorecard** before anything leaves the box:
+
+   ```bash
+   bun -e 'const r = JSON.parse(await Bun.file(process.argv[1]).text()); console.log({ export_file_count: r.export_file_count, export_bytes: r.export_bytes, export_sha256: r.export_sha256, export_deleted: r.export_deleted });' <run dir>/run.json
+   bun eval/runner/live-recall/redact-scorecard.ts <run dir>/scorecard.json <run dir>/scorecard.md <public-out-dir>
+   ```
+
 ## Abort codes
 
 Every abort prints its code, a one-line detail built only from counts, field names and line numbers, the fix below,
@@ -604,6 +648,43 @@ runner's source can reach it. The runner reads the source gbrain resolves for th
 from the repository root, names it. The detail gives counts only. A freeze wrote nothing and dropped no task; a run
 stopped before any task. Send the detail line to GBEV-3 through ALPH-72, which decides between fixing the gold slug
 and reading another source, then freeze again.
+
+### LR_EXPORT_CAP
+
+Phase 2 grep baseline: the read-only Markdown export would exceed `--max-export-bytes` (default 20 GiB). The runner
+aborted before writing past the limit and deleted the temporary export directory. Run `--dry-run-export` to measure
+the exact page count and byte size before deciding whether to raise `--max-export-bytes`.
+
+### LR_DISK_USAGE_CAP
+
+Phase 2 grep baseline: filesystem usage on `--export-root` exceeded `--max-disk-usage-pct` (default 80%). Free disk
+space or pass another `--export-root` before rerunning.
+
+### LR_EXPORT_CLEANUP
+
+Phase 2 grep baseline: the temporary `live-recall-grep-*` export directory could not be verified as `0700` on
+creation or still existed after deletion. Inspect permissions and remove the directory manually before rerunning.
+
+### LR_RIPGREP_MISSING
+
+Phase 2 grep baseline: neither `/usr/bin/rg` nor `rg` on `PATH` could be executed. Install ripgrep and rerun.
+
+### LR_EXPORT_UNSAFE_SLUG
+
+Phase 2 grep baseline: a page row held a slug containing traversal segments, control characters, backslashes, a path
+segment over 255 UTF-8 bytes, or a file/directory collision that could not be mapped safely inside the confined export
+root. Nothing was written outside the export root.
+
+### LR_NON_DEFAULT_SOURCE
+
+Phase 2 grep baseline: the resolved gbrain source was not `default` (for example, `GBRAIN_SOURCE` or a worktree
+source binding pointed elsewhere). Unset `GBRAIN_SOURCE` and run from a checkout whose gbrain source resolves to
+`default`.
+
+### LR_RUN_LOCKED
+
+Another live-recall invocation currently holds the `.run.lock` file in `--out`. Wait for the active process to finish
+or pass a separate `--out` directory so overlapping runs cannot interfere with each other's export cleanup.
 
 ### Snapshot codes
 

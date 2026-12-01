@@ -15,7 +15,8 @@
 import { provider, type ToolSpec } from '../cat40/loop.ts';
 
 export const MODELS = ['claude-opus-5-5', 'gpt-6.1-sol', 'particle-1'] as const;
-export type Model = (typeof MODELS)[number];
+export const SUPPORTED_MODELS = ['claude-opus-5-5', 'gpt-6.1-sol', 'gpt-6.2-sol', 'particle-1'] as const;
+export type Model = (typeof SUPPORTED_MODELS)[number];
 
 /** The counted judge for a model's rows; throws for a same-family judge or a particle judge. */
 export function judgeFor(model: string): string {
