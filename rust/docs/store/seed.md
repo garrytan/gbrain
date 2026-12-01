@@ -123,6 +123,7 @@ so a column without such a number is stored as before. Reads that print the colu
 scrubs, export byte counts, rename identity reads, the reconcile audit size, trust stamps and the private-origin checks)
 see Postgres's digits. Two such values are equal as jsonb `=` has it: scale does not count (`1.00` and `1`), every kept
 digit does. A number that passes through JavaScript (the addon boundary, TypeScript callers) still rounds to a double.
+A new page version holds the page's numbers as doubles, as TypeScript's `createPageVersion` sends them.
 
 The caller imports the relations in the order `seedPlan()` gives (`seed::plan`), because a row names rows of
 earlier relations. `seedPlan()` also gives each relation's primary key columns, so the caller reads each table in
