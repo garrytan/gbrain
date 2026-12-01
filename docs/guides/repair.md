@@ -5568,7 +5568,7 @@ The message names the guide for the harness you asked for (OpenClaw:
   `full`, unless you pass `--surface`) and keeps it on `--remove`. On Codex,
   valid `[mcp_servers.<name>.env]` user env override subtables (without a
   conflicting brain or database selector such as `GBRAIN_HOME`, `GBRAIN_SOURCE`,
-  `GBRAIN_BRAIN_ID`, `GBRAIN_DATABASE_URL` or `DATABASE_URL`) and
+  `GBRAIN_BRAIN_ID`, `GBRAIN_DATABASE_URL`, `DATABASE_URL` or `HOME`) and
   `[mcp_servers.<name>.tools.*]` tool-policy subtables are preserved verbatim
   rather than treated as an edited entry; `--remove` preserves the server entry
   whenever user subtables remain so Codex is never left with an orphaned

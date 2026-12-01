@@ -302,4 +302,70 @@ describe('gbrain setup codex: preserves [mcp_servers.<name>.tools.*] and [mcp_se
     expect(readFileSync(codexToml(dottedSub), 'utf8')).toBe(dottedSubCfg);
     expect(existsSync(codexReceipt(dottedSub))).toBe(false);
   }, 60_000);
+
+  test('A1 edge cases: HOME override refuses, empty/commented subtables never orphan, recovery names user keys, kept receipt stays installed', async () => {
+    // 1. HOME in [mcp_servers.gbrain.env] on default-home install -> refused as setup_owner_conflict
+    const homeBox = box();
+    expect((await setup(homeBox, ['codex', '--json'], DEFAULT_HOME)).exitCode).toBe(0);
+    const withHomeOverride = readFileSync(codexToml(homeBox), 'utf8')
+      + '\n[mcp_servers.gbrain.env]\nHOME = "/opt/example/other-home"\n';
+    writeFileSync(codexToml(homeBox), withHomeOverride);
+    const rHomeOverride = await setup(homeBox, ['codex', '--json'], DEFAULT_HOME);
+    expect(rHomeOverride.exitCode).toBe(1);
+    expect(rHomeOverride.doc).toMatchObject({ code: 'setup_owner_conflict', reason: 'unowned_entry' });
+    expect(readFileSync(codexToml(homeBox), 'utf8')).toBe(withHomeOverride);
+
+    // 2. Empty [mcp_servers.gbrain.env], empty [mcp_servers.gbrain.tools], and commented managed-only .env preserve the server on --remove (never leave a transport-less header)
+    for (const extraBlock of [
+      '\n[mcp_servers.gbrain.env]\n',
+      '\n[mcp_servers.gbrain.tools]\n',
+      null, // commented managed-only .env built below
+    ]) {
+      const b = box();
+      expect((await setup(b, ['codex', '--json'])).exitCode).toBe(0);
+      const baseCfg = readFileSync(codexToml(b), 'utf8');
+      const nextCfg = extraBlock !== null
+        ? baseCfg + extraBlock
+        : baseCfg.replace(/^env = .*\n/m, '') + `\n[mcp_servers.gbrain.env]\n# pinned by user\nGBRAIN_HOME = ${JSON.stringify(b.gbrainHome)}\n`;
+      // For empty .env on default home, use DEFAULT_HOME so fingerprint still matches
+      if (extraBlock === '\n[mcp_servers.gbrain.env]\n') {
+        const bd = box();
+        expect((await setup(bd, ['codex', '--json'], DEFAULT_HOME)).exitCode).toBe(0);
+        writeFileSync(codexToml(bd), readFileSync(codexToml(bd), 'utf8') + extraBlock);
+        const rem = await setup(bd, ['codex', '--remove', '--json'], DEFAULT_HOME);
+        expect(rem.exitCode, rem.stdout + rem.stderr).toBe(0);
+        expect(rem.doc.preserved).toContainEqual({ kind: 'mcp', reason: 'conflict' });
+        expect(toml(bd).mcp_servers.gbrain.command).toBe(launcher(bd));
+        continue;
+      }
+      writeFileSync(codexToml(b), nextCfg);
+      const rem = await setup(b, ['codex', '--remove', '--json']);
+      expect(rem.exitCode, rem.stdout + rem.stderr).toBe(0);
+      expect(rem.doc.preserved).toContainEqual({ kind: 'mcp', reason: 'conflict' });
+      expect(toml(b).mcp_servers.gbrain.command).toBe(launcher(b));
+    }
+
+    // 3 & 4. Mixed .env recovery copy names user keys (not whole table) and kept receipt stays status:'installed' so a sibling --remove keeps startup grace
+    const shared = box();
+    expect((await setup(shared, ['codex', '--json'])).exitCode).toBe(0);
+    expect((await setup(shared, ['codex', '--name', 'second', '--json'])).exitCode).toBe(0);
+    const withMixed = readFileSync(codexToml(shared), 'utf8').replace(
+      /^(\[mcp_servers\.gbrain\][\s\S]*?)^env = .*\n/m,
+      '$1',
+    ) + `\n[mcp_servers.gbrain.env]\nGBRAIN_HOME = ${JSON.stringify(shared.gbrainHome)}\nUSER_OPT = "1"\n`;
+    writeFileSync(codexToml(shared), withMixed);
+
+    const remFirst = await setup(shared, ['codex', '--remove', '--json']);
+    expect(remFirst.exitCode, remFirst.stdout + remFirst.stderr).toBe(0);
+    expect(remFirst.doc.preserved).toContainEqual({ kind: 'mcp', reason: 'conflict' });
+    const mcpStep = remFirst.doc.steps.find((s: any) => s.step === 'mcp');
+    expect(mcpStep.detail).toContain('USER_OPT');
+    expect(mcpStep.detail).toContain('GBRAIN_HOME');
+    expect(readJson(codexReceipt(shared)).status).toBe('installed');
+
+    // Sibling --remove sees the kept server's installed receipt and keeps mcp_optional_startup_grace_ms = 0
+    const remSecond = await setup(shared, ['codex', '--name', 'second', '--remove', '--json']);
+    expect(remSecond.exitCode, remSecond.stdout + remSecond.stderr).toBe(0);
+    expect(toml(shared).mcp_optional_startup_grace_ms).toBe(0);
+  }, 120_000);
 });
