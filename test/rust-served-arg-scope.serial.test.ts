@@ -154,6 +154,8 @@ function cases(): ReadonlyArray<[string, string, unknown[], ((v: unknown) => unk
     ['readReferrerGroupRows: a private referrer', 'readReferrerGroupRows', [{ sources: ['default'], slugs: ['notes/open'] }, { referrerSources: ['default'], ...REFERRER, perGroup: 10 }], field('slug'), []],
     ['readReferrerGroupRows: a source outside the grant', 'readReferrerGroupRows', [{ sources: ['team'], slugs: ['people/eve'] }, { referrerSources: ['team'], ...REFERRER, perGroup: 10 }], field('slug'), []],
     ['readReferrerGroupRows: a target outside the grant', 'readReferrerGroupRows', [{ sources: ['team'], slugs: ['notes/team'] }, { referrerSources: ['default'], ...REFERRER, perGroup: 10 }], field('slug'), []],
+    ['readGuestRefPages: unreadable ids and refs', 'readGuestRefPages', [[secret, team, open], [ref('default', 'notes/secret'), ref('team', 'notes/team'), ref('default', 'notes/alice')], false], field('slug'), ['notes/open', 'notes/alice']],
+    ['readGuestRefPages: only ids and refs outside the grant', 'readGuestRefPages', [[team], [ref('team', 'notes/team')], false], field('slug'), []],
     ['readReferrerTypes: a private referrer', 'readReferrerTypes', [{ sources: ['default'], slugs: ['notes/open'] }, { referrerSources: ['default'], ...REFERRER }], field('canonical_type', 'type'), []],
     ['readReferrerTypes: a source outside the grant', 'readReferrerTypes', [{ sources: ['team'], slugs: ['people/eve'] }, { referrerSources: ['team'], ...REFERRER }], field('canonical_type', 'type'), []],
     ['readReferrerTypes: a target outside the grant', 'readReferrerTypes', [{ sources: ['team'], slugs: ['notes/team'] }, { referrerSources: ['default'], ...REFERRER }], field('canonical_type', 'type'), []],

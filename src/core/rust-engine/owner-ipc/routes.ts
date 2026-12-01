@@ -150,6 +150,9 @@ export const OWNER_IPC_REMOTE_TYPED_READS: readonly string[] = [
   // with an unknown type names its referrers' observed types, and its coverage counts the pages due since the last mention
   // count. The server sets both reads' scope (served/remote-arg-scope.ts): granted sources only, the caller's page policy on.
   'readReferrerTypes', 'countMentionDueSince',
+  // guest-promote (served, both routes): a remote get_page of a guest note stamps it after reading which of the pages it
+  // names the caller may read; the server sets that read's scope (served/remote-arg-scope.ts).
+  'readGuestRefPages',
   // S4 (retrieval), served-remote-segmented: a remote get_page and get_versions of a segmented page read its head and its
   // version body sizes (page-id guarded, remote-member-policy.ts); search reads the regions of a page with more than two
   // hits; search_exact scans a batch of pages for a phrase.
