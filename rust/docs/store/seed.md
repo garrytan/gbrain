@@ -123,7 +123,9 @@ so a column without such a number is stored as before. Reads that print the colu
 scrubs, export byte counts, rename identity reads, the reconcile audit size, trust stamps and the private-origin checks)
 see Postgres's digits. Two such values are equal as jsonb `=` has it: scale does not count (`1.00` and `1`), every kept
 digit does. A number that passes through JavaScript (the addon boundary, TypeScript callers) still rounds to a double.
-A new page version holds the page's numbers as doubles, as TypeScript's `createPageVersion` sends them.
+A new page version holds the page's frontmatter as the plain value, as TypeScript's `createPageVersion` sends it
+(`JSON.stringify`): `1.50` reads `1.5`, and a fraction or an integer past 64 bits is a double. An integer that fits 64
+bits keeps all its digits in the Rust snapshot, where TypeScript rounds it past 2^53.
 
 The caller imports the relations in the order `seedPlan()` gives (`seed::plan`), because a row names rows of
 earlier relations. `seedPlan()` also gives each relation's primary key columns, so the caller reads each table in
