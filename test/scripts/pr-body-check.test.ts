@@ -235,6 +235,19 @@ describe('pr-body-check', () => {
     expect(rules([AUTHOR, '', '    <!--', '', 'Two.', 'Three.', 'Four.'].join('\n'))).toEqual(['visible-lines']);
   });
 
+  test('indented code is what marked lexes as a code block, not every line indented four spaces', () => {
+    // A list item's continuation is text: its comment is hidden, and a date hidden in a comment does not count.
+    expect(rules([AUTHOR, '', '- Notes', '', '    <!--', '    hidden note', '    -->'].join('\n'))).toEqual([]);
+    expect(rules([AUTHOR, '', '- Notes', '', '    Approval: yes <!-- 2026-07-04 owner go-ahead -->'].join('\n'))).toEqual(['approval-form']);
+    // A line holding only a no-break space does not end the paragraph, so the next line is not code.
+    expect(rules(['Prose', '\u00a0', '    Approval: yes <!-- 2026-07-04 owner go-ahead -->', AUTHOR].join('\n'))).toEqual(['approval-form']);
+    // Code right after a heading is code, so its `<!--` hides nothing.
+    expect(rules([AUTHOR, '# Example', '    <!--', 'Approval: yes'].join('\n'))).toEqual(['visible-lines', 'approval-form']);
+    // An approval example inside indented code is code, not an approval line.
+    const example = GOOD.replace('reads `updated_at`.', 'reads `updated_at`.\n\n    <!--\n    Approval: example\n    -->');
+    expect(rules(example)).toEqual([]);
+  });
+
   test('an out-of-range numeric character reference does not stop the check', () => {
     for (const entity of ['&#x110000;', '&#9999999;']) {
       expect(rules(GOOD.replace('Nothing to do after upgrading.', `Odd text ${entity} here.`))).toEqual([]);

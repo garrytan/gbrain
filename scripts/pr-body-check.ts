@@ -33,8 +33,9 @@
  * Known limits:
  *   - An inline code span that runs over a line break and holds `<!--` still
  *     opens a comment for the line rules.
- *   - A line indented four or more spaces is never a fold or a heading, also
- *     inside a list item where GitHub renders it. This errs toward findings.
+ *   - Indented code blocks come from `marked`'s top-level blocks only; one
+ *     inside a list item or a quote is read as text, so a `<!--` in it still
+ *     opens a comment for the line rules.
  *   - The rendered-text count for a word leaves out HTML comments but not image
  *     alt text or link titles, so a formatting-split phrase can hide when the
  *     same phrase also sits in one of those.
@@ -53,7 +54,6 @@ const APPROVAL_WORD = /approv|go-ahead|go ahead|\bdo it\b|consent/i;
 const RULED_NOTE = /^(?:[-*]\s+)?ruled note:/i;
 const APPROVALS_HEADING = /^(?:#{1,6}\s+|(?:<details[^>]*>\s*)?<summary>\s*)approvals?\b/i;
 const SECTION_END = /^(?:#{1,6}\s|<\/?details|<summary)/i;
-const INDENTED_CODE = /^(?: {4}| {0,3}\t)/;
 
 export type Where = 'visible' | 'folded' | 'code';
 export interface Finding {
@@ -162,10 +162,30 @@ function renderedBlocks(body: string, keepCode: boolean): string[] {
     .filter((b) => b !== '');
 }
 
+/**
+ * The 0-based source lines of top-level indented code blocks, as `marked`
+ * lexes them. Its top-level tokens' raw text joins back to the source, so a
+ * token's offset gives its lines. List items and quotes are not looked into.
+ */
+function indentedCodeLines(body: string): Set<number> {
+  const found = new Set<number>();
+  let line = 0;
+  for (const token of marked.lexer(body, { gfm: true })) {
+    const spans = token.raw.replace(/\n$/, '').split('\n').length;
+    if (token.type === 'code' && (token as { codeBlockStyle?: string }).codeBlockStyle === 'indented') {
+      for (let k = 0; k < spans; k++) found.add(line + k);
+    }
+    line += token.raw.split('\n').length - 1;
+  }
+  return found;
+}
+
 const termKey = (m: string) => m.toLowerCase().replace(/\s+/g, ' ');
 
 export function checkPrBody(body: string, opts: CheckOptions = {}): Finding[] {
-  const lines = body.split(/\r?\n/);
+  body = body.replace(/\r\n?/g, '\n');
+  const lines = body.split('\n');
+  const indentedCode = indentedCodeLines(body);
   const words = wordPattern((opts.extraWords ?? []).filter((w) => w.trim() !== ''));
   const opener = opts.opener ?? 'Ember';
   const findings: Finding[] = [];
@@ -174,7 +194,6 @@ export function checkPrBody(body: string, opts: CheckOptions = {}): Finding[] {
   let folded = false;
   let visible = 0;
   let inApprovals = false;
-  let inIndentedCode = false;
   const whereAt: Where[] = [];
   const masked: string[] = [];
   const blanked: string[] = [];
@@ -192,20 +211,15 @@ export function checkPrBody(body: string, opts: CheckOptions = {}): Finding[] {
       fence = null;
       fenceLine = true;
     }
-    const code = fence !== null || fenceLine;
-    const indented = !code && INDENTED_CODE.test(raw);
-    // An indented line opens an indented code block only after a blank line
-    // (or at the start); the block runs until a line that is neither blank nor indented.
-    const prevBlank = i === 0 || lines[i - 1].trim() === '';
-    inIndentedCode = !startsInComment && indented && (inIndentedCode || prevBlank) ? true : inIndentedCode && t === '';
+    const code = fence !== null || fenceLine || indentedCode.has(i);
     let shown = raw;
-    if (!code && !inIndentedCode) {
+    if (!code) {
       const stripped = stripComments(raw, inComment);
       shown = stripped.text;
       inComment = stripped.open;
     }
     const text = shown.trim();
-    if (!code && !indented && ((!startsInComment && t === AGENT_NOTES_MARKER) || text.startsWith('<details'))) folded = true;
+    if (!code && ((!startsInComment && t === AGENT_NOTES_MARKER) || text.startsWith('<details'))) folded = true;
     whereAt.push(code ? 'code' : folded ? 'folded' : 'visible');
     masked.push(maskUrls(raw));
     blanked.push(maskUrls(shown));
@@ -215,7 +229,7 @@ export function checkPrBody(body: string, opts: CheckOptions = {}): Finding[] {
     }
 
     if (!code && text !== '') {
-      const plain = indented ? '' : text.replace(/<\/?(?:b|strong|em|i|code)>/gi, '').replace(/[*_`~]/g, '');
+      const plain = text.replace(/<\/?(?:b|strong|em|i|code)>/gi, '').replace(/[*_`~]/g, '');
       if (APPROVALS_HEADING.test(plain)) inApprovals = true;
       else if (SECTION_END.test(plain)) inApprovals = false;
       else if (((inApprovals && APPROVAL_WORD.test(text) && !RULED_NOTE.test(text)) || APPROVAL_LEAD.test(text)) && !DATED_GO_AHEAD.test(text)) {
