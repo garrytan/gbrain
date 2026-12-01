@@ -616,6 +616,50 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g3 rules of t
     expect(await both('readBeliefHistoryRows', [spec({ subjectKey: JSON.stringify(['l', `L:${LT.open}`, `L:${bob}`, 'mentions', null, null]) })], RING, same)).toEqual(twice([]));
   });
 
+  test('a belief fact that names a page the caller may not read is not sent, whichever stream carries it, and nor is a link that names such a page by slug, on both routes', async () => {
+    await createRustSource(owner, 'orbit', {});
+    const ids: Record<string, number> = {};
+    for (const [slug, frontmatter] of [['notes/orbit-open', {}], ['notes/orbit-near', {}], ['notes/orbit-hidden', HIDDEN], ['notes/orbit-bare', HIDDEN]] as const) {
+      await owner.putPage(slug, PAGE('note', slug, 'A page of the orbit source.', frontmatter), { sourceId: 'orbit' });
+      ids[slug] = Number((await owner.getPage(slug, { sourceId: 'orbit' }))!.id);
+    }
+    const inc = (await owner.readLedgerSource('orbit'))!.incarnation;
+    const LT = { open: '00000000-0000-4000-8000-0000000000a1', near: '00000000-0000-4000-8000-0000000000a2', hidden: '00000000-0000-4000-8000-0000000000a3' };
+    for (const [lifetime, slug] of [[LT.open, 'notes/orbit-open'], [LT.near, 'notes/orbit-near'], [LT.hidden, 'notes/orbit-hidden']] as const) {
+      await owner.mintBeliefLifetime({ lifetime, sourceId: 'orbit', incarnation: inc, slug, pageId: ids[slug]! });
+    }
+    const PUBLICATION = '00000000-0000-4000-8000-0000000000e3';
+    const label = (entity: string | null) => JSON.stringify({ op: 'put_page', label: { subject_slug: 'notes/orbit-open', ...(entity ? { entity_slug: entity } : {}) } });
+    const row = (n: number, over: Partial<BeliefEventInsertRow>) => ({
+      event_key: `c${n}`, source_id: 'orbit', source_incarnation: inc, page_lifetime: LT.open, slug: 'notes/orbit-open', subject_kind: 'fact', subject_key: `fact:orbit-${n}`,
+      event_type: 'fact.asserted', origin: 'live', trust_tier: 'owner', writer_tier: null, tier_basis: 'row', visibility: 'world', publication_id: PUBLICATION, ord: n,
+      source_time: null, valid_from: null, valid_until: null, value: JSON.stringify({ fact: `claim ${n}` }), value_hash: `fvh${n}`, prior_hash: null, state_hash: `fsh${n}`,
+      cause: label(null), claim_fp: `ffp${n}`, purged: false, redacted_fields: null, ...over,
+    }) as BeliefEventInsertRow;
+    await owner.insertBeliefEvents([
+      row(1, { value: JSON.stringify({ fact: 'a', entity: `L:${LT.hidden}` }), cause: label('notes/orbit-hidden') }),
+      row(2, { event_type: 'fact.retracted', value: null, cause: label('notes/orbit-hidden') }),
+      row(3, { cause: label('notes/orbit-hidden') }),
+      row(4, { value: JSON.stringify({ fact: 'b', entity: `S:${inc}:notes/orbit-hidden` }) }),
+      row(5, { page_lifetime: null, slug: 'notes/orbit-hidden' }),
+      row(6, { subject_kind: 'link', event_type: 'link.asserted', subject_key: JSON.stringify(['l', `L:${LT.open}`, `S:${inc}:notes/orbit-bare`, 'mentions', null, null]), value: JSON.stringify({ link_type: 'mentions' }), claim_fp: null }),
+      row(7, { value: JSON.stringify({ fact: 'c', entity: `L:${LT.near}` }), cause: label('notes/orbit-near') }),
+    ]);
+    await owner.markBeliefCommits([PUBLICATION]);
+    const spec = (over: Row = {}) => ({ sourceId: 'orbit', slug: null, subjectKey: null, afterId: 0, limit: 100, recordedAfter: null, recordedUntil: null, subjectKeys: null, beforeId: null, descending: false, ...over });
+    const ORBIT = claim('orbit', ['orbit']);
+    const keys: Pick = v => (Array.isArray(v) ? (v as Row[]).filter(r => r.subject_kind === 'fact' || r.subject_kind === 'link').map(r => String(r.subject_key)) : v);
+    const text: Pick = v => JSON.stringify(v);
+    expect({
+      all: await both('readBeliefHistoryRows', [spec()], ORBIT, keys),
+      removal: await both('readBeliefHistoryRows', [spec({ subjectKey: 'fact:orbit-2' })], ORBIT, same),
+    }).toEqual({ all: twice(['fact:orbit-7']), removal: twice([]) });
+    const wire = await both('readBeliefHistoryRows', [spec()], ORBIT, text);
+    expect(JSON.stringify(wire)).not.toMatch(new RegExp(`${LT.hidden}|orbit-hidden|orbit-bare`));
+    // The same read in process, with no server between, answers the same facts.
+    expect((await readBeliefHistoryPage(owner, { sourceId: 'orbit', remote: true })).rows.filter(r => r.subject_kind === 'fact' || r.subject_kind === 'link').map(r => r.subject_key)).toEqual(['fact:orbit-7']);
+  });
+
   test('a readable page event carries no totals of the subjects behind it, so a link to a private page adds nothing a caller can count, on both routes', async () => {
     const TALLY = claim('tally', ['tally']);
     await createRustSource(owner, 'tally', {});

@@ -195,3 +195,54 @@ parityTest('a remote belief history read with a source grant hides a link whose 
   // A read with no grant keeps the rule as it was (every endpoint a live visible page).
   return { open, granted: view(granted), walked: walked.map(k => k.replaceAll(otherInc, 'OTHER')) };
 });
+
+parityTest('a remote belief history read hides a fact that names a page the caller may not read, whatever stream carries it, and a link that names such a page by slug', {
+  methods: ['putPage', 'mintBeliefLifetime', 'insertBeliefEvents', 'markBeliefCommits', 'readBeliefHistoryRows'],
+  timeout: 240_000,
+}, async (engine: BrainEngine) => {
+  const ids: Record<string, number> = {};
+  for (const [slug, fm] of [['notes/bh-open', {}], ['notes/bh-other', {}], ['notes/bh-hidden', { visibility: 'private' }], ['people/eve', { visibility: 'private' }]] as const) {
+    await engine.putPage(slug, page(slug, fm));
+    ids[slug] = (await engine.getPage(slug))!.id;
+  }
+  // A page that was never given a lifetime, so a link can only name it by slug.
+  await engine.putPage('notes/bh-bare', page('notes/bh-bare', { visibility: 'private' }));
+  const inc = (await engine.readLedgerSource('default'))!.incarnation;
+  await engine.mintBeliefLifetime({ lifetime: LT.open, sourceId: 'default', incarnation: inc, slug: 'notes/bh-open', pageId: ids['notes/bh-open']! });
+  await engine.mintBeliefLifetime({ lifetime: LT.other, sourceId: 'default', incarnation: inc, slug: 'notes/bh-other', pageId: ids['notes/bh-other']! });
+  await engine.mintBeliefLifetime({ lifetime: LT.hidden, sourceId: 'default', incarnation: inc, slug: 'notes/bh-hidden', pageId: ids['notes/bh-hidden']! });
+  await enableBeliefLedger(engine, 'default');
+  const label = (entity: string | null) => JSON.stringify({ op: 'put_page', label: { subject_slug: 'notes/bh-open', ...(entity ? { entity_slug: entity } : {}) } });
+  // Each of these is a world fact of the readable stream `notes/bh-open`, or a link of it; every one but the last two names a page the caller may not read.
+  await engine.insertBeliefEvents([
+    event(inc, 'ef01', 1, { subject_key: 'fact:hide-value-lifetime', value: JSON.stringify({ fact: 'a', entity: `L:${LT.hidden}` }), cause: label('notes/bh-hidden') }),
+    event(inc, 'ef02', 2, { subject_key: 'fact:hide-removal', event_type: 'fact.retracted', value: null, cause: label('notes/bh-hidden') }),
+    event(inc, 'ef03', 3, { subject_key: 'fact:hide-label-only', cause: label('notes/bh-hidden') }),
+    event(inc, 'ef04', 4, { subject_key: 'fact:hide-value-slug', value: JSON.stringify({ fact: 'b', entity: `S:${inc}:notes/bh-hidden` }), cause: label(null) }),
+    event(inc, 'ef05', 5, { subject_key: 'fact:hide-bare-key', cause: label('eve') }),
+    event(inc, 'ef06', 6, { subject_key: 'fact:hide-no-lifetime', page_lifetime: null, slug: 'notes/bh-hidden' }),
+    { ...event(inc, 'ef07', 7, { ...link(LT.open, LT.other) }), subject_key: JSON.stringify(['l', `L:${LT.open}`, `S:${inc}:notes/bh-bare`, 'mentions', null, null]), slug: 'notes/bh-open' },
+    event(inc, 'ef08', 8, { subject_key: 'fact:seen-entity', value: JSON.stringify({ fact: 'c', entity: `L:${LT.other}` }), cause: label('notes/bh-other') }),
+    event(inc, 'ef09', 9, { subject_key: 'fact:seen-no-page', cause: label('notes/bh-nobody') }),
+    event(inc, 'ef0a', 10, { subject_key: 'fact:seen-no-page-stream', page_lifetime: null, slug: 'notes/bh-nobody' }),
+  ]);
+  await engine.markBeliefCommits([PUB]);
+  const base = { sourceId: 'default', slug: null, subjectKey: null, afterId: 0, limit: 50, recordedAfter: null, recordedUntil: null, subjectKeys: null, beforeId: null, descending: false };
+  const read = async (over: Record<string, unknown>) =>
+    (await engine.readBeliefHistoryRows({ ...base, remote: true, ...over } as never)).map(r => ({ id: Number(r.id), key: String(r.subject_key) }));
+  const all = await read({});
+  const seen = all.map(r => r.key).filter(k => k.startsWith('fact:'));
+  const walked: string[] = [];
+  let cursor = 0;
+  for (let i = 0; i < 12; i += 1) {
+    const one = await read({ limit: 1, afterId: cursor });
+    if (one.length === 0) break;
+    walked.push(one[0]!.key);
+    cursor = one[0]!.id;
+  }
+  expect({ seen, walked: walked.filter(k => k.startsWith('fact:')), links: all.filter(r => r.key.startsWith('["l"')).map(r => r.key) })
+    .toEqual({ seen: ['fact:seen-entity', 'fact:seen-no-page', 'fact:seen-no-page-stream'], walked: ['fact:seen-entity', 'fact:seen-no-page', 'fact:seen-no-page-stream'], links: [] });
+  expect((await read({ subjectKey: 'fact:hide-removal' })).length).toBe(0);
+  expect((await engine.readBeliefHistoryRows({ ...base, remote: false } as never)).filter(r => String(r.subject_key).includes('hide')).length).toBe(6);
+  return { seen, walked };
+});
