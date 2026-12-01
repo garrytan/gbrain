@@ -29,7 +29,7 @@
  *      sent, whatever the limit and the cursor, and no id, slug or lifetime of that page crosses;
  *    - a page event of the belief history is sent without its `counts` (totals over every subject of the page, the private
  *      ones too), so a link to a private page cannot be counted from a readable page;
- *    - on a brain whose operator relaxed privacy for remote reads, the reads answer as in process: a private page
+ *    - nothing in a sent page event commits to the totals it lacks: the value hash is of the value as sent (no count tuple\n *      reproduces it), and the prior hash and the page state hash (a hash over every subject of the page, private ones\n *      too) are not sent;\n *    - on a brain whose operator relaxed privacy for remote reads, the reads answer as in process: a private page
  *      reads, and the grant still holds;
  *    - a cancelled call stops before it reads a batch of pages for the caller.
  * 2. Fails on: a server that answers a slug, a title, an alias, a prefix, a seed, a name variant, an anchored page, a
@@ -54,6 +54,7 @@ import { withRequestSignal } from '../src/core/request-signal.ts';
 import type { BeliefEventInsertRow } from '../src/core/engine-sql/belief-ledger.ts';
 import { enableBeliefLedger } from '../src/core/belief/coverage.ts';
 import { readBeliefHistoryPage } from '../src/core/belief/history.ts';
+import { valueHash } from '../src/core/belief/keys.ts';
 import { createRustSource, loadRustArmAddon, rustArmAddonPath, RUST_MULTIUSER_CONFIG_KEY } from './engine-parity/rust-arm.ts';
 
 const HAVE_ADDON = existsSync(rustArmAddonPath());
@@ -611,6 +612,38 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g3 rules of t
     expect(seen).toEqual(twice([{ id: Number(local[0]!.id), type: 'baseline', revision: asObject(local[0]!.value)!.revision_after, counts: false }]));
     const wire = await both('readBeliefHistoryRows', [spec], TALLY, v => JSON.stringify(v).includes('"counts"'));
     expect(wire).toEqual(twice(false));
+  });
+
+  test('a readable page event commits to nothing it lacks: no hash of it lets a caller test a guess at the totals, on both routes and in process', async () => {
+    const TALLY = claim('tally', ['tally']);
+    await createRustSource(owner, 'tally', {});
+    const put = (slug: string, page: ReturnType<typeof PAGE>) => owner.putPage(slug, page, { sourceId: 'tally' });
+    await put('notes/widget-co-note', PAGE('note', 'Widget Co Note', 'A readable page that links to a private one.'));
+    await put('people/eve', PAGE('person', 'Eve', 'A private page.', HIDDEN));
+    await owner.addLink('notes/widget-co-note', 'people/eve', 'ctx', 'mentions', 'markdown', undefined, undefined, { fromSourceId: 'tally', toSourceId: 'tally' });
+    await enableBeliefLedger(owner, 'tally');
+    const spec = { sourceId: 'tally', slug: null, subjectKey: null, afterId: 0, limit: 100, recordedAfter: null, recordedUntil: null, subjectKeys: null, beforeId: null, descending: false };
+    const asObject = (v: unknown) => (typeof v === 'string' ? JSON.parse(v) : v) as Row | null;
+    const pageEvents = (v: unknown) => (v as Row[]).filter(r => r.subject_kind === 'page' && r.slug === 'notes/widget-co-note');
+    const local = pageEvents(await owner.readBeliefHistoryRows(spec as never));
+    expect(local).toHaveLength(1);
+    const whole = asObject(local[0]!.value)!;
+    // The owner's row hashes its whole value, totals included, and every guess at the totals is a small tuple.
+    expect(local[0]!.value_hash).toBe(valueHash(whole));
+    const guesses = new Set<string>();
+    for (let facts = 0; facts < 4; facts++) for (let takes = 0; takes < 4; takes++) for (let links = 0; links < 4; links++) for (let link_transitions = 0; link_transitions < 4; link_transitions++) {
+      guesses.add(valueHash({ ...whole, counts: { facts, takes, links, link_transitions } }));
+    }
+    expect(guesses.has(String(local[0]!.value_hash))).toBe(true);
+    const commitments = (rows: Row[]) => rows.map(r => ({ guessed: guesses.has(String(r.value_hash)), prior: r.prior_hash ?? null, state: r.state_hash === local[0]!.state_hash }));
+    const seen = await both('readBeliefHistoryRows', [spec], TALLY, v => commitments(pageEvents(v)));
+    expect(seen).toEqual(twice([{ guessed: false, prior: null, state: false }]));
+    // The in-process remote reader sends the same.
+    const inProcess = (await readBeliefHistoryPage(owner, { sourceId: 'tally', remote: true })).rows as unknown as Row[];
+    expect(commitments(pageEvents(inProcess))).toEqual([{ guessed: false, prior: null, state: false }]);
+    // Every other row of a remote read leaves out the page state hash too: it covers the private subjects of the page.
+    const states = await both('readBeliefHistoryRows', [spec], TALLY, v => (v as Row[]).filter(r => r.state_hash === local[0]!.state_hash).length);
+    expect(states).toEqual(twice(0));
   });
 
   test('the limited slug reads take at most 64 slugs of at most 4096 bytes, on both routes', async () => {
