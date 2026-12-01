@@ -245,8 +245,8 @@ a remote caller reads through the remote read allow-list and sends no writes or 
 
 ### Member keys (M2, built; off until the server pins land)
 
-A live key (a legacy token or an OAuth client) bound to an enabled member of a brain in multi-user mode is a member
-principal (`served/auth.ts`). Ruling A1 (2026-12-01) keeps member keys off the wire until the server pins for the rows
+A live access-token key bound to an enabled member of a brain in multi-user mode is a member
+principal (`served/auth.ts`). An OAuth client's key is not a member key on this path: it refuses `token_not_owner`, as before. Ruling A1 (2026-12-01) keeps member keys off the wire until the server pins for the rows
 of `a1-arg-guards.tsv` land: until then the hello refuses a member key `permission_denied` (`member_wire_closed`), and
 the message names the brain host's `gbrain serve --http`, which serves members with the same key. An unbound key
 refuses `token_not_owner`; a key bound to a disabled or removed member fails the bearer check (`token_invalid`).

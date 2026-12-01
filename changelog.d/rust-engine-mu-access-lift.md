@@ -13,3 +13,4 @@
 - The member record is built with no private sources and not read-only, so a member key loses private-page grant reads and lineage on this path.
 - Keys that act for another member are not admitted on the wire.
 - A key bound to a removed member gets token_invalid, not token_not_owner.
+- An OAuth client key bound to a member is not admitted by the Rust store on either front; only access-token keys are.

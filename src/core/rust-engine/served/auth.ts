@@ -164,15 +164,15 @@ export async function authenticateToken(engine: BrainEngine, token: unknown, dep
 
 /**
  * The principal of a credential that is not an owner server token: a member key when the store is multi-user and the
- * bearer check bound the credential to an enabled member (it refuses a disabled or removed member's binding), else
- * `token_not_owner`. An act-for binding does not cross the served wire. While the wire is closed (ruling A1) a member
- * key refuses `member_wire_closed`. Its record is the one the HTTP server's dispatch builds for the same grant.
+ * bearer check bound the access token to an enabled member (it refuses a disabled or removed member's binding), else
+ * `token_not_owner`; an OAuth client's key is never a member key. An act-for binding does not cross the served wire.
+ * While the wire is closed (ruling A1) a member key refuses `member_wire_closed`. Its record is the one the HTTP server's dispatch builds for the same grant.
  */
 async function memberPrincipal(engine: BrainEngine, info: AuthInfo, deps: VerifyDeps): Promise<AuthenticatedPrincipal> {
   const principal = info.principal as { kind?: unknown; id: string };
   const member = info.member as { id?: unknown } | null | undefined;
   const store = (engine as { openStoreIfOpen?: (member: string) => object | null }).openStoreIfOpen?.('servedMember');
-  if ((principal.kind !== 'legacy_token' && principal.kind !== 'oauth_client') || !member || typeof member.id !== 'string'
+  if (principal.kind !== 'legacy_token' || !member || typeof member.id !== 'string'
     || (Array.isArray(info.mayActFor) && info.mayActFor.length > 0) || !store || !storeMultiuser(store)) {
     throw servedAuthRefused('token_not_owner', null);
   }

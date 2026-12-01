@@ -31,6 +31,9 @@ import * as net from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openRustEngine, type RustEngine } from '../src/core/rust-engine.ts';
+import { authenticateToken } from '../src/core/rust-engine/served/auth.ts';
+import { GBrainOAuthProvider } from '../src/core/oauth-provider.ts';
+import { sqlQueryForEngine } from '../src/core/sql-query.ts';
 import { listenServed, type ServedListener } from '../src/core/rust-engine/served/listener.ts';
 import { connectServed, type ServedConnection } from '../src/core/rust-engine/served/client.ts';
 import { byteBudget, encodeLengthFrame, readLengthFrames } from '../src/core/rust-engine/served/framing.ts';
@@ -144,6 +147,16 @@ describeAddon('a member key on the protocol v3 wire', () => {
       // The bearer check itself refuses a removed member's binding, so that key is not a valid token at all.
       expect({ open, stray: stray?.reason, carol: carol?.reason }).toEqual({ open, stray: 'token_not_owner', carol: 'token_invalid' });
     }
+  });
+
+  test('only an access-token key is a member key: the same bound grant presented as an OAuth client refuses token_not_owner', async () => {
+    const e = owner as unknown as BrainEngine;
+    const real = async (_engine: BrainEngine, token: string) => await new GBrainOAuthProvider({ sql: sqlQueryForEngine(e), engine: e }).verifyAccessToken(token) as never;
+    const asClient = async (engine: BrainEngine, token: string) => ({ ...(await real(engine, token)) as object, principal: { kind: 'oauth_client', id: 'client-bob-example' } }) as never;
+    const asToken = await authenticateToken(e, keys.bob, { verify: real, memberWire: () => true }); // positive control: the access-token key is admitted
+    expect(asToken.kind).toBe('member_token');
+    const client = await failure(authenticateToken(e, keys.bob, { verify: asClient, memberWire: () => true }));
+    expect({ code: client?.code, reason: client?.reason }).toEqual({ code: 'permission_denied', reason: 'token_not_owner' });
   });
 
   test('the hello tells the client its connection is remote, so a local caller\'s call runs as remote; a frame claiming local trust still refuses', async () => {
