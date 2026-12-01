@@ -11,4 +11,5 @@
 - A served HTTP front sends members no record yet, so members open only on the brain host's own HTTP server.
 - Members whose answer depends on relaxed remote privacy answer less than `get_page` does. A filtered prefix scan can return fewer rows than its limit. The access-member read shows co-readers' ids only and hides every email but the caller's own. Write-attribution names come back only for ids on pages the caller can read. A member read the server cannot yet scope is denied to remote callers. A rename can show one bit about a page the caller cannot read.
 - The member record is built with no private sources and not read-only, so a member key loses private-page grant reads and lineage on this path.
-- Keys that act for another member are not admitted on the wire. A key bound to a removed or disabled member is refused `token_invalid`, not `token_not_owner`.
+- Keys that act for another member are not admitted on the wire.
+- A key bound to a removed member gets token_invalid, not token_not_owner.
