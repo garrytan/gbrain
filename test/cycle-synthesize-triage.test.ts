@@ -22,6 +22,8 @@ import {
   type TriagePassCfg,
 } from '../src/core/cycle/synthesize.ts';
 import { AIConfigError } from '../src/core/ai/errors.ts';
+import { invokeAI, withAIInvocationGuard } from '../src/core/ai/invocation-guard.ts';
+import { BudgetExhausted } from '../src/core/budget/budget-tracker.ts';
 import type { BrainEngine, DreamVerdict, DreamVerdictInput } from '../src/core/engine.ts';
 import type { DiscoveredTranscript } from '../src/core/cycle/transcript-discovery.ts';
 
@@ -374,6 +376,8 @@ describe('runTriagePass — time budget (1C) + shouldStop', () => {
 });
 
 describe('runTriagePass — degrade + failure contracts', () => {
+  const contentBlock = { responseBody: '{"promptFeedback":{"blockReason":"SAFETY"}}' };
+
   test('null judge (no provider) degrades per transcript; nothing cached; cache hits still served', async () => {
     const { engine, rows } = makeFakeEngine();
     const hit = makeTranscript('hit');
@@ -395,20 +399,71 @@ describe('runTriagePass — degrade + failure contracts', () => {
     const judge: JudgeClient = {
       create: async (p) => {
         call++;
-        if (call === 1) throw new AIConfigError('simulated revoked key');
+        if (call === 1) throw new AIConfigError('simulated revoked key', undefined, contentBlock);
         return scoredJudge(0.8).create(p);
       },
     };
     const r = await runTriagePass(engine, [bad, good], baseCfg(judge, { concurrency: 1 }));
     expect(r.reports[0].reasons[0]).toContain('gateway error');
     expect(r.reports[1].score).toBe(0.8);
+    expect(r.unreliable).toBe(0);
   });
 
-  test('hard (non-AIConfig) error aborts new pulls and rethrows — phase fails', async () => {
-    const { engine } = makeFakeEngine();
+  const budgetError = new BudgetExhausted('test budget exhausted', { reason: 'cost', spent: 1, cap: 1 });
+  test.each([
+    new Error('boom'),
+    Object.assign(new Error('rate limit exceeded'), { status: 429 }),
+    Object.assign(new Error('provider unavailable'), { status: 503 }),
+    Object.assign(new DOMException('judge cancelled', 'AbortError'), { cause: contentBlock }),
+    Object.assign(budgetError, { cause: contentBlock }),
+  ])('rethrows an unhandled judge error and aborts new pulls (%s)', async (error) => {
+    const { engine, rows } = makeFakeEngine();
     const ts = [makeTranscript('h1'), makeTranscript('h2'), makeTranscript('h3')];
-    const judge: JudgeClient = { create: async () => { throw new Error('database on fire'); } };
-    await expect(runTriagePass(engine, ts, baseCfg(judge, { concurrency: 1 }))).rejects.toThrow('database on fire');
+    let calls = 0;
+    const judge: JudgeClient = { create: async () => { calls++; throw error; } };
+    await expect(runTriagePass(engine, ts, baseCfg(judge, { concurrency: 1 }))).rejects.toBe(error);
+    expect(calls).toBe(1);
+    expect(rows.size).toBe(0);
+  });
+
+  test('an invocation-policy rejection takes precedence over a classifiable cause', async () => {
+    const { engine, rows } = makeFakeEngine();
+    const error = new Error('invocation refused', { cause: contentBlock });
+    const judge = scoredJudge(0.8);
+    const guarded: JudgeClient = {
+      create: (params) => invokeAI({ operation: 'triage', model: MODEL, kind: 'chat' }, () => judge.create(params), () => null),
+    };
+    await expect(withAIInvocationGuard(async () => { throw error; }, () =>
+      runTriagePass(engine, [makeTranscript('policy')], baseCfg(guarded)),
+    )).rejects.toBe(error);
+    expect(rows.size).toBe(0);
+  });
+
+  test('a fired abort signal takes precedence over a classifiable refusal', async () => {
+    const { engine, rows } = makeFakeEngine();
+    const controller = new AbortController();
+    const judge: JudgeClient = {
+      create: async () => {
+        controller.abort('cycle cancelled');
+        throw contentBlock;
+      },
+    };
+    await expect(runTriagePass(engine, [makeTranscript('cancelled')], baseCfg(judge, { signal: controller.signal })))
+      .rejects.toMatchObject({ name: 'AbortError', message: '[dream] significance judge: cycle cancelled' });
+    expect(rows.size).toBe(0);
+  });
+
+  test('free-form provider block metadata stays out of the report', async () => {
+    const { engine } = makeFakeEngine();
+    const t = makeTranscript('blocked');
+    const judge: JudgeClient = {
+      create: async () => {
+        throw { responseBody: JSON.stringify({ promptFeedback: { blockReason: t.content } }) };
+      },
+    };
+    const r = await runTriagePass(engine, [t], baseCfg(judge));
+    expect(r.reports[0].unreliable).toBe('refusal');
+    expect(r.reports[0].reasons).toEqual(['judge request refused or content-filtered (provider_content_block)']);
   });
 
   test('unreliable judgments are reported but never cached', async () => {
