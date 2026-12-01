@@ -224,8 +224,13 @@ jobs:
       - name: Clippy
         working-directory: rust
         run: cargo clippy --all-targets --locked -- -D warnings
+      # No debug info in the test binaries. With it, the trunk's 235 integration test binaries took about 59 GB and filled
+      # the disk even with 26 GB of SDKs removed (run 46167447668: 59 GB free before clippy, 250 MB left after; rust/target 114 GB).
+      # Without it the whole test build is about 5 GB. A failing test still prints its panic message and file:line.
       - name: Unit tests
         working-directory: rust
+        env:
+          CARGO_PROFILE_TEST_DEBUG: '0'
         run: cargo test --locked
       # A pinned prebuilt binary, checked against its SHA-256, so CI does not compile cargo-deny
       # and does not depend on a third-party action.
