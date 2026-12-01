@@ -55,6 +55,13 @@ pub struct HistoryQuery {
     pub subject_keys: Option<Vec<String>>,
     pub before_id: Option<i64>,
     pub descending: bool,
+    /// A remote caller's read: the page holds only the events it may read (`remoteVisibleBeliefRows`, the rule
+    /// in src/core/belief/history.ts), judged before the limit and the cursor are applied. Absent: every event.
+    #[serde(default)]
+    pub remote: bool,
+    /// The take holders a remote caller may read (`world` when absent).
+    #[serde(default)]
+    pub takes_holders: Option<Vec<String>>,
     /// The remote read floor over `p` (`remoteReadFloorSql`).
     pub floor: PrivacyPolicy,
 }
@@ -173,6 +180,34 @@ struct RowFacts<'a> {
     streams: HashMap<String, Option<(bool, bool)>>,
     /// The `derived.hidden` event ids of each `(subject_kind, subject_key)`, every incarnation.
     hidden: HashMap<(String, String), Vec<u64>>,
+    /// Whether each lifetime a link key names is open with a live page that passes the floor.
+    lifetimes: HashMap<String, bool>,
+}
+
+/// The per-row visibility facts the remote filter reads.
+struct Facts {
+    stream_visible: Option<bool>,
+    later_private: bool,
+    take_holder: Option<String>,
+}
+
+/// `linkLifetimes` (src/core/belief/history.ts): the lifetimes a link key names, as `L:<uuid>` components of its
+/// array (or of the array that follows a leading `lt`). A key that is not such an array names none that can be
+/// checked, so the caller reads no event of it.
+fn link_lifetimes(subject_key: &str) -> Option<Vec<String>> {
+    let parts: Value = serde_json::from_str(subject_key).ok()?;
+    let parts = parts.as_array()?;
+    let flat = if parts.first().and_then(Value::as_str) == Some("lt") {
+        parts.get(1)?.as_array()?
+    } else {
+        parts
+    };
+    Some(
+        flat.iter()
+            .filter_map(Value::as_str)
+            .filter_map(|p| p.strip_prefix("L:").map(str::to_owned))
+            .collect(),
+    )
 }
 
 const OP: &str = "readBeliefHistoryRows";
@@ -251,11 +286,68 @@ impl RowFacts<'_> {
         Ok(None)
     }
 
-    fn row(&mut self, e: EventRecord) -> Result<Value> {
-        let stream_visible = self.stream_visible(&e)?;
-        let later_private = self.later_private(&e)?;
-        let take_holder = self.take_holder(&e)?;
-        Ok(json!({
+    fn facts(&mut self, e: &EventRecord) -> Result<Facts> {
+        Ok(Facts {
+            stream_visible: self.stream_visible(e)?,
+            later_private: self.later_private(e)?,
+            take_holder: self.take_holder(e)?,
+        })
+    }
+
+    /// Whether the lifetime is open with a live page that passes the floor (`listVisibleBeliefLifetimes`).
+    fn lifetime_visible(&mut self, lifetime: &str) -> Result<bool> {
+        let Ok(lifetime) = canonical_uuid(lifetime) else {
+            return Ok(false);
+        };
+        if let Some(seen) = self.lifetimes.get(&lifetime) {
+            return Ok(*seen);
+        }
+        let seen = match live_page(self.read, &lifetime)? {
+            Some(page) => !page_hidden_with(self.read, &page, self.floor, &self.owner_only)?,
+            None => false,
+        };
+        self.lifetimes.insert(lifetime, seen);
+        Ok(seen)
+    }
+
+    /// `remoteVisibleBeliefRows` (src/core/belief/history.ts): whether a remote caller reading the take holders
+    /// `holders` may read the event.
+    fn readable(&mut self, e: &EventRecord, f: &Facts, holders: &[String]) -> Result<bool> {
+        if e.visibility != "world" || f.later_private {
+            return Ok(false);
+        }
+        if e.subject_kind == "take" && !f.take_holder.as_ref().is_some_and(|h| holders.contains(h))
+        {
+            return Ok(false);
+        }
+        let stream = if e.page_lifetime.is_none() {
+            e.subject_kind == "fact"
+        } else {
+            f.stream_visible == Some(true)
+        };
+        if !stream {
+            return Ok(false);
+        }
+        if matches!(e.subject_kind.as_str(), "link" | "link_transition") {
+            let Some(lifetimes) = link_lifetimes(&e.subject_key) else {
+                return Ok(false);
+            };
+            for lifetime in lifetimes {
+                if !self.lifetime_visible(&lifetime)? {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
+    }
+
+    fn row(e: EventRecord, f: Facts) -> Value {
+        let Facts {
+            stream_visible,
+            later_private,
+            take_holder,
+        } = f;
+        json!({
             "id": e.id,
             "slug": e.slug,
             "page_lifetime": e.page_lifetime,
@@ -279,7 +371,7 @@ impl RowFacts<'_> {
             "stream_visible": stream_visible,
             "later_private": later_private,
             "take_holder": take_holder,
-        }))
+        })
     }
 }
 
@@ -338,7 +430,15 @@ impl Store {
             owner_only: OwnerOnlySources::read(&*read)?,
             streams: HashMap::new(),
             hidden: HashMap::new(),
+            lifetimes: HashMap::new(),
         };
+        // A remote read judges each event before the limit and the cursor count it, so a hidden event takes no
+        // place in a page and a cursor is only ever the id of an event the caller may read.
+        let holders = q.remote.then(|| {
+            q.takes_holders
+                .clone()
+                .unwrap_or_else(|| vec!["world".to_owned()])
+        });
         let mut out = Vec::new();
         while out.len() < limit && high.is_none_or(|h| low < h) {
             let (start, end) = id_range(&prefix, low, high);
@@ -366,9 +466,16 @@ impl Store {
                 if out.len() == limit {
                     break;
                 }
-                if !facts.hidden_by_later(&e)? {
-                    out.push(facts.row(e)?);
+                if facts.hidden_by_later(&e)? {
+                    continue;
                 }
+                let f = facts.facts(&e)?;
+                if let Some(holders) = &holders
+                    && !facts.readable(&e, &f, holders)?
+                {
+                    continue;
+                }
+                out.push(RowFacts::row(e, f));
             }
             match last {
                 Some(id) if scanned == BATCH => {
@@ -606,6 +713,96 @@ mod tests {
                 .message
                 .contains("timestamp with time zone")
         );
+    }
+
+    #[test]
+    fn a_remote_read_judges_each_event_before_the_limit_and_the_cursor() {
+        let store = store();
+        let open = page(&store, "people/a", json!({}));
+        let private = page(&store, "people/p", json!({"visibility": "private"}));
+        mint(&store, L1, "people/a", open);
+        mint(&store, L2, "people/p", private);
+        let fact = |key: &str, lifetime: Value| json!({"subject_kind": "fact", "subject_key": key, "page_lifetime": lifetime});
+        // Ids 1..=6 are events the caller may not read: a private page's stream, a private event, a take of another
+        // holder, a link that names the private page's lifetime and one with a key that is no list.
+        event(&store, "a1", fact("hidden", json!(L2)));
+        event(
+            &store,
+            "a2",
+            json!({"subject_kind": "fact", "subject_key": "hidden", "visibility": "private"}),
+        );
+        event(
+            &store,
+            "a3",
+            json!({"subject_kind": "take", "subject_key": "t", "value": "{\"holder\": \"eve\"}", "page_lifetime": L1}),
+        );
+        let link =
+            |key: &str| json!({"subject_kind": "link", "subject_key": key, "page_lifetime": L1});
+        event(
+            &store,
+            "a4",
+            link(&format!("[\"lt\", [\"L:{L2}\", \"L:{L1}\"]]")),
+        );
+        event(&store, "a5", link(&format!("[\"L:{L1}\", \"L:{L2}\"]")));
+        event(&store, "a6", link("not a list"));
+        // Ids 7..=9 are readable: a fact with no page, a link between open pages, a take of the holder `world`.
+        event(&store, "b1", fact("seen", Value::Null));
+        event(&store, "b2", link(&format!("[\"lt\", [\"L:{L1}\"]]")));
+        event(
+            &store,
+            "b3",
+            json!({"subject_kind": "take", "subject_key": "w", "value": "{\"holder\": \"world\"}", "page_lifetime": L1}),
+        );
+        let remote = |extra: Value| {
+            let mut base = json!({"remote": true});
+            for (k, v) in extra.as_object().unwrap() {
+                base[k] = v.clone();
+            }
+            query(base)
+        };
+        let ids = |q: HistoryQuery| pick(&store.read_belief_history_rows(&q).unwrap(), "id");
+        assert_eq!(ids(query(json!({}))).len(), 9);
+        assert_eq!(ids(remote(json!({}))), [7, 8, 9].map(Value::from));
+        // One readable event a page, whatever the number of hidden ones in front of it, and the cursor is that event's id.
+        assert_eq!(ids(remote(json!({"limit": 1}))), [Value::from(7)]);
+        assert_eq!(
+            ids(remote(json!({"limit": 1, "afterId": 7}))),
+            [Value::from(8)]
+        );
+        assert_eq!(
+            ids(remote(json!({"limit": 1, "afterId": 9}))),
+            Vec::<Value>::new()
+        );
+        assert_eq!(
+            ids(remote(json!({"limit": 2, "descending": true}))),
+            [9, 8].map(Value::from)
+        );
+        assert_eq!(
+            ids(remote(
+                json!({"limit": 1, "descending": true, "beforeId": 8})
+            )),
+            [Value::from(7)]
+        );
+        // A subject, a window and a key list that match only hidden events answer as ones that match nothing.
+        let nothing = [
+            json!({"subjectKey": "hidden"}),
+            json!({"subjectKeys": ["hidden", "no-such-key"]}),
+            json!({"recordedAfter": "2999-01-01T00:00:00Z"}),
+            json!({"slug": "people/none"}),
+        ];
+        for extra in nothing {
+            let mut q = json!({"limit": 1});
+            for (k, v) in extra.as_object().unwrap() {
+                q[k] = v.clone();
+            }
+            assert_eq!(ids(remote(q)), Vec::<Value>::new(), "{extra}");
+        }
+        // The take holders the caller may read come from the query.
+        let eve = remote(json!({"takesHolders": ["eve"]}));
+        assert_eq!(ids(eve), [3, 7, 8].map(Value::from));
+        // Once the page of a link's lifetime is soft-deleted, the link's events are no longer readable.
+        store.soft_delete_page("people/a", Some("default")).unwrap();
+        assert_eq!(ids(remote(json!({}))), [7].map(Value::from));
     }
 
     #[test]

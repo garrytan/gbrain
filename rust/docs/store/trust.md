@@ -396,7 +396,11 @@ because enable refused on this engine before it, so no store could hold a baseli
   lifetime names one, and the page passes the caller's floor; for facts and takes it is not quarantined; null with no
   live page), `later_private` (a later private event of the same claim fingerprint and kind) and `take_holder` (the
   event's own holder, else the newest earlier one of the key). A key with a `derived.hidden` event in any incarnation
-  hides its events below that marker and its backfill events. `listVisibleBeliefLifetimes` answers each listed
+  hides its events below that marker and its backfill events. With `remote` the page holds only the events a remote
+  caller may read (`remoteVisibleBeliefRows`: world visibility, no later private event of the claim, a take holder in
+  `takesHolders` (`world` when absent), a live visible stream, and for a link every lifetime its key names open with a
+  visible page), judged before the limit and the cursor apply; a link key that is no list hides its event.
+  `listVisibleBeliefLifetimes` answers each listed
   lifetime once, in uuid text order, when it is open and its page is live and passes the floor.
 - `readLedgerSource` reads the newest coverage event of the current incarnation that is not `coverage.restored`, and
   answers `purgesPossible` from the purge epoch and the fact, take and page purge ledgers. In batch mode it adds the

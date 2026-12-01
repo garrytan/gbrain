@@ -25,4 +25,4 @@ rust-served-a1-g2-rules.serial-env	GBRAIN_TEST_RUST_ADDON_REQUIRED=1 GBRAIN_TEST
 rust-served-a1-g2-rules.serial-config	GBRAIN_TEST_RUST_ADDON_REQUIRED=1 GBRAIN_TEST_RUST_ARM=1 GBRAIN_TEST_RUST_SERVED=1 GBRAIN_TEST_RUST_MU_ARM=config env -u DATABASE_URL bun test --timeout=250000 test/rust-served-a1-g2-rules.serial.test.ts
 rust-served-a1-g3-rules.serial-env	GBRAIN_TEST_RUST_ADDON_REQUIRED=1 GBRAIN_TEST_RUST_ARM=1 GBRAIN_TEST_RUST_SERVED=1 GBRAIN_TEST_RUST_MU_ARM=env env -u DATABASE_URL bun test --timeout=250000 test/rust-served-a1-g3-rules.serial.test.ts
 rust-served-a1-g3-rules.serial-config	GBRAIN_TEST_RUST_ADDON_REQUIRED=1 GBRAIN_TEST_RUST_ARM=1 GBRAIN_TEST_RUST_SERVED=1 GBRAIN_TEST_RUST_MU_ARM=config env -u DATABASE_URL bun test --timeout=250000 test/rust-served-a1-g3-rules.serial.test.ts
-rust-served-belief-history-scan	GBRAIN_TEST_RUST_ADDON_REQUIRED=1 env -u DATABASE_URL bun test --timeout=250000 test/rust-served-belief-history-scan.test.ts
+belief-history-remote-read	GBRAIN_TEST_RUST_ADDON_REQUIRED=1 GBRAIN_TEST_RUST_ARM=1 env -u DATABASE_URL bun test --timeout=250000 test/engine-parity/belief-history-remote-read.test.ts

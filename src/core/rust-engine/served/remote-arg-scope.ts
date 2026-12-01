@@ -46,7 +46,7 @@
  * read; a version's writer is never answered (no member maps a version id to its page), so the caller quotes every remote
  * `replaced_because`; a private-only slug read also names each slug with no page row in a granted source; and a write
  * visibility probe refuses a source outside the grant and answers its two brain-wide bits as true.
- * Slice g3 adds the sixteen reads of group D (fifteen rows lifted; `readBeliefHistoryRows` keeps its row, see its entry), which answer by a slug, a prefix, a title or a page list the client named:
+ * Slice g3 adds the sixteen reads of group D (fifteen rows lifted; `readBeliefHistoryRows` keeps its row until the store-side read is proven), which answer by a slug, a prefix, a title or a page list the client named:
  * a read of a source outside the grant answers nothing, and every other answers only pages the caller may read (the
  * page check of the grant's sources, as get_page does). Six of them take the caller's page policy inside the read, so
  * the policy applies before their ranking and their limit and in the one snapshot that reads the page: the prefix
@@ -59,12 +59,10 @@
  * most 4096 bytes. The title, alias, identity and text-mention list reads (`listLivePageTitles`, `listPageAliasNames`,
  * `readPageAliasRows`, `readTextMentionPages`, `readEntityIdentityIdsForPages`) have no limit, so they drop the rows
  * of unreadable pages after the read and no hidden row displaces a readable one.
- * A belief history read skips the events the caller may not read inside the read (remote-belief-history.ts, by the
- * rule the caller's own reader applies, belief/history.ts remoteVisibleBeliefRows, with the take holder `world`): no
- * row, id or stub of one crosses, and a slug or subject key of a page the caller may not read answers exactly like a
- * missing page. What stays disclosed: the gaps in the ids of the readable rows, a single trailing marker `{ id,
- * continuation: true }` that carries only the last raw id scanned (sent after at least 500 raw rows, or one batch if
- * larger, with fewer than `limit` readable rows), and the time the read takes. A soft-deleted page answers `[]`.
+ * A belief history read is judged by the store in the read itself (by the rule the caller's own reader applies, belief/history.ts
+ * remoteVisibleBeliefRows, with the take holder `world`), before the limit and the cursor: no row, id, stub or marker of a
+ * hidden event crosses, and a slug, subject key, key list or time window that names only hidden events answers exactly like a
+ * missing one. What stays disclosed: the gaps in the ids of the readable rows, and the time the read takes. A soft-deleted page answers `[]`.
  * Two losses fail closed: on a brain whose operator relaxed privacy for remote reads, the six natively filtered reads,
  * `readPrefixDirs` and the take rows of a caller whose takes allow-list is wider than `world` answer less than get_page
  * does; and a connection count under a policy needs the other page of a link to be live.
@@ -86,7 +84,6 @@ import { isOwnerOnlySourceConfig, OWNER_ONLY_FLAG } from '../../access/owner-onl
 import { opError } from '../../ops/contract.ts';
 import { throwIfRequestAborted } from '../../request-signal.ts';
 import { remoteVisibleBeliefRows, type RemoteBeliefRowFields } from '../../belief/history.ts';
-import { readVisibleBeliefHistory } from './remote-belief-history.ts';
 import type { BrainEngine } from '../../engine.ts';
 
 type Member = (...args: unknown[]) => Promise<unknown>;
@@ -724,7 +721,7 @@ const ARG_SCOPES: Readonly<Record<string, ArgScope>> = {
     }
     return { args: [sourceId, ...rest], mapAnswer: (answer: unknown) => (answer && typeof answer === 'object' ? { ...(answer as Raw), any_labelled: true, owner_only_any: true } : answer) };
   },
-  // Slice g3 (the sixteen reads that were pending rows, group D; `readBeliefHistoryRows` keeps its pin row, below): a read by a slug, a prefix or a title answers only pages
+  // Slice g3 (the sixteen reads that were pending rows, group D; `readBeliefHistoryRows` keeps its pin row for now): a read by a slug, a prefix or a title answers only pages
   // the caller may read in a granted source. A limited slug read checks its slugs first (slugProbe); the unlimited list reads
   // drop the rows of unreadable pages after the read, so none displaces a readable one; six take the policy in the read.
   findExactBasenameCandidates: slugProbe('findExactBasenameCandidates', 'The basename check'),
@@ -767,11 +764,12 @@ const ARG_SCOPES: Readonly<Record<string, ArgScope>> = {
   // The caller-scoped form of the same read (excludePrivate: the page policy the call is under).
   listNameVariantCandidates: async (engine, grant, [sourceId, q], { floor }) =>
     (typeof sourceId === 'string' && grant.has(sourceId) ? empty(await engine.listVisibleNameVariantCandidates(sourceId, q as never, { excludePrivate: hidePrivate(undefined, floor) })) : empty([])),
-  // The caller's history reader pages on the rows it was sent, so the server owns the continuation (remote-belief-history.ts):
-  // a row the caller may not read is skipped inside the read, and a slug that names a page it may not read, or a source outside
-  // its grant, answers as a page with no history does. The remote rule is belief/history.ts remoteVisibleBeliefRows; the take
-  // holders a caller may read are `world` only. The row stays in a1-arg-guards.tsv: the continuation marker tells a subject or time
-  // window that holds only hidden events from one that matches nothing, so this guard is defence in depth.
+  // The store judges each event in the read itself (`remote`, take holders `world` only: belief/history.ts remoteVisibleBeliefRows, in
+  // engine-sql/trust-tier-reads.ts and the Rust store), before the limit and the cursor apply. A hidden event takes no place in the page,
+  // moves no cursor and leaves no marker, so a subject key, key list, time window or cursor that holds only hidden events answers
+  // as one that matches nothing. A slug that names a page the caller may not read, or a source outside its grant, answers as a page
+  // with no history does. The server forces `remote` and `takesHolders` whatever the client sent, and keeps the same rule over the
+  // rows it gets back (defence in depth; it drops none).
   readBeliefHistoryRows: async (engine, grant, [spec]) => {
     const asked = obj(spec);
     if (typeof asked.sourceId !== 'string' || !grant.has(asked.sourceId)) return empty([]);
@@ -780,8 +778,9 @@ const ARG_SCOPES: Readonly<Record<string, ArgScope>> = {
       const page = { source_id: asked.sourceId, slug: asked.slug };
       if (!(await readableRefKeys(engine, grant, [page])).has(refKey(page))) return empty([]);
     }
-    return empty(await readVisibleBeliefHistory(batchSpec => engine.readBeliefHistoryRows(batchSpec as never),
-      async rows => remoteVisibleBeliefRows(engine, rows as Array<Raw & RemoteBeliefRowFields>, ['world']), asked));
+    const limit = typeof asked.limit === 'number' && Number.isFinite(asked.limit) ? Math.min(Math.max(Math.trunc(asked.limit), 1), 10_000) : 1000;
+    const rows = await engine.readBeliefHistoryRows({ ...asked, limit, remote: true, takesHolders: ['world'] } as never) as unknown as Array<Raw & RemoteBeliefRowFields>;
+    return empty(await remoteVisibleBeliefRows(engine, rows, ['world']));
   },
   scanExactBatch: (_e, grant, [opts, ...rest], { floor }) => {
     const o = obj(opts);

@@ -202,16 +202,25 @@ export interface BeliefHistoryRowQuery {
   subjectKeys: readonly string[] | null;
   beforeId: number | null;
   descending: boolean;
+  /**
+   * A remote caller's read: the page holds only the events it may read (the rule of belief/history.ts `remoteVisibleBeliefRows`), judged
+   * before the limit and the cursor apply, so a hidden event takes no place in a page, moves no cursor and leaves no trace of itself.
+   * Absent or false: every event of the source.
+   */
+  remote?: boolean;
+  /** The take holders a remote caller may read; `world` when absent. */
+  takesHolders?: readonly string[] | null;
 }
 
 /**
  * One page of the source's belief events, by id, with the per-row visibility facts the remote filter needs:
  * `stream_visible` (the page lifetime's live page passes the remote read floor, and quarantine for facts and takes),
- * `later_private` (a later private event of the same claim) and `take_holder`.
+ * `later_private` (a later private event of the same claim) and `take_holder`. With `remote` the page holds the events a remote
+ * caller may read and no other, the limit counting only those.
  */
 export async function readBeliefHistoryRows(tx: Raw, q: BeliefHistoryRowQuery): Promise<Array<Record<string, unknown>>> {
   const order = trustedSql(q.descending ? 'DESC' : 'ASC');
-  return rows(tx, sqlFragment`SELECT e.id, e.slug, e.page_lifetime::text AS page_lifetime,
+  const events = sqlFragment`SELECT e.id, e.slug, e.page_lifetime::text AS page_lifetime,
       e.subject_kind, e.subject_key, e.event_type, e.origin, e.trust_tier, e.writer_tier, e.tier_basis, e.visibility, e.recorded_at, e.source_time,
       e.value, e.value_hash, e.prior_hash, e.state_hash, e.cause, e.purged, e.redacted_fields,
       (SELECT ${trustedSql(remoteReadFloorSql('p'))} AND (e.subject_kind NOT IN ('fact', 'take') OR ${trustedSql(quarantineFilterFragment('p'))})
@@ -231,8 +240,27 @@ export async function readBeliefHistoryRows(tx: Raw, q: BeliefHistoryRowQuery): 
       AND (${q.subjectKeys ? [...q.subjectKeys] : null}::text[] IS NULL OR e.subject_key = ANY(${q.subjectKeys ? [...q.subjectKeys] : null}::text[]))
       AND (${q.beforeId}::bigint IS NULL OR e.id < ${q.beforeId}::bigint)
       AND NOT EXISTS (SELECT 1 FROM belief_events h WHERE h.source_id = e.source_id AND h.subject_kind = e.subject_kind AND h.subject_key = e.subject_key
-        AND h.event_type = 'derived.hidden' AND h.id <> e.id AND (h.id > e.id OR e.origin = 'backfill'))
-    ORDER BY e.id ${order} LIMIT ${q.limit}`);
+        AND h.event_type = 'derived.hidden' AND h.id <> e.id AND (h.id > e.id OR e.origin = 'backfill'))`;
+  if (q.remote !== true) return rows(tx, sqlFragment`${events} ORDER BY e.id ${order} LIMIT ${q.limit}`);
+  const holders = [...(q.takesHolders ?? ['world'])];
+  // The same rule as belief/history.ts remoteVisibleBeliefRows, judged in the read: the event and the claim's later events are world,
+  // a take's holder is one the caller may read, the stream's page is visible now (a fact has no page lifetime and needs none), and
+  // every lifetime a link key names is open with a page that passes the floor. A link key that is no list of lifetimes names none the
+  // caller can check and hides its event.
+  return rows(tx, sqlFragment`SELECT x.* FROM (${events}) x
+    WHERE x.visibility = 'world' AND NOT x.later_private
+      AND (x.subject_kind <> 'take' OR (x.take_holder IS NOT NULL AND x.take_holder = ANY(${holders}::text[])))
+      AND CASE WHEN x.page_lifetime IS NULL THEN x.subject_kind = 'fact' ELSE COALESCE(x.stream_visible, false) END
+      AND CASE WHEN x.subject_kind IN ('link', 'link_transition') THEN
+        CASE WHEN jsonb_typeof(CASE WHEN x.subject_key::jsonb -> 0 = '"lt"'::jsonb THEN x.subject_key::jsonb -> 1 ELSE x.subject_key::jsonb END) = 'array' THEN
+          NOT EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN x.subject_key::jsonb -> 0 = '"lt"'::jsonb THEN x.subject_key::jsonb -> 1 ELSE x.subject_key::jsonb END) AS el(v)
+            WHERE jsonb_typeof(el.v) = 'string' AND (el.v #>> '{}') LIKE 'L:%'
+              AND NOT EXISTS (SELECT 1 FROM belief_page_lifetimes l JOIN pages p ON p.source_id = l.source_id AND p.slug = l.slug
+                AND p.deleted_at IS NULL AND (l.page_id IS NULL OR p.id = l.page_id)
+                WHERE l.page_lifetime::text = lower(substr(el.v #>> '{}', 3)) AND l.ended_at IS NULL AND ${trustedSql(remoteReadFloorSql('p'))}))
+        ELSE false END
+      ELSE true END
+    ORDER BY x.id ${order} LIMIT ${q.limit}`);
 }
 
 /** The listed page lifetimes that are live and whose page passes the remote read floor, in lifetime order. */
