@@ -125,6 +125,23 @@ describe('extract_atoms batch route (#9820)', () => {
     expect(fake.calls).toEqual([]);
   });
 
+  test('an engine without raw_sql (the Rust engine) keeps no batch ledger: no pickup, the normal route, and a set batch route says why', async () => {
+    const noRawSql = new Proxy(engine, { get(target, key) {
+      if (key === 'capabilities') return new Set([...target.capabilities].filter(c => c !== 'raw_sql'));
+      const value = Reflect.get(target, key, target);
+      return typeof value === 'function' ? value.bind(target) : value;
+    } });
+    await seed('notes/one');
+    const routeOff = await runPhaseExtractAtoms(noRawSql, { sourceId: 'default', _transcripts: [], _chat: syncReply, _batchDeps: { transport: () => fake } });
+    expect(routeOff.details.model_batch).toBeUndefined();
+    await engine.setConfig(EXTRACT_ATOMS_ROUTE_KEY, 'batch');
+    await seed('notes/two');
+    const routeOn = await runPhaseExtractAtoms(noRawSql, { sourceId: 'default', _transcripts: [], _chat: syncReply, _batchDeps: { transport: () => fake } });
+    expect(routeOn.details.model_batch).toMatchObject({ route: 'batch', unavailable: expect.stringContaining('raw_sql'), pickup: null });
+    expect(routeOn.details.pages_processed).toBe(1);
+    expect(fake.calls).toEqual([]);
+  });
+
   test('a drain whose remaining pages wait on a batch stops batch_pending instead of reading it as a stall', async () => {
     let batches = 0;
     const result = await runExtractAtomsDrain({

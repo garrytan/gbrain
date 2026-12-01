@@ -16,6 +16,7 @@ import { effectiveVisibility, folderRestricted } from '../search/private-visibil
 import { sourceAtomPolicySkip } from './source-atom-policy.ts';
 import { sourceIsOwnerOnly } from '../access/owner-only.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
+import { hasCapability } from '../engine-capabilities.ts';
 
 export const EXTRACT_ATOMS_ROUTE_KEY = 'cycle.extract_atoms.route';
 export const BATCH_MAX_REQUESTS_KEY = 'ai.batch.max_requests';
@@ -66,7 +67,17 @@ export async function startAtomBatchRun(engine: BrainEngine, sourceId: string, o
   const run: AtomBatchRun = { route: opts.replayOnly ? 'batch' : await extractAtomsRoute(engine), replayOnly: opts.replayOnly === true, drain: false, lane: null, unavailable: null,
     pickup: null, submit: null, readySlugs: [], inFlightPageIds: new Set(), readyTranscriptKeys: new Set(), pending: 0, applied: 0, syncReasons: {}, slugs: new Map(), answered: new Map() };
   if (opts.dryRun) return { ...run, route: 'sync' };
+  // The batch ledger (ai/batch/ledger.ts) is raw SQL, so an engine without raw_sql (the Rust engine) holds no batch and
+  // has nothing to pick up: the run keeps the normal route, and a configured batch route says why, as an unopened lane
+  // does (openAtomBatchLane then opens nothing). A pickup-only run goes on to the pickup, which refuses by name below.
+  if (!run.replayOnly && !hasCapability(engine, 'raw_sql')) {
+    if (run.route !== 'batch') return run;
+    run.unavailable = "this brain's engine keeps no batch ledger (it needs the raw_sql capability)";
+    console.error(`[extract_atoms] model_batch_route_unavailable: ${run.unavailable}; this run uses the normal route`);
+    return run;
+  }
   run.pickup = await pickupBatches(engine, { phase: 'extract_atoms', sourceId, deps: opts.deps, signal: opts.signal }).catch(err => {
+    rethrowCapabilityRefusal(err);
     console.error(`[extract_atoms] batch pickup failed (answers stay at the provider until the next run): ${err instanceof Error ? err.message : String(err)}`);
     return null;
   });
@@ -104,7 +115,7 @@ export async function discoverAroundAtomBatches<P extends { slug: string; identi
 
 /** After the run's tracker exists: open the lane, or record why this run keeps the normal route. */
 export async function openAtomBatchLane(engine: BrainEngine, run: AtomBatchRun, opts: { sourceId: string; model: string; tracker: BudgetTracker | null; pricingOverrides?: PricingOverrides; deps?: BatchLaneDeps }): Promise<void> {
-  if (run.route !== 'batch' && !run.drain) return;
+  if ((run.route !== 'batch' && !run.drain) || run.unavailable) return;
   // silent-read-ok: a config read that fails uses the default request cap
   const configured = Number(await engine.getConfig(BATCH_MAX_REQUESTS_KEY).catch(err => { rethrowCapabilityRefusal(err); return null; }));
   const opened = await openBatchLane(engine, { phase: 'extract_atoms', sourceId: opts.sourceId, model: opts.model, tracker: opts.tracker, pricingOverrides: opts.pricingOverrides,
