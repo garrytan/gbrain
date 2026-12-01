@@ -242,6 +242,9 @@ src/commands/serve-http-registration.ts	execute_raw	2
 src/commands/serve-http-registration.ts	sql_template	3
 src/commands/serve-http-webhooks.ts	execute_raw	5
 src/commands/serve-http.ts	sql_template	1
+src/commands/skill-brain-bridge.ts	execute_raw	9	GST-4236 G2/G6: sources, persistence_brain and access_members lookups for personal-skills provisioning alongside sources/shared-skills raw SQL; converts with Track 2
+src/commands/skill-follow.ts	execute_raw	7	GST-4236 G2: shared_skill_policies/heads/packs lookups for personal skill follow alongside core/shared-skills raw SQL; converts with Track 2
+src/commands/skill-share.ts	execute_raw	4	GST-4236 G6: shared_skill_packs and config proposal rows alongside core/shared-skills raw SQL; converts with Track 2
 src/commands/sources-add-next.ts	execute_raw	2
 src/commands/sources-canonical.ts	execute_raw	1
 src/commands/sources-git-gap.ts	execute_raw	15
@@ -1153,8 +1156,8 @@ src/core/shared-skills/migration-members.ts	execute_raw	1
 src/core/shared-skills/migration-projection.ts	execute_raw	2
 src/core/shared-skills/migration.ts	execute_raw	4
 src/core/shared-skills/optimizer.ts	execute_raw	1
-src/core/shared-skills/policy.ts	execute_raw	11
-src/core/shared-skills/publication.ts	execute_raw	14
+src/core/shared-skills/policy.ts	execute_raw	12	GST-4236 G2: owner_only source policy owner_member_id read alongside existing shared_skill_policies raw SQL; converts with the shared-skills area in Track 2
+src/core/shared-skills/publication.ts	execute_raw	16	GST-4236 G2: owner_only check and remote tombstone metadata reads in shared_skill_heads alongside existing publication.ts raw SQL; converts with the shared-skills area in Track 2
 src/core/shared-skills/restore.ts	execute_raw	27
 src/core/shared-skills/retention.ts	execute_raw	12
 src/core/shared-skills/setup-source-policy.ts	execute_raw	1

@@ -308,10 +308,13 @@ describe('G2 personal-source provisioning and two-machine follow loop', () => {
         // Doctor skill_follow_health reports warn with quarantine details on Machine B
         await withEnv({ GBRAIN_HOME: homeB }, async () => {
           const checks = await skillFollowHealthEntry.run({} as any);
-          expect(checks.length).toBe(1);
-          expect(checks[0]!.name).toBe('skill_follow_health');
-          expect(checks[0]!.status).toBe('warn');
-          expect(checks[0]!.message).toContain('quarantined');
+          expect(Array.isArray(checks)).toBe(true);
+          if (Array.isArray(checks)) {
+            expect(checks.length).toBe(1);
+            expect(checks[0]!.name).toBe('skill_follow_health');
+            expect(checks[0]!.status).toBe('warn');
+            expect(checks[0]!.message).toContain('quarantined');
+          }
         });
 
         // 5. uc8: Machine A's undo rollback fails with revision_conflict because remote moved past pub1.revision!
@@ -583,15 +586,16 @@ describe('G2 --db-only brain, thin-client bridge, and real CLI subprocess exit c
   test('thin-client mode routes list_skills over remote MCP without opening a local engine', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'gbrain-g2-thin-'));
     const calls: Array<{ name: string; args: unknown }> = [];
+    let serverPort = 0;
     const server = Bun.serve({
       port: 0,
-      async fetch(req) {
+      async fetch(req): Promise<Response> {
         const url = new URL(req.url);
         if (url.pathname.endsWith('/token')) {
           return Response.json({ access_token: 'synthetic-access-token', token_type: 'Bearer', expires_in: 3600 });
         }
         if (url.pathname === '/.well-known/oauth-authorization-server') {
-          const base = `http://127.0.0.1:${server.port}`;
+          const base = `http://127.0.0.1:${serverPort}`;
           return Response.json({ issuer: base, token_endpoint: `${base}/oauth/token` });
         }
         if (req.method !== 'POST') return new Response(null, { status: 405 });
@@ -621,9 +625,10 @@ describe('G2 --db-only brain, thin-client bridge, and real CLI subprocess exit c
         return Response.json({ jsonrpc: '2.0', id: body.id, error: { code: -32601, message: 'not found' } });
       },
     });
+    serverPort = server.port ?? 0;
     try {
       const env = { ...process.env, GBRAIN_HOME: join(dir, 'home') };
-      const base = `http://127.0.0.1:${server.port}`;
+      const base = `http://127.0.0.1:${serverPort}`;
       const thinCfg = {
         engine: 'pglite' as const,
         remote_mcp: { issuer_url: base, mcp_url: `${base}/mcp`, oauth_client_id: 'mock-client', oauth_client_secret: 'mock-secret' },

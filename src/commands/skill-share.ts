@@ -192,7 +192,6 @@ export async function previewAndProposeShare(
     harness: opts.harness ?? null,
     env: opts.env ?? process.env,
     knownNames: g8.ok ? g8.people : undefined,
-    knownNamesUnavailable: !g8.ok,
   });
 
   const nameHits = check.privacy.name_hits ?? [];

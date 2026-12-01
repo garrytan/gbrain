@@ -253,7 +253,7 @@ scanner, and the result gives the file, line and pattern but never the value; a
 `.gbrain-scan-allow` file in your gbrain folder (`~/.gbrain`, or `$GBRAIN_HOME/.gbrain`)
 accepts a known false positive. One inside the skill folder is ignored, because the
 skill's author wrote it.
-With `--target shared`, `check` also scans every file against G8 `known_names` (`privacy.names_source: g8`) and fails closed (`skill_names_unavailable`) if the brain cannot be reached; `--target local` and `--target personal` stay offline (`privacy.names_source: unavailable`).
+With `--target shared`, `check` also scans every file against the brain's `known_names` roster (`privacy.names_source: g8`) and fails closed (`skill_names_unavailable`) if the brain cannot be reached; `--target local` and `--target personal` stay offline (`privacy.names_source: unavailable`).
 Overlap stays advisory until a calibration run measures how often a refusal
 would be wrong. The draft is ranked inside the catalog it is checked against,
 so a draft whose name or phrases repeat a live skill's can rank differently
@@ -348,9 +348,9 @@ Single-owner personal brains can sync your personal skills across machines and h
 
 ### Team skill sharing
 
-`gbrain skills share` scrubs a skill against G8 `known_names` and the secret scanner, shows the exact outbound bundle, and creates a non-publishing proposal for publisher review bound to immutable SHA-256 hashes.
+`gbrain skills share` scrubs a skill against the brain's `known_names` roster and the secret scanner, shows the exact outbound bundle, and creates a non-publishing proposal for publisher review bound to immutable SHA-256 hashes.
 
-- **Preview:** `gbrain skills share <name|dir> --to <source> --dry-run --json` prints outbound files, byte counts, SHA-256 hashes, and the G8 scrub result. If G8 `known_names` is unreachable, or any known person name or secret matches, sharing refuses fail-closed.
+- **Preview:** `gbrain skills share <name|dir> --to <source> --dry-run --json` prints outbound files, byte counts, SHA-256 hashes, and the privacy scrub result. If `known_names` is unreachable, or any known person name or secret matches, sharing refuses fail-closed.
 - **Confirm & propose:** Running `gbrain skills share <name|dir> --to <source> [--json]` without `--dry-run` or `--yes` exits 3 (`confirmation_required`) with the exact outbound payload. Passing `--yes` writes a non-publishing proposal (`status: proposed`, immutable `inventory_sha256` and `file_hashes`) without touching the live skill catalog.
 - **Publisher review:** `gbrain skills share --list [--source <id>] [--status proposed|pending|published|rejected]`, `--show <proposal_id>`, `--approve <proposal_id> [--expect-hash <sha256>] --yes` (re-verifies every stored file hash before publishing; works on repo-less and git-backed brains without changing `default`), and `--reject <proposal_id> [--reason <text>]`.
 

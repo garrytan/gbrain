@@ -85,7 +85,7 @@ describe('G6 + G8 known-names scanning in checkSkill', () => {
       const leakyDir = makeShareSkill(dir, 'leaky-retro', 'Always copy Alice Example and @alice_ex on the summary.');
 
       // Fail closed when G8 known_names unavailable
-      const unavail = await checkSkill(cleanDir, { target: 'shared', harness: null, env, knownNamesUnavailable: true });
+      const unavail = await checkSkill(cleanDir, { target: 'shared', harness: null, env });
       expect(unavail.verdict).toBe('fail');
       expect(unavail.privacy.names_source).toBe('unavailable');
       expect(unavail.lint.some(l => l.code === 'skill_names_unavailable')).toBe(true);

@@ -81,7 +81,7 @@ export interface FollowState {
   installation_id: string | null;
   enrollment_epoch: number | null;
   last_sync_at: string | null;
-  last_view_token: string | null;
+  last_view_cursor: string | null;
   revoked?: { at: string; code: string; message: string };
   skills: Record<string, FollowedSkillEntry>;
   quarantined: Record<string, QuarantinedSkillEntry>;
@@ -727,7 +727,7 @@ async function runSyncWithClient(
   }
 
   state.last_sync_at = new Date().toISOString();
-  state.last_view_token = snapshot.view_token;
+  state.last_view_cursor = snapshot.view_token;
   delete state.revoked;
   writeFollowState(state, env);
 
@@ -790,7 +790,7 @@ export async function enrollFollowDir(
       installation_id: joined.installation_id,
       enrollment_epoch: joined.enrollment_epoch,
       last_sync_at: null,
-      last_view_token: joined.view_token,
+      last_view_cursor: joined.view_token,
       skills: existing?.dir === dir ? existing.skills : {},
       quarantined: existing?.quarantined ?? {},
     };
