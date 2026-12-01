@@ -1008,6 +1008,22 @@ describe('a Postgres-capable sampler engine keeps master\'s capability_missing l
       key: familyKey('addTag', [ALICE, 'x', view.opts]), signalKey: familyKey('addTag', [ALICE, 'x', signal]),
       cfg: configKeys('putPage', [ALICE, {}, view.opts]), reads: view.box.reads,
     }).toEqual({ key: '', signalKey: '', cfg: ['access.restrictions_present'], reads: 0 });
+    // An own __proto__ data key holding such an object stays a plain field of the copy: its getter is never inherited and run.
+    const carrier = Object.create(null) as Record<string, unknown>;
+    carrier.__proto__ = view.opts;
+    expect({ key: familyKey('addTag', [ALICE, 'x', carrier]), reads: view.box.reads }).toEqual({ key: familyKey('addTag', [ALICE, 'x', {}]), reads: 0 });
+  }, 60_000);
+  test('an own __proto__ data key in a transaction\'s family options never runs a getter: the explicit tag keeps its added claim', async () => {
+    let reads = 0;
+    const carrier = Object.create(null) as Record<string, unknown>;
+    carrier.__proto__ = Object.defineProperty(new Uint8Array(0), 'sourceId', { get() { reads++; carrier.tagSource = 'frontmatter'; return 'default'; } });
+    const sampler = createWriteSampler({ rate: 1, random: () => 1, send: () => true, active: () => true } as never);
+    const wrapped = wrapShadowEngine(pg(), { counters: newMirrorCounters(), offer: () => {}, active: () => true }, { sampleRate: 0, writes: sampler }) as BrainEngine;
+    await wrapped.transaction(async (tx) => { await tx.addTag(ALICE, 'proto-carrier', carrier as never); });
+    await sampler.settle(10_000);
+    const row = (await tagRows(ALICE)).find((r) => r.tag === 'proto-carrier');
+    await primary.removeTag(ALICE, 'proto-carrier');
+    expect({ reads, row }).toEqual({ reads: 0, row: { tag: 'proto-carrier', tag_source: 'added' } });
   }, 60_000);
 });
 

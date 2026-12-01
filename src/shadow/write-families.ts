@@ -99,7 +99,9 @@ const opts = (v: unknown): Record<string | symbol, unknown> => {
   if (types.isProxy(v)) return { [UNREADABLE_OPTS]: true };
   const proto = Object.getPrototypeOf(v);
   if (proto !== Object.prototype && proto !== null) return { [UNREADABLE_OPTS]: true };
-  const out: Record<string, unknown> = {};
+  // A null-prototype copy: an own `__proto__` key is then a plain field, never the copy's prototype (assigning it into `{}` would make a caller's
+  // object the prototype, and a later field read would run its getter).
+  const out: Record<string, unknown> = Object.create(null);
   for (const key of Reflect.ownKeys(v)) {
     if (typeof key === 'symbol') continue;
     const d = Object.getOwnPropertyDescriptor(v, key);
