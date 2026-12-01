@@ -373,6 +373,31 @@ describeAddon('the brain host\'s own serve --http on a multi-user Rust brain: me
       const next = await callMcp('secret-alice', 'get_page', { slug: 'notes/open' });
       expect({ isError: next.isError, read: next.text.includes(OPEN) }).toEqual({ isError: false, read: true });
     }, 120_000);
+    // A call refused while the record is built (here: a rebind between the check and the record) still frees the
+    // session's slot in the store's session table, which is capped, so refusals cannot fill it and lock everyone out.
+    test('a call refused by a rebind after the check frees its session slot', async () => {
+      const rebind = async (member: string) => bindCredential(engine as never, { kind: 'token', id: String((await aliceRow()).id) }, { member });
+      const store = engine.openStore('host-member-reads') as unknown as { brain: object; readBrain?: object };
+      const brain = (store.readBrain ?? store.brain) as { checkScope(handle: string): Promise<unknown>; scopeGrant(handle: string): Promise<unknown> };
+      const session = await openPrincipalSession(store as never, 'secret-alice', await loadRustArmAddon());
+      const real = brain.checkScope.bind(brain);
+      let armed = true;
+      brain.checkScope = async (handle: string) => {
+        const out = await real(handle);
+        if (armed) { armed = false; await rebind('bob-example'); }
+        return out;
+      };
+      try {
+        const refused = await session.run('get_page', { readOnly: true }, async () => 'ran').then(v => ({ ran: v }), (e: { code?: string }) => ({ code: e.code }));
+        expect(refused).toEqual({ code: 'permission_denied' });
+      } finally {
+        delete (brain as { checkScope?: unknown }).checkScope;
+        session.release();
+        await rebind('alice-example');
+      }
+      const slot = await brain.scopeGrant(session.handle).then(() => 'held', (e: { code?: string }) => e.code);
+      expect(slot).toBe('permission_denied');
+    });
   });
 
   test('bob-example cannot read the owner\'s private page', async () => {
