@@ -6,7 +6,7 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 2568/2605
+# covered: 2568/2606
 # lifecycle: 21/22
 # pages: 153/155
 # search: 8/8
@@ -81,7 +81,7 @@
 # cli_reads_import: 26/26
 # wanted_links: 2/2
 # content_setup: 1/2
-# write_misc: 137/154
+# write_misc: 137/155
 # repair_bookkeeping: 59/59
 # write_attribution: 5/5
 # telemetry: 14/14
@@ -2128,6 +2128,7 @@ readSlugFolderRules	write_misc	yes	3	no	yes	yes	serves
 readHiddenPageSlugs	write_misc	yes	4	no	yes	yes	serves
 listActiveAccessMembers	write_misc	yes	7	no	yes	yes	serves
 hasLabelledOnlyMember	write_misc	yes	1	no	yes	yes	serves
+hasNonOwnerAccessHolder	write_misc	no	0	no	-	-	-
 listAccessTokens	write_misc	yes	8	no	yes	yes	serves
 readOpCheckpointKeys	write_misc	yes	8	no	yes	yes	serves
 writeOpCheckpointKeys	write_misc	yes	8	no	yes	yes	serves

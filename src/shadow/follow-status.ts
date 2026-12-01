@@ -15,6 +15,7 @@ import { join } from 'node:path';
 import { flushDirectory } from '../core/fs-durable.ts';
 import { PENDING_MARKER_STEP, WRITE_CLIENT_LIMIT, WRITE_COVERAGE_LIMIT, WRITE_PGLITE_LIMIT } from '../core/engine-swap/readiness.ts';
 import { readEpoch, readEpochRaw, readEpochStateRaw } from './evidence-epoch.ts';
+import { safePassError } from './pass-error.ts';
 import { readSeedRecord, RESEED_STEPS } from './seed.ts';
 import { writeSampleRate, type ShadowState } from './state.ts';
 import { readFaults } from './ledger.ts';
@@ -172,8 +173,13 @@ export function writeFollowerFile(dir: string, file: FollowerFile, o: { durable?
   if (o.durable) flushDirectory(dir);
 }
 
-/** Appends a pass record once: a record whose pass id is already in the log is not appended again (one scan, one count). */
+/**
+ * Appends a pass record once: a record whose pass id is already in the log is not appended again (one scan, one count).
+ * Its `error` is made safe first, in place, so the stored line and the caller's copy carry no raw exception text
+ * (`pass-error.ts`).
+ */
 export function appendPass(dir: string, pass: PassRecord): void {
+  if (pass.error) pass.error = safePassError(dir, pass.error);
   mkdirSync(join(dir, 'reconcile'), { recursive: true, mode: 0o700 });
   if (readPasses(dir).some((p) => p.id === pass.id)) return;
   const epoch_id = pass.epoch_id ?? readEpochRaw(dir)?.epoch_id; // raw: a pass is tagged with the epoch the child records under

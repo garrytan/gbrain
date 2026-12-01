@@ -29,6 +29,8 @@ import { recordFactWithdrawal } from '../src/core/facts/withdrawal.ts';
 import { installFaultHook } from '../src/core/persistence/fault-points.ts';
 import { stampByCheckpoint } from './helpers/pass-fold.ts';
 import { renderFactsTable, parseFactsFence } from '../src/core/facts-fence.ts';
+import { runPersistenceEffects } from '../src/core/persistence/effects.ts';
+import { localHostId } from '../src/core/persistence/identity.ts';
 
 const backends = testBackends();
 const home = mkdtempSync(join(tmpdir(), 'gbrain-sync-failures-'));
@@ -49,6 +51,18 @@ async function fixture(engine: BrainEngine, files: Record<string, string>) {
   await claimWorktree(engine, id, root);
   await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
   return { id, root, head };
+}
+/**
+ * A durable checkout's write-back commit is a Git effect the consumer runs after the sync returned: run the source's
+ * queued Git effects to the end before the checkout is read, with no wall-clock deadline (the test's timeout bounds it).
+ */
+async function gitEffectsSettled(engine: BrainEngine, sourceId: string) {
+  for (;;) {
+    await runPersistenceEffects(engine, { engine: engine.kind } as never, { hostId: localHostId(), limit: 10 });
+    const open = await engine.executeRaw("SELECT 1 FROM persistence_effects WHERE source_id=$1 AND kind='git' AND state IN ('queued','running')", [sourceId]);
+    if (!open.length) return;
+    await Bun.sleep(50);
+  }
 }
 beforeAll(async () => {
   if (backends.includes('pglite')) {
@@ -84,6 +98,7 @@ test('a withdrawal written back over a committed edit: the next plain sync impor
     expect(parseFactsFence(readFileSync(join(f.root, 'z.md'), 'utf8')).facts[0].forgotten).toBe(true);
     expect(await readManagedSyncFailures(engine, [f.id])).toHaveLength(0);
     // The durable checkout commits the write-back; the next sync imports that commit and the fact stays withdrawn.
+    await gitEffectsSettled(engine, f.id);
     expect(git(f.root, 'status', '--porcelain')).toBe('');
     expect((await performManagedSync(engine, options)).status).toBe('synced');
     expect(parseFactsFence((await engine.readPageSnapshot('z', { sourceId: f.id }))!.page.compiled_truth).facts[0].forgotten).toBe(true);
