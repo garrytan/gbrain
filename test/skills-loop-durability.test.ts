@@ -49,7 +49,7 @@ test('a dismissal waits for the dismissals lock and refuses with skill_busy whil
   const root = tmp();
   const env = { ...process.env, GBRAIN_HOME: join(root, 'gh') };
   const lock = join(env.GBRAIN_HOME, '.gbrain', 'skill-candidates', 'dismissed.json.lock');
-  const holder = Bun.spawn([process.execPath, '-e', `const { acquireNativeLockSync } = await import(${JSON.stringify(join(ROOT, 'src/core/persistence/native-lock.ts'))}); const l = acquireNativeLockSync(${JSON.stringify(lock)}, { timeoutMs: 5000 }); console.log(l ? 'held' : 'busy'); await new Promise(r => setTimeout(r, 8000));`], { stdout: 'pipe', stderr: 'ignore' });
+  const holder = Bun.spawn([process.execPath, '-e', `const { acquireNativeLockSync } = await import(${JSON.stringify(join(ROOT, 'src/core/persistence/native-lock.ts'))}); const l = acquireNativeLockSync(${JSON.stringify(lock)}, { timeoutMs: 5000 }); console.log(l ? 'held' : 'busy'); await new Promise(r => setTimeout(r, 8000)); l?.release();`], { stdout: 'pipe', stderr: 'ignore' });
   try {
     const { value } = await holder.stdout.getReader().read();
     expect(new TextDecoder().decode(value).trim()).toBe('held');

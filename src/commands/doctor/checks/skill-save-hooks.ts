@@ -17,7 +17,7 @@ async function runSkillSaveHooks(): Promise<Check[]> {
   try {
     const listing = listSaveHooks(process.env);
     if (listing.state === 'absent' || listing.state === 'unsupported') {
-      checks.push(infoCheck('skill_save_hooks', listing.state === 'absent' ? 'No skill-saved hooks (' + listing.dir + ' does not exist)' : listing.why ?? 'skill-saved hooks are not supported here', 'not_applicable'));
+      checks.push(infoCheck('skill_save_hooks', listing.state === 'absent' ? 'No skill-saved hooks (GBRAIN_HOME/.gbrain/hooks/skill-saved.d/ does not exist)' : listing.why ?? 'skill-saved hooks are not supported here', 'not_applicable'));
       return checks;
     }
     const last = lastHookOutcomes(process.env);

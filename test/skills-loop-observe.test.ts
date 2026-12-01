@@ -93,7 +93,7 @@ describe('skill-saved hooks', () => {
     const outcome = await until(() => readHookOutcomes(env).find(r => 'hook' in r && r.cursor === saved.cursor));
     expect(outcome).toMatchObject({ hook: '10-slow', outcome: 'timeout' });
     const pid = Number(readFileSync(join(s.home, 'child.pid'), 'utf8'));
-    await until(() => !alive(pid), 5000);
+    await until(() => !alive(pid));
   });
 
   test('a hook that is group-writable, a symlink, not executable or badly named never runs, nor does any hook in an unsafe folder', async () => {
@@ -196,7 +196,7 @@ describe('observed capture', () => {
     run(s.env);
     skill(s.skills, 'weekly-report');
     const lock = join(s.gb, 'skill-observe', 'state.json.lock');
-    const holder = Bun.spawn([process.execPath, '-e', `const { acquireNativeLockSync } = await import(${JSON.stringify(join(ROOT, 'src/core/persistence/native-lock.ts'))}); const l = acquireNativeLockSync(${JSON.stringify(lock)}, { timeoutMs: 5000 }); console.log(l ? 'held' : 'busy'); await new Promise(r => setTimeout(r, 8000));`], { stdout: 'pipe', stderr: 'ignore' });
+    const holder = Bun.spawn([process.execPath, '-e', `const { acquireNativeLockSync } = await import(${JSON.stringify(join(ROOT, 'src/core/persistence/native-lock.ts'))}); const l = acquireNativeLockSync(${JSON.stringify(lock)}, { timeoutMs: 5000 }); console.log(l ? 'held' : 'busy'); await new Promise(r => setTimeout(r, 8000)); l?.release();`], { stdout: 'pipe', stderr: 'ignore' });
     try {
       const { value } = await holder.stdout.getReader().read();
       expect(new TextDecoder().decode(value).trim()).toBe('held');
