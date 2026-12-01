@@ -650,7 +650,7 @@ Slice g1 also fixed these (coordinator rulings EMBER-L3:0912-PST and EMBER-L3-g1
     belief/history.ts, with the take holder fixed to `world`): world visibility, no later private event of the claim, a
     take holder the caller may read, a visible stream, and every page a link key names (each endpoint and the origin)
     open with a visible page in a source of the caller's grant (the server sends it as `grantedSources`; a page named by
-    slug, with no lifetime, must lie in the incarnation of a granted source). A link recorded in a granted source to a
+    slug, with no lifetime, must lie in the incarnation of a granted source, and a page that exists there must pass the floor too). A fact is held to the same: the entity it names in its value, the entity its label names (with the pages a bare name key reads as), and, with no page lifetime, the page of its stream, must each be a page the caller may read, so a fact of a readable stream does not carry a private entity's slug or lifetime, and neither does its removal event, which has a label but no value. A page that does not exist hides nothing. A link recorded in a granted source to a
     page of an ungranted one is hidden, so that page's lifetime id, source and slug never cross. A hidden
     event takes no place under the limit, moves no cursor and leaves no marker, so a subject key, key list, time
     window or cursor that holds only hidden events answers `[]`, exactly as one that matches nothing does, however many

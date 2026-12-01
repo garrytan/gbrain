@@ -400,7 +400,7 @@ because enable refused on this engine before it, so no store could hold a baseli
   caller may read (`remoteVisibleBeliefRows`: world visibility, no later private event of the claim, a take holder in
   `takesHolders` (`world` when absent), a live visible stream, and for a link every lifetime its key names open with a
   visible page), judged before the limit and the cursor apply; a link key that is no list hides its event. With `grantedSources` (the sources of a brain server
-  caller's grant) every page a link key names, by lifetime or by `S:<incarnation>:<slug>`, must also lie in a granted source.
+  caller's grant) every page a link key names, by lifetime or by `S:<incarnation>:<slug>`, must also lie in a granted source. A page a link names by slug that exists in a source of that incarnation must pass the floor. A fact event is read only when the entity its value names, the entity its label names (and the pages a bare name key reads as) and, with no page lifetime, the page of its stream are pages that pass the floor (a page that does not exist hides nothing); a removal event is judged by its label.
   `listVisibleBeliefLifetimes` answers each listed
   lifetime once, in uuid text order, when it is open and its page is live and passes the floor.
 - `readLedgerSource` reads the newest coverage event of the current incarnation that is not `coverage.restored`, and

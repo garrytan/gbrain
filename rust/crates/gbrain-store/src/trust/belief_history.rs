@@ -14,6 +14,9 @@
 //!   subject that names one (the subject index).
 //! - the grant: with `granted_sources`, a link's lifetime must belong to a page of a granted source and a slug ref must lie in
 //!   the incarnation of a granted source.
+//! - the pages an event names: a link names its endpoints and origin; a fact names its entity (in its value, and in its label
+//!   with the pages a bare name key reads as) and, with no page lifetime, its own stream page. Each such page, named by lifetime
+//!   or by slug, must pass the floor; a page that does not exist hides nothing.
 //! - the `derived.hidden` test: the subject index under every incarnation of the source.
 //!
 //! Text order is byte order, as PGLite's `C` collation gives it.
@@ -23,6 +26,7 @@ use super::belief_lifetimes::{LifetimeRecord, canonical_uuid, record_key};
 use crate::cli_reads::entities::arrow_text;
 use crate::env::{iso, parse_iso};
 use crate::error::{Result, StoreError};
+use crate::facts::privacy::NAME_KEY_PAGE_DIRS;
 use crate::facts::purge_ledger::has_fact_purges;
 use crate::facts::take_purges::has_take_purges;
 use crate::facts::{OwnerOnlySources, PrivacyPolicy, has_page_purges, page_hidden_with};
@@ -216,6 +220,10 @@ struct RowFacts<'a> {
     granted: Option<BTreeSet<String>>,
     /// The incarnations of the granted sources, read when a link key names a page by slug.
     granted_incarnations: Option<BTreeSet<String>>,
+    /// Whether a page of a source, named by slug, exists and fails the floor, by `(source, slug)`.
+    slugs: HashMap<(String, String), bool>,
+    /// Whether a page named by `<incarnation>:<slug>` (in any source of that incarnation) exists and fails the floor.
+    slug_refs: HashMap<String, bool>,
 }
 
 /// The per-row visibility facts the remote filter reads.
@@ -427,22 +435,99 @@ impl RowFacts<'_> {
         if !stream {
             return Ok(false);
         }
+        let mut refs = Vec::new();
         if matches!(e.subject_kind.as_str(), "link" | "link_transition") {
-            let Some(refs) = link_refs(&e.subject_key) else {
+            let Some(named) = link_refs(&e.subject_key) else {
                 return Ok(false);
             };
-            for reference in refs {
-                let named = match (reference.strip_prefix("L:"), reference.strip_prefix("S:")) {
-                    (Some(lifetime), _) => self.lifetime_visible(lifetime)?,
-                    (None, Some(slug)) => self.slug_in_grant(slug)?,
-                    (None, None) => true,
-                };
-                if !named {
-                    return Ok(false);
-                }
+            refs = named;
+        } else if e.subject_kind == "fact" {
+            // A fact names its entity in its value and in its label, and a fact with no page lifetime sits on its stream's page
+            // itself: each page must be one the caller may read, as the page a fact is read on is (`privateEntityFilterForCaller`).
+            if let Some(entity) = e
+                .value
+                .as_ref()
+                .and_then(|v| v.get("entity"))
+                .and_then(Value::as_str)
+            {
+                refs.push(entity.to_owned());
+            }
+            if self.fact_pages_hidden(e)? {
+                return Ok(false);
+            }
+        }
+        for reference in refs {
+            let named = match (reference.strip_prefix("L:"), reference.strip_prefix("S:")) {
+                (Some(lifetime), _) => self.lifetime_visible(lifetime)?,
+                (None, Some(slug)) => self.slug_in_grant(slug)? && !self.slug_ref_hidden(slug)?,
+                (None, None) => true,
+            };
+            if !named {
+                return Ok(false);
             }
         }
         Ok(true)
+    }
+
+    /// Whether a page named by `<incarnation>:<slug>` exists, in a source of that incarnation, and fails the floor: the
+    /// page a link or a fact names by slug when the page has no lifetime. A page that does not exist hides nothing.
+    fn slug_ref_hidden(&mut self, reference: &str) -> Result<bool> {
+        if let Some(seen) = self.slug_refs.get(reference) {
+            return Ok(*seen);
+        }
+        let (incarnation, slug) = reference.split_once(':').unwrap_or((reference, ""));
+        let mut hidden = false;
+        for source in all_sources(self.read)? {
+            if source.incarnation.eq_ignore_ascii_case(incarnation)
+                && self.slug_hidden(&source.id, slug)?
+            {
+                hidden = true;
+                break;
+            }
+        }
+        self.slug_refs.insert(reference.to_owned(), hidden);
+        Ok(hidden)
+    }
+
+    /// Whether a page of the source exists at the slug (live or in the trash) and fails the floor.
+    fn slug_hidden(&mut self, source: &str, slug: &str) -> Result<bool> {
+        let key = (source.to_owned(), slug.to_owned());
+        if let Some(seen) = self.slugs.get(&key) {
+            return Ok(*seen);
+        }
+        let hidden = match read_page(self.read, source, slug)? {
+            Some(page) => page_hidden_with(self.read, &page, self.floor, &self.owner_only)?,
+            None => false,
+        };
+        self.slugs.insert(key, hidden);
+        Ok(hidden)
+    }
+
+    /// Whether a page a fact event names outside its value fails the floor: the page its label names as the entity (and the
+    /// pages a bare name key reads as), and, with no page lifetime, the page of its stream.
+    fn fact_pages_hidden(&mut self, e: &EventRecord) -> Result<bool> {
+        if e.page_lifetime.is_none() && self.slug_hidden(&e.source_id, &e.slug)? {
+            return Ok(true);
+        }
+        let Some(entity) = e
+            .cause
+            .get("label")
+            .and_then(|l| l.get("entity_slug"))
+            .and_then(Value::as_str)
+        else {
+            return Ok(false);
+        };
+        if self.slug_hidden(&e.source_id, entity)? {
+            return Ok(true);
+        }
+        if !entity.contains('/') {
+            for dir in NAME_KEY_PAGE_DIRS {
+                if self.slug_hidden(&e.source_id, &format!("{dir}/{entity}"))? {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
     }
 
     fn row(e: EventRecord, f: Facts) -> Value {
@@ -542,6 +627,8 @@ impl Store {
                 .as_ref()
                 .map(|g| g.iter().cloned().collect()),
             granted_incarnations: None,
+            slugs: HashMap::new(),
+            slug_refs: HashMap::new(),
         };
         // A remote read judges each event before the limit and the cursor count it, so a hidden event takes no
         // place in a page and a cursor is only ever the id of an event the caller may read.

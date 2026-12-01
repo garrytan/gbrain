@@ -25,6 +25,7 @@ import type { BrainEngine } from '../engine.ts';
 import type { ReadEligibility } from '../eligibility/policy.ts';
 import { activationSuppressedSql, pageEligibleSql, rederiveHiddenSql } from '../eligibility/sql.ts';
 import { quarantineFilterFragment } from '../quarantine.ts';
+import { NAME_KEY_PAGE_DIRS } from '../entities/basename-dirs.ts';
 import {
   callerReadersAllowedSql, privacyForCaller, privateLinkOriginFilterFragment, privatePagesFilterForCaller, privatePagesFilterFragment,
   privateSnapshotFilterFragment, remoteReadFloorSql,
@@ -253,22 +254,34 @@ export async function readBeliefHistoryRows(tx: Raw, q: BeliefHistoryRowQuery): 
   // a take's holder is one the caller may read, the stream's page is visible now (a fact has no page lifetime and needs none), and
   // every lifetime a link key names is open with a page that passes the floor and, with a grant, lies in a granted source; a page named
   // by slug (`S:<incarnation>:<slug>`) must lie in the incarnation of a granted source. A link key that is no list of lifetimes names none
-  // the caller can check and hides its event.
+  // the caller can check and hides its event. A page named by slug that exists must pass the floor. A fact is held to the same for the
+  // entity its value names and the entity its label names (with the pages a bare name key reads as), and, with no page lifetime, for the
+  // page of its stream; a page that does not exist hides nothing.
   return rows(tx, sqlFragment`SELECT x.* FROM (${events}) x
     WHERE x.visibility = 'world' AND NOT x.later_private
       AND (x.subject_kind <> 'take' OR (x.take_holder IS NOT NULL AND x.take_holder = ANY(${holders}::text[])))
       AND CASE WHEN x.page_lifetime IS NULL THEN x.subject_kind = 'fact' ELSE COALESCE(x.stream_visible, false) END
-      AND CASE WHEN x.subject_kind IN ('link', 'link_transition') THEN
-        CASE WHEN jsonb_typeof(CASE WHEN x.subject_key::jsonb -> 0 = '"lt"'::jsonb THEN x.subject_key::jsonb -> 1 ELSE x.subject_key::jsonb END) = 'array' THEN
-          NOT EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN x.subject_key::jsonb -> 0 = '"lt"'::jsonb THEN x.subject_key::jsonb -> 1 ELSE x.subject_key::jsonb END) AS el(v)
-            WHERE jsonb_typeof(el.v) = 'string' AND (
-              ((el.v #>> '{}') LIKE 'L:%' AND NOT EXISTS (SELECT 1 FROM belief_page_lifetimes l JOIN pages p ON p.source_id = l.source_id AND p.slug = l.slug
-                AND p.deleted_at IS NULL AND (l.page_id IS NULL OR p.id = l.page_id)
-                WHERE l.page_lifetime::text = lower(substr(el.v #>> '{}', 3)) AND l.ended_at IS NULL AND ${trustedSql(remoteReadFloorSql('p'))}
-                  AND (${granted}::text[] IS NULL OR p.source_id = ANY(${granted}::text[]))))
-              OR ((el.v #>> '{}') LIKE 'S:%' AND ${granted}::text[] IS NOT NULL AND NOT EXISTS (SELECT 1 FROM sources gs
-                WHERE gs.id = ANY(${granted}::text[]) AND gs.incarnation::text = lower(split_part(substr(el.v #>> '{}', 3), ':', 1))))))
-        ELSE false END
+      AND CASE WHEN x.subject_kind IN ('link', 'link_transition') AND jsonb_typeof(CASE WHEN x.subject_key::jsonb -> 0 = '"lt"'::jsonb THEN x.subject_key::jsonb -> 1 ELSE x.subject_key::jsonb END) <> 'array' THEN false
+        ELSE NOT EXISTS (SELECT 1 FROM jsonb_array_elements(CASE
+            WHEN x.subject_kind IN ('link', 'link_transition') THEN CASE WHEN x.subject_key::jsonb -> 0 = '"lt"'::jsonb THEN x.subject_key::jsonb -> 1 ELSE x.subject_key::jsonb END
+            WHEN x.subject_kind = 'fact' AND jsonb_typeof(x.value -> 'entity') = 'string' THEN jsonb_build_array(x.value -> 'entity')
+            ELSE '[]'::jsonb END) AS el(v)
+          WHERE jsonb_typeof(el.v) = 'string' AND (
+            ((el.v #>> '{}') LIKE 'L:%' AND NOT EXISTS (SELECT 1 FROM belief_page_lifetimes l JOIN pages p ON p.source_id = l.source_id AND p.slug = l.slug
+              AND p.deleted_at IS NULL AND (l.page_id IS NULL OR p.id = l.page_id)
+              WHERE l.page_lifetime::text = lower(substr(el.v #>> '{}', 3)) AND l.ended_at IS NULL AND ${trustedSql(remoteReadFloorSql('p'))}
+                AND (${granted}::text[] IS NULL OR p.source_id = ANY(${granted}::text[]))))
+            OR ((el.v #>> '{}') LIKE 'S:%' AND ((${granted}::text[] IS NOT NULL AND NOT EXISTS (SELECT 1 FROM sources gs
+                WHERE gs.id = ANY(${granted}::text[]) AND gs.incarnation::text = lower(split_part(substr(el.v #>> '{}', 3), ':', 1))))
+              OR EXISTS (SELECT 1 FROM sources ns JOIN pages np ON np.source_id = ns.id
+                AND np.slug = substr(substr(el.v #>> '{}', 3), length(split_part(substr(el.v #>> '{}', 3), ':', 1)) + 2)
+                WHERE ns.incarnation::text = lower(split_part(substr(el.v #>> '{}', 3), ':', 1)) AND NOT ${trustedSql(remoteReadFloorSql('np'))})))))
+      END
+      AND CASE WHEN x.subject_kind = 'fact' THEN
+        NOT EXISTS (SELECT 1 FROM pages ep WHERE ep.source_id = ${q.sourceId} AND NOT ${trustedSql(remoteReadFloorSql('ep'))}
+          AND ep.slug = ANY(ARRAY[x.cause #>> '{label,entity_slug}']::text[]
+            || CASE WHEN strpos(x.cause #>> '{label,entity_slug}', '/') = 0 THEN ARRAY(SELECT d || '/' || (x.cause #>> '{label,entity_slug}') FROM unnest(${[...NAME_KEY_PAGE_DIRS]}::text[]) AS d) ELSE ARRAY[]::text[] END
+            || CASE WHEN x.page_lifetime IS NULL THEN ARRAY[x.slug]::text[] ELSE ARRAY[]::text[] END))
       ELSE true END
     ORDER BY x.id ${order} LIMIT ${q.limit}`);
 }
