@@ -292,3 +292,50 @@ parityTest('a remote belief history read hides an event whose key or cause names
   expect(walked.filter(k => !k.startsWith('["p"'))).toEqual(['fact:seen-from', 'fact:seen-purge', 'fact:seen-plain']);
   return { all: await read({}) };
 });
+
+parityTest('a remote belief history read hides an event that names a private page whose slug holds a quote, in its key, value or cause', {
+  methods: ['putPage', 'mintBeliefLifetime', 'insertBeliefEvents', 'markBeliefCommits', 'readBeliefHistoryRows'],
+  timeout: 240_000,
+}, async (engine: BrainEngine) => {
+  const QUOTED = 'notes/bh-q"hidden';
+  const ids: Record<string, number> = {};
+  // `notes/bh-q` is never stored, so a check that stops at the quote finds no page and lets the event through.
+  for (const [slug, fm] of [['notes/bh-open', {}], ['notes/bh-other', {}], [QUOTED, { visibility: 'private' }], ['notes/bh-q"seen', {}]] as const) {
+    await engine.putPage(slug, page(slug, fm));
+    ids[slug] = (await engine.getPage(slug))!.id;
+  }
+  const inc = (await engine.readLedgerSource('default'))!.incarnation;
+  await engine.mintBeliefLifetime({ lifetime: LT.open, sourceId: 'default', incarnation: inc, slug: 'notes/bh-open', pageId: ids['notes/bh-open']! });
+  await engine.mintBeliefLifetime({ lifetime: LT.other, sourceId: 'default', incarnation: inc, slug: 'notes/bh-other', pageId: ids['notes/bh-other']! });
+  await enableBeliefLedger(engine, 'default');
+  const factKey = (subject: string) => JSON.stringify(['f', subject, 1, 'fp', 'world']);
+  const cause = (extra: Record<string, unknown>) => JSON.stringify({ op: 'put_page', label: { subject_slug: 'notes/bh-open' }, ...extra });
+  await engine.insertBeliefEvents([
+    event(inc, 'eb01', 1, { subject_key: 'fact:hide-q-value', value: JSON.stringify({ fact: 'a', entity: `S:${inc}:${QUOTED}` }) }),
+    event(inc, 'eb02', 2, { subject_key: 'fact:hide-q-from', event_type: 'fact.adopted', cause: cause({ from_key: factKey(`S:${inc}:${QUOTED}`) }) }),
+    event(inc, 'eb03', 3, { subject_key: 'fact:hide-q-plain-cause', cause: cause({ note: `S:${inc}:${QUOTED}` }) }),
+    { ...event(inc, 'eb04', 4, { ...link(LT.open, LT.other) }), subject_key: JSON.stringify(['l', `L:${LT.open}`, `S:${inc}:${QUOTED}`, 'mentions', null, null]), slug: 'notes/bh-open' },
+    event(inc, 'eb05', 5, { subject_key: 'fact:hide-q-replaces', cause: cause({ replaces: factKey(`S:${inc}:${QUOTED}`) }) }),
+    event(inc, 'eb06', 6, { subject_key: 'fact:seen-q-page', value: JSON.stringify({ fact: 'b', entity: `S:${inc}:notes/bh-q"seen` }) }),
+    event(inc, 'eb07', 7, { subject_key: 'fact:seen-q-absent', value: JSON.stringify({ fact: 'c', entity: `S:${inc}:notes/bh-q"nobody` }) }),
+    event(inc, 'eb08', 8, { subject_key: 'fact:seen-plain' }),
+  ]);
+  await engine.markBeliefCommits([PUB]);
+  const read = async (over: Record<string, unknown>) => (await engine.readBeliefHistoryRows({ sourceId: 'default', slug: null, subjectKey: null, afterId: 0, limit: 50, recordedAfter: null, recordedUntil: null,
+    subjectKeys: null, beforeId: null, descending: false, remote: true, ...over } as never)).map(r => ({ id: Number(r.id), key: String(r.subject_key), text: JSON.stringify([r.subject_key, r.value, r.cause]) })).filter(r => !r.key.startsWith('["p"'));
+  const all = await read({});
+  const walked: string[] = [];
+  let cursor = 0;
+  for (let i = 0; i < 12; i += 1) {
+    const one = await engine.readBeliefHistoryRows({ sourceId: 'default', slug: null, subjectKey: null, afterId: cursor, limit: 1, recordedAfter: null, recordedUntil: null,
+      subjectKeys: null, beforeId: null, descending: false, remote: true } as never);
+    if (one.length === 0) break;
+    walked.push(String(one[0]!.subject_key));
+    cursor = Number(one[0]!.id);
+  }
+  const keys = all.map(r => r.key);
+  expect({ keys, walked: walked.filter(k => !k.startsWith('["p"')), named: all.some(r => r.text.includes('bh-q\\"hidden') || r.text.includes('bh-q"hidden')) })
+    .toEqual({ keys: ['fact:seen-q-page', 'fact:seen-q-absent', 'fact:seen-plain'], walked: keys, named: false });
+  expect((await read({ subjectKey: 'fact:hide-q-value' })).length).toBe(0);
+  return { keys };
+});
