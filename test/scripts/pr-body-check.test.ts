@@ -231,6 +231,16 @@ describe('pr-body-check', () => {
     expect(rules(body)).toEqual(['approval-form']);
   });
 
+  test('a comment opener in an indented code block is code, so later lines are still checked', () => {
+    expect(rules([AUTHOR, '', '    <!--', '', 'Two.', 'Three.', 'Four.'].join('\n'))).toEqual(['visible-lines']);
+  });
+
+  test('an out-of-range numeric character reference does not stop the check', () => {
+    for (const entity of ['&#x110000;', '&#9999999;']) {
+      expect(rules(GOOD.replace('Nothing to do after upgrading.', `Odd text ${entity} here.`))).toEqual([]);
+    }
+  });
+
   test('--opener changes the name the author line must carry', () => {
     const body = GOOD.replace(AUTHOR, AUTHOR.replace('Ember', 'Nova'));
     expect(rules(body)).toEqual(['author-line']);

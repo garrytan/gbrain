@@ -139,9 +139,11 @@ function maskUrls(line: string): string {
 }
 
 const ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
+/** A numeric reference outside Unicode, or to a surrogate, reads as U+FFFD, as in HTML. */
+const codePoint = (n: number) => (n > 0 && n <= 0x10ffff && (n < 0xd800 || n > 0xdfff) ? String.fromCodePoint(n) : '\ufffd');
 const decodeEntities = (s: string) =>
   s.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (m, e: string) =>
-    e[0] !== '#' ? ENTITIES[e.toLowerCase()] ?? m : String.fromCodePoint(e[1].toLowerCase() === 'x' ? parseInt(e.slice(2), 16) : Number(e.slice(1))));
+    e[0] !== '#' ? ENTITIES[e.toLowerCase()] ?? m : codePoint(e[1].toLowerCase() === 'x' ? parseInt(e.slice(2), 16) : Number(e.slice(1))));
 const BLOCK_TAG = /<\/?(?:p|li|ul|ol|h[1-6]|table|thead|tbody|tr|td|th|pre|blockquote|details|summary|div|hr|br)\b[^>]*>/gi;
 
 /**
@@ -172,6 +174,7 @@ export function checkPrBody(body: string, opts: CheckOptions = {}): Finding[] {
   let folded = false;
   let visible = 0;
   let inApprovals = false;
+  let inIndentedCode = false;
   const whereAt: Where[] = [];
   const masked: string[] = [];
   const blanked: string[] = [];
@@ -191,8 +194,12 @@ export function checkPrBody(body: string, opts: CheckOptions = {}): Finding[] {
     }
     const code = fence !== null || fenceLine;
     const indented = !code && INDENTED_CODE.test(raw);
+    // An indented line opens an indented code block only after a blank line
+    // (or at the start); the block runs until a line that is neither blank nor indented.
+    const prevBlank = i === 0 || lines[i - 1].trim() === '';
+    inIndentedCode = !startsInComment && indented && (inIndentedCode || prevBlank) ? true : inIndentedCode && t === '';
     let shown = raw;
-    if (!code) {
+    if (!code && !inIndentedCode) {
       const stripped = stripComments(raw, inComment);
       shown = stripped.text;
       inComment = stripped.open;
