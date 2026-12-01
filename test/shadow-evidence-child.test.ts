@@ -12,12 +12,14 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { attachShadowParts } from '../src/shadow/attach.ts';
 import { encodeValue } from '../src/shadow/codec.ts';
 import { runShadowChild, type ShadowChildDeps } from '../src/shadow/child.ts';
 import { createWaiter } from '../src/shadow/child-checks.ts';
+import { ShadowSupervisor } from '../src/shadow/supervisor.ts';
 import { SHADOW_COMPARATOR_VERSION } from '../src/shadow/exactness.ts';
 import { ensureEpoch, epochWatch } from '../src/shadow/evidence-epoch.ts';
 import { appendRecall, readEpochRecall } from '../src/shadow/recall.ts';
@@ -753,7 +755,54 @@ describe('owner identity, timeouts, adapter and follower evidence', () => {
     expect(control).toContain('{"t":"pause","reason":"privacy_diverged"}\n'); // the pause is not delayed by the epoch question
     const pauses = faults(dir).filter((f) => f.kind === 'privacy_pause');
     expect(pauses.length).toBe(1);
-    expect(pauses[0]!.epoch_id).toBeUndefined(); // before the fix: the new epoch's id, so the owner's epoch counted a pause no comparison of it made
+    expect(pauses[0]!.epoch_id).toBe(manifest(dir).epoch_id); // the read ran on this child's build after the takeover: its pause counts against the epoch current at the pause
+  });
+
+  /** A later comparison of the epoch (a restarted child), so the fold has rows; then the epoch's criterion 6 (no privacy divergence). */
+  const criterion6 = (dir: string) => {
+    const epoch = manifest(dir);
+    appendLedgerRows(dir, [{ ts: new Date().toISOString(), op: 'getPage', outcome: 'match', epoch_id: epoch.epoch_id, primary_ms: 1, rust_ms: 1, primary_rows: 1, rust_rows: 1 }]);
+    const evidence = buildEvidenceStatus({ dir });
+    const verdict = evaluateReadiness({ epoch_id: epoch.epoch_id, epoch_started_at: epoch.started_at, ...evidence }, new Date());
+    return { privacy_diverged: evidence.privacy_diverged, state: verdict.criteria.find((c) => c.n === 6)!.state };
+  };
+
+  test('the child\'s own pause record (op=) for a read begun as a client and served after a takeover turns the current epoch NOT READY', async () => {
+    const dir = seeded();
+    let release: (() => void) | null = null;
+    const eng = { ownerRole: 'client', async connect() {}, async disconnect() {}, searchKeyword: () => new Promise((resolve) => { release = () => resolve([{ slug: 'x', source_id: 'other' }]); }) };
+    const input = new PassThrough();
+    const done = runShadowChild(dir, { input, writeControl: () => {}, ...BASE, openEngine: () => eng as never });
+    input.write(read('searchKeyword', ['q', { sourceId: 'mine' }], []));
+    for (let i = 0; i < 200 && !release; i++) await tick();
+    expect(release).not.toBeNull();
+    eng.ownerRole = 'owner'; // this child took over the store while the Rust read ran: its own build returned the forbidden row
+    release!();
+    input.end();
+    await done;
+    expect(faults(dir).filter((f) => f.kind === 'privacy_pause').map((f) => String(f.detail).slice(0, 3))).toEqual(['op=']);
+    expect(criterion6(dir)).toEqual({ privacy_diverged: 1, state: 'fail' }); // before the fix: { privacy_diverged: 0, state: 'pass' }, the build reached READY
+  });
+
+  test('the serving process\'s own pause record (privacy_diverged:, supervisor.ts) turns its epoch NOT READY', async () => {
+    const dir = seeded();
+    await runChild(dir, [], { openEngine: () => engineOf({}) as never }); // opens the epoch
+    class FakeChild extends EventEmitter {
+      stdin = Object.assign(new PassThrough(), { unref() {} });
+      stdout = Object.assign(new PassThrough(), { unref() {} });
+      pid = 4242;
+      unref() {}
+      kill() { return true; }
+    }
+    const children: FakeChild[] = [];
+    const sup = new ShadowSupervisor({ dir, argv: ['gbrain', 'engine', 'shadow', '__child', dir], spawn: (() => { const c = new FakeChild(); children.push(c); return c; }) as never, stillEnabled: () => true });
+    sup.send('x\n');
+    children[0]!.stdout.write('{"t":"pause","reason":"privacy_diverged"}\n');
+    for (let i = 0; i < 200 && sup.active(); i++) await tick();
+    expect(sup.active()).toBe(false);
+    const pauses = faults(dir).filter((f) => f.kind === 'privacy_pause');
+    expect(pauses.map((f) => [String(f.detail).split(':')[0], f.epoch_id])).toEqual([['privacy_diverged', manifest(dir).epoch_id]]);
+    expect(criterion6(dir)).toEqual({ privacy_diverged: 1, state: 'fail' }); // before the fix: { privacy_diverged: 0, state: 'pass' }
   });
 
   test('an internal_error that rejects after the read timeout is recorded once, under the epoch', async () => {

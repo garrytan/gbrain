@@ -447,10 +447,10 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
       rust_ms: rustMs === null ? null : Math.round(rustMs * 1000) / 1000,
       primary_rows: rowCount(event.result), rust_rows: rustRows,
     };
-    // A privacy divergence is written down (the fault line, another file) and the parent told before the row is held: a ledger write that ends this child cannot take the pause with it.
+    // A privacy divergence is written down (the fault line, another file) and the parent told before the row is held: a ledger write that ends this child cannot take the pause with it. A read begun as a client with no epoch that ends here ran on this child's build after a takeover: its pause counts against the epoch current now (an old owner's violation may count too: NOT READY, never READY).
     if (c.outcome === 'privacy_diverged' && !paused) {
       paused = true;
-      try { appendFault(shadowDir, { ts, kind: 'privacy_pause', detail: `op=${event.op} reason=${c.reason ?? 'unknown'}`, ...(epochOf(event) ? { epoch_id: epochOf(event)! } : {}) }); } catch { /* disk */ }
+      try { const at = epochOf(event) ?? curEpoch(); appendFault(shadowDir, { ts, kind: 'privacy_pause', detail: `op=${event.op} reason=${c.reason ?? 'unknown'}`, ...(at ? { epoch_id: at } : {}) }); } catch { /* disk */ }
       try { deps.writeControl('{"t":"pause","reason":"privacy_diverged"}\n'); } catch { /* parent gone */ }
     }
     ledger.push(row);

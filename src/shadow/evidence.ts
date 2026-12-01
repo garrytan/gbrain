@@ -228,16 +228,17 @@ function foldChild(dir: string, epoch: EpochManifest): { panics: number; faults:
   let panics = 0;
   let count = 0;
   let pauses = 0;
+  let served = 0;
   for (const f of faults) {
     if (!(f?.epoch_id !== undefined ? f.epoch_id === epoch.epoch_id : Date.parse(f?.ts) >= started)) continue;
     if (f.kind === 'rust_internal_error') panics++;
     else if (f.kind === 'child_exit') { count++; if (/signal=SIGABRT|code=134\b/.test(f.detail ?? '')) panics++; }
     else if (f.kind === 'spawn_failed') count++;
-    // The child's own pause record (`op=...`, tagged with its epoch: one per child session). The serving process writes a second line for the
-    // same pause, tagged by the manifest and not by the child, so it cannot tell a client of another owner (which counts nothing).
-    else if (f.kind === 'privacy_pause' && f.epoch_id === epoch.epoch_id && /^op=/.test(f.detail ?? '')) pauses++;
+    // Both pause records count: the child's own (`op=...`, one per child session) and the serving process's (`privacy_diverged: ...`,
+    // supervisor.ts, tagged by the manifest). Either alone turns the epoch NOT READY; one pause writes both, so the count is the larger tally.
+    else if (f.kind === 'privacy_pause' && f.epoch_id === epoch.epoch_id) { if (/^op=/.test(f.detail ?? '')) pauses++; else served++; }
   }
-  return { panics, faults: count, privacy_pauses: pauses };
+  return { panics, faults: count, privacy_pauses: Math.max(pauses, served) };
 }
 
 /** The `reads`, `search` and `child` fields of the status document, plus the `evidence` block the status prints. */
