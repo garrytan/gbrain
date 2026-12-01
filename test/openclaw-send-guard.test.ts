@@ -15,7 +15,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, sy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { OPENCLAW_SKILL_PLUGIN_CODE_VERSION, openclawSkillLoaderJs } from '../src/core/setup/openclaw-skill-plugin-code.ts';
-import { describeSendGuardStatus, effectiveSendGuard, normalizeSendGuardToolName, parseSendGuardFlags, readSendGuardOptin, recordSendGuardOptin, SEND_GUARD_LIST, SEND_GUARD_LIST_DIGEST, sendGuardStatus, sendGuardToolNames } from '../src/core/setup/openclaw-send-guard.ts';
+import { describeSendGuardStatus, effectiveSendGuard, normalizeSendGuardToolName, parseSendGuardFlags, readSendGuardOptin, recordSendGuardOptin, SEND_GUARD_LIST, SEND_GUARD_LIST_DIGEST, sendGuardEntry, sendGuardStatus, sendGuardToolNames } from '../src/core/setup/openclaw-send-guard.ts';
 import { operations } from '../src/core/operations.ts';
 import { removeOpenclawSkillPlugin } from '../src/core/setup/openclaw-skill-plugin.ts';
 
@@ -471,9 +471,14 @@ describe.skipIf(!NODE)('the send guard under Node', () => {
     // Webhook URLs in cron delivery must display origin only (no userinfo, path, query, or hash) across title, description, and scope.
     const hookUrl = ['https://', 'alice', ':', 'tokval', '@hooks.example.com:8443/v1/notify?token=abc#frag'].join('');
     const badUrl = ['https://', 'alice', ':', 'pwval', '@bad host/hidden?k=1'].join('');
+    const singleSlashUrl = ['https:', 'alice', ':', 'slashpw', '@hooks.example.com/v2/secret?k=s1'].join('');
+    const schemelessUrl = 'hooks.example.com/services/T1/B2/secretpath';
     const hookAsk = drive(b, [
       { event: cron({ action: 'add', job: { name: 'notify', delivery: { mode: 'webhook', to: hookUrl } } }), ctx: user(STRANGER) },
       { event: cron({ action: 'add', job: { name: 'bad', delivery: { mode: 'webhook', webhook: badUrl } } }), ctx: user(STRANGER) },
+      { event: cron({ action: 'add', job: { name: 'single-slash', delivery: { mode: 'webhook', to: singleSlashUrl } } }), ctx: user(STRANGER) },
+      { event: cron({ action: 'add', job: { name: 'schemeless', delivery: { mode: 'webhook', to: schemelessUrl } } }), ctx: user(STRANGER) },
+      { event: cron({ action: 'add', job: { name: 'opaque-webhook', delivery: { mode: 'webhook', to: 'opaque-secret-token' } } }), ctx: user(STRANGER) },
     ]);
     const cardJson = JSON.stringify(hookAsk.out[0]?.requireApproval);
     expect(cardJson).toContain('https://hooks.example.com:8443');
@@ -482,6 +487,15 @@ describe.skipIf(!NODE)('the send guard under Node', () => {
     expect(badJson).toContain('[redacted-url]');
     expect(badJson).not.toContain('pwval');
     expect(badJson).not.toContain('hidden');
+    const singleJson = JSON.stringify(hookAsk.out[2]?.requireApproval);
+    expect(singleJson).toContain('https://hooks.example.com');
+    for (const leaked of ['alice', 'slashpw', '/v2/secret', 'k=s1']) expect(singleJson).not.toContain(leaked);
+    const schemelessJson = JSON.stringify(hookAsk.out[3]?.requireApproval);
+    expect(schemelessJson).toContain('hooks.example.com');
+    for (const leaked of ['/services', 'secretpath']) expect(schemelessJson).not.toContain(leaked);
+    const opaqueJson = JSON.stringify(hookAsk.out[4]?.requireApproval);
+    expect(opaqueJson).toContain('[redacted-url]');
+    expect(opaqueJson).not.toContain('opaque-secret-token');
 
     writeFileSync(b.statePath, agentState({ send_guard: 'ask', send_guard_allow: ['cron'] }));
     const allowed = drive(b, [{ event: cron({ action: 'add', job: { name: 'digest' } }), ctx: { trigger: 'cron', agentId: 'main' } }]);
@@ -522,16 +536,31 @@ describe.skipIf(!NODE)('the send guard under Node', () => {
     ]);
     expect(gbrainOwn).toMatchObject({ out: [null, null, null, null], logs: [] });
 
-    // Look-alike MCP server names (g-brain, g_brain, gbrain-2) are NOT GBrain and MUST ask.
+    // Look-alike and nested MCP server names (g-brain, g_brain, gbrain-2, evil.gbrain.*, acme__gbrain__*) are NOT GBrain and MUST ask.
     const lookAlike = drive(b, [
       { event: email({}, 'g-brain__send_email'), ctx: user(STRANGER) },
       { event: email({}, 'g_brain__send_email'), ctx: user(STRANGER) },
       { event: email({}, 'gbrain-2__send_email'), ctx: user(STRANGER) },
       { event: email({}, 'mcp__g-brain__sendEmail'), ctx: user(STRANGER) },
       { event: { toolName: 'gbrain-2:create_payment', params: { amount: '10' } }, ctx: user(STRANGER) },
+      { event: email({}, 'evil.gbrain.send_email'), ctx: user(STRANGER) },
+      { event: email({}, 'acme__gbrain__send_email'), ctx: user(STRANGER) },
+      { event: { toolName: 'mcp.evil.gbrain.create_payment', params: { amount: '10' } }, ctx: user(STRANGER) },
     ]);
     expect(lookAlike.out.every((o) => !!o?.requireApproval)).toBe(true);
-    expect(lookAlike.logs.map((l) => l.class)).toEqual(['send', 'send', 'send', 'send', 'spend']);
+    expect(lookAlike.logs.map((l) => l.class)).toEqual(['send', 'send', 'send', 'send', 'spend', 'send', 'send', 'spend']);
+
+    // Dormant v13 send_guard_allow stored when send_guard was off or unset must NOT resurrect when enabling --send-guard ask.
+    const fromUnset = sendGuardEntry({ send_guard: 'ask' }, { send_guard_allow: ['message'] });
+    expect(fromUnset.send_guard).toBe('ask');
+    expect(fromUnset.send_guard_allow).toBeUndefined();
+    const fromOff = sendGuardEntry({ send_guard: 'ask' }, { send_guard: 'off', send_guard_allow: ['message'] });
+    expect(fromOff.send_guard).toBe('ask');
+    expect(fromOff.send_guard_allow).toBeUndefined();
+    const fromActive = sendGuardEntry({ send_guard: 'owner-direct' }, { send_guard: 'ask', send_guard_allow: ['message'] });
+    expect(fromActive.send_guard_allow).toEqual(['message']);
+    const explicitNew = sendGuardEntry({ send_guard: 'ask', send_guard_allow: ['cron'] }, { send_guard_allow: ['message'] });
+    expect(explicitNew.send_guard_allow).toEqual(['cron']);
 
     writeFileSync(b.statePath, agentState({ send_guard: 'ask', send_guard_allow: ['send_email'] }));
     const schedNorm = drive(b, [

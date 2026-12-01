@@ -25,7 +25,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync, realpathSync, statSync } from 'node:fs';
 import { join, sep } from 'node:path';
 
-const { home, libDir, sha, rebuildMs, debounceMs = 50 } = workerData;
+const { home, libDir, statePath, sha, rebuildMs, debounceMs = 50 } = workerData;
 const pending = new Map();
 const lastBuild = new Map();
 const lastFailed = new Map();
@@ -69,6 +69,18 @@ function staleCause(lib, catalog) {
   return 'index_stale';
 }
 
+function currentDirsFor(catalog, fallback) {
+  if (!statePath) return fallback;
+  try {
+    const st = JSON.parse(readFileSync(statePath, 'utf8'));
+    if (st && st.agents && typeof st.agents === 'object') {
+      const match = Object.values(st.agents).find((a) => a && a.catalog === catalog && a.mode !== 'off' && Array.isArray(a.skill_dirs));
+      return match ? match.skill_dirs : null;
+    }
+  } catch { /* fall through */ }
+  return fallback;
+}
+
 function runQueued(lib) {
   if (building) return;
   const now = Date.now();
@@ -88,11 +100,13 @@ function runQueued(lib) {
   const [catalog, q] = pick;
   if (q.timer) { clearTimeout(q.timer); q.timer = null; }
   queued.delete(catalog);
+  const dirs = currentDirsFor(catalog, q.dirs);
+  if (!dirs || dirs.length === 0) { runQueued(lib); return; }
   lastBuild.set(catalog, now);
   building = true;
   const coalesced = Math.max(0, q.triggers - 1);
   const causes = [...q.causes];
-  Promise.resolve().then(() => lib.buildSkillIndex({ catalog, dirs: q.dirs, harness: 'openclaw' }, { home }))
+  Promise.resolve().then(() => lib.buildSkillIndex({ catalog, dirs, harness: 'openclaw' }, { home }))
     .then(
       () => { lastFailed.delete(catalog); parentPort.postMessage({ type: 'rebuilt', catalog, cause: q.cause, coalesced, causes }); },
       (e) => { lastFailed.set(catalog, true); parentPort.postMessage({ type: 'rebuilt', catalog, cause: q.cause, coalesced, causes, code: (e && e.code) || 'skill_resolver_internal' }); },
@@ -295,7 +309,7 @@ function ensureWorker(s) {
     const rebuildMs = Number(process.env.GBRAIN_TEST_OPENCLAW_SKILL_REBUILD_MS) || 60_000;
     const rawDebounce = process.env.GBRAIN_TEST_OPENCLAW_SKILL_REBUILD_DEBOUNCE_MS;
     const debounceMs = rawDebounce !== undefined && rawDebounce !== '' ? Math.max(0, Number(rawDebounce) || 0) : Math.min(50, rebuildMs);
-    w = new Worker(WORKER_URL, { execArgv: [], env: {}, workerData: { home: HOME, libDir: LIB_DIR, sha: s.library_sha256, rebuildMs, debounceMs } });
+    w = new Worker(WORKER_URL, { execArgv: [], env: {}, workerData: { home: HOME, libDir: LIB_DIR, statePath: STATE_PATH, sha: s.library_sha256, rebuildMs, debounceMs } });
   } catch (e) {
     log({ outcome: 'error', code: 'skill_resolver_worker_crash', detail: String((e && e.message) || e).slice(0, 300) });
     backoff();
@@ -352,8 +366,9 @@ function ruleBlock(line) {
 function keyClassOf(key) {
   if (typeof key !== 'string' || !key) return 'unknown';
   const parts = key.toLowerCase().split(':');
-  if (parts[0] === 'hook' || parts.includes('hook')) return 'webhook';
+  if (parts[0] === 'hook') return 'webhook';
   const rest = parts[0] === 'agent' ? parts.slice(2) : parts;
+  if (rest[0] === 'hook') return 'webhook';
   if (rest.length === 1 && rest[0] === 'main') return 'main';
   if (rest[0] === 'cron' && rest.length >= 2) return 'cron';
   if (rest.includes('subagent')) return 'internal';
@@ -651,10 +666,18 @@ function isActive(ctx) {
   return true;
 }
 
+function agentIdOf(event, ctx) {
+  const direct = (ctx && typeof ctx.agentId === 'string' && ctx.agentId.trim()) || (event && typeof event.agentId === 'string' && event.agentId.trim());
+  if (direct) return direct;
+  const rawKey = (ctx && typeof ctx.sessionKey === 'string' && ctx.sessionKey.trim()) || (event && typeof event.sessionKey === 'string' && event.sessionKey.trim()) || '';
+  const m = /^agent:([^:]+):/i.exec(rawKey);
+  return m && m[1] ? m[1] : 'main';
+}
+
 async function resolveTurn(event, ctx, opts) {
   const s = readState();
   if (!s) return undefined;
-  const agentId = String((ctx && ctx.agentId) || (event && event.agentId) || 'main');
+  const agentId = agentIdOf(event, ctx);
   const a = s.agents[agentId];
   if (!a || a.mode === 'off' || (a.mode !== 'live' && a.mode !== 'shadow')) return undefined;
   checkSkew(s);
@@ -809,7 +832,7 @@ function onCompaction(event, ctx) {
 // /new and /reset: OpenClaw can keep the sessionId across a reset, so the ledger entry is dropped and the next turn is briefed.
 function onReset(event, ctx) {
   try {
-    const agentId = String((ctx && ctx.agentId) || (event && event.agentId) || 'main');
+    const agentId = agentIdOf(event, ctx);
     const key = sessionOf(event, ctx, agentId);
     rebrief.add(key);
     markBriefed(briefKeyOf(event, ctx, agentId, key), true);

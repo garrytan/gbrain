@@ -139,7 +139,8 @@ export interface SendGuardAgentFields { send_guard?: SendGuardMode; send_guard_a
 /** The send-guard fields of an agent's state entry: this run's flags over the agent's earlier values, with the list this gbrain pins. Nothing when neither was ever set. */
 export function sendGuardEntry(tune: SendGuardTuning, before: SendGuardAgentFields | undefined): SendGuardAgentFields {
   const mode = tune.send_guard ?? before?.send_guard;
-  const allow = mode === 'off' ? [] : tune.send_guard_allow ?? before?.send_guard_allow;
+  const prevAllow = sendGuardConfigured(before) ? before?.send_guard_allow : undefined;
+  const allow = mode === 'off' ? [] : tune.send_guard_allow ?? prevAllow;
   if (mode === undefined && allow === undefined) return {};
   return { ...(mode !== undefined ? { send_guard: mode } : {}), ...(allow !== undefined ? { send_guard_allow: allow } : {}), send_guard_list: { ...SEND_GUARD_LIST_PIN } };
 }
@@ -427,8 +428,8 @@ function guardClassOf(call) {
   const parts = raw.includes('__') ? raw.split('__') : raw.includes(':') ? raw.split(':') : raw.includes('/') ? raw.split('/') : raw.includes('.') ? raw.split('.') : [raw];
   const clean = parts.map((p) => p.trim()).filter(Boolean);
   if (!clean.length) return null;
-  const server = clean.length > 1 ? clean[clean.length - 2] : '';
-  if (server === 'gbrain') return null;
+  const server = clean.length > 1 ? clean.slice(0, -1).join('.') : '';
+  if (clean.length === 2 && clean[0] === 'gbrain') return null;
   const key = guardCompactKey(clean[clean.length - 1]);
   if (!key) return null;
   if (clean.length === 1 && key === SEND_GUARD_LIST.message.tool) {
@@ -531,13 +532,19 @@ function guardStrings(v) {
 }
 
 // Strip userinfo, path, query and fragment from webhook URLs before showing them on an approval card.
-function guardSafeCronTarget(v) {
+function guardSafeCronTarget(v, forceUrl) {
   if (typeof v !== 'string') return v;
   const s = v.trim();
-  if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(s)) return s;
+  if (!s) return s;
+  const hasScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(s);
+  const isUrlScheme = /^(?:https?|wss?|ftp):/i.test(s) || /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(s);
+  const looksLikeUrl = isUrlScheme || (/[/?#]/.test(s) && /(?:@|\.[a-zA-Z]{2,}(?:[:/?#]|$))/.test(s));
+  if (!forceUrl && !looksLikeUrl) return s;
   try {
-    const u = new URL(s);
-    return u.host ? u.protocol + '//' + u.host : '[redacted-url]';
+    const u = isUrlScheme ? new URL(s) : new URL('https://' + s.replace(/^\/+/, ''));
+    const validHost = !!u.host && !/\s/.test(u.host) && (isUrlScheme || u.hostname.includes('.') || u.hostname === 'localhost');
+    if (!validHost) return '[redacted-url]';
+    return hasScheme ? u.protocol + '//' + u.host : u.host;
   } catch { return '[redacted-url]'; }
 }
 
@@ -548,10 +555,15 @@ function guardApproval(c, call, ctx, g, why, line) {
   const req = ctx && ctx.requester && typeof ctx.requester === 'object' ? ctx.requester : {};
   const cronObj = (p.job && typeof p.job === 'object' ? p.job : p.patch && typeof p.patch === 'object' ? p.patch : p);
   const cronDeliv = cronObj && cronObj.delivery && typeof cronObj.delivery === 'object' ? cronObj.delivery : {};
+  const isWebhookMode = String(cronDeliv.mode || cronObj.mode || '').trim().toLowerCase() === 'webhook';
   const recipients = c.tool === 'message'
     ? guardStrings([p.target, p.to, p.channelId, ...guardStrings(p.targets)].filter((x) => x !== undefined && x !== null && x !== ''))
     : c.tool === 'cron'
-      ? guardStrings([cronDeliv.to, cronDeliv.webhook, cronDeliv.url, cronObj.to, cronObj.webhook, cronObj.url, p.url, p.sessionKey, p.agentId].filter((x) => x !== undefined && x !== null && x !== '').map(guardSafeCronTarget))
+      ? guardStrings([
+          ...[cronDeliv.to, cronObj.to].filter((x) => x !== undefined && x !== null && x !== '').map((x) => guardSafeCronTarget(x, isWebhookMode)),
+          ...[cronDeliv.webhook, cronDeliv.url, cronObj.webhook, cronObj.url, p.url].filter((x) => x !== undefined && x !== null && x !== '').map((x) => guardSafeCronTarget(x, true)),
+          ...[p.sessionKey, p.agentId].filter((x) => x !== undefined && x !== null && x !== ''),
+        ])
       : guardStrings([].concat(guardStrings(p.to), guardStrings(p.cc), guardStrings(p.bcc), guardStrings(p.recipient), guardStrings(p.recipients), guardStrings(p.email), guardStrings(p.channel), guardStrings(p.target), guardStrings(p.phone)));
   const where = c.tool === 'message' ? guardClip(p.channel || req.channel || 'this channel', 40)
     : c.tool === 'cron' ? guardClip(cronDeliv.channel || cronDeliv.mode || cronObj.name || p.jobId || p.id || '', 40) : '';

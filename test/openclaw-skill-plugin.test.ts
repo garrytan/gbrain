@@ -188,6 +188,7 @@ for (const [kind, a] of JSON.parse(stepsJson)) {
   const sessionKey = a.session || 'agent:main:s1';
   const ctx = { ...real.first_turn.ctx, runId: a.run || 'drive-' + out.length, sessionKey, inputProvenance: { kind: a.provenance || 'external_user' }, ...(a.sender ? { senderId: a.sender } : {}), ...(a.ctx || {}),
     hookInvocation: { assertActive: () => { assertActiveCalls += 1; if (a.inactive) throw new Error('run is no longer active'); } } };
+  if (a.omitAgentId) delete ctx.agentId;
   if (kind === 'turn') {
     const messages = history.get(sessionKey) || [];
     const got = await h.before_prompt_build({ prompt: a.text, messages: [...messages] }, ctx) ?? null;
@@ -2634,5 +2635,53 @@ describe.skipIf(!NODE)('GST-4608: rebuild_cause + debounce, opt-in cron/relay re
       expect(existsSync(optin)).toBe(false);
       expect(existsSync(pluginDir(b))).toBe(false);
     }
+  });
+
+  test('GST-4608: hardening (agent named hook keeps owner turns, missing agentId derives from sessionKey, queued rebuild revalidates current skill_dirs)', async () => {
+    const b = box();
+    expectExit(await setup(b, ['--skill-loading', 'resolve', '--suggest-in', 'owner,conversation,cron']), 0);
+    // Add an agent literally named "hook" sharing the main catalog, plus confirm another agent "other" is NOT configured.
+    const st = readState(b);
+    st.agents.hook = { ...st.agents.main };
+    writeFileSync(statePath(b), JSON.stringify(st, null, 2));
+
+    const beforeLogs = existsSync(join(gbrainHome(b), 'skill-index', 'logs')) ? logLines(b).length : 0;
+    const out = drive(b, [
+      // 1. Agent named "hook" on its ordinary owner main session (with host owner-private audience) must resolve as owner, NOT webhook.
+      ['turn', { text: 'triage the email inbox', session: 'agent:hook:main', ctx: { agentId: 'hook', trigger: 'user', memoryAudience: { kind: 'owner-private' } } }],
+      // 2. When neither ctx.agentId nor event.agentId is supplied, a foreign sessionKey (agent:other:cron:job1) must NOT inherit main's --suggest-in cron.
+      ['turn', { text: 'triage the email inbox', session: 'agent:other:cron:job1', provenance: 'internal_system', omitAgentId: true, ctx: { trigger: 'cron' } }],
+    ], undefined, { DRIVE_LOG_LINES: String(beforeLogs + 1) });
+    expect(out[0]?.appendContext).toContain('email-triage');
+    expect(out[1]).toBeNull();
+    const rows = logLines(b).slice(beforeLogs);
+    expect(rows.length).toBe(1);
+    expect(rows[0]).toMatchObject({ session_class: 'owner', outcome: 'suggested' });
+
+    // 3. Queued rebuild revalidates skill_dirs from state.json before publishing, so retired dirs never overwrite a moved workspace.
+    const newSkillsDir = join(b.state, 'workspace', 'moved-skills');
+    mkdirSync(join(newSkillsDir, 'moved-only-skill'), { recursive: true });
+    writeFileSync(join(newSkillsDir, 'moved-only-skill', 'SKILL.md'), ['---', 'name: moved-only-skill', 'description: Handle quantum widget diagnostics exclusively in the moved workspace.', '---', '# Moved Only', ''].join('\n'));
+    // Remove the temporary hook alias so openclaw-main has one authoritative agent entry.
+    const stMainOnly = readState(b);
+    delete stMainOnly.agents.hook;
+    writeFileSync(statePath(b), JSON.stringify(stMainOnly, null, 2));
+    const beforeMoveLogs = logLines(b).length;
+    drive(b, [
+      // First hook builds immediately (sets lastBuild); second hook queues for cooldown; then state moves skill_dirs before cooldown expires.
+      ['changed', {}],
+      ['logs', { lines: beforeMoveLogs + 2 }],
+      ['changed', {}],
+      ['state', { skill_dirs: [newSkillsDir] }],
+      ['logs', { lines: beforeMoveLogs + 3 }],
+    ], undefined, {
+      GBRAIN_TEST_OPENCLAW_SKILL_REBUILD_MS: '600',
+      GBRAIN_TEST_OPENCLAW_SKILL_REBUILD_DEBOUNCE_MS: '20',
+      DRIVE_LOG_LINES: String(beforeMoveLogs + 3),
+    });
+    const afterMove = drive(b, [
+      ['turn', { text: 'run quantum widget diagnostics', session: 'agent:main:s-moved', ctx: { trigger: 'user', memoryAudience: { kind: 'owner-private' } } }],
+    ]);
+    expect(afterMove[0]?.appendContext).toContain('moved-only-skill');
   });
 });
