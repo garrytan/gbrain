@@ -68,7 +68,7 @@ const roleName = (tag: string): string => `pgcap_${tag}_${process.pid}_${Math.fl
       send: (line, token) => { if (token !== undefined) books.tokened++; books.events.push(JSON.parse(line)); return true; },
       ...(reserve ? { reserve: () => { if (!reserve(asked++)) return null; const t = next++; books.reserved.push(t); return t; } } : {}),
       release: (t) => { books.released.push(t); },
-      lost: (why) => { books.lost.push(why); return true; },
+      lost: (why, n = 1) => { for (let i = 0; i < n; i++) books.lost.push(why); return true; }, // one call books n samples (an abandoned job books its batch at once), as the production recorder does
     });
     await sampler.prepare(e);
     const wrapped = wrapShadowEngine(e, { counters: newMirrorCounters(), offer: () => {}, active: () => true }, { sampleRate: 0, writes: sampler }) as PostgresEngine;

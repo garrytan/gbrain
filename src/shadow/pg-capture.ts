@@ -88,6 +88,11 @@ export interface CaptureReader {
   /** Queues the job; `emit` gets one event per item, never throws, and the returned promise never rejects. */
   run(job: CaptureJob, reads: CaptureReads, emit: Emit): Promise<void>;
   close(): Promise<void>;
+  /**
+   * The driver pool of the reader's own connection while the reader is open and connected, else null. Its `backend_pids`
+   * are the pids the server sent each socket at startup, so the seal can leave this connection out by pid (seal.ts `poolPids`).
+   */
+  pool(): { backend_pids?: unknown } | null;
 }
 
 const readers = new WeakMap<BrainEngine, CaptureReader>();
@@ -99,6 +104,14 @@ export function captureReader(primary: BrainEngine): CaptureReader {
   let reader = readers.get(primary);
   if (!reader) { reader = newReader(primary); readers.set(primary, reader); open.set(reader, primary); }
   return reader;
+}
+/**
+ * The driver pool of `primary`'s live capture reader, or null: only the reader this process registered for `primary` and has
+ * not closed. Another pool that carries the same connection name is never returned, so the seal does not trust it.
+ */
+export function captureReaderPool(primary: BrainEngine): { backend_pids?: unknown } | null {
+  const reader = readers.get(primary);
+  return reader && open.has(reader) ? reader.pool() : null;
 }
 /** Closes `primary`'s reader (its ticker and connection), if it has one. */
 export async function closeCaptureReader(primary: BrainEngine): Promise<void> {
@@ -136,6 +149,8 @@ const isIntact = (trig: string, present: number): boolean => {
 
 function newReader(primary: BrainEngine): CaptureReader {
   let engine: Promise<BrainEngine> | null = null;
+  /** The opened engine while the reader is open, read synchronously by pool(). */
+  let connected: BrainEngine | null = null;
   let closed = false;
   let latest: CaptureMark | undefined;
   let lostSeen: string | undefined; let lostXmax: string | null = null;
@@ -159,6 +174,7 @@ function newReader(primary: BrainEngine): CaptureReader {
       const own = new PostgresEngine();
       await own.connect({ engine: 'postgres', database_url: (primary as { connectedDatabaseUrl?: string }).connectedDatabaseUrl, poolSize: 1 })
         .catch(async (error) => { await own.disconnect().catch(() => undefined); throw error; }); // a half-opened pool must not outlive the attempt
+      if (!closed) connected = own; // one that opens after close() is closed there, never offered to the seal
       return own;
     })();
     engine.catch(() => { engine = null; });
@@ -290,8 +306,10 @@ function newReader(primary: BrainEngine): CaptureReader {
       chain = done;
       return done;
     },
+    pool() { return closed || !connected ? null : ((connected as unknown as { sql?: { backend_pids?: unknown } }).sql ?? null); },
     async close() {
       closed = true;
+      connected = null;
       if (timer) clearTimeout(timer);
       for (const wake of waiting.splice(0)) wake();
       // The running job ends as late, the waiting ones are booked capture_unbounded, and the wait is bounded: the disconnect then ends a tick or job stuck on the one connection.

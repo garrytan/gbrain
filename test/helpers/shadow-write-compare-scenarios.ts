@@ -2214,8 +2214,13 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
         await operationsByName.put_page.handler(opCtx(wrapped), { slug: 'notes/mentions', content: note('one') });
         [event] = await sampleOf(inbox, 'addLinksBatch');
       } finally { await disposePersistenceConsumer(wrapped); }
-      // Postgres: the effect's transaction follows the put_page transaction that wrote the page it names, so two committed transactions are candidates for the write (capture_ambiguous).
-      expect([event!.outcome, event!.reason]).toEqual(['uncomparable', PGX ? 'capture_ambiguous' : 'in_transaction']);
+      // Postgres: the effect's transaction follows the put_page transaction that wrote the page it names. When the mark the effect's write took (the reader's latest tick) was read
+      // before that put_page committed, both committed transactions are candidates for the write (capture_ambiguous). When a tick landed between the commit and the effect's call,
+      // the put_page is inside the mark, one candidate is left, and the write is proven and compared. Which one happens is the tick's timing, not the write: both are correct, and no other outcome is.
+      if (PGX) {
+        expect<Array<Array<string | undefined>>>([['uncomparable', 'capture_ambiguous'], [undefined, undefined]]).toContainEqual([event!.outcome, event!.reason]);
+        if (event!.outcome === undefined) expect(event!.pre).toBeDefined(); // compared: it carries its before picture
+      } else expect([event!.outcome, event!.reason]).toEqual(['uncomparable', 'in_transaction']);
       expect((await primary().getLinks('notes/mentions')).map((l) => l.to_slug)).toEqual(['people/alice-example']);
     }, 60_000);
 
@@ -2865,12 +2870,16 @@ export function defineFenceNegatives(ctx: WriteCompareContext): void {
       const { follower, inbox, wrapped } = await prod();
       try { await mention(wrapped); await until(() => linkSamples(inbox).length >= 1); } finally { await disposePersistenceConsumer(wrapped); }
       const [event] = linkSamples(inbox);
-      expect([event!.outcome, event!.reason, event!.pre, event!.args]).toEqual(['uncomparable', 'capture_ambiguous', undefined, undefined]);
+      // The same tick window as the links-effect test above: when a capture tick lands between the put_page commit and the effect's call, the put_page is inside the effect's mark,
+      // one candidate is left, and the write is proven and compared (with its before picture). Otherwise both transactions are candidates (capture_ambiguous). No other outcome is correct.
+      const compared = event!.outcome === undefined;
+      if (compared) expect([event!.reason, event!.pre === undefined]).toEqual([undefined, false]);
+      else expect([event!.outcome, event!.reason, event!.pre, event!.args]).toEqual(['uncomparable', 'capture_ambiguous', undefined, undefined]);
       expect((await primary().getLinks('notes/mentions-alice')).map((l) => l.to_slug)).toEqual(['people/alice-example']);
       await follower.settle();
       if (ctx.addon) {
         const counts = await kit.replay(linkSamples(inbox));
-        expect([counts.comparable, counts.uncomparable, counts.uncomparable_by_reason.capture_ambiguous, counts.unexplained_difference]).toEqual([0, 1, 1, 0]);
+        expect([counts.comparable, counts.uncomparable, counts.uncomparable_by_reason.capture_ambiguous ?? 0, counts.unexplained_difference]).toEqual(compared ? [1, 0, 0, 0] : [0, 1, 1, 0]);
       }
     }, 120_000);
   });
