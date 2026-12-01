@@ -209,8 +209,8 @@ describe('reask', () => {
       await main(['label', ...args]);
       await main(['report', '--out', out, '--keyless']);
       const before = JSON.parse(readFileSync(join(out, 'judge-check.keyless.json'), 'utf8'));
-      expect(before.judges[1].format_failures.before_reask).toEqual({ 'anthropic:claude-opus-5-5': 2 });
-      expect(before.judges[1].r138.failures.join('; ')).toMatch(/claude-opus-5-5 failed 2 of 130/);
+      expect(before.judges[1].format_failures.before_reask).toEqual({ 'gemini:gemini-4-neon': 0, 'gemini:gemini-4-carbon': 0, 'anthropic:claude-opus-5-5': 2 });
+      expect(before.judges[1].r138.failures.join('; ')).toMatch(/claude-opus-5-5 failed 2 of 130.*2 format-broken ledger votes were never re-asked/);
       await main(['reask', ...args]);
       expect(asked.length).toBe(2);
       for (const p of asked) expect(broken.has(p.slice(0, -(REASK_LINE.length + 2)))).toBe(true);
@@ -227,8 +227,45 @@ describe('reask', () => {
     expect(lines.filter(l => l.model === 'anthropic:claude-opus-5-5' && l.error === 'reply breaks the JSON contract').length).toBe(2);
     await main(['report', '--out', out, '--keyless']);
     const after = JSON.parse(readFileSync(join(out, 'judge-check.keyless.json'), 'utf8'));
-    expect(after.judges[1].format_failures).toEqual({ before_reask: { 'anthropic:claude-opus-5-5': 2 }, after_reask: {} });
+    expect(after.judges[1].format_failures).toEqual({ before_reask: { 'gemini:gemini-4-neon': 0, 'gemini:gemini-4-carbon': 0, 'anthropic:claude-opus-5-5': 2 }, after_reask: { 'gemini:gemini-4-neon': 0, 'gemini:gemini-4-carbon': 0, 'anthropic:claude-opus-5-5': 0 } });
     expect(after.judges[1].r138.failures.filter((f: string) => /claude-opus-5-5 failed/.test(f))).toEqual([]);
     expect(after.reask).toEqual({ line: REASK_LINE, reasked: 2, fixed: 2, matches_first_trailing: 2 });
+  });
+});
+
+describe('reask failures', () => {
+  test('a reask is sent at most once: no transport retry, and a claim left without a reply is never resent', async () => {
+    const out = join(tmp, 'reask-once');
+    await main(['items', '--cells', join(tmp, 'cells'), '--expect-cells', 'beam-100k-a,beam-100k-b', '--out', out]);
+    const units = JSON.parse(readFileSync(join(out, 'items.json'), 'utf8')).drawn as Record<string, Unit[]>;
+    const truth = new Map(Object.values(units).flat().map(u => [panelPrompt(TASK, u.item), u.verdict]));
+    const broken = new Set(units['openai:gpt-6.2-sol'].slice(0, 2).map(u => panelPrompt(TASK, u.item)));
+    let reasks = 0;
+    const server = Bun.serve({ port: 0, hostname: '127.0.0.1', async fetch(req) {
+      const body = await req.json() as { model: string; messages: Array<{ content: string }> };
+      const prompt = body.messages[0].content;
+      if (prompt.endsWith(REASK_LINE)) { reasks++; return new Response('busy', { status: 503 }); }
+      const json = JSON.stringify({ label: truth.get(prompt)!, reason: 'fake' });
+      const text = body.model === 'claude-opus-5-5' && broken.has(prompt) ? `Lead.\n\n${json}` : json;
+      return new URL(req.url).pathname === '/v1/messages' ? Response.json({ content: [{ type: 'text', text }], usage: { input_tokens: 1, output_tokens: 1 } }) : Response.json({ choices: [{ message: { content: text } }], usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } });
+    } });
+    const args = ['--out', out, '--budget-ledger', join(tmp, 'reask-once.db'), '--budget-usd', '5', '--keyless-upstream', `http://127.0.0.1:${server.port}`];
+    try {
+      await main(['label', ...args]);
+      await main(['reask', ...args]);
+      expect(reasks).toBe(2);
+      const claims = join(out, 'reask-claims.keyless.jsonl');
+      const lines = readFileSync(join(out, 'votes.keyless.jsonl'), 'utf8').split('\n').filter(Boolean);
+      writeFileSync(join(out, 'votes.keyless.jsonl'), lines.filter(l => !JSON.parse(l).error?.startsWith('http 503')).join('\n') + '\n');
+      await main(['reask', ...args]);
+      expect(reasks).toBe(2);
+      expect(readFileSync(claims, 'utf8').split('\n').filter(Boolean).length).toBe(2);
+    } finally { server.stop(true); }
+    const rows = JSON.parse(readFileSync(join(out, 'reask.keyless.json'), 'utf8')).rows;
+    expect(rows.map((x: any) => [x.sent, x.label, x.error])).toEqual(Array(2).fill([false, null, 'an earlier reask was claimed and left no reply; not sent again']));
+    await main(['report', '--out', out, '--keyless']);
+    const report = JSON.parse(readFileSync(join(out, 'judge-check.keyless.json'), 'utf8'));
+    expect(report.judges[1].format_failures.after_reask['anthropic:claude-opus-5-5']).toBe(0);
+    expect(report.judges[1].r138.failures.join('; ')).toMatch(/claude-opus-5-5 failed 2 of 130/);
   });
 });

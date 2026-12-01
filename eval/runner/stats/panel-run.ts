@@ -136,9 +136,9 @@ export interface LabelRun {
  * Runs `body` as one label run on `out`, from `--budget-ledger`, `--budget-usd` and either `--paid-window` with
  * `--window-cap-usd` or `--keyless-upstream` in argv. Every refusal comes before any request or ledger run. The ledger's
  * program cap is set from --budget-usd when the ledger is created; a later run on the same ledger opens a budget within
- * what the ledger has left.
+ * what the ledger has left. `retries` sets how often a 429 or 5xx is sent again (three by default; zero sends each vote once).
  */
-export async function labelRun(argv: readonly string[], out: string, o: { what: string; runner: string; preregistration: string; root: string; labels: readonly string[] }, body: (r: LabelRun) => Promise<void>): Promise<void> {
+export async function labelRun(argv: readonly string[], out: string, o: { what: string; runner: string; preregistration: string; root: string; labels: readonly string[]; retries?: number }, body: (r: LabelRun) => Promise<void>): Promise<void> {
   const upstream = flag(argv, '--keyless-upstream') ?? null;
   if (upstream !== null && !LOOPBACK.has(new URL(upstream).hostname)) throw new Error(`--keyless-upstream must be a loopback address, got ${upstream}`);
   const ledgerPath = flag(argv, '--budget-ledger');
@@ -153,7 +153,7 @@ export async function labelRun(argv: readonly string[], out: string, o: { what: 
     throw e;
   }
   try {
-    const votes = cachedVoter(out, upstream, o.labels);
+    const votes = cachedVoter(out, upstream, o.labels, undefined, o.retries);
     const run = BudgetRun.open({ runner: o.runner, budgetUsd, ledgerPath, programCapUsd: ledgerExists ? undefined : budgetUsd });
     const guard = installPaidRequestGuard(run);
     try {

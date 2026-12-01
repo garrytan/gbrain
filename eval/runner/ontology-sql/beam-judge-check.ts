@@ -300,22 +300,30 @@ export async function main(argv: string[]) {
   }
 
   if (cmd === 'reask') {
-    await labelRun(argv, out, { what: 'ontology-sql BEAM judge-check reask', runner: 'ontology-sql-beam-judge-check', preregistration: PREREGISTRATION, root: ROOT, labels: TASK.labels }, async r => {
+    await labelRun(argv, out, { what: 'ontology-sql BEAM judge-check reask', runner: 'ontology-sql-beam-judge-check', preregistration: PREREGISTRATION, root: ROOT, labels: TASK.labels, retries: 0 }, async r => {
       const ledger = JSON.parse(readFileSync(join(out, `ledger-votes${r.suffix}.json`), 'utf8')) as { votes: Record<string, Vote[]> };
       const units = new Map(JUDGES.flatMap(j => items.drawn[j]).map(u => [u.id, u]));
       const logged = readJsonl<{ key: string; text: string | null; error: string | null }>(join(out, r.upstream === null ? 'votes.jsonl' : 'votes.keyless.jsonl'));
       const last = (model: string, prompt: string) => logged.filter(l => l.key === `${model}:${sha(prompt).slice(0, 16)}`).at(-1);
+      const claimsPath = join(out, `reask-claims${r.suffix}.jsonl`);
+      const claimed = new Set(readJsonl<{ key: string }>(claimsPath).map(c => c.key));
       const rows: Reask[] = [];
       for (const [id, vs] of Object.entries(ledger.votes)) for (const v of vs) {
         if (v.error !== BROKEN) continue;
-        const u = units.get(id)!, member = LEDGER_PANEL.find(m => m.model === v.model)!, prompt = reaskPrompt(u.item);
-        const first = last(v.model, panelPrompt(TASK, u.item))?.text ?? null, before = last(v.model, prompt);
-        let text: string | null = before ? before.text : null, error: string | null = before ? before.error : null;
-        if (!before) {
+        const u = units.get(id), member = LEDGER_PANEL.find(m => m.model === v.model);
+        if (!u || !member) throw new Error(`ledger vote ${v.model} on ${id} matches no drawn item and panel member in ${out}`);
+        const prompt = reaskPrompt(u.item), key = `${v.model}:${sha(prompt).slice(0, 16)}`;
+        const firstLine = last(v.model, panelPrompt(TASK, u.item)), first = firstLine?.text ?? null, before = last(v.model, prompt);
+        let text: string | null = before ? before.text : null, error: string | null = before ? before.error : null, sent = false;
+        if (!before && firstLine?.error !== BROKEN) error = 'no format-broken first reply for this prompt in the vote log; not sent';
+        else if (!before && claimed.has(key)) error = 'an earlier reask was claimed and left no reply; not sent again';
+        else if (!before) {
+          appendFileSync(claimsPath, JSON.stringify({ key, id, model: v.model }) + '\n', { mode: 0o600 });
+          sent = true;
           try { text = await r.voter(member, prompt); } catch (e) { error = e instanceof Error ? e.message : String(e); }
         }
         const label = text === null ? null : parsePanelReply(text, TASK.labels), trailing = trailingLabel(first);
-        rows.push({ id, model: v.model, first_reply: first, reask_reply: text, label, error: label === null ? (text === null ? error ?? 'not sent' : BROKEN) : null, sent: !before,
+        rows.push({ id, model: v.model, first_reply: first, reask_reply: text, label, error: label === null ? (text === null ? error ?? 'not sent' : BROKEN) : null, sent,
           first_trailing_label: trailing, matches_first_trailing: label !== null && label === trailing });
       }
       if (r.exhausted()) { console.error(`paused at the ledger cap (${r.ledgerPath}): no reask written; extend the cap and rerun`); process.exitCode = 8; return; }
@@ -354,22 +362,25 @@ export async function main(argv: string[]) {
   const reaskFile = join(out, `reask${suffix}.json`);
   const reasks = existsSync(reaskFile) ? (JSON.parse(readFileSync(reaskFile, 'utf8')) as { rows: Reask[] }).rows : [];
   const reasked = new Map(reasks.map(x => [`${x.id}|${x.model}`, x]));
-  const merged = new Map<string, Vote[]>(Object.entries(ledger.votes).map(([id, vs]) => [id, vs.map(v => {
-    const x = reasked.get(`${id}|${v.model}`);
+  const afterReask = new Map<string, Vote[]>(Object.entries(ledger.votes).map(([id, vs]) => [id, vs.map(v => {
+    const x = v.error === BROKEN ? reasked.get(`${id}|${v.model}`) : undefined;
     return x ? { model: v.model, label: x.label, error: x.error } : v;
   })]));
-  const formatFailures = (units: readonly Unit[], votes: (id: string) => readonly Vote[] | undefined) => {
-    const n: Record<string, number> = {};
-    for (const u of units) for (const v of votes(u.id) ?? []) if (v.error === BROKEN) n[v.model] = (n[v.model] ?? 0) + 1;
-    return n;
-  };
+  const merged = new Map<string, Vote[]>([...afterReask].map(([id, vs]) => [id, [...vs]]));
+  const before = new Map<string, readonly Vote[]>(Object.entries(ledger.votes));
+  const ledgerVote = (votes: ReadonlyMap<string, readonly Vote[]>, id: string, model: string) => votes.get(id)?.find(v => v.model === model);
+  const formatFailures = (units: readonly Unit[], seated: readonly PanelMember[], votes: ReadonlyMap<string, readonly Vote[]>) =>
+    Object.fromEntries(seated.map(m => [m.model, units.filter(u => ledgerVote(votes, u.id, m.model)?.error === BROKEN).length]));
   for (const v of readJsonl<{ id: string } & Vote>(join(out, `external-votes${suffix}.jsonl`))) (merged.get(v.id) ?? merged.set(v.id, []).get(v.id)!).push({ model: v.model, label: v.label, error: v.error });
   const judges = JUDGES.map(judge => {
     const units = items.drawn[judge], seat = votersFor(judge);
     const vote = (id: string, model: string) => merged.get(id)?.find(v => v.model === model)?.label;
     const both = judge === 'gemini:gemini-3.5-flash' ? units.map(u => [vote(u.id, 'openai:gpt-6.2-astra'), vote(u.id, 'anthropic:claude-opus-5-5')]).filter(([a, b]) => a && b && a !== CANT_TELL && b !== CANT_TELL) : null;
-    return { judge, format_failures: { before_reask: formatFailures(units, id => ledger.votes[id]), after_reask: formatFailures(units, id => merged.get(id)) },
-      r138: checkJudge(judge, units, merged, [...seat.ledger, ...seat.external]),
+    const r138 = checkJudge(judge, units, merged, [...seat.ledger, ...seat.external]);
+    const unasked = seat.ledger.reduce((n, m) => n + units.filter(u => ledgerVote(before, u.id, m.model)?.error === BROKEN && !reasked.has(`${u.id}|${m.model}`)).length, 0);
+    if (unasked) { r138.failures.push(`${unasked} format-broken ledger votes were never re-asked`); r138.passes = false; }
+    return { judge, format_failures: { before_reask: formatFailures(units, seat.ledger, before), after_reask: formatFailures(units, seat.ledger, afterReask) },
+      r138,
       ledger_only: seat.external.length ? checkJudge(judge, units, merged, seat.ledger) : null,
       astra_opus: both && { both_decided: both.length, agree: both.filter(([a, b]) => a === b).length, agreement: both.length ? both.filter(([a, b]) => a === b).length / both.length : null } };
   });
