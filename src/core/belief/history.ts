@@ -25,6 +25,7 @@
  * same way, with take holder `world` (served/remote-arg-scope.ts).
  */
 import type { BrainEngine } from '../engine.ts';
+import { valueHash } from './keys.ts';
 
 export interface BeliefHistoryRow {
   id: number; slug: string; page_lifetime: string | null; subject_kind: string; subject_key: string; event_type: string; origin: string;
@@ -84,8 +85,8 @@ export interface RemoteBeliefRowFields {
 /**
  * The rows of `rows` a remote caller may read (the rule in the header), in their order: the one filter of the remote
  * history reader here and of the brain server's answer to a remote `readBeliefHistoryRows` (served/remote-arg-scope.ts).
- * `holders` are the take holders the caller may read. A page event keeps its own fields but not its `counts`: those are totals
- * over every subject of the page, the ones the caller may not read included.
+ * `holders` are the take holders the caller may read. A row keeps its own fields but nothing that commits to data the caller may
+ * not read (`withoutHiddenCommitments`: a page event's totals and hashes of them, the page state hash).
  */
 export async function remoteVisibleBeliefRows<R extends RemoteBeliefRowFields>(engine: Pick<BrainEngine, 'listVisibleBeliefLifetimes'>, rows: readonly R[], holders: readonly string[]): Promise<R[]> {
   const linkIds = [...new Set(rows.filter(r => r.subject_kind === 'link' || r.subject_kind === 'link_transition').flatMap(r => linkLifetimes(r.subject_key)))];
@@ -94,14 +95,23 @@ export async function remoteVisibleBeliefRows<R extends RemoteBeliefRowFields>(e
   return rows.filter(r => r.visibility === 'world' && r.later_private !== true
     && (r.subject_kind !== 'take' || typeof r.take_holder === 'string' && readable.has(r.take_holder))
     && (r.page_lifetime == null ? r.subject_kind === 'fact' : r.stream_visible === true)
-    && (r.subject_kind !== 'link' && r.subject_kind !== 'link_transition' || linkLifetimes(r.subject_key).every(id => visibleLifetimes.has(id)))).map(withoutPageTotals);
+    && (r.subject_kind !== 'link' && r.subject_kind !== 'link_transition' || linkLifetimes(r.subject_key).every(id => visibleLifetimes.has(id)))).map(withoutHiddenCommitments);
 }
 
-/** A page event without the `counts` of its value (the value arrives parsed, or as JSON text from a store that returns it so). */
-function withoutPageTotals<R extends RemoteBeliefRowFields & { value?: unknown }>(row: R): R {
-  if (row.subject_kind !== 'page') return row;
+/**
+ * A row as a remote caller reads it, without anything that commits to data the caller may not read. A page event
+ * keeps its own fields but not its `counts` (totals over every subject of the page), and its value hash covers the value
+ * as sent, so no guess at the totals can be tested against it; its prior hash is the value hash of the page's previous
+ * event, so a page event sends none. The page state hash of any row is a hash over every subject of the page, private
+ * ones included, so no remote row sends it (the empty string). The value arrives parsed, or as JSON text from a store
+ * that returns it so.
+ */
+function withoutHiddenCommitments<R extends RemoteBeliefRowFields & { value?: unknown; value_hash?: unknown; prior_hash?: unknown; state_hash?: unknown }>(row: R): R {
+  const bare = { ...row, state_hash: '' };
+  if (row.subject_kind !== 'page') return bare;
   const parsed = typeof row.value === 'string' ? JSON.parse(row.value) as unknown : row.value;
-  if (parsed === null || typeof parsed !== 'object' || !('counts' in parsed)) return row;
+  const hasTotals = parsed !== null && typeof parsed === 'object' && 'counts' in parsed;
+  if (!hasTotals) return { ...bare, prior_hash: null };
   const { counts: _, ...rest } = parsed as Record<string, unknown>;
-  return { ...row, value: typeof row.value === 'string' ? JSON.stringify(rest) : rest };
+  return { ...bare, value: typeof row.value === 'string' ? JSON.stringify(rest) : rest, value_hash: row.value_hash == null ? null : valueHash(rest), prior_hash: null };
 }
