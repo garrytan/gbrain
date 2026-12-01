@@ -151,6 +151,8 @@ const SWEEP: Record<string, Row> = {
   traverse_graph: { args: { slug: 'notes/n1', depth: 2 } },
   rank_entities: { args: {} },
   get_timeline: { args: { slug: 'people/alice-example' } },
+  entity_timeline: { args: { slug: 'people/alice-example' } },
+  find_conflicts: { args: { slug: 'people/alice-example' }, content: false },
   advisor: { skip: 'aggregate advisory over the installed skill stack; advisor suites own it' },
   get_ingest_log: { args: { limit: 50 } },
   find_orphans: { args: {} },
