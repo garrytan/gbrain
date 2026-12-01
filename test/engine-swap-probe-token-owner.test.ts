@@ -111,20 +111,25 @@ const probeRows = async (engine: RustEngine, runId: string) =>
     }
   }, 60_000);
 
-  test('a run that does not hold the fence mints nothing, and its mark passes no write', async () => {
+  test('a run mints on an unfenced store, but another run\'s fence refuses its mint, and its mark passes no write', async () => {
     const w = await ownerAndClient('other-run');
     try {
-      const refused = await codeOf(defaultProbeTokenCall(w.client, 'mint', 'run-b', soon()));
-      expect(refused).toContain('not fenced for the swap run run-b');
+      // Before any fence the run mints (the run mints before it fences the store), and removes it again.
+      const early = await defaultProbeTokenCall(w.client, 'mint', 'run-b', soon());
+      expect(await authenticateToken(w.owner, early!.token)).toMatchObject({ kind: 'probe_token' });
+      await defaultProbeTokenCall(w.client, 'remove', 'run-b');
+      await expect(authenticateToken(w.owner, early!.token)).rejects.toThrow();
       await defaultStoreFence(w.dir, { env: ADDON_ENV })('install', 'run-a');
-      expect(await codeOf(defaultProbeTokenCall(w.client, 'mint', 'run-b', soon()))).toContain('not fenced for the swap run run-b');
-      expect(await codeOf(defaultProbeTokenCall(w.owner, 'mint', 'run-b', soon()))).toContain('not fenced for the swap run run-b');
+      expect(await codeOf(defaultProbeTokenCall(w.client, 'mint', 'run-b', soon()))).toContain('fenced for another swap run (run-a)');
+      expect(await codeOf(defaultProbeTokenCall(w.owner, 'mint', 'run-b', soon()))).toContain('fenced for another swap run (run-a)');
       // The Rust store checks the run itself: another run's mark is refused like an unmarked write.
       expect(await codeOf(withSwapRun('run-b', () => w.owner.setConfig('k', 'v')))).toBe('engine_swap_write_fenced');
-      expect(await probeRows(w.owner, 'run-b')).toEqual([]);
-      // After the run accepts, a mint is refused again: the fence is no longer this run's live fence.
+      expect((await probeRows(w.owner, 'run-b')).filter(r => r.revoked_at === null)).toEqual([]);
+      // After the run accepts, its own mint is refused: the run is past its probe.
       await defaultStoreFence(w.dir, { env: ADDON_ENV })('accept', 'run-a');
-      expect(await codeOf(defaultProbeTokenCall(w.client, 'mint', 'run-a', soon()))).toContain('not fenced for the swap run run-a');
+      expect(await codeOf(defaultProbeTokenCall(w.client, 'mint', 'run-a', soon()))).toContain('run-a already accepted its probe');
+      // A later run on a store an earlier run accepted mints before its own fence, as the first run did.
+      expect(await authenticateToken(w.owner, (await defaultProbeTokenCall(w.client, 'mint', 'run-c', soon()))!.token)).toMatchObject({ kind: 'probe_token' });
     } finally {
       await w.close();
     }

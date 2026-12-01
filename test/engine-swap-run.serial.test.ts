@@ -304,6 +304,32 @@ async function expectRefused(p: Promise<unknown>, reason: string): Promise<void>
     expect(lines.join('\n')).not.toContain(seen!.token);
   }, 120_000);
 
+  test('a served run killed after its store fence went up mints its probe token as the run on --resume, and finishes', async () => {
+    let armed = true;
+    const w = await open({ beforeState: (s) => { if (armed && s === 'switched') { armed = false; throw new Error('killed'); } } });
+    w.deps.probeCredential = rigCredential(w);
+    let liveAtProbe: unknown = null;
+    let seen: { token: string } | undefined;
+    w.deps.prober = async (credential) => {
+      seen = credential;
+      liveAtProbe = await authenticateToken(w.rig.rust, credential!.token);
+      return { effective_engine: 'rust', database_path: join(w.deps.shadowDir, 'store'), ok: true, served: { ok: true, url: 'gbrain+tls://127.0.0.1:1', reason: null, detail: null } };
+    };
+    const first = await inHome(w, async () => runSwapStates(startRecord(w.deps, 'planhash', 'policyhash'), w.deps).then(() => null, e => e));
+    expect(String((first as Error).message)).toBe('killed');
+    const stopped = readSwapRecord(w.deps.recordPath)!;
+    expect(stopped.state).toBe('switched');
+    // The store is fenced for this run when the resumed run mints: the fence lets the run's own mint through.
+    const done = await inHome(w, async () => runSwapStates(stopped, w.deps));
+    expect(done.state).toBe('succeeded');
+    expect(liveAtProbe).toMatchObject({ kind: 'probe_token' });
+    // The killed attempt's token and the resumed run's token are both revoked.
+    const rows = await probeRows(w, done.run_id);
+    expect(rows.length).toBeGreaterThanOrEqual(1);
+    expect(rows.every(r => r.revoked_at !== null)).toBe(true);
+    expect(await authenticateToken(w.rig.rust, seen!.token).then(() => 'accepted', (e: { reason?: string }) => e.reason)).toBe('token_invalid');
+  }, 120_000);
+
   test('a served check that fails removes the probe token on the restore path, and its detail never carries the token', async () => {
     const w = await open();
     let presented = '';

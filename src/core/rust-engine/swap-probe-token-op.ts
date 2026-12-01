@@ -1,12 +1,14 @@
 /**
  * The engine swap run's brain server probe token (engine-swap/probe-token.ts) as a whole operation
- * (owner-ipc/whole-op.ts). The run mints the token after it fences the Rust store, so the mint and the removal are
- * writes under the fence: they run as the swap run (swap-run.ts), whose own writes the fence lets through. The mark
+ * (owner-ipc/whole-op.ts). The run mints the token after the final check and before it fences the Rust store, and a
+ * resumed run mints it again with its fence already up, so the mint and the removal run as the swap run (swap-run.ts),
+ * whose own writes the fence lets through. The mark
  * stays in the process that runs the call, so a client of the store's owner (a `gbrain serve`, a shadow child) sends
  * the whole call to the owner, which runs it as the run on its own engine.
  *
  * Only the swap run reaches it: a remote caller is refused, the owner refuses it from a network connection
- * (owner-ipc/server.ts), and a mint is refused unless the store is fenced for this very run. The token value comes back
+ * (owner-ipc/server.ts), and a mint is refused while another run's fence stands or once this run accepted its probe.
+ * The token value comes back
  * on the owner's local socket only and is never logged.
  */
 import { callerIsRemote } from './owner-ipc/client.ts';
@@ -45,9 +47,14 @@ export async function engineSwapProbeToken(engine: object, op: SwapProbeTokenOp,
     return null;
   }
   if (typeof expiresAt !== 'number' || !Number.isFinite(expiresAt)) throw new Error(`${NAME}: a mint needs its expiry time`);
+  // An unfenced store, or one an earlier run accepted, takes the mint the run makes before its own fence; this run's
+  // live fence takes the mint of a resumed run. Another run's live fence, or this run's accepted probe, refuses it.
   const marker = await (await ownerStore(engine)).swapFence('read', run);
-  if (!marker || marker.run_id !== run || marker.state !== 'fenced') {
-    throw new Error(`${NAME}: the Rust store is not fenced for the swap run ${run}, so its probe token is not created`);
+  if (marker?.state === 'fenced' && marker.run_id !== run) {
+    throw new Error(`${NAME}: the Rust store is fenced for another swap run (${marker.run_id}), so the probe token of the swap run ${run} is not created`);
+  }
+  if (marker?.state === 'accepted' && marker.run_id === run) {
+    throw new Error(`${NAME}: the swap run ${run} already accepted its probe, so its probe token is not created`);
   }
   return await withSwapRun(run, () => mintProbeTokenOn(brain, run, expiresAt));
 }

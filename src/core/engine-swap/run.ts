@@ -312,20 +312,26 @@ export async function runSwapStates(record: SwapRecord, deps: SwapRunDeps): Prom
           'Nothing was switched, so the old engine keeps authority and stays fenced. Fix what the error names, then run --resume.');
       }
       deps.onStep?.('store_fenced');
-      const saved = { runDir: swapRunDir(deps.brainKey), runId: record.run_id };
-      const at = (deps.now?.() ?? new Date()).toISOString();
-      if (configNamesStore(deps.rustStore)) {
-        // A kill after the config was published and before `switched` was recorded: the switch already happened.
-        record.switch = { previous: recordedPrevious(record, deps), at: record.switch?.at ?? at };
-      } else {
-        switchAuthority(deps.rustStore, saved, (previous) => {
-          record.switch = { previous, at };
-          record.updated_at = at;
-          writeSwapRecord(deps.recordPath, record, fs);
-        });
-        deps.onStep?.('config_published');
+      try {
+        const saved = { runDir: swapRunDir(deps.brainKey), runId: record.run_id };
+        const at = (deps.now?.() ?? new Date()).toISOString();
+        if (configNamesStore(deps.rustStore)) {
+          // A kill after the config was published and before `switched` was recorded: the switch already happened.
+          record.switch = { previous: recordedPrevious(record, deps), at: record.switch?.at ?? at };
+        } else {
+          switchAuthority(deps.rustStore, saved, (previous) => {
+            record.switch = { previous, at };
+            record.updated_at = at;
+            writeSwapRecord(deps.recordPath, record, fs);
+          });
+          deps.onStep?.('config_published');
+        }
+        advance(record, deps, 'switched');
+      } catch (error) {
+        // The switch could not be recorded (a full disk, say): the token just minted goes now, as the run under its fence.
+        await dropProbeToken();
+        throw error;
       }
-      advance(record, deps, 'switched');
       continue;
     }
     if (state === 'switched') {
@@ -344,6 +350,7 @@ export async function runSwapStates(record: SwapRecord, deps: SwapRunDeps): Prom
           marker = await storeFence(deps, 'install', record.run_id);
         }
       } catch (error) {
+        await dropProbeToken();
         fail(record, deps, state, 'store_fence_failed', 'verification_incomplete');
         throw swapRefusal('verification_incomplete', `the Rust store fence could not be read or set (${message(error)}).`,
           'The probe did not run and the run stays switched with the old engine fenced. Fix what the error names, then run --resume.');
@@ -368,6 +375,8 @@ export async function runSwapStates(record: SwapRecord, deps: SwapRunDeps): Prom
         const presented = credential?.token;
         let result: Awaited<ReturnType<RouteProber>>;
         try { result = await deps.prober(credential); } catch (error) {
+          // A probe that throws leaves no answer to judge: the token goes now, before the error leaves the run.
+          await dropProbeToken();
           throw presented ? Object.assign(new Error(scrubbed(error, presented)), { code: (error as { code?: unknown })?.code }) : error;
         }
         // The probe's answer carries what the server and the fresh process said (detail, url, ids): cut the token out of
