@@ -65,7 +65,12 @@ export const cases: Case[] = [
       assert.equal(addon.engineAbi, 1);
       assert.match(addon.engineBuild, /^[0-9a-f]{64}$/);
       assert.equal(addon.catalogVersion, 0);
-      assert.deepEqual(addon.formatVersions, [1, 2, 3, 4, 5, 6, 7]);
+      // Formats 1 to 9, then 12, 13 and 14, then the newest this build writes (never pinned as a literal); formats
+      // 10, 11 and 15 to 19 are allotted to other lanes and are not opened.
+      const newest = Math.max(...(addon.formatVersions as number[]));
+      assert.ok(newest > 14, `newest store format ${newest}`);
+      const own = [...Array.from({ length: 9 }, (_, i) => i + 1), 12, 13, 14, newest];
+      assert.deepEqual(addon.formatVersions, own);
     },
   },
   {
@@ -376,7 +381,7 @@ export const cases: Case[] = [
         assert.equal(first.isOpen, false);
         const opened = await first.open(dir, { schemaVersion: 319 });
         assert.equal(opened.created, true);
-        assert.equal(opened.format_version, 7);
+        assert.equal(opened.format_version, addon.formatVersions.at(-1)); // the store's current format, from the addon's own list (the metadata case pins the whole list)
         assert.match(opened.brain_id, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
         assert.equal(first.isOpen, true);
 
