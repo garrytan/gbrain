@@ -10,7 +10,11 @@ import { BudgetExhausted } from '../budget/budget-tracker.ts';
 import type { BrainEngine } from '../engine.ts';
 import { retiredPageSql } from '../entities/resolve.ts';
 import { getFactsExtractionModel } from './extract.ts';
-import { normalizeSlot, SLOT_DIMENSIONS } from './slots.ts';
+import { normalizeSlot } from './slots.ts';
+
+/** Dimensions SLOT_TAG_SYSTEM instructs the conversation slot tagger to emit. */
+export const TAGGED_SLOT_DIMENSIONS = ['location', 'employer', 'role'] as const;
+const TAGGED_SLOT_SET: ReadonlySet<string> = new Set(TAGGED_SLOT_DIMENSIONS);
 
 /** Kinds that can state where a person lives, who employs them or their role. */
 const SLOT_KINDS: ReadonlySet<string> = new Set(['fact', 'event']);
@@ -39,7 +43,7 @@ const SLOT_TAG_SCHEMA = { name: 'slot_tagging', schema: {
       type: 'array',
       items: {
         type: 'object',
-        properties: { i: { type: 'integer' }, dimension: { type: 'string', enum: [...SLOT_DIMENSIONS] }, value: { type: 'string' } },
+        properties: { i: { type: 'integer' }, dimension: { type: 'string', enum: [...TAGGED_SLOT_DIMENSIONS] }, value: { type: 'string' } },
         required: ['i', 'dimension', 'value'],
       },
     },
@@ -95,7 +99,7 @@ export async function tagSlots<T extends TaggableRow>(engine: BrainEngine, sourc
     const c = typeof s?.i === 'number' && Number.isInteger(s.i) ? candidates[s.i - 1] : undefined;
     if (!c || tagged.has(c.i)) continue;
     const slot = normalizeSlot(s.dimension, s.value, c.row.entity_slug);
-    if (!slot) continue;
+    if (!slot || !TAGGED_SLOT_SET.has(slot.dimension)) continue;
     tagged.add(c.i);
     out[c.i] = { ...c.row, ...slot };
   }

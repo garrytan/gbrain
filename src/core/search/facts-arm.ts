@@ -73,13 +73,21 @@ export function hasTemporalCue(query: string): boolean {
 }
 
 const HISTORY_CUE = /\b(before|earlier|earliest|previous(ly)?|prior|former(ly)?|used to|originally|first|history|historically|timeline|ever|over time|over the years|in order|chronolog\w*|sequence|ago|back then|at the time|no longer|any ?more|in the past|stints?|changed|changes|changing|evolv\w*|progression|trajectory)\b/i;
+const CURRENT_VALUE_CUE = /\b(now|nowadays|currently|current|latest(?!\s+first)|most recent(?:ly)?|newest(?!\s+first)|today|these days|at the moment|at present|presently|as of (?:today|now))\b/i;
 const today = () => new Date().toISOString().slice(0, 10);
 
+/** Whether `query` asks for a current/present value rather than historical stints or ended facts. */
+export function isCurrentValueQuery(query: string): boolean {
+  return CURRENT_VALUE_CUE.test(query);
+}
+
 /**
- * GBRA-574 B1: whether `query` asks about the past, by a plain-English history word or a time it names (the shared
- * temporal grammar, temporal-grammar.ts) that ended before `asOf` (today by default).
+ * GBRA-574 B1 + GST-4534: whether `query` asks about the past, by a plain-English history word or a time it names
+ * (the shared temporal grammar, temporal-grammar.ts) that ended before `asOf` (today by default). Current-value
+ * questions (e.g. "current refund policy after the changes") are vetoed so ended facts never leak into present reads.
  */
 export function hasHistoryCue(query: string, asOf = today()): boolean {
+  if (isCurrentValueQuery(query)) return false;
   return HISTORY_CUE.test(query) || findTimeMentions(query, asOf, 'past').some(m => m.end < asOf);
 }
 

@@ -32,6 +32,7 @@ import type { BrainEngine } from '../engine.ts';
 import type { TrustTier } from '../trust/tier.ts';
 import { AUDIT_ROW_SOURCES } from '../facts/audit-sources.ts';
 import { CONVERSATION_SLOT_SQL } from '../chronicle/ontology.ts';
+import { addDays } from '../temporal-grammar.ts';
 import { PAGE_EXTRACTION_SOURCE_LIST, contextHeadSql } from '../facts/gone-page-facts.ts';
 import { factsFtsDocument, getFtsLanguage } from '../fts-language.ts';
 import { getEmbeddingModel } from '../ai/gateway.ts';
@@ -417,24 +418,37 @@ export async function readEntityDatedFacts(
   scope: FactPoolScope,
   sourceId: string,
   slugs: readonly string[],
-  opts: { allowedDimensions?: readonly string[]; limit?: number } = {},
+  opts: { allowedDimensions?: readonly string[]; limit?: number; targetWindow?: { start: string; end: string } } = {},
 ): Promise<FactCandidate[]> {
   if (!slugs.length) return [];
   const limit = opts.limit ?? MAX_ENTITY_DATED_FACTS;
   const dims = opts.allowedDimensions?.length ? [...opts.allowedDimensions] : null;
+  const targetWindow = opts.targetWindow ?? null;
   const active = poolPredicate(scope, undefined);
   const ended = poolPredicate(scope, { includeExpired: true });
   const build = (pred: { where: string; params: unknown[] }, extra: string) => {
-    const params = [...pred.params, sourceId, [...slugs], ...(dims ? [dims] : []), limit];
-    const n = pred.params.length;
-    const dimSql = dims ? ` AND (f.dimension IS NULL OR f.dimension = ANY($${n + 3}::text[]))` : '';
-    const limParam = dims ? `$${n + 4}` : `$${n + 3}`;
+    const params: unknown[] = [...pred.params, sourceId, [...slugs]];
+    let nextParam = pred.params.length + 3;
+    let dimSql = '';
+    if (dims) {
+      params.push(dims);
+      dimSql = ` AND (f.dimension IS NULL OR f.dimension = ANY($${nextParam++}::text[]))`;
+    }
+    let orderPrefix = '';
+    if (targetWindow) {
+      const startParam = nextParam++;
+      const endNextParam = nextParam++;
+      params.push(`${targetWindow.start}T00:00:00Z`, `${addDays(targetWindow.end, 1)}T00:00:00Z`);
+      orderPrefix = `CASE WHEN f.valid_from >= $${startParam}::timestamptz AND f.valid_from < $${endNextParam}::timestamptz THEN 2 WHEN f.valid_from < $${startParam}::timestamptz AND (f.valid_until IS NULL OR f.valid_until >= $${startParam}::timestamptz) THEN 1 ELSE 0 END DESC, `;
+    }
+    params.push(limit);
+    const limParam = `$${nextParam}`;
     return {
       sql: `SELECT ${COLS} FROM facts f
        WHERE ${pred.where}${extra} AND COALESCE(f.dim_status, 'active') = 'active'
-         AND f.source_id = $${n + 1} AND f.entity_slug = ANY($${n + 2}::text[])
+         AND f.source_id = $${pred.params.length + 1} AND f.entity_slug = ANY($${pred.params.length + 2}::text[])
          AND f.valid_from IS NOT NULL${dimSql}
-       ORDER BY f.valid_from DESC, f.id DESC LIMIT ${limParam}`,
+       ORDER BY ${orderPrefix}f.valid_from DESC, f.id DESC LIMIT ${limParam}`,
       params,
     };
   };

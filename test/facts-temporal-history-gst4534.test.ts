@@ -3,10 +3,11 @@
  * facts. Keyless, no network, no model call, zero schema migrations.
  *
  * Protects:
- * - Widened single-valued temporal dimensions (team, manager, compensation, education, advisor, board, relation,
- *   status, plan, pricing, valuation, budget, owner, policy, deadline, address, project) normalize with aliases,
- *   derive read-time windows across pages on state-change verbs (preserving G4 when no change cue is present), and
- *   expose all stints oldest-first via slotHistoryDimension and applySlotEnds.
+ * - Widened single-valued temporal dimensions (team, manager, compensation, status, plan, pricing, valuation, budget,
+ *   address) normalize with aliases, derive read-time windows across pages on state-change verbs (preserving G4 when no
+ *   change cue is present), and expose all stints oldest-first via slotHistoryDimension and applySlotEnds while keeping
+ *   multi-valued attributes (policy, advisor, board, project, owner, education, relation, deadline) out of single-valued
+ *   slot ending and keeping slot-tagging.ts pinned to TAGGED_SLOT_DIMENSIONS (location, employer, role).
  * - Unslotted dated facts (dimension IS NULL) reach the facts block on history / all-stint queries — including
  *   topic-specific unslotted dimension queries, open-attribute queries beyond any fixed enum (even past the 40-row
  *   entity pool cap), zero-lexical-overlap fallback queries, typed claim_metric co-grouping, multi-dimension queries,
@@ -26,9 +27,11 @@ import { handleToolCall } from '../src/mcp/server.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { valueHash } from '../src/core/chronicle/ontology.ts';
 import { deriveSlotEnds, normalizeSlot, SLOT_DIMENSIONS, type SlotRow } from '../src/core/facts/slots.ts';
-import { applyFactsBlock, QUERY_FACTS_BLOCK_SHARE } from '../src/core/search/facts-arm.ts';
+import { applyFactsBlock, hasHistoryCue, isCurrentValueQuery, QUERY_FACTS_BLOCK_SHARE } from '../src/core/search/facts-arm.ts';
 import { applySlotEnds } from '../src/core/search/slot-ends.ts';
-import { isTemporalHistoryQuery, readSlotHistory, slotHistoryDimension, slotHistoryDimensions } from '../src/core/search/slot-history.ts';
+import { extractTemporalWindows, isTemporalHistoryQuery, readSlotHistory, slotHistoryDimension, slotHistoryDimensions } from '../src/core/search/slot-history.ts';
+import { SLOT_TAG_SYSTEM, TAGGED_SLOT_DIMENSIONS, tagSlots } from '../src/core/facts/slot-tagging.ts';
+import { __setChatTransportForTests, resetGateway, type ChatResult } from '../src/core/ai/gateway.ts';
 import { resultTokens } from '../src/core/search/token-budget.ts';
 import { entityConflicts, entityTimeline } from '../src/core/entity-views.ts';
 import { __resetPrivateVisibilityCacheForTests, withCallerAccess } from '../src/core/search/private-visibility.ts';
@@ -42,28 +45,32 @@ const head = (from: string, until = 'unknown', observed = 'unknown') => '[observ
 const logger = { info() {}, warn() {}, error() {} };
 
 describe('GST-4534 widened SLOT_DIMENSIONS, normalizeSlot and deriveSlotEnds', () => {
-  test('SLOT_DIMENSIONS includes high-value single-valued temporal dimensions and normalizes aliases', () => {
+  test('SLOT_DIMENSIONS includes strictly single-valued temporal dimensions, excludes multi-valued ones, and normalizes aliases', () => {
     for (const d of [
       'location', 'employer', 'role',
-      'team', 'manager', 'compensation', 'education', 'advisor', 'board', 'relation',
-      'status', 'plan', 'pricing', 'valuation', 'budget', 'owner', 'policy', 'deadline', 'address', 'project',
+      'team', 'manager', 'compensation', 'status', 'plan', 'pricing', 'valuation', 'budget', 'address',
     ]) {
       expect(SLOT_DIMENSIONS.has(d)).toBe(true);
+    }
+    for (const multi of ['policy', 'advisor', 'board', 'project', 'owner', 'education', 'relation', 'deadline']) {
+      expect(SLOT_DIMENSIONS.has(multi)).toBe(false);
+      expect(normalizeSlot(multi, 'some value', 'companies/acme-example')).toBeNull();
     }
     expect(normalizeSlot('salary', '$180,000', 'people/alice-example')).toEqual({ dimension: 'compensation', value: '$180,000' });
     expect(normalizeSlot('department', 'Platform', 'people/alice-example')).toEqual({ dimension: 'team', value: 'Platform' });
     expect(normalizeSlot('price', '$49/mo', 'companies/acme-example')).toEqual({ dimension: 'pricing', value: '$49/mo' });
     expect(normalizeSlot('tier', 'Enterprise', 'companies/acme-example')).toEqual({ dimension: 'plan', value: 'Enterprise' });
-    expect(normalizeSlot('due date', '2026-06-01', 'projects/apollo-example')).toEqual({ dimension: 'deadline', value: '2026-06-01' });
-    expect(normalizeSlot('school', 'State University', 'people/alice-example')).toEqual({ dimension: 'education', value: 'State University' });
     expect(normalizeSlot('boss', 'Bob Example', 'people/alice-example')).toEqual({ dimension: 'manager', value: 'Bob Example' });
-    expect(normalizeSlot('relationship', 'married', 'people/alice-example')).toEqual({ dimension: 'relation', value: 'married' });
     expect(normalizeSlot('stage', 'Series B', 'companies/acme-example')).toEqual({ dimension: 'status', value: 'Series B' });
+    expect(normalizeSlot('market_cap', '$1B', 'companies/acme-example')).toEqual({ dimension: 'valuation', value: '$1B' });
+    expect(normalizeSlot('hq', '100 Main St', 'companies/acme-example')).toEqual({ dimension: 'address', value: '100 Main St' });
+    expect(normalizeSlot('sla', '99.9%', 'companies/acme-example')).toBeNull();
+    expect(normalizeSlot('refund_window', '30 days', 'companies/acme-example')).toBeNull();
     expect(normalizeSlot('hobby', 'chess', 'people/alice-example')).toBeNull();
     expect(normalizeSlot('favorite_color', 'blue', 'people/alice-example')).toBeNull();
   });
 
-  test('deriveSlotEnds closes widened-dimension stints on state-change verbs while preserving G4 without one', () => {
+  test('deriveSlotEnds closes widened single-valued stints on state-change verbs, preserves G4 without one, and never auto-ends multi-valued rows', () => {
     const row = (id: number, dim: string, val: string, from: string, slug: string, fact: string): SlotRow => ({
       id, source_id: 's', entity_slug: 'companies/acme-example', dimension: dim, value_hash: valueHash(val),
       valid_from: from + 'T00:00:00Z', source_markdown_slug: slug, fact,
@@ -72,30 +79,45 @@ describe('GST-4534 widened SLOT_DIMENSIONS, normalizeSlot and deriveSlotEnds', (
       row(1, 'pricing', '$29/mo', '2023-01-01', 'chats/1', 'Acme Example charges $29/mo for Pro.'),
       row(2, 'pricing', '$49/mo', '2024-01-01', 'chats/2', 'Acme Example raised Pro pricing to $49/mo.'),
       row(3, 'pricing', '$79/mo', '2025-01-01', 'chats/3', 'Acme Example updated Pro pricing to $79/mo.'),
-      row(4, 'policy', '30 days', '2023-01-01', 'chats/1', 'Acme Example offers a 30-day refund window.'),
-      row(5, 'policy', '14 days', '2024-01-01', 'chats/2', 'Acme Example offers a 14-day refund window.'),
+      row(4, 'budget', '$100k', '2023-01-01', 'chats/1', 'Acme Example has a $100k Q1 budget.'),
+      row(5, 'budget', '$150k', '2024-01-01', 'chats/2', 'Acme Example has a $150k annual budget.'),
+      row(6, 'policy', '30-day refund window', '2023-01-01', 'chats/1', 'Acme Example has a 30-day refund window.'),
+      row(7, 'policy', '99.9% SLA', '2024-01-01', 'chats/2', 'Acme Example updated its SLA to 99.9%.'),
     ]);
     expect(ends.get(1)?.toISOString().slice(0, 10)).toBe('2024-01-01');
     expect(ends.get(2)?.toISOString().slice(0, 10)).toBe('2025-01-01');
     expect(ends.has(3)).toBe(false);
     expect(ends.has(4)).toBe(false);
+    expect(ends.has(6)).toBe(false);
+  });
+
+  test('hasHistoryCue applies the current-value veto consistently with slotHistoryDimension', () => {
+    const AS_OF = '2026-11-17';
+    expect(isCurrentValueQuery("What is Acme Example's current refund policy after the changes?")).toBe(true);
+    expect(hasHistoryCue("What is Acme Example's current refund policy after the changes?", AS_OF)).toBe(false);
+    expect(hasHistoryCue("What is Acme Example's latest pricing since the changes?", AS_OF)).toBe(false);
+    expect(hasHistoryCue("What changes did Acme Example make to its refund policy?", AS_OF)).toBe(true);
+    expect(extractTemporalWindows('What was Acme Example volume in 2019?', AS_OF)).toEqual([{ start: '2019-01-01', end: '2019-12-31' }]);
   });
 });
 
 describe('GST-4534 widened slotHistoryDimension', () => {
   const AS_OF = '2026-11-17';
-  test('matches single widened dimensions on history queries', () => {
+  test('matches single widened single-valued dimensions on history queries and routes multi-valued ones to general temporal history', () => {
     expect(slotHistoryDimension("How has Alice Example's compensation changed over time?", AS_OF)).toBe('compensation');
     expect(slotHistoryDimension("List Alice Example's salaries, oldest first.", AS_OF)).toBe('compensation');
     expect(slotHistoryDimension("List Alice Example's salaries, newest first.", AS_OF)).toBe('compensation');
     expect(slotHistoryDimension('Which teams has Alice Example been on before?', AS_OF)).toBe('team');
     expect(slotHistoryDimension("How has Acme Example's pricing changed over time?", AS_OF)).toBe('pricing');
-    expect(slotHistoryDimension("What is the history of Acme Example's refund policy?", AS_OF)).toBe('policy');
     expect(slotHistoryDimension("Show the timeline of Acme Example's valuation.", AS_OF)).toBe('valuation');
-    expect(slotHistoryDimension('Every deadline Project Apollo has had', AS_OF)).toBe('deadline');
     expect(slotHistoryDimension('What subscription plans has Acme Example used previously?', AS_OF)).toBe('plan');
     expect(slotHistoryDimension("List Alice Example's managers over the years.", AS_OF)).toBe('manager');
     expect(slotHistoryDimension("What has Project Apollo's status been over time?", AS_OF)).toBe('status');
+    // Multi-valued attributes stay out of single-valued slotHistoryDimension and ride the general temporal-history arm
+    expect(slotHistoryDimension("What is the history of Acme Example's refund policy?", AS_OF)).toBeNull();
+    expect(isTemporalHistoryQuery("What is the history of Acme Example's refund policy?", AS_OF)).toBe(true);
+    expect(slotHistoryDimension('Every deadline Project Apollo has had', AS_OF)).toBeNull();
+    expect(isTemporalHistoryQuery('Every deadline Project Apollo has had', AS_OF)).toBe(true);
   });
 
   test('never fires on current-value queries, present-tense plurals, frequency phrases, or multi-dimension queries', () => {
@@ -463,6 +485,130 @@ for (const backend of testBackends()) {
         const cf = await entityConflicts(engine, 'companies/acme-example', viewOpts);
         expect(cf.found).toBe(true);
         expect(cf.conflicts.some(c => c.attribute === 'dimension:pricing')).toBe(true);
+      });
+
+      test('multi-valued policy rows are never auto-ended by applySlotEnds when another policy updates', async () => {
+        const entity = 'companies/acme-policy-test';
+        await putPage(engine, sourceId, entity, page('company', 'Acme Policy Test', 'Policy test company.'));
+        await insertFact('pol_refund', 'Acme Policy Test has a 30-day refund window.', entity, '2023-01-01', { slot: ['policy', '30-day refund window'] });
+        await insertFact('pol_sla', 'Acme Policy Test updated its SLA to 99.9%.', entity, '2024-06-01', { slot: ['policy', '99.9% SLA'] });
+        const kept = await applySlotEnds(
+          engine,
+          { sourceIds: [sourceId], worldOnly: false, excludePrivate: false },
+          [
+            { id: ids.pol_refund!, source_id: sourceId, entity_slug: entity, dimension: 'policy', valid_until: null },
+            { id: ids.pol_sla!, source_id: sourceId, entity_slug: entity, dimension: 'policy', valid_until: null },
+          ],
+          { activeOnly: true },
+        );
+        expect(kept.map(r => r.id)).toEqual([ids.pol_refund!, ids.pol_sla!]);
+      });
+
+      test('current-value query mentioning changes vetoes ended facts in the rendered facts block', async () => {
+        const entity = 'companies/acme-current-policy';
+        await putPage(engine, sourceId, entity, page('company', 'Acme Current Policy', 'Policy page.'));
+        await insertFact('cur_pol_old', 'Acme Current Policy refund policy was a 30-day return window before the changes.', entity, '2023-01-01', {
+          factSource: 'cli:extract-facts',
+          validUntil: '2024-01-01',
+        });
+        await insertFact('cur_pol_new', 'Acme Current Policy refund policy is a 14-day return window.', entity, '2024-01-01', {
+          factSource: 'cli:extract-facts',
+        });
+        const rows = await block("What is Acme Current Policy's current refund policy after the changes?", [sourceId]);
+        const joined = rows.map(r => r.chunk_text ?? '').join('\n');
+        expect(joined).toContain('14-day return window');
+        expect(joined).not.toContain('30-day return window');
+      });
+
+      test('point-in-time query prioritizes the named year even behind 45 newer observations', async () => {
+        const entity = 'companies/meridian-example';
+        await putPage(engine, sourceId, entity, page('company', 'Meridian Example', 'Logistics company.'));
+        await insertFact('vol_2019', 'Meridian Example annual volume was 12000 units.', entity, '2019-06-15', {
+          factSource: 'cli:extract-facts',
+          claimMetric: 'volume',
+        });
+        for (let i = 0; i < 45; i++) {
+          const year = 2020 + Math.floor(i / 10);
+          const month = String((i % 10) + 1).padStart(2, '0');
+          await insertFact(`vol_new_${i}`, `Meridian Example monthly volume was ${50000 + i * 100} units.`, entity, `${year}-${month}-01`, {
+            factSource: 'cli:extract-facts',
+            claimMetric: 'volume',
+          });
+        }
+        const scope = { sourceIds: [sourceId], worldOnly: false, excludePrivate: false };
+        const res = await readSlotHistory(engine, 'What was Meridian Example volume in 2019?', scope, { sourceIds: [sourceId], excludePrivate: false }, '2026-11-17');
+        expect(res).not.toBeNull();
+        expect(res!.rows[0]?.fact).toContain('12000 units');
+        const rendered = (await block('What was Meridian Example volume in 2019?', [sourceId], 5500, 10)).map(r => r.chunk_text ?? '').join('\n');
+        expect(rendered).toContain('12000 units');
+      });
+
+      test('co-group metric expansion keeps direct topic matches ahead of co-group rows before truncation', async () => {
+        const entity = 'companies/northstar-example';
+        await putPage(engine, sourceId, entity, page('company', 'Northstar Example', 'Delivery company.'));
+        await insertFact('wknd_1', 'Northstar Example weekend volume reached 8400 orders.', entity, '2023-05-06', {
+          factSource: 'cli:extract-facts',
+          claimMetric: 'volume',
+        });
+        for (let i = 0; i < 45; i++) {
+          const year = 2024 + Math.floor(i / 25);
+          const month = String((i % 12) + 1).padStart(2, '0');
+          const day = String((i % 20) + 1).padStart(2, '0');
+          await insertFact(`wkdy_${i}`, `Northstar Example weekday volume reached ${2000 + i} orders.`, entity, `${year}-${month}-${day}`, {
+            factSource: 'cli:extract-facts',
+            claimMetric: 'volume',
+          });
+        }
+        const scope = { sourceIds: [sourceId], worldOnly: false, excludePrivate: false };
+        const res = await readSlotHistory(engine, 'Show Northstar Example weekend history', scope, { sourceIds: [sourceId], excludePrivate: false }, '2026-11-17');
+        expect(res).not.toBeNull();
+        expect(res!.rows[0]?.fact).toContain('8400 orders');
+      });
+
+      test('tagSlots keeps the write-path schema and output acceptance pinned to TAGGED_SLOT_DIMENSIONS', async () => {
+        expect([...TAGGED_SLOT_DIMENSIONS]).toEqual(['location', 'employer', 'role']);
+        const seenSchemas: unknown[] = [];
+        __setChatTransportForTests(async opts => {
+          seenSchemas.push(opts.responseSchema);
+          expect(opts.system).toBe(SLOT_TAG_SYSTEM);
+          const text = JSON.stringify({
+            slots: [
+              { i: 1, dimension: 'role', value: 'Principal Engineer' },
+              { i: 2, dimension: 'compensation', value: '$250,000' },
+            ],
+          });
+          return {
+            text,
+            blocks: [{ type: 'text', text }],
+            stopReason: 'end',
+            model: 'test:stub',
+            providerId: 'test',
+            usage: { input_tokens: 10, output_tokens: 10, cache_read_tokens: 0, cache_creation_tokens: 0 },
+          } as ChatResult;
+        });
+        try {
+          const out = await tagSlots<
+            { fact: string; kind: string; entity_slug: string; dimension?: string | null; value?: string | null }
+          >(
+            engine,
+            sourceId,
+            [
+              { fact: 'Dana Example became Principal Engineer.', kind: 'fact', entity_slug: 'people/dana-example' },
+              { fact: 'Dana Example salary increased to $250,000.', kind: 'fact', entity_slug: 'people/dana-example' },
+            ],
+            [true, true],
+          );
+          expect(out.called).toBe(true);
+          expect(out.failed).toBe(false);
+          expect(out.rows[0]?.dimension).toBe('role');
+          expect(out.rows[1]?.dimension).toBeUndefined();
+          const enumVals = (seenSchemas[0] as { schema?: { properties?: { slots?: { items?: { properties?: { dimension?: { enum?: string[] } } } } } } })
+            ?.schema?.properties?.slots?.items?.properties?.dimension?.enum;
+          expect(enumVals).toEqual(['location', 'employer', 'role']);
+        } finally {
+          __setChatTransportForTests(null);
+          resetGateway();
+        }
       });
 
       test('a failed general temporal-history read marks rows history_unavailable and reports facts_history_unavailable', async () => {

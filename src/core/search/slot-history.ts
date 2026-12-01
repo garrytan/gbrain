@@ -30,7 +30,8 @@ import { BASENAME_DIRS, fallbackSlugify } from '../entities/resolve.ts';
 import { namedEntity } from './entity-anchor.ts';
 import { pageReadFilter } from './read-policy-sql.ts';
 import { factRecency, poolUnbackedKeys, queryTerms, readEntityDatedFacts, readSlotRows, type FactCandidate, type FactPoolScope } from './fact-relevance.ts';
-import { hasHistoryCue } from './facts-arm.ts';
+import { hasHistoryCue, isCurrentValueQuery } from './facts-arm.ts';
+import { findTimeMentions, type DayRange } from '../temporal-grammar.ts';
 
 /** Words of a name key the question may hold, at most. */
 const MAX_KEY_WORDS = 5;
@@ -45,7 +46,7 @@ const MAX_FALLBACK_EMPTY_ROWS = 16;
 const MAX_FALLBACK_SPARSE_ROWS = 12;
 
 const LIST_CUE = /\b(oldest first|newest first|held)\b/i;
-const CURRENT_CUE = /\b(now|nowadays|currently|current|latest(?!\s+first)|most recent(?:ly)?|newest(?!\s+first)|today|these days|at the moment|at present|presently|as of (?:today|now))\b/i;
+const today = () => new Date().toISOString().slice(0, 10);
 
 const EVERY_UNIT_BLOCK = '(?:day|days|week|weeks|month|months|year|years|hour|hours|minute|minutes|morning|mornings|afternoon|evening|night|weekday|weekdays|weekend|weekends|monday|tuesday|wednesday|thursday|friday|saturday|sunday|time|single|other)';
 const EVERY_STINT_CUE = new RegExp(
@@ -55,9 +56,11 @@ const EVERY_STINT_CUE = new RegExp(
 );
 
 /**
- * Each entry: [canonical dimension in SLOT_DIMENSIONS, query cue regex, plural-implies-history regex or null].
- * Only strictly single-valued-per-entity dimensions carry a non-null plural regex; dimensions routinely asked in the
- * plural about current state (plans, prices, policies, projects, advisors, etc.) require an explicit history cue.
+ * Each entry: [canonical dimension, query cue regex, plural-implies-history regex or null].
+ * Single-valued dimensions in SLOT_DIMENSIONS use the slotted path; multi-valued dimensions (education, advisor,
+ * board, relation, owner, policy, deadline, project) stay out of SLOT_DIMENSIONS so deriveSlotEnds never auto-ends
+ * concurrent peers and instead ride the general dated-fact history arm with their fact cues and aliases below.
+ * Only strictly single-valued-per-entity dimensions carry a non-null plural regex.
  */
 const DIMENSION_CUES: ReadonlyArray<readonly [string, RegExp, RegExp | null]> = [
   ['role', /\b(roles?|titles?|jobs?|positions?)\b/i, /\b(roles|titles|jobs|positions)\b/i],
@@ -106,6 +109,27 @@ const DIMENSION_FACT_CUES: ReadonlyMap<string, RegExp> = new Map([
   ['project', /\b(projects?|initiatives?|programs?|working on|assigned to)\b/i],
 ]);
 
+/** Sub-attribute dimension aliases for multi-valued dimensions handled on the general dated-fact path. */
+const MULTI_VALUE_DIM_ALIASES: Readonly<Record<string, readonly string[]>> = {
+  education: ['education', 'school', 'university', 'college', 'degree', 'alma_mater'],
+  advisor: ['advisor', 'adviser', 'mentor', 'coach'],
+  board: ['board', 'board_seat', 'board_member', 'board_role'],
+  relation: ['relation', 'relationship', 'spouse', 'partner'],
+  owner: ['owner', 'lead', 'dri', 'point_of_contact'],
+  policy: ['policy', 'rule', 'sla', 'quota', 'threshold', 'refund_window', 'return_window'],
+  deadline: ['deadline', 'due_date', 'target_date', 'launch_date', 'renewal_date'],
+  project: ['project', 'initiative', 'program'],
+};
+
+function expandAllowedDimensions(dims: readonly string[]): string[] {
+  const out = new Set<string>();
+  for (const d of dims) {
+    out.add(d);
+    for (const alias of MULTI_VALUE_DIM_ALIASES[d] ?? []) out.add(alias);
+  }
+  return [...out];
+}
+
 const HISTORY_FRAME_WORDS = new Set([
   'before', 'earlier', 'earliest', 'previous', 'previously', 'prior', 'former', 'formerly',
   'used', 'originally', 'first', 'last', 'history', 'historically', 'ever', 'over', 'time',
@@ -125,23 +149,27 @@ function hasExplicitHistoryCue(query: string, asOf?: string): boolean {
   return LIST_CUE.test(query) || EVERY_STINT_CUE.test(query) || hasHistoryCue(query, asOf);
 }
 
-/**
- * Every slot dimension (SLOT_DIMENSIONS) a history question asks about, or empty when the question asks for a current
- * value or carries neither an explicit history cue nor a singular-per-entity plural dimension cue.
- */
-export function slotHistoryDimensions(query: string, asOf?: string): string[] {
-  if (CURRENT_CUE.test(query)) return [];
-  const matched = DIMENSION_CUES.filter(([dimension, cue]) => SLOT_DIMENSIONS.has(dimension) && cue.test(query));
+function matchedHistoryDimensions(query: string, asOf?: string): string[] {
+  if (isCurrentValueQuery(query)) return [];
+  const matched = DIMENSION_CUES.filter(([, cue]) => cue.test(query));
   if (!matched.length) return [];
   const explicit = hasExplicitHistoryCue(query, asOf);
-  if (!explicit && !matched.some(([, , plural]) => plural !== null && plural.test(query))) return [];
+  if (!explicit && !matched.some(([dim, , plural]) => SLOT_DIMENSIONS.has(dim) && plural !== null && plural.test(query))) return [];
   return matched.map(([dimension]) => dimension);
 }
 
 /**
- * The one slot dimension a history question asks about, or null: no history cue (hasHistoryCue, "oldest first",
- * "held", "every X ... had/used", or a singular-per-entity dimension named in the plural), a present-tense cue ("now",
- * "currently", "latest", "these days"), or no or several dimensions.
+ * Every single-valued slot dimension (SLOT_DIMENSIONS) a history question asks about, or empty when the question asks
+ * for a current value or carries neither an explicit history cue nor a singular-per-entity plural dimension cue.
+ */
+export function slotHistoryDimensions(query: string, asOf?: string): string[] {
+  return matchedHistoryDimensions(query, asOf).filter(d => SLOT_DIMENSIONS.has(d));
+}
+
+/**
+ * The one single-valued slot dimension a history question asks about, or null: no history cue (hasHistoryCue,
+ * "oldest first", "held", "every X ... had/used", or a singular-per-entity dimension named in the plural), a
+ * present-tense cue ("now", "currently", "latest", "these days"), or no or several dimensions.
  */
 export function slotHistoryDimension(query: string, asOf?: string): string | null {
   const dims = slotHistoryDimensions(query, asOf);
@@ -153,8 +181,56 @@ export function slotHistoryDimension(query: string, asOf?: string): string | nul
  * names a dimension in SLOT_DIMENSIONS.
  */
 export function isTemporalHistoryQuery(query: string, asOf?: string): boolean {
-  if (CURRENT_CUE.test(query)) return false;
-  return slotHistoryDimensions(query, asOf).length > 0 || hasExplicitHistoryCue(query, asOf);
+  if (isCurrentValueQuery(query)) return false;
+  return matchedHistoryDimensions(query, asOf).length > 0 || hasExplicitHistoryCue(query, asOf);
+}
+
+/** Past date windows explicitly named in `query` (YYYY-MM-DD inclusive), empty for unbounded timeline questions. */
+export function extractTemporalWindows(query: string, asOf = today()): DayRange[] {
+  const ranges: DayRange[] = findTimeMentions(query, asOf, 'past')
+    .filter(m => m.start <= asOf)
+    .map(m => ({ start: m.start, end: m.end }));
+  if (ranges.length === 0) {
+    for (const m of query.matchAll(/\b((?:19|20)\d{2})\b(?!\s*(?:%|kg|km|mi|\$|k\b|m\b|b\b))/gi)) {
+      const y = m[1]!;
+      const start = `${y}-01-01`;
+      if (start <= asOf) ranges.push({ start, end: `${y}-12-31` });
+    }
+  }
+  return ranges;
+}
+
+function boundingWindow(windows: readonly DayRange[]): DayRange | undefined {
+  if (!windows.length) return undefined;
+  let start = windows[0]!.start;
+  let end = windows[0]!.end;
+  for (let i = 1; i < windows.length; i++) {
+    if (windows[i]!.start < start) start = windows[i]!.start;
+    if (windows[i]!.end > end) end = windows[i]!.end;
+  }
+  return { start, end };
+}
+
+const isoDay = (v: Date | string | null | undefined): string | null =>
+  v == null ? null : new Date(v).toISOString().slice(0, 10);
+
+/**
+ * Point-in-time match tier for a fact validity interval against requested query windows:
+ * 2 = observation started inside a requested window;
+ * 1 = stint/fact started before a requested window and was still valid at window start;
+ * 0 = outside all requested windows (or unbounded query with no requested windows).
+ */
+function temporalWindowTier(validFrom: Date | string | null | undefined, validUntil: Date | string | null | undefined, windows: readonly DayRange[]): number {
+  if (!windows.length) return 0;
+  const from = isoDay(validFrom);
+  if (!from) return 0;
+  const until = isoDay(validUntil);
+  let tier = 0;
+  for (const w of windows) {
+    if (from >= w.start && from <= w.end) return 2;
+    if (from < w.start && (until === null || until >= w.start)) tier = 1;
+  }
+  return tier;
 }
 
 /** Lightweight deterministic English stemmer for matching query topic terms against unslotted dated facts. */
@@ -214,21 +290,37 @@ function factStems(text: string): Set<string> {
 const isTransitionFact = (f: FactCandidate): boolean =>
   f.valid_until != null || CHANGE_CUE.test(f.fact);
 
-function orderSlotStints(rows: ReadonlyArray<Omit<FactCandidate, 'entity'>>): FactCandidate[] {
+function orderSlotStints(rows: ReadonlyArray<Omit<FactCandidate, 'entity'>>, windows: readonly DayRange[] = []): FactCandidate[] {
   const values = rows.map(r => ({ ...r, id: Number(r.id), entity: true }));
   const lastHashByDim = new Map<string, string | null | undefined>();
-  const heads: FactCandidate[] = [];
+  const headsByDim = new Map<string, Array<{ row: FactCandidate; effectiveUntil: Date | string | null }>>();
+  const heads: Array<{ row: FactCandidate; effectiveUntil: Date | string | null }> = [];
   const restatements: FactCandidate[] = [];
   for (const r of values) {
     const dimKey = r.dimension ?? '';
     if (!lastHashByDim.has(dimKey) || lastHashByDim.get(dimKey) !== r.value_hash) {
-      heads.push(r);
+      const dimHeads = headsByDim.get(dimKey) ?? [];
+      const prev = dimHeads.at(-1);
+      if (prev && prev.effectiveUntil == null && r.valid_from != null) prev.effectiveUntil = r.valid_from;
+      const entry = { row: r, effectiveUntil: r.valid_until ?? null };
+      dimHeads.push(entry);
+      headsByDim.set(dimKey, dimHeads);
+      heads.push(entry);
       lastHashByDim.set(dimKey, r.value_hash);
     } else {
       restatements.push(r);
     }
   }
-  return [...heads.reverse(), ...restatements.reverse()];
+  if (!windows.length) return [...heads.map(h => h.row).reverse(), ...restatements.reverse()];
+  const sortedHeads = [...heads].sort((a, b) =>
+    temporalWindowTier(b.row.valid_from, b.effectiveUntil, windows) - temporalWindowTier(a.row.valid_from, a.effectiveUntil, windows)
+    || factRecency(b.row) - factRecency(a.row)
+    || b.row.id - a.row.id).map(h => h.row);
+  const sortedRestatements = [...restatements].sort((a, b) =>
+    temporalWindowTier(b.valid_from, b.valid_until, windows) - temporalWindowTier(a.valid_from, a.valid_until, windows)
+    || factRecency(b) - factRecency(a)
+    || b.id - a.id);
+  return [...sortedHeads, ...sortedRestatements];
 }
 
 function selectTemporalFacts(
@@ -238,19 +330,21 @@ function selectTemporalFacts(
   entityTitle: string | null,
   datedRows: readonly FactCandidate[],
   hasSlotted: boolean,
+  windows: readonly DayRange[] = [],
 ): { tier1: FactCandidate[]; fallback: FactCandidate[] } {
   if (!datedRows.length) return { tier1: [], fallback: [] };
   const topics = extractTopicStems(query, keys, entityTitle);
 
   if (dims.length === 0 && topics.length === 0) {
     const ordered = [...datedRows].sort((a, b) =>
-      Number(isTransitionFact(b)) - Number(isTransitionFact(a))
+      temporalWindowTier(b.valid_from, b.valid_until, windows) - temporalWindowTier(a.valid_from, a.valid_until, windows)
+      || Number(isTransitionFact(b)) - Number(isTransitionFact(a))
       || factRecency(b) - factRecency(a)
       || b.id - a.id);
     return { tier1: ordered.slice(0, MAX_GENERAL_HISTORY_ROWS), fallback: [] };
   }
 
-  const dimSet = new Set(dims);
+  const dimSet = new Set(expandAllowedDimensions(dims));
   const dimFactRegexes = dims.map(d => DIMENSION_FACT_CUES.get(d)).filter((r): r is RegExp => !!r);
   const scored = datedRows.map(row => {
     const stems = factStems(row.fact);
@@ -261,31 +355,40 @@ function selectTemporalFacts(
     const dimCueMatch = dimFactRegexes.some(re => re.test(row.fact));
     let topicHits = 0;
     for (const t of topics) if (stems.has(t)) topicHits++;
-    const matched = dimMatch || claimMatch || dimCueMatch || topicHits > 0;
+    const direct = dimMatch || claimMatch || dimCueMatch || topicHits > 0;
     const rank = (dimMatch ? 4 : 0) + (claimMatch ? 4 : 0) + (dimCueMatch ? 2 : 0) + Math.min(topicHits, 4);
-    return { row, matched, rank };
+    const dateTier = temporalWindowTier(row.valid_from, row.valid_until, windows);
+    return { row, direct, rank, dateTier };
   });
 
-  // Co-group expansion: pull all dated stints sharing a claim_metric or dimension with any Tier 1 match.
+  // Direct matches always stay ahead of co-group additions so sharing a metric/dimension never evicts matching evidence.
   const matchedMetrics = new Set<string>();
   const matchedDims = new Set<string>();
+  const directRows: typeof scored = [];
   for (const s of scored) {
-    if (!s.matched) continue;
+    if (!s.direct) continue;
+    directRows.push(s);
     if (s.row.claim_metric) matchedMetrics.add(s.row.claim_metric.toLowerCase());
     if (s.row.dimension) matchedDims.add(s.row.dimension);
   }
-  for (const s of scored) {
-    if (s.matched) continue;
-    if ((s.row.claim_metric && matchedMetrics.has(s.row.claim_metric.toLowerCase()))
-      || (s.row.dimension && matchedDims.has(s.row.dimension))) {
-      s.matched = true;
-      s.rank = 3;
-    }
-  }
+  const coGroupRows = scored.filter(s => !s.direct && (
+    (s.row.claim_metric != null && matchedMetrics.has(s.row.claim_metric.toLowerCase()))
+    || (s.row.dimension != null && matchedDims.has(s.row.dimension))
+  ));
 
-  const tier1 = scored
-    .filter(s => s.matched)
-    .sort((a, b) => b.rank - a.rank || Number(isTransitionFact(b.row)) - Number(isTransitionFact(a.row)) || factRecency(b.row) - factRecency(a.row) || b.row.id - a.row.id)
+  directRows.sort((a, b) =>
+    b.dateTier - a.dateTier
+    || b.rank - a.rank
+    || Number(isTransitionFact(b.row)) - Number(isTransitionFact(a.row))
+    || factRecency(b.row) - factRecency(a.row)
+    || b.row.id - a.row.id);
+  coGroupRows.sort((a, b) =>
+    b.dateTier - a.dateTier
+    || Number(isTransitionFact(b.row)) - Number(isTransitionFact(a.row))
+    || factRecency(b.row) - factRecency(a.row)
+    || b.row.id - a.row.id);
+
+  const tier1 = [...directRows, ...coGroupRows]
     .slice(0, MAX_GENERAL_HISTORY_ROWS)
     .map(s => s.row);
 
@@ -296,7 +399,8 @@ function selectTemporalFacts(
   const fallback = datedRows
     .filter(r => !tier1Ids.has(r.id))
     .sort((a, b) =>
-      Number(isTransitionFact(b) || b.claim_metric != null) - Number(isTransitionFact(a) || a.claim_metric != null)
+      temporalWindowTier(b.valid_from, b.valid_until, windows) - temporalWindowTier(a.valid_from, a.valid_until, windows)
+      || Number(isTransitionFact(b) || b.claim_metric != null) - Number(isTransitionFact(a) || a.claim_metric != null)
       || factRecency(b) - factRecency(a)
       || b.id - a.id)
     .slice(0, cap);
@@ -365,31 +469,37 @@ export async function readSlotHistory(
   readScope: PageReadScope,
   asOf?: string,
 ): Promise<SlotHistory | null> {
-  const dims = slotHistoryDimensions(query, asOf);
-  const isGeneral = dims.length === 0 && isTemporalHistoryQuery(query, asOf);
-  if (!dims.length && !isGeneral) return null;
+  const allDims = matchedHistoryDimensions(query, asOf);
+  const slotDims = allDims.filter(d => SLOT_DIMENSIONS.has(d));
+  const isGeneral = allDims.length === 0 && isTemporalHistoryQuery(query, asOf);
+  if (!allDims.length && !isGeneral) return null;
 
   const sourceIds = scope.sourceIds?.length ? scope.sourceIds : [scope.sourceId ?? 'default'];
   const page = await namedEntity(engine, query, { ...readScope, sourceId: undefined, sourceIds });
   const named = page ? { source_id: page.source_id, entity_slug: page.slug } : await matchUnbackedKey(engine, query, scope);
   if (!named) return null;
   const keys = await entityKeys(engine, named.source_id, named.entity_slug, readScope);
+  const windows = extractTemporalWindows(query, asOf);
+  const targetWindow = boundingWindow(windows);
 
-  if (dims.length > 0) {
-    const slotTargets = keys.slugs.flatMap(entity_slug => dims.map(dimension => ({ source_id: keys.source_id, entity_slug, dimension })));
+  if (slotDims.length > 0) {
+    const slotTargets = keys.slugs.flatMap(entity_slug => slotDims.map(dimension => ({ source_id: keys.source_id, entity_slug, dimension })));
     const [slotRows, datedRows] = await Promise.all([
       readSlotRows(engine, scope, slotTargets),
-      readEntityDatedFacts(engine, scope, keys.source_id, keys.slugs, { allowedDimensions: dims }),
+      readEntityDatedFacts(engine, scope, keys.source_id, keys.slugs, { allowedDimensions: expandAllowedDimensions(allDims), targetWindow }),
     ]);
-    const slotted = orderSlotStints(slotRows);
+    const slotted = orderSlotStints(slotRows, windows);
     const slottedIds = new Set(slotted.map(r => r.id));
     const unslottedPool = datedRows.filter(r => !slottedIds.has(r.id));
-    const { tier1, fallback } = selectTemporalFacts(query, dims, keys, page?.title ?? null, unslottedPool, slotted.length > 0);
+    const { tier1, fallback } = selectTemporalFacts(query, allDims, keys, page?.title ?? null, unslottedPool, slotted.length > 0, windows);
     return { keys, rows: [...slotted, ...tier1], fallbackRows: fallback };
   }
 
-  const datedRows = await readEntityDatedFacts(engine, scope, keys.source_id, keys.slugs);
-  const { tier1, fallback } = selectTemporalFacts(query, [], keys, page?.title ?? null, datedRows, false);
+  const datedRows = await readEntityDatedFacts(engine, scope, keys.source_id, keys.slugs, {
+    allowedDimensions: allDims.length ? expandAllowedDimensions(allDims) : undefined,
+    targetWindow,
+  });
+  const { tier1, fallback } = selectTemporalFacts(query, allDims, keys, page?.title ?? null, datedRows, false, windows);
   return { keys, rows: tier1, fallbackRows: fallback };
 }
 
@@ -398,7 +508,7 @@ export async function readSlotHistory(
  * keys (entityKeys; `known` skips the lookup for an entity already resolved), grouped as that one entity.
  */
 export async function slotWindows(engine: BrainEngine, scope: FactPoolScope, readScope: PageReadScope, facts: readonly FactCandidate[], known: EntityKeys | null): Promise<Map<number, Date>> {
-  const slotted = facts.filter(f => f.entity_slug && f.dimension && f.value_hash);
+  const slotted = facts.filter(f => f.entity_slug && f.dimension && f.value_hash && SLOT_DIMENSIONS.has(f.dimension));
   if (!slotted.length) return new Map();
   const entities = [...new Map(slotted.map(f => [f.source_id + '\u0000' + f.entity_slug, f])).values()];
   const resolved = await Promise.all(entities.map(f => known && known.source_id === f.source_id && known.slugs.includes(f.entity_slug!)

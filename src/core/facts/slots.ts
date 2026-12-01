@@ -7,30 +7,27 @@
  */
 import { normalizeDimension } from '../chronicle/ontology.ts';
 
-/** The dimensions a conversation fact may carry, after normalizeDimension and slot aliases. Each holds one value at a time. */
+/**
+ * Single-valued dimensions a fact slot may carry after normalizeDimension and slot aliases.
+ * Each dimension holds at most one active value per entity at a time so deriveSlotEnds can close prior stints safely.
+ * Multi-valued attributes (policy, advisor, board, project, owner, education, relation, deadline) stay out of
+ * SLOT_DIMENSIONS and are served by the general dated-fact history arm in slot-history.ts without auto-ending peers.
+ */
 export const SLOT_DIMENSIONS: ReadonlySet<string> = new Set([
   'location', 'employer', 'role',
-  'team', 'manager', 'compensation', 'education', 'advisor', 'board', 'relation',
-  'status', 'plan', 'pricing', 'valuation', 'budget', 'owner', 'policy', 'deadline', 'address', 'project',
+  'team', 'manager', 'compensation', 'status', 'plan', 'pricing', 'valuation', 'budget', 'address',
 ]);
 
 const SLOT_DIMENSION_ALIASES: Readonly<Record<string, string>> = {
   department: 'team', division: 'team', squad: 'team', org_unit: 'team',
   boss: 'manager', supervisor: 'manager', reports_to: 'manager',
   salary: 'compensation', pay: 'compensation', comp: 'compensation', wage: 'compensation', stipend: 'compensation',
-  school: 'education', university: 'education', college: 'education', degree: 'education', alma_mater: 'education',
-  adviser: 'advisor', mentor: 'advisor', coach: 'advisor',
-  board_seat: 'board', board_member: 'board', board_role: 'board',
   stage: 'status', phase: 'status', state: 'status',
   tier: 'plan', subscription: 'plan', package: 'plan',
   price: 'pricing', fee: 'pricing', rate: 'pricing',
   market_cap: 'valuation',
   spending_limit: 'budget', spend_cap: 'budget', spending_cap: 'budget',
-  lead: 'owner', dri: 'owner', point_of_contact: 'owner',
-  rule: 'policy', sla: 'policy', quota: 'policy', threshold: 'policy', refund_window: 'policy', return_window: 'policy',
-  due_date: 'deadline', target_date: 'deadline', launch_date: 'deadline', renewal_date: 'deadline',
   mailing_address: 'address', office_address: 'address', home_address: 'address', headquarters: 'address', hq: 'address',
-  initiative: 'project', program: 'project',
 };
 
 export const MAX_SLOT_VALUE_CHARS = 80;
@@ -66,7 +63,7 @@ export function deriveSlotEnds(rows: readonly SlotRow[]): Map<number, Date> {
   const ends = new Map<number, Date>();
   const groups = new Map<string, SlotRow[]>();
   for (const r of rows) {
-    if (r.valid_from == null) continue;
+    if (r.valid_from == null || !SLOT_DIMENSIONS.has(r.dimension)) continue;
     const key = [r.source_id, r.entity_slug, r.dimension].join('\u0000');
     const group = groups.get(key);
     if (group) group.push(r);
