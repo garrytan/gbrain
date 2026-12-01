@@ -25,6 +25,8 @@
  *    - a run of hidden belief events longer than any scan budget (600) leaves no trace: a hidden-only subject key, key list,
  *      time window or cursor answers as an absent one, with no continuation marker, and the readable events behind the run are
  *      found a page at a time;
+ *    - a belief link whose endpoint or origin page lies in a source outside the grant (named by lifetime or by slug) is not
+ *      sent, whatever the limit and the cursor, and no id, slug or lifetime of that page crosses;
  *    - on a brain whose operator relaxed privacy for remote reads, the reads answer as in process: a private page
  *      reads, and the grant still holds;
  *    - a cancelled call stops before it reads a batch of pages for the caller.
@@ -514,6 +516,54 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g3 rules of t
       cursor = page.lastScannedId;
     }
     expect(seen).toEqual(['fact:late-a', 'fact:late-b']);
+  });
+
+  test('a belief link to a page of a source outside the grant is not sent, whether it names the page by lifetime, by slug or as its origin, on both routes', async () => {
+    await createRustSource(owner, 'ring', {});
+    const ringIds: Record<string, number> = {};
+    for (const slug of ['notes/ring-open', 'notes/ring-near']) {
+      await owner.putPage(slug, PAGE('note', slug, 'A page of the ring source.'), { sourceId: 'ring' });
+      ringIds[slug] = Number((await owner.getPage(slug, { sourceId: 'ring' }))!.id);
+    }
+    const ring = (await owner.readLedgerSource('ring'))!.incarnation;
+    const teamInc = (await owner.readLedgerSource('team'))!.incarnation;
+    const LT = { open: '00000000-0000-4000-8000-0000000000f1', near: '00000000-0000-4000-8000-0000000000f2' };
+    await owner.mintBeliefLifetime({ lifetime: LT.open, sourceId: 'ring', incarnation: ring, slug: 'notes/ring-open', pageId: ringIds['notes/ring-open']! });
+    await owner.mintBeliefLifetime({ lifetime: LT.near, sourceId: 'ring', incarnation: ring, slug: 'notes/ring-near', pageId: ringIds['notes/ring-near']! });
+    const bob = String(((await owner.readBeliefHistoryRows({ sourceId: 'team', slug: BOB, subjectKey: null, afterId: 0, limit: 5, recordedAfter: null, recordedUntil: null, subjectKeys: null, beforeId: null, descending: false } as never)) as Row[])[0]!.page_lifetime);
+    expect(bob).toMatch(/^[0-9a-f-]{36}$/);
+    const PUBLICATION = '00000000-0000-4000-8000-0000000000e2';
+    const link = (n: number, key: string[], label: Row) => ({
+      event_key: `b${n}`, source_id: 'ring', source_incarnation: ring, page_lifetime: LT.open, slug: 'notes/ring-open', subject_kind: 'link', subject_key: JSON.stringify(['l', ...key]),
+      event_type: 'link.asserted', origin: 'live', trust_tier: 'owner', writer_tier: null, tier_basis: 'row', visibility: 'world', publication_id: PUBLICATION, ord: n,
+      source_time: null, valid_from: null, valid_until: null, value: JSON.stringify({ link_type: 'mentions' }), value_hash: `lvh${n}`, prior_hash: null, state_hash: `lsh${n}`,
+      cause: JSON.stringify({ op: 'put_page', label: { from: ['ring', 'notes/ring-open'], ...label } }), claim_fp: null, purged: false, redacted_fields: null,
+    }) as BeliefEventInsertRow;
+    await owner.insertBeliefEvents([
+      link(1, [`L:${LT.open}`, `L:${bob}`, 'mentions', null, null], { to: ['team', BOB] }),
+      link(2, [`L:${LT.open}`, `S:${teamInc}:people/bob-nolife`, 'mentions', null, null], { to: ['team', 'people/bob-nolife'] }),
+      link(3, [`L:${LT.open}`, `L:${LT.near}`, 'mentions', null, `L:${bob}`], { to: ['ring', 'notes/ring-near'], origin: ['team', BOB] }),
+      link(4, [`L:${LT.open}`, `L:${LT.near}`, 'mentions', null, null], { to: ['ring', 'notes/ring-near'] }),
+    ]);
+    await owner.markBeliefCommits([PUBLICATION]);
+    const spec = (over: Row = {}) => ({ sourceId: 'ring', slug: null, subjectKey: null, afterId: 0, limit: 100, recordedAfter: null, recordedUntil: null, subjectKeys: null, beforeId: null, descending: false, ...over });
+    const RING = claim('ring', ['ring']);
+    const RING_TEAM = claim('ring', ['ring', 'team']);
+    const keys: Pick = v => (Array.isArray(v) ? (v as Row[]).map(r => String(r.event_type) + ':' + String(r.subject_key).replaceAll(bob, 'BOB')) : v);
+    const text: Pick = v => JSON.stringify(v);
+    const near = `link.asserted:${JSON.stringify(['l', `L:${LT.open}`, `L:${LT.near}`, 'mentions', null, null])}`;
+    expect({
+      ringOnly: await both('readBeliefHistoryRows', [spec()], RING, keys),
+      oneAtATime: await both('readBeliefHistoryRows', [spec({ limit: 1 })], RING, keys),
+      newest: await both('readBeliefHistoryRows', [spec({ limit: 1, descending: true })], RING, keys),
+    }).toEqual({ ringOnly: twice([near]), oneAtATime: twice([near]), newest: twice([near]) });
+    // Nothing of the page in `team` crosses in any column.
+    const wire = await both('readBeliefHistoryRows', [spec()], RING, text);
+    expect(JSON.stringify(wire)).not.toMatch(new RegExp(`${bob}|people/bob|${teamInc}`));
+    // A caller granted both sources reads all four links (the positive control).
+    expect(await both('readBeliefHistoryRows', [spec()], RING_TEAM, v => (v as Row[]).length)).toEqual(twice(4));
+    // A subject key of a hidden link answers as one that matches nothing.
+    expect(await both('readBeliefHistoryRows', [spec({ subjectKey: JSON.stringify(['l', `L:${LT.open}`, `L:${bob}`, 'mentions', null, null]) })], RING, same)).toEqual(twice([]));
   });
 
   test('the limited slug reads take at most 64 slugs of at most 4096 bytes, on both routes', async () => {

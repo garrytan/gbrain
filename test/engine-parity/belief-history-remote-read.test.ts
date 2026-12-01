@@ -20,14 +20,15 @@ import type { BrainEngine } from '../../src/core/engine.ts';
 import type { BeliefEventInsertRow } from '../../src/core/engine-sql/belief-ledger.ts';
 import { enableBeliefLedger } from '../../src/core/belief/coverage.ts';
 import { testBackends } from '../helpers/test-backends.ts';
-import { parityArms } from './harness.ts';
+import { createSource, parityArms } from './harness.ts';
 
 const { parityTest } = parityArms(testBackends());
 
 const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 const page = (title: string, frontmatter: Record<string, unknown> = {}) => ({ type: 'note' as const, title, compiled_truth: `${title}.`, timeline: '', frontmatter });
 const PUB = '00000000-0000-4000-8000-0000000000c1';
-const LT = { open: '00000000-0000-4000-8000-0000000000d1', other: '00000000-0000-4000-8000-0000000000d2', hidden: '00000000-0000-4000-8000-0000000000d3' };
+const LT = { open: '00000000-0000-4000-8000-0000000000d1', other: '00000000-0000-4000-8000-0000000000d2', hidden: '00000000-0000-4000-8000-0000000000d3', away: '00000000-0000-4000-8000-0000000000d4' };
+const PUB_GRANT = '00000000-0000-4000-8000-0000000000c2';
 
 function event(incarnation: string, key: string, ord: number, over: Partial<BeliefEventInsertRow>): BeliefEventInsertRow {
   return {
@@ -129,4 +130,66 @@ parityTest('a remote belief history read judges each event before the limit and 
   expect(keys(eve).filter(k => k.startsWith('take:'))).toEqual(['take:hide']);
   expect(everything.length).toBeGreaterThan(all.length + 8);
   return { all: keys(all), kinds: all.map(r => r.kind), walked, newest: keys(newest), beforeIt, hiddenAsks, absentAsks, eve: keys(eve), hidden: everything.filter(r => r.key.includes('hide')).length };
+});
+
+parityTest('a remote belief history read with a source grant hides a link whose endpoint or origin is in a source outside it, before the limit and the cursor', {
+  methods: ['putPage', 'mintBeliefLifetime', 'insertBeliefEvents', 'markBeliefCommits', 'readBeliefHistoryRows'],
+  timeout: 240_000,
+}, async (engine: BrainEngine, backend) => {
+  await createSource(engine, backend, 'other');
+  const ids: Record<string, number> = {};
+  for (const [slug, sourceId] of [['notes/bg-open', 'default'], ['notes/bg-near', 'default'], ['notes/bg-away', 'other']] as const) {
+    await engine.putPage(slug, page(slug), { sourceId });
+    ids[slug] = (await engine.getPage(slug, { sourceId }))!.id;
+  }
+  const inc = (await engine.readLedgerSource('default'))!.incarnation;
+  const otherInc = (await engine.readLedgerSource('other'))!.incarnation;
+  await engine.mintBeliefLifetime({ lifetime: LT.open, sourceId: 'default', incarnation: inc, slug: 'notes/bg-open', pageId: ids['notes/bg-open']! });
+  await engine.mintBeliefLifetime({ lifetime: LT.other, sourceId: 'default', incarnation: inc, slug: 'notes/bg-near', pageId: ids['notes/bg-near']! });
+  await engine.mintBeliefLifetime({ lifetime: LT.away, sourceId: 'other', incarnation: otherInc, slug: 'notes/bg-away', pageId: ids['notes/bg-away']! });
+  const key = (...parts: Array<string | null>) => JSON.stringify(['l', ...parts]);
+  const label = (to: [string, string], origin?: [string, string]) => JSON.stringify({ op: 'put_page', label: { from: ['default', 'notes/bg-open'], to, ...(origin ? { origin } : {}) } });
+  const away = (over: Partial<BeliefEventInsertRow>) => event(inc, '', 0, { subject_kind: 'link', event_type: 'link.asserted', slug: 'notes/bg-open', value: JSON.stringify({ link_type: 'mentions' }), ...over });
+  // Four links recorded in `default` that a default-only caller may not see lead: to a page of `other` by lifetime, to one by slug (a page with no
+  // lifetime), with an origin page of `other`, and a transition of the first. Then a link to a page of `default` and a fact, which it may.
+  const away1 = key(`L:${LT.open}`, `L:${LT.away}`, 'mentions', null, null);
+  const events: BeliefEventInsertRow[] = [
+    { ...away({ subject_key: away1, cause: label(['other', 'notes/bg-away']) }), event_key: 'aa01', ord: 1 },
+    { ...away({ subject_key: key(`L:${LT.open}`, `S:${otherInc}:notes/bg-nolife`, 'mentions', null, null), cause: label(['other', 'notes/bg-nolife']) }), event_key: 'aa02', ord: 2 },
+    { ...away({ subject_key: key(`L:${LT.open}`, `L:${LT.other}`, 'mentions', null, `L:${LT.away}`), cause: label(['default', 'notes/bg-near'], ['other', 'notes/bg-away']) }), event_key: 'aa03', ord: 3 },
+    { ...away({ subject_kind: 'link_transition', event_type: 'link_transition.asserted', subject_key: JSON.stringify(['lt', JSON.parse(away1), 'start', '2020-01-01', 'p']), cause: label(['other', 'notes/bg-away']) }), event_key: 'aa04', ord: 4 },
+    { ...away({ subject_key: key(`L:${LT.open}`, `L:${LT.other}`, 'mentions', null, null), cause: label(['default', 'notes/bg-near']) }), event_key: 'aa05', ord: 5 },
+    { ...event(inc, 'aa06', 6, { subject_key: 'fact:grant-seen' }), slug: 'notes/bg-open' },
+  ].map(e => ({ ...e, publication_id: PUB_GRANT }));
+  await engine.insertBeliefEvents(events);
+  await engine.markBeliefCommits([PUB_GRANT]);
+  const base = { sourceId: 'default', slug: null, subjectKey: null, afterId: 0, limit: 50, recordedAfter: null, recordedUntil: null, subjectKeys: null, beforeId: null, descending: false, remote: true, takesHolders: ['world'] };
+  const read = async (grantedSources: string[] | undefined, over: Record<string, unknown> = {}) =>
+    (await engine.readBeliefHistoryRows({ ...base, ...(grantedSources ? { grantedSources } : {}), ...over } as never)).map(r => ({ id: Number(r.id), kind: String(r.subject_kind), key: String(r.subject_key), row: JSON.stringify(r) }));
+  const view = (rows: Array<{ kind: string; key: string }>) => rows.map(r => `${r.kind}:${r.key}`);
+  const granted = await read(['default']);
+  const both = await read(['default', 'other']);
+  const open = view(both);
+  // A caller granted both sources reads all of them, and one granted `default` reads the link between its own pages and the fact only.
+  expect(open.filter(k => k.startsWith('link'))).toHaveLength(5);
+  expect(view(granted).filter(k => k.startsWith('link'))).toEqual([`link:${key(`L:${LT.open}`, `L:${LT.other}`, 'mentions', null, null)}`]);
+  expect(view(granted).filter(k => k.includes('grant-seen'))).toHaveLength(1);
+  // No row, lifetime or slug of the page in `other` crosses in any column.
+  expect(JSON.stringify(granted.map(r => r.row))).not.toMatch(new RegExp(`${LT.away}|notes/bg-away|notes/bg-nolife|${otherInc}`));
+  // One row at a time, the readable events come in order whatever hidden links lead, and the cursor is the id of a readable one.
+  const walked: string[] = [];
+  let cursor = 0;
+  for (let i = 0; i < 6; i += 1) {
+    const one = await read(['default'], { limit: 1, afterId: cursor });
+    if (one.length === 0) break;
+    walked.push(`${one[0]!.kind}:${one[0]!.key}`);
+    cursor = one[0]!.id;
+  }
+  expect(walked).toEqual(view(granted));
+  // A subject key or key list of a hidden link answers as one that matches nothing.
+  const hiddenKey = away1;
+  expect({ key: await read(['default'], { limit: 1, subjectKey: hiddenKey }), keys: await read(['default'], { limit: 1, subjectKeys: [hiddenKey] }) }).toEqual({ key: [], keys: [] });
+  expect((await read(['default', 'other'], { limit: 1, subjectKey: hiddenKey })).map(r => r.kind)).toEqual(['link']);
+  // A read with no grant keeps the rule as it was (every endpoint a live visible page).
+  return { open, granted: view(granted), walked };
 });
