@@ -212,7 +212,10 @@ next append, that another file has replaced, or that is shorter than the child l
 (`ledger_file_missing`). A read the child began while it was a client of another process's store is recorded under
 no epoch, even when the child becomes the owner before the answer returns; a privacy pause such a read causes stops
 mirroring at once and counts against the epoch current at the pause, because after a takeover the child's own build
-served the read. Both pause records count: the child's own and the serving process's, so either one fails criterion 6.
+served the read. Its ledger row then carries that epoch and is written under the epoch's writer record, so a row the
+child cannot write reads as missing evidence. A child that is still a client tells the serving process so, and then
+neither pause record names an epoch. Both pause records count: the child's own and the serving process's, so either
+one fails criterion 6.
 A violation by the old owner can therefore count against the new build's epoch, which then shows NOT READY and needs a
 reseed. If the child dies first (a crash, an out-of-memory kill, a power cut), the record stays and
 names a process that is gone. An append that fails or stops short writes a loss record,
@@ -273,7 +276,8 @@ A new shadow evidence epoch opened while the plan was read, or a record now says
 day file of the epoch whose last line was cut off since the status was read (a client child that died mid-append
 writes no loss record) reads as `<epoch id>:ledger_not_whole`, and a day file or the ledger folder that turned
 unreadable since (not a plain file, a garbled line, a folder that cannot be listed) reads as
-`<epoch id>:ledger_unreadable`. The plan
+`<epoch id>:ledger_unreadable`. A privacy pause recorded for the epoch since the status was read reads as
+`<epoch id>:privacy_paused`. The plan
 reads the shadow status, checks the storage mode again, then reads the epoch id and its loss records from the shadow's
 evidence files: the status is a file and the storage mode is a database
 row, so no single snapshot covers both. That last read is synchronous, so the plan awaits nothing between the check
