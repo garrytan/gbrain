@@ -134,12 +134,12 @@ export interface ParityCaseOpts {
   /**
    * Rust only, and only while the Rust store runs multi-user (`rustArmMultiuser() !== 'off'`: either rust-mu route, or a lane
    * that started with the switch on): the case ends on a refusal the multi-user session gate gives by design until its owner's
-   * work lands (a non-owner key, refused `permission_denied` with the owner-only text). On such a run the scenario must end on
-   * a `MultiuserStopError` (the scenario calls `stopOnOwnerOnlyRefusal` where it sees the refusal) carrying exactly this `code`
+   * work lands (the case's key is bound to no member, refused `permission_denied` with the session text and `reason=mint`). On such a run the scenario must end on
+   * a `MultiuserStopError` (the scenario calls `stopOnUnboundKeyRefusal` where it sees the refusal) carrying exactly this `code`
    * and `message`, and `noEffect` (when given) must then find that nothing the case would have written exists. The case counts
    * as a known gap of the multi-user run (never as equal), and the pin FAILS when the case does not stop that way (it flips
    * back when keys open: remove the pin) or its `due` date has passed. With the switch off the option does nothing at all.
-   * Use `OWNER_ONLY_STOP()` for the pin the owner-only gate needs. A pin with `served: true` (`REMOTE_WRITE_STOP()`) is armed only
+   * Use `UNBOUND_KEY_STOP()` for the pin an unbound fixture key needs. A pin with `served: true` (`REMOTE_WRITE_STOP()`) is armed only
    * on the served arm (GBRAIN_TEST_RUST_SERVED=1) while the store is multi-user: elsewhere the case runs and compares as before.
    */
   rustMultiuserStop?: { code: string; message: string; owner: string; due: string; noEffect?: (engine: BrainEngine) => Promise<void>; served?: true };
@@ -212,13 +212,18 @@ export function rustArmModeProblem(resolved: boolean | undefined, mode: 'off' | 
     : 'the rust-mu arm ran a store that did not resolve multi-user mode';
 }
 
-/** The owner-only session gate's refusal (the server lane): `permission_denied`, with this text in its message. */
-export const OWNER_ONLY_CODE = 'permission_denied';
-export const OWNER_ONLY_MESSAGE = "only the brain owner's own key is admitted";
+/**
+ * The multi-user session gate's refusal of a key bound to no member (principal-session.ts, `reason=mint`): `permission_denied`,
+ * with this text in its message and the detail. The gate admits a key bound to any enabled member; these cases mint keys bound
+ * to none (the same fixture runs on every arm), so on a multi-user store they stop here until the fixtures bind their keys.
+ */
+export const UNBOUND_KEY_CODE = 'permission_denied';
+export const UNBOUND_KEY_MESSAGE = 'This credential cannot open a multi-user session on this brain.';
+export const UNBOUND_KEY_DETAIL = 'reason=mint';
 
-/** The pin for a case the owner-only gate refuses while the store is multi-user; `noEffect` asserts nothing was written. */
-export function OWNER_ONLY_STOP(noEffect?: (engine: BrainEngine) => Promise<void>): NonNullable<ParityCaseOpts['rustMultiuserStop']> {
-  return { code: OWNER_ONLY_CODE, message: OWNER_ONLY_MESSAGE, owner: 'L4 non-owner keys', due: '2026-12-02', ...(noEffect && { noEffect }) };
+/** The pin for a case whose unbound key the gate refuses while the store is multi-user; `noEffect` asserts nothing was written. */
+export function UNBOUND_KEY_STOP(noEffect?: (engine: BrainEngine) => Promise<void>): NonNullable<ParityCaseOpts['rustMultiuserStop']> {
+  return { code: UNBOUND_KEY_CODE, message: UNBOUND_KEY_MESSAGE, owner: 'L4 member-bound fixture keys', due: '2026-12-06', ...(noEffect && { noEffect }) };
 }
 
 /**
@@ -259,23 +264,23 @@ export class MultiuserStopError extends Error {
 
 /**
  * Call where a scenario sees the reply of a call to a served tool or route. While the Rust store runs multi-user and the reply
- * is the owner-only gate's refusal (code and message text both present), throw `MultiuserStopError` (the harness accepts it
+ * is the session gate's refusal of an unbound key (code, message text and `reason=mint` all present), throw `MultiuserStopError` (the harness accepts it
  * only for a case that pins it). `mustNotContain` are strings the call would have returned had it run (a page body): the
  * refusal carrying one means the call ran. Anything else, and any run with the switch off, returns and changes nothing.
  */
-export function stopOnOwnerOnlyRefusal(reply: unknown, mustNotContain: readonly string[] = [], mode = rustArmMultiuser()): void {
+export function stopOnUnboundKeyRefusal(reply: unknown, mustNotContain: readonly string[] = [], mode = rustArmMultiuser()): void {
   if (mode === 'off') return;
   const text = typeof reply === 'string' ? reply : JSON.stringify(reply ?? '');
-  if (!text.includes(OWNER_ONLY_CODE) || !text.includes(OWNER_ONLY_MESSAGE)) return;
+  if (!text.includes(UNBOUND_KEY_CODE) || !text.includes(UNBOUND_KEY_MESSAGE) || !text.includes(UNBOUND_KEY_DETAIL)) return;
   const leaked = mustNotContain.filter((needle) => text.includes(needle));
-  if (leaked.length > 0) throw new Error(`the owner-only gate refused the call, yet its reply carries what the call would have returned (${leaked.join(', ')}): ${text.slice(0, 300)}`);
-  throw new MultiuserStopError(OWNER_ONLY_CODE, `${OWNER_ONLY_CODE}: ${OWNER_ONLY_MESSAGE}`);
+  if (leaked.length > 0) throw new Error(`the session gate refused the unbound key, yet its reply carries what the call would have returned (${leaked.join(', ')}): ${text.slice(0, 300)}`);
+  throw new MultiuserStopError(UNBOUND_KEY_CODE, `${UNBOUND_KEY_CODE}: ${UNBOUND_KEY_MESSAGE}`);
 }
 
 /**
  * Call where a scenario sees the reply of a remote put_page. While the Rust store runs multi-user and the reply is the served client's
  * refusal of a remote write at `site` (code, message and capability all present), throw `MultiuserStopError` (the harness accepts it
- * only for a case that pins it with `REMOTE_WRITE_STOP(site)`). `mustNotContain` as in `stopOnOwnerOnlyRefusal`. Anything else, and any
+ * only for a case that pins it with `REMOTE_WRITE_STOP(site)`). `mustNotContain` as in `stopOnUnboundKeyRefusal`. Anything else, and any
  * run with the switch off, returns and changes nothing.
  */
 export function stopOnRemoteWriteRefusal(reply: unknown, site: RemoteWriteSite, mustNotContain: readonly string[] = [], mode = rustArmMultiuser()): void {
