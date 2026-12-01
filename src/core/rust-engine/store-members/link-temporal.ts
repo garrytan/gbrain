@@ -73,12 +73,13 @@ export const removeManualLinkTransitions: StoreMember<[rel: { from: string; to: 
     brain.removeManualLinkTransitions({ from: rel.from, to: rel.to, linkType: rel.linkType ?? null, sourceId: rel.sourceId,
       databaseOnly: rel.databaseOnly === true }));
 
-export const listRelationshipNoteRows: StoreMember<[subjects: ReadonlyArray<PageRef>, opts: { excludePrivate: boolean }],
+export const listRelationshipNoteRows: StoreMember<[subjects: ReadonlyArray<PageRef>, opts: { excludePrivate: boolean; targetSources?: readonly string[] }],
   LinkTemporalSql.RelationshipNoteRow[]> = async (brain, subjects, opts) => {
     const excludePrivate = storePagePolicy('listRelationshipNoteRows', opts?.excludePrivate, { callerReaders: true }) ?? null;
     if (!subjects.length) return [];
     return storeCall({ member: 'listRelationshipNoteRows' }, () => brain.listRelationshipNoteRows({
-      subjects: subjects.map(s => ({ slug: s.slug, source_id: s.source_id })), excludePrivate }));
+      subjects: subjects.map(s => ({ slug: s.slug, source_id: s.source_id })), excludePrivate,
+      targetSources: opts?.targetSources ? [...opts.targetSources] : null }));
   };
 
 export const edgeValidityCounts: StoreMember<[opts: { sourceIds?: readonly string[]; staleLimit: number }], LinkTemporalSql.EdgeValidityCounts | null> =

@@ -746,12 +746,13 @@ const ARG_SCOPES: Readonly<Record<string, ArgScope>> = {
     // An empty `referrerSources` reads no link target in either store, so the readable pages still answer their status.
     return kept.length > 0 ? run(kept, { ...s, referrerSources, excludePrivate: hidePrivate(s.excludePrivate, floor) }, ...rest) : empty({ status: [], links: [] });
   },
-  // The store read does not filter a target by source, so this member keeps its a1-arg-guards.tsv row.
+  // The subjects are granted and readable, and the store read keeps only relationships whose target lives in a granted source: the
+  // client's own target list is narrowed to the grant, and left out it is the grant.
   listRelationshipNoteRows: async (engine, grant, [subjects, opts, ...rest], { floor }) => {
     const granted = grantedRefs(subjects, grant).filter((r): r is Raw & Ref => typeof r.slug === 'string');
     const readable = await readableRefKeys(engine, grant, granted);
     const kept = granted.filter(r => readable.has(refKey(r)));
-    return kept.length > 0 ? run(kept, privateOff(opts, floor), ...rest) : empty([]);
+    return kept.length > 0 ? run(kept, { ...privateOff(opts, floor), targetSources: narrowList(obj(opts).targetSources, grant) }, ...rest) : empty([]);
   },
   probePageTypes: (_e, grant, [sets, scope, ...rest], { floor }) => {
     const s = pageScope(scope, grant, floor);

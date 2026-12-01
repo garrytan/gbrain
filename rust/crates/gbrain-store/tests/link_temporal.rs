@@ -252,6 +252,18 @@ fn state_rows_round_trip_and_are_removed() {
     assert_eq!(rows[0]["temporal_ranges"], "{[2021-01-01,2024-01-01)}");
     assert_eq!(rows[0]["to_title"], "Title acme");
     assert_eq!(rows[0]["end_upper_bound"], false);
+    // A target-source list keeps only the relationships whose target lives in a listed source; none listed reads none.
+    let notes_in = |sources: serde_json::Value| -> usize {
+        let input: NoteRowsInput = de(json!({
+            "subjects": [{"slug": "alice", "source_id": "default"}],
+            "targetSources": sources,
+        }));
+        b.store.list_relationship_note_rows(&input).unwrap().len()
+    };
+    assert_eq!(notes_in(json!(["default"])), 1);
+    assert_eq!(notes_in(json!(["elsewhere"])), 0);
+    assert_eq!(notes_in(json!([])), 0);
+    assert_eq!(notes_in(json!(null)), 1);
     // Edge validity: the link still states the ended relationship.
     let counts = b
         .store

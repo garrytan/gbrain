@@ -400,6 +400,9 @@ pub struct NoteRowsInput {
     pub subjects: Vec<PageRef>,
     /// The page policy of `privatePagesFilterForCaller`, or none for a trusted read.
     pub exclude_private: Option<PrivacyPolicy>,
+    /// When given, only relationships whose target lives in one of these sources are read; left out, a target in any
+    /// source is read.
+    pub target_sources: Option<Vec<String>>,
 }
 
 /// One relationship note row, with the temporal columns of `TEMPORAL_LINK_SELECT_SQL`.
@@ -2031,6 +2034,13 @@ impl Store {
                 let Some(to) = pages.get(link.to_page_id)?.filter(|p| live(p)) else {
                     continue;
                 };
+                if input
+                    .target_sources
+                    .as_ref()
+                    .is_some_and(|sources| !sources.contains(&to.source_id))
+                {
+                    continue;
+                }
                 let key = RelationshipKey::of_link(&link);
                 let Some(state) = relationship(read, &key, scope)? else {
                     continue;

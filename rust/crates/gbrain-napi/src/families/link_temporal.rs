@@ -138,7 +138,7 @@ impl Brain {
         })
     }
 
-    /// `listRelationshipNoteRows`: `{ subjects, excludePrivate }`: note rows.
+    /// `listRelationshipNoteRows`: `{ subjects, excludePrivate, targetSources }`: note rows.
     #[napi]
     pub fn list_relationship_note_rows<'env>(
         &self,
