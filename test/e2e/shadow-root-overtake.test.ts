@@ -1,18 +1,16 @@
 /**
- * Overtake opens the hold (ruling EMBER-lane12:0108-PST, fix-check p13 finding 5): a sampled write outside a transaction holds its own statements until its
- * preimage is read. On a one-connection pool, a statement another caller sends through the same engine while that hold is closed used to reach the
- * connection first, so the older value was saved. Now any other statement through the engine opens the hold at once: the held statements go first, in
- * order, and the sample is not compared (`hold_overtaken`).
+ * A sampled root write runs when it is called (lane-owner ruling EMBER-pgcapture-plan:2143-PST): there is no root hold any more, so another caller's
+ * statement can never be reordered behind it. The sample is made from the write capture after commit (pg-capture.ts).
  * 1. Protects: with sampling on, a sampled setPageEmbeddingSignature followed by an unawaited statement from another caller saves what sampling off saves,
  *    on every statement path of the engine: executeRaw, a tagged sql UPDATE, sql.unsafe, sql.begin, a reserved connection's executeRaw and a transaction.
- *    Two sampled root writes save in call order too: the second, called while the first one's hold is closed, is not held and overtakes that hold.
- * 2. Regression it catches: the root hold reordering a saved write behind a statement from another caller (red at c644fe07be for every path: the five
- *    one-connection paths saved 'one', the reserved path booked no hold_overtaken); and a second sampled write's own hold sending before the first one's opened
- *    (outside-voice p14 finding 2, red at 44d14d068a: sampling off saved 0.75, sampling on 0.25).
- * 3. Existing coverage: test/e2e/shadow-statement-hold.test.ts covers holds inside a transaction; none drives a root hold on a one-connection pool.
+ *    Two sampled root writes save in call order too, from one engine or from two engines on one physical pool.
+ * 2. Regression it catches: a root hold reordering a saved write behind a statement from another caller (red at c644fe07be for every path); and a second
+ *    sampled write's hold sending before the first one's (outside-voice p14 finding 2, red at 44d14d068a: sampling off saved 0.75, sampling on 0.25).
+ * 3. Existing coverage: test/e2e/shadow-write-order.test.ts and test/e2e/shadow-pg-capture.test.ts drive the capture itself; this file keeps the per-path order checks.
  * 4. No production seam: the real wrapShadowEngine + createWriteSampler at rate 1 on a real Postgres clone whose pool has one connection (three for the
  *    reserved-connection path: a reserved connection needs two ordinary ones, so a one-connection pool refuses it with sampling off too; on two connections
- *    the order of the two UPDATEs is a race with sampling off, so that path asserts the hold_overtaken booking only).
+ *    the order of the two UPDATEs is a race with sampling off, so that path asserts the booking only). No capture is installed on these clones, so a count
+ *    write books `capture_unbounded` and a signature write (a void write) books `capture_unowned`: neither is compared.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
@@ -21,15 +19,12 @@ import { writeGeneration } from '../../src/shadow/attach.ts';
 import { ShadowFollower } from '../../src/shadow/follower.ts';
 import { newMirrorCounters } from '../../src/shadow/mirror.ts';
 import { wrapShadowEngine } from '../../src/shadow/wrapper.ts';
-import { samplePostgresWritesForTests, createWriteSampler } from '../../src/shadow/write-capture.ts';
+import { createWriteSampler } from '../../src/shadow/write-capture.ts';
 import type { WriteEvent } from '../../src/shadow/write-compare.ts';
 import { fillSeedFixture } from '../helpers/shadow-seed-fixture.ts';
 import { until } from '../helpers/shadow-write-compare-scenarios.ts';
 import { persistencePostgresTemplate } from '../helpers/persistence-postgres.ts';
 import { hasDatabase } from './helpers.ts';
-// These cases test the Postgres write comparison itself, which ships off (POSTGRES_SAMPLING_OFF); the switch is put back after this file.
-beforeAll(() => samplePostgresWritesForTests(true));
-afterAll(() => samplePostgresWritesForTests(false));
 
 const ACME = 'companies/acme-example';
 type Sql = ((strings: TemplateStringsArray, ...v: unknown[]) => Promise<unknown>) & {
@@ -58,7 +53,7 @@ const paths: Record<string, (e: BrainEngine) => Promise<unknown>> = {
   transaction: (e) => e.transaction((tx) => tx.executeRaw(SET_TWO)),
 };
 
-(hasDatabase() ? describe : describe.skip)('overtake opens the root hold (one-connection pool)', () => {
+(hasDatabase() ? describe : describe.skip)('sampled root writes keep call order (one-connection pool)', () => {
   let tpl: Awaited<ReturnType<typeof persistencePostgresTemplate>>;
   let tpl3: Awaited<ReturnType<typeof persistencePostgresTemplate>>;
   beforeAll(async () => { tpl = await persistencePostgresTemplate(process.env.DATABASE_URL!, 1); tpl3 = await persistencePostgresTemplate(process.env.DATABASE_URL!, 3); }, 120_000);
@@ -89,7 +84,7 @@ const paths: Record<string, (e: BrainEngine) => Promise<unknown>> = {
     } finally { await c.close(); }
   }
 
-  test('two sampled root writes save in call order, as with sampling off, and neither sample is compared', async () => {
+  test('two sampled root writes save in call order, as with sampling off, and neither sample is compared (no capture is installed)', async () => {
     async function twoWrites(rate: 0 | 1): Promise<{ saved: number; events: string[] }> {
       const c = await tpl.clone();
       const e = c.engine as unknown as BrainEngine;
@@ -110,11 +105,11 @@ const paths: Record<string, (e: BrainEngine) => Promise<unknown>> = {
     const on = await twoWrites(1);
     expect(off.saved).toBe(0.75);
     expect(on.saved).toBe(off.saved);
-    expect(on.events).toEqual(['uncomparable:hold_overtaken', 'uncomparable:hold_overtaken']);
+    expect(on.events).toEqual(['uncomparable:capture_unbounded', 'uncomparable:capture_unbounded']);
   }, 60_000);
 
   test('two engines on one physical pool save sampled writes in call order, as with sampling off (outside-voice p15 finding 2)', async () => {
-    // Red before the fix (root holds keyed by the engine object): sampling off saved 0.75, sampling on 0.25, and the second sample was compared.
+    // Red with root holds keyed by the engine object: sampling off saved 0.75, sampling on 0.25.
     async function twoEngines(rate: 0 | 1): Promise<{ saved: number; events: string[] }> {
       const c = await tpl.clone();
       const e = c.engine as unknown as BrainEngine;
@@ -148,10 +143,10 @@ const paths: Record<string, (e: BrainEngine) => Promise<unknown>> = {
     const on = await twoEngines(1);
     expect(off.saved).toBe(0.75);
     expect(on.saved).toBe(off.saved);
-    expect(on.events).toEqual(['uncomparable:hold_overtaken', 'uncomparable:hold_overtaken']);
+    expect(on.events).toEqual(['uncomparable:capture_unbounded', 'uncomparable:capture_unbounded']);
   }, 60_000);
 
-  for (const path of Object.keys(paths)) test(`a sampled root write followed by another caller's ${path} saves what sampling off saves, and the sample is hold_overtaken`, async () => {
+  for (const path of Object.keys(paths)) test(`a sampled root write followed by another caller's ${path} saves what sampling off saves, and the sample is capture_unowned`, async () => {
     const off = await run(path, 0);
     const on = await run(path, 1);
     // A reserved connection is a second connection: with sampling off, which of the two UPDATEs the server runs last is a race, so only the booking is asserted there.
@@ -159,6 +154,6 @@ const paths: Record<string, (e: BrainEngine) => Promise<unknown>> = {
       expect(off.saved).toBe('two');
       expect(on.saved).toBe(off.saved);
     }
-    expect(on.events.map((x) => `${x.outcome}:${(x as { reason?: string }).reason ?? ''}`)).toEqual(['uncomparable:hold_overtaken']);
+    expect(on.events.map((x) => `${x.outcome}:${(x as { reason?: string }).reason ?? ''}`)).toEqual(['uncomparable:capture_unowned']);
   }, 60_000);
 });

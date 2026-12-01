@@ -13,6 +13,8 @@
  *   gbrain policy status [--json]
  *   gbrain policy enforce advisory|enforced|host (on = enforced, off = advisory)
  *   gbrain policy approve <approval_id> [--json]
+ *   gbrain policy setup --harness claude-code|codex|openclaw [--preset <name>] [--dry-run] [--gbrain-bin <path>] [--json]
+ *   gbrain policy test <tool> [--input <json>] [--harness claude-code|codex|openclaw] [--json]
  */
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -55,6 +57,10 @@ export function usage(): string {
     '  enforce advisory|enforced|host                       advisory (default) answers advice; enforced refuses gbrain\'s own denied or',
     '                                                       unapproved outside actions; host leaves your host in charge (on/off: enforced/advisory)',
     '  approve <approval_id> [--json]                       let an agent run the one action a policy_approval_required named, once, within 10 minutes',
+    '  setup --harness claude-code|codex|openclaw [--preset <name>] [--dry-run] [--gbrain-bin <path>] [--json]',
+    '                                                       turn enforcement on for one harness: policy, its tool hooks, one code; rerun to finish',
+    '  test <tool> [--input <json>] [--harness claude-code|codex|openclaw] [--json]',
+    '                                                       what the harness policy hook answers for that tool call, and why',
     '',
     `Verbs: ${AGENT_VERBS.join(', ')}.`,
   ].join('\n');
@@ -240,11 +246,13 @@ export async function runPolicy(engine: BrainEngine, args: string[]): Promise<vo
         const enforcement = await readEnforcement(engine);
         const mode = enforcement.mode;
         const reset = unverifiedFix(enforcement);
-        out({ enforcement: mode, ...(enforcement.unverified ? { enforcement_unverified: enforcement.unverified } : {}), scopes: served.map(p => ({ scope: p.scope, state: p.state, served_revision: p.served_revision, ...(p.reapproval ? { code: 'policy_upgrade_reapproval' } : {}) })), clients: fetches },
+        const enforcedBy = (await import('../core/setup/policy-hook.ts')).policyHookHealth().filter(h => h.present).map(h => ({ harness: h.harness, state: h.state, last_seen: h.last_seen }));
+        out({ enforcement: mode, enforced_by: enforcedBy, ...(enforcement.unverified ? { enforcement_unverified: enforcement.unverified } : {}), scopes: served.map(p => ({ scope: p.scope, state: p.state, served_revision: p.served_revision, ...(p.reapproval ? { code: 'policy_upgrade_reapproval' } : {}) })), clients: fetches },
           [`Enforcement: ${describeMode(mode)}`, ...(reset ? [`Warning: ${reset.why} Next: ${reset.argv!.join(' ')}`] : []), ...served.map(p => `${p.scope}: ${p.state}${p.served_revision ? ` (revision ${p.served_revision})` : ''}${p.reapproval ? ' (policy_upgrade_reapproval: run gbrain policy show, then accept the revision it names)' : ''}`),
             fetches === null ? 'The MCP request log could not be read, so the last fetch per client is unknown.'
               : fetches.length ? 'Last fetched by:' : 'No client has fetched the policy over MCP yet.',
-            ...(fetches ?? []).map(f => `  ${f.client}: ${f.operation} at ${f.last_fetched}`)].join('\n'));
+            ...(fetches ?? []).map(f => `  ${f.client}: ${f.operation} at ${f.last_fetched}`),
+            'Harness policy hooks on this machine:', ...enforcedBy.map(h => `  ${h.harness}: ${h.state}${h.last_seen ? `, last ran ${h.last_seen}` : ''}`)].join('\n'));
         return;
       }
       case 'enforce': {
@@ -259,7 +267,29 @@ export async function runPolicy(engine: BrainEngine, args: string[]): Promise<vo
         const id = rest.find(a => !a.startsWith('-'));
         if (!id) throw opError('invalid_params', 'approve needs the approval id from policy_approval_required.', 'Run gbrain policy approve <approval_id>.');
         const record = await approveAction(engine, id);
-        out({ approval_id: record.id, op: record.op, effect: record.effect, valid_until: record.valid_until }, `Approved ${record.op} (${describeEffect(record.effect)}) once, until ${record.valid_until}. The agent can retry the same call with approval_id ${record.id} now.`);
+        const retry = record.op.startsWith('hook:') ? 'The agent can retry now: the same tool call, once.' : `The agent can retry the same call with approval_id ${record.id} now.`;
+        out({ approval_id: record.id, op: record.op, effect: record.effect, valid_until: record.valid_until }, `Approved ${record.op} (${describeEffect(record.effect)}) once, until ${record.valid_until}. ${retry}`);
+        return;
+      }
+      case 'setup': {
+        const m = await import('./policy-setup.ts');
+        const { resolveGbrainBin, absoluteGbrainBin } = await import('../core/gbrain-bin.ts');
+        const opts = { harness: m.harnessOf(rest, null), preset: flag(rest, '--preset'), dryRun: rest.includes('--dry-run'),
+          gbrainBin: absoluteGbrainBin(flag(rest, '--gbrain-bin') ?? resolveGbrainBin()), gbrainHome: process.env.GBRAIN_HOME?.trim() || undefined };
+        if (!json) process.stderr.write((await m.setupPlan(engine, opts)).join('\n') + '\n');
+        const result = await m.policySetup(engine, opts);
+        out(result, m.describeSetup(result));
+        if (!opts.dryRun && (result.protection === 'not_active' || result.protection === 'needs_retrust')) setCliExitVerdict(1);
+        return;
+      }
+      case 'test': {
+        const m = await import('./policy-setup.ts');
+        const tool = rest.find((a, i) => !a.startsWith('-') && !['--input', '--harness'].includes(rest[i - 1] ?? ''));
+        if (!tool) throw opError('invalid_params', 'test needs a tool name.', 'Run gbrain policy test <tool> [--input <json>], e.g. gbrain policy test Bash --input \'{"command":"gbrain delete x --purge"}\'.');
+        let input: unknown = {};
+        try { input = JSON.parse(flag(rest, '--input') ?? '{}'); } catch { throw opError('invalid_params', '--input is not JSON.', 'Pass the tool input as one JSON object, e.g. --input \'{"command":"ls"}\'.'); }
+        const result = await m.policyTest(engine, { tool, input, harness: m.harnessOf(rest, 'claude-code') });
+        out(result, m.describeTest(result));
         return;
       }
     }

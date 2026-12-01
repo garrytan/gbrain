@@ -17,6 +17,7 @@ import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
+import type { GBrainConfig } from '../config.ts';
 import { resolveGbrainHome } from '../gbrain-home.ts';
 import { readBrainRef } from '../brain-ref.ts';
 import { POLICY_SCOPES, resolvePolicy, type PolicyScope, type PolicyState } from './store.ts';
@@ -75,14 +76,28 @@ function writeAtomic(path: string, text: string): void {
   renameSync(tmp, path);
 }
 
+/** The prefilter's first line while nothing is enforced: stay silent until this epoch second, then gate by the map below it. */
+export const PREFILTER_SILENT_UNTIL = '#silent-until';
+
+/**
+ * Write served.json and the prefilter list for one snapshot, published here or fetched from a hosted brain (hosted.ts).
+ * Outside enforced mode the list opens with a silent-until line at the snapshot's staleness, so a machine whose copy
+ * is never refreshed (enforcement turned on elsewhere, serve not running) gates by the map once that copy goes stale,
+ * instead of staying silent for good.
+ */
+export function writeServedSnapshot(snapshot: ServedSnapshot, home?: string): void {
+  const dir = policyDir(home);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  chmodSync(dir, 0o700);
+  const until = Math.floor((Date.parse(snapshot.written_at) + (snapshot.stale_after_ms || SERVED_STALE_MS)) / 1000);
+  writeAtomic(prefilterPath(home), (snapshot.enforcement.mode === 'enforced' ? '' : `${PREFILTER_SILENT_UNTIL}\t${until}\n`) + prefilterLines(snapshot.tool_map));
+  writeAtomic(servedPath(home), `${JSON.stringify(snapshot, null, 2)}\n`);
+}
+
 /** Write served.json and the prefilter list. Throws on failure; callers report policy_publication_failed. */
 export async function publishServedPolicy(engine: BrainEngine, opts: { home?: string; now?: Date } = {}): Promise<{ path: string; generation: string; snapshot: ServedSnapshot }> {
   const snapshot = await buildServedSnapshot(engine, { now: opts.now });
-  const dir = policyDir(opts.home);
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-  chmodSync(dir, 0o700);
-  writeAtomic(prefilterPath(opts.home), snapshot.enforcement.mode === 'enforced' ? prefilterLines(snapshot.tool_map) : '');
-  writeAtomic(servedPath(opts.home), `${JSON.stringify(snapshot, null, 2)}\n`);
+  writeServedSnapshot(snapshot, opts.home);
   return { path: servedPath(opts.home), generation: snapshot.generation, snapshot };
 }
 
@@ -95,9 +110,10 @@ export async function tryPublishServedPolicy(engine: BrainEngine, opts: { home?:
 /**
  * gbrain serve keeps served.json current: a second after startup and every SERVED_REFRESH_MS, it compares the file with the approvals
  * (R2-O, out of band: a difference means another writer changed the file or the policy changed elsewhere), logs
- * policy_served_mismatch with what differed, and publishes again. Never throws; unref'd.
+ * policy_served_mismatch with what differed, and publishes again. Each tick also settles the posts hooks spooled while
+ * serve was down (post-spool.ts) and prunes old one-time approvals (approvals.ts). Never throws; unref'd.
  */
-export function startServedPublisher(engine: BrainEngine, opts: { home?: string; everyMs?: number; log?: (line: string) => void } = {}): { stop: () => void; tick: () => Promise<void> } {
+export function startServedPublisher(engine: BrainEngine, opts: { home?: string; everyMs?: number; log?: (line: string) => void; config?: GBrainConfig | null } = {}): { stop: () => void; tick: () => Promise<void> } {
   const log = opts.log ?? ((line: string) => process.stderr.write(line + '\n'));
   let stopped = false;
   const tick = async () => {
@@ -108,6 +124,11 @@ export function startServedPublisher(engine: BrainEngine, opts: { home?: string;
     } catch { /* the publish below reports */ }
     const published = await tryPublishServedPolicy(engine, { home: opts.home });
     if (!published.ok) log('[policy] ' + published.code + ': ' + published.message);
+    try {
+      const spool = await (await import('./post-spool.ts')).replayPostSpool(engine, opts.config ?? null, opts.home);
+      if (spool.kept) log('[policy] ' + spool.kept + ' spooled post-tool call(s) could not be settled yet; the next tick retries');
+      await (await import('./approvals.ts')).pruneApprovalRecords(engine);
+    } catch { /* the next tick retries */ }
   };
   const first = setTimeout(() => { void tick(); }, SERVED_FIRST_PUBLISH_MS);
   const timer = setInterval(() => { void tick(); }, opts.everyMs ?? SERVED_REFRESH_MS);
@@ -121,7 +142,8 @@ export type ServedRead =
   | { state: 'missing' | 'malformed'; detail: string }
   | { state: 'stale'; snapshot: ServedSnapshot; detail: string };
 
-function shapeProblem(v: unknown): string | null {
+/** The first problem with a snapshot read from a file or fetched from a hosted brain, or null. */
+export function servedShapeProblem(v: unknown): string | null {
   const s = v as Partial<ServedSnapshot> | null;
   if (!s || typeof s !== 'object') return 'not an object';
   if (s.schema_version !== SERVED_SCHEMA_VERSION) return `schema_version ${String(s.schema_version)} is not ${SERVED_SCHEMA_VERSION}`;
@@ -144,11 +166,12 @@ export function readServedFile(home?: string, now = Date.now()): ServedRead {
       if (typeof process.getuid === 'function' && st.uid !== process.getuid()) return { state: 'malformed', detail: 'served.json belongs to another user' };
     }
     const parsed = JSON.parse(readFileSync(path, 'utf8')) as unknown;
-    const problem = shapeProblem(parsed);
+    const problem = servedShapeProblem(parsed);
     if (problem) return { state: 'malformed', detail: problem };
     const snapshot = parsed as ServedSnapshot;
     const age = now - Date.parse(snapshot.written_at);
-    if (snapshot.enforcement.mode === 'enforced' && (age > (snapshot.stale_after_ms || SERVED_STALE_MS) || age < -60_000)) return { state: 'stale', snapshot, detail: `written ${snapshot.written_at}` };
+    // Whatever its mode: an advisory copy nobody refreshed may be hiding enforcement turned on elsewhere.
+    if (age > (snapshot.stale_after_ms || SERVED_STALE_MS) || age < -60_000) return { state: 'stale', snapshot, detail: `written ${snapshot.written_at}` };
     return { state: 'ok', snapshot };
   } catch (e) {
     return { state: 'malformed', detail: e instanceof SyntaxError ? 'served.json is not JSON' : 'served.json could not be read' };

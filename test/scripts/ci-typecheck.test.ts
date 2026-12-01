@@ -77,10 +77,18 @@ function run(plan: string[], seconds = '20', opts: { noTimeoutBin?: boolean } = 
 function alive(pid: number): boolean {
   try {
     process.kill(pid, 0);
-    return true;
   } catch {
     return false;
   }
+  let state = '';
+  try {
+    state = existsSync('/proc/self/stat')
+      ? readFileSync(`/proc/${pid}/stat`, 'utf8').replace(/^.*\) /s, '').slice(0, 1)
+      : Bun.spawnSync(['ps', '-o', 'stat=', '-p', String(pid)]).stdout.toString().trim().slice(0, 1);
+  } catch {
+    return false;
+  }
+  return state !== '' && state !== 'Z';
 }
 
 describe('scripts/ci-typecheck.sh', () => {

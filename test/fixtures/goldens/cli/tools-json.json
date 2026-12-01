@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 348609,
-    "stdoutSha256": "d200994f9f7d4d74eb80ac6511283f1c3b00380874b6d97a9b07abd66adf9feb",
+    "stdoutBytes": 349068,
+    "stdoutSha256": "594edda4ea6ad7c536dd2e96c2e790ef61de95cf9d9fbad59edb818485b4d6a3",
     "toolNames": [
       "remember",
       "entity",
@@ -107,6 +107,7 @@
       "correct",
       "policy_check",
       "agent_policy",
+      "policy_snapshot",
       "capabilities",
       "log_action",
       "ledger",
@@ -5157,6 +5158,21 @@
         "local_only": false,
         "mutating": false,
         "name": "agent_policy",
+        "parameters": {},
+        "required_scopes": [],
+        "schema": {
+          "properties": {},
+          "required": [],
+          "type": "object"
+        },
+        "scope": "read"
+      },
+      {
+        "description": "The served-policy snapshot a harness policy hook reads (served.json): the rules, enforcement mode and tool map that apply to you, for a client with no local brain.",
+        "idempotent": true,
+        "local_only": false,
+        "mutating": false,
+        "name": "policy_snapshot",
         "parameters": {},
         "required_scopes": [],
         "schema": {

@@ -20,10 +20,11 @@ function context(event: string, flag?: boolean, diagnostic: Diagnostic = {}, cha
   const inputs = event === 'workflow_dispatch' ? { native_only: flag, race_hunt: false, stress_files: '', stress_base: '', stress_head: '', ...diagnostic } : {};
   return { format: (f: string, ...a: unknown[]) => f.replace(/\{(\d+)\}/g, (_, i) => String(a[Number(i)])), github: { workflow: 'Test', event_name: event, ref: 'refs/heads/example', run_id: '77', event: { pull_request: event === 'pull_request' ? { number: 123 } : {} } },
     inputs, always: () => true, cancelled: () => false,
-    needs: { changes: { result: 'success', outputs: { 'native-scope': 'full', convergence: 'run', ...changes } }, 'dynamic-ci': { outputs: {} } } };
+    needs: { changes: { result: 'success', outputs: { 'native-scope': 'full', convergence: 'run', ...changes } }, 'dynamic-ci': { outputs: {} },
+      'macos-scope': { result: event === 'workflow_dispatch' ? 'success' : 'skipped', outputs: { macos: event === 'workflow_dispatch' ? 'run' : '' } } } };
 }
 function evaluate(expression: string, event: string, flag?: boolean, diagnostic?: Diagnostic, changes?: Changes): unknown {
-  const js = expression.replace(/^\$\{\{\s*|\s*\}\}$/g, '').replace(/needs\.dynamic-ci\./g, "needs['dynamic-ci'].")
+  const js = expression.replace(/^\$\{\{\s*|\s*\}\}$/g, '').replace(/needs\.dynamic-ci\./g, "needs['dynamic-ci'].").replace(/needs\.macos-scope\./g, "needs['macos-scope'].")
     .replace(/outputs\.(\w+(?:-\w+)+)/g, (_, key) => `outputs['${key}']`);
   return runInNewContext(js, context(event, flag, diagnostic, changes), { timeout: 100 });
 }
@@ -39,8 +40,11 @@ describe('native-only CI remains separate from full validation', () => {
     expect(workflow.on.workflow_dispatch.inputs.native_only).toMatchObject({ type: 'boolean', default: false });
     expect(workflow.jobs['native-locks'].uses).toBe('./.github/workflows/native-locks.yml');
     expect(workflow.jobs.changes.if).toBeUndefined();
-    expect(workflow.jobs['native-locks'].needs).toEqual(['changes', 'dynamic-ci']);
-    const ownModes = new Set(['native-locks', 'changes', 'stress-changed-tests', 'race-hunt']);
+    expect(workflow.jobs['native-locks'].needs).toEqual(['changes', 'dynamic-ci', 'macos-scope']);
+    // macos-scope decides the darwin cells of every dispatch that runs native-locks, native_only included.
+    for (const flag of [undefined, false, true]) expect(Boolean(evaluate(workflow.jobs['macos-scope'].if!, 'workflow_dispatch', flag)), `macos-scope/${flag}`).toBe(true);
+    for (const event of ['push', 'pull_request']) expect(Boolean(evaluate(workflow.jobs['macos-scope'].if!, event)), `macos-scope/${event}`).toBe(false);
+    const ownModes = new Set(['native-locks', 'changes', 'macos-scope', 'stress-changed-tests', 'race-hunt']);
     for (const [name, job] of Object.entries(workflow.jobs)) {
       if (ownModes.has(name)) continue;
       expect(job.if).toBeDefined();

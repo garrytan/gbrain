@@ -1,7 +1,7 @@
 /** Test harness for the shadow follow producer: a wrapped engine whose invalidation batches land in an array. */
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { newMirrorCounters } from '../../src/shadow/mirror.ts';
-import type { InvalidationBatch } from '../../src/shadow/invalidations.ts';
+import { mergeItems, nextSeq, type Invalidation, type InvalidationBatch, type InvalidationSink } from '../../src/shadow/invalidations.ts';
 import { wrapShadowEngine, type ShadowSink } from '../../src/shadow/wrapper.ts';
 import { createWriteSampler } from '../../src/shadow/write-capture.ts';
 import { WRITE_MAP } from '../../src/shadow/write-map.ts';
@@ -10,18 +10,49 @@ import { withStoredSlug } from '../../src/core/utils.ts';
 export interface FollowHarness<E extends BrainEngine> {
   engine: E;
   batches: InvalidationBatch[];
-  /** The pre-read queries the producer ran on the primary (internal engine SQL is not counted). */
+  /** The page-id reads the producer ran on the primary (internal engine SQL is not counted). */
   rawCalls: string[];
   setShadowActive(on: boolean): void;
 }
 
-const PRE_READ_MARK = '/* shadow-follow pre-read */';
+const PRE_READ_MARK = '/* shadow-follow page-id read */';
 const restorers: Array<() => void> = [];
 /** Undoes every probe the harness installed; call from beforeEach. */
 export function restoreFollowProbes(): void { for (const undo of restorers.splice(0).reverse()) undo(); }
 
-/** Wraps `primary` with follow on. `failRawWith` makes every pre-read query throw. */
-export function followHarness<E extends BrainEngine>(primary: E, opts: { failRawWith?: Error; publish?: (batch: InvalidationBatch) => void; /** Sent in place of every pre-read query (a statement that fails on the database after a while). */ preReadSql?: string } = {}): FollowHarness<E> {
+/**
+ * A sink that publishes to `publish` and takes seats like the follower (`pend`): a write that reads page ids after its call publishes once that read is done,
+ * after its caller already has the result. `settled()` resolves once every seat taken so far is filled. A seat filled with nothing publishes nothing.
+ */
+export function pendingSink(publish: (batch: InvalidationBatch) => void): InvalidationSink & { settled(): Promise<void> } {
+  const open = new Set<Promise<void>>();
+  return {
+    publish,
+    pend: () => {
+      let done!: () => void;
+      const seat = new Promise<void>((resolve) => { done = resolve; });
+      open.add(seat);
+      const seq = nextSeq();
+      let filled = false;
+      return (items: readonly Invalidation[], committedAt: number) => {
+        if (filled) return;
+        filled = true;
+        open.delete(seat);
+        done();
+        if (items.length) publish({ seq, committed_at: committedAt, items: mergeItems(items) });
+      };
+    },
+    async settled() { while (open.size) await Promise.all([...open]); },
+  };
+}
+
+const isThenable = (value: unknown): value is Promise<unknown> => !!value && typeof (value as { then?: unknown }).then === 'function';
+
+/**
+ * Wraps `primary` with follow on. `failRawWith` makes every page-id read throw. The returned engine resolves (or rejects) a call only once every write it
+ * sent has published (`pendingSink`), so a test reads the batches right after it awaits the call.
+ */
+export function followHarness<E extends BrainEngine>(primary: E, opts: { failRawWith?: Error; publish?: (batch: InvalidationBatch) => void; /** Sent in place of every page-id read (a statement that fails on the database after a while). */ preReadSql?: string } = {}): FollowHarness<E> {
   const batches: InvalidationBatch[] = [];
   const rawCalls: string[] = [];
   let active = true;
@@ -36,9 +67,17 @@ export function followHarness<E extends BrainEngine>(primary: E, opts: { failRaw
   };
   restorers.push(() => { (primary as { executeRaw: unknown }).executeRaw = original; });
   const sink: ShadowSink = { counters: newMirrorCounters(), offer: () => {}, active: () => active };
-  const engine = wrapShadowEngine(primary, sink, {
-    sampleRate: 0,
-    follow: { sink: { publish: opts.publish ?? ((batch) => { batches.push(batch); }) } },
+  const follow = pendingSink(opts.publish ?? ((batch) => { batches.push(batch); }));
+  const wrapped = wrapShadowEngine(primary, sink, { sampleRate: 0, follow: { sink: follow } });
+  const engine = new Proxy(wrapped, {
+    get(target, prop) {
+      const value = Reflect.get(target, prop, target);
+      if (typeof value !== 'function') return value;
+      return (...args: unknown[]) => {
+        const out = value.apply(target, args);
+        return isThenable(out) ? out.then(async (r) => { await follow.settled(); return r; }, async (e) => { await follow.settled(); throw e; }) : out;
+      };
+    },
   });
   return { engine, batches, rawCalls, setShadowActive: (on) => { active = on; } };
 }
@@ -112,7 +151,7 @@ export async function busyPreReadIsRelationLevel(primary: BrainEngine): Promise<
   await h.engine.transaction(async (tx) => {
     await Promise.all([
       tx.transaction(async (nested) => { await new Promise((r) => setTimeout(r, 30)); await nested.addTag('people/busy', 'nested'); }),
-      tx.deletePage('people/busy-gone'), // outside a transaction a delete pre-reads the rows it removes; inside one it does not
+      tx.deletePage('people/busy-gone'), // inside a transaction a delete reads nothing and is relation-level
     ]);
   });
   const ms = Date.now() - t0;

@@ -54,7 +54,7 @@ export const OP_READ_TRUST: Readonly<Record<string, ReadTrustHandling>> = {
   schema_graph: 'text_free', schema_explain_type: 'text_free',
   list_write_conflicts: 'text_free', get_brain_health: 'text_free',
   // L1: the owner-approved agent policy (rules and decisions, no page text) and per-op callable flags.
-  policy_check: 'text_free', agent_policy: 'text_free', capabilities: 'text_free',
+  policy_check: 'text_free', agent_policy: 'text_free', policy_snapshot: 'text_free', capabilities: 'text_free',
   // L2: ledger totals carry counterparty names agents wrote, so a floored connection is refused rather than served them.
   ledger: 'labeled',
   get_action: 'labeled',

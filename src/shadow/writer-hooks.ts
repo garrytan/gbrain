@@ -26,7 +26,8 @@ import type { BrainEngine } from '../core/engine.ts';
 
 export const WRITER_HOOK_TRIGGER = 'gbrain_writer_note';
 /** The evidence tables themselves are never hooked (their own writes would recurse). */
-export const WRITER_EVIDENCE_TABLES: readonly string[] = ['engine_writer_coverage_gaps', 'engine_writer_observations', 'engine_writer_sessions'];
+/** The evidence tables and the write capture's side tables (capture-hooks.ts): bookkeeping of the shadow itself, never hooked. */
+export const WRITER_EVIDENCE_TABLES: readonly string[] = ['engine_shadow_capture_gaps', 'engine_shadow_capture_state', 'engine_shadow_row_images', 'engine_writer_coverage_gaps', 'engine_writer_observations', 'engine_writer_sessions'];
 const IDENTIFIER = /^[a-z_][a-z0-9_]*$/;
 
 /** Base and partitioned tables of the current schema, excluding the evidence tables. */

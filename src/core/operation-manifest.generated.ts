@@ -4568,6 +4568,27 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "effect": "read"
   },
   {
+    "name": "policy_snapshot",
+    "description": "The served-policy snapshot a harness policy hook reads (served.json): the rules, enforcement mode and tool map that apply to you, for a client with no local brain.",
+    "params": {},
+    "scope": "read",
+    "mutating": false,
+    "idempotent": true,
+    "outputRedaction": {
+      "exempt": "the owner-approved rules, mode and tool map, projected to the scopes this caller may read; never the policy page"
+    },
+    "cliHints": {
+      "name": "policy-snapshot",
+      "hidden": true
+    },
+    "annotations": {
+      "title": "policy_snapshot",
+      "readOnlyHint": true
+    },
+    "area": "agent-policy",
+    "effect": "read"
+  },
+  {
     "name": "capabilities",
     "description": "Which gbrain ops this installation serves and this connection can call now, listed or not, with the fix for each one that is not callable.",
     "params": {

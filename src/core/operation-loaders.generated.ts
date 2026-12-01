@@ -176,6 +176,7 @@ export const OPERATION_LOADERS: Record<string, readonly [() => Promise<Record<st
   "correct": [load_correct, "correctOperations"],
   "policy_check": [load_policy, "policyOperations"],
   "agent_policy": [load_policy, "policyOperations"],
+  "policy_snapshot": [load_policy, "policyOperations"],
   "capabilities": [load_policy, "policyOperations"],
   "log_action": [load_ledger, "ledgerOperations"],
   "ledger": [load_ledger, "ledgerOperations"],

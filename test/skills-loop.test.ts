@@ -71,7 +71,7 @@ describe('routing', () => {
 
   test('a planned verb exits 2 with skills_subcommand_unavailable', () => {
     const { env } = sandbox();
-    const r = cli(env, ['skills', 'retire', 'x', '--json']);
+    const r = cli(env, ['skills', 'share', 'x', '--json']);
     expect(r.code).toBe(2);
     expect(JSON.parse(r.out).code).toBe('skills_subcommand_unavailable');
   });

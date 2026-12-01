@@ -2,8 +2,8 @@
  * Inside a transaction, shadow follow runs no pre-read. A savepoint pre-read could roll back a statement sent beside it while it was open: a store
  * handle (writerAdminStore, worktreeClaimStore, publicationJournalStore) sends its statements on the transaction's connection without passing the
  * wrapper's hold point, so a failed pre-read rolled back a store write after the caller saw it succeed. An in-transaction followed write is
- * relation-level (`pre_read_busy`) instead, published once the transaction commits and never after a rollback. Outside a transaction, and with write
- * sampling off, the pre-read and its row items are unchanged.
+ * relation-level (`pre_read_busy`) instead, published once the transaction commits and never after a rollback. Outside a transaction no read runs
+ * before the call either (test/shadow-follow-no-delay.test.ts): a delete names its selector with `deletes`, and the follower decides.
  *
  * Authoring gate (docs/TESTING.md): (1) protects "with shadow on, a store write the caller saw succeed is saved, as with shadow off" and "an
  * in-transaction followed write is rechecked table by table after commit, and not at all after a rollback". (2) Fails when an in-transaction followed
@@ -46,7 +46,7 @@ function failFirstPreRead() {
   const at = new Promise<void>((r) => { reached = r; }); const go = new Promise<void>((r) => { fail = r; });
   const real = primary.executeRaw;
   (primary as unknown as { executeRaw: unknown }).executeRaw = async function held(this: unknown, sql: string, ...rest: unknown[]) {
-    if (!hooked && typeof sql === 'string' && sql.includes('shadow-follow pre-read')) { hooked = true; reached(); await go; throw new Error('pre-read failed'); }
+    if (!hooked && typeof sql === 'string' && sql.includes('/* shadow-follow ')) { hooked = true; reached(); await go; throw new Error('pre-read failed'); }
     return (real as Function).call(this, sql, ...rest);
   };
   return { at, fail, reached: () => hooked, restore: () => { (primary as unknown as { executeRaw: unknown }).executeRaw = real; } };
@@ -106,7 +106,7 @@ describe('shadow follow inside a transaction: no pre-read', () => {
     expect(rolledBack.items).toEqual([]);
   }, 30_000);
 
-  test('outside a transaction, with write sampling off, a followed write still reads its rows first and saves what shadow off saves', async () => {
+  test('outside a transaction, with write sampling off, a followed delete is sent at once, saves what shadow off saves and names its selector as a delete', async () => {
     const scenario = async (engine: BrainEngine) => {
       await engine.deletePage(ALICE);
       return { page: await primary.getPage(ALICE) };
@@ -115,9 +115,8 @@ describe('shadow follow inside a transaction: no pre-read', () => {
     await reseed();
     const rig = followed();
     expect(await scenario(rig.engine)).toEqual(off);
-    const rows = rig.items.filter((i): i is Extract<Invalidation, { kind: 'rows' }> => i.kind === 'rows');
-    expect(rows.length).toBeGreaterThan(0);
-    expect(rows.some((i) => Array.isArray(i.before_keys) && i.before_keys.length > 0)).toBe(true);
+    expect(rig.items).toContainEqual({ kind: 'rows', relation: 'pages', selector: { source_id: 'default', slug: ALICE }, before_keys: null, deletes: true });
+    expect(rig.items.filter((i) => i.kind === 'rows' && i.relation === 'pages' && !i.deletes)).toEqual([]);
     expect(rig.items.some((i) => i.kind === 'relation' && i.reason === 'pre_read_busy')).toBe(false);
   }, 30_000);
 });

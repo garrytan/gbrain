@@ -11,7 +11,10 @@
  * replay is bounded too, to APPROVAL_VALID_MS after the claim, so a claim never stands for a call made much later. No caller flag is an approval: only a record the owner proved.
  *
  * Records live in reserved config (`policy.approval.<id>`), so they work on every engine and on repo-less brains, and
- * no plain config writer can create, approve or reset one.
+ * no plain config writer can create, approve or reset one. Beside each, `policy.approval.by.<binding digest>` names the
+ * newest request for that exact call, so a refusal reads one record instead of every one ever made (GST-4340), and
+ * gbrain serve prunes records settled more than APPROVAL_RETENTION_MS ago (pruneApprovalRecords); each claimed one is
+ * already recorded in the action ledger by the op it approved.
  */
 import { createHash, randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
@@ -24,6 +27,9 @@ import type { PolicyQuery } from './evaluate.ts';
 export const APPROVAL_VALID_MS = 10 * 60 * 1000;
 /** How long a request waits for the owner before it can no longer be approved. */
 export const APPROVAL_PENDING_MS = 24 * 3600 * 1000;
+/** How long a used or expired request is kept before serve prunes it. */
+export const APPROVAL_RETENTION_MS = 7 * 24 * 3600 * 1000;
+const BY_BINDING = `${ACTION_APPROVAL_PREFIX}by.`;
 
 export interface ApprovalBinding {
   /** The brain's one-way ref (brain-ref.ts), so an approval never carries to another brain. */
@@ -84,15 +90,54 @@ async function save(engine: BrainEngine, record: ApprovalRecord): Promise<void> 
   await withReservedConfigWrite(() => engine.setConfig(key(record.id), JSON.stringify(record)), [ACTION_APPROVAL_PREFIX]);
 }
 
+const bindingKey = (b: ApprovalBinding): string => BY_BINDING + bindingDigest({ ...b, id: '' }).slice(0, 32);
+
+/** The newest request made for exactly this call, or null. One index read and one record read. */
+async function latestFor(engine: BrainEngine, binding: ApprovalBinding): Promise<ApprovalRecord | null> {
+  const id = await engine.getConfig(bindingKey(binding));
+  const record = id ? await readApprovalRequest(engine, id) : null;
+  return record && bindingDigest({ ...binding, id: record.id }) === bindingDigest(record) ? record : null;
+}
+
 /** A refused retry of the same call gets the request it already has, so retries never pile up pending rows. */
 export async function createApprovalRequest(engine: BrainEngine, binding: ApprovalBinding, now = new Date()): Promise<ApprovalRecord> {
-  for (const k of await engine.listConfigKeys(ACTION_APPROVAL_PREFIX)) {
-    const open = await readApprovalRequest(engine, k.slice(ACTION_APPROVAL_PREFIX.length));
-    if (open?.state === 'pending' && !passed(open.expires_at, now) && bindingDigest({ ...binding, id: open.id }) === bindingDigest(open)) return open;
-  }
+  const open = await latestFor(engine, binding);
+  if (open?.state === 'pending' && !passed(open.expires_at, now)) return open;
   const record: ApprovalRecord = { id: randomUUID(), ...binding, state: 'pending', created_at: now.toISOString(), expires_at: new Date(now.getTime() + APPROVAL_PENDING_MS).toISOString() };
   await save(engine, record);
+  await withReservedConfigWrite(() => engine.setConfig(bindingKey(binding), record.id), [ACTION_APPROVAL_PREFIX]);
   return record;
+}
+
+/** The owner-approved, unexpired, unused request for exactly this call (the hook path, R2-A), or null. */
+export async function findApprovedRequest(engine: BrainEngine, binding: ApprovalBinding, now = new Date()): Promise<ApprovalRecord | null> {
+  const record = await latestFor(engine, binding);
+  return record?.state === 'approved' && !passed(record.valid_until, now) ? record : null;
+}
+
+/**
+ * gbrain serve, on its publisher tick: delete requests whose last moment (claimed, approval window or pending window)
+ * is more than APPROVAL_RETENTION_MS old, reading at most `max` records a run, and their index entries. Never throws.
+ */
+export async function pruneApprovalRecords(engine: BrainEngine, now = new Date(), max = 500): Promise<number> {
+  let pruned = 0;
+  try {
+    const keys = (await engine.listConfigKeys(ACTION_APPROVAL_PREFIX)).filter(k => !k.startsWith(BY_BINDING)).slice(0, max);
+    const cutoff = new Date(now.getTime() - APPROVAL_RETENTION_MS);
+    for (const k of keys) {
+      const record = await readApprovalRequest(engine, k.slice(ACTION_APPROVAL_PREFIX.length));
+      if (!record) continue;
+      const last = record.state === 'claimed' ? record.claimed_at : record.state === 'approved' ? record.valid_until : record.expires_at;
+      if (!passed(last, cutoff)) continue;
+      const index = bindingKey(record);
+      await withReservedConfigWrite(async () => {
+        if (await engine.getConfig(index) === record.id) await engine.unsetConfig(index);
+        await engine.unsetConfig(k);
+      }, [ACTION_APPROVAL_PREFIX]);
+      pruned++;
+    }
+  } catch { /* the next tick tries again */ } // silent-read-ok: pruning is housekeeping; what it could not delete is retried on the next serve tick
+  return pruned;
 }
 
 export type ApprovalProblem = 'unknown' | 'not_approved' | 'expired' | 'used' | 'mismatch';
@@ -148,6 +193,7 @@ export async function releaseClaim(engine: BrainEngine, id: string, claimedAt: s
     if (!record || record.state !== 'claimed' || record.claimed_at !== claimedAt) return false;
     const { claimed_at: _c, claimed_request_id: _r, ...rest } = record;
     await save(engine, { ...rest, state: 'approved' });
+    await withReservedConfigWrite(() => engine.setConfig(bindingKey(record), id), [ACTION_APPROVAL_PREFIX]);
     return true;
   });
 }
