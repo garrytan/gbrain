@@ -26,6 +26,7 @@ import { listSaveHooks, readHookOutcomes, startSaveHooks } from '../src/core/ski
 import { runCli } from './helpers/cli-spawn.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { skillSaveHooksEntry } from '../src/commands/doctor/checks/skill-save-hooks.ts';
+import type { Check } from '../src/commands/doctor.ts';
 
 setDefaultTimeout(60_000);
 const ROOT = resolve(import.meta.dir, '..');
@@ -116,7 +117,7 @@ describe('skill-saved hooks', () => {
   test('doctor skill_save_hooks warns on an unsafe hook and on a hook whose last run failed', async () => {
     const s = sandbox();
     await withEnv({ GBRAIN_HOME: s.home }, async () => {
-      const doctor = async () => (await skillSaveHooksEntry.run({} as never))[0]!;
+      const doctor = async () => (await skillSaveHooksEntry.run({} as never) as Check[])[0]!;
       expect(await doctor()).toMatchObject({ name: 'skill_save_hooks', status: 'ok', readiness_state: 'not_applicable' });
       hook(s.gb, '20-wide', 'exit 0', 0o770);
       hook(s.gb, '30-fails', 'exit 3');
