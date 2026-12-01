@@ -115,17 +115,28 @@ fn vector_postings(kind: u8, vector: &TsVector) -> Vec<Posting> {
         .collect()
 }
 
-fn encode_forward(postings: &[Posting]) -> Vec<u8> {
+pub(super) fn encode_forward(postings: &[Posting]) -> Vec<u8> {
+    encode_forward_terms(postings.iter().map(|p| (p.kind, &p.term[..])))
+}
+
+/// The forward record that lists `terms`, in that order.
+pub(super) fn encode_forward_terms<'a>(terms: impl Iterator<Item = (u8, &'a [u8])>) -> Vec<u8> {
     let mut out = Vec::new();
-    for p in postings {
-        out.push(p.kind);
-        out.extend_from_slice(&(p.term.len() as u16).to_be_bytes());
-        out.extend_from_slice(&p.term);
+    for (kind, term) in terms {
+        out.push(kind);
+        out.extend_from_slice(&(term.len() as u16).to_be_bytes());
+        out.extend_from_slice(term);
     }
     out
 }
 
-fn decode_forward(bytes: &[u8]) -> Vec<(u8, Vec<u8>)> {
+/// What one put of a forward record of `len` bytes costs the pre-fold budget (`prefold.rs`): one
+/// unit, and one more per started 4 KB page.
+pub(super) fn forward_put_cost(len: usize) -> usize {
+    1 + len.div_ceil(4096)
+}
+
+pub(super) fn decode_forward(bytes: &[u8]) -> Vec<(u8, Vec<u8>)> {
     let mut out = Vec::new();
     let mut at = 0;
     while at + 3 <= bytes.len() {
@@ -138,7 +149,7 @@ fn decode_forward(bytes: &[u8]) -> Vec<(u8, Vec<u8>)> {
     out
 }
 
-fn posting_key(kind: u8, term: &[u8], doc: &[u8]) -> Vec<u8> {
+pub(super) fn posting_key(kind: u8, term: &[u8], doc: &[u8]) -> Vec<u8> {
     let mut key = keys::keyword_term_prefix(kind, term);
     key.extend_from_slice(doc);
     key
@@ -211,6 +222,21 @@ pub(super) fn replace_postings(
     Ok(())
 }
 
+/// A rebuild's direct write: clears the document's pre-folded keys (`pending::clear_prefolded`),
+/// then makes its postings `new`.
+fn clear_then_replace(
+    w: &mut dyn KvWrite,
+    forward: &[u8],
+    pending: &[u8],
+    doc: &[u8],
+    new: Vec<Posting>,
+) -> Result<()> {
+    let folded = folded_terms(&*w, forward)?;
+    let kept: BTreeSet<(u8, &[u8])> = new.iter().map(|p| (p.kind, &p.term[..])).collect();
+    pending::clear_prefolded(w, &folded, pending, doc, &kept)?;
+    replace_postings(w, forward, doc, new)
+}
+
 fn chunk_doc(page_id: u64, index: u32) -> [u8; 12] {
     let mut doc = [0u8; 12];
     doc[..8].copy_from_slice(&page_id.to_be_bytes());
@@ -231,9 +257,10 @@ fn chunk_postings(read: &dyn KvRead, page_id: u64, index: u32) -> Result<Vec<Pos
 /// its pending record (a build's direct write).
 pub(crate) fn reindex_chunk(w: &mut dyn KvWrite, page_id: u64, index: u32) -> Result<()> {
     let postings = chunk_postings(&*w, page_id, index)?;
-    replace_postings(
+    clear_then_replace(
         w,
         &keys::chunk_forward(page_id, index),
+        &keys::chunk_pending(page_id, index),
         &chunk_doc(page_id, index),
         postings,
     )?;
@@ -241,8 +268,14 @@ pub(crate) fn reindex_chunk(w: &mut dyn KvWrite, page_id: u64, index: u32) -> Re
 }
 
 /// Stages the postings of chunk `(page_id, index)` from its record as `w` holds it (a write's
-/// flush; `pending.rs`).
-pub(crate) fn stage_chunk(w: &mut dyn KvWrite, page_id: u64, index: u32) -> Result<()> {
+/// flush; `pending.rs`). `limit` is the pending limit the write's mode keeps (`None`: none).
+/// Returns the cursor record's key when staging deleted it (`pending::stage`).
+pub(crate) fn stage_chunk(
+    w: &mut dyn KvWrite,
+    page_id: u64,
+    index: u32,
+    limit: Option<i64>,
+) -> Result<Option<Vec<u8>>> {
     let postings = chunk_postings(&*w, page_id, index)?;
     pending::stage(
         w,
@@ -250,6 +283,7 @@ pub(crate) fn stage_chunk(w: &mut dyn KvWrite, page_id: u64, index: u32) -> Resu
         &keys::chunk_pending(page_id, index),
         &chunk_doc(page_id, index),
         postings,
+        limit,
     )
 }
 
@@ -287,17 +321,23 @@ fn page_postings(read: &dyn KvRead, page_id: u64) -> Result<Vec<Posting>> {
 /// record (a build's direct write).
 pub(crate) fn reindex_page(w: &mut dyn KvWrite, page_id: u64) -> Result<()> {
     let postings = page_postings(&*w, page_id)?;
-    replace_postings(
+    clear_then_replace(
         w,
         &keys::page_forward(page_id),
+        &keys::page_pending(page_id),
         &page_id.to_be_bytes(),
         postings,
     )?;
     pending::drop_pending(w, &keys::page_pending(page_id))
 }
 
-/// Stages the postings of page `page_id` from the page as `w` holds it (a write's flush).
-pub(crate) fn stage_page(w: &mut dyn KvWrite, page_id: u64) -> Result<()> {
+/// Stages the postings of page `page_id` from the page as `w` holds it (a write's flush), under
+/// the pending limit `limit` (see [`stage_chunk`]).
+pub(crate) fn stage_page(
+    w: &mut dyn KvWrite,
+    page_id: u64,
+    limit: Option<i64>,
+) -> Result<Option<Vec<u8>>> {
     let postings = page_postings(&*w, page_id)?;
     pending::stage(
         w,
@@ -305,6 +345,7 @@ pub(crate) fn stage_page(w: &mut dyn KvWrite, page_id: u64) -> Result<()> {
         &keys::page_pending(page_id),
         &page_id.to_be_bytes(),
         postings,
+        limit,
     )
 }
 

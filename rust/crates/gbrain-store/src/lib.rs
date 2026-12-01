@@ -268,6 +268,12 @@ pub struct Store {
     /// The brain directory, when the store was opened on one (`open_dir`, `open_dir_read_only`):
     /// the snapshot copies its `FORMAT` (`snapshot.rs`). `None` over `open_kv`.
     pub(crate) dir: Option<PathBuf>,
+    /// The keyword pre-fold's hint (`keyword/prefold.rs`): a cache, checked at every step, that
+    /// only a store with one writer uses.
+    pub(crate) prefold: Arc<keyword::PrefoldHint>,
+    /// Whether the records have one writer (no concurrent-writer statistics), read once at open:
+    /// such a store's writes pre-fold, others fold (`keyword/prefold.rs`).
+    pub(crate) one_writer: bool,
 }
 
 /// The record file of a brain directory, with one writer or many. Only for the storage bake-off:
@@ -532,6 +538,7 @@ impl Store {
         let schema_version = config::read_config(&*kv.snapshot()?, "version")?
             .and_then(|v| v.parse().ok())
             .unwrap_or(0);
+        let one_writer = kv.occ_stats().is_none();
         let store = Store {
             kv,
             env,
@@ -548,6 +555,8 @@ impl Store {
             runs_builder: options.keyword_index_builder,
             flag_assumed,
             dir: None,
+            prefold: Arc::new(keyword::PrefoldHint::default()),
+            one_writer,
         };
         if index.needs_build && store.runs_builder {
             store.start_keyword_index_builder();
@@ -568,6 +577,8 @@ impl Store {
             runs_builder: false,
             flag_assumed: self.flag_assumed,
             dir: self.dir.clone(),
+            prefold: Arc::new(keyword::PrefoldHint::default()),
+            one_writer: self.one_writer,
         }
     }
 
@@ -643,6 +654,10 @@ impl Store {
             runs_builder: false,
             flag_assumed: self.flag_assumed,
             dir: self.dir.clone(),
+            // One hint for the brain's writes, in a transaction or not: the walk goes on where
+            // the last step left it (`keyword/prefold.rs`).
+            prefold: Arc::clone(&self.prefold),
+            one_writer: self.one_writer,
         }
     }
 
@@ -735,12 +750,34 @@ impl Store {
             // A bound store's env is the transaction's clock (`transactions.rs`, "Time").
             let _clock = crate::env::transaction_clock::open(self.env.clone());
             let _trust = crate::write_trust::stamp_context::open(stamp_trust()?);
-            return tx.statement(|w| {
+            // On one writer a statement stages and steps as a write of its own does, under the
+            // hint it shares with the store that opened the transaction (`keyword/prefold.rs`).
+            // A rollback that takes the statement back takes its step's cursor record back with
+            // it. Concurrent writers fold as before.
+            let one_writer = self.one_writer;
+            let ticket = self.prefold.ticket();
+            let upkeep = if one_writer {
+                keyword::Upkeep::Prefold {
+                    hint: &self.prefold,
+                    ticket,
+                }
+            } else {
+                keyword::Upkeep::Fold
+            };
+            let out = tx.statement(|w| {
                 // Each statement reads the scope and the lease fences again.
                 let scope = self.write_context.scope(|| self.env.now_micros());
-                write_chain(w, &scope, &mut f)
+                write_chain(w, &scope, upkeep, &mut f)
             });
+            if one_writer {
+                match &out {
+                    Ok(_) => self.prefold.publish(ticket),
+                    Err(_) => self.prefold.reset(),
+                }
+            }
+            return out;
         }
+        let one_writer = self.one_writer;
         let mut locked: std::collections::BTreeSet<Vec<u8>> = std::collections::BTreeSet::new();
         let mut attempt = 0u32;
         loop {
@@ -749,13 +786,22 @@ impl Store {
             } else {
                 self.kv.begin_write_locked(&locked)?
             };
+            let ticket = self.prefold.ticket();
+            let upkeep = if one_writer {
+                keyword::Upkeep::Prefold {
+                    hint: &self.prefold,
+                    ticket,
+                }
+            } else {
+                keyword::Upkeep::Fold
+            };
             let outcome = {
                 let _clock = crate::env::transaction_clock::open(self.env.clone());
                 let _trust = crate::write_trust::stamp_context::open(stamp_trust()?);
                 let body = std::time::Instant::now();
                 // Each attempt reads the scope and the lease fences again.
                 let scope = self.write_context.scope(|| self.env.now_micros());
-                match write_chain(&mut *tx, &scope, &mut f) {
+                match write_chain(&mut *tx, &scope, upkeep, &mut f) {
                     Ok(value) => {
                         commit_profile::note_write_body(body);
                         tx.commit().map(|_| value)
@@ -763,6 +809,11 @@ impl Store {
                     Err(e) => Err(e),
                 }
             };
+            // The pre-fold's cursor moves only with a kept commit; any failure forgets the hint.
+            match &outcome {
+                Ok(_) => self.prefold.publish(ticket),
+                Err(_) => self.prefold.reset(),
+            }
             match outcome {
                 Err(e) if e.code == error::WRITE_CONFLICT => {
                     attempt += 1;
@@ -806,6 +857,7 @@ impl Store {
 fn write_chain<T>(
     inner: &mut dyn KvWrite,
     scope: &write_scope::WriteScope,
+    upkeep: keyword::Upkeep<'_>,
     f: &mut impl FnMut(&mut dyn KvWrite) -> Result<T>,
 ) -> Result<T> {
     // The engine swap's fence, read on this run's own transaction so the read joins its read set.
@@ -814,7 +866,7 @@ fn write_chain<T>(
     let value = {
         let mut flagging = access_flag::FlaggingWriter(&mut keyed);
         let mut guard = write_scope::ScopeGuardWriter::new(&mut flagging, scope);
-        let mut indexing = keyword::IndexingWriter::new(&mut guard);
+        let mut indexing = keyword::IndexingWriter::new(&mut guard, upkeep);
         let value = f(&mut indexing)?;
         indexing.flush()?;
         value
@@ -852,8 +904,9 @@ pub const DEFAULT_WRITE_GATE_DETECTOR_VERSION: u32 = 2;
 /// loop mutes off the take purge prefix (`facts/key_split.rs`), 7 to 8 moves the shared-skill
 /// token secret off the member links' prefix (`access_key_split.rs`), 8 or 9 to 12 builds the keyed
 /// lookups (`keyed_index.rs`), 12 to 13 writes nothing (a brain before 13 has no pending keyword
-/// record, `keyword/pending.rs`) and 13 or older to 14 deletes the legacy word postings
-/// (`legacy_postings.rs`). The format record is re-read inside the transaction:
+/// record, `keyword/pending.rs`), 13 or older to 14 deletes the legacy word postings
+/// (`legacy_postings.rs`) and 14 to 20 writes nothing (a brain before 20 has no pre-folded
+/// keyword key, `keyword/prefold.rs`). The format record is re-read inside the transaction:
 /// another handle on the same records may have upgraded the brain first.
 fn upgrade_format(kv: &dyn Kv) -> Result<StoredFormat> {
     upgrade_format_to(kv, FORMAT_VERSION)
@@ -938,6 +991,9 @@ fn upgrade_format_to(kv: &dyn Kv, target: u32) -> Result<StoredFormat> {
     if stored.format_version < legacy_postings::DROPPED_AT_FORMAT {
         legacy_postings::delete_all(&mut *tx)?;
     }
+    // Format 20 lets the pre-fold (`keyword/prefold.rs`) write a pending document's posting keys
+    // ahead of its forward record. A brain before 20 has no such key, so the step writes nothing:
+    // only the number moves, and a build that stops at 14 refuses the brain.
     stored.format_version = target;
     put_json(&mut *tx, &keys::meta("format"), &stored)?;
     tx.commit()?;
@@ -1375,10 +1431,10 @@ mod older_build_tests {
             assert_refused(&dir, &known, n + 1);
             let _ = fs::remove_dir_all(dir.parent().unwrap());
         }
-        // This build's own list: every format from 1 to 9, then 12, 13 and its own (formats 10 and
-        // 11 belong to other lanes and are not opened).
+        // This build's own list: every format from 1 to 9, then 12, 13, 14 and its own (formats 10,
+        // 11 and 15 to 19 belong to other lanes and are not opened).
         let mut own: Vec<u32> = (1..=9).collect();
-        own.extend([12, 13, FORMAT_VERSION]);
+        own.extend([12, 13, 14, FORMAT_VERSION]);
         assert_eq!(FORMAT_VERSIONS, own.as_slice());
     }
 }

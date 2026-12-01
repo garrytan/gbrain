@@ -46,7 +46,8 @@
 //! page_id` are the forward records that list a document's postings (`keyword/index.rs`).
 //! `R 0x07 page_id index` and `R 0x08 page_id` are pending records, a document's postings as the
 //! last write left them, and `R 0x09` counts them; a later write folds them into the postings
-//! (`keyword/pending.rs`, store format 13). The members read the postings, with the pending
+//! (`keyword/pending.rs`, store format 13). `R 0x0A` is where the next pre-fold step starts
+//! (`keyword/prefold.rs`, store format 20). The members read the postings, with the pending
 //! records applied, through `keyword/walk.rs` once the state is complete.
 //!
 //! See docs/designs/RUST_ENGINE_INTERFACES.md.
@@ -63,6 +64,7 @@ mod index_writer;
 mod page_search;
 pub(crate) mod parser;
 mod pending;
+mod prefold;
 mod rank;
 mod stem;
 pub(crate) mod stem_german;
@@ -82,9 +84,12 @@ pub(crate) use index_build::{
     verify as verify_index,
 };
 pub use index_build::{KeywordIndexReport, KeywordIndexState};
-pub(crate) use index_writer::IndexingWriter;
+pub(crate) use index_writer::{IndexingWriter, Upkeep};
+#[cfg(test)]
+pub(crate) use pending::FOLD_AT_OVERRIDE;
 #[cfg(test)]
 pub(crate) use pending::fold_all as fold_pending;
+pub(crate) use prefold::Hint as PrefoldHint;
 pub use titles::{TitleAttempt, TitleAttemptKind};
 pub(crate) use titles::{check_page_vector, check_sealed_page_vector};
 
