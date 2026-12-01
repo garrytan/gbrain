@@ -272,7 +272,7 @@ pub(crate) fn mark_index_complete(tx: &mut dyn KvWrite) -> Result<()> {
     tx.put(&index_marker(), b"1")
 }
 
-/// The format-20 upgrade step: a store with no digest entry starts with a complete index; one that
+/// The format-21 upgrade step: a store with no digest entry starts with a complete index; one that
 /// holds entries stays without it and keeps reading the relation until it is seeded again.
 pub(crate) fn index_after_upgrade(tx: &mut dyn KvWrite) -> Result<()> {
     let prefix = keys::meta("shadow_digest/");

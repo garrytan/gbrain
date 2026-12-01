@@ -740,7 +740,7 @@ fn upgrade_format(kv: &dyn Kv) -> Result<StoredFormat> {
             )
         })?;
     }
-    // Format 20: the follower's key indexes. A store with no digest entry starts with a complete
+    // Format 21: the follower's key indexes. A store with no digest entry starts with a complete
     // index; one that holds entries keeps scanning until it is seeded again.
     if stored.format_version <= format::FORMAT_BEFORE_FOLLOW_INDEX {
         seed::index_after_upgrade(&mut *tx)?;
@@ -1136,7 +1136,7 @@ mod older_build_tests {
             assert_refused(&dir, known, n + 1);
             let _ = fs::remove_dir_all(dir.parent().unwrap());
         }
-        // An older build, which lists the formats before the follow index, refuses a format-20 brain.
+        // An older build, which lists the formats before the follow index, refuses a format-21 brain.
         let before = &FORMAT_VERSIONS[..FORMAT_VERSIONS.len() - 1];
         let dir = brain_at("older-vs-follow-index", FORMAT_VERSION);
         assert_refused(&dir, before, FORMAT_VERSION);

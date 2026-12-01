@@ -334,7 +334,7 @@ fn volatile(key: &[u8]) -> bool {
     .contains(&key)
 }
 
-/// The key indexes and their marker, which a format 20 seed writes beside the digest entries and
+/// The key indexes and their marker, which a format 21 seed writes beside the digest entries and
 /// an old seed never wrote (a store with entries and no marker reads by scan until it is reseeded).
 fn key_index(key: &[u8]) -> bool {
     [

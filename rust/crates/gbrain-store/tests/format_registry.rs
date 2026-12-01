@@ -67,7 +67,7 @@ fn the_registry_numbers_every_format_once_in_order() {
     let rows = rows();
     assert!(!rows.is_empty(), "the registry table is empty");
     for (i, row) in rows.iter().enumerate() {
-        // This branch skips 8 to 19, which other branches hold.
+        // This branch skips 8 to 20, which other branches hold.
         let before = rows[..i].last().map_or(0, |r| r.format);
         assert!(
             row.format > before,
