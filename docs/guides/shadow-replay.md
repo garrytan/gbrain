@@ -39,7 +39,7 @@ record. `gbrain engine shadow capture status` lists how many processes are recor
 Each later `gbrain engine shadow replay` replays the recording since the last run, deletes that recording and its
 copies, and seeds fresh copies for the next one. Run it once a night. It needs the Rust engine addon installed.
 
-The seed copies the brain in pieces: each piece is one short read of the brain (at most 55 seconds), and nothing is
+The seed copies the brain in pieces: each piece is one short read of the brain (on Postgres it is cancelled at 55 seconds; a PGLite brain runs in this process, so its reads cannot be cut off), and nothing is
 written to a copy while a read of the brain is open, so the seed never holds a long transaction on a live brain. A
 checkpoint after each piece records how far it got. If you press Ctrl-C, the process gets SIGTERM, or the database
 connection is lost and does not come back, the run stops with `seed_partial`: it exits 1, keeps the partial copies and
