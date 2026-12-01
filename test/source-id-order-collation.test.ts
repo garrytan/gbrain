@@ -29,6 +29,11 @@ const EXEMPT: Record<string, string> = {
   // which the Rust engine refuses, and keeps master's text.
   'src/core/people/synthesize.ts|ORDER BY id':
     'peopleLabelDisclosure lists the sources for display and the consent check matches them by id; the order picks nothing.',
+  // Master d3b4ba4319 (#10488, the team template) and 9043580933 (#10716, onboard --propose) keep master's text.
+  'src/commands/access-team.ts|ORDER BY id':
+    'the team-template freshness checks list every source; the order only sets the order of the printed problems, and any problem refuses the run.',
+  'src/core/onboard/onboard-propose.ts|ORDER BY id':
+    'googleSources returns every live Google source; the order only sets which source the Google stage syncs first.',
   'src/core/engine-sql/synopsis-tier.ts|ORDER BY id':
     'sorts the union output column id, which the first branch already selects as `id COLLATE "C"`.',
   'src/core/engine-sql/sources.ts|ORDER BY id LIMIT 2':
