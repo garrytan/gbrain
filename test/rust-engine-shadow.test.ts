@@ -4,7 +4,7 @@
  * fake engines, the report and the doctor check. CLI, engine-factory and real-child coverage live in
  * rust-engine-shadow.serial.test.ts (they set GBRAIN_HOME).
  */
-import { describe, expect, jest, spyOn, test } from 'bun:test';
+import { afterEach, describe, expect, jest, spyOn, test } from 'bun:test';
 import { EventEmitter } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -486,6 +486,58 @@ describe('supervisor', () => {
     rmSync(h.dir, { recursive: true, force: true });
   });
 
+  describe('a disable waits for the samples still being read back (the `settle` option) before the child\'s input ends', () => {
+    const made: Array<ReturnType<typeof harness>> = [];
+    const open = (overrides: Record<string, unknown>) => { const h = harness(overrides); made.push(h); return h; };
+    afterEach(() => { for (const h of made.splice(0)) { h.sup.stop(); rmSync(h.dir, { recursive: true, force: true }); } });
+    const ended = (c: FakeChild): boolean => c.stdin.writableEnded;
+    const gate = () => { let open!: () => void; let fail!: (e: unknown) => void; const done = new Promise<void>((resolve, reject) => { open = resolve; fail = reject; }); done.catch(() => {}); return { done, open, fail }; };
+
+    test('turning shadow mode off refuses every send at once and ends the child\'s input only when the settle ends', async () => {
+      let enabled = true; const g = gate();
+      const h = open({ stillEnabled: () => enabled, stateCheckMs: 0, settle: () => g.done });
+      expect(h.sup.send('x\n')).toBe(true);
+      enabled = false;
+      expect(h.sup.send('x\n')).toBe(false); // the disable
+      expect(h.sup.disabled).toBe('stopped');
+      expect(h.sup.send('x\n')).toBe(false); // refused while the settle runs, as the sampler's late send is
+      await tick();
+      expect(ended(h.children[0])).toBe(false); // was true: the input ended in the disable itself
+      g.open(); await tick();
+      expect(ended(h.children[0])).toBe(true);
+    });
+
+    test('a settle that rejects still ends the input', async () => {
+      let enabled = true; const g = gate();
+      const h = open({ stillEnabled: () => enabled, stateCheckMs: 0, settle: () => g.done });
+      h.sup.send('x\n'); enabled = false; h.sup.send('x\n');
+      await tick();
+      expect(ended(h.children[0])).toBe(false); // waiting
+      g.fail(new Error('settle failed')); await tick();
+      expect(ended(h.children[0])).toBe(true);
+    });
+
+    test('a disable the child asks for (a privacy pause) waits the same way, and is recorded at once', async () => {
+      const g = gate();
+      const h = open({ settle: () => g.done });
+      h.sup.send('x\n');
+      h.children[0].stdout.write('{"t":"pause","reason":"privacy_diverged"}\n');
+      await tick();
+      expect(h.sup.active()).toBe(false);
+      expect(h.faults.at(-1)!.kind).toBe('privacy_pause'); // recorded when it happens, not after the wait
+      expect(ended(h.children[0])).toBe(false);
+      g.open(); await tick();
+      expect(ended(h.children[0])).toBe(true);
+    });
+
+    test('with no settle option the input ends in the disable, as before', () => {
+      let enabled = true;
+      const h = open({ stillEnabled: () => enabled, stateCheckMs: 0 });
+      h.sup.send('x\n'); enabled = false; h.sup.send('x\n');
+      expect(ended(h.children[0])).toBe(true);
+    });
+  });
+
   test('refuses a send while the pipe holds more than its byte budget', () => {
     const h = harness({ maxBufferedBytes: 10 });
     h.sup.send('x\n');
@@ -860,6 +912,20 @@ describe('supervisor sample accounting (a sample is owed in a durable record bef
     expect(h.sup.send(sample(4))).toBe(true); // one left the pipe: room again
     h.sup.closeOwed();
     expect(h.owed()).toMatchObject({ owed: 4, closed: true }); // the refused sample is not owed: its sender counts it send_shed
+    h.done();
+  });
+
+  test('samples the sampler cannot record while a disable settles (its lost-line append failed) are still owed, and sends stay refused; once the input has ended they are refused too', async () => {
+    let enabled = true; let owedWhileSettling: boolean | undefined; let sentWhileSettling: boolean | undefined;
+    const h = harness({ maxBufferedBytes: 1_000_000, stillEnabled: () => enabled, stateCheckMs: 0, settle: async () => { owedWhileSettling = h.sup.oweRefused(3); sentWhileSettling = h.sup.send(sample(9)); } }); // the settle's final handoff: the journal write failed, so the count goes to the supervisor
+    expect(h.sup.send(sample(0))).toBe(true);
+    enabled = false;
+    expect(h.sup.send(sample(1))).toBe(false); // the disable
+    await turn();
+    expect(sentWhileSettling).toBe(false); // sends are refused from the disable on
+    expect(owedWhileSettling).toBe(true); // was false: the refused count lived only in the sampler's memory, and the child's last record left it out
+    expect(h.owed()).toMatchObject({ owed: 4, closed: true }); // the accepted sample and the three the settle could not record
+    expect(h.sup.oweRefused(1)).toBe(false); // the input has ended: nothing is owed to a child that is gone
     h.done();
   });
 

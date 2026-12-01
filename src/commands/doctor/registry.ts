@@ -130,6 +130,7 @@ import { learningNoteEntry } from './checks/learning-note.ts';
 import { firstSessionSuggestionEntry } from './checks/first-session-suggestion.ts';
 import { memoryProposalsEntry } from './checks/memory-proposals.ts';
 import { policyValidEntry } from './checks/policy-valid.ts';
+import { policyServedEntry } from './checks/policy-served.ts';
 import { rulesRegressionEntry } from './checks/rules-regression.ts';
 import { supersessionCalibrationEntry } from './checks/supersession-calibration.ts';
 import { factAdmissionFloorsEntry } from './checks/fact-admission-floors.ts';
@@ -215,6 +216,7 @@ import {
 import { StatementDeadlineError, deadlineBoundEngine, withStatementDeadline, type StatementDeadline } from '../../core/statement-deadline.ts';
 import type { Check } from '../doctor.ts';
 import { infoCheck } from './check-fix.ts';
+import { entryRunsAtPriority } from './priority.ts';
 import { withGitListingCache } from '../../core/git-visible-files.ts';
 import type { BrainEngine } from '../../core/engine.ts';
 import { applyLastKnown, lastKnownMode, queueRefresh, readLastKnown, unmeasuredCheck, writeLastKnown, type EntryOutcome, type LastKnownMode } from './last-known.ts';
@@ -350,6 +352,7 @@ export const DOCTOR_CHECK_REGISTRY: readonly DoctorEntry[] = [
   firstSessionSuggestionEntry,
   memoryProposalsEntry,
   policyValidEntry,
+  policyServedEntry,
   rulesRegressionEntry,
   unlinkedFactsEntry,
   edgeValidityEntry,
@@ -535,7 +538,7 @@ export function runDoctorRegistry(ctx: DoctorContext, entries: readonly DoctorEn
     const checks: Check[] = [];
     let entryBudgetMs: number | null = null;
     for (const entry of entries) {
-      if (!selected(entry, ctx.only)) continue;
+      if (!selected(entry, ctx.only) || (!CONNECTION_LANE.has(entry) && !entryRunsAtPriority(entry, ctx.priority ?? 'all'))) continue;
       if (!CONNECTION_LANE.has(entry) && !entryRunsAt(entry.tier, tier)) {
         if (lastKnown && entryRunsAt(entry.tier, 'standard')) outcomes.push({ entry, state: 'not_run', checks: [], elapsed_ms: 0 });
         continue;
@@ -575,7 +578,7 @@ export function runDoctorRegistry(ctx: DoctorContext, entries: readonly DoctorEn
         if (ctx.connectError instanceof DoctorBudgetError) {
           const at = entries.indexOf(entry);
           for (const later of entries.slice(at + 1)) {
-            if (CONNECTION_LANE.has(later) || !entryRunsAt(later.tier, tier) || !selected(later, ctx.only)) continue;
+            if (CONNECTION_LANE.has(later) || !entryRunsAt(later.tier, tier) || !selected(later, ctx.only) || !entryRunsAtPriority(later, ctx.priority ?? 'all')) continue;
             checks.push(...later.emits.filter((n) => !ctx.only || ctx.only.has(n)).map((n) => budgetUnknownCheck(n, ctx.connectError instanceof DoctorBudgetError ? ctx.connectError.elapsedMs : 0, ctx.deadline?.budgetMs ?? 0, 'overall')));
           }
         }

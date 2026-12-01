@@ -4,6 +4,8 @@
  * test/helpers/shadow-write-compare-scenarios.ts), from a real Postgres primary. Needs DATABASE_URL and the addon
  * `bun run rust:build` writes for the replay scenarios; skips without a database (a missing addon skips only the replay,
  * and GBRAIN_TEST_RUST_ADDON_REQUIRED=1 makes it an error).
+ * GBRAIN_TEST_REQUIRE_RUST_ADDON=1, set by the Rust engine workflow's shadow-follow-pg lane that runs this file, makes a
+ * missing addon or database an error too.
  *
  * The last block runs the real `gbrain serve` over MCP stdio with write sampling on, sends a burst of page writes, then
  * closes the session the way an MCP client does (stdin ends, SIGTERM 2 s later).
@@ -64,6 +66,14 @@ let engine: PostgresEngine;
 let close: () => Promise<void>;
 let addon: RustAddon | undefined;
 const dirs: string[] = [];
+
+// The Rust engine workflow's shadow-follow-pg lane runs this file with GBRAIN_TEST_REQUIRE_RUST_ADDON=1: a missing addon or database fails the file at load instead of skipping it.
+if (process.env.GBRAIN_TEST_REQUIRE_RUST_ADDON === '1' && !HAVE_ADDON) {
+  throw new Error(`GBRAIN_TEST_REQUIRE_RUST_ADDON=1 but ${BUILT} does not exist; run bun run rust:build`);
+}
+if (process.env.GBRAIN_TEST_REQUIRE_RUST_ADDON === '1' && !hasDatabase()) {
+  throw new Error('GBRAIN_TEST_REQUIRE_RUST_ADDON=1 but no test database is set; set DATABASE_URL (and GBRAIN_TEST_ALLOW_DATABASE_URL=1)');
+}
 
 (hasDatabase() ? describe : describe.skip)('write comparisons on Postgres', () => {
   beforeAll(async () => {
@@ -379,6 +389,16 @@ const ACME = 'companies/acme-example';
   const idOf = async (e: BrainEngine, slug: string) => Number((await e.executeRaw<{ id: number }>('SELECT id FROM pages WHERE slug = $1', [slug]))[0]!.id);
   /** A sampled write that closes the transaction's gate: the call made right after it is queued at the hold point. */
   const closeGate = (tx: BrainEngine) => tx.setPageEmbeddingSignature(ACME, { sourceId: 'default', signature: 'gate:1' } as never);
+  /**
+   * Prepares the gate's statement and the test's own statement on the transaction's connection before the timed call. postgres.js reads a statement's
+   * values when it builds it and serializes them when it binds it; a statement this connection has not seen is described first and bound only after the
+   * server answers, and a statement made behind it waits unbuilt until then. Without this, a change made one timer tick after the call reached the write
+   * with sampling off too (the control run), whenever the server answered later than that tick.
+   */
+  const prepareOn = async (tx: BrainEngine, text: string, params: unknown[]) => {
+    await tx.setPageEmbeddingSignature('no/such-page', { sourceId: 'default', signature: 'gate:1' } as never);
+    await (tx as unknown as { sql: { unsafe: (t: string, p: unknown[]) => Promise<unknown> } }).sql.unsafe(text, params);
+  };
 
   test('(a) a write queued behind a sampled write of the same transaction writes what its caller passed when it called, as with sampling off', async () => {
     const run = async (rate: 0 | 1) => {
@@ -620,6 +640,7 @@ const ACME = 'companies/acme-example';
         const { wrapped } = rate ? prod(f.e) : { wrapped: f.e };
         const lock = await lockLinks(f.e, rate === 1);
         await wrapped.transaction(async (tx: BrainEngine) => {
+          await prepareOn(tx, 'UPDATE pages SET emotional_weight = $2 WHERE slug = $1', ['no/such-page', '0.75']);
           const gate = closeGate(tx);
           if (rate) await noSamplerRead(lock.reading);
           const params: unknown[] = [ALICE, '0.75'];
@@ -646,6 +667,7 @@ const ACME = 'companies/acme-example';
         const { wrapped } = rate ? prod(f.e) : { wrapped: f.e };
         const lock = await lockLinks(f.e, rate === 1);
         await wrapped.transaction(async (tx: BrainEngine) => {
+          await prepareOn(tx, 'UPDATE pages SET emotional_weight = $2 WHERE slug = $1 AND $3::bytea IS NOT NULL', ['no/such-page', '0.75', Buffer.from([1])]);
           const gate = closeGate(tx);
           if (rate) await noSamplerRead(lock.reading);
           const blob = Buffer.from([1]); Object.defineProperty(blob, 'slice', { value: Buffer.prototype.slice, configurable: true }); // a buffer with an own property
@@ -731,6 +753,7 @@ const ACME = 'companies/acme-example';
         let waited = -1;
         const timer = setTimeout(() => lock.release(), HOLD_MS);
         await wrapped.transaction(async (tx: BrainEngine) => {
+          await prepareOn(tx, 'UPDATE pages SET frontmatter = frontmatter || $2::jsonb WHERE slug = $1', ['no/such-page', { note: 'prepared' }]);
           const gate = closeGate(tx);
           if (rate) await noSamplerRead(lock.reading);
           const payload = new Payload('kept');

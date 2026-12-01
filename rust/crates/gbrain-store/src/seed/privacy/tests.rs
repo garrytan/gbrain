@@ -1210,3 +1210,50 @@ fn a_followed_mark_whose_row_id_is_not_a_number_is_dropped_and_its_removal_chang
         assert_eq!(visible(&rows), (2, 2, 2), "{table}");
     }
 }
+
+#[test]
+fn a_seeded_store_says_shared_only_from_a_holder_it_holds() {
+    let s = crate::test_support::store();
+    let r = import(
+        &s,
+        "oauth_clients",
+        vec![
+            row(&[
+                ("client_id", "c-own"),
+                ("client_name", "Own"),
+                ("member_id", "owner-a"),
+            ]),
+            row(&[("client_id", "c-free"), ("client_name", "Free")]),
+        ],
+    );
+    assert_eq!((r.imported, r.unmapped_columns.len()), (2, 0));
+    assert_eq!(s.list_unbound_client_ids().unwrap(), ["c-free"]);
+    // The seed copies no access members, so a seeded store that finds no other holder cannot say whether the brain is
+    // shared: whoami reads null.
+    let refused = s.has_non_owner_access_holder("owner-a").unwrap_err();
+    assert_eq!(refused.code, crate::error::INVALID_STATE);
+    import(
+        &s,
+        "oauth_clients",
+        vec![row(&[
+            ("client_id", "c-bob"),
+            ("client_name", "Bob"),
+            ("member_id", "bob-example"),
+        ])],
+    );
+    assert_eq!(s.list_unbound_client_ids().unwrap(), ["c-free"]);
+    // A live app bound to another member shows the brain is shared, whatever the seed left out.
+    assert!(s.has_non_owner_access_holder("owner-a").unwrap());
+    // With bob-example as owner, the app bound to owner-a is the other holder.
+    assert!(s.has_non_owner_access_holder("bob-example").unwrap());
+    let nul = s.import_relation(
+        SEED,
+        "oauth_clients",
+        vec![row(&[
+            ("client_id", "c-nul"),
+            ("client_name", "Nul"),
+            ("member_id", "a\0b"),
+        ])],
+    );
+    assert_eq!(nul.unwrap_err().code, INVALID_ARGUMENT);
+}

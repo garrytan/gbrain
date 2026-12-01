@@ -56,9 +56,11 @@ const propose_jobs: Operation = {
   outputRedaction: 'no_stored_text',
   description:
     'Up to five jobs your agent could take on, found in data already in the brain with no model call and ranked by estimated minutes saved in the next ' +
-    '7 days: people waiting on the user, threads they owe a reply, recurring meetings with no prep page, bulk senders they never wrote to, and the same ' +
-    'question asked in two agents. Each job has a rank, a count, the pages it rests on, a sentence, an estimate with its arithmetic (an assumption, never ' +
-    'summed across jobs; dollars only from the owner\'s own rate) and the installed skill or gbrain command that does it. The owner only. Offer one job ' +
+    '7 days: people waiting on the user, threads they owe a reply, recurring meetings with no prep page, bulk senders they never wrote to, the same ' +
+    'question asked in two agents, a task started the same way in three conversations, and context pasted into two. Each job has a rank, a count, the ' +
+    'pages it rests on, a sentence, an estimate with its arithmetic (an assumption, never summed across jobs; dollars only from the owner\'s own rate) ' +
+    'and the installed skill or gbrain command that does it; a skill that declares the job (gbrain_jobs) carries its own job line and minutes, which ' +
+    'are its estimate and never rank the job. The owner only. Offer one job ' +
     'at a time; propose_decide records the user\'s yes or no, given the job\'s offer id so it binds to the job as offered. An empty result carries ' +
     'empty.fix: what to run or tell the user.',
   params: {
@@ -84,7 +86,7 @@ const propose_decide: Operation = {
   description:
     'Record the user\'s answer to one proposed job (the owner only): accepted or declined, by signal. The first accept keeps the job\'s estimate and pages; ' +
     'a declined job is not offered again. Reads the answer back: say it was recorded only when verified is true. On accept the result carries brief, a ' +
-    'read-only first unit of work (an instruction, page refs and a command) to act on now; it sends and changes nothing.',
+    'read-only first unit of work (an instruction, page refs, a command, and the installed skill named for the job when there is one) to act on now; it sends and changes nothing.',
   params: {
     signal: { type: 'string', required: true, enum: [...PROPOSE_SIGNALS], description: 'The job\'s signal, as propose_jobs returns it.' },
     decision: { type: 'string', required: true, enum: ['accepted', 'declined'], description: 'The user\'s answer.' },
