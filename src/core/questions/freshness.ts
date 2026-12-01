@@ -11,9 +11,11 @@ import type { AnswerSentence, PinRow } from './store.ts';
 import { quarantinedProvenanceFilterFragment } from '../quarantine.ts';
 import { privateFactFilterForReader, privatePagesFilterForCaller, privateTimelineEventFilterForCaller } from '../search/private-visibility.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
+import { pageParagraphs } from '../paragraphs.ts';
+import { claimKeySql, findContradictions, type CitedItem, type ConflictCitation } from './contradictions.ts';
 
 export type StaleReason =
-  | 'page_missing' | 'page_deleted' | 'page_changed' | 'source_archived'
+  | 'page_missing' | 'page_deleted' | 'page_changed' | 'source_archived' | 'contradicted'
   | 'fact_missing' | 'fact_withdrawn' | 'fact_expired' | 'fact_superseded' | 'fact_changed' | 'fact_source_quarantined'
   | 'timeline_missing' | 'timeline_changed' | 'take_missing' | 'take_inactive' | 'take_changed'
   | 'owner_edited' | 'unverifiable';
@@ -22,6 +24,7 @@ export type StaleReason =
 const FULL_RECOMPUTE_REASONS: ReadonlySet<StaleReason> = new Set([
   'page_missing', 'page_deleted', 'source_archived', 'fact_missing', 'fact_withdrawn', 'fact_expired',
   'fact_superseded', 'fact_changed', 'fact_source_quarantined', 'timeline_missing', 'take_missing', 'take_inactive', 'take_changed', 'unverifiable',
+  'contradicted',
 ]);
 
 export type EvidenceKind = 'page' | 'fact' | 'timeline' | 'take' | 'owner';
@@ -42,6 +45,8 @@ export interface EvaluatedSentence extends AnswerSentence {
   /** Not readable by this caller (evidence outside its source grant, or for an owner read a row its page reads hide): never returned as text. */
   hidden: boolean;
   reasons: StaleReason[];
+  /** With `contradicted`: the newer evidence that states a different value (contradictions.ts). */
+  conflicts?: ConflictCitation[];
 }
 
 export interface AnswerEvaluation {
@@ -58,6 +63,7 @@ interface EvidenceJoinRow {
   kind: string;
   source_id: string;
   page_id: number | null;
+  page_slug?: string | null;
   page_generation: string | number | null;
   page_revision: string | null;
   content_hash: string | null;
@@ -79,8 +85,34 @@ interface EvidenceJoinRow {
   k_active: boolean | null;
   k_superseded: number | null;
   k_hash: string | null;
+  f_text?: string | null;
+  f_entity?: string | null;
+  f_dimension?: string | null;
+  f_value?: string | null;
+  f_claim_key?: string | null;
+  f_claim_value?: number | null;
+  t_text?: string | null;
+  k_text?: string | null;
+  /** For a paragraph citation: whether the current body still holds that paragraph, and the page's current shell hash. */
+  paragraph_present?: boolean | null;
+  p_shell?: string | null;
   readable?: boolean | null;
   scope_unreadable?: boolean | null;
+}
+
+/**
+ * A page citation that names one paragraph: refresh.ts stores `<paragraph id>:<page shell hash>` in content_hash
+ * (older rows hold NULL and cite the whole page). The shell is everything about the page but its body (frontmatter,
+ * type, slug), so a visibility, reader or rename change still reads as a change to every citation of the page.
+ */
+export const PAGE_SHELL_HASH_SQL = (a: string) => `md5(COALESCE(${a}.frontmatter::text, '') || '|' || COALESCE(${a}.type, '') || '|' || ${a}.slug)`;
+const PARAGRAPH_CITATION = /^(p-[0-9a-f]{12}):([0-9a-f]{32})$/;
+export const isParagraphCitation = (hash: string | null | undefined): hash is string => typeof hash === 'string' && PARAGRAPH_CITATION.test(hash);
+export const paragraphCitation = (paragraphId: string, shellHash: string): string => `${paragraphId}:${shellHash}`;
+/** The paragraph id and page shell hash of a paragraph citation, or null. */
+export function parseParagraphCitation(hash: string | null | undefined): { paragraph_id: string; shell: string } | null {
+  const m = typeof hash === 'string' ? PARAGRAPH_CITATION.exec(hash) : null;
+  return m ? { paragraph_id: m[1]!, shell: m[2]! } : null;
 }
 
 function pageReasons(r: EvidenceJoinRow, changed: StaleReason): StaleReason[] {
@@ -94,7 +126,13 @@ function pageReasons(r: EvidenceJoinRow, changed: StaleReason): StaleReason[] {
 
 export function evidenceReasons(r: EvidenceJoinRow): StaleReason[] {
   switch (r.kind as EvidenceKind) {
-    case 'page': return r.page_id === null ? ['unverifiable'] : pageReasons(r, 'page_changed');
+    case 'page': {
+      if (r.page_id === null) return ['unverifiable'];
+      const reasons = pageReasons(r, 'page_changed');
+      const cited = parseParagraphCitation(r.content_hash);
+      if (reasons[0] !== 'page_changed' || !cited) return reasons;
+      return r.paragraph_present === true && r.p_shell === cited.shell ? [] : reasons;
+    }
     case 'owner': {
       if (r.page_id === null) return ['unverifiable'];
       if (r.p_id === null) return ['page_missing'];
@@ -163,20 +201,32 @@ function scopeUnreadableSql(): string {
  * written from the whole scope, takes included, and its citations do not prove
  * which input a sentence came from.
  */
+function citedItem(r: EvidenceJoinRow): CitedItem {
+  return {
+    kind: r.kind, page_id: r.page_id === null ? null : Number(r.page_id), page_slug: r.kind === 'fact' ? null : r.page_slug ?? null,
+    paragraph_id: r.kind === 'page' ? parseParagraphCitation(r.content_hash)?.paragraph_id ?? null : null,
+    text: r.kind === 'fact' ? r.f_text ?? null : r.kind === 'timeline' ? r.t_text ?? null : r.kind === 'take' ? r.k_text ?? null : null,
+    fact_entity: r.kind === 'fact' ? r.f_entity ?? null : null, dimension: r.f_dimension ?? null, dimension_value: r.f_value ?? null,
+    claim_key: r.f_claim_key ?? null, claim_value: r.f_claim_value === null || r.f_claim_value === undefined ? null : Number(r.f_claim_value),
+  };
+}
+
 export async function evaluateAnswer(
   engine: BrainEngine,
-  pin: Pick<PinRow, 'id' | 'answer' | 'answer_revision' | 'source_id' | 'scope_slug_prefix' | 'scope_entity'>,
-  opts: { readableSources: string[] | null; ownerRead?: { takesHolders: string[] | undefined } },
+  pin: Pick<PinRow, 'id' | 'answer' | 'answer_revision' | 'source_id' | 'scope_slug_prefix' | 'scope_entity' | 'watermark_at' | 'watermark_fact_id'>,
+  opts: { readableSources: string[] | null; ownerRead?: { takesHolders: string[] | undefined }; worldFactsOnly: boolean },
 ): Promise<AnswerEvaluation> {
   const rows = pin.answer.length === 0 ? [] : await engine.executeRaw<EvidenceJoinRow>(
-    `SELECT e.sentence_id, e.kind, e.source_id, e.page_id, e.page_generation, e.page_revision, e.content_hash,
+    `SELECT e.sentence_id, e.kind, e.source_id, e.page_id, e.page_slug, e.page_generation, e.page_revision, e.content_hash,
        p.id AS p_id, p.generation AS p_generation, p.knowledge_revision::text AS p_revision, p.deleted_at AS p_deleted,
-       s.archived AS p_source_archived, ${OWNER_BODY_HASH_SQL('p')} AS p_body_hash,
+       s.archived AS p_source_archived, ${OWNER_BODY_HASH_SQL('p')} AS p_body_hash, ${PAGE_SHELL_HASH_SQL('p')} AS p_shell,
        f.id AS f_id, f.expired_at AS f_expired, (f.valid_until IS NOT NULL AND f.valid_until <= now()) AS f_valid_until_passed,
        f.superseded_by AS f_superseded, ${FACT_HASH_SQL('f')} AS f_hash,
        (f.id IS NOT NULL AND NOT ${quarantinedProvenanceFilterFragment('f')}) AS f_source_quarantined,
        t.id AS t_id, ${TIMELINE_HASH_SQL('t')} AS t_hash,
-       k.id AS k_id, k.active AS k_active, k.superseded_by AS k_superseded, ${TAKE_HASH_SQL('k')} AS k_hash
+       k.id AS k_id, k.active AS k_active, k.superseded_by AS k_superseded, ${TAKE_HASH_SQL('k')} AS k_hash,
+       f.fact AS f_text, f.entity_slug AS f_entity, f.dimension AS f_dimension, f.value AS f_value, ${claimKeySql('f')} AS f_claim_key, f.claim_value AS f_claim_value,
+       t.summary AS t_text, k.claim AS k_text
        ${opts.ownerRead ? `, ${evidenceReadableSql()} AS readable, ${scopeUnreadableSql()} AS scope_unreadable` : ''}
      FROM question_evidence e
      LEFT JOIN pages p ON p.id = e.page_id
@@ -191,12 +241,29 @@ export async function evaluateAnswer(
     && (opts.ownerRead.takesHolders !== undefined || rows.length === 0 || rows.some(r => r.scope_unreadable !== false));
   const bySentence = new Map<string, EvidenceJoinRow[]>();
   for (const r of rows) bySentence.set(r.sentence_id, [...(bySentence.get(r.sentence_id) ?? []), r]);
-  const sentences = pin.answer.map((s): EvaluatedSentence => {
+  const pageIds = [...new Set(rows.filter(r => r.kind === 'page' && r.page_id !== null && r.p_id !== null).map(r => Number(r.page_id)))];
+  const bodies = new Map((pageIds.length === 0 ? [] : await engine.executeRaw<{ id: number; body: string }>(
+    `SELECT id, compiled_truth AS body FROM pages WHERE id = ANY($1::integer[]) AND body_storage = 'inline'`, [pageIds])).map(r => [Number(r.id), r.body ?? '']));
+  const paragraphIds = new Map<number, Set<string>>();
+  for (const r of rows) {
+    const cited = r.kind === 'page' ? parseParagraphCitation(r.content_hash) : null;
+    if (!cited || r.page_id === null || !bodies.has(Number(r.page_id))) continue;
+    if (!paragraphIds.has(Number(r.page_id))) paragraphIds.set(Number(r.page_id), new Set(pageParagraphs(bodies.get(Number(r.page_id))!).map(p => p.id)));
+    r.paragraph_present = paragraphIds.get(Number(r.page_id))!.has(cited.paragraph_id);
+  }
+  const evaluated = pin.answer.map((s): EvaluatedSentence => {
     const evidence = bySentence.get(s.id) ?? [];
     const reasons = evidence.length === 0 ? ['unverifiable' as const] : [...new Set(evidence.flatMap(evidenceReasons))];
     const hidden = narrowed || (opts.readableSources !== null && evidence.some(e => !opts.readableSources!.includes(e.source_id)))
       || (opts.ownerRead !== undefined && evidence.some(e => e.readable !== true));
     return { ...s, stale: reasons.length > 0, hidden, reasons };
+  });
+  const checkable = evaluated.filter(s => !s.stale && !s.hidden && s.origin === 'model');
+  const conflicts = checkable.length === 0 || (opts.readableSources !== null && !opts.readableSources.includes(pin.source_id)) ? new Map<string, ConflictCitation[]>()
+    : await findContradictions(engine, pin, checkable.map(s => ({ id: s.id, text: s.text, bodies, cited: (bySentence.get(s.id) ?? []).map(citedItem) })), { gated: opts.ownerRead !== undefined, worldFactsOnly: opts.worldFactsOnly });
+  const sentences = evaluated.map((s): EvaluatedSentence => {
+    const found = conflicts.get(s.id);
+    return found ? { ...s, stale: true, reasons: [...s.reasons, 'contradicted'], conflicts: found } : s;
   });
   return {
     sentences,
