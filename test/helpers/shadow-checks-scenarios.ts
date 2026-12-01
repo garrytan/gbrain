@@ -804,19 +804,30 @@ export function defineCheckScenarios(ctx: { primary: () => BrainEngine; dialect:
       expect(readEpochRecall(rig.dir, 'any')).toEqual([]); // no reference run was asked for
     });
 
-    test('a privacy pause from it still stops mirroring but is not counted in any epoch', async () => {
+    // A client has no epoch, so a check an unrelated commit moved (autovacuum, another session) is not asked again by the
+    // child (`skipped:no_epoch`); the test asks again from a new capture, like its siblings (`unmoved`).
+    /** `commitsOnFirstAsk`: unrelated commits made while the first capture's Rust call runs, inside the check's window. */
+    const clientLeak = (commitsOnFirstAsk = 0) => { let asks = 0; return unmoved(async () => {
       const ids = await privacyFixture(ctx.primary());
       const rig = await client();
       const epoch = ensureEpoch(rig.dir, { seed_id: 'seed-1', rust_addon_sha256: 'a', comparator_version: 2, adapter_version: 'x', capability_set_hash: 'c', readiness_policy_hash: 'p' }).epoch_id;
       appendLedgerRows(rig.dir, [{ ts: new Date().toISOString(), op: 'getPage', outcome: 'match', epoch_id: epoch, primary_ms: 1, rust_ms: 1, primary_rows: 1, rust_rows: 1 }]);
-      rig.rust.listPages = async () => [{ id: ids['priv/a'], slug: 'priv/a', source_id: 'default', title: 'x', type: 'note' }];
+      rig.rust.listPages = async () => {
+        if (++asks === 1) for (let i = 0; i < commitsOnFirstAsk; i++) await ctx.primary().executeRaw('SELECT txid_current()');
+        return [{ id: ids['priv/a'], slug: 'priv/a', source_id: 'default', title: 'x', type: 'note' }];
+      };
       await withCallerAccess(ALICE, () => rig.engine.listPages({ limit: 100, excludePrivate: true }));
-      const rows = await rig.finish();
-      expect(rows[0]).toMatchObject({ outcome: 'privacy_diverged' });
-      expect(rows[0]!.epoch_id).toBeUndefined();
-      expect(rig.stoppedBy).toBe('privacy_diverged'); // safety is not an evidence count
-      expect(buildEvidenceStatus({ dir: rig.dir }).privacy_diverged).toBe(0);
-    });
+      return { rig, rows: await rig.finish() };
+    }); };
+    for (const [name, commits] of [['', 0], [' (an unrelated commit moved its first check)', 1]] as const) {
+      test(`a privacy pause from it still stops mirroring but is not counted in any epoch${name}`, async () => {
+        const { rig, rows } = await clientLeak(commits);
+        expect(rows[0]).toMatchObject({ outcome: 'privacy_diverged' });
+        expect(rows[0]!.epoch_id).toBeUndefined();
+        expect(rig.stoppedBy).toBe('privacy_diverged'); // safety is not an evidence count
+        expect(buildEvidenceStatus({ dir: rig.dir }).privacy_diverged).toBe(0);
+      });
+    }
   });
 
   describe('the control channel, unresolved samples and restarts', () => {
