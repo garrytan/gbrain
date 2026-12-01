@@ -2639,6 +2639,84 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "effect": "read"
   },
   {
+    "name": "find_conflicts",
+    "mutating": false,
+    "idempotent": true,
+    "outputRedaction": "retrieval",
+    "description": "Conflict view of one entity, zero LLM: attributes your notes and facts give two or more values for, such as a city, a role or a metric, each value with its citations (page#paragraph or fact id, event time, quote), newest first. Use before stating a disputed fact. Paid judge findings: find_contradictions.",
+    "params": {
+      "slug": {
+        "type": "string",
+        "required": true,
+        "description": "Entity page slug, e.g. companies/acme-example."
+      },
+      "source_id": {
+        "type": "string",
+        "description": "Read only this source."
+      },
+      "limit": {
+        "type": "number",
+        "description": "Max conflicts (default 20, max 100)."
+      }
+    },
+    "scope": "read",
+    "annotations": {
+      "title": "find_conflicts (zero LLM)",
+      "readOnlyHint": true
+    },
+    "cliHints": {
+      "name": "conflicts",
+      "positional": [
+        "slug"
+      ]
+    },
+    "area": "timeline",
+    "effect": "read"
+  },
+  {
+    "name": "entity_timeline",
+    "mutating": false,
+    "idempotent": true,
+    "outputRedaction": "retrieval",
+    "description": "Timeline view of one entity, zero LLM: its timeline entries, entries on other pages that name it, and its dated facts (superseded and ended marked), oldest first, each with a citation (page#paragraph, fact or timeline id). One page's own rows: get_timeline.",
+    "params": {
+      "slug": {
+        "type": "string",
+        "required": true,
+        "description": "Entity page slug, e.g. people/alice-example."
+      },
+      "after": {
+        "type": "string",
+        "description": "Events on or after this date (YYYY-MM-DD)."
+      },
+      "before": {
+        "type": "string",
+        "description": "Events on or before this date (YYYY-MM-DD)."
+      },
+      "source_id": {
+        "type": "string",
+        "description": "Read only this source."
+      },
+      "limit": {
+        "type": "number",
+        "description": "Max events, newest kept (default 50, max 200)."
+      }
+    },
+    "scope": "read",
+    "annotations": {
+      "title": "entity_timeline (zero LLM)",
+      "readOnlyHint": true
+    },
+    "cliHints": {
+      "name": "entity-timeline",
+      "positional": [
+        "slug"
+      ]
+    },
+    "area": "timeline",
+    "effect": "read"
+  },
+  {
     "name": "get_stats",
     "mutating": false,
     "idempotent": true,
@@ -4490,6 +4568,27 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "effect": "read"
   },
   {
+    "name": "policy_snapshot",
+    "description": "The served-policy snapshot a harness policy hook reads (served.json): the rules, enforcement mode and tool map that apply to you, for a client with no local brain.",
+    "params": {},
+    "scope": "read",
+    "mutating": false,
+    "idempotent": true,
+    "outputRedaction": {
+      "exempt": "the owner-approved rules, mode and tool map, projected to the scopes this caller may read; never the policy page"
+    },
+    "cliHints": {
+      "name": "policy-snapshot",
+      "hidden": true
+    },
+    "annotations": {
+      "title": "policy_snapshot",
+      "readOnlyHint": true
+    },
+    "area": "agent-policy",
+    "effect": "read"
+  },
+  {
     "name": "capabilities",
     "description": "Which gbrain ops this installation serves and this connection can call now, listed or not, with the fix for each one that is not callable.",
     "params": {
@@ -4649,6 +4748,11 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "supersedes": {
         "type": "string",
         "description": "The action_id this entry corrects.",
+        "fullSurfaceOnly": true
+      },
+      "tool_use_id": {
+        "type": "string",
+        "description": "The harness tool call this records; a done record replaces what gbrain's policy hook recorded for that call and counts at least the amount the hook held.",
         "fullSurfaceOnly": true
       },
       "action_id": {
@@ -9567,7 +9671,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "mutating": true,
     "idempotent": true,
     "outputRedaction": "no_stored_text",
-    "description": "Record the user's answer to one proposed job (the owner only): accepted or declined, by signal. The first accept keeps the job's estimate and pages; a declined job is not offered again. Reads the answer back: say it was recorded only when verified is true. On accept the result carries brief, a read-only first unit of work (an instruction, page refs and a command) to act on now; it sends and changes nothing.",
+    "description": "Record the user's answer to one proposed job (the owner only): accepted or declined, by signal. The first accept keeps the job's estimate and pages; a declined job is not offered again. Reads the answer back: say it was recorded only when verified is true. On accept the result carries brief, a read-only first unit of work (an instruction, page refs, a command, and the installed skill named for the job when there is one) to act on now; it sends and changes nothing.",
     "params": {
       "signal": {
         "type": "string",

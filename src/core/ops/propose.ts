@@ -86,7 +86,7 @@ const propose_decide: Operation = {
   description:
     'Record the user\'s answer to one proposed job (the owner only): accepted or declined, by signal. The first accept keeps the job\'s estimate and pages; ' +
     'a declined job is not offered again. Reads the answer back: say it was recorded only when verified is true. On accept the result carries brief, a ' +
-    'read-only first unit of work (an instruction, page refs and a command) to act on now; it sends and changes nothing.',
+    'read-only first unit of work (an instruction, page refs, a command, and the installed skill named for the job when there is one) to act on now; it sends and changes nothing.',
   params: {
     signal: { type: 'string', required: true, enum: [...PROPOSE_SIGNALS], description: 'The job\'s signal, as propose_jobs returns it.' },
     decision: { type: 'string', required: true, enum: ['accepted', 'declined'], description: 'The user\'s answer.' },

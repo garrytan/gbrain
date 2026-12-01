@@ -83,7 +83,7 @@ describe.skipIf(!NODE)('session classes and the session-start brief', () => {
       ['turn', { text, sender: 'owner-1', session: 'agent:main:main', ctx: { trigger: 'event' } }],
       ['turn', { text, sender: 'owner-1', session: 'agent:main:main', provenance: 'inter_session' }],
       ['turn', { text, sender: 'owner-1', session: 'agent:main:main', ctx: { ...dm, ...CONVERSATION('agent:main:main') } }],
-      ['turn', { text, sender: 'owner-1', session: 'agent:main:telegram:group:-100', ctx: { ...CONVERSATION('agent:main:telegram:group:-100'), channelContext: { sender: { id: 'owner-1' }, chat: { id: '-100', type: 'supergroup' } } } }],
+      ['turn', { text, sender: 'owner-1', session: 'agent:main:telegram:group:-200', ctx: { ...CONVERSATION('agent:main:telegram:group:-200'), channelContext: { sender: { id: 'owner-1' }, chat: { id: '-200', type: 'supergroup' } } } }],
       ['turn', { text, sender: 'owner-1', session: 'agent:main:main', ctx: { channelContext: { sender: { id: 'owner-1' }, chat: { id: 'g-1', type: 'group_dm' } } } }],
       ['turn', { text, sender: 'owner-1', session: 'agent:main:telegram:direct:owner-1', ctx: { channelContext: { sender: { id: 'owner-1' }, chat: { id: 'g-1', type: 2 } } } }],
     ], undefined, { DRIVE_LOG_LINES: '18' });
@@ -567,7 +567,7 @@ describe.skipIf(!NODE)('session classes and the session-start brief', () => {
     const dir = join(gbrainHome(b), 'skill-index', 'logs');
     mkdirSync(dir, { recursive: true });
     const at = new Date().toISOString();
-    writeFileSync(join(dir, 'openclaw-' + at.slice(0, 10) + '.jsonl'), JSON.stringify({ at, plugin: String(OPENCLAW_SKILL_PLUGIN_CODE_VERSION), agent: 'main', outcome: 'no_match', session_class: 'owner', audience: 'unknown' }) + '\n');
+    writeFileSync(join(dir, 'openclaw-' + at.slice(0, 10) + '.jsonl'), JSON.stringify({ at, plugin: String(OPENCLAW_SKILL_PLUGIN_CODE_VERSION), agent: 'main', outcome: 'no_match', session_class: 'owner', audience: 'unknown' }) + '\n'); // pregate-literal: OPENCLAW_SKILL_PLUGIN_CODE_VERSION=10 the 10 is the date slice, not the plugin version
     const again = await setup(b, ['--skill-loading', 'resolve']);
     expectExit(again, 0);
     expect(again.resolver.notes.join('\n')).not.toContain('skill_resolver_owner_unverified');

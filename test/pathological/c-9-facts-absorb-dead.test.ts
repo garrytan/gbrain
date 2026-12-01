@@ -47,7 +47,7 @@ const content = `---\ntype: note\ntitle: Field notes\n---\n\n${'Acme Example shi
 let engine: PGLiteEngine;
 
 beforeAll(async () => { engine = new PGLiteEngine(); await engine.connect({}); await engine.initSchema(); }, 60_000);
-afterAll(async () => { __setChatTransportForTests(null); resetGateway(); await disposePersistenceConsumer(engine); await engine.disconnect(); });
+afterAll(async () => { __setChatTransportForTests(null); resetGateway(); __resetFactsDrainNoticesForTests(); _resetLlmHaltCooldownsForTests(); await disposePersistenceConsumer(engine); await engine.disconnect(); });
 beforeEach(async () => {
   await resetPgliteState(engine);
   await engine.setConfig('version', String(LATEST_SCHEMA_VERSION));

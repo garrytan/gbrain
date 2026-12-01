@@ -23,14 +23,14 @@ export const SHADOW_RULE_TAGS: Readonly<Record<string, string>> = {
   search: 'base',
 
   // Write compares: which primary writes are sampled and replayed, and what a match means.
-  write_compare: 'base',
+  write_compare: 'pg-write-capture',
 
   // Follower: what the follower must cover before its state counts.
-  follower: 'base',
+  follower: 'follow-no-delay',
 
   // Seed and reconcile: what a seeded or reconciled store must hold before its evidence counts.
-  seed_reconcile: 'base',
+  seed_reconcile: 'seal-config-recheck',
 
   // Privacy compares: owner-only, withdrawal and folder-rule checks.
-  privacy: 'base',
+  privacy: 'owner-only-complete',
 };

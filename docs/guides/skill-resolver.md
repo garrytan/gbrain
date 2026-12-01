@@ -377,7 +377,10 @@ on its next turn, so no OpenClaw command runs and the gateway does not reload:
 - `--suggest-in owner|conversation|owner,conversation`: which session classes
   get suggestions (default both). Pins are unaffected.
 - `--skill-loading off`: uninstalls the plugin and removes its files and
-  state. Pins stay in config.json.
+  state. Pins stay in config.json. While an agent still has a
+  [send guard](#send-guard) set, it refuses and writes nothing
+  ([skill_resolver_send_guard_set](#skill_resolver_send_guard_set)); add
+  `--send-guard off` to drop the guard with the plugin.
 
 The rule line, the pins and the brief reach the model only while the agent's
 mode is `live`. In `shadow` the plugin injects nothing at all, and `off`
@@ -420,6 +423,82 @@ suggests for it; a load cut then does not warn when its `read` may open any
 path (`path_reads: any`). Above 5% over at least 20 turns
 it warns with `skill_resolve_timeout`; keep a rollout in shadow until the rate
 is under that on the real host.
+
+### Send guard
+
+An opt-in lock on outbound tool calls, set per agent by the host. It is off
+until you set it, and it only looks at tools on a pinned list.
+
+```bash
+gbrain setup openclaw --skills-index-only --agent main --send-guard ask
+gbrain setup openclaw --skills-index-only --agent main --send-guard owner-direct --owner-sender <your sender id>
+gbrain setup openclaw --skills-index-only --agent main --send-guard-allow send_email   # a scheduled job may send mail
+gbrain setup openclaw --status --json                                                # what each agent has, for gskills
+```
+
+- `--send-guard off` (the default) changes nothing.
+- `--status` only reads. Each agent's `enforced` is true (`summary: locked (<mode>)`)
+  only when OpenClaw's config loads the plugin (`plugin.registered`) and both the
+  installed code and a turn logged since the plugin files were written run
+  version 13 or newer; otherwise it reads `reminder only`.
+- `--send-guard ask`: every call of a listed tool pauses the run and asks
+  through OpenClaw's plugin approvals (`requireApproval`): allow once or
+  deny, for 2 minutes. A deny, a timeout, a cancelled run, no approval route
+  or an error inside the guard blocks the call. A spend is marked critical.
+  The card names the action and its target, the recipients, a subject and a
+  60-character preview with token-like strings redacted, never a whole body.
+- `--send-guard owner-direct`: the same, except a user turn from a verified
+  owner sender goes straight through. Every check reads only what OpenClaw
+  derives itself: `ctx.trigger` is `user`, `ctx.requester.senderId` is one
+  of the `--owner-sender` ids (bare, or `<channel>:<id>`),
+  `ctx.requester.senderIsOwner` is not `false`, no relayed or internal
+  provenance, no other sender in the channel context, and no paired device
+  that the run reported on an earlier call and then dropped (OpenClaw drops
+  `deviceId` once another source steers the run). A turn without a
+  `deviceId` (a chat channel) is not refused for that. Message text and tool
+  parameters never count. With no `--owner-sender`, every listed call asks.
+- Cron and heartbeat runs ask in both modes, which blocks when no approval
+  route exists. `--send-guard-allow <tool>` (repeatable, a name from the
+  list or `message`; `none` clears it) lets scheduled runs use that tool
+  without asking; a memory flush or any other non-user run still asks.
+- The pinned list ships inside the plugin code with a version and a sha256
+  digest (`--status --json` prints both and every entry): exact tool names
+  in four classes (`send`, `spend`, `delete`, `publish`), matched on the
+  whole name or the part after OpenClaw's MCP separator
+  (`<server>__<tool>`). A newer list reaches the gateway only through a
+  gbrain release and a setup run that rewrites the plugin, so what asks never
+  changes on its own. GBrain's own tools are never on it, and an unlisted tool
+  is never touched.
+- OpenClaw's `message` tool asks by action. Its action names are OpenClaw's
+  core vocabulary and mean the same on every channel. Reads, reactions and
+  pins never ask; deletes ask as `delete`; every other action, a new one
+  or a missing one included, asks as `send`. A send, reply or thread reply passes on a user
+  turn only when it goes back into the conversation the turn came from: the
+  session key names a peer, and every channel, account, target and thread the
+  call names equals that conversation (no target means this conversation). An
+  extra recipient, another thread or any routing field the guard does not
+  know asks.
+- If the state file is missing, damaged or from a newer gbrain, an agent that
+  ever had `ask` or `owner-direct` asks, because setup keeps a separate
+  opt-in record (`openclaw-send-guard.json` in the gbrain home, mode 0600).
+  An agent that never opted in stays off. `--send-guard off` keeps the
+  record; `--remove` deletes it with the plugin. Turning the resolver off
+  for the last agent that has it on refuses while any agent still has a
+  guard set ([skill_resolver_send_guard_set](#skill_resolver_send_guard_set)),
+  because that run would uninstall the plugin and the guard with it.
+- Each decision writes one line to the plugin's daily log with `guard: send`,
+  the agent, tool, class, mode, decision (`asked`, `allowed-owner`,
+  `allowed-scheduled`, `allowed-same-conversation`, then `allowed-once`,
+  `denied`, `timeout`, `cancelled` or `no-route` once the card resolves)
+  and `owner_sender` (true or false), never a sender id, recipient or body.
+  A message action the list does not name is logged as `unknown`.
+- The guard runs in the same `before_tool_call` as the
+  [agent policy](agent-policy.md): a policy block wins, and when both ask,
+  OpenClaw shows one card with the stricter severity, decisions and timeout.
+- It needs plugin code version 13. Doctor warns
+  ([skill_resolver_send_guard_outdated](#skill_resolver_send_guard_outdated))
+  while an agent has a guard set and the installed code, or the code the
+  gateway last ran, is older.
 
 ### Session classes
 
@@ -1053,6 +1132,11 @@ machine; see [Skill vectors](#skill-vectors) and
 | `logs/lane-<date>.jsonl`, `logs/resolver-<date>.log` | one line per lane turn, and scrubbed stack traces of unexpected failures; never turn text; one file per day, kept 14 days |
 | `logs/session-gc.stamp` | empty; its mtime is the last session GC |
 
+The hook lane also writes `$GBRAIN_HOME/.gbrain/skill-surfaced.json`, outside
+`skill-index/`: the names of the skills it surfaced and the UTC day, plus the
+days it ran for each harness; never turn text. `gbrain skills candidates`
+reads it ([skill-development.md](skill-development.md#check-a-skill-before-it-goes-live)).
+
 The block never echoes the user's text. Summaries (each skill's description
 cut at 120 characters, the `summary` field) are catalog text, so they are
 JSON-quoted inside a block that labels them data, with `<`, `>` and `&`
@@ -1234,6 +1318,9 @@ skill in the directories it scanned (named in the message), the catalog build
 failed, or no absolute gbrain binary was found for the hook. Nothing was
 written (an empty catalog is removed). Add a skill there, or pass
 `--gbrain-bin`, and run setup again; `--dry-run` shows what it would scan.
+On OpenClaw, a run that sets `--send-guard ask` or `owner-direct` and skips an
+agent for one of these reasons ends with this code and names the agent, since
+that agent has no guard yet; the agents it built keep their new settings.
 
 ### skill_resolver_internal
 
@@ -1357,6 +1444,31 @@ and `--agent` flags, so it rewrites and reinstalls the plugin, then restart the
 gateway once. Until the new code runs, doctor does not count
 `--require-owner-sender` as in force, and `gbrain skills pin` says `--brief`
 pins are not delivered.
+
+### skill_resolver_send_guard_outdated
+
+An agent has `--send-guard ask` or `owner-direct` set, but the plugin code
+installed in OpenClaw, or the code the gateway ran on its newest logged turn,
+is older than version 13, so no send, spend, delete or publish asks yet.
+`--skills-index-only` saves the setting without rewriting the plugin. Rerun
+the `gbrain setup openclaw` command you installed with, keeping its
+`--workspace`, `--name`, `--agent` and `--skill-loading` flags (the warning
+names the command for the agent's own mode), then restart the gateway once. `gbrain setup openclaw --status --json` reads `enforced: true` once
+the gateway runs the new code.
+
+### skill_resolver_send_guard_set
+
+`gbrain setup openclaw --skill-loading off` (or `spring`) would leave no agent
+with the resolver on, which uninstalls the plugin, but an agent still has
+`--send-guard ask` or `owner-direct` set. The guard runs inside the plugin, so
+the run refuses and writes nothing rather than drop it. It counts the agents
+the opt-in record names too, so a missing or damaged state file refuses the
+same way. Add `--send-guard off` to the same command
+(`gbrain setup openclaw --skill-loading off --send-guard off`) to drop the
+guard with the plugin, or use `--remove` to take the plugin, the state and the
+guard out in one step. With `--agent`, `--send-guard off` drops only the named
+agents' guards, so the run still refuses while any other agent has one; the
+message names the command that drops them all.
 
 ### skill_resolver_owner_unverified
 

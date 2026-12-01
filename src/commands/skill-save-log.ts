@@ -21,6 +21,8 @@ import { parseSkillFrontmatter } from '../core/skill-frontmatter.ts';
 import { acquireNativeLockSync, NativeLockUnavailableError } from '../core/persistence/native-lock.ts';
 import { flushFile } from '../core/fs-durable.ts';
 import { resolverHome } from '../core/skills/resolver/paths.ts';
+import { treeFingerprint } from '../core/skills/tree-fingerprint.ts';
+import { startSaveHooks } from '../core/skills/save-hooks.ts';
 
 export const SAVES_SCHEMA_VERSION = 1;
 export const SAVES_START_CURSOR = 'v1.0.0';
@@ -32,7 +34,7 @@ const LOCK_WAIT_MS = 5000;
 const LIST_DEPTH = 4, LIST_VISIT = 512, LIST_MAX = 64;
 const SKIP_DIRS = new Set(['.git', 'node_modules']);
 
-export type SaveEvent = 'created' | 'updated' | 'pending' | 'restored';
+export type SaveEvent = 'created' | 'updated' | 'pending' | 'restored' | 'deleted';
 
 /** One record as the log stores it; readers keep unknown fields. */
 export interface SaveRecord {
@@ -50,19 +52,23 @@ export interface SaveRecord {
   save_dir_source: string | null;
   harness: string | null;
   agent: string | null;
-  /** gbrain skills activate and undo: the live SKILL.md they replaced, the check that passed, the live version an undo replaced. */
+  /** gbrain skills activate, undo and retire: the live SKILL.md they replaced or removed, the check that passed, the live version an undo replaced. */
   prev_skill_md_sha256?: string | null;
   check?: { verdict: string; receipt_sha256: string };
   restored_from?: string;
+  /** Finished saves other than deleted: the folder's content identity (tree-fingerprint.ts), which observed capture compares with the live folder. */
+  tree_sha256?: string;
 }
 
 export interface RecordSaveInput {
   saver: string;
-  /** 'saved' records a finished save (created or updated, decided from finished lines); 'restored' a finished undo; 'pending' names a folder a save is about to fill. */
-  event: 'saved' | 'pending' | 'restored';
+  /** 'saved' records a finished save (created or updated, decided from finished lines); 'restored' a finished undo; 'deleted' a skill folder gbrain skills retire removed; 'pending' names a folder a save is about to fill. */
+  event: 'saved' | 'pending' | 'restored' | 'deleted';
   /** The skill folder. */
   dir: string;
   extra?: { skill?: string; save_dir_source?: string | null; harness?: string | null; agent?: string | null } & Pick<SaveRecord, 'prev_skill_md_sha256' | 'check' | 'restored_from'>;
+  /** With 'saved': the caller saw this folder hold the skill before (observed capture), so a folder the log has no line for records updated, not created. */
+  existed?: boolean;
   env?: NodeJS.ProcessEnv;
   now?: () => Date;
   /** Tests: the rotation size and the lock wait. */
@@ -133,7 +139,7 @@ function parseRecord(line: string): SaveRecord | null {
   } catch { return null; }
 }
 
-const FINISHED = new Set(['created', 'updated', 'restored']);
+const FINISHED = new Set(['created', 'updated', 'restored', 'deleted']);
 
 /** Regular files under the skill folder (depth 4, 512 visited, 64 listed, sorted, symlinks not followed). */
 function listFiles(root: string): { files: string[]; truncated: boolean } {
@@ -170,7 +176,8 @@ function prepare(input: RecordSaveInput, now: Date): SaveRecord {
   let sha: string | null = null;
   let files: string[] | null = null;
   let truncated = false;
-  if (input.event !== 'pending') {
+  let tree: string | null = null;
+  if (input.event !== 'pending' && input.event !== 'deleted') {
     if (!real) throw invalid(named, 'the folder does not exist');
     const md = join(real, 'SKILL.md');
     let st: Stats;
@@ -184,6 +191,7 @@ function prepare(input: RecordSaveInput, now: Date): SaveRecord {
     skill = fm.name.trim();
     sha = createHash('sha256').update(bytes).digest('hex');
     ({ files, truncated } = listFiles(real));
+    tree = treeFingerprint(real);
   }
   const dir = real || named;
   return {
@@ -193,6 +201,7 @@ function prepare(input: RecordSaveInput, now: Date): SaveRecord {
     save_dir_source: input.extra?.save_dir_source ?? null, harness: input.extra?.harness ?? null, agent: input.extra?.agent ?? null,
     ...(input.extra?.prev_skill_md_sha256 !== undefined ? { prev_skill_md_sha256: input.extra.prev_skill_md_sha256 } : {}),
     ...(input.extra?.check ? { check: input.extra.check } : {}), ...(input.extra?.restored_from ? { restored_from: input.extra.restored_from } : {}),
+    ...(tree ? { tree_sha256: tree } : {}),
   };
 }
 
@@ -222,7 +231,8 @@ const newGeneration = () => randomBytes(6).toString('hex');
 
 /**
  * Append one save (gskills G5). Throws skill_save_invalid before taking the lock, then skill_save_log_unsafe,
- * skill_save_log_locked (retryable) or skill_save_log_io. Returns the record with its cursor.
+ * skill_save_log_locked (retryable) or skill_save_log_io. Returns the record with its cursor. Once the lock is
+ * released, a finished save starts the skill-saved hooks (save-hooks.ts), which never fail or delay it.
  */
 export function recordSkillSave(input: RecordSaveInput): SaveRecord & { cursor: string } {
   const env = input.env ?? process.env;
@@ -237,6 +247,7 @@ export function recordSkillSave(input: RecordSaveInput): SaveRecord & { cursor: 
       'Run the same command again in a few seconds. The lock is released when its holder exits; never delete it.', { retryable: true });
   }
   let written = 'nothing was recorded';
+  let saved: SaveRecord & { cursor: string };
   try {
     const curPath = join(dir, CURRENT), prevPath = join(dir, PREVIOUS);
     let cur = readLogFile(curPath);
@@ -247,7 +258,8 @@ export function recordSkillSave(input: RecordSaveInput): SaveRecord & { cursor: 
       cur = readLogFile(curPath);
     }
     const finished = [...(prev?.lines ?? []), ...(cur?.lines ?? [])].map(parseRecord).filter((r) => r && FINISHED.has(String(r.event)) && r.dir === base.dir);
-    const event: SaveEvent = input.event === 'pending' || input.event === 'restored' ? input.event : finished.length ? 'updated' : 'created';
+    const last = finished.at(-1);
+    const event: SaveEvent = input.event !== 'saved' ? input.event : (last ? last.event !== 'deleted' : !!input.existed) ? 'updated' : 'created';
     const line = encode({ ...base, event } as SaveRecord);
     let generation: string;
     let ordinal: number;
@@ -266,13 +278,15 @@ export function recordSkillSave(input: RecordSaveInput): SaveRecord & { cursor: 
       ordinal = cur.lines.length + 1;
       appendWhole(curPath, line, false);
     }
-    return { ...base, event, cursor: `v1.${generation}.${ordinal}` };
+    saved = { ...base, event, cursor: `v1.${generation}.${ordinal}` };
   } catch (e) {
     if (e instanceof OperationError) throw e;
     throw ioError('write', join(dir, CURRENT), e, written);
   } finally {
     lock.release();
   }
+  if (FINISHED.has(saved.event)) startSaveHooks(saved.cursor, env);
+  return saved;
 }
 
 export interface ReadSavesResult {

@@ -112,17 +112,17 @@ did not, the push runs just those cells (`native-locks` with `darwin: only`).
 The full-ci dispatch runs the macOS cells only for changes that can break on
 macOS. On the 2026-11-29 full run its three macOS jobs waited 63 to 69 minutes
 for a runner and then ran for 1.5 to 4.5, while every Linux job had finished by
-minute 18, so the macOS queue alone set the run's wall time. Test's `changes`
+minute 18, so the macOS queue alone set the run's wall time. Test's `macos-scope`
 job reads the dispatched branch's one open pull request, checks that its head
 is the dispatched commit and its base is master, and passes its changed files to
 `scripts/ci-macos-scope.sh`, which answers `run` when
 `scripts/ci-native-scope.sh` selects the primary native profile, when a file
 is an install, platform, process, signal, socket, durability, TLS, proxy,
 security or macOS-workflow path (the `MACOS_PATHS` pattern), a file the macOS
-cells' tests name (imports, mocked modules, spawned helpers), a shared test
-helper under `test/helpers/` or `bunfig.toml`, or when the list is empty. A
+cells' tests name (imports, mocked modules, spawned helpers), a
+`test/helpers/` file those suites or their preloads reach, `bunfig.toml`, or when the list is empty. A
 renamed file is judged by its old path as well as its new one. Anything
-`changes` cannot read (no open pull request or more than one, a head that is
+`macos-scope` cannot read (no open pull request or more than one, a head that is
 not the dispatched commit, a pull request onto another base such as a stacked
 PR or `rust-engine/main`, a head that moved while the list was read, 3,000 or
 more changed files, a failed API call) runs them.
@@ -429,6 +429,12 @@ shows long before a run fails.
 
 The Bun 1.4.0 rows in the tables below were measured before the floor moved to
 Bun 1.4.4 (#7644); that cell no longer runs.
+
+The tables were measured at two runs in flight on 4 vCPUs (`ROBOT_CONCURRENCY`). Since
+GST-4399 the PGLite cell runs four at a time on ubicloud-standard-8
+(`--robot-concurrency=4`): it ran 651 s plus its 115 s replay at two, the longest lane of
+a full Test run. The plan is fixed before any crash runs, so the width changes only the
+wall clock; the ceilings are unchanged.
 
 Measured on ubicloud-standard-4, full scope, run 39996381819:
 

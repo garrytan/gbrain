@@ -139,25 +139,62 @@ Index files (manifest.json, RESOLVER.md) and repo test stubs belong only in a
 `project` or `gbrain_repo` folder; a harness folder gets just the skill's own
 files. `gbrain skillify scaffold` follows the same order and, in a harness
 folder or `skills.save_dir`, writes SKILL.md, the script stub and
-routing-eval.jsonl and says what it skipped.
+routing-eval.jsonl and says what it skipped. With `--dry-run` and no folder
+found, it lists the files it would write under `<skills folder>`, says how to
+name a folder and exits 0 (`--json`: `skillsDir: null` and
+`folder_unresolved`); a scaffold that writes still needs a folder.
 
 **The save log** (`GBRAIN_HOME/.gbrain/skill-saves/`, owner-only) holds one line
-per save: the folder, the skill's name, a SHA-256 of SKILL.md and the file
-list, never file contents. Only GBrain's own savers write it, so skills written
-by hand or by other tools are not in it; diff the folder when you need every
-change.
+per save: the folder, the skill's name, a SHA-256 of SKILL.md, the file list
+and, on a finished save, `tree_sha256` (one SHA-256 over every file's path,
+execute bit and bytes, so a helper-file change moves it), never file contents.
+GBrain's own savers write it, and so does observed capture (below), so skills
+written by hand or by another tool get lines too.
 
 - `gbrain skills save-dir --skill <name> --saver skill-creator` also records a
   `pending` save of `<folder>/<name>`: if no `created` or `updated` line for
   that folder follows, a reader knows exactly which folder to look at.
 - `gbrain skills saved <skill folder> --saver <name>` records a finished save
-  (`created` the first time, `updated` after). SKILL.md must start with a
+  (`created` the first time and after a retire, `updated` after). SKILL.md must start with a
   frontmatter block that has a name, or it is `skill_save_invalid`.
 - `gbrain skills saves --after <cursor> --json` lists saves after a cursor,
   takes no lock and is safe to run at every session start. Store `next_cursor`
   and pass it next time. `gap: true` means some saves may be missing (the log
   keeps about 10 MB, or a line was damaged); `next.dirs` names the folders to
   rescan. Probe for the feature with `gbrain skills saves --json --limit 0`.
+
+**Observed capture.** `gbrain skills saves --refresh [--harness claude-code|codex]`
+first records skills created, changed or deleted by hand or by another tool in
+the folders the harness loads (its own user skills folders plus
+`skills.resolver.per_harness.<harness>.dirs`), with saver `observed`. The skill
+loading hook starts it in the background at every Claude Code or Codex session
+start (at most once a minute). Each real skill folder holding a SKILL.md is
+compared with the newest line for that folder (`tree_sha256`), so a save GBrain
+recorded is never recorded again, and each change gets one line: a net change
+seen at that moment, not every edit. The first look at a folder records
+nothing (what is there is the starting point), a folder whose newest line is a
+`pending` save from the last hour is left alone, and a symlinked skill folder
+(installed by another tool) is skipped. Only metadata is kept, in the log and
+in `GBRAIN_HOME/.gbrain/skill-observe/state.json`; no brain or key is needed.
+
+### Skill-saved hooks
+
+A tool that wants each save the moment it happens (instead of reading the log
+at session start) puts one executable in
+`GBRAIN_HOME/.gbrain/hooks/skill-saved.d/`, for example `50-gskills`, mode
+`0700`. After each finished save (`created`, `updated`, `restored`, `deleted`,
+observed ones included), GBrain runs every hook there once, in the background:
+stdin is the save line plus a newline, the environment is only `PATH`, `HOME`,
+`GBRAIN_HOME` and `GBRAIN_SKILL_SAVE_CURSOR`, and the hook's process group is
+killed after 5 seconds. A hook never fails or delays the save, and a save's
+hooks are never run again. Nothing runs until a file is placed there; remove it
+to stop. A hook runs only on macOS and Linux, only when it and the two folders
+above it are owned by you and not writable by group or others, and only when it
+is a regular file (not a symlink) with the owner execute bit. Only the local
+CLI records saves, so a remote (MCP) caller never starts a hook.
+`gbrain skills hooks [--json]` lists the hooks, whether each runs and its last
+outcome (`ok`, `failed`, `timeout`, `spawn_failed`); `gbrain doctor` reports the
+same as `skill_save_hooks` and warns on an unsafe hook or a failed last run.
 
 Readers ignore unknown `event`, `saver` and `target.kind` values and unknown
 fields; `schema_version` changes only on a breaking change. Schemas:
@@ -184,9 +221,13 @@ gbrain skills diff weekly-report --skills-dir ~/.claude/skills      # what activ
 gbrain skills activate weekly-report --skills-dir ~/.claude/skills  # replaces the live skill
 gbrain skills undo weekly-report --skills-dir ~/.claude/skills      # puts the previous version back
 gbrain skills versions weekly-report --skills-dir ~/.claude/skills --json
+
+gbrain skills candidates --skills-dir ~/.claude/skills --harness claude-code --json   # skills worth retiring
+gbrain skills retire weekly-report --skills-dir ~/.claude/skills    # keeps it as a version, then removes it
+gbrain skills undo weekly-report --skills-dir ~/.claude/skills      # brings a retired skill back
 ```
 
-Without `--skills-dir`, activate, evolve, diff, undo and versions use the folder
+Without `--skills-dir`, activate, evolve, diff, undo, versions, retire and candidates use the folder
 `gbrain skills save-dir` prints (see [Where agent-saved skills go](#where-agent-saved-skills-go));
 for an OpenClaw agent, pass `--harness openclaw --agent <id>` as you would to save-dir.
 A live skill's version leaves out its `skillopt/` folder, which activate and undo
@@ -230,7 +271,8 @@ folder you cannot write. A name that is already live is replaced only from a
 draft `gbrain skills evolve` made in `GBRAIN_HOME/.gbrain/skill-drafts/<name>/`,
 and only while the live skill still matches the copy evolve took or the version
 that draft last put live, so the draft can be edited and activated again. Replacing rewrites each checked file over the live one (a
-temporary file, then a rename), removes the files the new version dropped,
+temporary file, then a rename), removes the files the new version dropped
+(the folders they leave keep their permissions),
 leaves the folder's dot files and `skillopt/` history alone, refuses a live
 folder that holds a symlink or a hard-linked file, and restores every file it
 touched if it fails part way. Each activation and undo writes one line to the
@@ -240,18 +282,57 @@ save log (saver `gbrain-activate` or `gbrain-undo`, with the replaced SKILL.md's
 **Undo.** gbrain keeps every version it puts live, the copy `evolve` starts
 from, and a hand edit it is told to keep, in
 `GBRAIN_HOME/.gbrain/skill-versions/<name>/` (owner-only, outside every
-harness folder): the newest 20 versions per skill, and none older than 90 days
-except the newest two. `gbrain skills undo <name>` puts back the version that was
+harness folder): the newest 20 versions per skill in each skills folder, and
+none older than 90 days except the newest two. A version is its files' bytes
+and their execute permissions, so making a script executable (or not) is a
+version undo can step back over. `gbrain skills undo <name>` puts back the version that was
 live before the current one, byte for byte and with its file permissions, so a
 second undo goes one further back; `--to <version>` picks one from
 `gbrain skills versions`. When the live skill was edited by hand after
 gbrain last wrote it, undo refuses and names the live version; `--force` keeps
 that hand edit as a version first, so it can be restored too. One gbrain at a
-time replaces a skill: a second one waits up to 2 seconds, then refuses with
-`skill_activate_conflict`. Diff, evolve and undo refuse a live skill folder that
-is a symlink, as activate does. Evolving a skill again after activating its
-draft reuses that draft and its example requests; a draft that differs from the
-live skill refuses with `skill_draft_exists`.
+time replaces a skill and records the write: a second one waits 2 to 5
+seconds, then refuses with `skill_busy`, and running it again is safe. Diff,
+evolve and undo refuse a live skill folder that is a symlink, as activate does.
+`gbrain skills diff` shows anything the secret scan finds as `<REDACTED:…>` on
+both sides and in file names, lists a change to a file's execute bits, and summarises
+a file too long to compare line by line. Evolving a skill again after
+activating its draft reuses that draft and its example requests; a draft that
+differs from the live skill refuses with `skill_draft_exists`. A draft made with
+`gbrain skills draft` can be edited and activated again by name, like an evolve
+draft.
+
+**Retire.** `gbrain skills retire <name>` keeps the live skill as a version (event
+`retired` in `gbrain skills versions`), then removes its folder, and logs one
+save line (event `deleted`, saver `gbrain-retire`). `gbrain skills undo <name>`
+puts it back byte for byte. Retire refuses a folder that is a symlink, and a
+folder undo could not put back as it was, naming what is in the way: files a
+version leaves out (dot files, a `skillopt/` optimizer history), an empty
+folder, or a folder with narrower permissions than undo would give it. Move
+those out or widen them first. It also refuses, leaving the skill in place,
+when the kept copy of any file no longer matches. It never runs by itself.
+
+**Candidates.** `gbrain skills candidates --json` lists what the skill loop
+offers to change, from local records only. This release checks one kind,
+`retire`: a live skill in the folder that per-message skill loading for the
+harness named by `--harness` (`gbrain setup claude-code --skill-loading resolve`,
+or codex) has not surfaced for 30 days, counted from the later of its last surface, the day gbrain started
+recording and its SKILL.md's last change, under its folder or frontmatter name.
+A pinned skill, or one only a person invokes (`disable-model-invocation: true`,
+`eligible: false`), never comes up through skill loading, so it is never offered
+(`unobservable` counts them). The loading lane records only skill
+names and the day, in `GBRAIN_HOME/.gbrain/skill-surfaced.json`, never what you
+typed, and the days it watched each harness. Without a harness, with skill
+loading off for it (`skill_loading_off`, with the setup command to run), for a
+folder skill loading does not watch (`folder_not_watched`: the harness's own
+skills folder plus `skills.resolver.per_harness.<harness>.dirs`), or with no
+record from it, the retire kind reads `unavailable`. With under 30 days of
+record (`window_not_covered`), or none written in the last 7 days
+(`record_stale`), it reads `partial`. Either way an empty list is not "nothing
+to retire". The
+other kinds (`repeat_task`, `repasted_context`, `correction`, `cue`, `evolve`)
+read `not_checked` until a later release. `--dismiss <id>` never offers that
+candidate again.
 
 ### Errors
 
@@ -259,7 +340,8 @@ live skill refuses with `skill_draft_exists`.
 |---|---|---|
 | <a id="skills_subcommand_unavailable"></a>`skills_subcommand_unavailable` | 2 | That subcommand comes in a later release: `gbrain upgrade` |
 | <a id="skill_check_failed"></a>`skill_check_failed` | 1 | Fix what `gbrain skills check <draft> --json` lists under `lint` and `privacy` |
-| <a id="skill_activate_conflict"></a>`skill_activate_conflict` | 1 | A skill by that name is already live, or the live skill changed after the draft was made or after gbrain last wrote it: draft from the live copy with `gbrain skills evolve`, or pass `--force` to undo |
+| <a id="skill_activate_conflict"></a>`skill_activate_conflict` | 1 | A skill by that name is already live, or the live skill changed after the draft was made or after gbrain last wrote it: draft from the live copy with `gbrain skills evolve`, or pass `--force` to undo. From `gbrain skills retire`: move out the files it names (dot files, `skillopt/`) or widen the folder's permissions, then retire again |
+| <a id="skill_busy"></a>`skill_busy` | 1 | Another gbrain was changing the same skill; run the command again in a few seconds |
 | <a id="skill_version_not_found"></a>`skill_version_not_found` | 1 | No live skill by that name in the folder, or no kept version to restore: `gbrain skills versions <name>` |
 | <a id="skill_managed_readonly"></a>`skill_managed_readonly` | 1 | Save into a skills folder you own |
 | <a id="skill_draft_exists"></a>`skill_draft_exists` | 1 | Edit or remove the existing draft, or pick a valid name |

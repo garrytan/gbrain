@@ -67,7 +67,7 @@ becomes visible to the brain in one commit, or not at all.
       (`^gbrain(\.[a-z_][a-z0-9_]*)+$`), stays on the transaction too, unless schema SQL reads it.
       The names the schema's triggers and functions read and no store writer reads yet
       (`gbrain.materializing_revision`, `refresh_barrier`,
-      `trust_generation_bumped`, `graduation_run`) refuse, so a caller never sets
+      `trust_generation_bumped`, `graduation_run`, `shadow_capture_n`) refuse, so a caller never sets
       one that changes Postgres and nothing here.
     - `plan_cache_mode` stays on the transaction too, for the belief batch probe
       (`readLedgerSource` with `batch`). It reads `auto` when unset, inside a transaction or not,

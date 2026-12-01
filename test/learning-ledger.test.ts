@@ -38,6 +38,7 @@ import { QUARANTINE_KEY } from '../src/core/quarantine.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { readsUnscopedOnPurpose } from './helpers/reads-unscoped.ts';
+import { SAME_BUCKET_AS_OF } from './helpers/claim-pair-as-of.ts';
 
 const SRC = 'source-a';
 const OWNER = 'alice-example';
@@ -73,10 +74,10 @@ for (const backend of testBackends()) {
       }));
     };
     const derive = async () => (await runCycle(engine, { brainDir: null, phases: ['learning_derive'] })).phases.find(p => p.phase === 'learning_derive')!;
-    const insertFact = async (fact: string, opts: { source?: string; visibility?: 'private' | 'world'; entity?: string | null; page?: string | null; ageDays?: number; claim?: [string, number] } = {}) => {
+    const insertFact = async (fact: string, opts: { source?: string; visibility?: 'private' | 'world'; entity?: string | null; page?: string | null; ageDays?: number; claim?: [string, number]; asOf?: string } = {}) => {
       const [row] = await engine.executeRaw<{ id: number | string }>(`INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, source, source_markdown_slug, created_at, claim_metric, claim_value, claim_unit, claim_period, valid_from)
-        VALUES ($1, $2, $3, 'fact', $4, $5, $6, now() - make_interval(days => $7), $8, $9, CASE WHEN $8::text IS NULL THEN NULL ELSE 'USD' END, CASE WHEN $8::text IS NULL THEN NULL ELSE 'monthly' END, now() - make_interval(days => $7)) RETURNING id`,
-        [SRC, opts.entity === undefined ? ENTITY : opts.entity, fact, opts.visibility ?? 'private', opts.source ?? 'mcp:extract_facts', opts.page ?? null, opts.ageDays ?? 0, opts.claim?.[0] ?? null, opts.claim?.[1] ?? null]);
+        VALUES ($1, $2, $3, 'fact', $4, $5, $6, now() - make_interval(days => $7), $8, $9, CASE WHEN $8::text IS NULL THEN NULL ELSE 'USD' END, CASE WHEN $8::text IS NULL THEN NULL ELSE 'monthly' END, COALESCE($10::timestamptz, now() - make_interval(days => $7))) RETURNING id`,
+        [SRC, opts.entity === undefined ? ENTITY : opts.entity, fact, opts.visibility ?? 'private', opts.source ?? 'mcp:extract_facts', opts.page ?? null, opts.ageDays ?? 0, opts.claim?.[0] ?? null, opts.claim?.[1] ?? null, opts.asOf ?? null]);
       return Number(row!.id);
     };
     const mentions = (view: LearnedView, canary: string) => view.items.some(i => i.text.includes(canary));
@@ -168,8 +169,8 @@ for (const backend of testBackends()) {
           FROM generate_series(1, 500) g
           JOIN facts n ON n.source_id = $1 AND n.fact = 'Backlog MRR ' || (2 * g)
           JOIN facts o ON o.source_id = $1 AND o.fact = 'Backlog MRR ' || (2 * g - 1)`, [SRC]);
-      await insertFact('Acme MRR is 40000', { entity: COMPANY, visibility: 'world', source: 'fixture', ageDays: 1, claim: ['mrr', 40000] });
-      await insertFact('Acme MRR is 45000', { entity: COMPANY, visibility: 'world', source: 'fixture', claim: ['mrr', 45000] });
+      await insertFact('Acme MRR is 40000', { entity: COMPANY, visibility: 'world', source: 'fixture', asOf: SAME_BUCKET_AS_OF.older, claim: ['mrr', 40000] });
+      await insertFact('Acme MRR is 45000', { entity: COMPANY, visibility: 'world', source: 'fixture', asOf: SAME_BUCKET_AS_OF.newer, claim: ['mrr', 45000] });
       await engine.setConfig('dream.claim_conflicts.mode', 'propose');
       try {
         const report = await runCycle(engine, { brainDir: null, phases: ['claim_conflicts', 'learning_derive'] });

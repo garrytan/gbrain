@@ -18,7 +18,10 @@
  * hookSpecificOutput.additionalContext with hookEventName SessionStart. With
  * neither set it prints nothing. Both parts have their own caps, so the block
  * is held to LANE_PAYLOAD_CHARS_MAX (Claude Code's hook output cap), not to
- * lane_payload_chars. Compaction still resets the session first.
+ * lane_payload_chars. Compaction still resets the session first. Each such
+ * SessionStart also starts a detached `gbrain skills saves --refresh` for the
+ * harness (at most once a minute), which records skills changed by hand or by
+ * another tool (src/commands/skill-observe.ts).
  *
  * Wire shapes (LANE_IO): Claude Code and Codex send the prompt, session_id
  * and cwd at the top level (read whole, up to LANE_STDIN_CAP_BYTES) and take
@@ -115,7 +118,7 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, unlinkSync } from 'node:fs';
 import { mkdir, readFile, realpath, stat, unlink, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import type { Worker } from 'node:worker_threads';
 import { spawn } from '../../spawn.ts';
 import { claudeManagedSettingsPaths, claudeUserSettingsPath, codexHooksPath } from '../../bootstrap/host-specs.ts';
@@ -126,6 +129,7 @@ import { WARM_DEADLINE_MS, warmDeadlineMs } from './limits.ts';
 import { routerTimeoutMs } from './router.ts';
 import { VECTOR_WAIT_MS } from './vectors.ts';
 import { appendDailyLog, appendDailyLogSync, LANE_LOG } from './daily-log.ts';
+import { noteSurfaced } from '../surfaced.ts';
 import { HOOK_FIELD_CAP, readHookFields } from './hook-input.ts';
 import { assertCatalogName, catalogFile, CLAUDE_PLUGINS_CATALOG, logsDir, resolverHome } from './paths.ts';
 import { type CommitHold, commitSessionAsync, historyShrank, LANE_GC_FILES, sessionGcSettled, sessionKey, type TurnDelta } from './session.ts';
@@ -297,7 +301,7 @@ function spawnDetached(argv: string[]): void {
   child.unref();
 }
 
-/** Start a detached build at most once a minute per catalog (stamp under logs/). */
+/** Start a detached gbrain command (a catalog build, or observed capture under observe-<harness>) at most once a minute per key (stamp under logs/). */
 async function scheduleBuild(home: string, catalog: string, args: string[], spawnFn: (argv: string[]) => void): Promise<boolean> {
   const stamp = join(logsDir(home), `spawn-${assertCatalogName(catalog)}.stamp`);
   try { if (Date.now() - (await stat(stamp)).mtimeMs < SPAWN_INTERVAL_MS) return false; } catch { /* none */ }
@@ -411,6 +415,7 @@ async function laneTurn(event: 'user-prompt' | 'session-start', harness: LaneHar
     const reset = hookEvent.source === 'compact' && !!sessionId;
     if (reset) await Promise.all(['on', 'shadow'].map(scope => unlink(join(home, 'skill-index', 'sessions', `${sessionKey(scope as 'on' | 'shadow', harness, sessionId)}.json`)).catch(() => {})));
     if (!SESSION_START_SOURCES.includes(hookEvent.source as string)) return { outcome: reset ? 'reset' : 'off' };
+    await scheduleBuild(home, `observe-${harness}`, ['skills', 'saves', '--refresh', '--harness', harness, '--limit', '0', '--json'], io.spawn ?? spawnDetached);
     const pins = (settings.section.pins as Record<string, unknown> | null | undefined)?.[userCatalogName(harness)];
     let pinned = '';
     if (Array.isArray(pins) && pins.length > 0) {
@@ -474,6 +479,7 @@ async function laneTurn(event: 'user-prompt' | 'session-start', harness: LaneHar
     const gc = { files: LANE_GC_FILES, until: performance.now() + turnLeft() - GC_RESERVE_MS };
     await commitSessionAsync(home, posted.pending.key, { ...posted.pending.delta, ...(hookEvent.history !== undefined ? { history: hookEvent.history } : {}) }, ctl.commit, gc);
   }
+  if (out.block && !ctl.expired) await noteSurfaced(home, out.suggestions.flatMap(s => [s.name, ...(s.path ? [basename(dirname(s.path))] : [])]), harness).catch(() => { /* the surfaced record never fails a turn, and runs after the session commit */ });
   return { outcome, catalogs, router: routerLog, vectors };
 }
 

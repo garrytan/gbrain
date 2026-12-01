@@ -110,6 +110,7 @@ const GUARDED_SITES: PurgePathSite[] = [
   ['readSyncImportProvenance (persistence/sync-holds.ts)', 'a worktree file target: a brain without managed_persistence binds no worktree'],
   ['discardPurgedPageBatchItems (persistence/page-purge.ts)', 'a Rust brain has no model batch store (#9820): isRustEngineKind returns before the raw SQL'],
   ['sweepPeopleStores (people/purge.ts)', 'a Rust brain has no people stores (#9906): isRustEngineKind returns before the raw SQL'],
+  ['sweepable (persistence/capture-scrub.ts)', 'a Rust brain holds no shadow write capture: servesRawSql returns false before the raw SQL'],
 ].map(([site, guarded]) => ({ site: site!, owner: ours, guarded: guarded! }));
 
 /**

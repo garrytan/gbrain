@@ -417,7 +417,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/pinned-questions.ts", "caed1d3a094fa975bb123ac5c40e77f2aeafc9db261dd8ddc0472636478f1cc1"],
 
-  ["store-members/private-provenance.ts", "6bc08bd01805dbf9711dc87022fb73daf1519a5d01fc048564ab958990afef79"],
+  ["store-members/private-provenance.ts", "586a8f49a52ad52c171f6e2da95fa0aa832c9f16adc840be3736418297d38bf0"],
 
   ["store-members/projection-rebuild.ts", "682536a65fc96acf6c449ea8b101413a39bcbee8c2fb95c7c7b29013c0d8c810"],
 
@@ -521,7 +521,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/topology-store.ts", "3e3f649fad0028787666241a3fb8a0c04dc697ef4f83cf4aa212e08348c53eaf"],
 
-  ["store-members/transactions.ts", "b275fbf4fa796bc91e51b0138def22a512994827398c956670599240dd2a72e4"],
+  ["store-members/transactions.ts", "c25dc7e1fbf5ee808a6599f88dcf9e36139a291d26e199400eb2f17cbff1ae69"],
 
   ["store-members/trust-fence.ts", "5bae89c9eca59405591690146a2beab95ea0ebd76c093bc98c4d9a8ccf61905a"],
 

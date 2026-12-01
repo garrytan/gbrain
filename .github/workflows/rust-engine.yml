@@ -24,9 +24,9 @@ name: Rust engine
 #              The pool also holds the managed-mode hold files, the engine swap run and kill tests, the
 #              apply-migrations and upgrade tests, the second-process save test, and the token, member and
 #              MCP receipt tests, so no test of the addon job runs outside it.
-#   shadow-follow  builds the addon and runs the shadow seed and follow test files that need it, on PGLite and
-#              against a PostgreSQL service container (Linux only; a missing addon, a skipped test or a lane
-#              that ran no test fails the job).
+#   shadow-follow  builds the addon and runs the shadow seed, follow, reseed, store admission and owner-only marks
+#              test files that need it, on PGLite and against a PostgreSQL service container (Linux only; a
+#              missing addon, a skipped test or a run that executed no test fails the job).
 #   without-rust  no Rust on PATH: bun install, bun run build, ./bin/gbrain --version.
 #   keyword-goldens  proves the generated and golden keyword-search files are what PostgreSQL 18.6
 #              says: parser/actions.rs and parser/charclass.rs are regenerated and compared, and the
@@ -139,9 +139,14 @@ on:
       - 'src/core/shared-skills/knowledge-guard.ts'
       - 'test/shadow-seed*.test.ts'
       - 'test/shadow-follow*.test.ts'
+      - 'test/shadow-reseed-process.test.ts'
+      - 'test/shadow-store-admission.test.ts'
       - 'test/e2e/shadow-seed*.test.ts'
       - 'test/e2e/shadow-follow*.test.ts'
+      - 'test/e2e/shadow-reseed.test.ts'
+      - 'test/e2e/shadow-owner-only-marks-lock.test.ts'
       - 'test/e2e/shadow-serve*.test.ts'
+      - 'test/e2e/shadow-write*.test.ts'
       - 'test/helpers/shadow-*.ts'
       - 'test/helpers/follow-*.ts'
       - '.github/workflows/rust-engine.yml'
@@ -343,7 +348,8 @@ jobs:
     needs: scope
     if: github.event_name != 'schedule'
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 40
+    # 55 minutes: up to 10 for setup and an uncached addon build, 40 for the pool step, and the steps after it.
+    timeout-minutes: 55
     strategy:
       fail-fast: false
       matrix:
@@ -494,7 +500,9 @@ jobs:
       #     Postgres cases run there.
       # Every lane's log is printed in its own group after the pool ends; any failed lane fails the step.
       - name: Engine tests against the built addon (store, holds, swap, parity suite Rust arm, install, migrations, shadow, transactions, CLI parity, tokens, MCP)
-        timeout-minutes: 28
+        # 40 minutes, not 28: the macOS pool needs about 31.5 minutes (run 46601416764: 458 of 561 lanes in 28 minutes, 3 at
+        # once). A slower limit is a named speed loss; running the small parity files in fewer Bun processes lowers it again.
+        timeout-minutes: 40
         shell: bash
         env:
           # Read only by the receipt-lane files; the stress gate finds each file's owner by this key on this step.
@@ -751,8 +759,8 @@ jobs:
           GBRAIN_TEST_SEED_PG_CONTAINER: ${{ job.services.postgres.id }}
         run: |
           set -euo pipefail
-          bash scripts/run-with-receipt.sh shadow-follow pglite -- bun test --timeout=200000 test/shadow-seed.test.ts test/shadow-seed-managed-gate.test.ts test/shadow-follow.test.ts test/shadow-seed-cli.test.ts test/shadow-seed-command.test.ts test/shadow-seed-safety.test.ts test/shadow-seed-live.test.ts test/shadow-seed-pieces-owner-only.test.ts
-          bash scripts/run-with-receipt.sh shadow-follow-pg postgres -- bun test --timeout=240000 test/e2e/shadow-seed.test.ts test/e2e/shadow-seed-managed-gate.test.ts test/e2e/shadow-follow.test.ts test/e2e/shadow-serve-short-sessions.test.ts test/e2e/shadow-seed-converge.test.ts test/e2e/shadow-seed-pieces.test.ts test/e2e/shadow-seed-pg17.test.ts
+          bash scripts/run-with-receipt.sh shadow-follow pglite -- bun test --timeout=200000 test/shadow-seed.test.ts test/shadow-seed-managed-gate.test.ts test/shadow-follow.test.ts test/shadow-seed-cli.test.ts test/shadow-seed-command.test.ts test/shadow-seed-safety.test.ts test/shadow-seed-live.test.ts test/shadow-seed-pieces-owner-only.test.ts test/shadow-reseed-process.test.ts test/shadow-store-admission.test.ts test/rust-engine-shadow-reseed-refusal.test.ts test/shadow-follow-seal.test.ts
+          bash scripts/run-with-receipt.sh shadow-follow-pg postgres -- bun test --timeout=240000 test/e2e/shadow-seed.test.ts test/e2e/shadow-seed-managed-gate.test.ts test/e2e/shadow-follow.test.ts test/e2e/shadow-serve-short-sessions.test.ts test/e2e/shadow-seed-converge.test.ts test/e2e/shadow-seed-pieces.test.ts test/e2e/shadow-seed-pg17.test.ts test/e2e/shadow-reseed.test.ts test/e2e/shadow-owner-only-marks-lock.test.ts test/e2e/shadow-write-compare.test.ts test/e2e/shadow-follow-limited-reads.test.ts
       # gbrain put and get through the real CLI on PGLite, PostgreSQL and Rust brains with no managed persistence. It runs
       # here, not in the CLI parity step, because its PostgreSQL cases need the service container: without it they skip,
       # and a skip fails the receipt check below. Its own lane, so it cannot pass on another file's receipt.

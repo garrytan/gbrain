@@ -143,9 +143,17 @@ export async function consentedPurgeDeletedPages(engine: BrainEngine, olderThanH
     ...(approved.needs_approval.length ? { needs_approval: approved.needs_approval } : {}) };
 }
 
-/** One purged page as an approval binds it: source/slug and its soft-delete time to the millisecond; null with no time. */
+/**
+ * One purged page as an approval binds it: source/slug and its soft-delete time to the microsecond the database stores,
+ * so a page deleted again within the same millisecond is a different target. A path that has only a Date (a re-read after
+ * the exact check) gets the millisecond form; null with no time.
+ */
 export function purgeTargetOf(p: PurgePage): string | null {
-  const ms = p.deleted_us !== undefined ? Math.floor(Number(p.deleted_us) / 1000) : p.deleted_at ? new Date(p.deleted_at).getTime() : NaN;
+  if (p.deleted_us !== undefined && /^\d{1,19}$/.test(p.deleted_us)) {
+    const us = BigInt(p.deleted_us);
+    return `${p.source_id}/${p.slug}@${new Date(Number(us / 1000n)).toISOString().slice(0, 19)}.${String(us % 1000000n).padStart(6, '0')}Z`;
+  }
+  const ms = p.deleted_at ? new Date(p.deleted_at).getTime() : NaN;
   return Number.isFinite(ms) ? `${p.source_id}/${p.slug}@${new Date(ms).toISOString()}` : null;
 }
 
@@ -160,7 +168,9 @@ export function purgeTargets(selection: Pick<PurgeSelection, 'pages' | 'candidat
  */
 export function approvedPurgeFilter(targets: readonly string[]): PurgeFilter {
   const approved = new Set(targets);
-  return p => { const target = purgeTargetOf(p); return target !== null && approved.has(target); };
+  // A millisecond-form target (an approval from before microsecond targets) matches nothing, so it fails closed.
+  const byMs = new Set(targets.filter(t => /\.\d{6}Z$/.test(t)).map(t => t.replace(/(\.\d{3})\d{3}Z$/, '$1Z')));
+  return p => { const target = purgeTargetOf(p); return target !== null && (p.deleted_us !== undefined ? approved.has(target) : byMs.has(target)); };
 }
 
 /**
@@ -168,14 +178,15 @@ export function approvedPurgeFilter(targets: readonly string[]): PurgeFilter {
  * consent, so a refused consent spends no approval. Under a claimed approval it purges only the pages the owner approved
  * and names the rest (soft-deleted since the request), which need a new approval.
  */
-export async function guardPurgeSet(ctx: OperationContext, params: Record<string, unknown>, selection: Pick<PurgeSelection, 'pages' | 'candidates'>): Promise<{ only?: PurgeFilter; targets?: string[]; needs_approval: string[] }> {
+export async function guardPurgeSet(ctx: OperationContext, params: Record<string, unknown>, selection: Pick<PurgeSelection, 'pages' | 'candidates'>): Promise<{ only?: PurgeFilter; targets?: string[]; needs_approval: string[]; claim?: { approval_id: string; claimed_at: string } }> {
   if (!(await import('../interaction.ts')).ownerWriteAgentMarker()) return { needs_approval: [] };
   const current = purgeTargets(selection);
-  const approved = await (await import('../policy/dispatch-guard.ts')).guardPolicyEffect(ctx, 'purge_deleted_pages', params, false, new Date(), current);
+  let claim: { approval_id: string; claimed_at: string } | undefined;
+  const approved = await (await import('../policy/dispatch-guard.ts')).guardPolicyEffect(ctx, 'purge_deleted_pages', params, false, new Date(), current, c => { claim = c; });
   if (!approved) return { needs_approval: [] };
   const page = (t: string) => t.replace(/@[^@]*$/, '');
   const targets = current.filter(t => approved.includes(t));
-  return { only: approvedPurgeFilter(targets), targets, needs_approval: current.filter(t => !approved.includes(t)).map(page) };
+  return { only: approvedPurgeFilter(targets), targets, needs_approval: current.filter(t => !approved.includes(t)).map(page), ...(claim ? { claim } : {}) };
 }
 
 /**
@@ -185,13 +196,25 @@ export async function guardPurgeSet(ctx: OperationContext, params: Record<string
  * is gbrain's to write: a submitter's own value is dropped, and so is approval_id. An approved job is queued as
  * APPROVED_PURGE_JOB, which a worker from before purge_targets existed never claims, so none purges past the approval.
  */
-export async function guardPurgeJob(engine: BrainEngine, data: Record<string, unknown>): Promise<{ name: string; data: Record<string, unknown> }> {
+export async function guardPurgeJob(engine: BrainEngine, data: Record<string, unknown>): Promise<{ name: string; data: Record<string, unknown>; release?: () => Promise<boolean> }> {
   const { purge_targets: _submitted, approval_id: approvalId, ...rest } = data;
   if (rest.scope === 'sources' || !(await import('../policy/effects.ts')).purgeInsideRestoreWindow(rest.olderThanHours)) return { name: 'purge', data: rest };
   const hours = rest.olderThanHours as number;
   const approved = await guardPurgeSet({ engine, remote: false } as never, { older_than_hours: hours, ...(typeof approvalId === 'string' ? { approval_id: approvalId } : {}) },
     await selectPurgeCandidates(engine, hours, { automatic: true }));
-  return approved.targets ? { name: APPROVED_PURGE_JOB, data: { ...rest, purge_targets: approved.targets } } : { name: 'purge', data: rest };
+  const claim = approved.claim;
+  const release = claim ? { release: async () => (await import('../policy/approvals.ts')).releaseClaim(engine, claim.approval_id, claim.claimed_at) } : {};
+  return approved.targets ? { name: APPROVED_PURGE_JOB, data: { ...rest, purge_targets: approved.targets }, ...release } : { name: 'purge', data: rest, ...release };
+}
+
+/**
+ * GST-4183 3c-B: queue a purge job after its guard, as the last step before the enqueue, so no refusal between them spends
+ * the owner's approval; an enqueue that throws gives the claim back.
+ */
+export async function enqueueGuardedPurge<T>(engine: BrainEngine, data: Record<string, unknown>, add: (name: string, data: Record<string, unknown>) => Promise<T>): Promise<T> {
+  const guarded = await guardPurgeJob(engine, data);
+  try { return await add(guarded.name, guarded.data); }
+  catch (e) { await guarded.release?.(); throw e; }
 }
 
 /**
@@ -208,6 +231,18 @@ export async function guardPurgeReplay(engine: BrainEngine, job: { name: string;
   const { opError } = await import('../ops/contract.ts');
   throw opError('permission_denied', `In enforced mode an agent session can't replay a ${job.name} job ${changed ? 'with new data' : 'whose cutoff is inside the 72-hour restore window'}, so it was not queued.`,
     'Submit the purge again with gbrain jobs submit purge (or the submit_job op), which asks the owner to approve the pages it would purge.');
+}
+
+/** The engine preview's pages carry their soft-delete time to the millisecond; an approval binds the microsecond the row stores. */
+async function withDeletedUs(engine: BrainEngine, pages: Array<{ slug: string; source_id: string; deleted_at: Date }>): Promise<Array<{ slug: string; source_id: string; deleted_at: Date; deleted_us?: string }>> {
+  if (!pages.length) return pages;
+  const rows = await engine.executeRaw<{ source_id: string; slug: string; deleted_us: string }>(`SELECT p.source_id, p.slug, floor(extract(epoch FROM p.deleted_at)*1000000)::bigint::text AS deleted_us
+    FROM pages p WHERE p.deleted_at IS NOT NULL AND (p.source_id || '/' || p.slug) = ANY($1::text[])`, [pages.map(p => `${p.source_id}/${p.slug}`)]);
+  const us = new Map(rows.map(r => [`${r.source_id}/${r.slug}`, r.deleted_us]));
+  return pages.map(p => {
+    const exact = us.get(`${p.source_id}/${p.slug}`);
+    return exact !== undefined && Math.floor(Number(exact) / 1000) === p.deleted_at.getTime() ? { ...p, deleted_us: exact } : p;
+  });
 }
 
 export function withApproved(only: PurgeFilter, approved?: PurgeFilter): PurgeFilter {
@@ -328,7 +363,7 @@ export interface PurgeSelection {
   count: number;
   slugs: string[];
   /** Unmanaged only: the engine's preview rows. */
-  pages?: Array<{ slug: string; source_id: string; deleted_at: Date }>;
+  pages?: Array<{ slug: string; source_id: string; deleted_at: Date; deleted_us?: string }>;
   candidates: PurgeCandidate[];
   /** Tombstones not submitted: their source's writer needs recovery (`writer_not_active`) or they are parked (`purge_parked`). */
   blocked: DeletedPagePurge['blocked'];
@@ -367,7 +402,7 @@ export async function selectPurgeCandidates(engine: BrainEngine, olderThanHours:
     // The engine's preview keeps every parked origin; the ones the run frees are read here under the purge's other holds.
     const released = release.length ? (await engine.listReleasedPurgeOrigins(release, excludeIds, String(Math.max(0, Math.floor(olderThanHours))))).map(row => ({ slug: row.slug, source_id: row.source_id, deleted_at: new Date(row.deleted_at) }))
       .filter(row => !(preview.pages ?? []).some(page => page.source_id === row.source_id && page.slug === row.slug)) : [];
-    const pages = [...(preview.pages ?? []), ...released].sort((a, b) => a.deleted_at.getTime() - b.deleted_at.getTime() || (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0));
+    const pages = await withDeletedUs(engine, [...(preview.pages ?? []), ...released].sort((a, b) => a.deleted_at.getTime() - b.deleted_at.getTime() || (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0)));
     const held = kept.filter(row => row.expired);
     return { managed: false, count: pages.length, slugs: pages.map(page => page.slug), pages, candidates: [], released_origins: released.map(({ source_id, slug }) => ({ source_id, slug })),
       blocked: [...(opts.retryParked ? [] : parked.map(row => ({ source_id: row.source_id, slug: row.slug, code: 'purge_parked', reason: parkedReason(row.park) }))),

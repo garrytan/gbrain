@@ -40,7 +40,7 @@ export const OP_READ_TRUST: Readonly<Record<string, ReadTrustHandling>> = {
   ontology_get: 'labeled', ontology_dimensions: 'labeled', ontology_conflicts: 'labeled', volunteer_chronicle: 'labeled',
   extraction_pending: 'labeled', entity_identity_list: 'labeled', find_contradictions: 'filtered',
   storage_find: 'labeled', storage_get: 'labeled', storage_list: 'labeled', reveal_secret: 'labeled',
-  find_experts: 'labeled', find_trajectory: 'labeled', takes_scorecard: 'labeled', takes_calibration: 'labeled',
+  find_experts: 'labeled', find_trajectory: 'labeled', find_conflicts: 'labeled', entity_timeline: 'labeled', takes_scorecard: 'labeled', takes_calibration: 'labeled',
   open_loops: 'labeled', learned: 'labeled', schema_review_orphans: 'labeled',
   questions_list: 'labeled', questions_status: 'labeled',
   code_callers: 'labeled', code_callees: 'labeled', code_def: 'labeled', code_refs: 'labeled', code_blast: 'labeled', code_flow: 'labeled',
@@ -54,7 +54,7 @@ export const OP_READ_TRUST: Readonly<Record<string, ReadTrustHandling>> = {
   schema_graph: 'text_free', schema_explain_type: 'text_free',
   list_write_conflicts: 'text_free', get_brain_health: 'text_free',
   // L1: the owner-approved agent policy (rules and decisions, no page text) and per-op callable flags.
-  policy_check: 'text_free', agent_policy: 'text_free', capabilities: 'text_free',
+  policy_check: 'text_free', agent_policy: 'text_free', policy_snapshot: 'text_free', capabilities: 'text_free',
   // L2: ledger totals carry counterparty names agents wrote, so a floored connection is refused rather than served them.
   ledger: 'labeled',
   get_action: 'labeled',

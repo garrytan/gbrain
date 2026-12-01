@@ -15,6 +15,7 @@ import { hasScope } from '../scope.ts';
 import { getWorkingTreeStatusForFile, splitFrontmatter } from '../skillopt/apply-edits.ts';
 import { assertBundledMutationHeldOut, getBundledSkillContext, shouldMutateSkillFile } from '../skillopt/bundled-skill-gate.ts';
 import { loadHeldOut } from '../skillopt/held-out.ts';
+import { assessSkillSafetyDiff, describeSafetyFindings } from '../skillopt/safety-gate.ts';
 import type { SkillOptOpts } from '../skillopt/types.ts';
 import type { RunSkillOptResult } from '../skillopt/orchestrator.ts';
 import { assertLegacySkillFilesystemWrite } from '../skillpack/writer-guard.ts';
@@ -187,6 +188,11 @@ export async function optimizeSharedSkill(opts: SkillOptOpts, run: (opts: SkillO
       ...(ctx.remote !== false ? { proposedPath: undefined } : {}) };
     if (opts.dryRun || !mutate || result.outcome !== 'accepted' || result.finalText === skill.body) return response;
     lintCandidate(skill.body, result.finalText);
+    const safety = assessSkillSafetyDiff(skill.body, result.finalText);
+    if (!safety.safe) {
+      throw opError('skill_candidate_invalid', 'The optimized candidate weakens a safety or disclosure rule.',
+        `The optimizer's candidate was not published because it ${describeSafetyFindings(safety.findings)}; the retained proposal (named in detail) shows it. Ask the user before running the paid optimization again.`);
+    }
     await authorize(ctx, opts);
     const input = files.map(file => ({ ...file, encoding: 'base64' as const,
       content: file.path === `skills/${opts.skillName}/SKILL.md` ? Buffer.from(result.finalText).toString('base64') : file.content }));

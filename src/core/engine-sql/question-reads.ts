@@ -12,7 +12,7 @@
 import type { EngineRawRead } from './cli-reads-ops.ts';
 
 /** A page the evidence read may cite. */
-export interface QuestionCandidatePage { id: number; slug: string; source_id: string; generation: number; revision: string | null; type: string; compiled_truth: string; marker: boolean; updated_at: Date | string }
+export interface QuestionCandidatePage { id: number; slug: string; source_id: string; generation: number; revision: string | null; type: string; compiled_truth: string; marker: boolean; updated_at: Date | string; shell: string }
 /** A published answer of a pin of the source, with the pages its current revision cites. */
 export interface PublishedQuestionAnswer { answer: string; published_at: Date | string; cited: number[] }
 /** A live fact about one of the evidence pages. */
@@ -23,15 +23,15 @@ export interface QuestionEvidenceTimeline { id: number; date: unknown; summary: 
 export interface QuestionEvidenceTake { id: number; claim: string; holder: string; weight: number | null; page_id: number; slug: string; generation: number; revision: string | null; hash: string }
 /** The question page itself. */
 export interface QuestionPageRow { id: number; generation: number; revision: string | null; compiled_truth: string; archived: boolean; body_storage: string }
-/** The refresh clock: the highest page generation and the highest fact id of the source. */
-export interface QuestionEvidenceClock { generation: number; fact_id: number }
+/** The refresh clock: the database time, the highest page generation and the highest fact id of the source. */
+export interface QuestionEvidenceClock { generation: number; fact_id: number; at: Date | string }
 /** One cited evidence row of an answer revision, joined to the row it cites. */
 export type QuestionEvidenceJoinRow = Record<string, unknown>;
 /** The evidence row kinds a publication locks and rereads. */
 export type QuestionEvidenceLockKind = 'page' | 'fact' | 'timeline' | 'take';
 
 const CANDIDATES_SQL = `SELECT id, slug, source_id, generation, knowledge_revision::text AS revision, type, compiled_truth, updated_at,
-       (frontmatter ? 'pinned_question') AS marker
+       (frontmatter ? 'pinned_question') AS marker, md5(COALESCE(pages.frontmatter::text, '') || '|' || COALESCE(pages.type, '') || '|' || pages.slug) AS shell
      FROM pages WHERE source_id = $1 AND slug = ANY($2::text[]) AND deleted_at IS NULL AND body_storage = 'inline'
        AND NOT (COALESCE(pages.frontmatter, '{}'::jsonb) ? 'quarantine')`;
 const PUBLISHED_SQL = `SELECT q.answer, q.last_refresh_at AS published_at,
@@ -53,19 +53,21 @@ const TAKES_SQL = `SELECT k.id, k.claim, k.holder, k.weight, p.id AS page_id, p.
        FROM takes k JOIN pages p ON p.id = k.page_id WHERE p.id = ANY($1::integer[]) AND k.active AND k.superseded_by IS NULL
          AND NOT EXISTS (SELECT 1 FROM pages elig_dp WHERE elig_dp.id = k.page_id AND elig_dp.deleted_at IS NOT NULL) AND NOT EXISTS (SELECT 1 FROM pages elig_qp WHERE elig_qp.id = k.page_id AND (COALESCE(elig_qp.frontmatter, '{}'::jsonb) ? 'quarantine')) AND NOT EXISTS (SELECT 1 FROM needs_rederive elig_nr WHERE elig_nr.derived_table = 'takes' AND elig_nr.derived_id = k.id::text)
        ORDER BY k.id DESC LIMIT 20`;
-const CLOCK_SQL = `SELECT (SELECT COALESCE(MAX(generation), 0) FROM pages) AS generation,
+const CLOCK_SQL = `SELECT now() AS at, (SELECT COALESCE(MAX(generation), 0) FROM pages) AS generation,
               (SELECT COALESCE(MAX(id), 0) FROM facts WHERE source_id = $1) AS fact_id`;
 const QUESTION_PAGE_SQL = `SELECT id, generation, knowledge_revision::text AS revision, compiled_truth, body_storage,
        COALESCE(frontmatter->>'status', '') = 'archived' AS archived
      FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NULL`;
-const EVIDENCE_JOIN_SQL = `SELECT e.sentence_id, e.kind, e.source_id, e.page_id, e.page_generation, e.page_revision, e.content_hash,
+const EVIDENCE_JOIN_SQL = `SELECT e.sentence_id, e.kind, e.source_id, e.page_id, e.page_slug, e.page_generation, e.page_revision, e.content_hash,
        p.id AS p_id, p.generation AS p_generation, p.knowledge_revision::text AS p_revision, p.deleted_at AS p_deleted,
-       s.archived AS p_source_archived, CASE WHEN p.body_storage = 'segmented' THEN p.content_hash ELSE md5(p.compiled_truth) END AS p_body_hash,
+       s.archived AS p_source_archived, CASE WHEN p.body_storage = 'segmented' THEN p.content_hash ELSE md5(p.compiled_truth) END AS p_body_hash, md5(COALESCE(p.frontmatter::text, '') || '|' || COALESCE(p.type, '') || '|' || p.slug) AS p_shell,
        f.id AS f_id, f.expired_at AS f_expired, (f.valid_until IS NOT NULL AND f.valid_until <= now()) AS f_valid_until_passed,
        f.superseded_by AS f_superseded, md5(f.fact || '|' || f.visibility || '|' || COALESCE(f.entity_slug, '') || '|' || f.kind) AS f_hash,
        (f.id IS NOT NULL AND NOT NOT EXISTS (SELECT 1 FROM pages qp WHERE qp.source_id = f.source_id AND qp.slug = f.source_markdown_slug AND NOT NOT (COALESCE(qp.frontmatter, '{}'::jsonb) ? 'quarantine'))) AS f_source_quarantined,
        t.id AS t_id, md5(t.date::text || '|' || t.summary || '|' || t.detail) AS t_hash,
-       k.id AS k_id, k.active AS k_active, k.superseded_by AS k_superseded, md5(k.claim || '|' || k.holder || '|' || COALESCE(k.weight::text, '') || '|' || COALESCE(k.resolved_outcome::text, '')) AS k_hash
+       k.id AS k_id, k.active AS k_active, k.superseded_by AS k_superseded, md5(k.claim || '|' || k.holder || '|' || COALESCE(k.weight::text, '') || '|' || COALESCE(k.resolved_outcome::text, '')) AS k_hash,
+       f.fact AS f_text, f.entity_slug AS f_entity, f.dimension AS f_dimension, f.value AS f_value, CASE WHEN f.claim_metric IS NULL THEN NULL ELSE f.claim_metric || '|' || COALESCE(f.claim_unit, '') || '|' || COALESCE(f.claim_period, '') END AS f_claim_key, f.claim_value AS f_claim_value,
+       t.summary AS t_text, k.claim AS k_text
      FROM question_evidence e
      LEFT JOIN pages p ON p.id = e.page_id
      LEFT JOIN sources s ON s.id = p.source_id
@@ -120,7 +122,7 @@ export async function listQuestionEvidenceTakes(raw: EngineRawRead, pageIds: rea
 /** The highest page generation of the brain and the highest fact id of the source (0 when none). */
 export async function readQuestionEvidenceClock(raw: EngineRawRead, sourceId: string): Promise<QuestionEvidenceClock> {
   const [row] = await raw<QuestionEvidenceClock>(CLOCK_SQL, [sourceId]);
-  return { generation: num(row?.generation ?? 0), fact_id: num(row?.fact_id ?? 0) };
+  return { generation: num(row?.generation ?? 0), fact_id: num(row?.fact_id ?? 0), at: row?.at ?? new Date() };
 }
 
 /** The live question page `slug` of `sourceId`, or null. */
