@@ -15,6 +15,7 @@
  * The Rust engine refuses `listExtractablePages` by name (rust/docs/store/extract-atoms.md): its store keeps none of the
  * sync-21 discovery state, so a Rust brain refuses the phase before discovery and before any model call.
  */
+import { CONNECTOR_KIND_LIST_SQL } from '../persistence/connector-kinds.ts'; // the one connector-kind list (SQL spliced after `IN`)
 import { RENAMED_REOFFER_SLOT } from './atom-backlog.ts'; // the backlog count's re-offer slot, shared so the two cannot drift
 
 type Raw = { executeRaw<R = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<R[]> };
@@ -235,7 +236,7 @@ export const EXTRACTABLE_PAGES_CONNECTORS_OUT_SQL = `
       AND done.page_id=p.id AND done.content_hash=p.content_hash
   ))) OR FALSE /*renamed-reoffer*/)
       AND COALESCE(p.frontmatter->>'extract_atoms', '') <> 'false' AND NOT (p.type IN ('email','meeting') AND EXISTS (SELECT 1 FROM sources cs
-        WHERE cs.id = p.source_id AND cs.config->>'kind' IN ('google','github','meetings','slack','imessage','apple-contacts')))
+        WHERE cs.id = p.source_id AND cs.config->>'kind' IN ${CONNECTOR_KIND_LIST_SQL}))
       AND NOT EXISTS (SELECT 1 FROM sources xs WHERE xs.id = p.source_id AND xs.config->>'extract_atoms' = 'false')
       AND NOT EXISTS (SELECT 1 FROM derived_generations dg
         WHERE dg.source_id = p.source_id AND dg.kind = 'atom' AND dg.state = 'held' AND dg.owner_key = 'source_slug:' || p.slug
@@ -300,7 +301,7 @@ export const EXTRACTABLE_PAGES_CONNECTORS_OUT_FILTERED_SQL = `
       AND done.page_id=p.id AND done.content_hash=p.content_hash
   ))) OR FALSE /*renamed-reoffer*/)
       AND COALESCE(p.frontmatter->>'extract_atoms', '') <> 'false' AND NOT (p.type IN ('email','meeting') AND EXISTS (SELECT 1 FROM sources cs
-        WHERE cs.id = p.source_id AND cs.config->>'kind' IN ('google','github','meetings','slack','imessage','apple-contacts')))
+        WHERE cs.id = p.source_id AND cs.config->>'kind' IN ${CONNECTOR_KIND_LIST_SQL}))
       AND NOT EXISTS (SELECT 1 FROM sources xs WHERE xs.id = p.source_id AND xs.config->>'extract_atoms' = 'false')
       AND NOT EXISTS (SELECT 1 FROM derived_generations dg
         WHERE dg.source_id = p.source_id AND dg.kind = 'atom' AND dg.state = 'held' AND dg.owner_key = 'source_slug:' || p.slug
