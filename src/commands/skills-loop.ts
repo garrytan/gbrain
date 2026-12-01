@@ -1,14 +1,14 @@
 /**
- * gbrain skills check | draft | activate | evolve | diff | undo | versions
- * (skill loop v2), and the gate for the planned verbs, which exit 2 with
+ * gbrain skills check | draft | activate | evolve | diff | undo | versions |
+ * retire | candidates (skill loop v2), and the gate for the planned verbs, which exit 2 with
  * skills_subcommand_unavailable instead of printing the skill list. The router
  * (src/cli/command-route.ts, SKILLS_LOOP_VERBS) sends these here before any
- * engine or brain is touched. Activate, evolve, diff, undo and versions find
- * the skills folder with G5's save-dir resolution (--skills-dir wins), and
- * activate and undo write one line to the skill save log.
+ * engine or brain is touched. Every verb but check and draft finds the skills
+ * folder with G5's save-dir resolution (--skills-dir wins), and activate, undo
+ * and retire write one line to the skill save log.
  */
 import { randomBytes } from 'node:crypto';
-import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, chmodSync } from 'node:fs';
+import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, chmodSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, resolve as resolvePath, sep } from 'node:path';
 import { exitCliError, usageError } from '../cli/cli-error.ts';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
@@ -18,8 +18,9 @@ import { parseSkillFrontmatter } from '../core/skill-frontmatter.ts';
 import { applyRedaction, planRedaction, type EchoDictionary } from '../core/secret-scan.ts';
 import { unifiedDiff } from '../core/skillpack/diff-text.ts';
 import { checkSkill, inventoryHash, isOptimizerPath, skillInventory, versionHash, withModes, writeCheckReceipt, SkillCheckError, EXAMPLES_FILE, type CheckHarness, type CheckTarget } from '../core/skills/check.ts';
-import { activateDraft, createDraft, draftsRoot, placeSkill, resolveDraft } from '../core/skills/drafts.ts';
+import { activateDraft, assertWritableSkillsDir, createDraft, draftsRoot, placeSkill, resolveDraft } from '../core/skills/drafts.ts';
 import { lockSkill, readVersions, snapshotSkill, undoTarget, versionFiles, type VersionEntry } from '../core/skills/versions.ts';
+import { CANDIDATE_ID_RE, dismissCandidate, listCandidates, RETIRE_IDLE_DAYS } from '../core/skills/candidates.ts';
 import { NativeLockUnavailableError } from '../core/persistence/native-lock.ts';
 import { resolveSkillSaveDir, SaveDirUnresolved, type SaveDirAnswer } from './skill-save-dir.ts';
 import { recordSkillSave, unrecordedNotice } from './skill-save-log.ts';
@@ -41,13 +42,15 @@ export const SKILLS_LOOP_CLI = {
   diff: { valued: FOLDER, booleans: ['--json'] },
   undo: { valued: [...FOLDER, '--to'], booleans: ['--force', '--json'] },
   versions: { valued: FOLDER, booleans: ['--json'] },
+  retire: { valued: FOLDER, booleans: ['--json'] },
+  candidates: { valued: [...FOLDER, '--dismiss'], booleans: ['--json'] },
 } as const;
 /** v2 verbs that later releases add: routed here so they refuse plainly instead of listing skills. */
-export const SKILLS_LOOP_PLANNED = ['retire', 'candidates', 'follow-dir', 'personal-source', 'share'] as const;
+export const SKILLS_LOOP_PLANNED = ['follow-dir', 'personal-source', 'share'] as const;
 
-const HELP = 'Usage: gbrain skills <check|draft|activate|evolve|diff|undo|versions> [options]\n\n' +
+const HELP = 'Usage: gbrain skills <check|draft|activate|evolve|diff|undo|versions|retire|candidates> [options]\n\n' +
   'Test a skill before it goes live, put it live, change it with a diff, and undo. No brain connection or key is needed.\n' +
-  'Folder options (activate, evolve, diff, undo, versions): --skills-dir <absolute folder> [--harness claude-code|codex|openclaw]\n' +
+  'Folder options (activate, evolve, diff, undo, versions, retire, candidates): --skills-dir <absolute folder> [--harness claude-code|codex|openclaw]\n' +
   '[--agent <OpenClaw agent id>];\n' +
   'without --skills-dir the folder is the one gbrain skills save-dir prints.\n\n' +
   '  gbrain skills draft <name> [--description <text>] [--json]\n' +
@@ -64,7 +67,11 @@ const HELP = 'Usage: gbrain skills <check|draft|activate|evolve|diff|undo|versio
   '  gbrain skills undo <name> [--to <version>] [--force] [folder options] [--json]\n' +
   '        puts the previous version (or --to <version>) back; refuses a hand-edited live skill without --force\n' +
   '  gbrain skills versions <name> [folder options] [--json]\n' +
-  '        the versions kept for undo (newest first; the last 20 per folder, none older than 90 days except the newest two)\n';
+  '        the versions kept for undo (newest first; the last 20 per folder, none older than 90 days except the newest two)\n' +
+  '  gbrain skills retire <name> [folder options] [--json]\n' +
+  '        keeps the live skill as a version, then removes it from the folder; gbrain skills undo <name> puts it back\n' +
+  '  gbrain skills candidates [--dismiss <id>] [folder options] [--json]\n' +
+  '        skills to retire (not surfaced by skill loading for 30 days); --dismiss never offers that one again\n';
 
 function fail(e: unknown, json: boolean): never {
   if (e instanceof SkillCheckError) exitCliError(opError(e.code as RegistryCode, e.message, e.fix ?? 'See gbrain skills --help.', { docs: 'docs/guides/skill-development.md#' + e.code }), CMD, { json });
@@ -109,7 +116,30 @@ const refuseLinked = (dest: string) => {
   const link = (() => { try { return lstatSync(dest).isSymbolicLink(); } catch { return false; } })();
   if (link) throw new SkillCheckError('skill_activate_conflict', dest + ' is a symlink (often a skill another tool installed); gbrain does not read or replace it.', 'Save the draft under another name (change name: in its SKILL.md).');
 };
-const liveReal = (dest: string) => existsSync(dest) ? realpathSync(dest) : dest;
+/** The live folder's real path; for a folder that is gone (retired, deleted), its real parent plus its name, so its history is still found. */
+const liveReal = (dest: string) => existsSync(dest) ? realpathSync(dest) : existsSync(dirname(dest)) ? join(realpathSync(dirname(dest)), basename(dest)) : dest;
+/** What a live skill folder holds that a version does not keep, so undo could not put it back as it was: dot files, skillopt/, anything not a regular file or folder, an empty folder, or a folder narrower than undo recreates it. Up to five. */
+function unkeptFiles(dir: string, kept: ReadonlySet<string>): string[] {
+  const extra: string[] = [];
+  let seen = 0;
+  const umask = process.umask();
+  const walk = (rel: string) => {
+    const ents = readdirSync(join(dir, rel), { withFileTypes: true });
+    const mode = statSync(join(dir, rel)).mode & 0o777;
+    const restored = (rel ? 0o777 : 0o755) & ~umask;
+    if (restored & ~mode) extra.push((rel || '.') + '/ (permissions ' + mode.toString(8) + '; undo would make it ' + restored.toString(8) + ')');
+    if (rel && !ents.length) extra.push(rel + '/ (an empty folder)');
+    for (const ent of ents) {
+      if (extra.length >= 5) return;
+      if (++seen > 4096) { extra.push('(more than 4096 entries)'); return; }
+      const p = rel ? join(rel, ent.name) : ent.name;
+      if (ent.isDirectory()) walk(p);
+      else if (!kept.has(p)) extra.push(p);
+    }
+  };
+  walk('');
+  return extra;
+}
 const liveHashOf = (dest: string) => { if (!existsSync(dest)) return null; const d = realpathSync(dest); return versionHash(withModes(d, skillInventory(d, { live: true }).files)); };
 /** The live version a draft records, read only from a small regular file and never through a link; anything else reads as no record. */
 function readBase(file: string): string | null {
@@ -155,7 +185,27 @@ export async function runSkillsLoop(args: string[]): Promise<void> {
       out({ schema_version: 1, ...r }, json, 'Draft at ' + r.dir + '. Fill in SKILL.md and 3 to 5 example requests in .gbrain-examples.json, then: gbrain skills check ' + pos[0]);
       return;
     }
-    if (pos.length !== 1) exitCliError(usageError('gbrain skills ' + sub + ' takes one ' + (['evolve', 'undo', 'versions'].includes(sub) ? 'skill name' : 'draft name or folder') + '.', 'Pass exactly one, for example gbrain skills ' + sub + ' weekly-report.'), CMD);
+    if (sub === 'candidates') {
+      if (pos.length) exitCliError(usageError('gbrain skills candidates takes no name.', 'Run gbrain skills candidates, or gbrain skills candidates --dismiss <id>.'), CMD, { json });
+      const dismiss = vals['--dismiss']?.[0];
+      if (dismiss !== undefined && !CANDIDATE_ID_RE.test(dismiss)) exitCliError(usageError('--dismiss takes a candidate id from gbrain skills candidates (16 hex characters).', 'Example: gbrain skills candidates --dismiss 1a2b3c4d5e6f7a8b'), CMD, { json });
+      const sd = await saveDir(vals, json);
+      if (dismiss) {
+        dismissCandidate(dismiss, process.env);
+        out({ schema_version: 1, dismissed: dismiss }, json, 'Candidate ' + dismiss + ' will not be offered again.');
+        return;
+      }
+      const r = listCandidates(sd.dir, process.env, new Date(), sd.harness === 'claude-code' || sd.harness === 'codex' ? sd.harness : null);
+      const retire = r.kinds.find(k => k.kind === 'retire')!;
+      out(r, json, [
+        ...r.candidates.map(k => 'retire ' + k.skill + ': not surfaced ' + (k.last_surfaced ? 'since ' + k.last_surfaced : 'in the last ' + k.window) + ' (' + k.command.map(a => /^[\w@%+=:,./-]+$/.test(a) ? a : "'" + a.replace(/'/g, "'\\''") + "'").join(' ') + '; to never offer it again: gbrain skills candidates --dismiss ' + k.id + ')'),
+        ...(retire.status === 'checked' ? (r.candidates.length ? [] : ['No skill in ' + sd.dir + ' to retire: each came up in the last ' + RETIRE_IDLE_DAYS + ' days or changed since.']) : ['retire: ' + retire.status + ' (' + retire.reason + '). ' + retire.why + (retire.fix ? ' Run: ' + retire.fix.argv.join(' ') : '')]),
+        ...(retire.status === 'checked' && r.unobservable ? [r.unobservable + ' pinned or hand-only skill' + (r.unobservable === 1 ? ' is' : 's are') + ' never offered: skill loading cannot see whether ' + (r.unobservable === 1 ? 'it is' : 'they are') + ' used.'] : []),
+        ...(r.dismissed ? [r.dismissed + ' dismissed candidate' + (r.dismissed === 1 ? '' : 's') + ' not shown.'] : []),
+      ].join('\n'));
+      return;
+    }
+    if (pos.length !== 1) exitCliError(usageError('gbrain skills ' + sub + ' takes one ' + (['evolve', 'undo', 'versions', 'retire'].includes(sub) ? 'skill name' : 'draft name or folder') + '.', 'Pass exactly one, for example gbrain skills ' + sub + ' weekly-report.'), CMD);
     const arg = pos[0]!;
     if (sub === 'check') {
       const target = (vals['--target']?.[0] ?? 'local') as CheckTarget;
@@ -182,7 +232,7 @@ export async function runSkillsLoop(args: string[]): Promise<void> {
       const expectLiveFor = (name: string) => {
         const dest = join(sd.dir, name);
         if (!existsSync(dest) || !base || !ownDraft(name)) return null;
-        return versionsAt(name, dest).some(e => (e.event === 'evolve-base' || e.event === 'activated') && e.inventory_sha256 === base) ? base : null;
+        return versionsAt(name, dest).find(e => (e.event === 'evolve-base' || e.event === 'activated') && (e.inventory_sha256 === base || e.legacy_id === base))?.inventory_sha256 ?? null;
       };
       let w: ReturnType<typeof afterWrite> = { recorded: false, cursor: null, notes: [] };
       const r = await activateDraft(arg, { skillsDir: sd.dir, harness, env: process.env, expectLiveFor, lock: name => lockSkill(name, process.env), onPlaced: p => {
@@ -212,7 +262,7 @@ export async function runSkillsLoop(args: string[]): Promise<void> {
         const both = before.has(p) && after.has(p);
         const same = both && before.get(p)!.equals(after.get(p)!);
         const [liveBits, draftBits] = [execBits(liveDir, before, p), execBits(draft, after, p)];
-        const modeChange = both && liveBits !== draftBits;
+        const modeChange = liveBits !== draftBits;
         if (same && !modeChange) return [];
         const [a, b] = plans[i]!.map(r => r ? applyRedaction(r) : '') as [string, string];
         const status = !before.has(p) ? 'added' : !after.has(p) ? 'removed' : same ? 'mode' : 'changed';
@@ -230,6 +280,42 @@ export async function runSkillsLoop(args: string[]): Promise<void> {
       const live = liveHashOf(dest);
       const versions = versionsAt(name, dest).reverse().map((e: VersionEntry) => ({ at: e.at, event: e.event, version: e.inventory_sha256, skill_md_sha256: e.skill_md_sha256, files: e.files.length, live: e.inventory_sha256 === live, ...(e.restored_from ? { restored_from: e.restored_from } : {}) }));
       out({ schema_version: 1, name, live_dir: dest, live_version: live, versions }, json, versions.length ? versions.map(v => short(v.version) + '  ' + v.at + '  ' + v.event + (v.live ? '  (live)' : '')).join('\n') : 'No versions of ' + name + ' kept in ' + sd.dir + ' yet; gbrain keeps one each time it activates or restores the skill.');
+      return;
+    }
+    if (sub === 'retire') {
+      refuseLinked(dest);
+      const root = assertWritableSkillsDir(sd.dir);
+      const held = lockSkill(name, process.env);
+      try {
+        const live = join(root, name);
+        const missing = () => new SkillCheckError('skill_version_not_found', 'No live skill named ' + name + ' in ' + sd.dir + '.', 'Pass the folder that holds it with --skills-dir; gbrain skills versions ' + name + ' lists what is kept.');
+        const st = (() => { try { return lstatSync(live); } catch { return null; /* silent-read-ok: a folder that is not there is the missing-skill refusal below */ } })();
+        if (!st) throw missing();
+        refuseLinked(live);
+        if (!st.isDirectory() || !existsSync(join(live, 'SKILL.md'))) throw missing();
+        const keptBy = (dir: string) => new Set(skillInventory(dir, { live: true }).files.filter(f => !isOptimizerPath(f.path)).map(f => f.path));
+        const refuseUnkept = (dir: string) => { const extra = unkeptFiles(dir, keptBy(dir)); if (extra.length) throw new SkillCheckError('skill_activate_conflict', dest + ' holds files a kept version leaves out, so undo could not put them back: ' + extra.join(', ') + '.', 'Move them out of ' + dest + ' (skillopt/ keeps optimizer history), then retire again.'); };
+        refuseUnkept(live);
+        const entry = snapshotSkill(name, live, 'retired', process.env);
+        versionFiles(name, entry, process.env);
+        const parked = join(root, '.' + name + '.gbrain-retired-' + randomBytes(4).toString('hex'));
+        renameSync(live, parked);
+        try {
+          const moved = lstatSync(parked);
+          if (moved.isSymbolicLink() || moved.ino !== st.ino || moved.dev !== st.dev) throw new SkillCheckError('skill_activate_conflict', dest + ' was replaced while gbrain was retiring it.', 'Look at what is in ' + dest + ', then run gbrain skills retire ' + name + ' again.');
+          refuseUnkept(parked);
+          if (versionHash(withModes(parked, skillInventory(parked, { live: true }).files)) !== entry.inventory_sha256) throw new SkillCheckError('skill_activate_conflict', name + ' at ' + dest + ' changed while gbrain was retiring it.', 'Run gbrain skills retire ' + name + ' again.');
+        } catch (e) {
+          try { renameSync(parked, live); } catch { throw new SkillCheckError('skill_activate_conflict', name + ' could not be put back at ' + dest + ' after the retire stopped; its files are at ' + parked + '.', 'Move ' + parked + ' back to ' + dest + ' by hand, then run gbrain skills retire ' + name + ' again.'); }
+          throw e;
+        }
+        const notes: string[] = [];
+        try { rmSync(parked, { recursive: true, force: true }); } catch (e) { notes.push('the retired copy at ' + parked + ' was not fully removed: ' + (e instanceof Error ? e.message : String(e))); }
+        let recorded = false; let cursor: string | null = null;
+        try { ({ cursor } = recordSkillSave({ saver: 'gbrain-retire', event: 'deleted', dir: live, extra: { skill: name, save_dir_source: sd.source, harness: sd.harness, agent: sd.agent, prev_skill_md_sha256: entry.skill_md_sha256 }, env: process.env })); recorded = true; }
+        catch (e) { notes.push(unrecordedNotice(dest, 'gbrain-retire', e, false).why); }
+        out({ schema_version: 1, name, live_dir: dest, retired: entry.inventory_sha256, recorded, cursor, notes }, json, 'Retired ' + name + ' from ' + sd.dir + ' (version ' + short(entry.inventory_sha256) + ' kept). gbrain skills undo ' + name + ' puts it back.' + notes.map(n => '\nnote: ' + n).join(''));
+      } finally { held.release(); }
       return;
     }
     if (sub === 'evolve') {
