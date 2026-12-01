@@ -122,7 +122,9 @@ pub(crate) fn slug_matches_hard_exclude(slug: &str, prefix: &str) -> bool {
 
 fn hidden_by_slug(slug: &str, prefixes: &[String], exact: &[String]) -> bool {
     exact.iter().any(|s| s == slug)
-        || prefixes.iter().any(|p| slug_matches_hard_exclude(slug, p.as_str()))
+        || prefixes
+            .iter()
+            .any(|p| slug_matches_hard_exclude(slug, p.as_str()))
 }
 
 struct Hit {
