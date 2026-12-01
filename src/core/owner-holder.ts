@@ -16,7 +16,9 @@
  * identity to untrusted remote callers.
  */
 import type { BrainEngine } from './engine.ts';
+import { rethrowCapabilityRefusal } from './engine-capability-refusal.ts';
 import { ownerIdentity } from './identity/owner.ts';
+import { isMissingSchemaObject } from './utils.ts';
 
 export const DEFAULT_OWNER_HOLDER = 'self';
 
@@ -111,8 +113,11 @@ async function readUniqueOwnerAliases(engine: BrainEngine, targetSlugs: string[]
       .filter((c) => !colliding.has(c.lower) && !colliding.has(c.norm))
       .map((c) => c.alias)
       .sort();
-  } catch {
-    return [];
+  } catch (err) {
+    // silent-read-ok: pre-alias schema without page_aliases/pages table has no aliases; real errors rethrow
+    rethrowCapabilityRefusal(err);
+    if (isMissingSchemaObject(err, 'table', ['page_aliases', 'pages'])) return [];
+    throw err;
   }
 }
 
@@ -138,7 +143,10 @@ export async function resolveOwnerHolders(
   if (rawConfig === undefined && typeof engine.getConfig === 'function') {
     try {
       rawConfig = await engine.getConfig('emotional_weight.user_holder');
-    } catch {
+    } catch (err) {
+      // silent-read-ok: pre-config schema has no emotional_weight.user_holder override; real errors rethrow
+      rethrowCapabilityRefusal(err);
+      if (!isMissingSchemaObject(err, 'table', 'config')) throw err;
       rawConfig = null;
     }
   }
@@ -207,8 +215,10 @@ export async function resolveOwnerHolders(
           }
         }
       }
-    } catch {
-      // Mock engine or pre-access schema — stay on configured value or 'self'.
+    } catch (err) {
+      // silent-read-ok: pre-access schema without access_members/config/pages stays on configured value or 'self'; real errors rethrow
+      rethrowCapabilityRefusal(err);
+      if (!isMissingSchemaObject(err, 'table', ['access_members', 'config', 'pages'])) throw err;
     }
   }
 

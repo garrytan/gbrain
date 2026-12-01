@@ -236,17 +236,17 @@ describe('calibration / lsd / takes owner-holder resolution (GST-4658)', () => {
 
   test('distinguishes unresolved/undated bets from unmapped holder in calibration_profile diagnostics', async () => {
     // Case A: unmapped holder (takes exist under another holder, 0 under self)
-    await seedTake({ slug: 'companies/u1-example', claim: 'U1 bet', holder: 'people/diana-example', quality: 'correct' });
+    await seedTake({ slug: 'companies/u1-example', claim: 'U1 bet', holder: 'people/charlie-example', quality: 'correct' });
     const unmapped = await runPhaseCalibrationProfile(makeCtx(false), {});
     expect((unmapped.details as Record<string, unknown>).skipped).toBe('insufficient_data');
     expect((unmapped.details as Record<string, unknown>).reason).toBe('unmapped_holder');
-    expect(unmapped.summary).toContain('people/diana-example');
+    expect(unmapped.summary).toContain('people/charlie-example');
     expect(unmapped.summary).toContain('emotional_weight.user_holder');
 
     // Case B: mapped holder has unresolved/undated bets (<5 resolved)
-    await engine.setConfig('emotional_weight.user_holder', 'people/diana-example');
-    await seedTake({ slug: 'companies/u2-example', claim: 'U2 undated open bet', holder: 'people/diana-example', quality: null });
-    await seedTake({ slug: 'companies/u3-example', claim: 'U3 undated open bet', holder: 'people/diana-example', quality: null });
+    await engine.setConfig('emotional_weight.user_holder', 'people/charlie-example');
+    await seedTake({ slug: 'companies/u2-example', claim: 'U2 undated open bet', holder: 'people/charlie-example', quality: null });
+    await seedTake({ slug: 'companies/u3-example', claim: 'U3 undated open bet', holder: 'people/charlie-example', quality: null });
     const unresolved = await runPhaseCalibrationProfile(makeCtx(false), {});
     expect((unresolved.details as Record<string, unknown>).skipped).toBe('insufficient_data');
     expect((unresolved.details as Record<string, unknown>).reason).toBe('unresolved_bets');
@@ -365,7 +365,7 @@ describe('calibration / lsd / takes owner-holder resolution (GST-4658)', () => {
   });
 
   test('cold-start diagnostics count non-bet takes and scope to source without misclassifying as unmapped_holder', async () => {
-    await engine.setConfig('emotional_weight.user_holder', 'people/diana-example');
+    await engine.setConfig('emotional_weight.user_holder', 'people/charlie-example');
     await engine.putPage('companies/t1-example', { type: 'company', title: 'T1', compiled_truth: 'T1', timeline: '' });
     const [page] = await engine.executeRaw<{ id: number }>('SELECT id FROM pages WHERE slug = $1', ['companies/t1-example']);
     await engine.addTakesBatch([{
@@ -373,7 +373,7 @@ describe('calibration / lsd / takes owner-holder resolution (GST-4658)', () => {
       row_num: 1,
       claim: 'Non-bet take',
       kind: 'take',
-      holder: 'people/diana-example',
+      holder: 'people/charlie-example',
       weight: 0.7,
       since_date: '2026-01',
     }]);

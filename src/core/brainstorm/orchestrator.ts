@@ -418,6 +418,26 @@ export async function loadCalibrationContext(
   return { active_bias_tags: tags, pattern_statements: patterns };
 }
 
+async function resolveBrainstormCalibrationContext(
+  engine: BrainEngine,
+  config: { emotional_weight?: { user_holder?: string } },
+  opts: { holderOverride?: string; sourceId?: string },
+): Promise<{ active_bias_tags: string[]; pattern_statements: string[] } | null> {
+  const dbUserHolder = typeof engine.getConfig === 'function'
+    ? await engine.getConfig('emotional_weight.user_holder')
+    : null;
+  const resolvedOwner = await resolveOwnerHolders(engine, {
+    override: opts.holderOverride,
+    configValue: dbUserHolder ?? config.emotional_weight?.user_holder ?? null,
+    remote: false,
+  });
+  return loadCalibrationContext(engine, {
+    holder: resolvedOwner.canonical,
+    holders: resolvedOwner.holders,
+    sourceId: opts.sourceId,
+  });
+}
+
 // ---------------------------------------------------------------------------
 // Idea generation prompts + response parsing
 // ---------------------------------------------------------------------------
@@ -752,19 +772,7 @@ async function _runBrainstormInner(
   }
 
   // ---- Phase 3: calibration context (cold-start fallback) ----
-  const dbUserHolder = typeof engine.getConfig === 'function'
-    ? await engine.getConfig('emotional_weight.user_holder').catch(() => null)
-    : null;
-  const resolvedOwner = await resolveOwnerHolders(engine, {
-    override: opts.holderOverride,
-    configValue: dbUserHolder ?? config.emotional_weight?.user_holder ?? null,
-    remote: false,
-  });
-  const calibContext = await loadCalibrationContext(engine, {
-    holder: resolvedOwner.canonical,
-    holders: resolvedOwner.holders,
-    sourceId: opts.sourceId,
-  });
+  const calibContext = await resolveBrainstormCalibrationContext(engine, config, opts);
   const activeBiasTags = calibContext?.active_bias_tags ?? null;
   if (!activeBiasTags) {
     stderr(`[${profile.label}] calibration cold-start, judging without bias context.\n`);
