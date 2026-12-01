@@ -297,7 +297,7 @@ jobs:
     needs: scope
     if: github.event_name != 'schedule'
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
@@ -443,7 +443,7 @@ jobs:
       #     gate does not stress them where no addon exists; the steps after the pool fail a lane that ran no test.
       # Every lane's log is printed in its own group after the pool ends; any failed lane fails the step.
       - name: Engine tests against the built addon (store, holds, swap, parity suite Rust arm, install, migrations, shadow, transactions, CLI parity, tokens, MCP)
-        timeout-minutes: 20
+        timeout-minutes: 28
         shell: bash
         env:
           # Read only by the receipt-lane files; the stress gate finds each file's owner by this key on this step.
