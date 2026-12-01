@@ -713,6 +713,7 @@ test/policy-carried-notes-3c-b.test.ts
 test/policy-carried-notes.test.ts
 test/policy-enforcement.test.ts
 test/policy-hook-serve.test.ts
+test/policy-hooks-b2.test.ts
 test/privacy-label-ignored.test.ts
 test/projection-rebuild-progress-9192.test.ts
 test/provenance-drift-7891.test.ts

@@ -280,8 +280,10 @@ Events (wired into .claude/settings.local.json by gbrain bootstrap):
                   <claude-code|codex|openclaw>; Codex turns ask into deny)
   post-tool       (PostToolUse, after_tool_call) settle or record that action
                   in the action ledger
+  policy-fetch    thin client: refresh the served policy from the brain host
 
-Env: GBRAIN_HOOKS=0 disables all events (immediate exit 0).
+Env: GBRAIN_HOOKS=0 disables every memory event (immediate exit 0); the policy
+     events still answer while enforcement is on (gbrain policy enforce).
      GBRAIN_SESSION_AGENT=<label>|off|owner names who wrote the session's user
      turns (an agent's are never saved as yours; off saves nothing).
 All events fail open: errors exit 0 with empty stdout and a heartbeat entry at
@@ -307,10 +309,11 @@ export async function runHook(args: string[], io: HookIo = {}): Promise<number> 
     process.stderr.write(USAGE + '\n');
     return 1;
   }
+  // The policy events come first: the memory kill switch below never turns off the owner's policy (only gbrain policy enforce does).
+  if (event === 'pre-tool' || event === 'post-tool' || event === 'policy-fetch') return (await import('./hook-policy.ts')).runPolicyHook(event, args, { ...(io.stdin !== undefined ? { stdin: io.stdin } : {}), ...(io.write ? { write: io.write } : {}), ...(io.configOverride !== undefined ? { configOverride: io.configOverride } : {}), ...(io.disableTelemetry ? { disableTelemetry: true } : {}) });
   // Kill switch — before any file/socket touch, no heartbeat (the user asked
   // for silence, and a disabled hook writing telemetry would be a lie).
   if (process.env.GBRAIN_HOOKS === '0') return 0;
-  if (event === 'pre-tool' || event === 'post-tool') return (await import('./hook-policy.ts')).runPolicyHook(event, args, { ...(io.stdin !== undefined ? { stdin: io.stdin } : {}), ...(io.write ? { write: io.write } : {}), ...(io.configOverride !== undefined ? { configOverride: io.configOverride } : {}), ...(io.disableTelemetry ? { disableTelemetry: true } : {}) });
 
   if (process.env.GBRAIN_HOOK_LANE === 'skill-resolver') return (await import('../core/skills/resolver/hook-lane.ts')).runSkillResolverLane(event, harnessIdx >= 0 && args[harnessIdx + 1] === 'hermes' ? 'hermes' : io.harness === 'codex' ? 'codex' : 'claude-code', io.cwd ? { cwd: io.cwd } : {});
   // #4043 harness-lane defer guard: Claude Code MERGES user- and
@@ -537,6 +540,8 @@ async function hookSessionStart(io: HookIo): Promise<number> {
     const j = await readStdinJson(io, 250);
     startup = j?.source === 'startup';
     sessionId = sanitizeSessionId(j?.session_id);
+    // silent-read-ok: a thin client's background policy refresh never delays or fails session start; the hook decides from the copy it has
+    void import('../core/policy/hosted.ts').then(m => m.refreshHostedPolicySoon(io.configOverride !== undefined ? io.configOverride : loadConfig())).catch(() => undefined);
     const ws = io.cwd ?? (typeof j?.cwd === 'string' ? (j.cwd as string) : hookSessionCwd());
     const awaitServe = sessionStartAwaitsServe(j?.source, io.harness ?? 'claude-code', ws);
     const deadlineMs = awaitServe ? SESSION_START_SERVE_WAIT_DEADLINE_MS : SESSION_START_DEADLINE_MS;

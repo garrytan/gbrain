@@ -3797,6 +3797,18 @@
           },
           {
             "category": "brain",
+            "details": {
+              "enforcement": "advisory",
+              "harnesses": []
+            },
+            "elapsed_ms": "<volatile>",
+            "message": "Nothing is enforced, so no harness needs gbrain's policy hook.",
+            "name": "policy_hook_missing",
+            "priority": "p0",
+            "status": "ok"
+          },
+          {
+            "category": "brain",
             "elapsed_ms": "<volatile>",
             "message": "No confirmed standing rules to check (gbrain correct saves one).",
             "name": "rules_regression",
@@ -9874,6 +9886,18 @@
             "elapsed_ms": "<volatile>",
             "message": "No served.json yet; nothing is enforced, so the policy hooks stay silent.",
             "name": "policy_served_mismatch",
+            "priority": "p0",
+            "status": "ok"
+          },
+          {
+            "category": "brain",
+            "details": {
+              "enforcement": "advisory",
+              "harnesses": []
+            },
+            "elapsed_ms": "<volatile>",
+            "message": "Nothing is enforced, so no harness needs gbrain's policy hook.",
+            "name": "policy_hook_missing",
             "priority": "p0",
             "status": "ok"
           },

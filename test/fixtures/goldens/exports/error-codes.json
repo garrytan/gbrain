@@ -545,6 +545,8 @@
     "policy_budget_exhausted",
     "policy_confirm_required",
     "policy_denied",
+    "policy_hook_missing",
+    "policy_hook_silent",
     "policy_hook_timeout",
     "policy_malformed",
     "policy_owner_only",
