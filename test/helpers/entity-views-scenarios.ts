@@ -248,6 +248,85 @@ export function registerEntityViewSuite(label: string, getEngine: () => BrainEng
       expect(remote.text).toContain('hired a chef');
     });
 
+    run('Pass-3: boundSlugPrefixes normalizes glob/case, stays segment-aware, and handles dual fences', async (engine) => {
+      const sourceId = await seed(engine);
+      const [entityRow] = await engine.executeRaw<{ id: number }>('SELECT id FROM pages WHERE source_id = $1 AND slug = $2', [sourceId, ENTITY]);
+      await engine.executeRaw(`INSERT INTO timeline_entries (page_id, date, source, summary, detail) VALUES ($1, '2025-04-01', 'test', 'Acme example opened Porto office', '')`, [entityRow!.id]);
+      await putPage(engine, sourceId, 'companies/acme-example-2', page('company', 'Acme example 2', '## Acme example\n\nSibling note.', 'date: 2026-04-01\n'));
+      const [siblingRow] = await engine.executeRaw<{ id: number }>('SELECT id FROM pages WHERE source_id = $1 AND slug = $2', [sourceId, 'companies/acme-example-2']);
+      for (let d = 1; d <= 6; d++) {
+        await engine.executeRaw(`INSERT INTO timeline_entries (page_id, date, source, summary, detail) VALUES ($1, $2::date, 'test', $3, '')`,
+          [siblingRow!.id, `2026-03-0${d}`, `Acme example sibling row ${d}`]);
+      }
+      for (const prefixes of [['companies/*'], ['COMPANIES/']]) {
+        const fenced = { ...localCtx(engine, sourceId), auth: { boundSlugPrefixes: prefixes } } as never;
+        const view = await operationsByName.entity_timeline!.handler(fenced, { slug: ENTITY }) as Record<string, any>;
+        expect(view.events.map((e: { text: string }) => e.text), JSON.stringify(prefixes)).toContain('Acme example opened Porto office');
+      }
+      // Boundary-less prefix 'companies/acme-example' must NOT pull sibling 'companies/acme-example-2' into LIMIT or truncated
+      const exactFence = { ...localCtx(engine, sourceId), auth: { boundSlugPrefixes: ['companies/acme-example'] } } as never;
+      const exactView = await operationsByName.entity_timeline!.handler(exactFence, { slug: ENTITY, limit: 2 }) as Record<string, any>;
+      expect(exactView.events.map((e: { text: string }) => e.text)).toEqual(['Acme example opened Porto office']);
+      expect(exactView.truncated).toBe(false);
+      // Dual-fenced caller (boundSlugPrefixes + viaSubagent): intersection applies without sibling starvation or truncation leak
+      const dualFence = { ...localCtx(engine, sourceId), auth: { boundSlugPrefixes: ['companies/'] }, viaSubagent: true, subagentId: 7, allowedSlugPrefixes: ['companies/acme-example'] } as never;
+      const dualView = await operationsByName.entity_timeline!.handler(dualFence, { slug: ENTITY, limit: 2 }) as Record<string, any>;
+      expect(dualView.events.map((e: { text: string }) => e.text)).toEqual(['Acme example opened Porto office']);
+      expect(dualView.truncated).toBe(false);
+    });
+
+    run('GST-4633: real remember --replaces superseded facts appear on entity_timeline while withdrawn facts stay excluded', async (engine) => {
+      const sourceId = await seed(engine);
+      const r1 = await local(engine, sourceId, 'remember', {
+        fact: 'Acme example headquarters is Austin.', entity: ENTITY, provenance: 'test-seed', valid_from: '2024-01-10T00:00:00Z',
+      });
+      const oldId = Number(r1.fact_id ?? r1.id);
+      expect(oldId).toBeGreaterThan(0);
+      const r2 = await local(engine, sourceId, 'remember', {
+        fact: 'Acme example headquarters is Denver.', entity: ENTITY, provenance: 'test-update', valid_from: '2026-03-01T00:00:00Z', replaces: oldId,
+      });
+      const newId = Number(r2.fact_id ?? r2.id);
+      expect(newId).toBeGreaterThan(0);
+      const [oldRow] = await engine.executeRaw<{ expired_at: unknown; superseded_by: unknown }>(
+        'SELECT expired_at, superseded_by FROM facts WHERE id = $1', [oldId]);
+      expect(oldRow!.expired_at).not.toBeNull();
+      expect(Number(oldRow!.superseded_by)).toBe(newId);
+
+      // A third dated fact explicitly withdrawn via forget must stay hidden
+      const r3 = await local(engine, sourceId, 'remember', {
+        fact: 'Acme example has a secret lunar base.', entity: ENTITY, provenance: 'test-wrong', valid_from: '2025-01-01T00:00:00Z',
+      });
+      const forgottenId = Number(r3.fact_id ?? r3.id);
+      await local(engine, sourceId, 'forget', { id: String(forgottenId), reason: 'retracted' });
+
+      const view = await local(engine, sourceId, 'entity_timeline', { slug: ENTITY });
+      const byId = new Map<number, { status: string; text: string }>(
+        view.events.filter((e: any) => e.kind === 'fact').map((e: any) => [Number(e.citation.fact_id), { status: e.status, text: e.text }]),
+      );
+      expect(byId.get(oldId)).toEqual({ status: 'superseded', text: 'Acme example headquarters is Austin.' });
+      expect(byId.get(newId)).toEqual({ status: 'active', text: 'Acme example headquarters is Denver.' });
+      expect(byId.has(forgottenId)).toBe(false);
+
+      // Explicitly forgetting an already-superseded fact must hide it via the withdrawal ledger
+      await local(engine, sourceId, 'forget', { id: String(oldId), reason: 'privacy withdrawal' });
+      const afterForget = await local(engine, sourceId, 'entity_timeline', { slug: ENTITY });
+      expect(afterForget.events.some((e: any) => Number(e.citation.fact_id) === oldId)).toBe(false);
+    });
+
+    run('GST-4633: recurring weekly log templates emit 0 false-positive conflicts while possessive claims still conflict', async (engine) => {
+      const sourceId = await newSource(engine);
+      await putPage(engine, sourceId, ENTITY, page('company', 'Acme example', "Acme example's SLA is 99.5%.", 'date: 2024-01-10\n'));
+      await putPage(engine, sourceId, 'notes/acme-sla-update', page('note', 'SLA Update', "Acme example's SLA is 99.9%.", 'date: 2026-03-01\n'));
+      for (let w = 2; w <= 11; w++) {
+        const wk = `2025-W${String(w).padStart(2, '0')}`;
+        await putPage(engine, sourceId, `notes/weekly-${wk.toLowerCase()}`, page('note', `Weekly ${wk}`,
+          `Acme example closed cleanly during ${wk}.`, `date: 2025-01-${String(w).padStart(2, '0')}\n`));
+      }
+      const view = await local(engine, sourceId, 'find_conflicts', { slug: ENTITY });
+      expect(view.conflicts.map((c: { attribute: string }) => c.attribute)).toEqual(['@ sla is']);
+      expect(view.conflicts[0].values.map((v: { value: string }) => v.value)).toEqual(['99.9%', '99.5%']);
+    });
+
     run('rejects a malformed date or limit as the caller\'s input', async (engine) => {
       const sourceId = await seed(engine);
       await expect(local(engine, sourceId, 'entity_timeline', { slug: ENTITY, after: '2026-02-30' })).rejects.toThrow(/YYYY-MM-DD/);

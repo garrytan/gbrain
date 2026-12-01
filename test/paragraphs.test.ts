@@ -250,4 +250,46 @@ describe('textClaims', () => {
     expect(hasCompetingSubject('In Q1, Beta Corp opened a branch.', names)).toBe(true);
     expect(hasCompetingSubject('Today, relocated headquarters to Denver.', names)).toBe(false);
   });
+
+  test('Pass-3 / GST-4633: prototype keys are not roles, possessive acronym/of-forms extract, and recurring dated/weekly log templates emit 0 claims', () => {
+    // Prototype-chain guard on SINGLE_COMPANY_ROLES
+    expect(textClaims("Acme example's constructor is Bob Example.", names).some(c => c.attribute === 'constructor of @')).toBe(false);
+    expect(textClaims('Constructor: Bob Example.', names, { headingEntity: true })).toEqual([]);
+    expect(hasCompetingSubject('Constructor builds widgets.', names)).toBe(true);
+
+    // Possessive forms (including uppercase acronyms, trailing apostrophe after s, HQ movement, and "of @" parity)
+    const pogrun = entityNames('companies/pogrun', 'Pogrun');
+    expect(textClaims("Pogrun's SLA is 99.9%.", pogrun)).toMatchObject([{ attribute: '@ sla is', value: '99.9%' }]);
+    expect(textClaims("Pogrun's NPS is 72.", pogrun)).toMatchObject([{ attribute: '@ nps is', value: '72' }]);
+    expect(textClaims("Pogrun's API is GraphQL.", pogrun)).toMatchObject([{ attribute: '@ api is', value: 'graphql' }]);
+    expect(textClaims("Pogrun's DB is Postgres.", pogrun)).toMatchObject([{ attribute: '@ db is', value: 'postgres' }]);
+    expect(textClaims("Pogrun's headquarters moved to Denver.", pogrun)).toMatchObject([{ attribute: 'based in', value: 'denver' }]);
+    expect(textClaims('The headquarters of Pogrun is Austin.', pogrun)).toMatchObject([{ attribute: 'based in', value: 'austin' }]);
+    expect(textClaims("Pogrun's database is Postgres.", pogrun)[0]?.attribute).toBe(textClaims('The database of Pogrun is Postgres.', pogrun)[0]?.attribute);
+    const nexus = entityNames('companies/nexus', 'Nexus');
+    expect(textClaims("Nexus' headquarters is Seattle.", nexus)).toMatchObject([{ attribute: 'based in', value: 'seattle' }]);
+
+    // Recurring weekly/dated log templates must NOT produce conflicting date values
+    for (const decoy of [
+      'Acme example closed cleanly during 2025-W02.',
+      'Acme example closed cleanly during 2025-W39.',
+      'Acme example check passed on 2025-03-14.',
+      'Acme example sprint completed in 2025-Q2.',
+      'Acme example sync ran in 2025-03.',
+      'Acme example review completed in March 2025.',
+      'Acme example check passed on March 14.',
+      'Acme example closed cleanly in week 2.',
+      'Acme example closed cleanly (2025-W02).',
+      'Acme example weekly check 2025-W02 passed.',
+    ]) {
+      expect(textClaims(decoy, names), decoy).toEqual([]);
+    }
+
+    // Explicit date-valued attributes, singular origin years, and numeric counts/currency matching 19xx/20xx stay intact
+    expect(textClaims("Acme example's launch date is 2025-05-01.", names)).toMatchObject([{ attribute: 'launch date is', value: '2025-05-01' }]);
+    expect(textClaims("Acme example's target quarter is 2025-Q3.", names)).toMatchObject([{ attribute: 'target quarter is', value: '2025-q3' }]);
+    expect(textClaims('Acme example was founded in 2019.', names)).toMatchObject([{ attribute: 'is founded in', value: '2019' }]);
+    expect(textClaims('Acme example employs 2025 people.', names)).toMatchObject([{ attribute: '@ employs _ people', value: '2025' }]);
+    expect(textClaims("Acme example's pricing is $2025.", names)).toMatchObject([{ attribute: '@ pricing is', value: '2025' }]);
+  });
 });

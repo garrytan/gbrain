@@ -178,15 +178,22 @@ const MULTI_WORD_ROLES: ReadonlyArray<{ seq: readonly string[]; canonical: strin
   { seq: ['vice', 'president'], canonical: 'vp', personPrimary: true, companyUnique: false },
 ];
 const SINGLE_PERSON_ROLES = new Set(['ceo', 'cto', 'cfo', 'coo', 'cpo', 'cmo', 'cro', 'cio', 'ciso', 'cso', 'clo', 'president', 'vp', 'svp', 'evp', 'gm']);
-const SINGLE_COMPANY_ROLES: Readonly<Record<string, string>> = {
-  ceo: 'ceo', cto: 'cto', cfo: 'cfo', coo: 'coo', cpo: 'cpo', cmo: 'cmo', cro: 'cro',
-  cio: 'cio', ciso: 'ciso', cso: 'cso', clo: 'clo', president: 'president',
-  chair: 'chair', chairman: 'chair', chairwoman: 'chair', chairperson: 'chair',
-};
-const ALL_ROLE_TOKENS = new Set([...SINGLE_PERSON_ROLES, ...Object.keys(SINGLE_COMPANY_ROLES), 'chief', 'executive', 'technology', 'technical', 'financial', 'operating', 'product', 'marketing', 'revenue', 'information', 'security', 'legal', 'people', 'officer', 'general', 'counsel', 'vice', 'head']);
+const SINGLE_COMPANY_ROLES: ReadonlyMap<string, string> = new Map([
+  ['ceo', 'ceo'], ['cto', 'cto'], ['cfo', 'cfo'], ['coo', 'coo'], ['cpo', 'cpo'], ['cmo', 'cmo'], ['cro', 'cro'],
+  ['cio', 'cio'], ['ciso', 'ciso'], ['cso', 'cso'], ['clo', 'clo'], ['president', 'president'],
+  ['chair', 'chair'], ['chairman', 'chair'], ['chairwoman', 'chair'], ['chairperson', 'chair'],
+]);
+const ALL_ROLE_TOKENS = new Set([...SINGLE_PERSON_ROLES, ...SINGLE_COMPANY_ROLES.keys(), 'chief', 'executive', 'technology', 'technical', 'financial', 'operating', 'product', 'marketing', 'revenue', 'information', 'security', 'legal', 'people', 'officer', 'general', 'counsel', 'vice', 'head']);
 const ROLE_MODIFIERS = new Set(['the', 'a', 'an', 'new', 'acting', 'interim', 'its', 'their', 'his', 'her']);
 const HQ_NOUNS = new Set(['headquarters', 'hq', 'home', 'base']);
 const ATTR_ACRONYMS = new Set(['hq', 'arr', 'mrr']);
+const COPULA_WORDS = new Set(['is', 'was', 'are', 'were', 'became', 'becomes', 'remains', 'remained']);
+const TEMPORAL_PREPS = new Set(['in', 'on', 'during', 'at', 'for', 'since', 'from', 'through', 'throughout', 'after', 'before', 'until', 'by', 'between', 'around', 'over', 'within']);
+const PERIOD_NOUNS = new Set(['week', 'wk', 'month', 'quarter', 'year', 'sprint', 'cycle', 'day']);
+const SINGULAR_DATE_VERBS = new Set(['founded', 'incorporated', 'established', 'born']);
+const TEMPORAL_PERIOD_TOKEN = /^(?:\d{4}-w\d{2}|\d{4}-q[1-4]|\d{4}-\d{2}(?:-\d{2})?|\d{1,2}\/\d{1,2}\/\d{2,4}|q[1-4](?:[-\/]?\d{2,4})?|w\d{2}|fy\d{2,4})$/;
+const YEAR_TOKEN = /^(?:19|20)\d{2}$/;
+const DAY_OF_MONTH_TOKEN = /^(?:[1-9]|[12]\d|3[01])(?:st|nd|rd|th)?$/i;
 
 const TOKEN = /(?:(?<![\p{L}\p{N}])[+−-](?=[$€£¥]?\p{N})[$€£¥]?)?[\p{L}\p{N}](?:(?:[\p{L}\p{N}'’&.-]|(?<=\p{N}),(?=\p{N}))*[\p{L}\p{N}])?(?:(?<=\p{N})%)?/gu;
 const VALUE_BREAK = /[,()[\]:;]/;
@@ -249,7 +256,7 @@ export function canonicalClaimAttribute(attribute: string): string {
   return attribute;
 }
 
-interface Tok { raw: string; lower: string; value: boolean; entity: boolean; breakAfter: boolean }
+interface Tok { raw: string; lower: string; value: boolean; entity: boolean; breakAfter: boolean; possessive?: boolean; attrWord?: boolean }
 interface Clause { toks: Tok[]; inheritedEntity: boolean; blockedHeading: boolean }
 interface RoleMatch { end: number; canonical: string; display: string; personPrimary: boolean; companyUnique: boolean }
 
@@ -259,16 +266,22 @@ function tokens(sentence: string, nameSeqs: string[][]): Tok[] {
   const lower = raw.map(normalizeToken);
   const breakAfter = matches.map((m, i) => VALUE_BREAK.test(sentence.slice(m.index! + m[0].length, matches[i + 1]?.index ?? sentence.length)));
   const entity = new Array<boolean>(raw.length).fill(false);
+  const possessive = new Array<boolean>(raw.length).fill(false);
   for (const seq of nameSeqs) {
     for (let i = 0; i + seq.length <= lower.length; i++) {
       if (seq.every((w, j) => lower[i + j] === w || (j === seq.length - 1 && stripPossessive(lower[i + j]!) === w))) {
         for (let j = 0; j < seq.length; j++) entity[i + j] = true;
+        const lastIdx = i + seq.length - 1;
+        const afterPos = matches[lastIdx]!.index! + raw[lastIdx]!.length;
+        const afterCh = sentence[afterPos];
+        const trailingApos = (afterCh === "'" || afterCh === '’') && !/[\p{L}\p{N}]/u.test(sentence[afterPos + 1] ?? '');
+        if (stripPossessive(lower[lastIdx]!) !== lower[lastIdx]! || trailingApos) possessive[lastIdx] = true;
       }
     }
   }
   return raw.map((t, i) => {
     const valueLike = (/^\p{Lu}/u.test(t) || /\d/.test(t)) && !CALENDAR.has(lower[i]!) && !ATTR_ACRONYMS.has(lower[i]!) && !(i === 0 && SENTENCE_INITIAL_STOP.has(lower[i]!));
-    return { raw: t, lower: lower[i]!, value: valueLike && !entity[i], entity: entity[i]!, breakAfter: breakAfter[i]! };
+    return { raw: t, lower: lower[i]!, value: valueLike && !entity[i], entity: entity[i]!, breakAfter: breakAfter[i]!, ...(possessive[i] ? { possessive: true } : {}) };
   });
 }
 
@@ -276,10 +289,20 @@ function collapseEntity(toks: Tok[]): Tok[] {
   const seq: Tok[] = [];
   for (const t of toks) {
     if (t.entity && seq[seq.length - 1]?.entity) {
-      if (t.breakAfter) seq[seq.length - 1] = { ...seq[seq.length - 1]!, breakAfter: true };
+      if (t.breakAfter || t.possessive) seq[seq.length - 1] = { ...seq[seq.length - 1]!, ...(t.breakAfter ? { breakAfter: true } : {}), ...(t.possessive ? { possessive: true } : {}) };
       continue;
     }
     seq.push(t.entity ? { ...t, lower: '@' } : t);
+  }
+  for (let i = 0; i + 1 < seq.length; i++) {
+    if (!seq[i]!.entity || !seq[i]!.possessive) continue;
+    const next = seq[i + 1]!;
+    if (!next.value || !/^[A-Z]{2,6}$/.test(next.raw) || SINGLE_COMPANY_ROLES.has(next.lower)) continue;
+    let j = i + 2;
+    while (j < seq.length && TEMPORAL_ADVERBS.has(seq[j]!.lower)) j++;
+    if (next.breakAfter || (j < seq.length && COPULA_WORDS.has(seq[j]!.lower))) {
+      seq[i + 1] = { ...next, value: false, attrWord: true };
+    }
   }
   return seq;
 }
@@ -350,8 +373,8 @@ function matchRole(seq: readonly Tok[], idx: number): RoleMatch | null {
     const span = seq.slice(idx, idx + 3);
     return { end: idx + 2, canonical: `${w} of ${seq[idx + 2]!.lower}`, display: span.map(t => t.raw).join(' '), personPrimary: true, companyUnique: w === 'head' };
   }
-  if (SINGLE_PERSON_ROLES.has(w) || w in SINGLE_COMPANY_ROLES) {
-    return { end: idx, canonical: SINGLE_COMPANY_ROLES[w] ?? w, display: seq[idx]!.raw, personPrimary: SINGLE_PERSON_ROLES.has(w), companyUnique: w in SINGLE_COMPANY_ROLES };
+  if (SINGLE_PERSON_ROLES.has(w) || SINGLE_COMPANY_ROLES.has(w)) {
+    return { end: idx, canonical: SINGLE_COMPANY_ROLES.get(w) ?? w, display: seq[idx]!.raw, personPrimary: SINGLE_PERSON_ROLES.has(w), companyUnique: SINGLE_COMPANY_ROLES.has(w) };
   }
   return null;
 }
@@ -526,16 +549,41 @@ function normalizeAttribute(ctxWords: string[], right: string | null): string {
       || /^(?:@ )?operates out of$/.test(joined)
       || /^@ (?:moved|relocated) to$/.test(joined)
       || /^(?:moved|relocated) (?:its |their |his |her |the )?(?:headquarters|hq|head office) to$/.test(joined)
+      || /^(?:@ )?(?:its |their |the )?(?:headquarters|hq|head office) (?:moved|relocated) to$/.test(joined)
       || /^(?:its |their |the )?(?:headquarters|hq|head office) to$/.test(joined)
       || /^(?:@ )?(?:its |their |the )?(?:headquarters|hq|head office) is(?: in)?$/.test(joined)
+      || /^(?:the )?(?:headquarters|hq|head office) of @ is(?: in)?$/.test(joined)
       || /^(?:@ )?has (?:its |their )?(?:headquarters|hq|head office) in$/.test(joined)) {
       return 'based in';
     }
+    const ofEntity = /^([a-z]{3,}) of @ is$/.exec(joined);
+    if (ofEntity) return `@ ${ofEntity[1]} is`;
     if (/^(?:@ )?(?:works for|is employed (?:at|by))$/.test(joined)) return '@ works at';
     const synVerb = wordsNorm.map(w => (w === 'manufactures' || w === 'manufactured' || w === 'produces' || w === 'produced' || w === 'makes' || w === 'made' ? 'builds' : w));
     return synVerb.join(' ');
   }
   return `${wordsNorm.join(' ')} _ ${right}`;
+}
+
+function isDatedLogTimestamp(ctx: readonly Tok[], span: readonly Tok[], right: string | null): boolean {
+  const last = ctx[ctx.length - 1]?.lower ?? '';
+  const prev = ctx[ctx.length - 2]?.lower ?? '';
+  const singularOrigin = (last === 'in' || last === 'on') && SINGULAR_DATE_VERBS.has(prev);
+  const allPeriod = span.every(t => TEMPORAL_PERIOD_TOKEN.test(t.lower) || YEAR_TOKEN.test(t.raw));
+  if (allPeriod && span.some(t => TEMPORAL_PERIOD_TOKEN.test(t.lower))) {
+    return !COPULA_WORDS.has(last) && !singularOrigin;
+  }
+  if (right !== null || span.length !== 1) return false;
+  const raw = span[0]!.raw;
+  if (YEAR_TOKEN.test(raw)) {
+    if (singularOrigin) return false;
+    return TEMPORAL_PREPS.has(last) || (TEMPORAL_PREPS.has(prev) && (CALENDAR.has(last) || PERIOD_NOUNS.has(last)));
+  }
+  if (TEMPORAL_PREPS.has(prev)) {
+    if (CALENDAR.has(last) && DAY_OF_MONTH_TOKEN.test(raw)) return true;
+    if (PERIOD_NOUNS.has(last) && /^\d+$/.test(raw)) return true;
+  }
+  return false;
 }
 
 const KEY_VALUE_RE = /^(?:[-•*]\s*)?([A-Za-z][A-Za-z ]{1,28}):\s+(.+)$/;
@@ -548,7 +596,7 @@ function rewriteHeadingKeyValue(sentence: string): string | null {
   if (label === 'headquarters' || label === 'hq' || label === 'location' || label === 'based in' || label === 'city') return `is based in ${rest}`;
   if (label === 'employees' || label === 'headcount') return `has ${rest} employees`;
   if (label === 'role' || label === 'title') return `is ${rest}`;
-  if (label in SINGLE_COMPANY_ROLES || MULTI_WORD_ROLES.some(r => r.seq.join(' ') === label)) return `${label} is ${rest}`;
+  if (SINGLE_COMPANY_ROLES.has(label) || MULTI_WORD_ROLES.some(r => r.seq.join(' ') === label)) return `${label} is ${rest}`;
   if (label === 'revenue' || label === 'revenue growth' || label === 'arr' || label === 'mrr' || label === 'valuation' || label === 'flagship product' || label === 'product' || label === 'pricing' || label === 'status') {
     return `${label} is ${rest}`;
   }
@@ -564,8 +612,8 @@ function applyHeadingAnchor(seq: Tok[]): { toks: Tok[]; anchored: boolean } {
   if ((first.lower === 'the' || first.lower === 'this') && seq[1] && ENTITY_NOUNS.has(seq[1]!.lower)) {
     return { toks: [{ raw: '@', lower: '@', value: false, entity: true, breakAfter: seq[1]!.breakAfter }, ...seq.slice(2)], anchored: true };
   }
-  if (TELEGRAPHIC_STARTERS.has(first.lower) || first.lower in SINGLE_COMPANY_ROLES) {
-    const fixedFirst = first.lower in SINGLE_COMPANY_ROLES ? first : { ...first, value: false };
+  if (TELEGRAPHIC_STARTERS.has(first.lower) || SINGLE_COMPANY_ROLES.has(first.lower)) {
+    const fixedFirst = SINGLE_COMPANY_ROLES.has(first.lower) ? first : { ...first, value: false };
     return { toks: [{ raw: '@', lower: '@', value: false, entity: true, breakAfter: false }, fixedFirst, ...seq.slice(1)], anchored: true };
   }
   return { toks: seq, anchored: false };
@@ -593,7 +641,7 @@ export function hasCompetingSubject(text: string, names: readonly string[]): boo
   if (seq.length === 0 || seq[0]!.entity) return false;
   if (PRONOUN_ANAPHORS.has(seq[0]!.lower)) return false;
   if ((seq[0]!.lower === 'the' || seq[0]!.lower === 'this') && seq[1] && ENTITY_NOUNS.has(seq[1]!.lower)) return false;
-  if (TELEGRAPHIC_STARTERS.has(seq[0]!.lower) || SENTENCE_INITIAL_STOP.has(seq[0]!.lower) || seq[0]!.lower in SINGLE_COMPANY_ROLES) return false;
+  if (TELEGRAPHIC_STARTERS.has(seq[0]!.lower) || SENTENCE_INITIAL_STOP.has(seq[0]!.lower) || SINGLE_COMPANY_ROLES.has(seq[0]!.lower)) return false;
   if (seq[0]!.value && !/\d/.test(seq[0]!.raw)) {
     // Allow heading-scoped subject-position role statements like "Alice Example became CEO." (no other org named).
     const person = readPersonSpan(seq, 0);
@@ -690,7 +738,7 @@ export function textClaims(text: string, names: readonly string[], opts?: TextCl
           if (TEMPORAL_ADVERBS.has(tok.lower)) continue;
           ctx.unshift(tok);
           inspected++;
-          const content = ctx.some(t => !t.entity && (ATTR_ACRONYMS.has(t.lower) || (t.lower.length >= 3 && !STOP.has(t.lower))));
+          const content = ctx.some(t => !t.entity && (t.attrWord || ATTR_ACRONYMS.has(t.lower) || (t.lower.length >= 3 && !STOP.has(t.lower))));
           if (ctx.length >= 3 && content) break;
         }
         if (headingAnchored && ctx.length > 0 && ctx[0]!.entity && ctx.every(t => t.entity || STOP.has(t.lower))) continue;
@@ -698,8 +746,10 @@ export function textClaims(text: string, names: readonly string[], opts?: TextCl
         const numeric = span.every(t => /\d/.test(t.raw));
         const next = cSeq[end + 1];
         const right = numeric && next && !next.value && !next.entity && !STOP.has(next.lower) && !TEMPORAL_ADVERBS.has(next.lower) ? next.lower : null;
-        const attrWords = [...ctx.map(t => t.lower), ...(right ? [right] : [])];
-        if (ctx.length < 2 || !attrWords.some(w => w !== '@' && (ATTR_ACRONYMS.has(w) || (w.length >= 3 && !STOP.has(w))))) continue;
+        const hasAttrWord = ctx.some(t => !t.entity && (t.attrWord || ATTR_ACRONYMS.has(t.lower) || (t.lower.length >= 3 && !STOP.has(t.lower))))
+          || (right !== null && (ATTR_ACRONYMS.has(right) || (right.length >= 3 && !STOP.has(right))));
+        if (ctx.length < 2 || !hasAttrWord) continue;
+        if (isDatedLogTimestamp(ctx, span, right)) continue;
         const attribute = normalizeAttribute(ctx.map(t => t.lower), right);
         const value = span.map(t => t.lower).join(' ');
         emit(attribute, value, span.map(t => t.raw).join(' '));

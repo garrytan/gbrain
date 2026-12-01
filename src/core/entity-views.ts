@@ -19,6 +19,7 @@ import { canonicalClaimAttribute, entityNames, hasCompetingSubject, headingMatch
 import { claimKeySql } from './questions/contradictions.ts';
 import { quarantineFilterFragment, quarantinedProvenanceFilterFragment } from './quarantine.ts';
 import { privateFactFilterForReader, privatePagesFilterForCaller, privateTimelineEventFilterForCaller } from './search/private-visibility.ts';
+import { ENDED_FACT_SQL } from './search/fact-relevance.ts';
 import { projectionEligibleSql } from './eligibility/sql.ts';
 
 export const VIEWS_MAX_PAGES = 100;
@@ -101,10 +102,11 @@ async function entityPages(engine: BrainEngine, e: EntityRow, o: ViewReadOpts): 
   const rows = await engine.executeRaw<{ id: number; slug: string; body: string; event_ts: unknown }>(
     `SELECT p.id, p.slug, p.compiled_truth AS body, COALESCE(p.effective_date, p.updated_at) AS event_ts FROM pages p
      WHERE p.source_id = $1 AND p.body_storage = 'inline' AND ${readablePage('p')} ${pageGate('p', o)}
+       AND ($5::text[] IS NULL OR p.slug LIKE ANY($5::text[]))
        AND (p.slug = $2 OR p.compiled_truth ~* $3
          OR ($4::integer IS NOT NULL AND EXISTS (SELECT 1 FROM links l WHERE l.from_page_id = p.id AND l.to_page_id = $4::integer)))
      ORDER BY (p.slug = $2) DESC, COALESCE(p.effective_date, p.updated_at) DESC, p.id DESC LIMIT ${VIEWS_MAX_PAGES}`,
-    [e.source_id, e.slug, pattern, e.id]);
+    [e.source_id, e.slug, pattern, e.id, o.allowedSlugLike ?? null]);
   return rows.filter(r => !o.pageAllowed || o.pageAllowed(r.slug));
 }
 
@@ -201,7 +203,7 @@ export async function entityTimeline(engine: BrainEngine, slug: string, o: ViewR
   const facts = await engine.executeRaw<{ id: string | number; fact: string; source_markdown_slug: string | null; event_ts: unknown; superseded: boolean; ended: boolean }>(
     `SELECT f.id, f.fact, f.source_markdown_slug, f.valid_from AS event_ts, f.superseded_by IS NOT NULL AS superseded,
        (f.valid_until IS NOT NULL AND f.valid_until <= now()) AS ended
-     FROM facts f WHERE f.source_id = $1 AND f.entity_slug = $2 AND f.expired_at IS NULL AND f.valid_from IS NOT NULL
+     FROM facts f WHERE f.source_id = $1 AND f.entity_slug = $2 AND (f.expired_at IS NULL OR (${ENDED_FACT_SQL})) AND f.valid_from IS NOT NULL
        AND ${quarantinedProvenanceFilterFragment('f')} AND ${projectionEligibleSql('facts', 'f', undefined)} ${factGate('f', o)}
        AND ($3::date IS NULL OR f.valid_from >= $3::date) AND ($4::date IS NULL OR f.valid_from < ($4::date + 1))
      ORDER BY f.valid_from DESC, f.id DESC LIMIT ${limit + 1}`, [e.source_id, e.slug, o.after ?? null, o.before ?? null]);

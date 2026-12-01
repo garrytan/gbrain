@@ -6,7 +6,7 @@
 import type { Operation, OperationContext } from './contract.ts';
 import { opError } from './contract.ts';
 import { opTransport } from './op-fix.ts';
-import { parseSourceIdParam, slugOutsideCallerFence, sourceScopeOpts } from './context.ts';
+import { normalizeSlugPrefix, parseSourceIdParam, slugOutsideCallerFence, sourceScopeOpts } from './context.ts';
 import { requestSourceScope } from './search-source-scope.ts';
 import type { ViewReadOpts } from '../entity-views.ts';
 
@@ -17,12 +17,18 @@ async function readOpts(ctx: OperationContext, op: string, p: Record<string, unk
   const scope = sourceIdParam !== undefined ? await requestSourceScope(ctx, sourceIdParam, undefined) : sourceScopeOpts(ctx);
   if (scope.sourceIds?.length === 0) return null;
   const { resolveExcludePrivatePages, worldOnlyFacts } = await import('../search/private-visibility.ts');
-  const fenced = Boolean(ctx.auth?.boundSlugPrefixes) || ctx.viaSubagent === true;
+  const boundPrefixes = ctx.auth?.boundSlugPrefixes;
+  const subagentFenced = ctx.viaSubagent === true;
+  const fenced = Boolean(boundPrefixes) || subagentFenced;
   const escLike = (s: string) => s.replace(/[\\%_]/g, '\\$&');
   let allowedSlugLike: string[] | null = null;
-  if (ctx.auth?.boundSlugPrefixes) {
-    allowedSlugLike = ctx.auth.boundSlugPrefixes.map(p => `${escLike(p)}%`);
-  } else if (ctx.viaSubagent === true) {
+  if (boundPrefixes && !subagentFenced) {
+    allowedSlugLike = boundPrefixes.flatMap((bp) => {
+      const base = normalizeSlugPrefix(bp);
+      if (base === '') return [];
+      return base.endsWith('/') ? [`${escLike(base)}%`] : [escLike(base), `${escLike(base)}/%`];
+    });
+  } else if (subagentFenced && !boundPrefixes) {
     const allow = ctx.allowedSlugPrefixes;
     if (allow && allow.length > 0 && allow.every(p => !p.replace(/\/\*$/, '').includes('*'))) {
       allowedSlugLike = allow.map(p => (p.endsWith('/*') ? `${escLike(p.slice(0, -1))}%` : escLike(p)));
