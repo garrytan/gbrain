@@ -78,6 +78,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { Database } from 'bun:sqlite';
 import { canonicalLookup } from 'gbrain/core/model-pricing';
 import { lookupEmbeddingPrice } from '../../node_modules/gbrain/src/core/embedding-pricing.ts';
+import { suspendedCallProblem } from './suspended-models.ts';
 
 export const DEFAULT_PROGRAM_CAP_USD = 500;
 export const DEFAULT_LEDGER_PATH = resolve(import.meta.dir, '../../.budget/ledger.sqlite');
@@ -1091,7 +1092,7 @@ const PAID_HOSTS: Record<string, 'openai' | 'anthropic' | 'voyage' | 'openrouter
 };
 
 /** A request host's provider; a host named like an Object.prototype member is not one. */
-const paidProvider = (hostname: string) => Object.hasOwn(PAID_HOSTS, hostname) ? PAID_HOSTS[hostname] : undefined;
+export const paidProvider = (hostname: string) => Object.hasOwn(PAID_HOSTS, hostname) ? PAID_HOSTS[hostname] : undefined;
 
 /** The metering proxies, local fakes and shims listen here; they bill nothing themselves. IPv4-mapped 127/8 reaches URL as [::ffff:7fXX:XXXX]. */
 const isLoopback = (hostname: string) => hostname === 'localhost' || hostname === '[::1]' || hostname === '0.0.0.0'
@@ -1181,6 +1182,11 @@ export const CHAT_PRICE_OVERRIDES: Record<string, ChatPrice> = {
   // 2026-12-01, thinking billed as output. GST-1365 registers the 2026-12-01 rate so a reservation is never short; until
   // then the ledger books twice the list spend, and the run reports list spend from usage beside it.
   'gemini:gemini-4-argon': { input: 4, output: 20, cache_read: 0.2, max_output: 65_536 },
+  // Gemini 4 Carbon lists the same two rates as Argon on the same page (read 2026-11-30), registered at the 2026-12-01 rate
+  // for the same reason. Gemini 4 Neon lists one rate, $3/$15 with $0.15 cached input, thinking billed as output. Both default
+  // to 64K output (ai.google.dev/gemini-api/docs/models, read 2026-11-30); long-decode up to 1M is opt-in and not reserved here.
+  'gemini:gemini-4-carbon': { input: 4, output: 20, cache_read: 0.2, max_output: 65_536 },
+  'gemini:gemini-4-neon': { input: 3, output: 15, cache_read: 0.15, max_output: 65_536 },
 };
 
 /**
@@ -1580,8 +1586,22 @@ export interface PaidRequestGuard {
  */
 const baseFetch = globalThis.fetch;
 let active: { handle: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response> } | null = null;
+/**
+ * The request a guard is sending right now. A fetch wrapper installed after this module (a timing clock, say) wraps
+ * the delegate, so a guard installed later sends through that wrapper and the wrapper calls the delegate again; the
+ * request the guard priced goes straight out once instead of looping back into the guard, and any second send of it
+ * (a wrapper's retry) goes through the guard again. Such a wrapper sits inside the guard: it sees a request only
+ * after the guard priced and reserved it, and never sees a refusal, so refusal watchers and host filters are
+ * installed after the guard.
+ */
+const forwarding = new AsyncLocalStorage<{ init: RequestInit; sent: boolean }>();
 const delegatingFetch = Object.assign(
-  (input: RequestInfo | URL, init?: RequestInit) => (active ? active.handle(input, init) : baseFetch(input, init)),
+  (input: RequestInfo | URL, init?: RequestInit) => {
+    const sending = forwarding.getStore();
+    if (active && !(init && sending?.init === init && !sending.sent)) return active.handle(input, init);
+    if (sending) sending.sent = true;
+    return baseFetch(input, init);
+  },
   { preconnect: baseFetch.preconnect?.bind(baseFetch) },
 ) as typeof fetch;
 globalThis.fetch = delegatingFetch;
@@ -1622,6 +1642,7 @@ export function installPaidRequestGuard(run: BudgetRun, options: { fetchImpl?: t
   if (active) throw new Error('a paid-request guard is already installed in this process');
   const previous = globalThis.fetch;
   const send = options.fetchImpl ?? (previous === delegatingFetch ? baseFetch : previous);
+  const forward = (input: RequestInfo | URL, init: RequestInit) => forwarding.run({ init, sent: false }, () => send(input, init));
   const state: { exhausted: boolean; unpriced: string | null } = { exhausted: false, unpriced: null };
   const refuseAfterUnpriced = () => { if (state.unpriced) throw new BudgetExceededError(`refused before sending: an earlier response in this run reported usage the ledger cannot price (${state.unpriced})`); };
   /** Usage the ledger cannot price: every later paid request here is refused, and the run is closed so no process reserves against it again. */
@@ -1652,17 +1673,20 @@ export function installPaidRequestGuard(run: BudgetRun, options: { fetchImpl?: t
   const handle = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const url = input instanceof Request ? input.url : String(input);
     const batchKind = batchRequestKind(url, init?.method ?? (input instanceof Request ? input.method : 'GET'));
-    if (batchKind === 'free') return send(input, init);
+    if (batchKind === 'free') return forward(input, { ...init });
     const direct: RequestInit = { ...init, redirect: 'error' };
     if (batchKind === 'submission') {
       refuseAfterUnpriced();
-      if (batchLaneScope.getStore()) return send(input, direct);
+      if (batchLaneScope.getStore()) return forward(input, direct);
       state.exhausted = true;
       throw new BudgetExceededError(`batch submission to ${url} did not come through the batch lane; submit batches with eval/runner/batch/ so the ledger reserves their worst case first`);
     }
     const body = await requestBody(input, init);
     let price: RequestPrice | null;
     let id: string;
+    const priced = (() => { try { return priceRequest(url, body, pricing); } catch { return null; } })();
+    const suspended = priced?.kind === 'chat' ? suspendedCallProblem(priced.model) : null;
+    if (suspended) throw new BudgetExceededError(`paid request to ${url} refused: ${suspended}`);
     try {
       price = priceRequest(url, body, pricing);
       if (!price) {
@@ -1672,7 +1696,7 @@ export function installPaidRequestGuard(run: BudgetRun, options: { fetchImpl?: t
           throw new BudgetExceededError(`${protocol}//${hostname} is not a host the ledger can price, so a request to it during a paid run could spend outside the cap and leave no record; `
             + 'register its provider in PAID_HOSTS and its list prices in CHAT_PRICE_OVERRIDES in eval/runner/budget-ledger.ts, or reach it through loopback: a metering proxy for a provider, a port forward for a memory-system shim');
         }
-        return send(input, direct);
+        return forward(input, direct);
       }
       refuseAfterUnpriced();
       const allowance = allowanceScope.getStore();
@@ -1681,7 +1705,7 @@ export function installPaidRequestGuard(run: BudgetRun, options: { fetchImpl?: t
         const held = reservationUsd(price);
         allowance.hold(held, `${price.provider}:${price.model} ${price.kind}`);
         let res: Response;
-        try { res = await send(input, direct); }
+        try { res = await forward(input, direct); }
         catch (error) { allowance.charge(held, null); throw error; }
         let cost: Awaited<ReturnType<typeof measure>>;
         try { cost = await measure(price, res); }
@@ -1695,7 +1719,7 @@ export function installPaidRequestGuard(run: BudgetRun, options: { fetchImpl?: t
       throw error;
     }
     let response: Response;
-    try { response = await send(input, direct); }
+    try { response = await forward(input, direct); }
     catch (error) { run.settle(id, null); throw error; }
     let cost: Awaited<ReturnType<typeof measure>>;
     try { cost = await measure(price, response); }

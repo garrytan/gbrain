@@ -29,8 +29,9 @@ function answers(rustLosses = 0) {
   return { schema: LME_RECALL_SCHEMA, dataset: { sha256: 'lme-s', matches_published_sha256: true }, comparisons };
 }
 
+const MODES = [{ engine: 'pglite' }, { engine: 'postgres' }, { engine: 'rust', multi_user: false }];
 const identity = (o: { commit?: string; addon?: string | null; counted?: boolean; ref?: string; target?: string } = {}) => ({
-  counted: o.counted ?? true,
+  counted: o.counted ?? true, engine_modes: MODES,
   gbrain: { overlay: { commit: o.commit ?? 'c0ffee', ref: o.ref ?? 'v0.61.0.0' }, rust_addon: o.addon === null ? null : { sha256: o.addon ?? 'addon-sha', target: o.target ?? 'linux-x64-glibc' } },
 });
 const input = (role: EvalGatesInput['role'], json: unknown, path = role + '.json'): EvalGatesInput => ({ role, path, json, sha256: 'x' });
@@ -42,7 +43,7 @@ const suite = (id: string, gate: string, verdict = 'PASS', o: { commit?: string;
   gbrain: o.gbrain === null ? null : { overlay: { commit: o.commit ?? 'c0ffee', ref: 'v0.61.0.0', checkout_dirty: false }, rust_addon: { sha256: 'addon-sha', target: 'linux-x64-glibc' } },
   verdict, ...(o.reason ? { reason: o.reason } : {}),
   rows: [{ id, benchmark: id + ' as the suite names it', verdict, measured: { rust: { x: 1 }, pglite: { x: 1 }, postgres: { x: 1 } }, reason: o.reason ?? null }, ...(o.extra ?? [])],
-  losses: o.losses ?? [], amendment_text: 'reading for ' + id,
+  losses: o.losses ?? [], amendment_text: 'reading for ' + id, engine_modes: MODES,
 });
 const allSuites = (gate: 'E1' | 'E2' | 'E3', over: Record<string, ReturnType<typeof suite>> = {}) => SUITES[gate].map(d => input('suite', over[d.id] ?? suite(d.id, gate), d.id + '.json'));
 
@@ -164,7 +165,7 @@ describe('the file', () => {
   });
   test('FINAL refuses a counted receipt that names no build of its own, such as an aggregate without one or a failed addon read', () => {
     const a = input('answers', { ...answers(), ...identity() });
-    const bareAggregate = input('answers', { ...answers(), counted: true });
+    const bareAggregate = input('answers', { ...answers(), counted: true, engine_modes: MODES });
     expect(() => buildEvalGates([bareAggregate, input('speed', identity())], opts)).toThrow(/must name its own gbrain commit and Rust addon digest for linux-x64-glibc; missing in answers\.json/);
     const unread = input('speed', { counted: true, gbrain: { overlay: { commit: 'c0ffee', ref: 'v0.61.0.0' }, rust_addon: { sha256: null, read_error: 'ENOENT' } } });
     expect(() => buildEvalGates([a, unread], opts)).toThrow(/missing in speed\.json/);

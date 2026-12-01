@@ -42,7 +42,6 @@
  * judge runs under which each comparison holds.
  */
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { budgetOptionsFrom, startPaidRun } from './budget-ledger.ts';
 import { decideError, exitCodeFor, renderOperatorMessage, DecideError, type OperatorMessage } from './decisions/errors.ts';
@@ -50,6 +49,7 @@ import { loadSplit } from './decisions/splits.ts';
 import { loadCorpus, type MemoryQuestion } from './memory-qa/corpus.ts';
 import { instrumentFor, INSTRUMENTS, JUDGE_RETIREMENT, retiringJudgeProblem, type Instrument } from './memory-qa/instruments.ts';
 import { ChatClient, judgeAnswer, type ChatLike } from './memory-qa/qa-v2.ts';
+import { runnerQaCacheRoot } from './memory-qa/qa-cache.ts';
 import { judgmentKey, readRecords, RecordLog, type AnswerRecord, type JudgmentRecord } from './memory-qa/records.ts';
 import { requirePaidArm } from './paid-arm.ts';
 import { frontierInstrumentId } from './q1/cell.ts';
@@ -210,7 +210,7 @@ export async function main(argv: string[], now = Date.now()): Promise<number> {
     }
     const paid = startPaidRun(`judge-repeat:${benchmark}`, { ...budgetOptionsFrom(argv), estimateUsd: estimate });
     const log = new RecordLog(judgmentsPath, 'judgment');
-    const client = new ChatClient(process.env.GBRAIN_EVALS_QA_CACHE ?? join(homedir(), '.cache', 'gbrain-evals', 'qa-cache'));
+    const client = new ChatClient(runnerQaCacheRoot());
     let r: JudgeRepeatResult;
     try {
       r = await runJudgeRepeat({ answers, questions, instrument, judge, instrumentId: frontier ? frontierInstrumentId(instrument.id, judge) : undefined, replicates: reps, log, client, concurrency: Number(one('--concurrency') ?? 8), maxAttempts: Number(one('--max-attempts') ?? 3), stopWhen: () => paid.guard.exhausted ? 'budget exhausted' : null });

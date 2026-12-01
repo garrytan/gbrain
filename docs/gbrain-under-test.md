@@ -14,7 +14,7 @@ build"](../CLAUDE.md#choose-the-gbrain-build)), and `bun eval/runner/gbrain-pin.
 tags a newer one, rewriting the line above. That is newer than gbrain's own default install, which follows its `stable`
 channel: stable moves to a release only after extra testing ([gbrain's
 STABILITY.md](https://github.com/garrytan/gbrain/blob/master/docs/STABILITY.md)). The rest of this page, and what the hub
-pages say gbrain does, were last read against v0.60.733.0; [gbrain's
+pages say gbrain does, were last read against v0.60.786.0; [gbrain's
 CHANGELOG](https://github.com/garrytan/gbrain/blob/master/CHANGELOG.md) lists what each later release changed. Two
 fixed-purpose aliases, `gbrain-cues` (`939232f`) and `gbrain-reader` (`e78f1c3`), are frozen pins of the experiments
 that name them and don't move with `gbrain`. gbrain-evals itself is at the release [`VERSION`](../VERSION) names, and
@@ -34,7 +34,9 @@ save, find, update and forget what it knows. The parts that matter for an agent:
   follows them for questions like "who invested in Acme?", where the answer page may never mention the question's
   words.
 - **Whole conversations for the reader.** Search ranks short passages, then hands the agent the whole conversation
-  behind each hit, within a token budget, so a question that needs two old chats gets both.
+  behind each hit, within a token budget, so a question that needs two old chats gets both. A `search` or `query` hit
+  on a long page that isn't a conversation (20,000 characters or more) comes back as the section around it, unless the
+  call names a `return_unit` or a token budget.
 - **Memory that stays correct.** An updated value replaces the old one everywhere and keeps it as history; `forget`
   removes a claim from every recall surface; private pages stay out of what agent callers can read.
 - **Memory that says where it came from.** Everything an agent reads back is labelled by its source: your notes,
@@ -48,10 +50,16 @@ save, find, update and forget what it knows. The parts that matter for an agent:
 - **An archive of your agent conversations.** On a personal brain, gbrain saves each day of the conversations your
   agent harnesses keep on your machine as one redacted, searchable page per conversation, plus a daily index. Archive
   pages rank a little below the pages you wrote, and `gbrain transcripts archive off` turns it off.
-- **One brain for you, your company or a group.** `gbrain setup claude-code --shape personal|company|both` (or `codex`)
+- **Duplicates found, not guessed.** `gbrain dedupe --preview` lists pages that are likely one person or company,
+  with the evidence; you confirm or reject each group. `gbrain dedupe auto` previews links for the classes a labelled
+  sample showed are safe and changes nothing until it is run with `--apply`. Sync links identical companies across sources, never people.
+- **One brain for you, your company or a group.** `gbrain setup claude-code --shape personal|company|both|household` (or `codex`)
   starts a brain with pages about you, a company part beside your own notes, or both. A brain can serve several people, each with their own
   key and a folder only they can read. Notes from people in a group chat are kept apart as guest notes until you take
-  them, and a read can be marked with whether the people in a given chat could see it.
+  them, and a read can be marked with whether the people in a given chat could see it. Each member's personal sources
+  stay out of other members' reads, `--as` previews included, and `gbrain access log` shows who read what.
+- **An opt-in Rust storage engine.** `gbrain engine install rust` installs it and a brain uses it only when its owner
+  opts in; at v0.60.777.0 it was [not ready yet](benchmarks/2026-11-27-engine-bench.md).
 
 ## Results measured at other commits
 
@@ -78,7 +86,11 @@ The search modes held the same values from v0.48.4.0 through v0.60.169.0. Since 
   (v0.60.725.0). It runs in the `search` and `query` operations; runners here that call gbrain's hybrid search function
   directly don't ask for it;
 - conversation archive pages rank under a 0.8 prior, and one result list keeps at most two archive hits per day
-  unless the question asks about a conversation or a date (v0.60.726.0; `search.rank_priors false` turns both off).
+  unless the question asks about a conversation or a date (v0.60.726.0; `search.rank_priors false` turns both off);
+- on Postgres brains of 375,000 chunks or more, a date-bounded vector search runs with materialization off
+  (v0.60.785.0). [The measurement behind it](benchmarks/2026-11-26-filtered-vector-material.md) found most of
+  untrusted callers' date-filtered searches there several times faster with no recall loss on pgvector 0.8.7, and all
+  of the true top 20 on its 1% date filters; it doesn't cover every filter, build or pgvector version.
 
 On 300 LongMemEval-S questions the reranker and expansion changes each kept retrieval within their preregistered
 margins ([reranker addendum](benchmarks/2026-10-13-rerank3-addendum-preregistration.md),
@@ -89,7 +101,7 @@ through `search` or `query` before v0.60.725.0 ran without the partial-word fill
 
 ## Read defaults that changed after v0.60.454.0
 
-Five read defaults outside the mode bundles changed after v0.60.454.0:
+Six read defaults outside the mode bundles changed after v0.60.454.0:
 
 1. A `query` with a token budget leads with up to 40 dated saved facts, and since v0.60.555.0 never more than its
    `limit` (`search.query_facts_block`, v0.60.491.0); a `query` without a budget gets no facts block, so its
@@ -105,22 +117,38 @@ Five read defaults outside the mode bundles changed after v0.60.454.0:
    that fence: text an agent wrote, tool data, external text and text with no recorded origin, on search, recall, page,
    chunk, timeline, version and write-receipt reads, and from v0.60.538.0 to v0.60.541.0 on chronicle and takes reads,
    timeline sources, ontology values and a quoted page's title, tags and frontmatter.
+6. A `search` or `query` that names no `return_unit` and no token budget returns the section around the ranked
+   passage on a page of 20,000 or more characters that isn't a conversation, as far as the conversation return budget
+   and the long-page limits allow; a section that doesn't fit keeps its ranked passage (`search.long_page_unit section`,
+   v0.60.778.0, after [section delivery](benchmarks/2026-11-24-cat40-h4-fix-confirmation.md)). Recall, `think` and
+   `assemble_evidence` are unchanged. `gbrain config set search.long_page_unit off` brings back the ranked passage
+   alone, not the whole page; a caller that needs the whole page asks for `return_unit: page`.
 
-Local reads are unchanged, no setting turns either fence off, and `gbrain trust claim-sources` with `gbrain trust
+Local reads are unchanged by the fences, no setting turns either fence off, and `gbrain trust claim-sources` with `gbrain trust
 backfill` marks an owner's older notes as theirs.
 
 Apart from the keyless memory trust checks in the README's memory trust row, and live recall phase 2, which ran gbrain
-0.60.613.0 (a release after all five changes) on the live brain's own configuration, no result in the README was
-measured with these defaults. The memory question-answering harness holds the first three at their old values and
+0.60.613.0 (a release after the first five changes) on the live brain's own configuration, no result in the README
+was measured with these defaults. The memory question-answering harness holds the first three at their old values and
 unwraps the fence on its `query` path, which reads locally
-([`eval/runner/gbrain-under-test.ts`](../eval/runner/gbrain-under-test.ts)). Setups that run the pinned gbrain with its
+([`eval/runner/gbrain-under-test.ts`](../eval/runner/gbrain-under-test.ts)); it doesn't pin the sixth, so at the pin
+its calls that name no `return_unit` and no token budget get long-page sections. Setups that run the pinned gbrain with its
 own defaults (the open-source comparison, the hard company benchmark's MCP setup and the agent tool bridges) take all
-five as shipped. The scoreboard's gbrain-defaults container builds its own gbrain, `f05943e6` (v0.60.138.0), so it runs
-none of them. gbrain's changelog names none of the five between v0.60.623.0 and v0.60.733.0, and the three keys the
-harness holds keep their names and defaults.
+six as shipped. The scoreboard's gbrain-defaults container builds its own gbrain, `f05943e6` (v0.60.138.0), so it runs
+none of them. The three keys the harness holds keep their names and defaults at the pin. The facts block kept its key
+and its caps of 40 rows and 22% of the budget, but from v0.60.734.0 to v0.60.736.0 its rows changed: copies collapse,
+rows carry observed dates, ended and contested values show, and retractions follow the facts they retract. Since
+v0.60.778.0 a `recall` with a `query` ranks facts by relevance instead of newest first.
 
 ## Other changes since v0.60.623.0
 
+- **Default models when none is set.** A brain with no model configured now uses claude-haiku-5-5, claude-sonnet-5-5
+  and claude-opus-5-5, or gpt-6-luna and gpt-6.2-sol on an OpenAI-only brain (v0.60.778.0), which changes `think`,
+  extraction and dream outputs, and a refusal no longer moves on through `chat_fallback_chain` (v0.60.772.0).
+- **CLI reads go through a running PGLite `gbrain serve`** (v0.60.765.0), so a `config.json` edit reaches those reads
+  only after `serve` restarts.
+- **Contested claims.** Every dream cycle checks saved claims for conflicts and marks facts as contested in recall and
+  search (v0.60.772.0).
 - **Agent arms on GPT models.** `get_page` with `known_as_of` and `traverse_graph` with `hops` set aside the arguments
   they don't use instead of refusing the call (v0.60.671.0), and gbrain's tool loop sends OpenAI tool definitions
   without strict mode, so the model no longer fills every optional argument (v0.60.675.0). Replayed at `6ce7195b4`,
@@ -136,9 +164,11 @@ harness holds keep their names and defaults.
   mid-run; `gbrain config set maintenance.auto false` turns the upkeep off.
 - **Postgres over the network needs TLS.** A Postgres URL for any host other than this machine, Docker service names
   included, now requires TLS unless it says `sslmode=disable` (v0.60.653.0). PGLite is unchanged.
-- **The same library surface.** No package export or source file was removed or renamed between the two releases.
-  One export was added (`gbrain/skill-resolver`), and the install no longer runs a `postinstall` step: migrations run
-  on the first command instead.
+- **The same library surface.** No package export or source file was removed or renamed between v0.60.623.0 and
+  v0.60.786.0. One export was added (`gbrain/skill-resolver`, by v0.60.733.0), and the install no longer runs a
+  `postinstall` step: migrations run on the first command instead, and v0.60.778.0 to v0.60.786.0 add several.
+  `BrainEngine` gained required members (v0.60.738.0, v0.60.772.0), which matters only to a harness that implements
+  its own engine; none here does.
 - **Shared and remote brains.** Most of the other releases change what callers of a brain shared by several people,
   or reached over MCP, can read and write: rooms, guest notes, members kept to labelled pages. A local owner's reads
   are unchanged.
@@ -147,8 +177,8 @@ harness holds keep their names and defaults.
 
 The README's correctness rows (updates, `forget`, privacy, chat formats) come from keyless checks on synthetic worlds
 with generated answer keys. The [November 16 keyless re-pin](benchmarks/2026-11-16-w0-keyless-repin.md) reran
-updates, `forget`, privacy on Postgres over real HTTP, the lifecycle matrix and large pages at gbrain's newest
-release, `6ce7195b4` (v0.60.733.0), and read privacy in process and chat formats from CI's gates at that build. The
+updates, `forget`, privacy on Postgres over real HTTP, the lifecycle matrix and large pages at what was then gbrain's
+newest release, `6ce7195b4` (v0.60.733.0), and read privacy in process and chat formats from CI's gates at that build. The
 README's rows for updates, `forget`, privacy and chat formats now name `6ce7195b4`; large pages keep `7a6bdd3`. The
 other keyless rows last ran in full at
 `77cf8e111`, in the [October 11 re-pin](benchmarks/2026-10-11-wave14-repin.md), and wait for the December refresh on
@@ -169,6 +199,14 @@ Rows marked `c5fb0201` were measured in the October round at an earlier pin (the
 
 `bun eval/runner/gbrain-pin.ts bump` moved the pin from `586d1faab` (v0.60.786.0) to `3174db8e7` (v0.60.787.0),
 1 releases and 11 commits later. Only the pin line changed, and no result was rerun.
+
+### 2026-11-29: Read against v0.60.786.0
+
+The page was re-read against the pin, v0.60.786.0, from gbrain's changelog for v0.60.734.0 to v0.60.786.0. It adds
+the sixth read default (`search.long_page_unit section`, v0.60.778.0), the date-filtered vector plan on large
+Postgres brains (v0.60.785.0), the facts block's changed rows, the duplicate finder, per-member access, the household
+shape, the opt-in Rust engine, default models, CLI reads through `serve` and contested claims. The keyless-checks
+section now calls v0.60.733.0 the newest release at that time.
 
 ### 2026-11-29: Re-pin to gbrain `586d1faab` (v0.60.786.0)
 

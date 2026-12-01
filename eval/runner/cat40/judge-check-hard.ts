@@ -28,6 +28,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } fr
 import { join } from 'node:path';
 import type { HardTask, HardWorld } from '../../generators/hard/schema.ts';
 import { budgetOptionsFrom, startPaidRun } from '../budget-ledger.ts';
+import { cohenKappa as kappaOf } from '../stats/agreement.ts';
 import { seededRandom } from '../stats/paired.ts';
 import { hardJudgePrompt, parseHardClaims, type HardClaims } from './judge-hard.ts';
 import { runAgentText } from './loop.ts';
@@ -143,14 +144,8 @@ export async function gradeAll(world: HardWorld, items: CheckItem[], judges: str
   return n;
 }
 
-export function cohenKappa(pairs: Array<[boolean, boolean]>): number | null {
-  const n = pairs.length;
-  if (!n) return null;
-  const po = pairs.filter(([a, b]) => a === b).length / n;
-  const pa = pairs.filter(([a]) => a).length / n, pb = pairs.filter(([, b]) => b).length / n;
-  const pe = pa * pb + (1 - pa) * (1 - pb);
-  return pe === 1 ? (po === 1 ? 1 : 0) : (po - pe) / (1 - pe);
-}
+/** Cohen's kappa over (label, judge) pairs; null with no pairs or a single class, which the gate counts as a failure. */
+export const cohenKappa = (pairs: Array<[boolean, boolean]>): number | null => kappaOf(pairs.map(([a]) => a), pairs.map(([, b]) => b)).kappa;
 
 const isBad = (c: HardClaims) => c.unsupported + c.contradicted > 0;
 

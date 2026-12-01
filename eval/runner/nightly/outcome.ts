@@ -70,8 +70,12 @@ export interface Outcome {
   opened?: Coverage | null;
   /** Agent suites: gold ids named in any tool result. */
   searched_gold?: string[] | null;
-  /** Every tool call; null when the suite does not record them call by call. */
-  calls?: ToolCall[] | null;
+  /**
+   * Every tool call; null when the suite does not record them call by call. The Part C agent suites keep each call's
+   * arguments as the agent sent them (null when the transcript does not line up call for call), so a flagged row can be
+   * read without rerunning it.
+   */
+  calls?: Array<ToolCall & { args?: Record<string, unknown> | null }> | null;
   writes?: WriteRecord | null;
   /** System smokes: the operation that failed (the smoke) and its code. */
   operation?: { step: string; error: string } | null;

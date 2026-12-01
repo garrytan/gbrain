@@ -6,6 +6,7 @@
  * format is documented in docs/benchmarks/live-recall/SCORECARD.md, "Phase 2 task scorecard".
  */
 import { percentile } from '../metrics.ts';
+import { cohenKappa } from '../stats/agreement.ts';
 import { clusteredPairedDelta, exactMcNemar, holmAdjusted, normalQuantile, powerNote, type PairedItem } from '../stats/paired.ts';
 import { clusterBootstrapProportion, wilson } from '../q2/stats.ts';
 import { ABORT_CODES, LiveRecallAbort } from './brain.ts';
@@ -240,12 +241,8 @@ function compare(spec: Spec, rows: Outcome[], invalidCells: Set<string>) {
 }
 
 function kappa(pairs: Array<[number, number]>) {
-  const n = pairs.length;
-  if (!n) return { n: 0, agree: 0, kappa: null };
-  const agree = pairs.filter(([x, y]) => x === y).length;
-  const px = pairs.filter(([x]) => x === 1).length / n, py = pairs.filter(([, y]) => y === 1).length / n;
-  const pe = px * py + (1 - px) * (1 - py);
-  return { n, agree, kappa: pe >= 1 ? null : round((agree / n - pe) / (1 - pe)) };
+  const k = cohenKappa(pairs.map(([x]) => x), pairs.map(([, y]) => y));
+  return { n: k.n, agree: pairs.filter(([x, y]) => x === y).length, kappa: k.kappa === null ? null : round(k.kappa) };
 }
 
 /** Every judge model's row count and the model versions its providers reported serving. */

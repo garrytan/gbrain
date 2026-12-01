@@ -1,0 +1,147 @@
+{
+ "preregistration": "docs/benchmarks/2026-11-30-r131-live-recall-panel-check-preregistration.md",
+ "attestation": {
+  "preregistration": "docs/benchmarks/2026-11-30-r131-live-recall-panel-check-preregistration.md",
+  "preregistration_commit": "98d18c64952a6184f14f5bd666fe209fec225b1a",
+  "runner_commit": "98d18c64952a6184f14f5bd666fe209fec225b1a",
+  "worktree_clean_for_preregistration": true,
+  "on_origin": true,
+  "attested_at": "2026-11-30T06:06:18.668Z"
+ },
+ "window": {
+  "unit": "GST-4259-live-recall"
+ },
+ "keyless": false,
+ "judge": "openai:gpt-6-astra",
+ "voters": [
+  "gemini:gemini-4-neon",
+  "gemini:gemini-4-carbon",
+  "anthropic:claude-opus-5-5"
+ ],
+ "seed": 4259,
+ "eligible": {
+  "claude-opus-5-5": 785,
+  "particle-1": 766
+ },
+ "items": 100,
+ "failed_votes": {
+  "gemini:gemini-4-neon": 0,
+  "gemini:gemini-4-carbon": 0,
+  "anthropic:claude-opus-5-5": 0
+ },
+ "votes_sent_this_run": 270,
+ "usage": {
+  "anthropic:claude-opus-5-5": {
+   "votes": 100,
+   "input_tokens": 61037,
+   "cache_creation_input_tokens": 0,
+   "cache_read_input_tokens": 0,
+   "output_tokens": 11878
+  },
+  "gemini:gemini-4-carbon": {
+   "votes": 100,
+   "completion_tokens": 4858,
+   "prompt_tokens": 45856,
+   "total_tokens": 50714
+  },
+  "gemini:gemini-4-neon": {
+   "votes": 100,
+   "completion_tokens": 4201,
+   "prompt_tokens": 46156,
+   "total_tokens": 78076
+  }
+ },
+ "check": {
+  "judge": "openai:gpt-6-astra",
+  "voters": [
+   "gemini:gemini-4-neon",
+   "gemini:gemini-4-carbon",
+   "anthropic:claude-opus-5-5"
+  ],
+  "items": 100,
+  "counted": 96,
+  "cant_tell": 4,
+  "no_verdict": 0,
+  "failed_votes": {
+   "gemini:gemini-4-neon": 0,
+   "gemini:gemini-4-carbon": 0,
+   "anthropic:claude-opus-5-5": 0
+  },
+  "kappa": {
+   "n": 96,
+   "kappa": 0.9581699346405228,
+   "ci95": [
+    0.9008045446976191,
+    1.0155353245834267
+   ],
+   "po": 0.9791666666666666,
+   "counts": [
+    {
+     "label": "correct",
+     "a": 51,
+     "b": 51
+    },
+    {
+     "label": "not_correct",
+     "a": 45,
+     "b": 45
+    }
+   ],
+   "refusal": null
+  },
+  "passes": false,
+  "failures": [
+   "96 counted items; the check needs 100"
+  ]
+ },
+ "agreement": {
+  "panel_correct__judge_correct": 50,
+  "panel_correct__judge_not_correct": 1,
+  "panel_not_correct__judge_correct": 1,
+  "panel_not_correct__judge_not_correct": 44
+ },
+ "per_answering_model": {
+  "claude-opus-5-5": {
+   "n": 47,
+   "kappa": 0.9567617295308187,
+   "ci95": [
+    0.8729226705360916,
+    1.040600788525546
+   ],
+   "counts": [
+    {
+     "label": "correct",
+     "a": 27,
+     "b": 26
+    },
+    {
+     "label": "not_correct",
+     "a": 20,
+     "b": 21
+    }
+   ],
+   "refusal": null
+  },
+  "particle-1": {
+   "n": 49,
+   "kappa": 0.9592006661115736,
+   "ci95": [
+    0.8800556183079383,
+    1.038345713915209
+   ],
+   "counts": [
+    {
+     "label": "correct",
+     "a": 24,
+     "b": 25
+    },
+    {
+     "label": "not_correct",
+     "a": 25,
+     "b": 24
+    }
+   ],
+   "refusal": null
+  }
+ }
+}

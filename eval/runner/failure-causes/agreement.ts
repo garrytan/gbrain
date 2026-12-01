@@ -11,6 +11,7 @@
  * model labels from a path and family with no passing gate (ungated).
  */
 import { createHash } from 'node:crypto';
+import { cohenKappa, passesKappa } from '../stats/agreement.ts';
 import type { CauseLabel } from './types.ts';
 
 export const KAPPA_MIN = 0.6;
@@ -42,14 +43,8 @@ export function stratifiedSample<T>(items: T[], stratum: (t: T) => string, key: 
   return [...groups.values()].flatMap(g => [...g].sort((a, b) => unit(key(a)) - unit(key(b))).slice(0, perStratum));
 }
 
-export function cohensKappa(pairs: ReadonlyArray<readonly [string, string]>): number | null {
-  const n = pairs.length;
-  if (!n) return null;
-  const labels = [...new Set(pairs.flat())];
-  const observed = pairs.filter(([a, b]) => a === b).length / n;
-  const expected = labels.reduce((s, l) => s + (pairs.filter(([a]) => a === l).length / n) * (pairs.filter(([, b]) => b === l).length / n), 0);
-  return expected === 1 ? (observed === 1 ? 1 : 0) : (observed - expected) / (1 - expected);
-}
+/** Cohen's kappa over (label, production cause) pairs; null with no pairs or when both name one and the same cause throughout. */
+export const cohensKappa = (pairs: ReadonlyArray<readonly [string, string]>): number | null => cohenKappa(pairs.map(([a]) => a), pairs.map(([, b]) => b)).kappa;
 
 export function confusion(pairs: ReadonlyArray<readonly [string, string]>): { labels: string[]; rows: Record<string, Record<string, number>> } {
   const labels = [...new Set(pairs.flat())].sort();
@@ -94,10 +89,11 @@ export function gatePaths(set: LabelSetRow[], production: Production): PathGate[
   return production.pairs.map(({ path, family }) => {
     const held = set.filter(r => r.path === family && r.split === 'held_out' && production.byCase.get(r.case_key)?.path === path);
     const pairs = held.map(r => [r.label, production.byCase.get(r.case_key)!.cause] as const);
-    const kappa = cohensKappa(pairs);
+    const k = cohenKappa(pairs.map(([a]) => a), pairs.map(([, b]) => b));
+    const kappa = k.kappa;
     const enough = held.length >= MIN_AGREED_PER_PATH;
-    const pass = enough && kappa !== null && kappa >= KAPPA_MIN;
-    const reason = !enough ? `${held.length} held-out agreed rows, under ${MIN_AGREED_PER_PATH}` : pass ? `kappa ${kappa!.toFixed(3)} >= ${KAPPA_MIN}` : `kappa ${kappa?.toFixed(3)} < ${KAPPA_MIN}: switch this family to Astra and gate again`;
+    const pass = enough && passesKappa(k, KAPPA_MIN);
+    const reason = !enough ? `${held.length} held-out agreed rows, under ${MIN_AGREED_PER_PATH}` : pass ? `kappa ${kappa!.toFixed(3)} >= ${KAPPA_MIN}` : k.refusal ? `no usable kappa: ${k.reason}` : `kappa ${kappa?.toFixed(3)} < ${KAPPA_MIN}: switch this family to Astra and gate again`;
     return { path, family, held_out: held.length, kappa, pass, reason, confusion: confusion(pairs), per_cause: perCause(pairs) };
   });
 }

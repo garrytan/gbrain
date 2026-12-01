@@ -179,7 +179,7 @@ describe('privacy', () => {
 describe('agreement', () => {
   test("Cohen's kappa on a known table", () => {
     expect(cohensKappa([['a', 'a'], ['a', 'a'], ['b', 'b'], ['b', 'a']])).toBeCloseTo(0.5, 6);
-    expect(cohensKappa([['a', 'a'], ['a', 'a']])).toBe(1);
+    expect(cohensKappa([['a', 'a'], ['a', 'a']])).toBeNull();
     expect(cohensKappa([])).toBeNull();
   });
 

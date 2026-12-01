@@ -45,7 +45,7 @@ import { redactUrlPasswords } from '../hermetic-env.ts';
 import { writeScrubbedJson } from '../receipt.ts';
 import { attestPreregistration, type Attestation } from '../prereg.ts';
 import { clusteredPairedDelta, seededRandom, type PairedItem } from '../stats/paired.ts';
-import { EvalEngineUnavailable, isCapabilityMissing, openEvalEngine, rustAddonIdentity, supportsRawSql, type EvalEngineKind } from '../eval-engine.ts';
+import { EvalEngineUnavailable, engineModes, isCapabilityMissing, openEvalEngine, requireEngineModes, rustAddonIdentity, rustEngineEnv, supportsRawSql, type EvalEngineKind } from '../eval-engine.ts';
 import { freshPostgresDatabase } from './surface-parity.ts';
 import { gbrainSpecFrom, importGbrain, overlaySummary, productIdentityFor, resolveGbrainUnderTest, type GbrainUnderTest } from '../gbrain-under-test.ts';
 
@@ -1133,10 +1133,8 @@ export function parseArgs(argv: string[]): Options {
   return o;
 }
 
-function childEnv(home: string): Record<string, string> {
-  const env: Record<string, string> = { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: home, TMPDIR: process.env.TMPDIR ?? tmpdir(), NO_COLOR: '1' };
-  if (process.env.GBRAIN_RUST_ENGINE_ADDON) env.GBRAIN_RUST_ENGINE_ADDON = process.env.GBRAIN_RUST_ENGINE_ADDON;
-  return env;
+export function childEnv(home: string, env: Record<string, string | undefined> = process.env): Record<string, string> {
+  return { PATH: env.PATH ?? '/usr/bin:/bin', HOME: home, TMPDIR: env.TMPDIR ?? tmpdir(), NO_COLOR: '1', ...rustEngineEnv(env) };
 }
 
 function runChild(kind: 'arm' | 'coldstart' | 'paired', input: ChildInput | PairedInput, workDir: string, tag: string): Promise<any> {
@@ -1315,6 +1313,7 @@ export async function orchestrate(opts: Options, argv: string[]) {
     command: recordedCommand(argv),
     options: childOpts,
     gbrain: { product: productIdentityFor(gut), overlay: overlaySummary(gut), version: gut.version, rust_addon: opts.engines.includes('rust') ? rustAddonIdentity(gut) : null },
+    engine_modes: engineModes(opts.engines),
     evals_commit: spawnSync('git', ['rev-parse', 'HEAD'], { cwd: REPO_ROOT, encoding: 'utf-8' }).stdout.trim(),
     machine: machine(),
     embedder: { model: EMBED_MODEL, dims: EMBED_DIMS, installed_as: EMBED_MODEL_PIN, note: 'seeded feature hashing at gbrain embed-transport seam; no provider calls' },
@@ -1329,7 +1328,7 @@ export async function orchestrate(opts: Options, argv: string[]) {
   const dir = opts.outDir ?? REPORT_DIR;
   mkdirSync(dir, { recursive: true });
   const file = join(dir, `${opts.dev ? 'dev-' : ''}speed-${stamp}-${opts.scale}.json`);
-  writeScrubbedJson(file, out);
+  writeScrubbedJson(file, requireEngineModes(out));
   log(`\nwrote ${relative(REPO_ROOT, file)} (${out.run_seconds.toFixed(0)}s)`);
   return { file, out };
 }

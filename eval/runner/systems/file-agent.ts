@@ -160,7 +160,7 @@ export function requireRipgrep(): void {
   throw decideError({
     code: 'NOT_YET_AVAILABLE', message: 'ripgrep (`rg`) is not installed on this host, and the file agent\'s grep runs it',
     why: 'the file agent\'s grep needs a linear-time regex engine in a process the harness can cancel; ripgrep is that engine',
-    fix: { next: 'run', argv: ['sudo', 'apt-get', 'install', '-y', 'ripgrep'], verify: ['rg', '--version'] },
+    fix: { next: 'run', argv: ['bash', 'eval/systems/install-ripgrep.sh'], verify: ['rg', '--version'] },
   });
 }
 

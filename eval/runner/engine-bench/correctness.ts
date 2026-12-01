@@ -37,7 +37,7 @@ import { createWriteStream, existsSync, mkdirSync, mkdtempSync, readFileSync, rm
 import { tmpdir } from 'node:os';
 import { join, relative, resolve } from 'node:path';
 import {
-  EVAL_ENGINE_ENV, EVAL_ENGINE_REFUSED_EXIT, EVAL_ENGINES, rustAddonIdentity, rustEngineInBuild, type EvalEngineKind, type NotApplicable, type RustAddonIdentity,
+  EVAL_ENGINE_ENV, EVAL_ENGINE_REFUSED_EXIT, EVAL_ENGINES, engineModes, requireEngineModes, rustAddonIdentity, rustMultiUserEnv, rustEngineInBuild, type EngineMode, type EvalEngineKind, type NotApplicable, type RustAddonIdentity,
 } from '../eval-engine.ts';
 import { gbrainSpecFrom, overlaySummary, productIdentityFor, resolveGbrainUnderTest, type GbrainUnderTest } from '../gbrain-under-test.ts';
 import { strippedKeysIn } from '../hermetic-env.ts';
@@ -166,6 +166,7 @@ export interface CorrectnessReceipt {
   generated_at: string;
   gbrain: { version: string; product: ReturnType<typeof productIdentityFor>; overlay: Record<string, unknown> | null; rust_engine_in_build: boolean; rust_addon: RustAddonIdentity | null; spec: string | null };
   engines: EvalEngineKind[];
+  engine_modes: EngineMode[];
   rule: string;
   keyless: { child_env_stripped: string[]; provider_calls: 0 };
   checks: CheckRow[];
@@ -281,6 +282,7 @@ export function runnerEnv(kind: EvalEngineKind, postgresUrl: string | undefined,
   const out: Record<string, string> = {};
   for (const [k, v] of Object.entries(env)) if (v !== undefined && !strip.has(k)) out[k] = v;
   out[EVAL_ENGINE_ENV] = kind;
+  Object.assign(out, rustMultiUserEnv(env));
   if (postgresUrl) { out.LIFECYCLE_PG_URL = postgresUrl; out.N14_PG_ADMIN_URL = postgresUrl; }
   return out;
 }
@@ -369,6 +371,7 @@ export async function runCorrectness(o: CorrectnessOptions): Promise<{ receipt: 
     generated_at: new Date().toISOString(),
     gbrain: { version: o.gut.version, product: productIdentityFor(o.gut), overlay: overlaySummary(o.gut), rust_engine_in_build: rustEngineInBuild(o.gut), rust_addon: engines.includes('rust') ? rustAddonIdentity(o.gut) : null, spec },
     engines,
+    engine_modes: engineModes(engines),
     rule: PARITY_RULE,
     keyless: { child_env_stripped: strippedKeysIn(process.env), provider_calls: 0 },
     checks: rows,
@@ -385,7 +388,7 @@ export async function runCorrectness(o: CorrectnessOptions): Promise<{ receipt: 
   };
   if (!o.outDir) return { receipt };
   const file = join(o.outDir, `correctness-${receipt.generated_at.replace(/[:.]/g, '-')}.json`);
-  writeScrubbedJson(file, receipt);
+  writeScrubbedJson(file, requireEngineModes(receipt));
   return { receipt, file };
 }
 

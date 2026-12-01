@@ -57,6 +57,7 @@ import { metering, onSlot, type MeterLine } from '../q1/cell.ts';
 import { PER_READER_JUDGE_SETTINGS } from '../q1/cells/definitions.ts';
 import { openRereadLease } from '../q1/reread-cell.ts';
 import { requireRs1Window, WindowRefusal } from '../paid-arm.ts';
+import { cohenKappa as kappaOf } from '../stats/agreement.ts';
 import { seededRandom } from '../stats/paired.ts';
 import { findValues, matchAnswer } from './match.ts';
 import { JUDGE_CHECK_PLAN } from './pricing.ts';
@@ -137,17 +138,8 @@ export function buildPool(questions: readonly MemoryQuestion[], real: readonly R
   return items;
 }
 
-/** Cohen's kappa of two binary raters, with the large-sample 95% interval. */
-export function cohenKappa(a: readonly boolean[], b: readonly boolean[]): { kappa: number | null; n: number; ci95: [number, number] | null } {
-  const n = a.length;
-  if (!n || n !== b.length) return { kappa: null, n, ci95: null };
-  const po = a.filter((x, i) => x === b[i]).length / n;
-  const pa = a.filter(Boolean).length / n, pb = b.filter(Boolean).length / n;
-  const pe = pa * pb + (1 - pa) * (1 - pb);
-  if (pe === 1) return { kappa: null, n, ci95: null };
-  const kappa = (po - pe) / (1 - pe), se = Math.sqrt((po * (1 - po)) / (n * (1 - pe) ** 2));
-  return { kappa, n, ci95: [kappa - 1.96 * se, kappa + 1.96 * se] };
-}
+/** Cohen's kappa of two binary raters, with the large-sample 95% interval at z = 1.96 as the BG1 plan froze it. */
+export const cohenKappa = (a: readonly boolean[], b: readonly boolean[]) => kappaOf(a, b, { z: 1.96 });
 
 /** Wilson's 95% interval for k of n. */
 export function wilson(k: number, n: number): [number, number] | null {

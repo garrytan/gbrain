@@ -2,8 +2,9 @@ import { describe, expect, test } from 'bun:test';
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ANSWER_TYPE_PROMPT_SHA256, answerTypePrompt, checkReport, cohenKappa, itemsCellId, labelRows, materialize, parseAnswerType, readItems, rubricCells, safeName, typeJudgeFor, type Item, type Label } from '../../eval/runner/beam-no-evidence.ts';
+import { ANSWER_TYPE_PROMPT_SHA256, answerTypePrompt, checkReport, itemsCellId, labelRows, materialize, parseAnswerType, readItems, rubricCells, safeName, typeJudgeFor, type Item, type Label } from '../../eval/runner/beam-no-evidence.ts';
 import type { ChatLike } from '../../eval/runner/memory-qa/qa-v2.ts';
+import { cohenKappa } from '../../eval/runner/stats/agreement.ts';
 
 const tmp = () => mkdtempSync(join(tmpdir(), 'beam-no-evidence-'));
 
@@ -58,8 +59,8 @@ test('label refuses to run without --paid and an open budget run', () => {
 
 describe('judge check', () => {
   test('kappa: perfect agreement is 1, chance-level is 0', () => {
-    expect(cohenKappa(['a', 'b', 'a', 'b'], ['a', 'b', 'a', 'b'])).toBe(1);
-    expect(cohenKappa(['a', 'a', 'b', 'b'], ['a', 'b', 'a', 'b'])).toBe(0);
+    expect(cohenKappa(['a', 'b', 'a', 'b'], ['a', 'b', 'a', 'b']).kappa).toBe(1);
+    expect(cohenKappa(['a', 'a', 'b', 'b'], ['a', 'b', 'a', 'b']).kappa).toBe(0);
   });
 
   const SOURCE = 'b';

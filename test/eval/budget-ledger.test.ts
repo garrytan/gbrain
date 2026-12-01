@@ -132,6 +132,15 @@ describe('pricing', () => {
   });
 
   // Value: protects=GST-1365's Gemini referee is metered on its OpenAI-compatible route at the 2026-12-01 rate, with thinking billed whichever way usage reports it, and the native route keeps its price; fails_when=a compatible request spends unmetered, thinking outside completion_tokens goes unbilled, a cached prefix bills at the full rate, or the native route loses its price; why_new=GST-1365 adds the route; seam=priceRequest/usageCost; no_claim=does not call Gemini (the paid smoke checks completion_tokens against the limit sent)
+  test('the R131 panel voters gemini-4-neon and gemini-4-carbon are priced on both Gemini routes', () => {
+    const openai = 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions';
+    expect(priceRequest(openai, { model: 'gemini-4-neon', max_completion_tokens: 2048, messages: [{ role: 'user', content: 'x' }] })).toMatchObject({ provider: 'gemini', model: 'gemini-4-neon', input: 3, output: 15, cache_read: 0.15, maxOutputTokens: 2048 });
+    expect(priceRequest(openai, { model: 'gemini-4-carbon', max_completion_tokens: 2048, messages: [{ role: 'user', content: 'x' }] })).toMatchObject({ provider: 'gemini', model: 'gemini-4-carbon', input: 4, output: 20, cache_read: 0.2, maxOutputTokens: 2048 });
+    expect(priceRequest(openai, { model: 'gemini-4-neon', messages: [] })!.maxOutputTokens).toBe(65_536);
+    expect(priceRequest('https://generativelanguage.googleapis.com/v1beta/models/gemini-4-neon:generateContent', { contents: [{ parts: [{ text: 'x' }] }] })).toMatchObject({ model: 'gemini-4-neon', input: 3, output: 15 });
+    expect(priceRequest('https://generativelanguage.googleapis.com/v1beta/models/gemini-4-carbon:generateContent', { contents: [{ parts: [{ text: 'x' }] }] })).toMatchObject({ model: 'gemini-4-carbon', input: 4, output: 20 });
+  });
+
   test('gemini-4-argon on its OpenAI-compatible route is priced at $4/$20 and settles thinking from total_tokens or completion_tokens; the native route still prices', () => {
     const url = 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions';
     const p = priceRequest(url, { model: 'gemini-4-argon', max_completion_tokens: 8192, messages: [{ role: 'user', content: 'x'.repeat(900) }] })!;
@@ -444,6 +453,53 @@ describe('runner flags', () => {
     guard.uninstall();
     expect(run.budgetUsd).toBe(5);
     expect(read(path).runs[0]).toMatchObject({ runner: 'cat13', budget_usd: 5, estimate_usd: 3 });
+  });
+});
+
+describe('a fetch wrapper installed before the guard', () => {
+  test('the guard sends through it without looping back: loopback goes out, a paid request reserves once, and a new request the wrapper makes is still guarded', async () => {
+    const path = ledgerPath();
+    const server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: () => Response.json({ ok: true }) });
+    const prev = globalThis.fetch;
+    let paidSends = 0;
+    let side: unknown = null;
+    globalThis.fetch = Object.assign(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = input instanceof Request ? input.url : String(input);
+      if (url.startsWith('https://api.anthropic.com/')) { paidSends++; return Response.json({ usage: { input_tokens: 100, output_tokens: 10 } }); }
+      if (url.endsWith('/side')) side = await prev('https://unpriced.example/v1/x', { method: 'POST', body: '{}' }).then(() => 'sent', (error: unknown) => error);
+      return prev(input, init);
+    }, { preconnect: prev.preconnect }) as typeof fetch;
+    const run = BudgetRun.open({ runner: 'test', budgetUsd: 1, ledgerPath: path });
+    const guard = installPaidRequestGuard(run);
+    try {
+      expect(await (await send(`http://127.0.0.1:${server.port}/v1/messages`, anthropicBody)).json()).toEqual({ ok: true });
+      expect(await (await fetch(`http://127.0.0.1:${server.port}/health`)).json()).toEqual({ ok: true });
+      await send('https://api.anthropic.com/v1/messages', anthropicBody);
+      await fetch(`http://127.0.0.1:${server.port}/side`);
+    } finally { guard.uninstall(); globalThis.fetch = prev; server.stop(true); }
+    expect(paidSends).toBe(1);
+    expect(read(path).entries.map(e => e.status)).toEqual(['reconciled']);
+    expect(side).toBeInstanceOf(BudgetExceededError);
+  });
+
+  test('a second send of the same request through the wrapper, such as a retry, goes through the guard again', async () => {
+    const path = ledgerPath();
+    let hits = 0;
+    const server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: () => (++hits === 1 ? new Response('busy', { status: 503 }) : Response.json({ ok: true })) });
+    const prev = globalThis.fetch;
+    const inits: unknown[] = [];
+    globalThis.fetch = Object.assign(async (input: RequestInfo | URL, init?: RequestInit) => {
+      inits.push(init);
+      const first = await prev(input, init);
+      return first.status === 503 ? prev(input, init) : first;
+    }, { preconnect: prev.preconnect }) as typeof fetch;
+    const run = BudgetRun.open({ runner: 'test', budgetUsd: 1, ledgerPath: path });
+    const guard = installPaidRequestGuard(run);
+    try { expect(await (await fetch(`http://127.0.0.1:${server.port}/v1/x`)).json()).toEqual({ ok: true }); }
+    finally { guard.uninstall(); globalThis.fetch = prev; server.stop(true); }
+    expect(hits).toBe(2);
+    expect(inits).toHaveLength(2);
+    expect(inits[1]).not.toBe(inits[0]);
   });
 });
 

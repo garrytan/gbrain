@@ -65,7 +65,7 @@ export function nightlyFailure(o: Outcome, source: string, evidence: string[], r
     model: o.reader === null ? KEYLESS : o.reader === 'fake' ? 'fake' : qualifiedModel(o.reader), gbrain_sha: o.sha,
     failed: !o.skipped && (!o.pass || harness !== null), ...(o.skipped ? { not_run: o.skipped } : {}), score: o.score, category: o.category ?? null, agent_loop: o.agent_loop,
     stop: stopOf(o.stop), finish_reason: o.finish_reason ?? null, harness: harness ? { error: harness.error, scorer_artifact: null } : null,
-    operation: o.operation ?? null, tool_calls: o.calls ?? null,
+    operation: o.operation ?? null, tool_calls: o.calls?.map(({ args: _args, ...call }) => call) ?? null,
     gold: { gold_count: o.gold_count ?? null, stored: null, hidden: null, retrieved: o.retrieved ?? null, delivered: o.delivered ?? null, opened: o.opened ?? null, summary_only: null,
       reader_budget: readerBudget, unsupported: support?.why ?? null },
     writes: o.writes ?? null, tags, evidence: support ? [...evidence, support.at] : evidence, ...text,

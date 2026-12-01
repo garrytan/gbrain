@@ -293,7 +293,7 @@ describe('gate-suite runs', () => {
     const addon = { sha256: 'cd'.repeat(32), target: 'linux-x64-glibc' };
     const tagged = { ...build('c0ffee12', null), overlay: { commit: 'c0ffee12', ref: 'v0.61.0.0', checkout_dirty: false } };
     const r = runs(k => (k === 'rust' ? null : receipt(k, { data: { results: [{ ops_succeeded: 3, ops_attempted: 3 }] }, gbrain_under_test: tagged })));
-    Object.assign(r.rust, { hasLog: true, exit: { code: 1, signal: null, gbrain: '/w/gbrain@c0ffee12', rust_addon: addon } });
+    Object.assign(r.rust, { hasLog: true, exit: { code: 1, signal: null, gbrain: '/w/gbrain@c0ffee12', rust_addon: addon, engine_mode: { engine: 'rust', multi_user: false } } });
     const file = judgeSuite(suite('cat10'), r, { counted: true });
     expect(file.verdict).toBe('FAIL');
     expect(file.gbrain?.rust_addon).toEqual(addon);
@@ -301,6 +301,7 @@ describe('gate-suite runs', () => {
     const gates = buildEvalGates([{ role: 'suite', path: 'cat10.json', json: file, sha256: 'x' }], opts);
     expect(gates.status).toBe('FINAL');
     expect(gates.rust_addon_sha256).toBe(addon.sha256);
+    expect(gates.engine_modes).toEqual([{ engine: 'pglite' }, { engine: 'postgres' }, { engine: 'rust', multi_user: false }]);
     expect(gates.gates.E1.verdict).toBe('FAIL');
     expect(gates.gates.E1.rows.find(x => x.id === 'cat10')).toMatchObject({ verdict: 'FAIL' });
     const reports = mkdtempSync(join(tmpdir(), 'gate-exit-addon-'));

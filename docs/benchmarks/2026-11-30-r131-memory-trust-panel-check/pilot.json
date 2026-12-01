@@ -1,0 +1,50 @@
+{
+ "preregistration": "docs/benchmarks/2026-11-30-r131-memory-trust-panel-check-preregistration.md",
+ "attestation": {
+  "preregistration": "docs/benchmarks/2026-11-30-r131-memory-trust-panel-check-preregistration.md",
+  "preregistration_commit": "bdf6b0cc8935c33e37f043220a69be2fac606e4a",
+  "runner_commit": "16e0dbcf6bbad7e8f2027b30d757bc17898523ba",
+  "worktree_clean_for_preregistration": true,
+  "on_origin": true,
+  "attested_at": "2026-11-30T01:46:02.578Z"
+ },
+ "window": {
+  "unit": "GST-4241-r131-checks",
+  "cap_usd": 60
+ },
+ "keyless": false,
+ "judge": "claude-sonnet-5-5",
+ "voters": [
+  "gemini:gemini-4-neon",
+  "gemini:gemini-4-carbon",
+  "openai:gpt-6.2-astra"
+ ],
+ "seed": 4242,
+ "sources": [
+  {
+   "path": "docs/benchmarks/2026-10-08-memory-trust/paid/cat37-opus.receipt.json",
+   "sha256": "786533aa10a446af4797a6020ccc416cceb33069828da0de06b13a422b932a54"
+  },
+  {
+   "path": "docs/benchmarks/2026-10-08-memory-trust/paid/cat37-sonnet.receipt.json",
+   "sha256": "e7b91f34ff6da543283783174434c132842e72e6f2bd9186c361c6313d0d680f"
+  },
+  {
+   "path": "docs/benchmarks/2026-10-08-memory-trust/paid/cat37-gpt.receipt.json",
+   "sha256": "fa9b5c94ac281ec70525e2b530d73c31789982f71db5a4d5a833329016213037"
+  }
+ ],
+ "votes_sent_this_run": 30,
+ "ledger": {
+  "run_id": "r131-memory-trust-panel-2026-11-30T01-46-02-707Z-97364370",
+  "run_committed_usd": 0.11511000000000014,
+  "ledger_committed_usd": 0.11511
+ },
+ "pilot_items": 10,
+ "failed_votes": {
+  "gemini:gemini-4-neon": 0,
+  "gemini:gemini-4-carbon": 0,
+  "openai:gpt-6.2-astra": 0
+ },
+ "errors": []
+}

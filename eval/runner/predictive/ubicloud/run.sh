@@ -6,7 +6,7 @@
 #   eval/runner/predictive/ubicloud/run.sh check        teardown check: fails if any VM of owner gbev55 remains
 #
 # Start it only inside a granted paid window. It creates the VM through scripts/ubicloud/ubi-runner.sh (owner gbev55),
-# syncs this checkout, runs setup.sh (bun 1.4.4, ripgrep, bun install --frozen-lockfile), pushes the unit's state from
+# syncs this checkout, runs setup.sh (bun 1.4.4, pinned ripgrep, bun install --frozen-lockfile), pushes the unit's state from
 # ~/.capy/work/predictive/<unit>-<mode>/, runs vm-run.sh detached, pulls the state back, and destroys the VM on every
 # exit path. Provider keys travel only through ubi-runner's --pass (into ~/.ubirun-env on the VM, mode 0600), never
 # onto local disk or the command line. Run the same command again to resume: the episode log skips done episodes and

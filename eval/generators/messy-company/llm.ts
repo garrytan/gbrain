@@ -11,7 +11,7 @@ export type ModelId = 'openai:gpt-6.1-sol' | 'gemini:gemini-4-argon';
 /** USD per million tokens. Input is charged at the full rate even when cached (conservative). */
 export const PRICES: Record<ModelId, { input: number; output: number; source: string }> = {
   'openai:gpt-6.1-sol': { input: 2, output: 10, source: 'eval/runner/budget-ledger.ts HARNESS_CHAT_PRICES (2026-10)' },
-  'gemini:gemini-4-argon': { input: 2, output: 10, source: 'ai.google.dev/gemini-api/docs/pricing, Standard tier, introductory price through 2026-11-30 (output includes thinking tokens)' },
+  'gemini:gemini-4-argon': { input: 4, output: 20, source: 'eval/runner/budget-ledger.ts CHAT_PRICE_OVERRIDES: ai.google.dev/gemini-api/docs/pricing, Standard tier, the rate from 2026-12-01 (output includes thinking tokens)' },
 };
 
 export const HARD_CAP_USD = 150;

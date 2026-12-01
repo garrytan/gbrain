@@ -296,7 +296,10 @@ async function pool<T>(items: T[], n: number, fn: (x: T) => Promise<void>) {
   if (failure) throw failure.error;
 }
 
-function flag(argv: string[], name: string): string | undefined {
+/** A value flag as `--name value` or `--name=value`, the forms checkRunnerFlags and budgetOptionsFrom accept. */
+export function flag(argv: readonly string[], name: string): string | undefined {
+  const eq = argv.find(a => a.startsWith(`${name}=`));
+  if (eq !== undefined) return eq.slice(name.length + 1);
   const i = argv.indexOf(name);
   return i >= 0 ? argv[i + 1] : undefined;
 }
@@ -336,7 +339,8 @@ export function scheduleCells(o: { tasks: LadderTask[]; models: string[]; arms: 
 // ─── Experiment identity of an output directory ─────────────────────
 
 /** Flags that set money, not the experiment: a resume may change them. */
-const BUDGET_FLAGS = new Set(['--budget-usd', '--estimate-usd', '--budget-run-id', '--new-budget-run', '--retire-models']);
+const BUDGET_FLAGS = new Set(['--budget-usd', '--estimate-usd', '--budget-run-id', '--new-budget-run', '--retire-models', '--paid-window']);
+const withoutBudgetFlags = (flags: Record<string, string | true>) => Object.fromEntries(Object.entries(flags).filter(([k]) => !BUDGET_FLAGS.has(k)));
 
 export interface ExperimentManifest {
   schema: 'cat40-experiment-v1';
@@ -398,6 +402,7 @@ export function bindExperiment<T extends { run: BudgetRun; guard: PaidRequestGua
   // An experiment.json written before the runner scrubbed its files still binds: both sides compare scrubbed.
   const scrub = opts.scrub ?? (<V>(value: V) => value);
   const recorded = existsSync(path) ? scrub(JSON.parse(readFileSync(path, 'utf8')) as ExperimentManifest) : null;
+  if (recorded) recorded.flags = withoutBudgetFlags(recorded.flags);
   if (recorded) {
     const fresh: Record<string, unknown> = { schema: 'cat40-experiment-v1', ...manifest };
     // The runner commit is provenance, not identity: a resume from a later commit is the same experiment when
@@ -570,7 +575,7 @@ export async function main(argv = process.argv.slice(2)) {
     const judgeFlag = flag(argv, '--judge');
     if (judgeFlag && isParticle(judgeFlag)) throw new UsageError(`--judge ${judgeFlag}: particle-1 never judges a cell; pass --judge gpt-6.2-sol`);
     if (hard && models.some(isParticle) && !particleRunsOnHardWorld(raw as HardWorld)) throw new UsageError('particle-1 does not run on Hard worlds: the Hard campaign keeps its model list (amendment A6), and its freeze does not cover the particle transport (eval/runner/providers); only the newest-build re-measure (docs/benchmarks/2026-11-19-cat40-hard-newest-preregistration.md, its two worlds HARD_SEEDS.newest) and the H4 section-delivery confirmation (docs/benchmarks/2026-11-24-cat40-h4-fix-confirmation-preregistration.md, its six recorded world digests H4FIX_WORLD_DIGESTS) list it');
-    if (hard && models.some(isParticle) && !/^[A-Za-z0-9][A-Za-z0-9._:-]*$/.test(flag(argv, '--paid-window') ?? '')) throw new UsageError('particle-1 on a Hard world runs only inside a granted paid window: pass --paid-window <unit>, the unit the Captain granted (letters, digits, dot, colon, underscore or dash; an unexpanded $PAID_WINDOW is refused)');
+    if (models.some(isParticle) && !/^[A-Za-z0-9][A-Za-z0-9._:-]*$/.test(flag(argv, '--paid-window') ?? '')) throw new UsageError('particle-1 runs only inside a granted paid window: pass --paid-window <unit>, the unit the Captain granted (letters, digits, dot, colon, underscore or dash; an unexpanded $PAID_WINDOW is refused)');
     if (!hard && judgeFlag && /(^|[:/])gpt-5\.4-mini$/.test(judgeFlag)) throw new UsageError(`--judge ${judgeFlag}: gpt-5.4-mini is never run, so a paid v1 run needs its claims judge passed explicitly as another model (--judge <model>, or --judge none)`);
     if (!hard && !judgeFlag) throw new UsageError('a paid v1 run needs its claims judge passed explicitly (--judge <model>, from another family than every --models entry, or --judge none): v1 has no default judge');
   }
@@ -617,7 +622,7 @@ export async function main(argv = process.argv.slice(2)) {
     const recordedPath = join(out, 'experiment.json');
     const recorded = existsSync(recordedPath) ? JSON.parse(readFileSync(recordedPath, 'utf8')) as ExperimentManifest : null;
     identityRefusal(recorded?.hard?.identity, identityOf(hw), relative(process.cwd(), out));
-    if (recorded && JSON.stringify(record(recorded.flags)) !== JSON.stringify(record(Object.fromEntries(Object.entries(experimentFlags(argv)).filter(([k]) => k !== '--preflight'))))) {
+    if (recorded && JSON.stringify(record(withoutBudgetFlags(recorded.flags))) !== JSON.stringify(record(Object.fromEntries(Object.entries(experimentFlags(argv)).filter(([k]) => k !== '--preflight'))))) {
       throw new Error(`${out} already holds a different experiment (flags: recorded ${JSON.stringify(recorded.flags)}, now ${JSON.stringify(experimentFlags(argv))}). A resume must repeat the original command except for budget flags; a changed flag set needs a new --out.`);
     }
   }

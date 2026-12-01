@@ -1,0 +1,63 @@
+{
+  "schema_version": 1,
+  "experiments": [
+    {
+      "id": "r131-live-recall-panel-check",
+      "preregistration": "docs/benchmarks/2026-11-30-r131-live-recall-panel-check-preregistration.md",
+      "results": [
+        "docs/benchmarks/2026-11-30-r131-live-recall-panel-check/**",
+        "docs/benchmarks/2026-11-30-r131-live-recall-panel-check.md"
+      ],
+      "results_page": "docs/benchmarks/2026-11-30-r131-live-recall-panel-check.md",
+      "registered": "2026-11-30",
+      "paid_tier": "under-500",
+      "decision": [
+        {
+          "if": "the GPT-6 Astra correctness judge passes the R131 panel check (kappa at least 0.6 on at least 100 counted items)",
+          "then": "the live recall phase 2 page and the README's live recall rows state the check (model panel, not people; model-labelled) with kappa and interval, and the Opus 5.5 and particle-1 correctness numbers keep standing"
+        },
+        {
+          "if": "the judge fails the panel check",
+          "then": "the phase 2 page and README rows get a dated note marking the Opus 5.5 and particle-1 correctness numbers unchecked until the stored answers are re-judged by a judge that passes one"
+        },
+        {
+          "if": "the check can't settle (fewer than 100 counted items, a voter failing over 1%, or no usable kappa)",
+          "then": "the page says why, and the numbers stay marked as checked only against labels the judge helped make"
+        }
+      ],
+      "arms": [
+        "live-recall-panel"
+      ],
+      "models": [
+        {
+          "model": "gemini-4-neon",
+          "role": "judge"
+        },
+        {
+          "model": "gemini-4-carbon",
+          "role": "judge"
+        },
+        {
+          "model": "claude-opus-5-5",
+          "role": "judge"
+        }
+      ],
+      "pilots": [
+        {
+          "arm": "live-recall-panel",
+          "max_budget_fraction": 0.1,
+          "part_under_test_ran": "label --pilot 10: every voter returns a contract-valid label on all 10 pilot items, each call through the paid-request guard with a ledger record",
+          "judge_passes": "the pilot reads no judge verdicts; the judge check is the counted draw itself, which a tenth of the budget can't stand in for",
+          "units_supplied_at_rate": "the 10 pilot items labelled by all three voters with no rate-limit stop"
+        }
+      ],
+      "judge_check": {
+        "model_judge": false,
+        "reason": "no model judge scores anything new: this run is the R131 panel check of the existing gpt-6-astra correctness judge, and the panel's labels (Gemini 4 Neon, Gemini 4 Carbon, Claude Opus 5.5, majority) are the measurement"
+      },
+      "interim_look": {
+        "not_required": "under $500 paid; a fixed seeded draw label run with no stopping decision"
+      }
+    }
+  ]
+}

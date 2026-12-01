@@ -1,0 +1,4 @@
+{
+  "_comment": "Files allowed past scripts/check-added-files.ts: a new file over 5 MiB, or more than 25 MiB of new file content in one change. Each entry is keyed by repository path and pins the file's git blob id (git hash-object <file>), so the exemption covers those exact bytes and nothing else. Prefer a release asset (eval/runner/receipt-artifacts.ts, docs/receipt-archives.md); list a file here only when a test or a recount must read it from the checkout, and say why in its reason.",
+  "files": {}
+}

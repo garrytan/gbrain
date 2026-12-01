@@ -63,6 +63,7 @@ Use tables and charts when they improve understanding. Keep original charts with
 - **Separate control from capability.** Hash embeddings and scripted models can prove the harness works. Their scores cannot prove real search or model quality.
 - **Treat errors explicitly.** Follow the runner's accounting rules. A missing key or a partial run is not a passing full benchmark. Never hide a failed adapter from the results.
 - **Keep provenance.** Copy worthwhile receipts out of `eval/reports/` before a later run overwrites them. Include per-question results when available.
+- **Keep large archives out of git.** A compressed receipt archive over 5 MiB, or a results change adding more than 25 MiB in all, goes to a GitHub Release with `bun eval/runner/receipt-artifacts.ts publish`, which pins its URL, sha256 and size in `docs/receipts-manifest.json` under `external_archives`; recounts read it through `fetchReceiptArchive`, which refuses mismatched bytes. CI's `added-files` job refuses a large added file unless `scripts/added-file-allowlist.json` lists its path and blob id with a reason. [docs/receipt-archives.md](docs/receipt-archives.md) has the steps. Never rewrite history to remove an archive already committed.
 - **Disclose missing evidence.** A historical table without raw results stays historical. New measurements belong beside it, with their own date and code identity.
 - **Protect private data.** Public examples use the fictional corpora or generic placeholders. Do not publish real personal notes, names or secrets.
 - **Plan the eval loop before spending.** Every preregistration registered on or after 2026-11-19 follows the team's eval-loop practices page (`software-factory/evals/eval-loop-practices.md` in the team drive), and `bun eval/runner/prereg.ts` refuses its registry entry in CI unless it carries them as fields ([PREREGISTRATION-TEMPLATE.md](docs/benchmarks/PREREGISTRATION-TEMPLATE.md#registry-entry) has the shape): the `decision` each outcome changes, a pilot per arm in `pilots` on at most a tenth of that arm's budget showing the part under test ran, the judge passes and the units can be supplied, a `judge_check` (at least 100 labelled outputs for a plan frozen on or after 2026-11-22 and 40 for one frozen earlier, kappa of at least 0.6, a judge from another model family, errors read per arm) or the reason there is no model judge, and an `interim_look` at half the units with O'Brien-Fleming bounds at the plan's own alpha and a futility stop when `paid_tier` is `over-500`. A quick look (`paid_tier: "quick-look"`) carries only its question, decision and stop rule, and publishes no number. The results page the entry names carries one `Settled call:` line, the ship-or-kill call the result settled or `none`, and never its cost, which goes to the private ledger. Any Markdown file under `docs/` whose name contains `prereg` or ends in `-protocol.md` counts as a preregistration and needs a registry entry. Entries and preregistration files older than the check are listed in [preregistrations-grandfathered.json](docs/benchmarks/preregistrations-grandfathered.json) and keep their rules; CI refuses any name on that list that wasn't in the repository when the list was first committed.
@@ -90,7 +91,21 @@ CI is the one full test run. `.gstack/pregate.json` maps these exact /ship lane 
 
 Pass the full suite to /ship as `--lane test='bun run test'` and push early, so CI runs beside the review. A pull-request run tests GitHub's merge of the branch into main, so it carries only while the branch contains main's tip. Any other lane command, the typecheck included, runs on your machine. The `tested-tree` job fails when a test file under `test/eval/` or `eval/` registers no tests, because Bun's report leaves the file out and no lane could carry; give it at least one test (a skipped one counts). The record also lists the harness Python tests under `eval/harness-provider/tests/` from the JUnit reports of CI's `harness (pytest)` job (one per pytest group that `bun run harness:test --junit-dir` runs), so a pull request that adds or changes one can carry, and it fails when a tracked `test_*.py` or `*_test.py` file there collects no tests. No lane command runs those files, so no lane's inventory lists them; the pregate requires the ones a change touches.
 
+CI clones without file contents (`filter: blob:none`) and checks out only the files its jobs read (`scripts/ci-sparse-checkout.ts`): everything outside `docs/benchmarks/`, the files directly in it, every Markdown file, the preregistration registry, every artifact the receipts manifest pins and the paths in `scripts/ci-sparse-paths.txt`. When a test starts reading another file under `docs/benchmarks/`, add that path to the list, or CI fails with a missing file.
+
 CI splits the Bun suite into 24 shards by the per-file times in `test/timings.json` and runs them as six jobs of four concurrent `bun test --shard` processes (`scripts/test-shards.ts --job`), each job with a 15-minute limit. Bun shards whole files, so one slow file can't be split, and a file the timings don't list counts as a median file. When you add a test file that takes more than a minute, or a shard job nears 10 minutes, refresh the timings from a CI run's `tested-files-*` reports with `bun scripts/test-timings.ts` (its header has the commands).
+
+/ship's reviewers leave out bulk records with no settings change when they sit in a `records/` folder at any depth
+under a results folder: `review_exclude_paths` in `.gstack/ship-policy.json` matches `docs/benchmarks/*/**/records/**`.
+Put a results pull request's per-question answers, judgments, rows and transcripts there and it needs no exclusion
+pull request first. Keep receipts, run configs, lease files, the write-up and recount scripts outside `records/`, so
+they stay in review; gstack also keeps code, config-named files such as `manifest.json` and any file a program names by
+its full path in review wherever they sit. Data elsewhere, such as a new dataset under `eval/data/`, still needs its
+own pattern, landed before the pull request that adds it, because /ship reads the policy from the base branch.
+`records/` is public and skips review, so it holds only synthetic or public data: never a real person's private
+details and never content from a private brain. A results folder dated 2026-11-30 or later keeps its `.ndjson` and
+`.jsonl` files (compressed or not) under `records/`; `test/eval/results-records-placement.test.ts` fails one that sits
+anywhere else.
 
 ### Versions and the changelog
 
@@ -98,7 +113,7 @@ A pull request never edits `VERSION`, the `version` in `package.json` or a relea
 
 Each pull request merges at its own green head. A GitHub ruleset on main requires one check, CI's `merge-gate` job, which runs after every job the merge waits on and fails unless each one succeeded, so a failed, cancelled or skipped job blocks the merge; it doesn't require the branch to be up to date with main. After /ship writes its receipt, run `gstack-ship-queue ready --pr <n> --no-screen` at that head; the merge is then `gstack-ship-queue land --pr <n> --pin <sha> --allow-repo-commands`, which merges that exact commit or nothing. When main has moved past the pull request's merge base, land builds the pin merged onto main's tip in a throwaway worktree and runs the policy's `land.merged_checks` there: `bun run validate` and `bun eval/runner/prereg.ts`, which took 3.4 minutes together in one timed run, and land stops either one at 15 minutes. Run land as a background command or with a timeout of at least 40 minutes, because a land that is killed partway leaves the land lock held, and every other land refuses with `QUEUE_LAND_LOCKED` until the same land command runs again. Land compares the merged tree's `bun.lock` and `package.json` dependencies with those of the checkout it runs from, so run it from a checkout at main's `bun.lock` with `bun install` done. It merges only when both checks pass, so a branch that is behind main doesn't have to merge main and rerun CI before it lands, unless it changes dependencies. It refuses with `QUEUE_LAND_MERGED_CHECKS` when a check fails, `QUEUE_LAND_NOT_CLEAN` on a conflict, or `QUEUE_NOT_READY` when the dependencies differ; then merge main into the branch, fix what the refusal names, and ship and report the new head. The checks are repo commands, so land runs them only with `--allow-repo-commands` and never under `--dry-run`. They don't run the unit suite or the typecheck, so CI, which runs on every push to main, stays the full check of what landed. A results pull request whose counted runs ran from commits on its own branch still merges by hand as a merge commit, so those commits stay in main's history, and it carries a fragment like any other.
 
-A release follows each merge, and the agent whose pull request just merged cuts it. A release pull request needs no /ship receipt and no `ready` record, because land checks that its head is exactly the release stamp of its merge base.
+Releases are batched: cut one when `changelog.d` on main holds three or more fragments, or once a fragment has waited a day since its pull request merged, whichever comes first, and fold every waiting fragment into it. The agent whose merge brings the count to three cuts it; otherwise the next agent to land a pull request after the day has passed cuts it, or the maintainer does in the daily pass. After a land, `git fetch origin main && bun scripts/release-due.ts` prints `RELEASE_DUE: yes` or `no` with the fragment count and the oldest fragment's wait. A release pull request needs no /ship receipt and no `ready` record, because land checks that its head is exactly the release stamp of its merge base.
 
 1. **Stamp and push the release branch.** From a checkout of this repository, preview with `gstack-release-stamp open --base main --dry-run`, which pushes nothing, then run it with `gh` switched off, so it stops after the push:
 
@@ -236,6 +251,24 @@ Maintain the dated source list in [comparison-systems.md](docs/comparison-system
 When a claim changes, keep the old result identifiable and explain the new evidence. Keep changelog dates, attribution, audit identifiers and unfinished work intact while making their descriptions easier to read.
 
 ## Changelog
+
+### 2026-11-30: Large archives go to releases, and CI checks out a sparse tree
+
+"Evidence rules" adds "Keep large archives out of git": archives over 5 MiB, or more than 25 MiB added in one change,
+go to GitHub Releases with a sha256-pinned manifest row, and CI refuses large added files unless allowlisted. "Test
+lanes and CI" says CI checks out a sparse, blobless tree and where to list a newly read receipt.
+
+### 2026-11-30: Checks for release batching and records/ placement
+
+"Versions and the changelog" names `scripts/release-due.ts`, which says whether a release is due. "Test lanes and CI"
+says `records/` holds no real person's private details or private brain content, and that a test fails a new results
+folder's row files outside `records/`.
+
+### 2026-11-29: Batched releases and a review exclusion for results folders
+
+"Versions and the changelog" cuts a release when three fragments wait or one has waited a day, instead of after every
+merge. "Test lanes and CI" says /ship's reviewers leave out bulk records in a `records/` folder under any results folder,
+so a results pull request that uses one no longer needs an exclusion pull request first.
 
 ### 2026-11-22: The BEAM bridge and LongMemEval's judge retire on OpenAI on 2027-01-14
 

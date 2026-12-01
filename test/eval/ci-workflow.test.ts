@@ -17,14 +17,12 @@ describe('CI workflow gates (audit C5 to C8)', () => {
   });
 
   test('every step fails on its own exit code', () => {
-    const exempt = /\n {6}- id: ([\w-]+)\n {8}uses: actions\/cache\/restore@\S+ # v4\.3\.0\n {8}continue-on-error: true\n {8}timeout-minutes: 2\n {8}with:\n {10}path: \.git\n(?: {10}.*\n)+\n {6}- if: steps\.\1\.outcome == 'failure'\n {8}name: Drop a partly restored git cache\n {8}run: rm -rf \.git\n/g;
     const save = /\n {8}uses: actions\/cache\/save@\S+ # v4\.3\.0\n {8}continue-on-error: true\n {8}timeout-minutes: 5\n/g;
     const pack = /\n {6}- id: harness-pack\n {8}uses: actions\/cache\/restore@\S+ # v4\.3\.0\n {8}continue-on-error: true\n {8}timeout-minutes: 2\n {8}with:\n {10}path: \.harness\/packs\n(?: {10}.*\n)+\n {6}- if: steps\.harness-pack\.outcome == 'failure'\n {8}name: Drop a partly restored harness pack\n {8}run: rm -rf \.harness\/packs\n/g;
-    expect([...workflow.matchAll(exempt)]).toHaveLength(9);
     expect([...workflow.matchAll(pack)]).toHaveLength(1);
-    expect([...workflow.matchAll(save)]).toHaveLength(2);
+    expect([...workflow.matchAll(save)]).toHaveLength(1);
     expect(workflow).toContain("      - if: steps.harness-pack.outcome == 'success' && steps.harness-pack.outputs.cache-hit != 'true'\n        uses: actions/cache/save@");
-    expect(workflow.replace(exempt, '\n').replace(pack, '\n').replace(save, '\n')).not.toContain('continue-on-error');
+    expect(workflow.replace(pack, '\n').replace(save, '\n')).not.toContain('continue-on-error');
     for (const line of runLines()) {
       expect(line).not.toMatch(/\|\|\s*(true|:)/);
       expect(line).not.toMatch(/\|(?!\|)/);
@@ -100,11 +98,87 @@ describe('merge gate', () => {
     const gateNeeds = needs('merge-gate');
     for (const check of policy.changelog_fragments.required_checks as string[]) expect(gateNeeds).toContain(check.replace(/ \(\d+\)$/, ''));
     for (const job of needs('tested-tree')) expect(gateNeeds).toContain(job);
+    expect(gateNeeds).toEqual(expect.arrayContaining(['brainbench', 'person-isolation-postgres']));
+  });
+
+  const steps = () => [...workflow.matchAll(/\n( +)- name: ([^\n]*)\n((?:\1  [^\n]*\n)*)/g)].map(m => ({ name: m[2]!, body: m[3]! }));
+
+  test('every apt step has its own timeout, so a stalled mirror fails the step instead of the job', () => {
+    expect(steps().some(s => s.name === 'Install ripgrep (pinned release binary)')).toBe(true);
+    for (const step of steps().filter(s => /apt(-get)?\b/.test(s.body))) expect(step.body).toMatch(/timeout-minutes: \d+/);
+  });
+
+  test('ripgrep comes from its pinned GitHub release, checked by sha256, never from apt', () => {
+    for (const line of workflow.split('\n').filter(l => !/^\s*#/.test(l))) expect(line).not.toMatch(/apt(-get)?.*\bripgrep\b/);
+    const rg = steps().filter(s => /ripgrep/i.test(s.name));
+    expect(rg).toHaveLength(1);
+    const step = rg[0]!.body;
+    expect(step).not.toMatch(/\bapt/);
+    expect(step).toMatch(/timeout-minutes: \d+/);
+    expect(step).toMatch(/\n +RG_VERSION: \d+\.\d+\.\d+\n/);
+    expect(step).toMatch(/\n +RG_SHA256: [0-9a-f]{64}\n/);
+    expect(step).toContain('curl -fsSL --retry 3 -o "$RUNNER_TEMP/rg.tar.gz" "https://github.com/BurntSushi/ripgrep/releases/download/$RG_VERSION/');
+    expect(step).toContain('&& sha256sum --check --strict "$RUNNER_TEMP/rg.sha256" && tar -xzf');
+    expect(step).not.toContain('||');
   });
 
   test('no job is path-filtered, so every pull request reports the gate', () => {
     expect(workflow).toMatch(/^on:\n  pull_request:\n  push:\n/m);
     expect(workflow).not.toMatch(/paths(-ignore)?:/);
+  });
+});
+
+// Value: protects=CI's download size and the files its checks can read; fails_when=a job goes back to a full checkout or a whole-.git cache, reads files before the sparse set is applied, or the added-file guard stops gating the merge; seam=ci.yml as text, keyless; no_claim=how long GitHub takes to serve the checkout
+describe('sparse blobless checkout and the added-file guard', () => {
+  const jobs = Object.fromEntries(workflow.slice(workflow.indexOf('\njobs:')).split(/^  (?=\w[\w-]*:\n)/m).slice(1).map(j => [j.slice(0, j.indexOf(':')), j]));
+  const sparse = [
+    '      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4',
+    '        with:',
+    '          filter: blob:none',
+    '          fetch-depth: 0',
+    '          sparse-checkout: scripts',
+    '',
+    '      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2',
+    '        with:',
+    '          bun-version: 1.4.4',
+    '',
+    '      - name: Check out the files CI reads (scripts/ci-sparse-checkout.ts)',
+    '        run: bun scripts/ci-sparse-checkout.ts apply',
+    '',
+  ].join('\n');
+
+  test('every job that reads the tree checks out the sparse set first, with full history and no file contents', () => {
+    for (const name of ['checks', 'brainbench', 'person-isolation-postgres', 'tests', 'scoreboard', 'harness']) {
+      const job = jobs[name]!;
+      expect(job).toContain(`    steps:\n${sparse}`);
+      expect(job.split('actions/checkout@')).toHaveLength(2);
+    }
+    expect(jobs['prereg-order']).toContain(`    steps:\n${sparse.replace('ci-sparse-checkout.ts apply\n', 'ci-sparse-checkout.ts apply --prereg-results\n')}`);
+  });
+
+  test('no job caches .git, and only receipt-secrets checks out the whole tree', () => {
+    expect(workflow).not.toMatch(/path: \.git\b/);
+    expect(workflow).not.toContain('git-objects-');
+    expect(jobs['git-cache']).toBeUndefined();
+    const full = Object.entries(jobs).filter(([, j]) => /actions\/checkout@\S+ # v4\n(?! {8}with:)/.test(j)).map(([name]) => name);
+    expect(full).toEqual(['receipt-secrets']);
+    expect(jobs['receipt-secrets']).toContain('run: bash scripts/scan-receipts.sh');
+    expect(jobs['receipt-secrets']).toContain('run: bun scripts/check-comparator-name.ts');
+    expect(jobs['receipt-secrets']).toContain('run: bun eval/runner/name-guard.ts');
+    expect(readFileSync(new URL('./name-guard.test.ts', import.meta.url), 'utf8')).toContain('test.skipIf(SPARSE)(');
+    expect(jobs['receipt-secrets']).toContain('run: bun test test/eval/receipt-machine-paths.test.ts');
+    expect(readFileSync(new URL('./receipt-machine-paths.test.ts', import.meta.url), 'utf8')).toContain("describe.skipIf(SPARSE)('committed receipts'");
+  });
+
+  test('the added-file guard runs on the merge commit against its first parent and gates the merge', () => {
+    const job = jobs['added-files']!;
+    expect(job).toContain('          filter: blob:none\n          fetch-depth: 0\n          sparse-checkout: |\n            scripts\n            eval/runner\n');
+    const imports = [...readFileSync(new URL('../../scripts/check-added-files.ts', import.meta.url), 'utf8').matchAll(/^import .* from '(\.[^']+)';$/gm)].map(m => m[1]);
+    expect(imports).toEqual(['../eval/runner/git-blobs.ts']);
+    expect(job).toContain("BEFORE: ${{ github.event_name == 'push' && github.event.before != '0000000000000000000000000000000000000000' && github.event.before || '' }}");
+    expect(job).toContain('run: bun scripts/check-added-files.ts --base "${BEFORE:-HEAD^1}" --head HEAD');
+    const needs = /needs: \[([^\]]*)\]/.exec(jobs['merge-gate']!)![1]!.split(',').map(s => s.trim());
+    expect(needs).toContain('added-files');
   });
 });
 

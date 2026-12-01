@@ -16,6 +16,8 @@
  *     bootstrapCI / seededSample / computeDelta
  */
 
+import { weightedKappa as weightedKappaOf } from './stats/agreement.ts';
+
 // ─── Whitespace normalization + anchor checks ────────────────────────────
 
 /**
@@ -358,40 +360,12 @@ export function weightedKappa(
   b: string[],
   orderedLabels: string[] = ['FULL', 'PARTIAL', 'ABSENT'],
 ): number {
-  if (a.length !== b.length) {
-    throw new Error(`weightedKappa: length mismatch (a=${a.length}, b=${b.length})`);
-  }
-  const n = a.length;
-  if (n === 0) return NaN;
-  const idx = new Map(orderedLabels.map((l, i) => [l, i]));
-  const toIdx = (label: string, side: string): number => {
-    const i = idx.get(label);
-    if (i === undefined) throw new Error(`weightedKappa: unknown label '${label}' in ${side}`);
-    return i;
-  };
-  const ai = a.map((l) => toIdx(l, 'a'));
-  const bi = b.map((l) => toIdx(l, 'b'));
-
-  let observed = 0;
-  for (let k = 0; k < n; k++) observed += Math.abs(ai[k] - bi[k]);
-  observed /= n;
-  if (observed === 0) return 1; // perfect agreement, degenerate marginals included
-
-  const k = orderedLabels.length;
-  const pa = new Array(k).fill(0);
-  const pb = new Array(k).fill(0);
-  for (let i = 0; i < n; i++) {
-    pa[ai[i]] += 1 / n;
-    pb[bi[i]] += 1 / n;
-  }
-  let expected = 0;
-  for (let i = 0; i < k; i++) {
-    for (let j = 0; j < k; j++) {
-      expected += Math.abs(i - j) * pa[i] * pb[j];
-    }
-  }
-  if (expected === 0) return observed === 0 ? 1 : 0; // unreachable when observed > 0
-  return 1 - observed / expected;
+  const k = weightedKappaOf(a, b, orderedLabels);
+  if (k.refusal === 'length_mismatch') throw new Error(`weightedKappa: length mismatch (a=${a.length}, b=${b.length})`);
+  if (k.refusal === 'unknown_label') throw new Error(`weightedKappa: ${k.reason}`);
+  if (k.refusal === 'empty') return NaN;
+  if (k.po === 1) return 1;
+  return k.kappa!;
 }
 
 // ─── Seeded bootstrap CI + sampling ───────────────────────────────────────

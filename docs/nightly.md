@@ -22,7 +22,7 @@ checks that nothing changed.
 | Suite | What it checks | Scoring |
 |---|---|---|
 | `cat40-hard-m` | Cat 40 Hard world M: company questions an agent answers through gbrain's MCP tools | deterministic |
-| `refresh-barrier-agents` | An agent saves four facts while a refresh holds the first write, as production runs it | deterministic, from the brain, Git and the tool log |
+| `refresh-barrier-agents` | An agent saves four facts while a refresh holds the first write, as production runs it | deterministic, from the brain's pages and facts, Git and the tool log |
 | `refused-write-agents` | The same task with the barrier off, so the first write is refused: does the agent recover? A replay under the request id the refusal names is a retry, not a resend | deterministic |
 | `concurrent-writers` | Seeded keyless trials where writers race refreshes, crashes, kills and imports, on PGLite and Postgres | deterministic |
 | `system-smokes` | Seven keyless smokes on a seeded synthetic brain (below) | deterministic |
@@ -42,10 +42,13 @@ why.
 
 Each invocation runs one gbrain ref (`--ref master`, `--ref stable` or a commit) at one tier:
 
-- **nightly** runs the suites that are cheap to repeat every night: `tool-contract-replay`, `concurrent-writers`,
-  `system-smokes`, `refresh-barrier-agents` and `refused-write-agents`. The two agent suites run on `gpt-6.2-sol`.
-- **matrix** runs every suite with both frontier readers, `claude-opus-5-5` and `gpt-6.2-sol`. On matrix nights the
-  report also compares master with stable.
+- **nightly** runs the keyless suites that are cheap to repeat every night: `tool-contract-replay`,
+  `concurrent-writers` and `system-smokes`.
+- **matrix** runs every suite with both frontier readers, `claude-opus-5-5` and `gpt-6.2-sol`, the two write-agent
+  suites (`refresh-barrier-agents` and `refused-write-agents`) included, so those run once a week. On matrix nights the
+  report also compares master with stable, unless stable is close to master: when gbrain has two or fewer release
+  tags newer than the one `stable` points to, the stable leg is skipped and master is compared with last week's
+  matrix master night instead (see [What the report shows](#what-the-report-shows)).
 - **smoke** runs every item once, with both readers, on master only. It checks that every path works end to end.
 - **bisect** reruns one suite's firing items on one commit. [`bisect.ts`](../eval/runner/nightly/bisect.ts) drives it
   (see [Find the commit that broke something](#find-the-commit-that-broke-something)).
@@ -102,6 +105,12 @@ Each night writes `report.md`, `summary.json` and `outcomes.jsonl.gz` into its n
   too, whatever the judge gave it, because it measured our limit and not gbrain. Rows from older nights that record only
   the finish reason are read the same way. Items the night scheduled and didn't run are shown as not run, with the
   reason, and left out of every rate.
+- **Write-agent rows you can read without a rerun.** A fact counts as saved when a page holds it or, with no page, a
+  live row of gbrain's facts table does: `remember` with no entity page stores the fact there alone and recall finds it,
+  so that fact is neither lost nor missing; two live rows of it, with no page, are a duplicate. A fact a page holds
+  still counts duplicates from pages and Git. Each `refresh-barrier-agents`
+  and `refused-write-agents` row keeps every tool call's arguments and the agent's report as given (`raw`) with the
+  reason it couldn't be read, so a flag can be pinned from the row alone.
 - **Finish reasons.** Every row records the reader's finish reason where the suite's runner records one (the QA
   suites, from memory-qa's reader receipt), and null where it records none: Cat 40 Hard and the Part C agent suites
   keep no per-call finish, and the keyless suites have no reader.
@@ -153,6 +162,14 @@ Each night writes `report.md`, `summary.json` and `outcomes.jsonl.gz` into its n
   and flag on the night they are seen, because the next matrix night is a week away. Cat 40 world M's stable leg runs
   one trial against master's three, so comparing per trial matters there: 2 refusals in 25 trials (0.08 per trial)
   against 5 in 75 (0.0667) is no rise. Each signal flag gives both nights' counts, trials run and rates per trial.
+- **Refused tool calls need three more per 90 trials.** Against any night, refused tool calls flag only when tonight
+  has at least 3 more per 90 trials run than the other night's rate predicts, and at least one more, because one or two
+  extra refusals in 90 trials is run-to-run noise. The other deterministic signals still flag on any rise.
+- **Against last week's matrix night.** When a matrix night skips its stable leg because stable is within two releases
+  of master, the stable night's `night.json` and `summary.json` record why under `stable_leg`, its report says so under
+  its title, and master's report compares master with the latest earlier matrix master night in the output folder,
+  flagging at once as against stable. The automation has to put that night's `master` folder in the output folder for
+  the comparison to be found; without it the report says there was nothing to compare with.
 - **particle-1's agreement with Opus.** On a night that runs particle-1 beside claude-opus-5-5 (`--readers
   claude-opus-5-5,particle-1`), the report checks whether the low-cost reader marks the same items right and wrong as
   Opus. particle-1 runs on the QA suites only: Part C's worker and the Cat 40 Hard runner take Claude and GPT readers,
@@ -294,12 +311,13 @@ Only a run's opener closes it. A night gets its run in one of two ways:
 - **The night opens it.** Pass `--paid --budget-ledger <path> --night-cap-usd <n> --month-cap-usd <n>`. The runner
   records in `night.json` that it opened the run, and closes it when the night, or a later resume of it, ends without a
   stop. A night that stops leaves its run open for the resume.
-- **You open it and pass it in.** A matrix night opens one run for master and stable together:
+- **You open it and pass it in.** A matrix night opens one run for master and stable together. Run stable first:
+  master's report reads tonight's stable night to compare with it, or to learn that stable's leg was skipped.
 
 ```bash
 RUN=$(bun eval/runner/nightly/ledger.ts open --budget-ledger <path> --night <YYYY-MM-DD> --ref matrix --night-cap-usd <n> --month-cap-usd <n>)
-bun eval/runner/nightly/run.ts --ref master --tier matrix --paid --budget-ledger <path> --budget-run-id "$RUN" --out <dir> --gbrain-clone ../gbrain
 bun eval/runner/nightly/run.ts --ref stable --tier matrix --paid --budget-ledger <path> --budget-run-id "$RUN" --out <dir> --gbrain-clone ../gbrain
+bun eval/runner/nightly/run.ts --ref master --tier matrix --paid --budget-ledger <path> --budget-run-id "$RUN" --out <dir> --gbrain-clone ../gbrain
 bun eval/runner/nightly/ledger.ts close --budget-ledger <path> --budget-run-id "$RUN"
 ```
 
@@ -388,6 +406,19 @@ Disclosure: Y Combinator, which Garry Tan runs, is an investor in Particle, whic
 [disclosures](disclosures.md).
 
 ## Changelog
+
+### 2026-11-30: Facts stored without a page count as saved, and write-agent rows keep the report and call arguments
+
+The write-agent scorer read only pages and Git, so a fact `remember` stored in gbrain's facts table with no entity page
+to write through to scored as lost, although recall finds it. It now counts as saved once. Write-agent rows also keep
+each tool call's arguments and the report's raw text and parse reason, which the 2026-11-30 rows dropped.
+
+### 2026-11-30: Write-agent suites run weekly, a close stable leg is skipped, and refusals need three more per 90 trials
+
+The nightly tier dropped `refresh-barrier-agents` and `refused-write-agents`, which now run only on the weekly matrix.
+A matrix night skips its stable leg when stable is within two releases of master and compares master with last week's
+matrix master night instead, recording why. Refused tool calls flag only at 3 more per 90 trials, since one extra
+refusal was run-to-run noise.
 
 ### 2026-11-23: SOTA leader and dev-test answers skip the canonical judge
 

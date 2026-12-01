@@ -11,6 +11,9 @@
 # another format (zip, xz, zstd, bzip2, 7z, lz4, compress, lzip, rar), or with a member that is not UTF-8 text, fails
 # unread. gitleaks is pinned by version and sha256; findings are redacted.
 #   bash scripts/scan-receipts.sh            (downloads gitleaks into a temporary directory)
+#   bash scripts/scan-receipts.sh <file>...  (scans only these files, as receipts that were never reviewed, and fails on
+#                                             one it cannot read: each must be UTF-8 text, gzip or a tarball;
+#                                             eval/runner/receipt-artifacts.ts publish runs it before uploading)
 #   GITLEAKS=/path/to/gitleaks bash scripts/scan-receipts.sh
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -27,21 +30,33 @@ if [ -z "$bin" ]; then
   tar -xzf "$tmp/gitleaks.tgz" -C "$tmp" gitleaks
   bin="$tmp/gitleaks"
 fi
-status=0 scanned=0
+status=0 scanned=0 named=0
+dirs=(docs/benchmarks) roots=(docs/benchmarks results baselines qrels)
+if [ "$#" -gt 0 ]; then
+  i=0 named=1
+  for f in "$@"; do
+    if [ -L "$f" ] || [ ! -f "$f" ]; then echo "scan-receipts: not a regular file: $f"; exit 1; fi
+    i=$((i + 1))
+    mkdir -p "$tmp/files/$i/receipts"
+    cp "$f" "$tmp/files/$i/receipts/"
+  done
+  dirs=("$tmp/files") roots=("$tmp/files")
+fi
 while IFS= read -r dir; do
   echo "scanning $dir"
   scanned=$((scanned + 1))
   "$bin" dir "$dir" --no-banner --redact --exit-code 1 || status=1
-done < <(find docs/benchmarks -type d \( -name receipts -o -name '*-scoreboard' -o -path docs/benchmarks/2026-11-16-w0-keyless-repin/counted \) | sort)
+done < <(find "${dirs[@]}" -type d \( -name receipts -o -name '*-scoreboard' -o -path docs/benchmarks/2026-11-16-w0-keyless-repin/counted \) | sort)
 # gitleaks reads a file in 10,000-byte chunks, drops the rest of a file at a chunk whose first bytes look like a
 # binary format, and skips some paths (.svg, .bin, node_modules). So each member, which must be UTF-8 text without NUL
 # bytes, is cut into overlapping windows, each written as a numbered piece under a fixed header line. A piece is
 # shorter than one chunk, so gitleaks reads it whole, and a secret up to 4,500 bytes long (an RSA-4096 private key in
 # PEM is about 3,300) lies whole inside some piece. pieces.tsv maps a piece back to its member.
 mkdir "$tmp/pieces" "$tmp/members"
-python3 - "$REVIEWED" "$VERSION" "$tmp/pieces" "$tmp/pieces.tsv" "$tmp/members" docs/benchmarks results baselines qrels <<'EOF' || status=1
+SCAN_NAMED=$named python3 - "$REVIEWED" "$VERSION" "$tmp/pieces" "$tmp/pieces.tsv" "$tmp/members" "${roots[@]}" <<'EOF' || status=1
 import gzip, hashlib, json, os, posixpath, shutil, stat, subprocess, sys, tempfile
 reviewed_path, version, pieces, index, members, *roots = sys.argv[1:]
+named = os.environ.get("SCAN_NAMED") == "1"
 WINDOW, OVERLAP, HEADER = 9000, 4500, b"#" * 400 + b"\n"
 # Leading bytes of zip, xz, zstd, bzip2, 7z, lz4, compress (.Z), lzip and rar; receipt-machine-paths.test.ts refuses the same.
 UNREADABLE = [bytes.fromhex(m) for m in ("504b0304", "fd377a585a00", "28b52ffd", "425a68", "377abcaf271c", "04224d18", "1f9d", "4c5a4950", "526172211a07")]
@@ -131,6 +146,9 @@ for root in roots:
                 head = f.read(262)
             other = name.endswith((".zip", ".xz", ".zst", ".bz2", ".7z")) or any(head.startswith(m) for m in UNREADABLE)
             if not (other or name.endswith((".tgz", ".tar", ".gz")) or head[:2] == b"\x1f\x8b" or head[257:262] == b"ustar"):
+                if named:
+                    with open(path, "rb") as f:
+                        window(path, f.read())
                 continue
             found += 1
             digest = hashlib.sha256()
