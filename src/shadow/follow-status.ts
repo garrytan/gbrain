@@ -19,7 +19,7 @@ import { safePassError } from './pass-error.ts';
 import { readSeedRecord, RESEED_STEPS } from './seed.ts';
 import { writeSampleRate, type ShadowState } from './state.ts';
 import { readFaults } from './ledger.ts';
-import { outstandingReceipts, readWriteSnapshot } from './write-compare.ts';
+import { outstandingReceipts, readWriteSnapshot, type WriteTallyFile } from './write-compare.ts';
 
 export interface ProbeRecord {
   state: 'pass' | 'fail' | 'not_run'; checked_at: string | null; server_version: string | null; collation: string | null; mismatches: number;
@@ -254,6 +254,11 @@ export interface FollowStatus {
     legacy_lines?: number;
     /** Write windows a crash of the serving process lost (`write_window_lost`): the samples they held are of unknown number, booked as one loss each and never compared or counted toward the write bar. State stays `capability_missing` for the rest of the epoch. */
     write_windows_lost?: number;
+    /**
+     * Chunk, tag and alias write comparisons (write-families.ts), by table: kept apart from `comparable` and `unexplained_difference`, never counted toward the write bar; a difference fails criterion 5.
+     * `family_compare: 1` says this status carries them: a reader that finds it without a readable `families` has no evidence.
+     */
+    family_compare?: 1; families?: Record<string, { comparable: number; unexplained_difference: number }>;
   };
   fingerprints: { checked_rows: number; mismatches: number; relation_level_fact_writes?: number; probe: ProbeRecord };
   seed: { seed_id: string | null; finished_at: string | null; unseeded_gap_rows_total: number | null };
@@ -337,7 +342,7 @@ export function buildFollowStatus(dir: string, state: ShadowState | null, now: D
       ...(pendingMarkers.length ? { pending_markers: pendingMarkers.slice(0, 8) } : {}),
       ...(legacy ? { legacy_lines: legacy } : {}),
       ...(windowsLost ? { write_windows_lost: windowsLost } : {}),
-      ...(writes ? { capability_missing_by_family: writes.capability_missing_by_family, uncomparable_by_reason: writes.uncomparable_by_reason } : {}),
+      ...(writes ? { capability_missing_by_family: writes.capability_missing_by_family, uncomparable_by_reason: writes.uncomparable_by_reason, family_compare: 1 as const, families: familyResults(writes) } : {}),
     },
     fingerprints: {
       checked_rows: counted?.fingerprints.checked_rows ?? 0, mismatches: counted?.fingerprints.mismatches ?? 0,
@@ -347,6 +352,12 @@ export function buildFollowStatus(dir: string, state: ShadowState | null, now: D
     allocators: counted?.allocators ?? { verified: false, checked_at: null },
     primary_refreshes: { nonterminal_rows: lastFullEver?.nonterminal_refresh_rows ?? null, checked_at: lastFullEver?.nonterminal_refresh_rows === undefined ? null : lastFullEver.finished_at },
   };
+}
+
+/** The chunk, tag and alias verdicts of the tally, by table (every table either map names). */
+function familyResults(writes: WriteTallyFile): Record<string, { comparable: number; unexplained_difference: number }> {
+  const ok = writes.family_comparable ?? {}; const bad = writes.family_unexplained_difference ?? {};
+  return Object.fromEntries([...new Set([...Object.keys(ok), ...Object.keys(bad)])].sort().map((f) => [f, { comparable: ok[f] ?? 0, unexplained_difference: bad[f] ?? 0 }]));
 }
 
 /** A short readable block for the markdown status. */
@@ -363,6 +374,8 @@ export function renderFollowStatus(s: FollowStatus): string[] {
   const wc = s.write_comparisons;
   const families = Object.entries(wc.capability_missing_by_family ?? {}).map(([name, n]) => `${name} ${n}`).join(', ');
   lines.push(`  allocators: ${s.allocators.verified ? `verified ${s.allocators.checked_at}` : 'not verified'}; write comparisons: ${wc.state}`);
+  const fam = Object.entries(wc.families ?? {}).map(([f, n]) => `${f} comparable ${n.comparable}, unexplained ${n.unexplained_difference}`).join('; ');
+  if (wc.family_compare) lines.push(`    chunk, tag and alias writes (epoch, kept apart from the write bar; a difference fails criterion 5): ${fam || 'none compared yet'}`);
   lines.push(`    writes (epoch): comparable ${wc.comparable}, unexplained ${wc.unexplained_difference}, uncomparable ${wc.uncomparable}; capability_missing ${wc.capability_missing}${families ? ` (by family: ${families})` : ''}${wc.unresolved_replays ? `; ${wc.unresolved_replays} replay(s) with no verdict written yet, so no evidence` : ''}${wc.outstanding_receipts?.length ? `; sent count(s) still on disk: ${wc.outstanding_receipts.join(', ')}` : ''}${wc.outstanding_sessions?.length ? `; owed sample(s) not settled yet: ${wc.outstanding_sessions.join(', ')}` : ''}${wc.pending_markers?.length ? `; pending marker(s) hold the write count closed: ${wc.pending_markers.join(', ')}; ${PENDING_MARKER_STEP}` : ''}${wc.legacy_lines ? '; lost samples with no session named (an older writer), so no evidence for this epoch' : ''}${wc.write_windows_lost ? `; ${wc.write_windows_lost} write window(s) lost in a crash (sample count unknown, never compared or counted toward the write bar), so no evidence for the rest of this epoch` : ''}; ${WRITE_COVERAGE_LIMIT}; ${WRITE_PGLITE_LIMIT}; ${WRITE_CLIENT_LIMIT}`);
   return lines;
 }

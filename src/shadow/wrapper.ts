@@ -320,10 +320,11 @@ function buildProxy<E extends BrainEngine>(engine: E, sink: ShadowSink, opts: Sh
   const cache = new Map<PropertyKey, { original: Function; wrapped: Function }>();
   /**
    * The engine every member runs on. With write sampling on, outside a transaction, a facade of `engine` whose driver handle is held (statement-hold.ts) by the
-   * hold of the sampled write whose call this is. The sampler's own reads (preimage, read-back) use `engine` itself, which nothing holds. Inside a transaction,
-   * and with sampling off, `engine` itself: write sampling is off inside transactions, so nothing there is held.
+   * hold of the sampled write whose call this is. The sampler's own reads (preimage, read-back) use `engine` itself, which nothing holds. Inside a transaction
+   * with a sampler scope (opened only by the tests-only switch), a facade held by the scope's hold; in any other transaction, and with sampling off, `engine` itself: nothing there is held.
    */
-  const self: E = opts.writes?.samples() && !inTransaction ? holdFacade(engine, rootHoldOf(engine), true) : engine;
+  const txHold = inTransaction ? txWrites?.scope?.hold : undefined;
+  const self: E = opts.writes?.samples() && !inTransaction ? holdFacade(engine, rootHoldOf(engine), true) : txHold ? holdFacade(engine, () => txHold, false) : engine; // a transaction with a sampler scope (tests only): its statements wait in the scope's hold while a sampled write reads its preimage
 
   const use = (op: string, field: UsageField): void => { try { sink.use?.(op, field); } catch { /* fail open */ } };
 
@@ -451,8 +452,13 @@ function buildProxy<E extends BrainEngine>(engine: E, sink: ShadowSink, opts: Sh
 
   /** Tells the sampler's scope each write member the transaction makes (before it runs); an ignored member (locks, logs, caches) changes nothing the comparison reads. */
   const noted = (name: string, fn: Function, scope: TxScope, path: number[]): Function => function notedWrite(this: unknown, ...args: unknown[]) {
-    try { if (memberKind(name) !== 'ignored' && mayWrite(name, args)) scope.note(name, args, path); } catch { /* the shadow never fails a call */ }
-    return fn.apply(this, args);
+    let entry: { failed?: boolean } | void = undefined;
+    try { if (memberKind(name) !== 'ignored' && mayWrite(name, args)) entry = scope.note(name, args, path); } catch { /* the shadow never fails a call */ }
+    // A chunk, tag or alias write that throws or rejects did not happen: its entry says so, and the commit judges the sample without it.
+    let out: unknown;
+    try { out = fn.apply(this, args); } catch (error) { if (entry) entry.failed = true; throw error; }
+    if (entry && isThenable(out)) void Promise.resolve(out).then(undefined, () => { entry.failed = true; });
+    return out;
   };
 
   /**
