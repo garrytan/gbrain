@@ -612,7 +612,9 @@ export class PgliteStatementCache {
       const entry = { sql, params: sent, inTransaction, after, taken: false };
       this.passedOn.push(entry);
       const done = () => { this.passedOn.splice(this.passedOn.indexOf(entry), 1); };
-      return (owner.query(sql, sent) as Promise<Results>).then(result => {
+      let sending: Promise<Results>;
+      try { sending = owner.query(sql, sent) as Promise<Results>; } catch (error) { done(); return Promise.reject(error); }
+      return sending.then(result => {
         done();
         if (entry.taken) return result;
         return db._runExclusiveTransaction(() => after(text => this.probeNow(text, inTransaction && openWhenSent))).then(() => result, () => result);

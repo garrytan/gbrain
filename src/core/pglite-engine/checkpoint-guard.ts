@@ -168,8 +168,13 @@ export class PgliteCheckpointGuard {
           pg_catalog.pg_size_bytes(pg_catalog.current_setting('wal_segment_size'))::pg_catalog.float8 AS segment,
           pg_catalog.current_setting('checkpoint_completion_target')::pg_catalog.float8 AS target`) : null;
     const since = query('SELECT pg_catalog.pg_wal_lsn_diff(pg_catalog.pg_current_wal_lsn(), redo_lsn)::pg_catalog.float8 AS since_redo FROM pg_catalog.pg_control_checkpoint()');
-    // A reading skipped because a transaction was open is no reading at all.
-    return Promise.all([settings, since]).then(([s, w]) => s === undefined || w === undefined ? undefined : ({ settings: s?.rows[0], since: w.rows[0] }));
+    // Both reads settle before the probe does, so a failed one never lets the caller (or shutdown) overtake the other. A
+    // reading skipped because a transaction was open is no reading at all.
+    return Promise.allSettled([settings, since]).then(([s, w]) => {
+      if (s.status === 'rejected') throw s.reason;
+      if (w.status === 'rejected') throw w.reason;
+      return s.value === undefined || w.value === undefined ? undefined : { settings: s.value?.rows[0], since: w.value.rows[0] };
+    });
   }
 
   /** Whether WAL since redo passed the threshold; false (after one warning) when the probe cannot answer, false and silent when it was skipped. */

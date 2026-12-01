@@ -587,6 +587,16 @@ describe('handles and overrides around the guarded statement path', () => {
   });
   afterAll(async () => { await engine.disconnect(); });
 
+  test('a query override that throws synchronously reaches the caller and leaves no statement held for the probe', async () => {
+    const db = (engine as unknown as { db: { query: (...args: unknown[]) => Promise<unknown> } }).db;
+    const query = db.query.bind(db);
+    db.query = (...args: unknown[]) => { if (/sync_throw_rows/.test(String(args[0]))) throw new Error('override threw'); return query(...args); };
+    try {
+      await expect(engine.executeRaw('INSERT INTO sync_throw_rows VALUES (1)')).rejects.toThrow('override threw');
+    } finally { delete (db as { query?: unknown }).query; }
+    expect((engine as unknown as { _statements: { passedOn: unknown[] } })._statements.passedOn).toEqual([]);
+  });
+
   test('a query override installed on the handle owns a guarded write: its error reaches the caller and nothing is written', async () => {
     await engine.executeRaw('CREATE TABLE override_rows (id int)');
     const db = (engine as unknown as { db: { query: (...args: unknown[]) => Promise<unknown> } }).db;
@@ -803,5 +813,22 @@ describe('engine-sql writes take the guard (GBRA-69 stamp wedge)', () => {
     const spy = install(engine, { threshold: Number.MAX_SAFE_INTEGER });
     await engine.markPagesExtractedBatch(refs, new Date().toISOString());
     expect(spy.checkpoints()).toBe(0);
+  });
+});
+
+describe('a failed probe read', () => {
+  test('the probe settles only after both of its reads settle, so a failed settings read never lets shutdown overtake the WAL read', async () => {
+    let releaseWal = () => {};
+    let walSettled = false;
+    const guard = new PgliteCheckpointGuard(undefined, () => {});
+    const run = (sql: string) => /max_wal_size/.test(sql) ? Promise.reject(new Error('settings read failed'))
+      : new Promise<{ rows: Array<Record<string, unknown>> }>(resolve => { releaseWal = () => { walSettled = true; resolve({ rows: [{ since_redo: 0 }] }); }; });
+    let settled = false;
+    const probe = guard.afterStatement(run).then(() => { settled = true; });
+    await new Promise(resolve => setTimeout(resolve, 20));
+    expect(settled).toBe(false);
+    releaseWal();
+    await probe;
+    expect({ settled, walSettled }).toEqual({ settled: true, walSettled: true });
   });
 });
