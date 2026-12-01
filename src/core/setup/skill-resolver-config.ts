@@ -263,6 +263,7 @@ export function readSkillFollowConfig(home: string): SkillFollowConfig {
 
 /** Update skills.follow.* in config.json atomically; null unsets a leaf. */
 export function writeSkillFollowConfig(home: string, patch: { enabled?: boolean | null; publish?: boolean | null; source?: string | null }): void {
+  if (patch.source === 'default') throw new Error('skills.follow.source cannot be "default"; use a dedicated personal skills source id.');
   const read = readResolverConfig(home);
   if (read.state === 'unreadable') throw new Error(`${read.path} cannot be read (${read.why})`);
   const doc = read.state === 'ok' ? structuredClone(read.doc) : {};
@@ -336,6 +337,7 @@ export function runSkillFollowConfigKey(args: string[], home: string): boolean {
     return true;
   }
   if (!FOLLOW_SOURCE_RE.test(raw)) return fail(`${key} must be a lowercase source id (a-z, 0-9, _ and -, up to 64); got "${raw}". Nothing was written.`, 2);
+  if (raw === 'default') return fail(`${key} cannot be "default" (the default memory source stays untouched); use a dedicated source id such as personal-skills. Nothing was written.`, 2);
   writeSkillFollowConfig(home, { source: raw });
   console.log(`Set ${key} = ${JSON.stringify(raw)} (file plane: ${read.path})`);
   return true;

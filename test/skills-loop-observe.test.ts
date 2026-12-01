@@ -473,4 +473,48 @@ describe('observed capture', () => {
     expect(missing.exitCode).not.toBe(0);
     removeHookBatchFile(batchName, s.env); // no-op when already gone
   });
+
+  test('Pass 3 regression: active batch file prevents outcome-trim horizon from advancing past lagging batch cursors', async () => {
+    const s = sandbox();
+    const outFile = join(s.home, 'lagging-batch.log');
+    hook(s.gb, '50-lag', 'printf "%s\n" "$GBRAIN_SKILL_SAVE_CURSOR" >> ' + JSON.stringify(outFile));
+    const hookState = join(s.gb, 'skill-save-hooks');
+    mkdirSync(hookState, { recursive: true, mode: 0o700 });
+    const gen = 'cafebabe0002';
+    const cur = (id: number) => `v1.${gen}.${id}`;
+    const makeSaveLine = (id: number) => JSON.stringify({
+      v: 1,
+      at: '2026-12-01T00:00:00.000Z',
+      saver: 'gbrain-observe',
+      event: 'saved',
+      skill: `lag-${id}`,
+      dir: join(s.skills, `lag-${id}`),
+      cursor: cur(id),
+    });
+
+    // Lagging batch runner still holds cursor 5 while 600 later cursors (6..605) finish and trigger trim!
+    const batchName = 'batch-aabbccdd00112233.json';
+    writeFileSync(join(hookState, batchName), JSON.stringify([cur(5), cur(9)]), { mode: 0o600 });
+    const prior: string[] = [];
+    for (let id = 1; id <= 605; id++) {
+      if (id === 5 || id === 9) continue;
+      prior.push(JSON.stringify({ at: '2026-12-01T00:00:00.000Z', cursor: cur(id), claimed: true }));
+    }
+    writeFileSync(join(hookState, 'outcomes.jsonl'), prior.join('\n') + '\n');
+
+    // Trigger trim at 606 -> horizon MUST stay <= 4 (activeMin - 1) so lagging cursor 5 is NOT dropped!
+    const rHigh = await runSaveHooks(cur(606), makeSaveLine(606), s.env);
+    expect(rHigh.already_run).toBe(false);
+    const afterTrim = readHookOutcomes(s.env);
+    const horizon = afterTrim.find((o): o is Extract<typeof o, { horizon: true }> => 'horizon' in o && o.horizon === true);
+    expect(horizon?.cursor).toBe(cur(4));
+
+    const rLag5 = await runSaveHooks(cur(5), makeSaveLine(5), s.env);
+    expect(rLag5.already_run).toBe(false);
+    const rLag9 = await runSaveHooks(cur(9), makeSaveLine(9), s.env);
+    expect(rLag9.already_run).toBe(false);
+    // Already-claimed cursor 1 (<= 4) still dedupes!
+    expect((await runSaveHooks(cur(1), makeSaveLine(1), s.env)).already_run).toBe(true);
+    removeHookBatchFile(batchName, s.env);
+  });
 });

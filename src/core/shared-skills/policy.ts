@@ -47,7 +47,7 @@ async function remoteCallerSpeaksAsLiveOwner(
 ): Promise<boolean> {
   const access = currentCallerAccess();
   if (access.actor || access.audience !== null || ctx.viaSubagent === true) return false;
-  if (slugFenced || ctx.allowedSlugPrefixes?.length || ctx.auth?.boundSlugPrefixes || ctx.auth?.fenceProjectionDegraded) return false;
+  if (slugFenced || ctx.allowedSlugPrefixes != null || ctx.auth?.boundSlugPrefixes != null || ctx.auth?.fenceProjectionDegraded) return false;
   if (ctx.auth?.principal && await ctx.engine.readWriterSlugFence(ctx.auth.principal) != null) return false;
   const owner = await ownerMemberId(ctx.engine);
   if (!owner || !callerMemberId || callerMemberId !== owner) return false;
@@ -99,8 +99,11 @@ export async function authorizeSkillRead(ctx: OperationContext, operation: strin
     }
     const scopes = (auth?.scopes ?? verified.grant.scopes).filter(value =>
       hasScope(verified.grant.scopes, value) && hasScope(row.grant_ceiling.scopes, value));
-    const stdioMember = ctx.stdioMember?.trim() || (await ctx.engine.getConfig('mcp.stdio_member'))?.trim() || null;
-    const slugFenced = Boolean(verified.grant.slugPrefixes?.length || row.grant_ceiling.slugPrefixes?.length);
+    const stdioMember = ctx.stdioMember !== undefined
+      ? (ctx.stdioMember?.trim() || null)
+      : ((await ctx.engine.getConfig('mcp.stdio_member'))?.trim() || null);
+    const liveStdioSlugFence = await ctx.engine.readWriterSlugFence(verified.principal);
+    const slugFenced = verified.grant.slugPrefixes != null || row.grant_ceiling.slugPrefixes != null || liveStdioSlugFence != null;
     const filteredIds = await filterOwnerOnlySkillSources(ctx, ids, stdioMember, slugFenced);
     return { ...ctx, ...(filteredIds === null ? {} : { sourceId: filteredIds[0] ?? '__denied__' }), auth: {
       token: '', clientId: verified.principal.id, ...auth, scopes, allowedOperations: operations,

@@ -17,6 +17,7 @@
  *     Supports repo-less and git-backed target sources without touching `default`.
  * - `gbrain skills share --reject <proposal_id> [--reason <text>] [--json]`
  */
+import { isUtf8 } from 'node:buffer';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, statSync } from 'node:fs';
 import { join } from 'node:path';
@@ -27,15 +28,17 @@ import type { SharedSkillFileInput, SkillFileClass } from '../core/shared-skills
 import { submitSharedSkillMutation } from '../core/shared-skills/publication.ts';
 import { sourceIsOwnerOnly } from '../core/access/owner-only.ts';
 import { getWriteRequest } from '../core/persistence/journal.ts';
-import { isTerminal } from '../core/persistence/model.ts';
+import { isTerminal, TERMINAL_STATES, type RequestState } from '../core/persistence/model.ts';
 import { requestPrincipalForContext } from '../core/persistence/page-mutations.ts';
 import { persistenceResidentOwner } from '../core/persistence/resident-owner.ts';
+import { scanText } from '../core/secret-scan.ts';
 import { readSkillFollowConfig } from '../core/setup/skill-resolver-config.ts';
 import { checkSkillBytes, type CheckHarness, type CheckResult } from '../core/skills/check.ts';
 import { resolverHome } from '../core/skills/resolver/paths.ts';
 import {
   buildPutSkillFiles,
   PERSONAL_SKILLS_SOURCE_DEFAULT,
+  scanKnownNames,
   SHARE_PACK_ID_DEFAULT,
   SKILL_SOURCE_ID_RE,
 } from '../core/skills/sync-bundle.ts';
@@ -69,6 +72,7 @@ export interface ShareProposal {
   decision_reason?: string;
   skill_name: string;
   source_id: string;
+  target_source_incarnation?: string;
   pack_id: string;
   description: string;
   triggers: string[];
@@ -87,6 +91,7 @@ export interface ShareProposal {
   files: SharedSkillFileInput[];
   published_revision?: string;
   write_request_id?: string;
+  claim_expires_at?: string;
 }
 
 export interface SharePreviewResult {
@@ -230,8 +235,63 @@ async function inspectPendingWriteRequest(
     const rev = typeof anyRow.outcome?.revision === 'string' ? anyRow.outcome.revision : undefined;
     return { kind: 'committed', revision: rev };
   }
-  if (anyRow.state === 'failed' || anyRow.state === 'cancelled') return { kind: 'failed' };
+  if (TERMINAL_STATES.has(anyRow.state as RequestState)) return { kind: 'failed' };
   return { kind: 'in_flight' };
+}
+
+const CLAIM_LEASE_MS = 60_000;
+
+function isClaimLeaseActive(proposal: ShareProposal): boolean {
+  if (!proposal.claim_expires_at) return false;
+  const exp = Date.parse(proposal.claim_expires_at);
+  return Number.isFinite(exp) && exp > Date.now();
+}
+
+async function rescanProposalAtApprove(
+  proposal: ShareProposal,
+  engine: BrainEngine,
+  opts: OpenSkillBrainOptions,
+): Promise<void> {
+  const g8 = await fetchKnownNamesFromBrain({ ...opts, engine });
+  if (!g8.ok) {
+    throw opError(
+      'skill_check_failed',
+      `Cannot approve share proposal "${proposal.proposal_id}": G8 known_names re-check failed (${g8.message}). Nothing was published.`,
+      'Ensure G8 known_names is reachable on this brain and retry --approve.',
+    );
+  }
+  const contents = new Map<string, Buffer>();
+  const metas: Array<{ path: string; bytes: number; sha256: string }> = [];
+  const secrets: Array<{ file: string; line: number; pattern: string }> = [];
+  for (const f of proposal.files) {
+    const buf = fileBufferFromInput(f);
+    contents.set(f.path, buf);
+    metas.push({ path: f.path, bytes: buf.length, sha256: sha256(buf) });
+    if (isUtf8(buf) && !buf.includes(0)) {
+      for (const hit of scanText(buf.toString('utf8'))) {
+        secrets.push({ file: f.path, line: hit.line, pattern: hit.pattern });
+      }
+    }
+  }
+  const nameHits = scanKnownNames(metas, contents, g8.people);
+  if (nameHits.length > 0 || secrets.length > 0) {
+    const parts: string[] = [];
+    if (nameHits.length > 0) {
+      parts.push(`${nameHits.length} known-person name hit(s): ${nameHits.slice(0, 5).map(h => `${h.file}:${h.line} (${h.slug})`).join(', ')}`);
+    }
+    if (secrets.length > 0) parts.push(`${secrets.length} secret hit(s)`);
+    const err = opError(
+      'skill_check_failed',
+      `Share proposal "${proposal.proposal_id}" failed live approve-time privacy scrub: ${parts.join('; ')}. Nothing was published.`,
+      'Reject this proposal, scrub the flagged names or secrets from the skill folder, and create a fresh share proposal.',
+    );
+    throw new ShareStructuredError(err, {
+      names_source: 'g8',
+      known_names_digest: g8.digest,
+      name_hits: nameHits,
+      secrets,
+    });
+  }
 }
 
 export async function previewAndProposeShare(
@@ -399,13 +459,13 @@ export async function previewAndProposeShare(
   try {
     const engine = await client.localEngine();
     let resolvedPackId = packId;
-    const [existingPack] = await engine.executeRaw<{ pack_id: string }>(
-      `SELECT p.pack_id FROM shared_skill_packs p JOIN sources s
-         ON s.id=p.source_id AND s.incarnation=p.source_incarnation
+    const [existingTarget] = await engine.executeRaw<{ incarnation: string; pack_id: string | null }>(
+      `SELECT s.incarnation, p.pack_id FROM sources s
+         LEFT JOIN shared_skill_packs p ON p.source_id=s.id AND p.source_incarnation=s.incarnation
          WHERE s.id=$1 AND NOT s.archived LIMIT 1`,
       [sourceId],
     );
-    if (existingPack?.pack_id && !opts.packId) resolvedPackId = existingPack.pack_id;
+    if (existingTarget?.pack_id && !opts.packId) resolvedPackId = existingTarget.pack_id;
 
     const proposal: ShareProposal = {
       version: 1,
@@ -414,6 +474,7 @@ export async function previewAndProposeShare(
       created_at: new Date().toISOString(),
       skill_name: skillName,
       source_id: sourceId,
+      ...(existingTarget?.incarnation ? { target_source_incarnation: existingTarget.incarnation } : {}),
       pack_id: resolvedPackId,
       description: bundle.description || `Shared skill ${skillName}`,
       triggers: bundle.triggers,
@@ -524,7 +585,7 @@ export async function approveShareProposal(
             default_untouched: true,
           };
         }
-        if (pending.kind === 'in_flight') {
+        if (pending.kind === 'in_flight' || (pending.kind === 'missing' && isClaimLeaseActive(proposal))) {
           return {
             proposal_id: proposal.proposal_id,
             status: 'pending' as const,
@@ -572,6 +633,8 @@ export async function approveShareProposal(
         `Inspect the proposal with gbrain skills share --show ${proposalId} --json before approving.`,
       );
     }
+    // Re-run live G8 known_names + secrets scrub against current brain state before publishing.
+    await rescanProposalAtApprove(proposal, engine, opts);
 
     if (!opts.yes) {
       const err = opError(
@@ -609,21 +672,37 @@ export async function approveShareProposal(
       ownerOnly: false,
       allowPolicyUpdate: false,
       enableRemotePublish: false,
+      initialClasses: proposal.file_classes,
+      initialAllowFollow: false,
       env: opts.env ?? process.env,
     });
+    if (proposal.target_source_incarnation && proposal.target_source_incarnation !== provisioned.source_incarnation) {
+      throw opError(
+        'source_changed',
+        `Target source "${proposal.source_id}" changed incarnation since proposal "${proposalId}" was created. Nothing was published.`,
+        'Reject this proposal and create a fresh one against the current target source.',
+      );
+    }
 
     const [existingPack] = await engine.executeRaw<{ pack_id: string }>(
       'SELECT pack_id FROM shared_skill_packs WHERE source_id=$1 AND source_incarnation=$2::uuid',
       [proposal.source_id, provisioned.source_incarnation],
     );
-    const packId = existingPack?.pack_id ?? proposal.pack_id;
+    if (existingPack?.pack_id && existingPack.pack_id !== proposal.pack_id) {
+      throw opError(
+        'local_conflict',
+        `Target source "${proposal.source_id}" pack drifted from "${proposal.pack_id}" to "${existingPack.pack_id}" since proposal "${proposalId}" was created. Nothing was published.`,
+        'Reject this proposal and create a fresh one targeting the current pack.',
+      );
+    }
+    const packId = proposal.pack_id;
 
     const [head] = await engine.executeRaw<{ revision: string }>(
       'SELECT revision FROM shared_skill_heads WHERE source_id=$1 AND source_incarnation=$2::uuid AND pack_id=$3 AND name=$4',
       [proposal.source_id, provisioned.source_incarnation, packId, proposal.skill_name],
     );
 
-    // Atomically claim the proposal under FOR UPDATE before submitting the mutation so concurrent --approve calls cannot double-publish.
+    // Atomically claim the proposal under FOR UPDATE with a bounded lease before submitting the mutation so concurrent --approve/--reject calls cannot race.
     const requestId = randomUUID();
     const priorSnapshot = await mutateProposalTx(engine, proposalId, current => {
       const canClaim = Boolean(
@@ -639,7 +718,13 @@ export async function approveShareProposal(
           'Only proposals in status "proposed" (or failed pending writes) can be approved.',
         );
       }
-      const claiming: ShareProposal = { ...current, status: 'pending', write_request_id: requestId, decided_at: new Date().toISOString() };
+      const claiming: ShareProposal = {
+        ...current,
+        status: 'pending',
+        write_request_id: requestId,
+        decided_at: new Date().toISOString(),
+        claim_expires_at: new Date(Date.now() + CLAIM_LEASE_MS).toISOString(),
+      };
       return { next: claiming, result: current };
     });
 
@@ -664,12 +749,11 @@ export async function approveShareProposal(
       // Admitted-but-pending writes stay status='pending' bound to their write_request_id (never reverted to proposed).
       if (err instanceof OperationError && err.code === 'write_pending') {
         const effectiveReqId = err.writeRequest?.request_id ?? requestId;
-        if (effectiveReqId !== requestId) {
-          await mutateProposalTx(engine, proposalId, current => {
-            if (!current || current.status !== 'pending' || current.write_request_id !== requestId) return { result: null };
-            return { next: { ...current, pack_id: packId, write_request_id: effectiveReqId }, result: null };
-          }).catch(() => {});
-        }
+        await mutateProposalTx(engine, proposalId, current => {
+          if (!current || current.status !== 'pending' || current.write_request_id !== requestId) return { result: null };
+          const { claim_expires_at: _exp, ...rest } = current;
+          return { next: { ...rest, pack_id: packId, write_request_id: effectiveReqId }, result: null };
+        }).catch(() => {});
         return {
           proposal_id: proposal.proposal_id,
           status: 'pending' as const,
@@ -722,7 +806,7 @@ export async function approveShareProposal(
     const nextStatus: ShareProposalStatus = isCommitted ? 'published' : 'pending';
     const finalReqId = res.request_id ?? requestId;
     const updated = await mutateProposalTx(engine, proposalId, current => {
-      const base = current ?? proposal;
+      const { claim_expires_at: _exp, ...base } = current ?? proposal;
       const next: ShareProposal = {
         ...base,
         pack_id: packId,
@@ -769,7 +853,7 @@ export async function rejectShareProposal(
       if (proposal.write_request_id) {
         const checkCtx = await client.localContext(proposal.source_id);
         const pending = await inspectPendingWriteRequest(engine, checkCtx, proposal.write_request_id);
-        if (pending.kind === 'committed' || pending.kind === 'in_flight') {
+        if (pending.kind === 'committed' || pending.kind === 'in_flight' || (pending.kind === 'missing' && isClaimLeaseActive(proposal))) {
           throw opError(
             'skill_proposal_not_found',
             `Share proposal "${proposalId}" has a ${pending.kind === 'committed' ? 'committed' : 'pending in-flight'} write request; nothing was changed.`,

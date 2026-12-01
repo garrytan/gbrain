@@ -280,12 +280,15 @@ async function runSkillSyncVerb(
     return;
   }
   const approveId = vals['--approve']?.[0];
+  const rejectId = vals['--reject']?.[0];
+  if (flags.has('--dry-run') && (approveId || rejectId)) {
+    exitCliError(usageError('--dry-run cannot be combined with --approve or --reject.', 'Use gbrain skills share --show <proposal_id> --json to inspect a proposal without mutating it.'), CMD, { json });
+  }
   if (approveId) {
     const res = await approveShareProposal(approveId, { ...bridgeOpts, expectHash: vals['--expect-hash']?.[0], yes: flags.has('--yes'), env: process.env });
     out({ schema_version: 1, ...res }, json, 'Proposal ' + res.proposal_id + ' ' + res.status + ': ' + res.skill_name + ' -> ' + res.source_id + (res.revision ? ' rev ' + res.revision.slice(0, 8) : ''));
     return;
   }
-  const rejectId = vals['--reject']?.[0];
   if (rejectId) {
     const res = await rejectShareProposal(rejectId, { ...bridgeOpts, reason: vals['--reason']?.[0], env: process.env });
     out({ schema_version: 1, ...res }, json, 'Rejected proposal ' + res.proposal_id + ' (' + res.skill_name + ' -> ' + res.source_id + '): ' + res.decision_reason);
@@ -294,13 +297,20 @@ async function runSkillSyncVerb(
   if (pos.length !== 1) exitCliError(usageError('gbrain skills share takes one skill name or folder plus --to <source>.', 'Example: gbrain skills share weekly-report --to team-skills --dry-run --json'), CMD, { json });
   const to = vals['--to']?.[0];
   if (!to) exitCliError(usageError('gbrain skills share requires --to <source>.', 'Example: gbrain skills share weekly-report --to team-skills --dry-run --json'), CMD, { json });
-  let targetDir = resolveDraft(pos[0]!, process.env);
-  if (!existsSync(join(targetDir, 'SKILL.md'))) {
-    try {
-      const sd = await saveDir(vals, json);
-      const candidate = join(sd.dir, pos[0]!);
-      if (existsSync(join(candidate, 'SKILL.md'))) targetDir = candidate;
-    } catch { /* silent-read-ok: positional arg may name a direct folder path when no harness save-dir is configured */ }
+  const explicitLiveDir = Boolean(vals['--skills-dir']?.[0] || vals['--harness']?.[0] || vals['--agent']?.[0]);
+  let targetDir: string;
+  if (explicitLiveDir) {
+    const sd = await saveDir(vals, json);
+    targetDir = join(sd.dir, pos[0]!);
+  } else {
+    targetDir = resolveDraft(pos[0]!, process.env);
+    if (!existsSync(join(targetDir, 'SKILL.md'))) {
+      try {
+        const sd = await saveDir(vals, json);
+        const candidate = join(sd.dir, pos[0]!);
+        if (existsSync(join(candidate, 'SKILL.md'))) targetDir = candidate;
+      } catch { /* silent-read-ok: positional arg may name a direct folder path when no harness save-dir is configured */ }
+    }
   }
   const res = await previewAndProposeShare(targetDir, {
     ...bridgeOpts,

@@ -22,6 +22,8 @@ import { rethrowCapabilityRefusal } from '../core/engine-capability-refusal.ts';
 import { knownNamesOperations, type KnownPerson } from '../core/ops/known-names.ts';
 import { skillsCatalogOperations } from '../core/ops/skills-catalog.ts';
 import { brainMembershipOperations } from '../core/ops/brain-membership.ts';
+import { sourcesOperations } from '../core/ops/sources.ts';
+import { persistenceOperations } from '../core/ops/persistence.ts';
 import { brainServes, brainShared } from '../core/access/serves.ts';
 import { ownerMemberId } from '../core/access/owner.ts';
 import { isOwnerOnlySourceConfig } from '../core/access/owner-only.ts';
@@ -31,13 +33,15 @@ import { NOT_PAGE_EMBEDDING_LEASE } from '../core/page-embedding-lease.ts';
 import { gitChildEnv } from '../core/git-env.ts';
 import { spawnSync } from '../core/spawn.ts';
 import { maybeDelegateLocalOperation } from '../core/persistence/local-client.ts';
+import { PersistenceIpcTransportError } from '../core/persistence/ipc.ts';
+import { isMissingSchemaObject } from '../core/utils.ts';
 import { claimWorktree, getWorktreeBinding, readPersistenceBrain } from '../core/persistence/ownership.ts';
 import { runManagedSourceLifecycle } from '../core/persistence/source-lifecycle.ts';
 import { activateSharedSkillPersistence } from '../core/persistence/skill-activation.ts';
 import { disposePersistenceConsumer } from '../core/persistence/service.ts';
 import { hostIdFor } from '../core/persistence/identity.ts';
 import { managedFilesystemDatastorePath, refreshManagedFilesystemRoots } from '../core/persistence/filesystem-guard.ts';
-import { setSharedSkillPolicy } from '../core/shared-skills/policy.ts';
+import { publicationEnabled, setSharedSkillPolicy } from '../core/shared-skills/policy.ts';
 import type { SharedSkillPolicy } from '../core/shared-skills/model.ts';
 import { resolverHome } from '../core/skills/resolver/paths.ts';
 import { PERSONAL_SKILLS_SOURCE_DEFAULT, SKILL_SOURCE_ID_RE } from '../core/skills/sync-bundle.ts';
@@ -73,7 +77,13 @@ export interface OpenSkillBrainOptions {
 }
 
 const LOCAL_OPS: ReadonlyMap<string, Operation> = new Map(
-  [...knownNamesOperations, ...skillsCatalogOperations, ...brainMembershipOperations].map(op => [op.name, op]),
+  [
+    ...knownNamesOperations,
+    ...skillsCatalogOperations,
+    ...brainMembershipOperations,
+    ...sourcesOperations.filter(op => op.name === 'whoami'),
+    ...persistenceOperations.filter(op => op.name === 'get_write_request'),
+  ].map(op => [op.name, op]),
 );
 
 const NOOP_LOGGER = { info() {}, warn() {}, error() {} };
@@ -159,8 +169,8 @@ export function openSkillBrain(opts: OpenSkillBrainOptions = {}): SkillBrainClie
           });
           if (delegated.handled) return delegated.result as T;
         } catch (err) {
-          // If PGLite lock is held by a resident serve that explicitly refused/errored, propagate; do not fight the lock.
-          if (err instanceof OperationError) throw err;
+          // If PGLite lock is held by a resident serve that refused, errored, or failed IPC transport, propagate; never race PGLite.
+          if (err instanceof OperationError || err instanceof PersistenceIpcTransportError) throw err;
         }
       }
       const op = LOCAL_OPS.get(opName);
@@ -261,10 +271,23 @@ export interface BrainSharingStatus {
  * Determine whether a local brain is a single-owner personal brain or a
  * shared/team brain using GBrain's canonical access primitives.
  */
+function isPreAccessSchemaError(err: unknown): boolean {
+  return isMissingSchemaObject(err, 'table', ['access_members', 'access_tokens', 'oauth_clients'])
+    || isMissingSchemaObject(err, 'column', ['member_id', 'disabled_at', 'tombstoned_at']);
+}
+
 export async function detectBrainSharing(engine: BrainEngine): Promise<BrainSharingStatus> {
   const [servesView, shared, owner, companyRows] = await Promise.all([
-    brainServes(engine).catch(err => { rethrowCapabilityRefusal(err); return { serves: 'one' as const, from: 'members' as const, enabled_members: [] as string[], since: null }; }), // silent-read-ok: pre-access_members schema falls back to single-owner view
-    brainShared(engine).catch(err => { rethrowCapabilityRefusal(err); return false; }), // silent-read-ok: pre-access_members schema has no non-owner holders
+    brainServes(engine).catch(err => {
+      rethrowCapabilityRefusal(err);
+      if (!isPreAccessSchemaError(err)) throw err;
+      return { serves: 'one' as const, from: 'members' as const, enabled_members: [] as string[], since: null };
+    }),
+    brainShared(engine).catch(err => {
+      rethrowCapabilityRefusal(err);
+      if (!isPreAccessSchemaError(err)) throw err;
+      return false;
+    }),
     ownerMemberId(engine),
     engine.executeRaw<{ id: string }>("SELECT id FROM sources WHERE NOT archived AND config->'company_brain' IS NOT NULL LIMIT 1"),
   ]);
@@ -419,6 +442,8 @@ export async function provisionSkillSource(
     rootPath?: string;
     allowPolicyUpdate?: boolean;
     enableRemotePublish?: boolean;
+    initialClasses?: SharedSkillPolicy['classes'];
+    initialAllowFollow?: boolean;
     env?: NodeJS.ProcessEnv;
   },
 ): Promise<ProvisionSkillSourceResult> {
@@ -475,7 +500,7 @@ export async function provisionSkillSource(
   const configObj = opts.ownerOnly
     ? { kind: 'personal_skills', owner_only: true }
     : { kind: 'shared_skills', owner_only: false };
-  const sourceName = opts.name ?? (opts.ownerOnly ? 'Personal skills' : sourceId);
+  const sourceName = opts.name ?? (opts.ownerOnly ? (sourceId === PERSONAL_SKILLS_SOURCE_DEFAULT ? 'Personal skills' : `Personal skills (${sourceId})`) : sourceId);
 
   if (!existing) {
     root = ensureSafeRootDir(plannedRoot);
@@ -570,19 +595,43 @@ export async function provisionSkillSource(
     await refreshManagedFilesystemRoots(engine, managedFilesystemDatastorePath(engine));
   }
 
-  if (opts.enableRemotePublish === true && (await engine.getConfig('mcp.publish_skills')) !== 'true') {
-    // Lock down other unpolicied sources explicitly before enabling mcp.publish_skills so unrelated sources never inherit legacySharedSkillPolicy(true).
-    const otherUnpolicied = await engine.executeRaw<{ id: string }>(
-      `SELECT s.id FROM sources s
+  if (opts.enableRemotePublish === true && !(await publicationEnabled({ ...ctx, engine }))) {
+    // Before enabling mcp.publish_skills globally:
+    // 1. Refuse if another active source already has an enabled shared_skill_policies row (flipping global publish would silently expose it).
+    // 2. Lock down other unpolicied sources explicitly so unrelated sources never inherit legacySharedSkillPolicy(true).
+    const otherSources = await engine.executeRaw<{ id: string; has_policy: boolean; policy_enabled: boolean }>(
+      `SELECT s.id, (p.source_id IS NOT NULL) AS has_policy, COALESCE((p.policy->>'enabled')::boolean, false) AS policy_enabled
+         FROM sources s
          LEFT JOIN shared_skill_policies p ON p.source_id=s.id AND p.source_incarnation=s.incarnation
-         WHERE NOT s.archived AND s.id <> $1 AND p.source_id IS NULL`,
+         WHERE NOT s.archived AND s.id <> $1`,
       [sourceId],
     );
-    for (const other of otherUnpolicied) {
-      await setSharedSkillPolicy({ ...ctx, engine, sourceId: other.id }, other.id, DISABLED_SKILL_POLICY, null);
+    const alreadyEnabledOthers = otherSources.filter(o => o.has_policy && o.policy_enabled).map(o => o.id);
+    if (alreadyEnabledOthers.length > 0) {
+      throw opError(
+        'local_conflict',
+        `Cannot flip mcp.publish_skills=true automatically because other source(s) already have enabled skill policies (${alreadyEnabledOthers.join(', ')}); enabling global publication would expose them.`,
+        'Review or disable those sources\' skill policies first (or set mcp.publish_skills explicitly after auditing them), then retry.',
+      );
+    }
+    for (const other of otherSources) {
+      if (!other.has_policy) {
+        await setSharedSkillPolicy({ ...ctx, engine, sourceId: other.id }, other.id, DISABLED_SKILL_POLICY, null);
+      }
     }
     await engine.setConfig('mcp.publish_skills', 'true');
   }
+
+  const initialPolicy: SharedSkillPolicy = opts.ownerOnly
+    ? FULL_SKILL_POLICY
+    : {
+        version: 1,
+        enabled: true,
+        classes: [...new Set(['prose', ...(opts.initialClasses ?? [])])] as SharedSkillPolicy['classes'],
+        audiences: ['readers'],
+        requirements: [],
+        allow_follow: opts.initialAllowFollow === true,
+      };
 
   const [polRow] = await engine.executeRaw<{ epoch: string; policy: SharedSkillPolicy }>(
     'SELECT epoch, policy FROM shared_skill_policies WHERE source_id=$1 AND source_incarnation=$2::uuid',
@@ -590,10 +639,10 @@ export async function provisionSkillSource(
   );
   let policyEpoch = polRow?.epoch ?? '';
   if (!polRow && (createdSource || opts.allowPolicyUpdate === true)) {
-    const res = await setSharedSkillPolicy({ ...ctx, engine, sourceId }, sourceId, FULL_SKILL_POLICY, null);
+    const res = await setSharedSkillPolicy({ ...ctx, engine, sourceId }, sourceId, initialPolicy, null);
     policyEpoch = res.policy_epoch;
   } else if (polRow && opts.allowPolicyUpdate === true && (!polRow.policy?.enabled || !polRow.policy?.allow_follow)) {
-    const res = await setSharedSkillPolicy({ ...ctx, engine, sourceId }, sourceId, FULL_SKILL_POLICY, polRow.epoch);
+    const res = await setSharedSkillPolicy({ ...ctx, engine, sourceId }, sourceId, initialPolicy, polRow.epoch);
     policyEpoch = res.policy_epoch;
   }
 

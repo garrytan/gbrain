@@ -566,4 +566,148 @@ describe('G6 CLI subprocess: --dry-run, exit-3 confirmation_required, proposal, 
     });
     rmSync(dir, { recursive: true, force: true });
   }, 120_000);
+
+  test('Pass 3 regressions: scanKnownNames path/NFKC/line-wrap, live approve-time G8 re-scan, target_source_incarnation drift, claim lease protection, conflict terminal state, and CLI --dry-run/--skills-dir precedence', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gbrain-g6-p3-'));
+    const env = { ...process.env, GBRAIN_HOME: join(dir, 'home'), DATABASE_URL: undefined };
+
+    // Group 5: scanKnownNames catches path names (line: 0), NFKC full-width text, and line-wrapped multi-word names
+    const roster: KnownPerson[] = [
+      { slug: 'people/alice-example', source_id: 'default', names: [{ text: 'Alice Example', kind: 'title', single_token: false }, { text: 'alice-example', kind: 'alias', single_token: true }] },
+    ];
+    const pathHits = scanKnownNames(
+      [{ path: 'references/alice-example-notes.md', bytes: 10, sha256: 'a' }],
+      new Map([['references/alice-example-notes.md', Buffer.from('Clean body text.\n', 'utf8')]]),
+      roster,
+    );
+    expect(pathHits.some(h => h.file === 'references/alice-example-notes.md' && h.line === 0 && h.slug === 'people/alice-example')).toBe(true);
+
+    const nfkcAndWrap = Buffer.from('Intro line\n\uFF21\uFF4C\uFF49\uFF43\uFF45 Example\nNext line Alice\nExample wrapped.\n', 'utf8');
+    const contentHits = scanKnownNames(
+      [{ path: 'SKILL.md', bytes: nfkcAndWrap.length, sha256: 'b' }],
+      new Map([['SKILL.md', nfkcAndWrap]]),
+      roster,
+    );
+    expect(contentHits.some(h => h.line === 2 && h.slug === 'people/alice-example')).toBe(true);
+    expect(contentHits.some(h => h.line === 3 && h.slug === 'people/alice-example')).toBe(true);
+
+    await withEnv({ GBRAIN_HOME: join(dir, 'home'), DATABASE_URL: undefined }, async () => {
+      const isolated = await isolatedSharedSkillsEngine();
+      const { engine } = isolated;
+      try {
+        const skillDir = makeShareSkill(join(dir, 'skills'), 'p3-retro', 'Coordinate with Bob Example on the sprint board.');
+
+        // Initially Bob Example is NOT in the brain -> proposal succeeds cleanly
+        const proposed1 = await previewAndProposeShare(skillDir, { to: 'team-p3-share', yes: true, engine, env });
+        expect(proposed1.status).toBe('proposed');
+
+        // Group 8a (targeted#1): Add Bob Example as a person page AFTER proposal creation -> approve MUST fail closed on live G8 re-scan!
+        await engine.putPage('people/bob-example', {
+          title: 'Bob Example',
+          type: 'person',
+          compiled_truth: 'Team member.',
+          timeline: '',
+        });
+        await expect(approveShareProposal(proposed1.proposal!.proposal_id, {
+          expectHash: proposed1.proposal!.inventory_sha256,
+          yes: true,
+          engine,
+          env,
+        })).rejects.toBeInstanceOf(ShareStructuredError);
+
+        // Clean skill proposed against an existing shared source pins target_source_incarnation
+        const cleanDir = makeShareSkill(join(dir, 'skills'), 'p3-clean-retro', 'Run a structured sprint retro without names.');
+        const propFirst = await previewAndProposeShare(cleanDir, { to: 'team-p3-share', yes: true, engine, env });
+        const approvedFirst = await approveShareProposal(propFirst.proposal!.proposal_id, {
+          expectHash: propFirst.proposal!.inventory_sha256,
+          yes: true,
+          engine,
+          env,
+        });
+        expect(approvedFirst.status).toBe('published');
+        // Newly provisioned team source got least-privilege policy (allow_follow: false, prose-only)
+        const [teamSrc] = await engine.executeRaw<{ incarnation: string }>('SELECT incarnation FROM sources WHERE id=$1', ['team-p3-share']);
+        const [teamPol] = await engine.executeRaw<{ policy: { allow_follow: boolean; classes: string[] } }>(
+          'SELECT policy FROM shared_skill_policies WHERE source_id=$1 AND source_incarnation=$2::uuid',
+          ['team-p3-share', teamSrc!.incarnation],
+        );
+        expect(teamPol?.policy.allow_follow).toBe(false);
+        expect(teamPol?.policy.classes).toEqual(['prose']);
+
+        // Group 8b: active claim_expires_at lease blocks concurrent reject when persistence_requests row is not yet admitted
+        const propLease = await previewAndProposeShare(cleanDir, { to: 'team-p3-share', yes: true, engine, env });
+        expect(propLease.proposal!.target_source_incarnation).toBe(teamSrc!.incarnation);
+        const leasedReqId = randomUUID();
+        const leased: ShareProposal = {
+          ...propLease.proposal!,
+          status: 'pending',
+          write_request_id: leasedReqId,
+          claim_expires_at: new Date(Date.now() + 60_000).toISOString(),
+        };
+        await engine.setConfig(SHARE_PROPOSAL_KEY_PREFIX + leased.proposal_id, JSON.stringify(leased));
+        await expect(rejectShareProposal(leased.proposal_id, { engine, env })).rejects.toMatchObject({ code: 'skill_proposal_not_found' });
+        // Once lease expires, reject succeeds
+        const expired: ShareProposal = { ...leased, claim_expires_at: new Date(Date.now() - 1_000).toISOString() };
+        await engine.setConfig(SHARE_PROPOSAL_KEY_PREFIX + expired.proposal_id, JSON.stringify(expired));
+        const rejExpired = await rejectShareProposal(expired.proposal_id, { reason: 'expired claim', engine, env });
+        expect(rejExpired.status).toBe('rejected');
+
+        // Group 8c: cross-host persistence_requests in state='conflict' is treated as terminal failure (allows reject/re-approve)
+        const propConflict = await previewAndProposeShare(cleanDir, { to: 'team-p3-share', yes: true, engine, env });
+        const conflictReqId = randomUUID();
+        const [wtRow] = await engine.executeRaw<{ worktree_id: string }>('SELECT worktree_id FROM persistence_source_bindings WHERE source_id=$1 LIMIT 1', ['team-p3-share']);
+        await engine.transaction(async tx => {
+          await tx.executeRaw("SELECT set_config('gbrain.persistence_protocol', '2', true)");
+          await tx.executeRaw(
+            `INSERT INTO persistence_requests(id, request_id, operation, target_kind, protocol_version, source_id, source_incarnation, slug, worktree_id, digest, intent_bytes, terminal_reservation, principal_kind, principal_id, authority, intent, state, outcome)
+             VALUES($1::uuid, $2::uuid, 'put_skill', 'skill_bundle', 2, 'team-p3-share', $3::uuid, 'p3-clean-retro', $4::uuid, 'd', 2, 0, 'local_cli', 'other-host', '{}'::jsonb, '{}'::jsonb, 'conflict', NULL)`,
+            [randomUUID(), conflictReqId, teamSrc!.incarnation, wtRow!.worktree_id],
+          );
+        });
+        await engine.setConfig(
+          SHARE_PROPOSAL_KEY_PREFIX + propConflict.proposal!.proposal_id,
+          JSON.stringify({ ...propConflict.proposal!, status: 'pending', write_request_id: conflictReqId }),
+        );
+        const rejConflict = await rejectShareProposal(propConflict.proposal!.proposal_id, { reason: 'conflict terminal', engine, env });
+        expect(rejConflict.status).toBe('rejected');
+
+        // Group 8d: target_source_incarnation drift refuses approve
+        const propDrift = await previewAndProposeShare(cleanDir, { to: 'team-p3-share', yes: true, engine, env });
+        await engine.setConfig(
+          SHARE_PROPOSAL_KEY_PREFIX + propDrift.proposal!.proposal_id,
+          JSON.stringify({ ...propDrift.proposal!, target_source_incarnation: randomUUID() }),
+        );
+        await expect(approveShareProposal(propDrift.proposal!.proposal_id, {
+          expectHash: propDrift.proposal!.inventory_sha256,
+          yes: true,
+          engine,
+          env,
+        })).rejects.toMatchObject({ code: 'source_changed' });
+      } finally {
+        await disposePersistenceConsumer(engine);
+        await isolated.close();
+      }
+    });
+
+    // Group 9: CLI refuses --dry-run with --approve/--reject (exit 2) and prefers explicit --skills-dir over stale draft
+    const cliHome = join(dir, 'cli-home');
+    const cliEnv = { ...process.env, GBRAIN_HOME: cliHome, DATABASE_URL: undefined, GBRAIN_NO_RETRY_CONNECT: '1' };
+    const init = Bun.spawnSync([process.execPath, 'run', join(import.meta.dir, '..', 'src/cli.ts'), 'init', '--pglite', '--no-embedding'], { env: cliEnv, stdout: 'pipe', stderr: 'pipe' });
+    expect(init.exitCode).toBe(0);
+    const badDryApprove = Bun.spawnSync([process.execPath, 'run', join(import.meta.dir, '..', 'src/cli.ts'), 'skills', 'share', '--approve', randomUUID(), '--dry-run', '--json'], { env: cliEnv, stdout: 'pipe', stderr: 'pipe' });
+    expect(badDryApprove.exitCode).toBe(2);
+    const badDryReject = Bun.spawnSync([process.execPath, 'run', join(import.meta.dir, '..', 'src/cli.ts'), 'skills', 'share', '--reject', randomUUID(), '--dry-run', '--json'], { env: cliEnv, stdout: 'pipe', stderr: 'pipe' });
+    expect(badDryReject.exitCode).toBe(2);
+
+    // Seed BOTH a stale draft (with a secret!) and a clean live --skills-dir of the same name -> --skills-dir MUST win!
+    const leaked = ['sk', 'proj', 'A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8S9t0U1v2W3x4'].join('-');
+    makeShareSkill(join(cliHome, '.gbrain', 'skill-drafts'), 'shared-precedence', `Stale draft with ${leaked}`);
+    const liveParent = join(dir, 'live-skills');
+    makeShareSkill(liveParent, 'shared-precedence', 'Clean live skill instructions.');
+    const dryLive = Bun.spawnSync([process.execPath, 'run', join(import.meta.dir, '..', 'src/cli.ts'), 'skills', 'share', 'shared-precedence', '--skills-dir', liveParent, '--to', 'team-live', '--dry-run', '--json'], { env: cliEnv, stdout: 'pipe', stderr: 'pipe' });
+    expect(dryLive.exitCode, dryLive.stderr.toString() + dryLive.stdout.toString()).toBe(0);
+    expect(JSON.parse(dryLive.stdout.toString()).skill_name).toBe('shared-precedence');
+
+    rmSync(dir, { recursive: true, force: true });
+  }, 120_000);
 });

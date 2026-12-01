@@ -18,7 +18,7 @@ export const PERSONAL_SKILLS_SOURCE_DEFAULT = 'personal-skills';
 export const PERSONAL_SKILLS_PACK_ID = 'personal-skills';
 export const SHARE_PACK_ID_DEFAULT = 'shared-skills';
 export const SKILL_SOURCE_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
-const SKILL_NAME_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
+export const SKILL_NAME_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const SKILL_MD_MAX = 16 * 1024;
 const DESC_MAX = 1024;
 const MAX_FILES = 64;
@@ -203,6 +203,7 @@ const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 interface CompiledMatcher {
   slug: string;
   kind: KnownNameKind;
+  multiToken: boolean;
   re: RegExp;
 }
 
@@ -211,7 +212,7 @@ function compileNameMatchers(people: readonly KnownPerson[]): CompiledMatcher[] 
   const seen = new Set<string>();
   for (const person of people) {
     for (const n of person.names) {
-      const text = n.text.trim();
+      const text = n.text.normalize('NFKC').trim();
       if (!text) continue;
       if (n.kind === 'handle') {
         const bare = text.startsWith('@') ? text : '@' + text;
@@ -219,7 +220,7 @@ function compileNameMatchers(people: readonly KnownPerson[]): CompiledMatcher[] 
         const key = 'h:' + bare.toLowerCase();
         if (seen.has(key)) continue;
         seen.add(key);
-        out.push({ slug: person.slug, kind: 'handle', re: new RegExp('(?<![\\p{L}\\p{N}_])' + escapeRe(bare) + '(?![\\p{L}\\p{N}_])', 'iu') });
+        out.push({ slug: person.slug, kind: 'handle', multiToken: false, re: new RegExp('(?<![\\p{L}\\p{N}_])' + escapeRe(bare) + '(?![\\p{L}\\p{N}_])', 'iu') });
         continue;
       }
       if (!n.single_token) {
@@ -229,7 +230,7 @@ function compileNameMatchers(people: readonly KnownPerson[]): CompiledMatcher[] 
         if (seen.has(key)) continue;
         seen.add(key);
         const body = tokens.map(escapeRe).join('[\\s_-]+');
-        out.push({ slug: person.slug, kind: n.kind, re: new RegExp('(?<![\\p{L}\\p{N}_])' + body + '(?![\\p{L}\\p{N}_])', 'iu') });
+        out.push({ slug: person.slug, kind: n.kind, multiToken: true, re: new RegExp('(?<![\\p{L}\\p{N}_])' + body + '(?![\\p{L}\\p{N}_])', 'iu') });
         continue;
       }
       if (text.length < 3) continue;
@@ -237,15 +238,17 @@ function compileNameMatchers(people: readonly KnownPerson[]): CompiledMatcher[] 
       const key = 's:' + (flags === 'iu' ? text.toLowerCase() : text);
       if (seen.has(key)) continue;
       seen.add(key);
-      out.push({ slug: person.slug, kind: n.kind, re: new RegExp('(?<![\\p{L}\\p{N}_])' + escapeRe(text) + '(?![\\p{L}\\p{N}_])', flags) });
+      out.push({ slug: person.slug, kind: n.kind, multiToken: false, re: new RegExp('(?<![\\p{L}\\p{N}_])' + escapeRe(text) + '(?![\\p{L}\\p{N}_])', flags) });
     }
   }
   return out;
 }
 
 /**
- * Scan every UTF-8 file in a bounded skill inventory against G8 known person names.
- * Returns file, 1-based line, matched person slug and match kind (capped at 200).
+ * Scan every outbound file path and UTF-8 file in a bounded skill inventory
+ * against G8 known person names (NFKC-normalized, including line-wrapped
+ * multi-word names). Returns file, line (0 for path matches, 1-based for
+ * content), matched person slug and match kind (capped at 200).
  */
 export function scanKnownNames(
   files: readonly BundleFileMeta[],
@@ -255,22 +258,49 @@ export function scanKnownNames(
   if (!people.length) return [];
   const matchers = compileNameMatchers(people);
   if (!matchers.length) return [];
+  const multiMatchers = matchers.filter(m => m.multiToken);
   const hits: NameHit[] = [];
   const seenHit = new Set<string>();
+  const record = (file: string, line: number, slug: string, kind: KnownNameKind): boolean => {
+    const key = file + ':' + line + ':' + slug;
+    if (seenHit.has(key)) return false;
+    seenHit.add(key);
+    hits.push({ file, line, slug, kind });
+    return hits.length >= NAME_HITS_CAP;
+  };
   for (const f of files) {
+    const normPath = f.path.normalize('NFKC');
+    for (const m of matchers) {
+      if (m.re.test(normPath) && record(f.path, 0, m.slug, m.kind)) return hits;
+    }
     const buf = contents.get(f.path);
     if (!buf || !isUtf8(buf) || buf.includes(0)) continue;
-    const lines = buf.toString('utf8').split(/\r?\n/);
-    for (let i = 0; i < lines.length; i++) {
-      const line = lines[i]!;
+    const rawLines = buf.toString('utf8').split(/\r?\n/);
+    const normLines: string[] = [];
+    const lineStarts: number[] = [];
+    let offset = 0;
+    for (let i = 0; i < rawLines.length; i++) {
+      const line = rawLines[i]!.normalize('NFKC');
+      normLines.push(line);
+      lineStarts.push(offset);
+      offset += line.length + 1;
       if (!line.trim()) continue;
       for (const m of matchers) {
-        if (!m.re.test(line)) continue;
-        const key = f.path + ':' + (i + 1) + ':' + m.slug;
-        if (seenHit.has(key)) continue;
-        seenHit.add(key);
-        hits.push({ file: f.path, line: i + 1, slug: m.slug, kind: m.kind });
-        if (hits.length >= NAME_HITS_CAP) return hits;
+        if (m.re.test(line) && record(f.path, i + 1, m.slug, m.kind)) return hits;
+      }
+    }
+    if (multiMatchers.length > 0 && normLines.length > 1) {
+      const joined = normLines.join('\n');
+      for (const m of multiMatchers) {
+        const globalRe = new RegExp(m.re.source, m.re.flags.includes('g') ? m.re.flags : m.re.flags + 'g');
+        for (const match of joined.matchAll(globalRe)) {
+          const idx = match.index ?? 0;
+          let lineNum = 1;
+          for (let j = lineStarts.length - 1; j >= 0; j--) {
+            if (lineStarts[j]! <= idx) { lineNum = j + 1; break; }
+          }
+          if (record(f.path, lineNum, m.slug, m.kind)) return hits;
+        }
       }
     }
   }
@@ -306,6 +336,9 @@ export function validateFollowedBundle(
   let totalBytes = 0;
   const sortedPaths = [...files.keys()].sort();
   const invParts: string[] = [];
+  const lowerSeen = new Map<string, string>();
+  const dirPrefixes = new Set<string>();
+  const validLowerPaths: Array<{ rel: string; lower: string }> = [];
 
   for (const rel of sortedPaths) {
     const buf = files.get(rel)!;
@@ -314,10 +347,33 @@ export function validateFollowedBundle(
       reasons.push(`unsafe file path "${rel}"`);
       continue;
     }
+    const lower = rel.toLowerCase();
+    const priorCase = lowerSeen.get(lower);
+    if (priorCase !== undefined) {
+      reasons.push(`case-colliding file paths "${priorCase}" and "${rel}"`);
+      continue;
+    }
+    lowerSeen.set(lower, rel);
+    const segs = lower.split('/');
+    if (rel !== 'SKILL.md' && segs[segs.length - 1] === 'skill.md') {
+      reasons.push(`unexpected nested or mis-cased SKILL.md at "${rel}"`);
+      continue;
+    }
+    for (let i = 1; i < segs.length; i++) {
+      dirPrefixes.add(segs.slice(0, i).join('/'));
+    }
+    validLowerPaths.push({ rel, lower });
     invParts.push(rel + '\0' + sha256(buf));
-    if (isUtf8(buf) && !buf.includes(0)) {
-      const text = buf.toString('utf8');
-      for (const hit of scanText(text)) secrets.push({ file: rel, line: hit.line, pattern: hit.pattern });
+    if (!isUtf8(buf) || buf.includes(0)) {
+      reasons.push(`file "${rel}" is binary or not valid UTF-8 text`);
+      continue;
+    }
+    const text = buf.toString('utf8');
+    for (const hit of scanText(text)) secrets.push({ file: rel, line: hit.line, pattern: hit.pattern });
+  }
+  for (const { rel, lower } of validLowerPaths) {
+    if (dirPrefixes.has(lower)) {
+      reasons.push(`file path "${rel}" collides with a directory prefix`);
     }
   }
 

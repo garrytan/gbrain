@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -18,7 +18,10 @@ function runCli(env: NodeJS.ProcessEnv, args: string[]) {
 import type { OperationContext } from '../src/core/ops/contract.ts';
 import { claimWorktree } from '../src/core/persistence/ownership.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
+import { createHash } from 'node:crypto';
 import { getSharedSkill, listSharedSkills } from '../src/core/shared-skills/catalog.ts';
+import { joinBrain } from '../src/core/shared-skills/membership.ts';
+import { detectBrainSharing, provisionSkillSource } from '../src/commands/skill-brain-bridge.ts';
 import { prepareSharedSkillMutation, submitSharedSkillMutation } from '../src/core/shared-skills/publication.ts';
 import { parseSkillDoc } from '../src/core/skills/resolver/frontmatter.ts';
 import { withCallerAccess } from '../src/core/search/private-visibility.ts';
@@ -328,12 +331,16 @@ describe('G2 personal-source provisioning and two-machine follow loop', () => {
         expect(conflictUndo.conflict).toBe(true);
         expect(conflictUndo.warning).toContain('revision_conflict');
 
-        // Machine A publishes clean v2 (on top of badPub.revision) -> clears quarantine on Machine B!
+        // Machine A attempting to publish without syncing past badPub.revision hits CAS revision_conflict (never silently clobbers remote head!)
         writeFileSync(
           join(liveDirA, 'SKILL.md'),
           '---\nname: weekly-brief\ndescription: Prepare a concise weekly status brief\ntriggers:\n  - weekly status brief\n---\n\nVersion two clean steps.\n',
         );
-        const pub2 = await publishSkillAfterActivate('weekly-brief', liveDirA, { engine, env: envA });
+        const pub2Conflict = await publishSkillAfterActivate('weekly-brief', liveDirA, { engine, env: envA });
+        expect(pub2Conflict.published).toBe(false);
+        expect(pub2Conflict.conflict).toBe(true);
+        // Once Machine A supplies the inspected base revision (badPub.revision), publishing clean v2 succeeds -> clears quarantine on Machine B!
+        const pub2 = await publishSkillAfterActivate('weekly-brief', liveDirA, { engine, env: envA, expectedRevision: badPub.revision });
         expect(pub2.published).toBe(true);
         expect(pub2.revision).not.toBe(badPub.revision);
 
@@ -631,7 +638,19 @@ describe('G2 --db-only brain, thin-client bridge, and real CLI subprocess exit c
               jsonrpc: '2.0',
               id: body.id,
               result: {
-                content: [{ type: 'text', text: JSON.stringify({ schema_version: 2, brain_id: randomUUID(), view_token: 'v1', skills: [] }) }],
+                content: [{ type: 'text', text: JSON.stringify({
+                  schema_version: 2,
+                  brain_id: randomUUID(),
+                  view_token: 'v1',
+                  skills: [],
+                  source_status: {
+                    source_id: PERSONAL_SKILLS_SOURCE_DEFAULT,
+                    source_incarnation: 'inc-thin-mock-1',
+                    owner_only: true,
+                    policy_enabled: true,
+                    allow_follow: true,
+                  },
+                }) }],
               },
             });
           }
@@ -1047,11 +1066,21 @@ describe('G2 --db-only brain, thin-client bridge, and real CLI subprocess exit c
           const name = body.params.name;
           const args = body.params.arguments ?? {};
           const ok = (payload: unknown) => Response.json({ jsonrpc: '2.0', id: body.id, result: { content: [{ type: 'text', text: JSON.stringify(payload) }] } });
+          if (name === 'whoami') {
+            return ok({
+              transport: 'oauth',
+              shared: false,
+              write_source: 'personal-skills',
+              read_sources: ['personal-skills'],
+              access: { member: 'owner-1', groups: [], bound_by: 'credential', applied: { relaxation: 'owner' } },
+            });
+          }
           if (name === 'join_brain') {
             return ok({ brain_id: brainId, installation_id: 'inst-thin-1', enrollment_epoch: 1, view_token: 'v1' });
           }
           if (name === 'sync_brain_skills') {
             return ok({
+              complete: true,
               brain_id: brainId,
               installation_id: 'inst-thin-1',
               enrollment_epoch: 1,
@@ -1068,6 +1097,13 @@ describe('G2 --db-only brain, thin-client bridge, and real CLI subprocess exit c
               schema_version: 2,
               brain_id: brainId,
               view_token: 'v2',
+              source_status: {
+                source_id: 'personal-skills',
+                source_incarnation: 'inc-1',
+                owner_only: true,
+                policy_enabled: true,
+                allow_follow: true,
+              },
               skills: [
                 { name: 'good-skill', qualified_id: 'personal-skills:personal-skills:good-skill', source_id: 'personal-skills', source_incarnation: 'inc-1', pack_id: 'personal-skills', revision: 'rev-good-1111' },
                 { name: '../evil-name', qualified_id: 'personal-skills:personal-skills:../evil-name', source_id: 'personal-skills', source_incarnation: 'inc-1', pack_id: 'personal-skills', revision: 'rev-evil-2222' },
@@ -1221,7 +1257,10 @@ describe('G2 --db-only brain, thin-client bridge, and real CLI subprocess exit c
         const followDir = join(dir, 'follow-same');
         await enrollFollowDir({ engine, dir: followDir, yes: true, env });
         expect(existsSync(join(followDir, 'p2-skill', 'SKILL.md'))).toBe(true);
-        // Switch source at the SAME dir -> old tracked skills from personal-skills MUST be deleted even though dir did not change!
+        // Enrolling an unprovisioned/non-owner-only source fails closed!
+        await expect(enrollFollowDir({ engine, dir: followDir, source: 'other-empty-source', yes: true, env })).rejects.toMatchObject({ code: 'skill_personal_source_unavailable' });
+        // Provision other-empty-source as an owner-only personal source, then switch source at the SAME dir -> old tracked skills from personal-skills MUST be deleted even though dir did not change!
+        await enablePersonalSource({ engine, source: 'other-empty-source', yes: true, env });
         await enrollFollowDir({ engine, dir: followDir, source: 'other-empty-source', yes: true, env });
         expect(existsSync(join(followDir, 'p2-skill'))).toBe(false);
         expect(readFollowState(env)?.source_id).toBe('other-empty-source');
@@ -1286,16 +1325,33 @@ describe('G2 --db-only brain, thin-client bridge, and real CLI subprocess exit c
         if (body.method === 'tools/call') {
           const tool = body.params.name;
           const wrap = (obj: unknown) => Response.json({ jsonrpc: '2.0', id: body.id, result: { content: [{ type: 'text', text: JSON.stringify(obj) }] } });
+          if (tool === 'whoami') return wrap({
+            transport: 'oauth', shared: false, write_source: PERSONAL_SKILLS_SOURCE_DEFAULT,
+            read_sources: [PERSONAL_SKILLS_SOURCE_DEFAULT, 'other-source'],
+            access: { member: 'owner-1', groups: [], bound_by: 'credential', applied: { relaxation: 'owner' } },
+          });
           if (tool === 'join_brain') {
             if (failJoin) return Response.json({ jsonrpc: '2.0', id: body.id, result: { isError: true, content: [{ type: 'text', text: JSON.stringify({ code: 'permission_denied', message: 'join refused' }) }] } });
             return wrap({ brain_id: 'b1', installation_id: 'i1', enrollment_epoch: 1, view_token: 'v1' });
           }
-          if (tool === 'sync_brain_skills') return wrap({ brain_id: 'b1', installation_id: 'i1', enrollment_epoch: 1, active: true, view_token: 'v1', skills: [{ name: 'bad-meta', source_id: PERSONAL_SKILLS_SOURCE_DEFAULT, source_incarnation: '00000000-0000-0000-0000-000000000001', pack_id: PERSONAL_SKILLS_PACK_ID, revision: 'rev-bad-1', description: 'Bad', triggers: [] }] });
+          if (tool === 'sync_brain_skills') return wrap({ complete: true, brain_id: 'b1', installation_id: 'i1', enrollment_epoch: 1, active: true, view_token: 'v1', skills: [{ name: 'bad-meta', source_id: PERSONAL_SKILLS_SOURCE_DEFAULT, source_incarnation: '00000000-0000-0000-0000-000000000001', pack_id: PERSONAL_SKILLS_PACK_ID, revision: 'rev-bad-1', description: 'Bad', triggers: [] }] });
           if (tool === 'leave_brain') return wrap({ ok: true });
-          if (tool === 'list_skills') return wrap({
-            schema_version: 2, brain_id: 'b1', view_token: 'v1',
-            skills: [{ name: 'bad-meta', source_id: PERSONAL_SKILLS_SOURCE_DEFAULT, source_incarnation: '00000000-0000-0000-0000-000000000001', pack_id: PERSONAL_SKILLS_PACK_ID, revision: 'rev-bad-1', description: 'Bad', triggers: [] }],
-          });
+          if (tool === 'list_skills') {
+            const reqSource = String(body.params.arguments?.source_id ?? PERSONAL_SKILLS_SOURCE_DEFAULT);
+            return wrap({
+              schema_version: 2, brain_id: 'b1', view_token: 'v1',
+              source_status: {
+                source_id: reqSource,
+                source_incarnation: '00000000-0000-0000-0000-000000000001',
+                owner_only: true,
+                policy_enabled: true,
+                allow_follow: true,
+              },
+              skills: reqSource === PERSONAL_SKILLS_SOURCE_DEFAULT
+                ? [{ name: 'bad-meta', source_id: PERSONAL_SKILLS_SOURCE_DEFAULT, source_incarnation: '00000000-0000-0000-0000-000000000001', pack_id: PERSONAL_SKILLS_PACK_ID, revision: 'rev-bad-1', description: 'Bad', triggers: [] }]
+                : [],
+            });
+          }
           if (tool === 'get_skill') return wrap({ body: null, files: [{ path: 'skills/bad-meta/SKILL.md', sha256: 'abc', size: null }] });
         }
         return Response.json({ jsonrpc: '2.0', id: body.id, error: { code: -32601, message: 'not found' } });
@@ -1320,6 +1376,328 @@ describe('G2 --db-only brain, thin-client bridge, and real CLI subprocess exit c
     } finally {
       mServer.stop(true);
       rmSync(dirM, { recursive: true, force: true });
+    }
+    rmSync(dir, { recursive: true, force: true });
+  }, 120_000);
+
+  test('Pass 3 regressions: policy/membership owner_only isolation, source_status, default/shared fail-closed, bundle hardening, thin-client pagination/pending/401-revoke, script 0o755, untracked dir & root safety', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gbrain-g2-p3-'));
+    const home = join(dir, 'home');
+    const env = { ...process.env, GBRAIN_HOME: home, HOME: join(dir, 'user-home'), DATABASE_URL: undefined };
+    mkdirSync(join(dir, 'user-home', '.claude', 'skills'), { recursive: true });
+
+    // Group 5: validateFollowedBundle rejects case collisions, nested SKILL.md, file/dir prefix collisions, and binary/NUL files
+    const goodMd = Buffer.from('---\nname: bundle-sec\ndescription: Clean bundle\naudience: owner\n---\n# Ok\n', 'utf8');
+    expect(validateFollowedBundle('bundle-sec', new Map([['SKILL.md', goodMd], ['notes.md', Buffer.from('a')], ['Notes.md', Buffer.from('b')]])).ok).toBe(false);
+    expect(validateFollowedBundle('bundle-sec', new Map([['SKILL.md', goodMd], ['sub/SKILL.md', goodMd]])).ok).toBe(false);
+    expect(validateFollowedBundle('bundle-sec', new Map([['SKILL.md', goodMd], ['docs', Buffer.from('a')], ['docs/extra.md', Buffer.from('b')]])).ok).toBe(false);
+    expect(validateFollowedBundle('bundle-sec', new Map([['SKILL.md', goodMd], ['bin/data.bin', Buffer.from([0x00, 0x01, 0x02])]])).ok).toBe(false);
+
+    // Group 3: config set skills.follow.source default rejected (exit 2)
+    mkdirSync(join(home, '.gbrain'), { recursive: true });
+    expect(runSkillFollowConfigKey(['set', 'skills.follow.source', 'default'], join(home, '.gbrain'))).toBe(true);
+    expect(readSkillFollowConfig(join(home, '.gbrain')).source).toBeUndefined();
+
+    await withEnv({ GBRAIN_HOME: home, HOME: join(dir, 'user-home'), DATABASE_URL: undefined }, async () => {
+      const isolated = await isolatedSharedSkillsEngine();
+      const { engine } = isolated;
+      try {
+        await engine.executeRaw("INSERT INTO access_members(id, display_name) VALUES('owner-1', 'Owner') ON CONFLICT DO NOTHING");
+        await engine.setConfig('access.owner_member', 'owner-1');
+        await enablePersonalSource({ engine, yes: true, env });
+        const skillDir = makeSkillFolder(join(dir, 'src-skills'), 'p3-skill', 'Initial steps.');
+        const pub = await publishSkillAfterActivate('p3-skill', skillDir, { engine, env });
+        expect(pub.published).toBe(true);
+
+        // Group 1a: empty allowedSlugPrefixes: [] hides owner_only skills AND source_status returns null!
+        await engine.executeRaw(
+          "INSERT INTO oauth_clients(client_id, client_name, scope, source_id, federated_read, allowed_operations, member_id) VALUES('owner-cli-p3', 'Owner', 'read skills_member_self', $1, ARRAY[$1]::text[], ARRAY['list_skills','join_brain','sync_brain_skills'], 'owner-1') ON CONFLICT DO NOTHING",
+          [PERSONAL_SKILLS_SOURCE_DEFAULT],
+        );
+        const ownerAuth = {
+          token: 't',
+          clientId: 'owner-cli-p3',
+          principal: { kind: 'oauth_client' as const, id: 'owner-cli-p3' },
+          scopes: ['read', 'skills_member_self'],
+          sourceId: PERSONAL_SKILLS_SOURCE_DEFAULT,
+          allowedOperations: ['list_skills', 'join_brain', 'sync_brain_skills'],
+        };
+        const emptyFenceCtx: OperationContext = {
+          engine, config: { engine: 'pglite' }, remote: true, sourceId: PERSONAL_SKILLS_SOURCE_DEFAULT,
+          dryRun: false, logger: { info() {}, warn() {}, error() {} },
+          allowedSlugPrefixes: [],
+          auth: ownerAuth,
+        };
+        const fencedRes = await listSharedSkills(emptyFenceCtx, { source_id: PERSONAL_SKILLS_SOURCE_DEFAULT });
+        expect(fencedRes.skills).toEqual([]);
+        expect(fencedRes.source_status).toBeNull();
+
+        // Group 2: unfenced live owner gets authoritative source_status on listSharedSkills(source_id)
+        const ownerCtx: OperationContext = { ...emptyFenceCtx, allowedSlugPrefixes: undefined };
+        const ownerRes = await listSharedSkills(ownerCtx, { source_id: PERSONAL_SKILLS_SOURCE_DEFAULT });
+        expect(ownerRes.skills.some(s => s.name === 'p3-skill')).toBe(true);
+        expect(ownerRes.source_status).toMatchObject({
+          source_id: PERSONAL_SKILLS_SOURCE_DEFAULT,
+          owner_only: true,
+          policy_enabled: true,
+          allow_follow: true,
+        });
+
+        // Group 1b: non-owner joinBrain does NOT bind owner_only source in shared_skill_members.follow_policy!
+        await engine.executeRaw(
+          "INSERT INTO oauth_clients(client_id, client_name, scope, source_id, federated_read, allowed_operations, member_id) VALUES('guest-cli-p3', 'Guest', 'read skills_member_self', $1, ARRAY[$1]::text[], ARRAY['list_skills','join_brain','sync_brain_skills'], NULL) ON CONFLICT DO NOTHING",
+          [PERSONAL_SKILLS_SOURCE_DEFAULT],
+        );
+        const guestCtx: OperationContext = {
+          engine, config: { engine: 'pglite' }, remote: true, sourceId: PERSONAL_SKILLS_SOURCE_DEFAULT,
+          dryRun: false, logger: { info() {}, warn() {}, error() {} },
+          auth: {
+            token: 't',
+            clientId: 'guest-cli-p3',
+            principal: { kind: 'oauth_client', id: 'guest-cli-p3' },
+            scopes: ['read', 'skills_member_self'],
+            sourceId: PERSONAL_SKILLS_SOURCE_DEFAULT,
+            allowedOperations: ['list_skills', 'join_brain', 'sync_brain_skills'],
+          },
+        };
+        const guestJoin = await joinBrain(guestCtx, { adapter: 'claude-code', follow_policy: { approved: true, source_ids: [PERSONAL_SKILLS_SOURCE_DEFAULT] } });
+        const [memberRow] = await engine.executeRaw<{ follow_policy: { sources: Record<string, string> } }>(
+          'SELECT follow_policy FROM shared_skill_members WHERE installation_id=$1::uuid',
+          [guestJoin.installation_id],
+        );
+        expect(memberRow?.follow_policy.sources[PERSONAL_SKILLS_SOURCE_DEFAULT]).toBeUndefined();
+        const guestList = await listSharedSkills(guestCtx, { source_id: PERSONAL_SKILLS_SOURCE_DEFAULT });
+        expect(guestList.source_status).toBeNull();
+
+        // Group 4a: detectBrainSharing does NOT swallow non-schema DB errors
+        const brokenEngine = {
+          ...engine,
+          executeRaw: async () => { throw new Error('simulated connection reset'); },
+          getConfig: async () => { throw new Error('simulated connection reset'); },
+          hasNonOwnerAccessHolder: async () => { throw new Error('simulated connection reset'); },
+        } as any;
+        await expect(detectBrainSharing(brokenEngine)).rejects.toThrow('simulated connection reset');
+
+        // Group 4b: provisionSkillSource for shared team source sets least-privilege initial policy (allow_follow: false, classes limited)
+        const localCtx: OperationContext = {
+          engine, config: { engine: 'pglite' }, remote: false, sourceId: 'team-p3',
+          dryRun: false, logger: { info() {}, warn() {}, error() {} },
+        };
+        const teamProv = await provisionSkillSource(engine, localCtx, {
+          sourceId: 'team-p3',
+          ownerOnly: false,
+          initialClasses: ['prose', 'reference'],
+          env,
+        });
+        const [teamPol] = await engine.executeRaw<{ policy: { enabled: boolean; allow_follow: boolean; classes: string[] } }>(
+          'SELECT policy FROM shared_skill_policies WHERE source_id=$1 AND source_incarnation=$2::uuid',
+          ['team-p3', teamProv.source_incarnation],
+        );
+        expect(teamPol?.policy.enabled).toBe(true);
+        expect(teamPol?.policy.allow_follow).toBe(false);
+        expect(teamPol?.policy.classes).toEqual(['prose', 'reference']);
+
+        // Group 4c: flipping mcp.publish_skills from false -> true refuses when another source already has an enabled policy!
+        await engine.setConfig('mcp.publish_skills', 'false');
+        await expect(provisionSkillSource(engine, localCtx, {
+          sourceId: 'personal-p3-b',
+          ownerOnly: true,
+          enableRemotePublish: true,
+          env,
+        })).rejects.toMatchObject({ code: 'local_conflict' });
+        await engine.setConfig('mcp.publish_skills', 'true');
+
+        // Group 7: enrollFollowDir rejects harness user-skill roots and managed source checkouts
+        await expect(enrollFollowDir({ engine, dir: join(dir, 'user-home', '.claude', 'skills'), yes: true, env })).rejects.toMatchObject({ code: 'local_conflict' });
+        await expect(enrollFollowDir({ engine, dir: teamProv.root, yes: true, env })).rejects.toMatchObject({ code: 'local_conflict' });
+
+        // Group 7: symlink path alias resolves cleanly via canonicalPath in rollbackSkillAfterUndo
+        const aliasRoot = join(dir, 'alias-link');
+        symlinkSync(join(dir, 'src-skills'), aliasRoot);
+        writeFileSync(join(skillDir, 'SKILL.md'), '---\nname: p3-skill\ndescription: Updated via alias\n---\n# Alias\n');
+        const rbAlias = await rollbackSkillAfterUndo('p3-skill', join(aliasRoot, 'p3-skill'), { engine, env });
+        expect(rbAlias.published).toBe(true);
+
+        // Group 3: shared brain refuses enrollFollowDir, publishSkillAfterActivate, rollbackSkillAfterUndo, deleteSkillAfterRetire
+        await engine.executeRaw("INSERT INTO access_members(id, display_name) VALUES('bob-example', 'Bob') ON CONFLICT DO NOTHING");
+        await expect(enrollFollowDir({ engine, dir: join(dir, 'follow-shared'), yes: true, env })).rejects.toMatchObject({ code: 'skill_personal_source_unavailable' });
+        const pubShared = await publishSkillAfterActivate('p3-skill', skillDir, { engine, env });
+        expect(pubShared.published).toBe(false);
+        expect(pubShared.warning).toContain('skill_personal_source_unavailable');
+        const rbShared = await rollbackSkillAfterUndo('p3-skill', skillDir, { engine, env });
+        expect(rbShared.published).toBe(false);
+        expect(rbShared.warning).toContain('skill_personal_source_unavailable');
+        const delShared = await deleteSkillAfterRetire('p3-skill', { engine, env });
+        expect(delShared.published).toBe(false);
+        expect(delShared.warning).toContain('skill_personal_source_unavailable');
+      } finally {
+        await disposePersistenceConsumer(engine);
+        await isolated.close();
+      }
+    });
+
+    // Groups 3, 6, 7 thin-client matrix: whoami.shared=null fails closed, source_status.owner_only=false fails closed,
+    // pagination across next_cursor, brand-new source_incarnation, write_pending reconciliation, incomplete snapshot,
+    // HTTP 401 fail-closed revocation, untracked dir preserved, script 0o755, symlink isolation.
+    const thinDir = mkdtempSync(join(tmpdir(), 'gbrain-g2-p3-thin-'));
+    const thinEnv = { ...process.env, GBRAIN_HOME: join(thinDir, 'home'), HOME: join(thinDir, 'u'), DATABASE_URL: undefined };
+    const scriptBody = '#!/usr/bin/env sh\necho hi\n';
+    const scriptMd = '---\nname: scripted-skill\ndescription: Skill with executable script\naudience: owner\n---\n# Script\n';
+    const mdSha = createHash('sha256').update(scriptMd).digest('hex');
+    const shSha = createHash('sha256').update(scriptBody).digest('hex');
+    let whoamiShared: boolean | null = false;
+    let sourceStatusOwnerOnly = true;
+    let syncMode: 'ok' | 'incomplete' | 'http401' = 'ok';
+    let listPagesSeen = 0;
+    const putSeenIncarnations: Array<string | undefined> = [];
+    let pendingState: 'queued' | 'committed' = 'queued';
+    let returnPendingOnPut = false;
+    let port = 0;
+    const srv = Bun.serve({
+      port: 0,
+      async fetch(req) {
+        const url = new URL(req.url);
+        if (url.pathname === '/oauth/token') {
+          if (syncMode === 'http401') return Response.json({ error: 'invalid_client' }, { status: 401 });
+          return Response.json({ access_token: 'tok-p3', token_type: 'Bearer', expires_in: 3600 });
+        }
+        if (url.pathname === '/.well-known/oauth-authorization-server') {
+          const base = `http://127.0.0.1:${port}`;
+          return Response.json({ issuer: base, token_endpoint: `${base}/oauth/token` });
+        }
+        if (syncMode === 'http401') return new Response('Unauthorized', { status: 401 });
+        if (req.method !== 'POST') return new Response(null, { status: 405 });
+        const body = await req.json() as any;
+        if (body.method === 'initialize') return Response.json({ jsonrpc: '2.0', id: body.id, result: { protocolVersion: '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'mock', version: '1.0' } } });
+        if (body.method === 'notifications/initialized') return new Response(null, { status: 202 });
+        const wrap = (obj: unknown) => Response.json({ jsonrpc: '2.0', id: body.id, result: { content: [{ type: 'text', text: JSON.stringify(obj) }] } });
+        if (body.method === 'tools/call') {
+          const name = body.params.name;
+          const args = body.params.arguments ?? {};
+          if (name === 'whoami') return wrap({
+            transport: 'oauth', shared: whoamiShared, write_source: 'personal-skills', read_sources: ['personal-skills'],
+            access: { member: 'owner-1', groups: [], bound_by: 'credential', applied: { relaxation: 'owner' } },
+          });
+          if (name === 'list_skills') {
+            listPagesSeen++;
+            if (!args.cursor) {
+              return wrap({
+                schema_version: 2, brain_id: 'b-p3', view_token: 'v1',
+                source_status: {
+                  source_id: 'personal-skills',
+                  source_incarnation: '00000000-0000-0000-0000-000000000099',
+                  owner_only: sourceStatusOwnerOnly,
+                  policy_enabled: true,
+                  allow_follow: true,
+                },
+                skills: [{ name: 'page1-skill', qualified_id: 'q1', source_id: 'personal-skills', source_incarnation: '00000000-0000-0000-0000-000000000099', pack_id: PERSONAL_SKILLS_PACK_ID, revision: 'rev-p1' }],
+                next_cursor: 'page-2',
+              });
+            }
+            return wrap({
+              schema_version: 2, brain_id: 'b-p3', view_token: 'v1',
+              skills: [{ name: 'page2-skill', qualified_id: 'q2', source_id: 'personal-skills', source_incarnation: '00000000-0000-0000-0000-000000000099', pack_id: PERSONAL_SKILLS_PACK_ID, revision: 'rev-p2' }],
+            });
+          }
+          if (name === 'join_brain') return wrap({ complete: true, brain_id: 'b-p3', installation_id: 'inst-p3', enrollment_epoch: 1, view_token: 'v1', skills: [] });
+          if (name === 'sync_brain_skills') {
+            if (syncMode === 'incomplete') return wrap({ complete: false, brain_id: 'b-p3', installation_id: 'inst-p3', enrollment_epoch: 1, view_token: 'v2', skills: [] });
+            return wrap({
+              complete: true, brain_id: 'b-p3', installation_id: 'inst-p3', enrollment_epoch: 1, view_token: 'v2',
+              skills: [
+                { name: 'untracked-collision', qualified_id: 'q-untracked', source_id: 'personal-skills', source_incarnation: '00000000-0000-0000-0000-000000000099', pack_id: PERSONAL_SKILLS_PACK_ID, revision: 'rev-u1' },
+                { name: 'scripted-skill', qualified_id: 'q-script', source_id: 'personal-skills', source_incarnation: '00000000-0000-0000-0000-000000000099', pack_id: PERSONAL_SKILLS_PACK_ID, revision: 'rev-s1' },
+              ],
+            });
+          }
+          if (name === 'get_skill') {
+            return wrap({
+              body: scriptMd,
+              files: [
+                { path: 'skills/scripted-skill/SKILL.md', file_class: 'prose', audience: ['readers'], media_type: 'text/markdown', size: scriptMd.length, sha256: mdSha, depends_on: [] },
+                { path: 'skills/scripted-skill/scripts/run.sh', file_class: 'script', audience: ['readers'], media_type: 'text/x-shellscript', size: scriptBody.length, sha256: shSha, depends_on: [] },
+              ],
+            });
+          }
+          if (name === 'get_skill_asset') {
+            return wrap({ content: Buffer.from(scriptBody, 'utf8').toString('base64'), sha256: shSha });
+          }
+          if (name === 'put_skill') {
+            putSeenIncarnations.push(args.source_incarnation);
+            if (returnPendingOnPut) {
+              return wrap({ state: 'queued', request_id: args.request_id });
+            }
+            return wrap({ state: 'committed', revision: 'rev-new-1', source_incarnation: args.source_incarnation });
+          }
+          if (name === 'get_write_request') {
+            return wrap({ state: pendingState, outcome: pendingState === 'committed' ? { revision: 'rev-settled-9', source_incarnation: '00000000-0000-0000-0000-000000000099' } : null });
+          }
+        }
+        return Response.json({ jsonrpc: '2.0', id: body.id, error: { code: -32601, message: 'not found' } });
+      },
+    });
+    port = srv.port ?? 0;
+    try {
+      const base = `http://127.0.0.1:${port}`;
+      const thinCfg = { engine: 'pglite' as const, remote_mcp: { issuer_url: base, mcp_url: `${base}/mcp`, oauth_client_id: 'c3', oauth_client_secret: 's3' } };
+
+      // whoami.shared === null fails closed
+      whoamiShared = null;
+      expect((await inspectPersonalSource({ config: thinCfg, env: thinEnv })).available).toBe(false);
+      whoamiShared = false;
+
+      // source_status.owner_only === false fails closed
+      sourceStatusOwnerOnly = false;
+      expect((await inspectPersonalSource({ config: thinCfg, env: thinEnv })).available).toBe(false);
+      sourceStatusOwnerOnly = true;
+
+      // Pre-seed untracked dir in followDir -> sync refuses overwriting it, while still syncing scripted-skill with 0o755!
+      const fDir = join(thinDir, 'followed');
+      mkdirSync(join(fDir, 'untracked-collision'), { recursive: true });
+      writeFileSync(join(fDir, 'untracked-collision', 'keep.txt'), 'do not clobber');
+      const enrolled = await enrollFollowDir({ config: thinCfg, dir: fDir, yes: true, env: thinEnv });
+      expect(readFileSync(join(fDir, 'untracked-collision', 'keep.txt'), 'utf8')).toBe('do not clobber');
+      expect(enrolled.notices.some(n => n.includes('untracked-collision'))).toBe(true);
+      expect(enrolled.synced.map(s => s.name)).toEqual(['scripted-skill']);
+      expect(statSync(join(fDir, 'scripted-skill', 'scripts', 'run.sh')).mode & 0o111).not.toBe(0);
+
+      // Incomplete snapshot refuses without deleting scripted-skill!
+      syncMode = 'incomplete';
+      await expect(syncFollowDir({ config: thinCfg, env: thinEnv })).rejects.toMatchObject({ code: 'catalog_unavailable' });
+      expect(existsSync(join(fDir, 'scripted-skill', 'SKILL.md'))).toBe(true);
+
+      // Brand-new thin-client skill paginates list_skills, sends source_incarnation from source_status, persists pending_request_id, and reconciles when committed!
+      syncMode = 'ok';
+      const brandNew = makeSkillFolder(join(thinDir, 'local'), 'brand-new-p3', 'New skill body.');
+      returnPendingOnPut = true;
+      listPagesSeen = 0;
+      const queuedPub = await publishSkillAfterActivate('brand-new-p3', brandNew, { config: thinCfg, env: thinEnv });
+      expect(queuedPub.published).toBe(false);
+      expect(listPagesSeen).toBeGreaterThanOrEqual(2);
+      expect(putSeenIncarnations[0]).toBe('00000000-0000-0000-0000-000000000099');
+      expect(readPublishedMap(thinEnv)['brand-new-p3']?.pending_request_id).toBeTruthy();
+
+      // While still queued, second publish notices in-flight request instead of double-submitting
+      const stillPending = await publishSkillAfterActivate('brand-new-p3', brandNew, { config: thinCfg, env: thinEnv });
+      expect(stillPending.published).toBe(false);
+      expect(stillPending.warning).toContain('still pending');
+
+      // Once committed, reconciliation advances revision and clears pending_request_id before publishing next revision!
+      pendingState = 'committed';
+      returnPendingOnPut = false;
+      const afterSettle = await publishSkillAfterActivate('brand-new-p3', brandNew, { config: thinCfg, env: thinEnv });
+      expect(afterSettle.published).toBe(true);
+      expect(readPublishedMap(thinEnv)['brand-new-p3']?.pending_request_id).toBeUndefined();
+
+      // HTTP 401 revocation triggers fail-closed cleanup of scripted-skill!
+      syncMode = 'http401';
+      const revoked = await syncFollowDir({ config: thinCfg, env: thinEnv });
+      expect(revoked.enrolled).toBe(false);
+      expect(revoked.removed).toEqual(['scripted-skill']);
+      expect(existsSync(join(fDir, 'scripted-skill'))).toBe(false);
+    } finally {
+      srv.stop(true);
+      rmSync(thinDir, { recursive: true, force: true });
     }
     rmSync(dir, { recursive: true, force: true });
   }, 120_000);

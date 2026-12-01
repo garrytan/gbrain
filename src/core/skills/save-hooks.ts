@@ -35,7 +35,7 @@ export const SAVE_HOOK_TIMEOUT_MS = 5000;
 export const SAVE_HOOKS_MAX = 16;
 /** Cap on concurrent detached hook runners started by one observed capture, so a bulk edit never fans out unbounded processes. */
 export const SAVE_HOOK_RUNNERS_MAX = 4;
-const SAVE_HOOK_BATCH_INLINE_MAX = 64;
+const SAVE_HOOK_BATCH_INLINE_MAX = 16;
 const BATCH_FILE_RE = /^batch-[0-9a-f]{16}\.json$/;
 const BATCH_FILE_MAX_BYTES = 256 * 1024;
 const HOOK_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
@@ -180,6 +180,30 @@ export function readHookOutcomes(env: NodeJS.ProcessEnv): Array<HookOutcome | { 
 }
 
 const cursorKey = (cursor: string) => { const m = /^v1\.([^.]+)\.(\d+)$/.exec(cursor); return m ? { gen: m[1]!, n: Number(m[2]) } : null; };
+const ACTIVE_BATCH_MAX_AGE_MS = 10 * 60_000;
+
+/** Smallest ordinal still queued in any recent batch-*.json file for this log generation. */
+function minPendingBatchOrdinal(env: NodeJS.ProcessEnv, gen: string): number | null {
+  const dir = hookStateDir(env);
+  let names: string[];
+  try { names = readdirSync(dir); } catch { return null; /* silent-read-ok: missing hook state dir means no active batch files */ }
+  const now = Date.now();
+  let min: number | null = null;
+  for (const name of names) {
+    if (!BATCH_FILE_RE.test(name)) continue;
+    try {
+      const st = lstatSync(join(dir, name));
+      if (!st.isFile() || st.isSymbolicLink() || now - st.mtimeMs > ACTIVE_BATCH_MAX_AGE_MS) continue;
+    } catch { continue; }
+    const cursors = readHookBatchFile(name, env);
+    if (!cursors) continue;
+    for (const c of cursors) {
+      const k = cursorKey(c);
+      if (k && k.gen === gen && (min === null || k.n < min)) min = k.n;
+    }
+  }
+  return min;
+}
 
 /**
  * Append lines to the outcomes file under its lock, keeping the newest
@@ -229,8 +253,13 @@ function appendOutcomes(env: NodeJS.ProcessEnv, lines: object[], claim?: string)
           const k = cursorKey(r.cursor);
           if (k && k.gen === gen && k.n > maxDropped) maxDropped = k.n;
         }
-        if (maxDropped - MAX_OUT_OF_ORDER_GAP > lowWater) lowWater = maxDropped - MAX_OUT_OF_ORDER_GAP;
-        while (claimed.has(lowWater + 1)) lowWater++;
+        const activeMin = minPendingBatchOrdinal(env, gen);
+        const horizonCap = activeMin !== null ? Math.max(0, activeMin - 1) : null;
+        if (maxDropped - MAX_OUT_OF_ORDER_GAP > lowWater) {
+          const bounded = maxDropped - MAX_OUT_OF_ORDER_GAP;
+          lowWater = horizonCap !== null ? Math.min(bounded, horizonCap) : bounded;
+        }
+        while (claimed.has(lowWater + 1) && (horizonCap === null || lowWater + 1 <= horizonCap)) lowWater++;
         if (lowWater > 0) head.push({ at: new Date().toISOString(), cursor: `v1.${gen}.${lowWater}`, horizon: true });
         const keptCursors = new Set(tail.filter(r => 'claimed' in r).map(r => r.cursor));
         for (const r of dropped) {
