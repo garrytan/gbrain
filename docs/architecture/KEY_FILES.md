@@ -69,7 +69,7 @@ from its last line; never raise the cap.
 | [Files And Sync (1/2)](key-files/files-and-sync-1.md) | `src/core/audit-week-file.ts` through `src/core/sync-embed-backfill.ts` |
 | [Files And Sync (2/2)](key-files/files-and-sync-2.md) | `src/core/sync-failure-ledger.ts` through `src/core/write-through.ts` |
 | [Graph And Facts](key-files/graph-and-facts.md) | `check-resolvable.ts` to `trajectory-format.ts`; [recall](key-files/recall.md) |
-| [Entity recall](key-files/entity-recall.md) | `mentions/*`, `extract mentions --explain`, v206 |
+| [Entity recall](key-files/entity-recall.md) | `mentions/*`, `extract mentions --explain`, v206, `paragraphs.ts`, `entity-views.ts`, `ops/views.ts` (`gbrain conflicts`, `entity-timeline`) |
 | [Mcp](key-files/mcp.md) | `src/mcp/dispatch.ts` through `src/mcp/validate-params.ts` |
 | [Providers](key-files/providers.md) | `src/core/anthropic-pricing.ts` through `src/core/transcription.ts` |
 | [Runtime](key-files/runtime.md) | `src/core/abort-check.ts` through `src/core/zombie-reap.ts` |
