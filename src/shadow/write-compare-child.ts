@@ -12,7 +12,8 @@ import { openRustEngine, type RustEngineAddonHandle } from '../core/rust-engine.
 import { configDir } from '../core/config.ts';
 import { safeCode } from './child-checks.ts';
 import { decodeValue, encodeValue } from './codec.ts';
-import { droppedWeight, pageRefs, pageSet, readBack, readBackText, SAVE_FAILURE_EXIT_MS, type WriteEvent, type WriteOutcome, type WriteTally } from './write-compare.ts';
+import { shadowAdapterVersion } from './adapter-identity.ts';
+import { droppedWeight, ID_TARGET_WRITES, nothingToCompare, pageRefs, PILOT_WRITES, writeFamily, pageSet, readBack, readBackText, SAVE_FAILURE_EXIT_MS, WRITE_SAMPLE_FORMAT, writeReturn, type PageRef, type StateColumnsRead, type WriteEvent, type WriteOutcome, type WriteTally } from './write-compare.ts';
 
 /** Columns the seed always reports as unmapped and the typed read-back never shows (rust/docs/store/seed.md, "Some unmapped columns are expected": `pages.generation`, the primary's cache clock, and `pages.content_author` / `content_author_hash`, who wrote the text, which no typed read returns). */
 const EXPECTED_UNMAPPED: ReadonlySet<string> = new Set(['generation', 'content_author', 'content_author_hash']);
@@ -36,6 +37,8 @@ export interface WriteComparerDeps {
   timeoutMs?: number;
   /** Where scratch stores are made; default `scratchRootDefault()` (a seam for tests). */
   scratchRoot?: string;
+  /** The adapter version this child records its epoch under (a sample must name the same producer version); default `shadowAdapterVersion()` (adapter-identity.ts). */
+  adapterVersion?: number | string;
 }
 
 /**
@@ -45,6 +48,8 @@ export interface WriteComparerDeps {
  */
 export const scratchRootDefault = (): string => join(configDir(), 'scratch');
 type Verdict = [WriteOutcome, string?];
+/** The pages a sample says it touched: only well-formed refs, and none at all when any is malformed. */
+const namedPages = (v: unknown): PageRef[] => (Array.isArray(v) && v.every((r) => typeof r?.source === 'string' && r.source && typeof r?.slug === 'string' && r.slug) ? v.map((r) => ({ source: r.source, slug: r.slug })) : []);
 
 export function createWriteComparer(d: WriteComparerDeps): { handle(event: WriteEvent, bytes?: number, qualifying?: number): void; unreadable(weight: number, qualifying: number): void; idle(): Promise<boolean>; abandon(): void; flush(): boolean; pass(): boolean; missing(n: number, nonqualifying?: number, windowLost?: number): void; finish(): boolean } {
   // Each replay gets a private (0700) directory named for this process, removed when the replay ends, whatever its outcome. Directories of processes
@@ -74,9 +79,12 @@ export function createWriteComparer(d: WriteComparerDeps): { handle(event: Write
     if (event.moved) return ['uncomparable', 'moved']; // another write landed in between: neither verdict can be trusted, a match included
     const args = decodeValue(event.args) as unknown[];
     const pre = event.pre!;
-    const targets = pageRefs(event.op, args);
-    // A delete or a link removal compares nothing when the preimage lacks the page: the copy could not be validated.
-    if (event.op === 'deletePage' && !pre.pages.some((p) => p.source_id === targets[0]!.source && p.slug === targets[0]!.slug)) return ['uncomparable', 'target_absent'];
+    // The pages come from the arguments; a write that names them by id has them looked up by the serving process, which sends them (any other write's `targets` is ignored).
+    const targets = ID_TARGET_WRITES.has(event.op) ? namedPages(event.targets) : pageRefs(event.op, args);
+    if (!targets.length) return ['uncomparable', 'target_unresolved']; // nothing to read back from either side: a match would prove nothing
+    // A write whose pages the copy does not hold, or a link removal with no link to remove, changes nothing on either side: it compares nothing.
+    const vacuous = nothingToCompare(event.op, args, targets, pre);
+    if (vacuous) return ['uncomparable', vacuous];
     runs++;
     let run = ''; let engine: Record<string, any> | null = null;
     try {
@@ -86,16 +94,35 @@ export function createWriteComparer(d: WriteComparerDeps): { handle(event: Write
       engine = (d.openEngine ?? ((addon, path) => openRustEngine({ addon, databasePath: path }) as unknown as Record<string, any>))(d.load.addon as RustEngineAddonHandle, dir);
       await engine.connect({ database_path: dir });
       const store = await engine.storeFor('seed');
+      // The three page columns the typed reads do not return come from one read-only store call. An addon without it cannot be compared (a store with no `brain` is a test double).
+      if (store.brain && typeof store.brain.readPageComparisonColumns !== 'function') return ['uncomparable', 'addon_unavailable'];
+      const columns: StateColumnsRead | undefined = store.brain && (async (refs: PageRef[]) => store.brain.readPageComparisonColumns(refs.map((r) => ({ source_id: r.source, slug: r.slug }))));
       for (const [relation, rows] of [['sources', pre.sources], ['pages', pre.pages], ['links', pre.links]] as const) {
         if (!rows.length) continue;
         const done = await store.importRelation(`write-compare-${runs}`, relation, rows);
         // The scratch store must hold exactly the rows the primary held: a skipped, dropped or lossy import, or a column it does not keep, is not that copy.
         if (done.imported !== rows.length || done.skipped || done.dropped || Object.keys(done.losses).length || done.unmapped_columns?.some((c: string) => !EXPECTED_UNMAPPED.has(c))) return ['uncomparable', 'preimage_not_loaded'];
       }
-      try { await engine[event.op](...args); for (const call of event.then ?? []) await engine.updatePageContextualRetrievalState(...decodeValue(call) as unknown[]); } catch (error) { d.onError?.('write', error); return ['uncomparable', `rust_write_failed`]; }
-      const theirs = readBackText(encodeValue(await readBack(engine, targets, pageSet(targets, pre))));
-      if (theirs === readBackText(event.post)) return ['comparable'];
-      return ['unexplained_difference'];
+      // A write that names pages by id needs the scratch store to hold the same ids, or it would change other pages there.
+      if (ID_TARGET_WRITES.has(event.op)) {
+        const wanted = new Set(((args[0] as { ids?: unknown[] } | undefined)?.ids ?? []).map(String));
+        const held = await Promise.all(targets.map(async (r) => String((await engine!.getPage(r.slug, { sourceId: r.source, includeDeleted: true }))?.id)));
+        if (held.some((id) => !wanted.has(id)) || new Set(held).size !== wanted.size) return ['uncomparable', 'preimage_not_loaded'];
+      }
+      // The copy as it holds the preimage, read the way the read-back is: a write whose read-back equals it changed no compared value (a repeated stamp, a
+      // same-value update), whatever row count it returned, so it compares nothing (outside-voice p15 finding 7).
+      const readText = async (): Promise<string> => readBackText(encodeValue(await readBack(engine!, targets, pageSet(targets, pre), columns, { op: event.op })));
+      const before = await readText();
+      let affected: unknown;
+      try { affected = await engine[event.op](...args); for (const call of event.then ?? []) await engine.updatePageContextualRetrievalState(...decodeValue(call) as unknown[]); } catch (error) { d.onError?.('write', error); return ['uncomparable', `rust_write_failed`]; }
+      // A write must return here what it returned there (how many rows it changed, the slugs a soft delete hid): equal rows with another return is a caller-visible difference.
+      const mine = writeReturn(event.op, affected);
+      if (typeof event.affected === 'number' && mine.affected !== event.affected) return ['unexplained_difference']; // a missing count where the primary returned one disagrees too
+      if ('returned' in event && JSON.stringify(mine.returned ?? null) !== JSON.stringify(event.returned ?? null)) return ['unexplained_difference'];
+      const theirs = await readText();
+      if (theirs !== readBackText(event.post)) return ['unexplained_difference'];
+      // A write that changed no row on the primary (and none here), or no compared value on either, agrees on nothing: two unchanged copies prove nothing about the write.
+      return event.affected === 0 || theirs === before ? ['uncomparable', 'nothing_to_compare'] : ['comparable'];
     } finally {
       await engine?.disconnect().catch(() => undefined);
       if (run) try { rmSync(run, { recursive: true, force: true }); } catch { /* swept at the next shadow start */ }
@@ -134,7 +161,16 @@ export function createWriteComparer(d: WriteComparerDeps): { handle(event: Write
       if (shed > 0) d.tally.note('uncomparable', 'send_shed', shed, false, shed, shedQ);
       // The serving process can only report what it saw itself; a verdict (`comparable`, `unexplained_difference`) is made here, from a replay.
       if (event.outcome === 'capability_missing' || event.outcome === 'uncomparable') { d.tally.note(event.outcome, event.family ?? event.reason, 1, false, 1, ownQ); return; }
+      if (typeof event.op !== 'string') { d.tally.note('uncomparable', 'no_sample', 1, false, 1, ownQ); return; } // a malformed record never stops the child
+      if (!PILOT_WRITES.has(event.op)) { d.tally.note('capability_missing', writeFamily(event.op), 1, false, 1, ownQ); return; } // an op this build does not compare (an older build's pilot list) is never counted
       if (!event.pre || !event.args) { d.tally.note('uncomparable', 'no_sample', 1, false, 1, ownQ); return; }
+      // A sample another build made (older or newer) reads back other fields: compared, an identical write would read as a difference.
+      if (event.v !== WRITE_SAMPLE_FORMAT) { d.tally.note('uncomparable', 'sample_format', 1, false, 1, ownQ); return; }
+      // A serving process that outlived an upgrade samples with its old build while this child (of the upgraded install) compares: its read-back is not this build's, so it is no evidence for this epoch. A line that names no producer is an older one's.
+      // Compared as text: a build of the last hand-numbered adapter sent the number (54), this build names the same adapter as the text '54'.
+      // Only a number or a string names a producer: any other value (an array, an object) is a malformed line, never converted to text (`String` can throw on it).
+      const producer: unknown = event.producer_adapter_version;
+      if ((typeof producer !== 'number' && typeof producer !== 'string') || String(producer) !== String(d.adapterVersion ?? shadowAdapterVersion())) { d.tally.note('uncomparable', 'producer_version', 1, false, 1, ownQ); return; }
       if (queued >= WRITE_QUEUE_BOUND || queuedBytes + bytes > WRITE_QUEUE_BYTES) { d.tally.note('uncomparable', 'queue_full', 1, false, 1, ownQ); return; }
       ownQualifying.set(event, ownQ);
       queued++; queuedBytes += bytes; waiting.add(event);

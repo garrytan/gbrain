@@ -15,6 +15,7 @@ import { loadConfigFileOnly, saveConfig, type GBrainConfig } from '../config.ts'
 import { resolveServeGbrainCommand } from '../serve-service.ts';
 import type { ServiceDefinition } from './plan.ts';
 import { swapRefusal } from './refusals.ts';
+import { swapSourceKind } from './source.ts';
 import type { OperationError } from '../ops/contract.ts';
 
 export interface RouteProbe { effective_engine: string | null; database_path: string | null; ok: boolean }
@@ -57,10 +58,12 @@ function savedRoutePath(r: SavedRoute): string {
 }
 
 /** Switches the config file to the Rust store; returns the previous engine and path (never the database URL). */
-export function switchAuthority(store: string, saved?: SavedRoute): PreviousAuthority {
+export function switchAuthority(store: string, saved?: SavedRoute, beforePublish?: (previous: PreviousAuthority) => void): PreviousAuthority {
   const file = loadConfigFileOnly();
   if (!file) throw new Error('no config file to switch');
-  const previous: PreviousAuthority = { engine: String(file.engine ?? 'pglite'), database_path: String(file.database_path ?? '') };
+  // A config with a database_url and no engine is a Postgres brain (swapSourceKind), so record it as one: a resume and
+  // a restore reopen what the brain was, never an empty PGLite.
+  const previous: PreviousAuthority = { engine: swapSourceKind(file), database_path: String(file.database_path ?? '') };
   const next: Record<string, unknown> = { ...file, engine: 'rust', database_path: resolve(store) };
   if (file.database_url) {
     if (!saved) throw new Error('the config file holds a database_url and the switch has nowhere to keep it');
@@ -69,6 +72,9 @@ export function switchAuthority(store: string, saved?: SavedRoute): PreviousAuth
     delete next.database_url;
     previous.database_url_saved = true;
   }
+  // The caller records the previous route before the config names the store, so a kill right after the publish still
+  // knows where authority goes back to.
+  beforePublish?.(previous);
   saveConfig(next as unknown as GBrainConfig);
   return previous;
 }
@@ -91,6 +97,12 @@ export function restoreAuthority(previous: PreviousAuthority, saved?: SavedRoute
     next.database_url = (JSON.parse(readFileSync(savedRoutePath(saved), 'utf8')) as { database_url: string }).database_url;
   }
   saveConfig(next as unknown as GBrainConfig);
+}
+
+/** True when the config file already names `store` as a Rust brain (a switch this run published before a kill). */
+export function configNamesStore(store: string): boolean {
+  const file = loadConfigFileOnly();
+  return !!file && file.engine === 'rust' && typeof file.database_path === 'string' && resolve(file.database_path) === resolve(store);
 }
 
 /** True when the probe shows the Rust engine at `store`, opened and answering. */

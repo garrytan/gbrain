@@ -146,22 +146,31 @@ impl KvWrite for Spy {
 /// Every wrapper of the write handle chain forwards the four special primitives to the inner
 /// handle, with no read and no put of its own. This runs on the chain `Store::write` builds, so a
 /// wrapper added inside it later (`IndexingWriter(FlaggingWriter(inner))`) must forward them too.
+/// The one read is the chain's own engine swap fence check, which runs once before any wrapper.
 #[test]
 fn the_write_chain_forwards_the_special_primitives() {
     let mut spy = Spy::default();
-    write_chain(&mut spy, super::Upkeep::Fold, &mut |w: &mut dyn KvWrite| {
-        assert_eq!(w.allocate(b"Cseq", 3)?, 7);
-        w.raise_counter(b"Cseq", 9)?;
-        w.add_i64(b"Ccount", 2)?;
-        assert_eq!(w.counter_below(b"Ccount", 5)?, None);
-        Ok(())
-    })
+    write_chain(
+        &mut spy,
+        &crate::write_scope::WriteScope::default(),
+        super::Upkeep::Fold,
+        &mut |w: &mut dyn KvWrite| {
+            assert_eq!(w.allocate(b"Cseq", 3)?, 7);
+            w.raise_counter(b"Cseq", 9)?;
+            w.add_i64(b"Ccount", 2)?;
+            assert_eq!(w.counter_below(b"Ccount", 5)?, None);
+            Ok(())
+        },
+    )
     .unwrap();
     assert_eq!(
         spy.calls,
         ["allocate", "raise_counter", "add_i64", "counter_below"]
     );
-    assert!(spy.reads.borrow().is_empty());
+    assert_eq!(
+        *spy.reads.borrow(),
+        vec![keys::meta(crate::swap_fence::SWAP_FENCE_RECORD)]
+    );
 }
 
 /// The four counter calls reach the inner handle's own method, not the trait default: a
@@ -195,6 +204,7 @@ fn concurrent_counter_writes_through_the_chain_do_not_conflict() {
     for tx in [&mut a, &mut b] {
         let id = write_chain(
             &mut **tx,
+            &crate::write_scope::WriteScope::default(),
             super::Upkeep::Fold,
             &mut |w: &mut dyn KvWrite| {
                 w.add_i64(b"Ccount", 1)?;

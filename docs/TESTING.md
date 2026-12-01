@@ -73,7 +73,8 @@ VMs a unit shard takes the same time on 4, 8 and 16 vCPUs; the serial pool and
 and PgBouncer/RLS lanes moved down one size after three paired runs (GST-3002):
 the soak's peak memory stayed under 25% of 8 GB and its slowest arm (postgres)
 went from a 5.2 to a 10.0 minute median, still shorter than the run's longest
-job, Managed-sync convergence at about 17 minutes. Selected E2E workers run one file at a time and
+job, the PGLite crash robot at about 13 minutes (Managed-sync convergence took
+about 17 until it split into three cells). Selected E2E workers run one file at a time and
 fit on 2 vCPUs. Re-measure (`ubi-runner.sh run -s standard-N`) before resizing a
 runner: more CPU does not shorten a single-process job; critical path
 comes first, vCPU-minutes second.
@@ -398,6 +399,9 @@ files, one Bun process per file as the unit loop does (green baseline required),
 (`git diff M^1 M -- <product files> | git apply -R`; tests and docs stay),
 reruns, restores, checks the tree is identical and re-verifies green. Hunks
 that no longer apply at `<head>` are audited at the merge commit itself.
+Never pass `--prs` with open outside PR heads: it trial-merges those heads and
+runs their tests, and outside code is never run
+([RELEASING.md](RELEASING.md), fix waves).
 
 Results use the helper's vocabulary (`discriminates`, `does_not_discriminate`,
 `vacuous_failure`) plus `setup_failed`, `conflict` and `not_audited`, with a
@@ -634,8 +638,9 @@ GBRAIN_TEST_RUST_ARM=1 bun test test/engine-parity/search.test.ts   # one file; 
   a brain whose config says `engine: 'rust'`, both filled from `test/fixtures/rust-cli-parity-brain/`. A command ends
   `equal`, `refused` with the typed `engine_capability_missing`, or `diverged` (another answer or an untyped error),
   and only `diverged` fails. It needs the addon from `bun run rust:build` and skips without it;
-  `GBRAIN_TEST_REQUIRE_RUST_ADDON=1` makes a missing addon an error, which the Rust engine workflow sets for this test
-  and `test/rust-cli-source-target.test.ts`.
+  `GBRAIN_TEST_REQUIRE_RUST_ADDON=1` makes a missing addon an error, which the Rust engine workflow sets for this test,
+  `test/rust-cli-source-target.test.ts` and `test/rust-engine-private-reads.test.ts` (the page, link, timeline and
+  keyword-count reads under `excludePrivate` on a real Rust store, which the shadow compares).
 
 ### Native writer locks
 
@@ -741,7 +746,14 @@ usage and flags are in its [README](../scripts/pglite-checkpoint-harness/README.
 
 `.github/workflows/macos-validation.yml` runs on GitHub-hosted `macos-26` (typecheck:
 `macos-26-intel`) nightly, on manual dispatch, and on pull requests that carry the
-`macos-validation` label. It uses no secrets and has a 90-minute cap. It checks
+`macos-validation` label. A dispatch runs both jobs only when its open pull
+request's diff can change macOS behavior (`scripts/ci-macos-scope.sh`, the same
+filter as `test.yml`'s darwin cells) or when it sets the `macos` input
+(`gh workflow run macos-validation.yml --ref <branch> -f macos=true`), so a
+pure-TypeScript change leaves GitHub's five shared macOS runners to master. It
+uses no secrets; the validation job has a 90-minute cap and the typecheck job a
+15-minute one (one 750-second tsc attempt, bounded by `scripts/ci-typecheck.sh`
+itself, since the runner has no `timeout` binary). It checks
 the device-identity re-stamp (#5604) on real APFS (the step first asserts an
 APFS volume with a non-zero birth time and inode; the device-number change
 stays simulated: runners never reboot), runs the PGLite checkpoint
@@ -761,7 +773,7 @@ evidence for a change before it merges. `test.yml`'s security matrix,
 ### Keeping CI partitions balanced
 
 Required CI runs 46 weighted unit workers, four serial workers with bounded
-per-file pools, and up to eight selected E2E workers. E2E selection and exclusions
+per-file pools, and up to 20 selected E2E workers (`MAX_E2E_WORKERS` in `scripts/e2e-matrix.ts`). E2E selection and exclusions
 run once before setup; the resulting file lists are frozen and executed against
 separate Postgres services. An explicit empty selection launches no tests;
 selection errors, failed workers, cancellations, and unexpected skips fail the

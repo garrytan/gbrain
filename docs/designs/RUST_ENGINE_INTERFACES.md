@@ -95,7 +95,7 @@ Keys are byte strings compared byte by byte. The first byte is the tag.
 
 | Tag | Records | Owner |
 |---|---|---|
-| `M` | meta: format record, id counters (`M next_<name>`), chunk stats, per-page segment chunk views (`M chunk_segment_view/<page id>`), per-page search timelines (`M page_search_timeline/<page id>`), owner-only marks (`M owner_only_mark/pages/<page id>`) | core |
+| `M` | meta: format record, id counters (`M next_<name>`), chunk stats, per-page segment chunk views (`M chunk_segment_view/<page id>`), per-page search timelines (`M page_search_timeline/<page id>`), owner-only marks (`M owner_only_mark/pages/<page id>`, `M owner_only_mark/global/<name>`, the held record `M owner_only_mark/held`), the seed record `M owner_only_mirror` and the native-store marker `M owner_only_native` | core |
 | `C` | config | core |
 | `S` | sources | core |
 | `P` / `I` | page by `(source, slug)` / page id to page key | core (pages) |
@@ -182,7 +182,9 @@ Rules:
   | 15 | `rust-engine/member-page-readable-rust` (row ec05 stop pin: the enforced member page read `readMemberPageReadable` in `store-members/page-mutation-reads.ts` sends `labelledOnlyTerms`); it claimed a provisional 14 on its branch; `rust-engine/owner-fact-reads` landed 14 first in batch 17, so the trunk renumbered it at intake |
   | 16 | `rust-engine/lineage-fact-reads-rust` (row 32e-b-4: a member's fact reads under `access.members_read_lineage`, the provenance judgment in `store-members/private-provenance.ts`), merged with `rust-engine/owner-fact-reads` (14) and the sync 21 gate head 34636529a1, and the remote owner's read floor (the owner's `sources_not_readable` test) served as a caller record with `owner_only` off, and the owner lineage flags sent only with the first fact form (the plain form keeps the owner read rule for its entity gate). It claimed a provisional 15 on its branch; `rust-engine/member-page-readable-rust` landed 15 first in batch 17, so the trunk renumbered it at intake |
   | 30 | Batch 17 (`rust-engine/main` after this batch): owner-fact-reads, lane 15, collate, ec05, lane 12's owner-only-once fact policy, 32e-b-4, the shared-skill pack row (PR 10527), the doctor raw reads, guest promotion and the OAuth fallback, folded over sync 21's 22; one number above every in-flight head (29) at the batch's final re-pin. Lane 14's doctor keyword index and lane 7 leave this batch and take a new number at their batch 18 re-merge |
+  | 39 | `rust-engine/eval-scan-parity` (provisional: the typed `listReferrerTargetSources` member takes the caller's `excludePrivate`, so `get_backlinks` answers a hidden target like a missing one on Rust; `countPagesBy` serves the caller's `untrusted` read policy). The counted set (master, `rust-engine/main`, `rust-engine/multiuser` and open PRs) had 37 as its highest number on 2026-11-29, and 38 is reserved for another open PR, so this branch takes 39; the trunk renumbers at intake |
   | 55 | Sync 22 (`rust-engine/main` after this sync): master c2c04a57e0 merged over batch 17, the managed-row port (rows 61a, 64, 74) and the nightly-red test fixes; the number is the counted-set maximum plus one (master, `rust-engine/main`, `rust-engine/multiuser`, open PRs and the numbers 46 to 54 fixed for master, open PRs and `rust-engine/multiuser`: 54 at 3:02 PM PST Nov 29) |
+  | 56 | B18 part 1 (`vorflux/trunk-b18-p1`): `vorflux/trunk-b18` (the b18 Rust init re-port and the undated-fact fence overflow fix), `vorflux/l5-main-ports` (the swap fence through a running owner, the constant-time token digest compare, the resumed swap's run-record re-read), PR 10656 (second-process saves to a Rust brain's owner) and PR 10670 (the Rust eval harness scan parity, which held a provisional 39), merged over sync 22's 55; the number is fixed by Ember's allocation (55 sync 22, 56 b18 part 1, 57 lane E) |
 
 Reserved tags:
 
@@ -2012,20 +2014,24 @@ and write provenance on content rows, and the trust records.
   [the put write path map](../research/rust-put-write-path.md#trust-hook).
 - **Write trust context (built, store side):** `gbrain_store::write_trust` holds the six trust settings
   (`gbrain.write_trust_tier`, `gbrain.write_origin`, `gbrain.write_trust_promotion`, `gbrain.write_trust_backfill`,
-  `gbrain.write_trust_keep`, `gbrain.write_open_facts`) on the open store, as text, with `set_config` /
-  `current_setting(name, true)` semantics. Brain methods: `applyWriteTrust(names, values)`,
+  `gbrain.write_trust_keep`, `gbrain.write_open_facts`), the three attribution settings, `gbrain.guest_note` and the
+  three managed writer scope settings (`gbrain.write_sources`, `gbrain.git_protocol`, `gbrain.topology_change`) on the
+  open store, as text, with `set_config` / `current_setting(name, true)` semantics. Every `Store::write` run reads the
+  scope settings and the drain lease fences the transaction passed, and refuses a write outside them as the
+  `managed_writer_guard` trigger does (`write_scope.rs`). Brain methods: `applyWriteTrust(names, values)`,
   `readWriteTrust(names)` (`(string | null)[]`) and `clearWriteTrust()`. The fence reads (`listFenceFactRows`,
   `listFenceRetireCandidates`) take the writer's tier and the opened ids from it (`Store::fence_context`);
   `trust::stamp` will take `Store::write_trust()` once the writers stamp. See
   [`rust/docs/store/write_trust.md`](../../rust/docs/store/write_trust.md).
 - **Hook (built):** the Rust engine's `applyTransactionSettings` and `readTransactionSettings`
-  (`store-members/transactions.ts`) route the six names to `applyWriteTrust` / `readWriteTrust` on the
-  transaction's store. The attribution and source-scope names (`gbrain.write_sources`, `gbrain.write_request`,
-  `gbrain.write_principal_kind`, `gbrain.write_principal_id`, `gbrain.git_protocol`) stay on the transaction in
-  TypeScript. The transaction calls `clearWriteTrust()` when it ends, at commit and at rollback; a savepoint rollback
-  restores both halves. Any other name refuses with `engine_capability_missing` (`setting=<name>` in the detail).
-  Contract: [`rust/docs/store/transactions.md`](../../rust/docs/store/transactions.md), item 12. The trust half of
-  `setWriteContext` will call the same store methods.
+  (`store-members/transactions.ts`) route the thirteen names above to `applyWriteTrust` / `readWriteTrust` on the
+  transaction's store. `gbrain.persistence_protocol` and `gbrain.writer_quiesced` stay on the transaction in
+  TypeScript. `markTopologyChange` (`store-members/topology-store.ts`) sets `gbrain.topology_change` to `on` there.
+  The transaction calls `clearWriteTrust()` when it ends, at commit and at rollback; a savepoint rollback
+  restores both halves. Any other custom `gbrain.*` name that no schema SQL reads, and `plan_cache_mode`, stay on the transaction; the
+  other names refuse with `engine_capability_missing` (`setting=<name>` in the detail).
+  Contract: [`rust/docs/store/transactions.md`](../../rust/docs/store/transactions.md), item 12. `setWriteContext`
+  (`store-members/write-context.ts`) sets the scope, attribution and trust settings through the same hook.
 - **One writer rule:** the store admits one write transaction at a time (`kv.begin_write()` holds the writer), and
   each transaction's handle has its own context, which starts empty. Two transactions opened together run one after
   the other and never read each other's settings; the shared store never reads a transaction's settings. Pinned by

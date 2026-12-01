@@ -305,3 +305,24 @@ describe('renderCodexHttpServerBlock', () => {
     expect(() => writeCodexHttpServerBlock(path, BLOCK)).toThrow(/already defined/);
   });
 });
+
+describe('replaceCodexTomlTable', () => {
+  test('swaps one table in a single write and leaves every other setting alone', () => {
+    const config = tmpConfig();
+    writeFileSync(config, 'model = "example"\n\n[mcp_servers.gbrain]\ncommand = "/opt/example/gbrain"\nargs = ["serve"]\n\n[mcp_servers.other]\ncommand = "/opt/example/other"\n');
+    expect(codexToml.replaceCodexTomlTable(config, ['mcp_servers', 'gbrain'], { command: '/opt/example/launcher', args: ['serve', '--surface', 'full'] }, 'gbrain setup (gbrain): owned')).toBe('replaced');
+    const text = readFileSync(config, 'utf8');
+    expect(text).toContain('model = "example"');
+    expect(text).toContain('[mcp_servers.other]\ncommand = "/opt/example/other"');
+    expect(text).toContain('[mcp_servers.gbrain]\ncommand = "/opt/example/launcher"');
+    expect(text).not.toContain('args = ["serve"]\n');
+  });
+
+  test('a table it cannot locate as one block leaves the file as it was', () => {
+    const config = tmpConfig();
+    const original = 'mcp_servers.gbrain.command = "/opt/example/gbrain"\n';
+    writeFileSync(config, original);
+    expect(codexToml.replaceCodexTomlTable(config, ['mcp_servers', 'gbrain'], { command: '/opt/example/launcher' })).toBe('unlocatable');
+    expect(readFileSync(config, 'utf8')).toBe(original);
+  });
+});

@@ -21,6 +21,7 @@ import { CJK_SLUG_CHARS } from '../cjk.ts';
 import { isOpPageSlug, OP_PAGE_SLUG_RE } from '../page-slug-grammar.ts';
 import { normalizeSlug, validateSlug } from '../utils.ts';
 import { ALL_SOURCES, NO_SOURCES, isValidSourceId } from '../source-id.ts';
+import { requestSourceLive } from '../source-resolver.ts';
 import { encodeDeepResearchId } from '../deep-research-id.ts';
 import { isSearchMode } from '../search/mode.ts';
 import { stampEvidence, type EvidenceOpts } from '../search/evidence.ts';
@@ -1041,11 +1042,17 @@ export async function assertExplicitSourceLive(
   sourceIdParam: string | undefined,
 ): Promise<void> {
   if (sourceIdParam === undefined || sourceIdParam === ALL_SOURCES) return;
-  // One source's row, not listAllSources (wave review): this runs on every
-  // search/query/get_page/list_pages call that names a source. Same liveness
-  // predicate as listAllSources' default filter (`archived IS NOT TRUE`).
-  const row = await ctx.engine.readSourceRow(sourceIdParam);
-  if (row && row.archived !== true) return;
+  // Inside a request snapshot the request's source rows answer it (#7147: the
+  // sources read startup already paid). Otherwise one source's row, not
+  // listAllSources (wave review): this runs on every search/query/get_page/
+  // list_pages call that names a source. Same liveness predicate as
+  // listAllSources' default filter (`archived IS NOT TRUE`).
+  const fromRequest = await requestSourceLive(ctx.engine, sourceIdParam);
+  if (fromRequest === true) return;
+  if (fromRequest === undefined) {
+    const row = await ctx.engine.readSourceRow(sourceIdParam);
+    if (row && row.archived !== true) return;
+  }
   throw archivedSourceError(ctx, sourceIdParam);
 }
 

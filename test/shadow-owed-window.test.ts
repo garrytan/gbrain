@@ -13,14 +13,18 @@ import { buildFollowStatus } from '../src/shadow/follow-status.ts';
 import { runShadowChild } from '../src/shadow/child.ts';
 import { encodeArgs } from '../src/shadow/codec.ts';
 import { ensureEpoch, readEpoch } from '../src/shadow/evidence-epoch.ts';
+import { shadowAdapterVersion } from '../src/shadow/adapter-identity.ts';
 import { writeSeedRecord } from '../src/shadow/seed.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { closeAllOwedAtExit, OWED_WINDOW_MS, OWED_WINDOW_SAMPLES, ShadowSupervisor } from '../src/shadow/supervisor.ts';
 import { evaluateReadiness, type ShadowStatus } from '../src/core/engine-swap/readiness.ts';
-import { carriesKnownLoss, holdBlocker, owedPath, pendingPath, readOwed, readWriteSnapshot, readWriteTally, unfoldedLines, WINDOW_BLOCKER_PREFIX, WINDOW_LOST_REASON, writeOwed, writeTallyPath, WriteTally, type OwedRecord } from '../src/shadow/write-compare.ts';
+import { carriesKnownLoss, holdBlocker, owedPath, pendingPath, readOwed, readWriteSnapshot, readWriteTally, unfoldedLines, WINDOW_BLOCKER_PREFIX, WINDOW_LOST_REASON, writeOwed, writeTallyPath, WRITE_SAMPLE_FORMAT, WriteTally, type OwedRecord } from '../src/shadow/write-compare.ts';
 import { tallyOn } from './helpers/shadow-write-compare-scenarios.ts';
 import * as writeCompare from '../src/shadow/write-compare.ts';
 import * as fsm from 'node:fs';
+import { manifestIsRunningBuild } from './helpers/shadow-epoch-running.ts';
+
+manifestIsRunningBuild();
 
 const NOW = new Date('2026-12-01T00:00:00Z');
 const dirs: string[] = [];
@@ -215,6 +219,7 @@ describe('OWC ship-p1 R2: a first marker that was renamed and then threw is repl
   });
 
   test('R3: the second window\'s marker renamed and then threw, after a window closed normally: the repair replaces it (the cached close record must not stand in for it)', async () => {
+    // pregate-literal: SHADOW_ADAPTER_VERSION=20 a window length in ms, not the adapter version
     const r = rig({ owedWindowMs: 20 });
     try {
       expect(r.sup.send(sample(0))).toBe(true); await sleep(80); expect(r.owed()).toMatchObject({ v: 1, owed: 1 }); // a window closed: its record is cached as written
@@ -231,6 +236,7 @@ describe('OWC ship-p1 R2: a first marker that was renamed and then threw is repl
     r.state.fault = 'after-rename'; expect(r.sup.send(sample(1))).toBe(false); expect(r.owed()).toMatchObject({ v: 2, owed: 2 });
   };
   test('R3 lesson: after a normal window, the worker exits once the disk recovers: the exit-time record replaces the stray marker, and nothing is booked as a lost window', async () => {
+    // pregate-literal: SHADOW_ADAPTER_VERSION=20 an unrelated 20 (a count, size, time or id), not the adapter version
     const r = rig({ owedWindowMs: 20 });
     try {
       await afterNormalWindow(r); r.state.fault = null; r.children[0]!.emit('exit', 1, null);
@@ -239,6 +245,7 @@ describe('OWC ship-p1 R2: a first marker that was renamed and then threw is repl
     } finally { r.done(); }
   });
   test('R3 lesson: after a normal window, stop/drain/exit-hook (closeOwed) replaces the stray marker with the close record of what was accepted', async () => {
+    // pregate-literal: SHADOW_ADAPTER_VERSION=20 an unrelated 20 (a count, size, time or id), not the adapter version
     const r = rig({ owedWindowMs: 20 });
     try {
       await afterNormalWindow(r); r.state.fault = null; r.sup.closeOwed();
@@ -247,6 +254,7 @@ describe('OWC ship-p1 R2: a first marker that was renamed and then threw is repl
     } finally { r.done(); }
   });
   test('R3 lesson: after a normal window, a pending retry (the disk failing for a while) still replaces the stray marker when the disk recovers', async () => {
+    // pregate-literal: SHADOW_ADAPTER_VERSION=20 an unrelated 20 (a count, size, time or id), not the adapter version
     const r = rig({ owedWindowMs: 20 });
     try {
       await afterNormalWindow(r); r.state.fault = 'before-rename'; await sleep(60); expect(r.owed()).toMatchObject({ v: 2, owed: 2 });
@@ -255,6 +263,7 @@ describe('OWC ship-p1 R2: a first marker that was renamed and then threw is repl
     } finally { r.done(); }
   });
   test('R3 lesson: after a normal window, the next sample opens a fresh marker over the stray one and the window closes with exactly what was accepted', async () => {
+    // pregate-literal: SHADOW_ADAPTER_VERSION=20 an unrelated 20 (a count, size, time or id), not the adapter version
     const r = rig({ owedWindowMs: 20 });
     try {
       await afterNormalWindow(r); r.state.fault = null;
@@ -263,6 +272,7 @@ describe('OWC ship-p1 R2: a first marker that was renamed and then threw is repl
     } finally { r.done(); }
   });
   test('R3 lesson: after a normal window, a close record that renamed and then threw (a half-finished save) owes exactly what was accepted; the retry no-ops on it, and a kill books that, not a window', async () => {
+    // pregate-literal: SHADOW_ADAPTER_VERSION=20 an unrelated 20 (a count, size, time or id), not the adapter version
     const r = rig({ owedWindowMs: 20 });
     try {
       expect(r.sup.send(sample(0))).toBe(true); await sleep(80); expect(r.owed()).toMatchObject({ v: 1, owed: 1 });
@@ -364,7 +374,7 @@ describe('OWC: what closes a window at once (nothing waits for the timer)', () =
   });
 
   test('a close write that fails keeps the lines and the window; the retry closes it, and the lines are sent only after the record that owes them', async () => {
-    const r = rig({ owedWindowMs: 30 });
+    const r = rig({ owedWindowMs: 30 }); // pregate-literal: SHADOW_ADAPTER_VERSION=30 an unrelated 30 (a count, size or delay), not the adapter version
     try {
       r.sup.send(sample(0)); r.sup.send(sample(1));
       r.state.fault = 'before-rename'; await sleep(60);
@@ -625,7 +635,7 @@ describe('OWC ship-p4: the stale-tombstone cleanup, the child stamp and the chil
     const ADDON = async () => ({ ok: true as const, addon: { target: 'linux-x64-glibc', engineAbi: 1, engineBuild: 'b1', catalogVersion: 3 } as never });
     const BASE = { loadAddon: ADDON, capabilities: () => ['search', 'pages'], readinessPolicyHash: () => 'p1', heartbeatMs: 60_000, childId: 'c1' };
     const seed = (dir: string): void => { writeSeedRecord(dir, { version: 1, seed_id: 'seed-1', started_at: '2026-01-01T00:00:00.000Z', finished_at: '2026-01-01T00:01:00.000Z', unseeded_gap_rows_total: 0, unseeded_gap_rows: {}, relations: {}, digests: true } as never); };
-    const replay = (n: number): string => JSON.stringify({ t: 'write', op: 'putPage', args: encodeArgs([`people/p4-${n}-example`, { type: 'person', title: `P ${n}`, compiled_truth: 'P.', timeline: '' }]) as unknown[], pre: { sources: [], pages: [], links: [] }, post: { pages: [null], links: [] } }) + '\n';
+    const replay = (n: number): string => JSON.stringify({ t: 'write', op: 'putPage', v: WRITE_SAMPLE_FORMAT, producer_adapter_version: shadowAdapterVersion(), args: encodeArgs([`people/p4-${n}-example`, { type: 'person', title: `P ${n}`, compiled_truth: 'P.', timeline: '' }]) as unknown[], pre: { sources: [], pages: [], links: [] }, post: { pages: [null], links: [] } }) + '\n';
     test('C: a child that books the window at the end of its input holds a blocker that names its own epoch, so a later epoch\'s owner pass never reads that window as its own', async () => {
       await withEnv({ GBRAIN_HOME: tmp() }, async () => {
         const dir = tmp(); seed(dir);
@@ -1292,7 +1302,8 @@ describe('An unreadable session record during the client-journal fold does not p
   const SES = 'p1s';
   test('while the session record cannot be read the fold commits nothing and writes no blocker; once it can, the blocker names the serving process and the count is the same as with no error', async () => {
     const dir = tmp(); const { epoch } = tallyOn(dir); passing(dir, epoch);
-    const serving = spawnChild('sleep', ['30'], { stdio: 'ignore' }); // the session's serving process, still running
+    // pregate-literal: SHADOW_ADAPTER_VERSION=30 an unrelated 30 (a count, size or delay), not the adapter version
+    const serving = spawnChild('sleep', ['30'], { stdio: 'ignore' }); // the session's serving process, still running // pregate-literal: SHADOW_ADAPTER_VERSION=30 an unrelated 30 (a count, size or delay), not the adapter version
     try {
       writeOwed(dir, { v: 1, session: SES, serving_pid: serving.pid!, child_pid: deadPid(), owed: 3, closed: false, child_exited: false } as OwedRecord);
       const client = new WriteTally(dir, () => null, () => true, process.pid, SES); client.missing(3, 0, 1); expect(client.flush()).toBe(true); // plain, plain, window: three lost lines tagged with the session

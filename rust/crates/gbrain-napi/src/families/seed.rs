@@ -9,6 +9,7 @@ use napi_derive::napi;
 use serde_json::Value;
 use std::collections::BTreeMap;
 
+use crate::binding::Pool;
 use crate::store_binding::{Brain, required};
 use gbrain_store::error::StoreError;
 use gbrain_store::seed::{DigestInput, KeyInput, SeedRow, fact_fingerprints};
@@ -61,6 +62,17 @@ impl Brain {
                 _ => s.import_relation(&seed_id, &relation, rows),
             }
         })
+    }
+
+    /// `seedOwnerOnlyHeld(seedId)`: records that the primary's owner-only held flag was set when the seed read it, so the
+    /// store holds too. Resolves `true` when the record was written. Rejects `invalid_state` for another seed's store.
+    #[napi]
+    pub fn seed_owner_only_held<'env>(
+        &self,
+        env: &'env Env,
+        seed_id: String,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| s.seed_owner_only_held(&seed_id))
     }
 
     /// `replaceRelationRows(seedId, relation, generation, keys, rows, digests)`: resolves
@@ -191,6 +203,20 @@ impl Brain {
             let floors: BTreeMap<String, Option<String>> =
                 required(primary_floor, "allocatorAdvance primaryFloor")?;
             s.allocator_advance(&seed_id, &floors)
+        })
+    }
+}
+
+#[napi]
+impl Pool {
+    /// `seedPlan()` without a store: the same plan `Brain#seedPlan()` resolves, built from the
+    /// compiled-in lists. It opens no store, takes no lock and starts no writer, so it answers while
+    /// a shadow child holds the store. The swap plan reads it to count gaps on the primary; it is
+    /// advisory, and the run's count behind the fence, through the store's own `seedPlan`, decides.
+    #[napi(js_name = "seedPlan")]
+    pub fn seed_plan(&self) -> napi::Result<Value> {
+        serde_json::to_value(gbrain_store::seed::plan()).map_err(|e| {
+            napi::Error::from_reason(format!("the seed plan could not be encoded: {e}"))
         })
     }
 }

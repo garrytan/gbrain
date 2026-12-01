@@ -23,20 +23,25 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { loadRustAddon, type RustAddon } from '../src/core/rust-engine/addon-loader.ts';
 import { detectAddonTarget } from '../src/core/rust-engine/addon-target.ts';
 import { ensureEpoch, epochPath, readEpoch, withLock } from '../src/shadow/evidence-epoch.ts';
+import { shadowAdapterVersion } from '../src/shadow/adapter-identity.ts';
 import { buildFollowStatus, renderFollowStatus } from '../src/shadow/follow-status.ts';
-import { encodeArgs } from '../src/shadow/codec.ts';
+import { encodeArgs, encodeValue } from '../src/shadow/codec.ts';
 import { configDir } from '../src/core/config.ts';
 import { shadowRoot, wrapShadowSibling } from '../src/shadow/state.ts';
 import { wrapShadowEngine } from '../src/shadow/wrapper.ts';
 import { createWriteSampler } from '../src/shadow/write-capture.ts';
+import { plainArgs } from '../src/shadow/statement-hold.ts';
 import { newMirrorCounters } from '../src/shadow/mirror.ts';
 import { scratchRootDefault } from '../src/shadow/write-compare-child.ts';
 import { faultsPath, readFaults } from '../src/shadow/ledger.ts';
 import { sampleWeight } from '../src/shadow/supervisor.ts';
-import { droppedWeight, MAX_DROPPED, lostPath, movedOutsideFootprint, owedPath, pageRefs, readOwed, readWriteSnapshot, readWriteTally, recordLost, sampleQualifyingWeight, sentPath, sessionKey, unfoldedLost, unfoldedLines, writeOwed, writeTallyPath, WriteTally, SAVE_FAILURE_EXIT_MS, type OwedRecord, type WriteEvent } from '../src/shadow/write-compare.ts';
+import { droppedWeight, ID_TARGET_WRITES, MAX_DROPPED, writeFamily, lostPath, movedOutsideFootprint, nothingToCompare, owedPath, PILOT_WRITES, pageRefs, readOwed, readWriteSnapshot, readWriteTally, recordLost, sampleQualifyingWeight, sentPath, sessionKey, unfoldedLost, unfoldedLines, writeOwed, writeTallyPath, WriteTally, SAVE_FAILURE_EXIT_MS, WRITE_SAMPLE_FORMAT, type OwedRecord, type WriteEvent } from '../src/shadow/write-compare.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
 import { defineWriteCompareScenarios, fakeComparer, page, row5, settle, tallyOn, watchPreimage } from './helpers/shadow-write-compare-scenarios.ts';
 import { withEnv } from './helpers/with-env.ts';
+import { manifestIsRunningBuild } from './helpers/shadow-epoch-running.ts';
+
+manifestIsRunningBuild();
 
 const TARGET = detectAddonTarget();
 const BUILT = join(import.meta.dir, '..', 'rust', 'target', 'addon', `gbrain_engine.${TARGET ?? 'unsupported'}.node`);
@@ -74,7 +79,7 @@ describe('the locked write tally', () => {
   const OTHER = process.ppid; // a second child that is running
   const STATE = { sample_rate: 0.1 } as never;
   const put = (over: Partial<WriteEvent> = {}): WriteEvent => ({
-    t: 'write', op: 'putPage', args: encodeArgs(['people/pat-example', { type: 'person', title: 'Pat', compiled_truth: 'Pat.', timeline: '' }]) as unknown[],
+    t: 'write', op: 'putPage', v: WRITE_SAMPLE_FORMAT, producer_adapter_version: shadowAdapterVersion(), args: encodeArgs(['people/pat-example', { type: 'person', title: 'Pat', compiled_truth: 'Pat.', timeline: '' }]) as unknown[],
     pre: { sources: [], pages: [], links: [] }, post: { pages: [null], links: [] }, ...over,
   });
   /** Makes this child's save fail (its temp file is a directory) until the returned function is called. */
@@ -382,7 +387,7 @@ describe('a client child records no write comparison (lane owner ruling)', () =>
   const ADDON = async () => ({ ok: true as const, addon: { target: 'linux-x64-glibc', engineAbi: 1, engineBuild: 'b1', catalogVersion: 3 } as never });
   const BASE = { loadAddon: ADDON, capabilities: () => ['search', 'pages'], readinessPolicyHash: () => 'p1', heartbeatMs: 60_000, childId: 'c1' };
   const sample = JSON.stringify({ t: 'write', op: 'addTag', outcome: 'capability_missing', family: 'tags' }) + '\n';
-  const replay = JSON.stringify({ t: 'write', op: 'putPage', args: encodeArgs(['people/pat-example', { type: 'person', title: 'Pat', compiled_truth: 'Pat.', timeline: '' }]) as unknown[], pre: { sources: [], pages: [], links: [] }, post: { pages: [null], links: [] } }) + '\n';
+  const replay = JSON.stringify({ t: 'write', op: 'putPage', v: WRITE_SAMPLE_FORMAT, producer_adapter_version: shadowAdapterVersion(), args: encodeArgs(['people/pat-example', { type: 'person', title: 'Pat', compiled_truth: 'Pat.', timeline: '' }]) as unknown[], pre: { sources: [], pages: [], links: [] }, post: { pages: [null], links: [] } }) + '\n';
   async function run(dir: string, role: 'owner' | 'client', sha: string, lines: string[]): Promise<void> {
     const input = new PassThrough();
     const done = runShadowChild(dir, { input, writeControl: () => {}, ...BASE, addonSha256: () => sha, openEngine: () => ({ ownerRole: role, async connect() {}, async disconnect() {} }) as never });
@@ -469,7 +474,7 @@ describe('a client child\'s verdicts are counted, never dropped (no_epoch)', () 
 
 describe('write comparison rules (review findings)', () => {
   const sample = (over: Partial<WriteEvent> = {}): WriteEvent => ({
-    t: 'write', op: 'putPage', args: encodeArgs(['people/pat-example', { type: 'person', title: 'Pat', compiled_truth: 'Pat.', timeline: '' }]) as unknown[],
+    t: 'write', op: 'putPage', v: WRITE_SAMPLE_FORMAT, producer_adapter_version: shadowAdapterVersion(), args: encodeArgs(['people/pat-example', { type: 'person', title: 'Pat', compiled_truth: 'Pat.', timeline: '' }]) as unknown[],
     pre: { sources: [], pages: [], links: [] }, post: { pages: [null], links: [] }, ...over,
   });
 
@@ -488,6 +493,39 @@ describe('write comparison rules (review findings)', () => {
     const comparer = fakeComparer(tmp());
     await settle(comparer, [sample({ moved: true }), sample()]);
     expect(comparer.counts()).toMatchObject({ comparable: 1, unexplained_difference: 0, uncomparable: 1, uncomparable_by_reason: { moved: 1 } });
+  });
+
+  test('a sample from a producer of another adapter version, or of none, is uncomparable (producer_version), never comparable', async () => {
+    // A serving process that outlived an upgrade keeps sampling with its old build while the new child compares: the old build's
+    // read-back is not this build's, so its samples are no evidence for this epoch. The line names its producer; a line that names none is an older producer's.
+    const comparer = fakeComparer(tmp());
+    const mine = { producer_adapter_version: shadowAdapterVersion() } as Partial<WriteEvent>;
+    const bare = sample(mine); delete (bare as { producer_adapter_version?: number }).producer_adapter_version;
+    await settle(comparer, [sample(mine), sample({ producer_adapter_version: 27 } as Partial<WriteEvent>), /* pregate-literal: SHADOW_ADAPTER_VERSION=27 an older producer's adapter version, named on purpose */ sample({ producer_adapter_version: 55 } as Partial<WriteEvent>), /* pregate-literal: SHADOW_ADAPTER_VERSION=55 a newer hand number, named on purpose */ sample({ producer_adapter_version: '-0123456789abcdef.rules-01234567' } as Partial<WriteEvent>), bare]);
+    // The live version moves with any adapter file or rule tag, so only its difference from the four other producers is asserted here (the legacy 54 mapping is pinned in shadow-adapter-identity.test.ts).
+    for (const other of [27, 55, '-0123456789abcdef.rules-01234567']) expect(shadowAdapterVersion()).not.toBe(String(other)); // pregate-literal: SHADOW_ADAPTER_VERSION=27 SHADOW_ADAPTER_VERSION=55 the other producers above, named on purpose
+    expect(comparer.counts()).toMatchObject({ comparable: 1, unexplained_difference: 0, uncomparable: 4, uncomparable_by_reason: { producer_version: 4 } });
+  });
+
+  test('a producer version that is neither a number nor a string is uncomparable (producer_version), and it never stops the child', async () => {
+    // A string in an array would read as the same text, and an object whose toString is not a function makes String() throw: neither names a producer.
+    const comparer = fakeComparer(tmp(), { adapterVersion: '54' }); // pregate-literal: SHADOW_ADAPTER_VERSION=54 the legacy-mapped text, injected so a rule-tag change cannot move it
+    await settle(comparer, [sample({ producer_adapter_version: ['54'] } as unknown as Partial<WriteEvent>), sample({ producer_adapter_version: { toString: 1 } } as unknown as Partial<WriteEvent>), sample({ producer_adapter_version: null } as unknown as Partial<WriteEvent>), sample({ producer_adapter_version: '54' } as Partial<WriteEvent>)]); // pregate-literal: SHADOW_ADAPTER_VERSION=54 named on purpose
+    expect(comparer.counts()).toMatchObject({ comparable: 1, uncomparable: 3, uncomparable_by_reason: { producer_version: 3 } });
+  });
+
+  test('a sample from a serving process of the last hand-numbered build (the number 54) is this build\'s adapter (the text 54): comparable, not producer_version', async () => {
+    // The two builds have the same adapter files and rule tags, so they share one evidence epoch (adapter54); a server that outlived that upgrade sends the same rules' samples.
+    // The child is given the text '54' (what the legacy mapping yields on this tree), so a later rule-tag change cannot move this test.
+    const comparer = fakeComparer(tmp(), { adapterVersion: '54' }); // pregate-literal: SHADOW_ADAPTER_VERSION=54 the legacy-mapped text, named on purpose
+    await settle(comparer, [sample({ producer_adapter_version: 54 } as Partial<WriteEvent>)]); // pregate-literal: SHADOW_ADAPTER_VERSION=54 the last hand number, named on purpose
+    expect(comparer.counts()).toMatchObject({ comparable: 1, uncomparable: 0 });
+  });
+
+  test('a sample from the previous build (adapter 37, which still sampled Postgres writes) is uncomparable (producer_version) to the sampling-off build (p19 review)', async () => {
+    const comparer = fakeComparer(tmp());
+    await settle(comparer, [sample({ producer_adapter_version: 37 } as Partial<WriteEvent>)]); // pregate-literal: SHADOW_ADAPTER_VERSION=37 the previous build's adapter version, named on purpose
+    expect(comparer.counts()).toMatchObject({ comparable: 0, uncomparable: 1, uncomparable_by_reason: { producer_version: 1 } });
   });
 
   test('a second child never deletes the store a first one is using, and a dead process\'s leftover store is removed', async () => {
@@ -526,7 +564,7 @@ describe('the data fence and the scratch location (lane owner ruling)', () => {
   const A = R({ id: '1', source_id: 'default', slug: 'a/x', title: 'X' }); const B = R({ id: '2', source_id: 'default', slug: 'a/y', title: 'Y' });
   const L = R({ id: '10', from_page_id: '1', to_page_id: '2', link_type: 'knows' });
   const pre = { sources: [], pages: [A, B], links: [L] };
-  const sample = (over: Partial<WriteEvent> = {}): WriteEvent => ({ t: 'write', op: 'putPage', args: encodeArgs(['people/pat-example', { type: 'person', title: 'Pat', compiled_truth: 'Pat.', timeline: '' }]) as unknown[], pre: { sources: [], pages: [], links: [] }, post: { pages: [null], links: [] }, ...over });
+  const sample = (over: Partial<WriteEvent> = {}): WriteEvent => ({ t: 'write', op: 'putPage', v: WRITE_SAMPLE_FORMAT, producer_adapter_version: shadowAdapterVersion(), args: encodeArgs(['people/pat-example', { type: 'person', title: 'Pat', compiled_truth: 'Pat.', timeline: '' }]) as unknown[], pre: { sources: [], pages: [], links: [] }, post: { pages: [null], links: [] }, ...over });
 
   test('rows outside the write\'s footprint must be unchanged, and no link may appear that the write did not add', () => {
     const link = ['a/x', 'a/y', 'c', 'knows'];
@@ -550,6 +588,41 @@ describe('the data fence and the scratch location (lane owner ruling)', () => {
     expect(movedOutsideFootprint('addLink', link, { ...pre, pages: [A, jobs] }, { sources: [], pages: [A, { ...jobs, projection_job_revision: 'r2' }], links: [L] })).toBe(false); // job-queue state is not an edit
   });
 
+  test('removeLinksByPagesAndSource excuses only the links it removes: a typed-NER link it keeps that changes or goes marks the sample moved', () => {
+    // pregate-literal: SHADOW_ADAPTER_VERSION=20 an unrelated 20 (a count, size, delay or row id), not the adapter version
+    const kept = R({ id: '20', from_page_id: '1', to_page_id: '2', link_type: 'mentions', link_source: 'ner', link_kind: 'typed_ner', context: 'old' });
+    const removed = R({ id: '21', from_page_id: '1', to_page_id: '2', link_type: 'knows', link_source: 'ner', context: 'c' });
+    const args = [[{ slug: 'a/x', source_id: 'default' }], { linkSource: 'ner', keepTypedNerPairs: [{ from_slug: 'a/x', from_source_id: 'default', to_slug: 'a/y', to_source_id: 'default' }] }];
+    const before = { sources: [], pages: [A, B], links: [kept, removed] };
+    const after = (links: Array<Record<string, string>>) => ({ sources: [], pages: [A, B], links });
+    expect(movedOutsideFootprint('removeLinksByPagesAndSource', args, before, after([kept]))).toBe(false); // it removed its link and kept the other
+    expect(movedOutsideFootprint('removeLinksByPagesAndSource', args, before, after([{ ...kept, context: 'edited elsewhere' }]))).toBe(true); // a kept link changed
+    expect(movedOutsideFootprint('removeLinksByPagesAndSource', args, before, after([]))).toBe(true); // a kept link is gone
+    const unkept = [args[0], { linkSource: 'ner' }];
+    expect(movedOutsideFootprint('removeLinksByPagesAndSource', unkept, before, after([]))).toBe(false); // with nothing kept, both are its own
+  });
+
+  test('a removeLink of a self-link names one page and is compared when the link is there', () => {
+    const self = R({ id: '30', from_page_id: '1', to_page_id: '1', link_type: 'knows' });
+    const args = ['a/x', 'a/x', 'knows'];
+    const targets = pageRefs('removeLink', args);
+    expect(targets).toEqual([{ source: 'default', slug: 'a/x' }]);
+    expect(nothingToCompare('removeLink', args, targets, { sources: [], pages: [A], links: [self] })).toBeNull();
+    expect(nothingToCompare('removeLink', args, targets, { sources: [], pages: [A], links: [] })).toBe('nothing_to_compare');
+  });
+
+  test('a refreshPageBody that writes the content hash the page already holds, or names a soft-deleted page, compares nothing (outside-voice p14 finding 5)', () => {
+    const args = ['a/x', 'default', 'body', 'timeline', 'hash'];
+    const targets = pageRefs('refreshPageBody', args);
+    expect(targets).toEqual([{ source: 'default', slug: 'a/x' }]);
+    const page = (o: Record<string, string | null>) => ({ sources: [], pages: [{ ...A, compiled_truth: 'body', timeline: 'timeline', content_hash: 'hash', deleted_at: null, ...o }], links: [] });
+    expect(nothingToCompare('refreshPageBody', args, targets, page({}))).toBe('nothing_to_compare'); // master: null, so an identical refresh read as a match
+    expect(nothingToCompare('refreshPageBody', args, targets, page({ deleted_at: '2026-01-01 00:00:00+00' }))).toBe('nothing_to_compare');
+    expect(nothingToCompare('refreshPageBody', args, targets, page({ content_hash: 'old' }))).toBeNull(); // a new hash: compared
+    expect(nothingToCompare('refreshPageBody', args, targets, page({ compiled_truth: null, timeline: null }))).toBe('nothing_to_compare'); // a segmented page: identity is the hash
+    expect(nothingToCompare('refreshPageBody', args, targets, { sources: [], pages: [], links: [] })).toBe('target_absent');
+  });
+
   test('a link another process adds between the same two pages, with another type or source, is not the write\'s own (a type or source it leaves out matches any)', () => {
     const typed = ['a/x', 'a/y', 'c', 'knows', 'markdown'];
     // pregate-literal: SHADOW_ADAPTER_VERSION=13 the number 13 on the next line is test data (a count, size, index or date), not the adapter version
@@ -567,6 +640,7 @@ describe('the data fence and the scratch location (lane owner ruling)', () => {
     const O = R({ id: '3', source_id: 'default', slug: 'a/o', title: 'O' }); const P = R({ id: '4', source_id: 'default', slug: 'a/p', title: 'P' });
     const base = { sources: [], pages: [A, B, O, P], links: [L] };
     const after = (links: Array<Record<string, string | null>>) => ({ sources: [], pages: [A, B, O, P], links: [L, ...links] });
+    // pregate-literal: SHADOW_ADAPTER_VERSION=20 a row id, not the adapter version
     const row = (origin: string | null, id = '20') => R({ id, from_page_id: '1', to_page_id: '2', link_type: 'knows', link_source: 'markdown', origin_page_id: origin as never });
     const named = ['a/x', 'a/y', 'c', 'knows', 'markdown', 'a/o'];
     expect(movedOutsideFootprint('addLink', named, base, after([row('3')]))).toBe(false); // the origin it named
@@ -645,7 +719,7 @@ describe('shadow mode off', () => {
 describe('every sample the child was sent ends in the tally (sample accounting)', () => {
   const ADDON = async () => ({ ok: true as const, addon: { target: 'linux-x64-glibc', engineAbi: 1, engineBuild: 'b1', catalogVersion: 3 } as never });
   const BASE = { loadAddon: ADDON, capabilities: () => ['search', 'pages'], readinessPolicyHash: () => 'p1', heartbeatMs: 60_000, childId: 'c1' };
-  const replayLine = (n: number) => JSON.stringify({ t: 'write', op: 'putPage', args: encodeArgs([`people/queued-${n}-example`, { type: 'person', title: `Queued ${n}`, compiled_truth: 'Q.', timeline: '' }]) as unknown[], pre: { sources: [], pages: [], links: [] }, post: { pages: [null], links: [] } }) + '\n';
+  const replayLine = (n: number) => JSON.stringify({ t: 'write', op: 'putPage', v: WRITE_SAMPLE_FORMAT, producer_adapter_version: shadowAdapterVersion(), args: encodeArgs([`people/queued-${n}-example`, { type: 'person', title: `Queued ${n}`, compiled_truth: 'Q.', timeline: '' }]) as unknown[], pre: { sources: [], pages: [], links: [] }, post: { pages: [null], links: [] } }) + '\n';
 
   /** The record a serving process leaves for a session: `owed` samples accepted, closed or not. */
   const owe = (dir: string, session: string, owed: number, over: Partial<OwedRecord> = {}): void => writeOwed(dir, { v: 1, session, serving_pid: process.pid, owed, closed: true, child_exited: false, ...over });
@@ -712,6 +786,7 @@ describe('every sample the child was sent ends in the tally (sample accounting)'
     for (const q of [-1, 6, 2.5, null, '3']) { write(q); expect(readOwed(dir, 'sess-q')).toBe('unreadable'); }
   });
 
+  // pregate-literal: SHADOW_ADAPTER_VERSION=20 an unrelated 20 (a count, size, time or id), not the adapter version
   test('a deficit larger than 10,000 is counted whole, never cut (20,001 owed, 1 read: 20,000 counted pipe_unflushed)', async () => {
     const { dir, epoch } = await childWithOwed(20_001, ['{"t":"write","op":"putPage"}\n']);
     const t = readWriteTally(dir, epoch)!;
@@ -826,6 +901,7 @@ describe('every sample the child was sent ends in the tally (sample accounting)'
       const dir = tmp(); writeSeedRecord(dir, SEED);
       const put = (session: string, body: Record<string, unknown>, ageMs = 0): void => { const f = receiptFile(dir, session); writeFileSync(f, JSON.stringify({ session, ...body })); if (ageMs) { const t = new Date(Date.now() - ageMs); utimesSync(f, t, t); } };
       put('dead', { sent: 7, pid: deadPid() });
+      // pregate-literal: SHADOW_ADAPTER_VERSION=20 an unrelated 20 (a count, size, time or id), not the adapter version
       put('recycled', { sent: 2, pid: process.ppid }, 20 * 60_000); // its pid is alive but the file is old: the pid was reused
       put('live', { sent: 50, pid: process.ppid }); // a running worker's own receipt
       put('nopid', { sent: 50 }); // cannot tell yet: fresh
@@ -957,7 +1033,7 @@ describe('every sample the child was sent ends in the tally (sample accounting)'
     const dir = tmp(); let release = (): void => {};
     const gate = new Promise<void>((resolve) => { release = resolve; });
     const comparer = fakeComparer(dir, { connect: () => gate });
-    const sample = (n: number): WriteEvent => ({ t: 'write', op: 'putPage', args: encodeArgs([`people/bytes-${n}-example`, { type: 'person', title: 'B', compiled_truth: 'B.', timeline: '' }]) as unknown[], pre: { sources: [], pages: [], links: [] }, post: { pages: [null], links: [] } });
+    const sample = (n: number): WriteEvent => ({ t: 'write', op: 'putPage', v: WRITE_SAMPLE_FORMAT, producer_adapter_version: shadowAdapterVersion(), args: encodeArgs([`people/bytes-${n}-example`, { type: 'person', title: 'B', compiled_truth: 'B.', timeline: '' }]) as unknown[], pre: { sources: [], pages: [], links: [] }, post: { pages: [null], links: [] } });
     const MIB = 1024 * 1024;
     for (let n = 0; n < 3; n++) comparer.handle(sample(n), 7 * MIB); // 7 + 7 fit in 16 MiB, the third would be 21
     release();
@@ -1085,7 +1161,7 @@ describe('S2c: a durable per-session obligation for write samples', () => {
   const passing = (dir: string, epoch: string, extra: Record<string, unknown> = {}): void => writeFileSync(writeTallyPath(dir), JSON.stringify(tallyFile(epoch, extra)) + '\n');
   const worker = (dir: string, epoch: string, session: string, pid = process.pid, now?: () => number): WriteTally => new WriteTally(dir, () => epoch, () => true, pid, session, now);
   const deadPid = (): number => spawnSync(process.execPath, ['-e', '0']).pid!;
-  const put = (over: Partial<WriteEvent> = {}): WriteEvent => ({ t: 'write', op: 'putPage', args: encodeArgs(['people/pat-example', { type: 'person', title: 'Pat', compiled_truth: 'Pat.', timeline: '' }]) as unknown[], pre: { sources: [], pages: [], links: [] }, post: { pages: [null], links: [] }, ...over });
+  const put = (over: Partial<WriteEvent> = {}): WriteEvent => ({ t: 'write', op: 'putPage', v: WRITE_SAMPLE_FORMAT, producer_adapter_version: shadowAdapterVersion(), args: encodeArgs(['people/pat-example', { type: 'person', title: 'Pat', compiled_truth: 'Pat.', timeline: '' }]) as unknown[], pre: { sources: [], pages: [], links: [] }, post: { pages: [null], links: [] }, ...over });
   const settledOf = (dir: string, epoch: string, session: string): number | undefined => readWriteTally(dir, epoch)?.settled?.[session];
 
   // A-G: each gap the S2b review named, as a failing test on the S2b head.
@@ -1137,6 +1213,7 @@ describe('S2c: a durable per-session obligation for write samples', () => {
     owe(dir, 'sq', 25, { child_pid: deadPid(), owed_qualifying: 4 } as never);
     worker(dir, epoch, 'owner-q').recover();
     const t = readWriteTally(dir, epoch)!;
+    // pregate-literal: SHADOW_ADAPTER_VERSION=20 an unrelated 20 (a count, size, time or id), not the adapter version
     expect(t.uncomparable_by_reason).toMatchObject({ receipt_orphaned: 1 }); // before: 20
     expect(t.capability_missing_by_family).toMatchObject({ receipt_orphaned_nonqualifying: 19 });
     expect(existsSync(owedPath(dir, 'sq'))).toBe(false);
@@ -1628,7 +1705,7 @@ describe('S2c: the shadow child settles its session', () => {
 describe('S2c: every credit site settles exactly the weight it stands for', () => {
   const SEED_F1 = { version: 1, seed_id: 'seed-1', started_at: '2026-01-01T00:00:00.000Z', finished_at: '2026-01-01T00:01:00.000Z', unseeded_gap_rows_total: 0, unseeded_gap_rows: {}, relations: {}, digests: true } as never;
   const INPUTS = { seed_id: 's', rust_addon_sha256: 'a', comparator_version: 1, adapter_version: 'x', capability_set_hash: null, readiness_policy_hash: 'p' } as const;
-  const put = (n = 0, over: Partial<WriteEvent> = {}): WriteEvent => ({ t: 'write', op: 'putPage', args: encodeArgs([`people/credit-${n}-example`, { type: 'person', title: 'C', compiled_truth: 'C.', timeline: '' }]) as unknown[], pre: { sources: [], pages: [], links: [] }, post: { pages: [null], links: [] }, ...over });
+  const put = (n = 0, over: Partial<WriteEvent> = {}): WriteEvent => ({ t: 'write', op: 'putPage', v: WRITE_SAMPLE_FORMAT, producer_adapter_version: shadowAdapterVersion(), args: encodeArgs([`people/credit-${n}-example`, { type: 'person', title: 'C', compiled_truth: 'C.', timeline: '' }]) as unknown[], pre: { sources: [], pages: [], links: [] }, post: { pages: [null], links: [] }, ...over });
   /** The line the sampler writes for `e` carrying `dropped` earlier losses (its last field), and its weight as the serving process counts it. */
   const wire = (e: WriteEvent, dropped = 0): { line: string; event: WriteEvent; weight: number } => {
     const line = dropped ? `${JSON.stringify(e).slice(0, -1)},"dropped":${dropped}}\n` : `${JSON.stringify(e)}\n`;
@@ -1729,6 +1806,7 @@ describe('S2c: every credit site settles exactly the weight it stands for', () =
     accept = 2; await wrapAgain(); // the main line and one extra are accepted, the second extra is refused
     const raw = (l: string): number => Number(/"dropped":(\d+)/.exec(l)?.[1] ?? 0);
     expect(more.map(raw)).toEqual([10_000, 10_000]); // each bounded
+    // pregate-literal: SHADOW_ADAPTER_VERSION=20 an unrelated 20 (a count, size, time or id), not the adapter version
     accept = 10; await wrapAgain(); // the next accepted send: the remainder (25,000 - 20,000) was kept, not cleared, by the refusal
     expect(more.map(raw)).toEqual([10_000, 10_000, 5_000]);
   });
@@ -1935,5 +2013,135 @@ describe('S2d: a pending marker blocks status, and every owed-file remover re-re
     const fs = await import('node:fs'); const realList = fs.readdirSync;
     const spy = spyOn(fs, 'readdirSync').mockImplementation(((p: unknown, ...rest: unknown[]) => { if (String(p) === dir) throw Object.assign(new Error('EACCES'), { code: 'EACCES' }); return (realList as (...a: unknown[]) => unknown)(p, ...rest); }) as never);
     try { expect(stat(dir)).toMatchObject({ state: 'capability_missing' }); } finally { spy.mockRestore(); }
+  });
+});
+
+describe('pageRefs names the exact pages each compared write touches (source and slug, as the write matches them)', () => {
+  const at = (source: string, slug: string) => ({ source, slug });
+  test('the nine members added to the comparison resolve their exact targets: arrays, page ids and source-scoped arguments', () => {
+    expect(pageRefs('softDeletePage', ['notes/a', { sourceId: 's1' }])).toEqual([at('s1', 'notes/a')]);
+    expect(pageRefs('softDeletePages', [['notes/a', 'notes/b'], { sourceId: 's1' }])).toEqual([at('s1', 'notes/a'), at('s1', 'notes/b')]);
+    expect(pageRefs('refreshPageBody', ['notes/a', 's1', 'body', '', 'hash'])).toEqual([at('s1', 'notes/a')]);
+    expect(pageRefs('setEmotionalWeightBatch', [[{ slug: 'notes/a', source_id: 's1', weight: 1 }, { slug: 'notes/b', source_id: 's2', weight: 0 }]])).toEqual([at('s1', 'notes/a'), at('s2', 'notes/b')]);
+    expect(pageRefs('removeLinksByPagesAndSource', [[{ slug: 'notes/a', source_id: 's1' }, { slug: 'notes/b', source_id: 's2' }], { linkSource: 'markdown' }])).toEqual([at('s1', 'notes/a'), at('s2', 'notes/b')]);
+    expect(pageRefs('markPagesExtractedBatch', [[{ slug: 'notes/a', source_id: 's1' }, { slug: 'notes/b', source_id: 's2', extractedAt: '2026-01-01T00:00:00Z' }], '2026-02-01T00:00:00Z'])).toEqual([at('s1', 'notes/a'), at('s2', 'notes/b')]);
+    expect(pageRefs('markPagesAttendanceBlocked', [[{ slug: 'notes/a', source_id: 's1', revision: '00000000-0000-4000-8000-000000000001' }]])).toEqual([at('s1', 'notes/a')]);
+    expect(pageRefs('setPageEmbeddingSignature', ['notes/a', { sourceId: 's1', signature: 'm:1' }])).toEqual([at('s1', 'notes/a')]);
+    expect(pageRefs('setPageEmbeddingSignature', ['notes/a', { signature: 'm:1' }])).toEqual([at('default', 'notes/a')]); // the store writes `sourceId ?? 'default'`
+    expect(pageRefs('stripStaleFrontmatterKeys', [{ sourceId: 's1', ids: [1, 2] }])).toEqual([]); // page ids name no slug: the serving process looks them up
+  });
+
+  test('a write that names its pages across every source, or leaves a source out, names none (it is unresolved, never guessed as default)', () => {
+    expect(pageRefs('softDeletePage', ['notes/a'])).toEqual([]); // no sourceId: it hides the slug in every source
+    expect(pageRefs('softDeletePages', [['notes/a'], {}])).toEqual([]);
+    expect(pageRefs('markPagesExtractedBatch', [[{ slug: 'notes/a' }, { slug: 'notes/b', source_id: 's1' }], 'x'])).toEqual([]); // one item with no source: the whole write is unresolved
+  });
+
+  test('slugs of these writes are matched as written, not lower-cased', () => {
+    expect(pageRefs('softDeletePage', ['Notes/A', { sourceId: 's1' }])).toEqual([at('s1', 'Notes/A')]);
+  });
+});
+
+describe('every compared write has an explicit way to name its pages', () => {
+  test('each PILOT_WRITES member is listed with arguments that name a page (or a page id), so a member cannot be added with a default', () => {
+    const sample: Record<string, unknown[]> = {
+      putPage: ['notes/a', {}, { sourceId: 's1' }], deletePage: ['notes/a', { sourceId: 's1' }],
+      addLink: ['notes/a', 'notes/b', '', 'x', 'manual', undefined, undefined, { fromSourceId: 's1', toSourceId: 's1' }],
+      addLinksBatch: [[{ from_slug: 'notes/a', from_source_id: 's1', to_slug: 'notes/b', to_source_id: 's1' }]], removeLink: ['notes/a', 'notes/b', 'x', 'manual', { fromSourceId: 's1', toSourceId: 's1' }],
+      refreshPageBody: ['notes/a', 's1', '', '', 'h'],
+      setEmotionalWeightBatch: [[{ slug: 'notes/a', source_id: 's1', weight: 1 }]],
+      removeLinksByPagesAndSource: [[{ slug: 'notes/a', source_id: 's1' }], { linkSource: 'm' }], markPagesExtractedBatch: [[{ slug: 'notes/a', source_id: 's1' }], 'x'],
+      markPagesAttendanceBlocked: [[{ slug: 'notes/a', source_id: 's1', revision: 'r' }]], setPageEmbeddingSignature: ['notes/a', { sourceId: 's1', signature: 's' }],
+    };
+    expect(new Set(Object.keys(sample))).toEqual(new Set(PILOT_WRITES));
+    for (const [op, args] of Object.entries(sample)) {
+      if (ID_TARGET_WRITES.has(op)) expect(pageRefs(op, args)).toEqual([]); // named by id: the serving process looks them up
+      else expect(pageRefs(op, args).length).toBeGreaterThan(0);
+    }
+  });
+
+  test('empty lists, a non-list and a partly named list name no page; repeated pages count once', () => {
+    expect(pageRefs('softDeletePages', [[], { sourceId: 's1' }])).toEqual([]);
+    expect(pageRefs('markPagesExtractedBatch', [[], 'x'])).toEqual([]);
+    expect(pageRefs('setEmotionalWeightBatch', ['notes/a'])).toEqual([]);
+    expect(pageRefs('addLinksBatch', [[]])).toEqual([]);
+    expect(pageRefs('addLinksBatch', [[{ from_slug: 'notes/a', to_slug: 'notes/b' }, { from_slug: 'notes/c' }]])).toEqual([]);
+    expect(pageRefs('softDeletePages', [['notes/a', 'notes/a'], { sourceId: 's1' }])).toEqual([{ source: 's1', slug: 'notes/a' }]);
+    expect(pageRefs('putPage', ['', {}])).toEqual([]);
+  });
+});
+
+describe('the shadow side reads a write\'s arguments only as plain data (plainArgs)', () => {
+  test('plain values, arrays, null-prototype objects, dates, typed arrays and their subarrays are plain data', () => {
+    const bytes = Uint8Array.of(1, 2, 3, 4);
+    for (const [i, v] of ['a', 1, 1n, true, null, undefined, [1, 'x'], { a: { b: [1] } }, Object.assign(Object.create(null), { a: 1 }), new Date(0), bytes, bytes.subarray(1, 3), new Float32Array(2), new Map([['k', { v: 1 }]]), new Set([1])].entries()) {
+      expect({ i, plain: plainArgs([v]) }).toEqual({ i, plain: true });
+    }
+  });
+  test('a binary value the codec does not encode exactly is not plain data, and every typed array that is plain encodes exactly (outside-voice p14 finding 6)', () => {
+    // The codec drops a Buffer, a Uint8ClampedArray and a BigInt64/BigUint64 array and reads an ArrayBuffer as {}: a write given one read as a difference.
+    for (const [i, v] of [Buffer.from([1]), Uint8ClampedArray.of(1), BigInt64Array.of(1n), BigUint64Array.of(1n), new ArrayBuffer(2), [Buffer.from([1])], { blob: Uint8ClampedArray.of(1) }].entries()) {
+      expect({ i, plain: plainArgs([v]) }).toEqual({ i, plain: false });
+    }
+    for (const T of [Int8Array, Uint8Array, Int16Array, Uint16Array, Int32Array, Uint32Array, Float32Array, Float64Array]) {
+      const v = T.of(1, 2);
+      expect(plainArgs([v])).toBe(true);
+      expect(encodeValue(v)).toEqual({ $typed: T.name, v: [1, 2] });
+    }
+  });
+  test('a getter is never run: an object with one is not plain data and the getter runs zero times', () => {
+    let reads = 0;
+    const arg = { a: 1, get live() { reads++; return reads; } };
+    expect(plainArgs(['x', arg])).toBe(false);
+    expect(plainArgs([[arg]])).toBe(false);
+    expect(reads).toBe(0);
+  });
+  test('a Proxy, a function, a callable options object, a class instance, a symbol and a symbol key are not plain data', () => {
+    let traps = 0;
+    const proxy = new Proxy({ a: 1 }, { get: (t, p) => { traps++; return Reflect.get(t, p); }, ownKeys: (t) => { traps++; return Reflect.ownKeys(t); } });
+    class Row { constructor(public slug: string) {} }
+    const callable = Object.assign(() => 1, { sourceId: 'default' });
+    for (const v of [proxy, { inner: proxy }, () => 1, callable, new Row('a'), Symbol('s'), { [Symbol('k')]: 1 }, { build() { return 'x'; } }]) expect(plainArgs([v])).toBe(false);
+    expect(traps).toBe(0);
+  });
+  test('a typed array or buffer with an own constructor, length or iterator is not plain data; a date or map with any own key is not either', () => {
+    const own = (v: object, key: PropertyKey) => { Object.defineProperty(v, key, { value: 1, enumerable: false }); return v; };
+    for (const v of [own(Uint8Array.of(1), 'length'), own(Uint8Array.of(1), 'constructor'), own(Buffer.from([1]), Symbol.iterator), own(new Date(0), 'x'), own(new Map(), 'x')]) expect(plainArgs([v])).toBe(false);
+  });
+  test('a detached typed array never throws: it reads as plain data of length 0', () => {
+    const u = new Uint8Array(new ArrayBuffer(8));
+    structuredClone(u.buffer, { transfer: [u.buffer] });
+    expect(() => plainArgs([u])).not.toThrow();
+  });
+});
+
+describe('a malformed write record never stops the comparison child', () => {
+  test('a write record with no op, or a non-string op, is booked uncomparable and the next sample still settles', async () => {
+    const dir = tmp();
+    const comparer = fakeComparer(dir);
+    const pre = { sources: [], pages: [], links: [] };
+    await settle(comparer, [
+      { t: 'write', v: WRITE_SAMPLE_FORMAT, producer_adapter_version: shadowAdapterVersion(), args: [], pre, post: { pages: [], links: [] } } as never,
+      { t: 'write', op: 7, v: WRITE_SAMPLE_FORMAT, producer_adapter_version: shadowAdapterVersion(), args: [], pre, post: { pages: [], links: [] } } as never,
+      { t: 'write', op: 'softDeletePages', v: WRITE_SAMPLE_FORMAT, producer_adapter_version: shadowAdapterVersion(), args: encodeArgs([['notes/a-example']]) as unknown[], pre, post: { pages: [null], links: [] } },
+    ]);
+    expect(comparer.counts()).toMatchObject({ comparable: 0, unexplained_difference: 0, uncomparable: 2, capability_missing: 1 });
+  });
+});
+
+describe('the child counts only the writes this build compares', () => {
+  test('a full sample of a write this build does not compare (an older build sampled softDeletePages) is capability_missing, never replayed or counted', async () => {
+    const dir = tmp();
+    const comparer = fakeComparer(dir);
+    const pre = { sources: [], pages: [], links: [] };
+    for (const op of ['softDeletePages', 'softDeletePage', 'stripStaleFrontmatterKeys']) expect(PILOT_WRITES.has(op)).toBe(false);
+    await settle(comparer, [
+      { t: 'write', op: 'softDeletePages', v: WRITE_SAMPLE_FORMAT, producer_adapter_version: shadowAdapterVersion(), args: encodeArgs([['notes/a-example'], { sourceId: 'default' }]) as unknown[], pre, post: { pages: [null], links: [] } },
+      { t: 'write', op: 'stripStaleFrontmatterKeys', v: WRITE_SAMPLE_FORMAT, producer_adapter_version: shadowAdapterVersion(), args: encodeArgs([['notes/a-example']]) as unknown[], pre, post: { pages: [null], links: [] } },
+    ]);
+    const counts = comparer.counts();
+    expect(counts).toMatchObject({ comparable: 0, unexplained_difference: 0, uncomparable: 0, capability_missing: 2 });
+    const families: Record<string, number> = {}; for (const op of ['softDeletePages', 'stripStaleFrontmatterKeys']) families[writeFamily(op)] = (families[writeFamily(op)] ?? 0) + 1;
+    expect(counts.capability_missing_by_family).toEqual(families);
   });
 });

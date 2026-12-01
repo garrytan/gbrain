@@ -802,3 +802,11 @@ src/core/engine-sql/visibility-scans.ts	listAtomLineageRows	sql	META	moved from 
 src/core/engine-sql/visibility-scans.ts	listChronicleEventVisibilityRows	sql	META	moved from src/core/repair/visibility.ts planEvents, same statement
 src/core/engine-swap/failback-copy.ts	writePage	call:putPage	SEGW	failback writes the Rust engine's answer for a changed page back into the fenced old primary; a page kept in segments on either engine refuses failback_unavailable at the plan, before any write
 src/core/engine-swap/failback-copy.ts	writePage	field	SEGW	failback writes the Rust engine's answer for a changed page back into the fenced old primary; a page kept in segments on either engine refuses failback_unavailable at the plan, before any write
+src/core/people/promote.ts	publishPage	call:putPage	SEGW	#9906: merging aliases into an existing page rewrites it whole; assertInlineBody refuses a segmented page first (a created page is empty)
+src/core/people/promote.ts	publishPage	call:serializeMarkdown	SEGW	#9906: merging aliases into an existing page rewrites it whole; assertInlineBody refuses a segmented page first (a created page is empty)
+src/core/people/promote.ts	publishPage	field	SEGW	#9906: merging aliases into an existing page rewrites it whole; assertInlineBody refuses a segmented page first (a created page is empty)
+src/core/people/promote.ts	undoLeased	call:serializeMarkdown	SEGW	#9906: merging aliases into an existing page rewrites it whole; assertInlineBody refuses a segmented page first (a created page is empty)
+src/core/people/promote.ts	undoLeased	field	SEGW	#9906: merging aliases into an existing page rewrites it whole; assertInlineBody refuses a segmented page first (a created page is empty)
+src/core/people/plan.ts	UNDONE_TOMBSTONE_SQL	sql	META	#9906: emptiness only (is the page still as promote created it); a segmented page has body_bytes > 0 so it never reads as empty
+src/core/people/promote.ts	asCreated	field	META	#9906: emptiness only (is the page still as promote created it); a segmented page has body_bytes > 0 so it never reads as empty
+src/shadow/seed-pieces.ts	PieceRunner.record	field	NONE	not the page body: the primary's Postgres timeline id in the seed binding (restore detection)

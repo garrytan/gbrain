@@ -154,6 +154,11 @@ pub const NOT_COPIED: &[NotCopied] = &[
         "a cycle lock held at the swap is released",
     ),
     t(
+        "git_canonical_brain",
+        Cache,
+        "nothing: only the Postgres writer-guard trigger reads this counter (writer-guard-schema.ts:95); the store reads strictness from each copied source's config (getSourceStrictness) and never reads the table",
+    ),
+    t(
         "ingest_log",
         Telemetry,
         "gbrain ingest history starts empty",
@@ -399,6 +404,11 @@ pub const NOT_COPIED: &[NotCopied] = &[
         "session_context_state",
         MachineLocal,
         "each agent session starts a new context window",
+    ),
+    t(
+        "shared_skill_state",
+        MachineLocal,
+        "catalog view tokens and cursors issued before the swap stop working once; the store makes its own secret and derives its serving epoch from the brain id, as after a restore",
     ),
     t(
         "subagent_messages",

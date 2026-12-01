@@ -13,11 +13,18 @@
  *  - A `constraint_violation` that names a unique index of the facts table (`idx_facts_ontology_stint_dedup`,
  *    `idx_facts_fence_key`) is the error Postgres and PGLite raise for it: SQLSTATE `23505` in `code`, the same message,
  *    and the constraint, table and schema names. The Postgres `detail` line (the key values) is not reproduced.
+ *  - `managed_writer_guard` is the managed writer trigger's refusal (`gbrain_require_managed_writer`, SQLSTATE `P0001`)
+ *    with the trigger's message, table, constraint and DETAIL, read from the store's JSON message.
+ *  - `lease_lost` is `LockStolenError` for the lock the store names: a lock row a fence of this transaction read changed
+ *    before the write (Postgres's fence holds the row, so it cannot).
+ *  - `engine_swap_write_fenced` is the typed refusal of the same name: an engine swap run fences the store until its
+ *    route probe passes (rust/docs/store/swap-fence.md). It names the member and the run, never a value.
  *  - Every other code stays on the original error, which already carries it (`invalid_slug`, `empty_overwrite`, ...).
  */
 import type { Capability } from '../engine-capabilities.ts';
 import { opError } from '../ops/contract.ts';
 import { originAlreadyClaimed } from '../persistence/origin-guard.ts';
+import { LockStolenError } from '../db-lock.ts';
 import { PageMissingError } from '../engine-errors.ts';
 import { PageRevisionConflictError, PageSnapshotAmbiguousError } from '../page-state/types.ts';
 import { READ_ONLY_SQLSTATE } from '../postgres-engine/read-write-transactions.ts';
@@ -60,6 +67,8 @@ export function mapStoreError(error: unknown, ctx: StoreErrorContext): unknown {
     case 'store_locked':
       return opError('rust_store_locked', 'Another gbrain process or engine has this brain open, so the Rust engine opened nothing.',
         'Stop the other process that is using this brain, or disconnect the other engine, then try again.', { retryable: true, detail });
+    case 'engine_swap_write_fenced':
+      return swapWriteFenced(detail, ctx);
     case 'format_unknown':
     case 'store_corrupt':
     case 'store_io':
@@ -83,6 +92,10 @@ export function mapStoreError(error: unknown, ctx: StoreErrorContext): unknown {
     case 'guest_source_guard:takes':
     case 'guest_source_guard:timeline_entries':
       return guestSourceGuard(error, code.slice('guest_source_guard:'.length));
+    case 'managed_writer_guard':
+      return managedWriterGuard(error);
+    case 'lease_lost':
+      return new LockStolenError(detail, `the lock row ${detail} that this transaction fenced changed before its write`);
     case 'unmodeled_input':
       // An input the store does not read as Postgres does: refused by name, before anything is written.
       return refusalFor(ctx.member, detail);
@@ -101,6 +114,24 @@ function guestSourceGuard(error: unknown, table: string): Error {
   return Object.assign(new Error(message), {
     severity: 'ERROR', code: 'P0001', schema_name: 'public', table_name: table, constraint_name: 'guest_source_guard',
     where: 'PL/pgSQL function gbrain_stamp_trust_tier() line 1 at RAISE',
+  });
+}
+
+/**
+ * The managed writer guard (rust/crates/gbrain-store/src/write_scope.rs): the error the trigger raises, SQLSTATE `P0001`
+ * with its message, table, constraint and DETAIL, so persistence/publication-failure.ts reads it as it reads the SQL
+ * engines' refusal. The store's message is JSON: `{ message, table, constraint, detail }`.
+ */
+function managedWriterGuard(error: unknown): unknown {
+  let at: { message: string; table: string; constraint: string; detail: string };
+  try {
+    at = JSON.parse(error instanceof Error ? error.message : '') as typeof at;
+  } catch {
+    return error;
+  }
+  return Object.assign(new Error(at.message), {
+    severity: 'ERROR', code: 'P0001', schema_name: 'public', table_name: at.table, constraint_name: at.constraint, detail: at.detail,
+    where: 'PL/pgSQL function gbrain_require_managed_writer() line 1 at RAISE',
   });
 }
 
@@ -147,4 +178,21 @@ function originClaimed(error: unknown): unknown {
   } catch {
     return error;
   }
+}
+
+/**
+ * `engine_swap_write_fenced`: this write did not happen. A compound operation may have made writes before it. The
+ * recovery runs on the brain's host (the swap holds it): read the run, then resume it, which either finishes the swap
+ * or keeps the old engine. A remote client cannot run either, so it relays the fix to that host's operator.
+ */
+function swapWriteFenced(detail: string, ctx: StoreErrorContext): unknown {
+  const run = /run ([A-Za-z0-9_-]{1,64})/.exec(detail)?.[1] ?? null;
+  return opError('engine_swap_write_fenced',
+    `An engine swap${run ? ` (run ${run})` : ''} fences this brain's Rust store until its route probe passes, so ${ctx.member} wrote nothing.`,
+    'On the brain\'s host, read the run with `gbrain engine swap --status --json`, then finish it with `gbrain engine swap --to rust --resume`. Retry the write after the run reports succeeded.',
+    {
+      retryable: false, detail: `member=${ctx.member}${run ? ` run=${run}` : ''}`, docs: 'docs/guides/engine-swap.md#write-fence',
+      fix: { argv: ['gbrain', 'engine', 'swap', '--status', '--json'], consent: [], actor: 'agent', requires_exclusive: false,
+        why: 'Reads the swap run that holds the fence, on the brain\'s host, without opening the brain.' },
+    });
 }

@@ -34,5 +34,21 @@ coarse so shell scripts can branch on it.
 Under contract v1, `gbrain mcp expose` and `gbrain google` exit 2 when they
 need the user's confirmation (documented legacy; changing it is a v2 item).
 
+## The one-line installer
+
+`scripts/install.sh` is a shell script, not a gbrain command, so its own failures use codes outside the table above. With `--json` each prints one document with `code`, `message`, `fix`, `child_exit` (the gbrain child's exit, or null) and `child` (for 25 and 26, the init or setup child's own JSON, which names its specific fix; else null).
+
+| Exit | `code` | What the agent does |
+|---|---|---|
+| 20 | `unsupported_platform` | install with Bun instead (`bun install -g github:garrytan/gbrain#stable`) |
+| 21 | `download_failed` | check the network, run it again |
+| 22 | `provenance_unavailable`: the attestation API could not be read (rate limit, network) | set `GH_TOKEN` or wait an hour, run it again |
+| 23 | `provenance_failed` or `version_mismatch`: the download is not the attested release | do not retry; tell the user and report it |
+| 24 | `prefix_not_writable` | pass `--prefix` with a directory the user owns |
+| 25 | `init_failed` | relay the message; `fix` is the init command to run |
+| 26 | `setup_failed` | relay the message; `fix` is the setup command that failed, for the same harness |
+
+A gbrain child's code from the table above (2, 3, 10, 13, 14, 75) passes through unchanged, with the child's JSON as `child`: act on it as that row says.
+
 The per-command exit changes that came with contract v1 (v0.60.46.0) are in
 the [CHANGELOG](../../CHANGELOG.md#exit-code-changes-by-command).

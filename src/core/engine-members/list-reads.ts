@@ -3,6 +3,7 @@
  * `BrainEngine` extends this interface.
  */
 import type { PageReadPolicy } from '../types.ts';
+import type { ContentSetupSource } from '../engine-sql/content-setup.ts';
 import type { OwnerOnlyForm } from '../access/owner-only.ts';
 import type { BeliefCoverageEventRow } from '../engine-sql/belief-ledger.ts';
 import type { AttendanceWindowRow, CardFindQuery, CardHitRow, CardListQuery, ChatCensusRow, PredictionLedgerEvent, PredictionQuery, PredictionRow, TakeGradeRow, TakeHorizonRow, WhoCanReadRow, CardRow, CompanyBrainEvidenceRows, MentionScanLinkRow, MentionScanPageRow, PageBodyRow, PageSourceIdRow, RetypeProbeQuery, ShelfPageRow, SourceIdScope, TargetProbeSqlRow } from '../engine-sql/list-reads.ts';
@@ -50,6 +51,10 @@ export interface ListReadMembers {
   readUploadSessionByRequest(principalKind: string, principalId: string, clientRequestId: string): Promise<Record<string, unknown> | null>;
   /** and a source's incarnation as text with its archive flag, or null. */
   readSourceIncarnationArchived(sourceId: string): Promise<{ incarnation: string; archived: boolean } | null>;
+  /** Content-root setup of gbrain init (shared-skills/setup.ts): no pages, config or persistence_brain table yet, read before initSchema; */
+  readFreshContentDatabase(): Promise<boolean>;
+  /** and the source the setup is for when registered and not archived, else null. */
+  readContentSetupSource(sourceId: string): Promise<ContentSetupSource | null>;
   /** The enabled labelled-only members, by id in byte order. */
   listEnabledLabelledOnlyMemberIds(): Promise<string[]>;
   /** Per source, its live chat pages the private-page rule admits (when asked) and their distinct channels, by source id in byte order. */

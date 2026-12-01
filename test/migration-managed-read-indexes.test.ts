@@ -62,6 +62,17 @@ for (const backend of testBackends()) describe(`[${backend}] v345 the managed re
   const present = async () => (await engine.executeRaw<{ name: string | null }>(
     'SELECT to_regclass(n)::text AS name FROM unnest($1::text[]) n', [MANAGED_READ_INDEXES.map(i => i.name)])).map(row => row.name !== null);
   const plan = async (sql: string, params: unknown[]) => JSON.stringify(await engine.executeRaw(`EXPLAIN (FORMAT JSON) ${sql}`, params));
+  /**
+   * A statement's plan as it ran, and its own work: EXPLAIN ANALYZE's execution time less the time Postgres spent
+   * JIT-compiling it. At 6,000 pages Postgres JIT-compiles the count and the discovery read, about 1.9 s of a 2 s run
+   * whether the index is there or not, so a wall clock on those calls measured the compiler on a busy runner (#10691).
+   */
+  const analyze = async (sql: string, params: unknown[]) => {
+    const [row] = await engine.executeRaw<{ 'QUERY PLAN': unknown }>(`EXPLAIN (ANALYZE, FORMAT JSON) ${sql}`, params);
+    const raw = row!['QUERY PLAN'];
+    const [top] = (typeof raw === 'string' ? JSON.parse(raw) : raw) as Array<{ 'Execution Time': number; JIT?: { Timing?: { Total?: number } } }>;
+    return { plan: JSON.stringify(top), workMs: top!['Execution Time'] - (top!.JIT?.Timing?.Total ?? 0) };
+  };
   const dropAll = async () => { for (const index of MANAGED_READ_INDEXES) await engine.executeRaw(`DROP INDEX ${index.name}`); };
 
   beforeAll(async () => {
@@ -122,33 +133,37 @@ for (const backend of testBackends()) describe(`[${backend}] v345 the managed re
       SELECT 'managed-atoms',md5('run'||p.id),jsonb_build_array(jsonb_build_object('sourceId','default','incarnation',(SELECT incarnation::text FROM sources WHERE id='default'),
         'kind','page','locator',p.slug,'pageId',p.id,'contentHash',p.content_hash,'withdrawnAt',null)) FROM pages p WHERE p.slug LIKE 'scale/%'`);
     await engine.executeRaw('ANALYZE pages'); await engine.executeRaw('ANALYZE op_checkpoints');
-    // The count's real statement, captured: its exclusion sits inside an OR (the renamed-private re-offer), which keeps it a
-    // per-page subplan rather than an anti-join, so without the index each page scanned every checkpoint.
-    let counted: { sql: string; params: unknown[] } | undefined;
+    // The count's and the discovery's real statements, captured: the exclusion sits inside an OR (the renamed-private
+    // re-offer), which keeps it a per-page subplan rather than an anti-join, so without the index each page scanned every
+    // checkpoint.
+    const exclusionLine = MANAGED_ATOM_DISCOVERY_SQL.split('\n')[0]!.trim();
+    const reads: Array<{ sql: string; params: unknown[] }> = [];
     const executeRaw = engine.executeRaw.bind(engine);
     Object.assign(engine, { executeRaw: (async (sql: string, params?: unknown[], opts?: unknown) => {
-      if (sql.includes('SELECT COUNT(*) AS cnt FROM pages p')) counted = { sql, params: params ?? [] };
+      if (sql.includes(exclusionLine)) reads.push({ sql, params: params ?? [] });
       return executeRaw(sql, params as unknown[], opts as never);
     }) as BrainEngine['executeRaw'] });
-    let at = performance.now();
-    try { expect(await countExtractAtomsBacklog(engine, 'default')).toBe(0); } finally { delete (engine as { executeRaw?: unknown }).executeRaw; }
-    const countMs = performance.now() - at;
-    expect(counted?.sql).toContain(MANAGED_ATOM_DISCOVERY_SQL.split('\n')[0]!.trim());
-    const exclusion = counted!.sql, exclusionParams = counted!.params;
-    const indexed = await plan(exclusion, exclusionParams);
-    expect(indexed).toContain(MANAGED_ATOM_PAGE_CHECKPOINT_INDEX.name);
-    expect(indexed).not.toMatch(SEQ_SCAN('op_checkpoints'));
-    at = performance.now();
-    expect(await discoverExtractablePages(engine, 'default')).toEqual([]);
-    const discoverMs = performance.now() - at;
-    // Without the index each took about 8 s at this size on PGLite (3.4 s at 4,000 pages, growing with the square).
-    expect(countMs).toBeLessThan(3_000);
-    expect(discoverMs).toBeLessThan(3_000);
+    try {
+      expect(await countExtractAtomsBacklog(engine, 'default')).toBe(0);
+      expect(await discoverExtractablePages(engine, 'default')).toEqual([]);
+    } finally { delete (engine as { executeRaw?: unknown }).executeRaw; }
+    const counted = reads.find(read => read.sql.includes('SELECT COUNT(*) AS cnt FROM pages p'));
+    const discovered = reads.find(read => read !== counted);
+    expect(counted).toBeDefined();
+    expect(discovered).toBeDefined();
+    for (const read of [counted!, discovered!]) {
+      const { plan: indexed, workMs } = await analyze(read.sql, read.params);
+      expect(indexed).toContain(MANAGED_ATOM_PAGE_CHECKPOINT_INDEX.name);
+      expect(indexed).not.toMatch(SEQ_SCAN('op_checkpoints'));
+      // With the index each does about 80 ms of work here; without it about 5 s on Postgres and 8 s on PGLite (3.4 s at
+      // 4,000 pages, growing with the square).
+      expect(workMs).toBeLessThan(3_000);
+    }
 
     await engine.executeRaw(`DROP INDEX ${MANAGED_ATOM_PAGE_CHECKPOINT_INDEX.name}`);
-    expect(await plan(exclusion, exclusionParams)).toMatch(SEQ_SCAN('op_checkpoints'));
+    for (const read of [counted!, discovered!]) expect(await plan(read.sql, read.params)).toMatch(SEQ_SCAN('op_checkpoints'));
     await migration!.handler!(engine);
     await engine.executeRaw('ANALYZE op_checkpoints');
-    expect(await plan(exclusion, exclusionParams)).toContain(MANAGED_ATOM_PAGE_CHECKPOINT_INDEX.name);
+    for (const read of [counted!, discovered!]) expect(await plan(read.sql, read.params)).toContain(MANAGED_ATOM_PAGE_CHECKPOINT_INDEX.name);
   }, 240_000);
 });

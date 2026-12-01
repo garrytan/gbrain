@@ -152,13 +152,8 @@ async function runContentSanity(ctx: DoctorContext): Promise<Check[]> {
     }
   } catch (err) {
     const refusal = capabilityRefusal(err);
-    const msg = err instanceof Error ? err.message : String(err);
     if (refusal) checks.push(capabilityUnknownCheck('scraper_junk_pages', refusal));
-    else checks.push({
-      name: 'scraper_junk_pages',
-      status: 'ok',
-      message: `Skipped (${msg})`,
-    });
+    else checks.push(checkError('scraper_junk_pages', 'scan pages for scraper junk', err, { details: { health: 'unknown' } }));
   }
 
   progress.heartbeat('content_sanity_audit_recent');
