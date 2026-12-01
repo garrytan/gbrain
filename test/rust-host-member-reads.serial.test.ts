@@ -321,15 +321,16 @@ describeAddon('the brain host\'s own serve --http on a multi-user Rust brain: me
     // hold alice-example while the session opened for bob-example. The session refuses a member the handler did not see.
     test('over HTTP: a rebind to another member right after the bearer check refuses that call, and reads nothing as that member', async () => {
       const rebind = async (member: string) => bindCredential(engine as never, { kind: 'token', id: String((await aliceRow()).id) }, { member });
+      const before = grantFromTokenRow(await aliceRow() as never).revision;
       const real = hostEngine().readActiveAccessTokenByHash.bind(engine);
       let armed = true;
+      // Fires after the handler's own bearer check read the row (bound to alice-example), before the session opens.
       hostEngine().readActiveAccessTokenByHash = async (hash, caller) => {
         const row = await real(hash, caller);
-        if (armed && row && hash === hashToken('secret-alice')) { armed = false; await rebind('bob-example'); }
+        if (armed && row && caller === 'provider' && hash === hashToken('secret-alice')) { armed = false; await rebind('bob-example'); }
         return row;
       };
       try {
-        const before = grantFromTokenRow(await aliceRow() as never).revision;
         const raced = await callMcp('secret-alice', 'get_page', { slug: 'notes/bob' });
         expect(grantFromTokenRow(await aliceRow() as never).revision).toBe(before); // the rebind left the revision where it was
         expect({ isError: raced.isError, code: raced.code, read: raced.raw.includes(BOB), moved: raced.text.includes('reason=grant_moved') })
