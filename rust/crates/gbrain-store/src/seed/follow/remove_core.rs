@@ -307,9 +307,20 @@ fn remove_take(tx: &mut dyn KvWrite, id: &Identity, mode: Mode) -> Result<bool> 
 
 fn remove_mark(tx: &mut dyn KvWrite, id: &Identity, _: Mode) -> Result<bool> {
     match need!(id, "row_table") {
-        "pages" => crate::owner_only_marks::remove_mark(tx, need!(id, "row_id", u64)),
         // The row id of a global mark is a name, not a number.
         "*" => crate::owner_only_marks::remove_global_mark(tx, need!(id, "row_id")),
+        table @ ("pages" | "facts" | "takes" | "timeline_entries") => {
+            // A row id spelled other than its number (`'007'`) names no row on the primary, so its removal unmarks
+            // none here: the mark of row 7 may still stand as `'7'` (`mark_row_id`).
+            let Some(row_id) = crate::owner_only_marks::mark_row_id(need!(id, "row_id")) else {
+                return Ok(false);
+            };
+            if table == "pages" {
+                crate::owner_only_marks::remove_mark(tx, row_id)
+            } else {
+                crate::owner_only_marks::remove_row_mark(tx, table, row_id)
+            }
+        }
         _ => Ok(false),
     }
 }

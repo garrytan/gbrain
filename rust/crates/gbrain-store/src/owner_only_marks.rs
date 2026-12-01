@@ -11,10 +11,12 @@
 //! primary's flag from its catalog instead). The trigger's guard (a brain that never held owner-only data stores nothing) is kept: `mark_before_delete` returns before it
 //! reads a link when no source is owner-only and no mark exists, and a read that finds neither takes the unmarked path.
 //!
-//! What SQL marks that this store has no table for stays unmarked: `derivation_inputs` descendants, takes and timeline rows
-//! of the page, and facts. The shadow seed drops those rows but holds the brain for each
-//! (`hold`), and keeps every `('*', <row id>)` mark as a global key, so the held flag and `owner_only_mark_state` still see
-//! them. Nothing here marks on a link delete or a source config
+//! The seed also copies the marks of facts, takes and timeline entries: `M owner_only_mark/<table>/<row id>` -> `1`
+//! (`facts`, `takes`, `timeline_entries`), read only by a function-form non-owner read while the guard is on
+//! (`OwnerOnlySources::row_hidden`). The store writes none of them itself, and row ids are never reused, so a mark never names another row.
+//! What SQL marks that this store has no table for stays unmarked: `derivation_inputs` descendants. The seed drops a mark
+//! of any other table but holds the brain for it (`hold`), and keeps every `('*', <row id>)` mark as a global key. Global
+//! keys and row marks never turn the guard on: the held flag does, and the seed copies the primary's. Nothing here marks on a link delete or a source config
 //! change, because SQL has no trigger on `links` and its sources trigger marks only a source that is deleted. The source
 //! delete (`sources::archive`) removes each page of the source through `pages::remove_page` first, and the
 //! source is still owner-only then, so each page goes through `mark_before_delete`.
@@ -34,16 +36,20 @@ fn mark_key(page_id: u64) -> Vec<u8> {
     keys::meta(&format!("{MARK}/pages/{page_id}"))
 }
 
-/// Whether any row was ever marked: once one was, the guard stays on for good (the SQL held flag). A seeded store without
-/// the mirror stamp (`unmirrored`) counts as marked: the seed that wrote it dropped marks and the held record it cannot name.
+/// Whether the guard is on for what the store holds beyond its sources: the held record is stored, a page is marked (a
+/// store an older build wrote may hold page marks without the record), or the store is unmirrored. A global mark and the
+/// mark of a fact, take or timeline entry do not count: SQL's open guard (`gbrain_owner_only_lineage()`) reads only an
+/// owner-only source and the held flag, and the seed copies the primary's flag, so a mark of a row alone turns nothing on.
+/// A seeded store whose mirror marker is not the current one (`mirror_gap`) counts as marked: the seed that wrote it
+/// dropped marks and the held record it cannot name.
 pub(crate) fn any_marked(read: &dyn KvRead) -> Result<bool> {
-    if unmirrored(read)? {
+    if mirror_gap(read)?.is_some() || held(read)? {
         return Ok(true);
     }
     let mut found = false;
     scan_prefix(
         read,
-        &keys::meta(&format!("{MARK}/")),
+        &keys::meta(&format!("{MARK}/pages/")),
         false,
         &mut |_, _| {
             found = true;
@@ -58,20 +64,163 @@ pub(crate) fn is_marked(read: &dyn KvRead, page_id: u64) -> Result<bool> {
     Ok(read.get(&mark_key(page_id))?.is_some())
 }
 
+fn row_mark_key(table: &str, id: u64) -> Vec<u8> {
+    keys::meta(&format!("{MARK}/{table}/{id}"))
+}
+
+/// `owner_only_marks` holds `(table, row_id)` for a fact, a take or a timeline entry (`M owner_only_mark/<table>/<id>`).
+pub(crate) fn is_row_marked(read: &dyn KvRead, table: &str, id: u64) -> Result<bool> {
+    Ok(read.get(&row_mark_key(table, id))?.is_some())
+}
+
+/// The shadow seed (`seed/privacy.rs`): stores the mark of one row of `table` (`facts`, `takes` or `timeline_entries`, as `owner_only_marks.row_table` names them) as another engine
+/// holds it. A copied mark is passive: it never writes the held record, which comes only from the primary's own flag
+/// (`Store::seed_owner_only_held`), so following a mark cannot hold a store the primary did not hold. `false` when the
+/// row is already marked. The row itself need not exist: a mark outlives a hard delete, and the marks are imported
+/// before the rows.
+pub(crate) fn seed_row_mark(tx: &mut dyn KvWrite, table: &str, id: u64) -> Result<bool> {
+    let key = row_mark_key(table, id);
+    if tx.get(&key)?.is_some() {
+        return Ok(false);
+    }
+    tx.put(&key, b"1")?;
+    Ok(true)
+}
+
+/// The shadow follow (`seed/follow`): removes the mark of one row of `table`, never the held record. `false` when the
+/// row is not marked.
+pub(crate) fn remove_row_mark(tx: &mut dyn KvWrite, table: &str, id: u64) -> Result<bool> {
+    let key = row_mark_key(table, id);
+    if tx.get(&key)?.is_none() {
+        return Ok(false);
+    }
+    tx.delete(&key)?;
+    Ok(true)
+}
+
+/// The row id a removed mark of `pages`, `facts`, `takes` or `timeline_entries` names, read from `owner_only_marks.row_id`.
+/// SQL keeps that column as text and matches it against `id::text`, so only the canonical decimal of an id names a row:
+/// `'007'` or `'+7'` is a mark of its own that protects no row there. The seed and the follow still store such a mark as
+/// the mark of row 7 (it fails closed: the store hides row 7 where SQL shows it), but its removal must not unmark row 7,
+/// which `'7'` may still mark. `None` for a spelling other than the canonical one, and for an id past a bigint, which names
+/// no database row and which the import drops without keeping a mark (`seed/privacy.rs`).
+pub(crate) fn mark_row_id(text: &str) -> Option<u64> {
+    let id = text
+        .parse::<u64>()
+        .ok()
+        .filter(|id| *id > 0 && i64::try_from(*id).is_ok())?;
+    (id.to_string() == text).then_some(id)
+}
+
 const HELD: &str = "owner_only_mark/held";
 const GLOBAL: &str = "owner_only_mark/global/";
 const ROW_SECURITY: &str = "row_security";
 
-/// The stamp a new seed writes (`seed.rs` `claim`): this store keeps global marks and the held record. A seeded store
-/// without it was seeded by code that dropped them, so its mark state cannot be trusted open. Not under the mark prefix,
-/// so `any_marked` does not see it.
-pub(crate) const MIRROR_STAMP: &str = "owner_only_mirror";
+/// The marker a seed writes (`seed.rs` `claim`) to say which owner-only marks it copied. Version 2 keeps global marks, the
+/// held record and the marks of facts, takes and timeline entries. A store seeded by older code holds `1` (global marks and
+/// the held record, but it dropped the marks of rows) or nothing (it dropped all of them), so its mark state cannot be
+/// trusted open. Not under the mark prefix, so `any_marked` does not see it.
+pub(crate) const MIRROR_MARKER: &str = "owner_only_mirror";
 
-/// A seeded store without `MIRROR_STAMP`: its seed dropped global marks and the held record, so its mark state is unknown.
-/// It reads closed and held, and every owner-only guard stays on, until a reseed.
+/// The marker value a seed of this build writes.
+pub(crate) const MIRROR_VERSION: &[u8] = b"2";
+
+/// [`MIRROR_VERSION`] as text, for a message.
+pub(crate) const MIRROR_VERSION_TEXT: &str = "2";
+
+/// A seeded store whose mirror marker is not this build's: the marker it holds (`absent` when there is none), `None` for
+/// a store that is current or that no seed made. Such a store reads closed and held, and every owner-only guard stays
+/// on, until a reseed; a function-form read of it refuses (`shadow_reseed_required`).
+pub(crate) fn mirror_gap(read: &dyn KvRead) -> Result<Option<String>> {
+    if read.get(&keys::meta(crate::seed::MANIFEST))?.is_none() {
+        return Ok(None);
+    }
+    Ok(match read.get(&keys::meta(MIRROR_MARKER))? {
+        None => Some("absent".to_owned()),
+        Some(v) if v == MIRROR_VERSION => None,
+        Some(v) => Some(format!("{:?}", String::from_utf8_lossy(&v))),
+    })
+}
+
+/// The marker value this build's open writes over [`MIRROR_VERSION`] on a store a follow of v0.60.789.0 or older changed
+/// after this build seeded it ([`check_mirror_at_open`]). Those builds trust any marker and never rewrite it, so the `2`
+/// survives their follow while the marks of rows it dropped do not. Any value but `2` is a [`mirror_gap`]: the store
+/// reads closed and held and a function-form read refuses with `shadow_reseed_required` until a reseed. Never removed.
+pub(crate) const MIRROR_DROPPED: &[u8] = b"2-dropped-by-older-build";
+
+/// A store this build seeded (its marker reads `2`) on which an older build's follow dropped the mark of a row
+/// (`seed::row_mark_dropped`).
+fn mirror_dropped(read: &dyn KvRead) -> Result<bool> {
+    if read.get(&keys::meta(crate::seed::MANIFEST))?.is_none()
+        || read.get(&keys::meta(MIRROR_MARKER))?.as_deref() != Some(MIRROR_VERSION)
+    {
+        return Ok(false);
+    }
+    crate::seed::row_mark_dropped(read)
+}
+
+/// Every open of an existing store: a store an older build followed after this build seeded it ([`mirror_dropped`])
+/// gets [`MIRROR_DROPPED`] as its marker, so it refuses as a store an older seed wrote does. A writable open records it
+/// (exclusive, as [`mark_native_at_open`]), and the next open finds the marker instead of scanning again. A read-only
+/// open writes nothing and returns `true`: this handle must read the marker as [`MIRROR_DROPPED`]
+/// ([`DroppedMirrorRead`], applied by `Store::read`). The cost is one scan of the marks' digest entries per open of a
+/// seeded store whose marker reads `2`. What it cannot see: an older build's follow that dropped no mark (it changed
+/// nothing this build reads differently), and one that only failed to remove a mark (the store hides more, never less).
+pub(crate) fn check_mirror_at_open(kv: &dyn crate::kv::Kv) -> Result<bool> {
+    let snapshot = kv.snapshot()?;
+    if !mirror_dropped(&*snapshot)? {
+        return Ok(false);
+    }
+    if kv.is_read_only() {
+        return Ok(true);
+    }
+    drop(snapshot);
+    let mut tx = kv.begin_write_exclusive()?;
+    if mirror_dropped(&*tx)? {
+        tx.put(&keys::meta(MIRROR_MARKER), MIRROR_DROPPED)?;
+        tx.commit()?;
+    }
+    Ok(false)
+}
+
+/// A store read handle on which the mirror marker reads as [`MIRROR_DROPPED`]: every read of a store whose read-only
+/// open found an older build's follow and could not record it (`Store::mirror_dropped_assumed`).
+pub(crate) struct DroppedMirrorRead {
+    inner: Box<dyn KvRead>,
+    marker: Vec<u8>,
+}
+
+impl DroppedMirrorRead {
+    pub(crate) fn wrap(inner: Box<dyn KvRead>) -> Box<dyn KvRead> {
+        Box::new(DroppedMirrorRead {
+            inner,
+            marker: keys::meta(MIRROR_MARKER),
+        })
+    }
+}
+
+impl KvRead for DroppedMirrorRead {
+    fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>> {
+        if key == self.marker.as_slice() {
+            return Ok(Some(MIRROR_DROPPED.to_vec()));
+        }
+        self.inner.get(key)
+    }
+
+    fn scan(
+        &self,
+        start: &[u8],
+        end: &[u8],
+        reverse: bool,
+        f: &mut dyn FnMut(&[u8], &[u8]) -> bool,
+    ) -> Result<()> {
+        self.inner.scan(start, end, reverse, f)
+    }
+}
+
+/// A seeded store whose mirror marker is not this build's ([`mirror_gap`]).
 pub(crate) fn unmirrored(read: &dyn KvRead) -> Result<bool> {
-    Ok(read.get(&keys::meta(crate::seed::MANIFEST))?.is_some()
-        && read.get(&keys::meta(MIRROR_STAMP))?.is_none())
+    Ok(mirror_gap(read)?.is_some())
 }
 
 fn global_key(row_id: &str) -> Vec<u8> {
@@ -120,31 +269,102 @@ pub(crate) fn native_key() -> Vec<u8> {
     keys::meta(NATIVE)
 }
 
-/// Every open of this build that can write (`Store::open_kv_in` on an existing store; a new store gets the marker in the
-/// transaction that makes it): a store without the native-store marker is held when any source is owner-only, the hold
-/// an older build skipped, and the marker is written in the same transaction. It fails closed: a store an older build
-/// seeded from a primary that never held for its owner-only source is held too, which hides more and shows nothing.
-/// What it cannot see: a source an older build made owner-only and turned open again (or deleted) before this build
-/// opened the store, and an older build's owner-only write to a store that already has the marker. A read-only open
-/// writes nothing; the live owner-only source keeps the guard on for as long as that handle reads.
-pub(crate) fn mark_native_at_open(kv: &dyn crate::kv::Kv) -> Result<()> {
+/// Every open of this build (`Store::open_kv_in` on an existing store; a new store gets the marker in the transaction that
+/// makes it): a store without the native-store marker is held when any source is owner-only, or when it already holds a
+/// page or a fact and no seed made it ([`older_native_data`]). Both are the hold an older build skipped: its source writers
+/// did not hold, and it kept pages and facts with no way to say which ones an owner-only source once held. A writable open
+/// records the hold and the marker in one transaction. It fails closed: a store an older build seeded from a primary that
+/// never held for its owner-only source, or one that never held owner-only data at all, is held too, which hides more and
+/// shows nothing. What it cannot see: an older build's owner-only write to a store that already has the marker.
+///
+/// A read-only open writes nothing, so the hold it cannot record is returned instead: `true` means this handle must read
+/// the store as held ([`AssumedHeldRead`], applied by `Store::read`), and the next writable open records it. A store this
+/// build made, or already opened for writing, answers `false`.
+pub(crate) fn mark_native_at_open(kv: &dyn crate::kv::Kv) -> Result<bool> {
     let key = native_key();
-    if kv.is_read_only() || kv.snapshot()?.get(&key)?.is_some() {
-        return Ok(());
+    let snapshot = kv.snapshot()?;
+    if snapshot.get(&key)?.is_some() {
+        return Ok(false);
     }
+    if kv.is_read_only() {
+        return native_hold_needed(&*snapshot);
+    }
+    drop(snapshot);
     // Exclusive, as `upgrade_format` is: two opens at once then run one after the other, and the second sees the marker
     // instead of losing a write conflict on it.
     let mut tx = kv.begin_write_exclusive()?;
     // Another handle may have marked the store between the read and this write.
     if tx.get(&key)?.is_some() {
-        return Ok(());
+        return Ok(false);
     }
-    if crate::owner_only::any_owner_only(&*tx)? {
+    if native_hold_needed(&*tx)? {
         hold(&mut *tx)?;
     }
     tx.put(&key, b"1")?;
     tx.commit()?;
-    Ok(())
+    Ok(false)
+}
+
+/// What an older native build's store holds that this build holds the brain for: an owner-only source, or pages and facts
+/// that no seed wrote ([`older_native_data`]).
+fn native_hold_needed(read: &dyn KvRead) -> Result<bool> {
+    Ok(crate::owner_only::any_owner_only(read)? || older_native_data(read)?)
+}
+
+/// A store no seed made (`seed::MANIFEST` absent) that already holds a page or a fact. A seeded store is judged by its
+/// mirror marker instead ([`mirror_gap`]).
+fn older_native_data(read: &dyn KvRead) -> Result<bool> {
+    if read.get(&keys::meta(crate::seed::MANIFEST))?.is_some() {
+        return Ok(false);
+    }
+    let mut found = false;
+    for prefix in [&[keys::PAGE][..], &[keys::FACT, crate::facts::ROW][..]] {
+        scan_prefix(read, prefix, false, &mut |_, _| {
+            found = true;
+            false
+        })?;
+        if found {
+            break;
+        }
+    }
+    Ok(found)
+}
+
+/// A store read handle on which the held record reads as stored, whatever the record file holds: every read of a store
+/// whose read-only open could not record the hold (`Store::held_assumed`) goes through one (`Store::read`), so the guard
+/// every owner-only read takes (`any_marked`) fails closed. Only the point read of the record is answered; no read scans
+/// the mark prefix for it.
+pub(crate) struct AssumedHeldRead {
+    inner: Box<dyn KvRead>,
+    held: Vec<u8>,
+}
+
+impl AssumedHeldRead {
+    pub(crate) fn wrap(inner: Box<dyn KvRead>) -> Box<dyn KvRead> {
+        Box::new(AssumedHeldRead {
+            inner,
+            held: keys::meta(HELD),
+        })
+    }
+}
+
+impl KvRead for AssumedHeldRead {
+    fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>> {
+        if key == self.held.as_slice() {
+            return Ok(Some(b"1".to_vec()));
+        }
+        self.inner.get(key)
+    }
+
+    fn scan(
+        &self,
+        start: &[u8],
+        end: &[u8],
+        reverse: bool,
+        f: &mut dyn FnMut(&[u8], &[u8]) -> bool,
+    ) -> Result<()> {
+        self.inner.scan(start, end, reverse, f)
+    }
 }
 
 /// Whether the held record is stored.
@@ -160,10 +380,9 @@ pub(crate) fn drop_seed_row_hold(tx: &mut dyn KvWrite) -> Result<()> {
     tx.delete(&keys::meta(HELD))
 }
 
-/// The shadow seed (`seed/privacy.rs`): stores the `('*', row_id)` mark as another engine holds it. SQL holds before it
-/// writes a global mark, so this does too. `false` when the mark is already stored.
+/// The shadow seed (`seed/privacy.rs`): stores the `('*', row_id)` mark as another engine holds it, passively (see
+/// [`seed_row_mark`]). `false` when the mark is already stored.
 pub(crate) fn seed_global_mark(tx: &mut dyn KvWrite, row_id: &str) -> Result<bool> {
-    hold(tx)?;
     let key = global_key(row_id);
     if tx.get(&key)?.is_some() {
         return Ok(false);
@@ -182,10 +401,10 @@ pub(crate) fn remove_global_mark(tx: &mut dyn KvWrite, row_id: &str) -> Result<b
     Ok(true)
 }
 
-/// The shadow seed (`seed.rs`): stores the mark of page `page_id` as another engine holds it. `false` when the page is
-/// already marked. The page itself need not exist: a mark is left by a page's hard delete.
+/// The shadow seed (`seed.rs`): stores the mark of page `page_id` as another engine holds it, passively (see
+/// [`seed_row_mark`]). `false` when the page is already marked. The page itself need not exist: a mark is left by a
+/// page's hard delete.
 pub(crate) fn seed_mark(tx: &mut dyn KvWrite, page_id: u64) -> Result<bool> {
-    hold(tx)?;
     let key = mark_key(page_id);
     if tx.get(&key)?.is_some() {
         return Ok(false);
@@ -244,6 +463,11 @@ pub struct OwnerOnlyMarkState {
     /// `gbrain_owner_only_held()`: the brain holds an owner-only source or a mark, or held one (the sticky record). A store
     /// seeded before the mirror existed reports `true`.
     pub held: bool,
+    /// The seed that wrote this store did not copy the owner-only marks ([`mirror_gap`]): the mirror marker it holds, or
+    /// `absent`. `None` for a store this build seeded or one no seed made. While it is set, `closed` and `held` are true
+    /// because the store cannot know, not because of a mark, and a non-owner read in the function form refuses with
+    /// `shadow_reseed_required`, so a caller that reads this state first can give that refusal instead of its own.
+    pub mirror_gap: Option<String>,
     /// `CLOSED_LOGINS_SQL` on a held brain: the logins that read `sources` but not every row of a lineage table. The
     /// store has no database logins and no row-level security: its one caller, the process that opened it, reads every
     /// row, so the list is empty on every brain.
@@ -261,6 +485,7 @@ impl crate::Store {
             row_security,
             // `any_marked` counts an unmirrored store, so the guard every read takes holds it too.
             held: OwnerOnlySources::read(&*read)?.guarded(),
+            mirror_gap: mirror_gap(&*read)?,
             closed_logins: Vec::new(),
         })
     }
@@ -464,6 +689,7 @@ mod tests {
             closed: false,
             row_security: false,
             held,
+            mirror_gap: None,
             closed_logins: Vec::new(),
         };
         assert_eq!(store.owner_only_mark_state().unwrap(), state(false));
@@ -546,6 +772,8 @@ mod tests {
                 .unwrap()
         };
         assert!(!hidden("concepts/open"));
+        // A copied mark is passive, so the held record (the primary's flag) is what turns the guard on.
+        store.write(hold).unwrap();
         for name in ["unguarded", "row_security", "a-later-name"] {
             store.write(|tx| seed_global_mark(tx, name)).unwrap();
             assert!(hidden("concepts/open"), "{name}");
@@ -647,5 +875,110 @@ mod tests {
         );
         store.delete_page("concepts/from-vault", None).unwrap();
         assert!(marked(&store, "default", "concepts/on-concept"));
+    }
+    /// An older native build (no native-store marker) kept its pages with no held record: this build's open holds the store
+    /// when it finds a page, whatever the sources say, because it cannot tell whether an owner-only source ever held them.
+    /// A fact alone does the same; a store with nothing in it is not held.
+    #[test]
+    fn an_older_native_store_with_pages_or_facts_is_held_at_open() {
+        let older = |fill: &dyn Fn(&crate::Store)| {
+            let kv = crate::test_support::mem_kv();
+            let store = reopen(&kv);
+            fill(&store);
+            strip_native_and_held(&store);
+            drop(store);
+            kv
+        };
+        let page = |store: &crate::Store| put(store, "default", "notes/heron", "note", json!({}));
+        let fact = |store: &crate::Store| {
+            let args: crate::facts::InsertFactsArgs = serde_json::from_value(json!({
+                "sourceId": "default",
+                "rows": [{ "fact": "heron", "entity_slug": "notes/heron", "visibility": "world", "source": "fence" }],
+            }))
+            .unwrap();
+            store.insert_facts(&args).unwrap();
+        };
+        for (what, fill, expect) in [
+            ("a page", &page as &dyn Fn(&crate::Store), true),
+            ("a fact", &fact as &dyn Fn(&crate::Store), true),
+            ("nothing", &|_: &crate::Store| {}, false),
+        ] {
+            let kv = older(fill);
+            let store = reopen(&kv);
+            assert_eq!(
+                store.owner_only_mark_state().unwrap().held,
+                expect,
+                "an older native store holding {what}"
+            );
+            assert_eq!(held(&*store.read().unwrap()).unwrap(), expect, "{what}");
+            assert!(store.read().unwrap().get(&native_key()).unwrap().is_some());
+        }
+    }
+
+    /// Removes what an older native build's store lacks: the native-store marker and the held record.
+    fn strip_native_and_held(store: &crate::Store) {
+        store
+            .write(|tx| {
+                tx.delete(&native_key())?;
+                tx.delete(&keys::meta(HELD))
+            })
+            .unwrap();
+        assert!(!held(&*store.read().unwrap()).unwrap());
+    }
+
+    /// The first open of an older native store may be read-only (a doctor, a backup, a shadow reader): it writes nothing,
+    /// so the hold it cannot record is assumed for as long as that handle reads. A non-owner read in the closed form is
+    /// refused as on a held brain, an owner read still answers, and no byte of the store's files changes.
+    #[test]
+    fn an_older_native_store_first_opened_read_only_is_held_and_unchanged() {
+        let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/test-tmp")
+            .join(format!("older-native-read-only-{}", std::process::id()))
+            .join("brain");
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = crate::Store::open_dir(&dir, Default::default()).unwrap();
+        put(
+            &store,
+            "default",
+            "notes/heron",
+            "note",
+            json!({ "visibility": "world" }),
+        );
+        strip_native_and_held(&store);
+        store.close();
+
+        let files = || -> Vec<(String, Vec<u8>)> {
+            let mut out: Vec<_> = std::fs::read_dir(&dir)
+                .unwrap()
+                .map(|e| {
+                    let path = e.unwrap().path();
+                    (
+                        path.file_name().unwrap().to_string_lossy().into_owned(),
+                        std::fs::read(&path).unwrap(),
+                    )
+                })
+                .collect();
+            out.sort();
+            out
+        };
+        let before = files();
+        let store = crate::Store::open_dir_read_only(&dir).unwrap();
+        assert!(
+            store.owner_only_mark_state().unwrap().held,
+            "an older native store opened read-only was not held"
+        );
+        let search = |form: &str| {
+            let options: crate::keyword::KeywordOptions = serde_json::from_value(json!({
+                "excludePrivate": { "honorAliases": true, "entityPrivacy": true, "ownerOnly": form },
+            }))
+            .unwrap();
+            store
+                .search_keyword_arm("heron", "heron", &options)
+                .unwrap()
+        };
+        assert!(search("closed").is_empty(), "a non-owner read saw the page");
+        assert_eq!(search("off").len(), 1, "the owner read lost the page");
+        store.close();
+        assert!(before == files(), "a read-only open changed a file");
     }
 }

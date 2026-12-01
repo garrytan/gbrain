@@ -740,8 +740,8 @@ export function defineFollowScenarios(ctx: FollowScenarioContext): void {
       let checks = 0;
       const reads$ = {
         pauseMs: 0, close: () => base.close(),
-        read: <T>(fn: Parameters<typeof base.read<T>>[0]) => base.read((tx, query) => fn(tx, (async (sql: string, params?: unknown[]) =>
-          /gbrain_owner_only_marks_denied\('r'\)/.test(sql) ? [{ denied: ++checks === 1 ? 'false' : 'true' }] : query(sql, params)) as typeof query)),
+        read: <T>(fn: Parameters<typeof base.read<T>>[0]) => base.read((tx, query, marks) => fn(tx, (async (sql: string, params?: unknown[]) =>
+          /gbrain_owner_only_marks_denied\('r'\)/.test(sql) ? [{ denied: ++checks === 1 ? 'false' : 'true' }] : query(sql, params)) as typeof query, marks)),
       };
       const state = async () => await (r.store as unknown as RustStore).brain.ownerOnlyMarkState();
       try {
@@ -764,11 +764,11 @@ export function defineFollowScenarios(ctx: FollowScenarioContext): void {
       // Row-level security limits this login's reads of the marks; the reconciler stops as soon as the pass has checked.
       const reads$ = {
         pauseMs: 0, close: () => base.close(),
-        read: <T>(fn: Parameters<typeof base.read<T>>[0]) => base.read((tx, query) => fn(tx, (async (sql: string, params?: unknown[]) => {
+        read: <T>(fn: Parameters<typeof base.read<T>>[0]) => base.read((tx, query, marks) => fn(tx, (async (sql: string, params?: unknown[]) => {
           if (!/gbrain_owner_only_marks_denied\('r'\)/.test(sql)) return query(sql, params);
           small.stop();
           return [{ denied: 'true' }];
-        }) as typeof query)),
+        }) as typeof query, marks)),
       };
       try {
         small = new Reconciler({ dir: r.dir, reads: reads$, rpc: r.rpc, follower: r.follower });
@@ -801,6 +801,39 @@ export function defineFollowScenarios(ctx: FollowScenarioContext): void {
       }
     }, 90_000);
 
+    // Fails on the old code: the relationDirty call a pass makes when it cannot read the marks is not a write, but it
+    // added a lag sample (and, for facts, a relation-level fact write) that the restoring pass then counted.
+    test('a relationDirty call adds no lag sample and no fact write count', async () => {
+      const dirtied: string[] = [];
+      const r = await rig({ dirty: (relation) => dirtied.push(relation) });
+      const lagSamples = () => readFollowerFile(r.dir)!.lag.epoch.reduce((a, n) => a + (n ?? 0), 0);
+      const factWrites = () => readFollowerFile(r.dir)!.fingerprints.relation_level_fact_writes ?? 0;
+      try {
+        status(r);
+        const before = { lag: lagSamples(), facts: factWrites() };
+        for (const relation of ['owner_only_marks', 'facts']) {
+          await r.rpc('relationDirty', { relation, reason: 'owner_only_marks_unreadable', at: Date.now() - 1 });
+          expect(status(r).follower.coverage_watermark).toMatchObject({ valid: false });
+        }
+        await tick();
+        expect((await r.reconciler.run('dirty', ['owner_only_marks', 'facts'])).error).toBeUndefined();
+        expect(status(r).follower.coverage_watermark.valid).toBe(true);
+        expect({ lag: lagSamples(), facts: factWrites() }).toEqual(before);
+
+        // A real committed fact write still counts: one lag sample and one relation-level fact write.
+        await r.wrapped.transaction(async (tx) => {
+          await tx.deleteChunks('people/alice-example');
+          await tx.insertFact({ fact: 'Bob likes C++ and .NET, v3.5.', entity_slug: 'people/alice-example', source: 'mcp:remember' }, { source_id: 'default' });
+        });
+        await r.settle();
+        await tick();
+        expect((await r.reconciler.run('dirty', [...new Set(dirtied.splice(0))])).error).toBeUndefined();
+        status(r);
+        expect(lagSamples()).toBeGreaterThan(before.lag);
+        expect(factWrites()).toBeGreaterThan(before.facts);
+      } finally { await r.close(); }
+    }, 90_000);
+
     test('a resumed pass that reads the marks in full is verified and restores the watermark', async () => {
       const r = await rig();
       const base = openReadSource(ctx.primary(), { pauseMs: 0 });
@@ -808,11 +841,11 @@ export function defineFollowScenarios(ctx: FollowScenarioContext): void {
       let denied = true;
       const reads$ = {
         pauseMs: 0, close: () => base.close(),
-        read: <T>(fn: Parameters<typeof base.read<T>>[0]) => base.read((tx, query) => fn(tx, (async (sql: string, params?: unknown[]) => {
+        read: <T>(fn: Parameters<typeof base.read<T>>[0]) => base.read((tx, query, marks) => fn(tx, (async (sql: string, params?: unknown[]) => {
           if (!denied || !/gbrain_owner_only_marks_denied\('r'\)/.test(sql)) return query(sql, params);
           small.stop();
           return [{ denied: 'true' }];
-        }) as typeof query)),
+        }) as typeof query, marks)),
       };
       try {
         // A write only a full pass settles, so the watermark is valid at the end only if the resumed pass restores it.
@@ -838,7 +871,7 @@ export function defineFollowScenarios(ctx: FollowScenarioContext): void {
       let open = 0;
       let pageIntervals = 0;
       let rpcsInsideReads = 0;
-      const reads$ = { pauseMs: 0, close: () => base.close(), read: <T>(fn: Parameters<typeof base.read<T>>[0]) => base.read(async (tx, query) => { open++; try { return await fn(tx, query); } finally { open--; } }) };
+      const reads$ = { pauseMs: 0, close: () => base.close(), read: <T>(fn: Parameters<typeof base.read<T>>[0]) => base.read(async (tx, query, marks) => { open++; try { return await fn(tx, query, marks); } finally { open--; } }) };
       const rpc = <T>(method: string, args?: Record<string, unknown>): Promise<T> => { if (open > 0) rpcsInsideReads++; if (method === 'relationDigest' && args?.relation === 'pages') pageIntervals++; return r.rpc<T>(method, args); };
       try {
         await ctx.primary().executeRaw(`UPDATE pages SET title = 'Changed Behind The Back' WHERE slug = 'people/alice-example'`);
@@ -1390,7 +1423,9 @@ export function defineFollowScenarios(ctx: FollowScenarioContext): void {
         // Both phases applied in the child (the confirmation is held invalid until the commit); the commit's answer is what was lost.
         expect(await nextRpc('confirmSeal', { db_at: 'mark-1', ok: true })).toMatchObject({ valid: false, invalidated_reason: 'seal_confirm_pending', confirmed: true });
         expect(await nextRpc('state')).toMatchObject({ valid: false, continuity: null });
-        expect(await nextRpc('commitSeal', { db_at: 'mark-1' })).toMatchObject({ valid: true, confirmed: true });
+        // The commit carries the settings digest the serving process's check read; the store has not changed since.
+        const held = await nextRpc('configHeld');
+        expect(await nextRpc('commitSeal', { db_at: 'mark-1', held })).toMatchObject({ valid: true, confirmed: true });
         expect(await nextRpc('state')).toMatchObject({ valid: true, continuity: progress.continuity });
         await ctx.primary().executeRaw(`UPDATE pages SET title = 'Changed While The Confirmation Was In Doubt' WHERE id = (SELECT min(id) FROM pages)`);
         const before = readPasses(r.dir).length;

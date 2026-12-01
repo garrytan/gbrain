@@ -942,7 +942,7 @@ export function defineCheckScenarios(ctx: { primary: () => BrainEngine; dialect:
       const chunkOf = await vectorFixture(primary);
       const real = openReadSource(primary);
       const sql: string[] = []; // the statements the reference run sends through its read transaction
-      const reads = { ...real, read: <T>(fn: Parameters<typeof real.read<T>>[0]) => real.read((tx, q) => fn(new Proxy(tx, { get: (t, p) => (p === 'executeRaw' ? (text: string, ...a: never[]) => { sql.push(text); return (t.executeRaw as Function).call(t, text, ...a); } : Reflect.get(t, p, t)) }) as BrainEngine, q)) };
+      const reads = { ...real, read: <T>(fn: Parameters<typeof real.read<T>>[0]) => real.read((tx, q, marks) => fn(new Proxy(tx, { get: (t, p) => (p === 'executeRaw' ? (text: string, ...a: never[]) => { sql.push(text); return (t.executeRaw as Function).call(t, text, ...a); } : Reflect.get(t, p, t)) }) as BrainEngine, q, marks)) };
       try {
         const { handler, ask, reference } = await untilNotMoved(async () => { // an unrelated commit moves the token: asked again from a new capture
           const samples = new SampleRegistry();
@@ -1373,11 +1373,11 @@ export function defineCheckScenarios(ctx: { primary: () => BrainEngine; dialect:
       await vectorFixture(primary);
       const real = openReadSource(primary);
       let prepared = 0; // what pg_prepared_xacts would count
-      const stubbed = { ...real, read: <T>(fn: Parameters<typeof real.read<T>>[0]) => real.read((tx, q) => fn(new Proxy(tx, { get: (t, p) => (p === 'executeRaw' ? async (text: string, ...a: never[]) => {
+      const stubbed = { ...real, read: <T>(fn: Parameters<typeof real.read<T>>[0]) => real.read((tx, q, marks) => fn(new Proxy(tx, { get: (t, p) => (p === 'executeRaw' ? async (text: string, ...a: never[]) => {
         const out = await (t.executeRaw as Function).call(t, text, ...a) as Array<Record<string, unknown>>;
         if (!text.includes('pg_prepared_xacts')) return out;
         return out.map((r) => ('prepared' in r ? { ...r, prepared: typeof r.prepared === 'boolean' ? prepared > 0 : prepared } : r)); // the capture row counts them, the end-of-check row says whether any exist
-      } : Reflect.get(t, p, t)) }) as BrainEngine, q)) };
+      } : Reflect.get(t, p, t)) }) as BrainEngine, q, marks)) };
       try {
         const watch = createLsnWatch(stubbed);
         const samples = new SampleRegistry();
@@ -1409,10 +1409,10 @@ export function defineCheckScenarios(ctx: { primary: () => BrainEngine; dialect:
       await vectorFixture(primary);
       const real = openReadSource(primary);
       let recovering = false;
-      const stubbed = { ...real, read: <T>(fn: Parameters<typeof real.read<T>>[0]) => real.read((tx, q) => fn(new Proxy(tx, { get: (t, p) => (p === 'executeRaw' ? async (text: string, ...a: never[]) => {
+      const stubbed = { ...real, read: <T>(fn: Parameters<typeof real.read<T>>[0]) => real.read((tx, q, marks) => fn(new Proxy(tx, { get: (t, p) => (p === 'executeRaw' ? async (text: string, ...a: never[]) => {
         const out = await (t.executeRaw as Function).call(t, text, ...a) as Array<Record<string, unknown>>;
         return out.map((r) => ('recovery' in r ? { ...r, recovery: recovering } : r)); // the capture row and the end-of-check row both say whether the server is in recovery
-      } : Reflect.get(t, p, t)) }) as BrainEngine, q)) };
+      } : Reflect.get(t, p, t)) }) as BrainEngine, q, marks)) };
       try {
         const watch = createLsnWatch(stubbed);
         const samples = new SampleRegistry();

@@ -30,6 +30,7 @@ use crate::facts::take_purges::refuse_purged_take;
 use crate::keyword::{TRGM_WORD_SIMILARITY_THRESHOLD, trgm_word_similarity};
 use crate::kv::{KvRead, KvWrite, scan_prefix};
 use crate::links::no_nul;
+use crate::owner_only::OwnerOnlyForm;
 use crate::pages::{PageRecord, next_id, read_page_by_id};
 use crate::trust::{RowTrust, TrustPolicy, TrustTable, check_insert, stamp_row};
 
@@ -868,6 +869,22 @@ fn private_page(
     }
 }
 
+/// Whether `excludePrivate`'s policy hides `take` of `page`: the page is hidden ([`private_page`]), or the take is
+/// marked owner-only (`ownerOnlyTakeAllowedSql`, a seeded mark: `owner_only_marks.rs`). No policy hides nothing.
+pub(crate) fn private_take(
+    read: &dyn KvRead,
+    take: &TakeRecord,
+    page: &PageRecord,
+    policy: &Option<PrivacyPolicy>,
+) -> Result<bool> {
+    let Some(p) = policy else {
+        return Ok(false);
+    };
+    Ok(private_page(read, page, policy)?
+        || (p.owner_only == OwnerOnlyForm::Fn
+            && crate::owner_only::row_owner_only(read, p.owner_only, "takes", take.id)?))
+}
+
 /// The part of `projectionEligibleSql('takes', ..)` a policy without `floor` or
 /// `suppressFlagged` applies: a take of a soft-deleted page, or of a page whose frontmatter has a
 /// `quarantine` key (any value, deleted or not), is hidden. Its third clause hides rows listed in
@@ -1206,7 +1223,7 @@ impl Store {
             if options.page_slug.as_ref().is_some_and(|s| *s != page.slug)
                 || !in_scope(&options.source_ids, &page.source_id)
                 || (options.eligible_only && !eligible_page(page))
-                || private_page(&*read, page, &options.exclude_private)?
+                || private_take(&*read, &take, page, &options.exclude_private)?
                 || options.holder.as_ref().is_some_and(|h| *h != take.holder)
                 || options.kind.as_ref().is_some_and(|k| *k != take.kind)
                 || options.active.is_some_and(|a| a != take.active)
@@ -1329,7 +1346,7 @@ impl Store {
             };
             if !in_scope(&options.source_ids, &page.source_id)
                 || (options.eligible_only && !eligible_page(page))
-                || private_page(&*read, page, &options.exclude_private)?
+                || private_take(&*read, &take, page, &options.exclude_private)?
                 || !trust.admits(&*read, TAKES, take.id, take.trust.tier())?
             {
                 continue;
@@ -1608,7 +1625,7 @@ impl Store {
                     continue;
                 }
                 if !in_scope(&options.source_ids, &page.source_id)
-                    || private_page(&*read, page, &options.exclude_private)?
+                    || private_take(&*read, &take, page, &options.exclude_private)?
                 {
                     continue;
                 }
@@ -1690,7 +1707,7 @@ impl Store {
                     continue;
                 };
                 if !in_scope(&options.source_ids, &page.source_id)
-                    || private_page(&*read, page, &options.exclude_private)?
+                    || private_take(&*read, &take, page, &options.exclude_private)?
                 {
                     continue;
                 }

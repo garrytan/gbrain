@@ -33,6 +33,7 @@ import {
   steppingBudget, type SeedBudgetCase,
 } from './helpers/shadow-seed-budget.ts';
 import { countSeedGaps } from '../src/shadow/seed-gaps.ts';
+import { DIGEST_SESSION_SETTINGS } from '../src/core/persistence/graduation-digest.ts';
 import { shadowBrainKey, shadowDirFor, writeShadowState, SHADOW_STATE_VERSION } from '../src/shadow/state.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { expectSeedReadParity, fillSeedFixture, insertSeedFixtureJobs, primaryDigests, seedInto } from './helpers/shadow-seed-fixture.ts';
@@ -203,6 +204,137 @@ describe('shadow seed under limited reads of the marks', () => {
   test('marks that turn unreadable while the seed copies leave no finished seed', async () => {
     await fill();
     await expect(runSeed(limited((n) => n > 1), fakeTarget(PAGES_ONLY), { primaryEngine: 'pglite' })).rejects.toMatchObject({ code: 'owner_only_marks_unreadable' });
+  });
+
+  /** The marks probe: the one statement that names the marks table through `to_regclass`, outside the transaction and inside its snapshot. */
+  const PROBE = /to_regclass\('owner_only_marks'\) AS rel/;
+  type MarksState = 'absent' | 'present_lockable' | 'present_unreadable';
+
+  /**
+   * The primary with every statement logged in order. `probe(n)` may answer the n-th probe (from 1) as a marks state;
+   * `lock(n)` may throw for the n-th LOCK statement. Events: `outside:probe`, `txN:probe`, `txN:LOCK TABLE ...`,
+   * `txN:DIGEST_SESSION_SETTINGS` and `target:<call>`.
+   */
+  function watched(opts: { probe?: (n: number) => MarksState | undefined; lock?: (n: number) => Error | undefined } = {}) {
+    const events: string[] = [];
+    let probes = 0; let locks = 0; let transactions = 0;
+    const answer = (state: MarksState) => [{ present: String(state !== 'absent'), lockable: String(state === 'present_lockable') }];
+    const wrap = (tx: BrainEngine, n: number): BrainEngine => new Proxy(tx, {
+      get(target, prop, receiver) {
+        if (prop !== 'executeRaw') { const v = Reflect.get(target, prop, receiver); return typeof v === 'function' ? v.bind(target) : v; }
+        return async (sql: string, params?: unknown[]) => {
+          if (PROBE.test(sql)) {
+            events.push(`tx${n}:probe`);
+            const state = opts.probe?.(++probes);
+            if (state) return answer(state);
+          } else if (/^LOCK TABLE /.test(sql)) {
+            events.push(`tx${n}:${sql}`);
+            const error = opts.lock?.(++locks);
+            if (error) throw error;
+          } else if (sql === DIGEST_SESSION_SETTINGS) events.push(`tx${n}:DIGEST_SESSION_SETTINGS`);
+          return target.executeRaw(sql, params ?? []);
+        };
+      },
+    });
+    const engine = primary as unknown as BrainEngine;
+    const watchedPrimary = new Proxy(engine, {
+      get(target, prop, receiver) {
+        if (prop === 'transaction') return <T>(fn: (tx: BrainEngine) => Promise<T>) => { const n = ++transactions; return target.transaction((tx) => fn(wrap(tx, n))); };
+        if (prop === 'executeRaw') return async (sql: string, params?: unknown[]) => {
+          if (PROBE.test(sql)) {
+            events.push('outside:probe');
+            const state = opts.probe?.(++probes);
+            if (state) return answer(state);
+          }
+          return target.executeRaw(sql, params ?? []);
+        };
+        const v = Reflect.get(target, prop, receiver); return typeof v === 'function' ? v.bind(target) : v;
+      },
+    });
+    const base = fakeTarget(PAGES_ONLY);
+    const seedTarget: SeedTarget = {
+      seedPlan: () => base.seedPlan(),
+      holdOwnerOnly: async (id) => { events.push('target:holdOwnerOnly'); return base.holdOwnerOnly(id); },
+      importRelation: async (id, relation, rows, digests) => { events.push(`target:importRelation:${relation}`); return base.importRelation(id, relation, rows, digests); },
+    };
+    return { primary: watchedPrimary, target: seedTarget, events, sent: base.sent, transactions: () => transactions, locks: () => locks };
+  }
+  const denied = () => Object.assign(new Error('permission denied for table owner_only_marks'), { code: '42501' });
+
+  test('a marks table that appears after the probe still gets locked', async () => {
+    await fill();
+    // The probe outside the transaction answers `absent` once, as if a migration created the table right after it.
+    const w = watched({ probe: n => (n === 1 ? 'absent' : undefined) });
+    const record = await runSeed(w.primary, w.target, { primaryEngine: 'pglite' });
+    expect(record.relations.pages?.imported).toBe(2);
+    // The first transaction saw the table in its snapshot with no lock taken: it rolled back before any target call.
+    expect(w.transactions()).toBe(2);
+    expect(w.events.filter(e => e.startsWith('tx1:') && /LOCK TABLE .*owner_only_marks/.test(e))).toEqual([]);
+    const firstTarget = w.events.findIndex(e => e.startsWith('target:'));
+    expect(firstTarget).toBeGreaterThan(w.events.findIndex(e => e.startsWith('tx2:')));
+    const lock = w.events.findIndex(e => /^tx2:LOCK TABLE .*owner_only_marks/.test(e));
+    expect(lock).toBeGreaterThan(-1);
+    expect(lock).toBeLessThan(w.events.indexOf('tx2:DIGEST_SESSION_SETTINGS'));
+    expect(lock).toBeLessThan(firstTarget);
+  });
+
+  test('an unreadable marks table takes no lock', async () => {
+    await fill();
+    const w = watched({ probe: () => 'present_unreadable' });
+    await expect(runSeed(w.primary, w.target, { primaryEngine: 'pglite' })).rejects.toMatchObject({ code: 'owner_only_marks_unreadable' });
+    expect(w.events.some(e => e.includes('LOCK TABLE'))).toBe(false);
+    expect(w.events.some(e => e.startsWith('target:'))).toBe(false);
+    expect(w.sent).toEqual({});
+  });
+
+  test('a revoke after the probe retries once with a new probe, then keeps the underlying error', async () => {
+    await fill();
+    const w = watched({ lock: () => denied() });
+    await expect(runSeed(w.primary, w.target, { primaryEngine: 'pglite' })).rejects.toMatchObject({ code: '42501' });
+    expect(w.transactions()).toBe(2);
+    expect(w.locks()).toBe(2);
+    expect(w.events.filter(e => e === 'outside:probe').length).toBe(2);
+    expect(w.events.some(e => e.startsWith('target:'))).toBe(false);
+    // A revoke that is gone on the retry seeds normally, and no target call came before the second transaction's snapshot.
+    const once = watched({ lock: n => (n === 1 ? denied() : undefined) });
+    const record = await runSeed(once.primary, once.target, { primaryEngine: 'pglite' });
+    expect(record.relations.pages?.imported).toBe(2);
+    expect(once.transactions()).toBe(2);
+    expect(once.events.findIndex(e => e.startsWith('target:'))).toBeGreaterThan(once.events.indexOf('tx2:DIGEST_SESSION_SETTINGS'));
+  });
+
+  test('a table check that fails after rows reached the store reports a partial outcome', async () => {
+    await fill();
+    let checks = 0;
+    // The completeness check of the tables the seed reads answers once clean, then names a table: a policy that took effect mid-copy.
+    const wrapTx = (tx: BrainEngine): BrainEngine => new Proxy(tx, {
+      get(target, prop, receiver) {
+        if (prop !== 'executeRaw') { const v = Reflect.get(target, prop, receiver); return typeof v === 'function' ? v.bind(target) : v; }
+        return async (sql: string, params?: unknown[]) => (/seed_reads_complete/.test(sql) && ++checks > 1 ? [{ name: 'public.links' }] : target.executeRaw(sql, params ?? []));
+      },
+    });
+    const engine = new Proxy(primary as unknown as BrainEngine, {
+      get(target, prop, receiver) {
+        if (prop === 'transaction') return <T>(fn: (tx: BrainEngine) => Promise<T>) => target.transaction((tx) => fn(wrapTx(tx)));
+        const v = Reflect.get(target, prop, receiver); return typeof v === 'function' ? v.bind(target) : v;
+      },
+    });
+    const target = fakeTarget(PAGES_ONLY);
+    const error = await runSeed(engine, target, { primaryEngine: 'pglite' }).then(() => 'the seed finished', e => e);
+    expect(error).toMatchObject({ code: 'seed_reads_limited', tables: ['public.links'], outcome: 'partial' });
+    expect(Object.keys(target.sent)).toEqual(['pages']);
+    expect(checks).toBe(2);
+  });
+
+  test('marks that become readable after an unreadable probe restart the seed instead of being read unlocked', async () => {
+    await fill();
+    // The probe outside answers unreadable once; inside the snapshot the real table is readable: roll back, probe again, lock.
+    const w = watched({ probe: n => (n === 1 ? 'present_unreadable' : undefined) });
+    const record = await runSeed(w.primary, w.target, { primaryEngine: 'pglite' });
+    expect(record.relations.pages?.imported).toBe(2);
+    expect(w.transactions()).toBe(2);
+    expect(w.events.filter(e => e.startsWith('tx1:') && /LOCK TABLE .*owner_only_marks/.test(e))).toEqual([]);
+    expect(w.events.some(e => /^tx2:LOCK TABLE .*owner_only_marks/.test(e))).toBe(true);
   });
 });
 
