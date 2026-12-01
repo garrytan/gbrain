@@ -339,3 +339,47 @@ parityTest('a remote belief history read hides an event that names a private pag
   expect((await read({ subjectKey: 'fact:hide-q-value' })).length).toBe(0);
   return { keys };
 });
+
+parityTest('a remote belief history read hides an event that names a private page whose slug is longer than 4096 characters, in its key, value or cause', {
+  methods: ['putPage', 'mintBeliefLifetime', 'insertBeliefEvents', 'markBeliefCommits', 'readBeliefHistoryRows'],
+  timeout: 240_000,
+}, async (engine: BrainEngine) => {
+  // The page write has no limit on the length of a slug, so a read that cuts the text it checks at some length lets this one through.
+  const LONG = `notes/bh-long-${'x'.repeat(5000)}`;
+  const LONG_SEEN = `notes/bh-long-${'y'.repeat(5000)}`;
+  const ids: Record<string, number> = {};
+  for (const [slug, fm] of [['notes/bh-open', {}], [LONG, { visibility: 'private' }], [LONG_SEEN, {}]] as const) {
+    await engine.putPage(slug, page(slug, fm));
+    ids[slug] = (await engine.getPage(slug))!.id;
+  }
+  const inc = (await engine.readLedgerSource('default'))!.incarnation;
+  await engine.mintBeliefLifetime({ lifetime: LT.open, sourceId: 'default', incarnation: inc, slug: 'notes/bh-open', pageId: ids['notes/bh-open']! });
+  await enableBeliefLedger(engine, 'default');
+  const factKey = (subject: string, name: string) => JSON.stringify(['f', subject, 2, name, 'world']);
+  const cause = (extra: Record<string, unknown>) => JSON.stringify({ op: 'put_page', label: { subject_slug: 'notes/bh-open' }, ...extra });
+  await engine.insertBeliefEvents([
+    event(inc, 'ec01', 1, { subject_key: factKey(`L:${LT.open}`, 'hide-long-value'), value: JSON.stringify({ fact: 'a', entity: `S:${inc}:${LONG}` }) }),
+    event(inc, 'ec02', 2, { subject_key: factKey(`L:${LT.open}`, 'hide-long-from'), event_type: 'fact.adopted', cause: cause({ from_key: factKey(`S:${inc}:${LONG}`, 'old') }) }),
+    event(inc, 'ec03', 3, { subject_key: factKey(`S:${inc}:${LONG}`, 'hide-long-key') }),
+    { ...event(inc, 'ec04', 4, { ...link(LT.open, LT.open) }), subject_key: JSON.stringify(['l', `L:${LT.open}`, `S:${inc}:${LONG}`, 'mentions', null, null]) },
+    event(inc, 'ec05', 5, { subject_key: factKey(`L:${LT.open}`, 'seen-long-page'), value: JSON.stringify({ fact: 'b', entity: `S:${inc}:${LONG_SEEN}` }) }),
+    event(inc, 'ec06', 6, { subject_key: factKey(`L:${LT.open}`, 'seen-plain') }),
+  ]);
+  await engine.markBeliefCommits([PUB]);
+  const read = async (over: Record<string, unknown>) => (await engine.readBeliefHistoryRows({ sourceId: 'default', slug: null, subjectKey: null, afterId: 0, limit: 50, recordedAfter: null, recordedUntil: null,
+    subjectKeys: null, beforeId: null, descending: false, remote: true, ...over } as never)).map(r => ({ id: Number(r.id), key: String(r.subject_key) })).filter(r => !r.key.startsWith('["p"'));
+  const names = (rows: Array<{ key: string }>) => rows.map(r => r.key.includes('hide-long') ? 'HIDDEN-LEAK' : (/seen-long-page|seen-plain/.exec(r.key)?.[0] ?? 'other'));
+  const all = await read({});
+  expect(names(all)).toEqual(['seen-long-page', 'seen-plain']);
+  // One at a time, the cursor passes the hidden events and lands only on events the caller may read.
+  const walked: string[] = [];
+  let cursor = 0;
+  for (let i = 0; i < 12; i += 1) {
+    const one = await read({ limit: 1, afterId: cursor });
+    if (one.length === 0) break;
+    walked.push(...names(one));
+    cursor = one[0]!.id;
+  }
+  expect(walked).toEqual(['seen-long-page', 'seen-plain']);
+  return { names: names(all) };
+});

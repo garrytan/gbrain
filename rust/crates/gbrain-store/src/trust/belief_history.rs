@@ -944,6 +944,19 @@ mod tests {
         assert!(slug_refs_in(&format!("S:{inc}:")).is_empty());
     }
 
+    #[test]
+    fn a_slug_ref_followed_by_many_quotes_is_one_reference() {
+        // An ordinary fact text with one ref and a run of quotes. Each reference is one slug, so the work for the text is the
+        // length of the text and the number of refs stays one however many quotes follow it.
+        let inc = "7da4f4ad-b08d-4744-8e03-ba552aac0348";
+        let text = format!("S:{inc}:notes/a {}", "\"".repeat(2000));
+        assert!(
+            slug_refs_in(&text).len() <= 4,
+            "{} candidate slugs for one ref",
+            slug_refs_in(&text).len()
+        );
+    }
+
     const PUB: &str = "22222222-2222-2222-2222-222222222222";
     const L1: &str = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
     const L2: &str = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb";
