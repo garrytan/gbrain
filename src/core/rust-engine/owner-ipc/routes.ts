@@ -243,6 +243,7 @@ export const OWNER_IPC_REMOTE_DENY: Readonly<Record<string, string>> = {
   // Lane L3 slice S4, args-scoped and unscoped reads that carry no privacy argument at all: the server cannot narrow them to what the caller may read.
   countMentionDueSince: 'counts the pages changed since the last mention count over the whole source, private pages included, with no privacy predicate',
   countPagesDueForMentions: 'counts every live page due for mention scanning, private pages included, with no privacy predicate',
+  countPagesDueForMentionsAt: 'counts every live page due for mention scanning and reads the store clock with it, private pages included, with no privacy predicate (its caller saves the count on the status row)',
   countSourcePages: 'the page count of a source includes the private pages of an allowed source, so it reveals how many exist',
   findFuzzyEntityCandidates: 'returns the five live pages of a source nearest a title, private ones included, with no privacy argument',
   getJob: 'returns the whole job row, the private queue owner token included, before the owner fence and the redaction',
