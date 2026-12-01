@@ -1,14 +1,18 @@
 /**
- * BrainEngine parity: the dates of a visible relationship row count only the origins the caller may read (slice g3, review
- * pass 12 follow-up).
+ * BrainEngine parity: a remote relationship-note read carries no dates and never reads the stored relationship projection (slice
+ * g3, review pass 12 follow-up, then review pass 13).
  *
  * Authoring gate (docs/TESTING.md#authoring-gate):
- *  - Contract: on every arm (PGLite, Postgres, the Rust arms) a remote world-only caller reads a relationship row whose dates
- *    are the same bytes before and after a page the caller may not read (a private page, a page that names readers, a page
- *    in a source outside the grant) asserts a dated start of that relationship. The hidden origin changes no date, range,
- *    first start or recorded time of the visible row.
- *  - Regression: the dates came from one stored projection that counted a transition from every origin, so a hidden
- *    origin's dated transition moved the visible row's dates and told the caller the origin existed.
+ *  - Contract: on every arm (PGLite, Postgres, the Rust arms) a remote world-only caller reads a relationship row whose temporal
+ *    fields (ranges, first and last end, disputed, undated past, recorded and retired time) are all empty, and the row is the same
+ *    bytes before and after a page the caller may not read (a private page, a page that names readers, a page in a source outside
+ *    the grant, a page that was readable and is hidden now or deleted) asserts a dated start of that relationship. A link is
+ *    admitted by its target and its origin under the caller's page policy, never by the stored projection: removing the stored state
+ *    of the relationship leaves the remote rows unchanged. A local read still returns the dates of a state relationship a pack
+ *    defines, in a process that has not loaded the pack.
+ *  - Regression: the dates came from one stored projection that counted a transition from every origin (and, once recounted, from
+ *    the no-caller policy), so a hidden origin's dated transition moved the visible row's dates, and a link was admitted only when
+ *    the stored projection named it a state relationship.
  *  - Why existing coverage misses it: relationship-note-origin-source.test.ts counts raw rows and never reads a date, and
  *    link-temporal.test.ts reads dates written by readable origins only.
  *  - Seam: none. Pages, links and the dated evidence are written with putPage, addLinksBatch and applyTemporalEvidence; the
@@ -21,6 +25,7 @@ import { withRemoteCaller } from '../../src/core/remote-caller.ts';
 import { withCallerAccess } from '../../src/core/search/private-visibility.ts';
 import { withMemberClaim } from '../../src/core/member-claim.ts';
 import { applyTemporalEvidence, relationshipKeysForOrigin, writeManualTransitions } from '../../src/core/link-temporal-apply.ts';
+import { setPackRelationSemantics } from '../../src/core/link-validity.ts';
 import { createSource, parityArms } from './harness.ts';
 
 const { parityTest } = parityArms(testBackends());
@@ -33,9 +38,11 @@ const worldOnly = <T>(fn: () => Promise<T>) =>
   withRemoteCaller(true, () => withCallerAccess({ identity: [], audience: null, audienceIdentities: [] }, () => withMemberClaim(CLAIM, fn)));
 
 const ALICE = 'people/ron-alice';
+const NO_DATES = { last_end: null, end_upper_bound: false, temporal_ranges: null, temporal_semantics: null, temporal_disputed: null,
+  temporal_undated_past: null, temporal_first_start: null, temporal_recorded_at: null, temporal_retired_at: null };
 const ACME = 'companies/ron-acme';
 
-parityTest('a hidden origin that asserts a dated start leaves the dates of a visible relationship row byte-identical', {
+parityTest('a remote relationship row carries no dates, so a page the caller may not read cannot move it', {
   methods: ['putPage', 'addLink', 'addLinksBatch', 'writeManualLinkTransitions', 'applyLinkTemporalRows', 'readLinkRelationshipEvidence',
     'writeLinkRelationshipState', 'linkRelationshipKeysForOrigin', 'listRelationshipNoteRows'],
   timeout: 240_000,
@@ -67,8 +74,8 @@ parityTest('a hidden origin that asserts a dated start leaves the dates of a vis
   const counted = async (slug: string, since: string) => {
     await assertFrom(slug, {}, since);
     const seen = await read();
-    expect(seen).not.toBe(before);
-    expect(seen).toContain(`[${since},`);
+    expect(JSON.parse(seen)).toHaveLength(2);
+    expect(seen).not.toContain(since);
   };
   await counted('notes/ron-edited-origin', '2014-04-04');
   await engine.putPage('notes/ron-edited-origin', page('Ron Edited Origin', 'note', { visibility: 'private', employer: [{ slug: ALICE, since: '2014-04-04' }] }));
@@ -80,7 +87,51 @@ parityTest('a hidden origin that asserts a dated start leaves the dates of a vis
   await engine.putPage('notes/ron-readers-edit-origin', page('Ron Readers Edit Origin', 'note', { readable_by: ['member:dana-member'], employer: [{ slug: ALICE, since: '2012-02-02' }] }));
   const afterEditedReaders = await read();
   expect(JSON.parse(before)).toHaveLength(1);
+  expect(JSON.parse(before)[0]).toMatchObject(NO_DATES);
   expect({ afterPrivate, afterReaders, afterOtherSource, afterEditedPrivate, afterDeleted, afterEditedReaders })
     .toEqual({ afterPrivate: before, afterReaders: before, afterOtherSource: before, afterEditedPrivate: before, afterDeleted: before, afterEditedReaders: before });
   return { rows: JSON.parse(before).length, unchanged: true };
+});
+
+parityTest('a remote relationship note read admits a link by its target and origin, whatever the stored relationship state says', {
+  methods: ['putPage', 'addLink', 'writeManualLinkTransitions', 'writeLinkRelationshipState', 'listRelationshipNoteRows'],
+  timeout: 240_000,
+}, async (engine: BrainEngine) => {
+  await engine.putPage(ALICE, page('Ron Alice', 'person'));
+  await engine.putPage(ACME, page('Ron Acme', 'company'));
+  await engine.putPage('companies/ron-other', page('Ron Other', 'company'));
+  await engine.addLink(ALICE, ACME, 'works at', 'works_at', 'manual');
+  await writeManualTransitions(engine, { from: ALICE, to: ACME, linkType: 'works_at', sourceId: 'default' }, { validFrom: '2020-01-01', validUntil: '2022-06-30' });
+  // A link of a type with no stored relationship state.
+  await engine.addLink(ALICE, 'companies/ron-other', 'mentions', 'mentions', 'manual');
+  const subjects = [{ slug: ALICE, source_id: 'default' }];
+  const read = async () => (await worldOnly(() =>
+    engine.listRelationshipNoteRows(subjects, { excludePrivate: true, targetSources: ['default'], originSources: ['default'] } as never)))
+    .map(r => `${r.to_slug}:${r.link_type}`).sort();
+  const withState = await read();
+  const ids = [ALICE, ACME].map(async slug => Number((await engine.getPage(slug))!.id));
+  const [from, to] = await Promise.all(ids);
+  await engine.writeLinkRelationshipState({ upserts: [], changed: 0,
+    removals: (['all', 'world'] as const).map(scope => ({ from_page_id: from!, to_page_id: to!, link_type: 'works_at', scope })) });
+  const withoutState = await read();
+  expect(withState).toEqual(['companies/ron-acme:works_at', 'companies/ron-other:mentions']);
+  expect(withoutState).toEqual(withState);
+  return { withState, withoutState };
+});
+
+parityTest('a local relationship note read keeps the dates of a pack-defined state relationship in a process that has not loaded the pack', {
+  methods: ['putPage', 'addLink', 'writeManualLinkTransitions', 'listRelationshipNoteRows'],
+  timeout: 240_000,
+}, async (engine: BrainEngine) => {
+  await engine.putPage(ALICE, page('Ron Alice', 'person'));
+  await engine.putPage('people/ron-boss', page('Ron Boss', 'person'));
+  setPackRelationSemantics(new Map([['reports_to', 'state'], ['manages', 'state']]));
+  try {
+    await engine.addLink(ALICE, 'people/ron-boss', 'reports to', 'reports_to', 'manual');
+    await writeManualTransitions(engine, { from: ALICE, to: 'people/ron-boss', linkType: 'reports_to', sourceId: 'default' }, { validFrom: '2021-02-03', validUntil: '2023-04-05' });
+  } finally { setPackRelationSemantics(new Map()); }
+  const rows = await engine.listRelationshipNoteRows([{ slug: ALICE, source_id: 'default' }], { excludePrivate: false });
+  const dates = rows.map(r => ({ to: r.to_slug, type: r.link_type, ranges: r.temporal_ranges, first: r.temporal_first_start, end: r.last_end }));
+  expect(dates).toEqual([{ to: 'people/ron-boss', type: 'reports_to', ranges: '{[2021-02-03,2023-04-05)}', first: '2021-02-03', end: '2023-04-05' }]);
+  return dates;
 });
