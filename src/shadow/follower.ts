@@ -15,7 +15,8 @@ import { hasFingerprintFunctions, type FingerprintPair } from './fingerprints.ts
 import { rowDigest, sortKey, sortKeyUnsupported } from './follow-digest.ts';
 import { mergeItems, nextSeq, type Invalidation, type InvalidationBatch, type InvalidationSink, type SeatFill } from './invalidations.ts';
 import type { ReadSource } from './read-pool.ts';
-import { primaryOwnerOnlyHeld, relationRead } from './seed.ts';
+import { marksReadableExpr, marksUnreadableInSnapshot, primaryOwnerOnlyHeld, relationRead } from './seed.ts';
+import { relationReadsExpr, relationTables } from './seed-reads.ts';
 import { bookkeepingMember } from './write-capture.ts';
 
 export const FOLLOW_QUEUE_BOUND = 1024;
@@ -422,8 +423,22 @@ export class ShadowFollower implements InvalidationSink {
     let held = false;
     // Outside the snapshot: a single-connection engine cannot run a second query while its transaction is open.
     if (rp.relation === 'facts') this.hasFingerprints ??= await this.o.reads.read((tx) => hasFingerprintFunctions(tx));
-    await this.o.reads.read(async (tx, query) => {
+    // A login whose reads of the marks row-level security limits (or that cannot select them) sees no row for a mark the
+    // primary keeps, and a row not found is applied as a delete. The marks the batch names are stored as hidden instead
+    // (`hiddenMarkRows`: the store hides the row whatever the mark was), the marks go dirty, and a reconcile pass that reads
+    // them in full replaces them with the primary's own. The held flag does not come from the marks, so it is copied either way.
+    // Every other relation is read the same way under the reads-complete test of the tables its read touches (the test
+    // reconcile runs, `relationReadsExpr`): a login that row-level security limits reads no row for a row the primary keeps,
+    // and that is not proof of a delete. The batch then sends nothing for the relation, which stays dirty (`reads_limited`),
+    // so the shadow keeps every row it holds and a reconcile pass that reads the relation in full repairs it. A read that
+    // Postgres refuses (a revoked SELECT) fails the batch and invalidates the whole watermark.
+    // The marks are read in the same statement as the check again: Postgres checks role membership against the live
+    // catalog, so a membership revoked after the first check filters the read beside it.
+    let marksUnreadable = false;
+    let limited = false;
+    await this.o.reads.read(async (tx, query, marks) => {
       if (rp.relation === 'sources' || rp.relation === 'owner_only_marks') held = await primaryOwnerOnlyHeld(query);
+      marksUnreadable = rp.relation === 'owner_only_marks' && await marksUnreadableInSnapshot(query, marks);
       read = await this.readPlan(rp, tx);
       if (sortKeyUnsupported(read.key)) return;
       const groups = new Map<string, { columns: string[]; tuples: string[][] }>();
@@ -435,10 +450,24 @@ export class ShadowFollower implements InvalidationSink {
         for (const key of item.before_keys ?? []) wanted.set(JSON.stringify(key), key);
         if (item.deletes) { const key = rp.key.map((k) => item.selector[k]!); wanted.set(JSON.stringify(key), key); } // gone from the primary: deleted from the store
       }
-      for (const { columns, tuples } of groups.values()) await this.readWhere(tx, read, columns, tuples, found);
+      const guard = rp.relation !== 'owner_only_marks' ? relationReadsExpr(rp.relation) : marksUnreadable ? null : await marksReadableExpr(query);
+      let readable = !marksUnreadable;
+      for (const { columns, tuples } of groups.values()) if (readable) readable = await this.readWhere(tx, read, columns, tuples, found, guard);
       const before = [...wanted.values()].filter((k) => k.length === read.key.length);
-      if (before.length) await this.readWhere(tx, read, read.key.map((k) => k.name), before, found);
-    });
+      if (readable && before.length) readable = await this.readWhere(tx, read, read.key.map((k) => k.name), before, found, guard);
+      if (readable) return;
+      found.clear();
+      if (rp.relation !== 'owner_only_marks') { limited = true; return; }
+      marksUnreadable = true;
+      for (const [json, row] of this.hiddenMarkRows(read, groups, wanted)) found.set(json, row);
+    }, { lock: relationTables(rp.relation) });
+    if (marksUnreadable || limited) {
+      this.invalidate(limited ? 'reads_limited' : 'owner_only_marks_unreadable', rp.relation, batch.committed_at);
+      try { this.o.onDirty?.(rp.relation); } catch { /* best effort */ }
+      // The apply below carries the flag too, but a batch that names no whole mark sends none.
+      if (held) await this.o.rpc<boolean>('holdOwnerOnly', {}, 30_000).catch(() => this.invalidate('owner_only_held_unrecorded', rp.relation, batch.committed_at));
+      if (limited) return;
+    }
     if (sortKeyUnsupported(read.key)) { this.invalidate(`sort_key_unsupported:${rp.relation}`); return; }
 
     const tuples = new Map<string, string[]>([...wanted].filter(([, k]) => k.length === read.key.length));
@@ -475,22 +504,48 @@ export class ShadowFollower implements InvalidationSink {
     flush(true);
   }
 
-  /** The rows of `read` whose `columns` equal one of `tuples` (text), added to `into` by primary key. */
-  private async readWhere(tx: BrainEngine, read: DigestPlan, columns: string[], tuples: string[][], into: Map<string, ReadRow>): Promise<void> {
+  /**
+   * The marks a batch names, as rows that exist: a mark the follower cannot read is kept, not deleted, so the store hides
+   * the row it names. A selector that does not name whole marks adds none (the marks stay dirty for the pass).
+   */
+  private hiddenMarkRows(read: DigestPlan, groups: Map<string, { columns: string[]; tuples: string[][] }>, wanted: Map<string, string[]>): Map<string, ReadRow> {
+    const names = read.key.map((k) => k.name);
+    const keys = [...wanted.values()].filter((k) => k.length === names.length);
+    for (const { columns, tuples } of groups.values()) if (columns.length === names.length && names.every((n) => columns.includes(n))) keys.push(...tuples.map((t) => names.map((n) => t[columns.indexOf(n)]!)));
+    const rows = new Map<string, ReadRow>();
+    for (const key of keys) {
+      const values: Record<string, string | null> = {};
+      for (const c of read.columns) values[c.name] = names.includes(c.name) ? key[names.indexOf(c.name)]! : c.name === 'marked_at' ? new Date().toISOString() : null;
+      rows.set(JSON.stringify(key), { key, values });
+    }
+    return rows;
+  }
+
+  /**
+   * The rows of `read` whose `columns` equal one of `tuples` (text), added to `into` by primary key. With `guard` (a SQL
+   * test), each read runs it in the same statement and the call returns false, adding nothing more, once it is false.
+   */
+  private async readWhere(tx: BrainEngine, read: DigestPlan, columns: string[], tuples: string[][], into: Map<string, ReadRow>, guard: string | null = null): Promise<boolean> {
     const types = columns.map((c) => read.columns.find((m) => m.name === c)?.type ?? read.key.find((m) => m.name === c)?.type);
     const typed = types.map((type) => type !== undefined && TYPED.has(type) ? type : null);
     const left = columns.map((c, i) => typed[i] ? `t.${quoteIdent(c)}` : `t.${quoteIdent(c)}::text`).join(', ');
     const right = columns.map((_, i) => typed[i] ? `u.c${i}::${typed[i]}` : `u.c${i}`).join(', ');
-    const sql = `/* shadow-follow read */ ${read.select} WHERE (${left}) IN (SELECT ${right} FROM unnest(${columns.map((_, i) => `$${i + 1}::text[]`).join(', ')}) AS u(${columns.map((_, i) => `c${i}`).join(', ')}))`;
+    const where = `${read.select} WHERE (${left}) IN (SELECT ${right} FROM unnest(${columns.map((_, i) => `$${i + 1}::text[]`).join(', ')}) AS u(${columns.map((_, i) => `c${i}`).join(', ')}))`;
+    // The guarded form returns one row with no key when nothing matches, so the test's value always comes back.
+    const sql = guard === null ? `/* shadow-follow read */ ${where}`
+      : `/* shadow-follow read */ SELECT coalesce((${guard}), false)::text AS follow_guard, r.* FROM (SELECT 1) AS g LEFT JOIN LATERAL (${where}) AS r ON true`;
     for (let from = 0; from < tuples.length; from += FOLLOW_CHUNK_KEYS) {
       const part = tuples.slice(from, from + FOLLOW_CHUNK_KEYS);
       const rows = await tx.executeRaw<Record<string, string | null>>(sql, columns.map((_, i) => part.map((t) => t[i]!)));
+      if (guard !== null && rows[0]?.follow_guard !== 'true') return false;
       for (const r of rows) {
+        if (guard !== null && r.k0 == null) continue;
         const values: Record<string, string | null> = {};
         read.columns.forEach((c, i) => { values[c.name] = r[`c${i}`] ?? null; });
         const key = read.key.map((_, i) => r[`k${i}`] as string);
         into.set(JSON.stringify(key), { key, values, ...(r.fp0 != null ? { fp: [r.fp0, r.fp1 as string] as FingerprintPair } : {}) });
       }
     }
+    return true;
   }
 }

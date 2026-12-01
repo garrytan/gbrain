@@ -189,7 +189,7 @@ describe('piece seed: limited reads of the marks', () => {
     const reads = sql.filter(tx => tx.some(s => s.includes('"owner_only_marks"') && !/^LOCK /.test(s)));
     expect(reads.length).toBeGreaterThan(0);
     for (const tx of reads) {
-      const lock = tx.findIndex(s => s === 'LOCK TABLE public.owner_only_marks IN ACCESS SHARE MODE');
+      const lock = tx.findIndex(s => /^LOCK TABLE .*\bowner_only_marks\b.* IN ACCESS SHARE MODE$/.test(s));
       const check = tx.findIndex(s => /gbrain_owner_only_marks_denied\('r'\)/.test(s));
       const read = tx.findIndex(s => s.includes('"owner_only_marks"'));
       expect(lock).toBeGreaterThanOrEqual(0);

@@ -404,3 +404,378 @@ fn a_reconcile_interval_over_an_unflagged_owner_only_source_holds_nothing() {
     .unwrap();
     assert_eq!(flags(&s), (true, false, false));
 }
+
+/// The commit a source's last git sync reached survives a follow replace (the primary advanced it) and a reconcile pass
+/// that rewrites the row, and a source with none keeps none.
+#[test]
+fn a_followed_source_keeps_the_commit_of_its_last_sync() {
+    let s = store();
+    let with_commit = |commit: &str| {
+        let mut r = source(false);
+        r.insert("last_commit".to_owned(), Some(commit.to_owned()));
+        r
+    };
+    s.import_relation_with_digests(SEED, "sources", vec![with_commit("aaaa111")], &[dig(1)])
+        .unwrap();
+    assert_eq!(
+        s.read_source_last_commit("vault").unwrap().as_deref(),
+        Some("aaaa111")
+    );
+    s.replace_relation_rows(
+        SEED,
+        "sources",
+        2,
+        &[key(1, &[("id", "vault")])],
+        &[with_commit("bbbb222")],
+        &[digv(1, 2)],
+    )
+    .unwrap();
+    assert_eq!(
+        s.read_source_last_commit("vault").unwrap().as_deref(),
+        Some("bbbb222")
+    );
+    // A row with no commit (the primary has none) stores none.
+    s.replace_relation_rows(
+        SEED,
+        "sources",
+        3,
+        &[key(1, &[("id", "vault")])],
+        &[source(false)],
+        &[digv(1, 3)],
+    )
+    .unwrap();
+    assert_eq!(s.read_source_last_commit("vault").unwrap(), None);
+}
+
+/// Whether a non-owner function-form read hides row 7 of `table`: the page reads its mark through the strict lineage,
+/// the other tables through `row_owner_only`.
+fn row_7_hidden(s: &Store, table: &str) -> bool {
+    let read = s.read().unwrap();
+    if table == "pages" {
+        crate::owner_only_marks::is_marked(&*read, 7).unwrap()
+    } else {
+        crate::owner_only::row_owner_only(&*read, crate::owner_only::OwnerOnlyForm::Fn, table, 7)
+            .unwrap()
+    }
+}
+
+const MARKED_TABLES: [&str; 4] = ["pages", "facts", "takes", "timeline_entries"];
+
+/// The primary keys a mark by its text and matches it against `id::text`, so `'007'` is another mark than `'7'` and
+/// protects no row. A restored primary can hold both: the primary dropping `'007'` leaves row 7 marked there, and here.
+#[test]
+fn dropping_a_mark_spelled_with_leading_zeros_keeps_the_mark_of_the_row() {
+    let mut cleared = Vec::new();
+    for table in MARKED_TABLES {
+        let s = store();
+        assert!(s.seed_owner_only_held(SEED).unwrap());
+        s.import_relation_with_digests(
+            SEED,
+            "owner_only_marks",
+            vec![
+                row(&[("row_table", table), ("row_id", "7")]),
+                row(&[("row_table", table), ("row_id", "007")]),
+            ],
+            &[dig(1), dig(2)],
+        )
+        .unwrap();
+        assert!(
+            row_7_hidden(&s, table),
+            "{table}: the mark of row 7 does not hide it"
+        );
+        s.replace_relation_rows(
+            SEED,
+            "owner_only_marks",
+            2,
+            &[key(2, &[("row_table", table), ("row_id", "007")])],
+            &[],
+            &[],
+        )
+        .unwrap();
+        if !row_7_hidden(&s, table) {
+            cleared.push(table);
+        }
+    }
+    assert!(
+        cleared.is_empty(),
+        "dropping the mark '007' showed row 7 of {cleared:?}"
+    );
+}
+
+/// A lone mark spelled other than its row id (`'007'`, `'+7'`) protects no row on the primary, but the store reads it
+/// as the mark of row 7 and hides that row: a known over-hide (`owner_only_mark_noncanonical_row_id`), never a leak.
+/// Its removal unmarks nothing, so the over-hide lasts until a reseed.
+#[test]
+fn a_lone_mark_spelled_other_than_its_row_id_hides_the_row_it_spells() {
+    let mut shown = Vec::new();
+    for table in MARKED_TABLES {
+        for spelled in ["007", "+7"] {
+            let s = store();
+            assert!(s.seed_owner_only_held(SEED).unwrap());
+            s.import_relation_with_digests(
+                SEED,
+                "owner_only_marks",
+                vec![row(&[("row_table", table), ("row_id", spelled)])],
+                &[dig(1)],
+            )
+            .unwrap();
+            if !row_7_hidden(&s, table) {
+                shown.push(format!("{table} '{spelled}'"));
+            }
+        }
+    }
+    assert!(
+        shown.is_empty(),
+        "these lone marks left row 7 shown: {shown:?}"
+    );
+}
+
+const ROW_MARK_TABLES: [&str; 3] = ["facts", "takes", "timeline_entries"];
+
+/// The key of the mark of row `id` of `table`, as the store keeps it.
+fn row_mark(table: &str, id: u64) -> Vec<u8> {
+    crate::keys::meta(&format!("owner_only_mark/{table}/{id}"))
+}
+
+/// A store this build seeded, holding the marks of rows 5 and 7 of `table`, the latter also spelled `'007'`.
+fn seeded_with_row_marks(s: &Store, table: &str) {
+    assert!(s.seed_owner_only_held(SEED).unwrap());
+    s.import_relation_with_digests(
+        SEED,
+        "owner_only_marks",
+        vec![
+            row(&[("row_table", table), ("row_id", "5")]),
+            row(&[("row_table", table), ("row_id", "7")]),
+            row(&[("row_table", table), ("row_id", "007")]),
+        ],
+        &[dig(1), dig(3), dig(4)],
+    )
+    .unwrap();
+}
+
+/// One follow batch of the marks: the primary dropped the marks of rows 5 and 7 (`'007'` stays) and marked row 9.
+fn follow_marks(s: &Store, table: &str) {
+    s.replace_relation_rows(
+        SEED,
+        "owner_only_marks",
+        2,
+        &[
+            key(1, &[("row_table", table), ("row_id", "5")]),
+            key(2, &[("row_table", table), ("row_id", "9")]),
+            key(3, &[("row_table", table), ("row_id", "7")]),
+        ],
+        &[row(&[("row_table", table), ("row_id", "9")])],
+        &[digv(2, 2)],
+    )
+    .unwrap();
+}
+
+/// [`follow_marks`] as v0.60.789.0 and older builds apply it to a store this build seeded: they keep no mark of a fact,
+/// a take or a timeline entry, so the mark of row 9 is dropped (its digest entry is stored, the mark is not, and the
+/// brain is held) and the removals find no mark to remove (the entries go, the marks of rows 5 and 7 stay). The mirror
+/// marker stays `2`: those builds never rewrite it. The store is left as such a build leaves it, by direct writes.
+fn follow_marks_as_an_older_build(s: &Store, table: &str) {
+    follow_marks(s, table);
+    s.write(|tx| {
+        tx.delete(&row_mark(table, 9))?;
+        tx.put(&row_mark(table, 5), b"1")?;
+        tx.put(&row_mark(table, 7), b"1")?;
+        crate::owner_only_marks::hold(tx)?;
+        Ok(())
+    })
+    .unwrap();
+}
+
+fn reopen(s: Store) -> Store {
+    let kv = s.kv.clone();
+    drop(s);
+    Store::open_kv(
+        kv,
+        std::sync::Arc::new(crate::env::SystemEnv),
+        crate::OpenOptions::default(),
+    )
+    .unwrap()
+}
+
+/// What a non-owner function-form read of row 9 of `table` answers: hidden, shown, or the error code.
+fn row_9_read(s: &Store, table: &str) -> String {
+    let read = s.read().unwrap();
+    match crate::owner_only::row_owner_only(&*read, crate::owner_only::OwnerOnlyForm::Fn, table, 9)
+    {
+        Ok(true) => "hidden".to_owned(),
+        Ok(false) => "shown".to_owned(),
+        Err(e) => e.code.to_string(),
+    }
+}
+
+/// A rollback to v0.60.789.0 or older, then this build again: the older follow dropped the mark of row 9, so the
+/// primary hides the row and the store has no mark for it, while the marker still reads `2`. This build's open finds a
+/// mark entry with no mark and stops trusting the copy: every non-owner function-form read refuses with
+/// `shadow_reseed_required` until a reseed, so the row is never shown. A store only this build followed is trusted.
+#[test]
+fn a_store_an_older_build_followed_refuses_until_a_reseed() {
+    let mut wrong = Vec::new();
+    for table in ROW_MARK_TABLES {
+        let s = store();
+        seeded_with_row_marks(&s, table);
+        follow_marks(&s, table);
+        let s = reopen(s);
+        let gap = s.owner_only_mark_state().unwrap().mirror_gap;
+        if row_9_read(&s, table) != "hidden" || gap.is_some() {
+            wrong.push(format!(
+                "{table}, this build's follow: row 9 {}, gap {gap:?}",
+                row_9_read(&s, table)
+            ));
+        }
+
+        let s = store();
+        seeded_with_row_marks(&s, table);
+        follow_marks_as_an_older_build(&s, table);
+        let s = reopen(s);
+        let gap = s.owner_only_mark_state().unwrap().mirror_gap;
+        if row_9_read(&s, table) != crate::error::SHADOW_RESEED_REQUIRED || gap.is_none() {
+            wrong.push(format!(
+                "{table}, an older build's follow: row 9 {}, gap {gap:?}",
+                row_9_read(&s, table)
+            ));
+        }
+        // The open recorded it: the next open still refuses, without a scan to find it again.
+        let marker = s
+            .read()
+            .unwrap()
+            .get(&crate::keys::meta(crate::owner_only_marks::MIRROR_MARKER))
+            .unwrap();
+        let s = reopen(s);
+        if row_9_read(&s, table) != crate::error::SHADOW_RESEED_REQUIRED {
+            wrong.push(format!(
+                "{table}, reopened: row 9 {}",
+                row_9_read(&s, table)
+            ));
+        }
+        if marker.as_deref() == Some(crate::owner_only_marks::MIRROR_VERSION) {
+            wrong.push(format!("{table}: the open left the marker at 2"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The same rollback, first opened read-only: the open writes nothing, and the handle refuses as the writable open
+/// does. No byte of the store's files changes.
+#[test]
+fn a_store_an_older_build_followed_refuses_when_first_opened_read_only() {
+    let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/test-tmp")
+        .join(format!("older-follow-read-only-{}", std::process::id()))
+        .join("brain");
+    let _ = std::fs::remove_dir_all(&dir);
+    let s = Store::open_dir(&dir, Default::default()).unwrap();
+    seeded_with_row_marks(&s, "facts");
+    follow_marks_as_an_older_build(&s, "facts");
+    s.close();
+    let files = || -> Vec<(String, Vec<u8>)> {
+        let mut out: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| {
+                let path = e.unwrap().path();
+                let name = path.file_name().unwrap().to_string_lossy().into_owned();
+                (name, std::fs::read(&path).unwrap())
+            })
+            .collect();
+        out.sort();
+        out
+    };
+    let before = files();
+    let s = Store::open_dir_read_only(&dir).unwrap();
+    let read = row_9_read(&s, "facts");
+    let gap = s.owner_only_mark_state().unwrap().mirror_gap;
+    s.close();
+    let unchanged = before == files();
+    let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    assert_eq!(read, crate::error::SHADOW_RESEED_REQUIRED, "gap {gap:?}");
+    assert!(gap.is_some());
+    assert!(unchanged, "a read-only open changed a file");
+}
+
+/// A read that counts the entries its scans visit.
+struct CountingRead<'a> {
+    inner: &'a dyn crate::kv::KvRead,
+    visits: std::cell::Cell<usize>,
+}
+
+impl crate::kv::KvRead for CountingRead<'_> {
+    fn get(&self, key: &[u8]) -> crate::error::Result<Option<Vec<u8>>> {
+        self.inner.get(key)
+    }
+    fn scan(
+        &self,
+        start: &[u8],
+        end: &[u8],
+        reverse: bool,
+        f: &mut dyn FnMut(&[u8], &[u8]) -> bool,
+    ) -> crate::error::Result<()> {
+        self.inner.scan(start, end, reverse, &mut |k, v| {
+            self.visits.set(self.visits.get() + 1);
+            f(k, v)
+        })
+    }
+}
+
+/// The open-time check for a mark an older follow dropped reads the mark entries in batches and stops at the first batch
+/// with an entry that has no mark: it never holds every entry at once, so its memory does not grow with the marks the
+/// store keeps. With a batch of one it reads one entry here; a later dropped mark is still found across batches.
+#[test]
+fn the_dropped_mark_check_stops_at_the_first_entry_with_no_mark() {
+    let s = store();
+    seeded_with_row_marks(&s, "facts");
+    s.write(|tx| tx.delete(&row_mark("facts", 5))).unwrap();
+    let read = s.read().unwrap();
+    let counting = CountingRead {
+        inner: &*read,
+        visits: std::cell::Cell::new(0),
+    };
+    assert!(crate::seed::follow::row_mark_dropped_in_batches(&counting, 1).unwrap());
+    assert_eq!(counting.visits.get(), 1, "entries read before the answer");
+    drop(read);
+    s.write(|tx| {
+        tx.put(&row_mark("facts", 5), b"1")?;
+        tx.delete(&row_mark("facts", 7))
+    })
+    .unwrap();
+    let read = s.read().unwrap();
+    assert!(crate::seed::follow::row_mark_dropped_in_batches(&*read, 1).unwrap());
+    assert!(crate::seed::row_mark_dropped(&*read).unwrap());
+    drop(read);
+    s.write(|tx| tx.put(&row_mark("facts", 7), b"1")).unwrap();
+    let read = s.read().unwrap();
+    assert!(!crate::seed::follow::row_mark_dropped_in_batches(&*read, 1).unwrap());
+    assert!(!crate::seed::row_mark_dropped(&*read).unwrap());
+}
+
+/// A mark whose row id is past a bigint protects no row on the primary, so the import drops it but still stores its digest
+/// entry. The open-time check for marks an older follow dropped must skip that entry the same way: it has no mark because this
+/// build never keeps one, not because an older build lost it. Otherwise every open of the store refuses non-owner reads with
+/// `shadow_reseed_required`, and a reseed makes the same store again.
+#[test]
+fn a_mark_past_a_bigint_is_not_read_as_a_mark_an_older_build_dropped() {
+    for table in ROW_MARK_TABLES {
+        for past in ["9223372036854775808", "18446744073709551615"] {
+            let s = store();
+            assert!(s.seed_owner_only_held(SEED).unwrap());
+            s.import_relation_with_digests(
+                SEED,
+                "owner_only_marks",
+                vec![
+                    row(&[("row_table", table), ("row_id", "5")]),
+                    row(&[("row_table", table), ("row_id", past)]),
+                ],
+                &[dig(1), dig(2)],
+            )
+            .unwrap();
+            let read = s.read().unwrap();
+            assert!(
+                !crate::seed::row_mark_dropped(&*read).unwrap(),
+                "{table} '{past}' read as a dropped mark"
+            );
+        }
+    }
+}

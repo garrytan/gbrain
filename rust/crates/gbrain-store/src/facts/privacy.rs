@@ -208,9 +208,9 @@ pub(crate) fn hidden_by_private_provenance(
 ) -> Result<bool> {
     let owner_only = &OwnerOnlySources::read(read)?;
     // `ownerOnlyFactSql(facts, form)` for a caller that is not the owner: a fact of an owner-only
-    // source (`Fn`; the store marks no fact rows), or any fact while the brain holds an
+    // source or one a seeded mark names (`Fn`), or any fact while the brain holds an
     // owner-only source (`Closed`).
-    if owner_only.fact_hidden(policy.owner_only, &row.source_id) {
+    if owner_only.fact_hidden(read, policy.owner_only, row.id, &row.source_id)? {
         return Ok(true);
     }
     if hidden_by_provenance_page_with(read, row, policy, true, owner_only)? {

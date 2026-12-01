@@ -214,7 +214,22 @@ function keyTokens(k: PageKey): string[] {
 
 const pageKey = (m: DuplicateMember) => `${m.source_id}\t${m.slug}`;
 const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
-const isRoleAddress = (email: string) => ROLE_MAILBOXES.has(email.slice(0, email.indexOf('@')));
+/**
+ * True when an email address is a shared role, team, support or household mailbox: exact local-part match
+ * (`team@`, `support@`), digit- or separator-stripped match (`support42@`, `no-reply@`, `front-desk@`),
+ * or a tokenized local part containing a role word (`team-orsini223@`, `sato.family14@`) that is not one of
+ * the person's own name words (so `alice.press@` for "Alice Press" stays personal).
+ */
+export function isRoleAddress(email: string, personNames?: readonly string[]): boolean {
+  const at = email.indexOf('@');
+  if (at <= 0) return false;
+  const local = email.slice(0, at).toLowerCase();
+  const compact = local.replace(/[^a-z]+/g, '');
+  if (ROLE_MAILBOXES.has(local) || ROLE_MAILBOXES.has(local.replace(/\d+$/, '')) || ROLE_MAILBOXES.has(compact)) return true;
+  const nameTokens = personNames?.length ? new Set(personNames.flatMap(n => nameWords(n))) : null;
+  const parts = local.split(/[^a-z]+/).filter(Boolean);
+  return parts.some(w => ROLE_MAILBOXES.has(w) && !(nameTokens && nameTokens.has(w)));
+}
 
 interface SourceTypes { person: Set<string>; company: Set<string>; declared: Record<EntityKind, Set<string>> }
 
@@ -482,7 +497,7 @@ function keyEvidence(members: EntityPage[], carriers: Map<string, EntityPage[]>)
     if (sets.every(Boolean)) {
       const common = [...sets[0]!.values].filter(v => sets.every(s => s!.values.has(v)));
       if (common.length) {
-        const role = spec.key === 'email' ? { role_address: common.some(isRoleAddress) } : {};
+        const role = spec.key === 'email' ? { role_address: common.some(e => isRoleAddress(e, members.map(m => m.title))) } : {};
         const carrying = common.map(v => carriers.get(`${id}\n${v}`) ?? []);
         const others = [...new Map(carrying.flat().filter(p => !inGroup.has(pageKey(p))).map(p => [pageKey(p), p])).values()];
         const sameName = others.filter(p => names.has(p.strict)).length;
