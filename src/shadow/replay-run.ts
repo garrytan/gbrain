@@ -190,11 +190,12 @@ export async function runNightlyReplay(deps: NightlyDeps, opts: { budgetMinutes?
     if (purgePending(cap)) throw new ReplayError('shadow_replay_purged', 'a purge could not delete every recording yet; nothing was replayed');
     let pointer = readEpoch(cap);
     const on = captureIsOn(cap, deps.env);
-    // A recording epoch whose seed did not finish: resumed while capture is on and its base exists (replay-seed.ts
-    // resumes or resets it); otherwise retired as unseeded. It is not sealed until its seed finishes.
+    // A recording epoch whose seed did not finish: resumed while capture is on (replay-seed.ts resumes, resets or seeds
+    // its base from empty, also when a crash inside the copy reset left no base); otherwise retired as unseeded. It is
+    // not sealed until its seed finishes.
     let resume: EpochPointer | null = null;
     if (pointer?.state === 'recording' && !existsSync(join(basesDir(cap, pointer.id), 'manifest.json'))) {
-      if (on && existsSync(basesDir(cap, pointer.id))) resume = pointer;
+      if (on) resume = pointer;
       else { retireEpoch(cap, 'unseeded'); pointer = readEpoch(cap); }
     }
     const sealed = pointer && pointer.state !== 'invalidated' && existsSync(join(basesDir(cap, pointer.id), 'manifest.json')) ? pointer : null;

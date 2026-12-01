@@ -10,17 +10,19 @@
  * - A resume the seed refuses (another addon build) or a missing sidecar re-seeds that night's copies from empty.
  * - A hard crash inside an import call (SIGKILL, the import intent left pending): the next run refuses on the lock
  *   left behind; once the lock is removed it resets that night's copies and seeds both from empty, in pieces.
+ * - A hard crash inside the copy reset (the base renamed aside, or already deleted and not yet recreated): the next
+ *   run keeps the recording epoch and its recorded files and seeds that night's copies from empty.
  * Every import call runs outside a primary transaction (`underTx` is 0) and `replaceInterval` is never called.
  * Serial because it sets GBRAIN_HOME. Synthetic data only. Needs the Rust addon (`bun run rust:build`); without it the
  * file skips (GBRAIN_TEST_RUST_ADDON_REQUIRED=1 makes that an error).
  */
 import { describe, expect, test } from 'bun:test';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { withEnv } from './helpers/with-env.ts';
 import { detectAddonTarget } from '../src/core/rust-engine/addon-target.ts';
-import { basesDir, readEpoch } from '../src/shadow/capture.ts';
+import { basesDir, epochDir, readEpoch } from '../src/shadow/capture.ts';
 import { runNightlyReplay, seedLosses, type BaseManifest } from '../src/shadow/replay-run.ts';
 import { ReplayError } from '../src/shadow/replay-errors.ts';
 import { makeReplayBrain, newWatch, primaryRows, replayDeps, restartCapture, snapshotSeed, type ReplayBrain } from './helpers/shadow-replay-pieces-kit.ts';
@@ -236,4 +238,43 @@ describe('shadow replay piece seed: hard crash', () => {
       expect(longest).toBeLessThan(55_000);
     });
   }, 240_000);
+});
+
+describe('shadow replay piece seed: crash inside the copy reset', () => {
+  /** Stops a seed at a checkpoint, then leaves the on-disk state a hard crash inside resetBase would leave. */
+  async function crashedReset(b: ReplayBrain, leaveAside: boolean) {
+    const ac = new AbortController();
+    const w = newWatch();
+    const stopped = await runNightlyReplay(replayDeps(b, w, { signal: ac.signal, seedOptions: SMALL, seedFaults: { afterImport: (_r, call) => { if (w.calls.n >= 2 && call >= 1) ac.abort(); } } }));
+    expect(stopped.status).toBe('seed_partial');
+    const epoch = readEpoch(b.cap)!;
+    const base = basesDir(b.cap, epoch.id);
+    // Stands in for the calls the epoch recorded: a retired epoch loses its whole directory.
+    const recorded = join(epochDir(b.cap, epoch.id), 'recorded-test-marker');
+    writeFileSync(recorded, 'synthetic');
+    if (leaveAside) renameSync(base, `${base}.reset`); else rmSync(base, { recursive: true, force: true });
+    return { epoch, base, recorded };
+  }
+
+  // The orphan sweep deletes a `<id>.reset` copy left aside before the seed starts, so both seed from empty ('fresh').
+  for (const [label, leaveAside] of [['renamed aside', true], ['already deleted', false]] as const) {
+    test.skipIf(!HAVE_ADDON)(`a crash with the copies ${label}: the recording survives and the copies are seeded from empty`, async () => {
+      await inBrain(async b => {
+        const { epoch, base, recorded } = await crashedReset(b, leaveAside);
+        const w = newWatch();
+        const run = await runNightlyReplay(replayDeps(b, w, { seedOptions: SMALL }));
+        expect(run.status).toBe('seeded_only');
+        expect(run.seed?.mode).toBe('fresh');
+        expect(readEpoch(b.cap)!.id).toBe(epoch.id);
+        expect(readFileSync(recorded, 'utf8')).toBe('synthetic');
+        expect(existsSync(`${base}.reset`)).toBe(false);
+        const snap = await snapshotSeed(b);
+        const primary = await primaryRows(b);
+        expect(snap.pages).toEqual(primary.pages);
+        expect(snap.tags).toEqual(primary.tags);
+        expect(snap.arms.pglite!.rows).toBe(snap.arms.rust!.rows);
+        expect(w.calls.underTx).toBe(0);
+      });
+    }, 240_000);
+  }
 });
