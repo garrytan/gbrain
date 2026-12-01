@@ -2,6 +2,66 @@
 
 This records what each gbrain-evals release changed and what its measurements meant at the time. Versions follow `VERSION` and `package.json`. Historical scores keep their original dates; later corrections do not turn them into measurements of today's code.
 
+## [0.10.288] - 2026-12-01
+
+- Replace retiring `gpt-4o-2024-08-06`, `gpt-4o-mini`, and `gpt-4.1-mini` live judge defaults across the memory-QA, multi-system, P4-stream, feedback-replay, and scoreboard runners with the cross-family frontier pair (`gemini:gemini-4-neon` at low thinking / temperature 0 for non-Google readers, calibrated on 419 human LongMemEval labels and 180 changing-facts labels in [docs/benchmarks/2026-11-29-human-labelled-judge-check.md](docs/benchmarks/2026-11-29-human-labelled-judge-check.md), and `anthropic:claude-opus-5-5` as the cross-family default for Google readers), while preserving historical instrument hashes, retrieval-only run hashes, and explicit cross-family `gpt-4.1-mini` BEAM bridge recounts.
+- Harden runner preflight and stop accounting by validating all reader and judge routes and required judge credentials before paid work, enforcing cross-family judge checks across every family and refusing `particle-1` as a judge, routing `gemini:` judges through the metering proxy `/judge/` slot with route-cap preflight, preserving billed usage on OpenAI-compatible 503 responses in Cat 40, and rejecting Gemini judges at Cat 40 v1 claims-judge preflight before agent spend.
+
+- Demote ceiling-saturated checks (`verbatim-probe` and `n2-judges`) from `README.md`'s headline comparison table into a labelled Regression and canary checks section and annotate their helper entries in `eval/registry.ts`, keeping their runners, receipts and regression tests intact.
+- Replace the frozen October 2026 v0.60.138.0 scoreboard block in `README.md` with one current cross-system summary table built from the latest committed results on `main` (each row labelled with its measured gbrain build), preserving the byte-identical headline block in [readme-headline-archive.txt](docs/benchmarks/2026-10-06-scoreboard/readme-headline-archive.txt) with `archived_render_targets` support in `eval/runner/scoreboard.ts` so `check --commit` still verifies the published `SHA256SUMS`, and update `scripts/verify-documentation-refresh.py` plus its tests to verify the archive link, commit, figures and provenance report alongside embedded-block mode.
+- Fold the committed keyless v0.60.791.0 results into `README.md`: [dedupe write paths](docs/benchmarks/2026-12-01-dedupe-auto-apply-v060791.md) (company `gbrain dedupe reconcile` 17 of 17 clean with 0 of 172 false merges; person `gbrain dedupe auto --apply` 0 C2 links, 5.9% to 6.1% C7 false merges, and Markdown rewrites even on `--db-only` brains) and [keyless blind spots](docs/benchmarks/2026-12-01-keyless-blind-spots-v060791.md) (`people-merge-round-trip` 15 of 15 clean and `swap-plan-adversary` 2 of 2 controls / 0 of 80 adversarial, both promoted to blocking CI gates).
+
+- Fail closed in `eval/runner/ontology-sql/run.ts` and `eval/runner/ontology-sql/agent-loop.ts` so unproven `particle-1` failures, post-response metering-proxy 402 charges, and legacy paused entries without affirmative pre-send proof are persisted and never resent on resume (GST-4625).
+- Make the `p95` vs maximum test in `test/eval/perf.test.ts` deterministic with a virtual `performance.now` clock instead of real timers, removing CI shard timing flakes while asserting exact linear-interpolation values (GST-4626).
+
+### ontology-sql: harness fixes before the first paid run
+
+- [docs/benchmarks/2026-11-29-ontology-sql-preregistration.md](docs/benchmarks/2026-11-29-ontology-sql-preregistration.md)
+  gains a dated amendment: gbrain v0.60.787.0, the fixes below, and BEAVER left out (its data needs a Hugging Face
+  token this run does not have).
+- The metering proxy refuses to send a particle-1 request body a second time after a failure not proven to happen
+  before sending, so a request that may have been billed is never paid for twice.
+- `score.py` refuses, and writes nothing, when a database is down, instead of marking answers wrong.
+- `run.ts` needs the granted paid window, takes an exact task-id list, resumes only the same cell with attempt numbers
+  continued, and stops a run cleanly when gbrain's Voyage requests hit the budget.
+- `ao-arm.sh` (NVIDIA's C1 and Auto-Ontology arms) needs the paid window, runs exactly the chosen questions, retries a
+  failed question once (never on particle-1), labels the as-shipped variant, wires the BIRD no-evidence run, records
+  its spend, and reuses a built ontology only after checking the catalog still holds it.
+- `stats.ts` checks a counted analysis against a frozen manifest of planned questions and cells, takes the interim look
+  only on the manifest's scheduled half, keeps the as-shipped rows out of every contrast, and computes cost per correct
+  answer from the proxy's spend records. `stats.ts manifest` and `datasets.ts tasks` write the manifest.
+- gpt-6.2-sol now goes through OpenAI's Responses API in the ontology-sql agent loop and on Auto-Ontology's route,
+  because Chat Completions refuses function tools with a reasoning effort for that model. The preregistration gains a
+  second dated amendment recording this, the once-per-arm gbrain wiring gate, and the two setup fixes below.
+- The harness metering proxy adds the `anthropic-version` header when Auto-Ontology's requests leave it out, and
+  `ao-arm.sh` installs the pinned NeMo Gym into each Gym server environment from a local wheel, and Auto-Ontology's
+  migrations from the pinned checkout.
+- NVIDIA's C1 and Auto-Ontology arms now run FDABench-Lite questions that the dataset repeats on one database,
+  matching each to ours by question id instead of refusing.
+- A BEAM answer the reader refused now records the context it was sent, so the delivered-context gate counts it
+  instead of reading 0 tokens.
+- gbrain's BEAM arm cuts its delivered context to its 8,100-token budget before the reader sees it, dropping trailing
+  pages and shortening the last one kept; the facts block is never cut, and each read records what was cut.
+- The harness metering proxy no longer refuses a particle-1 request because an identical one is still in flight: it
+  waits for that one to finish, then sends the second if the first was answered to a client still waiting for it, so
+  two different questions with the same text both get answers. A client's retry of a request it gave up on is still
+  never sent.
+- A metering-proxy error while a particle-1 request is held no longer leaves an identical request that is waiting on it
+  hanging: the held body is released if it was never sent, or marked failed if it had already gone out.
+
+### ontology-sql: results
+
+- [docs/benchmarks/2026-11-29-ontology-sql.md](docs/benchmarks/2026-11-29-ontology-sql.md) publishes the result: a
+  frontier agent with the schema and SQL answers more business questions than NVIDIA's Auto-Ontology, gbrain over the
+  database's exported documentation matches that agent, and on BEAM Auto-Ontology's conversation graph shows no
+  measurable difference from gbrain. The scored rows, BEAM scores, gbrain call counts and judge check sit beside it.
+- `eval/runner/ontology-sql/beam-judge-check.ts` checks the BEAM lane's three judges against a blind model panel with
+  one vote per model family, seating Grok 4.7 through blind chunk files where a judge's own family drops out, and
+  re-asks each panel vote that breaks the reply format once. `labelRun` takes a `retries` setting for that. Its
+  `replay` step reads a saved vote log back through the panel's read-only cache, logs from before the panel's
+  family-weighting change included, and confirms every recorded vote without sending a request.
+- The preregistration gains dated entries for how the cells were run on one machine and for the judge check.
+
 ## [0.10.287] - 2026-12-01
 
 - Add `gemini-4-neon` (`gemini:gemini-4-neon`) to the frontier models under test beside `claude-opus-5-5` and `gpt-6.2-sol`, wiring its OpenAI-compatible Gemini route, context window, output floor, pricing, cross-family judge rules, model freshness check, and keyless tests across the shared runners and docs.

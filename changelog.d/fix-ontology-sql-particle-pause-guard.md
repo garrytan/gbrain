@@ -1,2 +1,0 @@
-- Fail closed in `eval/runner/ontology-sql/run.ts` and `eval/runner/ontology-sql/agent-loop.ts` so unproven `particle-1` failures, post-response metering-proxy 402 charges, and legacy paused entries without affirmative pre-send proof are persisted and never resent on resume (GST-4625).
-- Make the `p95` vs maximum test in `test/eval/perf.test.ts` deterministic with a virtual `performance.now` clock instead of real timers, removing CI shard timing flakes while asserting exact linear-interpolation values (GST-4626).
