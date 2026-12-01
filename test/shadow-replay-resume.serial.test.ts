@@ -10,6 +10,8 @@
  * - A resume the seed refuses (another addon build) or a missing sidecar re-seeds that night's copies from empty.
  * - A hard crash inside an import call (SIGKILL, the import intent left pending): the next run refuses on the lock
  *   left behind; once the lock is removed it resets that night's copies and seeds both from empty, in pieces.
+ * - A seed failure the run cannot resume (a statement timeout here): the run fails with shadow_replay_seed_failed,
+ *   keeps the recording epoch and its recorded files, deletes only the copies, and the next run seeds them from empty.
  * - A hard crash inside the copy reset (the base renamed aside, or already deleted and not yet recreated): the next
  *   run keeps the recording epoch and its recorded files and seeds that night's copies from empty.
  * Every import call runs outside a primary transaction (`underTx` is 0) and `replaceInterval` is never called.
@@ -277,4 +279,38 @@ describe('shadow replay piece seed: crash inside the copy reset', () => {
       });
     }, 240_000);
   }
+});
+
+describe('shadow replay piece seed: a failure it cannot resume', () => {
+  test.skipIf(!HAVE_ADDON)('keeps the recording, deletes only the copies, and the next run seeds them from empty', async () => {
+    await inBrain(async b => {
+      const w = newWatch();
+      let recorded = '';
+      const timeout = () => {
+        if (!recorded) { recorded = join(epochDir(b.cap, readEpoch(b.cap)!.id), 'recorded-test-marker'); writeFileSync(recorded, 'synthetic'); }
+        if (w.calls.n >= 2) throw Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' });
+      };
+      let failed: unknown = null;
+      try { await runNightlyReplay(replayDeps(b, w, { seedOptions: SMALL, seedFaults: { afterImport: timeout } })); } catch (e) { failed = e; }
+      expect(failed instanceof ReplayError && failed.code).toBe('shadow_replay_seed_failed');
+      const epoch = readEpoch(b.cap)!;
+      expect(epoch.state).toBe('recording');
+      expect(readFileSync(recorded, 'utf8')).toBe('synthetic');
+      const base = basesDir(b.cap, epoch.id);
+      expect(existsSync(join(base, 'seed-progress.json'))).toBe(false);
+      expect(existsSync(join(base, 'manifest.json'))).toBe(false);
+
+      const w2 = newWatch();
+      const run = await runNightlyReplay(replayDeps(b, w2, { seedOptions: SMALL }));
+      expect(run.status).toBe('seeded_only');
+      expect(run.seed?.mode).toBe('fresh');
+      expect(readEpoch(b.cap)!.id).toBe(epoch.id);
+      expect(readFileSync(recorded, 'utf8')).toBe('synthetic');
+      const snap = await snapshotSeed(b);
+      const primary = await primaryRows(b);
+      expect(snap.pages).toEqual(primary.pages);
+      expect(snap.tags).toEqual(primary.tags);
+      expect(w.calls.underTx + w2.calls.underTx).toBe(0);
+    });
+  }, 240_000);
 });

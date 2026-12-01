@@ -183,7 +183,7 @@ export function redactedTrace(e: unknown): string[] {
   });
 }
 
-/** Maps a failed seed to the replay error the command prints. The copies were retired. */
+/** Maps a failed seed to the replay error the command prints. The copies were deleted; the recording stays. */
 export function seedFailure(e: unknown): ReplayError {
   if (e instanceof ReplayError) return e;
   if (e instanceof SeedStop) {

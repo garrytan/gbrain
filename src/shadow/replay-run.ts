@@ -24,7 +24,7 @@ import { refusePostgresArm } from './replay-copy.ts';
 import { ReplayError } from './replay-errors.ts';
 import { childEnv, hmacKey, prepareRun, removeRun, type ReplayReport, type RunSpec } from './replay.ts';
 import {
-  REPLAY_RESUME_STEP, RESUMABLE_SEED_STOPS, seedEpochPieces, seedFailure, seedStopView, type BaseManifest, type ReplaySeedDeps, type SeedStart,
+  REPLAY_RESUME_STEP, RESUMABLE_SEED_STOPS, resetBase, seedEpochPieces, seedFailure, seedStopView, type BaseManifest, type ReplaySeedDeps, type SeedStart,
 } from './replay-seed.ts';
 import { SeedStop, type PieceSeedRecord, type PieceTarget } from './seed-pieces.ts';
 
@@ -258,7 +258,9 @@ export async function runNightlyReplay(deps: NightlyDeps, opts: { budgetMinutes?
         const purgedNow = purgeLogChanged(next.purge_log, home) || (e instanceof ReplayError && e.code === 'shadow_replay_purged');
         if (purgedNow) { purgeCapture(cap); result.status = 'purged'; return result; }
         if (!(e instanceof SeedStop) || !RESUMABLE_SEED_STOPS.has(e.code)) {
-          retireEpoch(cap, 'seed_failed');
+          // A stop the next run cannot resume: the copies are deleted and the epoch keeps recording, so the next run
+          // seeds that night's copies from empty and the night's recording is never lost.
+          resetBase(basesDir(cap, next.id));
           throw seedFailure(e);
         }
         // A stop at a checkpoint: the epoch keeps recording and its partial copies stay for the next run.
