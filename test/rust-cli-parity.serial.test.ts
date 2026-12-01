@@ -58,8 +58,8 @@ import { openRustStore } from '../src/core/rust-engine/store.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { OWNER_MEMBER_KEY } from '../src/core/search/private-visibility.ts';
 import {
-  applyMasks, checkEqualFloor, describeDiff, firstByteDiff, latin1, mcpExchange, PARITY_MASKS, refusedMemberIn, verdictFor, whoamiBytes,
-  type CaseVerdict, type PathMark, type Surface,
+  applyMasks, checkEqualFloor, describeDiff, failsRun, firstByteDiff, latin1, mcpExchange, PARITY_MASKS, refusedMemberIn, verdictFor, whoamiBytes,
+  type CaseState, type CaseVerdict, type PathMark, type Surface,
 } from './helpers/rust-parity-proof.ts';
 
 const ROOT = resolve(import.meta.dir, '..');
@@ -311,7 +311,7 @@ async function mcpSession(brain: Brain): Promise<Map<string, Out>> {
 
 // ---- the report ----------------------------------------------------------------------------------------------------
 
-type State = 'equal' | 'refused' | 'diverged' | 'unproven' | 'no-engine';
+type State = CaseState;
 interface Row { surface: Surface | 'setup'; command: string; state: State; note: string }
 const table: Row[] = [];
 const setupRows: Row[] = [];
@@ -374,9 +374,9 @@ function judge(surface: Surface, name: string, i: number, outs: { ref: Out; cont
   return row;
 }
 
-/** A case passes only `equal`; anything else fails with its row, which names the member or the first differing byte. */
+/** A case fails the run when failsRun says so; the failure shows its row, which names the member or the first differing byte. */
 function expectEqual(row: Row): void {
-  expect(row).toEqual({ ...row, state: 'equal' });
+  expect({ ...row, failsRun: failsRun(row.state) }).toEqual({ ...row, failsRun: false });
 }
 
 describe.skipIf(!HAVE_ADDON)('a Rust brain prints the same bytes as a PGLite brain', () => {
@@ -419,7 +419,7 @@ describe.skipIf(!HAVE_ADDON)('a Rust brain prints the same bytes as a PGLite bra
   });
 
   test('every setup write ran on the Rust brain (a refused write leaves the reads unproven on the fixture)', () => {
-    expect(setupRows.filter((r) => r.state !== 'equal')).toEqual([]);
+    expect(setupRows.filter((r) => failsRun(r.state))).toEqual([]);
   });
 
   test('the CLI selects the Rust engine (a build without it must fail here, not pass as no-engine)', () => {

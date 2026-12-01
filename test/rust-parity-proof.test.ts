@@ -14,7 +14,7 @@
  */
 import { describe, expect, test } from 'bun:test';
 import {
-  applyMasks, checkEqualFloor, describeDiff, firstByteDiff, latin1, mcpExchange, PARITY_MASKS, passes, refusedMemberIn, verdictFor,
+  applyMasks, checkEqualFloor, describeDiff, failsRun, firstByteDiff, latin1, mcpExchange, PARITY_MASKS, passes, refusedMemberIn, verdictFor,
   whoamiBytes, type ByteMask, type McpProcess, type Surface,
 } from './helpers/rust-parity-proof.ts';
 
@@ -170,6 +170,29 @@ describe('refusals and the floor', () => {
 
   test('a Rust success where PGLite fails diverges', () => {
     expect(verdictFor({ exitCode: 1, text: '' }, { exitCode: 0, text: '' }, null)).toEqual({ verdict: 'diverged', exit: { want: 1, got: 0 } });
+  });
+
+  test('RATCHET: a refused case is reported and does not fail the run', () => {
+    const v = verdictFor(ok('[]'), { exitCode: 1, text: REFUSAL }, refusedMemberIn(REFUSAL));
+    expect(v.verdict).toBe('refused');
+    expect(failsRun(v.verdict)).toBe(false);
+    // ... and it never counts toward the floor
+    expect(checkEqualFloor([v], 1)).toEqual({ ok: false, equal: 0, floor: 1 });
+  });
+
+  test('RATCHET: a diverged, unproven or no-engine case still fails the run; only equal and refused do not', () => {
+    expect(failsRun(verdictFor(ok('{"a":1}'), ok('{"a":2}'), null).verdict)).toBe(true);
+    expect(failsRun(verdictFor({ exitCode: 1, text: '' }, { exitCode: 1, text: '' }, null).verdict)).toBe(true);
+    expect(failsRun('no-engine')).toBe(true);
+    expect(failsRun('equal')).toBe(false);
+  });
+
+  test('RATCHET: equal below the floor fails the run whatever the refused count', () => {
+    const refused = Array.from({ length: 58 }, () => ({ verdict: 'refused' as const, member: 'listPages' }));
+    expect(checkEqualFloor([...refused, ...Array.from({ length: 20 }, () => ({ verdict: 'equal' as const }))], 21))
+      .toEqual({ ok: false, equal: 20, floor: 21 });
+    expect(checkEqualFloor([...refused, ...Array.from({ length: 21 }, () => ({ verdict: 'equal' as const }))], 21))
+      .toEqual({ ok: true, equal: 21, floor: 21 });
   });
 
   test('a run with fewer equal cases than the floor fails, at or above it passes', () => {

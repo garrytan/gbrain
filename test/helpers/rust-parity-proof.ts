@@ -159,6 +159,14 @@ export function passes(v: CaseVerdict): boolean {
   return v.verdict === 'equal';
 }
 
+/** Every state a case can end in: a verdict, or `no-engine` when the CLI cannot select the Rust engine. */
+export type CaseState = Verdict | 'no-engine';
+
+/** Whether a case in this state fails the run. */
+export function failsRun(state: CaseState): boolean {
+  return state !== 'equal';
+}
+
 /** The floor check: at least `floor` cases are byte-equal. */
 export function checkEqualFloor(verdicts: readonly CaseVerdict[], floor: number): { ok: boolean; equal: number; floor: number } {
   const equal = verdicts.filter((v) => v.verdict === 'equal').length;

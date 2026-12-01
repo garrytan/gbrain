@@ -21,7 +21,7 @@ function tally(): RustTally { return { compared: 0, refused: 0, diverged: 0 }; }
 
 function rustCase<T>(over: Partial<RustCase<T>> & { run: () => Promise<T> }): RustCase<T> {
   return {
-    name: 'case', opts: { methods: [SERVED] as never }, calls: new Set([SERVED]), refusals: [],
+    name: 'case', opts: { methods: [SERVED] as never }, calls: new Set([SERVED]), refusals: [], raisedBy: () => undefined,
     reference: { backend: 'pglite', value: undefined as T }, divergence: undefined, ...over,
   };
 }
@@ -48,10 +48,55 @@ describe('the Rust arm check', () => {
     const capability = rustMemberCapability(REFUSED)!;
     const t = tally();
     await checkRustArm(rustCase({
-      opts: { methods: [REFUSED] as never }, calls: new Set([REFUSED]),
+      opts: { methods: [REFUSED] as never }, calls: new Set([REFUSED]), raisedBy: () => REFUSED,
       run: async () => { throw refusal(capability); },
     }), t);
     expect(t).toEqual({ compared: 0, refused: 1, diverged: 0 });
+  });
+
+  test('RATCHET: a refusal the declared target raised is counted refused, even when later declared members never ran', async () => {
+    // The case declares REFUSED then SERVED. REFUSED ran and refused, so the case ended before SERVED: the refusal is
+    // reported (counted refused) and does not fail the run.
+    const t = tally();
+    await checkRustArm(rustCase({
+      opts: { methods: [REFUSED, SERVED] as never }, calls: new Set([REFUSED]), raisedBy: () => REFUSED,
+      run: async () => { throw refusal(rustMemberCapability(REFUSED)!); },
+    }), t);
+    expect(t).toEqual({ compared: 0, refused: 1, diverged: 0 });
+  });
+
+  test('RATCHET: a refusal raised before the target ran stays unproven and fails', async () => {
+    // SERVED is the target; a setup step (REFUSED, not declared) refused first, so SERVED never ran.
+    const t = tally();
+    await expect(checkRustArm(rustCase({
+      opts: { methods: [SERVED] as never }, calls: new Set([REFUSED]), raisedBy: () => REFUSED,
+      run: async () => { throw refusal(rustMemberCapability(REFUSED)!); },
+    }), t)).rejects.toThrow('declaredButNotCalled');
+    expect(t).toEqual({ compared: 0, refused: 0, diverged: 0 });
+  });
+
+  test('a refusal after every declared member ran is counted refused, whichever member raised it', async () => {
+    const t = tally();
+    // An undeclared helper (REFUSED) refused after the declared SERVED ran.
+    await checkRustArm(rustCase({
+      opts: { methods: [SERVED] as never }, calls: new Set([SERVED, REFUSED]), raisedBy: () => REFUSED,
+      run: async () => { throw refusal(rustMemberCapability(REFUSED)!); },
+    }), t);
+    // No recorded engine call raised it, but the declared REFUSED ran.
+    await checkRustArm(rustCase({
+      opts: { methods: [REFUSED] as never }, calls: new Set([REFUSED]),
+      run: async () => { throw refusal(rustMemberCapability(REFUSED)!); },
+    }), t);
+    expect(t).toEqual({ compared: 0, refused: 2, diverged: 0 });
+  });
+
+  test('an undeclared member that refuses while a declared member has not run leaves the case unproven', async () => {
+    const t = tally();
+    await expect(checkRustArm(rustCase({
+      opts: { methods: [SERVED, 'listPages'] as never }, calls: new Set([SERVED, REFUSED]), raisedBy: () => REFUSED,
+      run: async () => { throw refusal(rustMemberCapability(REFUSED)!); },
+    }), t)).rejects.toThrow('declaredButNotCalled');
+    expect(t).toEqual({ compared: 0, refused: 0, diverged: 0 });
   });
 
   test('FALSE PASS 1: a refusal caught earlier no longer excuses a different failure', async () => {

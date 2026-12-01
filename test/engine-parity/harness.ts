@@ -254,6 +254,17 @@ export async function restrictFolder(engine: BrainEngine, backend: ParityBackend
   }
 }
 
+/**
+ * The member that raised each typed refusal: the innermost recorded call the error came out of (a member called on a
+ * transaction handle, not the `transaction` call that rethrows it).
+ */
+const refusalMembers = new WeakMap<object, string>();
+
+/** The member that raised a typed refusal, when a recorded engine call raised it. */
+export function refusalRaisedBy(error: unknown): string | undefined {
+  return typeof error === 'object' && error !== null ? refusalMembers.get(error) : undefined;
+}
+
 /** Wrap an engine so every direct method call on the handle is recorded. */
 function recordingEngine(engine: BrainEngine, calls: Set<string>, refusals: unknown[] = []): BrainEngine {
   return new Proxy(engine, {
@@ -271,7 +282,10 @@ function recordingEngine(engine: BrainEngine, calls: Set<string>, refusals: unkn
         if (!(result instanceof Promise)) return result;
         // Keep every typed refusal a member raised: a case may catch one and carry on (the Rust arm reads them).
         return result.catch((error: unknown) => {
-          if ((error as { code?: unknown } | null)?.code === 'engine_capability_missing') refusals.push(error);
+          if ((error as { code?: unknown } | null)?.code === 'engine_capability_missing') {
+            refusals.push(error);
+            if (!refusalMembers.has(error as object)) refusalMembers.set(error as object, prop);
+          }
           throw error;
         });
       };
@@ -341,7 +355,7 @@ export function parityArms(backends: readonly TestBackend[]): ParitySuite {
           const divergence = readDivergences().find((row) => row.file === testFile && row.name === name);
           try {
             await checkRustArm({ name, opts, run: () => scenario(recordingEngine(arm.engine, calls, refusals), arm.backend, ctx), calls, refusals,
-              reference: results[0], divergence }, tally);
+              raisedBy: refusalRaisedBy, reference: results[0], divergence }, tally);
           } finally {
             for (const engine of extra) await engine.disconnect().catch(() => undefined);
           }
@@ -396,6 +410,8 @@ export interface RustCase<T> {
   calls: Set<string>;
   /** The typed refusals the engine raised during the case, including ones the case caught. */
   refusals: unknown[];
+  /** The member that raised a typed refusal (refusalRaisedBy), or undefined when no recorded call raised it. */
+  raisedBy: (error: unknown) => string | undefined;
   /** What the first arm returned: the answer the Rust arm is compared with. */
   reference: { backend: ParityBackend; value: T } | undefined;
   divergence: DivergenceRow | undefined;
