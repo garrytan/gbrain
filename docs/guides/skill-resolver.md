@@ -411,7 +411,8 @@ channel context does not contradict, and no `senderIsOwner: false`), else
 `false`. The line never names the sender. A line with `brief: true` delivered the session-start
 brief, and worker index rebuilds record `rebuild_cause` (`skill_changed_hook`,
 `missing_index`, `incompatible_index`, `file_mtime_changed`, `version_mismatch`,
-`vectors_changed`, `audiences_missing`, `index_publishing`, `index_stale`),
+`vectors_changed`, `audiences_missing`, `index_publishing`, `index_stale`;
+background refreshes for stale conversation pins log `stale_pins`),
 debouncing and coalescing bursts per catalog (while running immediate rebuilds
 for missing or incompatible indexes) and queueing across multiple catalogs.
 `gbrain doctor --only skill_resolver` reports the plugin, the library, the
