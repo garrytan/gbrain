@@ -502,9 +502,9 @@ gbrain setup openclaw --status --json                                           
   target and thread the call names equals that conversation (no target means
   this conversation). An extra recipient, another thread or any routing field
   the guard does not know asks. For `cron`, read actions (`status`, `list`,
-  `runs`) never ask, `remove` asks as `delete`, and mutating or unknown
-  actions (`add`, `update`, `run`, `wake`, or an unlisted/missing action)
-  ask as `send`; cron webhook URLs are stripped to origin only (no userinfo,
+  `runs`, `get`, `show`, `read`) never ask, `remove` and `delete` ask as
+  `delete`, and mutating or unknown actions (`add`, `create`, `update`,
+  `edit`, `run`, `wake`, or an unlisted/missing action) ask as `send`; cron webhook URLs are stripped to origin only (no userinfo,
   path, query, or fragment) on approval cards.
 - If the agent id is absent from the hook context, the guard checks
   `event.agentId`, `ctx.sessionKey`, and `event.sessionKey`; if no agent id
