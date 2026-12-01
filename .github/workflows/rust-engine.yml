@@ -10,8 +10,8 @@ name: Rust engine
 #              (rust/smoke/run.ts, including a `bun build --compile` executable) on Linux x64 and
 #              macOS arm64, then runs the engine tests against the built addon (the store tests and
 #              the Rust arm of the engine parity suite), then the CLI parity test
-#              (test/rust-cli-parity.serial.test.ts: each read command on a Rust brain is equal to PGLite,
-#              refused with a typed refusal, or has no Rust engine; only a diverged command fails), checks
+#              (test/rust-cli-parity.serial.test.ts: each CLI, markdown and MCP read on a Rust brain must be
+#              byte-equal to PGLite after the named masks; a refused or diverged case fails), checks
 #              that the built addon, installed as a release asset, loads with no override, then uploads the
 #              .node file. Releases build and publish the addon in release.yml, not here.
 #              Speed: the built .node file is cached under the git tree id of rust/, so a run whose rust/

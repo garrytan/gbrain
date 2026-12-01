@@ -573,9 +573,13 @@ GBRAIN_TEST_RUST_ARM=1 bun test test/engine-parity/search.test.ts   # one file; 
 - Rules: `test/engine-parity/rust-arm.ts` header; what the engine serves and refuses: `docs/ENGINES.md` ("What a Rust
   brain serves now").
 - CLI parity: `test/rust-cli-parity.serial.test.ts` runs each read command through the real CLI on a PGLite brain and on
-  a brain whose config says `engine: 'rust'`, both filled from `test/fixtures/rust-cli-parity-brain/`. A command ends
-  `equal`, `refused` with the typed `engine_capability_missing`, or `diverged` (another answer or an untyped error),
-  and only `diverged` fails. It needs the addon from `bun run rust:build` and skips without it;
+  a brain whose config says `engine: 'rust'`, both filled from `test/fixtures/rust-cli-parity-brain/`, and the same
+  reads as markdown (`get`, `export`) and as MCP `tools/call` over `gbrain serve`. It compares the raw stdout bytes
+  (and the exit code) with PGLite: no key sorting, no float tolerance. The only rewriting is the named `MASKS` list
+  in the test file (one reason each; a mask that replaces nothing fails), and a second PGLite brain must give the
+  same bytes, so a missing mask shows as `unproven`. Only `equal` passes: a typed `engine_capability_missing`
+  refusal is reported as `refused` and fails, and the run fails when fewer cases are `equal` than `EQUAL_FLOOR`.
+  The compare rules are unit-tested in `test/rust-parity-proof.test.ts` (helper: `test/helpers/rust-parity-proof.ts`). It needs the addon from `bun run rust:build` and skips without it;
   `GBRAIN_TEST_REQUIRE_RUST_ADDON=1` makes a missing addon an error, which the Rust engine workflow sets for this test,
   `test/rust-cli-source-target.test.ts` and `test/rust-engine-private-reads.test.ts` (the page, link, timeline and
   keyword-count reads under `excludePrivate` on a real Rust store, which the shadow compares).
