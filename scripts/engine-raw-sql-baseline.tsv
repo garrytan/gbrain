@@ -452,7 +452,7 @@ src/core/embedding-migration-retention.ts	execute_raw	6
 src/core/embedding-migration-worst-case.ts	execute_raw	3
 src/core/embedding-migration.ts	execute_raw	34
 src/core/embedding-readiness.ts	execute_raw	5
-src/core/embedding-restamp.ts	execute_raw	2
+src/core/embedding-restamp.ts	execute_raw	1
 src/core/embedding-state.ts	execute_raw	1
 src/core/enrichment-service.ts	execute_raw	2
 src/core/entities/near-name.ts	execute_raw	1
