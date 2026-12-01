@@ -95,28 +95,35 @@ describe('committed writes publish once after commit', () => {
     expect(h.batches[1]!.committed_at).toBeGreaterThan(0);
   });
 
-  test('deletePage carries the key of the row it removed as before_keys', async () => {
+  test('deletePage is sent at once, reads nothing and names the deleted page by its selector (the follower rechecks pages: the selector is not its key)', async () => {
     await engine.putPage('people/carol', PAGE('Carol'));
-    const carol = await pageId('people/carol');
     const h = followHarness(engine);
     await h.engine.deletePage('people/carol');
     expect(await engine.getPage('people/carol')).toBeNull();
+    expect(h.rawCalls).toEqual([]);
     expect(h.batches).toHaveLength(1);
-    expect(rows(h.batches[0]!.items, 'pages')).toEqual([
-      { kind: 'rows', relation: 'pages', selector: { source_id: 'default', slug: 'people/carol' }, before_keys: [[carol]] },
-    ]);
+    expect(h.batches[0]!.items).toContainEqual({ kind: 'rows', relation: 'pages', selector: { source_id: 'default', slug: 'people/carol' }, before_keys: null, deletes: true });
+    expect(h.batches[0]!.items.filter((i) => i.kind === 'relation' && i.relation === 'pages')).toEqual([]);
   });
 
-  test('removeTag reads the tag row key first and still marks the page', async () => {
+  test('removeTag names the removed tag row after the call (a delete) and still names the page row', async () => {
     await engine.putPage('people/dan', PAGE('Dan'));
     await engine.addTag('people/dan', 'vip');
-    const dan = await pageId('people/dan');
-    const [tag] = await engine.executeRaw<{ id: string }>('SELECT id::text AS id FROM tags WHERE page_id = $1::bigint', [dan]);
     const h = followHarness(engine);
     await h.engine.removeTag('people/dan', 'vip');
     const items = h.batches[0]!.items;
-    expect(rows(items, 'tags')[0]!.before_keys).toEqual([[tag!.id]]);
+    const id = String((await engine.executeRaw<{ id: unknown }>(`SELECT id FROM pages WHERE source_id = 'default' AND slug = 'people/dan'`))[0]!.id);
+    expect(rows(items, 'tags')).toEqual([{ kind: 'rows', relation: 'tags', selector: { page_id: id, tag: 'vip' }, before_keys: null, deletes: true }]);
     expect(rows(items, 'pages')).toHaveLength(1);
+  });
+
+  test('addTag resolves its page id after the call: the row item names the page the call wrote to', async () => {
+    await engine.putPage('people/dora', PAGE('Dora'));
+    const dora = await pageId('people/dora');
+    const h = followHarness(engine);
+    await h.engine.addTag('people/dora', 'vip');
+    expect(h.rawCalls).toHaveLength(1);
+    expect(rows(h.batches[0]!.items, 'tags')).toEqual([{ kind: 'rows', relation: 'tags', selector: { page_id: dora, tag: 'vip' }, before_keys: null }]);
   });
 
   test('a write that touches nothing the follower copies publishes nothing', async () => {
@@ -314,12 +321,13 @@ describe('the shadow never changes what the caller sees', () => {
     expect(h.batches).toEqual([]);
   });
 
-  test('a failing pre-read becomes a relation-level item and the write still succeeds', async () => {
+  test('a failing page-id read becomes a relation-level item and the write still succeeds', async () => {
     await engine.putPage('people/liam', PAGE('Liam'));
-    const h = followHarness(engine, { failRawWith: new Error('pre-read down') });
-    await h.engine.deletePage('people/liam');
-    expect(await engine.getPage('people/liam')).toBeNull();
-    expect(h.batches[0]!.items).toEqual([{ kind: 'relation', relation: 'pages', reason: 'pre_read_failed' }, { kind: 'relation', relation: 'owner_only_marks', reason: 'pre_read_failed' }]);
+    const h = followHarness(engine, { failRawWith: new Error('page-id read down') });
+    await h.engine.addTag('people/liam', 'vip');
+    expect(await engine.getTags('people/liam')).toEqual(['vip']);
+    expect(h.batches[0]!.items).toContainEqual({ kind: 'relation', relation: 'tags', reason: 'post_read_failed' });
+    expect(rows(h.batches[0]!.items, 'tags')).toEqual([]);
   });
 
   test('a sink that throws does not fail the write', async () => {
@@ -427,7 +435,7 @@ describe('selectors match the real schema', () => {
     }
   });
 
-  test('members that delete rows pre-read real keys on a populated brain', async () => {
+  test('members that delete rows run no read before their call and mark each relation they delete from', async () => {
     await engine.putPage('people/nina', PAGE('Nina'));
     await engine.putPage('companies/orbit', PAGE('Orbit'));
     await engine.upsertChunks('people/nina', [{ chunk_index: 0, chunk_text: 'Nina text', chunk_source: 'compiled_truth' }]);
@@ -446,17 +454,13 @@ describe('selectors match the real schema', () => {
     await h.engine.deleteFactsForPage('people/nina', 'default');
     await h.engine.deletePages(['people/nina', 'companies/orbit'], { sourceId: 'default' });
     const items = h.batches.flatMap((b) => b.items);
-    // Only the relation-level items for what triggers and cleanup write (owner marks, slug stores); every row item has keys or none to read.
-    expect([...new Set(items.filter((i) => i.kind !== 'rows').map((i) => (i as { relation: string }).relation))].sort())
-      .toEqual(['open_loops', 'owner_only_marks', 'page_aliases', 'slug_aliases', 'slug_rename_history']);
-    const withKeys = (relation: string) => rows(items, relation).flatMap((i) => i.before_keys ?? []);
-    expect(withKeys('content_chunks').length).toBe(1);
-    expect(withKeys('links').length).toBe(1);
-    expect(withKeys('tags').length).toBe(1);
-    expect(withKeys('config')).toEqual([['follow_key']]);
-    expect(withKeys('page_aliases').length).toBe(1);
-    expect(withKeys('pages').length).toBe(2);
+    const deleted = [...new Set(items.filter((i) => i.kind === 'rows' && i.deletes).map((i) => (i as { relation: string }).relation))].sort();
+    expect(deleted).toEqual(expect.arrayContaining(['config', 'content_chunks', 'links', 'pages', 'tags']));
+    expect(rows(items, 'content_chunks').flatMap((i) => i.before_keys ?? [])).toEqual([]);
+    expect(rows(items, 'pages').flatMap((i) => i.before_keys ?? [])).toEqual([]);
+    expect(items.filter((i) => i.kind === 'invalid')).toEqual([]);
   });
+
 });
 
 describe('members that write more than their arguments name', () => {

@@ -28,7 +28,7 @@ export const DOCTOR_PRIORITIES: readonly DoctorPriority[] = ['p0', 'hygiene', 'a
 export const P0_CHECK_NAMES: ReadonlySet<string> = new Set([
   // Security: a secret or credential is exposed, or an access or database guard that keeps callers apart is missing.
   'access_disabled_member_credentials', 'access_may_act_for_wildcard', 'function_search_path', 'google_oauth',
-  'guard_ledger_checks', 'legacy_token_null_scope', 'npm_squat', 'owner_only_marks_triggers', 'policy_served_mismatch', 'postgres_tls', 'rls',
+  'guard_ledger_checks', 'legacy_token_null_scope', 'npm_squat', 'owner_only_marks_triggers', 'policy_hook_missing', 'policy_served_mismatch', 'postgres_tls', 'rls',
   'rls_event_trigger', 'secret_store', 'shared_stdio_binding', 'transcript_secret_exposure',
   'unscoped_multi_user_token', 'unscoped_shared_reads',
   // Privacy: private content is readable by someone it should not be, or a privacy label, purge or withdrawal did not take.

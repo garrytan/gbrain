@@ -30,7 +30,7 @@ import { configDir } from '../src/core/config.ts';
 import { shadowRoot, wrapShadowSibling } from '../src/shadow/state.ts';
 import { wrapShadowEngine } from '../src/shadow/wrapper.ts';
 import { createWriteSampler } from '../src/shadow/write-capture.ts';
-import { samplePostgresWritesForTests, sampleTransactionWritesForTests } from '../src/shadow/write-capture.ts';
+import { sampleTransactionWritesForTests } from '../src/shadow/write-capture.ts';
 import { plainArgs } from '../src/shadow/statement-hold.ts';
 import { newMirrorCounters } from '../src/shadow/mirror.ts';
 import { scratchRootDefault } from '../src/shadow/write-compare-child.ts';
@@ -2190,25 +2190,22 @@ describe('a write made inside a transaction ships unsampled; only the tests-only
   };
   const preimageReads = (log: string[]): string[] => log.filter((q) => q.startsWith('SET LOCAL statement_timeout') || q.includes('FROM pg_attribute') || q.includes('shadow write preimage'));
 
-  test('with the switch absent (default off), and with only the Postgres sampling switch on, an in-transaction write is booked in_transaction, with no preimage read and no comparison', async () => {
+  // On an engine without `postgres_admin` (PGLite's path): a Postgres brain's in-transaction writes go through the write capture instead (test/e2e/shadow-pg-capture.test.ts).
+  test('with the switch absent (default off), an in-transaction write is booked in_transaction, with no preimage read and no comparison', async () => {
     try {
-      // Default: the Postgres rule is not what stops the write (an engine without `postgres_admin`); then the Postgres switch on, with `postgres_admin`.
-      for (const [postgresOn, caps] of [[false, []], [true, ['postgres_admin']]] as const) {
-        samplePostgresWritesForTests(postgresOn); // the transaction switch is not touched: this is its module default
-        const { log, events } = await inTransaction([...caps]);
-        expect(log.filter((s) => s.startsWith('write '))).toEqual(['write notes/in-tx']); // the write ran, at its call
-        expect(preimageReads(log)).toEqual([]);
-        expect(events.map((e) => [e.outcome, e.reason])).toEqual([['uncomparable', 'in_transaction']]);
-      }
-    } finally { samplePostgresWritesForTests(false); sampleTransactionWritesForTests(false); }
+      const { log, events } = await inTransaction([]); // the transaction switch is not touched: this is its module default
+      expect(log.filter((s) => s.startsWith('write '))).toEqual(['write notes/in-tx']); // the write ran, at its call
+      expect(preimageReads(log)).toEqual([]);
+      expect(events.map((e) => [e.outcome, e.reason])).toEqual([['uncomparable', 'in_transaction']]);
+    } finally { sampleTransactionWritesForTests(false); }
   });
 
-  test('the same write is sampled once both tests-only switches are on (the switch is live, so the case above proves the rule)', async () => {
+  test('the same write is sampled once the tests-only switch is on (the switch is live, so the case above proves the rule)', async () => {
     try {
-      samplePostgresWritesForTests(true); sampleTransactionWritesForTests(true);
-      const { log, events } = await inTransaction(['postgres_admin']);
+      sampleTransactionWritesForTests(true);
+      const { log, events } = await inTransaction([]);
       expect(preimageReads(log).length).toBeGreaterThan(0); // the preimage read ran, on the transaction
       expect(events.some((e) => e.reason === 'in_transaction')).toBe(false);
-    } finally { samplePostgresWritesForTests(false); sampleTransactionWritesForTests(false); }
+    } finally { sampleTransactionWritesForTests(false); }
   });
 });

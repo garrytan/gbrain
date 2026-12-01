@@ -5283,6 +5283,26 @@ More: [docs/guides/agent-policy.md#policy_confirm_required](../../docs/guides/ag
 
 More: [docs/guides/agent-policy.md#policy_denied](../../docs/guides/agent-policy.md#policy_denied)
 
+### policy_hook_missing
+
+<a id="policy_hook_missing"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| Enforcement is on, but a harness on this machine (Claude Code or Codex) does not run gbrain's policy hook, so its own tool calls are not gated. | The policy gates gbrain operations itself, but another server's tools and shell commands reach the policy only through the harness hook. | Run the gbrain policy setup --harness <harness> line the message names; a rerun keeps what is already done. Run: gbrain policy setup --harness claude-code | agent | `repeat the read that failed` | 1 | no |
+
+More: [docs/guides/agent-policy.md#policy_hook_missing](../../docs/guides/agent-policy.md#policy_hook_missing)
+
+### policy_hook_silent
+
+<a id="policy_hook_silent"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| gbrain's policy hook is installed for a harness on this machine, but the harness has not run it for 7 days. | An installed hook the harness never runs gates nothing: the hook may be turned off in the harness, or the harness may read another settings file. | Run gbrain policy test to see what the hook answers, then make one gated tool call in the harness and run gbrain doctor again. Run: gbrain doctor --only policy_hook_missing --json | agent | `repeat the read that failed` | 1 | no |
+
+More: [docs/guides/agent-policy.md#policy_hook_silent](../../docs/guides/agent-policy.md#policy_hook_silent)
+
 ### policy_hook_timeout
 
 <a id="policy_hook_timeout"></a>
@@ -5359,7 +5379,7 @@ More: [docs/guides/agent-policy.md#policy_served_missing](../../docs/guides/agen
 
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
-| gbrain serve did not answer the policy hook and served.json is older than a day on an enforced brain, so the hook asked about the mapped action. | A day-old snapshot may miss a rule the owner tightened since, so it never lets a mapped action through. | Run gbrain policy show in your own terminal (it publishes served.json) or start gbrain serve, then retry. Run: gbrain policy show | user | `repeat the read that failed` | 1 | no |
+| gbrain serve did not answer the policy hook and served.json is older than a day, so the hook asked about the mapped action. | A day-old snapshot may miss a rule the owner tightened since, so it never lets a mapped action through. | Run gbrain policy show in your own terminal (it publishes served.json) or start gbrain serve, then retry. Run: gbrain policy show | user | `repeat the read that failed` | 1 | no |
 
 More: [docs/guides/agent-policy.md#policy_served_stale](../../docs/guides/agent-policy.md#policy_served_stale)
 
@@ -7388,6 +7408,26 @@ More: [docs/guides/skill-resolver.md#skill_resolver_plugin_outdated](../../docs/
 | The OpenClaw skill-resolver plugin is installed, but one turn through it under Node did not resolve (the library would not load or the worker did not answer). | The request itself was wrong or no longer matches the brain; nothing was changed. | Read the code in the message (a library or worker code), fix it, then run gbrain setup openclaw --skill-loading resolve again. | agent | `repeat the read that failed` | 1 | no |
 
 More: [docs/guides/skill-resolver.md#skill_resolver_selftest_failed](../../docs/guides/skill-resolver.md#skill_resolver_selftest_failed)
+
+### skill_resolver_send_guard_outdated
+
+<a id="skill_resolver_send_guard_outdated"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| An OpenClaw agent has --send-guard ask or owner-direct set, but the skill-resolver plugin code installed in OpenClaw, or the code the gateway last ran, predates the send guard, so no send, spend, delete or publish tool call asks yet. | Doctor reports this as a warning and changes nothing: the guard runs inside the plugin, so only rewritten plugin code and a gateway restart put the saved setting in force. | Rerun the gbrain setup openclaw command you installed with (its --workspace, --name, --agent and --skill-loading flags), which rewrites and reinstalls the plugin, then restart the OpenClaw gateway once. | user | `repeat the read that failed` | 1 | no |
+
+More: [docs/guides/skill-resolver.md#skill_resolver_send_guard_outdated](../../docs/guides/skill-resolver.md#skill_resolver_send_guard_outdated)
+
+### skill_resolver_send_guard_set
+
+<a id="skill_resolver_send_guard_set"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| Turning the OpenClaw skill resolver off would leave no agent with it on, which uninstalls the plugin and with it the send guard an agent still has set, so the run refused and wrote nothing. | The send guard runs inside the plugin; removing it silently would stop every send, spend, delete or publish from asking, which the user chose to change how skills load, not to drop. | Add --send-guard off to the same command (gbrain setup openclaw --skill-loading off --send-guard off) to drop the guard with the plugin, or use --remove to take everything out. | user | `repeat the read that failed` | 3 | no |
+
+More: [docs/guides/skill-resolver.md#skill_resolver_send_guard_set](../../docs/guides/skill-resolver.md#skill_resolver_send_guard_set)
 
 ### skill_resolver_setup_incomplete
 
