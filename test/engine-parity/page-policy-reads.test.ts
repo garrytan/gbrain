@@ -69,65 +69,65 @@ describe('engine parity: page policy inside the limited reads', () => {
   parityTest('readPrefixCandidates: the policy runs before the ranking and the limit, and a hidden or out-of-source page moves no count',
     { methods: ['readPrefixCandidates'] }, async (engine, backend) => {
       await createSource(engine, backend, 'other');
-      const controls = Array.from({ length: 10 }, (_, i) => `people/zed-${String(i + 1).padStart(2, '0')}`);
-      for (const slug of controls) await put(engine, slug, page('person', `Zed ${slug.slice(-2)}`));
+      const controls = Array.from({ length: 10 }, (_, i) => `people/carol-example-${String(i + 1).padStart(2, '0')}`);
+      for (const slug of controls) await put(engine, slug, page('person', `Carol Example ${slug.slice(-2)}`));
       // The hidden page ranks first by its chunks, so a read that cut at the limit before the policy would drop control 10.
-      await put(engine, 'people/zed-hush', page('person', 'Zed Hush', hush));
-      await engine.upsertChunks('people/zed-hush', [
-        { chunk_index: 0, chunk_text: 'Zed Hush body.', chunk_source: 'compiled_truth' },
-        { chunk_index: 1, chunk_text: 'More of Zed Hush.', chunk_source: 'compiled_truth' },
+      await put(engine, 'people/carol-example-hush', page('person', 'Carol Example Hush', hush));
+      await engine.upsertChunks('people/carol-example-hush', [
+        { chunk_index: 0, chunk_text: 'Carol Example Hush body.', chunk_source: 'compiled_truth' },
+        { chunk_index: 1, chunk_text: 'More of Carol Example Hush.', chunk_source: 'compiled_truth' },
       ], { sourceId: 'default' });
-      const list = { patterns: ['people/zed-%'] };
+      const list = { patterns: ['people/carol-example-%'] };
       const rows = (slugs: string[]) => slugs.map(slug => ({ slug, connection_count: 0 }));
       expect({
         none: (await engine.readPrefixCandidates('default', list)).map(r => r.slug),
         caller: await engine.readPrefixCandidates('default', { ...list, privacy: 'caller' }),
         floor: await engine.readPrefixCandidates('default', { ...list, privacy: 'floor' }),
-        single: await engine.readPrefixCandidates('default', { pattern: 'people/zed-%', privacy: 'caller' }),
+        single: await engine.readPrefixCandidates('default', { pattern: 'people/carol-example-%', privacy: 'caller' }),
       }).toEqual({
-        none: ['people/zed-hush', ...controls.slice(0, 9)],
+        none: ['people/carol-example-hush', ...controls.slice(0, 9)],
         caller: rows(controls),
         floor: rows(controls),
         single: rows(controls.slice(0, 5)),
       });
 
       // A hidden page that links to a readable one adds nothing to it, so the order stays as the readable pages alone make it.
-      await put(engine, 'people/yan-a', page('person', 'Yan A'));
-      await put(engine, 'people/yan-b', page('person', 'Yan B'));
-      await put(engine, 'notes/yan-hush-note', page('note', 'Yan Hush Note', hush));
-      await put(engine, 'notes/yan-open-note', page('note', 'Yan Open Note'));
-      await engine.addLink('notes/yan-hush-note', 'people/yan-b', '', 'mentions');
-      await engine.addLink('people/yan-b', 'notes/yan-hush-note', '', 'mentions');
-      await engine.addLink('notes/yan-open-note', 'people/yan-a', '', 'mentions');
-      const yan = { pattern: 'people/yan-%' };
+      await put(engine, 'people/dana-member-a', page('person', 'Dana Member A'));
+      await put(engine, 'people/dana-member-b', page('person', 'Dana Member B'));
+      await put(engine, 'notes/dana-member-hush-note', page('note', 'Dana Member Hush Note', hush));
+      await put(engine, 'notes/dana-member-open-note', page('note', 'Dana Member Open Note'));
+      await engine.addLink('notes/dana-member-hush-note', 'people/dana-member-b', '', 'mentions');
+      await engine.addLink('people/dana-member-b', 'notes/dana-member-hush-note', '', 'mentions');
+      await engine.addLink('notes/dana-member-open-note', 'people/dana-member-a', '', 'mentions');
+      const dana = { pattern: 'people/dana-member-%' };
       expect({
-        none: await engine.readPrefixCandidates('default', yan),
-        caller: await engine.readPrefixCandidates('default', { ...yan, privacy: 'caller' }),
+        none: await engine.readPrefixCandidates('default', dana),
+        caller: await engine.readPrefixCandidates('default', { ...dana, privacy: 'caller' }),
         // A link counts only when its other page sits in a counted source: no page of `default` is counted here.
-        otherSourcesOnly: await engine.readPrefixCandidates('default', { ...yan, privacy: 'caller', countSources: ['other'] }),
-        defaultSource: await engine.readPrefixCandidates('default', { ...yan, privacy: 'caller', countSources: ['default'] }),
-        sourcesWithoutPolicy: await engine.readPrefixCandidates('default', { ...yan, countSources: ['default'] }),
+        otherSourcesOnly: await engine.readPrefixCandidates('default', { ...dana, privacy: 'caller', countSources: ['other'] }),
+        defaultSource: await engine.readPrefixCandidates('default', { ...dana, privacy: 'caller', countSources: ['default'] }),
+        sourcesWithoutPolicy: await engine.readPrefixCandidates('default', { ...dana, countSources: ['default'] }),
       }).toEqual({
-        none: [{ slug: 'people/yan-b', connection_count: 2 }, { slug: 'people/yan-a', connection_count: 1 }],
-        caller: [{ slug: 'people/yan-a', connection_count: 1 }, { slug: 'people/yan-b', connection_count: 0 }],
-        otherSourcesOnly: [{ slug: 'people/yan-a', connection_count: 0 }, { slug: 'people/yan-b', connection_count: 0 }],
-        defaultSource: [{ slug: 'people/yan-a', connection_count: 1 }, { slug: 'people/yan-b', connection_count: 0 }],
-        sourcesWithoutPolicy: [{ slug: 'people/yan-b', connection_count: 2 }, { slug: 'people/yan-a', connection_count: 1 }],
+        none: [{ slug: 'people/dana-member-b', connection_count: 2 }, { slug: 'people/dana-member-a', connection_count: 1 }],
+        caller: [{ slug: 'people/dana-member-a', connection_count: 1 }, { slug: 'people/dana-member-b', connection_count: 0 }],
+        otherSourcesOnly: [{ slug: 'people/dana-member-a', connection_count: 0 }, { slug: 'people/dana-member-b', connection_count: 0 }],
+        defaultSource: [{ slug: 'people/dana-member-a', connection_count: 1 }, { slug: 'people/dana-member-b', connection_count: 0 }],
+        sourcesWithoutPolicy: [{ slug: 'people/dana-member-b', connection_count: 2 }, { slug: 'people/dana-member-a', connection_count: 1 }],
       });
     });
 
   parityTest('readEntityAnchoredPages: the policy runs before the order and the limit, and a hidden entity answers like a missing one',
     { methods: ['readEntityAnchoredPages'] }, async (engine) => {
-      await put(engine, 'people/nova-example', page('person', 'Nova Example'));
-      const open = ['notes/nova-open-1', 'notes/nova-open-2'];
+      await put(engine, 'people/bob-example', page('person', 'Bob Example'));
+      const open = ['notes/bob-example-open-1', 'notes/bob-example-open-2'];
       // The readable mentions are older than ten private ones, so a read that cut at the limit first would drop both.
-      for (const slug of open) await put(engine, slug, page('note', slug, {}, 'A note that names Nova Example.'));
-      const hidden = Array.from({ length: 10 }, (_, i) => `notes/nova-hush-${String(i + 1).padStart(2, '0')}`);
-      for (const slug of hidden) await put(engine, slug, page('note', slug, hush, 'A private note that names Nova Example.'));
-      const read = (privacy?: 'none' | 'caller' | 'floor') => engine.readEntityAnchoredPages('default', 'people/nova-example', privacy);
+      for (const slug of open) await put(engine, slug, page('note', slug, {}, 'A note that names Bob Example.'));
+      const hidden = Array.from({ length: 10 }, (_, i) => `notes/bob-example-hush-${String(i + 1).padStart(2, '0')}`);
+      for (const slug of hidden) await put(engine, slug, page('note', slug, hush, 'A private note that names Bob Example.'));
+      const read = (privacy?: 'none' | 'caller' | 'floor') => engine.readEntityAnchoredPages('default', 'people/bob-example', privacy);
       const none = await read();
       expect(none.pages.map(p => p.slug)).toEqual([...hidden].reverse());
-      const entity = { id: none.entity!.id, title: 'Nova Example' };
+      const entity = { id: none.entity!.id, title: 'Bob Example' };
       const expected = { entity, pages: [...open].reverse().map(slug => expect.objectContaining({ slug })) };
       expect(await read('caller')).toEqual(expected);
       expect(await read('floor')).toEqual(expected);

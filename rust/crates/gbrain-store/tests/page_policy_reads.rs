@@ -218,8 +218,8 @@ fn the_anchored_page_read_drops_hidden_pages_before_its_limit_and_hides_a_hidden
     put(
         &store,
         "default",
-        "people/nova-example",
-        page("person", "Nova Example", "Nova.", json!({})),
+        "people/bob-example",
+        page("person", "Bob Example", "Bob.", json!({})),
     );
     put(
         &store,
@@ -233,7 +233,7 @@ fn the_anchored_page_read_drops_hidden_pages_before_its_limit_and_hides_a_hidden
             &store,
             "default",
             &format!("notes/old-{n}"),
-            page("note", "Old", "Nova Example was here.", json!({})),
+            page("note", "Old", "Bob Example was here.", json!({})),
         );
     }
     for n in 0..10 {
@@ -241,7 +241,7 @@ fn the_anchored_page_read_drops_hidden_pages_before_its_limit_and_hides_a_hidden
             &store,
             "default",
             &format!("notes/new-{n:02}"),
-            page("note", "New", "Nova Example was here.", hidden()),
+            page("note", "New", "Bob Example was here.", hidden()),
         );
     }
     // A readable page that names the hidden entity must not come back for it.
@@ -261,12 +261,12 @@ fn the_anchored_page_read_drops_hidden_pages_before_its_limit_and_hides_a_hidden
             .read_entity_anchored_pages("default", slug, policy)
             .unwrap()
     };
-    let readable = read("people/nova-example", Some(&policy()));
+    let readable = read("people/bob-example", Some(&policy()));
     let mut slugs: Vec<&str> = readable.pages.iter().map(|p| p.slug.as_str()).collect();
     slugs.sort();
     assert_eq!(slugs, ["notes/old-0", "notes/old-1"]);
     assert!(readable.entity.is_some());
-    assert_eq!(read("people/nova-example", None).pages.len(), 10);
+    assert_eq!(read("people/bob-example", None).pages.len(), 10);
 
     // A hidden entity answers exactly like a missing one.
     let hush = read("people/hush-example", Some(&policy()));

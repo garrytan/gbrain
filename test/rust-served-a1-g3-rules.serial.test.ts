@@ -156,10 +156,10 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g3 rules of t
     await spare('ledger/tt-z', PAGE('note', 'Ledger Title', 'Readable.'));
     for (let n = 0; n < 2; n += 1) await spare(`ledger/seed-a${n}`, PAGE('ledgerseed', 'Ledger Seed', 'Private.', HIDDEN));
     await spare('ledger/seed-z', PAGE('ledgerseed', 'Ledger Seed', 'Readable.'));
-    await spare('ledger/zephyr', PAGE('person', 'Zephyrine Quill', 'The entity.'));
-    await spare('ledger/zephyr-hush', PAGE('person', 'Zephyrine Hush', 'A private entity.', HIDDEN));
-    for (let n = 0; n < 2; n += 1) await spare(`ledger/mention-${n}`, PAGE('note', 'Mention', 'Zephyrine Quill came by.'));
-    for (let n = 0; n < 10; n += 1) await spare(`ledger/hushmention-${String(n).padStart(2, '0')}`, PAGE('note', 'Hush Mention', 'Zephyrine Quill came by in private.', HIDDEN));
+    await spare('ledger/acme-example-quill', PAGE('person', 'Acme Example Quill', 'The entity.'));
+    await spare('ledger/acme-example-hush', PAGE('person', 'Acme Example Hush', 'A private entity.', HIDDEN));
+    for (let n = 0; n < 2; n += 1) await spare(`ledger/mention-${n}`, PAGE('note', 'Mention', 'Acme Example Quill came by.'));
+    for (let n = 0; n < 10; n += 1) await spare(`ledger/hushmention-${String(n).padStart(2, '0')}`, PAGE('note', 'Hush Mention', 'Acme Example Quill came by in private.', HIDDEN));
     const spareLink = (from: string, to: string, fromSourceId = 'spare') => owner.addLink(from, to, 'ctx', 'mentions', 'markdown', undefined, undefined, { fromSourceId, toSourceId: 'spare' });
     await spareLink('ledger/ref', 'ledger/co-hid');
     await spareLink('ledger/ref2', 'ledger/co-hid');
@@ -394,11 +394,11 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g3 rules of t
     const SPARE = claim('spare', ['spare']);
     const names = (v: unknown) => (v as { entity: { title: string | null } | null; pages: Array<{ id: number }> }).pages.length;
     // The owner gets ten private pages, all newer than the two readable ones.
-    expect(names(await owner.readEntityAnchoredPages('spare', 'ledger/zephyr'))).toBe(10);
-    const found = await both('readEntityAnchoredPages', ['spare', 'ledger/zephyr'], SPARE, v => ({ entity: (v as { entity: { title: string } | null }).entity?.title ?? null, pages: names(v) }));
-    expect(found).toEqual(twice({ entity: 'Zephyrine Quill', pages: 2 }));
+    expect(names(await owner.readEntityAnchoredPages('spare', 'ledger/acme-example-quill'))).toBe(10);
+    const found = await both('readEntityAnchoredPages', ['spare', 'ledger/acme-example-quill'], SPARE, v => ({ entity: (v as { entity: { title: string } | null }).entity?.title ?? null, pages: names(v) }));
+    expect(found).toEqual(twice({ entity: 'Acme Example Quill', pages: 2 }));
     expect({
-      hidden: await both('readEntityAnchoredPages', ['spare', 'ledger/zephyr-hush'], SPARE, same),
+      hidden: await both('readEntityAnchoredPages', ['spare', 'ledger/acme-example-hush'], SPARE, same),
       missing: await both('readEntityAnchoredPages', ['spare', 'ledger/no-such'], SPARE, same),
     }).toEqual({ hidden: twice({ entity: null, pages: [] }), missing: twice({ entity: null, pages: [] }) });
   });
