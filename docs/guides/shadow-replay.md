@@ -43,17 +43,18 @@ The seed copies the brain in pieces: each piece is one short read of the brain (
 written to a copy while a read of the brain is open, so the seed never holds a long transaction on a live brain. A
 checkpoint after each piece records how far it got. If you press Ctrl-C, the process gets SIGTERM, or the database
 connection is lost and does not come back, the run stops with `seed_partial`: it exits 1, keeps the partial copies and
-the recording, and prints the step `run gbrain engine shadow replay again: it resumes the seed from its last
-checkpoint`. The next run resumes from that checkpoint instead of starting over. A second Ctrl-C quits at once (exit
+the recording, and prints the step `Run gbrain engine shadow replay again: it resumes the seed from its last
+checkpoint.` The next run resumes from that checkpoint instead of starting over; with capture off it deletes the
+unfinished recording and its copies instead. A second Ctrl-C quits at once (exit
 130); that is a hard stop, below.
 
 A run resumes only when the partial copies can be trusted. The next run seeds the copies again from empty (both, in
 pieces) when the last run was killed in the middle of a write to a copy, when the files that record the seed's progress
 are missing or damaged, when the copies were made by another addon build or for another brain, and after any other
-seed stop (a seed budget, a cancel the database did not confirm, an error). The recording is kept in all these cases,
+seed stop (a cancel the database did not confirm, an error). The recording is kept in all these cases,
 but after a seed from empty the calls recorded before that new seed cannot be compared: the copies already hold their
-effects, so the report counts them as `pre_cut`. They use none of the replay's read budget, so they cannot crowd the
-later calls out of the replay. When the partial copies also cannot be deleted, the run still prints the seed's own
+effects, so the report counts them as `pre_cut`. Those made outside a transaction use none of the replay's read budget, so they cannot
+crowd the later calls out of the replay. When the partial copies also cannot be deleted, the run still prints the seed's own
 error and fix, and adds which error stopped the deletion. Known limit: a hard crash (SIGKILL, power loss, a second Ctrl-C) during a write to a copy makes the next run
 re-seed that night's copies from empty. A hard crash also leaves the replay lock behind: the next run stops with
 `shadow_replay_busy` and names the lock file. Check that no replay process is still running, remove that file, and run
