@@ -1,9 +1,11 @@
 /**
- * The model panel that labels a judge check (R78 as amended by R131): Gemini 4 Neon, Gemini 4 Carbon, GPT-6.2 Astra and
- * Claude Opus 5.5, less the judge under check, each labelling every item blind. An item's label is the panel's
- * majority; a split with no majority, or a majority that answers "can't tell", is `cant_tell` and doesn't count. The
- * judge passes when its kappa against the counted majority labels is at least 0.6 on at least 100 items. Publish the
- * result as "checked by a model panel, not people".
+ * The model panel that labels a judge check (R78 as amended by R131 and R138): Gemini 4 Neon, Gemini 4 Carbon, GPT-6.2
+ * Astra and Claude Opus 5.5, less the judge under check, each labelling every item blind. Votes are weighted at 1.0
+ * total weight per active provider family (0.5 each for Neon and Carbon when both sit on the panel). An item's label
+ * is the label with strictly more than half of the active family weight; a 1.0-vs-1.0 tie, any split with no strict
+ * family majority, or a majority that answers "can't tell", is `cant_tell` and doesn't count. The judge passes when
+ * its kappa against the counted majority labels is at least 0.6 on at least 100 items. Publish the result as "checked
+ * by a model panel, not people".
  *
  * Blind means a voter sees the task and the item and nothing else: not the judge's verdict, not the system or model
  * that wrote the answer, not the other voters' labels. Each voter takes the items in its own seeded order.
@@ -27,11 +29,28 @@ export const R131_PANEL: readonly PanelMember[] = [
   { model: 'openai:gpt-6.2-astra', family: 'openai' },
   { model: 'anthropic:claude-opus-5-5', family: 'anthropic' },
 ];
+/** Independent 4th-family backup voters seated at weight 1.0 when exclusions leave fewer than 3 distinct provider families (R138, 2026-12-01). */
+export const R138_BACKUP_PANEL: readonly PanelMember[] = [
+  { model: 'xai:grok-4.7', family: 'xai' },
+  { model: 'deepseek:deepseek-v4-pro', family: 'deepseek' },
+  { model: 'meta:muse-spark-1.3', family: 'meta' },
+];
 export const CANT_TELL = 'cant_tell';
 export const PANEL_MIN_LABELS = 100;
 export const PANEL_KAPPA_MIN = 0.6;
 export const PANEL_MAX_FAILED_SHARE = 0.01;
+/** Maximum allowed share of items dropped as `cant_tell` before calibration fails (R138, 2026-12-01). */
+export const PANEL_MAX_DROP_SHARE = 0.15;
 export const PANEL_DISCLOSURE = 'checked by a model panel, not people';
+
+export interface PanelForOptions {
+  /** Additional provider families excluded from voting (for example a builder family under R142). */
+  excludeFamilies?: readonly string[];
+  /** Minimum distinct provider families required; when set (e.g. 3 under R138), independent backup families are seated in order to meet it. */
+  minFamilies?: number;
+  /** Backup voters to draw from when exclusions leave fewer than `minFamilies` distinct families (defaults to `R138_BACKUP_PANEL`). */
+  backupVoters?: readonly PanelMember[];
+}
 
 /** The model's own name, lowercased: no `route:` prefix and no `vendor/` segment (`openrouter:openai/gpt-6.2-astra` is `gpt-6.2-astra`). */
 const bare = (model: string) => model.slice(model.indexOf(':') + 1).replace(/^[^/]*\//, '').toLowerCase();
@@ -43,24 +62,49 @@ export function familyOf(model: string): string {
   if (provider === 'anthropic' || name.startsWith('claude')) return 'anthropic';
   if (provider === 'openai' || name.startsWith('gpt') || /^o\d/.test(name)) return 'openai';
   if (provider === 'gemini' || provider === 'google' || name.startsWith('gemini')) return 'google';
+  if (provider === 'xai' || name.startsWith('grok')) return 'xai';
+  if (provider === 'deepseek' || name.startsWith('deepseek')) return 'deepseek';
+  if (provider === 'meta' || name.startsWith('muse') || name.startsWith('llama')) return 'meta';
   if (provider === 'particle' || name.startsWith('particle')) return 'particle';
   return provider || name;
 }
 
 /**
  * The voters for a judge: the panel less the judge's own family (`exclude: 'family'`, the default), or less only the
- * judge's own model line (`'model'`, R131's minimum, which a Gemini judge needs to keep three voters; a snapshot or
- * version suffix on either name still counts as the same model). Refuses fewer than
- * three voters, a particle-1 judge (it never judges a counted cell), a suspended gpt-4o judge and a judge of no known family.
+ * judge's own model line (`'model'`, R131's minimum, which a Gemini judge needs to keep three voters without a backup;
+ * a snapshot or version suffix on either name still counts as the same model). When `options.minFamilies` or
+ * `options.backupVoters` is supplied (R138), independent backup families (`R138_BACKUP_PANEL` by default) are seated at
+ * weight 1.0 until at least `minFamilies` (default 3 when backups are supplied) distinct provider families sit.
+ * Refuses fewer than three voters, unmet `minFamilies`, a particle-1 judge, a suspended gpt-4o judge, or an unknown family.
  */
-export function panelFor(judge: string, exclude: 'family' | 'model' = 'family'): PanelMember[] {
+export function panelFor(judge: string, exclude: 'family' | 'model' = 'family', options: PanelForOptions = {}): PanelMember[] {
   const family = familyOf(judge);
   if (family === 'particle') throw new Error(`${judge} can't be a judge under check: particle-1 never judges a counted cell`);
   if (/gpt-?4o/.test(bare(judge))) throw new Error(`${judge} is suspended (gpt-4o and gpt-4o-mini, 2026-11-21)`);
-  if (!R131_PANEL.some(m => m.family === family)) throw new Error(`${judge} has no known family (${family}), so the panel can't leave its own family out`);
+  const targetFamilies = options.minFamilies ?? (options.backupVoters !== undefined ? 3 : 0);
+  if (targetFamilies !== 0 && (!Number.isInteger(targetFamilies) || targetFamilies < 1)) throw new Error(`minFamilies must be a positive integer, got ${targetFamilies}`);
+  const backups = options.backupVoters ?? (targetFamilies > 0 ? R138_BACKUP_PANEL : []);
+  const knownRoster = [...R131_PANEL, ...backups];
+  if (!knownRoster.some(m => m.family === family)) throw new Error(`${judge} has no known family (${family}), so the panel can't leave its own family out`);
+  const extraExcluded = new Set((options.excludeFamilies ?? []).map(f => f.toLowerCase()));
   const sameModel = (m: PanelMember) => bare(judge).startsWith(bare(m.model)) || bare(m.model).startsWith(bare(judge));
-  const voters = R131_PANEL.filter(m => (exclude === 'family' ? m.family !== family : !sameModel(m)));
-  if (voters.length < 3) throw new Error(`a panel for ${judge} less its ${exclude} has ${voters.length} voters; it needs 3 (try exclude 'model')`);
+  const allowed = (m: PanelMember) => !extraExcluded.has(m.family.toLowerCase()) && (exclude === 'family' ? m.family !== family : !sameModel(m));
+  const voters = R131_PANEL.filter(allowed);
+  if (targetFamilies > 0) {
+    const seatedFamilies = new Set(voters.map(m => m.family));
+    const seatedModels = new Set(voters.map(m => m.model));
+    for (const candidate of backups) {
+      if (seatedFamilies.size >= targetFamilies) break;
+      if (!allowed(candidate) || seatedFamilies.has(candidate.family) || seatedModels.has(candidate.model)) continue;
+      voters.push(candidate);
+      seatedFamilies.add(candidate.family);
+      seatedModels.add(candidate.model);
+    }
+    if (seatedFamilies.size < targetFamilies) {
+      throw new Error(`a panel for ${judge} less its ${exclude} has ${seatedFamilies.size} distinct provider families; it needs ${targetFamilies}`);
+    }
+  }
+  if (voters.length < 3) throw new Error(`a panel for ${judge} less its ${exclude} has ${voters.length} voters; it needs 3 (try exclude 'model' or minFamilies: 3)`);
   return voters;
 }
 
@@ -102,21 +146,67 @@ export function parsePanelReply(text: string, labels: readonly string[]): string
 
 export interface Vote { model: string; label: string | null; error: string | null }
 
-/** The label more than half the seated voters gave, failed votes included in the count; otherwise cant_tell. */
-export function majority(votes: readonly Vote[], seated: number): string {
+const gcd = (a: number, b: number): number => (b === 0 ? a : gcd(b, a % b));
+const lcm = (a: number, b: number): number => (a / gcd(a, b)) * b;
+
+/**
+ * Each seated voter's share of its provider family's 1.0 vote (R138): 0.5 each when Gemini 4 Neon and Gemini 4 Carbon
+ * both sit, 1.0 for every solo-family voter. Refuses duplicate seated models.
+ */
+export function familyWeights(seated: readonly PanelMember[]): Record<string, number> {
+  const counts = new Map<string, number>();
+  const models = new Set<string>();
+  for (const m of seated) {
+    if (models.has(m.model)) throw new Error(`${m.model} is seated more than once`);
+    models.add(m.model);
+    counts.set(m.family, (counts.get(m.family) ?? 0) + 1);
+  }
+  return Object.fromEntries(seated.map(m => [m.model, 1 / counts.get(m.family)!]));
+}
+
+/**
+ * The label with strictly more than half of the active provider families' weight (R138), with each active family
+ * holding 1.0 total weight split evenly across its seated voters and failed votes kept in the denominator; a 1.0-vs-1.0
+ * family tie, any split with no strict family majority, or a `cant_tell` majority returns `cant_tell`.
+ */
+export function majority(votes: readonly Vote[], seated: readonly PanelMember[]): string {
+  if (seated.length === 0) return CANT_TELL;
+  const familyCounts = new Map<string, number>();
+  const seenSeated = new Set<string>();
+  for (const m of seated) {
+    if (seenSeated.has(m.model)) throw new Error(`${m.model} is seated more than once`);
+    seenSeated.add(m.model);
+    familyCounts.set(m.family, (familyCounts.get(m.family) ?? 0) + 1);
+  }
+  const scale = [...familyCounts.values()].reduce(lcm, 1);
+  const total = familyCounts.size * scale;
+  const weightOf = new Map<string, number>(seated.map(m => [m.model, scale / familyCounts.get(m.family)!]));
+  const seenVotes = new Set<string>();
   const tally = new Map<string, number>();
-  for (const v of votes) if (v.label !== null) tally.set(v.label, (tally.get(v.label) ?? 0) + 1);
-  for (const [label, count] of tally) if (count * 2 > seated) return label;
+  for (const v of votes) {
+    if (seenVotes.has(v.model)) throw new Error(`duplicate vote from ${v.model}`);
+    seenVotes.add(v.model);
+    const w = weightOf.get(v.model);
+    if (w === undefined) throw new Error(`vote from ${v.model}, which is not a seated voter`);
+    if (v.label !== null) tally.set(v.label, (tally.get(v.label) ?? 0) + w);
+  }
+  for (const [label, weight] of tally) if (label !== CANT_TELL && weight * 2 > total) return label;
   return CANT_TELL;
 }
 
-export type Voter = (member: PanelMember, prompt: string) => Promise<string>;
+export type Voter = (member: PanelMember, prompt: string, item: PanelItem) => Promise<string>;
 
 export interface PanelLabel { id: string; votes: Vote[]; label: string }
 
+/** Fraction of items dropped as `cant_tell` (R138 calibration drop-rate metric). */
+export function panelDropRate(labels: readonly Pick<PanelLabel, 'label'>[]): number {
+  if (labels.length === 0) return 0;
+  return labels.filter(l => l.label === CANT_TELL).length / labels.length;
+}
+
 /** Every item labelled by every voter for `judge`, each voter taking the items in its own seeded order. */
-export async function labelWithPanel(input: { judge: string; task: PanelTask; items: readonly PanelItem[]; voter: Voter; seed: number; exclude?: 'family' | 'model' }): Promise<{ voters: PanelMember[]; labels: PanelLabel[] }> {
-  const voters = panelFor(input.judge, input.exclude);
+export async function labelWithPanel(input: { judge: string; task: PanelTask; items: readonly PanelItem[]; voter: Voter; seed: number; exclude?: 'family' | 'model'; panelOptions?: PanelForOptions }): Promise<{ voters: PanelMember[]; labels: PanelLabel[] }> {
+  const voters = panelFor(input.judge, input.exclude, input.panelOptions);
   const ids = new Set<string>();
   for (const item of input.items) {
     if (ids.has(item.id)) throw new Error(`panel item ${item.id} appears twice`);
@@ -129,7 +219,7 @@ export async function labelWithPanel(input: { judge: string; task: PanelTask; it
     for (const item of order) {
       let vote: Vote;
       try {
-        const text = await input.voter(member, panelPrompt(input.task, item));
+        const text = await input.voter(member, panelPrompt(input.task, item), item);
         const label = parsePanelReply(text, input.task.labels);
         vote = { model: member.model, label, error: label === null ? 'reply breaks the JSON contract' : null };
       } catch (e) {
@@ -142,7 +232,7 @@ export async function labelWithPanel(input: { judge: string; task: PanelTask; it
     voters,
     labels: input.items.map(item => {
       const vs = voters.map(m => votes.get(item.id)!.find(v => v.model === m.model)!);
-      return { id: item.id, votes: vs, label: majority(vs, voters.length) };
+      return { id: item.id, votes: vs, label: majority(vs, voters) };
     }),
   };
 }
@@ -153,6 +243,7 @@ export interface PanelCheck {
   items: number;
   counted: number;
   cant_tell: number;
+  drop_rate: number;
   no_verdict: number;
   failed_votes: Record<string, number>;
   kappa: KappaResult<string>;
@@ -163,33 +254,47 @@ export interface PanelCheck {
 
 /**
  * The judge's verdicts against the panel's counted majority labels. `minPerClass` is the plan's per-class minimum
- * on the panel labels; the plan must state one. Fails on fewer than PANEL_MIN_LABELS counted items, a kappa below
- * PANEL_KAPPA_MIN or refused, seated voters that aren't exactly `panelFor(judge, exclude)`, each once, or votes from anyone not seated, a judge with no verdict on more than PANEL_MAX_FAILED_SHARE of the decided items, or a
+ * on the panel labels; the plan must state one. Fails on fewer than PANEL_MIN_LABELS counted items, a `cant_tell` drop
+ * rate above PANEL_MAX_DROP_SHARE (15%, R138), a kappa below PANEL_KAPPA_MIN or refused, seated voters that aren't
+ * exactly `panelFor(judge, exclude, panelOptions)`, each once, votes from anyone not seated, labels disagreeing with
+ * family-weighted majority, a judge with no verdict on more than PANEL_MAX_FAILED_SHARE of the decided items, or a
  * voter whose failed votes pass that share.
  */
-export function panelJudgeCheck(input: { judge: string; exclude?: 'family' | 'model'; voters: readonly PanelMember[]; labels: readonly PanelLabel[]; verdicts: ReadonlyMap<string, string>; classes: readonly string[]; minPerClass: number }): PanelCheck {
+export function panelJudgeCheck(input: { judge: string; exclude?: 'family' | 'model'; panelOptions?: PanelForOptions; voters: readonly PanelMember[]; labels: readonly PanelLabel[]; verdicts: ReadonlyMap<string, string>; classes: readonly string[]; minPerClass: number }): PanelCheck {
   if (!Number.isInteger(input.minPerClass) || input.minPerClass < 1) throw new Error(`panelJudgeCheck needs the plan's minPerClass as a whole number of at least 1, got ${input.minPerClass}`);
   const failed = Object.fromEntries(input.voters.map(m => [m.model, input.labels.filter(l => l.votes.find(v => v.model === m.model)?.label == null).length]));
   const decided = input.labels.filter(l => l.label !== CANT_TELL);
+  const cantTell = input.labels.length - decided.length;
+  const dropRate = panelDropRate(input.labels);
   const counted = decided.filter(l => input.verdicts.has(l.id));
   const kappa = cohenKappa(counted.map(l => l.label), counted.map(l => input.verdicts.get(l.id)!), { classes: input.classes, minPerClass: input.minPerClass });
   const failures: string[] = [];
   const exclude = input.exclude ?? 'family';
   let eligible: string[] = [];
-  try { eligible = panelFor(input.judge, exclude).map(m => m.model); } catch (e) { failures.push(e instanceof Error ? e.message : String(e)); }
+  try { eligible = panelFor(input.judge, exclude, input.panelOptions).map(m => m.model); } catch (e) { failures.push(e instanceof Error ? e.message : String(e)); }
   for (const m of input.voters) if (!eligible.includes(m.model)) failures.push(`${m.model} isn't eligible to vote on a check of ${input.judge} (exclude ${exclude})`);
   const seated = new Set(input.voters.map(m => m.model));
   for (const model of eligible) if (!seated.has(model)) failures.push(`${model} is eligible to vote on a check of ${input.judge} but is not seated`);
   for (const model of seated) if (input.voters.filter(m => m.model === model).length > 1) failures.push(`${model} is seated more than once`);
   for (const model of new Set(input.labels.flatMap(l => l.votes.map(v => v.model)))) if (!seated.has(model)) failures.push(`the labels carry votes from ${model}, which is not a seated voter`);
+  if (failures.length === 0) {
+    let mismatched = 0;
+    for (const l of input.labels) {
+      if (l.label !== majority(l.votes, input.voters)) mismatched++;
+    }
+    if (mismatched > 0) failures.push(`${mismatched} item label(s) do not match family-weighted majority`);
+  }
   if (counted.length < PANEL_MIN_LABELS) failures.push(`${counted.length} counted items; the check needs ${PANEL_MIN_LABELS}`);
+  if (input.labels.length > 0 && cantTell * 100 > input.labels.length * Math.round(PANEL_MAX_DROP_SHARE * 100)) {
+    failures.push(`drop rate ${(dropRate * 100).toFixed(1)}% (${cantTell} of ${input.labels.length} cant_tell) exceeds ${(PANEL_MAX_DROP_SHARE * 100).toFixed(0)}%`);
+  }
   if (!passesKappa(kappa, PANEL_KAPPA_MIN)) failures.push(kappa.refusal ? `no usable kappa: ${kappa.reason}` : `kappa ${kappa.kappa!.toFixed(3)} < ${PANEL_KAPPA_MIN}`);
   const missing = decided.length - counted.length;
   if (missing > PANEL_MAX_FAILED_SHARE * decided.length) failures.push(`the judge gave no verdict on ${missing} of ${decided.length} decided items`);
   for (const [model, n] of Object.entries(failed)) if (n > PANEL_MAX_FAILED_SHARE * input.labels.length) failures.push(`${model} failed ${n} of ${input.labels.length} votes`);
   return {
     judge: input.judge, voters: input.voters.map(m => m.model), items: input.labels.length, counted: counted.length,
-    cant_tell: input.labels.length - decided.length, no_verdict: missing, failed_votes: failed,
+    cant_tell: cantTell, drop_rate: dropRate, no_verdict: missing, failed_votes: failed,
     kappa, passes: failures.length === 0, failures, disclosure: PANEL_DISCLOSURE,
   };
 }

@@ -1651,6 +1651,71 @@ describe('paid dev smokes', () => {
   });
 });
 
+describe('direct Anthropic and OpenAI reader finish and truncated metadata', () => {
+  test('readPrompt and published cells preserve finish and truncated for direct Anthropic (max_tokens) and OpenAI (length, max_output_tokens) readers', async () => {
+    const { isTruncatedFinish } = await import('../../eval/runner/q1/cell.ts');
+    expect(isTruncatedFinish('max_tokens')).toBe(true);
+    expect(isTruncatedFinish('length')).toBe(true);
+    expect(isTruncatedFinish('max_output_tokens')).toBe(true);
+    expect(isTruncatedFinish('end_turn')).toBe(false);
+    expect(isTruncatedFinish('stop')).toBe(false);
+    expect(isTruncatedFinish(null)).toBe(false);
+    expect(isTruncatedFinish(undefined)).toBe(false);
+
+    let anthropicCalls = 0;
+    let openaiCalls = 0;
+    const reader: ChatLike = {
+      async chat(model) {
+        if (model.startsWith('anthropic:')) {
+          const finish = ++anthropicCalls === 1 ? 'max_tokens' : 'end_turn';
+          return { text: finish === 'max_tokens' ? 'cut off' : 'complete', input_tokens: 100, output_tokens: 50, cached: false, finish, usage: { input_tokens: 100, output_tokens: 50 }, response_model: model, attempt_errors: [] };
+        }
+        const finishes = ['length', 'max_output_tokens', 'stop'];
+        const finish = finishes[Math.min(openaiCalls++, finishes.length - 1)]!;
+        return { text: finish === 'stop' ? 'complete' : 'cut off', input_tokens: 80, output_tokens: 40, cached: false, finish, usage: { prompt_tokens: 80, completion_tokens: 40 }, response_model: model, attempt_errors: [] };
+      },
+    };
+    const def = cellDef('baseline-none', 'in-process', [component({ readers: ['anthropic:claude-opus-5-5', 'openai:gpt-6.2-sol'], reader_replicates: {} })], { configuration: 'baseline', only_conversations: [corpus.conversations[0].id] });
+    const res = await runCell(def, { out: join(tmp, 'direct-truncation') }, { corpus, reader, judge: scriptedJudge() });
+    const answers = ndjson(join(res.arms[0].dir, 'answers.ndjson'));
+    const opus = answers.filter(a => a.reader === 'anthropic:claude-opus-5-5');
+    const sol = answers.filter(a => a.reader === 'openai:gpt-6.2-sol');
+    expect(opus.some(a => a.finish === 'max_tokens' && a.truncated === true)).toBe(true);
+    expect(opus.some(a => a.finish === 'end_turn' && a.truncated === false)).toBe(true);
+    expect(opus.every(a => a.attempts === undefined)).toBe(true);
+    expect(sol.some(a => a.finish === 'length' && a.truncated === true)).toBe(true);
+    expect(sol.some(a => a.finish === 'max_output_tokens' && a.truncated === true)).toBe(true);
+    expect(sol.every(a => a.attempts === undefined)).toBe(true);
+    const receipt = JSON.parse(readFileSync(join(res.arms[0].dir, 'receipt.json'), 'utf8'));
+    expect(receipt.counts.truncated).toBe(answers.filter(a => a.truncated).length);
+    expect(receipt.counts.truncated).toBeGreaterThanOrEqual(3);
+  });
+
+  test('direct Anthropic and OpenAI full-context answers preserve finish and truncated through answerFullContext and q1/cell', async () => {
+    let ant = 0;
+    let oai = 0;
+    const fullContextFetch = (async (url: string) => {
+      if (String(url).includes('/messages')) {
+        const stop_reason = ++ant === 1 ? 'max_tokens' : 'end_turn';
+        return Response.json({ content: [{ type: 'text', text: stop_reason === 'max_tokens' ? 'cut off' : 'complete' }], stop_reason, usage: { input_tokens: 100, output_tokens: 40 } });
+      }
+      const finish_reason = ++oai === 1 ? 'length' : 'stop';
+      return Response.json({ choices: [{ message: { content: finish_reason === 'length' ? 'cut off' : 'complete' }, finish_reason }], usage: { prompt_tokens: 100, completion_tokens: 40 } });
+    }) as unknown as typeof fetch;
+    const def = cellDef('baseline-full-context', 'in-process', [{ id: 'whole-full-context', mode: 'full-context', readers: ['anthropic:claude-opus-5-5', 'openai:gpt-6.2-sol'] }], { configuration: 'baseline', only_conversations: [corpus.conversations[0].id] });
+    const res = await runCell(def, { out: join(tmp, 'direct-full-context-truncation') }, { corpus, fullContextFetch, judge: scriptedJudge() });
+    const answers = ndjson(join(res.arms[0].dir, 'answers.ndjson'));
+    const opus = answers.filter(a => a.reader === 'anthropic:claude-opus-5-5');
+    const sol = answers.filter(a => a.reader === 'openai:gpt-6.2-sol');
+    expect(opus.some(a => a.finish === 'max_tokens' && a.truncated === true)).toBe(true);
+    expect(opus.some(a => a.finish === 'end_turn' && a.truncated === false)).toBe(true);
+    expect(sol.some(a => a.finish === 'length' && a.truncated === true)).toBe(true);
+    expect(sol.some(a => a.finish === 'stop' && a.truncated === false)).toBe(true);
+    const receipt = JSON.parse(readFileSync(join(res.arms[0].dir, 'receipt.json'), 'utf8'));
+    expect(receipt.counts.truncated).toBe(2);
+  });
+});
+
 describe('probe conversation cap', () => {
   test('without a cap every conversation is probed; with one, a fixed seeded subset of that size', async () => {
     const { probedConversation } = await import('../../eval/runner/q1/cell.ts');

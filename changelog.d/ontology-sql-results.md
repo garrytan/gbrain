@@ -41,5 +41,7 @@
   measurable difference from gbrain. The scored rows, BEAM scores, gbrain call counts and judge check sit beside it.
 - `eval/runner/ontology-sql/beam-judge-check.ts` checks the BEAM lane's three judges against a blind model panel with
   one vote per model family, seating Grok 4.7 through blind chunk files where a judge's own family drops out, and
-  re-asks each panel vote that breaks the reply format once. `labelRun` takes a `retries` setting for that.
+  re-asks each panel vote that breaks the reply format once. `labelRun` takes a `retries` setting for that. Its
+  `replay` step reads a saved vote log back through the panel's read-only cache, logs from before the panel's
+  family-weighting change included, and confirms every recorded vote without sending a request.
 - The preregistration gains dated entries for how the cells were run on one machine and for the judge check.

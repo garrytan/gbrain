@@ -8,9 +8,11 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { closeLedgers } from '../../eval/runner/budget-ledger.ts';
-import { census, chunks, draw, externalVote, FOURTH, JUDGES, main, PER_JUDGE, promptParts, REASK_LINE, TASK, trailingLabel, votersFor, weightedMajority, type Unit } from '../../eval/runner/ontology-sql/beam-judge-check.ts';
+import { census, chunks, draw, externalVote, FOURTH, JUDGES, main, PER_JUDGE, promptParts, REASK_LINE, reaskPrompt, TASK, trailingLabel, votersFor, weightedMajority, type Unit } from '../../eval/runner/ontology-sql/beam-judge-check.ts';
 import { ledgerStatus } from '../../eval/runner/budget-ledger.ts';
 import { CANT_TELL, panelPrompt, type Vote } from '../../eval/runner/stats/panel.ts';
+import { route, routeConfig } from '../../eval/runner/stats/panel-run.ts';
+import { createHash } from 'node:crypto';
 
 const tmp = mkdtempSync(join(tmpdir(), 'osql-bjc-'));
 afterAll(() => rmSync(tmp, { recursive: true, force: true }));
@@ -267,5 +269,33 @@ describe('reask failures', () => {
     const report = JSON.parse(readFileSync(join(out, 'judge-check.keyless.json'), 'utf8'));
     expect(report.judges[1].format_failures.after_reask['anthropic:claude-opus-5-5']).toBe(0);
     expect(report.judges[1].r138.failures.join('; ')).toMatch(/claude-opus-5-5 failed 2 of 130/);
+  });
+});
+
+describe('replay', () => {
+  test('a prompt-keyed vote log from before GST-4348 replays every ledger vote and reask label, sending nothing', async () => {
+    const out = join(tmp, 'replay');
+    await main(['items', '--cells', join(tmp, 'cells'), '--expect-cells', 'beam-100k-a,beam-100k-b', '--out', out]);
+    const [a, b] = (JSON.parse(readFileSync(join(out, 'items.json'), 'utf8')).drawn as Record<string, Unit[]>)['openai:gpt-6.2-sol'];
+    const legacy = (model: string, prompt: string, text: string, error: string | null = null) => {
+      const item = createHash('sha256').update(prompt).digest('hex').slice(0, 16);
+      return JSON.stringify({ key: `${model}:${item}`, model, item, config: routeConfig(route({ model, family: model.split(':')[0] === 'gemini' ? 'google' : model.split(':')[0] }, '', null)), text, error, usage: null });
+    };
+    const neon = 'gemini:gemini-4-neon', opus = 'anthropic:claude-opus-5-5';
+    writeFileSync(join(out, 'votes.jsonl'), [
+      legacy(neon, panelPrompt(TASK, a.item), '{"label": "complete", "reason": "r"}'),
+      legacy(opus, panelPrompt(TASK, b.item), 'It is.\n{"label": "none", "reason": "r"}', 'reply breaks the JSON contract'),
+      legacy(opus, reaskPrompt(b.item), '{"label": "none", "reason": "r"}'),
+    ].join('\n') + '\n');
+    const ledger = (label: string) => JSON.stringify({ keyless: false, votes: { [a.id]: [{ model: neon, label, error: null }], [b.id]: [{ model: opus, label: null, error: 'reply breaks the JSON contract' }, { model: neon, label: null, error: 'fetch failed: timed out' }] } });
+    writeFileSync(join(out, 'ledger-votes.json'), ledger('complete'));
+    writeFileSync(join(out, 'reask.json'), JSON.stringify({ rows: [{ id: b.id, model: opus, label: 'none' }] }));
+    const log = readFileSync(join(out, 'votes.jsonl'), 'utf8');
+    await main(['replay', '--out', out]);
+    expect(process.exitCode).toBe(0);
+    writeFileSync(join(out, 'ledger-votes.json'), ledger('partial'));
+    await main(['replay', '--out', out]);
+    expect(process.exitCode).toBe(7);
+    expect(readFileSync(join(out, 'votes.jsonl'), 'utf8')).toBe(log);
   });
 });

@@ -360,7 +360,13 @@ export async function answerFullContext(opts: { reader: string; prompt: string; 
     if (res.ok) {
       const u = normalizeUsage(prov === 'anthropic' ? 'anthropic' : 'openai', json.usage);
       const text = prov === 'anthropic' ? (json.content ?? []).filter((c: any) => c.type === 'text').map((c: any) => c.text).join('') : String(json.choices?.[0]?.message?.content ?? '');
-      return { text, outcome: 'scored', fit, usage: answerUsage(u), provider_input_tokens: u.total_input, latency_ms: performance.now() - t0, cache_key };
+      const finish = prov === 'anthropic'
+        ? (typeof json.stop_reason === 'string' ? json.stop_reason : null)
+        : (typeof json.choices?.[0]?.finish_reason === 'string' ? json.choices[0].finish_reason : null);
+      return {
+        text, outcome: 'scored', fit, usage: answerUsage(u), provider_input_tokens: u.total_input, latency_ms: performance.now() - t0, cache_key,
+        ...(finish !== null ? { finish, truncated: finish === 'length' || finish === 'max_tokens' || finish === 'max_output_tokens' } : {}),
+      };
     }
     last = `${prov} ${res.status}: ${JSON.stringify(json?.error ?? json).slice(0, 300)}`;
     if (res.status === 400 && TOO_LONG.test(last)) return { text: '', outcome: 'does_not_fit', fit: { ...fit, fits: false }, usage: empty, provider_input_tokens: 0, latency_ms: performance.now() - t0, cache_key, error: last };

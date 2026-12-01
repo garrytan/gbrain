@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import {
-  CANT_TELL, PANEL_DISCLOSURE, R131_PANEL, familyOf, labelWithPanel, majority, panelFor, panelJudgeCheck, panelPrompt, parsePanelReply,
+  CANT_TELL, PANEL_DISCLOSURE, PANEL_MAX_DROP_SHARE, R131_PANEL, R138_BACKUP_PANEL, familyOf, familyWeights, labelWithPanel, majority, panelDropRate, panelFor, panelJudgeCheck, panelPrompt, parsePanelReply,
   type PanelItem, type PanelMember, type PanelTask, type Vote,
 } from '../../eval/runner/stats/panel.ts';
 
@@ -70,14 +70,56 @@ describe('blind prompts and the strict JSON contract', () => {
   });
 });
 
-describe('majority', () => {
-  const v = (...labels: Array<string | null>): Vote[] => labels.map((label, i) => ({ model: `m${i}`, label, error: label === null ? 'failed' : null }));
-  test("two of three seated voters decide; a split, a can't-tell majority or failures without a majority are cant_tell", () => {
-    expect(majority(v('correct', 'correct', 'wrong'), 3)).toBe('correct');
-    expect(majority(v('correct', 'wrong', CANT_TELL), 3)).toBe(CANT_TELL);
-    expect(majority(v(CANT_TELL, CANT_TELL, 'wrong'), 3)).toBe(CANT_TELL);
-    expect(majority(v('correct', null, null), 3)).toBe(CANT_TELL);
-    expect(majority(v('correct', 'correct', null), 3)).toBe('correct');
+describe('majority (R138 family-weighted)', () => {
+  const twoFamily = panelFor('gpt-6-astra'); // google (neon 0.5, carbon 0.5) + anthropic (opus 1.0)
+  const threeFamily = panelFor('gemini:gemini-4-neon', 'model'); // google (carbon 1.0) + openai (astra 1.0) + anthropic (opus 1.0)
+  const votes = (seated: readonly PanelMember[], ...labels: Array<string | null>): Vote[] =>
+    seated.map((m, i) => ({ model: m.model, label: labels[i]!, error: labels[i] === null ? 'failed' : null }));
+
+  test('weights active provider families at 1.0 each (0.5 each for Neon and Carbon when both sit)', () => {
+    expect(familyWeights(twoFamily)).toEqual({ 'gemini:gemini-4-neon': 0.5, 'gemini:gemini-4-carbon': 0.5, 'anthropic:claude-opus-5-5': 1 });
+    expect(familyWeights(threeFamily)).toEqual({ 'gemini:gemini-4-carbon': 1, 'openai:gpt-6.2-astra': 1, 'anthropic:claude-opus-5-5': 1 });
+    expect(familyWeights(R131_PANEL)).toEqual({ 'gemini:gemini-4-neon': 0.5, 'gemini:gemini-4-carbon': 0.5, 'openai:gpt-6.2-astra': 1, 'anthropic:claude-opus-5-5': 1 });
+  });
+
+  test('on a two-family panel (Google 0.5+0.5 vs Anthropic 1.0), 1.0-vs-1.0 ties become cant_tell and 1.5 > 1.0 decides', () => {
+    expect(majority(votes(twoFamily, 'correct', 'correct', 'correct'), twoFamily)).toBe('correct');
+    expect(majority(votes(twoFamily, 'correct', 'correct', 'wrong'), twoFamily)).toBe(CANT_TELL);
+    expect(majority(votes(twoFamily, 'correct', 'correct', CANT_TELL), twoFamily)).toBe(CANT_TELL);
+    expect(majority(votes(twoFamily, 'correct', 'correct', null), twoFamily)).toBe(CANT_TELL);
+    expect(majority(votes(twoFamily, null, null, 'correct'), twoFamily)).toBe(CANT_TELL);
+    expect(majority(votes(twoFamily, 'correct', 'wrong', 'correct'), twoFamily)).toBe('correct');
+    expect(majority(votes(twoFamily, 'correct', null, 'correct'), twoFamily)).toBe('correct');
+    expect(majority(votes(twoFamily, 'correct', CANT_TELL, 'correct'), twoFamily)).toBe('correct');
+    expect(majority(votes(twoFamily, CANT_TELL, 'correct', CANT_TELL), twoFamily)).toBe(CANT_TELL);
+  });
+
+  test('on a three-family panel (1.0 each), two of three families decide and splits or solo votes are cant_tell', () => {
+    expect(majority(votes(threeFamily, 'correct', 'correct', 'wrong'), threeFamily)).toBe('correct');
+    expect(majority(votes(threeFamily, 'correct', 'wrong', CANT_TELL), threeFamily)).toBe(CANT_TELL);
+    expect(majority(votes(threeFamily, CANT_TELL, CANT_TELL, 'wrong'), threeFamily)).toBe(CANT_TELL);
+    expect(majority(votes(threeFamily, 'correct', null, null), threeFamily)).toBe(CANT_TELL);
+    expect(majority(votes(threeFamily, 'correct', 'correct', null), threeFamily)).toBe('correct');
+  });
+
+  test('on all four R131 voters (3 families), strict > 1.5 family weight decides and 1.5-vs-1.5 ties are cant_tell', () => {
+    expect(majority(votes(R131_PANEL, 'correct', 'wrong', 'correct', 'wrong'), R131_PANEL)).toBe(CANT_TELL);
+    expect(majority(votes(R131_PANEL, 'correct', 'correct', 'wrong', 'wrong'), R131_PANEL)).toBe('wrong');
+    expect(majority(votes(R131_PANEL, 'correct', 'correct', 'wrong', CANT_TELL), R131_PANEL)).toBe(CANT_TELL);
+  });
+
+  test('panelJudgeCheck rejects labels that do not match R138 family-weighted majority', async () => {
+    const out = await labelWithPanel({ judge: 'gpt-6-astra', task, items: items(100), voter: async (m, p) => {
+      const id = Number(/Q(\d+)\?/.exec(p)![1]);
+      if (id === 0) return reply(m.family === 'google' ? 'correct' : 'wrong');
+      return reply(truth(`i${id}`));
+    }, seed: 3 });
+    expect(out.labels[0].label).toBe(CANT_TELL);
+    const tampered = out.labels.map((l, i) => (i === 0 ? { ...l, label: 'correct' } : l));
+    const verdicts = new Map(items(100).map(i => [i.id, truth(i.id)]));
+    const c = panelJudgeCheck({ judge: 'gpt-6-astra', voters: out.voters, labels: tampered, verdicts, classes: task.labels, minPerClass: 10 });
+    expect(c.passes).toBe(false);
+    expect(c.failures.join(' ')).toContain('1 item label(s) do not match family-weighted majority');
   });
 });
 
@@ -208,5 +250,56 @@ describe('labelling and the judge check', () => {
     expect(c.failed_votes['gemini:gemini-4-neon']).toBe(2);
     expect(c.failures.join(' ')).toContain('gemini:gemini-4-neon failed 2 of 120 votes');
     expect(c.passes).toBe(false);
+  });
+
+  test('reports cant_tell drop_rate and fails calibration when drop_rate exceeds 15% even with >= 100 counted items (R138)', async () => {
+    expect(PANEL_MAX_DROP_SHARE).toBe(0.15);
+    const tieFor = (tieCount: number) => run(120, truth, async (m, p) => {
+      const id = Number(/Q(\d+)\?/.exec(p)![1]);
+      if (id < tieCount && m.family === 'anthropic') return reply(truth(`i${id}`) === 'correct' ? 'wrong' : 'correct');
+      return reply(truth(`i${id}`));
+    });
+    const atLimit = await tieFor(18); // 18 / 120 = 0.15 exact, 102 counted
+    expect([atLimit.cant_tell, atLimit.counted, atLimit.drop_rate, atLimit.passes]).toEqual([18, 102, 0.15, true]);
+    const overLimit = await tieFor(19); // 19 / 120 = 0.1583 > 0.15, still 101 counted and kappa 1.0
+    expect([overLimit.cant_tell, overLimit.counted, overLimit.kappa.kappa, overLimit.passes]).toEqual([19, 101, 1, false]);
+    expect(overLimit.drop_rate).toBeCloseTo(19 / 120, 10);
+    expect(overLimit.failures.join(' ')).toContain('drop rate 15.8% (19 of 120 cant_tell) exceeds 15%');
+    expect(panelDropRate([])).toBe(0);
+  });
+
+  test('4th-family backup seating keeps >= 3 distinct provider families at weight 1.0 without altering default panelFor calls (R138)', async () => {
+    expect(R138_BACKUP_PANEL.map(m => m.model)).toEqual(['xai:grok-4.7', 'deepseek:deepseek-v4-pro', 'meta:muse-spark-1.3']);
+    expect([familyOf('xai:grok-4.7'), familyOf('deepseek:deepseek-v4-pro'), familyOf('meta:muse-spark-1.3')]).toEqual(['xai', 'deepseek', 'meta']);
+    // Default calls keep existing 3-voter behavior (no xAI key required for legacy checks/tests).
+    expect(panelFor('openai:gpt-6.2-astra').map(m => m.model)).toEqual(['gemini:gemini-4-neon', 'gemini:gemini-4-carbon', 'anthropic:claude-opus-5-5']);
+    // Opt-in minFamilies: 3 seats a 4th independent provider family at weight 1.0.
+    const astra3 = panelFor('openai:gpt-6.2-astra', 'family', { minFamilies: 3 });
+    expect(astra3.map(m => m.model)).toEqual(['gemini:gemini-4-neon', 'gemini:gemini-4-carbon', 'anthropic:claude-opus-5-5', 'xai:grok-4.7']);
+    expect(familyWeights(astra3)).toEqual({ 'gemini:gemini-4-neon': 0.5, 'gemini:gemini-4-carbon': 0.5, 'anthropic:claude-opus-5-5': 1, 'xai:grok-4.7': 1 });
+    // Excluding Google family (e.g., R142 builder family) + Astra judge seats two backup families to keep 3 independent families.
+    const noGoogle = panelFor('openai:gpt-6.2-astra', 'family', { excludeFamilies: ['google'], minFamilies: 3 });
+    expect(noGoogle.map(m => m.model)).toEqual(['anthropic:claude-opus-5-5', 'xai:grok-4.7', 'deepseek:deepseek-v4-pro']);
+    expect(familyWeights(noGoogle)).toEqual({ 'anthropic:claude-opus-5-5': 1, 'xai:grok-4.7': 1, 'deepseek:deepseek-v4-pro': 1 });
+    // Excluding Gemini judge by family + minFamilies: 3 seats Grok as the 3rd independent family.
+    expect(panelFor('gemini:gemini-4-neon', 'family', { minFamilies: 3 }).map(m => m.model)).toEqual(['openai:gpt-6.2-astra', 'anthropic:claude-opus-5-5', 'xai:grok-4.7']);
+    // Custom backupVoters seats the named backup family.
+    expect(panelFor('anthropic:claude-opus-5-5', 'family', { backupVoters: [{ model: 'meta:muse-spark-1.3', family: 'meta' }] }).map(m => m.model)).toEqual(['gemini:gemini-4-neon', 'gemini:gemini-4-carbon', 'openai:gpt-6.2-astra', 'meta:muse-spark-1.3']);
+    // Fails closed when backups cannot satisfy minFamilies.
+    expect(() => panelFor('openai:gpt-6.2-astra', 'family', { minFamilies: 3, backupVoters: [] })).toThrow(/2 distinct provider families; it needs 3/);
+    // End-to-end labelWithPanel + panelJudgeCheck with 4th-family backup seating.
+    const panelOptions = { minFamilies: 3 };
+    const out = await labelWithPanel({ judge: 'gpt-6-astra', task, items: items(120), voter: async (_m, p) => reply(truth(`i${/Q(\d+)\?/.exec(p)![1]}`)), seed: 3, panelOptions });
+    const verdicts = new Map(items(120).map(i => [i.id, truth(i.id)]));
+    const okCheck = panelJudgeCheck({ judge: 'gpt-6-astra', panelOptions, voters: out.voters, labels: out.labels, verdicts, classes: task.labels, minPerClass: 10 });
+    expect([okCheck.passes, okCheck.drop_rate, okCheck.voters.length]).toEqual([true, 0, 4]);
+    // Google (1.0) vs Opus (1.0) + Grok (1.0) breaks the 2-family tie cleanly in favor of 2.0 > 1.5.
+    const tieBreakVotes: Vote[] = [
+      { model: 'gemini:gemini-4-neon', label: 'wrong', error: null },
+      { model: 'gemini:gemini-4-carbon', label: 'wrong', error: null },
+      { model: 'anthropic:claude-opus-5-5', label: 'correct', error: null },
+      { model: 'xai:grok-4.7', label: 'correct', error: null },
+    ];
+    expect(majority(tieBreakVotes, astra3)).toBe('correct');
   });
 });

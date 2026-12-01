@@ -9,6 +9,7 @@
  *   bun eval/runner/ontology-sql/beam-judge-check.ts reask  --out <dir> --budget-ledger <file> --budget-usd <n>
  *       (--paid-window <unit> --window-cap-usd <n> | --keyless-upstream <loopback url>)
  *   bun eval/runner/ontology-sql/beam-judge-check.ts import --out <dir> --file <replies.jsonl> [--keyless]
+ *   bun eval/runner/ontology-sql/beam-judge-check.ts replay --out <dir>
  *   bun eval/runner/ontology-sql/beam-judge-check.ts report --out <dir> [--keyless]
  *
  * Unit   one rubric item a judge scored: the question, the answer the judge read and the rubric criterion, taken
@@ -30,6 +31,8 @@
  *        more: the same blind prompt with one plain line asking for the JSON object alone, never the first reply.
  *        Both raw replies stay in the vote log; a vote already re-asked is read back from the log, never sent again.
  *        reask.json records each pair and whether the new label matches a valid object trailing the first reply.
+ * Replay reads a paid label run's vote log back through the panel's read-only cache, prompt-keyed logs from before
+ *        GST-4348 included, and confirms every recorded ledger vote and reask label comes from it, sending nothing.
  * Gates  per judge: at least three families seated, at least 100 decided items, Cohen's kappa of the judge against
  *        the panel at least 0.6 with no refusal (each class at least 5 panel labels), cant_tell on at most 15% of
  *        drawn items, and every seated voter failing at most 1% of its votes after the reask (the report also
@@ -44,7 +47,7 @@ import { ledgerStatus } from '../budget-ledger.ts';
 import { cohenKappa, passesKappa } from '../stats/agreement.ts';
 import { seededRandom } from '../stats/paired.ts';
 import { CANT_TELL, familyOf, PANEL_DISCLOSURE, panelPrompt, parsePanelReply, type PanelItem, type PanelMember, type PanelTask, type Vote } from '../stats/panel.ts';
-import { flag, labelRun } from '../stats/panel-run.ts';
+import { cachedVoter, flag, labelRun } from '../stats/panel-run.ts';
 
 const ROOT = resolve(import.meta.dir, '../../..');
 export const PREREGISTRATION = 'docs/benchmarks/2026-11-29-ontology-sql-preregistration.md';
@@ -214,6 +217,8 @@ const readJsonl = <T>(path: string): T[] => (existsSync(path) ? readFileSync(pat
 
 interface ItemsFile { seed: number; per_judge: number; census: Record<string, number>; census_sha256: string; drawn: Record<Judge, Unit[]> }
 const loadItems = (out: string) => JSON.parse(readFileSync(join(out, 'items.json'), 'utf8')) as ItemsFile;
+/** A label run's source: the drawn items it labels, so its vote log never mixes votes on another draw. */
+const sourceFingerprint = (out: string) => sha(readFileSync(join(out, 'items.json')));
 
 export const BROKEN = 'reply breaks the JSON contract';
 export const REASK_LINE = 'Output ONLY the single JSON object with no leading text.';
@@ -260,7 +265,7 @@ export function externalVote(line: string): { id: string | null; vote: Vote } {
 export async function main(argv: string[]) {
   const [cmd] = argv;
   const out = flag(argv, '--out');
-  if (!out || !['items', 'label', 'reask', 'import', 'report'].includes(cmd)) throw new Error('usage: beam-judge-check.ts items|label|reask|import|report --out <dir> ...');
+  if (!out || !['items', 'label', 'reask', 'import', 'replay', 'report'].includes(cmd)) throw new Error('usage: beam-judge-check.ts items|label|reask|import|replay|report --out <dir> ...');
   mkdirSync(out, { recursive: true });
 
   if (cmd === 'items') {
@@ -300,11 +305,14 @@ export async function main(argv: string[]) {
   }
 
   if (cmd === 'reask') {
-    await labelRun(argv, out, { what: 'ontology-sql BEAM judge-check reask', runner: 'ontology-sql-beam-judge-check', preregistration: PREREGISTRATION, root: ROOT, labels: TASK.labels, retries: 0 }, async r => {
+    await labelRun(argv, out, { what: 'ontology-sql BEAM judge-check reask', runner: 'ontology-sql-beam-judge-check', preregistration: PREREGISTRATION, root: ROOT, labels: TASK.labels, sourceFingerprint: sourceFingerprint(out), voters: LEDGER_PANEL, retries: 0 }, async r => {
       const ledger = JSON.parse(readFileSync(join(out, `ledger-votes${r.suffix}.json`), 'utf8')) as { votes: Record<string, Vote[]> };
       const units = new Map(JUDGES.flatMap(j => items.drawn[j]).map(u => [u.id, u]));
-      const logged = readJsonl<{ key: string; text: string | null; error: string | null }>(join(out, r.upstream === null ? 'votes.jsonl' : 'votes.keyless.jsonl'));
-      const last = (model: string, prompt: string) => logged.filter(l => l.key === `${model}:${sha(prompt).slice(0, 16)}`).at(-1);
+      const logged = readJsonl<{ key: string; model: string; item: string; prompt_sha256?: string; text: string | null; error: string | null }>(join(out, r.upstream === null ? 'votes.jsonl' : 'votes.keyless.jsonl'));
+      const last = (model: string, prompt: string, item: string) => {
+        const h = sha(prompt);
+        return logged.filter(l => l.model === model && (l.prompt_sha256 === undefined ? l.key === `${model}:${h.slice(0, 16)}` : l.prompt_sha256 === h && l.item === item)).at(-1);
+      };
       const claimsPath = join(out, `reask-claims${r.suffix}.jsonl`);
       const claimed = new Set(readJsonl<{ key: string }>(claimsPath).map(c => c.key));
       const rows: Reask[] = [];
@@ -313,14 +321,14 @@ export async function main(argv: string[]) {
         const u = units.get(id), member = LEDGER_PANEL.find(m => m.model === v.model);
         if (!u || !member) throw new Error(`ledger vote ${v.model} on ${id} matches no drawn item and panel member in ${out}`);
         const prompt = reaskPrompt(u.item), key = `${v.model}:${sha(prompt).slice(0, 16)}`;
-        const firstLine = last(v.model, panelPrompt(TASK, u.item)), first = firstLine?.text ?? null, before = last(v.model, prompt);
+        const firstLine = last(v.model, panelPrompt(TASK, u.item), u.id), first = firstLine?.text ?? null, before = last(v.model, prompt, u.id);
         let text: string | null = before ? before.text : null, error: string | null = before ? before.error : null, sent = false;
         if (!before && firstLine?.error !== BROKEN) error = 'no format-broken first reply for this prompt in the vote log; not sent';
         else if (!before && claimed.has(key)) error = 'an earlier reask was claimed and left no reply; not sent again';
         else if (!before) {
           appendFileSync(claimsPath, JSON.stringify({ key, id, model: v.model }) + '\n', { mode: 0o600 });
           sent = true;
-          try { text = await r.voter(member, prompt); } catch (e) { error = e instanceof Error ? e.message : String(e); }
+          try { text = await r.voter(member, prompt, u.item); } catch (e) { error = e instanceof Error ? e.message : String(e); }
         }
         const label = text === null ? null : parsePanelReply(text, TASK.labels), trailing = trailingLabel(first);
         rows.push({ id, model: v.model, first_reply: first, reask_reply: text, label, error: label === null ? (text === null ? error ?? 'not sent' : BROKEN) : null, sent,
@@ -335,7 +343,7 @@ export async function main(argv: string[]) {
   }
 
   if (cmd === 'label') {
-    await labelRun(argv, out, { what: 'ontology-sql BEAM judge-check label', runner: 'ontology-sql-beam-judge-check', preregistration: PREREGISTRATION, root: ROOT, labels: TASK.labels }, async r => {
+    await labelRun(argv, out, { what: 'ontology-sql BEAM judge-check label', runner: 'ontology-sql-beam-judge-check', preregistration: PREREGISTRATION, root: ROOT, labels: TASK.labels, sourceFingerprint: sourceFingerprint(out), voters: LEDGER_PANEL }, async r => {
       const votes: Record<string, Vote[]> = {};
       await Promise.all(LEDGER_PANEL.map(async (member, v) => {
         const mine = [...new Map(JUDGES.flatMap(j => (votersFor(j).ledger.includes(member) ? items.drawn[j] : [])).map(u => [u.id, u])).values()];
@@ -343,7 +351,7 @@ export async function main(argv: string[]) {
         for (const u of mine.map(u => ({ u, key: rand() })).sort((a, b) => a.key - b.key).map(x => x.u)) {
           let vote: Vote;
           try {
-            const label = parsePanelReply(await r.voter(member, panelPrompt(TASK, u.item)), TASK.labels);
+            const label = parsePanelReply(await r.voter(member, panelPrompt(TASK, u.item), u.item), TASK.labels);
             vote = { model: member.model, label, error: label === null ? 'reply breaks the JSON contract' : null };
           } catch (e) { vote = { model: member.model, label: null, error: e instanceof Error ? e.message : String(e) }; }
           (votes[u.id] ??= []).push(vote);
@@ -355,6 +363,32 @@ export async function main(argv: string[]) {
         ledger: { run_id: r.runId, run_committed_usd: status.run?.committed_usd ?? null }, votes }, null, 1) + '\n');
       console.log(JSON.stringify({ voted_items: Object.keys(votes).length, votes_sent: r.sent(), run_committed_usd: status.run?.committed_usd ?? null }));
     });
+    return;
+  }
+
+  if (cmd === 'replay') {
+    const ledger = JSON.parse(readFileSync(join(out, 'ledger-votes.json'), 'utf8')) as { keyless: boolean; votes: Record<string, Vote[]> };
+    const reaskFile = join(out, 'reask.json');
+    const reasks = existsSync(reaskFile) ? (JSON.parse(readFileSync(reaskFile, 'utf8')) as { rows: Reask[] }).rows : [];
+    const units = new Map(JUDGES.flatMap(j => items.drawn[j]).map(u => [u.id, u]));
+    const { voter, sent } = cachedVoter(out, null, TASK.labels, async () => { throw new Error('replay sends no request'); }, 0, undefined, undefined, { allowLegacyPromptKey: true });
+    const replayed = async (model: string, id: string, prompt: (item: PanelItem) => string) => {
+      const u = units.get(id), member = LEDGER_PANEL.find(m => m.model === model);
+      if (!u || !member) throw new Error(`vote ${model} on ${id} matches no drawn item and panel member in ${out}`);
+      try { return parsePanelReply(await voter(member, prompt(u.item), u.item), TASK.labels); } catch { return null; }
+    };
+    const mismatches: string[] = [];
+    let checked = 0;
+    for (const [id, vs] of Object.entries(ledger.votes)) for (const v of vs) {
+      checked++;
+      if (await replayed(v.model, id, item => panelPrompt(TASK, item)) !== v.label) mismatches.push(`${v.model} on ${id}`);
+    }
+    for (const x of reasks) {
+      checked++;
+      if (await replayed(x.model, x.id, reaskPrompt) !== x.label) mismatches.push(`reask ${x.model} on ${x.id}`);
+    }
+    console.log(JSON.stringify({ checked, matched: checked - mismatches.length, mismatches, sent: sent() }));
+    if (mismatches.length || sent()) process.exitCode = 7;
     return;
   }
 

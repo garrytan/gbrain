@@ -88,7 +88,7 @@ import { BG1_SET, BG1C_SET, bg1RunClock, fromHome, bg1SealedSet, bg1UnitConversa
 import { ContextStore } from '../memory-qa/arms.ts';
 import { instrumentFor, type Instrument } from '../memory-qa/instruments.ts';
 import { DEFAULT_MAX_ATTEMPTS, OUTCOMES, type Outcome } from '../memory-qa/outcomes.ts';
-import { ChatClient, chatWithReceipts, isCompatModel, judgeAnswer, READER_TEMPLATE, type ChatLike } from '../memory-qa/qa-v2.ts';
+import { ChatClient, chatWithReceipts, isCompatModel, judgeAnswer, READER_TEMPLATE, TRUNCATED_FINISHES, type ChatLike } from '../memory-qa/qa-v2.ts';
 import { qaCacheRoot as sharedQaCacheRoot } from '../memory-qa/qa-cache.ts';
 import { answerId, answerRecord, judgmentKey, readerAttempts, readRecords, RecordLog, sha256, WEEKLY_CELLS_ENV, WEEKLY_CELLS_SHA256_ENV, WEEKLY_RUN_ENV, WEEKLY_RUN_ID, type AnswerPayload, type AnswerRecord, type JudgmentRecord, type Q1Row, type ReaderAttempt, type WeeklyRunStamp } from '../memory-qa/records.ts';
 import { failureRow, hashEmbed, landingRead, readinessProbe, selectQuestions } from '../memory-qa/run-systems.ts';
@@ -1407,7 +1407,8 @@ export async function runCell(def: CellDefinition, opts: CellOptions, deps: Cell
           if (!a) { appendAnswer(answerRecord(id, { text: '', outcome: 'reader_error', usage: zero, latency_ms: 0, provider_input_tokens: null }), String((res.error as Error)?.message)); continue; }
           extra.fit = { ...(extra.fit ?? {}), [rd]: { fits: a.fit.fits, prompt_tokens: a.fit.prompt_tokens, max_input_tokens: a.fit.max_input_tokens, tokenizer: a.fit.tokenizer } };
           appendAnswer(answerRecord(id, { text: a.text, outcome: a.outcome === 'scored' && degraded ? 'ingest_degraded' : a.outcome, usage: a.usage, latency_ms: Math.round(a.latency_ms), provider_input_tokens: a.provider_input_tokens || null,
-            ...(a.attempts ? { finish: a.finish ?? null, truncated: a.truncated ?? false, attempts: a.attempts } : {}) }), a.error, null, a.timed_out === true);
+            ...(a.finish !== undefined || a.truncated !== undefined || a.attempts ? { finish: a.finish ?? null, truncated: a.truncated ?? isTruncatedFinish(a.finish) } : {}),
+            ...(a.attempts ? { attempts: a.attempts } : {}) }), a.error, null, a.timed_out === true);
           if (a.outcome === 'budget_not_run') stopped = `budget: ${String(a.error).slice(0, 200)}`;
           continue;
         }
@@ -1571,6 +1572,10 @@ export function answerAppender(dir: string, answers: RecordLog<'answer'>, maxAtt
  * `reader_error` that is `final` when the provider may have billed it. A budget stop sets `budget` (the run stops) and
  * keeps a compat reader's `budget_not_run` payload, whose receipts are recorded but which is not a try.
  */
+/** True when a provider finish/stop reason marks output cut off at the token cap (OpenAI `length` / `max_output_tokens`, Anthropic `max_tokens`). */
+export const isTruncatedFinish = (finish: string | null | undefined): boolean =>
+  finish != null && ((TRUNCATED_FINISHES as readonly string[]).includes(finish) || finish === 'max_output_tokens');
+
 export async function readPrompt(reader: ChatLike, meter: Metering, a: { reader: string; prompt: string; question_id: string; replicate: number; effort: string; key: string; outcome: Outcome }): Promise<{ payload: AnswerPayload | null; error?: string; final: boolean; budget?: string }> {
   const t0 = performance.now();
   const chatOpts = { maxTokens: readerMaxTokens(a.reader), replicate: a.replicate, effort: a.effort };
@@ -1581,14 +1586,14 @@ export async function readPrompt(reader: ChatLike, meter: Metering, a: { reader:
   const attempts = receipts ? readerAttempts(receipts) : undefined;
   if (res.error !== undefined) {
     const msg = String((res.error as Error).message);
-    const failed = (outcome: Outcome): AnswerPayload => ({ text: '', outcome, usage: { input: 0, output: 0, cache_read: 0, cache_write: 0 }, latency_ms: Math.round(performance.now() - t0), provider_input_tokens: null, ...(attempts ? { finish: null, truncated: false, attempts } : {}) });
+    const failed = (outcome: Outcome): AnswerPayload => ({ text: '', outcome, usage: { input: 0, output: 0, cache_read: 0, cache_write: 0 }, latency_ms: Math.round(performance.now() - t0), provider_input_tokens: null, finish: null, truncated: false, ...(attempts ? { attempts } : {}) });
     if (attempts ? (res.error as Error).name === 'BudgetExceededError' : /budget|BudgetExceeded/i.test(msg)) return { payload: attempts ? failed('budget_not_run') : null, final: false, budget: msg };
     return { payload: failed('reader_error'), error: msg, final: attempts !== undefined && attempts.length > 0 && compatMayHaveBilled(res.error) };
   }
   const c = res.value!;
   const u = normalizeUsage(readerConvention(a.reader), c.usage ?? c);
   return { payload: { text: c.text, outcome: a.outcome, usage: answerUsage(u), latency_ms: Math.round(performance.now() - t0), provider_input_tokens: u.total_input,
-    ...(attempts ? { finish: c.finish, truncated: c.finish === 'length', attempts } : {}) }, final: false };
+    finish: c.finish ?? null, truncated: isTruncatedFinish(c.finish), ...(attempts ? { attempts } : {}) }, final: false };
 }
 
 /**

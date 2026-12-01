@@ -15,9 +15,9 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { renderDoc } from '../model-ladder-gen.ts';
 import { DEFAULT_HARD_KNOBS, validateKnobs } from '../hard/schema.ts';
-import { generateSealedWorld, sealedWorldDigest } from './generate.ts';
+import { generateSealedWorld, h4LongPageSummary, LONG_PAGE_MIN_CHARS, MAX_LONG_PAGE_MIN_CHARS, sealedWorldDigest, type SealedWorldOptions } from './generate.ts';
 
-const USAGE = `usage: bun eval/generators/hard-sealed/cli.ts --seed <non-negative integer> --out <dir> [--digest-only] [--knobs <file.json>] [--scale large]`;
+const USAGE = `usage: bun eval/generators/hard-sealed/cli.ts --seed <non-negative integer> --out <dir> [--digest-only] [--knobs <file.json>] [--scale large] [--long-page] [--long-page-min-chars <n>] [--require-h4-long-pages <count>]`;
 
 function fail(msg: string): never {
   console.error(`[hard-sealed] ${msg}\n${USAGE}`);
@@ -29,8 +29,8 @@ if (argv.includes('--help') || argv.includes('-h')) { console.log(USAGE); proces
 const flags: Record<string, string | true> = {};
 for (let i = 0; i < argv.length; i++) {
   const a = argv[i];
-  if (a === '--digest-only') { flags[a] = true; continue; }
-  if (!['--seed', '--out', '--knobs', '--scale'].includes(a)) fail(`unknown argument ${a}`);
+  if (a === '--digest-only' || a === '--long-page') { flags[a] = true; continue; }
+  if (!['--seed', '--out', '--knobs', '--scale', '--long-page-min-chars', '--require-h4-long-pages'].includes(a)) fail(`unknown argument ${a}`);
   const v = argv[++i];
   if (v === undefined || v.startsWith('--')) fail(`${a} needs a value`);
   flags[a] = v;
@@ -41,11 +41,36 @@ if (typeof flags['--out'] !== 'string') fail('--out is required');
 const scale = flags['--scale'] ?? 'v1';
 if (scale !== 'v1' && scale !== 'large') fail('--scale takes "large" (omit it for the 4k world)');
 const knobs = typeof flags['--knobs'] === 'string' ? validateKnobs(JSON.parse(readFileSync(flags['--knobs'], 'utf8')), flags['--knobs']) : DEFAULT_HARD_KNOBS;
+const opts: SealedWorldOptions = {};
+if (typeof flags['--long-page-min-chars'] === 'string') {
+  const n = Number(flags['--long-page-min-chars']);
+  if (!/^\d+$/.test(flags['--long-page-min-chars']) || !Number.isSafeInteger(n) || n < 1 || n > MAX_LONG_PAGE_MIN_CHARS) {
+    fail(`--long-page-min-chars must be an integer between 1 and ${MAX_LONG_PAGE_MIN_CHARS}`);
+  }
+  opts.longPageMinChars = n;
+} else if (flags['--long-page']) {
+  opts.longPageMinChars = LONG_PAGE_MIN_CHARS;
+}
+if (typeof flags['--require-h4-long-pages'] === 'string') {
+  const minCount = Number(flags['--require-h4-long-pages']);
+  if (!/^\d+$/.test(flags['--require-h4-long-pages']) || !Number.isSafeInteger(minCount) || minCount < 1) fail('--require-h4-long-pages must be a positive integer');
+  opts.requireH4LongPages = { minCount, minChars: typeof opts.longPageMinChars === 'number' ? opts.longPageMinChars : LONG_PAGE_MIN_CHARS };
+}
 
-const world = generateSealedWorld(Number(seedText), knobs, scale);
+let world;
+try {
+  world = generateSealedWorld(Number(seedText), knobs, scale, opts);
+} catch (error) {
+  fail(error instanceof Error ? error.message : String(error));
+}
 const digest = sealedWorldDigest(world);
 console.log(`hard-sealed digest ${digest}`);
 console.log(`version ${world.version}, scale ${scale}, knob digest ${world.knob_digest}, ${world.entities.length} entities, ${world.docs.length} documents, ${world.tasks.length} tasks`);
+if (opts.longPageMinChars !== undefined || opts.requireH4LongPages !== undefined) {
+  const minChars = opts.requireH4LongPages?.minChars ?? (typeof opts.longPageMinChars === 'number' ? opts.longPageMinChars : LONG_PAGE_MIN_CHARS);
+  const summary = h4LongPageSummary(world, minChars);
+  console.log(`h4 long governing docs >= ${summary.minChars} chars: ${summary.qualifyingTasks}/${summary.totalH4} tasks (${summary.qualifyingDocs} docs, max ${summary.maxBodyChars} chars)`);
+}
 if (flags['--digest-only']) process.exit(0);
 
 const out = resolve(flags['--out']);
