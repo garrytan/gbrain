@@ -101,7 +101,7 @@
         {
           "arm": "whole-agent-particle",
           "max_budget_fraction": 0.1,
-          "part_under_test_ran": "10-question R111 pilot on public BEAM-1M dev 1m-16 at v0.60.793.0 with descriptive_view=false and verified read-only brain-snapshot reuse inside an isolated crew-granted paid Particle window passes evaluateR111Pilot (10/10 scored answers and gating judgments, read-only-reuse provenance verified, f6_build.ok=true, >=50% unforced gbrain tool activation on particle-1)",
+          "part_under_test_ran": "10-question R111 pilot cell s2b-ingest.gbrain-defaults.bn10-agent-particle on public BEAM-1M dev 1m-16 at v0.60.793.0 with descriptive_view=false and verified read-only brain-snapshot reuse from s2b-ingest.gbrain-defaults.bn10-agent inside an isolated crew-granted paid Particle window passes evaluateR111Pilot (10/10 scored answers and gating judgments, read-only-reuse provenance verified, f6_build.ok=true, >=50% unforced gbrain tool activation on particle-1)",
           "judge_passes": "claude-opus-5-5 passes the amended R138 blind 3-family model-panel 3-class check (>=100 decided items, minPerClass=5, <=15% cant_tell drop, 3-class kappa>=0.60) with error rates read separately on particle-1's own arm outputs",
           "units_supplied_at_rate": "all 10 pilot questions complete on particle-1 inside the granted window with zero budget stops, zero unbudgeted retries and zero PARTICLE_API_KEY exposure on frontier units"
         },

@@ -77,7 +77,7 @@ export type BG1BlockId = 'BG1-S1' | 'BG1';
 export type BG1CBlockId = 'BG1C-smoke' | 'BG1C';
 /** The SOTA loop's spend blocks: the dev test and the leader cache, each its own paid window and ledger run. */
 export type SotaBlockId = 'SOTA-dev' | 'SOTA-leader';
-export type BN10BlockId = 'BN10-dry' | 'BN10' | 'BN10-agent-dry' | 'BN10-agent' | 'BN10-agent-particle';
+export type BN10BlockId = 'BN10-dry' | 'BN10' | 'BN10-agent-dry' | 'BN10-agent' | 'BN10-agent-particle' | 'BN10-agent-particle-dry';
 export type WeeklyLineBlockId = 'BGW' | 'BGW-pilot' | 'BGW-judge';
 /** The cost-and-speed experiment's spend blocks (cs1.ts): the counted cells, the paid pilot and the keyless capacity check. */
 export type CS1BlockId = 'CS1' | 'CS1-pilot' | 'CS1-capacity';
@@ -923,7 +923,7 @@ export function estimateCell(def: Omit<CellDefinition, 'estimate'>): CellEstimat
       else if (arm.mode === 'native-default') add('readers', answers(r) * call(r, byReader(ASSUMPTIONS.vendor_default_tokens, def.system) * perCl100k(r, def.block) + overhead(r, def.block), outTokens(r, def.block)));
       else if (arm.mode === 'full-context') add('full_context', fullContextCost(set, r, n));
       else if (arm.mode === 'agent') {
-        const isBn10Agent = def.configuration === 'bn10-agent' || def.configuration === 'bn10-agent-particle' || def.block === 'BN10-agent' || def.block === 'BN10-agent-dry' || def.block === 'BN10-agent-particle';
+        const isBn10Agent = def.configuration === 'bn10-agent' || def.configuration === 'bn10-agent-particle' || def.block === 'BN10-agent' || def.block === 'BN10-agent-dry' || def.block === 'BN10-agent-particle' || def.block === 'BN10-agent-particle-dry';
         const a = isBn10Agent ? BN10_AGENT_ASSUMPTIONS.agent[def.system] : (def.set in SOTA_SETS ? SOTA_ASSUMPTIONS.agent : ASSUMPTIONS.agent)[def.system];
         add('agent', n * call(r, agentTokens(a[def.set], r), agentTokens(a[`output_${def.set}`] ?? a.output, r)));
         if (def.system === 'gbrain-defaults' && (def.set in SOTA_SETS || isBn10Agent)) {
@@ -1277,7 +1277,7 @@ export const F6_BLOCK_IDS: readonly F6BlockId[] = ['F6-S1', 'F6-T2', 'F6-D8', 'F
 export const RS1_BLOCK_IDS: readonly RS1BlockId[] = ['RS1-S1', 'RS1'];
 export const BG1_BLOCK_IDS: readonly BG1BlockId[] = ['BG1-S1', 'BG1'];
 export const BG1C_BLOCK_IDS: readonly BG1CBlockId[] = ['BG1C-smoke', 'BG1C'];
-export const BN10_BLOCK_IDS: readonly BN10BlockId[] = ['BN10-dry', 'BN10', 'BN10-agent-dry', 'BN10-agent', 'BN10-agent-particle'];
+export const BN10_BLOCK_IDS: readonly BN10BlockId[] = ['BN10-dry', 'BN10', 'BN10-agent-dry', 'BN10-agent', 'BN10-agent-particle', 'BN10-agent-particle-dry'];
 export const SOTA_BLOCK_IDS: readonly SotaBlockId[] = ['SOTA-dev', 'SOTA-leader'];
 export const WEEKLY_LINE_BLOCK_IDS: readonly WeeklyLineBlockId[] = ['BGW', 'BGW-pilot', 'BGW-judge'];
 export const CS1_BLOCK_IDS: readonly CS1BlockId[] = ['CS1', 'CS1-pilot', 'CS1-capacity'];

@@ -915,7 +915,7 @@ export async function runCell(def: CellDefinition, opts: CellOptions, deps: Cell
   }
   const keyless = opts.keyless ?? (proxyKeyless !== null ? proxyKeyless : (deps.corpus || (deps.reader && deps.judge) ? true : verifiedProxyMode(null)));
   const upstream: CellUpstream = { keyless, paid_window: keyless ? null : opts.paidWindow ?? null };
-  if (!upstream.keyless && cellUsesParticle(def, opts.arms) && (!deps.corpus || def.block === 'BN10-agent-particle') && !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(upstream.paid_window ?? '')) {
+  if (!upstream.keyless && cellUsesParticle(def, opts.arms) && (!deps.corpus || def.block === 'BN10-agent-particle' || def.block === 'BN10-agent-particle-dry') && !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(upstream.paid_window ?? '')) {
     throw refuse({
       code: 'PAID_FLAGS_MISSING',
       message: `paid particle-1 cell ${def.id} requires a crew-granted --paid-window`,
@@ -930,8 +930,11 @@ export async function runCell(def: CellDefinition, opts: CellOptions, deps: Cell
   if (brainSnapshotDir && !isInProcessGbrain) {
     throw refuse({ code: 'USAGE', message: `--brain-snapshot-dir is only supported on in-process gbrain-defaults cells (not ${def.id})`, why: 'verified brain-snapshot reuse loads an in-process PGLite brain snapshot', fix: { next: 'report' } });
   }
-  if (exportBrainSnapshot && !isInProcessGbrain) {
-    throw refuse({ code: 'USAGE', message: `--export-brain-snapshot is only supported on in-process gbrain-defaults cells (not ${def.id})`, why: 'brain-snapshot export captures an in-process PGLite brain after ingest', fix: { next: 'report' } });
+  if (brainSnapshotDir && def.brain_snapshot_reuse?.read_only !== true) {
+    throw refuse({ code: 'USAGE', message: `--brain-snapshot-dir is only permitted on cells declaring brain_snapshot_reuse (not ${def.id})`, why: 'a producer cell must build or resume its own brain rather than silently reusing another cell\'s snapshot', fix: { next: 'report' } });
+  }
+  if (exportBrainSnapshot && (!isInProcessGbrain || def.brain_snapshot_reuse)) {
+    throw refuse({ code: 'USAGE', message: `--export-brain-snapshot is only supported on non-reusing in-process gbrain-defaults cells (not ${def.id})`, why: 'brain-snapshot export captures an in-process PGLite brain after ingest', fix: { next: 'report' } });
   }
   if (brainSnapshotDir && exportBrainSnapshot) {
     throw refuse({ code: 'USAGE', message: 'pass at most one of --brain-snapshot-dir or --export-brain-snapshot', why: 'a run either exports a fresh brain snapshot or reuses an existing verified read-only snapshot', fix: { next: 'report' } });
@@ -1107,7 +1110,7 @@ export async function runCell(def: CellDefinition, opts: CellOptions, deps: Cell
         realizations.set(convId, rid); live.add(rid);
         continue;
       }
-      const ingest = await ingestConversation(rid, convId, attempt);
+      const ingest = await ingestConversation(rid, convId, attempt, fresh);
       if (ingest === 'stopped') break;
       carryForward(convId, rid, attempt, redo);
       realizations.set(convId, rid); live.add(rid);
@@ -1172,7 +1175,7 @@ export async function runCell(def: CellDefinition, opts: CellOptions, deps: Cell
   return { cell: def.id, out, status: invalidReasons.length ? 'invalid' : armResults.every(a => a.status === 'complete') && !stopped ? 'complete' : 'partial', arms: armResults, stopped, invalid_reasons: invalidReasons, ...(share ? { share } : {}) };
 
   // ─── Ingest ───
-  async function ingestConversation(rid: string, convId: string, attempt: number): Promise<'ok' | 'stopped'> {
+  async function ingestConversation(rid: string, convId: string, attempt: number, fresh = false): Promise<'ok' | 'stopped'> {
     const conv = byConv.get(convId)!;
     const ns = sanitizer.ns(convId);
     staging.event({ realization_id: rid, conversation: convId, attempt, event: 'started', at: new Date().toISOString() });
@@ -1180,33 +1183,36 @@ export async function runCell(def: CellDefinition, opts: CellOptions, deps: Cell
     const sessionsSha = (brainSnapshotDir || exportBrainSnapshot)
       ? sessionsDigest(plan.map(p => ({ source_id: p.input.source_id, event_time: p.event_time, turns: p.input.turns })))
       : '';
-    if (brainSnapshotDir) {
+
+    const readPinnedChecksum = (rootDir: string, cliSha: string | null, allowMissingEntry = false): string | null => {
+      let expectedSha = cliSha;
+      const checksumsPath = join(rootDir, 'checksums.json');
+      if (!existsSync(checksumsPath)) return expectedSha;
+      let parsed: unknown;
+      try { parsed = JSON.parse(readFileSync(checksumsPath, 'utf8')); }
+      catch (e) { throw refuse({ code: 'PREFLIGHT_FAILED', message: `unreadable checksums.json in ${rootDir}: ${(e as Error).message}`, why: 'snapshot checksums must parse cleanly before reuse', fix: { next: 'report' } }); }
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw refuse({ code: 'PREFLIGHT_FAILED', message: `invalid checksums.json in ${rootDir}: expected a JSON object mapping conversation ids to sha256 hashes`, why: 'snapshot checksums must be a valid map before reuse', fix: { next: 'report' } });
+      }
+      const fromFile = (parsed as Record<string, unknown>)[convId];
+      if (fromFile === undefined && allowMissingEntry) return expectedSha;
+      if (typeof fromFile !== 'string' || !/^[0-9a-f]{64}$/i.test(fromFile)) {
+        throw refuse({ code: 'PREFLIGHT_FAILED', message: `checksums.json in ${rootDir} is missing a valid 64-hex sha256 entry for ${convId}`, why: 'when checksums.json is present, every reused conversation must match a pinned sha256', fix: { next: 'report' } });
+      }
+      if (expectedSha && fromFile !== expectedSha) {
+        throw refuse({ code: 'PREFLIGHT_FAILED', message: `snapshot checksum mismatch for ${convId}: --brain-snapshot-sha256 (${expectedSha.slice(0, 12)}) != checksums.json (${fromFile.slice(0, 12)})`, why: 'pinned snapshot hashes must agree', fix: { next: 'report' } });
+      }
+      return expectedSha ?? fromFile;
+    };
+
+    const loadSnapshotRealization = async (
+      targetSnapDir: string,
+      expectedSourceCellId: string,
+      expectedSha: string | null,
+      provenanceMode: BrainSnapshotProvenance['mode'],
+    ) => {
       if (!(system instanceof GbrainAgentSystem)) {
         throw refuse({ code: 'PREFLIGHT_FAILED', message: `cell ${def.id} cannot load a brain snapshot: system is not GbrainAgentSystem`, why: 'verified brain-snapshot reuse requires GbrainAgentSystem', fix: { next: 'report' } });
-      }
-      if (!convId || convId === '.' || convId === '..' || /[\\/\0]/.test(convId)) {
-        throw refuse({ code: 'PREFLIGHT_FAILED', message: `unsafe conversation id for brain snapshot lookup: ${JSON.stringify(convId)}`, why: 'conversation ids must be safe single path segments', fix: { next: 'report' } });
-      }
-      const perConvDir = join(brainSnapshotDir, convId);
-      const targetSnapDir = existsSync(join(perConvDir, 'snapshot.json')) ? perConvDir
-        : existsSync(join(brainSnapshotDir, 'snapshot.json')) ? brainSnapshotDir : perConvDir;
-      let expectedSha = brainSnapshotSha256;
-      const checksumsPath = join(brainSnapshotDir, 'checksums.json');
-      if (existsSync(checksumsPath)) {
-        let parsed: unknown;
-        try { parsed = JSON.parse(readFileSync(checksumsPath, 'utf8')); }
-        catch (e) { throw refuse({ code: 'PREFLIGHT_FAILED', message: `unreadable checksums.json in ${brainSnapshotDir}: ${(e as Error).message}`, why: 'snapshot checksums must parse cleanly before reuse', fix: { next: 'report' } }); }
-        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-          throw refuse({ code: 'PREFLIGHT_FAILED', message: `invalid checksums.json in ${brainSnapshotDir}: expected a JSON object mapping conversation ids to sha256 hashes`, why: 'snapshot checksums must be a valid map before reuse', fix: { next: 'report' } });
-        }
-        const fromFile = (parsed as Record<string, unknown>)[convId];
-        if (typeof fromFile !== 'string' || !/^[0-9a-f]{64}$/i.test(fromFile)) {
-          throw refuse({ code: 'PREFLIGHT_FAILED', message: `checksums.json in ${brainSnapshotDir} is missing a valid 64-hex sha256 entry for ${convId}`, why: 'when checksums.json is present, every reused conversation must match a pinned sha256', fix: { next: 'report' } });
-        }
-        if (expectedSha && fromFile !== expectedSha) {
-          throw refuse({ code: 'PREFLIGHT_FAILED', message: `snapshot checksum mismatch for ${convId}: --brain-snapshot-sha256 (${expectedSha.slice(0, 12)}) != checksums.json (${fromFile.slice(0, 12)})`, why: 'pinned snapshot hashes must agree', fix: { next: 'report' } });
-        }
-        expectedSha = expectedSha ?? fromFile;
       }
       const t0 = performance.now();
       let manifest;
@@ -1216,7 +1222,7 @@ export async function runCell(def: CellDefinition, opts: CellOptions, deps: Cell
           conversationId: convId,
           sessionsSha256: sessionsSha,
           upstreamKeyless: upstream.keyless,
-          expectedSourceCellId: def.brain_snapshot_reuse?.source_cell ?? null,
+          expectedSourceCellId,
           expectedSnapshotSha256: expectedSha,
           expectedSourceIds: plan.map(p => p.input.source_id),
         });
@@ -1224,7 +1230,7 @@ export async function runCell(def: CellDefinition, opts: CellOptions, deps: Cell
         throw refuse({
           code: 'PREFLIGHT_FAILED',
           message: `failed to load verified read-only brain snapshot for ${convId}: ${(e as Error).message}`,
-          why: 'snapshot-reusing cells fail closed on any missing, tampered, wrong-build, wrong-conversation, or mismatched-mode snapshot',
+          why: 'snapshot-backed runs fail closed on any missing, tampered, wrong-build, wrong-conversation, or mismatched-mode snapshot',
           fix: { next: 'report', user_message: `verify ${targetSnapDir} matches ${def.id} and rerun` },
         });
       }
@@ -1232,7 +1238,7 @@ export async function runCell(def: CellDefinition, opts: CellOptions, deps: Cell
         ? { ...(manifest.f6_build as F6BuildSummary), reused_snapshot: true, snapshot_sha256: manifest.snapshot_sha256, source_cell_id: manifest.source_cell_id }
         : undefined;
       const snapProvenance: BrainSnapshotProvenance = {
-        mode: 'read-only-reuse',
+        mode: provenanceMode,
         source_cell_id: manifest.source_cell_id,
         snapshot_sha256: manifest.snapshot_sha256,
         files_sha256: manifest.files_sha256,
@@ -1264,7 +1270,48 @@ export async function runCell(def: CellDefinition, opts: CellOptions, deps: Cell
         ingest,
         probes: [],
       });
+      return manifest;
+    };
+
+    if (brainSnapshotDir) {
+      if (!convId || convId === '.' || convId === '..' || /[\\/\0]/.test(convId)) {
+        throw refuse({ code: 'PREFLIGHT_FAILED', message: `unsafe conversation id for brain snapshot lookup: ${JSON.stringify(convId)}`, why: 'conversation ids must be safe single path segments', fix: { next: 'report' } });
+      }
+      const perConvDir = join(brainSnapshotDir, convId);
+      const targetSnapDir = existsSync(join(perConvDir, 'snapshot.json')) ? perConvDir
+        : existsSync(join(brainSnapshotDir, 'snapshot.json')) ? brainSnapshotDir : perConvDir;
+      const expectedSha = readPinnedChecksum(brainSnapshotDir, brainSnapshotSha256, false);
+      await loadSnapshotRealization(targetSnapDir, def.brain_snapshot_reuse!.source_cell, expectedSha, 'read-only-reuse');
       return 'ok';
+    }
+    if (exportBrainSnapshot) {
+      if (!convId || convId === '.' || convId === '..' || /[\\/\0]/.test(convId)) {
+        throw refuse({ code: 'PREFLIGHT_FAILED', message: `unsafe conversation id for brain snapshot export: ${JSON.stringify(convId)}`, why: 'conversation ids must be safe single path segments', fix: { next: 'report' } });
+      }
+      const perConvDir = join(exportBrainSnapshot, convId);
+      if (existsSync(join(perConvDir, 'snapshot.json'))) {
+        if (fresh) {
+          throw refuse({
+            code: 'PREFLIGHT_FAILED',
+            message: `--fresh-before cannot overwrite existing immutable brain snapshot at ${perConvDir}`,
+            why: 'exported brain snapshots are immutable once written; point --export-brain-snapshot at a fresh directory for a fresh re-ingest',
+            fix: { next: 'report', user_message: 'pass a fresh --export-brain-snapshot directory for a --fresh-before rerun' },
+          });
+        }
+        // Producer resume: reload this cell's own verified snapshot instead of re-paying F6 ingest and failing on overwrite.
+        const expectedSha = readPinnedChecksum(exportBrainSnapshot, null, true);
+        const manifest = await loadSnapshotRealization(perConvDir, def.id, expectedSha, 'exported');
+        const checksumsPath = join(exportBrainSnapshot, 'checksums.json');
+        const existingChecksums: Record<string, string> = existsSync(checksumsPath)
+          ? JSON.parse(readFileSync(checksumsPath, 'utf8')) as Record<string, string>
+          : {};
+        if (!existingChecksums[convId]) {
+          existingChecksums[convId] = manifest.snapshot_sha256;
+          const sortedChecksums = Object.fromEntries(Object.entries(existingChecksums).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
+          writeAtomic(checksumsPath, JSON.stringify(sortedChecksums, null, 2) + '\n');
+        }
+        return 'ok';
+      }
     }
     const heldBack = def.probes.held_back ?? 0;
     const bulk = heldBack ? plan.slice(0, Math.max(0, plan.length - heldBack)) : plan;
@@ -2084,7 +2131,7 @@ const VM_VCPU = 4;
 /** The provider keys a cell's VM receives (ubi-runner --pass): only its metering proxy reads them; the cell sees dummy keys. */
 const PROVIDER_KEYS = { openai: 'OPENAI_API_KEY', anthropic: 'ANTHROPIC_API_KEY', voyage: 'VOYAGE_API_KEY', particle: COMPAT_PROVIDERS.particle.key_env, gemini: COMPAT_PROVIDERS.gemini.key_env } as const;
 /** Waves: T1 first (S1 shim shards packed under the overnight cap), then each T2 set after T1 settles, in the preregistered scope-reduction order reversed. */
-const T2_WAVES: Record<string, number> = { 'T2-S2b': 1, 'T2-S3': 2, 'T2-S2a': 3, 'T2-S4-S5': 4, 'F6-T2': 1, 'F6-D8': 2, 'F6-S4': 3, 'F6-dry': 1, 'F6-P1': 1, 'RS1-S1': 1, RS1: 1, 'BG1-S1': 1, BG1: 1, 'BG1C-smoke': 1, BG1C: 1, 'BN10-agent': 1, 'BN10-agent-dry': 1, 'BN10-agent-particle': 1, BGW: 1, 'BGW-pilot': 1, 'BGW-judge': 1, CS1: 1, 'CS1-pilot': 1, 'CS1-capacity': 1 };
+const T2_WAVES: Record<string, number> = { 'T2-S2b': 1, 'T2-S3': 2, 'T2-S2a': 3, 'T2-S4-S5': 4, 'F6-T2': 1, 'F6-D8': 2, 'F6-S4': 3, 'F6-dry': 1, 'F6-P1': 1, 'RS1-S1': 1, RS1: 1, 'BG1-S1': 1, BG1: 1, 'BG1C-smoke': 1, BG1C: 1, 'BN10-agent': 1, 'BN10-agent-dry': 1, 'BN10-agent-particle': 1, 'BN10-agent-particle-dry': 1, BGW: 1, 'BGW-pilot': 1, 'BGW-judge': 1, CS1: 1, 'CS1-pilot': 1, 'CS1-capacity': 1 };
 
 /** In-process systems whose adapter drives the bundle's own container: the unit builds it at setup and brings it up around the run like a shim stack (A19). */
 const IN_PROCESS_STACKS = new Set(['ext-agent-runtime']);
@@ -2108,9 +2155,10 @@ export function campaignCells(m: Manifest, opts: { smoke?: boolean; vcpuCapNight
   const waveOf = new Map(t1Units.map((u, k) => [`${u.c.id}|${u.i}`, Math.floor(k / perWave) + 1]));
   const spec = (c: CellDefinition, i: number, smoke: boolean): CellSpec => {
     const id = `${c.id}${c.shards > 1 ? `.c${i}` : ''}`;
+    const canExportSnapshot = c.runner === 'in-process' && c.system === 'gbrain-defaults' && !c.brain_snapshot_reuse;
     const exportFlag = opts.exportBrainSnapshot
-      ? (!c.brain_snapshot_reuse ? ['--export-brain-snapshot', opts.exportBrainSnapshot] : [])
-      : (c.id === 's1.gbrain-defaults.bn10-agent' ? ['--export-brain-snapshot', '"$SHOOTOUT_OUT/brain-snapshots"'] : []);
+      ? (canExportSnapshot ? ['--export-brain-snapshot', opts.exportBrainSnapshot] : [])
+      : ((c.id === 's1.gbrain-defaults.bn10-agent' || c.id === 's2b-ingest.gbrain-defaults.bn10-agent') ? ['--export-brain-snapshot', '"$SHOOTOUT_OUT/brain-snapshots"'] : []);
     const reuseFlag = c.brain_snapshot_reuse
       ? ['--brain-snapshot-dir', opts.brainSnapshotDir ?? '"$SHOOTOUT_BRAIN_SNAPSHOT_DIR"']
       : [];

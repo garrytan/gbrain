@@ -259,6 +259,7 @@ export function evaluateR111Pilot(cellOutDir: string, opts: R111PilotOptions): R
   const cellsDir = join(root, 'cells');
   const answers: AnswerRecord[] = [];
   const judgments: JudgmentRecord[] = [];
+  const runCellIds = new Set<string>();
   let cellDirs = 0;
   let corruptLines = 0;
   let allReceiptsComplete = true;
@@ -288,10 +289,12 @@ export function evaluateR111Pilot(cellOutDir: string, opts: R111PilotOptions): R
       }
       try {
         const receipt = JSON.parse(readFileSync(receiptPath, 'utf8')) as {
+          run_cell?: string;
           run_status?: string;
           stopped?: string | null;
           instrument?: { judge?: string | null };
         };
+        if (typeof receipt.run_cell === 'string' && receipt.run_cell) runCellIds.add(receipt.run_cell);
         if (receipt.run_status !== 'complete') {
           allReceiptsComplete = false;
           reasons.push(`cells/${d} run_status=${JSON.stringify(receipt.run_status)} (expected "complete")`);
@@ -320,7 +323,9 @@ export function evaluateR111Pilot(cellOutDir: string, opts: R111PilotOptions): R
   let brainSnapshot: BrainSnapshotProvenance | null = null;
   const runsDir = join(root, 'runs');
   if (existsSync(runsDir)) {
-    for (const d of readdirSync(runsDir, { withFileTypes: true }).filter(e => e.isDirectory()).map(e => e.name).sort()) {
+    const runDirs = readdirSync(runsDir, { withFileTypes: true }).filter(e => e.isDirectory()).map(e => e.name).sort();
+    const scopedDirs = runCellIds.size ? runDirs.filter(d => runCellIds.has(d)) : runDirs;
+    for (const d of scopedDirs) {
       const ev = readNdjsonChecked<{
         event?: string;
         ingest?: { finish?: { f6_build?: Record<string, unknown> } };
@@ -346,7 +351,13 @@ export function evaluateR111Pilot(cellOutDir: string, opts: R111PilotOptions): R
 
   const perReader: R111PilotReport['per_reader'] = {};
   for (const r of expectedReaders) {
-    const sub = answers.filter(a => a.reader === r);
+    // Deduplicate by question_id (taking the latest record per question) so duplicate rows never inflate completeness.
+    const latestByQuestion = new Map<string, AnswerRecord>();
+    for (const a of answers) {
+      if (a.reader !== r) continue;
+      latestByQuestion.set(a.question_id ?? a.answer_id, a);
+    }
+    const sub = [...latestByQuestion.values()];
     const scored = sub.filter(a => a.outcome === 'scored');
     const scoredIds = new Set(scored.map(a => a.answer_id));
     const judgedIds = new Set(

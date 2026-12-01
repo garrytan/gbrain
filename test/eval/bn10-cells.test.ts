@@ -110,6 +110,7 @@ describe('40-turn gbrain-agent BEAM-10M cells (bn10-agent)', () => {
       's1.gbrain-defaults.bn10-agent-particle',
       's2b-ingest.gbrain-defaults.bn10-agent',
       's2b-ingest.baseline-file-agent.baseline',
+      's2b-ingest.gbrain-defaults.bn10-agent-particle',
     ]);
     for (const c of addons) {
       expect(definitionProblems(c, KINDS)).toEqual([]);
@@ -118,7 +119,7 @@ describe('40-turn gbrain-agent BEAM-10M cells (bn10-agent)', () => {
       expect(c.estimate.lines.judges).toBeUndefined();
       for (const a of c.arms) expect(a.frontier?.settings).toEqual(PER_READER_JUDGE_SETTINGS);
     }
-    const [s1Agent, s1Particle, dryAgent, dryBase] = addons;
+    const [s1Agent, s1Particle, dryAgent, dryBase, dryParticle] = addons;
     for (const c of [s1Agent, dryAgent, dryBase]) {
       expect(cellUsesParticle(c)).toBe(false);
       expect(c.arms.map(a => [a.id, a.mode, a.readers])).toEqual([['whole-agent', 'agent', [OPUS, SOL, NEON]]]);
@@ -136,6 +137,12 @@ describe('40-turn gbrain-agent BEAM-10M cells (bn10-agent)', () => {
     expect(s1Particle.estimate.lines.ingest ?? 0).toBe(0);
     expect(s1Particle.estimate.lines.extraction ?? 0).toBe(0);
     expect(s1Particle.estimate.lines.fact_embeddings ?? 0).toBe(0);
+    expect(cellUsesParticle(dryParticle)).toBe(true);
+    expect(dryParticle.block).toBe('BN10-agent-particle-dry');
+    expect(dryParticle.shards).toBe(1);
+    expect(dryParticle.brain_snapshot_reuse).toEqual({ source_cell: 's2b-ingest.gbrain-defaults.bn10-agent', read_only: true });
+    expect(dryParticle.estimate.lines.ingest ?? 0).toBe(0);
+    expect(dryParticle.estimate.lines.extraction ?? 0).toBe(0);
 
     expect(s1Agent.configuration).toBe(BN10_AGENT_CONFIGURATION);
     expect(s1Agent.shards).toBe(10);

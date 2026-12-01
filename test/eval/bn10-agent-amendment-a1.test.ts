@@ -112,12 +112,13 @@ describe('Amendment A1: descriptive_view decoupling and brain_snapshot_reuse def
       units: {
         campaign_id: 'q1-scoreboard-bn10-agent-prod',
         cap_usd: 450,
-        units: ['s1.gbrain-defaults.bn10-agent.c0'],
+        units: ['s1.gbrain-defaults.bn10-agent.c0', 's2b-ingest.baseline-file-agent.baseline'],
         cell_manifest: 'bn10',
         export_brain_snapshot: '/srv/snaps/bn10-v0.60.793.0',
       },
     });
-    expect(prod.cells[0]!.command).toContain('--export-brain-snapshot /srv/snaps/bn10-v0.60.793.0');
+    expect(prod.cells.find(c => c.id === 's1.gbrain-defaults.bn10-agent.c0')!.command).toContain('--export-brain-snapshot /srv/snaps/bn10-v0.60.793.0');
+    expect(prod.cells.find(c => c.id === 's2b-ingest.baseline-file-agent.baseline')!.command).not.toContain('--export-brain-snapshot');
 
     const cons = campaignManifest(m, {
       units: {
@@ -370,6 +371,172 @@ describe('Amendment A1: verified read-only v0.60.793.0 brain-snapshot export, re
       probeIntervalMs: 5,
       probeTimeoutMs: 2000,
     }, { corpus: fixtureCorpus })).rejects.toThrow(/missing a valid 64-hex sha256/i);
+
+    // 2g. Non-reusing producer cell refuses --brain-snapshot-dir so it can never silently skip its own build
+    await expect(runCell(prodDef, {
+      out: join(tmp, 'prod-refuse-reuse'),
+      keyless: true,
+      embed: 'hash',
+      brainSnapshotDir: cellSnapRoot,
+      probeIntervalMs: 5,
+      probeTimeoutMs: 2000,
+    }, { corpus: fixtureCorpus })).rejects.toThrow(/only permitted on cells declaring brain_snapshot_reuse/i);
+  }, 120_000);
+
+  test('producer shard resumes mid-Phase-2 from its own immutable exported snapshot with zero F6 re-extraction, and dev particle pilot passes evaluateR111Pilot end-to-end', async () => {
+    const m = buildBN10Manifest();
+    const rawDevProd = m.addon_cells!.find(c => c.id === 's2b-ingest.gbrain-defaults.bn10-agent')!;
+    const rawDevP1 = m.addon_cells!.find(c => c.id === 's2b-ingest.gbrain-defaults.bn10-agent-particle')!;
+    const devProdDef: CellDefinition = {
+      ...rawDevProd,
+      selection: { kind: 'all' },
+      only_conversations: undefined,
+      arms: [{ ...rawDevProd.arms[0]!, readers: [OPUS], frontier: { ...rawDevProd.arms[0]!.frontier!, judges: ['openai:gpt-6.2-astra'], judge_by_reader: { [OPUS]: 'openai:gpt-6.2-astra' } } }],
+    };
+    const devP1Def: CellDefinition = { ...rawDevP1, selection: { kind: 'all' }, only_conversations: undefined };
+
+    const outProd = join(tmp, 'resume-prod-out');
+    const snapDir = join(tmp, 'resume-prod-snaps');
+    const stubJudge = { async chat() { return { text: JSON.stringify({ score: 1, reason: 'ok' }), input_tokens: 10, output_tokens: 5, cached: false, finish: 'stop', usage: null, response_model: null, attempt_errors: [] }; } };
+
+    // Run 1: ingest + export snapshot, then stop before Phase 2 answers (simulating a VM restart mid-shard).
+    let run1ExtractCalls = 0;
+    const sys1 = new GbrainAgentSystem({
+      workDir: join(tmp, 'resume-sys1'),
+      embed: 'hash',
+      f6: true,
+      extractCapUsd: 1,
+      extractor: async () => {
+        run1ExtractCalls++;
+        return [{ fact: 'Maya adopted Biscuit at Riverside', kind: 'event', entity: 'Maya', entity_slug: 'people/maya', valid_from: new Date('2025-05-01T00:00:00Z') }];
+      },
+      scripted: () => () => ({ name: 'submit_answer', args: { answer: 'Riverside' } }),
+    });
+    try {
+      const r1 = await runCell(devProdDef, {
+        out: outProd,
+        keyless: true,
+        embed: 'hash',
+        exportBrainSnapshot: snapDir,
+        stopAfterQuestions: 0,
+        probeIntervalMs: 5,
+        probeTimeoutMs: 2000,
+      }, { corpus: fixtureCorpus, system: sys1, judge: stubJudge });
+      expect(r1.status).toBe('partial');
+      expect(run1ExtractCalls).toBeGreaterThan(0);
+    } finally {
+      await sys1.close();
+    }
+    const shaAfterRun1 = (JSON.parse(readFileSync(join(snapDir, 'checksums.json'), 'utf8')) as Record<string, string>)['1m-16']!;
+    expect(shaAfterRun1).toMatch(/^[0-9a-f]{64}$/);
+
+    // Run 2 (resume in a brand-new process/system): MUST reload the verified exported snapshot with ZERO extractor calls and finish complete!
+    let run2ExtractCalls = 0;
+    const sys2 = new GbrainAgentSystem({
+      workDir: join(tmp, 'resume-sys2'),
+      embed: 'hash',
+      f6: true,
+      extractCapUsd: 1,
+      extractor: async () => {
+        run2ExtractCalls++;
+        throw new Error('producer resume must never re-run F6 extraction when its exported snapshot exists');
+      },
+      scripted: () => history => history.length === 0
+        ? { name: 'recall', args: { query: 'Riverside Biscuit' } }
+        : { name: 'submit_answer', args: { answer: 'Riverside' } },
+    });
+    try {
+      const r2 = await runCell(devProdDef, {
+        out: outProd,
+        keyless: true,
+        embed: 'hash',
+        exportBrainSnapshot: snapDir,
+        probeIntervalMs: 5,
+        probeTimeoutMs: 2000,
+      }, { corpus: fixtureCorpus, system: sys2, judge: stubJudge });
+      expect(r2.status).toBe('complete');
+      expect(r2.stopped).toBeNull();
+      expect(run2ExtractCalls).toBe(0);
+    } finally {
+      await sys2.close();
+    }
+    // Checksum stayed byte-identical and producer pilot passes evaluateR111Pilot.
+    expect((JSON.parse(readFileSync(join(snapDir, 'checksums.json'), 'utf8')) as Record<string, string>)['1m-16']).toBe(shaAfterRun1);
+    const prodPilot = evaluateR111Pilot(outProd, { expectedReaders: [OPUS], expectedQuestions: 1, requireGbrainTools: true });
+    expect(prodPilot.passes).toBe(true);
+
+    // Run 3: --fresh-before against an existing immutable snapshot refuses fail-closed (never silently overwrites).
+    const sysFresh = new GbrainAgentSystem({
+      workDir: join(tmp, 'resume-sys-fresh'),
+      embed: 'hash',
+      f6: true,
+      extractCapUsd: 1,
+      extractor: async () => [],
+      scripted: () => () => ({ name: 'submit_answer', args: { answer: 'x' } }),
+    });
+    try {
+      await expect(runCell(devProdDef, {
+        out: outProd,
+        keyless: true,
+        embed: 'hash',
+        exportBrainSnapshot: snapDir,
+        freshBefore: '2099-01-01T00:00:00Z',
+        probeIntervalMs: 5,
+        probeTimeoutMs: 2000,
+      }, { corpus: fixtureCorpus, system: sysFresh, judge: stubJudge })).rejects.toThrow(/--fresh-before cannot overwrite/i);
+    } finally {
+      await sysFresh.close();
+    }
+
+    // Run 4: dev particle pilot cell (s2b-ingest.gbrain-defaults.bn10-agent-particle) reuses that exact 1m-16 snapshot
+    // through runCell with ZERO extractor calls and passes evaluateR111Pilot({ requireSnapshotReuse: true })!
+    const outDevP1 = join(tmp, 'resume-dev-p1-out');
+    let p1ExtractCalls = 0;
+    const sysP1 = new GbrainAgentSystem({
+      workDir: join(tmp, 'resume-sys-p1'),
+      embed: 'hash',
+      f6: true,
+      extractCapUsd: 1,
+      extractor: async () => {
+        p1ExtractCalls++;
+        throw new Error('particle reuse cell must never run extractor');
+      },
+      scripted: () => history => history.length === 0
+        ? { name: 'recall', args: { query: 'Riverside Biscuit' } }
+        : { name: 'submit_answer', args: { answer: 'Riverside' } },
+    });
+    try {
+      const rp1 = await runCell(devP1Def, {
+        out: outDevP1,
+        keyless: true,
+        embed: 'hash',
+        brainSnapshotDir: snapDir,
+        probeIntervalMs: 5,
+        probeTimeoutMs: 2000,
+      }, { corpus: fixtureCorpus, system: sysP1, judge: stubJudge });
+      expect(rp1.status).toBe('complete');
+      expect(p1ExtractCalls).toBe(0);
+    } finally {
+      await sysP1.close();
+    }
+    const p1Pilot = evaluateR111Pilot(outDevP1, {
+      expectedReaders: [PARTICLE],
+      expectedQuestions: 1,
+      requireGbrainTools: true,
+      requireSnapshotReuse: true,
+      expectedSourceCellId: 's2b-ingest.gbrain-defaults.bn10-agent',
+      expectedSnapshotSha256: shaAfterRun1,
+    });
+    expect(p1Pilot.passes).toBe(true);
+    expect(p1Pilot.gates.snapshot_reuse_verified).toBe(true);
+
+    // Paid dev particle cell still refuses programmatically without --paid-window.
+    await expect(runCell(devP1Def, {
+      out: join(tmp, 'dev-p1-paid-refuse'),
+      keyless: false,
+      embed: 'hash',
+      brainSnapshotDir: snapDir,
+    }, { corpus: fixtureCorpus })).rejects.toThrow(/paid-window|paid particle-1/i);
   }, 120_000);
 });
 
@@ -460,6 +627,7 @@ describe('Amendment A1 (Opus Note 2): Stage-0 (--limit 6) separated from 10-Q R1
         const aid = `${r}-q${i}`;
         ansLines.push(JSON.stringify({
           answer_id: aid,
+          question_id: `q${i}`,
           reader: r,
           outcome: 'scored',
           tool_calls: opts.toolEvery ? { query: { calls: 1, failed: 0 } } : {},
@@ -505,12 +673,15 @@ describe('Amendment A1 (Opus Note 2): Stage-0 (--limit 6) separated from 10-Q R1
     expect(passFrontier.passes).toBe(true);
     expect(passFrontier.verdict).toBe('PASS');
 
-    // Only 6 questions (Stage-0 slice) fails the 10-Q R111 completeness gate.
+    // Only 6 questions (Stage-0 slice) fails the 10-Q R111 completeness gate — even if duplicate rows appear for the same question_id.
     const only6 = join(tmp, 'r111-only-6');
     writeSynthPilot(only6, { readers: [OPUS, SOL, NEON], nQuestions: 6, canonicalJudge: null, f6Ok: true, toolEvery: true });
+    const origAns = readFileSync(join(only6, 'cells', 'pilot.arm', 'answers.ndjson'), 'utf8');
+    writeFileSync(join(only6, 'cells', 'pilot.arm', 'answers.ndjson'), origAns + origAns);
     const fail6 = evaluateR111Pilot(only6, { expectedReaders: [OPUS, SOL, NEON], requireGbrainTools: true });
     expect(fail6.passes).toBe(false);
     expect(fail6.gates.per_reader_complete).toBe(false);
+    expect(fail6.per_reader[OPUS]!.scored).toBe(6);
 
     // Coupled canonical gpt-4.1-mini judge fails descriptive_view_off gate.
     const coupled = join(tmp, 'r111-coupled');
