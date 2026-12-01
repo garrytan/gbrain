@@ -304,17 +304,19 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g3 rules of t
   });
 
   test('the entity identity read keeps pages the caller may read in a granted source, on both routes', async () => {
+    // The ids are the answer's own (g1, g2, ...): the pages named and the number of groups they fall in are what stays.
+    const slugsAndGroups: Pick = v => (Array.isArray(v) ? { slugs: (v as Row[]).map(r => String(r.slug)).sort(), groups: new Set((v as Row[]).map(r => r.entity_id)).size } : v);
     const pages = [{ sourceId: 'default', slug: ALICE }, { sourceId: 'default', slug: 'notes/hush' }, { sourceId: 'team', slug: BOB }];
     expect(field('slug')(await owner.readEntityIdentityIdsForPages(pages))).toEqual([BOB, 'notes/hush', ALICE].sort());
     expect({
-      wide: await both('readEntityIdentityIdsForPages', [pages], WIDE, field('entity_id', 'slug')),
-      bound: await both('readEntityIdentityIdsForPages', [pages], BOUND_DEFAULT, field('entity_id', 'slug')),
-      outside: await both('readEntityIdentityIdsForPages', [pages], TEAM_LIST, field('entity_id', 'slug')),
+      wide: await both('readEntityIdentityIdsForPages', [pages], WIDE, slugsAndGroups),
+      bound: await both('readEntityIdentityIdsForPages', [pages], BOUND_DEFAULT, slugsAndGroups),
+      outside: await both('readEntityIdentityIdsForPages', [pages], TEAM_LIST, slugsAndGroups),
       none: await both('readEntityIdentityIdsForPages', [pages], null, same),
     }).toEqual({
-      wide: twice([`ent-alice:${ALICE}`, `ent-bob:${BOB}`]),
-      bound: twice([`ent-alice:${ALICE}`]),
-      outside: twice([`ent-bob:${BOB}`]),
+      wide: twice({ slugs: [ALICE, BOB].sort(), groups: 2 }),
+      bound: twice({ slugs: [ALICE], groups: 1 }),
+      outside: twice({ slugs: [BOB], groups: 1 }),
       none: twice([]),
     });
   });

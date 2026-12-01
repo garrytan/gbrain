@@ -642,6 +642,13 @@ Slice g1 also fixed these (coordinator rulings EMBER-L3:0912-PST and EMBER-L3-g1
     limit, so a dropped row never displaces a readable one. `readPageAliasRows` and `readTextMentionPages` take a source list and a slug
     list and the store reads once for every (source, slug) pair, so the distinct sources of the grant times the distinct slugs
     may not pass 16384: a longer pair list is refused (`probe_too_large`) before any read. The other list reads build no pair and need no bound.
+  - `readEntityIdentityIdsForPages` sends no stored group id. The id of an automatic group is `dedupe-auto/` plus 16 hex digits of an
+    unsalted SHA-256 over every member's source and slug, and `person-` ids hold the same kind of hash, so a caller that saw one next
+    to a readable member could hash candidate pairs offline and confirm a member it may not read (a page of a source outside the
+    grant, or a private page). The only consumers of the id (`identityIdsForPages`: federated recall's namesake check and the dedupe
+    command) compare ids within one answer, so each remote row carries an id of the answer's own (`g1`, `g2`, ... in order of first
+    appearance; the same token for readable members of one group). An automatic group keeps its `dedupe-auto/` prefix, which the dedupe
+    command reads, and which names no member. A local caller sees the stored ids.
   - Run the member under the caller's page policy, for `readPrefixDirs` (a `privacy` argument that the engine SQL
     applies; the server now runs it under `caller` whatever the client sent, `floor` included) and
     `listNameVariantCandidates` (answered by `listVisibleNameVariantCandidates` under the page policy of the call).

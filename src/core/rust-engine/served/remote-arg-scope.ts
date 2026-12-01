@@ -58,7 +58,8 @@
  * (`findExactBasenameCandidates`, `readLiveSlugs`) check their slugs first (`slugProbe`) and take at most 64 slugs of at
  * most 4096 bytes. The title, alias, identity and text-mention list reads (`listLivePageTitles`, `listPageAliasNames`,
  * `readPageAliasRows`, `readTextMentionPages`, `readEntityIdentityIdsForPages`) have no limit, so they drop the rows
- * of unreadable pages after the read and no hidden row displaces a readable one.
+ * of unreadable pages after the read and no hidden row displaces a readable one. The identity read also sends no stored group id (`groupIdsOfTheAnswer`): the id of an
+ * automatic group hashes every member, so each remote row carries an id of the answer's own.
  * A belief history read is judged by the store in the read itself (by the rule the caller's own reader applies, belief/history.ts
  * remoteVisibleBeliefRows, with the take holder `world`), before the limit and the cursor: no row, id, stub or marker of a
  * hidden event crosses, and a slug, subject key, key list or time window that names only hidden events answers exactly like a
@@ -374,6 +375,25 @@ async function readableRows(engine: BrainEngine, grant: Grant, answer: unknown, 
   if (!Array.isArray(answer) || answer.length === 0) return answer;
   const readable = await readableRefKeys(engine, grant, answer.map(ref));
   return answer.filter(row => readable.has(refKey(ref(row))));
+}
+
+/**
+ * The identity group ids of one answer, replaced by ids of the answer's own. A stored id can encode the whole group (an
+ * automatic group is `dedupe-auto/` plus a hash of every member's source and slug, and a hand-named one names whatever its
+ * author chose), so one sent beside a readable member would let a caller test a guess at a member it may not read. Every
+ * caller of the read only compares the ids within the one answer (the pages of one identity are the same group), so each
+ * distinct stored id becomes `g1`, `g2`, ... in the order the answer first meets it: the same token for the readable members of
+ * a group, and nothing of the stored id. An automatic group keeps its `dedupe-auto/` prefix, the one thing the dedupe command
+ * reads from an id (a group the company sweep made is left out of its confirm); the kind says nothing of the members.
+ */
+function groupIdsOfTheAnswer(rows: unknown): unknown {
+  if (!Array.isArray(rows)) return rows;
+  const tokens = new Map<string, string>();
+  return rows.map(row => {
+    const stored = String((row as Raw).entity_id);
+    if (!tokens.has(stored)) tokens.set(stored, `${stored.startsWith('dedupe-auto/') ? 'dedupe-auto/' : ''}g${tokens.size + 1}`);
+    return { ...(row as Raw), entity_id: tokens.get(stored) };
+  });
 }
 
 const slugOf = (row: unknown): string => (typeof row === 'string' ? row : String((row as Raw).slug));
@@ -754,7 +774,7 @@ const ARG_SCOPES: Readonly<Record<string, ArgScope>> = {
   readEntityIdentityIdsForPages: (engine, grant, [pages, ...rest]) => {
     const kept = (Array.isArray(pages) ? pages : []).filter((p): p is Raw => typeof p === 'object' && p !== null && typeof (p as Raw).sourceId === 'string' && typeof (p as Raw).slug === 'string' && grant.has((p as Raw).sourceId as string));
     return kept.length > 0
-      ? { args: [kept, ...rest], mapAnswer: (rows: unknown) => readableRows(engine, grant, rows, row => ({ source_id: String((row as Raw).source_id), slug: slugOf(row) })) }
+      ? { args: [kept, ...rest], mapAnswer: async (rows: unknown) => groupIdsOfTheAnswer(await readableRows(engine, grant, rows, row => ({ source_id: String((row as Raw).source_id), slug: slugOf(row) }))) }
       : empty([]);
   },
   // The entity page must be one the caller may read, else its title and the pages that name it stay unsaid; the anchored
