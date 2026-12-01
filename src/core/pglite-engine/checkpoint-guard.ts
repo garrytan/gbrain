@@ -20,7 +20,9 @@ export const CHECKPOINT_GUARD_MAX_BYTES = 256 * 1024 * 1024;
  * LISTEN, NOTIFY, UNLISTEN) never start a WAL-writing transaction of their own. Inside a transaction, a probe after one
  * of the latter would be the transaction's first snapshot and fail a later SET TRANSACTION ISOLATION LEVEL with 25001.
  * FETCH and MOVE run a cursor's query, which can call a writing function, so they still count as writes, as does EXPLAIN
- * ANALYZE, which runs its statement. A statement that is only comments or semicolons is no write.
+ * ANALYZE, which runs its statement. A statement that is only comments or semicolons is no write. Known limit: a FETCH
+ * from a WITH HOLD cursor takes no snapshot, so as a transaction's first statement its probe makes a later SET TRANSACTION
+ * ISOLATION LEVEL fail with 25001.
  */
 const READ_OR_CONTROL = /^(show|begin|start|commit|end|rollback|abort|savepoint|release|set|reset|checkpoint|lock|listen|notify|unlisten)\b/i;
 /** A query statement: a write only when it is SELECT ... INTO (it creates a table) or a WITH holding a data-changing statement. */

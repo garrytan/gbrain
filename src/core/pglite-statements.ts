@@ -254,7 +254,10 @@ function sqlTokens(sql: string): SqlToken[] | undefined {
       const escape = adjacent && /^[Ee]$/.test(prefix!.text);
       const end = quoted("'", i + 1, escape);
       if (end < 0) return undefined;
-      const text = sql.slice(i + 1, end - 1);
+      // The string's value: a doubled quote (and, in an E'' string, a backslash-escaped quote or backslash) is one character,
+      // so a DO body is read as the SQL PostgreSQL runs.
+      const raw = sql.slice(i + 1, end - 1).replaceAll("''", "'");
+      const text = escape ? raw.replace(/\\(['\\])/g, '$1') : raw;
       // PostgreSQL joins string constants separated only by whitespace that holds a newline; join any two in a row.
       if (prefix?.kind === 'string' && !adjacent) { prefix.text += text; prefix.end = end; }
       else tokens.push({ kind: 'string', text, end, plain: !adjacent && sql[i - 1] !== '&' });
@@ -306,9 +309,13 @@ function namesReadOnlySetting(sql: string, inBody = false, depth = 0): boolean {
   const skipped = new Set<number>();
   tokens.forEach((token, at) => {
     const name = nameOf(token);
-    if ((name !== 'current_setting' && name !== 'set_config') || tokens[at + 1]?.text !== '(' || !constant(at + 2)) return;
+    if ((name !== 'current_setting' && name !== 'set_config') || tokens[at + 1]?.text !== '(') return;
+    // current_setting only reads, so a constant name inside extra parentheses, current_setting(('...')), is a read too.
+    let arg = at + 2;
+    while (name === 'current_setting' && tokens[arg]?.text === '(') arg++;
+    if (!constant(arg)) return;
     if (tokens[at - 1]?.text === '.' && (nameOf(tokens[at - 2]) !== 'pg_catalog' || tokens[at - 3]?.text === '.')) return;
-    if (name === 'current_setting') skipped.add(at + 2);
+    if (name === 'current_setting') skipped.add(arg);
     else {
       // A constant setting name is either setting only when it matches exactly (GUC names ignore case), not `transaction_read_only.note`.
       if (!READ_ONLY_SETTING_NAMES.has(tokens[at + 2]!.text.toLowerCase())) skipped.add(at + 2);
@@ -342,7 +349,8 @@ function changesTransactionMode(sql: string): boolean {
   const [first, afterFirst] = keywordAt(sql, 0);
   if (first === 'SET' || first === 'RESET') {
     let [name, afterName] = settingNameAt(sql, afterFirst);
-    if (first === 'SET') {
+    // A quoted name ("session".note) is never the keyword it spells.
+    if (first === 'SET' && sql[skipTrivia(sql, afterFirst)] !== '"') {
       if (name === 'TRANSACTION') return true;
       if (name === 'LOCAL' || name === 'SESSION') {
         const [next, afterNext] = settingNameAt(sql, afterName);
@@ -466,6 +474,8 @@ export class PgliteStatementCache {
   private seen = new Set<string>();
   private retired: string[] = [];
   private next = 0;
+  /** Guarded statements a wrapper or override owns (statementThen), waiting for it to pass them on to the root handle. */
+  private readonly passedOn: Array<{ sql: string; inTransaction: boolean; after: (run: ProbeQuery) => Promise<void>; taken: boolean }> = [];
 
   constructor(private readonly db: PGlite, private readonly capacity = 256) {
     recheckBrokenUnderMutex(db as GuardedDatabase);
@@ -496,10 +506,13 @@ export class PgliteStatementCache {
     if (!inTransaction && (key === 'query' || key === 'exec') && Object.hasOwn(target, key)) {
       return (Reflect.get(target, key, target) as (...args: unknown[]) => unknown).bind(target);
     }
-    if (key === 'query') return (sql: string, params?: unknown[], options?: unknown) =>
-      options !== undefined || (inTransaction && (target as Transaction).closed)
-        ? this.observe(sql, () => query(sql, params as never[], options as never))
-        : this.query(sql, params ?? [], inTransaction, () => query(sql, params as never[]));
+    if (key === 'query') return (sql: string, params?: unknown[], options?: unknown) => {
+      if (options !== undefined || (inTransaction && (target as Transaction).closed)) return this.observe(sql, () => query(sql, params as never[], options as never));
+      const passed = inTransaction ? undefined : this.passedOn.find(entry => !entry.taken && entry.sql === sql);
+      if (!passed) return this.query(sql, params ?? [], inTransaction, () => query(sql, params as never[]));
+      passed.taken = true;
+      return this.runThen(sql, params ?? [], passed.inTransaction, passed.after);
+    };
     if (key === 'exec') return (sql: string, options?: unknown) => {
       if (!TRANSACTION_CONTROL.test(sql)) this.clear();
       return exec(sql, options as never);
@@ -530,10 +543,10 @@ export class PgliteStatementCache {
    * set its isolation level. `after` runs only when the statement succeeded and must not throw. Same cached path, stale-plan
    * retry and refusals as the root handle's query. When the caller passes another handle than the root one (`handle`: a
    * wrapper or recorder in front of `engine.db`), or the root handle carries an instance override of `query` (a test
-   * seam), that `query` owns the statement, as it would on the root handle; the probe then runs in the next turn on the
-   * connection, inside an open transaction only when the statement wrote and a transaction was already open when it was
-   * sent (so a BEGIN queued behind an autocommit write never gets the probe). Known limit of this path: a COMMIT and BEGIN
-   * both queued behind a write inside a transaction can let the probe run in the new transaction.
+   * seam), that `query` owns the statement, as it would on the root handle; when it passes the same text on to the root
+   * handle's `query`, that call runs the statement and the probe in one turn as above (`passedOn`). A wrapper that answers
+   * without the root handle gets the probe in the next turn, inside an open transaction only when the statement wrote
+   * and one was open when it was sent; a failure to take that turn does not fail the statement, which already ran.
    */
   readonly statementThen = (sql: string, params: unknown[], inTransaction: boolean, after: (run: ProbeQuery) => Promise<void>, handle?: PGlite): Promise<Results> => {
     const refusal = this.refusal();
@@ -542,8 +555,21 @@ export class PgliteStatementCache {
     const owner = handle ?? (Object.hasOwn(db, 'query') ? db : undefined);
     if (owner) {
       const openWhenSent = db.isInTransaction();
-      return (owner.query(sql, params) as Promise<Results>).then(result => db._runExclusiveTransaction(() => after(text => this.probeNow(text, inTransaction && openWhenSent))).then(() => result));
+      const entry = { sql, inTransaction, after, taken: false };
+      this.passedOn.push(entry);
+      const done = () => { this.passedOn.splice(this.passedOn.indexOf(entry), 1); };
+      return (owner.query(sql, params) as Promise<Results>).then(result => {
+        done();
+        if (entry.taken) return result;
+        return db._runExclusiveTransaction(() => after(text => this.probeNow(text, inTransaction && openWhenSent))).then(() => result, () => result);
+      }, error => { done(); throw error; });
     }
+    return this.runThen(sql, params, inTransaction, after);
+  };
+
+  /** The statement and `after` in one turn on the connection (statementThen). */
+  private runThen(sql: string, params: unknown[], inTransaction: boolean, after: (run: ProbeQuery) => Promise<void>): Promise<Results> {
+    const db = this.db as ExclusiveDatabase;
     return db._checkReady().then(() => db._runExclusiveTransaction(async () => {
       const result = await db._runExclusiveQuery(async () => {
         try { return await this.reservedStatement(sql, params); } finally { await db.syncToFs(); }
@@ -551,7 +577,7 @@ export class PgliteStatementCache {
       await after(text => this.probeNow(text, inTransaction));
       return result;
     }));
-  };
+  }
 
   /** Under the transaction mutex: one guard statement, run as `idleQuery` and `statementThen` describe. */
   private probeNow(sql: string, inTransaction: boolean): Promise<Results | undefined> {

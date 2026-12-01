@@ -615,6 +615,41 @@ describe('handles and overrides around the guarded statement path', () => {
     expect(await engine.executeRaw('SELECT id FROM wrapped_tx_rows')).toEqual([{ id: 1 }]);
   });
 
+  test('through a wrapped handle, a write pipelined right behind BEGIN still checkpoints inside that transaction', async () => {
+    await engine.executeRaw('CREATE TABLE wrapped_pipe_rows (id int)');
+    const spy = install(engine, { threshold: 0 });
+    const facade = new Proxy(Object.create(engine) as PGLiteEngine, {
+      get(_target, prop, receiver) {
+        if (prop === 'db') { const db = Reflect.get(engine, 'db', engine) as object; return new Proxy(db, { get: (t, p) => { const v = Reflect.get(t, p, t); return typeof v === 'function' ? v.bind(t) : v; } }); }
+        return Reflect.get(engine, prop, receiver);
+      },
+    });
+    try {
+      await Promise.all([facade.executeRaw('BEGIN'), facade.executeRaw('INSERT INTO wrapped_pipe_rows VALUES (1)')]);
+      expect(spy.checkpoints()).toBe(1);
+    } finally { await engine.executeRaw('ROLLBACK'); }
+  });
+
+  test('a wrapper that answers a write itself: a failure to take the probe turn afterwards does not fail the write', async () => {
+    await engine.executeRaw('CREATE TABLE answered_rows (id int)');
+    (engine as unknown as Guarded)._checkpointGuard = new PgliteCheckpointGuard();
+    const db = (engine as unknown as { db: Record<string, unknown> & { exec(sql: string): Promise<unknown> } }).db;
+    const exec = db.exec.bind(db);
+    const mutex = Object.getOwnPropertyDescriptor(db, '_runExclusiveTransaction');
+    db.query = async (sql: string) => {
+      await exec(sql);
+      db._runExclusiveTransaction = () => Promise.reject(new Error('turn refused'));
+      return { rows: [], fields: [], affectedRows: 1 };
+    };
+    try {
+      await expect(engine.executeRaw('INSERT INTO answered_rows VALUES (1)')).resolves.toBeDefined();
+    } finally {
+      delete db.query;
+      if (mutex) Object.defineProperty(db, '_runExclusiveTransaction', mutex); else delete db._runExclusiveTransaction;
+    }
+    expect(await engine.executeRaw('SELECT id FROM answered_rows')).toEqual([{ id: 1 }]);
+  });
+
   test('a comment-only statement on a reserved connection takes no probe, so its caller can still set the isolation level', async () => {
     (engine as unknown as Guarded)._checkpointGuard = new PgliteCheckpointGuard();
     await engine.executeRaw('BEGIN');

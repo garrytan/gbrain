@@ -274,6 +274,8 @@ import * as accessCredentials from './engine-sql/access-credentials.ts';
 import type { ScopeSourceLock } from './engine-sql/access-credentials.ts';
 import * as trustScan from './engine-sql/trust-scan.ts';
 
+function admittedIdleQuery(work: ReturnType<typeof trackPgliteDatabase<PGLiteDB>> | null, statements: PgliteStatementCache | null) { return (sql: string) => work?.admit(() => statements!.idleQuery(sql)) ?? Promise.reject(new Error('PGLite not connected. Call connect() first.')); } // the guard's probe before a transaction joins the shutdown drain; module functions, not engine members, so the shadow write map's member list is unchanged (engines-1.md)
+function guardedStatement(work: ReturnType<typeof trackPgliteDatabase<PGLiteDB>> | null, statements: PgliteStatementCache | null, shown: () => PGLiteDB): GuardedStatement { return (sql, params, inTransaction, after) => work?.admitNow(() => { const seen = shown(); return statements!.statementThen(sql, params, inTransaction, after, seen === work.database ? undefined : seen); }) ?? Promise.reject(new Error('PGLite not connected. Call connect() first.')); } // a statement and its probe in one turn, in issue order, on the database the handle was made on (a closed one refuses), through the db the engine object shows (`shown`; engines-1.md)
 /**
  * #4284 — opt-in out-of-band watchdog for a PGLite disconnect with a live
  * handle. OFF by default: a DIAGNOSTIC/INCIDENT instrument (CI lanes, heavy
@@ -891,10 +893,8 @@ export class PGLiteEngine implements BrainEngine {
    * returns the tx handle) runs migrated domain SQL inside its transaction.
    */
   private get engineSql(): SqlExecutor {
-    return pgliteExecutor(this._pageTransaction || this._dbWork === null ? this.db : guardedHandle(this.db, this._checkpointGuard ??= new PgliteCheckpointGuard(), () => this._statements?.refuseReentry(), this.admittedIdleQuery(), this.guardedStatement()));
+    return pgliteExecutor(this._pageTransaction || this._dbWork === null ? this.db : guardedHandle(this.db, this._checkpointGuard ??= new PgliteCheckpointGuard(), () => this._statements?.refuseReentry(), admittedIdleQuery(this._dbWork, this._statements), guardedStatement(this._dbWork, this._statements, () => this.db)));
   }
-  private admittedIdleQuery(work = this._dbWork, statements = this._statements) { return (sql: string) => work?.admit(() => statements!.idleQuery(sql)) ?? Promise.reject(new Error('PGLite not connected. Call connect() first.')); } // the guard's probe before a transaction joins the shutdown drain (engines-1.md)
-  private guardedStatement(work = this._dbWork, statements = this._statements): GuardedStatement { return (sql, params, inTransaction, after) => work?.admitNow(() => { const seen = this.db; return statements!.statementThen(sql, params, inTransaction, after, seen === work.database ? undefined : seen); }) ?? Promise.reject(new Error('PGLite not connected. Call connect() first.')); } // a statement and its probe in one turn, in issue order, on the database the handle was made on (a closed one refuses), through the db this engine object shows (engines-1.md)
 
   // Lifecycle
   async connect(config: EngineConfig): Promise<void> {
@@ -3432,7 +3432,7 @@ export class PGLiteEngine implements BrainEngine {
     }
     // #5449: an autocommit write is its own outermost transaction, so it takes the WAL checkpoint guard.
     const queryPromise = !this._pageTransaction && this._dbWork !== null && takesStatementGuard(sql)
-      ? this.guardedStatement()(sql, params ?? [], writesWal(sql), (this._checkpointGuard ??= new PgliteCheckpointGuard()).afterStatement).then((r) => r.rows as T[])
+      ? guardedStatement(this._dbWork, this._statements, () => this.db)(sql, params ?? [], writesWal(sql), (this._checkpointGuard ??= new PgliteCheckpointGuard()).afterStatement).then((r) => r.rows as T[])
       : withStatementSignal(opts?.signal, () => this.db.query(sql, params)).then((r) => r.rows as T[]); // held for a nested transaction: not sent once aborted
     if (!opts?.signal) return queryPromise;
     const abortPromise = new Promise<T[]>((_resolve, reject) => {

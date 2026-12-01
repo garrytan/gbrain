@@ -145,6 +145,8 @@ const READ_WRITE_FLIPS: Statement[] = [
   ["DO $body$ BEGIN PERFORM set_config(/* c */ 'transaction_read_only', 'on', true); END $body$"],
   ["SELECT set_config('transaction_' -- joined across lines\n 'read_only', 'on', true)"],
   [String.raw`SELECT U&"set\005Fconfig"('transaction_read_only', 'on', true)`],
+  ["DO 'BEGIN RAISE NOTICE ''--''; PERFORM set_config(''transaction_read_only'', ''on'', true); END'"],
+  [String.raw`DO E'BEGIN RAISE NOTICE \'--\'; PERFORM set_config(\'transaction_read_only\', \'on\', true); END'`],
 ];
 
 describe('a withReservedConnection callback cannot change the read-only mode of its caller\'s transaction', () => {
@@ -242,6 +244,8 @@ describe('a withReservedConnection callback cannot change the read-only mode of 
         ["SELECT set_config('gbrain.guest_note', $$transaction_read_only$$, true)"],
         ["SELECT set_config('transaction_read_only.note', 'keep', true)"],
         ["SET LOCAL transaction_read_only /* custom */ .note TO 'keep'"],
+        ["SET \"session\".note TO 'keep'"],
+        ["SELECT set_config('application_name', 'ordinary', true), current_setting(('transaction_read_only')) AS mode"],
         ["SELECT current_setting('statement_timeout') AS timeout /* set_config is not called here */, 'transaction_read_only' AS name"],
         ['SHOW transaction_read_only'],
       ];
