@@ -122,6 +122,7 @@ test/engine-parity/owner-write-privacy.test.ts	served
 test/engine-parity/page-fence-writes.test.ts	served	
 test/engine-parity/page-lock-anchors.test.ts	served	
 test/engine-parity/page-mutation-reads.test.ts	served	
+test/engine-parity/page-policy-reads.test.ts	served	
 test/engine-parity/page-purge-holds.test.ts	served	
 test/engine-parity/page-purge-journal.test.ts	served	
 test/engine-parity/page-purge-probes.test.ts	served	

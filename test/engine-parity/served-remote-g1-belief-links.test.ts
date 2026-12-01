@@ -89,5 +89,7 @@ parityTest('the belief history a remote delta pages through keeps the world fact
   expect(JSON.stringify(kept)).not.toMatch(/beliefmark (private|hidden)|a3/);
   const coverage = (await worldOnly(() => engine.readBeliefCoverageEvents('default'))).map(e => e.event_type);
   expect(coverage).toEqual(['coverage.started', 'coverage.complete']);
-  return { kept, scanned: history.scanned, coverage, readsOnLocal: (await readBeliefHistoryPage(engine, { sourceId: 'default', remote: false, afterId: 0, limit: 50, recordedAfter: since })).rows.length };
+  // `scanned` is the raw row count on a local engine and the readable row count from a brain server (it filters inside the read), so
+  // the arms agree on whether the page was the last, not on the number.
+  return { kept, lastPage: history.scanned < 50, coverage, readsOnLocal: (await readBeliefHistoryPage(engine, { sourceId: 'default', remote: false, afterId: 0, limit: 50, recordedAfter: since })).rows.length };
 });

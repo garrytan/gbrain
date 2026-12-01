@@ -54,8 +54,8 @@ export async function readBeliefHistory(engine: BrainEngine, q: BeliefHistoryQue
 }
 
 /**
- * One page of history and how far it read: `scanned` rows matched the query before the remote filter, the last of them
- * `lastScannedId`. A remote page can hold fewer rows than `limit` and still not be the last; page on these, never on
+ * One page of history and how far it read: `scanned` rows matched the query before the remote filter (rows the caller may read, when a brain server
+ * filtered inside the read), the last of them `lastScannedId`. A remote page can hold fewer rows than `limit` and still not be the last; page on these, never on
  * `rows.length`.
  */
 export async function readBeliefHistoryPage(engine: BrainEngine, q: BeliefHistoryQuery): Promise<{ rows: BeliefHistoryRow[]; scanned: number; lastScannedId: number | null }> {
