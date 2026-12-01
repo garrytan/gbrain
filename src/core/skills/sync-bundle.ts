@@ -198,13 +198,70 @@ export interface NameHit {
   kind: KnownNameKind;
 }
 
-const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const WORD_CHAR_RE = /^[\p{L}\p{N}_]$/u;
+const MULTI_SEP_RE = /^[\s_-]$/;
 
-interface CompiledMatcher {
-  slug: string;
-  kind: KnownNameKind;
-  multiToken: boolean;
-  re: RegExp;
+function isWordCharBefore(s: string, idx: number): boolean {
+  if (idx <= 0) return false;
+  let cp = s.codePointAt(idx - 1)!;
+  if (cp >= 0xdc00 && cp <= 0xdfff && idx >= 2) {
+    const hi = s.charCodeAt(idx - 2);
+    if (hi >= 0xd800 && hi <= 0xdbff) cp = s.codePointAt(idx - 2)!;
+  }
+  return WORD_CHAR_RE.test(String.fromCodePoint(cp));
+}
+
+function isWordCharAt(s: string, idx: number): boolean {
+  if (idx >= s.length) return false;
+  return WORD_CHAR_RE.test(String.fromCodePoint(s.codePointAt(idx)!));
+}
+
+function matchesSingleToken(hay: string, needle: string): boolean {
+  let from = 0;
+  while (from <= hay.length - needle.length) {
+    const idx = hay.indexOf(needle, from);
+    if (idx === -1) return false;
+    if (!isWordCharBefore(hay, idx) && !isWordCharAt(hay, idx + needle.length)) return true;
+    from = idx + 1;
+  }
+  return false;
+}
+
+function findMultiTokenMatches(hayLower: string, tokensLower: readonly string[], stopAfterFirst: boolean): number[] {
+  const first = tokensLower[0]!;
+  const out: number[] = [];
+  let from = 0;
+  while (from <= hayLower.length - first.length) {
+    const idx = hayLower.indexOf(first, from);
+    if (idx === -1) break;
+    from = idx + 1;
+    if (isWordCharBefore(hayLower, idx)) continue;
+    let pos = idx + first.length;
+    let matched = true;
+    for (let t = 1; t < tokensLower.length; t++) {
+      const sepStart = pos;
+      while (pos < hayLower.length && MULTI_SEP_RE.test(hayLower[pos]!)) pos++;
+      if (pos === sepStart) { matched = false; break; }
+      const tok = tokensLower[t]!;
+      if (!hayLower.startsWith(tok, pos)) { matched = false; break; }
+      pos += tok.length;
+    }
+    if (matched && !isWordCharAt(hayLower, pos)) {
+      out.push(idx);
+      if (stopAfterFirst) return out;
+      from = pos;
+    }
+  }
+  return out;
+}
+
+type CompiledMatcher =
+  | { slug: string; kind: KnownNameKind; multiToken: false; caseInsensitive: boolean; needle: string }
+  | { slug: string; kind: KnownNameKind; multiToken: true; tokensLower: string[] };
+
+function matchesLine(m: CompiledMatcher, raw: string, lower: string): boolean {
+  if (m.multiToken) return findMultiTokenMatches(lower, m.tokensLower, true).length > 0;
+  return matchesSingleToken(m.caseInsensitive ? lower : raw, m.needle);
 }
 
 function compileNameMatchers(people: readonly KnownPerson[]): CompiledMatcher[] {
@@ -217,28 +274,29 @@ function compileNameMatchers(people: readonly KnownPerson[]): CompiledMatcher[] 
       if (n.kind === 'handle') {
         const bare = text.startsWith('@') ? text : '@' + text;
         if (bare.length < 3) continue;
-        const key = 'h:' + bare.toLowerCase();
+        const lower = bare.toLowerCase();
+        const key = 'h:' + lower;
         if (seen.has(key)) continue;
         seen.add(key);
-        out.push({ slug: person.slug, kind: 'handle', multiToken: false, re: new RegExp('(?<![\\p{L}\\p{N}_])' + escapeRe(bare) + '(?![\\p{L}\\p{N}_])', 'iu') });
+        out.push({ slug: person.slug, kind: 'handle', multiToken: false, caseInsensitive: true, needle: lower });
         continue;
       }
       if (!n.single_token) {
-        const tokens = text.split(/\s+/).filter(Boolean);
+        const tokens = text.split(/\s+/).filter(Boolean).map(t => t.toLowerCase());
         if (tokens.length < 2) continue;
-        const key = 'm:' + tokens.join(' ').toLowerCase();
+        const key = 'm:' + tokens.join(' ');
         if (seen.has(key)) continue;
         seen.add(key);
-        const body = tokens.map(escapeRe).join('[\\s_-]+');
-        out.push({ slug: person.slug, kind: n.kind, multiToken: true, re: new RegExp('(?<![\\p{L}\\p{N}_])' + body + '(?![\\p{L}\\p{N}_])', 'iu') });
+        out.push({ slug: person.slug, kind: n.kind, multiToken: true, tokensLower: tokens });
         continue;
       }
       if (text.length < 3) continue;
-      const flags = text.length >= 4 ? 'iu' : 'u';
-      const key = 's:' + (flags === 'iu' ? text.toLowerCase() : text);
+      const caseInsensitive = text.length >= 4;
+      const needle = caseInsensitive ? text.toLowerCase() : text;
+      const key = 's:' + needle;
       if (seen.has(key)) continue;
       seen.add(key);
-      out.push({ slug: person.slug, kind: n.kind, multiToken: false, re: new RegExp('(?<![\\p{L}\\p{N}_])' + escapeRe(text) + '(?![\\p{L}\\p{N}_])', flags) });
+      out.push({ slug: person.slug, kind: n.kind, multiToken: false, caseInsensitive, needle });
     }
   }
   return out;
@@ -258,7 +316,7 @@ export function scanKnownNames(
   if (!people.length) return [];
   const matchers = compileNameMatchers(people);
   if (!matchers.length) return [];
-  const multiMatchers = matchers.filter(m => m.multiToken);
+  const multiMatchers = matchers.filter((m): m is Extract<CompiledMatcher, { multiToken: true }> => m.multiToken);
   const hits: NameHit[] = [];
   const seenHit = new Set<string>();
   const record = (file: string, line: number, slug: string, kind: KnownNameKind): boolean => {
@@ -270,34 +328,34 @@ export function scanKnownNames(
   };
   for (const f of files) {
     const normPath = f.path.normalize('NFKC');
+    const normPathLower = normPath.toLowerCase();
     for (const m of matchers) {
-      if (m.re.test(normPath) && record(f.path, 0, m.slug, m.kind)) return hits;
+      if (matchesLine(m, normPath, normPathLower) && record(f.path, 0, m.slug, m.kind)) return hits;
     }
     const buf = contents.get(f.path);
     if (!buf || !isUtf8(buf) || buf.includes(0)) continue;
     const rawLines = buf.toString('utf8').split(/\r?\n/);
-    const normLines: string[] = [];
-    const lineStarts: number[] = [];
+    const normLinesLower: string[] = [];
+    const lowerLineStarts: number[] = [];
     let offset = 0;
     for (let i = 0; i < rawLines.length; i++) {
       const line = rawLines[i]!.normalize('NFKC');
-      normLines.push(line);
-      lineStarts.push(offset);
-      offset += line.length + 1;
+      const lineLower = line.toLowerCase();
+      normLinesLower.push(lineLower);
+      lowerLineStarts.push(offset);
+      offset += lineLower.length + 1;
       if (!line.trim()) continue;
       for (const m of matchers) {
-        if (m.re.test(line) && record(f.path, i + 1, m.slug, m.kind)) return hits;
+        if (matchesLine(m, line, lineLower) && record(f.path, i + 1, m.slug, m.kind)) return hits;
       }
     }
-    if (multiMatchers.length > 0 && normLines.length > 1) {
-      const joined = normLines.join('\n');
+    if (multiMatchers.length > 0 && normLinesLower.length > 1) {
+      const joinedLower = normLinesLower.join('\n');
       for (const m of multiMatchers) {
-        const globalRe = new RegExp(m.re.source, m.re.flags.includes('g') ? m.re.flags : m.re.flags + 'g');
-        for (const match of joined.matchAll(globalRe)) {
-          const idx = match.index ?? 0;
+        for (const idx of findMultiTokenMatches(joinedLower, m.tokensLower, false)) {
           let lineNum = 1;
-          for (let j = lineStarts.length - 1; j >= 0; j--) {
-            if (lineStarts[j]! <= idx) { lineNum = j + 1; break; }
+          for (let j = lowerLineStarts.length - 1; j >= 0; j--) {
+            if (lowerLineStarts[j]! <= idx) { lineNum = j + 1; break; }
           }
           if (record(f.path, lineNum, m.slug, m.kind)) return hits;
         }

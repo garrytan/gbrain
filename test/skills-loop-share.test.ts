@@ -81,6 +81,33 @@ describe('G6 + G8 known-names scanning in checkSkill', () => {
     expect(hits[1]).toMatchObject({ file: 'SKILL.md', line: 3, slug: 'people/alice-example' });
   });
 
+  test('scanKnownNames enforces Unicode word boundaries, 3-char case sensitivity, handles, metacharacters, and wrapped multi-token names', () => {
+    const people: KnownPerson[] = [
+      {
+        slug: 'people/ada-example',
+        source_id: 'default',
+        names: [
+          { text: 'Ada', kind: 'alias', single_token: true },
+          { text: 'Alice (V2)+', kind: 'alias', single_token: true },
+          { text: 'Alice Example', kind: 'title', single_token: false },
+          { text: '@alice_ex', kind: 'handle', single_token: true },
+        ],
+      },
+    ];
+    const cleanBuf = Buffer.from('ada Adam email@alice_ex @alice_ex2 ÉAliceExample AliceExample\n');
+    expect(
+      scanKnownNames([{ path: 'SKILL.md', sha256: 'a'.repeat(64), bytes: cleanBuf.length }], new Map([['SKILL.md', cleanBuf]]), people),
+    ).toEqual([]);
+
+    const wrappedBuf = Buffer.from('Intro line\nPing Ada and Alice (V2)+ today\nSplit Alice\nExample across lines\nAlso (@alice_ex).\n');
+    const hits = scanKnownNames(
+      [{ path: 'SKILL.md', sha256: 'b'.repeat(64), bytes: wrappedBuf.length }],
+      new Map([['SKILL.md', wrappedBuf]]),
+      people,
+    );
+    expect(hits.map(h => h.line)).toEqual([2, 5, 3]);
+  });
+
   test('checkSkill --target shared fails closed when G8 known_names is unavailable, fails on name hits, and passes when clean', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'gbrain-g6-check-'));
     try {

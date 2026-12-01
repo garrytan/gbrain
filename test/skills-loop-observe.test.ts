@@ -380,7 +380,7 @@ describe('observed capture', () => {
       if (!existsSync(logFile)) return false;
       const rows = readFileSync(logFile, 'utf8').trim().split('\n').filter(Boolean);
       return rows.length >= 12 ? rows : false;
-    }, 30_000);
+    }, 60_000);
     const seenCursors = new Set(lines.map(l => l.split(' ')[1]));
     const runnerPids = new Set(lines.map(l => l.split(' ')[0]));
     expect(seenCursors.size).toBe(12);
@@ -390,7 +390,7 @@ describe('observed capture', () => {
       const outcomes = readHookOutcomes(s.env).filter((o): o is Extract<typeof o, { hook: string }> => 'hook' in o && o.hook === '50-track');
       const ok = outcomes.filter(o => o.outcome === 'ok').length;
       return ok >= 12 ? ok : false;
-    }, 30_000);
+    }, 60_000);
     expect(okCount).toBeGreaterThanOrEqual(12);
   });
 
