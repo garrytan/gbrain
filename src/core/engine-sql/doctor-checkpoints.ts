@@ -177,7 +177,7 @@ export async function listOpenIdentityDowngrades(raw: EngineRawRead, op: string,
   return rows.map(row => ({ record: parsed(row.record), new_slugs: row.new_slugs }));
 }
 
-const LIST_HELD_MANAGED_ATOM_ROWS_SQL = `SELECT DISTINCT ON (h.completed_keys->0->>'requestId')
+const LIST_HELD_MANAGED_ATOM_ROWS_SQL = `SELECT DISTINCT ON (h.completed_keys->0->>'requestId' COLLATE "C")
         h.completed_keys->0->>'sourceId' AS source_id, h.completed_keys->0->>'kind' AS kind,
         h.completed_keys->0->>'locator' AS locator, h.completed_keys->0->>'requestId' AS request_id,
         h.completed_keys->0->>'failure' AS failure, h.completed_keys->0->>'attempts' AS attempts, h.updated_at AS held_at
@@ -192,7 +192,7 @@ const LIST_HELD_MANAGED_ATOM_ROWS_SQL = `SELECT DISTINCT ON (h.completed_keys->0
           AND (CASE WHEN h.completed_keys->0->>'kind'='page' THEN ac.completed_keys->0->>'pageId'=h.completed_keys->0->>'pageId'
             ELSE ac.completed_keys->0->>'locator'=h.completed_keys->0->>'locator' END)
           AND ac.completed_keys->0->>'contentHash'=h.completed_keys->0->>'contentHash')
-      ORDER BY h.completed_keys->0->>'requestId', h.updated_at`;
+      ORDER BY h.completed_keys->0->>'requestId' COLLATE "C", h.updated_at`;
 
 /** The held managed-atom rows of the sources' current incarnations that no later run completed, excluding sources of storage role `excludedRole`. */
 export async function listHeldManagedAtomRows(raw: EngineRawRead, sourceIds: readonly string[] | undefined, excludedRole: string): Promise<HeldManagedAtomRow[]> {

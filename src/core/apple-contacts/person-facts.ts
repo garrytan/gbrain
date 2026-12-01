@@ -150,6 +150,11 @@ export async function retirePersonFactsBeforeRemove(engine: BrainEngine, sourceI
 export type PersonFactHolders = Record<string, string>;
 export const holderKey = (p: { source_id: string; slug: string }) => p.source_id + '\t' + p.slug;
 
+/**
+ * The holders record is read and written through the existing typed op_checkpoints members (readOpCheckpointRecords,
+ * writeOpCheckpointRecord), not a new route; the one difference is on a malformed stored row: a first element that is a
+ * JSON string of an object now reads as that object, and a first element that is an array reads as empty (it was the reverse).
+ */
 export async function readPersonFactHolders(engine: Pick<BrainEngine, 'readOpCheckpointRecords'>, sourceId: string): Promise<PersonFactHolders> {
   const [record] = await engine.readOpCheckpointRecords(APPLE_CONTACTS_PERSON_FACTS_OP, [sourceId]);
   let first = record;

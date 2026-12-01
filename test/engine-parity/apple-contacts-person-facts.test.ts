@@ -120,8 +120,18 @@ describe('apple-contacts person-page rows', () => {
     { methods: ['insertFacts', 'expireFactInPlace', 'putPage', 'readConnectorFactCounts', 'listConnectorFactGroups', 'listOwnedConnectorFacts', 'expireConnectorFacts'] },
     async (engine, backend) => {
       const ours = await seed(engine, backend);
+      // Source ids and slugs that a byte-order sort and an en_US collation put in opposite orders ('-' sorts before 'b' in bytes, and is ignored by en_US).
+      for (const id of ['a-z', 'ab']) await createSource(engine, backend, id, {});
+      for (const [sourceId, slug] of [['a-z', 'people/ab'], ['ab', 'people/a-z'], ['default', 'people/a-z'], ['default', 'people/ab']] as const) {
+        await engine.putPage(slug, person(slug), { sourceId } as never);
+        await insert(engine, sourceId, [row(`Company: ${slug}`, slug, 9)]);
+      }
       const counts = await engine.readConnectorFactCounts(TAG);
-      const groups = (await engine.listConnectorFactGroups(TAG)).map((g) => ({ ...g, ids: g.ids.length })).sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
+      // The engine's own order: source id, then slug, in byte order. Not re-sorted here.
+      const groups = (await engine.listConnectorFactGroups(TAG)).map((g) => ({ ...g, ids: g.ids.length }));
+      expect(groups.map((g) => `${g.source_id}|${g.slug}`)).toEqual([
+        'a-z|people/ab', 'ab|people/a-z', 'default|people/a-z', 'default|people/ab', 'default|people/ada-example', 'default|people/bo-example', 'people-b|people/ada-example',
+      ]);
       const owned = async (lock: boolean) => (await engine.listOwnedConnectorFacts('default', ours, TAG, 'people/ada-example', { lock })).map((f) => ({ ...f, id: undefined }));
       const plain = await owned(false);
       const locked = await owned(true);

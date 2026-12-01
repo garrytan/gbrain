@@ -5,7 +5,8 @@
 //! read in `identity_downgrade.rs` under another op.)
 //!
 //! Each read evaluates its Postgres statement over the `op_checkpoints` parents (`op_checkpoint.rs`), the source
-//! records and the page records. Text keys sort in byte order. Statements with no `ORDER BY` answer in
+//! records and the page records. Text keys sort in byte order, and the two ordered statements here that the engine-sql file
+//! changed (`listHeldManagedAtomRows` by request id) say `COLLATE "C"` so Postgres agrees. Statements with no `ORDER BY` answer in
 //! fingerprint (or source id) byte order here, which any order of theirs includes.
 
 use super::diagnostic_checkpoints::{first, first_text, source_incarnations};

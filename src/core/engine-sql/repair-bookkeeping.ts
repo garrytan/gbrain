@@ -176,7 +176,7 @@ export interface ConnectorFactGroup { source_id: string; slug: string; ids: numb
 /** The active rows of a connector that sit on a page, grouped by page (source id, then slug). Moved verbatim from person-facts.ts. */
 export async function listConnectorFactGroups(exec: SqlExecutor, factSource: string): Promise<ConnectorFactGroup[]> {
   const rows = await exec.executeRaw<{ source_id: string; slug: string; ids: Array<number | string> }>(
-    'SELECT source_id, source_markdown_slug AS slug, array_agg(id ORDER BY id) AS ids FROM facts WHERE source=$1 AND expired_at IS NULL AND source_markdown_slug IS NOT NULL GROUP BY source_id, source_markdown_slug ORDER BY source_id, source_markdown_slug',
+    'SELECT source_id, source_markdown_slug AS slug, array_agg(id ORDER BY id) AS ids FROM facts WHERE source=$1 AND expired_at IS NULL AND source_markdown_slug IS NOT NULL GROUP BY source_id, source_markdown_slug ORDER BY source_id COLLATE "C", source_markdown_slug COLLATE "C"',
     [factSource]);
   return rows.map(r => ({ source_id: r.source_id, slug: r.slug, ids: r.ids.map(Number) }));
 }

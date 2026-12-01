@@ -8,8 +8,8 @@
 //! the same `write_fact` an `expireSourceFactNow` goes through.
 //!
 //! Members: `readConnectorFactCounts`, `listConnectorFactGroups`, `listOwnedConnectorFacts` and
-//! `expireConnectorFacts`. Byte order stands where Postgres sorts text under the database collation, as
-//! every Rust read does. `FOR UPDATE` has no argument: a write transaction already holds the store's one writer.
+//! `expireConnectorFacts`. `listConnectorFactGroups` orders by source id then slug with `COLLATE "C"` on
+//! Postgres, so every engine answers in byte order. `FOR UPDATE` has no argument: a write transaction already holds the store's one writer.
 
 use super::doctor::every_fact;
 use super::{FactRecord, read_fact, write_fact};
