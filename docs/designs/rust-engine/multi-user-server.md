@@ -234,7 +234,9 @@ share permits, queues, bounds and the confirming-read holds.
 Only an owner server token: a legacy access token minted with `--rust-server-owner` (its id is in the brain config
 key `rust_server.owner_token_ids`) that verifies through the HTTP server's bearer check with full scopes and no
 operation list, source grant, slug fence, takes-holder list, member or act-for binding, attest right or trust floor.
-OAuth clients and every narrower token refuse `permission_denied` (`token_not_owner`) before any call runs. The
+OAuth clients and every narrower token refuse `permission_denied` (`token_not_owner`) before any call runs, except an
+access-token key (no act-for binding) bound to an enabled member of a multi-user brain, which refuses `member_wire_closed` (see
+Member keys). The
 token is re-verified every 2 s while a connection lives, and its expiry at every admission: a revoked or expired
 token stops new work within about 2 s, and so does a recheck that has not answered within 30 s; transaction
 begin and commit and callback answers pass the same check (a commit after revocation rolls back). Work already
@@ -658,8 +660,10 @@ the client as trusted as the CLI. A multi-user server cannot trust that field.
 - Every store entry point takes the `Scope`. Visibility filters run inside the index scans, never
   after top-k (the plan's "Privacy and visibility" rule and the prior-art RLS pitfalls).
 - "Not found" and "not yours" return the same error.
-- **Pre-conditions for non-owner sessions (ruled 2026-11-25).** Until all three hold, the server opens sessions only
-  for the brain owner's keys and refuses every other key with `permission_denied`:
+- **Pre-conditions for non-owner sessions (ruled 2026-11-25).** Until all three hold, the served wire and every front
+  with no store of its own admit only the brain owner's keys and refuse every other key with `permission_denied`. The
+  brain host's own `gbrain serve --http` opens sessions for member keys (ruling A1, 2026-11-28; see Member keys and
+  HTTP fronts):
   1. The access self-check (`GBRAIN_RUST_ACCESS_SELF_CHECK`) runs in CI over the whole parity suite on the Rust arm
      and passes.
   2. No read path lets a caller tell a page or claim it cannot see from one that does not exist: the same answer,
@@ -1009,10 +1013,13 @@ store side: `Store::authenticate_bearer`, `Scope::from_principal` and `Scope::re
 1. **Hello.** Pass the hello's `auth.token` to `openPrincipalSession(store, token)`. The store hashes it and looks it up
    in its own `access_tokens` records; nothing else the client sent reaches the session. The session exists only on a
    store in multi-user mode (I-0.v2); with the mode off it refuses.
-2. **Owner gate (fail closed).** A session opens only for a live token bound to the enabled member named by config
-   `access.owner_member`. Every other credential (unknown, revoked, empty, unbound, another member's, or any token on a
-   brain with no owner member) refuses with one `permission_denied` and one message, so the refusal does not say which
-   case it hit. The gate stays until both conditions under M2 hold (the design owner's ruling A1, 2026-11-25).
+2. **Member gate (fail closed).** A session opens only for a live token bound to an enabled member of a brain whose
+   config `access.owner_member` names a live member. Every other credential (unknown, revoked, empty, unbound, a
+   disabled or removed member's, or any token on a brain with no owner member) refuses with one `permission_denied` and
+   one message, so the refusal does not say which case it hit. Only the brain host's own server opens sessions for
+   members other than the owner; the served wire and fronts with no store keep the owner gate until all three
+   pre-conditions under M2 hold (ruling A1, 2026-11-25, narrowed 2026-11-28; the 2026-12-01 ruling keeps member keys
+   off the served wire).
 3. **Handle.** The session holds a store-minted handle (a decimal string). There is no call that builds a scope from
    parts. A handle is tied to the store that minted it: after a close or a reopen every older handle refuses. One
    `Brain` handle keeps at most 4096 sessions; a mint past that refuses.
@@ -1037,17 +1044,21 @@ store side: `Store::authenticate_bearer`, `Scope::from_principal` and `Scope::re
    lineage function since) is the one in the record the store built, never the version the TypeScript engine scope
    recorded.
 
-**HTTP fronts.** `gbrain serve --http` applies the same owner gate on a multi-user brain whatever process holds the
+**HTTP fronts.** `gbrain serve --http` gates every request on a multi-user brain whatever process holds the
 store (`withHttpPrincipalSession`, `src/core/rust-engine/served/http-session.ts`): the owning process opens a principal session
-per request; a served client and an owner client on the brain host (a second server that reaches the owning process)
+per request, which admits a key bound to any enabled member (step 2). It refuses a call whose key was rescoped or
+rebound to another member after the request's bearer check (`permission_denied`, `grant_moved`), and refuses a
+request that names another person, audience, guest or room in a header (an empty one included), its arguments or its
+request `_meta` (`session_identity_header`, `session_identity_argument`). A member's read is
+logged for `gbrain access who-read`; the owner's is not. A served client and an owner client on the brain host (a second server that reaches the owning process)
 admit only a key bound to `access.owner_member` (read through `readOwnerMemberId`; a fault reading it refuses with that
 fault) and refuse every other key with `permission_denied` before the operation runs. An owner client gates only when
 the owner's hello says its store is multi-user (`RustEngine.ownerStoreMultiuser`), never on its own environment switch. A request that arrives while the owning process takes the brain over
 waits for the store, then takes the same gate. On an owner client the owner's identity, audience and room headers are
 applied as the owner's own narrowing; the owning process refuses them.
 
-What the session does not do yet: admit keys other than the owner's (ruling A1), and carry a session across a
-reconnect (a reconnect opens a new session). An owner's read-only call carries member lineage, which the store serves
+The session does not yet admit member keys on the served wire or on a front with no store (ruling A1), and does not
+carry a session across a reconnect (a reconnect opens a new session). An owner's read-only call carries member lineage, which the store serves
 as the owner read rule (the opt-in `access.owner_reads_restricted` off, no audience members); with the opt-in on, or
 with audience members, it still refuses typed (fail closed).
 
