@@ -12,9 +12,10 @@ model.
   `gbrain setup <claude-code|codex|hermes> --skill-loading resolve` (OpenClaw and
   Pi: the plugin and extension below; Cursor: pinned skills only, below).
   Setup writes nothing for it otherwise.
-- **Words, plus meaning when the brain can embed.** Word matching (BM25F)
-  over the catalog's names, descriptions, triggers, routing rows and the first
-  4 KB of each body, done on the machine. When the brain has an embedding
+- **Words, plus meaning when the brain can embed.** Word matching (BM25F v2)
+  over the catalog's names, descriptions, triggers, routing rows, bounded
+  `references/*.md` child docs, and the first 12 KB of each body, done on the
+  machine. When the brain has an embedding
   model, Claude Code and Codex turns also rank by meaning with
   [skill vectors](#skill-vectors), which sends each message to that
   embedding provider. With no embedding model and the
@@ -74,20 +75,25 @@ One catalog per skill set. Names are 1-64 characters of `a-z`, `0-9`, `_` and
   the skills they name.
 - `--scope project` marks a cloned repository's skills: their blocks show ids
   and names only, never their summaries, because the text came from someone else.
-- Bounds: 10,000 skills per catalog, 64 KB per SKILL.md, 64 MB of JSON. JSON
-  bodies are trimmed to the 4 KB the ranker reads, and a snapshot over 8 MB is
-  kept trimmed. An invalid JSON entry fails with `skill_source_invalid`, naming
-  the entry and the field.
+- Bounds: 10,000 skills per catalog, 64 KB per SKILL.md, 64 MB of JSON. Each
+  skill indexes up to 256 triggers, 256 routing rows, the first 12 KB of its
+  body, and up to 64 symlink-confined Markdown files under `references/`
+  (depth 1, 16 KB per file). JSON bodies are trimmed to the 12 KB the ranker
+  reads, and a snapshot over 8 MB is kept trimmed. An invalid JSON entry fails
+  with `skill_source_invalid`, naming the entry and the field.
 - Several catalogs merge on one turn: `--catalog user --catalog project`.
   Each ranks with its own variant; the session's no-repeat set and budget are
   shared.
 
-The ranker variant is chosen per catalog: **T** (triggers and routing rows
-weighted 3) when at least 25% of skills carry triggers or routing rows, else
-**D** (name 2, description 1, body 0.2). A rebuild keeps T until the share
-drops below 20%. The constants were frozen on the Step 1 offline eval
-(gbrain-evals `docs/benchmarks/2026-11-07-skill-ranker-offline`) and are
-recorded in the receipt.
+The ranker variant (v2, tokenizer `gbrain-skill-lex-v2`) is chosen per
+catalog: **T** when at least 25% of skills carry triggers or routing rows, else
+**D**. Both variants index triggers, routing rows and `references/*.md` docs
+with non-empty field-length averages and sub-linear length dampening so large
+consolidated hub skills are not drowned out by long trigger lists or bodies.
+A rebuild keeps T until the share drops below 20%. Existing v1 indexes are
+flagged `ranker_changed` / `skill_index_incompatible` and rebuild
+automatically on the hook lane and OpenClaw worker. Constants are recorded in
+the receipt.
 
 ## Hook lane: Claude Code and Codex
 
@@ -299,10 +305,13 @@ turn (`before_prompt_build`; see [session classes](#session-classes) for the
 turns it skips) it ranks the message the user just sent (OpenClaw's `event.prompt`;
 `event.messages` holds only earlier turns) and puts up to 3 suggestions with at
 least a description match in `appendContext`, and the pinned block for the
-turn's session class in `appendSystemContext`. Each suggestion carries its `SKILL.md` path, and the
-block tells the model to open it with `read` first and fall back to
-`skills_read` by name (through `dispatch_action` when OpenClaw lists
-`skills_read` only behind its tool search). That still works with OpenClaw's
+turn's session class in `appendSystemContext`. Each suggestion carries its exact `SKILL.md` path, and OpenClaw blocks use a
+compact format (omitting duplicate `name` when identical to `id` and fitting
+summaries to keep 3-skill blocks within 150 tokens while keeping the
+untrusted-data header and full paths). The load line tells the model to open
+the path with `read` first and fall back to `skills_read` by name (through
+`dispatch_action` when OpenClaw lists `skills_read` only behind its tool
+search). That still works with OpenClaw's
 skill listing off (`skillsLimits.maxSkillsPromptChars: 0`). When a
 suggested skill sits where the agent's `read` cannot reach (outside the
 workspace under `tools.fs.workspaceOnly`, or anywhere in a sandbox), the

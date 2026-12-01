@@ -66,7 +66,7 @@ export function catalogSkills(home: string, catalog: string): { paths: Map<strin
   if (!validCatalogName(catalog)) return null;
   let ix: IndexReader | null = null;
   try {
-    ix = IndexReader.open(catalogFile(home, catalog, 'index.bin'));
+    ix = IndexReader.openMeta(catalogFile(home, catalog, 'index.bin'));
     const paths = new Map<string, string>();
     const ownerOnly = new Set<string>();
     for (let d = 0; d < ix.n; d++) { const m = ix.meta(d); paths.set(m.id, m.path ?? ''); if (m.aud) ownerOnly.add(m.id); }
