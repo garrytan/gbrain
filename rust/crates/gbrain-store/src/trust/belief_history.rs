@@ -40,7 +40,7 @@ use crate::sources::{all_sources, read_source};
 use crate::{Store, get_json, keys};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// The frontmatter key that hides a fact or take stream (`quarantineFilterFragment`).
 const QUARANTINE_KEY: &str = "quarantine";
@@ -283,34 +283,69 @@ fn uuids_in(text: &str) -> Vec<String> {
     out
 }
 
-/// Every `S:<incarnation>:<slug>` in `text` as `(incarnation, slug)`: the incarnation is 36 hex digits and hyphens, the slug
-/// runs to the next quote or backslash (the end of a JSON string, or of a key quoted inside one).
-fn slug_refs_in(text: &str) -> Vec<(String, String)> {
+/// `text` with one level of JSON string escaping undone (an escaped quote and an escaped backslash each become the one character),
+/// the form a key has once the JSON string that holds it is read: a key stored inside a value or a cause is escaped once for each
+/// string it sits in.
+fn unescape_once(text: &str) -> String {
     let b = text.as_bytes();
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
-    while i + 39 <= b.len() {
-        let inc = &b[i + 2..i + 38];
-        if b[i] == b'S'
-            && b[i + 1] == b':'
-            && b[i + 38] == b':'
-            && inc.iter().all(|c| c.is_ascii_hexdigit() || *c == b'-')
-        {
-            let start = i + 39;
-            let end = b[start..]
-                .iter()
-                .position(|c| matches!(c, b'"' | b'\\'))
-                .map_or(b.len(), |n| start + n);
-            if end > start {
-                out.push((
-                    text[i + 2..i + 38].to_ascii_lowercase(),
-                    text[start..end].to_owned(),
-                ));
-                i = end;
-                continue;
-            }
+    while i < b.len() {
+        if b[i] == b'\\' && i + 1 < b.len() && matches!(b[i + 1], b'"' | b'\\') {
+            out.push(b[i + 1]);
+            i += 2;
+        } else {
+            out.push(b[i]);
+            i += 1;
         }
-        i += 1;
+    }
+    String::from_utf8(out).unwrap_or_default()
+}
+
+/// Every `S:<incarnation>:<slug>` in `text` as `(incarnation, slug)`: the incarnation is 36 hex digits and hyphens. A slug may
+/// hold a quote, and the end of the slug is not marked in the text (a quote ends a JSON string, and an escape of one in the text
+/// is part of the slug), so each place where a slug could end (before a quote or a backslash, and at the end of the text) gives a
+/// candidate slug, and the text is read as it is stored and with each of the first two levels of string escaping undone. A
+/// candidate that names no page hides nothing, so the extra ones only make the check stricter.
+fn slug_refs_in(text: &str) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    let mut seen: HashSet<(String, String)> = HashSet::new();
+    let mut level = text.to_owned();
+    for depth in 0..3 {
+        if depth > 0 {
+            level = unescape_once(&level);
+        }
+        let b = level.as_bytes();
+        let mut i = 0;
+        while i + 39 <= b.len() {
+            let inc = &b[i + 2..i + 38];
+            if b[i] == b'S'
+                && b[i + 1] == b':'
+                && b[i + 38] == b':'
+                && inc.iter().all(|c| c.is_ascii_hexdigit() || *c == b'-')
+            {
+                let start = i + 39;
+                let mut ends: Vec<usize> = b[start..]
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, c)| matches!(c, b'"' | b'\\'))
+                    .map(|(n, _)| start + n)
+                    .collect();
+                ends.push(b.len());
+                for end in ends {
+                    if end > start && level.is_char_boundary(start) && level.is_char_boundary(end) {
+                        let pair = (
+                            level[i + 2..i + 38].to_ascii_lowercase(),
+                            level[start..end].to_owned(),
+                        );
+                        if seen.insert(pair.clone()) {
+                            out.push(pair);
+                        }
+                    }
+                }
+            }
+            i += 1;
+        }
     }
     out
 }
@@ -881,6 +916,33 @@ mod tests {
     use crate::test_support::store;
     use crate::trust::belief_events::EventInsert;
     use crate::trust::belief_lifetimes::LifetimeMint;
+
+    #[test]
+    fn a_slug_ref_with_a_quote_or_a_backslash_is_named_whole() {
+        let inc = "7da4f4ad-b08d-4744-8e03-ba552aac0348";
+        let named = |text: &str, slug: &str| {
+            slug_refs_in(text).contains(&(inc.to_owned(), slug.to_owned()))
+        };
+        // A key, a value and a cause as they are stored: serialized once, and a key inside a string serialized twice.
+        let key = serde_json::to_string(&json!(["l", format!("S:{inc}:notes/a\"b")])).unwrap();
+        assert!(named(&key, "notes/a\"b"));
+        let value = json!({ "entity": format!("S:{inc}:notes/a\"b") }).to_string();
+        assert!(named(&value, "notes/a\"b"));
+        let cause = json!({ "from_key": json!(["f", format!("S:{inc}:notes/a\"b")]).to_string() })
+            .to_string();
+        assert!(named(&cause, "notes/a\"b"));
+        assert!(named(
+            &json!({ "entity": format!("S:{inc}:notes/a\\b") }).to_string(),
+            "notes/a\\b"
+        ));
+        // The short slug stays a candidate, a slug with no quote is named as before, and an empty slug names nothing.
+        assert!(named(&value, "notes/a"));
+        assert!(named(
+            &json!({ "entity": format!("S:{inc}:notes/plain") }).to_string(),
+            "notes/plain"
+        ));
+        assert!(slug_refs_in(&format!("S:{inc}:")).is_empty());
+    }
 
     const PUB: &str = "22222222-2222-2222-2222-222222222222";
     const L1: &str = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";

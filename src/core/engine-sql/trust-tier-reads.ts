@@ -39,6 +39,16 @@ type Raw = Pick<BrainEngine, 'executeRaw'>;
 const json = (v: unknown): unknown => (typeof v === 'string' ? JSON.parse(v) : v);
 const none = sqlFragment``;
 
+/** The longest slug a page holds, in characters: a longer run after `S:<incarnation>:` is no slug ref. */
+const MAX_REF_SLUG_CHARS = 4096;
+
+/**
+ * `text` with one level of JSON string escaping undone (an escaped quote and an escaped backslash each become one character): the
+ * form a key has once the JSON string that holds it is read. A key stored inside a value or a cause is escaped once for each
+ * string it sits in, so a slug ref that holds a quote is read whole at one of the first two levels.
+ */
+const unescaped = (text: string) => `replace(replace(replace(${text}, chr(92) || chr(92), chr(1)), chr(92) || chr(34), chr(34)), chr(1), chr(92))`;
+
 async function rows<T>(tx: Raw, fragment: SqlFragment): Promise<T[]> {
   const { text, params } = renderFragment(fragment);
   return tx.executeRaw<T>(text, params);
@@ -283,11 +293,18 @@ export async function readBeliefHistoryRows(tx: Raw, q: BeliefHistoryRowQuery): 
             AND p.deleted_at IS NULL AND (l.page_id IS NULL OR p.id = l.page_id)
             WHERE l.page_lifetime::text = lower(m.u[1]) AND l.ended_at IS NULL AND ${trustedSql(remoteReadFloorSql('p'))}
               AND (${granted}::text[] IS NULL OR p.source_id = ANY(${granted}::text[]))))
-      AND NOT EXISTS (SELECT 1 FROM regexp_matches(x.subject_key || ' ' || COALESCE(x.value::text, '') || ' ' || x.cause::text,
-          'S:([0-9a-fA-F-]{36}):([^"' || chr(92) || chr(92) || ']+)', 'g') AS sr(g)
-        WHERE (${granted}::text[] IS NOT NULL AND NOT EXISTS (SELECT 1 FROM sources gs WHERE gs.id = ANY(${granted}::text[]) AND gs.incarnation::text = lower(sr.g[1])))
-          OR EXISTS (SELECT 1 FROM sources ns JOIN pages np ON np.source_id = ns.id AND np.slug = sr.g[2]
-            WHERE ns.incarnation::text = lower(sr.g[1]) AND NOT ${trustedSql(remoteReadFloorSql('np'))}))
+      AND NOT EXISTS (SELECT 1
+        FROM (SELECT x.subject_key || ' ' || COALESCE(x.value::text, '') || ' ' || x.cause::text AS t0) a
+        CROSS JOIN LATERAL (SELECT ${trustedSql(unescaped('a.t0'))} AS t1) b
+        CROSS JOIN LATERAL (SELECT ${trustedSql(unescaped('b.t1'))} AS t2) c
+        CROSS JOIN LATERAL unnest(ARRAY[a.t0, b.t1, c.t2]) AS lv(txt)
+        CROSS JOIN LATERAL regexp_split_to_table(lv.txt, 'S:(?=[0-9a-fA-F-]{36}:)') WITH ORDINALITY AS pc(piece, n)
+        CROSS JOIN LATERAL generate_series(1, LEAST(length(substr(pc.piece, 38)), ${trustedSql(String(MAX_REF_SLUG_CHARS))})) AS cut(i)
+        CROSS JOIN LATERAL (SELECT lower(substr(pc.piece, 1, 36)) AS inc, left(substr(pc.piece, 38), cut.i) AS slug) sr
+        WHERE pc.n > 1 AND (cut.i = length(substr(pc.piece, 38)) OR substr(substr(pc.piece, 38), cut.i + 1, 1) IN (chr(34), chr(92)))
+          AND ((${granted}::text[] IS NOT NULL AND NOT EXISTS (SELECT 1 FROM sources gs WHERE gs.id = ANY(${granted}::text[]) AND gs.incarnation::text = sr.inc))
+            OR EXISTS (SELECT 1 FROM sources ns JOIN pages np ON np.source_id = ns.id AND np.slug = sr.slug
+              WHERE ns.incarnation::text = sr.inc AND NOT ${trustedSql(remoteReadFloorSql('np'))})))
       AND CASE WHEN x.subject_kind = 'fact' THEN
         NOT EXISTS (SELECT 1 FROM pages ep WHERE ep.source_id = ${q.sourceId} AND NOT ${trustedSql(remoteReadFloorSql('ep'))}
           AND ep.slug = ANY(ARRAY[x.cause #>> '{label,entity_slug}']::text[]

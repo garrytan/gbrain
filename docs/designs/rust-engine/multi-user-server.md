@@ -677,7 +677,10 @@ Slice g1 also fixed these (coordinator rulings EMBER-L3:0912-PST and EMBER-L3-g1
     take holder the caller may read, a visible stream, and every page a link key names (each endpoint and the origin)
     open with a visible page in a source of the caller's grant (the server sends it as `grantedSources`; a page named by
     slug, with no lifetime, must lie in the incarnation of a granted source, and a page that exists there must pass the floor too). A fact is held to the same: the entity it names in its value, the entity its label names (with the pages a bare name key reads as), and, with no page lifetime, the page of its stream, must each be a page the caller may read, so a fact of a readable stream does not carry a private entity's slug or lifetime, and neither does its removal event, which has a label but no value. A page that does not exist hides nothing. Every other page an event names, in its key, value or cause (the key and lifetime of the fact a fact moved from or was replaced by, an ontology fact's entity), is held to the same: a lifetime that is a page lifetime must be open with a readable page in the grant, and a slug ref must name no page the caller may not read; a uuid that is no page lifetime names nothing. A fact moved from a page that is gone is therefore not sent. A link recorded in a granted source to a
-    page of an ungranted one is hidden, so that page's lifetime id, source and slug never cross. A hidden
+    page of an ungranted one is hidden, so that page's lifetime id, source and slug never cross. A slug may hold a quote, and the
+    end of a slug ref is not marked in the stored text, so a slug ref is checked at each place it could end, on the stored text and
+    on the text with one and two levels of string escaping undone (a key stored in a cause is escaped twice): a private page named
+    `notes/a"b` hides the event even when no page `notes/a` exists. A hidden
     event takes no place under the limit, moves no cursor and leaves no marker, so a subject key, key list, time
     window or cursor that holds only hidden events answers `[]`, exactly as one that matches nothing does, however many
     hidden events lead the history (`test/engine-parity/belief-history-remote-read.test.ts` on all eight arms, and the
