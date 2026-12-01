@@ -414,7 +414,7 @@ impl Store {
                 continue;
             }
             rows.push(SiblingCandidateRow {
-                identity: p.frontmatter.get("identity").and_then(arrow_text),
+                identity: p.frontmatter.field_text("identity"),
                 slug: p.slug,
                 title: p.title,
                 page_type: p.page_type,
@@ -544,7 +544,7 @@ impl Store {
                 updated_at: iso(p.updated_at_us),
                 last_retrieved_at: crate::page_ops::retrievals::last_retrieved_us(&*read, p.id)?
                     .map(iso),
-                frontmatter: Value::Object(p.frontmatter.clone()),
+                frontmatter: Value::Object((*p.frontmatter).clone()),
                 slug: p.slug,
                 source_id: p.source_id,
                 title: p.title,
@@ -595,7 +595,7 @@ impl Store {
             }
             rows.push(LabelPageRow {
                 page_type: p.page_type,
-                frontmatter: p.frontmatter,
+                frontmatter: p.frontmatter.into_inner(),
             });
         }
         Ok(rows)
@@ -657,7 +657,7 @@ impl Store {
                 slug: p.slug,
                 title: p.title,
                 page_type: p.page_type,
-                frontmatter: p.frontmatter,
+                frontmatter: p.frontmatter.into_inner(),
                 probe_hits: hits,
             });
         }
@@ -718,7 +718,7 @@ impl Store {
             .find(|p| p.source_id == source_id && p.slug == slug && p.deleted_at_us.is_none())
             .map(|p| LabelPageRow {
                 page_type: p.page_type,
-                frontmatter: p.frontmatter,
+                frontmatter: p.frontmatter.into_inner(),
             }))
     }
 
@@ -838,7 +838,7 @@ impl Store {
                 source_id: p.source_id,
                 title: p.title,
                 page_type: p.page_type,
-                frontmatter: p.frontmatter,
+                frontmatter: p.frontmatter.into_inner(),
             })
             .collect())
     }

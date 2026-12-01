@@ -99,8 +99,8 @@ fn is_pg_cntrl(c: char) -> bool {
 
 /// The repository's `UNVERIFIED` extraction stub: `provenance` is `auto-extracted` and `status` is `unverified`.
 fn unverified_extraction(page: &PageRecord) -> bool {
-    fm_text(&page.frontmatter, "provenance").as_deref() == Some("auto-extracted")
-        && fm_text(&page.frontmatter, "status").as_deref() == Some("unverified")
+    page.frontmatter.field_text("provenance").as_deref() == Some("auto-extracted")
+        && page.frontmatter.field_text("status").as_deref() == Some("unverified")
 }
 
 /// The `rawProvenanceCheck` predicate (every term of its `where`).
@@ -190,7 +190,7 @@ impl Store {
                     "title": p.title,
                     "body_head": p.compiled_truth.as_deref().map(|t| left(t, 2048)),
                     "tl_head": timeline_head(&p, 1024),
-                    "frontmatter": jsonb_value(&Value::Object(p.frontmatter.clone())),
+                    "frontmatter": jsonb_value(&Value::Object((*p.frontmatter).clone())),
                 })
             })
             .collect())

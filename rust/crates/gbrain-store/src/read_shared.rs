@@ -42,7 +42,7 @@ impl Store {
             .map(|s| {
                 json!({
                     "id": s.id,
-                    "config": Value::Object(s.config.clone()),
+                    "config": Value::Object((*s.config).clone()),
                     "guest": guest(&s.config),
                     "owners": Vec::<String>::new(),
                     "owner_member": owner,

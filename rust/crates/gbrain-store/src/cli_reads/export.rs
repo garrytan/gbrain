@@ -235,10 +235,10 @@ impl Store {
                     _ => None,
                 },
             };
-            let frontmatter = jsonb_text(&Value::Object(page.frontmatter.clone()));
+            let frontmatter = page.frontmatter.pg_text();
             let raw_bytes: i64 = raw
                 .iter()
-                .map(|r| octets(&jsonb_text(&r.data)) + octets(&r.source))
+                .map(|r| octets(&r.data.pg_text()) + octets(&r.source))
                 .sum();
             let tag_bytes: i64 = page.tags.iter().map(|t| octets(t)).sum();
             let source_path_bytes = page.source_path.as_deref().map(octets);

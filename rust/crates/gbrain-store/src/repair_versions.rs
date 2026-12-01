@@ -317,7 +317,7 @@ impl Store {
                 "type": p.page_type,
                 "compiled_truth": p.compiled_truth.as_deref(),
                 "timeline": p.timeline.as_deref(),
-                "frontmatter": Value::Object(p.frontmatter.clone()),
+                "frontmatter": Value::Object((*p.frontmatter).clone()),
                 "tags": tags,
             }));
         }
@@ -457,7 +457,7 @@ fn content_json(v: &VersionRecord) -> Value {
         "type": v.page_type,
         "compiled_truth": v.compiled_truth.as_deref(),
         "timeline": v.timeline.as_deref(),
-        "frontmatter": Value::Object(v.frontmatter.clone()),
+        "frontmatter": Value::Object((*v.frontmatter).clone()),
         "tags": v.tags,
     })
 }

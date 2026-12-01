@@ -56,6 +56,7 @@ use crate::cli_reads::pg_text::{jsonb_text as jsonb_text_of, pg_lower};
 use crate::dream::{int4, jsonb_check};
 use crate::error::{CONSTRAINT_VIOLATION, INVALID_ARGUMENT, Result, STORE_CORRUPT, StoreError};
 use crate::jsonb::ordered;
+use crate::jsonb_exact::Exact;
 use crate::kv::{KvRead, KvWrite, collect_prefix, scan_prefix};
 use crate::links::no_nul;
 use crate::{Store, get_json, keys, put_json};
@@ -169,7 +170,7 @@ struct ItemRecord {
     identity_hash: String,
     action: String,
     #[serde(default)]
-    preimage: Option<Value>,
+    preimage: Option<crate::jsonb_exact::Exact<Value>>,
     #[serde(default)]
     preimage_bytes: Option<i32>,
     pending: bool,
@@ -653,7 +654,7 @@ impl Store {
                 ItemRecord {
                     identity_hash: item.identity_hash.clone(),
                     action: item.action.clone(),
-                    preimage,
+                    preimage: preimage.map(Exact::from),
                     preimage_bytes,
                     pending: item.pending,
                 },
@@ -1223,7 +1224,6 @@ impl Store {
             let text = pg_lower(text);
             needles.iter().any(|needle| text.contains(needle.as_str()))
         };
-        let carries = |value: &Value| carries_text(&jsonb_text_of(value));
         let now = self.env.now_micros();
         self.write(|tx| {
             let (mut items, mut generations) = (0u64, 0u64);
@@ -1231,7 +1231,11 @@ impl Store {
             for record in &records {
                 for (k, v) in collect_prefix(&*tx, &item_prefix(record.id), false, usize::MAX)? {
                     let mut item: ItemRecord = serde_json::from_slice(&v)?;
-                    if item.preimage.as_ref().is_some_and(&carries) {
+                    if item
+                        .preimage
+                        .as_ref()
+                        .is_some_and(|p| carries_text(&p.pg_text()))
+                    {
                         item.preimage = None;
                         put_json(tx, &k, &item)?;
                         items += 1;
@@ -1329,7 +1333,7 @@ pub(crate) fn source_generation_views(
             let item: ItemRecord = serde_json::from_slice(&v)?;
             items.push(GenerationItemView {
                 action: item.action,
-                preimage: item.preimage,
+                preimage: item.preimage.map(Exact::into_inner),
             });
         }
         out.push(GenerationView {
@@ -1495,7 +1499,7 @@ pub(crate) fn seed_item(
     generation_id: u64,
     item_key_text: &str,
     action: &str,
-    preimage: Option<Value>,
+    preimage: Option<Exact<Value>>,
 ) -> Result<bool> {
     if read_record(&*tx, generation_id)?.is_none() {
         return Err(crate::takes::fk_failed(
@@ -1513,10 +1517,7 @@ pub(crate) fn seed_item(
     if tx.get(&key)?.is_some() {
         return Ok(false);
     }
-    let preimage = match preimage {
-        None | Some(Value::Null) => None,
-        Some(value) => Some(ordered(&value)),
-    };
+    let preimage = preimage.filter(|value| !value.is_null());
     put_json(
         tx,
         &key,
@@ -1900,6 +1901,7 @@ mod tests {
             .unwrap()
             .unwrap()
             .preimage
+            .map(Exact::into_inner)
     }
 
     #[test]

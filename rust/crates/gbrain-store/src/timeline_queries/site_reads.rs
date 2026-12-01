@@ -246,7 +246,7 @@ impl Store {
             .map(|page| {
                 json!({
                     "slug": page.slug,
-                    "frontmatter": Value::Object(page.frontmatter),
+                    "frontmatter": Value::Object(page.frontmatter.into_inner()),
                     "created_at": iso(page.created_at_us),
                     "updated_at": iso(page.updated_at_us),
                 })

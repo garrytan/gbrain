@@ -25,8 +25,7 @@ pub(crate) struct SourceRecord {
     /// When the sync anchor last advanced (`sources.last_sync_at`).
     #[serde(default)]
     pub last_sync_at_us: Option<i64>,
-    #[serde(deserialize_with = "crate::jsonb::de_map")]
-    pub config: Map<String, Value>,
+    pub config: crate::jsonb_exact::Exact<Map<String, Value>>,
     /// Changes when a source is deleted and created again; page snapshots carry it.
     pub incarnation: String,
     pub archived: bool,
@@ -87,7 +86,7 @@ impl From<SourceRecord> for SourceRow {
             name: r.name,
             local_path: r.local_path,
             last_sync_at: r.last_sync_at_us.map(iso),
-            config: r.config,
+            config: r.config.into_inner(),
             incarnation: r.incarnation,
         }
     }
@@ -119,7 +118,7 @@ impl From<SourceRecord> for SourceDetailRow {
             local_path: r.local_path,
             last_commit: r.last_commit,
             last_sync_at: r.last_sync_at_us.map(iso),
-            config: r.config,
+            config: r.config.into_inner(),
             created_at: iso(r.created_at_us),
             contextual_retrieval_mode: None,
             trust_frontmatter_overrides: false,
@@ -232,7 +231,7 @@ pub(crate) fn seed_default_source(tx: &mut dyn KvWrite, env: &dyn Env) -> Result
         name: Some(DEFAULT_SOURCE.into()),
         local_path: None,
         last_sync_at_us: None,
-        config,
+        config: config.into(),
         incarnation: env.new_uuid(),
         archived: false,
         created_at_us: env.now_micros(),
@@ -317,7 +316,7 @@ impl Store {
                     name: None,
                     local_path: None,
                     last_sync_at_us: None,
-                    config: Map::new(),
+                    config: Map::new().into(),
                     incarnation: self.env.new_uuid(),
                     archived: false,
                     created_at_us: self.env.now_micros(),
@@ -342,7 +341,7 @@ impl Store {
                 record.last_sync_at_us = last_sync;
             }
             if let Some(config) = &input.config {
-                record.config = config.clone();
+                record.config = config.clone().into();
             }
             if sets_config && owner_only_config(&record.config) {
                 crate::owner_only_marks::hold(tx)?;

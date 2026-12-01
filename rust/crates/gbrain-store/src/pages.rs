@@ -137,8 +137,8 @@ pub(crate) struct PageRecord {
     pub title: String,
     pub compiled_truth: PageText,
     pub timeline: PageText,
-    #[serde(deserialize_with = "crate::jsonb::de_map")]
-    pub frontmatter: Map<String, Value>,
+    /// Keys in jsonb order once read; Postgres's digits when f64 changed them (`jsonb_exact`).
+    pub frontmatter: crate::jsonb_exact::Exact<Map<String, Value>>,
     #[serde(default)]
     pub content_hash: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -223,7 +223,7 @@ impl PageRecord {
             "title": self.title,
             "compiled_truth": self.compiled_truth,
             "timeline": self.timeline,
-            "frontmatter": crate::jsonb::order_map(self.frontmatter.clone()),
+            "frontmatter": crate::jsonb::order_map((*self.frontmatter).clone()),
             "content_hash": self.content_hash,
             "source_path": self.source_path,
             "knowledge_revision": self.knowledge_revision,
@@ -434,8 +434,8 @@ pub(crate) struct VersionRecord {
     #[serde(rename = "type")]
     pub page_type: String,
     pub tags: Vec<String>,
-    #[serde(deserialize_with = "crate::jsonb::de_map")]
-    pub frontmatter: Map<String, Value>,
+    /// Keys in jsonb order once read; Postgres's digits when f64 changed them (`jsonb_exact`).
+    pub frontmatter: crate::jsonb_exact::Exact<Map<String, Value>>,
     pub source_path: Option<String>,
     #[serde(default)]
     pub content_hash: Option<String>,
@@ -497,7 +497,7 @@ impl VersionRecord {
             "title": self.title,
             "type": self.page_type,
             "tags": self.tags,
-            "frontmatter": crate::jsonb::order_map(self.frontmatter.clone()),
+            "frontmatter": crate::jsonb::order_map((*self.frontmatter).clone()),
             "source_path": self.source_path,
             "content_hash": self.content_hash,
             "knowledge_revision": self.knowledge_revision,
@@ -1275,7 +1275,7 @@ pub(crate) fn put_page_in(
             title,
             compiled_truth: compiled_truth.into(),
             timeline: timeline.into(),
-            frontmatter,
+            frontmatter: frontmatter.into(),
             content_hash: Some(hash),
             chunker_version: Some(new_version),
             source_path: input.source_path.clone(),
@@ -1323,7 +1323,7 @@ pub(crate) fn put_page_in(
                 title,
                 compiled_truth: compiled_truth.into(),
                 timeline: timeline.into(),
-                frontmatter,
+                frontmatter: frontmatter.into(),
                 content_hash: Some(hash),
                 knowledge_revision,
                 text_projection_revision: projection,
@@ -2210,7 +2210,7 @@ impl VersionPreimage {
         let mut out = page.clone();
         out.title = self.title.clone();
         out.page_type = self.page_type.clone();
-        out.frontmatter = self.frontmatter.clone();
+        out.frontmatter = self.frontmatter.clone().into();
         out.tags = self.tags.clone();
         out.source_path = self.source_path.clone();
         // The snapshot's writer is the stored revision's only when the read is that revision, as the

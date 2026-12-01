@@ -19,6 +19,8 @@
 mod core;
 mod decide;
 mod decode;
+#[cfg(test)]
+mod exact_numbers_tests;
 mod follow;
 mod format_5;
 mod history;

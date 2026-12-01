@@ -203,7 +203,7 @@ fn record_row(r: SourceRecord) -> SourceRecordRow {
         local_path: r.local_path,
         last_commit: r.last_commit,
         last_sync_at: r.last_sync_at_us.map(iso),
-        config: r.config,
+        config: r.config.into_inner(),
         created_at: iso(r.created_at_us),
         archived: r.archived,
         newest_content_at: r.newest_content_at_us.map(iso),
@@ -225,7 +225,7 @@ impl Store {
         let read = self.read()?;
         Ok(
             read_source(&*read, source_id)?.map(|s| SourceIncarnationRow {
-                config: s.config,
+                config: s.config.into_inner(),
                 incarnation: s.incarnation,
             }),
         )

@@ -366,11 +366,7 @@ fn resolve_offset(offset: &Option<Value>, limit: u64) -> Result<usize> {
 
 /// `p.frontmatter->>key`: a string as is, JSON null as NULL, anything else as its jsonb text.
 fn frontmatter_text(page: &PageRecord, key: &str) -> Option<String> {
-    match page.frontmatter.get(key)? {
-        Value::Null => None,
-        Value::String(s) => Some(s.clone()),
-        other => Some(crate::timeline_queries::jsonb_text(other)),
-    }
+    page.frontmatter.field_text(key)
 }
 
 /// Postgres `[[:space:]]`.

@@ -211,7 +211,7 @@ impl Store {
             .map(|r| ExpiredArchivedSource {
                 id: r.id,
                 incarnation: r.incarnation,
-                config: r.config,
+                config: r.config.into_inner(),
                 local_path: r.local_path,
             })
             .collect())

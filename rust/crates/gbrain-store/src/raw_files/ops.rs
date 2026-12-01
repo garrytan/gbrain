@@ -261,7 +261,7 @@ impl Store {
                 file.content_hash = content_hash.clone();
                 file.size_bytes = size_bytes;
                 file.mime_type = spec.mime_type.clone();
-                file.metadata = merged_metadata(&file.metadata, &metadata);
+                file.metadata = merged_metadata(&file.metadata, &metadata).into();
                 put_file(tx, &file)?;
                 Ok(true)
             }
@@ -285,7 +285,7 @@ impl Store {
                     mime_type: spec.mime_type.clone(),
                     size_bytes,
                     content_hash: content_hash.clone(),
-                    metadata: merged_metadata(&json!({}), &metadata),
+                    metadata: merged_metadata(&json!({}), &metadata).into(),
                     created_at_us: self.env.now_micros(),
                 };
                 if let Some(page) = file.page_id {

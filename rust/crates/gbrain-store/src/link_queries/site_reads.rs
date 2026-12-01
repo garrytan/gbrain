@@ -177,7 +177,7 @@ fn context_matches(stored: &str, ctx: &str) -> bool {
 
 /// `->>` of a frontmatter key.
 fn field_text(page: &PageRecord, key: &str) -> Option<String> {
-    page.frontmatter.get(key).and_then(jsonb_field_text)
+    page.frontmatter.field_text(key)
 }
 
 /// `s.config ->> 'kind'`.

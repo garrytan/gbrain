@@ -401,7 +401,7 @@ pub(crate) fn writer_release_rows_in(
                         let bytes = p.compiled_truth.as_deref().map(|truth| {
                             truth.len()
                                 + p.timeline.len()
-                                + Value::Object(p.frontmatter.clone()).to_string().len()
+                                + Value::Object((*p.frontmatter).clone()).to_string().len()
                         });
                         json!({
                             "slug": p.slug,

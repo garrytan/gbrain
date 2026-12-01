@@ -100,8 +100,8 @@ pub(crate) struct RawRecord {
     pub id: Option<u64>,
     pub page_id: u64,
     pub source: String,
-    #[serde(deserialize_with = "crate::jsonb::de_value")]
-    pub data: Value,
+    /// Keys in jsonb order once read; Postgres's digits when f64 changed them (`jsonb_exact`).
+    pub data: crate::jsonb_exact::Exact<Value>,
     pub fetched_at_us: i64,
 }
 
@@ -127,8 +127,7 @@ pub(crate) struct FileRecord {
     #[serde(default)]
     pub size_bytes: Option<i64>,
     pub content_hash: String,
-    #[serde(deserialize_with = "crate::jsonb::de_value")]
-    pub metadata: Value,
+    pub metadata: crate::jsonb_exact::Exact<Value>,
     pub created_at_us: i64,
 }
 
@@ -491,7 +490,7 @@ impl Store {
                     id: Some(id),
                     page_id: page.id,
                     source: source.to_string(),
-                    data: data.clone(),
+                    data: data.clone().into(),
                     fetched_at_us: now,
                 };
                 put_json(tx, &key, &record)?;
@@ -638,7 +637,7 @@ impl Store {
                     file.mime_type = spec.mime_type.clone();
                     file.size_bytes = size_bytes;
                     file.content_hash = content_hash.clone();
-                    file.metadata = metadata.clone();
+                    file.metadata = metadata.clone().into();
                     put_file(tx, &file)?;
                     Ok(UpsertFileResult {
                         id: file.id,
@@ -665,7 +664,7 @@ impl Store {
                         mime_type: spec.mime_type.clone(),
                         size_bytes,
                         content_hash: content_hash.clone(),
-                        metadata: metadata.clone(),
+                        metadata: metadata.clone().into(),
                         created_at_us: self.env.now_micros(),
                     };
                     if let Some(page) = new_page {

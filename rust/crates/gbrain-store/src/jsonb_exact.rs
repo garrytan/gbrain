@@ -1,0 +1,275 @@
+//! jsonb numbers as Postgres stored them. `jsonb` keeps a number as `numeric`, with every digit and
+//! the scale of the literal (`1.50`, a 20-digit integer). A `serde_json::Value` keeps an `f64` (or a
+//! 64-bit integer), which drops a trailing zero and rounds past about 17 significant digits.
+//!
+//! [`Exact`] holds a jsonb column's value and, only when that value lost digits, the column's
+//! Postgres text (`column::text`) beside it. A record stores the kept text as the field's raw JSON,
+//! so the digits survive a reopen; a value that lost nothing is stored as before, byte for byte, and
+//! an older reader parses either form. The text comes only from Postgres (the shadow seed reads
+//! `column::text`) or from a stored record that kept it. The value is the truth: the text is laid
+//! over it, and a kept number's digits are used only where the value still holds that number, so a
+//! change in place (a key added or removed) keeps the digits of every number it did not touch.
+//! Readers that print `column::text` or `column ->> key` use [`Exact::pg_text`] and
+//! [`Exact::field_text`]. A value handed to JavaScript is the parsed value, as before: a JS number
+//! holds no more digits.
+//!
+//! Not serde_json's `arbitrary_precision` feature: Cargo would turn it on in the addon too, where
+//! napi's `ToNapiValue for &Number` calls `as_u64().unwrap()` for a whole number that fits neither
+//! i64 nor u64 and panics, and it would make `1.50 != 1.5` everywhere in the store.
+
+use crate::cli_reads::pg_jsonb::{self, Jsonb};
+use crate::cli_reads::pg_text::{jsonb_text, number_text};
+use serde::de::{DeserializeOwned, Error as _};
+use serde::ser::Error as _;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde_json::value::RawValue;
+use serde_json::{Map, Number, Value};
+use std::ops::{Deref, DerefMut};
+
+/// A jsonb column type: a JSON value, or an object column such as `frontmatter`.
+pub(crate) trait JsonbColumn: Sized + Serialize + DeserializeOwned {
+    /// The value with every object's keys in jsonb order.
+    fn ordered(self) -> Self;
+    /// `column::text` of the value as it is held (`pg_text::jsonb_text`).
+    fn render(&self) -> String;
+    /// The value as jsonb, with `kept`'s digits for each number the value still holds.
+    fn overlay(&self, kept: &Jsonb) -> Jsonb;
+}
+
+impl JsonbColumn for Value {
+    fn ordered(self) -> Self {
+        crate::jsonb::order(self)
+    }
+
+    fn render(&self) -> String {
+        jsonb_text(self)
+    }
+
+    fn overlay(&self, kept: &Jsonb) -> Jsonb {
+        overlay(Some(kept), self)
+    }
+}
+
+impl JsonbColumn for Map<String, Value> {
+    fn ordered(self) -> Self {
+        crate::jsonb::order_map(self)
+    }
+
+    fn render(&self) -> String {
+        crate::cli_reads::pg_text::jsonb_map_text(self)
+    }
+
+    fn overlay(&self, kept: &Jsonb) -> Jsonb {
+        overlay_map(Some(kept), self)
+    }
+}
+
+/// `value` as jsonb: a number keeps `kept`'s digits when `kept` is the same number at the same
+/// place; anything else prints as the value does (`pg_text::number_text`). Equal by value is
+/// enough, as jsonb compares numbers by value (`1.50 = 1.5`).
+fn overlay(kept: Option<&Jsonb>, value: &Value) -> Jsonb {
+    match value {
+        Value::Null => Jsonb::Null,
+        Value::Bool(b) => Jsonb::Bool(*b),
+        Value::String(s) => Jsonb::String(s.clone()),
+        Value::Number(n) => match kept {
+            Some(Jsonb::Number(text)) if same_number(text, n) => Jsonb::Number(text.clone()),
+            _ => Jsonb::Number(number_text(n)),
+        },
+        Value::Array(items) => {
+            let kept = match kept {
+                Some(Jsonb::Array(kept)) => kept.as_slice(),
+                _ => &[],
+            };
+            Jsonb::Array(
+                items
+                    .iter()
+                    .enumerate()
+                    .map(|(i, item)| overlay(kept.get(i), item))
+                    .collect(),
+            )
+        }
+        Value::Object(map) => overlay_map(kept, map),
+    }
+}
+
+fn overlay_map(kept: Option<&Jsonb>, map: &Map<String, Value>) -> Jsonb {
+    Jsonb::Object(
+        crate::jsonb::sorted_entries(map)
+            .into_iter()
+            .map(|(key, item)| (key.clone(), overlay(kept.and_then(|k| k.get(key)), item)))
+            .collect(),
+    )
+}
+
+/// Whether numeric text `text` reads as the number `n` (both through serde_json's f64).
+fn same_number(text: &str, n: &Number) -> bool {
+    serde_json::from_str::<Number>(text).is_ok_and(|k| k.as_f64() == n.as_f64())
+}
+
+/// A jsonb column's value, with Postgres's text of it when the value lost digits.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Exact<T> {
+    value: T,
+    text: Option<Box<str>>,
+}
+
+impl<T: JsonbColumn> Exact<T> {
+    /// The value of a column's Postgres text (`column::text`), keeping the text when the parsed
+    /// value would print other digits. None for text that is not JSON of this type.
+    pub(crate) fn from_pg_text(text: &str) -> Option<Self> {
+        let value = serde_json::from_str::<T>(text).ok()?.ordered();
+        Some(Self::with_text(value, text))
+    }
+
+    /// `value`, parsed from `raw`, with `raw`'s jsonb text kept when the value prints other digits.
+    fn with_text(value: T, raw: &str) -> Self {
+        let text = if may_lose_digits(raw) {
+            pg_jsonb::parse(raw)
+                .map(|parsed| parsed.text())
+                .filter(|text| *text != value.render())
+                .map(String::into_boxed_str)
+        } else {
+            None
+        };
+        Self { value, text }
+    }
+
+    /// The value as jsonb with the kept digits laid over it; None when no text is kept.
+    fn kept(&self) -> Option<Jsonb> {
+        let kept = pg_jsonb::parse(self.text.as_deref()?)?;
+        Some(self.value.overlay(&kept))
+    }
+
+    /// `column::text`: the value's text, with Postgres's digits for each number it kept.
+    pub(crate) fn pg_text(&self) -> String {
+        self.kept()
+            .map_or_else(|| self.value.render(), |kept| kept.text())
+    }
+
+    pub(crate) fn into_inner(self) -> T {
+        self.value
+    }
+}
+
+impl Exact<Value> {
+    /// The object column of a JSON object value, with its kept text; None for any other value.
+    pub(crate) fn into_object(self) -> Option<Exact<Map<String, Value>>> {
+        match self.value {
+            Value::Object(map) => Some(Exact {
+                value: map,
+                text: self.text,
+            }),
+            _ => None,
+        }
+    }
+}
+
+impl Exact<Map<String, Value>> {
+    /// `column ->> key`: the string itself, jsonb's text of any other value, None for a missing
+    /// key or JSON null. The digits are the kept text's when there is one.
+    pub(crate) fn field_text(&self, key: &str) -> Option<String> {
+        let Some(kept) = self.kept() else {
+            return crate::cli_reads::pg_text::fm_text(&self.value, key);
+        };
+        match kept.get(key)? {
+            Jsonb::Null => None,
+            Jsonb::String(s) => Some(s.clone()),
+            other => Some(other.text()),
+        }
+    }
+}
+
+/// Whether a JSON text holds a number whose parsed value prints other digits: a cheap scan that
+/// spares the jsonb parse for the usual record, whose numbers serde_json itself wrote.
+fn may_lose_digits(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
+    let mut at = 0;
+    while at < bytes.len() {
+        match bytes[at] {
+            b'"' => {
+                at += 1;
+                while at < bytes.len() && bytes[at] != b'"' {
+                    at += if bytes[at] == b'\\' { 2 } else { 1 };
+                }
+                at += 1;
+            }
+            b'-' | b'0'..=b'9' => {
+                let start = at;
+                while at < bytes.len()
+                    && matches!(bytes[at], b'0'..=b'9' | b'-' | b'+' | b'.' | b'e' | b'E')
+                {
+                    at += 1;
+                }
+                let token = &raw[start..at];
+                let same =
+                    serde_json::from_str::<Number>(token).is_ok_and(|n| number_text(&n) == token);
+                if !same {
+                    return true;
+                }
+            }
+            _ => at += 1,
+        }
+    }
+    false
+}
+
+impl<T> From<T> for Exact<T> {
+    fn from(value: T) -> Self {
+        Self { value, text: None }
+    }
+}
+
+impl<T> Deref for Exact<T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        &self.value
+    }
+}
+
+impl<T> DerefMut for Exact<T> {
+    /// The kept text stays: only the numbers the value still holds take its digits.
+    fn deref_mut(&mut self) -> &mut T {
+        &mut self.value
+    }
+}
+
+impl<T: PartialEq> PartialEq for Exact<T> {
+    /// jsonb equality compares numbers by value (`1.50 = 1.5`), so the kept text does not count.
+    fn eq(&self, other: &Self) -> bool {
+        self.value == other.value
+    }
+}
+
+impl<T: PartialEq> PartialEq<T> for Exact<T> {
+    fn eq(&self, other: &T) -> bool {
+        self.value == *other
+    }
+}
+
+impl<T: JsonbColumn> Serialize for Exact<T> {
+    /// The value, or, while it holds a kept number, its jsonb text with the kept digits.
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        match self.kept() {
+            Some(kept) => RawValue::from_string(kept.text())
+                .map_err(S::Error::custom)?
+                .serialize(s),
+            None => self.value.serialize(s),
+        }
+    }
+}
+
+impl<'de, T: JsonbColumn> Deserialize<'de> for Exact<T> {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let raw = Box::<RawValue>::deserialize(d)?;
+        let value = serde_json::from_str::<T>(raw.get())
+            .map_err(D::Error::custom)?
+            .ordered();
+        Ok(Self::with_text(value, raw.get()))
+    }
+}
+
+#[cfg(test)]
+#[path = "jsonb_exact_tests.rs"]
+mod tests;
