@@ -270,6 +270,8 @@ describe('a withReservedConnection callback cannot change the read-only mode of 
         ["SET SESSION characteristics.note TO 'keep'"],
         ['RESET "all".note'],
         ['DO $$ DECLARE transaction_count int; BEGIN transaction_count := 1; END $$'],
+        ["DO $$ BEGIN SET LOCAL transaction.note = 'value'; END $$"],
+        ["SELECT set_config('application_name', 'review', true), current_setting(E'transaction_read_only') AS mode"],
         ["; DO $$ BEGIN -- transaction_read_only stays as it is\n PERFORM set_config('statement_timeout', '2s', true); END $$"],
       ];
       const { conn, write, rows } = await attempt(mode, allowed);

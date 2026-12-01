@@ -274,7 +274,11 @@ function sqlTokens(sql: string): SqlToken[] | undefined {
       const unicode = !adjacent && sql[i - 1] === '&';
       // PostgreSQL joins string constants separated only by whitespace that holds a newline; join any two in a row.
       if (prefix?.kind === 'string' && !adjacent) { prefix.text += text; prefix.end = end; prefix.unicode ||= unicode; }
-      else tokens.push({ kind: 'string', text, end, plain: !adjacent && !unicode, unicode, escape });
+      else {
+        // The E of an E'' string is part of the string, so current_setting(E'...') reads a constant.
+        if (adjacent && escape) tokens.pop();
+        tokens.push({ kind: 'string', text, end, plain: !adjacent && !unicode, unicode, escape });
+      }
       i = end;
       continue;
     }
@@ -324,8 +328,11 @@ function namesReadOnlySetting(sql: string, inBody = false, depth = 0): boolean {
   const tokens = depth > 4 ? undefined : sqlTokens(sql);
   if (!tokens) return /transaction_read_only/i.test(sql);
   const body = inBody || nameOf(tokens.find(token => token.text !== ';')) === 'do';
-  const constant = (at: number) => tokens[at]?.kind === 'string' && tokens[at]!.plain === true;
-  if (inBody && tokens.some((token, at) => token.kind === 'word' && modeKeyword(token.text.toLowerCase(), nameOf(tokens[at - 1])))) return true;
+  // A plain, dollar-quoted or E'' string (whose escapes are decoded); a U&'' string keeps its escapes, so it is no constant.
+  const constant = (at: number) => tokens[at]?.kind === 'string' && (tokens[at]!.plain === true || (tokens[at]!.escape === true && !tokens[at]!.unicode));
+  // A dotted name after it (SET LOCAL transaction.note) is a custom setting.
+  if (inBody && tokens.some((token, at) => token.kind === 'word' && tokens[at + 1]?.text !== '.'
+    && modeKeyword(token.text.toLowerCase(), nameOf(tokens[at - 1])))) return true;
   const skipped = new Set<number>();
   tokens.forEach((token, at) => {
     const name = nameOf(token);
