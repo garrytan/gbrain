@@ -31,7 +31,7 @@ import { readSeedRecord, RESEED_STEPS } from '../shadow/seed.ts';
 import { LIFECYCLE_BUSY_FIX, lifecycleBusyMessage, takeLifecycleLock } from '../shadow/lifecycle-lock.ts';
 import type { SeedStore } from './engine-shadow-seed.ts';
 import { seedStatus, shadowStatusDocument } from '../shadow/status-document.ts';
-import { installWriterHooks, primaryTakesWriterHooks, removeWriterHooks } from '../shadow/writer-hooks.ts';
+import { deleteWriterEvidence, installWriterHooks, primaryTakesWriterHooks, removeWriterHooks } from '../shadow/writer-hooks.ts';
 import { buildProvisionalReport, renderProvisionalMarkdown, writeProvisionalReport } from '../shadow/report.ts';
 import {
   brainIdentity, DEFAULT_SHADOW_QUEUE_BOUND, DEFAULT_SHADOW_SAMPLE_RATE, DEFAULT_SHADOW_WRITE_SAMPLE_RATE, readShadowState, writeSampleRate, shadowBrainKey, shadowDirFor, shadowStatePath,
@@ -89,7 +89,9 @@ process in engine_writer_observations (host id, connection name, command kind, v
 most every 10 minutes, which the swap's eligibility check reads. On a Postgres brain, start also adds one trigger to
 every brain table that notes which connections write (engine_writer_sessions; it never fails a write and waits at most 50 ms on its own tables), and
 stop removes them. It writes nothing to the brain config or the brain repo; everything else lives in
-<gbrain home>/shadow/<brain>/. stop --delete removes that directory.
+<gbrain home>/shadow/<brain>/. stop --delete removes that directory and, on a Postgres brain, the writer evidence rows
+of every shadow on that database (it keeps one evidence_deleted row per delete). Every other shadow on that database
+then fails the swap check (evidence_deleted) until it opens a new epoch with stop --delete and start.
 
 start runs on a brain that uses managed storage too; only the swap refuses such a brain. start opens the brain
 database once to read its storage mode, even with --plan, prints a line when the brain cannot swap, and records the mode
@@ -209,6 +211,7 @@ export function shadowPlan(brain: string, primaryEngine: string, dir: string, o:
       ...(primaryTakesWriterHooks(primaryEngine) ? [
         'the brain database: one statement-level trigger (gbrain_writer_note) on every brain table while shadow mode is on, removed by stop; each records the writing connection in engine_writer_sessions at most every 10 minutes per connection, never fails the write and waits at most 50 ms on its own tables (an error becomes a row in engine_writer_coverage_gaps), and takes a short lock on each table when it is added or removed',
         `${dir}/writer-hooks.json (which tables were hooked, written before the first trigger)`,
+        'the brain database, on stop --delete only: deletes the writer evidence rows of every shadow on this database and adds one evidence_deleted row, which fails every other shadow\'s swap check until it opens a new epoch',
       ] : [])],
     never_writes: ['brain content (pages, chunks, facts, links)', 'the brain config table', 'the brain repo'],
   };
@@ -735,31 +738,61 @@ async function stop(brain: { key: string; dir: string; engine: string }, del: bo
   if (state?.enabled) writeShadowState(brain.dir, { ...state, enabled: false, stopped_at: now().toISOString(), writer_coverage_stopped_at: now().toISOString() });
   else if (state && state.writer_coverage_stopped_at === undefined) writeShadowState(brain.dir, { ...state, writer_coverage_stopped_at: now().toISOString() });
   let hooksLeft = false;
-  if (primaryTakesWriterHooks(brain.engine)) {
-    let primary: BrainEngine | null = null;
-    try {
-      primary = await (deps.openPrimary ?? openConfiguredPrimary)();
-      const removed = await removeWriterHooks(primary, brain.dir);
-      if (removed > 0) out(`Removed the writer hooks from ${removed} brain tables.`);
-    } catch (e) {
-      hooksLeft = true;
-      const code = (e as { code?: unknown })?.code;
-      err(`engine shadow: writer_hooks_left (${typeof code === 'string' ? code : 'unknown'}): shadow mode is off, but the writer hooks could not be removed yet; they keep noting writers until they are.`);
-      err('Fix: run gbrain engine shadow stop again when the brain database is reachable.');
-    } finally {
-      await primary?.disconnect().catch(() => undefined);
+  let primary: BrainEngine | null = null;
+  let openCode: string | null = null;
+  try {
+    if (primaryTakesWriterHooks(brain.engine)) {
+      try {
+        primary = await (deps.openPrimary ?? openConfiguredPrimary)();
+        const removed = await removeWriterHooks(primary, brain.dir);
+        if (removed > 0) out(`Removed the writer hooks from ${removed} brain tables.`);
+      } catch (e) {
+        hooksLeft = true;
+        openCode = errorCodeOf(e);
+        err(`engine shadow: writer_hooks_left (${openCode}): shadow mode is off, but the writer hooks could not be removed yet; they keep noting writers until they are.`);
+        err('Fix: run gbrain engine shadow stop again when the brain database is reachable.');
+      }
     }
-  }
-  if (del) {
-    // One destructive-delete path with `capture delete`: the replay lock first, then the folder.
-    const { deleteReplayState } = await import('../shadow/capture-lock.ts');
-    deleteReplayState(brain.dir, { whole: true, keep: ['drills'] }); // the drill lock lives in drills/: `stopWithDrillLock` removes it last
-    out(`Shadow mode is off for brain ${brain.key}; ${brain.dir} is deleted.`);
-  } else {
-    out(state?.enabled ? `Shadow mode is off for brain ${brain.key}. Running processes stop mirroring within 30 seconds.` : `Shadow mode was already off for brain ${brain.key}.`);
+    if (del) {
+      // One destructive-delete path with `capture delete`: the replay lock first, then the folder.
+      const { deleteReplayState } = await import('../shadow/capture-lock.ts');
+      deleteReplayState(brain.dir, { whole: true, keep: ['drills'] }); // the drill lock lives in drills/: `stopWithDrillLock` removes it last
+      out(`Shadow mode is off for brain ${brain.key}; ${brain.dir} is deleted.`);
+      if (primaryTakesWriterHooks(brain.engine)) await deleteEvidenceAfterTeardown(brain.dir, hooksLeft ? null : primary, openCode, out, err);
+    } else {
+      out(state?.enabled ? `Shadow mode is off for brain ${brain.key}. Running processes stop mirroring within 30 seconds.` : `Shadow mode was already off for brain ${brain.key}.`);
+    }
+  } finally {
+    await primary?.disconnect().catch(() => undefined);
   }
   return hooksLeft ? 1 : 0;
 }
+
+const errorCodeOf = (e: unknown): string => { const code = (e as { code?: unknown })?.code; return typeof code === 'string' ? code : 'unknown'; };
+
+/**
+ * `stop --delete` is a full teardown: once the shadow folder is gone (so the next start opens a fresh evidence epoch),
+ * the writer evidence rows go too. It runs only when the folder's state, seed and epoch files are really gone, and only
+ * with the hooks removed. It never fails the teardown: a database it cannot reach or a delete it cannot run is a
+ * warning, and the rows it leaves can only add unknown writer paths to the next epoch's first minutes, never hide one.
+ */
+async function deleteEvidenceAfterTeardown(dir: string, primary: BrainEngine | null, openCode: string | null, out: (l: string) => void, err: (l: string) => void): Promise<void> {
+  const left = (code: string, why: string) => {
+    err(`engine shadow: writer_evidence_left (${code}): ${why}, so the writer evidence rows in the brain database stay. The next start opens a fresh evidence epoch and counts none older than 10 minutes before it.`);
+    err('Fix: run gbrain engine shadow stop --delete again; it deletes them once the shadow folder is gone and the brain database is reachable.');
+  };
+  if (!primary) return left(openCode ?? 'unknown', 'the writer hooks are not removed yet');
+  const { epochPath } = await import('../shadow/evidence-epoch.ts');
+  if (readShadowState(dir) !== null || readSeedRecord(dir) !== null || existsSync(epochPath(dir))) return left('folder_left', `${dir} still holds shadow state`);
+  try {
+    const deleted = await deleteWriterEvidence(primary);
+    if (deleted === null) return left('hooks_present', 'a writer hook is on the brain tables again (another shadow on this database)');
+    out(`Deleted ${deleted} writer evidence rows (engine_writer_observations, engine_writer_sessions, engine_writer_coverage_gaps).`);
+  } catch (e) {
+    left(errorCodeOf(e), 'the delete failed');
+  }
+}
+
 /** Test seam: `stop` with no primary (a PGLite brain takes no writer hooks). */
 export const __stopForTests = (brain: { key: string; dir: string; engine: string }, del: boolean, out: (l: string) => void) => stopWithDrillLock(brain, del, {}, out, out, () => new Date());
 

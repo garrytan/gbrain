@@ -591,6 +591,146 @@ d('writer hooks on Postgres', () => {
     });
   }, 60_000);
 
+  test('stop --delete is a full teardown: it deletes the writer evidence rows, so a start right after it counts none of the old epoch', async () => {
+    const home = tempDir();
+    const url = (engine as unknown as { connectedDatabaseUrl: string }).connectedDatabaseUrl;
+    const config = { engine: 'postgres' as const, database_url: url };
+    const out: string[] = [];
+    const view = new Proxy(engine, { get: (t, p) => (p === 'disconnect' ? async () => undefined : Reflect.get(t, p, t)) });
+    const make = (at: Date) => ({ config: () => config, out: (l: string) => out.push(l), err: (l: string) => out.push(l), openPrimary: async () => view as never, loadAddon: async () => ({ ok: true }) as never, now: () => at });
+    const rows = async () => (await engine.executeRaw<{ n: number }>(`SELECT ((SELECT count(*) FROM engine_writer_observations) + (SELECT count(*) FROM engine_writer_sessions)
+      + (SELECT count(*) FROM engine_writer_coverage_gaps WHERE code <> 'evidence_deleted'))::int AS n`))[0]!.n;
+    const markers = async () => (await engine.executeRaw<{ n: number }>(`SELECT count(*)::int AS n FROM engine_writer_coverage_gaps WHERE code = 'evidence_deleted'`))[0]!.n;
+    await withEnv({ GBRAIN_HOME: home }, async () => {
+      expect(await runEngineShadow(['start', '--plan'], make(new Date()))).toBe(0);
+      const planHash = out.find(l => l.startsWith('plan_hash: '))!.slice('plan_hash: '.length);
+      expect(await runEngineShadow(['start', '--yes', '--expect', planHash], make(new Date(Date.now() - 2 * 3_600_000)))).toBe(0);
+      const { shadowBrainKey, shadowDirFor, readShadowState } = await import('../../src/shadow/state.ts');
+      const { eligibilityWindowStart } = await import('../../src/shadow/eligibility.ts');
+      const dir = shadowDirFor(shadowBrainKey(config)!);
+      // The old epoch's evidence: an unclaimed writer and a writer of an older build, both inside the refresh slack the
+      // next epoch's window reaches back over; the stop adds its own `hooks_removed` gap.
+      const other = connection('psql');
+      await other`INSERT INTO config (key, value) VALUES ('hooks-delete', '1') ON CONFLICT (key) DO NOTHING`;
+      await engine.executeRaw(`UPDATE engine_writer_sessions SET last_seen = clock_timestamp() - interval '2 minutes'`);
+      await engine.executeRaw(`INSERT INTO engine_writer_observations (host_id, application_name, process_kind, gbrain_version, write_protocol, last_seen)
+        VALUES ('22222222-2222-4222-8222-222222222222', 'gbrain cli:5:legacy01', 'cli', 'old', NULL, clock_timestamp() - interval '2 minutes')`);
+      expect(await rows()).toBeGreaterThanOrEqual(2);
+      expect(await runEngineShadow(['stop', '--delete'], make(new Date()))).toBe(0);
+      expect(existsSync(dir)).toBe(false);
+      expect(await rows()).toBe(0);
+      expect(await markers()).toBe(1); // the one row a delete leaves, for any other shadow on this database
+      // A start after the teardown opens a fresh epoch, and its window counts no row of the old one, the marker included.
+      const at = new Date();
+      expect(await runEngineShadow(['start', '--yes', '--expect', planHash], make(at))).toBe(0);
+      const state = readShadowState(dir)!;
+      expect(state.writer_evidence_since).toBe(at.toISOString());
+      const since = eligibilityWindowStart(state, new Date());
+      const ev = await readWriterEvidence(engine, since, true, WRITER_HOOK_TRIGGER, WRITER_EVIDENCE_TABLES, since, new Date(state.writer_evidence_since!));
+      expect({ unresolved: ev.unresolved, gaps: ev.gaps, legacy: ev.legacy_write_writers, hosts: ev.hosts, deleted: ev.evidence_deleted }).toEqual({ unresolved: 0, gaps: 0, legacy: 0, hosts: 0, deleted: 0 });
+      await runEngineShadow(['stop', '--delete'], make(new Date()));
+    });
+  }, 60_000);
+
+  test('two shadows on one database: A\'s stop --delete closes B\'s swap check with evidence_deleted until B opens a new epoch, and B\'s stops keep A\'s marker', async () => {
+    const homeA = tempDir();
+    const homeB = tempDir();
+    const url = (engine as unknown as { connectedDatabaseUrl: string }).connectedDatabaseUrl;
+    const config = { engine: 'postgres' as const, database_url: url };
+    const out: string[] = [];
+    const view = new Proxy(engine, { get: (t, p) => (p === 'disconnect' ? async () => undefined : Reflect.get(t, p, t)) });
+    const make = (at: Date) => ({ config: () => config, out: (l: string) => out.push(l), err: (l: string) => out.push(l), openPrimary: async () => view as never, loadAddon: async () => ({ ok: true }) as never, now: () => at });
+    const markers = async () => (await engine.executeRaw<{ n: number }>(`SELECT count(*)::int AS n FROM engine_writer_coverage_gaps WHERE code = 'evidence_deleted'`))[0]!.n;
+    const { shadowBrainKey, shadowDirFor, readShadowState } = await import('../../src/shadow/state.ts');
+    const { readConfiguredShadowStatus } = await import('../../src/shadow/status-document.ts');
+    const { evaluateReadiness } = await import('../../src/core/engine-swap/readiness.ts');
+    // B's swap check, as the swap reads it: B's status document, then the readiness verdict's criterion 11.
+    const checkB = () => withEnv({ GBRAIN_HOME: homeB }, async () => {
+      const doc = await readConfiguredShadowStatus(() => config, new Date(), engine);
+      const verdict = evaluateReadiness(doc as never);
+      return { doc: doc as unknown as { eligibility?: { evidence_deleted?: number } }, verdict, row: verdict.criteria.find(c => c.n === 11)! };
+    });
+    const planHash = await withEnv({ GBRAIN_HOME: homeB }, async () => {
+      expect(await runEngineShadow(['start', '--plan'], make(new Date()))).toBe(0);
+      return out.find(l => l.startsWith('plan_hash: '))!.slice('plan_hash: '.length);
+    });
+    const dirB = await withEnv({ GBRAIN_HOME: homeB }, async () => {
+      expect(await runEngineShadow(['start', '--yes', '--expect', planHash], make(new Date(Date.now() - 2 * 3_600_000)))).toBe(0);
+      return shadowDirFor(shadowBrainKey(config)!);
+    });
+    await withEnv({ GBRAIN_HOME: homeA }, async () => {
+      out.length = 0;
+      expect(await runEngineShadow(['start', '--plan'], make(new Date()))).toBe(0); // the plan names A's own directory
+      const planA = out.find(l => l.startsWith('plan_hash: '))!.slice('plan_hash: '.length);
+      expect(await runEngineShadow(['start', '--yes', '--expect', planA], make(new Date(Date.now() - 3_600_000)))).toBe(0);
+    });
+    const before = await checkB();
+    expect(before.doc.eligibility?.evidence_deleted).toBe(0);
+    expect(before.row.detail).not.toContain('evidence_deleted');
+    // A tears its shadow down. Its stop also drops B's hooks (they are database-wide); B's next process puts them back.
+    await withEnv({ GBRAIN_HOME: homeA }, async () => { expect(await runEngineShadow(['stop', '--delete'], make(new Date()))).toBe(0); });
+    expect(await markers()).toBe(1);
+    await installWriterHooks(engine, dirB);
+    const closed = await checkB();
+    expect(closed.doc.eligibility?.evidence_deleted).toBe(1);
+    expect(closed.row.state).toBe('fail');
+    expect(closed.row.detail).toContain('evidence_deleted');
+    expect(closed.verdict.verdict).toBe('NOT READY');
+    // The marker counts for B's whole epoch, with no 7-day clamp: B's epoch began 2 hours ago, the marker after it.
+    // B's plain stop and start keep B's epoch, so B stays closed, and the stop keeps A's marker.
+    await withEnv({ GBRAIN_HOME: homeB }, async () => {
+      expect(await runEngineShadow(['stop'], make(new Date()))).toBe(0);
+      expect(await markers()).toBe(1);
+      expect(await runEngineShadow(['start', '--yes', '--expect', planHash], make(new Date()))).toBe(0);
+    });
+    expect((await checkB()).row.detail).toContain('evidence_deleted');
+    // B's own --delete keeps A's marker (an epoch on a third machine may predate it) and adds its own.
+    await withEnv({ GBRAIN_HOME: homeB }, async () => { expect(await runEngineShadow(['stop', '--delete'], make(new Date()))).toBe(0); });
+    expect(await markers()).toBe(2);
+    // B opens a new epoch: neither marker counts for it, and it passes only on the evidence it earns from now on.
+    const at = new Date(Date.now() + 1000);
+    await withEnv({ GBRAIN_HOME: homeB }, async () => { expect(await runEngineShadow(['start', '--yes', '--expect', planHash], make(at))).toBe(0); });
+    expect(readShadowState(dirB)!.writer_evidence_since).toBe(at.toISOString());
+    const reopened = await checkB();
+    expect(reopened.doc.eligibility?.evidence_deleted).toBe(0);
+    expect(reopened.row.detail).not.toContain('evidence_deleted');
+    expect(reopened.row.state).not.toBe('pass'); // no writer observed in the new epoch yet: no evidence, never a pass
+    const observer = new WriterObserver({ primary: engine, dir: dirB, identity: () => ({ hostId: '33333333-3333-4333-8333-333333333333', applicationName: 'gbrain cli:7:bbbbbbbb', processKind: 'cli', gbrainVersion: 'test' }) });
+    observer.note();
+    while (observer.inFlight) await observer.inFlight;
+    observer.stop();
+    const earned = await checkB();
+    expect(earned.doc.eligibility?.evidence_deleted).toBe(0);
+    expect(earned.row.detail).not.toContain('evidence_deleted');
+    // One writer host, no unknown path: criterion 11 passes again (on a preview target; elsewhere it fails only for the target).
+    expect(earned.row.state).toBe((earned.doc.eligibility as { preview_target?: boolean } | undefined)?.preview_target ? 'pass' : 'fail');
+    await withEnv({ GBRAIN_HOME: homeB }, async () => { await runEngineShadow(['stop', '--delete'], make(new Date())); });
+  }, 90_000);
+
+  test('stop --delete with the database down still deletes the shadow folder, and says the evidence rows stay', async () => {
+    const home = tempDir();
+    const url = (engine as unknown as { connectedDatabaseUrl: string }).connectedDatabaseUrl;
+    const config = { engine: 'postgres' as const, database_url: url };
+    const out: string[] = [];
+    const err: string[] = [];
+    const view = new Proxy(engine, { get: (t, p) => (p === 'disconnect' ? async () => undefined : Reflect.get(t, p, t)) });
+    const deps = { config: () => config, out: (l: string) => out.push(l), err: (l: string) => err.push(l), openPrimary: async () => view as never, loadAddon: async () => ({ ok: true }) as never };
+    await withEnv({ GBRAIN_HOME: home }, async () => {
+      expect(await runEngineShadow(['start', '--plan'], deps)).toBe(0);
+      const planHash = out.find(l => l.startsWith('plan_hash: '))!.slice('plan_hash: '.length);
+      expect(await runEngineShadow(['start', '--yes', '--expect', planHash], deps)).toBe(0);
+      const { shadowBrainKey, shadowDirFor } = await import('../../src/shadow/state.ts');
+      const dir = shadowDirFor(shadowBrainKey(config)!);
+      const down = { ...deps, openPrimary: async () => { throw Object.assign(new Error('down'), { code: 'ECONNREFUSED' }); } };
+      // The hooks cannot be removed either, so the exit stays 1 (as for a plain stop), but the teardown runs.
+      expect(await runEngineShadow(['stop', '--delete'], down)).toBe(1);
+      expect(existsSync(dir)).toBe(false);
+      expect(err.join('\n')).toContain('writer_evidence_left (ECONNREFUSED)');
+      expect(await runEngineShadow(['stop', '--delete'], deps)).toBe(0);
+      expect(await listHookedTables(engine)).toEqual([]);
+    });
+  }, 60_000);
+
   test('a restart replaces the hooks in one transaction: writers keep being recorded during it, and a failed install keeps the old hooks', async () => {
     const dir = tempDir();
     await installWriterHooks(engine, dir);

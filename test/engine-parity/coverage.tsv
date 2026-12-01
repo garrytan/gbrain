@@ -243,7 +243,7 @@ getPage	pages	yes	59	yes	yes	yes	serves
 readPageSnapshot	pages	yes	31	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	1	no	yes	yes	serves
 lockPageKeys	pages	yes	1	no	yes	yes	serves
-putPage	pages	yes	217	yes	yes	yes	serves
+putPage	pages	yes	218	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	22	yes	yes	yes	serves
@@ -454,7 +454,7 @@ upsertSegmentDerivations	segmented_body	yes	2	no	yes	yes	serves
 retireSegmentDerivations	segmented_body	yes	2	no	yes	yes	serves
 deleteRewrittenSegmentDerivations	segmented_body	no	0	no	-	-	-
 createVersion	versions	yes	6	no	yes	yes	serves
-getVersions	versions	yes	5	no	yes	yes	serves
+getVersions	versions	yes	6	no	yes	yes	serves
 revertToVersion	versions	yes	2	no	yes	yes	serves
 countOnboardSignal	stats_ingest	yes	1	no	yes	yes	refuses:health
 getStats	stats_ingest	yes	4	yes	yes	yes	serves

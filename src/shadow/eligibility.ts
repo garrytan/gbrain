@@ -33,6 +33,8 @@ export interface EligibilityFields {
   unknown_writer_paths?: number;
   /** Observed writers in this evidence epoch (less the refresh slack) with no `write_protocol` or one below this build's: counted in `unknown_writer_paths`, named here. */
   legacy_write_writers?: number;
+  /** `stop --delete` runs on this database since this shadow's writer-evidence epoch began (its evidence rows are gone): counted in `unknown_writer_paths`, named here. Only a new epoch clears it. */
+  evidence_deleted?: number;
   team_brain: boolean;
   preview_target: boolean;
 }
@@ -121,11 +123,14 @@ export async function buildEligibilityStatus(input: EligibilityInput): Promise<E
     // A writer of an older build (no write_protocol, or a lower one) seen since this evidence epoch began may have lost write samples nothing can prove were recorded: it counts from the epoch start (less the refresh slack) however long ago that was (the 7-day window is for hosts and coverage, not for this), or from the window start when there is no epoch.
     const epochStart = Date.parse(epochRead.kind === 'epoch' ? epochRead.epoch.started_at : '');
     const legacySince = Number.isFinite(epochStart) ? new Date(epochStart - OBSERVATION_REFRESH_MS) : since; // no clamp to the 7-day window when an epoch exists: a writer that wrote early in a long epoch still disqualifies the rest of it
-    ev = await readWriterEvidence(input.engine, since, hooksExpected, WRITER_HOOK_TRIGGER, WRITER_EVIDENCE_TABLES, legacySince);
+    // A delete marker counts from the writer-evidence epoch's own start (no slack, no 7-day clamp): the rows it deleted may hold this epoch's evidence however old.
+    const writerSince = Date.parse(input.state?.writer_evidence_since ?? input.state?.started_at ?? '');
+    const deletedSince = Number.isFinite(writerSince) ? new Date(writerSince) : since;
+    ev = await readWriterEvidence(input.engine, since, hooksExpected, WRITER_HOOK_TRIGGER, WRITER_EVIDENCE_TABLES, legacySince, deletedSince);
   } catch (error) {
     return { eligibility: fields, eligibility_evidence: { state: 'read_failed', code: errorCode(error) } };
   }
   const source = input.source ?? planAsWrittenSource(input.dir);
-  const unknown = ev.legacy_write_writers + (epochRead.kind === 'unreadable' ? 1 : 0) + ev.unresolved + ev.gaps + ev.unhooked + ev.uncovered_roles + source.unknownPaths(since) + coverageBreaks(input.state, since) + (stateDisagrees ? 1 : 0) + (stateMissing ? 1 : 0);
-  return { eligibility: { writer_hosts_7d: ev.hosts, unknown_writer_paths: unknown, legacy_write_writers: ev.legacy_write_writers, ...fields } };
+  const unknown = ev.legacy_write_writers + ev.evidence_deleted + (epochRead.kind === 'unreadable' ? 1 : 0) + ev.unresolved + ev.gaps + ev.unhooked + ev.uncovered_roles + source.unknownPaths(since) + coverageBreaks(input.state, since) + (stateDisagrees ? 1 : 0) + (stateMissing ? 1 : 0);
+  return { eligibility: { writer_hosts_7d: ev.hosts, unknown_writer_paths: unknown, legacy_write_writers: ev.legacy_write_writers, evidence_deleted: ev.evidence_deleted, ...fields } };
 }

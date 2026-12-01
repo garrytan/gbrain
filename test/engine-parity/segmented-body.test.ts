@@ -569,10 +569,8 @@ describe('engine parity: segmented page bodies, one call at a time', () => {
     { methods: ['updateSlug', 'getVersions', 'getPage'] },
     async (engine) => {
       await publishApart(engine, 'notes/renamed-big');
-      // The Rust store versions a segmented page by reference (NULL body columns, no content hash) and then moves it. This
-      // build's PGLite engine still stamps a content hash on that version, so the hash is
-      // left out of the comparison until the TypeScript engine change that brings the two together lands.
-      // owner: trunk, fixed by the TypeScript change in RP.
+      // Both versions a segmented page by reference (NULL body columns) and then move it; getVersions returns the row's
+      // body reference and content hash on both arms.
       const moved = await engine.updateSlug('notes/renamed-big', 'notes/renamed-big-2');
       const versions = await engine.getVersions('notes/renamed-big-2');
       const page = await engine.getPage('notes/renamed-big-2');
@@ -580,6 +578,11 @@ describe('engine parity: segmented page bodies, one call at a time', () => {
         moved,
         page: page ? { slug: page.slug, title: page.title } : null,
         versions: versions.map((v) => ({ title: v.title, compiled_truth: v.compiled_truth, timeline: v.timeline })),
+        // The segmented row carries its body reference and content hash, byte-equal to PGLite (an inline row has no content_hash key).
+        segmented: versions.map((v) => {
+          const r = v as unknown as Record<string, unknown>;
+          return { keys: Object.keys(r).filter((k) => k !== 'id' && k !== 'page_id').sort(), body_storage: r.body_storage, body_generation: r.body_generation, body_bytes: r.body_bytes, content_hash: r.content_hash };
+        }),
       };
     },
   );

@@ -18,7 +18,7 @@
 import type { BrainEngine } from '../core/engine.ts';
 import { registerBackgroundWorkDrainer } from '../core/background-work.ts';
 import { appendFault } from './ledger.ts';
-import { effectiveHookSql } from './writer-hooks.ts';
+import { effectiveHookSql, EVIDENCE_DELETED_GAP } from './writer-hooks.ts';
 
 /** A process refreshes its row at most this often; eligibility subtracts the same slack from its window start. */
 export const OBSERVATION_REFRESH_MS = 10 * 60_000;
@@ -50,6 +50,8 @@ export const WRITE_PROTOCOL = 2;
  * unless its hook is enabled for ordinary writes, statement-level, unconditional, on all four events and calls gbrain_note_writer().
  * A process claim resolves a session only while the claim is inside the window too: an expired claim cannot hide a current writer.
  * $1 window start, $2 hooks expected, $3 evidence tables, $4 trigger name, $5 where legacy writers count from (the window start, or the epoch start less the refresh slack, whichever is later).
+ * $6 where an `evidence_deleted` gap counts from: the epoch start itself, with no slack and no 7-day clamp, so a delete counts for
+ * the rest of every epoch that was open when it ran and never for the epoch a start opens after it.
  */
 const EVIDENCE_SQL = `WITH brain AS (
   SELECT c.oid, c.relowner FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
@@ -63,7 +65,8 @@ SELECT
   (SELECT count(*) FROM engine_writer_observations WHERE last_seen >= $5::timestamptz AND (write_protocol IS NULL OR write_protocol < ${WRITE_PROTOCOL}))::int AS legacy_write_writers,
   CASE WHEN $2::boolean THEN (SELECT count(*) FROM (SELECT DISTINCT s.application_name, s.client_addr FROM engine_writer_sessions s
     WHERE s.last_seen >= $1::timestamptz AND NOT EXISTS (SELECT 1 FROM engine_writer_observations o WHERE o.application_name = s.application_name AND o.last_seen >= $1::timestamptz)) u)::int ELSE 0 END AS unresolved,
-  (SELECT count(*) FROM engine_writer_coverage_gaps WHERE created_at >= $1::timestamptz)::int AS gaps,
+  (SELECT count(*) FROM engine_writer_coverage_gaps WHERE code IS DISTINCT FROM '${EVIDENCE_DELETED_GAP}' AND created_at >= $1::timestamptz)::int AS gaps,
+  (SELECT count(*) FROM engine_writer_coverage_gaps WHERE code = '${EVIDENCE_DELETED_GAP}' AND created_at >= $6::timestamptz)::int AS evidence_deleted,
   CASE WHEN $2::boolean THEN (SELECT count(*) FROM brain b WHERE NOT EXISTS (SELECT 1 FROM pg_trigger t WHERE t.tgrelid = b.oid AND ${effectiveHookSql('$4')}))::int ELSE 0 END AS unhooked,
   CASE WHEN $2::boolean THEN (SELECT count(*) FROM pg_roles r
     WHERE (r.rolcanlogin OR EXISTS (SELECT 1 FROM pg_roles l WHERE l.rolcanlogin AND NOT l.rolsuper
@@ -74,14 +77,14 @@ SELECT
         WHERE e.name = 'engine_writer_coverage_gaps' AND has_table_privilege(r.oid, e.oid, 'INSERT')
           AND (NOT e.relrowsecurity OR r.rolsuper OR r.rolbypassrls OR (pg_has_role(r.oid, e.relowner, 'USAGE') AND NOT e.relforcerowsecurity))))::int ELSE 0 END AS uncovered_roles`;
 
-export interface WriterEvidence { hosts: number; unresolved: number; gaps: number; unhooked: number; uncovered_roles: number; legacy_write_writers: number }
+export interface WriterEvidence { hosts: number; unresolved: number; gaps: number; unhooked: number; uncovered_roles: number; legacy_write_writers: number; evidence_deleted: number }
 
 /** The eligibility read: one read-only SELECT. Throws what the engine throws; the caller turns that into an omission. */
-export async function readWriterEvidence(engine: BrainEngine, since: Date, hooksExpected: boolean, trigger: string, evidenceTables: readonly string[], legacySince: Date = since): Promise<WriterEvidence> {
-  const [row] = await engine.executeRaw<Record<keyof WriterEvidence, unknown>>(EVIDENCE_SQL, [since.toISOString(), hooksExpected, [...evidenceTables], trigger, legacySince.toISOString()]);
+export async function readWriterEvidence(engine: BrainEngine, since: Date, hooksExpected: boolean, trigger: string, evidenceTables: readonly string[], legacySince: Date = since, deletedSince: Date = since): Promise<WriterEvidence> {
+  const [row] = await engine.executeRaw<Record<keyof WriterEvidence, unknown>>(EVIDENCE_SQL, [since.toISOString(), hooksExpected, [...evidenceTables], trigger, legacySince.toISOString(), deletedSince.toISOString()]);
   const n = (v: unknown): number => { const x = typeof v === 'number' || typeof v === 'bigint' || (typeof v === 'string' && /^\d+$/.test(v)) ? Number(v) : Number.NaN; if (!Number.isInteger(x) || x < 0) throw Object.assign(new Error('writer evidence: bad count'), { code: 'writer_evidence_malformed' }); return x; };
   if (!row) throw Object.assign(new Error('writer evidence: no row'), { code: 'writer_evidence_malformed' });
-  return { hosts: n(row.hosts), unresolved: n(row.unresolved), gaps: n(row.gaps), unhooked: n(row.unhooked), uncovered_roles: n(row.uncovered_roles), legacy_write_writers: n(row.legacy_write_writers) };
+  return { hosts: n(row.hosts), unresolved: n(row.unresolved), gaps: n(row.gaps), unhooked: n(row.unhooked), uncovered_roles: n(row.uncovered_roles), legacy_write_writers: n(row.legacy_write_writers), evidence_deleted: n(row.evidence_deleted) };
 }
 
 export interface WriterIdentity {

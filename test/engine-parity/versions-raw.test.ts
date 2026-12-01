@@ -13,16 +13,19 @@
  *  - Why existing coverage misses it: test/e2e/engine-parity.test.ts skips
  *    entirely without Postgres and has no versions/raw/files cases;
  *    per-engine unit tests never compare two engines on one scenario.
- *  - Seam: none. Real engines, typed methods only (no executeRaw: D18).
+ *  - Seam: one. The change-reason case writes its reasoned version on the Rust arm through the arm's own store
+ *    (`openStore().brain.createVersion`), because the typed Rust createVersion takes only sourceId; every read is
+ *    the typed member. Otherwise real engines, typed methods only (no executeRaw: D18).
  *    Version/file ids are sequence-generated, so observables map them to
  *    body text or storage paths and never return the raw id.
  */
 import { describe, expect } from 'bun:test';
 import type { FileRow } from '../../src/core/engine.ts';
+import type { RustEngine } from '../../src/core/rust-engine.ts';
 import { createSource, parityArms, pick, sorted } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 
-const { parityTest } = parityArms(testBackends());
+const { parityTest, arms } = parityArms(testBackends());
 
 // FileRow.size_bytes is a JS number on every engine (the files.size_bytes column is BIGINT; Postgres used to
 // return it as a BigInt). It is part of the compared view, and `sizeOf` refuses any other type.
@@ -132,6 +135,31 @@ describe('engine parity: versions', () => {
         otherBodies: sorted(otherBodies),
         defaultPage: defaultPage?.compiled_truth,
         otherPage: otherPage?.compiled_truth,
+      };
+    },
+  );
+
+  // The Rust arm's typed createVersion takes only sourceId, so it versions with a reason through its own store, the
+  // write a sync import makes; the SQL arms take the reason through the typed member. The read is the engine's own.
+  parityTest(
+    'getVersions returns the stored change reason as replaced_because, and an inline version has no content_hash key',
+    { methods: ['putPage', 'getVersions'] },
+    async (engine, backend) => {
+      await engine.putPage('notes/ver-reason', { type: 'note', title: 'Reasoned', compiled_truth: 'Body v1.', timeline: '' });
+      const reason = 'sync: fix the date in the intro';
+      if (backend === 'rust') {
+        const own = arms().find((arm) => arm.backend === 'rust')!.engine as unknown as RustEngine;
+        await own.openStore('createVersion').brain.createVersion('notes/ver-reason', { reason });
+      } else {
+        await engine.createVersion('notes/ver-reason', { reason });
+      }
+      await engine.createVersion('notes/ver-reason');
+      const list = await engine.getVersions('notes/ver-reason');
+      expect(list).toHaveLength(2);
+      expect(list.map((v) => v.replaced_because)).toEqual([null, reason]);
+      return {
+        reasons: list.map((v) => v.replaced_because),
+        keys: list.map((v) => Object.keys(v).filter((k) => k !== 'id' && k !== 'page_id').sort()),
       };
     },
   );

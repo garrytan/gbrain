@@ -259,6 +259,7 @@ passes the D17 bar (D19). Needs the user's topology decision.
 A write path has no writer observation, no writer host was observed at all, or no 7-day observation window exists yet.
 Also: a writer of an older build (no `write_protocol`, or below 2) was observed since the evidence epoch began.
 Needs every writer on a build that records observations and keeps the per-session write-sample record, then 7 days. A row of an older build stays disqualifying for the rest of its evidence epoch, however long ago it last wrote (the 7 days do not age it out); only a new evidence epoch, which restarts the shadow days, clears it.
+Also, with `evidence_deleted` in the detail: `gbrain engine shadow stop --delete` ran on this database (on this machine or another) after this shadow's writer-evidence epoch began, and deleted the writer evidence rows that epoch counts. It stays disqualifying for the rest of the epoch, with no 7-day clamp. To clear it, run `gbrain engine shadow stop --delete` and `start` here: the new epoch does not count the marker, and the check passes again only on the evidence that epoch earns.
 
 <a id="team_brain"></a>
 ### `team_brain`
@@ -334,6 +335,25 @@ not recorded per relation; only an `exit_cap` pass, when written, names the coal
 
 On Postgres, shadow mode hooks every table in the brain's schema, including tables gbrain did not create; stop removes the
 hooks. Saves to those tables are slower and write evidence rows while shadow runs.
+
+**Known limit: the writer evidence rows grow while shadow mode runs, and nothing prunes them.** A plain `stop` deletes no
+rows, so a restart keeps its epoch and still counts them. The rows are small and bounded: one row per writing process in
+`engine_writer_observations`, one row per writing database connection in `engine_writer_sessions`, and one row per failed
+note in `engine_writer_coverage_gaps`. Expect about 1-2 MB a day on a busy brain. Only `gbrain engine shadow stop --delete`
+removes them.
+
+**What `stop --delete` removes.** It removes the shadow directory, so the next `start` opens a fresh evidence epoch. On a
+Postgres brain it then deletes every row of the three writer evidence tables, in one transaction, for **every** shadow on
+that database: the tables and the hooks are shared by the whole database, not kept per machine. In the same transaction it
+adds one `evidence_deleted` row to `engine_writer_coverage_gaps`. That row counts for every shadow epoch on that database
+that began before it, for the rest of that epoch, so every other shadow there fails the swap check (`evidence_deleted`,
+under `writer_coverage_unknown`) until it opens a new epoch with its own `stop --delete` and `start`. It never counts for
+an epoch that begins after it. A later `stop --delete` keeps the earlier `evidence_deleted` rows (an epoch on another
+machine may still predate them), so they grow by one small row per delete. The delete does not run when it cannot
+prove the folder is gone or the database cannot be reached: it warns `writer_evidence_left` and names the rows that stay,
+and the teardown still completes; run `stop --delete` again once the database is reachable. It also does not run while
+writer hooks exist again (another shadow on the database started after the removal). On a PGLite brain the delete does not
+open the database, so the PGLite evidence rows stay.
 
 A serving process on a brain with a separate direct pool (Supabase, or an explicit direct URL) leaves none of its direct
 connections out of the seal. Until the driver proves each socket, they are checked as any other connection. One that

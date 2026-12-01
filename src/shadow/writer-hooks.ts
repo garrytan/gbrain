@@ -26,6 +26,8 @@ import type { BrainEngine } from '../core/engine.ts';
 
 export const WRITER_HOOK_TRIGGER = 'gbrain_writer_note';
 /** The evidence tables themselves are never hooked (their own writes would recurse). */
+/** The gap code `stop --delete` leaves after it deletes the evidence rows (see deleteWriterEvidence). */
+export const EVIDENCE_DELETED_GAP = 'evidence_deleted';
 export const WRITER_EVIDENCE_TABLES: readonly string[] = ['engine_writer_coverage_gaps', 'engine_writer_observations', 'engine_writer_sessions'];
 const IDENTIFIER = /^[a-z_][a-z0-9_]*$/;
 
@@ -166,6 +168,35 @@ export async function removeWriterHooks(engine: BrainEngine, dir: string): Promi
   });
   rmSync(writerHooksManifestPath(dir), { force: true });
   return removed;
+}
+
+/**
+ * `stop --delete` only, after the shadow folder is gone: deletes every row of the three evidence tables but earlier
+ * `evidence_deleted` markers (one small row per delete, never deleted: an epoch that began before one may be live elsewhere), so the fresh
+ * epoch the next start opens counts nothing from the old one (its window reaches back OBSERVATION_REFRESH_MS before its
+ * start), and in the same transaction writes one `evidence_deleted` gap row. The eligibility read counts that row for every
+ * epoch that began before it, for the rest of that epoch (another shadow on this database lost its evidence), and never for
+ * an epoch that began after it. Under the hooks lock; it deletes nothing and returns null when a hook exists again (another
+ * shadow on this database hooked the tables after the removal). A plain stop never calls this: a restart keeps its epoch and
+ * must still count the old rows.
+ */
+export async function deleteWriterEvidence(engine: BrainEngine): Promise<number | null> {
+  return engine.transaction(async (tx) => {
+    await tx.executeRaw(`SET LOCAL lock_timeout = '5s'`);
+    await tx.executeRaw(`SELECT ${HOOKS_LOCK}`);
+    if ((await tx.executeRaw<{ name: string }>(HOOKED_SQL, [WRITER_HOOK_TRIGGER])).length > 0) return null;
+    let deleted = 0;
+    for (const table of WRITER_EVIDENCE_TABLES) {
+      // An earlier delete's marker stays: another machine's epoch that began before it may still be live, and it must keep failing closed.
+      const keep = table === 'engine_writer_coverage_gaps' ? ` WHERE code IS DISTINCT FROM '${EVIDENCE_DELETED_GAP}'` : '';
+      const [row] = await tx.executeRaw<{ n: number }>(`WITH d AS (DELETE FROM ${quoted(table)}${keep} RETURNING 1) SELECT count(*)::int AS n FROM d`);
+      deleted += Number(row?.n ?? 0);
+    }
+    // The tables are shared by every shadow on this database: the marker keeps an epoch that began before this delete (another
+    // machine's shadow) failing closed, because its evidence is gone. An epoch that begins after it does not count it.
+    await tx.executeRaw(`INSERT INTO engine_writer_coverage_gaps (created_at, code) VALUES (clock_timestamp(), '${EVIDENCE_DELETED_GAP}')`);
+    return deleted;
+  });
 }
 
 /** Whether the hooks are meant to exist: the manifest says an install finished and no removal began. */

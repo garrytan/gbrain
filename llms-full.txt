@@ -6161,7 +6161,7 @@ gbrain engine shadow start --yes --expect <hash>   # turn it on (loads the Rust 
 gbrain engine shadow reconcile [--full] [--json]   # compare the whole brain with the Rust store and repair differences
 gbrain engine shadow status [--json]
 gbrain engine shadow report [--json]               # prints the report; writes reports/provisional.{json,md} only once the shadow directory exists
-gbrain engine shadow stop [--delete]               # turn it off; --delete removes the shadow directory
+gbrain engine shadow stop [--delete]               # turn it off; --delete removes the shadow directory and (Postgres) every shadow's writer evidence rows on that database
 ```
 
 - **Fail-open.** Mirroring never fails a primary call; a sampled read pays only the bounded copy described below. The queue is bounded (`--queue-bound`, default 256)
@@ -6188,7 +6188,9 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
   A leak in those shows as `diff`.
 - **Brains and deleting.** Each brain gets its own directory, keyed by its engine and where it lives: the database path for PGLite, or the host, port, database and user name for Postgres
   (two Supabase projects behind one pooler differ by user name; the password is never part of it). `stop --delete`
-  removes the directory, and a child that is still running cannot write it back. The commands cover the host brain only:
+  removes the directory, and a child that is still running cannot write it back. On a Postgres brain it then deletes the
+  writer evidence rows of every shadow on that database and leaves one `evidence_deleted` row, which fails every other
+  shadow's swap check there until that shadow opens a new epoch (see "Writer hooks" below). The commands cover the host brain only:
   with `--brain <id>` or `GBRAIN_BRAIN_ID` naming another brain they refuse and change nothing.
 - **Managed storage: reported, not refused.** Shadow mode gathers evidence on managed brains too; only the swap
   refuses them (`engine_swap_refused`, reason `managed_storage`, which `gbrain engine swap` still returns and shadow
@@ -6243,7 +6245,7 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
   the role check, so a stretch with no evidence cannot read as clean while the damage lasts. Two limits remain: a
   statement timeout that fires inside the trigger is not caught (the 50 ms bound keeps it far below any timeout), and
   a writer whose write lands while both evidence tables are locked by someone else at the same moment, and the locks
-  are gone before the swap reads, leaves no row. `gbrain engine shadow stop` exits 1 and says to run it again when it could not remove the hooks (the database was unreachable); the hooks keep noting writers until a later stop removes them. `stop` ends the bookkeeping of processes that are still open: they
+  are gone before the swap reads, leaves no row. `gbrain engine shadow stop` exits 1 and says to run it again when it could not remove the hooks (the database was unreachable); the hooks keep noting writers until a later stop removes them. A plain `stop` deletes no evidence row. `stop --delete`, once the shadow directory is gone, deletes every row of `engine_writer_observations`, `engine_writer_sessions` and `engine_writer_coverage_gaps` except earlier `evidence_deleted` rows, for every shadow on the database (the tables are shared), and in the same transaction adds one `evidence_deleted` gap row. The eligibility read counts that row for every epoch that began before it, for the rest of that epoch (no 7-day clamp), and never for one that begins after it, so a start right after the delete counts none of the old rows and every other shadow on the database fails closed until it opens a new epoch. If the database is unreachable, or hooks exist again, the delete does not run: `stop --delete` warns `writer_evidence_left`, names the rows that stay and still completes the teardown. The rows grow while shadow mode runs (one per writing process, one per writing connection, one per failed note; about 1-2 MB a day on a busy brain), and nothing else prunes them. `stop` ends the bookkeeping of processes that are still open: they
   note and repair only while `state.json` says shadow mode is on, and a repair acts only while the hooks file says
   `installed`. Adding or removing the triggers takes a short lock on each table (start refuses after 5 seconds
   rather than queue writers). `<shadow dir>/writer-hooks.json` is written before the first trigger, the

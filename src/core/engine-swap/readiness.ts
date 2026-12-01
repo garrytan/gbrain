@@ -89,6 +89,8 @@ export interface ShadowStatus {
     unknown_writer_paths?: number;
     /** Observed writers of an older build (no write_protocol, or one below this build's) in the evidence epoch; counted in `unknown_writer_paths`. */
     legacy_write_writers?: number;
+    /** `stop --delete` runs on this database since the shadow's writer-evidence epoch began (its evidence is gone); counted in `unknown_writer_paths`. */
+    evidence_deleted?: number;
     team_brain?: boolean;
     preview_target?: boolean;
   };
@@ -446,6 +448,11 @@ type Eligibility = Check & { reason?: SwapRefusalReason };
 function eligibility(r: Reader): Eligibility {
   const team = r.b('eligibility.team_brain');
   if (team === true) return { state: 'fail', detail: 'a mounted team brain, not a personal brain', reason: 'team_brain' };
+  // Checked before the host count: the delete removed this epoch's observations too, so the hosts read would mislead.
+  const deleted = r.peek<number>('eligibility.evidence_deleted');
+  if (num(deleted) && deleted > 0) {
+    return { state: 'fail', detail: `evidence_deleted: gbrain engine shadow stop --delete ran on this database ${deleted} time(s) since this shadow's writer-evidence epoch began, so its writer evidence is gone; run stop --delete and start here to open a new epoch`, reason: 'writer_coverage_unknown' };
+  }
   const hosts = r.get<number | null>('eligibility.writer_hosts_7d', v => num(v));
   const unknown = r.count('eligibility.unknown_writer_paths');
   const preview = r.b('eligibility.preview_target');

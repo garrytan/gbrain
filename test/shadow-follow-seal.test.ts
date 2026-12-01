@@ -482,7 +482,7 @@ type Rows = Record<string, unknown>;
 interface FakeOptions { facts?: Rows | null; act?: Rows | null; rels?: Rows[]; uncovered?: number; tables?: string[]; hooked?: string[]; fail?: boolean; failFrom?: number; hang?: boolean; named?: number[] }
 /**
  * A fake Postgres read source: answers the seal's queries by what they ask (server facts, activity, relations), the
- * writer evidence read (five parameters) with `uncovered` roles, and the hook catalog with `hooked` of `tables`.
+ * writer evidence read (six parameters) with `uncovered` roles, and the hook catalog with `hooked` of `tables`.
  * `failFrom` makes every read from that many reads on fail (the second read of a confirmation).
  */
 function fakeReads(o: FakeOptions = {}): ReadSource & { sql: string[]; activityParams: unknown[][] } {
@@ -494,8 +494,8 @@ function fakeReads(o: FakeOptions = {}): ReadSource & { sql: string[]; activityP
     executeRaw: async (q: string, params: unknown[]) => params?.[0] === 'config'
       ? [{ name: 'key', type: 'text', category: 'S', collatable: true, generated: false }, { name: 'value', type: 'text', category: 'S', collatable: true, generated: false }] // the settings table's columns
       : q.includes('FROM "config"') ? [] // no settings rows
-      : params?.length === 5
-      ? [{ hosts: 0, unresolved: 0, gaps: 0, unhooked: 0, uncovered_roles: o.uncovered ?? 0, legacy_write_writers: 0 }]
+      : params?.length === 6
+      ? [{ hosts: 0, unresolved: 0, gaps: 0, unhooked: 0, uncovered_roles: o.uncovered ?? 0, legacy_write_writers: 0, evidence_deleted: 0 }]
       : (params?.[0] === WRITER_HOOK_TRIGGER ? (o.hooked ?? tables) : tables).map((name) => ({ name })),
   };
   const answer = (q: string, p: unknown[] = []): Rows[] => {
