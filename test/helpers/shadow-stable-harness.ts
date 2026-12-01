@@ -86,7 +86,7 @@ export async function startRig(opts: RigOptions): Promise<Rig> {
     seedPlan: async () => ({ relations: [{ relation: 'config', key: ['key'], removable: true }], carried: [], not_copied: [], gap_columns: [] }) as never,
     ...o.store,
   };
-  const engine = new Proxy({ async connect() {}, async disconnect() {}, storeFor: async () => store, ownerRole: null } as Record<string, unknown>, {
+  const engine = new Proxy({ async connect() {}, async disconnect() {}, storeFor: async () => store, ownerRole: 'owner' } as Record<string, unknown>, {
     get: (target, prop) => (typeof prop === 'string' && prop in rust ? rust[prop] : Reflect.get(target, prop)),
   });
   let childDone: Promise<number> | null = null;

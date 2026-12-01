@@ -84,6 +84,13 @@ export interface OpenRustEngineOptions {
   databasePath: string;
   /** How long `connect` waits to become the owner or reach it (owner-ipc/election.ts); tests shorten it. */
   ownerWaitMs?: number;
+  /**
+   * Runs before EVERY election this engine starts: the first `connect` and each takeover after the owner went away. It
+   * returns the release the engine calls once that election and the store open it led to have ended. A throw refuses the
+   * open: nothing is elected, created or opened, and the call that started the election fails with that error. The shadow
+   * child uses it to keep its opens inside the store admission lock (shadow/store-admission.ts).
+   */
+  admit?: () => Promise<() => void>;
 }
 
 /**
@@ -190,6 +197,7 @@ export class RustEngine implements BrainEngine {
   /** True from the first synchronous step of `disconnect()`, which also captures the stop hooks: no work that needs a hook may start after it. */
   get disconnecting(): boolean { return this._disconnecting > 0; }
   private readonly _ownerWaitMs: number | undefined;
+  private readonly _openAdmission: (() => Promise<() => void>) | undefined;
   private _owner: OwnerRole | null = null;
   private _leaveOwner: (() => void) | null = null;
   /** Set on a transaction-bound clone (store-members/transactions.ts); null on the engine itself. */
@@ -236,6 +244,7 @@ export class RustEngine implements BrainEngine {
     this.addon = opts.addon;
     this.databasePath = opts.databasePath;
     this._ownerWaitMs = opts.ownerWaitMs;
+    this._openAdmission = opts.admit;
   }
 
   /** True between `connect()` and `disconnect()`. */
@@ -286,7 +295,13 @@ export class RustEngine implements BrainEngine {
     return current && this._connected && !this._disconnecting ? this._electOnce() : Promise.resolve();
   }
 
+  /** Every election goes through the admission hook first (`OpenRustEngineOptions.admit`), and lets it go when the open has ended. */
   private async _open(generation: number): Promise<void> {
+    const release = await this._openAdmission?.();
+    try { await this._openAdmitted(generation); } finally { release?.(); }
+  }
+
+  private async _openAdmitted(generation: number): Promise<void> {
     const abandoned = () => mapStoreError({ code: 'store_closed' }, { member: 'connect' });
     const role = await electOwner(this as unknown as BrainEngine, this.databasePath, {
       wholeOperations: ownerWholeOperations(),

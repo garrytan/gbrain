@@ -1520,7 +1520,7 @@ describe('a seat taken by a write that reads after its call', () => {
     const sent: Array<Record<string, unknown>> = [];
     const col = { name: 'id', type: 'integer' };
     const f = new ShadowFollower({
-      reads: { pauseMs: 0, read: async (fn: (q: unknown) => unknown) => fn({ executeRaw: async (_sql: string, params: string[][]) => [{ c0: params[0]![0], k0: params[0]![0] }] }), close: async () => {} } as never,
+      reads: { pauseMs: 0, read: async (fn: (q: unknown) => unknown) => fn({ executeRaw: async (_sql: string, params: string[][]) => [{ follow_guard: 'true', c0: params[0]![0], k0: params[0]![0] }] }), close: async () => {} } as never,
       rpc: async () => ({ relations: [{ relation: 'pages', key: ['id'] }, { relation: 'links', key: ['id'] }] }) as never,
       send: (line) => { sent.push(JSON.parse(line)); return true; },
     });
@@ -1641,7 +1641,7 @@ describe('the coverage watermark and commits still on the serving side', () => {
     const gate = new Promise<void>((resolve) => { go = resolve; });
     let reads = 0;
     const f = new ShadowFollower({
-      reads: { pauseMs: 0, read: async (fn: (q: unknown) => unknown) => { if (++reads === 2) { reached(); await gate; } return fn({ executeRaw: async (_sql: string, params: string[][]) => [{ c0: params[0]![0], k0: params[0]![0] }] }); }, close: async () => {} } as never,
+      reads: { pauseMs: 0, read: async (fn: (q: unknown) => unknown) => { if (++reads === 2) { reached(); await gate; } return fn({ executeRaw: async (_sql: string, params: string[][]) => [{ follow_guard: 'true', c0: params[0]![0], k0: params[0]![0] }] }); }, close: async () => {} } as never,
       rpc: async () => ({ relations: [{ relation: 'timeline_entries', key: ['id'] }, { relation: 'pages', key: ['id'] }] }) as never,
       send: (line) => { child.handle(JSON.parse(line)); return true; },
     });
