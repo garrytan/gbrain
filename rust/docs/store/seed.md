@@ -24,8 +24,9 @@ The first call of a seed writes the manifest. It is refused (`invalid_state`) un
 records a new store holds (`Mformat`, `Cversion`, `Sdefault`). A later call is refused (`invalid_state`) unless it
 carries the same seed id. So a second seed never lands on top of a first, and a retried batch of the same seed skips
 the rows it already stored. A refused batch stores nothing, the manifest included. To seed again, the caller opens a
-new store directory: `gbrain engine shadow stop --delete`, then `gbrain engine shadow seed` (the command refuses
-`--reseed` and a second seed with that step). A seed that stopped before `seed.json` was written is cleared by
+new store directory: `gbrain engine shadow reseed --plan`, then the `--yes --expect <plan_hash>` step it prints (the old store
+moves aside under `retired/` and nothing is deleted), or `gbrain engine shadow stop --delete`, then `gbrain engine shadow seed`
+(the command refuses `--reseed` and a second seed with that step). A seed that stopped before `seed.json` was written is cleared by
 `gbrain engine shadow seed --restart`, which deletes the partial store and seeds again from the start.
 
 ### The owner-only held flag and a store seeded by older code

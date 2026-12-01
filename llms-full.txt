@@ -6638,7 +6638,8 @@ steps (`stop --delete`, `seed`, `start --plan`, `start --yes --expect`), and it 
   the old seed id, the start settings `state.json` recorded (sample rate, write sample rate, queue bound), the steps and, on a
   PostgreSQL brain, the schema the brain resolves to (`current_schema()` and the effective `search_path`, which a URL option, a role
   setting or a database setting can each change). On PostgreSQL `--plan` opens the brain once to read them, so an unreachable brain
-  is `brain_unopenable`; a PGlite brain has no schema and the hash is the one it always was.
+  is `brain_unopenable`; a PGlite brain has no schema and the hash is the one it always was. On either engine `--plan` also opens
+  the brain to size the new seed, and leaves nothing behind (see Disk floor below).
 - `gbrain engine shadow reseed --yes --expect <plan_hash> [--json] [--budget-minutes <n|none>] [--batch-rows <n>]` runs the plan: it
   stops shadow mode when it is on (the code of `stop`, without `--delete`), moves the old `store/` and `seed.json` into
   `<gbrain home>/shadow/<brain>/retired/<date-time>/` (UTC, such as `2026-11-29T182030Z`), runs the same seed as `gbrain engine shadow seed`,
