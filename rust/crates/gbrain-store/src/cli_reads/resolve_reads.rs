@@ -218,23 +218,37 @@ impl Store {
                     };
                     let counts = if policy.is_none() && count_sources.is_none() {
                         true
-                    } else if let Some(known) = other_ok.get(&other) {
-                        *known
                     } else {
-                        let known = match read_page_by_id(&*read, other)? {
-                            Some(o)
-                                if o.deleted_at_us.is_none()
-                                    && count_sources.is_none_or(|s| s.contains(&o.source_id)) =>
-                            {
-                                match policy {
-                                    Some(policy) => !owner_only.page_hidden(&*read, &o, policy)?,
-                                    None => true,
-                                }
+                        // The far page, and the page that authored the link when it has one, must both be live,
+                        // in the counted sources and admitted by the policy.
+                        let mut counted = true;
+                        for id in std::iter::once(other).chain(link.origin_page_id) {
+                            if !counted {
+                                break;
                             }
-                            _ => false,
-                        };
-                        other_ok.insert(other, known);
-                        known
+                            counted = if let Some(known) = other_ok.get(&id) {
+                                *known
+                            } else {
+                                let known = match read_page_by_id(&*read, id)? {
+                                    Some(o)
+                                        if o.deleted_at_us.is_none()
+                                            && count_sources
+                                                .is_none_or(|s| s.contains(&o.source_id)) =>
+                                    {
+                                        match policy {
+                                            Some(policy) => {
+                                                !owner_only.page_hidden(&*read, &o, policy)?
+                                            }
+                                            None => true,
+                                        }
+                                    }
+                                    _ => false,
+                                };
+                                other_ok.insert(id, known);
+                                known
+                            };
+                        }
+                        counted
                     };
                     if counts {
                         count += 1;

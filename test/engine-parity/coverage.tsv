@@ -467,7 +467,7 @@ listFactsFencePages	extraction	no	0	no	-	-	-
 listSweepStalePages	extraction	yes	1	no	yes	yes	serves
 listSweepDeferredPages	extraction	no	0	no	-	-	-
 listPageRefsForSlugs	extraction	yes	1	no	yes	yes	serves
-addLink	links	yes	191	yes	yes	yes	serves
+addLink	links	yes	192	yes	yes	yes	serves
 addLinksBatch	links	yes	47	yes	yes	yes	serves
 replaceDerivedLinks	links	yes	19	no	yes	yes	serves
 replaceDerivedLinksBatch	links	yes	1	no	yes	yes	serves
@@ -1266,7 +1266,7 @@ findExactSlug	entity_reads	yes	1	no	yes	yes	serves
 readLiveSlugs	entity_reads	yes	2	no	yes	yes	serves
 readLivePageTypes	entity_reads	yes	1	no	yes	yes	serves
 readTrigramCandidates	entity_reads	yes	2	no	yes	yes	serves
-readPrefixCandidates	entity_reads	yes	4	no	yes	yes	serves
+readPrefixCandidates	entity_reads	yes	5	no	yes	yes	serves
 readPrefixDirs	entity_reads	yes	3	no	yes	yes	serves
 readPrefixTitleMatches	entity_reads	yes	3	no	yes	yes	serves
 readNamedEntitySlugs	entity_reads	yes	2	no	yes	yes	serves

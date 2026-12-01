@@ -2025,11 +2025,12 @@ const PINS: Pin[] = [
   },
   ...(['patterns', 'pattern'] as const).flatMap(form => (['none', 'caller'] as const).map((privacy): Pin => {
     // The caller variant is the remote one (slice g3): the page policy runs before the sort and the limit, and a counted
-    // link needs a readable other page in a granted source. The two source lists bind first ($1, $2) because they sit
-    // in the select list ahead of the page source.
+    // link needs a readable other page, and a readable origin page when it has one, in a granted source. Each of the four source lists (far page, then origin page, for the inbound and then the outbound count) binds first
+    // ($1 to $4) because they sit in the select list ahead of the page source.
     const scoped = privacy === 'caller';
-    const other = (end: string, n: number) => (scoped ? ` AND EXISTS (SELECT 1 FROM pages o WHERE o.id = l.${end} AND o.deleted_at IS NULL AND o.source_id = ANY($${n}::text[]) AND ${privatePagesFilterForCaller('o')})` : '');
-    const at = scoped ? 2 : 0;
+    const live = (alias: string, column: string, n: number) => `EXISTS (SELECT 1 FROM pages ${alias} WHERE ${alias}.id = l.${column} AND ${alias}.deleted_at IS NULL AND ${alias}.source_id = ANY($${n}::text[]) AND ${privatePagesFilterForCaller(alias)})`;
+    const other = (end: string, n: number) => (scoped ? ` AND ${live('o', end, n)} AND (l.origin_page_id IS NULL OR ${live('og', 'origin_page_id', n + 1)})` : '');
+    const at = scoped ? 4 : 0;
     const policy = scoped ? `AND ${privatePagesFilterForCaller('p')}` : '';
     const wide = form === 'patterns';
     return {
@@ -2038,7 +2039,7 @@ const PINS: Pin[] = [
       texts: () => [wide
         ? `SELECT p.slug,
               ((SELECT COUNT(*)::int FROM links l WHERE l.to_page_id = p.id AND ${rankingLinkSql('l')}${other('from_page_id', 1)})
-               + (SELECT COUNT(*)::int FROM links l WHERE l.from_page_id = p.id AND ${rankingLinkSql('l')}${other('to_page_id', 2)})
+               + (SELECT COUNT(*)::int FROM links l WHERE l.from_page_id = p.id AND ${rankingLinkSql('l')}${other('to_page_id', 3)})
                + (SELECT COUNT(*)::int FROM content_chunks WHERE page_id = p.id))
                 AS connection_count
        FROM pages p
@@ -2050,7 +2051,7 @@ const PINS: Pin[] = [
        LIMIT 10`
         : `SELECT p.slug,
                 ((SELECT COUNT(*)::int FROM links l WHERE l.to_page_id = p.id AND ${rankingLinkSql('l')}${other('from_page_id', 1)})
-                 + (SELECT COUNT(*)::int FROM links l WHERE l.from_page_id = p.id AND ${rankingLinkSql('l')}${other('to_page_id', 2)})
+                 + (SELECT COUNT(*)::int FROM links l WHERE l.from_page_id = p.id AND ${rankingLinkSql('l')}${other('to_page_id', 3)})
                  + (SELECT COUNT(*)::int FROM content_chunks WHERE page_id = p.id))
                   AS connection_count
          FROM pages p

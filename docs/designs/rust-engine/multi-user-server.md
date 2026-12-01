@@ -630,8 +630,9 @@ Slice g1 also fixed these (coordinator rulings EMBER-L3:0912-PST and EMBER-L3-g1
     apply, before the ranking and the limit and in the one snapshot that reads the page, so a hidden page takes no
     place and no check can pass before a read of a changed page. The server runs them under `caller` and sets that
     argument itself. `readPrefixCandidates` also takes a `countSources` list (the grant): a ranking link adds to
-    `connection_count` only when its other page is live, in a granted source and readable, so a link to or from a
-    hidden page or a page outside the grant moves neither a count nor the order. For `readEntityAnchoredPages` an
+    `connection_count` only when its other page, and the page that authored it (its origin) when it has one, are live, in a
+    granted source and readable, so a link to or from a hidden page, a link a hidden page authored, or a page outside
+    the grant moves neither a count nor the order. For `readEntityAnchoredPages` an
     entity the caller may not read answers `{ entity: null, pages: [] }`, exactly like a missing one (a design
     choice: no entity, no pages). The local default (`none`) keeps its statements.
   - Filter the rows after the read, for `listLivePageTitles`, `listPageAliasNames`, `readEntityIdentityIdsForPages`,

@@ -711,8 +711,8 @@ export interface PrefixCandidateRow { slug: string; connection_count: number }
 /**
  * The live, non-retired pages of the source whose slug matches the LIKE pattern (or any of the patterns) and that
  * `q.privacy` admits, most connected first (inbound and outbound ranking links, `rankingLinkSql`, plus every content
- * chunk), then by slug. Under `q.privacy` or `q.countSources`, a link counts only when its other page is live, sits in
- * `q.countSources` (when set) and is admitted by `q.privacy`: a page the caller may not read, or outside its sources,
+ * chunk), then by slug. Under `q.privacy` or `q.countSources`, a link counts only when its other page, and the page that authored it (its origin,
+ * when it has one), are live, sit in `q.countSources` (when set) and are admitted by `q.privacy`: a page the caller may not read, or outside its sources,
  * moves no count, no order and no place under the limit (the page policy runs before the ranking and the limit).
  */
 export async function readPrefixCandidates(exec: LegacyUnscopedRead, sourceId: string, q: PrefixCandidateQuery): Promise<PrefixCandidateRow[]> {
@@ -723,8 +723,14 @@ export async function readPrefixCandidates(exec: LegacyUnscopedRead, sourceId: s
   // The other page of a counted link: live, in the counted sources and admitted by the policy.
   const fromPage = sqlFragment`l.from_page_id`;
   const toPage = sqlFragment`l.to_page_id`;
+  const live = (alias: 'o' | 'og', id: SqlFragment): SqlFragment => {
+    const a = alias === 'o' ? trustedSql('o') : trustedSql('og');
+    const inSources = q.countSources === undefined ? sqlFragment`` : sqlFragment`AND ${a}.source_id = ANY(${[...q.countSources]}::text[])`;
+    return sqlFragment`EXISTS (SELECT 1 FROM pages ${a} WHERE ${a}.id = ${id} AND ${a}.deleted_at IS NULL ${inSources} ${retirementPrivacySql(privacy, alias)})`;
+  };
+  // The far page and, when the link has one, its origin page must both pass.
   const other = (end: SqlFragment): SqlFragment => scoped
-    ? sqlFragment` AND EXISTS (SELECT 1 FROM pages o WHERE o.id = ${end} AND o.deleted_at IS NULL ${q.countSources === undefined ? sqlFragment`` : sqlFragment`AND o.source_id = ANY(${[...q.countSources]}::text[])`} ${retirementPrivacySql(privacy, 'o')})`
+    ? sqlFragment` AND ${live('o', end)} AND (l.origin_page_id IS NULL OR ${live('og', sqlFragment`l.origin_page_id`)})`
     : sqlFragment``;
   const fragment = 'patterns' in q
     ? sqlFragment`SELECT p.slug,
