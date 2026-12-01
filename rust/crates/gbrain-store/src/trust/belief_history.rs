@@ -227,6 +227,9 @@ struct RowFacts<'a> {
     slugs: HashMap<(String, String), bool>,
     /// Whether a page named by `<incarnation>:<slug>` (in any source of that incarnation) exists and fails the floor.
     slug_refs: HashMap<String, bool>,
+    /// The ids of every source by the lower-cased incarnation it holds, read once for the whole read, the first time a slug ref
+    /// is judged: a new slug under a known incarnation then costs no pass over the source catalog.
+    sources_by_incarnation: Option<HashMap<String, Vec<String>>>,
 }
 
 /// The per-row visibility facts the remote filter reads.
@@ -562,11 +565,24 @@ impl RowFacts<'_> {
             return Ok(*seen);
         }
         let (incarnation, slug) = reference.split_once(':').unwrap_or((reference, ""));
+        if self.sources_by_incarnation.is_none() {
+            let mut by: HashMap<String, Vec<String>> = HashMap::new();
+            for source in all_sources(self.read)? {
+                by.entry(source.incarnation.to_ascii_lowercase())
+                    .or_default()
+                    .push(source.id);
+            }
+            self.sources_by_incarnation = Some(by);
+        }
+        let sources = self
+            .sources_by_incarnation
+            .as_ref()
+            .and_then(|by| by.get(&incarnation.to_ascii_lowercase()))
+            .cloned()
+            .unwrap_or_default();
         let mut hidden = false;
-        for source in all_sources(self.read)? {
-            if source.incarnation.eq_ignore_ascii_case(incarnation)
-                && self.slug_hidden(&source.id, slug)?
-            {
+        for source in sources {
+            if self.slug_hidden(&source, slug)? {
                 hidden = true;
                 break;
             }
@@ -715,6 +731,7 @@ impl Store {
             granted_incarnations: None,
             slugs: HashMap::new(),
             slug_refs: HashMap::new(),
+            sources_by_incarnation: None,
         };
         // A remote read judges each event before the limit and the cursor count it, so a hidden event takes no
         // place in a page and a cursor is only ever the id of an event the caller may read.

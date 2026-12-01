@@ -755,6 +755,20 @@ fn text_mention_pages_read_live_pages_at_the_slugs_in_the_sources() {
             .unwrap()
             .is_empty()
     );
+    // A list too long for key lookups scans only the listed sources and answers the same rows in the same order, and a
+    // repeated source or slug is read once.
+    let long: Vec<String> = (0..2100)
+        .map(|n| format!("notes/pad-{n}"))
+        .chain(["notes/gone".into(), "notes/a".into(), "notes/a".into()])
+        .collect();
+    let scanned = store
+        .read_text_mention_pages(&["other".into(), "default".into(), "default".into()], &long)
+        .unwrap();
+    let scanned: Vec<(&str, &str)> = scanned
+        .iter()
+        .map(|r| (r.source_id.as_str(), r.slug.as_str()))
+        .collect();
+    assert_eq!(scanned, vec![("default", "notes/a"), ("other", "notes/a")]);
 }
 
 #[test]

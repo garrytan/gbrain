@@ -1071,10 +1071,43 @@ impl Store {
         slugs: &[String],
     ) -> Result<Vec<TextMentionPageRow>> {
         let read = self.read()?;
-        // Sets, so a long slug list costs one lookup per page and not a pass over the list.
+        // Sets, so a repeated source or slug is read once, in the order the page keys (`P source \0 slug`) are stored: the
+        // answer keeps the store scan order. Only the pages asked for are read: a short list is one key lookup for every
+        // (source, slug) pair; a long one scans only the listed sources, never the whole store.
         let source_ids: BTreeSet<&String> = source_ids.iter().collect();
         let slugs: BTreeSet<&String> = slugs.iter().collect();
-        Ok(all_pages(&*read)?
+        let mut pages = Vec::new();
+        if source_ids.len().saturating_mul(slugs.len()) <= TEXT_MENTION_LOOKUPS {
+            for source in &source_ids {
+                for slug in &slugs {
+                    if let Some(page) =
+                        crate::get_json::<PageRecord>(&*read, &crate::keys::page(source, slug))?
+                    {
+                        pages.push(page);
+                    }
+                }
+            }
+        } else {
+            for source in &source_ids {
+                let mut failure = None;
+                crate::kv::scan_prefix(
+                    &*read,
+                    &crate::keys::page(source, ""),
+                    false,
+                    &mut |_, v| {
+                        match serde_json::from_slice::<PageRecord>(v) {
+                            Ok(page) => pages.push(page),
+                            Err(e) => failure = Some(StoreError::from(e)),
+                        }
+                        failure.is_none()
+                    },
+                )?;
+                if let Some(e) = failure {
+                    return Err(e);
+                }
+            }
+        }
+        Ok(pages
             .into_iter()
             .filter(|p| {
                 p.deleted_at_us.is_none()
@@ -1092,6 +1125,9 @@ impl Store {
             .collect())
     }
 }
+
+/// At most this many (source, slug) pairs are read by key lookup in `readTextMentionPages`; a longer list scans the listed sources.
+const TEXT_MENTION_LOOKUPS: usize = 4096;
 
 /// `text LIKE ANY(patterns)` (`ILIKE ANY` when `fold`).
 fn any_like(text: &str, patterns: &[String], fold: bool) -> Result<bool> {
