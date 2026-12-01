@@ -435,16 +435,17 @@ describe('child health', () => {
     for (let i = 0; i < 40; i++) fault(dir, { kind: 'mirroring_disabled', detail: 'x', epoch_id: epoch }); // pushes the first lines out of the 20-line display tail
     fault(dir, { kind: 'child_exit', detail: 'code=1 signal=none', epoch_id: epoch });
     expect(status(dir).child).toEqual({ panics: 0, faults: 1 });
+    expect('privacy_pauses' in status(dir).child!).toBe(false); // a brain with no pause keeps the same JSON shape
     const early = tmp();
     const e2 = ensureEpoch(early, INPUTS, STARTED).epoch_id;
     fault(early, { kind: 'rust_internal_error', detail: 'boundary=apply code=internal_error', epoch_id: e2 });
     for (let i = 0; i < 40; i++) fault(early, { kind: 'privacy_pause', detail: 'later', epoch_id: e2 });
-    expect(status(early).child).toEqual({ panics: 1, faults: 0 });
+    expect(status(early).child).toEqual({ panics: 1, faults: 0, privacy_pauses: 40 }); // a pause is never a panic or a fault; it is counted on its own
     fault(early, { kind: 'child_exit', detail: 'code=none signal=SIGABRT', epoch_id: e2 });
     fault(early, { kind: 'child_exit', detail: 'code=134 signal=none', epoch_id: e2 });
     fault(early, { kind: 'spawn_failed', detail: 'Error', epoch_id: e2 });
     fault(early, { kind: 'child_hung', detail: 'no heartbeat for 61s', epoch_id: e2 });
-    expect(status(early).child).toEqual({ panics: 3, faults: 3 });
+    expect(status(early).child).toEqual({ panics: 3, faults: 3, privacy_pauses: 40 });
   });
 
   test('another epoch\'s faults, and an old child\'s late line, are not counted; an untagged fault counts only from the epoch start', () => {
