@@ -386,15 +386,18 @@ describe('observed capture', () => {
     expect(seenCursors.size).toBe(12);
     for (const entry of res.logged) expect(seenCursors.has(entry.cursor)).toBe(true);
     expect(runnerPids.size).toBeLessThanOrEqual(4);
-    const outcomes = readHookOutcomes(s.env).filter((o): o is Extract<typeof o, { hook: string }> => 'hook' in o && o.hook === '50-track');
-    expect(outcomes.filter(o => o.outcome === 'ok').length).toBeGreaterThanOrEqual(12);
+    const okCount = await until(() => {
+      const outcomes = readHookOutcomes(s.env).filter((o): o is Extract<typeof o, { hook: string }> => 'hook' in o && o.hook === '50-track');
+      const ok = outcomes.filter(o => o.outcome === 'ok').length;
+      return ok >= 12 ? ok : false;
+    }, 30_000);
+    expect(okCount).toBeGreaterThanOrEqual(12);
   });
 
-  test('out-of-order save-id burst across outcome trim preserves contiguous horizon without dropping or duplicating saves', async () => {
+  test('out-of-order save-id burst across outcome trim preserves contiguous horizon within active window AND bounds stale gaps past 2100 saves', async () => {
     const s = sandbox();
     const outFile = join(s.home, 'horizon-hits.log');
     hook(s.gb, '50-horizon', 'printf "%s\n" "$GBRAIN_SKILL_SAVE_CURSOR" >> ' + JSON.stringify(outFile));
-    // Seed 2005 already-claimed cursors (1..499 and 501..2006) leaving 500 unclaimed, in skill-save-hooks/outcomes.jsonl.
     const hookState = join(s.gb, 'skill-save-hooks');
     mkdirSync(hookState, { recursive: true });
     const gen = 'deadbeef0001';
@@ -408,29 +411,41 @@ describe('observed capture', () => {
       dir: join(s.skills, `s-${id}`),
       cursor: cur(id),
     });
-    const priorOutcomes: string[] = [];
-    for (let id = 1; id <= 2006; id++) {
-      if (id === 500) continue;
-      priorOutcomes.push(JSON.stringify({ at: '2026-12-01T00:00:00.000Z', cursor: cur(id), claimed: true }));
+
+    // Part A: Active out-of-order gap within MAX_OUT_OF_ORDER_GAP=128 (gap at 420 while dropped reaches 460 -> 40 < 128)
+    const priorActive: string[] = [];
+    for (let id = 1; id <= 660; id++) {
+      if (id === 420) continue;
+      priorActive.push(JSON.stringify({ at: '2026-12-01T00:00:00.000Z', cursor: cur(id), claimed: true }));
     }
-    writeFileSync(join(hookState, 'outcomes.jsonl'), priorOutcomes.join('\n') + '\n');
-
-    // Run 2007 first -> triggers trim (> 2000 rows). Contiguous horizon must stop at 499, NOT jump to 2007!
-    const rHigh = await runSaveHooks(cur(2007), makeSaveLine(2007), s.env);
+    writeFileSync(join(hookState, 'outcomes.jsonl'), priorActive.join('\n') + '\n');
+    const rHigh = await runSaveHooks(cur(661), makeSaveLine(661), s.env);
     expect(rHigh.already_run).toBe(false);
-    const afterTrim = readHookOutcomes(s.env);
-    const horizon = afterTrim.find((o): o is Extract<typeof o, { horizon: true }> => 'horizon' in o && o.horizon === true);
-    expect(horizon?.cursor).toBe(cur(499));
-
-    // Save 500 (in the gap above 499) MUST still run!
-    const rGap = await runSaveHooks(cur(500), makeSaveLine(500), s.env);
+    const afterTrimA = readHookOutcomes(s.env);
+    const horizonA = afterTrimA.find((o): o is Extract<typeof o, { horizon: true }> => 'horizon' in o && o.horizon === true);
+    expect(horizonA?.cursor).toBe(cur(419));
+    expect(afterTrimA.length).toBeLessThan(400);
+    // Save 420 (active gap above 419) MUST still run; save 1 (<= 419) MUST NOT replay!
+    const rGap = await runSaveHooks(cur(420), makeSaveLine(420), s.env);
     expect(rGap.already_run).toBe(false);
-    // Save 1 (<= 499) MUST remain already_run and NEVER duplicate!
     const rOld = await runSaveHooks(cur(1), makeSaveLine(1), s.env);
     expect(rOld.already_run).toBe(true);
+    expect(readFileSync(outFile, 'utf8').trim().split('\n').filter(Boolean)).toEqual([cur(661), cur(420)]);
 
-    const seen = readFileSync(outFile, 'utf8').trim().split('\n').filter(Boolean);
-    expect(seen).toEqual([cur(2007), cur(500)]);
+    // Part B (p2/red-team#4): Stale/abandoned save at ordinal 1 followed by 2100+ saves advances lowWater past stale gap,
+    // keeps outcomes.jsonl strictly bounded below OUTCOMES_TRIM_AT (400), and NEVER replays claimed saves (2, 100, 1500)!
+    const priorStale: string[] = [];
+    for (let id = 2; id <= 2105; id++) {
+      priorStale.push(JSON.stringify({ at: '2026-12-01T00:00:00.000Z', cursor: cur(id), claimed: true }));
+    }
+    writeFileSync(join(hookState, 'outcomes.jsonl'), priorStale.join('\n') + '\n');
+    const rStaleHigh = await runSaveHooks(cur(2106), makeSaveLine(2106), s.env);
+    expect(rStaleHigh.already_run).toBe(false);
+    const afterTrimB = readHookOutcomes(s.env);
+    expect(afterTrimB.length).toBeLessThan(400);
+    for (const replayId of [2, 100, 1500, 2105]) {
+      expect((await runSaveHooks(cur(replayId), makeSaveLine(replayId), s.env)).already_run).toBe(true);
+    }
   });
 
   test('hooks run --batch executes every cursor in order, unlinks the batch file, and rejects missing files', async () => {

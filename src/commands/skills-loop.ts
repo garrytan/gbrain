@@ -499,7 +499,7 @@ export async function runSkillsLoop(args: string[], bridgeOpts?: { connectEngine
         let recorded = false; let cursor: string | null = null;
         try { ({ cursor } = recordSkillSave({ saver: 'gbrain-retire', event: 'deleted', dir: live, extra: { skill: name, save_dir_source: sd.source, harness: sd.harness, agent: sd.agent, prev_skill_md_sha256: entry.skill_md_sha256 }, env: process.env })); recorded = true; }
         catch (e) { notes.push(unrecordedNotice(dest, 'gbrain-retire', e, false).why); }
-        const pub = await deleteSkillAfterRetire(name, { ...bridgeOpts, noPublish: flags.has('--no-publish'), env: process.env });
+        const pub = await deleteSkillAfterRetire(name, { ...bridgeOpts, liveDir: live, noPublish: flags.has('--no-publish'), env: process.env });
         if (pub.warning) notes.push(pub.warning);
         out({ schema_version: 1, name, live_dir: dest, retired: entry.inventory_sha256, recorded, cursor, notes, ...(pub.attempted ? { publish: pub } : {}) }, json,
           'Retired ' + name + ' from ' + sd.dir + ' (version ' + short(entry.inventory_sha256) + ' kept). gbrain skills undo ' + name + ' puts it back.' +

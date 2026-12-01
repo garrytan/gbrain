@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test';
+import { randomUUID } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -397,9 +398,167 @@ describe('G6 CLI subprocess: --dry-run, exit-3 confirmation_required, proposal, 
           approveShareProposal(openProp.proposal_id, { expectHash: openProp.inventory_sha256, yes: true, engine, env }),
         ]);
         const fulfilled = [r1, r2].filter(r => r.status === 'fulfilled');
-        expect(fulfilled.length).toBeGreaterThanOrEqual(1);
+        expect(fulfilled.length).toBe(1);
+        const [reqCount] = await engine.executeRaw<{ n: number }>(
+          "SELECT COUNT(*)::int AS n FROM persistence_requests WHERE source_id='team-open' AND operation='put_skill'",
+        );
+        expect(Number(reqCount?.n ?? 0)).toBe(1);
         const publishedRow = await showShareProposal(openProp.proposal_id, { engine, env });
         expect(publishedRow?.status).toBe('published');
+      } finally {
+        await disposePersistenceConsumer(engine);
+        await isolated.close();
+      }
+    });
+    rmSync(dir, { recursive: true, force: true });
+  }, 120_000);
+
+  test('Pass 2 regressions: ShareProposal pending 6-cell state matrix (committed/inflight/failed/missing x approve/reject), cross-host reconciliation, and resident-PGLite dry-run safety', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gbrain-g6-p2-'));
+    const env = { ...process.env, GBRAIN_HOME: join(dir, 'home'), DATABASE_URL: undefined };
+    await withEnv({ GBRAIN_HOME: join(dir, 'home'), DATABASE_URL: undefined }, async () => {
+      const isolated = await isolatedSharedSkillsEngine();
+      const { engine } = isolated;
+      try {
+        const skillDir = makeShareSkill(join(dir, 'skills'), 'matrix-share', 'Safe checklist for team.');
+        // Provision team-matrix via a real first proposal+approval so persistence_worktrees + protocol 2 are active.
+        const seedProp = (await previewAndProposeShare(skillDir, { to: 'team-matrix', yes: true, engine, env })).proposal!;
+        const seedApproved = await approveShareProposal(seedProp.proposal_id, { expectHash: seedProp.inventory_sha256, yes: true, engine, env });
+        expect(seedApproved.status).toBe('published');
+        const [wtRow] = await engine.executeRaw<{ id: string; source_incarnation: string }>(
+          "SELECT worktree_id AS id, source_incarnation FROM persistence_requests WHERE source_id='team-matrix' LIMIT 1",
+        );
+        expect(wtRow?.id).toBeTruthy();
+
+        const makeProp = async (name: string) => {
+          const sDir = makeShareSkill(join(dir, 'skills-' + name), name, 'Safe checklist for ' + name);
+          const r = await previewAndProposeShare(sDir, { to: 'team-matrix', yes: true, engine, env });
+          return r.proposal!;
+        };
+        const setPending = async (prop: any, reqId: string, reqState: 'committed' | 'running' | 'failed' | 'missing', crossHost = false) => {
+          const updated = { ...prop, status: 'pending', write_request_id: reqId, decided_at: new Date().toISOString() };
+          await engine.setConfig('skill_share.proposal.v1.' + prop.proposal_id, JSON.stringify(updated));
+          if (reqState !== 'missing') {
+            await engine.transaction(async tx => {
+              await tx.executeRaw("SELECT set_config('gbrain.persistence_protocol', '2', true)");
+              await tx.executeRaw(
+                `INSERT INTO persistence_requests(id, request_id, operation, target_kind, protocol_version, source_id, source_incarnation, slug, worktree_id, digest, intent_bytes, terminal_reservation, principal_kind, principal_id, authority, intent, state, outcome)
+                 VALUES($1::uuid, $2::uuid, 'put_skill', 'skill_bundle', 2, 'team-matrix', $3::uuid, $4, $5::uuid, $6, 2, 0, 'local_cli', $7, '{}'::jsonb, '{}'::jsonb, $8, $9::jsonb)`,
+                [
+                  randomUUID(),
+                  reqId,
+                  wtRow!.source_incarnation,
+                  'skills/' + prop.skill_name,
+                  wtRow!.id,
+                  'digest-' + reqId,
+                  crossHost ? 'other-host-principal-id' : 'local_cli',
+                  reqState,
+                  reqState === 'committed' ? JSON.stringify({ revision: 'rev-reconciled-123' }) : null,
+                ],
+              );
+            });
+          }
+        };
+
+        // Cell 1 & 2: pending_committed (including cross-host principal!) -> reject refuses, approve reconciles to published
+        const pCommitted = await makeProp('p-committed');
+        await setPending(pCommitted, randomUUID(), 'committed', true);
+        await expect(rejectShareProposal(pCommitted.proposal_id, { engine, env })).rejects.toMatchObject({ code: 'skill_proposal_not_found' });
+        const appCommitted = await approveShareProposal(pCommitted.proposal_id, { expectHash: pCommitted.inventory_sha256, yes: true, engine, env });
+        expect(appCommitted.status).toBe('published');
+        expect((appCommitted as any).revision).toBe('rev-reconciled-123');
+
+        // Cell 3 & 4: pending_inflight -> reject refuses, approve returns pending without re-submitting
+        const pInflight = await makeProp('p-inflight');
+        const inflightReqId = randomUUID();
+        await setPending(pInflight, inflightReqId, 'running', true);
+        await expect(rejectShareProposal(pInflight.proposal_id, { engine, env })).rejects.toMatchObject({ code: 'skill_proposal_not_found' });
+        const appInflight = await approveShareProposal(pInflight.proposal_id, { expectHash: pInflight.inventory_sha256, yes: true, engine, env });
+        expect(appInflight.status).toBe('pending');
+        expect((appInflight as any).write_request_id).toBe(inflightReqId);
+
+        // Cell 4b (p2/red-team#1): While an earlier request blocks the worktree, a real approve hits write_pending and MUST stay status='pending' (never revert to proposed)!
+        const pBlocked = await makeProp('p-write-pending');
+        const appPending = await approveShareProposal(pBlocked.proposal_id, { expectHash: pBlocked.inventory_sha256, yes: true, engine, env });
+        expect(appPending.status).toBe('pending');
+        const pendingReqId = (appPending as any).write_request_id ?? (appPending as any).request_id;
+        expect(pendingReqId).toBeTruthy();
+        const storedPending = await showShareProposal(pBlocked.proposal_id, { engine, env });
+        expect(storedPending.status).toBe('pending');
+        expect(storedPending.write_request_id).toBe(pendingReqId);
+
+        // Unblock the synthetic in-flight row + queued test row so subsequent real approvals drain cleanly to committed!
+        await engine.transaction(async tx => {
+          await tx.executeRaw("SELECT set_config('gbrain.persistence_protocol', '2', true)");
+          await tx.executeRaw(
+            "UPDATE persistence_requests SET state='cancelled', completed_at=now() WHERE request_id IN ($1::uuid, $2::uuid)",
+            [inflightReqId, pendingReqId],
+          );
+        });
+
+        // Cell 5: pending_failed -> reject transitions to rejected!
+        const pFailedRej = await makeProp('p-failed-rej');
+        await setPending(pFailedRej, randomUUID(), 'failed');
+        const rejFailed = await rejectShareProposal(pFailedRej.proposal_id, { reason: 'abandon failed write', engine, env });
+        expect(rejFailed.status).toBe('rejected');
+
+        // Cell 6: pending_failed -> approve re-claims and publishes!
+        const pFailedApp = await makeProp('p-failed-app');
+        await setPending(pFailedApp, randomUUID(), 'failed');
+        const appFailed = await approveShareProposal(pFailedApp.proposal_id, { expectHash: pFailedApp.inventory_sha256, yes: true, engine, env });
+        expect(appFailed.status).toBe('published');
+
+        // Cell 7: crashed claim before admission (missing row in persistence_requests) -> both reject and approve recover cleanly!
+        const pMissingRej = await makeProp('p-missing-rej');
+        await setPending(pMissingRej, randomUUID(), 'missing');
+        const rejMissing = await rejectShareProposal(pMissingRej.proposal_id, { reason: 'crashed before admission', engine, env });
+        expect(rejMissing.status).toBe('rejected');
+
+        const pMissingApp = await makeProp('p-missing-app');
+        await setPending(pMissingApp, randomUUID(), 'missing');
+        const appMissing = await approveShareProposal(pMissingApp.proposal_id, { expectHash: pMissingApp.inventory_sha256, yes: true, engine, env });
+        expect(appMissing.status).toBe('published');
+
+        // Also ensure skillDir cleanly dry-runs without calling localEngine() when a resident PGLite owner holds the lock (p2/red-team#5)
+        const dry = await previewAndProposeShare(skillDir, { to: 'team-matrix', dryRun: true, engine, env });
+        expect(dry.status).toBe('preview');
+
+        // Real resident PGLite owner lock + local IPC server answering known_names:
+        // previewAndProposeShare(--dry-run) MUST NOT call connectEngine()/localEngine()!
+        const dbDir = join(dir, 'resident-pglite');
+        const lockedCfg = { engine: 'pglite' as const, database_path: dbDir };
+        const { createPersistenceIpcProvider } = await import('../src/core/persistence/provider.ts');
+        const { persistenceSocketPathForConfig, startPersistenceIpcServer } = await import('../src/core/persistence/ipc.ts');
+        const residentIso = await isolatedSharedSkillsEngine(undefined, dbDir);
+        const residentEng = residentIso.engine;
+        const provider = await createPersistenceIpcProvider(residentEng, lockedCfg);
+        const ipcBinding = await startPersistenceIpcServer(persistenceSocketPathForConfig(lockedCfg)!, provider);
+        expect(ipcBinding).toBeTruthy();
+        let connectCalls = 0;
+        try {
+          const dryLocked = await previewAndProposeShare(skillDir, {
+            to: 'team-matrix',
+            dryRun: true,
+            config: lockedCfg,
+            connectEngine: async () => { connectCalls++; throw new Error('must not open PGLite during dry-run when resident owner holds lock'); },
+            env,
+          });
+          expect(dryLocked.status).toBe('preview');
+          expect(connectCalls).toBe(0);
+          // Even under resident owner lock, personal-skills target is still refused without opening PGLite!
+          await expect(previewAndProposeShare(skillDir, {
+            to: 'personal-skills',
+            dryRun: true,
+            config: lockedCfg,
+            connectEngine: async () => { connectCalls++; throw new Error('must not open PGLite'); },
+            env,
+          })).rejects.toMatchObject({ code: 'invalid_params' });
+          expect(connectCalls).toBe(0);
+        } finally {
+          await ipcBinding?.close();
+          await disposePersistenceConsumer(residentEng);
+          await residentIso.close();
+        }
       } finally {
         await disposePersistenceConsumer(engine);
         await isolated.close();

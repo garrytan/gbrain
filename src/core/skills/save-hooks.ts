@@ -222,19 +222,25 @@ function appendOutcomes(env: NodeJS.ProcessEnv, lines: object[], claim?: string)
             if (k && k.gen === gen) claimed.add(k.n);
           }
         }
+        const MAX_OUT_OF_ORDER_GAP = 128;
+        let maxDropped = lowWater;
+        for (const r of dropped) {
+          if (!('claimed' in r)) continue;
+          const k = cursorKey(r.cursor);
+          if (k && k.gen === gen && k.n > maxDropped) maxDropped = k.n;
+        }
+        if (maxDropped - MAX_OUT_OF_ORDER_GAP > lowWater) lowWater = maxDropped - MAX_OUT_OF_ORDER_GAP;
         while (claimed.has(lowWater + 1)) lowWater++;
         if (lowWater > 0) head.push({ at: new Date().toISOString(), cursor: `v1.${gen}.${lowWater}`, horizon: true });
         const keptCursors = new Set(tail.filter(r => 'claimed' in r).map(r => r.cursor));
-        const pendingClaims: Array<{ at: string; cursor: string; claimed: true }> = [];
         for (const r of dropped) {
           if (!('claimed' in r) || keptCursors.has(r.cursor)) continue;
           const k = cursorKey(r.cursor);
           if (k && k.gen === gen && k.n > lowWater) {
             keptCursors.add(r.cursor);
-            pendingClaims.push({ at: r.at, cursor: r.cursor, claimed: true });
+            head.push({ at: r.at, cursor: r.cursor, claimed: true });
           }
         }
-        head.push(...pendingClaims.slice(-2000));
       }
       const tmp = file + '.tmp-' + randomBytes(4).toString('hex');
       const fd = openSync(tmp, 'wx', 0o600);

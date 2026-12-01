@@ -48,6 +48,7 @@ async function remoteCallerSpeaksAsLiveOwner(
   const access = currentCallerAccess();
   if (access.actor || access.audience !== null || ctx.viaSubagent === true) return false;
   if (slugFenced || ctx.allowedSlugPrefixes?.length || ctx.auth?.boundSlugPrefixes || ctx.auth?.fenceProjectionDegraded) return false;
+  if (ctx.auth?.principal && await ctx.engine.readWriterSlugFence(ctx.auth.principal) != null) return false;
   const owner = await ownerMemberId(ctx.engine);
   if (!owner || !callerMemberId || callerMemberId !== owner) return false;
   const liveOwner = await ctx.engine.readLiveMember('member', owner);
@@ -156,7 +157,8 @@ export async function authorizeSkillRead(ctx: OperationContext, operation: strin
     liveOperations = auth.allowedOperations == null ? currentOperations : currentOperations == null ? auth.allowedOperations : intersect(auth.allowedOperations, currentOperations);
     liveSources = parsed.allowedSources ?? [parsed.sourceId];
   }
-  liveSources = (await filterOwnerOnlySkillSources(ctx, liveSources, callerMemberId, false)) ?? liveSources;
+  const liveSlugFence = await ctx.engine.readWriterSlugFence(auth.principal);
+  liveSources = (await filterOwnerOnlySkillSources(ctx, liveSources, callerMemberId, liveSlugFence != null)) ?? liveSources;
   const scope = sourceScopeOpts(ctx);
   const allowed = intersect(scope.sourceIds ?? (scope.sourceId ? [scope.sourceId] : []), liveSources);
   return { ...ctx, sourceId: allowed[0] ?? '__denied__', auth: { ...auth, allowedSources: allowed, scopes: liveScopes, allowedOperations: liveOperations, grantRevision } };

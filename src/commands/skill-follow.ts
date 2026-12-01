@@ -20,6 +20,7 @@ import { qualifiedSkillId } from '../core/shared-skills/catalog.ts';
 import { opError, OperationError } from '../core/ops/contract.ts';
 import { rethrowCapabilityRefusal } from '../core/engine-capability-refusal.ts';
 import { readSkillFollowConfig, setHarnessSkillDir, writeSkillFollowConfig } from '../core/setup/skill-resolver-config.ts';
+import { ownerMemberId } from '../core/access/owner.ts';
 import { setSharedSkillPolicy } from '../core/shared-skills/policy.ts';
 import type { SharedSkillDetail, SharedSkillList, SharedSkillPolicy } from '../core/shared-skills/model.ts';
 import type { MembershipSnapshot } from '../core/shared-skills/membership-types.ts';
@@ -194,7 +195,62 @@ export interface PersonalSourceInspectResult {
   allow_follow: boolean;
   skill_bundles_enabled: boolean;
   skills_count: number;
+  owner_member: string | null;
+  remote_access_ready: boolean;
+  remote_access_note?: string;
   local_config: { enabled: boolean; publish: boolean; source: string | null };
+}
+
+interface ThinWhoamiView {
+  shared?: boolean | null;
+  write_source?: string | null;
+  read_sources?: unknown;
+  access?: {
+    member?: string | null;
+    applied?: { relaxation?: string };
+  };
+}
+
+async function verifyThinClientPersonalAccess(
+  client: SkillBrainClient,
+  sourceId: string,
+): Promise<
+  | { ok: true; ownerMember: string; skillsCount: number }
+  | { ok: false; isShared: boolean; reason: string; ownerMember: string | null }
+> {
+  const whoami = await client.call<ThinWhoamiView>('whoami', {});
+  if (whoami?.shared === true) {
+    return {
+      ok: false,
+      isShared: true,
+      ownerMember: typeof whoami.access?.member === 'string' ? whoami.access.member : null,
+      reason: 'Personal skill follow is off on shared/team brains; use gbrain skills share instead.',
+    };
+  }
+  const member = typeof whoami?.access?.member === 'string' && whoami.access.member.trim() ? whoami.access.member.trim() : null;
+  const isOwner = whoami?.access?.applied?.relaxation === 'owner' && member !== null;
+  if (!isOwner) {
+    return {
+      ok: false,
+      isShared: false,
+      ownerMember: member,
+      reason: 'This remote credential is not bound to the brain owner member, so owner-only personal skills cannot be read or followed here.',
+    };
+  }
+  const readSources = Array.isArray(whoami?.read_sources)
+    ? whoami.read_sources.filter((s): s is string => typeof s === 'string')
+    : [];
+  const writeSource = typeof whoami?.write_source === 'string' ? whoami.write_source : null;
+  if (readSources.length > 0 && !readSources.includes(sourceId) && writeSource !== sourceId) {
+    return {
+      ok: false,
+      isShared: false,
+      ownerMember: member,
+      reason: `This remote credential is not granted access to source "${sourceId}".`,
+    };
+  }
+  const list = await client.call<SharedSkillList>('list_skills', { schema_version: 2, source_id: sourceId });
+  return { ok: true, ownerMember: member, skillsCount: Array.isArray(list?.skills) ? list.skills.length : 0 };
 }
 
 export async function inspectPersonalSource(
@@ -208,7 +264,27 @@ export async function inspectPersonalSource(
   try {
     if (client.mode === 'thin_client') {
       try {
-        const list = await client.call<SharedSkillList>('list_skills', { schema_version: 2, source_id: sourceId });
+        const verified = await verifyThinClientPersonalAccess(client, sourceId);
+        if (!verified.ok) {
+          return {
+            source_id: sourceId,
+            pack_id: PERSONAL_SKILLS_PACK_ID,
+            mode: 'thin_client',
+            available: false,
+            reason: verified.reason,
+            is_shared_brain: verified.isShared,
+            shared_reasons: verified.isShared ? ['remote whoami reports shared brain'] : [],
+            exists: false,
+            owner_only: false,
+            policy_enabled: false,
+            allow_follow: false,
+            skill_bundles_enabled: false,
+            skills_count: 0,
+            owner_member: verified.ownerMember,
+            remote_access_ready: false,
+            local_config: { enabled: localCfg.enabled === true, publish: localCfg.publish !== false, source: localCfg.source ?? null },
+          };
+        }
         return {
           source_id: sourceId,
           pack_id: PERSONAL_SKILLS_PACK_ID,
@@ -221,7 +297,9 @@ export async function inspectPersonalSource(
           policy_enabled: true,
           allow_follow: true,
           skill_bundles_enabled: true,
-          skills_count: list.skills.length,
+          skills_count: verified.skillsCount,
+          owner_member: verified.ownerMember,
+          remote_access_ready: true,
           local_config: { enabled: localCfg.enabled === true, publish: localCfg.publish !== false, source: localCfg.source ?? null },
         };
       } catch (err) {
@@ -239,6 +317,8 @@ export async function inspectPersonalSource(
           allow_follow: false,
           skill_bundles_enabled: false,
           skills_count: 0,
+          owner_member: null,
+          remote_access_ready: false,
           local_config: { enabled: localCfg.enabled === true, publish: localCfg.publish !== false, source: localCfg.source ?? null },
         };
       }
@@ -246,6 +326,9 @@ export async function inspectPersonalSource(
 
     const engine = await client.localEngine();
     const sharing = await detectBrainSharing(engine);
+    const configuredOwner = await ownerMemberId(engine);
+    const liveOwner = configuredOwner ? await engine.readLiveMember('member', configuredOwner) : null;
+    const ownerMember = liveOwner?.id ?? null;
     const [src] = await engine.executeRaw<{ id: string; incarnation: string; archived: boolean; owner_only: boolean }>(
       "SELECT id, incarnation, archived, COALESCE((config->>'owner_only')::boolean, false) AS owner_only FROM sources WHERE id=$1",
       [sourceId],
@@ -270,6 +353,7 @@ export async function inspectPersonalSource(
       skillsCount = Number(cnt?.n ?? 0);
     }
     const available = !sharing.is_shared && !!src && !src.archived && src.owner_only && policyEnabled && allowFollow && pb?.skill_bundles_enabled === true;
+    const remoteAccessReady = available && ownerMember !== null;
     return {
       source_id: sourceId,
       pack_id: PERSONAL_SKILLS_PACK_ID,
@@ -284,6 +368,9 @@ export async function inspectPersonalSource(
       allow_follow: allowFollow,
       skill_bundles_enabled: pb?.skill_bundles_enabled === true,
       skills_count: skillsCount,
+      owner_member: ownerMember,
+      remote_access_ready: remoteAccessReady,
+      ...(!ownerMember ? { remote_access_note: 'No live owner member is bound on this host yet; local follow works, and remote thin clients require binding an owner member (gbrain access member add <id> && gbrain config set access.owner_member <id>).' } : {}),
       local_config: { enabled: localCfg.enabled === true, publish: localCfg.publish !== false, source: localCfg.source ?? null },
     };
   } finally {
@@ -319,14 +406,24 @@ export async function enablePersonalSource(
   const client = openSkillBrain(opts);
   try {
     if (client.mode === 'thin_client') {
-      // Thin client verifies the personal source exists and is readable, then enables local follow switches.
+      // Thin client verifies owner identity, non-shared brain, source grant, and list_skills before enabling local follow switches.
+      let verified: Awaited<ReturnType<typeof verifyThinClientPersonalAccess>>;
       try {
-        await client.call<SharedSkillList>('list_skills', { schema_version: 2, source_id: sourceId });
+        verified = await verifyThinClientPersonalAccess(client, sourceId);
       } catch (err) {
         throw opError(
           'skill_personal_source_unavailable',
           `Personal skills source "${sourceId}" is not available from this thin client (${err instanceof Error ? err.message : String(err)}).`,
           `Enable the personal source on the brain host first (gbrain skills personal-source --enable --source ${sourceId} --yes), then rerun on this machine.`,
+        );
+      }
+      if (!verified.ok) {
+        throw opError(
+          'skill_personal_source_unavailable',
+          `Personal skills source "${sourceId}" cannot be enabled on this thin client: ${verified.reason}`,
+          verified.isShared
+            ? 'Use gbrain skills share to propose skills on a shared/team brain.'
+            : `Bind this machine's remote credential to the brain owner member with read access to "${sourceId}", then rerun.`,
         );
       }
       writeSkillFollowConfig(home, { enabled: true, publish: true, source: sourceId });
@@ -335,6 +432,9 @@ export async function enablePersonalSource(
         mode: 'thin_client' as const,
         source_id: sourceId,
         pack_id: PERSONAL_SKILLS_PACK_ID,
+        owner_member: verified.ownerMember,
+        remote_access_ready: true,
+        remote_access_note: undefined as string | undefined,
         default_untouched: true as const,
         config_updated: true,
       };
@@ -359,12 +459,18 @@ export async function enablePersonalSource(
       rootPath: opts.rootPath,
       env,
     });
+    const configuredOwner = await ownerMemberId(engine);
+    const liveOwner = configuredOwner ? await engine.readLiveMember('member', configuredOwner) : null;
+    const ownerMember = liveOwner?.id ?? null;
     writeSkillFollowConfig(home, { enabled: true, publish: true, source: sourceId });
     return {
       enabled: true,
       mode: 'local_host' as const,
       ...provisioned,
       pack_id: PERSONAL_SKILLS_PACK_ID,
+      owner_member: ownerMember,
+      remote_access_ready: ownerMember !== null,
+      ...(!ownerMember ? { remote_access_note: 'No live owner member is bound on this host yet; local follow works, and remote thin clients require binding an owner member (gbrain access member add <id> && gbrain config set access.owner_member <id>).' } : {}),
       config_updated: true,
     };
   } finally {
@@ -551,6 +657,9 @@ async function fetchFollowedSkillBundle(
 
   const prefix = `skills/${item.name}/`;
   const fileMap = new Map<string, Buffer>();
+  if (!detail || typeof detail !== 'object' || typeof detail.body !== 'string') {
+    return { kind: 'reject', reason: 'malformed skill detail: body must be a string', fileMap };
+  }
   if (!Array.isArray(detail.files) || detail.files.length === 0) {
     return { kind: 'reject', reason: 'empty skill bundle', fileMap };
   }
@@ -559,6 +668,9 @@ async function fetchFollowedSkillBundle(
   }
   let declaredBytes = 0;
   for (const f of detail.files) {
+    if (!f || typeof f !== 'object' || typeof f.path !== 'string' || typeof f.sha256 !== 'string' || typeof f.size !== 'number' || !Number.isFinite(f.size) || f.size < 0) {
+      return { kind: 'reject', reason: 'malformed skill file entry (path, sha256, or finite size missing)', fileMap };
+    }
     if (!f.path.startsWith(prefix)) {
       return { kind: 'reject', reason: `file path "${f.path}" escapes skill prefix "${prefix}"`, fileMap };
     }
@@ -566,7 +678,7 @@ async function fetchFollowedSkillBundle(
     if (!isSafeRelativeSkillPath(rel)) {
       return { kind: 'reject', reason: `unsafe file path "${rel}"`, fileMap };
     }
-    declaredBytes += Math.max(0, typeof f.size === 'number' ? f.size : 0);
+    declaredBytes += f.size;
     if (declaredBytes > MAX_REMOTE_BYTES) {
       return { kind: 'reject', reason: `bundle declares ${declaredBytes} bytes (limit ${MAX_REMOTE_BYTES})`, fileMap };
     }
@@ -580,11 +692,14 @@ async function fetchFollowedSkillBundle(
       buf = Buffer.from(detail.body, 'utf8');
     } else {
       try {
-        const asset = await client.call<{ content: string; sha256: string }>('get_skill_asset', {
+        const asset = await client.call<{ content: unknown; sha256?: unknown }>('get_skill_asset', {
           qualified_id: qid,
           revision: item.revision,
           path: f.path,
         }, { source: sourceId });
+        if (!asset || typeof asset.content !== 'string') {
+          return { kind: 'reject', reason: `malformed asset payload for ${rel}`, fileMap };
+        }
         buf = Buffer.from(asset.content, 'base64');
       } catch (err) {
         rethrowCapabilityRefusal(err);
@@ -873,11 +988,20 @@ export async function enrollFollowDir(
           }, { source: existing.source_id });
         } catch (err) { rethrowCapabilityRefusal(err); /* silent-read-ok: best-effort leave of prior installation before re-enrolling */ }
       }
+      removeAllTrackedFollowedSkills(existing, env);
+      for (const q of Object.values(existing.quarantined)) removeConfinedQuarantineDir(env, q.quarantine_dir);
       if (resolve(existing.dir) !== resolve(dir)) {
-        removeAllTrackedFollowedSkills(existing, env);
         for (const h of FOLLOW_HARNESSES) setHarnessSkillDir(home, h, existing.dir, false);
       }
-      for (const q of Object.values(existing.quarantined)) removeConfinedQuarantineDir(env, q.quarantine_dir);
+      writeFollowState({
+        ...existing,
+        enrolled: false,
+        installation_id: null,
+        enrollment_epoch: null,
+        last_view_cursor: null,
+        skills: {},
+        quarantined: {},
+      }, env);
     }
 
     const joined = await client.call<MembershipSnapshot>('join_brain', {
@@ -1116,6 +1240,42 @@ export async function publishSkillAfterActivate(
  * previously published to the personal source. Refuses silently clobbering a
  * newer remote revision by passing the last locally-published `expected_revision`.
  */
+function resolveRemoteRecordForLiveDir(
+  name: string,
+  liveDir: string | undefined,
+  pubMap: Record<string, PublishedSkillRecord>,
+  followState: FollowState | null,
+): { rec?: PublishedSkillRecord; isFollowedDir: boolean } {
+  const followed = followState?.skills[name];
+  const isFollowedDir = Boolean(followState && liveDir && resolve(liveDir) === resolve(join(followState.dir, name)));
+  if (isFollowedDir) {
+    if (!followed) return { isFollowedDir: true };
+    const existingPub = pubMap[name];
+    return {
+      isFollowedDir: true,
+      rec: {
+        name,
+        source_id: followed.source_id,
+        source_incarnation: followed.source_incarnation,
+        pack_id: followed.pack_id,
+        revision: followed.revision,
+        inventory_sha256: followed.inventory_sha256,
+        local_dir: liveDir!,
+        published_at: followed.synced_at,
+        history: existingPub?.history?.length
+          ? existingPub.history
+          : [{ revision: followed.revision, inventory_sha256: followed.inventory_sha256, at: followed.synced_at }],
+      },
+    };
+  }
+  const pub = pubMap[name];
+  if (!pub) return { isFollowedDir: false };
+  if (liveDir && pub.local_dir && resolve(pub.local_dir) !== resolve(liveDir)) {
+    return { isFollowedDir: false };
+  }
+  return { rec: pub, isFollowedDir: false };
+}
+
 export async function rollbackSkillAfterUndo(
   name: string,
   liveDir: string,
@@ -1125,18 +1285,7 @@ export async function rollbackSkillAfterUndo(
   if (!shouldAutoPublishSkill(env, opts.noPublish)) return { attempted: false, published: false };
   const pubMap = readPublishedMap(env);
   const followState = readFollowState(env);
-  const followed = followState?.skills[name];
-  const rec: PublishedSkillRecord | undefined = pubMap[name] ?? (followed ? {
-    name,
-    source_id: followed.source_id,
-    source_incarnation: followed.source_incarnation,
-    pack_id: followed.pack_id,
-    revision: followed.revision,
-    inventory_sha256: followed.inventory_sha256,
-    local_dir: liveDir,
-    published_at: followed.synced_at,
-    history: [{ revision: followed.revision, inventory_sha256: followed.inventory_sha256, at: followed.synced_at }],
-  } : undefined);
+  const { rec, isFollowedDir } = resolveRemoteRecordForLiveDir(name, liveDir, pubMap, followState);
   if (!rec) return { attempted: false, published: false };
 
   let client: SkillBrainClient | null = null;
@@ -1165,7 +1314,7 @@ export async function rollbackSkillAfterUndo(
         history: [...rec.history.slice(-19), { revision: res.revision, inventory_sha256: invHash, at: new Date().toISOString() }],
       };
       writePublishedMap(pubMap, env);
-      if (followState && followState.skills[name] && resolve(liveDir) === resolve(join(followState.dir, name))) {
+      if (isFollowedDir && followState && followState.skills[name]) {
         followState.skills[name] = {
           ...followState.skills[name]!,
           revision: res.revision,
@@ -1208,24 +1357,13 @@ export async function rollbackSkillAfterUndo(
  */
 export async function deleteSkillAfterRetire(
   name: string,
-  opts: OpenSkillBrainOptions & { noPublish?: boolean } = {},
+  opts: OpenSkillBrainOptions & { noPublish?: boolean; liveDir?: string } = {},
 ): Promise<PublishOutcome> {
   const env = opts.env ?? process.env;
   if (!shouldAutoPublishSkill(env, opts.noPublish)) return { attempted: false, published: false };
   const pubMap = readPublishedMap(env);
   const followState = readFollowState(env);
-  const followed = followState?.skills[name];
-  const rec: PublishedSkillRecord | undefined = pubMap[name] ?? (followed ? {
-    name,
-    source_id: followed.source_id,
-    source_incarnation: followed.source_incarnation,
-    pack_id: followed.pack_id,
-    revision: followed.revision,
-    inventory_sha256: followed.inventory_sha256,
-    local_dir: join(followState!.dir, name),
-    published_at: followed.synced_at,
-    history: [{ revision: followed.revision, inventory_sha256: followed.inventory_sha256, at: followed.synced_at }],
-  } : undefined);
+  const { rec, isFollowedDir } = resolveRemoteRecordForLiveDir(name, opts.liveDir, pubMap, followState);
   if (!rec) return { attempted: false, published: false };
 
   let client: SkillBrainClient | null = null;
@@ -1252,7 +1390,7 @@ export async function deleteSkillAfterRetire(
       delete pubMap[name];
     }
     writePublishedMap(pubMap, env);
-    if (followState && followState.skills[name] && !existsSync(join(followState.dir, name))) {
+    if (isFollowedDir && followState && followState.skills[name]) {
       delete followState.skills[name];
       delete followState.quarantined[name];
       writeFollowState(followState, env);

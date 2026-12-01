@@ -179,9 +179,10 @@ export function enforceOwnerAudienceFrontmatter(skillMdText: string): string {
       if (/^[ \t]+/.test(line) || /^[ \t]*-/.test(line) || line.trim() === '') continue;
       skippingBlock = false;
     }
-    if (/^audience[ \t]*:/i.test(line)) {
+    if (/^["']?audience["']?[ \t]*:/i.test(line)) {
       const rest = line.slice(line.indexOf(':') + 1).trim();
-      if (rest === '' || rest === '|' || rest === '>' || rest === '|-' || rest === '>-') skippingBlock = true;
+      const withoutComment = rest.replace(/[ \t]+#.*$/, '').trim();
+      if (withoutComment === '' || withoutComment.startsWith('#') || /^[|>][0-9+-]*$/.test(withoutComment)) skippingBlock = true;
       continue;
     }
     cleaned.push(line);
@@ -328,7 +329,8 @@ export function validateFollowedBundle(
   } else if (!isUtf8(skillMdBuf) || skillMdBuf.includes(0)) {
     reasons.push('SKILL.md is not valid UTF-8 text');
   } else {
-    if (skillMdBuf.length > SKILL_MD_MAX) reasons.push(`SKILL.md is ${skillMdBuf.length} bytes (limit ${SKILL_MD_MAX})`);
+    const maxSkillMd = opts.requireOwnerAudience !== false ? SKILL_MD_MAX + 32 : SKILL_MD_MAX;
+    if (skillMdBuf.length > maxSkillMd) reasons.push(`SKILL.md is ${skillMdBuf.length} bytes (limit ${SKILL_MD_MAX})`);
     const text = skillMdBuf.toString('utf8');
     const fmMatch = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(text.replace(/^\uFEFF/, ''));
     const fm = fmMatch ? yamlFields(fmMatch[1]!) : null;

@@ -29,9 +29,13 @@ import { sourceIsOwnerOnly } from '../core/access/owner-only.ts';
 import { getWriteRequest } from '../core/persistence/journal.ts';
 import { isTerminal } from '../core/persistence/model.ts';
 import { requestPrincipalForContext } from '../core/persistence/page-mutations.ts';
+import { persistenceResidentOwner } from '../core/persistence/resident-owner.ts';
+import { readSkillFollowConfig } from '../core/setup/skill-resolver-config.ts';
 import { checkSkillBytes, type CheckHarness, type CheckResult } from '../core/skills/check.ts';
+import { resolverHome } from '../core/skills/resolver/paths.ts';
 import {
   buildPutSkillFiles,
+  PERSONAL_SKILLS_SOURCE_DEFAULT,
   SHARE_PACK_ID_DEFAULT,
   SKILL_SOURCE_ID_RE,
 } from '../core/skills/sync-bundle.ts';
@@ -167,6 +171,69 @@ async function saveProposal(engine: BrainEngine, proposal: ShareProposal): Promi
   await engine.setConfig(proposalKey(proposal.proposal_id), JSON.stringify(proposal));
 }
 
+async function mutateProposalTx<T>(
+  engine: BrainEngine,
+  proposalId: string,
+  fn: (current: ShareProposal | null) => { next?: ShareProposal; result: T },
+): Promise<T> {
+  return engine.transaction(async tx => {
+    const [row] = await tx.executeRaw<{ value: string }>(
+      'SELECT value FROM config WHERE key=$1 FOR UPDATE',
+      [proposalKey(proposalId)],
+    );
+    let current: ShareProposal | null = null;
+    if (row) {
+      try {
+        const parsed = JSON.parse(row.value) as ShareProposal;
+        if (parsed?.version === 1 && parsed.proposal_id === proposalId) current = parsed;
+      } catch { current = null; }
+    }
+    const { next, result } = fn(current);
+    if (next) {
+      await tx.executeRaw(
+        'INSERT INTO config(key, value) VALUES($1, $2) ON CONFLICT(key) DO UPDATE SET value=excluded.value',
+        [proposalKey(proposalId), JSON.stringify(next)],
+      );
+    }
+    return result;
+  });
+}
+
+type PendingWriteStatus =
+  | { kind: 'committed'; revision?: string }
+  | { kind: 'in_flight' }
+  | { kind: 'failed' }
+  | { kind: 'missing' };
+
+async function inspectPendingWriteRequest(
+  engine: BrainEngine,
+  ctx: Awaited<ReturnType<ReturnType<typeof openSkillBrain>['localContext']>>,
+  writeRequestId: string,
+): Promise<PendingWriteStatus> {
+  const principal = await requestPrincipalForContext(ctx);
+  const wr = await getWriteRequest(engine, principal, writeRequestId);
+  if (wr) {
+    if (wr.state === 'committed') {
+      const rev = typeof (wr.outcome as { revision?: unknown } | null)?.revision === 'string'
+        ? (wr.outcome as { revision: string }).revision
+        : undefined;
+      return { kind: 'committed', revision: rev };
+    }
+    return isTerminal(wr) ? { kind: 'failed' } : { kind: 'in_flight' };
+  }
+  const [anyRow] = await engine.executeRaw<{ state: string; outcome: { revision?: unknown } | null }>(
+    'SELECT state, outcome FROM persistence_requests WHERE request_id=$1::uuid LIMIT 1',
+    [writeRequestId],
+  );
+  if (!anyRow) return { kind: 'missing' };
+  if (anyRow.state === 'committed') {
+    const rev = typeof anyRow.outcome?.revision === 'string' ? anyRow.outcome.revision : undefined;
+    return { kind: 'committed', revision: rev };
+  }
+  if (anyRow.state === 'failed' || anyRow.state === 'cancelled') return { kind: 'failed' };
+  return { kind: 'in_flight' };
+}
+
 export async function previewAndProposeShare(
   skillDir: string,
   opts: OpenSkillBrainOptions & {
@@ -198,13 +265,27 @@ export async function previewAndProposeShare(
     const preCheckClient = openSkillBrain(opts);
     try {
       if (preCheckClient.mode === 'local_host') {
-        const eng = await preCheckClient.localEngine();
-        if (await sourceIsOwnerOnly(eng, sourceId)) {
-          throw opError(
-            'invalid_params',
-            `Target source "${sourceId}" is owner-only; team skill sharing cannot target a personal owner-only skills source.`,
-            'Pass a shared team skills source id after --to, or use gbrain skills personal-source / follow-dir for personal skills.',
-          );
+        const env = opts.env ?? process.env;
+        const readOnlyPreview = opts.dryRun === true || !opts.yes;
+        const resident = !opts.engine && readOnlyPreview ? await persistenceResidentOwner(preCheckClient.config) : null;
+        if (resident) {
+          const configuredPersonal = readSkillFollowConfig(resolverHome(env)).source;
+          if (sourceId === PERSONAL_SKILLS_SOURCE_DEFAULT || (configuredPersonal && sourceId === configuredPersonal)) {
+            throw opError(
+              'invalid_params',
+              `Target source "${sourceId}" is owner-only; team skill sharing cannot target a personal owner-only skills source.`,
+              'Pass a shared team skills source id after --to, or use gbrain skills personal-source / follow-dir for personal skills.',
+            );
+          }
+        } else {
+          const eng = await preCheckClient.localEngine();
+          if (await sourceIsOwnerOnly(eng, sourceId)) {
+            throw opError(
+              'invalid_params',
+              `Target source "${sourceId}" is owner-only; team skill sharing cannot target a personal owner-only skills source.`,
+              'Pass a shared team skills source id after --to, or use gbrain skills personal-source / follow-dir for personal skills.',
+            );
+          }
         }
       }
     } finally {
@@ -412,46 +493,54 @@ export async function approveShareProposal(
     if (!proposal) {
       throw opError('skill_proposal_not_found', `No share proposal found with id "${proposalId}".`, 'List proposals with gbrain skills share --list --json.');
     }
-    if (proposal.status === 'pending' && proposal.write_request_id) {
-      const ctx = await client.localContext(proposal.source_id);
-      const principal = await requestPrincipalForContext(ctx);
-      const wr = await getWriteRequest(engine, principal, proposal.write_request_id);
-      if (wr?.state === 'committed') {
-        const rev = typeof (wr.outcome as { revision?: unknown } | null)?.revision === 'string'
-          ? (wr.outcome as { revision: string }).revision
-          : undefined;
-        const reconciled: ShareProposal = {
-          ...proposal,
-          status: 'published',
-          decided_at: new Date().toISOString(),
-          ...(rev ? { published_revision: rev } : {}),
-        };
-        await saveProposal(engine, reconciled);
-        return {
-          proposal_id: reconciled.proposal_id,
-          status: reconciled.status,
-          skill_name: reconciled.skill_name,
-          source_id: reconciled.source_id,
-          pack_id: reconciled.pack_id,
-          inventory_sha256: reconciled.inventory_sha256,
-          ...(reconciled.published_revision ? { revision: reconciled.published_revision } : {}),
-          write_request_id: reconciled.write_request_id,
-          default_untouched: true,
-        };
+    let retryPendingRequestId: string | null = null;
+    if (proposal.status === 'pending') {
+      if (proposal.write_request_id) {
+        const checkCtx = await client.localContext(proposal.source_id);
+        const pending = await inspectPendingWriteRequest(engine, checkCtx, proposal.write_request_id);
+        if (pending.kind === 'committed') {
+          const reconciled = await mutateProposalTx(engine, proposalId, current => {
+            if (current && current.status === 'published') return { result: current };
+            if (!current || current.status !== 'pending' || current.write_request_id !== proposal.write_request_id) {
+              return { result: current ?? proposal };
+            }
+            const next: ShareProposal = {
+              ...current,
+              status: 'published',
+              decided_at: new Date().toISOString(),
+              ...(pending.revision ? { published_revision: pending.revision } : {}),
+            };
+            return { next, result: next };
+          });
+          return {
+            proposal_id: reconciled.proposal_id,
+            status: reconciled.status,
+            skill_name: reconciled.skill_name,
+            source_id: reconciled.source_id,
+            pack_id: reconciled.pack_id,
+            inventory_sha256: reconciled.inventory_sha256,
+            ...(reconciled.published_revision ? { revision: reconciled.published_revision } : {}),
+            write_request_id: reconciled.write_request_id,
+            default_untouched: true,
+          };
+        }
+        if (pending.kind === 'in_flight') {
+          return {
+            proposal_id: proposal.proposal_id,
+            status: 'pending' as const,
+            skill_name: proposal.skill_name,
+            source_id: proposal.source_id,
+            pack_id: proposal.pack_id,
+            inventory_sha256: proposal.inventory_sha256,
+            write_request_id: proposal.write_request_id,
+            default_untouched: true,
+          };
+        }
+        // Terminal failed/cancelled write request or crashed claim before admission (missing row): allow re-approve.
+        retryPendingRequestId = proposal.write_request_id;
+      } else {
+        retryPendingRequestId = '';
       }
-      if (!wr || !isTerminal(wr)) {
-        return {
-          proposal_id: proposal.proposal_id,
-          status: 'pending' as const,
-          skill_name: proposal.skill_name,
-          source_id: proposal.source_id,
-          pack_id: proposal.pack_id,
-          inventory_sha256: proposal.inventory_sha256,
-          write_request_id: proposal.write_request_id,
-          default_untouched: true,
-        };
-      }
-      // Terminal failed/cancelled write request: fall through so publisher can re-approve or reject.
     } else if (proposal.status !== 'proposed') {
       throw opError(
         'skill_proposal_not_found',
@@ -536,24 +625,22 @@ export async function approveShareProposal(
 
     // Atomically claim the proposal under FOR UPDATE before submitting the mutation so concurrent --approve calls cannot double-publish.
     const requestId = randomUUID();
-    await engine.transaction(async tx => {
-      const [row] = await tx.executeRaw<{ value: string }>(
-        'SELECT value FROM config WHERE key=$1 FOR UPDATE',
-        [proposalKey(proposalId)],
+    const priorSnapshot = await mutateProposalTx(engine, proposalId, current => {
+      const canClaim = Boolean(
+        current && (
+          (retryPendingRequestId === null && current.status === 'proposed') ||
+          (retryPendingRequestId !== null && current.status === 'pending' && (current.write_request_id ?? '') === retryPendingRequestId)
+        ),
       );
-      const current = row ? JSON.parse(row.value) as ShareProposal : null;
-      if (!current || (current.status !== 'proposed' && current.status !== 'pending')) {
+      if (!canClaim || !current) {
         throw opError(
           'skill_proposal_not_found',
           `Share proposal "${proposalId}" is already ${current?.status ?? 'missing'}; nothing was published.`,
-          'Only proposals in status "proposed" can be approved.',
+          'Only proposals in status "proposed" (or failed pending writes) can be approved.',
         );
       }
       const claiming: ShareProposal = { ...current, status: 'pending', write_request_id: requestId, decided_at: new Date().toISOString() };
-      await tx.executeRaw(
-        'INSERT INTO config(key, value) VALUES($1, $2) ON CONFLICT(key) DO UPDATE SET value=excluded.value',
-        [proposalKey(proposalId), JSON.stringify(claiming)],
-      );
+      return { next: claiming, result: current };
     });
 
     let res: { state?: string; revision?: string; request_id?: string };
@@ -574,22 +661,81 @@ export async function approveShareProposal(
         },
       ) as { state?: string; revision?: string; request_id?: string };
     } catch (err) {
-      // Restore proposed status if submission was refused before admission.
-      await saveProposal(engine, { ...proposal, status: 'proposed' });
+      // Admitted-but-pending writes stay status='pending' bound to their write_request_id (never reverted to proposed).
+      if (err instanceof OperationError && err.code === 'write_pending') {
+        const effectiveReqId = err.writeRequest?.request_id ?? requestId;
+        if (effectiveReqId !== requestId) {
+          await mutateProposalTx(engine, proposalId, current => {
+            if (!current || current.status !== 'pending' || current.write_request_id !== requestId) return { result: null };
+            return { next: { ...current, pack_id: packId, write_request_id: effectiveReqId }, result: null };
+          }).catch(() => {});
+        }
+        return {
+          proposal_id: proposal.proposal_id,
+          status: 'pending' as const,
+          skill_name: proposal.skill_name,
+          source_id: proposal.source_id,
+          pack_id: packId,
+          inventory_sha256: proposal.inventory_sha256,
+          write_request_id: effectiveReqId,
+          default_untouched: true,
+        };
+      }
+      // Check persistence_requests before reverting: only restore prior state if positively NOT admitted.
+      const after = await inspectPendingWriteRequest(engine, ctx, requestId).catch(() => ({ kind: 'in_flight' as const }));
+      if (after.kind === 'committed') {
+        const reconciled = await mutateProposalTx(engine, proposalId, current => {
+          if (!current || current.status !== 'pending' || current.write_request_id !== requestId) return { result: current ?? proposal };
+          const next: ShareProposal = {
+            ...current,
+            pack_id: packId,
+            status: 'published',
+            decided_at: new Date().toISOString(),
+            ...(after.revision ? { published_revision: after.revision } : {}),
+            write_request_id: requestId,
+          };
+          return { next, result: next };
+        });
+        return {
+          proposal_id: reconciled.proposal_id,
+          status: reconciled.status,
+          skill_name: reconciled.skill_name,
+          source_id: reconciled.source_id,
+          pack_id: reconciled.pack_id,
+          inventory_sha256: reconciled.inventory_sha256,
+          ...(reconciled.published_revision ? { revision: reconciled.published_revision } : {}),
+          write_request_id: reconciled.write_request_id,
+          default_untouched: true,
+        };
+      }
+      if (after.kind === 'missing') {
+        // Conditional rollback under FOR UPDATE so we never clobber a concurrent winner.
+        await mutateProposalTx(engine, proposalId, current => {
+          if (!current || current.status !== 'pending' || current.write_request_id !== requestId) return { result: null };
+          return { next: priorSnapshot, result: null };
+        }).catch(() => {});
+      }
       throw err;
     }
 
     const isCommitted = res.state === 'committed' || typeof res.revision === 'string';
     const nextStatus: ShareProposalStatus = isCommitted ? 'published' : 'pending';
-    const updated: ShareProposal = {
-      ...proposal,
-      pack_id: packId,
-      status: nextStatus,
-      decided_at: new Date().toISOString(),
-      ...(res.revision ? { published_revision: res.revision } : {}),
-      write_request_id: res.request_id ?? requestId,
-    };
-    await saveProposal(engine, updated);
+    const finalReqId = res.request_id ?? requestId;
+    const updated = await mutateProposalTx(engine, proposalId, current => {
+      const base = current ?? proposal;
+      const next: ShareProposal = {
+        ...base,
+        pack_id: packId,
+        status: nextStatus,
+        decided_at: new Date().toISOString(),
+        ...(res.revision ? { published_revision: res.revision } : {}),
+        write_request_id: finalReqId,
+      };
+      if (current && (current.status !== 'pending' || current.write_request_id !== requestId)) {
+        return { result: current };
+      }
+      return { next, result: next };
+    });
 
     return {
       proposal_id: updated.proposal_id,
@@ -618,20 +764,54 @@ export async function rejectShareProposal(
     if (!proposal) {
       throw opError('skill_proposal_not_found', `No share proposal found with id "${proposalId}".`, 'List proposals with gbrain skills share --list --json.');
     }
-    if (proposal.status !== 'proposed') {
+    let rejectPendingRequestId: string | null = null;
+    if (proposal.status === 'pending') {
+      if (proposal.write_request_id) {
+        const checkCtx = await client.localContext(proposal.source_id);
+        const pending = await inspectPendingWriteRequest(engine, checkCtx, proposal.write_request_id);
+        if (pending.kind === 'committed' || pending.kind === 'in_flight') {
+          throw opError(
+            'skill_proposal_not_found',
+            `Share proposal "${proposalId}" has a ${pending.kind === 'committed' ? 'committed' : 'pending in-flight'} write request; nothing was changed.`,
+            pending.kind === 'committed'
+              ? 'Run gbrain skills share --approve to reconcile its published status.'
+              : 'Wait for the in-flight write request to settle before approving or rejecting.',
+          );
+        }
+        rejectPendingRequestId = proposal.write_request_id;
+      } else {
+        rejectPendingRequestId = '';
+      }
+    } else if (proposal.status !== 'proposed') {
       throw opError(
         'skill_proposal_not_found',
         `Share proposal "${proposalId}" is already ${proposal.status}; nothing was changed.`,
-        'Only proposals in status "proposed" can be rejected.',
+        'Only proposals in status "proposed" (or failed pending writes) can be rejected.',
       );
     }
-    const updated: ShareProposal = {
-      ...proposal,
-      status: 'rejected',
-      decided_at: new Date().toISOString(),
-      decision_reason: opts.reason?.trim() || 'rejected by publisher',
-    };
-    await saveProposal(engine, updated);
+    const reason = opts.reason?.trim() || 'rejected by publisher';
+    const updated = await mutateProposalTx(engine, proposalId, current => {
+      const canReject = Boolean(
+        current && (
+          (rejectPendingRequestId === null && current.status === 'proposed') ||
+          (rejectPendingRequestId !== null && current.status === 'pending' && (current.write_request_id ?? '') === rejectPendingRequestId)
+        ),
+      );
+      if (!canReject || !current) {
+        throw opError(
+          'skill_proposal_not_found',
+          `Share proposal "${proposalId}" is already ${current?.status ?? 'missing'}; nothing was changed.`,
+          'Only proposals in status "proposed" (or failed pending writes) can be rejected.',
+        );
+      }
+      const next: ShareProposal = {
+        ...current,
+        status: 'rejected',
+        decided_at: new Date().toISOString(),
+        decision_reason: reason,
+      };
+      return { next, result: next };
+    });
     return {
       proposal_id: updated.proposal_id,
       status: updated.status,
