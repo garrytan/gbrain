@@ -105,6 +105,55 @@ impl Brain {
         self.run(env, move |s| s.expire_source_fact_now(fact_id, &source_id))
     }
 
+    /// `readConnectorFactCounts(factSource)`: resolves `{ active, stuck }` (store `read_connector_fact_counts`).
+    #[napi]
+    pub fn read_connector_fact_counts<'env>(
+        &self,
+        env: &'env Env,
+        fact_source: String,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| s.read_connector_fact_counts(&fact_source))
+    }
+
+    /// `listConnectorFactGroups(factSource)`: resolves the page groups `{ source_id, slug, ids }`.
+    #[napi]
+    pub fn list_connector_fact_groups<'env>(
+        &self,
+        env: &'env Env,
+        fact_source: String,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| s.list_connector_fact_groups(&fact_source))
+    }
+
+    /// `listOwnedConnectorFacts(sourceId, ids, factSource, slug)`: resolves the connector's active rows among `ids`.
+    #[napi]
+    pub fn list_owned_connector_facts<'env>(
+        &self,
+        env: &'env Env,
+        source_id: String,
+        ids: Vec<i64>,
+        fact_source: String,
+        slug: String,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| {
+            s.list_owned_connector_facts(&source_id, &ids, &fact_source, &slug)
+        })
+    }
+
+    /// `expireConnectorFacts(sourceId, ids, factSource)`: resolves the ids the expiry changed.
+    #[napi]
+    pub fn expire_connector_facts<'env>(
+        &self,
+        env: &'env Env,
+        source_id: String,
+        ids: Vec<i64>,
+        fact_source: String,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| {
+            s.expire_connector_facts(&source_id, &ids, &fact_source)
+        })
+    }
+
     /// `loopFactDrift(sourceIds, loopId | null)`: resolves the closed loops whose commitment fact
     /// is still active and held by no open loop, in id order.
     #[napi]

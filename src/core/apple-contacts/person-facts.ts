@@ -107,14 +107,11 @@ export async function syncPersonFacts(engine: BrainEngine, contactsSourceId: str
 }
 
 /** Active rows this apple-contacts source wrote on person pages, and how many of them no page write can retire. */
-async function personFactCounts(engine: Pick<BrainEngine, 'executeRaw'>, contactsSourceId: string): Promise<{ active: number; stuck: number }> {
-  const [row] = await engine.executeRaw<{ active: number; stuck: number }>(
-    'SELECT count(*)::int AS active, (count(*) FILTER (WHERE f.source_markdown_slug IS NULL OR s.id IS NULL OR s.archived))::int AS stuck FROM facts f LEFT JOIN sources s ON s.id=f.source_id WHERE f.source=$1 AND f.expired_at IS NULL',
-    [personFactSource(contactsSourceId)]);
-  return { active: Number(row?.active ?? 0), stuck: Number(row?.stuck ?? 0) };
+async function personFactCounts(engine: Pick<BrainEngine, 'readConnectorFactCounts'>, contactsSourceId: string): Promise<{ active: number; stuck: number }> {
+  return engine.readConnectorFactCounts(personFactSource(contactsSourceId));
 }
 
-export const countPersonFacts = async (engine: Pick<BrainEngine, 'executeRaw'>, contactsSourceId: string) => (await personFactCounts(engine, contactsSourceId)).active;
+export const countPersonFacts = async (engine: Pick<BrainEngine, 'readConnectorFactCounts'>, contactsSourceId: string) => (await personFactCounts(engine, contactsSourceId)).active;
 
 /**
  * Before an apple-contacts source is removed or purged: retire every person-page row it wrote. Those rows live in the
@@ -128,12 +125,10 @@ export async function retireAllPersonFacts(engine: BrainEngine, contactsSourceId
   if (stuck > 0) {
     throw new Error('Source "' + contactsSourceId + '" has ' + stuck + ' active fact row(s) on person pages that cannot be retired (no page slug, or the page\'s source is archived or gone), so nothing was retired and the source was not removed. Restore an archived people source first; otherwise report it with the output of gbrain doctor --json.');
   }
-  const pages = await engine.executeRaw<{ source_id: string; slug: string; ids: number[] }>(
-    'SELECT source_id, source_markdown_slug AS slug, array_agg(id ORDER BY id) AS ids FROM facts WHERE source=$1 AND expired_at IS NULL AND source_markdown_slug IS NOT NULL GROUP BY source_id, source_markdown_slug ORDER BY source_id, source_markdown_slug',
-    [tag]);
+  const pages = await engine.listConnectorFactGroups(tag);
   let retired = 0;
   for (const page of pages) {
-    const ids = page.ids.map(Number);
+    const ids = page.ids;
     await retireConnectorFacts(engine, page.source_id, page.slug, { factSource: tag, factIds: ids, note: 'Apple Contacts source removed' });
     retired += ids.length;
   }
@@ -155,19 +150,13 @@ export async function retirePersonFactsBeforeRemove(engine: BrainEngine, sourceI
 export type PersonFactHolders = Record<string, string>;
 export const holderKey = (p: { source_id: string; slug: string }) => p.source_id + '\t' + p.slug;
 
-export async function readPersonFactHolders(engine: Pick<BrainEngine, 'executeRaw'>, sourceId: string): Promise<PersonFactHolders> {
-  const [row] = await engine.executeRaw<{ v: unknown }>('SELECT completed_keys AS v FROM op_checkpoints WHERE op=$1 AND fingerprint=$2', [APPLE_CONTACTS_PERSON_FACTS_OP, sourceId]);
-  let value = row?.v;
-  if (typeof value === 'string') { try { value = JSON.parse(value); } catch { value = null; } }
-  const first = Array.isArray(value) ? value[0] : null;
-  return first && typeof first === 'object' ? first as PersonFactHolders : {};
+export async function readPersonFactHolders(engine: Pick<BrainEngine, 'readOpCheckpointRecords'>, sourceId: string): Promise<PersonFactHolders> {
+  const [record] = await engine.readOpCheckpointRecords(APPLE_CONTACTS_PERSON_FACTS_OP, [sourceId]);
+  let first = record;
+  if (typeof first === 'string') { try { first = JSON.parse(first); } catch { first = null; } }
+  return first && typeof first === 'object' && !Array.isArray(first) ? first as PersonFactHolders : {};
 }
 
-export async function writePersonFactHolders(engine: Pick<BrainEngine, 'executeRaw'>, sourceId: string, holders: PersonFactHolders): Promise<void> {
-  if (!Object.keys(holders).length) {
-    await engine.executeRaw('DELETE FROM op_checkpoints WHERE op=$1 AND fingerprint=$2', [APPLE_CONTACTS_PERSON_FACTS_OP, sourceId]);
-    return;
-  }
-  await engine.executeRaw(`INSERT INTO op_checkpoints(op,fingerprint,completed_keys) VALUES($1,$2,$3::text::jsonb)
-    ON CONFLICT(op,fingerprint) DO UPDATE SET completed_keys=EXCLUDED.completed_keys,updated_at=now()`, [APPLE_CONTACTS_PERSON_FACTS_OP, sourceId, JSON.stringify([holders])]);
+export async function writePersonFactHolders(engine: Pick<BrainEngine, 'writeOpCheckpointRecord'>, sourceId: string, holders: PersonFactHolders): Promise<void> {
+  await engine.writeOpCheckpointRecord(APPLE_CONTACTS_PERSON_FACTS_OP, sourceId, Object.keys(holders).length ? [holders] : null);
 }

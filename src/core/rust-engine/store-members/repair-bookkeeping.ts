@@ -5,7 +5,7 @@
  */
 import type { SourceIncarnationListRow } from '../../engine-sql/sources.ts';
 import type {
-  ConnectorSourceRow, LoopFactState, OrphanBinding, OrphanCheckpointBounds, OrphanCheckpointRow,
+  ConnectorFactCounts, ConnectorFactGroup, ConnectorSourceRow, LoopFactState, OwnedConnectorFact, OrphanBinding, OrphanCheckpointBounds, OrphanCheckpointRow,
 } from '../../engine-sql/repair-bookkeeping.ts';
 import { isConnectorSourceKind } from '../../persistence/connector-kinds.ts';
 import { refuseMember, storeCall, type StoreMember } from './common.ts';
@@ -59,6 +59,40 @@ export const expireSourceFactNow: StoreMember<[factId: number, sourceId: string]
   if (!Number.isSafeInteger(factId)) refuseMember('expireSourceFactNow', 'a fact id that is not a safe integer');
   return storeCall({ member: 'expireSourceFactNow', sourceId }, () => brain.expireSourceFactNow(factId, sourceId)) as Promise<boolean>;
 };
+
+/** Fact ids the store keeps as unsigned 64-bit numbers; one that is not a safe integer cannot name a row, so the call refuses. */
+function safeFactIds(member: string, ids: readonly number[]): number[] {
+  if (!ids.every(Number.isSafeInteger)) refuseMember(member, 'a fact id that is not a safe integer');
+  return [...ids];
+}
+
+/** A connector's active rows on pages in any source, and how many no page write can retire (`stuck`); counts as numbers. */
+export const readConnectorFactCounts: StoreMember<[factSource: string], ConnectorFactCounts> = async (brain, factSource) => {
+  const row: { active: unknown; stuck: unknown } = await storeCall({ member: 'readConnectorFactCounts' }, () => brain.readConnectorFactCounts(factSource));
+  return { active: Number(row.active), stuck: Number(row.stuck) };
+};
+
+/** A connector's active page rows grouped by page, in (source id, slug) byte order, the ids in id order. */
+export const listConnectorFactGroups: StoreMember<[factSource: string], ConnectorFactGroup[]> = async (brain, factSource) => {
+  const rows: Array<{ source_id: string; slug: string; ids: unknown[] }> = await storeCall({ member: 'listConnectorFactGroups' }, () => brain.listConnectorFactGroups(factSource));
+  return rows.map(r => ({ source_id: r.source_id, slug: r.slug, ids: r.ids.map(Number) }));
+};
+
+/** The active facts of `ids` in `sourceId` that carry `factSource` on `slug`, in id order. `lock` is moot: the store serializes its writes. */
+export const listOwnedConnectorFacts: StoreMember<[sourceId: string, ids: readonly number[], factSource: string, slug: string, opts?: { lock?: boolean }], OwnedConnectorFact[]> =
+  async (brain, sourceId, ids, factSource, slug) => {
+    const rows: OwnedConnectorFact[] = await storeCall({ member: 'listOwnedConnectorFacts', sourceId },
+      () => brain.listOwnedConnectorFacts(sourceId, safeFactIds('listOwnedConnectorFacts', ids), factSource, slug));
+    return rows.map(r => ({ ...r, id: Number(r.id), row_num: r.row_num === null ? null : Number(r.row_num) }));
+  };
+
+/** Expires those facts now, `valid_until` clipped to now, through the fact write path; the ids it changed. */
+export const expireConnectorFacts: StoreMember<[sourceId: string, ids: readonly number[], factSource: string], number[]> =
+  async (brain, sourceId, ids, factSource) => {
+    const changed: unknown[] = await storeCall({ member: 'expireConnectorFacts', sourceId },
+      () => brain.expireConnectorFacts(sourceId, safeFactIds('expireConnectorFacts', ids), factSource));
+    return changed.map(Number);
+  };
 
 /**
  * Every source whose config kind is a connector kind, archived ones included. `lock` returns them in id order, as the

@@ -3069,6 +3069,10 @@ export class PostgresEngine implements BrainEngine {
   deleteOrphanBinding(binding: Pick<repairBookkeepingImpl.OrphanBinding, 'source_id' | 'source_incarnation'>) { return repairBookkeepingImpl.deleteOrphanBinding(this.autocommitSql, binding); }
   readLoopFactState(loopId: number, opts?: { lock?: boolean }) { return repairBookkeepingImpl.readLoopFactState(this.autocommitSql, loopId, opts); }
   expireSourceFactNow(factId: number, sourceId: string) { return repairBookkeepingImpl.expireSourceFactNow(this.autocommitSql, factId, sourceId); }
+  readConnectorFactCounts(factSource: string) { return repairBookkeepingImpl.readConnectorFactCounts(this.autocommitSql, factSource); }
+  listConnectorFactGroups(factSource: string) { return repairBookkeepingImpl.listConnectorFactGroups(this.autocommitSql, factSource); }
+  listOwnedConnectorFacts(sourceId: string, ids: readonly number[], factSource: string, slug: string, opts?: { lock?: boolean }) { return repairBookkeepingImpl.listOwnedConnectorFacts(this.autocommitSql, sourceId, ids, factSource, slug, opts); }
+  expireConnectorFacts(sourceId: string, ids: readonly number[], factSource: string) { return repairBookkeepingImpl.expireConnectorFacts(this.autocommitSql, sourceId, ids, factSource); }
   listConnectorSources(opts?: { lock?: boolean }) { return repairBookkeepingImpl.listConnectorSources(this.autocommitSql, opts); }
   listOrphanConnectorCheckpoints(loadable: readonly string[], bounds: repairBookkeepingImpl.OrphanCheckpointBounds, limit: number) { return repairBookkeepingImpl.listOrphanConnectorCheckpoints(this.repairBookkeepingReads, loadable, bounds, limit); }
   countConnectorCheckpointsKeyed(keys: readonly string[]) { return repairBookkeepingImpl.countConnectorCheckpointsKeyed(this.repairBookkeepingReads, keys); }

@@ -468,6 +468,7 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'readPageTombstoneSourcePath', 'readSharedSkillPackRow', 'selectClaimableLaneHead',
   // The managed write path's file-claim reads: two typed members (store-members/file-claims.ts) that only read.
   'listFileClaimCandidates', 'readSourceMaxPageId',
+  'listConnectorFactGroups', 'listOwnedConnectorFacts', 'readConnectorFactCounts',
 ]);
 
 
@@ -637,6 +638,7 @@ export const WRITE_MEMBERS: ReadonlySet<string> = new Set([
   // Batch 17 folds after the writer gate: members that write or refresh store state.
   'chargeTransientInterruption', 'claimEffectRecovery', 'groupPublishStore', 'linkGuestPromotion',
   'reclaimReleasedWrite', 'refreshStore', 'runSyncStatement', 'stampLaneHeadClaim',
+  'expireConnectorFacts',
 ]);
 
 /** True when `member` only reads and so never waits for the writer. A member in neither set counts as a write. */

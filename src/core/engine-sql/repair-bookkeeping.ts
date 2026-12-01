@@ -155,3 +155,55 @@ export async function deleteOrphanConnectorCheckpoint(exec: SqlExecutor, row: Or
   const deleted = await exec.executeRaw<{ op: string }>(text, params);
   return deleted.length > 0;
 }
+
+/**
+ * What a connector wrote through remember, counted across every source (`facts.source` is the connector's provenance,
+ * e.g. apple-contacts:<id>): `active` rows with no `expired_at`, and `stuck` the active rows no page write can retire
+ * (no page slug, or their page's source is archived or gone). Moved verbatim from apple-contacts/person-facts.ts.
+ */
+export interface ConnectorFactCounts { active: number; stuck: number }
+
+export async function readConnectorFactCounts(exec: SqlExecutor, factSource: string): Promise<ConnectorFactCounts> {
+  const [row] = await exec.executeRaw<{ active: number | string; stuck: number | string }>(
+    'SELECT count(*)::int AS active, (count(*) FILTER (WHERE f.source_markdown_slug IS NULL OR s.id IS NULL OR s.archived))::int AS stuck FROM facts f LEFT JOIN sources s ON s.id=f.source_id WHERE f.source=$1 AND f.expired_at IS NULL',
+    [factSource]);
+  return { active: Number(row?.active ?? 0), stuck: Number(row?.stuck ?? 0) };
+}
+
+/** One page's active connector rows: its source, slug and the fact ids, in id order. */
+export interface ConnectorFactGroup { source_id: string; slug: string; ids: number[] }
+
+/** The active rows of a connector that sit on a page, grouped by page (source id, then slug). Moved verbatim from person-facts.ts. */
+export async function listConnectorFactGroups(exec: SqlExecutor, factSource: string): Promise<ConnectorFactGroup[]> {
+  const rows = await exec.executeRaw<{ source_id: string; slug: string; ids: Array<number | string> }>(
+    'SELECT source_id, source_markdown_slug AS slug, array_agg(id ORDER BY id) AS ids FROM facts WHERE source=$1 AND expired_at IS NULL AND source_markdown_slug IS NOT NULL GROUP BY source_id, source_markdown_slug ORDER BY source_id, source_markdown_slug',
+    [factSource]);
+  return rows.map(r => ({ source_id: r.source_id, slug: r.slug, ids: r.ids.map(Number) }));
+}
+
+/** An active connector fact row a retirement would expire (`expired_at` is null on every row this read returns). */
+export interface OwnedConnectorFact { id: number; row_num: number | null; source_markdown_slug: string | null; source: string | null; expired_at: string | null }
+
+const OWNED_CONNECTOR_FACTS = 'SELECT id,row_num,source_markdown_slug,source,expired_at FROM facts WHERE source_id=$1 AND id=ANY($2::int[]) AND source=$3 AND source_markdown_slug=$4 AND expired_at IS NULL ORDER BY id';
+const OWNED_CONNECTOR_FACTS_LOCKED = 'SELECT id,row_num,source_markdown_slug,source,expired_at FROM facts WHERE source_id=$1 AND id=ANY($2::int[]) AND source=$3 AND source_markdown_slug=$4 AND expired_at IS NULL ORDER BY id FOR UPDATE';
+
+/**
+ * The active facts of `ids` in `sourceId` that carry `factSource` on the page `slug`, in id order. `lock` locks them
+ * `FOR UPDATE` for the caller's publication transaction. Moved verbatim from persistence/connector-fact-retirement.ts.
+ */
+export async function listOwnedConnectorFacts(exec: SqlExecutor, sourceId: string, ids: readonly number[], factSource: string, slug: string,
+  opts: { lock?: boolean } = {}): Promise<OwnedConnectorFact[]> {
+  const text = opts.lock ? OWNED_CONNECTOR_FACTS_LOCKED : OWNED_CONNECTOR_FACTS;
+  const rows = await exec.executeRaw<OwnedConnectorFact>(text, [sourceId, [...ids], factSource, slug]);
+  return rows.map(r => ({ ...r, id: Number(r.id), row_num: r.row_num === null ? null : Number(r.row_num) }));
+}
+
+/**
+ * Expires the active facts of `ids` in `sourceId` that carry `factSource` now, `valid_until` clipped to now, and returns
+ * the ids it changed. Not a withdrawal: no tombstone is written. Moved verbatim from persistence/connector-fact-retirement.ts.
+ */
+export async function expireConnectorFacts(exec: SqlExecutor, sourceId: string, ids: readonly number[], factSource: string): Promise<number[]> {
+  const rows = await exec.executeRaw<{ id: number | string }>(`UPDATE facts SET expired_at=now(),valid_until=LEAST(COALESCE(valid_until,now()),now())
+      WHERE source_id=$1 AND id=ANY($2::int[]) AND source=$3 AND expired_at IS NULL RETURNING id`, [sourceId, [...ids], factSource]);
+  return rows.map(r => Number(r.id));
+}

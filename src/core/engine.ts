@@ -175,7 +175,7 @@ import type * as SynopsisTierSql from './engine-sql/synopsis-tier.ts';
 import type { AliasTarget } from './engine-sql/alias-orphans.ts';
 import type { AtomFenceCandidate, AtomFenceQuery, ContactRowQuery, RepairPageRef, SplitFactsPages } from './engine-sql/repair-fence-scans.ts';
 import type { AttributionTable, DriftConflictBounds, DriftConflictDetails, DriftConflictGroups, DriftConflictQuery, FailedWriteQuery, FailedWriteRow, OriginPathPageRow, SourceHoldQuery, SourceHoldRecordRow, UntiledPage, UntiledPageQuery } from './engine-sql/repair-plan-scans.ts';
-import type { ConnectorSourceRow, LoopFactState, OrphanBinding, OrphanCheckpointBounds, OrphanCheckpointRow } from './engine-sql/repair-bookkeeping.ts';
+import type { ConnectorFactCounts, ConnectorFactGroup, ConnectorSourceRow, LoopFactState, OrphanBinding, OwnedConnectorFact, OrphanCheckpointBounds, OrphanCheckpointRow } from './engine-sql/repair-bookkeeping.ts';
 import type { ContentReceiptBinding, OwnedContentRow } from './engine-sql/owned-content.ts';
 import type { FileTombstone, FileTombstoneQuery, LegacyOriginPair, LiveOriginPage, OriginClaimantRow, OriginTwinGroupRow, RepairScanPage, RepairScanQuery, SafeChunksPendingRow, TwinMergeLosers, UnreviewedSyncTombstone } from './engine-sql/repair-page-scans.ts';
 import type { LinkTargetPage, LinksRearm, OwnedLink, WriterReadPolicy } from './engine-sql/remote-links.ts';
@@ -1870,6 +1870,14 @@ export interface BrainEngine extends ReadStatementMembers, FactsStatementMembers
   readLoopFactState(loopId: number, opts?: { lock?: boolean }): Promise<LoopFactState>;
   /** Expires an active fact of `sourceId` now, `valid_until` clipped to now; false when no active fact matched. */
   expireSourceFactNow(factId: number, sourceId: string): Promise<boolean>;
+  /** The active rows a connector (provenance in `facts.source`) wrote on pages in any source, and how many of them no page write can retire. */
+  readConnectorFactCounts(factSource: string): Promise<ConnectorFactCounts>;
+  /** A connector's active page rows grouped by page (source id, slug), the fact ids in id order. */
+  listConnectorFactGroups(factSource: string): Promise<ConnectorFactGroup[]>;
+  /** The active facts of `ids` in `sourceId` carrying `factSource` on `slug`, in id order; `lock` locks them in the caller's transaction. */
+  listOwnedConnectorFacts(sourceId: string, ids: readonly number[], factSource: string, slug: string, opts?: { lock?: boolean }): Promise<OwnedConnectorFact[]>;
+  /** Expires those facts now (`valid_until` clipped to now, no withdrawal); the ids it changed, in the caller's transaction. */
+  expireConnectorFacts(sourceId: string, ids: readonly number[], factSource: string): Promise<number[]>;
   /** Every connector-kind source, archived ones included; `lock` share-locks them in id order in the caller's transaction. */
   listConnectorSources(opts?: { lock?: boolean }): Promise<ConnectorSourceRow[]>;
   /** Connector checkpoint and retry rows whose key is not in `loadable` and that nothing pending references. */

@@ -50,6 +50,7 @@
 
 pub mod captured;
 mod collapse;
+pub mod connector_retirement;
 pub mod contest;
 pub mod conversation;
 pub mod conversation_reads;

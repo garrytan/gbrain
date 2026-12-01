@@ -457,6 +457,7 @@ export const OWNER_IPC_TYPED_READS: readonly string[] = [
   // The code walk's language gate and mixed-language filter, the two-pass walk's symbol chunk lookup (engine-sql/chunk-reads.ts) and the reindex spend estimate
   // (engine-sql/remediation-records.ts): SELECTs only; the store answers each from a read snapshot.
   'listSymbolLanguages', 'listSupportedChunkIds', 'listSymbolChunkIds', 'listWalkChunkRows', 'readReindexSpendInputs',
+  'listConnectorFactGroups', 'listOwnedConnectorFacts', 'readConnectorFactCounts',
 ];
 
 const nothingSetting = 'nothing: the setting lasts only for the call, so running it again repeats no write';
@@ -874,6 +875,7 @@ export const OWNER_IPC_TYPED_CONFIRMING_READS: Readonly<Record<string, string>> 
   deleteSourceRecord: 'readSourceRow for that source',
   deleteOrphanBinding: 'listOrphanBindings',
   expireSourceFactNow: 'readLoopFactState for that fact',
+  expireConnectorFacts: 'listOwnedConnectorFacts for those facts',
   deleteOrphanConnectorCheckpoint: 'listOrphanConnectorCheckpoints',
   applyManagedSyncRetireLimits: nothingSetting,
   retireManagedSyncPassSlugMode: 'readManagedSyncFailureRows for that source',

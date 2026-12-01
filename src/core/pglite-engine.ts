@@ -3311,6 +3311,10 @@ export class PGLiteEngine implements BrainEngine {
   deleteOrphanBinding(binding: Pick<repairBookkeepingImpl.OrphanBinding, 'source_id' | 'source_incarnation'>) { return repairBookkeepingImpl.deleteOrphanBinding(this.engineSql, binding); }
   readLoopFactState(loopId: number, opts?: { lock?: boolean }) { return repairBookkeepingImpl.readLoopFactState(this.engineSql, loopId, opts); }
   expireSourceFactNow(factId: number, sourceId: string) { return repairBookkeepingImpl.expireSourceFactNow(this.engineSql, factId, sourceId); }
+  readConnectorFactCounts(factSource: string) { return repairBookkeepingImpl.readConnectorFactCounts(this.engineSql, factSource); }
+  listConnectorFactGroups(factSource: string) { return repairBookkeepingImpl.listConnectorFactGroups(this.engineSql, factSource); }
+  listOwnedConnectorFacts(sourceId: string, ids: readonly number[], factSource: string, slug: string, opts?: { lock?: boolean }) { return repairBookkeepingImpl.listOwnedConnectorFacts(this.engineSql, sourceId, ids, factSource, slug, opts); }
+  expireConnectorFacts(sourceId: string, ids: readonly number[], factSource: string) { return repairBookkeepingImpl.expireConnectorFacts(this.engineSql, sourceId, ids, factSource); }
   listConnectorSources(opts?: { lock?: boolean }) { return repairBookkeepingImpl.listConnectorSources(this.engineSql, opts); }
   listOrphanConnectorCheckpoints(loadable: readonly string[], bounds: repairBookkeepingImpl.OrphanCheckpointBounds, limit: number) { return repairBookkeepingImpl.listOrphanConnectorCheckpoints(this.repairBookkeepingReads, loadable, bounds, limit); }
   countConnectorCheckpointsKeyed(keys: readonly string[]) { return repairBookkeepingImpl.countConnectorCheckpointsKeyed(this.repairBookkeepingReads, keys); }
