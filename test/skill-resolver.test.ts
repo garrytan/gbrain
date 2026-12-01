@@ -49,10 +49,10 @@ async function jsonCatalog(home: string, catalog: string, skills: J[], extra: Re
   writeFileSync(f, JSON.stringify(skills));
   return buildSkillIndex({ catalog, fromJson: f, ...extra }, { home });
 }
-function skillDir(root: string, rel: string, fm: Record<string, string | boolean>, body = 'Steps.'): string {
+function skillDir(root: string, rel: string, fm: Record<string, string | boolean | string[]>, body = 'Steps.'): string {
   const d = join(root, rel);
   mkdirSync(d, { recursive: true });
-  const lines = Object.entries(fm).map(([k, v]) => `${k}: ${typeof v === 'string' ? JSON.stringify(v) : v}`);
+  const lines = Object.entries(fm).map(([k, v]) => Array.isArray(v) ? `${k}:\n${v.map(x => `  - ${JSON.stringify(x)}`).join('\n')}` : `${k}: ${typeof v === 'string' ? JSON.stringify(v) : v}`);
   writeFileSync(join(d, 'SKILL.md'), `---\n${lines.join('\n')}\n---\n${body}\n`);
   return join(d, 'SKILL.md');
 }
