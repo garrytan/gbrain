@@ -116,6 +116,29 @@ describe('apple-contacts person-page rows', () => {
   );
 
   parityTest(
+    'the four typed members answer the group, the count, the owned rows (with and without the lock) and the expiry the same way',
+    { methods: ['insertFacts', 'expireFactInPlace', 'putPage', 'readConnectorFactCounts', 'listConnectorFactGroups', 'listOwnedConnectorFacts', 'expireConnectorFacts'] },
+    async (engine, backend) => {
+      const ours = await seed(engine, backend);
+      const counts = await engine.readConnectorFactCounts(TAG);
+      const groups = (await engine.listConnectorFactGroups(TAG)).map((g) => ({ ...g, ids: g.ids.length })).sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
+      const owned = async (lock: boolean) => (await engine.listOwnedConnectorFacts('default', ours, TAG, 'people/ada-example', { lock })).map((f) => ({ ...f, id: undefined }));
+      const plain = await owned(false);
+      const locked = await owned(true);
+      const none = await engine.listOwnedConnectorFacts('default', [], TAG, 'people/ada-example');
+      const expiredIds = await engine.expireConnectorFacts('default', ours, TAG);
+      const again = await engine.expireConnectorFacts('default', ours, TAG);
+      const after = await engine.readConnectorFactCounts(TAG);
+      expect(after).not.toEqual(counts);
+      expect(locked).toEqual(plain);
+      expect(none).toEqual([]);
+      expect(expiredIds.length).toBe(3);
+      expect(again).toEqual([]);
+      return { counts, groups, plain, locked, none, expired: expiredIds.length, again, after };
+    },
+  );
+
+  parityTest(
     'a row on a page whose source is archived, or on no page, is counted active, and the retire refuses before it retires anything',
     { methods: ['insertFacts', 'expireFactInPlace', 'listFactsForPage', 'putPage'] },
     async (engine, backend) => {

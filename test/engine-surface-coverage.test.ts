@@ -173,7 +173,8 @@ const INTERFACE_METHODS: readonly string[] = [
   'listConnectorSources', 'listOrphanConnectorCheckpoints', 'countConnectorCheckpointsKeyed', 'deleteOrphanConnectorCheckpoint',
   'listManagedSyncOrphanRows', 'listArchivedSourceIds', 'listManagedSyncFailureKeys', 'applyManagedSyncRetireLimits',
   'retireManagedSyncPassSlugMode', 'retireManagedSyncCursor', 'deleteManagedSyncFailureRow', 'deleteManagedSyncManifest',
-  'listSourceManagedSyncFailures', 'deleteManagedSyncFailureObservation',
+  'listSourceManagedSyncFailures', 'deleteManagedSyncFailureObservation', 'readConnectorFactCounts', 'listConnectorFactGroups',
+  'listOwnedConnectorFacts', 'expireConnectorFacts',
   'listOwnedContentRows', 'readContentReceiptBinding', 'readConfigForUpdate',
   // Page repair reads (engine-sql/repair-page-reads.ts; covered by test/engine-parity/repair-page-reads.test.ts)
   'countPageChildOrphans', 'clearPageChildOrphans', 'probeTornPages', 'listAccessReaderDrift', 'countAccessReaderDrift', 'deriveAccessReaders', 'readOriginIndexState', 'listOriginTwinCounts',

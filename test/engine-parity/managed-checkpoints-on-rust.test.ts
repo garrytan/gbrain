@@ -275,12 +275,17 @@ describe('the managed-sync and checkpoint reads, on rows a brain really keeps', 
             const incarnation = { blocked: (await engine.readSourceMembership('blocked'))!.incarnation, clean: (await engine.readSourceMembership('clean'))!.incarnation };
             const label = (value: unknown) => JSON.parse(Object.entries(incarnation).reduce((text, [name, id]) => text.split(id).join(`<${name}>`), JSON.stringify(value))
               .replace(/\b[0-9a-f]{40}\b/g, '<sha>').replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/g, '<uuid>'));
-            // The telemetry that depends on the machine's speed (timings and durations) is not compared; everything else in a pass row is.
+            // The telemetry that depends on the machine's speed (timings and durations) is not compared. Two more fields record how the sync's own
+            // writer ran, not what the reads return: the request high-water mark (the Rust sync admits one more write request) and how many files
+            // went in whole or as a patch (the Rust sync writes both files whole). Both are the sync's, so they are labelled here and named in the
+            // report; every other field of a pass row is compared.
             const steady = (value: unknown): unknown => {
-              const row = value as { telemetry?: { timings_ms?: unknown; duration_ms?: unknown } } | null;
+              const row = value as { telemetry?: { timings_ms?: unknown; duration_ms?: unknown; levels?: Record<string, unknown> }; obligations?: { converged?: Record<string, unknown> } } | null;
               if (!row?.telemetry) return value;
-              const { timings_ms: _t, duration_ms: _d, ...telemetry } = row.telemetry as Record<string, unknown>;
-              return { ...row, telemetry };
+              const { timings_ms: _t, duration_ms: _d, levels, ...telemetry } = row.telemetry as Record<string, unknown> & { levels?: Record<string, unknown> };
+              const converged = row.obligations?.converged && { ...row.obligations.converged, request_hwm: '<hwm>' };
+              return { ...row, ...(row.obligations ? { obligations: { ...row.obligations, ...(converged ? { converged } : {}) } } : {}),
+                telemetry: { ...telemetry, ...(levels ? { levels: { heads: levels.heads, files: Number(levels.whole) + Number(levels.patched) } } : {}) } };
             };
             const stops = await engine.listManagedSyncPassStops();
             const single = await engine.readManagedSyncPassRow(MANAGED_SYNC_PASS_OP, `blocked:${incarnation.blocked}`);

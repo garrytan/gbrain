@@ -6,7 +6,7 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 2570/2608
+# covered: 2574/2612
 # lifecycle: 21/22
 # pages: 153/155
 # search: 8/8
@@ -82,7 +82,7 @@
 # wanted_links: 2/2
 # content_setup: 1/2
 # write_misc: 137/155
-# repair_bookkeeping: 59/59
+# repair_bookkeeping: 63/63
 # write_attribution: 5/5
 # telemetry: 14/14
 # field_usage: 1/1
@@ -151,7 +151,7 @@ getPage	pages	yes	326	yes	yes	yes	serves
 readPageSnapshot	pages	yes	139	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	9	no	yes	yes	serves
 lockPageKeys	pages	yes	17	no	yes	yes	serves
-putPage	pages	yes	1547	yes	yes	yes	serves
+putPage	pages	yes	1548	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	54	yes	yes	yes	serves
@@ -682,7 +682,7 @@ readFactTrustTier	facts	yes	2	no	yes	yes	serves
 listFenceFactRowNums	facts	yes	2	no	yes	yes	serves
 readLiveFactRowTier	facts	yes	1	no	yes	yes	serves
 insertFact	facts	yes	204	yes	yes	yes	serves
-insertFacts	facts	yes	353	no	yes	yes	serves
+insertFacts	facts	yes	354	no	yes	yes	serves
 deleteFactsForPage	facts	yes	8	no	yes	yes	serves
 expireFact	facts	yes	102	no	yes	yes	serves
 listFactsByEntity	facts	yes	73	yes	yes	yes	serves
@@ -1555,7 +1555,7 @@ adoptFactIntoFence	facts_cycle_sites	yes	2	no	yes	yes	serves
 listFenceRowSupersession	facts_cycle_sites	yes	1	no	yes	yes	serves
 setFactSupersededBy	facts_cycle_sites	yes	2	no	yes	yes	serves
 listHeldWideningFactIds	facts_cycle_sites	yes	1	no	yes	yes	serves
-expireFactInPlace	facts_cycle_sites	yes	6	no	yes	yes	serves
+expireFactInPlace	facts_cycle_sites	yes	7	no	yes	yes	serves
 expireAndDetachFact	facts_cycle_sites	yes	1	no	yes	yes	serves
 updateFenceFactCells	facts_cycle_sites	yes	2	no	yes	yes	serves
 listExpirableFactIdsOfDeletedPage	facts_cycle_sites	yes	1	no	yes	yes	serves
@@ -2251,6 +2251,10 @@ listOrphanBindings	repair_bookkeeping	yes	4	no	yes	yes	serves
 deleteOrphanBinding	repair_bookkeeping	yes	3	no	yes	yes	serves
 readLoopFactState	repair_bookkeeping	yes	2	no	yes	yes	serves
 expireSourceFactNow	repair_bookkeeping	yes	2	no	yes	yes	serves
+readConnectorFactCounts	repair_bookkeeping	yes	1	no	yes	yes	serves
+listConnectorFactGroups	repair_bookkeeping	yes	1	no	yes	yes	serves
+listOwnedConnectorFacts	repair_bookkeeping	yes	1	no	yes	yes	serves
+expireConnectorFacts	repair_bookkeeping	yes	1	no	yes	yes	serves
 listConnectorSources	repair_bookkeeping	yes	3	no	yes	yes	serves
 listOrphanConnectorCheckpoints	repair_bookkeeping	yes	5	no	yes	yes	serves
 countConnectorCheckpointsKeyed	repair_bookkeeping	yes	2	no	yes	yes	serves

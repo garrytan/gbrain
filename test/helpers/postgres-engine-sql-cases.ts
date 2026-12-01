@@ -1440,6 +1440,7 @@ export const DOMAIN_OF: Record<string, string> = {
   'listArchivedSourceIds': OOS.repairBookkeeping, 'listManagedSyncFailureKeys': OOS.repairBookkeeping, 'deleteManagedSyncFailureRow': OOS.repairBookkeeping,
   'deleteManagedSyncManifest': OOS.repairBookkeeping, 'listSourceManagedSyncFailures': OOS.repairBookkeeping, 'deleteManagedSyncFailureObservation': OOS.repairBookkeeping, 'retireManagedSyncCursor': OOS.repairBookkeeping, 'retireManagedSyncPassSlugMode': OOS.repairBookkeeping,
   'applyManagedSyncRetireLimits': OOS.repairBookkeeping, 'readContentReceiptBinding': OOS.repairBookkeeping,
+  'readConnectorFactCounts': OOS.repairBookkeeping, 'listConnectorFactGroups': OOS.repairBookkeeping, 'listOwnedConnectorFacts': OOS.repairBookkeeping, 'expireConnectorFacts': OOS.repairBookkeeping,
   'readConfigForUpdate': OOS.repairBookkeeping, 'readOpCheckpointRecord': OOS.repairBookkeeping, 'writeOpCheckpointRecord': OOS.repairBookkeeping,
   'listSourceIncarnations': OOS.repairBookkeeping,
   'clearPageChildOrphans': OOS.repairBookkeeping,
