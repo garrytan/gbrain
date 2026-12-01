@@ -19,7 +19,14 @@
  *    cannot import. Two have no typed writer on a Rust brain: the managed-sync cursor header (its writer runs inside the
  *    sync's own statements) and the managed-atom hold (its writer is the atom admission transaction, raw SQL). Those rows
  *    are written through the typed `writeOpCheckpointRecord` in exactly the shape the writers store (documented at the call).
- *    Only timestamps and generated ids are normalised; every answer is otherwise compared as the engine returned it.
+ *    Normalised: timestamps and generated ids; the machine-speed telemetry (timings_ms, duration_ms); and, in a managed sync's pass row,
+ *    two counters that record how the sync's own writer ran, not what the reads return: obligations.converged.request_hwm (3 on Rust, 2 on
+ *    the other arms) and telemetry.levels, whose whole and patched counts are collapsed to their sum, `rounds` (round 2 counts whole reads on
+ *    Rust, patched reads elsewhere; `levels` counts rounds, not files). Cause, found on origin/rust-engine/main and not caused by this
+ *    branch: on Rust the confirm proof is refused (sync-pass-confirm.ts:155 no_xids; sync-pass.ts:1063 forces round(false)), so round 2
+ *    counts reads.whole instead of patched (sync-pass-run.ts:1036), and sync-pass-run.ts:1087 does not fold the end stamp, so stampAt
+ *    (sync-pass-run.ts:969-976) admits a separate __managed_sync_checkpoint__ request (seq 3). The final state is identical on every arm
+ *    (TODOS.md: rust-managed-sync-confirm-proof). Every other answer is compared as the engine returned it.
  *    `listCredentialResealHoldRows` stays out: no engine writes those rows on a Rust brain, so its answer is empty by design.
  */
 import { execFileSync } from 'node:child_process';
@@ -276,16 +283,16 @@ describe('the managed-sync and checkpoint reads, on rows a brain really keeps', 
             const label = (value: unknown) => JSON.parse(Object.entries(incarnation).reduce((text, [name, id]) => text.split(id).join(`<${name}>`), JSON.stringify(value))
               .replace(/\b[0-9a-f]{40}\b/g, '<sha>').replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/g, '<uuid>'));
             // The telemetry that depends on the machine's speed (timings and durations) is not compared. Two more fields record how the sync's own
-            // writer ran, not what the reads return: the request high-water mark (the Rust sync admits one more write request) and how many files
-            // went in whole or as a patch (the Rust sync writes both files whole). Both are the sync's, so they are labelled here and named in the
-            // report; every other field of a pass row is compared.
+            // writer ran, not what the reads return (see the header): the request high-water mark, and the level counts, where `levels` counts
+            // rounds (level reads), not files, and the whole/patched split of those rounds is collapsed to their sum. Every other field of a pass
+            // row is compared.
             const steady = (value: unknown): unknown => {
               const row = value as { telemetry?: { timings_ms?: unknown; duration_ms?: unknown; levels?: Record<string, unknown> }; obligations?: { converged?: Record<string, unknown> } } | null;
               if (!row?.telemetry) return value;
               const { timings_ms: _t, duration_ms: _d, levels, ...telemetry } = row.telemetry as Record<string, unknown> & { levels?: Record<string, unknown> };
               const converged = row.obligations?.converged && { ...row.obligations.converged, request_hwm: '<hwm>' };
               return { ...row, ...(row.obligations ? { obligations: { ...row.obligations, ...(converged ? { converged } : {}) } } : {}),
-                telemetry: { ...telemetry, ...(levels ? { levels: { heads: levels.heads, files: Number(levels.whole) + Number(levels.patched) } } : {}) } };
+                telemetry: { ...telemetry, ...(levels ? { levels: { heads: levels.heads, rounds: Number(levels.whole) + Number(levels.patched) } } : {}) } };
             };
             const stops = await engine.listManagedSyncPassStops();
             const single = await engine.readManagedSyncPassRow(MANAGED_SYNC_PASS_OP, `blocked:${incarnation.blocked}`);
@@ -395,6 +402,9 @@ describe('the managed-sync and checkpoint reads, on rows a brain really keeps', 
       await write('run-transcript', held('atoms', 'req-transcript', { locator: 'sessions/a.jsonl', contentHash: 'hash-a' }));
       await write('run-twice-1', held('atoms', 'req-twice', { locator: 'sessions/twice.jsonl', contentHash: 'hash-twice' }, { attempts: 3 }));
       await write('run-twice-2', held('atoms', 'req-twice', { locator: 'sessions/twice.jsonl', contentHash: 'hash-twice' }, { attempts: 4 }));
+      // Two request ids that a byte-order sort and an en_US collation put in opposite orders ('-' sorts before 'b' in bytes, and is ignored by en_US).
+      await write('run-hyphen', held('atoms', 'req-a-z', { locator: 'sessions/a-z.jsonl', contentHash: 'hash-a-z' }));
+      await write('run-plain', held('atoms', 'req-ab', { locator: 'sessions/ab.jsonl', contentHash: 'hash-ab' }));
       // Not listed: its page changed since (the hash differs), the page is gone, a later run completed the same content, the source has the storage_manifest role,
       // and a row of an earlier incarnation of the source.
       await write('run-moved', held('atoms', 'req-moved', { ...pages.moved, contentHash: 'an-older-hash' }, { locator: 'atoms/moved' }));
@@ -406,19 +416,22 @@ describe('the managed-sync and checkpoint reads, on rows a brain really keeps', 
       await write('run-vault', held('vault', 'req-vault', pages.vault, { locator: 'atoms/vault' }));
       await write('run-old-incarnation', held('atoms', 'req-old', { locator: 'sessions/old.jsonl', contentHash: 'hash-old' }, { incarnation: '00000000-0000-4000-8000-000000000004' }));
 
-      const rows = byText(await engine.listHeldManagedAtomRows(undefined, 'storage_manifest'), (row) => row.request_id);
+      const rows = await engine.listHeldManagedAtomRows(undefined, 'storage_manifest');
       const scoped = await engine.listHeldManagedAtomRows(['vault'], 'storage_manifest');
       const vaultOnly = await engine.listHeldManagedAtomRows(['vault'], 'none');
       const listed = await listHeldManagedAtoms(engine as BrainEngine);
       const check = (await checksOf(atomHeldFailedEntry, engine)).map((c) => ({ name: c.name, status: c.status, message: c.message, details: c.details }));
+      // The order is the engine's own (request id in byte order), not re-sorted here.
       expect(rows.map((row) => [row.source_id, row.kind, row.locator, row.request_id, row.failure, Number(row.attempts)])).toEqual([
+        ['atoms', 'transcript', 'sessions/a-z.jsonl', 'req-a-z', 'extractor_unavailable', 3],
+        ['atoms', 'transcript', 'sessions/ab.jsonl', 'req-ab', 'extractor_unavailable', 3],
         ['atoms', 'page', 'atoms/held', 'req-held', 'extractor_unavailable', 3],
         ['atoms', 'transcript', 'sessions/a.jsonl', 'req-transcript', 'extractor_unavailable', 3],
         ['atoms', 'transcript', 'sessions/twice.jsonl', 'req-twice', 'extractor_unavailable', 3],
       ]);
       expect(scoped).toEqual([]);
       expect(vaultOnly.map((row) => row.request_id)).toEqual(['req-vault']);
-      expect(listed.map((row) => row.locator)).toEqual(['atoms/held', 'sessions/a.jsonl', 'sessions/twice.jsonl']);
+      expect(listed.map((row) => row.locator)).toEqual(['atoms/held', 'sessions/a-z.jsonl', 'sessions/a.jsonl', 'sessions/ab.jsonl', 'sessions/twice.jsonl']); // listHeldManagedAtoms re-sorts by locale in JS
       expect(check.map((c) => c.status)).toEqual(['warn']);
       return { rows: shape(rows.map((row) => ({ ...row, attempts: Number(row.attempts) }))), scoped, vaultOnly: shape(vaultOnly.map((row) => ({ ...row, attempts: Number(row.attempts) }))), listed: shape(listed), check: shape(check) };
     },
