@@ -464,6 +464,34 @@ const pgliteOff = (engine: unknown): boolean => {
   try { return !hasCapability(engine as BrainEngine, 'postgres_admin'); } catch { return true; } // silent-read-ok: an engine whose capabilities cannot be read is never held
 };
 
+/** A reserved connection as the sampler hands it to the callback: a view whose members tick (`tick`) when they may write (raw SQL with a write statement, or any other call). One view per connection. */
+function countedConnections(mayWrite: (name: string, args: unknown[]) => boolean, tick: (out: unknown) => unknown): (conn: unknown) => unknown {
+  const conns = new WeakMap<object, object>();
+  return (conn: unknown): unknown => {
+    if (!conn || typeof conn !== 'object') return conn;
+    let view = conns.get(conn);
+    if (!view) {
+      const fns = new Map<PropertyKey, { original: Function; wrapped: Function }>();
+      view = new Proxy(conn, { get: (target, prop) => {
+        const value = Reflect.get(target, prop, target) as unknown;
+        if (typeof value !== 'function') return value;
+        const hit = fns.get(prop);
+        if (hit && hit.original === value) return hit.wrapped;
+        const wrapped = (...a: unknown[]): unknown => {
+          let writes = true;
+          try { writes = prop !== 'executeRaw' || mayWrite('executeRaw', a); } catch { /* counted as a write */ }
+          if (!writes) return Reflect.apply(value as Function, target, a);
+          return tick(Reflect.apply(value as Function, target, a));
+        };
+        fns.set(prop, { original: value as Function, wrapped });
+        return wrapped;
+      } });
+      conns.set(conn, view);
+    }
+    return view;
+  };
+}
+
 /** `unsaid` is shared by a sampler and its forks: a loss one of them could not record rides on the next line any of them sends. */
 /**
  * `reserved` is shared by a sampler and its forks: it ticks when a statement that may write is sent on a reserved connection (withReservedConnection's callback) and again when it
@@ -664,30 +692,7 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
     let watched = false;
     try { const root = ctx.scope ? (ctx.scope as Scope).root : ctx.engine; watched = typeof callback === 'function' && rate > 0 && o.active() && !samplingOff(root) && !pgliteOff(root); } catch { /* not watched */ }
     if (!watched) return fn.call(this, callback, ...rest);
-    const conns = new WeakMap<object, object>();
-    const counted = (conn: unknown): unknown => {
-      if (!conn || typeof conn !== 'object') return conn;
-      let view = conns.get(conn);
-      if (!view) {
-        const fns = new Map<PropertyKey, { original: Function; wrapped: Function }>();
-        view = new Proxy(conn, { get: (target, prop) => {
-          const value = Reflect.get(target, prop, target) as unknown;
-          if (typeof value !== 'function') return value;
-          const hit = fns.get(prop);
-          if (hit && hit.original === value) return hit.wrapped;
-          const wrapped = (...a: unknown[]): unknown => {
-            let writes = true;
-            try { writes = prop !== 'executeRaw' || ctx.mayWrite('executeRaw', a); } catch { /* counted as a write */ }
-            if (!writes) return Reflect.apply(value as Function, target, a);
-            return tickReserved(Reflect.apply(value as Function, target, a));
-          };
-          fns.set(prop, { original: value as Function, wrapped });
-          return wrapped;
-        } });
-        conns.set(conn, view);
-      }
-      return view;
-    };
+    const counted = countedConnections(ctx.mayWrite, tickReserved);
     return fn.call(this, (conn: unknown) => (callback as (conn: unknown) => unknown)(counted(conn)), ...rest);
   };
   const forks = new Set<Peer>(); // the live forks of this sampler: the root's settle waits for theirs too, and one that settles itself leaves
