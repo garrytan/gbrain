@@ -213,6 +213,17 @@ describe('the proof masks only what they name (PARITY_MASKS)', () => {
     expect(compare(reply(7, 25), reply(7, 75), 'mcp', label)).toBe('diverged');
   });
 
+  test('the stage timing mask takes the timings object of the MCP reply envelope, not the same text in a tool result', () => {
+    const label = 'tools/call search {"query":"keyword","match":"keyword"}';
+    const timings = (ms: number) => `"timings":{"total_ms":${ms},"stages_ms":{"setup":${ms},"lexical":2},"overlapped_ms":{"meta_held":${ms}}}`;
+    const reply = (top: number, inBody: number) =>
+      `{"result":{"content":[{"type":"text","text":"{\\"note\\":\\"${timings(inBody).replace(/"/g, '\\\\\\"')}\\"}"}],"_meta":{"rows":"lean",${timings(top)},"access":{}}},"jsonrpc":"2.0","id":9}`;
+    expect(compare(reply(41, 25), reply(97, 25), 'mcp', label)).toBe('equal');
+    expect(compare(reply(41, 25), reply(41, 75), 'mcp', label)).toBe('diverged');
+    // A call that reports no stage timings keeps the numbers raw.
+    expect(compare(reply(41, 25), reply(97, 25), 'mcp', 'tools/call get_page {"slug":"people/alice-example"}')).toBe('diverged');
+  });
+
   test('an instant in a page body is not masked as the health report instant', () => {
     const page = (at: string) => `{"computed_at": "${at}"}\n`;
     expect(compare(page('2026-12-01T04:45:05.531Z'), page('2026-12-01T05:00:00.000Z'), 'markdown', 'export --dir <export>')).toBe('diverged');

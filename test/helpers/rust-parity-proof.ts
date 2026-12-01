@@ -76,12 +76,14 @@ function applies(mask: ByteMask, surface: Surface, label: string): boolean {
 }
 
 /**
- * `text` with each applicable mask applied in list order. `hits` counts, per mask id, how many values the mask
+ * `text` with each applicable mask applied in list order, after each `<` already in it is doubled. `hits` counts, per mask id, how many values the mask
  * replaced, so a mask that never matches can be reported stale.
  */
 export function applyMasks(text: string, masks: readonly ByteMask[],
   scope: { surface: Surface; label: string; paths?: readonly PathMark[]; servePid?: number }, hits?: Map<string, number>): string {
-  let out = text;
+  // Every mark a mask writes starts with `<`. A `<` already in the output is doubled first (on both sides alike), so a
+  // literal `<db>` or `<ms>` an engine prints stays `<<db>` and never compares equal to a masked value.
+  let out = text.replace(/</g, '<<');
   for (const mask of masks) {
     if (!applies(mask, scope.surface, scope.label)) continue;
     let n = 0;
@@ -148,8 +150,8 @@ export function verdictFor(want: { exitCode: number; text: string }, got: { exit
   const diff = firstByteDiff(want.text, got.text);
   const exit = { want: want.exitCode, got: got.exitCode };
   if (want.exitCode !== got.exitCode) return { verdict: 'diverged', exit, ...(diff ? { diff } : {}) };
-  if (diff) return { verdict: 'diverged', diff };
-  return want.exitCode === 0 ? { verdict: 'equal' } : { verdict: 'unproven', exit };
+  if (want.exitCode !== 0) return { verdict: 'unproven', exit };
+  return diff ? { verdict: 'diverged', diff } : { verdict: 'equal' };
 }
 
 /** A case passes only when it is `equal`: a refusal is reported and proves nothing. */
@@ -199,17 +201,32 @@ export function refusedMemberIn(text: string): string | null {
 export const PARITY_MASKS: readonly ByteMask[] = [
   { id: 'brain-paths', reason: 'each brain lives in its own temp dir, and the output can name that path', brainPaths: true },
   {
-    id: 'timings', reason: 'how long a run took in milliseconds (search-exact, orphans, entity) is read off the wall clock',
-    pattern: /(\\?"(?:latency_ms|elapsed_ms)\\?": ?)\d+/g, replacement: '$1<ms>',
+    id: 'timings', reason: 'how long a run took in milliseconds is read off the wall clock; only the JSON field of the cases that report one',
+    surfaces: ['cli-json'], cases: ['search-exact "graph memory" --json', 'orphans --json', 'entity "Alice Example" --json'],
+    // A JSON key, not the same text inside a string value (there its quotes are escaped: `\"latency_ms\"`).
+    pattern: /(?<!\\)("(?:latency_ms|elapsed_ms)": )\d+/g, replacement: '$1<ms>',
+  },
+  {
+    id: 'mcp-timings', reason: 'the same run timing in the tool result of the MCP calls that report one (the result is a JSON string, so its keys are escaped once)',
+    surfaces: ['mcp'], cases: ['tools/call search_exact {"phrase":"graph memory"}', 'tools/call entity {"name":"Alice Example"}'],
+    pattern: /(?<!\\)(\\"(?:latency_ms|elapsed_ms)\\":)\d+/g, replacement: '$1<ms>',
   },
   {
     id: 'query-stage-timings',
-    reason: 'the MCP query result carries a per-stage timing object of wall-clock milliseconds; only its numbers are masked, its keys stay',
-    surfaces: ['mcp'], pattern: /\\?"timings\\?":\{\\?"total_ms.*?\}\}\}/g, replacement: (m) => m.replace(/(\\?":)\d+/g, '$1<ms>'),
+    reason: 'the MCP search and query replies carry a per-stage timing object of wall-clock milliseconds in the reply envelope (not in the tool result text); only its numbers are masked, its keys stay',
+    surfaces: ['mcp'],
+    cases: ['tools/call search {"query":"keyword","match":"keyword"}', 'tools/call search {"query":"graph memory","match":"keyword"}', 'tools/call query {"query":"keyword ranking"}'],
+    pattern: /(?<!\\)"timings":\{"total_ms".*?\}\}\}/g, replacement: (m) => m.replace(/(":)\d+/g, '$1<ms>'),
   },
   {
     id: 'health-computed-at', reason: 'health stamps the instant it computed the report',
-    pattern: /(\\?"computed_at\\?": ?\\?")\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z/g, replacement: '$1<instant>',
+    surfaces: ['cli-json'], cases: ['health --json'],
+    pattern: /(?<!\\)("computed_at": ")\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z/g, replacement: '$1<instant>',
+  },
+  {
+    id: 'mcp-health-computed-at', reason: 'the same instant in the MCP health result',
+    surfaces: ['mcp'], cases: ['tools/call get_health {}'],
+    pattern: /(?<!\\)(\\"computed_at\\":\\")\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z/g, replacement: '$1<instant>',
   },
   {
     id: 'serve-pid', reason: 'a lock notice names the process id of the stdio serve that holds the brain (kill <pid>); only that serve\'s own id is masked',
@@ -217,9 +234,9 @@ export const PARITY_MASKS: readonly ByteMask[] = [
   },
 ];
 
-/** `whoami --json` stdout with each brain path replaced by its mark, for the `shared` cases. */
+/** `whoami --json` stdout with each brain path replaced by its mark, for the `shared` cases (latin1, like every compare). */
 export function whoamiBytes(stdout: Buffer, paths: readonly PathMark[]): string {
-  return paths.reduce((text, { path, mark }) => text.split(path).join(mark), stdout.toString('latin1'));
+  return applyMasks(latin1(stdout), [{ id: 'brain-paths', reason: 'temp dirs', brainPaths: true }], { surface: 'cli-json', label: 'whoami --json', paths });
 }
 
 // ---- one MCP stdio session -----------------------------------------------------------------------------------------
@@ -233,12 +250,17 @@ export interface McpProcess {
   kill(signal?: number | NodeJS.Signals): void;
 }
 
-/** One request's reply: `exitCode` 1 when the reply is a failure, `raw` the bytes compared, `text` the tool result. */
+/**
+ * One request's reply. `raw`, the bytes compared, is every stdout line the serve printed from the request to its reply
+ * (notifications, other text, a reply to another id), and for the last request also what it printed after it, until
+ * it exited. `text` is the tool result, for the refusal check. `exitCode` is 1 when the reply is a failure, and every
+ * reply takes the serve's own failure when it exits nonzero, on a signal, or is killed by the watchdog.
+ */
 export interface McpReply { exitCode: number; raw: Buffer; text: string; note: string }
 
 /**
- * Sends each request in order on one stdio session and reads its reply line. `who` and `stderr` only word the error
- * when the serve closes before answering.
+ * Sends each request in order on one stdio session and reads up to its reply line. `who` and `stderr` only word the
+ * error when the serve closes before answering.
  */
 export async function mcpExchange(proc: McpProcess, requests: ReadonlyArray<{ label: string; message: { id: number; method: string } & Record<string, unknown> }>,
   opts: { timeoutMs: number; who: string; stderr: Promise<string> }): Promise<Map<string, McpReply>> {
@@ -259,24 +281,30 @@ export async function mcpExchange(proc: McpProcess, requests: ReadonlyArray<{ la
   };
   const parse = (line: Buffer): unknown => { try { return JSON.parse(line.toString('utf8')); } catch { return undefined; } };
   const out = new Map<string, McpReply>();
-  const killer = setTimeout(() => { try { proc.kill('SIGKILL'); } catch { /* gone */ } }, opts.timeoutMs);
+  let watchdog = false;
+  const killer = setTimeout(() => { watchdog = true; try { proc.kill('SIGKILL'); } catch { /* gone */ } }, opts.timeoutMs);
+  let last: McpReply | undefined;
+  let code: number;
   try {
     for (const { label: name, message } of requests) {
       proc.stdin.write(`${JSON.stringify(message)}\n`);
       proc.stdin.flush?.();
+      // No line is skipped: whatever the serve prints before the reply is part of the bytes compared.
+      const lines: Buffer[] = [];
       let line: Buffer | null;
       for (;;) {
         line = await nextLine();
         if (line === null) break;
-        const id = (parse(line) as { id?: unknown } | undefined)?.id;
-        if (id === message.id) break; // server notifications in between are not responses
+        lines.push(line);
+        if ((parse(line) as { id?: unknown } | undefined)?.id === message.id) break;
       }
       if (line === null) throw new Error(`MCP serve on ${opts.who} closed before answering ${name}: ${await opts.stderr}`);
       const body = parse(line) as { result?: { isError?: boolean; content?: Array<{ text?: string }> }; error?: unknown } | undefined;
       const text = body?.result?.content?.[0]?.text ?? '';
       // A JSON-RPC error, a reply with no result, and a tool error are failures (exit 1): two of them are never `equal`.
       const failed = !body?.result || body.error !== undefined || body.result.isError === true;
-      out.set(name, { exitCode: failed ? 1 : 0, text, raw: Buffer.from(line), note: '' });
+      last = { exitCode: failed ? 1 : 0, text, raw: Buffer.concat(lines.flatMap((l, i) => (i ? [Buffer.from('\n'), l] : [l]))), note: '' };
+      out.set(name, last);
       if (message.method === 'initialize') {
         proc.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`);
         proc.stdin.flush?.();
@@ -284,8 +312,21 @@ export async function mcpExchange(proc: McpProcess, requests: ReadonlyArray<{ la
     }
   } finally {
     proc.stdin.end();
-    await proc.exited;
+    // What the serve prints after the last reply (on disconnect) belongs to the last case.
+    const after: Buffer[] = [];
+    if (last) for (let line = await nextLine(); line !== null; line = await nextLine()) after.push(line);
+    if (buf.length > 0) after.push(buf);
+    if (last && after.length > 0) last.raw = Buffer.concat([last.raw, ...after.flatMap((l) => [Buffer.from('\n'), l])]);
+    code = await proc.exited;
     clearTimeout(killer);
+  }
+  const signal = proc.signalCode ?? null;
+  if (watchdog || signal !== null || code !== 0) {
+    const how = watchdog ? `the watchdog killed it after ${opts.timeoutMs} ms` : signal !== null ? `it ended on ${signal}` : `it exited ${code}`;
+    for (const reply of out.values()) {
+      reply.exitCode = code !== 0 ? code : 137;
+      reply.note = `the MCP serve did not end cleanly: ${how}`;
+    }
   }
   return out;
 }

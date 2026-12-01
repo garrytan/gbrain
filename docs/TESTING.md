@@ -575,11 +575,14 @@ GBRAIN_TEST_RUST_ARM=1 bun test test/engine-parity/search.test.ts   # one file; 
 - CLI parity: `test/rust-cli-parity.serial.test.ts` runs each read command through the real CLI on a PGLite brain and on
   a brain whose config says `engine: 'rust'`, both filled from `test/fixtures/rust-cli-parity-brain/`, and the same
   reads as markdown (`get`, `export`) and as MCP `tools/call` over `gbrain serve`. It compares the raw stdout bytes
-  (and the exit code) with PGLite: no key sorting, no float tolerance. The only rewriting is the named `MASKS` list
-  in the test file (one reason each; a mask that replaces nothing fails), and a second PGLite brain must give the
-  same bytes, so a missing mask shows as `unproven`. Only `equal` passes: both runs must succeed with the same bytes.
-  A typed `engine_capability_missing` refusal is `refused` and fails; two runs that fail alike are `unproven` and fail,
-  since stderr is not compared. Every case is judged in one fixed order before the tests assert, and the run fails
+  (and the exit code) with PGLite: no key sorting, no float tolerance. The only rewriting is the named `PARITY_MASKS`
+  list in the helper (one reason each, scoped to the JSON fields and cases that carry the value, never a page body; a
+  mask that replaces nothing fails). A `<` already in the output is doubled first, so a literal placeholder never
+  matches a masked value. A second PGLite brain must give the same bytes, so a missing mask shows as `unproven`. Only
+  `equal` passes: both runs must succeed with the same bytes. A typed `engine_capability_missing` refusal is `refused`
+  and fails; two runs that both fail are `unproven` and fail, since stderr is not compared. An MCP case compares every
+  stdout line up to its reply (and the last case what follows it), and a serve that exits nonzero, on a signal or by
+  the watchdog fails every case. Every case is judged in one fixed order before the tests assert, and the run fails
   when fewer cases are `equal` than `EQUAL_FLOOR`.
   The compare rules are unit-tested in `test/rust-parity-proof.test.ts` (helper: `test/helpers/rust-parity-proof.ts`). It needs the addon from `bun run rust:build` and skips without it;
   `GBRAIN_TEST_REQUIRE_RUST_ADDON=1` makes a missing addon an error, which the Rust engine workflow sets for this test,

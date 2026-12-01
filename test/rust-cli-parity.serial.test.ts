@@ -28,7 +28,8 @@
  *  - `refused`: the Rust brain answered with the typed `engine_capability_missing` refusal. A refusal proves nothing:
  *    the row names the member and the case fails.
  *  - `diverged`: anything else. The row names the first differing byte and the case fails.
- *  - `unproven`: the reference and its control differ after the masks (a missing mask). The case fails.
+ *  - `unproven`: the reference and its control differ after the masks (a missing mask), or both runs failed (their
+ *    failure is told on stderr, which is not compared). The case fails.
  * The run also fails when fewer cases are `equal` than EQUAL_FLOOR, so a run that proves less than before cannot
  * pass. A build whose CLI cannot select the Rust engine at all (`Unknown engine type: "rust"`) fails too. The table
  * goes to stdout at the end of the file. The pure parts of the proof live in test/helpers/rust-parity-proof.ts and
@@ -288,7 +289,7 @@ async function markdownRun(brain: Brain, args: string[], i: number): Promise<Out
 // ---- MCP over stdio --------------------------------------------------------------------------------------------
 
 /** The JSON-RPC requests of one session, in order: initialize, tools/list, then each call. */
-function mcpRequests(): Array<{ label: string; message: Record<string, unknown> }> {
+function mcpRequests(): Array<{ label: string; message: { id: number; method: string } & Record<string, unknown> }> {
   const out = [
     { label: 'initialize', message: { method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'rust-cli-parity', version: '1' } } } },
     { label: 'tools/list', message: { method: 'tools/list', params: {} } },
