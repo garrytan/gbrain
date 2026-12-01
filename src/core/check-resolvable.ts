@@ -319,7 +319,7 @@ export function movedSkillAvailableElsewhere(name: string, home: string): boolea
     if (readReceipt(home, catalog)?.catalog.source?.kind === 'bundled') continue;
     let reader: IndexReader | null = null;
     try {
-      reader = IndexReader.open(catalogFile(home, catalog, 'index.bin'));
+      reader = IndexReader.openMeta(catalogFile(home, catalog, 'index.bin'));
       for (let doc = 0; doc < reader.n; doc++) {
         const meta = reader.meta(doc);
         if ((meta.name === name || meta.id === name) && meta.path && (() => { try { return statSync(meta.path).isFile(); } catch { return false; } })()) return true;

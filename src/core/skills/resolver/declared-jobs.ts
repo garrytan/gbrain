@@ -10,8 +10,8 @@
 import { listCatalogs, readReceipt } from './catalog-files.ts';
 import { ResolverError } from './errors.ts';
 import { parseSkillJobs, type SkillJobRequirement } from './frontmatter.ts';
-import { resolverHome } from './paths.ts';
-import { openCatalogIndex } from './resolve.ts';
+import { IndexReader } from './index-format.ts';
+import { catalogFile, resolverHome } from './paths.ts';
 
 export interface DeclaredJob {
   id: string;
@@ -36,11 +36,11 @@ export function readDeclaredJobs(opts: { home?: string; env?: NodeJS.ProcessEnv;
   for (const name of opts.catalogs ?? listCatalogs(home)) {
     const receipt = readReceipt(home, name);
     if (!receipt?.catalog.declared_jobs || receipt.catalog.hints === 'names_only') continue;
-    let c: ReturnType<typeof openCatalogIndex>;
-    try { c = openCatalogIndex(home, name); } catch (e) { errors.push(e instanceof ResolverError ? e.code : 'skill_resolver_internal'); continue; }
+    let ix: IndexReader;
+    try { ix = IndexReader.openMeta(catalogFile(home, name, 'index.bin')); } catch (e) { errors.push(e instanceof ResolverError ? e.code : 'skill_resolver_internal'); continue; }
     try {
-      for (let d = 0; d < c.ix.n && jobs.length < DECLARED_JOBS_MAX; d++) {
-        const m = c.ix.meta(d);
+      for (let d = 0; d < ix.n && jobs.length < DECLARED_JOBS_MAX; d++) {
+        const m = ix.meta(d);
         if (!m.jobs || m.dep || (opts.audience === 'others' && m.aud)) continue;
         for (const j of parseSkillJobs(m.jobs).jobs) {
           if (jobs.length >= DECLARED_JOBS_MAX) break;
@@ -50,7 +50,7 @@ export function readDeclaredJobs(opts: { home?: string; env?: NodeJS.ProcessEnv;
       }
     } catch (e) {
       errors.push(e instanceof ResolverError ? e.code : 'skill_resolver_internal');
-    } finally { c.ix.close(); }
+    } finally { ix.close(); }
   }
   return { jobs, errors };
 }

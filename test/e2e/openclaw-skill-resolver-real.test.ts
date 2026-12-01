@@ -410,7 +410,7 @@ describe.skipIf(!BIN)('listing off with a skill outside the workspace in a real 
     expect(suggested({ request: t.requests[0]!, message: invoice })).toEqual(['invoice-example']);
     const prompt = promptText(t.requests[0]!, invoice);
     expect(prompt).toContain(JSON.stringify(invoicePath));
-    expect(prompt).toContain('To use one, read the SKILL.md at its path with read before acting');
+    expect(prompt).toContain('Load: read(path); else skills_read({name})');
     expect(JSON.stringify(t.requests.at(-1)!.body.messages)).toContain('# invoice-example');
     const deadline = Date.now() + 10_000;
     while (reads().length <= before && Date.now() < deadline) await Bun.sleep(100);
@@ -453,13 +453,13 @@ describe.skipIf(!BIN)('listing off with a skill outside the workspace in a real 
     expect(t.ran.code).toBe(0);
     const prompt = promptText(t.requests[0]!, invoice);
     expect(suggested({ request: t.requests[0]!, message: invoice })).toEqual(['invoice-example']);
-    expect(prompt).toContain('To use one, load it with skills_read({name}) using its name (through dispatch_action when skills_read is not listed) before acting');
+    expect(prompt).toContain('Load: skills_read({name}) (via dispatch_action if unlisted).');
     const result = JSON.stringify(t.requests.at(-1)!.body.messages.at(-1));
     console.log('[openclaw-skill-resolver-real] workspaceOnly read of a skill outside the workspace: ' + result.slice(0, 300));
     const deploy = 'Please deploy the web service to production with a rolling restart';
     const inside = await expectTurn(oc, 'ws-2', deploy);
     expect(suggested(inside)).toEqual(['deploy-example']);
-    expect(promptText(inside.request, deploy)).toContain('To use one, read the SKILL.md at its path with read before acting');
+    expect(promptText(inside.request, deploy)).toContain('Load: read(path); else skills_read({name})');
   }, 300_000);
 });
 

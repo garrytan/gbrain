@@ -108,6 +108,15 @@ describe('STARTER_OPS (WP4)', () => {
     expect(filterOpsForSurface(operations, 'verbs').map(op => op.name).sort()).toEqual([...VERB_NAMES].sort());
   });
 
+  it('GST-4628: find_conflicts and entity_timeline are on starter and full while verbs stays frozen', () => {
+    for (const name of ['find_conflicts', 'entity_timeline']) {
+      expect(STARTER_OPS.has(name)).toBe(true);
+      expect(allowedOpNames(operations, 'starter').has(name)).toBe(true);
+      expect(allowedOpNames(operations, 'full').has(name)).toBe(true);
+      expect(allowedOpNames(operations, 'verbs').has(name)).toBe(false);
+    }
+  });
+
   it('monotonicity (ENG-1): allowedOpNames(verbs) ⊆ starter ⊆ full', () => {
     const verbs = allowedOpNames(operations, 'verbs');
     const starter = allowedOpNames(operations, 'starter');
@@ -153,6 +162,21 @@ describe('dispatch allowedOps — fail-closed [c2]', () => {
       sourceId: 'default',
     });
     expect(res.isError ?? false).toBe(false);
+  });
+
+  it('GST-4628: find_conflicts and entity_timeline dispatch cleanly on starter surface', async () => {
+    const allowed = allowedOpNames(operations, 'starter');
+    for (const tool of ['find_conflicts', 'entity_timeline']) {
+      const res = await dispatchToolCall(engine, tool, { slug: 'companies/missing-example' }, {
+        remote: true,
+        sourceId: 'default',
+        allowedOps: allowed,
+        surface: 'starter',
+      });
+      expect(res.isError ?? false).toBe(false);
+      const body = JSON.parse(res.content[0].text);
+      expect(body.found).toBe(false);
+    }
   });
 });
 
