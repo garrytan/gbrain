@@ -94,6 +94,7 @@ mod lane_head;
 mod lane_head_tests;
 #[cfg(test)]
 mod lease_order_tests;
+mod managed_checkpoint_reads;
 mod managed_connector_store;
 #[cfg(test)]
 mod managed_connector_store_tests;

@@ -22,12 +22,12 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 
 /// `x.completed_keys->0->>'<field>'`.
-fn first_text(record: &Value, field: &str) -> Option<String> {
+pub(super) fn first_text(record: &Value, field: &str) -> Option<String> {
     json_text(first(record).and_then(|r| r.get(field)))
 }
 
 /// Every source by id, with its incarnation and archive flag.
-fn source_incarnations(read: &dyn KvRead) -> Result<HashMap<String, (String, bool)>> {
+pub(super) fn source_incarnations(read: &dyn KvRead) -> Result<HashMap<String, (String, bool)>> {
     Ok(all_sources(read)?
         .into_iter()
         .map(|s| (s.id, (s.incarnation, s.archived)))
@@ -35,7 +35,7 @@ fn source_incarnations(read: &dyn KvRead) -> Result<HashMap<String, (String, boo
 }
 
 /// `completed_keys->0`.
-fn first(record: &Value) -> Option<&Value> {
+pub(super) fn first(record: &Value) -> Option<&Value> {
     record.get("completed_keys").and_then(|k| k.get(0))
 }
 

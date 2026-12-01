@@ -32,19 +32,38 @@ count descending, then reason ascending, which is the SQL's `ORDER BY` with the 
 pass row's `set_at`; the store keeps no dating row for a config key, so `row_value` and `set_at` come back null. With `set_at` unknown the admission status counts every open pass and unpublished destructive request as earlier
 (`src/core/persistence/sync-admission.ts`), which is what a PGLite brain with no dating row already does; a Rust brain has no pass rows.
 
-## Members with no writer on a Rust brain (answer empty)
+## Managed-sync and checkpoint reads (served from the checkpoint, source and page records)
 
-These read `op_checkpoints` rows that only the managed-sync (git) pass writes: per-source cursors, pass rows, stops, backlog headers,
-purge parks, identity downgrades and held atoms; and the credential re-chunk holds,
-which only the credential re-seal migration writes through `executeRaw`. A Rust brain has no such writer and no
-managed-sync writer (`persistence_journal` family in `members.ts`), so the true answer is none: a list member returns `[]`, a single-row
-member returns null. They are listed here so a later writer knows which reads it must feed:
+Eight members read `op_checkpoints` rows the typed writers leave: the managed-sync cursor, failure and pass rows the typed
+managed-sync members write, purge parks (`recordPurgeFailureRecord`), identity downgrades (`recordIdentityDowngrades`) and the
+rows any caller stores with the typed `writeOpCheckpointRecord(s)`. A Rust brain used to answer each from an empty stub, so a
+parked purge, a blocked managed sync, an open identity downgrade or a held atom read as a clean doctor. The store side is
+`crates/gbrain-store/src/persistence/managed_checkpoint_reads.rs`; each read evaluates its statement over the parent rows
+(`op_checkpoint.rs`), the source records and the page records, in byte order, and answers in the order the statement's
+`ORDER BY` names (a statement with none answers in fingerprint or source id order).
 
-`readOpCheckpointKeys`, `listPurgeParks`,
-`listUnfinishedManagedSyncCursors`, `listManagedSyncPassStops`, `listManagedSyncBacklogHeaders`, `readManagedSyncPassRow`,
-`listLiveManagedSyncPassRows`, `listCheckpointBlockedSources`, `listOpenIdentityDowngrades`, `listHeldManagedAtomRows`, `listCredentialResealHoldRows`.
+| JS | Resolves | Mirrors |
+| --- | --- | --- |
+| `brain.listPurgeParks(op)` | `[{fingerprint, park}]` of each `op` row whose page (the record's `source_id` and `slug`) is soft-deleted at the microsecond the record's `deleted_us` names | `listPurgeParks` |
+| `brain.listUnfinishedManagedSyncCursors()` | the fingerprints of `managed-sync` rows whose `done` is not `true`, dropped when a `managed-sync-failure` row of the same fingerprint was written before the cursor | `listUnfinishedManagedSyncCursors` |
+| `brain.listManagedSyncPassStops(sourceIds)` | `[{fingerprint, updated_at, failure}]` of each `managed-sync-failure` row of a source at its current incarnation that has no `managed-sync` row | `listManagedSyncPassStops` |
+| `brain.listManagedSyncBacklogHeaders()` | the first record of each unfinished `managed-sync` row naming a registered source at its current incarnation (or none) | `listManagedSyncBacklogHeaders` |
+| `brain.readManagedSyncPassRow(op, fingerprint)` | `{value, updated_at, read_at}` or null (`read_at` is the store clock) | `readManagedSyncPassRow` |
+| `brain.listLiveManagedSyncPassRows(op, sourceIds)` | `{source_id, value, updated_at, read_at}` of each source whose `<id>:<incarnation>` row exists, by source id | `listLiveManagedSyncPassRows` |
+| `brain.listCheckpointBlockedSources(sourceIds)` | the distinct unarchived sources with an unfinished cursor whose pending intent is `managed_sync_checkpoint`, by id | `listCheckpointBlockedSources` |
+| `brain.listHeldManagedAtomRows(sourceIds, excludedRole)` | one row per request of the held `managed-atoms` rows of a source's current incarnation (not of role `excludedRole`) whose page, for a page row, is live with the recorded hash, and that no row without `failure` completed for the same content; the earliest row of a request, by request id | `listHeldManagedAtomRows` |
 
-`crates/gbrain-store/tests/cli_reads_doctor_checkpoints.rs` covers the three served stores. `test/engine-parity/doctor-checkpoints.test.ts`
+`listOpenIdentityDowngrades(op, sourceIds)` calls the identity-downgrade read of `persistence/identity_downgrade.rs`
+(`readIdentityDowngradeRows`), which already evaluates that statement under another op name.
+
+## The one member with no writer on a Rust brain (answers empty)
+
+`listCredentialResealHoldRows` reads the credential re-chunk holds, which only the credential re-seal migration writes, through
+`executeRaw`. A Rust brain refuses `executeRaw` and has no other writer, so the member answers `[]` without a store call. This is a
+known loss: a Rust brain never reports a credential re-chunk hold in `gbrain doctor`. A later writer must feed
+`listCredentialResealHoldRows` to close it. (`readOpCheckpointKeys` is also unwritten by a managed-sync pass here.)
+
+`crates/gbrain-store/tests/cli_reads_doctor_checkpoints.rs` covers the three served stores and `crates/gbrain-store/tests/persistence_managed_checkpoint_reads.rs` the managed-sync reads. `test/engine-parity/managed-checkpoints-on-rust.test.ts` fills each with real rows and compares the three engines. `test/engine-parity/doctor-checkpoints.test.ts`
 runs every member on PGLite, Postgres and Rust and compares them.
 
 `readSoakCounterRows` is served from the store now: it reads the day rows the typed `addSoakCounterEvent` writes after a
