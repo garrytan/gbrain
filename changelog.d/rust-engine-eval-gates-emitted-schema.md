@@ -1,5 +1,0 @@
-**The shadow swap check now reads the eval-gates file that gbrain-evals really publishes, so swap criterion 10 can pass for a real release.**
-
-### Fixed
-- `gbrain engine shadow status`, the swap check and the release pin job could not read any file gbrain-evals published, because they expected an older layout (a number for `schema_version`, `engine_format_version`, `threshold`, `measured` and `rows`, and a list of text for `receipt_links`). Every real file read as `eval_gates_unreadable`, so criterion 10 could never pass and no release could be pinned. They now read the published layout: `schema_version` is the text `engine-bench.eval-gates/1`, `engine_format_version` is the store's format as text (or null), `threshold` is text, `measured` is any value, and `rows` and `receipt_links` are lists of objects.
-- A file in the old number-only layout, or one that leaves out a gate's `measured` key, is now `eval_gates_unreadable`. A commit or addon digest that is not text is also unreadable instead of stopping the pin job with an error. A file marked PROVISIONAL, or one with no release tag, still never passes. Fields the check does not read are kept and ignored.

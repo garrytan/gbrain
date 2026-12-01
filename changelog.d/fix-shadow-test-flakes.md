@@ -1,5 +1,0 @@
-**Two shadow engine tests no longer fail at random on a slow CI runner or when an unrelated database commit lands mid-test; the product code is unchanged.**
-
-### Fixed
-- The close-drain test for a relation still owed behind a full pass held that pass too early, so the pass's slowest primary read ran inside the close's 2 s bound and a slow runner saw the pass stopped instead of repaired. The test now holds the pass after that read, so the read always runs before the bound starts. Every assertion is unchanged. With the read slowed to 1.5 times its own time, the old test failed 3 of 3 runs and the new test passed 3 of 3.
-- The privacy test for a pause that an IPC client causes failed with `privacy_check_moved` when an unrelated commit, such as a background analyze, moved the database snapshot during the check. A client has no epoch, so it does not check again. The test now uses the same bounded snapshot guard as the other privacy tests, and a new case adds one unrelated commit on purpose to prove the guard. Every assertion is unchanged.
