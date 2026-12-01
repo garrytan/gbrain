@@ -172,25 +172,33 @@ impl Store {
         let slugs: BTreeSet<&str> = spec.slugs.iter().map(String::as_str).collect();
         self.write(|tx| {
             for &slug in &slugs {
-                let Some(mut page) = read_page(&*tx, &spec.source_id, slug)? else {
+                let Some(page) = read_page(&*tx, &spec.source_id, slug)? else {
                     continue;
                 };
                 if !stamp_applies(&page, deleted) {
                     continue;
                 }
-                let before = page.frontmatter.clone();
-                let mut frontmatter = before.clone();
+                let mut frontmatter = page.frontmatter.clone();
                 for (k, v) in &spec.entries {
                     frontmatter.insert(k.clone(), v.clone());
                 }
-                if frontmatter == before {
+                let set: Vec<&str> = spec.entries.iter().map(|(k, _)| k.as_str()).collect();
+                let mut stamped = page.clone();
+                stamped.patch_frontmatter(frontmatter, &set);
+                // The stored text decides whether the row is written; `numeric` equality decides
+                // whether it takes a new revision (`1.50` stamped as `1.5` is written, not new).
+                if stamped.frontmatter_text() == page.frontmatter_text() {
                     continue;
                 }
-                let set: Vec<&str> = spec.entries.iter().map(|(k, _)| k.as_str()).collect();
-                page.patch_frontmatter(frontmatter, &set);
-                page.knowledge_revision = self.env.new_uuid();
-                page.text_projection_revision = None;
-                write_page(tx, &page)?;
+                if !crate::frontmatter_text::same_value(
+                    (page.frontmatter_text.as_deref(), &page.frontmatter),
+                    (stamped.frontmatter_text.as_deref(), &stamped.frontmatter),
+                    &[],
+                ) {
+                    stamped.knowledge_revision = self.env.new_uuid();
+                    stamped.text_projection_revision = None;
+                }
+                write_page(tx, &stamped)?;
             }
             Ok(())
         })

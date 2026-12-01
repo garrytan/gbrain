@@ -123,11 +123,15 @@ pub(crate) fn same_value(
             }
             map
         };
-        return if skip.is_empty() {
+        let equal = if skip.is_empty() {
             a.1 == b.1
         } else {
             without(a.1) == without(b.1)
         };
+        // Equal values are equal jsonb; unequal ones may still be (`1` and `1.0`).
+        if equal {
+            return true;
+        }
     }
     let exact = |parsed: Option<Jsonb>, map: &Map<String, Value>| {
         let parsed = parsed.or_else(|| pg_jsonb::parse(&object_text(map)));
@@ -178,10 +182,12 @@ fn patched(
     let Jsonb::Object(entries) = live(kept, old)? else {
         return None;
     };
+    let entries: std::collections::HashMap<&str, &Jsonb> =
+        entries.iter().map(|(k, v)| (k.as_str(), v)).collect();
     let mut out = Vec::with_capacity(new.len());
     for (key, value) in new {
-        let entry = match entries.iter().find(|(k, _)| k == key) {
-            Some((_, entry)) if !set.contains(&key.as_str()) && same(entry, value) => entry.clone(),
+        let entry = match entries.get(key.as_str()).copied() {
+            Some(entry) if !set.contains(&key.as_str()) && same(entry, value) => entry.clone(),
             _ => pg_jsonb::parse(&jsonb_text(value))?,
         };
         out.push((key.clone(), entry));

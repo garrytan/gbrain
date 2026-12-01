@@ -408,3 +408,54 @@ fn an_in_place_edit_keeps_the_untouched_digits() {
         .unwrap();
     assert_eq!(page.fm_text("n").as_deref(), Some("2"));
 }
+
+/// Postgres compares `jsonb` numbers by value, so `1` and `1.0` are one number.
+#[test]
+fn a_write_of_the_same_number_in_another_form_is_not_a_change() {
+    let s = store();
+    import(&s, "pages", vec![page_row("1", "people/a", r#"{"n": 1}"#)]);
+    let before = revision(&s, "people/a");
+    let mut frontmatter = Map::new();
+    frontmatter.insert("n".into(), Value::from(1.0));
+    put_frontmatter(&s, "people/a", frontmatter);
+    assert_eq!(revision(&s, "people/a"), before);
+}
+
+/// `frontmatter || entries` replaces the stamped number: a value that rounds alike is a new
+/// revision, a scale-only change is written without one.
+#[test]
+fn a_stamp_writes_the_number_it_sends() {
+    let s = store();
+    let atom = |id: &str, slug: &str, frontmatter: &str| {
+        let mut row = page_row(id, slug, frontmatter);
+        row.insert("type".into(), Some("atom".into()));
+        row
+    };
+    import(
+        &s,
+        "pages",
+        vec![
+            atom("1", "atoms/a", r#"{"id": 100000000000000000001}"#),
+            atom("2", "atoms/b", r#"{"id": 1.50}"#),
+        ],
+    );
+    let (a, b) = (revision(&s, "atoms/a"), revision(&s, "atoms/b"));
+    let stamp = |slug: &str, id: f64| {
+        let mut entries = Map::new();
+        entries.insert("id".into(), Value::from(id));
+        s.stamp_page_frontmatter(&crate::trust::derivation::FrontmatterStampSpec {
+            match_kind: "atom_source_hash".into(),
+            source_id: "default".into(),
+            slugs: vec![slug.into()],
+            entries,
+        })
+        .unwrap();
+    };
+    stamp("atoms/a", 1e20);
+    stamp("atoms/b", 1.5);
+    assert_ne!(revision(&s, "atoms/a"), a, "a different numeric value");
+    assert_eq!(revision(&s, "atoms/b"), b, "1.5 is the numeric 1.50");
+    let id = "100000000000000000000";
+    assert_eq!(holders(&s, id), one("atoms/a", id));
+    assert_eq!(holders(&s, "1.5"), one("atoms/b", "1.5"));
+}
