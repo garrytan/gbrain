@@ -14,7 +14,7 @@ import { emailSignals, readEmailIndex } from './email.ts';
 import { messagingSignals, readMessagingIndex } from './messaging.ts';
 import { resolveExa, type ExaMode, type ExaQuery, type ExaReport, type ExaSettings } from './exa.ts';
 import { PAIR_CLASSES, VERDICTS, classesOf, combine, type PairClass, type Signal, type Verdict } from './combine.ts';
-import { isKnownGivenName, nameWords, namesAgree, parsePersonName, sameGivenName, sameTransliteration, transliterationNamesMatch } from '../name-variants.ts';
+import { isKnownGivenName, NAME_TITLE_TOKENS, nameWords, namesAgree, parsePersonName, sameGivenName, sameTransliteration, transliterationNamesMatch } from '../name-variants.ts';
 
 export const DEDUPE_CLASSES_SCHEMA_VERSION = 1 as const;
 
@@ -229,7 +229,7 @@ const PAREN_BORN_CUE_RE = /\(\s*born\s+([\p{L}'’-]+)(?:\s+([\p{L}'’-]+))?\s*
 const BORN_PREPOSITIONS = new Set(['in', 'at', 'on', 'to', 'near', 'from', 'around', 'between', 'during', 'before', 'after', 'under', 'into']);
 const SUBJECT_PRONOUN_START_RE = /^(?:she|he|they)(?:\s+(?:was|is|were))?$/i;
 
-function cueAttachedToSubject(body: string, matchIndex: number, subjectSurname: string, opts: { allowSentenceStart?: boolean; allowPronounStart?: boolean } = {}): boolean {
+function cueAttachedToSubject(body: string, matchIndex: number, subjectGiven: string, subjectSurname: string, opts: { allowSentenceStart?: boolean; allowPronounStart?: boolean } = {}): boolean {
   const prefix = body.slice(Math.max(0, matchIndex - 80), matchIndex);
   const sentenceStart = Math.max(prefix.lastIndexOf('.'), prefix.lastIndexOf('!'), prefix.lastIndexOf('?'), prefix.lastIndexOf('\n')) + 1;
   const sentencePrefix = prefix.slice(sentenceStart);
@@ -237,8 +237,14 @@ function cueAttachedToSubject(body: string, matchIndex: number, subjectSurname: 
   const trimmed = sentencePrefix.replace(/^[\s•*-]+/, '').replace(/[\s(,;:\-—–]+$/, '');
   if (!trimmed) return opts.allowSentenceStart === true;
   if (opts.allowPronounStart && SUBJECT_PRONOUN_START_RE.test(trimmed)) return true;
-  const beforeWords = nameWords(trimmed);
-  return Boolean(subjectSurname && beforeWords.at(-1) === subjectSurname);
+  const clause = trimmed.slice(Math.max(trimmed.lastIndexOf(','), trimmed.lastIndexOf(';'), trimmed.lastIndexOf(':'), trimmed.lastIndexOf('&'), trimmed.lastIndexOf('/')) + 1);
+  const beforeWords = nameWords(clause);
+  if (!subjectSurname || !subjectGiven || beforeWords.at(-1) !== subjectSurname) return false;
+  const givenWindow = beforeWords.slice(0, -1).filter(w => !NAME_TITLE_TOKENS.has(w)).slice(-2);
+  return givenWindow.some(w => w === subjectGiven
+    || sameGivenName(w, subjectGiven)
+    || sameTransliteration(w, subjectGiven)
+    || (w.length === 1 && subjectGiven.startsWith(w)));
 }
 
 function surnameMatchesCandidate(firstWord: string, secondWord: string | undefined, subjectGiven: string, otherSurname: string): boolean {
@@ -258,13 +264,13 @@ function bodyMentionsFormerSurname(body: string, subjectTitle: string, otherSurn
 
   NEE_CUE_RE.lastIndex = 0;
   for (let m = NEE_CUE_RE.exec(body); m; m = NEE_CUE_RE.exec(body)) {
-    if (!cueAttachedToSubject(body, m.index, subjectSurname)) continue;
+    if (!cueAttachedToSubject(body, m.index, subjectGiven, subjectSurname)) continue;
     if (surnameMatchesCandidate(m[1]!, m[2], subjectGiven, otherSurname)) return true;
   }
 
   MAIDEN_CUE_RE.lastIndex = 0;
   for (let m = MAIDEN_CUE_RE.exec(body); m; m = MAIDEN_CUE_RE.exec(body)) {
-    if (!cueAttachedToSubject(body, m.index, subjectSurname, { allowSentenceStart: true })) continue;
+    if (!cueAttachedToSubject(body, m.index, subjectGiven, subjectSurname, { allowSentenceStart: true })) continue;
     if (surnameMatchesCandidate(m[1]!, m[2], subjectGiven, otherSurname)) return true;
   }
 
@@ -275,19 +281,19 @@ function bodyMentionsFormerSurname(body: string, subjectTitle: string, otherSurn
     const w2s = m[2] ? nameWords(m[2]) : [];
     // Full name after "formerly [known as|named]" (e.g. "Iris Mabry, formerly known as Iris Yilmaz" or "She was formerly Iris Yilmaz")
     if (w2s.includes(otherSurname) && (w1 === subjectGiven || sameGivenName(w1, subjectGiven) || sameTransliteration(w1, subjectGiven))
-      && cueAttachedToSubject(body, m.index, subjectSurname, { allowSentenceStart: true, allowPronounStart: true })) return true;
+      && cueAttachedToSubject(body, m.index, subjectGiven, subjectSurname, { allowSentenceStart: true, allowPronounStart: true })) return true;
     // Parenthetical surname directly after the subject's name (e.g. "Iris Mabry (formerly Yilmaz)")
     const before = body.slice(Math.max(0, m.index - 40), m.index);
     const tail = body.slice(m.index + m[0].length, m.index + m[0].length + 4);
     if (w1s.includes(otherSurname) && /\(\s*$/.test(before) && /^\s*\)/.test(tail)
-      && cueAttachedToSubject(body, m.index, subjectSurname)) return true;
+      && cueAttachedToSubject(body, m.index, subjectGiven, subjectSurname)) return true;
   }
 
   PAREN_BORN_CUE_RE.lastIndex = 0;
   for (let m = PAREN_BORN_CUE_RE.exec(body); m; m = PAREN_BORN_CUE_RE.exec(body)) {
     const w1 = nameWords(m[1] ?? '')[0] ?? '';
     if (!w1 || BORN_PREPOSITIONS.has(w1)) continue;
-    if (!cueAttachedToSubject(body, m.index, subjectSurname)) continue;
+    if (!cueAttachedToSubject(body, m.index, subjectGiven, subjectSurname)) continue;
     if (surnameMatchesCandidate(m[1]!, m[2], subjectGiven, otherSurname)) return true;
   }
 

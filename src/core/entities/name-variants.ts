@@ -45,6 +45,7 @@ export const NAME_TITLE_TOKENS: ReadonlySet<string> = new Set([
 ]);
 
 const NAME_SUFFIX_TOKENS: ReadonlySet<string> = new Set(['jr', 'sr', 'ii', 'iii', 'iv', 'phd', 'md', 'esq', 'mba', 'cpa']);
+const GENERATIONAL_SUFFIXES: ReadonlySet<string> = new Set(['jr', 'sr', 'ii', 'iii', 'iv']);
 
 /**
  * Common English given-name groups: names in one group are the same given
@@ -203,8 +204,19 @@ export function sameTransliteration(a: string, b: string): boolean {
  * transliteration or spelling variants of their given name(s). Surnames must match exactly so
  * distinct surnames (such as `Pool` vs `Poll`) never match automatically.
  */
+function generationalSuffix(text: string): string | null {
+  const words = personTokens(text);
+  let end = words.length;
+  while (end > 1 && NAME_SUFFIX_TOKENS.has(words[end - 1]!)) end--;
+  for (let i = end; i < words.length; i++) if (GENERATIONAL_SUFFIXES.has(words[i]!)) return words[i]!;
+  return null;
+}
+
 export function transliterationNamesMatch(a: string, b: string): boolean {
   if (/[@\d]/.test(`${a}${b}`)) return false;
+  const genA = generationalSuffix(a);
+  const genB = generationalSuffix(b);
+  if (genA && genB && genA !== genB) return false;
   const x = parsePersonName(a).core;
   const y = parsePersonName(b).core;
   if (x.length < 2 || x.length !== y.length) return false;

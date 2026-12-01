@@ -6,7 +6,7 @@
  */
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -671,5 +671,90 @@ for (const backend of testBackends()) describe(`db-only and non-git source file 
     } finally {
       if (savedDefReceipt !== null) await engine.setConfig(defKey, savedDefReceipt);
     }
+  });
+
+  test('Pass 3 persistence guards: relative local_path, unmounted git volume, storage.db_only prefix undo, and legacy DB collapse after git attach', async () => {
+    // 1. Legacy unbound source with relative local_path="." must NOT treat process cwd as an owned git checkout (p3/outside-voice#1).
+    const relSrcId = 'rel-dot';
+    await engine.executeRaw('INSERT INTO sources(id, name, local_path) VALUES($1, $1, $2) ON CONFLICT (id) DO UPDATE SET local_path = EXCLUDED.local_path', [relSrcId, '.']);
+    await engine.putPage('people/rel-a', { title: 'Rel Example', type: 'person', frontmatter: { email: 'rel@acme-example.invalid' }, compiled_truth: 'One.' }, { sourceId: relSrcId });
+    await engine.putPage('people/rel-b', { title: 'Rel Example', type: 'person', frontmatter: { email: 'rel@acme-example.invalid' }, compiled_truth: 'Two.' }, { sourceId: relSrcId });
+    const relPlan = await h.json(['auto', '--source', relSrcId]);
+    expect(relPlan.collapses).toHaveLength(0);
+    const relDirect = await applyCollapse(engine, {
+      collapse: decisionId([{ source_id: relSrcId, slug: 'people/rel-a' }, { source_id: relSrcId, slug: 'people/rel-b' }]),
+      pair: 'pair/rel', class: 'C7', source_id: relSrcId, canonical: 'people/rel-a', retired: 'people/rel-b', aliases: [], store: 'database',
+    });
+    expect(relDirect).toMatchObject({ status: 'skipped', reason: 'read_only_source' });
+
+    // 2. Unbound source whose configured absolute local_path is unmounted must refuse rather than fall through to no_repo_configured (p3/outside-voice#2).
+    const unmountedSrcId = 'unmounted-git';
+    const missingAbsPath = join(home, 'never-mounted-volume', 'brain');
+    await engine.executeRaw('INSERT INTO sources(id, name, local_path) VALUES($1, $1, $2) ON CONFLICT (id) DO UPDATE SET local_path = EXCLUDED.local_path', [unmountedSrcId, missingAbsPath]);
+    await engine.putPage('people/unm-a', { title: 'Unm Example', type: 'person', frontmatter: { email: 'unm@acme-example.invalid' }, compiled_truth: 'One.' }, { sourceId: unmountedSrcId });
+    await engine.putPage('people/unm-b', { title: 'Unm Example', type: 'person', frontmatter: { email: 'unm@acme-example.invalid' }, compiled_truth: 'Two.' }, { sourceId: unmountedSrcId });
+    const unmPlan = await h.json(['auto', '--source', unmountedSrcId]);
+    expect(unmPlan.collapses).toHaveLength(0);
+    const unmDirect = await applyCollapse(engine, {
+      collapse: decisionId([{ source_id: unmountedSrcId, slug: 'people/unm-a' }, { source_id: unmountedSrcId, slug: 'people/unm-b' }]),
+      pair: 'pair/unm', class: 'C7', source_id: unmountedSrcId, canonical: 'people/unm-a', retired: 'people/unm-b', aliases: [], store: 'database',
+    });
+    expect(unmDirect).toMatchObject({ status: 'skipped', reason: 'read_only_source' });
+    expect(await h.fm('people/unm-b', unmountedSrcId)).not.toHaveProperty('merged_into');
+
+    // 3. Bound plain folder with a storage.db_only prefix must record file_written=false so undo succeeds after write-through is turned off (p3/outside-voice#7).
+    const dbPrefixSrcId = 'bound-plain-db-prefix';
+    const dbPrefixDir = join(home, 'bound-plain-db-prefix-dir');
+    mkdirSync(join(dbPrefixDir, 'people'), { recursive: true });
+    writeFileSync(join(dbPrefixDir, 'gbrain.yml'), 'storage:\n  db_only:\n    - people/\n');
+    await engine.executeRaw('INSERT INTO sources(id, name, local_path) VALUES($1, $1, $2) ON CONFLICT (id) DO UPDATE SET local_path = EXCLUDED.local_path', [dbPrefixSrcId, dbPrefixDir]);
+    await claimWorktree(engine, dbPrefixSrcId, dbPrefixDir);
+    await engine.putPage('people/pref-a', { title: 'Pref Example', type: 'person', frontmatter: { email: 'pref@acme-example.invalid' }, compiled_truth: 'One.' }, { sourceId: dbPrefixSrcId });
+    await engine.putPage('people/pref-b', { title: 'Pref Example', type: 'person', frontmatter: { email: 'pref@acme-example.invalid' }, compiled_truth: 'Two.' }, { sourceId: dbPrefixSrcId });
+    const prefPlan = await h.json(['auto', '--source', dbPrefixSrcId]);
+    expect(prefPlan.collapses).toHaveLength(1);
+    const prefApplied = await h.json(['auto', '--source', dbPrefixSrcId, '--apply']);
+    expect(prefApplied.collapsed).toEqual([expect.objectContaining({ status: 'collapsed', store: 'database' })]);
+    expect(existsSync(join(dbPrefixDir, 'people/pref-b.md'))).toBe(false);
+    await engine.setConfig('sync.write_through', 'false');
+    try {
+      const prefUndone = await h.json(['undo', prefPlan.collapses[0].collapse]);
+      expect(prefUndone.collapses).toEqual([expect.objectContaining({ collapse: prefPlan.collapses[0].collapse, status: 'undone', store: 'database' })]);
+      expect(await h.fm(prefPlan.collapses[0].retired, dbPrefixSrcId)).not.toHaveProperty('merged_into');
+    } finally {
+      await engine.setConfig('sync.write_through', 'true');
+    }
+
+    // 4. Legacy untagged DB collapse (no store field in dedupe_collapse) can still undo cleanly after the source later gains a git checkout (p3/outside-voice#8).
+    const legSrcId = 'legacy-later-git';
+    const legGitDir = join(home, 'legacy-later-git-repo');
+    mkdirSync(join(legGitDir, 'people'), { recursive: true });
+    git(legGitDir, 'init', '-q', '-b', 'main');
+    git(legGitDir, 'config', 'user.email', 'test@example.invalid');
+    git(legGitDir, 'config', 'user.name', 'Test');
+    writeFileSync(join(legGitDir, 'people/leg-a.md'), '---\ntype: person\ntitle: Legacy Example\nemail: leg@acme-example.invalid\n---\nOne.\n');
+    writeFileSync(join(legGitDir, 'people/leg-b.md'), '---\ntype: person\ntitle: Legacy Example\nemail: leg@acme-example.invalid\n---\nTwo.\n');
+    git(legGitDir, 'add', '-A');
+    git(legGitDir, 'commit', '-qm', 'seed');
+    await engine.executeRaw('INSERT INTO sources(id, name, local_path) VALUES($1, $1, $2) ON CONFLICT (id) DO UPDATE SET local_path = EXCLUDED.local_path', [legSrcId, legGitDir]);
+    await engine.putPage('people/leg-a', {
+      title: 'Legacy Example', type: 'person',
+      frontmatter: { email: 'leg@acme-example.invalid', aliases: ['Legacy Alias'] },
+      compiled_truth: 'One.',
+    }, { sourceId: legSrcId });
+    await engine.putPage('people/leg-b', {
+      title: 'Legacy Example', type: 'person',
+      frontmatter: {
+        email: 'leg@acme-example.invalid',
+        merged_into: 'people/leg-a',
+        dedupe_collapse: { class: 'C7', at: '2026-10-01T00:00:00.000Z', aliases: ['Legacy Alias'] },
+      },
+      compiled_truth: 'Two.',
+    }, { sourceId: legSrcId });
+    const legCollapseId = decisionId([{ source_id: legSrcId, slug: 'people/leg-a' }, { source_id: legSrcId, slug: 'people/leg-b' }]);
+    const legUndone = await h.json(['undo', legCollapseId]);
+    expect(legUndone.collapses).toEqual([expect.objectContaining({ collapse: legCollapseId, status: 'undone', store: 'database' })]);
+    expect(await h.fm('people/leg-b', legSrcId)).not.toHaveProperty('merged_into');
+    expect(readFileSync(join(legGitDir, 'people/leg-b.md'), 'utf8')).not.toContain('merged_into:');
   });
 });

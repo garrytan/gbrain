@@ -449,6 +449,9 @@ describe('person dedupe auto integrity (GST-4595)', () => {
     expect(transliterationNamesMatch('Mira Pool', 'Mira Poll')).toBe(false);
     expect(sameTransliteration('小May', '阿May')).toBe(false);
     expect(transliterationNamesMatch('小May Chen', '阿May Chen')).toBe(false);
+    expect(transliterationNamesMatch('Aleksandr Example Sr.', 'Alexander Example Jr.')).toBe(false);
+    expect(transliterationNamesMatch('Aleksandr Example II', 'Alexander Example III')).toBe(false);
+    expect(transliterationNamesMatch('Aleksandr Example Jr.', 'Alexander Example Jr.')).toBe(true);
     expect(isRoleAddress('support42@acme-example.invalid')).toBe(true);
     expect(isRoleAddress('team-orsini223@cobalt-example.invalid', ['Mira Orsini'])).toBe(true);
     expect(isRoleAddress('sato.family14@mail.invalid', ['Kenji Sato'])).toBe(true);
@@ -482,6 +485,12 @@ describe('person dedupe auto integrity (GST-4595)', () => {
     // Third-person née in lead paragraph must NOT clear subject's hold (p2/outside-voice#1)
     await addPerson('people/mira-lane-tp', 'Mira Lane', { phone: '+1 415 555 0181' }, 'work', 'Met Dana Bell (née Stone) at the summit.');
     await addPerson('people/mira-stone-tp', 'Mira Stone', { phone: '+1 415 555 0181' }, 'home');
+    // Same-surname third-person née must NOT clear subject's hold (p3/outside-voice#4)
+    await addPerson('people/alice-marlow-tp', 'Alice Marlow', { phone: '+1 415 555 0184' }, 'work', 'The interview was with Robin Marlow (née Vega).');
+    await addPerson('people/alice-vega-tp', 'Alice Vega', { phone: '+1 415 555 0184' }, 'home');
+    // Conflicting generational suffixes must keep transliteration pair held (p3/outside-voice#5)
+    await addPerson('people/aleksandr-sr', 'Aleksandr Orlov Sr.', { phone: '+1 415 555 0185' }, 'work');
+    await addPerson('people/alexander-jr', 'Alexander Orlov Jr.', { phone: '+1 415 555 0185' }, 'home');
     // Middle name inside former_name must NOT match candidate surname (p2/outside-voice#2)
     await addPerson('people/jane-reed-mid', 'Jane Reed', { phone: '+1 415 555 0182', former_name: 'Jane Morgan Blake' }, 'work');
     await addPerson('people/jane-morgan-mid', 'Jane Morgan', { phone: '+1 415 555 0182' }, 'home');
@@ -530,6 +539,8 @@ describe('person dedupe auto integrity (GST-4595)', () => {
     expect(one(pairs, 'Maria Lopez')).toMatchObject({ base: 'C2', hold: 'names_disagree' });
     expect(one(pairs, 'Claire Bell')).toMatchObject({ base: 'C2', hold: 'names_disagree' });
     expect(one(pairs, 'Mira Lane')).toMatchObject({ base: 'C2', hold: 'names_disagree' });
+    expect(one(pairs, 'Alice Marlow')).toMatchObject({ base: 'C2', hold: 'names_disagree' });
+    expect(one(pairs, 'Aleksandr Orlov Sr.')).toMatchObject({ base: 'C2', hold: 'names_disagree' });
     expect(one(pairs, 'Jane Reed')).toMatchObject({ base: 'C2', hold: 'names_disagree' });
     expect(one(pairs, '小May Chen')).toMatchObject({ base: 'C2', hold: 'names_disagree' });
 

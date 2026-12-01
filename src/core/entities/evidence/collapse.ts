@@ -29,11 +29,14 @@ import type { GBrainConfig } from '../../config.ts';
 import type { IdentityMemberRef } from '../../engine-sql/identity-decisions.ts';
 import { isGitWorkTree, sourcePolicyRoot } from '../../access/policy-git.ts';
 import { checkoutRoot } from '../../git/commit-push.ts';
+import { isHostAbsolutePath } from '../../path-confine.ts';
 import { readOnlyCheckout } from '../../persistence/mirror-read-only.ts';
 import { getWorktreeBinding } from '../../persistence/ownership.ts';
 import { hostIdFor } from '../../persistence/identity.ts';
+import { isSourceDbOnlySlug } from '../../persistence/source-storage.ts';
 import { contentSetupKey } from '../../shared-skills/setup.ts';
 import { parseSourceConfig } from '../../sources-load.ts';
+import { readSyncAnchor } from '../../sync-anchor.ts';
 import { loadBoundedYaml } from '../../data-frontmatter.ts';
 import { serializePageToMarkdown } from '../../markdown.ts';
 import { withoutBody } from '../../page-body/page-shape.ts';
@@ -91,6 +94,7 @@ async function contentReceiptKind(engine: BrainEngine, sourceId: string): Promis
  * sync history or configuration (`last_commit`, `canonical: 'git'`, or `remote_url`).
  */
 async function isOwnedGitCheckout(engine: BrainEngine, sourceId: string, root: string): Promise<boolean> {
+  if (!isHostAbsolutePath(root)) return false;
   const kind = await contentReceiptKind(engine, sourceId);
   if (kind === 'db_only' || kind === 'content_directory') return false;
   let ownGitRoot = false;
@@ -123,10 +127,14 @@ async function storeOf(engine: BrainEngine, sourceId: string): Promise<Store> {
     return { kind: 'database', databaseOnly: undefined };
   }
   if (writeThroughOff) return { kind: 'database', databaseOnly: 'disabled_by_config' };
-  const root = await sourcePolicyRoot(engine, sourceId);
-  if (!root || !isGitWorkTree(root)) return { kind: 'database', databaseOnly: 'no_repo_configured' };
-  if (!(await isOwnedGitCheckout(engine, sourceId, root))) return { kind: 'database', databaseOnly: 'no_repo_configured' };
-  return { kind: 'git', root };
+  const configured = await readSyncAnchor(engine, sourceId, 'repo_path');
+  if (configured && configured.trim()) {
+    const kind = await contentReceiptKind(engine, sourceId);
+    if (kind === 'db_only' || kind === 'content_directory') return { kind: 'database', databaseOnly: 'no_repo_configured' };
+    if (!isHostAbsolutePath(configured) || !existsSync(configured)) return { kind: 'read_only' };
+    if (isGitWorkTree(configured) && await isOwnedGitCheckout(engine, sourceId, configured)) return { kind: 'git', root: configured };
+  }
+  return { kind: 'database', databaseOnly: 'no_repo_configured' };
 }
 
 const strings = (v: unknown): string[] => (Array.isArray(v) ? v : [v]).filter((x): x is string => typeof x === 'string').map(x => x.trim()).filter(Boolean);
@@ -224,7 +232,7 @@ function collapseDelta(c: { canonical: string; retired: string; at: string; stor
   const aliases = aliasesToAdd(keptTitle, keptFm, goneTitle, goneFm);
   return {
     aliases,
-    retired: { merged_into: c.canonical, [COLLAPSE_KEY]: { class: 'C7', at: c.at, store: c.store, ...(c.fileWritten ? { file_written: true } : {}), ...(aliases.length ? { aliases } : {}) } },
+    retired: { merged_into: c.canonical, [COLLAPSE_KEY]: { class: 'C7', at: c.at, store: c.store, ...(c.fileWritten !== undefined ? { file_written: c.fileWritten } : {}), ...(aliases.length ? { aliases } : {}) } },
     kept: aliases.length ? { aliases: [...strings(keptFm.aliases), ...aliases] } : {},
   };
 }
@@ -364,7 +372,9 @@ export async function applyCollapse(engine: BrainEngine, c: CollapsePlan, config
   const gone = await engine.getPage(c.retired, { sourceId: c.source_id });
   if (!kept || !gone) return { collapse: c.collapse, status: 'skipped', reason: 'changed', store: 'database' };
   const keptFm = (kept.page.frontmatter ?? {}) as Record<string, unknown>;
-  const delta = collapseDelta({ canonical: c.canonical, retired: c.retired, at, store: 'database', fileWritten: store.databaseOnly === undefined }, kept.page.title, keptFm, gone.title, (gone.frontmatter ?? {}) as Record<string, unknown>);
+  const plainRoot = store.databaseOnly === undefined ? await boundPlainRoot(engine, c.source_id) : null;
+  const fileWritten = plainRoot !== null && (!isSourceDbOnlySlug(plainRoot, c.retired, 'not_db_only') || !isSourceDbOnlySlug(plainRoot, c.canonical, 'not_db_only'));
+  const delta = collapseDelta({ canonical: c.canonical, retired: c.retired, at, store: 'database', fileWritten }, kept.page.title, keptFm, gone.title, (gone.frontmatter ?? {}) as Record<string, unknown>);
   if (!delta) return { collapse: c.collapse, status: 'skipped', reason: 'changed', store: 'database' };
   const reason = `dedupe collapse ${c.collapse}`;
   const first = await editPageHead(engine, config, c.source_id, c.retired, reason, null,
@@ -396,7 +406,7 @@ export async function undoCollapse(engine: BrainEngine, rec: CollapseRecord, con
   if (store.kind === 'read_only') return { collapse: rec.collapse, status: 'skipped', reason: 'read_only_source', store: rec.store ?? 'database' };
   let dbMode: DatabaseOnlyMode;
   if (store.kind === 'git') {
-    if (rec.store === 'database' && (await fileCollapseMarkerState(engine, store.root, rec.source_id, rec.retired)) === 'absent') {
+    if (rec.store !== 'git' && (await fileCollapseMarkerState(engine, store.root, rec.source_id, rec.retired)) === 'absent') {
       // Collapsed database-only (e.g. while sync.write_through was off) and git was never touched: undo in the database.
       dbMode = 'disabled_by_config';
     } else {
@@ -452,10 +462,10 @@ export async function listCollapses(engine: BrainEngine): Promise<CollapseRecord
       const canonical = strings(row.keys.merged_into)[0];
       if (!rec || typeof rec !== 'object' || rec.class !== 'C7' || !canonical) continue;
       const store = rec.store === 'git' || rec.store === 'database' ? rec.store : undefined;
-      const fileWritten = rec.file_written === true ? true : undefined;
+      const fileWritten = typeof rec.file_written === 'boolean' ? rec.file_written : undefined;
       out.push({ collapse: decisionId([{ source_id: row.source_id, slug: row.slug }, { source_id: row.source_id, slug: canonical }]), class: 'C7',
         source_id: row.source_id, retired: row.slug, canonical, at: typeof rec.at === 'string' ? rec.at : '', aliases: strings(rec.aliases),
-        ...(store ? { store } : {}), ...(fileWritten ? { file_written: true } : {}) });
+        ...(store ? { store } : {}), ...(fileWritten !== undefined ? { file_written: fileWritten } : {}) });
     }
     if (rows.length < 2000) break;
     after = { source_id: rows.at(-1)!.source_id, slug: rows.at(-1)!.slug };
