@@ -1,0 +1,1158 @@
+{
+  "mode": "apply",
+  "switches": {
+    "C2": "on",
+    "C7": "on"
+  },
+  "links": [
+    {
+      "pair": "pair/0384ac0cd8ebe726",
+      "class": "C2",
+      "decision": "0384ac0cd8ebe726",
+      "members": [
+        {
+          "source_id": "home",
+          "slug": "people/felix-mabry"
+        },
+        {
+          "source_id": "work",
+          "slug": "people/felix-okafor"
+        }
+      ],
+      "entity_id": "person-0384ac0cd8ebe726",
+      "canonical": {
+        "source_id": "work",
+        "slug": "people/felix-okafor"
+      }
+    },
+    {
+      "pair": "pair/05700e4ddfe41a16",
+      "class": "C2",
+      "decision": "05700e4ddfe41a16",
+      "members": [
+        {
+          "source_id": "home",
+          "slug": "people/julia-galloway"
+        },
+        {
+          "source_id": "work",
+          "slug": "people/yuliya-galloway"
+        }
+      ],
+      "entity_id": "person-05700e4ddfe41a16",
+      "canonical": {
+        "source_id": "work",
+        "slug": "people/yuliya-galloway"
+      }
+    },
+    {
+      "pair": "pair/0a97f75441a76430",
+      "class": "C2",
+      "decision": "0a97f75441a76430",
+      "members": [
+        {
+          "source_id": "home",
+          "slug": "people/amara-moreau"
+        },
+        {
+          "source_id": "work",
+          "slug": "people/amara-hartigan"
+        }
+      ],
+      "entity_id": "person-0a97f75441a76430",
+      "canonical": {
+        "source_id": "work",
+        "slug": "people/amara-hartigan"
+      }
+    },
+    {
+      "pair": "pair/0c61ecb2b7210338",
+      "class": "C2",
+      "decision": "0c61ecb2b7210338",
+      "members": [
+        {
+          "source_id": "home",
+          "slug": "people/xenia-marsh"
+        },
+        {
+          "source_id": "work",
+          "slug": "people/ksenia-marsh"
+        }
+      ],
+      "entity_id": "person-0c61ecb2b7210338",
+      "canonical": {
+        "source_id": "work",
+        "slug": "people/ksenia-marsh"
+      }
+    },
+    {
+      "pair": "pair/0e0953927d6c433f",
+      "class": "C2",
+      "decision": "0e0953927d6c433f",
+      "members": [
+        {
+          "source_id": "home",
+          "slug": "people/iris-yilmaz"
+        },
+        {
+          "source_id": "work",
+          "slug": "people/iris-mabry"
+        }
+      ],
+      "entity_id": "person-0e0953927d6c433f",
+      "canonical": {
+        "source_id": "work",
+        "slug": "people/iris-mabry"
+      }
+    },
+    {
+      "pair": "pair/16acd9c6029071cb",
+      "class": "C2",
+      "decision": "16acd9c6029071cb",
+      "members": [
+        {
+          "source_id": "home",
+          "slug": "people/daniel-ostrow"
+        },
+        {
+          "source_id": "work",
+          "slug": "people/daniel-dahl"
+        }
+      ],
+      "entity_id": "person-16acd9c6029071cb",
+      "canonical": {
+        "source_id": "work",
+        "slug": "people/daniel-dahl"
+      }
+    },
+    {
+      "pair": "pair/1c8e1b5f254a6917",
+      "class": "C2",
+      "decision": "1c8e1b5f254a6917",
+      "members": [
+        {
+          "source_id": "home",
+          "slug": "people/rosa-halloran"
+        },
+        {
+          "source_id": "work",
+          "slug": "people/rosa-ostrow"
+        }
+      ],
+      "entity_id": "person-1c8e1b5f254a6917",
+      "canonical": {
+        "source_id": "work",
+        "slug": "people/rosa-ostrow"
+      }
+    },
+    {
+      "pair": "pair/20b2eabc286ed501",
+      "class": "C2",
+      "decision": "20b2eabc286ed501",
+      "members": [
+        {
+          "source_id": "home",
+          "slug": "people/sofia-kowal"
+        },
+        {
+          "source_id": "work",
+          "slug": "people/sofia-feld"
+        }
+      ],
+      "entity_id": "person-20b2eabc286ed501",
+      "canonical": {
+        "source_id": "work",
+        "slug": "people/sofia-feld"
+      }
+    },
+    {
+      "pair": "pair/2651e6fab6f36e7f",
+      "class": "C2",
+      "decision": "2651e6fab6f36e7f",
+      "members": [
+        {
+          "source_id": "home",
+          "slug": "people/omar-kowal"
+        },
+        {
+          "source_id": "work",
+          "slug": "people/omar-halloran"
+        }
+      ],
+      "entity_id": "person-2651e6fab6f36e7f",
+      "canonical": {
+        "source_id": "work",
+        "slug": "people/omar-halloran"
+      }
+    },
+    {
+      "pair": "pair/2f6047817f4cd208",
+      "class": "C2",
+      "decision": "2f6047817f4cd208",
+      "members": [
+        {
+          "source_id": "home",
+          "slug": "people/amara-abara"
+        },
+        {
+          "source_id": "work",
+          "slug": "people/amara-yilmaz"
+        }
+      ],
+      "entity_id": "person-2f6047817f4cd208",
+      "canonical": {
+        "source_id": "work",
+        "slug": "people/amara-yilmaz"
+      }
+    },
+    {
+      "pair": "pair/3185d756f432a5bc",
+      "class": "C2",
+      "decision": "3185d756f432a5bc",
+      "members": [
+        {
+          "source_id": "home",
+          "slug": "people/rosa-strand"
+        },
+        {
+          "source_id": "work",
+          "slug": "people/rosa-ulloa"
+        }
+      ],
+      "entity_id": "person-3185d756f432a5bc",
+      "canonical": {
+        "source_id": "work",
+        "slug": "people/rosa-ulloa"
+      }
+    },
+    {
+      "pair": "pair/3999a7ebf5b9e672",
+      "class": "C2",
+      "decision": "3999a7ebf5b9e672",
+      "members": [
+        {
+          "source_id": "home",
+          "slug": "people/michail-strand"
+        },
+        {
+          "source_id": "work",
+          "slug": "people/mikhail-strand"
+        }
+      ],
+      "entity_id": "person-3999a7ebf5b9e672",
+      "canonical": {
+        "source_id": "work",
+        "slug": "people/mikhail-strand"
+      }
+    },
+    {
+      "pair": "pair/3e3d135d57b5d626",
+      "class": "C2",
+      "decision": "3e3d135d57b5d626",
+      "members": [
+        {
+          "source_id": "home",
+          "slug": "people/clara-ulloa"
+        },
+        {
+          "source_id": "work",
+          "slug": "people/clara-ostrow"
+        }
+      ],
+      "entity_id": "person-3e3d135d57b5d626",
+      "canonical": {
+        "source_id": "work",
+        "slug": "people/clara-ostrow"
+      }
+    },
+    {
+      "pair": "pair/4367960d75b0e4ac",
+      "class": "C2",
+      "decision": "4367960d75b0e4ac",
+      "members": [
+        {
+          "source_id": "home",
+          "slug": "people/xenia-ibsen"
+        },
+        {
+          "source_id": "work",
+          "slug": "people/ksenia-ibsen"
+        }
+      ],
+      "entity_id": "person-4367960d75b0e4ac",
+      "canonical": {
+        "source_id": "work",
+        "slug": "people/ksenia-ibsen"
+      }
+    },
+    {
+      "pair": "pair/56a2881a5aa9ad94",
+      "class": "C2",
+      "decision": "56a2881a5aa9ad94",
+      "members": [
+        {
+          "source_id": "home",
+          "slug": "people/idris-vance"
+        },
+        {
+          "source_id": "work",
+          "slug": "people/idris-lorne"
+        }
+      ],
+      "entity_id": "person-56a2881a5aa9ad94",
+      "canonical": {
+        "source_id": "work",
+        "slug": "people/idris-lorne"
+      }
+    },
+    {
+      "pair": "pair/64ee04b4948672b5",
+      "class": "C2",
+      "decision": "64ee04b4948672b5",
+      "members": [
+        {
+          "source_id": "home",
+          "slug": "people/andrey-bly"
+        },
+        {
+          "source_id": "work",
+          "slug": "people/andrei-bly"
+        }
+      ],
+      "entity_id": "person-64ee04b4948672b5",
+      "canonical": {
+        "source_id": "work",
+        "slug": "people/andrei-bly"
+      }
+    },
+    {
+      "pair": "pair/692e79c4581c8a2e",
+      "class": "C2",
+      "decision": "692e79c4581c8a2e",
+      "members": [
+        {
+          "source_id": "home",
+          "slug": "people/sergey-tamsin"
+        },
+        {
+          "source_id": "work",
+          "slug": "people/sergei-tamsin"
+        }
+      ],
+      "entity_id": "person-692e79c4581c8a2e",
+      "canonical": {
+        "source_id": "work",
+        "slug": "people/sergei-tamsin"
+      }
+    },
+    {
+      "pair": "pair/7bb75e7f94d5bb1e",
+      "class": "C2",
+      "decision": "7bb75e7f94d5bb1e",
+      "members": [
+        {
+          "source_id": "home",
+          "slug": "people/mateo-dahl"
+        },
+        {
+          "source_id": "work",
+          "slug": "people/mateo-mabry"
+        }
+      ],
+      "entity_id": "person-7bb75e7f94d5bb1e",
+      "canonical": {
+        "source_id": "work",
+        "slug": "people/mateo-mabry"
+      }
+    },
+    {
+      "pair": "pair/7e16a92a57489038",
+      "class": "C2",
+      "decision": "7e16a92a57489038",
+      "members": [
+        {
+          "source_id": "home",
+          "slug": "people/leila-esposito"
+        },
+        {
+          "source_id": "work",
+          "slug": "people/leila-bly"
+        }
+      ],
+      "entity_id": "person-7e16a92a57489038",
+      "canonical": {
+        "source_id": "work",
+        "slug": "people/leila-bly"
+      }
+    },
+    {
+      "pair": "pair/81b0ad4181ed12ba",
+      "class": "C2",
+      "decision": "81b0ad4181ed12ba",
+      "members": [
+        {
+          "source_id": "home",
+          "slug": "people/pavel-prior"
+        },
+        {
+          "source_id": "work",
+          "slug": "people/pavel-orsini"
+        }
+      ],
+      "entity_id": "person-81b0ad4181ed12ba",
+      "canonical": {
+        "source_id": "work",
+        "slug": "people/pavel-orsini"
+      }
+    },
+    {
+      "pair": "pair/883697d67c41471b",
+      "class": "C2",
+      "decision": "883697d67c41471b",
+      "members": [
+        {
+          "source_id": "home",
+          "slug": "people/greta-ahn"
+        },
+        {
+          "source_id": "work",
+          "slug": "people/greta-halloran"
+        }
+      ],
+      "entity_id": "person-883697d67c41471b",
+      "canonical": {
+        "source_id": "work",
+        "slug": "people/greta-halloran"
+      }
+    },
+    {
+      "pair": "pair/8ccf7d0184b3671d",
+      "class": "C2",
+      "decision": "8ccf7d0184b3671d",
+      "members": [
+        {
+          "source_id": "home",
+          "slug": "people/alexander-orsini"
+        },
+        {
+          "source_id": "work",
+          "slug": "people/aleksandr-orsini"
+        }
+      ],
+      "entity_id": "person-8ccf7d0184b3671d",
+      "canonical": {
+        "source_id": "work",
+        "slug": "people/aleksandr-orsini"
+      }
+    },
+    {
+      "pair": "pair/922081fb0818cd23",
+      "class": "C2",
+      "decision": "922081fb0818cd23",
+      "members": [
+        {
+          "source_id": "home",
+          "slug": "people/sergey-teague"
+        },
+        {
+          "source_id": "work",
+          "slug": "people/sergei-teague"
+        }
+      ],
+      "entity_id": "person-922081fb0818cd23",
+      "canonical": {
+        "source_id": "work",
+        "slug": "people/sergei-teague"
+      }
+    },
+    {
+      "pair": "pair/94a79871239755eb",
+      "class": "C2",
+      "decision": "94a79871239755eb",
+      "members": [
+        {
+          "source_id": "home",
+          "slug": "people/priya-halloran"
+        },
+        {
+          "source_id": "work",
+          "slug": "people/priya-marsh"
+        }
+      ],
+      "entity_id": "person-94a79871239755eb",
+      "canonical": {
+        "source_id": "work",
+        "slug": "people/priya-marsh"
+      }
+    },
+    {
+      "pair": "pair/9631f5753b21a277",
+      "class": "C2",
+      "decision": "9631f5753b21a277",
+      "members": [
+        {
+          "source_id": "home",
+          "slug": "people/fedor-ahn"
+        },
+        {
+          "source_id": "work",
+          "slug": "people/fyodor-ahn"
+        }
+      ],
+      "entity_id": "person-9631f5753b21a277",
+      "canonical": {
+        "source_id": "work",
+        "slug": "people/fyodor-ahn"
+      }
+    },
+    {
+      "pair": "pair/a5e86485e8d9b413",
+      "class": "C2",
+      "decision": "a5e86485e8d9b413",
+      "members": [
+        {
+          "source_id": "home",
+          "slug": "people/sergey-halloran"
+        },
+        {
+          "source_id": "work",
+          "slug": "people/sergei-halloran"
+        }
+      ],
+      "entity_id": "person-a5e86485e8d9b413",
+      "canonical": {
+        "source_id": "work",
+        "slug": "people/sergei-halloran"
+      }
+    },
+    {
+      "pair": "pair/a7d85faa095f0f20",
+      "class": "C2",
+      "decision": "a7d85faa095f0f20",
+      "members": [
+        {
+          "source_id": "home",
+          "slug": "people/sergey-lindqvist"
+        },
+        {
+          "source_id": "work",
+          "slug": "people/sergei-lindqvist"
+        }
+      ],
+      "entity_id": "person-a7d85faa095f0f20",
+      "canonical": {
+        "source_id": "work",
+        "slug": "people/sergei-lindqvist"
+      }
+    },
+    {
+      "pair": "pair/ac1ae57c3bdd69b7",
+      "class": "C2",
+      "decision": "ac1ae57c3bdd69b7",
+      "members": [
+        {
+          "source_id": "home",
+          "slug": "people/alexander-varga"
+        },
+        {
+          "source_id": "work",
+          "slug": "people/aleksandr-varga"
+        }
+      ],
+      "entity_id": "person-ac1ae57c3bdd69b7",
+      "canonical": {
+        "source_id": "work",
+        "slug": "people/aleksandr-varga"
+      }
+    },
+    {
+      "pair": "pair/b0074670ce81be4e",
+      "class": "C2",
+      "decision": "b0074670ce81be4e",
+      "members": [
+        {
+          "source_id": "home",
+          "slug": "people/lucas-mabry"
+        },
+        {
+          "source_id": "work",
+          "slug": "people/lucas-nakata"
+        }
+      ],
+      "entity_id": "person-b0074670ce81be4e",
+      "canonical": {
+        "source_id": "work",
+        "slug": "people/lucas-nakata"
+      }
+    },
+    {
+      "pair": "pair/cad78c8cce937787",
+      "class": "C2",
+      "decision": "cad78c8cce937787",
+      "members": [
+        {
+          "source_id": "home",
+          "slug": "people/xenia-brandt"
+        },
+        {
+          "source_id": "work",
+          "slug": "people/ksenia-brandt"
+        }
+      ],
+      "entity_id": "person-cad78c8cce937787",
+      "canonical": {
+        "source_id": "work",
+        "slug": "people/ksenia-brandt"
+      }
+    },
+    {
+      "pair": "pair/d24a6d50808f0276",
+      "class": "C2",
+      "decision": "d24a6d50808f0276",
+      "members": [
+        {
+          "source_id": "home",
+          "slug": "people/xenia-galloway"
+        },
+        {
+          "source_id": "work",
+          "slug": "people/ksenia-galloway"
+        }
+      ],
+      "entity_id": "person-d24a6d50808f0276",
+      "canonical": {
+        "source_id": "work",
+        "slug": "people/ksenia-galloway"
+      }
+    },
+    {
+      "pair": "pair/d2f0a5ab5137a6b9",
+      "class": "C2",
+      "decision": "d2f0a5ab5137a6b9",
+      "members": [
+        {
+          "source_id": "home",
+          "slug": "people/alexander-ulloa"
+        },
+        {
+          "source_id": "work",
+          "slug": "people/aleksandr-ulloa"
+        }
+      ],
+      "entity_id": "person-d2f0a5ab5137a6b9",
+      "canonical": {
+        "source_id": "work",
+        "slug": "people/aleksandr-ulloa"
+      }
+    },
+    {
+      "pair": "pair/dddfc22eeb9eece5",
+      "class": "C2",
+      "decision": "dddfc22eeb9eece5",
+      "members": [
+        {
+          "source_id": "home",
+          "slug": "people/dmitry-rasku"
+        },
+        {
+          "source_id": "work",
+          "slug": "people/dmitri-rasku"
+        }
+      ],
+      "entity_id": "person-dddfc22eeb9eece5",
+      "canonical": {
+        "source_id": "work",
+        "slug": "people/dmitri-rasku"
+      }
+    },
+    {
+      "pair": "pair/df8837d68ff4cb94",
+      "class": "C2",
+      "decision": "df8837d68ff4cb94",
+      "members": [
+        {
+          "source_id": "home",
+          "slug": "people/leila-zeller"
+        },
+        {
+          "source_id": "work",
+          "slug": "people/leila-varga"
+        }
+      ],
+      "entity_id": "person-df8837d68ff4cb94",
+      "canonical": {
+        "source_id": "work",
+        "slug": "people/leila-varga"
+      }
+    },
+    {
+      "pair": "pair/e0ed1b5eaab520d1",
+      "class": "C2",
+      "decision": "e0ed1b5eaab520d1",
+      "members": [
+        {
+          "source_id": "home",
+          "slug": "people/dmitry-ulloa"
+        },
+        {
+          "source_id": "work",
+          "slug": "people/dmitri-ulloa"
+        }
+      ],
+      "entity_id": "person-e0ed1b5eaab520d1",
+      "canonical": {
+        "source_id": "work",
+        "slug": "people/dmitri-ulloa"
+      }
+    },
+    {
+      "pair": "pair/e245ba3a07499cfb",
+      "class": "C2",
+      "decision": "e245ba3a07499cfb",
+      "members": [
+        {
+          "source_id": "home",
+          "slug": "people/mira-zeller"
+        },
+        {
+          "source_id": "work",
+          "slug": "people/mira-okafor"
+        }
+      ],
+      "entity_id": "person-e245ba3a07499cfb",
+      "canonical": {
+        "source_id": "work",
+        "slug": "people/mira-okafor"
+      }
+    },
+    {
+      "pair": "pair/e479682587fd8832",
+      "class": "C2",
+      "decision": "e479682587fd8832",
+      "members": [
+        {
+          "source_id": "home",
+          "slug": "people/dmitry-prior"
+        },
+        {
+          "source_id": "work",
+          "slug": "people/dmitri-prior"
+        }
+      ],
+      "entity_id": "person-e479682587fd8832",
+      "canonical": {
+        "source_id": "work",
+        "slug": "people/dmitri-prior"
+      }
+    },
+    {
+      "pair": "pair/e95ef8c36ed306f7",
+      "class": "C2",
+      "decision": "e95ef8c36ed306f7",
+      "members": [
+        {
+          "source_id": "home",
+          "slug": "people/dmitry-galloway"
+        },
+        {
+          "source_id": "work",
+          "slug": "people/dmitri-galloway"
+        }
+      ],
+      "entity_id": "person-e95ef8c36ed306f7",
+      "canonical": {
+        "source_id": "work",
+        "slug": "people/dmitri-galloway"
+      }
+    },
+    {
+      "pair": "pair/ea56d14b08222f04",
+      "class": "C2",
+      "decision": "ea56d14b08222f04",
+      "members": [
+        {
+          "source_id": "home",
+          "slug": "people/sofia-dahl"
+        },
+        {
+          "source_id": "work",
+          "slug": "people/sofia-abara"
+        }
+      ],
+      "entity_id": "person-ea56d14b08222f04",
+      "canonical": {
+        "source_id": "work",
+        "slug": "people/sofia-abara"
+      }
+    },
+    {
+      "pair": "pair/f0f12c056a5fda4f",
+      "class": "C2",
+      "decision": "f0f12c056a5fda4f",
+      "members": [
+        {
+          "source_id": "home",
+          "slug": "people/youssef-pell"
+        },
+        {
+          "source_id": "work",
+          "slug": "people/yusuf-pell"
+        }
+      ],
+      "entity_id": "person-f0f12c056a5fda4f",
+      "canonical": {
+        "source_id": "work",
+        "slug": "people/yusuf-pell"
+      }
+    }
+  ],
+  "collapses": [
+    {
+      "collapse": "0dc25ebae9934cf5",
+      "pair": "pair/0dc25ebae9934cf5",
+      "class": "C7",
+      "source_id": "work",
+      "canonical": "people/samir-mabry",
+      "retired": "people/samir-mabry-2",
+      "aliases": [],
+      "store": "database"
+    },
+    {
+      "collapse": "1813bbebb2e2d627",
+      "pair": "pair/1813bbebb2e2d627",
+      "class": "C7",
+      "source_id": "work",
+      "canonical": "people/anton-ibsen",
+      "retired": "people/anton-ibsen-2",
+      "aliases": [],
+      "store": "database"
+    },
+    {
+      "collapse": "2c08ae70b9923e68",
+      "pair": "pair/2c08ae70b9923e68",
+      "class": "C7",
+      "source_id": "work",
+      "canonical": "people/pavel-vance",
+      "retired": "people/pavel-vance-2",
+      "aliases": [],
+      "store": "database"
+    },
+    {
+      "collapse": "2cfbe043c50ae64e",
+      "pair": "pair/2cfbe043c50ae64e",
+      "class": "C7",
+      "source_id": "work",
+      "canonical": "people/theo-ahn",
+      "retired": "people/theo-ahn-2",
+      "aliases": [],
+      "store": "database"
+    },
+    {
+      "collapse": "2fa7d11582a972ec",
+      "pair": "pair/2fa7d11582a972ec",
+      "class": "C7",
+      "source_id": "work",
+      "canonical": "people/samir-reeves",
+      "retired": "people/samir-reeves-2",
+      "aliases": [],
+      "store": "database"
+    },
+    {
+      "collapse": "359c7042dd6586cf",
+      "pair": "pair/359c7042dd6586cf",
+      "class": "C7",
+      "source_id": "work",
+      "canonical": "people/greta-brandt",
+      "retired": "people/greta-brandt-2",
+      "aliases": [],
+      "store": "database"
+    },
+    {
+      "collapse": "4be68b5a6ce9ee7a",
+      "pair": "pair/4be68b5a6ce9ee7a",
+      "class": "C7",
+      "source_id": "work",
+      "canonical": "people/theo-lindqvist",
+      "retired": "people/theo-lindqvist-2",
+      "aliases": [],
+      "store": "database"
+    },
+    {
+      "collapse": "5d2a68708ec0738b",
+      "pair": "pair/5d2a68708ec0738b",
+      "class": "C7",
+      "source_id": "work",
+      "canonical": "people/theo-marsh",
+      "retired": "people/theo-marsh-2",
+      "aliases": [],
+      "store": "database"
+    },
+    {
+      "collapse": "7749383f64751aa2",
+      "pair": "pair/7749383f64751aa2",
+      "class": "C7",
+      "source_id": "work",
+      "canonical": "people/daniel-hartigan",
+      "retired": "people/daniel-hartigan-2",
+      "aliases": [],
+      "store": "database"
+    },
+    {
+      "collapse": "8b97a1e83764f67f",
+      "pair": "pair/8b97a1e83764f67f",
+      "class": "C7",
+      "source_id": "work",
+      "canonical": "people/kenji-whitlow",
+      "retired": "people/kenji-whitlow-2",
+      "aliases": [],
+      "store": "database"
+    },
+    {
+      "collapse": "91150593c867f5fb",
+      "pair": "pair/91150593c867f5fb",
+      "class": "C7",
+      "source_id": "work",
+      "canonical": "people/sofia-reeves",
+      "retired": "people/sofia-reeves-2",
+      "aliases": [],
+      "store": "database"
+    },
+    {
+      "collapse": "a71a1e397c40cb9c",
+      "pair": "pair/a71a1e397c40cb9c",
+      "class": "C7",
+      "source_id": "work",
+      "canonical": "people/maya-pell",
+      "retired": "people/maya-pell-2",
+      "aliases": [],
+      "store": "database"
+    },
+    {
+      "collapse": "af1241ae0d45b1dc",
+      "pair": "pair/af1241ae0d45b1dc",
+      "class": "C7",
+      "source_id": "work",
+      "canonical": "people/elias-strand",
+      "retired": "people/elias-strand-2",
+      "aliases": [],
+      "store": "database"
+    },
+    {
+      "collapse": "b53184dbe9384324",
+      "pair": "pair/b53184dbe9384324",
+      "class": "C7",
+      "source_id": "work",
+      "canonical": "people/amara-ahn",
+      "retired": "people/amara-ahn-2",
+      "aliases": [],
+      "store": "database"
+    },
+    {
+      "collapse": "bcb9c92b1d964041",
+      "pair": "pair/bcb9c92b1d964041",
+      "class": "C7",
+      "source_id": "work",
+      "canonical": "people/anton-mabry",
+      "retired": "people/anton-mabry-2",
+      "aliases": [],
+      "store": "database"
+    },
+    {
+      "collapse": "cdf49b6c6a91ae64",
+      "pair": "pair/cdf49b6c6a91ae64",
+      "class": "C7",
+      "source_id": "work",
+      "canonical": "people/maya-marsh",
+      "retired": "people/maya-marsh-2",
+      "aliases": [],
+      "store": "database"
+    },
+    {
+      "collapse": "d7c297bda4fe3ee9",
+      "pair": "pair/d7c297bda4fe3ee9",
+      "class": "C7",
+      "source_id": "work",
+      "canonical": "people/lena-ahn",
+      "retired": "people/lena-ahn-2",
+      "aliases": [],
+      "store": "database"
+    },
+    {
+      "collapse": "edbb504844312475",
+      "pair": "pair/edbb504844312475",
+      "class": "C7",
+      "source_id": "work",
+      "canonical": "people/tomas-ibsen",
+      "retired": "people/tomas-ibsen-2",
+      "aliases": [],
+      "store": "database"
+    },
+    {
+      "collapse": "f0517bb466abada6",
+      "pair": "pair/f0517bb466abada6",
+      "class": "C7",
+      "source_id": "work",
+      "canonical": "people/mira-halloran",
+      "retired": "people/mira-halloran-2",
+      "aliases": [],
+      "store": "database"
+    },
+    {
+      "collapse": "f2f433b1a48d9b59",
+      "pair": "pair/f2f433b1a48d9b59",
+      "class": "C7",
+      "source_id": "work",
+      "canonical": "people/pavel-ostrow",
+      "retired": "people/pavel-ostrow-2",
+      "aliases": [],
+      "store": "database"
+    }
+  ],
+  "set_aside": [],
+  "linked": [
+    "0384ac0cd8ebe726",
+    "05700e4ddfe41a16",
+    "0a97f75441a76430",
+    "0c61ecb2b7210338",
+    "0e0953927d6c433f",
+    "16acd9c6029071cb",
+    "1c8e1b5f254a6917",
+    "20b2eabc286ed501",
+    "2651e6fab6f36e7f",
+    "2f6047817f4cd208",
+    "3185d756f432a5bc",
+    "3999a7ebf5b9e672",
+    "3e3d135d57b5d626",
+    "4367960d75b0e4ac",
+    "56a2881a5aa9ad94",
+    "64ee04b4948672b5",
+    "692e79c4581c8a2e",
+    "7bb75e7f94d5bb1e",
+    "7e16a92a57489038",
+    "81b0ad4181ed12ba",
+    "883697d67c41471b",
+    "8ccf7d0184b3671d",
+    "922081fb0818cd23",
+    "94a79871239755eb",
+    "9631f5753b21a277",
+    "a5e86485e8d9b413",
+    "a7d85faa095f0f20",
+    "ac1ae57c3bdd69b7",
+    "b0074670ce81be4e",
+    "cad78c8cce937787",
+    "d24a6d50808f0276",
+    "d2f0a5ab5137a6b9",
+    "dddfc22eeb9eece5",
+    "df8837d68ff4cb94",
+    "e0ed1b5eaab520d1",
+    "e245ba3a07499cfb",
+    "e479682587fd8832",
+    "e95ef8c36ed306f7",
+    "ea56d14b08222f04",
+    "f0f12c056a5fda4f"
+  ],
+  "changed": [],
+  "collapsed": [
+    {
+      "collapse": "0dc25ebae9934cf5",
+      "status": "collapsed",
+      "store": "database"
+    },
+    {
+      "collapse": "1813bbebb2e2d627",
+      "status": "collapsed",
+      "store": "database"
+    },
+    {
+      "collapse": "2c08ae70b9923e68",
+      "status": "collapsed",
+      "store": "database"
+    },
+    {
+      "collapse": "2cfbe043c50ae64e",
+      "status": "collapsed",
+      "store": "database"
+    },
+    {
+      "collapse": "2fa7d11582a972ec",
+      "status": "collapsed",
+      "store": "database"
+    },
+    {
+      "collapse": "359c7042dd6586cf",
+      "status": "collapsed",
+      "store": "database"
+    },
+    {
+      "collapse": "4be68b5a6ce9ee7a",
+      "status": "collapsed",
+      "store": "database"
+    },
+    {
+      "collapse": "5d2a68708ec0738b",
+      "status": "collapsed",
+      "store": "database"
+    },
+    {
+      "collapse": "7749383f64751aa2",
+      "status": "collapsed",
+      "store": "database"
+    },
+    {
+      "collapse": "8b97a1e83764f67f",
+      "status": "collapsed",
+      "store": "database"
+    },
+    {
+      "collapse": "91150593c867f5fb",
+      "status": "collapsed",
+      "store": "database"
+    },
+    {
+      "collapse": "a71a1e397c40cb9c",
+      "status": "collapsed",
+      "store": "database"
+    },
+    {
+      "collapse": "af1241ae0d45b1dc",
+      "status": "collapsed",
+      "store": "database"
+    },
+    {
+      "collapse": "b53184dbe9384324",
+      "status": "collapsed",
+      "store": "database"
+    },
+    {
+      "collapse": "bcb9c92b1d964041",
+      "status": "collapsed",
+      "store": "database"
+    },
+    {
+      "collapse": "cdf49b6c6a91ae64",
+      "status": "collapsed",
+      "store": "database"
+    },
+    {
+      "collapse": "d7c297bda4fe3ee9",
+      "status": "collapsed",
+      "store": "database"
+    },
+    {
+      "collapse": "edbb504844312475",
+      "status": "collapsed",
+      "store": "database"
+    },
+    {
+      "collapse": "f0517bb466abada6",
+      "status": "collapsed",
+      "store": "database"
+    },
+    {
+      "collapse": "f2f433b1a48d9b59",
+      "status": "collapsed",
+      "store": "database"
+    }
+  ],
+  "store": "database"
+}

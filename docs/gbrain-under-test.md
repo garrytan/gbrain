@@ -7,7 +7,7 @@ gives the results; this page holds the version detail behind them. Every row of 
 
 ## The pin
 
-This repository installs gbrain v0.60.791.0 ([`13e70cb42`](https://github.com/garrytan/gbrain/tree/13e70cb42366a43d1911a395679742c2de8dcbb7)), gbrain's newest release on 2026-12-01.
+This repository installs gbrain v0.60.793.0 ([`e463caf11`](https://github.com/garrytan/gbrain/tree/e463caf114003cae24ad9570b7064a32a6934c31)), gbrain's newest release on 2026-12-01.
 It is declared as `gbrain` in `package.json`, and this is the one page that names it: the README and the other hub
 pages link here. Every new run measures gbrain's newest release ([CLAUDE.md, "Choose the gbrain
 build"](../CLAUDE.md#choose-the-gbrain-build)), and `bun eval/runner/gbrain-pin.ts bump` moves the pin there when gbrain
@@ -194,6 +194,17 @@ them ran again at `6ce7195b4`: 9 behave as recorded, and N2-2 (`find-contradicti
 Rows marked `c5fb0201` were measured in the October round at an earlier pin (the paid runs and the attendance world).
 
 ## Changelog
+
+### 2026-12-01: Re-pin to gbrain `e463caf11` (v0.60.793.0)
+
+`bun eval/runner/gbrain-pin.ts bump` moved the pin from `13e70cb42` (v0.60.791.0) to `e463caf11` (v0.60.793.0),
+2 releases and 29 commits later. The keyless dedupe write-path measurement was rerun on both seeds ([December 1 dedupe
+auto-apply measurement at v0.60.793.0](benchmarks/2026-12-01-dedupe-auto-apply-v060793.md)): person `dedupe auto
+--apply` moved from 0 to 40 of 40 C2 links, 29 to 30 down to 0 of 488 false merges (60 of 60 at 100.0% precision), and
+0 of 2,106 disk mutations on `--db-only` brains, while company `dedupe reconcile` stayed at 17 of 17 clean links (0 of
+172 false merges). Both blocking blind-spot gates (`people-merge-round-trip` 15 of 15 clean; `swap-plan-adversary` 2
+of 2 controls READY, 0 of 80 adversarial READY after updating the plan fixture for gbrain's published
+`engine-bench.eval-gates/1` schema) passed on `e463caf11`.
 
 ### 2026-12-01: Re-pin to gbrain `13e70cb42` (v0.60.791.0)
 

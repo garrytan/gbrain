@@ -1,0 +1,1999 @@
+{
+  "identities": [
+    {
+      "entity_id": "dedupe-auto/1358e03e617ff981",
+      "canonical": {
+        "entity_id": "dedupe-auto/1358e03e617ff981",
+        "source_id": "work",
+        "slug": "companies/ganvale-media",
+        "title": "Ganvale Media",
+        "confidence": 1,
+        "established_by": "dedupe:auto",
+        "established_at": "2026-12-01T16:49:54.010Z",
+        "canonical": true
+      },
+      "members": [
+        {
+          "entity_id": "dedupe-auto/1358e03e617ff981",
+          "source_id": "work",
+          "slug": "companies/ganvale-media",
+          "title": "Ganvale Media",
+          "confidence": 1,
+          "established_by": "dedupe:auto",
+          "established_at": "2026-12-01T16:49:54.010Z",
+          "canonical": true
+        },
+        {
+          "entity_id": "dedupe-auto/1358e03e617ff981",
+          "source_id": "home",
+          "slug": "companies/ganvale-media",
+          "title": "Ganvale Media",
+          "confidence": 1,
+          "established_by": "dedupe:auto",
+          "established_at": "2026-12-01T16:49:54.010Z",
+          "canonical": false
+        }
+      ]
+    },
+    {
+      "entity_id": "dedupe-auto/204e69279694dbcc",
+      "canonical": {
+        "entity_id": "dedupe-auto/204e69279694dbcc",
+        "source_id": "work",
+        "slug": "companies/thornhaven-builders",
+        "title": "Thornhaven Builders",
+        "confidence": 1,
+        "established_by": "dedupe:auto",
+        "established_at": "2026-12-01T16:49:54.010Z",
+        "canonical": true
+      },
+      "members": [
+        {
+          "entity_id": "dedupe-auto/204e69279694dbcc",
+          "source_id": "work",
+          "slug": "companies/thornhaven-builders",
+          "title": "Thornhaven Builders",
+          "confidence": 1,
+          "established_by": "dedupe:auto",
+          "established_at": "2026-12-01T16:49:54.010Z",
+          "canonical": true
+        },
+        {
+          "entity_id": "dedupe-auto/204e69279694dbcc",
+          "source_id": "home",
+          "slug": "companies/thornhaven-builders",
+          "title": "Thornhaven Builders",
+          "confidence": 1,
+          "established_by": "dedupe:auto",
+          "established_at": "2026-12-01T16:49:54.010Z",
+          "canonical": false
+        }
+      ]
+    },
+    {
+      "entity_id": "dedupe-auto/291e0acd6eb71918",
+      "canonical": {
+        "entity_id": "dedupe-auto/291e0acd6eb71918",
+        "source_id": "work",
+        "slug": "companies/orvgate-design",
+        "title": "Orvgate Design",
+        "confidence": 1,
+        "established_by": "dedupe:auto",
+        "established_at": "2026-12-01T16:49:54.010Z",
+        "canonical": true
+      },
+      "members": [
+        {
+          "entity_id": "dedupe-auto/291e0acd6eb71918",
+          "source_id": "work",
+          "slug": "companies/orvgate-design",
+          "title": "Orvgate Design",
+          "confidence": 1,
+          "established_by": "dedupe:auto",
+          "established_at": "2026-12-01T16:49:54.010Z",
+          "canonical": true
+        },
+        {
+          "entity_id": "dedupe-auto/291e0acd6eb71918",
+          "source_id": "home",
+          "slug": "companies/orvgate-design",
+          "title": "Orvgate Design",
+          "confidence": 1,
+          "established_by": "dedupe:auto",
+          "established_at": "2026-12-01T16:49:54.010Z",
+          "canonical": false
+        }
+      ]
+    },
+    {
+      "entity_id": "dedupe-auto/3343e76045711d1d",
+      "canonical": {
+        "entity_id": "dedupe-auto/3343e76045711d1d",
+        "source_id": "work",
+        "slug": "companies/saltdale-inc",
+        "title": "Saltdale Inc",
+        "confidence": 1,
+        "established_by": "dedupe:auto",
+        "established_at": "2026-12-01T16:49:54.010Z",
+        "canonical": true
+      },
+      "members": [
+        {
+          "entity_id": "dedupe-auto/3343e76045711d1d",
+          "source_id": "work",
+          "slug": "companies/saltdale-inc",
+          "title": "Saltdale Inc",
+          "confidence": 1,
+          "established_by": "dedupe:auto",
+          "established_at": "2026-12-01T16:49:54.010Z",
+          "canonical": true
+        },
+        {
+          "entity_id": "dedupe-auto/3343e76045711d1d",
+          "source_id": "home",
+          "slug": "companies/saltdale-inc",
+          "title": "Saltdale, Inc.",
+          "confidence": 1,
+          "established_by": "dedupe:auto",
+          "established_at": "2026-12-01T16:49:54.010Z",
+          "canonical": false
+        }
+      ]
+    },
+    {
+      "entity_id": "dedupe-auto/4c2a0b96c7841576",
+      "canonical": {
+        "entity_id": "dedupe-auto/4c2a0b96c7841576",
+        "source_id": "work",
+        "slug": "companies/brightstone-inc",
+        "title": "Brightstone Inc",
+        "confidence": 1,
+        "established_by": "dedupe:auto",
+        "established_at": "2026-12-01T16:49:54.010Z",
+        "canonical": true
+      },
+      "members": [
+        {
+          "entity_id": "dedupe-auto/4c2a0b96c7841576",
+          "source_id": "work",
+          "slug": "companies/brightstone-inc",
+          "title": "Brightstone Inc",
+          "confidence": 1,
+          "established_by": "dedupe:auto",
+          "established_at": "2026-12-01T16:49:54.010Z",
+          "canonical": true
+        },
+        {
+          "entity_id": "dedupe-auto/4c2a0b96c7841576",
+          "source_id": "home",
+          "slug": "companies/brightstone-inc",
+          "title": "Brightstone, Inc.",
+          "confidence": 1,
+          "established_by": "dedupe:auto",
+          "established_at": "2026-12-01T16:49:54.010Z",
+          "canonical": false
+        }
+      ]
+    },
+    {
+      "entity_id": "dedupe-auto/4ebb78d25413773e",
+      "canonical": {
+        "entity_id": "dedupe-auto/4ebb78d25413773e",
+        "source_id": "work",
+        "slug": "companies/marhaven-insurance",
+        "title": "Marhaven Insurance",
+        "confidence": 1,
+        "established_by": "dedupe:auto",
+        "established_at": "2026-12-01T16:49:54.010Z",
+        "canonical": true
+      },
+      "members": [
+        {
+          "entity_id": "dedupe-auto/4ebb78d25413773e",
+          "source_id": "work",
+          "slug": "companies/marhaven-insurance",
+          "title": "Marhaven Insurance",
+          "confidence": 1,
+          "established_by": "dedupe:auto",
+          "established_at": "2026-12-01T16:49:54.010Z",
+          "canonical": true
+        },
+        {
+          "entity_id": "dedupe-auto/4ebb78d25413773e",
+          "source_id": "home",
+          "slug": "companies/marhaven-insurance",
+          "title": "Marhaven Insurance",
+          "confidence": 1,
+          "established_by": "dedupe:auto",
+          "established_at": "2026-12-01T16:49:54.010Z",
+          "canonical": false
+        }
+      ]
+    },
+    {
+      "entity_id": "dedupe-auto/75844798f7ced153",
+      "canonical": {
+        "entity_id": "dedupe-auto/75844798f7ced153",
+        "source_id": "work",
+        "slug": "companies/tidemere-freight",
+        "title": "Tidemere Freight",
+        "confidence": 1,
+        "established_by": "dedupe:auto",
+        "established_at": "2026-12-01T16:49:54.010Z",
+        "canonical": true
+      },
+      "members": [
+        {
+          "entity_id": "dedupe-auto/75844798f7ced153",
+          "source_id": "work",
+          "slug": "companies/tidemere-freight",
+          "title": "Tidemere Freight",
+          "confidence": 1,
+          "established_by": "dedupe:auto",
+          "established_at": "2026-12-01T16:49:54.010Z",
+          "canonical": true
+        },
+        {
+          "entity_id": "dedupe-auto/75844798f7ced153",
+          "source_id": "home",
+          "slug": "companies/tidemere-freight",
+          "title": "Tidemere Freight",
+          "confidence": 1,
+          "established_by": "dedupe:auto",
+          "established_at": "2026-12-01T16:49:54.010Z",
+          "canonical": false
+        }
+      ]
+    },
+    {
+      "entity_id": "dedupe-auto/97b5bc8f7065c182",
+      "canonical": {
+        "entity_id": "dedupe-auto/97b5bc8f7065c182",
+        "source_id": "work",
+        "slug": "companies/yarford-llc",
+        "title": "Yarford LLC",
+        "confidence": 1,
+        "established_by": "dedupe:auto",
+        "established_at": "2026-12-01T16:49:54.010Z",
+        "canonical": true
+      },
+      "members": [
+        {
+          "entity_id": "dedupe-auto/97b5bc8f7065c182",
+          "source_id": "work",
+          "slug": "companies/yarford-llc",
+          "title": "Yarford LLC",
+          "confidence": 1,
+          "established_by": "dedupe:auto",
+          "established_at": "2026-12-01T16:49:54.010Z",
+          "canonical": true
+        },
+        {
+          "entity_id": "dedupe-auto/97b5bc8f7065c182",
+          "source_id": "home",
+          "slug": "companies/yarford-l-l-c",
+          "title": "Yarford, L.L.C.",
+          "confidence": 1,
+          "established_by": "dedupe:auto",
+          "established_at": "2026-12-01T16:49:54.010Z",
+          "canonical": false
+        }
+      ]
+    },
+    {
+      "entity_id": "dedupe-auto/c5c8f5125f95cfa2",
+      "canonical": {
+        "entity_id": "dedupe-auto/c5c8f5125f95cfa2",
+        "source_id": "work",
+        "slug": "companies/zephbrook-media",
+        "title": "Zephbrook Media",
+        "confidence": 1,
+        "established_by": "dedupe:auto",
+        "established_at": "2026-12-01T16:49:54.010Z",
+        "canonical": true
+      },
+      "members": [
+        {
+          "entity_id": "dedupe-auto/c5c8f5125f95cfa2",
+          "source_id": "work",
+          "slug": "companies/zephbrook-media",
+          "title": "Zephbrook Media",
+          "confidence": 1,
+          "established_by": "dedupe:auto",
+          "established_at": "2026-12-01T16:49:54.010Z",
+          "canonical": true
+        },
+        {
+          "entity_id": "dedupe-auto/c5c8f5125f95cfa2",
+          "source_id": "home",
+          "slug": "companies/zephbrook-media",
+          "title": "Zephbrook Media",
+          "confidence": 1,
+          "established_by": "dedupe:auto",
+          "established_at": "2026-12-01T16:49:54.010Z",
+          "canonical": false
+        }
+      ]
+    },
+    {
+      "entity_id": "dedupe-auto/ccb784380c64b982",
+      "canonical": {
+        "entity_id": "dedupe-auto/ccb784380c64b982",
+        "source_id": "work",
+        "slug": "companies/rookstone-insurance",
+        "title": "Rookstone Insurance",
+        "confidence": 1,
+        "established_by": "dedupe:auto",
+        "established_at": "2026-12-01T16:49:54.010Z",
+        "canonical": true
+      },
+      "members": [
+        {
+          "entity_id": "dedupe-auto/ccb784380c64b982",
+          "source_id": "work",
+          "slug": "companies/rookstone-insurance",
+          "title": "Rookstone Insurance",
+          "confidence": 1,
+          "established_by": "dedupe:auto",
+          "established_at": "2026-12-01T16:49:54.010Z",
+          "canonical": true
+        },
+        {
+          "entity_id": "dedupe-auto/ccb784380c64b982",
+          "source_id": "home",
+          "slug": "companies/rookstone-insurance",
+          "title": "Rookstone Insurance",
+          "confidence": 1,
+          "established_by": "dedupe:auto",
+          "established_at": "2026-12-01T16:49:54.010Z",
+          "canonical": false
+        }
+      ]
+    },
+    {
+      "entity_id": "dedupe-auto/d529f69d15ee6260",
+      "canonical": {
+        "entity_id": "dedupe-auto/d529f69d15ee6260",
+        "source_id": "work",
+        "slug": "companies/bramvale-builders",
+        "title": "Bramvale Builders",
+        "confidence": 1,
+        "established_by": "dedupe:auto",
+        "established_at": "2026-12-01T16:49:54.010Z",
+        "canonical": true
+      },
+      "members": [
+        {
+          "entity_id": "dedupe-auto/d529f69d15ee6260",
+          "source_id": "work",
+          "slug": "companies/bramvale-builders",
+          "title": "Bramvale Builders",
+          "confidence": 1,
+          "established_by": "dedupe:auto",
+          "established_at": "2026-12-01T16:49:54.010Z",
+          "canonical": true
+        },
+        {
+          "entity_id": "dedupe-auto/d529f69d15ee6260",
+          "source_id": "home",
+          "slug": "companies/bramvale-builders",
+          "title": "Bramvale Builders",
+          "confidence": 1,
+          "established_by": "dedupe:auto",
+          "established_at": "2026-12-01T16:49:54.010Z",
+          "canonical": false
+        }
+      ]
+    },
+    {
+      "entity_id": "dedupe-auto/e3797758f6775a95",
+      "canonical": {
+        "entity_id": "dedupe-auto/e3797758f6775a95",
+        "source_id": "work",
+        "slug": "companies/verwood-software",
+        "title": "Verwood Software",
+        "confidence": 1,
+        "established_by": "dedupe:auto",
+        "established_at": "2026-12-01T16:49:54.010Z",
+        "canonical": true
+      },
+      "members": [
+        {
+          "entity_id": "dedupe-auto/e3797758f6775a95",
+          "source_id": "work",
+          "slug": "companies/verwood-software",
+          "title": "Verwood Software",
+          "confidence": 1,
+          "established_by": "dedupe:auto",
+          "established_at": "2026-12-01T16:49:54.010Z",
+          "canonical": true
+        },
+        {
+          "entity_id": "dedupe-auto/e3797758f6775a95",
+          "source_id": "home",
+          "slug": "companies/verwood-software",
+          "title": "Verwood Software",
+          "confidence": 1,
+          "established_by": "dedupe:auto",
+          "established_at": "2026-12-01T16:49:54.010Z",
+          "canonical": false
+        }
+      ]
+    },
+    {
+      "entity_id": "dedupe-auto/e446d45e0d111b74",
+      "canonical": {
+        "entity_id": "dedupe-auto/e446d45e0d111b74",
+        "source_id": "work",
+        "slug": "companies/thorncrest-bakery",
+        "title": "Thorncrest Bakery",
+        "confidence": 1,
+        "established_by": "dedupe:auto",
+        "established_at": "2026-12-01T16:49:54.010Z",
+        "canonical": true
+      },
+      "members": [
+        {
+          "entity_id": "dedupe-auto/e446d45e0d111b74",
+          "source_id": "work",
+          "slug": "companies/thorncrest-bakery",
+          "title": "Thorncrest Bakery",
+          "confidence": 1,
+          "established_by": "dedupe:auto",
+          "established_at": "2026-12-01T16:49:54.010Z",
+          "canonical": true
+        },
+        {
+          "entity_id": "dedupe-auto/e446d45e0d111b74",
+          "source_id": "home",
+          "slug": "companies/thorncrest-bakery",
+          "title": "Thorncrest Bakery",
+          "confidence": 1,
+          "established_by": "dedupe:auto",
+          "established_at": "2026-12-01T16:49:54.010Z",
+          "canonical": false
+        }
+      ]
+    },
+    {
+      "entity_id": "dedupe-auto/e46aa0a8cc6c9056",
+      "canonical": {
+        "entity_id": "dedupe-auto/e46aa0a8cc6c9056",
+        "source_id": "work",
+        "slug": "companies/yargate-brewing",
+        "title": "Yargate Brewing",
+        "confidence": 1,
+        "established_by": "dedupe:auto",
+        "established_at": "2026-12-01T16:49:54.010Z",
+        "canonical": true
+      },
+      "members": [
+        {
+          "entity_id": "dedupe-auto/e46aa0a8cc6c9056",
+          "source_id": "work",
+          "slug": "companies/yargate-brewing",
+          "title": "Yargate Brewing",
+          "confidence": 1,
+          "established_by": "dedupe:auto",
+          "established_at": "2026-12-01T16:49:54.010Z",
+          "canonical": true
+        },
+        {
+          "entity_id": "dedupe-auto/e46aa0a8cc6c9056",
+          "source_id": "home",
+          "slug": "companies/yargate-brewing",
+          "title": "Yargate Brewing",
+          "confidence": 1,
+          "established_by": "dedupe:auto",
+          "established_at": "2026-12-01T16:49:54.010Z",
+          "canonical": false
+        }
+      ]
+    },
+    {
+      "entity_id": "dedupe-auto/e6b49ef3b53f478a",
+      "canonical": {
+        "entity_id": "dedupe-auto/e6b49ef3b53f478a",
+        "source_id": "work",
+        "slug": "companies/oricrest-bio",
+        "title": "Oricrest Bio",
+        "confidence": 1,
+        "established_by": "dedupe:auto",
+        "established_at": "2026-12-01T16:49:54.010Z",
+        "canonical": true
+      },
+      "members": [
+        {
+          "entity_id": "dedupe-auto/e6b49ef3b53f478a",
+          "source_id": "work",
+          "slug": "companies/oricrest-bio",
+          "title": "Oricrest Bio",
+          "confidence": 1,
+          "established_by": "dedupe:auto",
+          "established_at": "2026-12-01T16:49:54.010Z",
+          "canonical": true
+        },
+        {
+          "entity_id": "dedupe-auto/e6b49ef3b53f478a",
+          "source_id": "home",
+          "slug": "companies/oricrest-bio",
+          "title": "Oricrest Bio",
+          "confidence": 1,
+          "established_by": "dedupe:auto",
+          "established_at": "2026-12-01T16:49:54.010Z",
+          "canonical": false
+        }
+      ]
+    },
+    {
+      "entity_id": "dedupe-auto/ee747c29c34aca57",
+      "canonical": {
+        "entity_id": "dedupe-auto/ee747c29c34aca57",
+        "source_id": "work",
+        "slug": "companies/fernhaven-bakery",
+        "title": "Fernhaven Bakery",
+        "confidence": 1,
+        "established_by": "dedupe:auto",
+        "established_at": "2026-12-01T16:49:54.010Z",
+        "canonical": true
+      },
+      "members": [
+        {
+          "entity_id": "dedupe-auto/ee747c29c34aca57",
+          "source_id": "work",
+          "slug": "companies/fernhaven-bakery",
+          "title": "Fernhaven Bakery",
+          "confidence": 1,
+          "established_by": "dedupe:auto",
+          "established_at": "2026-12-01T16:49:54.010Z",
+          "canonical": true
+        },
+        {
+          "entity_id": "dedupe-auto/ee747c29c34aca57",
+          "source_id": "home",
+          "slug": "companies/fernhaven-bakery",
+          "title": "Fernhaven Bakery",
+          "confidence": 1,
+          "established_by": "dedupe:auto",
+          "established_at": "2026-12-01T16:49:54.010Z",
+          "canonical": false
+        }
+      ]
+    },
+    {
+      "entity_id": "dedupe-auto/fc940ea1d65e8807",
+      "canonical": {
+        "entity_id": "dedupe-auto/fc940ea1d65e8807",
+        "source_id": "work",
+        "slug": "companies/latcrest-robotics",
+        "title": "Latcrest Robotics",
+        "confidence": 1,
+        "established_by": "dedupe:auto",
+        "established_at": "2026-12-01T16:49:54.010Z",
+        "canonical": true
+      },
+      "members": [
+        {
+          "entity_id": "dedupe-auto/fc940ea1d65e8807",
+          "source_id": "work",
+          "slug": "companies/latcrest-robotics",
+          "title": "Latcrest Robotics",
+          "confidence": 1,
+          "established_by": "dedupe:auto",
+          "established_at": "2026-12-01T16:49:54.010Z",
+          "canonical": true
+        },
+        {
+          "entity_id": "dedupe-auto/fc940ea1d65e8807",
+          "source_id": "home",
+          "slug": "companies/latcrest-robotics",
+          "title": "Latcrest Robotics",
+          "confidence": 1,
+          "established_by": "dedupe:auto",
+          "established_at": "2026-12-01T16:49:54.010Z",
+          "canonical": false
+        }
+      ]
+    },
+    {
+      "entity_id": "person-0326bc31de867448",
+      "canonical": {
+        "entity_id": "person-0326bc31de867448",
+        "source_id": "work",
+        "slug": "people/felix-zeller",
+        "title": "Felix Zeller",
+        "confidence": 1,
+        "established_by": "dedupe:confirm",
+        "established_at": "2026-12-01T16:49:50.064Z",
+        "canonical": true
+      },
+      "members": [
+        {
+          "entity_id": "person-0326bc31de867448",
+          "source_id": "work",
+          "slug": "people/felix-zeller",
+          "title": "Felix Zeller",
+          "confidence": 1,
+          "established_by": "dedupe:confirm",
+          "established_at": "2026-12-01T16:49:50.064Z",
+          "canonical": true
+        },
+        {
+          "entity_id": "person-0326bc31de867448",
+          "source_id": "home",
+          "slug": "people/felix-ulloa",
+          "title": "Felix Ulloa",
+          "confidence": 1,
+          "established_by": "dedupe:confirm",
+          "established_at": "2026-12-01T16:49:50.064Z",
+          "canonical": false
+        }
+      ]
+    },
+    {
+      "entity_id": "person-145c4c63eba1c08a",
+      "canonical": {
+        "entity_id": "person-145c4c63eba1c08a",
+        "source_id": "work",
+        "slug": "people/yusuf-yilmaz",
+        "title": "Yusuf Yilmaz",
+        "confidence": 1,
+        "established_by": "dedupe:confirm",
+        "established_at": "2026-12-01T16:49:50.064Z",
+        "canonical": true
+      },
+      "members": [
+        {
+          "entity_id": "person-145c4c63eba1c08a",
+          "source_id": "work",
+          "slug": "people/yusuf-yilmaz",
+          "title": "Yusuf Yilmaz",
+          "confidence": 1,
+          "established_by": "dedupe:confirm",
+          "established_at": "2026-12-01T16:49:50.064Z",
+          "canonical": true
+        },
+        {
+          "entity_id": "person-145c4c63eba1c08a",
+          "source_id": "home",
+          "slug": "people/youssef-yilmaz",
+          "title": "Youssef Yilmaz",
+          "confidence": 1,
+          "established_by": "dedupe:confirm",
+          "established_at": "2026-12-01T16:49:50.064Z",
+          "canonical": false
+        }
+      ]
+    },
+    {
+      "entity_id": "person-1cddf4c20805a13c",
+      "canonical": {
+        "entity_id": "person-1cddf4c20805a13c",
+        "source_id": "work",
+        "slug": "people/natalya-moreau",
+        "title": "Natalya Moreau",
+        "confidence": 1,
+        "established_by": "dedupe:confirm",
+        "established_at": "2026-12-01T16:49:50.064Z",
+        "canonical": true
+      },
+      "members": [
+        {
+          "entity_id": "person-1cddf4c20805a13c",
+          "source_id": "work",
+          "slug": "people/natalya-moreau",
+          "title": "Natalya Moreau",
+          "confidence": 1,
+          "established_by": "dedupe:confirm",
+          "established_at": "2026-12-01T16:49:50.064Z",
+          "canonical": true
+        },
+        {
+          "entity_id": "person-1cddf4c20805a13c",
+          "source_id": "home",
+          "slug": "people/natalia-moreau",
+          "title": "Natalia Moreau",
+          "confidence": 1,
+          "established_by": "dedupe:confirm",
+          "established_at": "2026-12-01T16:49:50.064Z",
+          "canonical": false
+        }
+      ]
+    },
+    {
+      "entity_id": "person-1d5e0aeafeda93a9",
+      "canonical": {
+        "entity_id": "person-1d5e0aeafeda93a9",
+        "source_id": "work",
+        "slug": "people/mikhail-whitlow",
+        "title": "Mikhail Whitlow",
+        "confidence": 1,
+        "established_by": "dedupe:confirm",
+        "established_at": "2026-12-01T16:49:50.064Z",
+        "canonical": true
+      },
+      "members": [
+        {
+          "entity_id": "person-1d5e0aeafeda93a9",
+          "source_id": "work",
+          "slug": "people/mikhail-whitlow",
+          "title": "Mikhail Whitlow",
+          "confidence": 1,
+          "established_by": "dedupe:confirm",
+          "established_at": "2026-12-01T16:49:50.064Z",
+          "canonical": true
+        },
+        {
+          "entity_id": "person-1d5e0aeafeda93a9",
+          "source_id": "home",
+          "slug": "people/michail-whitlow",
+          "title": "Michail Whitlow",
+          "confidence": 1,
+          "established_by": "dedupe:confirm",
+          "established_at": "2026-12-01T16:49:50.064Z",
+          "canonical": false
+        }
+      ]
+    },
+    {
+      "entity_id": "person-1f4cd06edcb6492c",
+      "canonical": {
+        "entity_id": "person-1f4cd06edcb6492c",
+        "source_id": "work",
+        "slug": "people/ravi-rasku",
+        "title": "Ravi Rasku",
+        "confidence": 1,
+        "established_by": "dedupe:confirm",
+        "established_at": "2026-12-01T16:49:50.064Z",
+        "canonical": true
+      },
+      "members": [
+        {
+          "entity_id": "person-1f4cd06edcb6492c",
+          "source_id": "work",
+          "slug": "people/ravi-rasku",
+          "title": "Ravi Rasku",
+          "confidence": 1,
+          "established_by": "dedupe:confirm",
+          "established_at": "2026-12-01T16:49:50.064Z",
+          "canonical": true
+        },
+        {
+          "entity_id": "person-1f4cd06edcb6492c",
+          "source_id": "home",
+          "slug": "people/ravi-abara",
+          "title": "Ravi Abara",
+          "confidence": 1,
+          "established_by": "dedupe:confirm",
+          "established_at": "2026-12-01T16:49:50.064Z",
+          "canonical": false
+        }
+      ]
+    },
+    {
+      "entity_id": "person-22fd434840f12786",
+      "canonical": {
+        "entity_id": "person-22fd434840f12786",
+        "source_id": "work",
+        "slug": "people/mateo-teague",
+        "title": "Mateo Teague",
+        "confidence": 1,
+        "established_by": "dedupe:confirm",
+        "established_at": "2026-12-01T16:49:50.064Z",
+        "canonical": true
+      },
+      "members": [
+        {
+          "entity_id": "person-22fd434840f12786",
+          "source_id": "work",
+          "slug": "people/mateo-teague",
+          "title": "Mateo Teague",
+          "confidence": 1,
+          "established_by": "dedupe:confirm",
+          "established_at": "2026-12-01T16:49:50.064Z",
+          "canonical": true
+        },
+        {
+          "entity_id": "person-22fd434840f12786",
+          "source_id": "home",
+          "slug": "people/mateo-whitlow",
+          "title": "Mateo Whitlow",
+          "confidence": 1,
+          "established_by": "dedupe:confirm",
+          "established_at": "2026-12-01T16:49:50.064Z",
+          "canonical": false
+        }
+      ]
+    },
+    {
+      "entity_id": "person-2659850aca4233e8",
+      "canonical": {
+        "entity_id": "person-2659850aca4233e8",
+        "source_id": "work",
+        "slug": "people/sofia-ostrow",
+        "title": "Sofia Ostrow",
+        "confidence": 1,
+        "established_by": "dedupe:confirm",
+        "established_at": "2026-12-01T16:49:50.064Z",
+        "canonical": true
+      },
+      "members": [
+        {
+          "entity_id": "person-2659850aca4233e8",
+          "source_id": "work",
+          "slug": "people/sofia-ostrow",
+          "title": "Sofia Ostrow",
+          "confidence": 1,
+          "established_by": "dedupe:confirm",
+          "established_at": "2026-12-01T16:49:50.064Z",
+          "canonical": true
+        },
+        {
+          "entity_id": "person-2659850aca4233e8",
+          "source_id": "home",
+          "slug": "people/sofia-orsini",
+          "title": "Sofia Orsini",
+          "confidence": 1,
+          "established_by": "dedupe:confirm",
+          "established_at": "2026-12-01T16:49:50.064Z",
+          "canonical": false
+        }
+      ]
+    },
+    {
+      "entity_id": "person-3277b65ed51db15f",
+      "canonical": {
+        "entity_id": "person-3277b65ed51db15f",
+        "source_id": "work",
+        "slug": "people/yuliya-okafor",
+        "title": "Yuliya Okafor",
+        "confidence": 1,
+        "established_by": "dedupe:confirm",
+        "established_at": "2026-12-01T16:49:50.064Z",
+        "canonical": true
+      },
+      "members": [
+        {
+          "entity_id": "person-3277b65ed51db15f",
+          "source_id": "work",
+          "slug": "people/yuliya-okafor",
+          "title": "Yuliya Okafor",
+          "confidence": 1,
+          "established_by": "dedupe:confirm",
+          "established_at": "2026-12-01T16:49:50.064Z",
+          "canonical": true
+        },
+        {
+          "entity_id": "person-3277b65ed51db15f",
+          "source_id": "home",
+          "slug": "people/julia-okafor",
+          "title": "Julia Okafor",
+          "confidence": 1,
+          "established_by": "dedupe:confirm",
+          "established_at": "2026-12-01T16:49:50.064Z",
+          "canonical": false
+        }
+      ]
+    },
+    {
+      "entity_id": "person-3385587b46725a84",
+      "canonical": {
+        "entity_id": "person-3385587b46725a84",
+        "source_id": "work",
+        "slug": "people/mikhail-brandt",
+        "title": "Mikhail Brandt",
+        "confidence": 1,
+        "established_by": "dedupe:confirm",
+        "established_at": "2026-12-01T16:49:50.064Z",
+        "canonical": true
+      },
+      "members": [
+        {
+          "entity_id": "person-3385587b46725a84",
+          "source_id": "work",
+          "slug": "people/mikhail-brandt",
+          "title": "Mikhail Brandt",
+          "confidence": 1,
+          "established_by": "dedupe:confirm",
+          "established_at": "2026-12-01T16:49:50.064Z",
+          "canonical": true
+        },
+        {
+          "entity_id": "person-3385587b46725a84",
+          "source_id": "home",
+          "slug": "people/michail-brandt",
+          "title": "Michail Brandt",
+          "confidence": 1,
+          "established_by": "dedupe:confirm",
+          "established_at": "2026-12-01T16:49:50.064Z",
+          "canonical": false
+        }
+      ]
+    },
+    {
+      "entity_id": "person-376f6076de8c8ad8",
+      "canonical": {
+        "entity_id": "person-376f6076de8c8ad8",
+        "source_id": "work",
+        "slug": "people/fyodor-brandt",
+        "title": "Fyodor Brandt",
+        "confidence": 1,
+        "established_by": "dedupe:confirm",
+        "established_at": "2026-12-01T16:49:50.064Z",
+        "canonical": true
+      },
+      "members": [
+        {
+          "entity_id": "person-376f6076de8c8ad8",
+          "source_id": "work",
+          "slug": "people/fyodor-brandt",
+          "title": "Fyodor Brandt",
+          "confidence": 1,
+          "established_by": "dedupe:confirm",
+          "established_at": "2026-12-01T16:49:50.064Z",
+          "canonical": true
+        },
+        {
+          "entity_id": "person-376f6076de8c8ad8",
+          "source_id": "home",
+          "slug": "people/fedor-brandt",
+          "title": "Fedor Brandt",
+          "confidence": 1,
+          "established_by": "dedupe:confirm",
+          "established_at": "2026-12-01T16:49:50.064Z",
+          "canonical": false
+        }
+      ]
+    },
+    {
+      "entity_id": "person-3f574401832b78b2",
+      "canonical": {
+        "entity_id": "person-3f574401832b78b2",
+        "source_id": "work",
+        "slug": "people/mohammed-vance",
+        "title": "Mohammed Vance",
+        "confidence": 1,
+        "established_by": "dedupe:confirm",
+        "established_at": "2026-12-01T16:49:50.064Z",
+        "canonical": true
+      },
+      "members": [
+        {
+          "entity_id": "person-3f574401832b78b2",
+          "source_id": "work",
+          "slug": "people/mohammed-vance",
+          "title": "Mohammed Vance",
+          "confidence": 1,
+          "established_by": "dedupe:confirm",
+          "established_at": "2026-12-01T16:49:50.064Z",
+          "canonical": true
+        },
+        {
+          "entity_id": "person-3f574401832b78b2",
+          "source_id": "home",
+          "slug": "people/muhammad-vance",
+          "title": "Muhammad Vance",
+          "confidence": 1,
+          "established_by": "dedupe:confirm",
+          "established_at": "2026-12-01T16:49:50.064Z",
+          "canonical": false
+        }
+      ]
+    },
+    {
+      "entity_id": "person-67c602cb492667e0",
+      "canonical": {
+        "entity_id": "person-67c602cb492667e0",
+        "source_id": "work",
+        "slug": "people/iris-castell",
+        "title": "Iris Castell",
+        "confidence": 1,
+        "established_by": "dedupe:confirm",
+        "established_at": "2026-12-01T16:49:50.064Z",
+        "canonical": true
+      },
+      "members": [
+        {
+          "entity_id": "person-67c602cb492667e0",
+          "source_id": "work",
+          "slug": "people/iris-castell",
+          "title": "Iris Castell",
+          "confidence": 1,
+          "established_by": "dedupe:confirm",
+          "established_at": "2026-12-01T16:49:50.064Z",
+          "canonical": true
+        },
+        {
+          "entity_id": "person-67c602cb492667e0",
+          "source_id": "home",
+          "slug": "people/iris-zeller",
+          "title": "Iris Zeller",
+          "confidence": 1,
+          "established_by": "dedupe:confirm",
+          "established_at": "2026-12-01T16:49:50.064Z",
+          "canonical": false
+        }
+      ]
+    },
+    {
+      "entity_id": "person-6a0d40323ad7bef6",
+      "canonical": {
+        "entity_id": "person-6a0d40323ad7bef6",
+        "source_id": "work",
+        "slug": "people/pavel-tamsin",
+        "title": "Pavel Tamsin",
+        "confidence": 1,
+        "established_by": "dedupe:confirm",
+        "established_at": "2026-12-01T16:49:50.064Z",
+        "canonical": true
+      },
+      "members": [
+        {
+          "entity_id": "person-6a0d40323ad7bef6",
+          "source_id": "work",
+          "slug": "people/pavel-tamsin",
+          "title": "Pavel Tamsin",
+          "confidence": 1,
+          "established_by": "dedupe:confirm",
+          "established_at": "2026-12-01T16:49:50.064Z",
+          "canonical": true
+        },
+        {
+          "entity_id": "person-6a0d40323ad7bef6",
+          "source_id": "home",
+          "slug": "people/pavel-dahl",
+          "title": "Pavel Dahl",
+          "confidence": 1,
+          "established_by": "dedupe:confirm",
+          "established_at": "2026-12-01T16:49:50.064Z",
+          "canonical": false
+        }
+      ]
+    },
+    {
+      "entity_id": "person-75b6fb474d8ff053",
+      "canonical": {
+        "entity_id": "person-75b6fb474d8ff053",
+        "source_id": "work",
+        "slug": "people/yevgeny-ulloa",
+        "title": "Yevgeny Ulloa",
+        "confidence": 1,
+        "established_by": "dedupe:confirm",
+        "established_at": "2026-12-01T16:49:50.064Z",
+        "canonical": true
+      },
+      "members": [
+        {
+          "entity_id": "person-75b6fb474d8ff053",
+          "source_id": "work",
+          "slug": "people/yevgeny-ulloa",
+          "title": "Yevgeny Ulloa",
+          "confidence": 1,
+          "established_by": "dedupe:confirm",
+          "established_at": "2026-12-01T16:49:50.064Z",
+          "canonical": true
+        },
+        {
+          "entity_id": "person-75b6fb474d8ff053",
+          "source_id": "home",
+          "slug": "people/evgeny-ulloa",
+          "title": "Evgeny Ulloa",
+          "confidence": 1,
+          "established_by": "dedupe:confirm",
+          "established_at": "2026-12-01T16:49:50.064Z",
+          "canonical": false
+        }
+      ]
+    },
+    {
+      "entity_id": "person-775ed00b03d309dd",
+      "canonical": {
+        "entity_id": "person-775ed00b03d309dd",
+        "source_id": "work",
+        "slug": "people/dmitri-ostrow",
+        "title": "Dmitri Ostrow",
+        "confidence": 1,
+        "established_by": "dedupe:confirm",
+        "established_at": "2026-12-01T16:49:50.064Z",
+        "canonical": true
+      },
+      "members": [
+        {
+          "entity_id": "person-775ed00b03d309dd",
+          "source_id": "work",
+          "slug": "people/dmitri-ostrow",
+          "title": "Dmitri Ostrow",
+          "confidence": 1,
+          "established_by": "dedupe:confirm",
+          "established_at": "2026-12-01T16:49:50.064Z",
+          "canonical": true
+        },
+        {
+          "entity_id": "person-775ed00b03d309dd",
+          "source_id": "home",
+          "slug": "people/dmitry-ostrow",
+          "title": "Dmitry Ostrow",
+          "confidence": 1,
+          "established_by": "dedupe:confirm",
+          "established_at": "2026-12-01T16:49:50.064Z",
+          "canonical": false
+        }
+      ]
+    },
+    {
+      "entity_id": "person-77af6cd6da676740",
+      "canonical": {
+        "entity_id": "person-77af6cd6da676740",
+        "source_id": "work",
+        "slug": "people/daniel-mabry",
+        "title": "Daniel Mabry",
+        "confidence": 1,
+        "established_by": "dedupe:confirm",
+        "established_at": "2026-12-01T16:49:50.064Z",
+        "canonical": true
+      },
+      "members": [
+        {
+          "entity_id": "person-77af6cd6da676740",
+          "source_id": "work",
+          "slug": "people/daniel-mabry",
+          "title": "Daniel Mabry",
+          "confidence": 1,
+          "established_by": "dedupe:confirm",
+          "established_at": "2026-12-01T16:49:50.064Z",
+          "canonical": true
+        },
+        {
+          "entity_id": "person-77af6cd6da676740",
+          "source_id": "home",
+          "slug": "people/daniel-reeves",
+          "title": "Daniel Reeves",
+          "confidence": 1,
+          "established_by": "dedupe:confirm",
+          "established_at": "2026-12-01T16:49:50.064Z",
+          "canonical": false
+        }
+      ]
+    },
+    {
+      "entity_id": "person-7ed5031c8057eb59",
+      "canonical": {
+        "entity_id": "person-7ed5031c8057eb59",
+        "source_id": "work",
+        "slug": "people/mateo-tamsin",
+        "title": "Mateo Tamsin",
+        "confidence": 1,
+        "established_by": "dedupe:confirm",
+        "established_at": "2026-12-01T16:49:50.064Z",
+        "canonical": true
+      },
+      "members": [
+        {
+          "entity_id": "person-7ed5031c8057eb59",
+          "source_id": "work",
+          "slug": "people/mateo-tamsin",
+          "title": "Mateo Tamsin",
+          "confidence": 1,
+          "established_by": "dedupe:confirm",
+          "established_at": "2026-12-01T16:49:50.064Z",
+          "canonical": true
+        },
+        {
+          "entity_id": "person-7ed5031c8057eb59",
+          "source_id": "home",
+          "slug": "people/mateo-hartigan",
+          "title": "Mateo Hartigan",
+          "confidence": 1,
+          "established_by": "dedupe:confirm",
+          "established_at": "2026-12-01T16:49:50.064Z",
+          "canonical": false
+        }
+      ]
+    },
+    {
+      "entity_id": "person-8260cd5f13196684",
+      "canonical": {
+        "entity_id": "person-8260cd5f13196684",
+        "source_id": "work",
+        "slug": "people/mohammed-halloran",
+        "title": "Mohammed Halloran",
+        "confidence": 1,
+        "established_by": "dedupe:confirm",
+        "established_at": "2026-12-01T16:49:50.064Z",
+        "canonical": true
+      },
+      "members": [
+        {
+          "entity_id": "person-8260cd5f13196684",
+          "source_id": "work",
+          "slug": "people/mohammed-halloran",
+          "title": "Mohammed Halloran",
+          "confidence": 1,
+          "established_by": "dedupe:confirm",
+          "established_at": "2026-12-01T16:49:50.064Z",
+          "canonical": true
+        },
+        {
+          "entity_id": "person-8260cd5f13196684",
+          "source_id": "home",
+          "slug": "people/muhammad-halloran",
+          "title": "Muhammad Halloran",
+          "confidence": 1,
+          "established_by": "dedupe:confirm",
+          "established_at": "2026-12-01T16:49:50.064Z",
+          "canonical": false
+        }
+      ]
+    },
+    {
+      "entity_id": "person-84c6ca9a9baf524b",
+      "canonical": {
+        "entity_id": "person-84c6ca9a9baf524b",
+        "source_id": "work",
+        "slug": "people/yuliya-zeller",
+        "title": "Yuliya Zeller",
+        "confidence": 1,
+        "established_by": "dedupe:confirm",
+        "established_at": "2026-12-01T16:49:50.064Z",
+        "canonical": true
+      },
+      "members": [
+        {
+          "entity_id": "person-84c6ca9a9baf524b",
+          "source_id": "work",
+          "slug": "people/yuliya-zeller",
+          "title": "Yuliya Zeller",
+          "confidence": 1,
+          "established_by": "dedupe:confirm",
+          "established_at": "2026-12-01T16:49:50.064Z",
+          "canonical": true
+        },
+        {
+          "entity_id": "person-84c6ca9a9baf524b",
+          "source_id": "home",
+          "slug": "people/julia-zeller",
+          "title": "Julia Zeller",
+          "confidence": 1,
+          "established_by": "dedupe:confirm",
+          "established_at": "2026-12-01T16:49:50.064Z",
+          "canonical": false
+        }
+      ]
+    },
+    {
+      "entity_id": "person-8b89859f79940eec",
+      "canonical": {
+        "entity_id": "person-8b89859f79940eec",
+        "source_id": "work",
+        "slug": "people/yara-castell",
+        "title": "Yara Castell",
+        "confidence": 1,
+        "established_by": "dedupe:confirm",
+        "established_at": "2026-12-01T16:49:50.064Z",
+        "canonical": true
+      },
+      "members": [
+        {
+          "entity_id": "person-8b89859f79940eec",
+          "source_id": "work",
+          "slug": "people/yara-castell",
+          "title": "Yara Castell",
+          "confidence": 1,
+          "established_by": "dedupe:confirm",
+          "established_at": "2026-12-01T16:49:50.064Z",
+          "canonical": true
+        },
+        {
+          "entity_id": "person-8b89859f79940eec",
+          "source_id": "home",
+          "slug": "people/yara-mabry",
+          "title": "Yara Mabry",
+          "confidence": 1,
+          "established_by": "dedupe:confirm",
+          "established_at": "2026-12-01T16:49:50.064Z",
+          "canonical": false
+        }
+      ]
+    },
+    {
+      "entity_id": "person-96150dab25deccc3",
+      "canonical": {
+        "entity_id": "person-96150dab25deccc3",
+        "source_id": "work",
+        "slug": "people/mikhail-vance",
+        "title": "Mikhail Vance",
+        "confidence": 1,
+        "established_by": "dedupe:confirm",
+        "established_at": "2026-12-01T16:49:50.064Z",
+        "canonical": true
+      },
+      "members": [
+        {
+          "entity_id": "person-96150dab25deccc3",
+          "source_id": "work",
+          "slug": "people/mikhail-vance",
+          "title": "Mikhail Vance",
+          "confidence": 1,
+          "established_by": "dedupe:confirm",
+          "established_at": "2026-12-01T16:49:50.064Z",
+          "canonical": true
+        },
+        {
+          "entity_id": "person-96150dab25deccc3",
+          "source_id": "home",
+          "slug": "people/michail-vance",
+          "title": "Michail Vance",
+          "confidence": 1,
+          "established_by": "dedupe:confirm",
+          "established_at": "2026-12-01T16:49:50.064Z",
+          "canonical": false
+        }
+      ]
+    },
+    {
+      "entity_id": "person-a15b94190b63e591",
+      "canonical": {
+        "entity_id": "person-a15b94190b63e591",
+        "source_id": "work",
+        "slug": "people/andrei-esposito",
+        "title": "Andrei Esposito",
+        "confidence": 1,
+        "established_by": "dedupe:confirm",
+        "established_at": "2026-12-01T16:49:50.064Z",
+        "canonical": true
+      },
+      "members": [
+        {
+          "entity_id": "person-a15b94190b63e591",
+          "source_id": "work",
+          "slug": "people/andrei-esposito",
+          "title": "Andrei Esposito",
+          "confidence": 1,
+          "established_by": "dedupe:confirm",
+          "established_at": "2026-12-01T16:49:50.064Z",
+          "canonical": true
+        },
+        {
+          "entity_id": "person-a15b94190b63e591",
+          "source_id": "home",
+          "slug": "people/andrey-esposito",
+          "title": "Andrey Esposito",
+          "confidence": 1,
+          "established_by": "dedupe:confirm",
+          "established_at": "2026-12-01T16:49:50.064Z",
+          "canonical": false
+        }
+      ]
+    },
+    {
+      "entity_id": "person-a53f3a9605d965a4",
+      "canonical": {
+        "entity_id": "person-a53f3a9605d965a4",
+        "source_id": "work",
+        "slug": "people/nadia-quinlan",
+        "title": "Nadia Quinlan",
+        "confidence": 1,
+        "established_by": "dedupe:confirm",
+        "established_at": "2026-12-01T16:49:50.064Z",
+        "canonical": true
+      },
+      "members": [
+        {
+          "entity_id": "person-a53f3a9605d965a4",
+          "source_id": "work",
+          "slug": "people/nadia-quinlan",
+          "title": "Nadia Quinlan",
+          "confidence": 1,
+          "established_by": "dedupe:confirm",
+          "established_at": "2026-12-01T16:49:50.064Z",
+          "canonical": true
+        },
+        {
+          "entity_id": "person-a53f3a9605d965a4",
+          "source_id": "home",
+          "slug": "people/nadia-sato",
+          "title": "Nadia Sato",
+          "confidence": 1,
+          "established_by": "dedupe:confirm",
+          "established_at": "2026-12-01T16:49:50.064Z",
+          "canonical": false
+        }
+      ]
+    },
+    {
+      "entity_id": "person-acff99f9991ce091",
+      "canonical": {
+        "entity_id": "person-acff99f9991ce091",
+        "source_id": "work",
+        "slug": "people/maya-moreau",
+        "title": "Maya Moreau",
+        "confidence": 1,
+        "established_by": "dedupe:confirm",
+        "established_at": "2026-12-01T16:49:50.064Z",
+        "canonical": true
+      },
+      "members": [
+        {
+          "entity_id": "person-acff99f9991ce091",
+          "source_id": "work",
+          "slug": "people/maya-moreau",
+          "title": "Maya Moreau",
+          "confidence": 1,
+          "established_by": "dedupe:confirm",
+          "established_at": "2026-12-01T16:49:50.064Z",
+          "canonical": true
+        },
+        {
+          "entity_id": "person-acff99f9991ce091",
+          "source_id": "home",
+          "slug": "people/maya-kowal",
+          "title": "Maya Kowal",
+          "confidence": 1,
+          "established_by": "dedupe:confirm",
+          "established_at": "2026-12-01T16:49:50.064Z",
+          "canonical": false
+        }
+      ]
+    },
+    {
+      "entity_id": "person-ada9e6c471477acb",
+      "canonical": {
+        "entity_id": "person-ada9e6c471477acb",
+        "source_id": "work",
+        "slug": "people/lena-yilmaz",
+        "title": "Lena Yilmaz",
+        "confidence": 1,
+        "established_by": "dedupe:confirm",
+        "established_at": "2026-12-01T16:49:50.064Z",
+        "canonical": true
+      },
+      "members": [
+        {
+          "entity_id": "person-ada9e6c471477acb",
+          "source_id": "work",
+          "slug": "people/lena-yilmaz",
+          "title": "Lena Yilmaz",
+          "confidence": 1,
+          "established_by": "dedupe:confirm",
+          "established_at": "2026-12-01T16:49:50.064Z",
+          "canonical": true
+        },
+        {
+          "entity_id": "person-ada9e6c471477acb",
+          "source_id": "home",
+          "slug": "people/lena-whitlow",
+          "title": "Lena Whitlow",
+          "confidence": 1,
+          "established_by": "dedupe:confirm",
+          "established_at": "2026-12-01T16:49:50.064Z",
+          "canonical": false
+        }
+      ]
+    },
+    {
+      "entity_id": "person-b2401d39c3c7eb29",
+      "canonical": {
+        "entity_id": "person-b2401d39c3c7eb29",
+        "source_id": "work",
+        "slug": "people/nadia-lorne",
+        "title": "Nadia Lorne",
+        "confidence": 1,
+        "established_by": "dedupe:confirm",
+        "established_at": "2026-12-01T16:49:50.064Z",
+        "canonical": true
+      },
+      "members": [
+        {
+          "entity_id": "person-b2401d39c3c7eb29",
+          "source_id": "work",
+          "slug": "people/nadia-lorne",
+          "title": "Nadia Lorne",
+          "confidence": 1,
+          "established_by": "dedupe:confirm",
+          "established_at": "2026-12-01T16:49:50.064Z",
+          "canonical": true
+        },
+        {
+          "entity_id": "person-b2401d39c3c7eb29",
+          "source_id": "home",
+          "slug": "people/nadia-teague",
+          "title": "Nadia Teague",
+          "confidence": 1,
+          "established_by": "dedupe:confirm",
+          "established_at": "2026-12-01T16:49:50.064Z",
+          "canonical": false
+        }
+      ]
+    },
+    {
+      "entity_id": "person-b5d47b02702759e7",
+      "canonical": {
+        "entity_id": "person-b5d47b02702759e7",
+        "source_id": "work",
+        "slug": "people/ksenia-reeves",
+        "title": "Ksenia Reeves",
+        "confidence": 1,
+        "established_by": "dedupe:confirm",
+        "established_at": "2026-12-01T16:49:50.064Z",
+        "canonical": true
+      },
+      "members": [
+        {
+          "entity_id": "person-b5d47b02702759e7",
+          "source_id": "work",
+          "slug": "people/ksenia-reeves",
+          "title": "Ksenia Reeves",
+          "confidence": 1,
+          "established_by": "dedupe:confirm",
+          "established_at": "2026-12-01T16:49:50.064Z",
+          "canonical": true
+        },
+        {
+          "entity_id": "person-b5d47b02702759e7",
+          "source_id": "home",
+          "slug": "people/xenia-reeves",
+          "title": "Xenia Reeves",
+          "confidence": 1,
+          "established_by": "dedupe:confirm",
+          "established_at": "2026-12-01T16:49:50.064Z",
+          "canonical": false
+        }
+      ]
+    },
+    {
+      "entity_id": "person-ba59ae3fa3648c18",
+      "canonical": {
+        "entity_id": "person-ba59ae3fa3648c18",
+        "source_id": "work",
+        "slug": "people/yuliya-ulloa",
+        "title": "Yuliya Ulloa",
+        "confidence": 1,
+        "established_by": "dedupe:confirm",
+        "established_at": "2026-12-01T16:49:50.064Z",
+        "canonical": true
+      },
+      "members": [
+        {
+          "entity_id": "person-ba59ae3fa3648c18",
+          "source_id": "work",
+          "slug": "people/yuliya-ulloa",
+          "title": "Yuliya Ulloa",
+          "confidence": 1,
+          "established_by": "dedupe:confirm",
+          "established_at": "2026-12-01T16:49:50.064Z",
+          "canonical": true
+        },
+        {
+          "entity_id": "person-ba59ae3fa3648c18",
+          "source_id": "home",
+          "slug": "people/julia-ulloa",
+          "title": "Julia Ulloa",
+          "confidence": 1,
+          "established_by": "dedupe:confirm",
+          "established_at": "2026-12-01T16:49:50.064Z",
+          "canonical": false
+        }
+      ]
+    },
+    {
+      "entity_id": "person-bdb4bd244f795613",
+      "canonical": {
+        "entity_id": "person-bdb4bd244f795613",
+        "source_id": "work",
+        "slug": "people/natalya-ibsen",
+        "title": "Natalya Ibsen",
+        "confidence": 1,
+        "established_by": "dedupe:confirm",
+        "established_at": "2026-12-01T16:49:50.064Z",
+        "canonical": true
+      },
+      "members": [
+        {
+          "entity_id": "person-bdb4bd244f795613",
+          "source_id": "work",
+          "slug": "people/natalya-ibsen",
+          "title": "Natalya Ibsen",
+          "confidence": 1,
+          "established_by": "dedupe:confirm",
+          "established_at": "2026-12-01T16:49:50.064Z",
+          "canonical": true
+        },
+        {
+          "entity_id": "person-bdb4bd244f795613",
+          "source_id": "home",
+          "slug": "people/natalia-ibsen",
+          "title": "Natalia Ibsen",
+          "confidence": 1,
+          "established_by": "dedupe:confirm",
+          "established_at": "2026-12-01T16:49:50.064Z",
+          "canonical": false
+        }
+      ]
+    },
+    {
+      "entity_id": "person-c257d49bd5c17464",
+      "canonical": {
+        "entity_id": "person-c257d49bd5c17464",
+        "source_id": "work",
+        "slug": "people/natalya-corrigan",
+        "title": "Natalya Corrigan",
+        "confidence": 1,
+        "established_by": "dedupe:confirm",
+        "established_at": "2026-12-01T16:49:50.064Z",
+        "canonical": true
+      },
+      "members": [
+        {
+          "entity_id": "person-c257d49bd5c17464",
+          "source_id": "work",
+          "slug": "people/natalya-corrigan",
+          "title": "Natalya Corrigan",
+          "confidence": 1,
+          "established_by": "dedupe:confirm",
+          "established_at": "2026-12-01T16:49:50.064Z",
+          "canonical": true
+        },
+        {
+          "entity_id": "person-c257d49bd5c17464",
+          "source_id": "home",
+          "slug": "people/natalia-corrigan",
+          "title": "Natalia Corrigan",
+          "confidence": 1,
+          "established_by": "dedupe:confirm",
+          "established_at": "2026-12-01T16:49:50.064Z",
+          "canonical": false
+        }
+      ]
+    },
+    {
+      "entity_id": "person-c939a0827b87ca94",
+      "canonical": {
+        "entity_id": "person-c939a0827b87ca94",
+        "source_id": "work",
+        "slug": "people/elias-ibsen",
+        "title": "Elias Ibsen",
+        "confidence": 1,
+        "established_by": "dedupe:confirm",
+        "established_at": "2026-12-01T16:49:50.064Z",
+        "canonical": true
+      },
+      "members": [
+        {
+          "entity_id": "person-c939a0827b87ca94",
+          "source_id": "work",
+          "slug": "people/elias-ibsen",
+          "title": "Elias Ibsen",
+          "confidence": 1,
+          "established_by": "dedupe:confirm",
+          "established_at": "2026-12-01T16:49:50.064Z",
+          "canonical": true
+        },
+        {
+          "entity_id": "person-c939a0827b87ca94",
+          "source_id": "home",
+          "slug": "people/elias-kowal",
+          "title": "Elias Kowal",
+          "confidence": 1,
+          "established_by": "dedupe:confirm",
+          "established_at": "2026-12-01T16:49:50.064Z",
+          "canonical": false
+        }
+      ]
+    },
+    {
+      "entity_id": "person-ce310ac9a1367c3d",
+      "canonical": {
+        "entity_id": "person-ce310ac9a1367c3d",
+        "source_id": "work",
+        "slug": "people/clara-ahn",
+        "title": "Clara Ahn",
+        "confidence": 1,
+        "established_by": "dedupe:confirm",
+        "established_at": "2026-12-01T16:49:50.064Z",
+        "canonical": true
+      },
+      "members": [
+        {
+          "entity_id": "person-ce310ac9a1367c3d",
+          "source_id": "work",
+          "slug": "people/clara-ahn",
+          "title": "Clara Ahn",
+          "confidence": 1,
+          "established_by": "dedupe:confirm",
+          "established_at": "2026-12-01T16:49:50.064Z",
+          "canonical": true
+        },
+        {
+          "entity_id": "person-ce310ac9a1367c3d",
+          "source_id": "home",
+          "slug": "people/clara-tamsin",
+          "title": "Clara Tamsin",
+          "confidence": 1,
+          "established_by": "dedupe:confirm",
+          "established_at": "2026-12-01T16:49:50.064Z",
+          "canonical": false
+        }
+      ]
+    },
+    {
+      "entity_id": "person-d79d5f171cf09d75",
+      "canonical": {
+        "entity_id": "person-d79d5f171cf09d75",
+        "source_id": "work",
+        "slug": "people/idris-ostrow",
+        "title": "Idris Ostrow",
+        "confidence": 1,
+        "established_by": "dedupe:confirm",
+        "established_at": "2026-12-01T16:49:50.064Z",
+        "canonical": true
+      },
+      "members": [
+        {
+          "entity_id": "person-d79d5f171cf09d75",
+          "source_id": "work",
+          "slug": "people/idris-ostrow",
+          "title": "Idris Ostrow",
+          "confidence": 1,
+          "established_by": "dedupe:confirm",
+          "established_at": "2026-12-01T16:49:50.064Z",
+          "canonical": true
+        },
+        {
+          "entity_id": "person-d79d5f171cf09d75",
+          "source_id": "home",
+          "slug": "people/idris-zeller",
+          "title": "Idris Zeller",
+          "confidence": 1,
+          "established_by": "dedupe:confirm",
+          "established_at": "2026-12-01T16:49:50.064Z",
+          "canonical": false
+        }
+      ]
+    },
+    {
+      "entity_id": "person-d8ab3736ba984d2f",
+      "canonical": {
+        "entity_id": "person-d8ab3736ba984d2f",
+        "source_id": "work",
+        "slug": "people/sergei-okafor",
+        "title": "Sergei Okafor",
+        "confidence": 1,
+        "established_by": "dedupe:confirm",
+        "established_at": "2026-12-01T16:49:50.064Z",
+        "canonical": true
+      },
+      "members": [
+        {
+          "entity_id": "person-d8ab3736ba984d2f",
+          "source_id": "work",
+          "slug": "people/sergei-okafor",
+          "title": "Sergei Okafor",
+          "confidence": 1,
+          "established_by": "dedupe:confirm",
+          "established_at": "2026-12-01T16:49:50.064Z",
+          "canonical": true
+        },
+        {
+          "entity_id": "person-d8ab3736ba984d2f",
+          "source_id": "home",
+          "slug": "people/sergey-okafor",
+          "title": "Sergey Okafor",
+          "confidence": 1,
+          "established_by": "dedupe:confirm",
+          "established_at": "2026-12-01T16:49:50.064Z",
+          "canonical": false
+        }
+      ]
+    },
+    {
+      "entity_id": "person-e0292f1070097f0e",
+      "canonical": {
+        "entity_id": "person-e0292f1070097f0e",
+        "source_id": "work",
+        "slug": "people/clara-feld",
+        "title": "Clara Feld",
+        "confidence": 1,
+        "established_by": "dedupe:confirm",
+        "established_at": "2026-12-01T16:49:50.064Z",
+        "canonical": true
+      },
+      "members": [
+        {
+          "entity_id": "person-e0292f1070097f0e",
+          "source_id": "work",
+          "slug": "people/clara-feld",
+          "title": "Clara Feld",
+          "confidence": 1,
+          "established_by": "dedupe:confirm",
+          "established_at": "2026-12-01T16:49:50.064Z",
+          "canonical": true
+        },
+        {
+          "entity_id": "person-e0292f1070097f0e",
+          "source_id": "home",
+          "slug": "people/clara-teague",
+          "title": "Clara Teague",
+          "confidence": 1,
+          "established_by": "dedupe:confirm",
+          "established_at": "2026-12-01T16:49:50.064Z",
+          "canonical": false
+        }
+      ]
+    },
+    {
+      "entity_id": "person-e02c4ae1270431ff",
+      "canonical": {
+        "entity_id": "person-e02c4ae1270431ff",
+        "source_id": "work",
+        "slug": "people/ravi-rhee",
+        "title": "Ravi Rhee",
+        "confidence": 1,
+        "established_by": "dedupe:confirm",
+        "established_at": "2026-12-01T16:49:50.064Z",
+        "canonical": true
+      },
+      "members": [
+        {
+          "entity_id": "person-e02c4ae1270431ff",
+          "source_id": "work",
+          "slug": "people/ravi-rhee",
+          "title": "Ravi Rhee",
+          "confidence": 1,
+          "established_by": "dedupe:confirm",
+          "established_at": "2026-12-01T16:49:50.064Z",
+          "canonical": true
+        },
+        {
+          "entity_id": "person-e02c4ae1270431ff",
+          "source_id": "home",
+          "slug": "people/ravi-mabry",
+          "title": "Ravi Mabry",
+          "confidence": 1,
+          "established_by": "dedupe:confirm",
+          "established_at": "2026-12-01T16:49:50.064Z",
+          "canonical": false
+        }
+      ]
+    },
+    {
+      "entity_id": "person-e7d18dedda36882f",
+      "canonical": {
+        "entity_id": "person-e7d18dedda36882f",
+        "source_id": "work",
+        "slug": "people/nadia-ostrow",
+        "title": "Nadia Ostrow",
+        "confidence": 1,
+        "established_by": "dedupe:confirm",
+        "established_at": "2026-12-01T16:49:50.064Z",
+        "canonical": true
+      },
+      "members": [
+        {
+          "entity_id": "person-e7d18dedda36882f",
+          "source_id": "work",
+          "slug": "people/nadia-ostrow",
+          "title": "Nadia Ostrow",
+          "confidence": 1,
+          "established_by": "dedupe:confirm",
+          "established_at": "2026-12-01T16:49:50.064Z",
+          "canonical": true
+        },
+        {
+          "entity_id": "person-e7d18dedda36882f",
+          "source_id": "home",
+          "slug": "people/nadia-dahl",
+          "title": "Nadia Dahl",
+          "confidence": 1,
+          "established_by": "dedupe:confirm",
+          "established_at": "2026-12-01T16:49:50.064Z",
+          "canonical": false
+        }
+      ]
+    },
+    {
+      "entity_id": "person-eefa6028d0dfd755",
+      "canonical": {
+        "entity_id": "person-eefa6028d0dfd755",
+        "source_id": "work",
+        "slug": "people/theo-corrigan",
+        "title": "Theo Corrigan",
+        "confidence": 1,
+        "established_by": "dedupe:confirm",
+        "established_at": "2026-12-01T16:49:50.064Z",
+        "canonical": true
+      },
+      "members": [
+        {
+          "entity_id": "person-eefa6028d0dfd755",
+          "source_id": "work",
+          "slug": "people/theo-corrigan",
+          "title": "Theo Corrigan",
+          "confidence": 1,
+          "established_by": "dedupe:confirm",
+          "established_at": "2026-12-01T16:49:50.064Z",
+          "canonical": true
+        },
+        {
+          "entity_id": "person-eefa6028d0dfd755",
+          "source_id": "home",
+          "slug": "people/theo-feld",
+          "title": "Theo Feld",
+          "confidence": 1,
+          "established_by": "dedupe:confirm",
+          "established_at": "2026-12-01T16:49:50.064Z",
+          "canonical": false
+        }
+      ]
+    },
+    {
+      "entity_id": "person-fc36eed3072ae863",
+      "canonical": {
+        "entity_id": "person-fc36eed3072ae863",
+        "source_id": "work",
+        "slug": "people/aleksandr-teague",
+        "title": "Aleksandr Teague",
+        "confidence": 1,
+        "established_by": "dedupe:confirm",
+        "established_at": "2026-12-01T16:49:50.064Z",
+        "canonical": true
+      },
+      "members": [
+        {
+          "entity_id": "person-fc36eed3072ae863",
+          "source_id": "work",
+          "slug": "people/aleksandr-teague",
+          "title": "Aleksandr Teague",
+          "confidence": 1,
+          "established_by": "dedupe:confirm",
+          "established_at": "2026-12-01T16:49:50.064Z",
+          "canonical": true
+        },
+        {
+          "entity_id": "person-fc36eed3072ae863",
+          "source_id": "home",
+          "slug": "people/alexander-teague",
+          "title": "Alexander Teague",
+          "confidence": 1,
+          "established_by": "dedupe:confirm",
+          "established_at": "2026-12-01T16:49:50.064Z",
+          "canonical": false
+        }
+      ]
+    },
+    {
+      "entity_id": "person-fe79eb2b2b23cde3",
+      "canonical": {
+        "entity_id": "person-fe79eb2b2b23cde3",
+        "source_id": "work",
+        "slug": "people/ksenia-abara",
+        "title": "Ksenia Abara",
+        "confidence": 1,
+        "established_by": "dedupe:confirm",
+        "established_at": "2026-12-01T16:49:50.064Z",
+        "canonical": true
+      },
+      "members": [
+        {
+          "entity_id": "person-fe79eb2b2b23cde3",
+          "source_id": "work",
+          "slug": "people/ksenia-abara",
+          "title": "Ksenia Abara",
+          "confidence": 1,
+          "established_by": "dedupe:confirm",
+          "established_at": "2026-12-01T16:49:50.064Z",
+          "canonical": true
+        },
+        {
+          "entity_id": "person-fe79eb2b2b23cde3",
+          "source_id": "home",
+          "slug": "people/xenia-abara",
+          "title": "Xenia Abara",
+          "confidence": 1,
+          "established_by": "dedupe:confirm",
+          "established_at": "2026-12-01T16:49:50.064Z",
+          "canonical": false
+        }
+      ]
+    }
+  ]
+}

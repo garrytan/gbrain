@@ -39,6 +39,7 @@ import { gbrainPin } from './gbrain-version.ts';
 import { DECIDE_OFF, withHermeticEnv } from './hermetic-env.ts';
 import { ProbeAccounting } from './probe-accounting.ts';
 import { BENCHMARK_VERSION, RECEIPT_SCHEMA_VERSION, noModelSpend, receiptPath, sourceTreeIdentity, writeReceipt, type Receipt } from './receipt.ts';
+import { EVAL_GATES_SCHEMA_VERSION } from './engine-bench/eval-gates.ts';
 import { EVALUATOR_CASES, EVALUATOR_NOW, PLAN_CASES, readyDocument, type CaseClass, type Doc, type FixtureOptions } from '../generators/swap-plan-adversary-cases.ts';
 
 export const CATEGORY = 'swap-plan-adversary';
@@ -53,6 +54,8 @@ export interface CaseRow {
   failing: string[];
   /** Plan layer: what the status document said the follower was doing. */
   follower_state?: string | null;
+  /** Plan layer: gbrain's drills.eval_gates_reason when eval gates did not pass. */
+  eval_gates_reason?: string | null;
   error?: string;
 }
 
@@ -229,9 +232,11 @@ export async function planRows(g: SwapGbrain, gut: GbrainUnderTest, home: string
       writeFileSync(join(dir, 'store', 'FORMAT'), JSON.stringify({ format_version: o.storeFormat ?? 3 }));
       writeFileSync(join(dir, 'drills', 'backup.json'), JSON.stringify({ version: 1, drill_id: 'd1', method: 'online_logical', epoch_id: pick(o.drillEpoch), seed_id: 'seed-1', op_id: null, via: 'in_process', started_at: iso(3), finished_at: iso(2.9), duration_ms: 1000, snapshot_ms: 1, restore_ms: 1, store_bytes: 1, snapshot_bytes: 1, generation: 1, engine_format_version: 3, pass: true, scratch_deleted: true }));
       const evals = 'abcdef0', gatesTag = o.rcTag ? `${tag}-rc1` : tag;
+      const defaultGate = { verdict: 'PASS', threshold: 'at least 0.9', measured: 0.95, rows: [], losses: [] };
       const file = JSON.stringify({
-        schema_version: 1, gbrain_commit: commit, gbrain_tag: gatesTag, rust_addon_sha256: addon, engine_format_version: 3, evals_commit: evals, generated_at: iso(48), target, status: 'FINAL',
-        gates: Object.fromEntries(['E1', 'E2', 'E3'].map(x => [x, { verdict: 'PASS', threshold: 0.9, measured: 0.95, rows: 100, losses: 0 }])), receipt_links: [], ...(o.gates ?? {}),
+        schema_version: EVAL_GATES_SCHEMA_VERSION, gbrain_commit: commit, gbrain_tag: gatesTag, rust_addon_sha256: addon,
+        engine_format_version: '3', evals_commit: evals, generated_at: iso(48), target, status: 'FINAL',
+        gates: Object.fromEntries(['E1', 'E2', 'E3'].map(x => [x, { ...defaultGate }])), receipt_links: [], ...(o.gates ?? {}),
       });
       const ref = 'e'.repeat(40), path = g.evalGatesPath(evals, tag);
       writeFileSync(join(dir, 'drills', 'eval-gates.json'), file);
@@ -269,7 +274,7 @@ export async function planRows(g: SwapGbrain, gut: GbrainUnderTest, home: string
           clock: () => virtualNow,
           sleep: async ms => { virtualNow += ms; },
         });
-        return { layer: 'plan', id, class: cls, name, verdict: v.verdict, reason: v.reason, failing: failingOf(v), follower_state: doc.follower?.state ?? null };
+        return { layer: 'plan', id, class: cls, name, verdict: v.verdict, reason: v.reason, failing: failingOf(v), follower_state: doc.follower?.state ?? null, eval_gates_reason: doc.drills?.eval_gates_reason ?? null };
       } catch (e) {
         const err = e as { code?: string; message?: string };
         if (err.code !== 'engine_swap_refused') throw e;

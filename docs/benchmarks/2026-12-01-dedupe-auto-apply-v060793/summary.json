@@ -1,0 +1,1611 @@
+{
+  "measured_on": "2026-12-01",
+  "gbrain_version": "0.60.793.0",
+  "gbrain_sha": "e463caf114003cae24ad9570b7064a32a6934c31",
+  "evals_commit": "88ed9fb385c1273266ba386abbd8dcaf49b8aa29",
+  "keyless": true,
+  "schema_pack": {
+    "name": "er_h2h_v1",
+    "person_identity_keys": [
+      "external_id"
+    ]
+  },
+  "worlds": {
+    "20261117": {
+      "label": "dev-default",
+      "ledger_sha256": "5e86b8bb5c1f6f01f1c378701390d94984457068b5816beda3e05b3ea4d28132",
+      "company_ledger_sha256": "02c80da5f3e20bff0c2a383fdb06c0fa751234bc201f15c9c4fe3c95ce7cd936",
+      "pages": {
+        "people_base": 1560,
+        "founders": 16,
+        "companies": 530,
+        "total": 2106
+      },
+      "db_only_disk_mutations": {
+        "world_files_checked": 2106,
+        "after_auto_apply": 0,
+        "after_reconcile": 0
+      },
+      "dedupe_classes": {
+        "classes": {
+          "C1": 39,
+          "C2": 53,
+          "C3": 43,
+          "C4": 0,
+          "C5": 100,
+          "C6": 443,
+          "C7": 20,
+          "M1": 0,
+          "X1": 0,
+          "X2": 0,
+          "C5+email+messaging": 0,
+          "C5+email+C4": 0,
+          "C5+messaging+C4": 0
+        },
+        "verdicts": {
+          "link": 82,
+          "collapse": 20,
+          "wait": 596,
+          "different": 0
+        },
+        "skipped": {
+          "large_groups": 0,
+          "already_linked": 0,
+          "decided_apart": 0,
+          "no_class": 0,
+          "copies": 245
+        }
+      },
+      "dedupe_auto_apply": {
+        "switches": {
+          "C2": "on",
+          "C7": "on"
+        },
+        "links_applied": 40,
+        "collapses_applied": 20,
+        "set_aside": 0
+      },
+      "dedupe_reconcile_company_identities": 17,
+      "identities_by_established_by": {
+        "dedupe:auto": 17,
+        "dedupe:confirm": 40
+      },
+      "arms": {
+        "auto-apply:applied": {
+          "person": {
+            "false_merge": {
+              "k": 0,
+              "n": 488,
+              "rate": 0,
+              "ci95": [
+                0,
+                0.007810359927576925
+              ]
+            },
+            "designed_recall": {
+              "k": 60,
+              "n": 312,
+              "rate": 0.19230769230769232,
+              "ci95": [
+                0.1524247099733421,
+                0.2396753622689153
+              ]
+            },
+            "precision": {
+              "k": 60,
+              "n": 60,
+              "rate": 1,
+              "ci95": [
+                0.93982814785791,
+                0.9999999999999998
+              ]
+            },
+            "recall": {
+              "k": 60,
+              "n": 312,
+              "rate": 0.19230769230769232,
+              "ci95": [
+                0.1524247099733421,
+                0.2396753622689153
+              ]
+            },
+            "b3": {
+              "precision": 1,
+              "recall": 0.8401015228426396,
+              "f1": 0.9131034482758621
+            },
+            "false_merges_anywhere": 0,
+            "false_merge_families": {}
+          },
+          "company": {
+            "false_merge": {
+              "k": 0,
+              "n": 172,
+              "rate": 0,
+              "ci95": [
+                0,
+                0.0218461496307948
+              ]
+            },
+            "designed_recall": {
+              "k": 0,
+              "n": 124,
+              "rate": 0,
+              "ci95": [
+                0,
+                0.030048615340677695
+              ]
+            },
+            "precision": {
+              "k": 0,
+              "n": 0,
+              "rate": null,
+              "ci95": null
+            },
+            "recall": {
+              "k": 0,
+              "n": 124,
+              "rate": 0,
+              "ci95": [
+                0,
+                0.030048615340677695
+              ]
+            },
+            "b3": {
+              "precision": 1,
+              "recall": 0.7660377358490567,
+              "f1": 0.8675213675213675
+            },
+            "false_merges_anywhere": 0,
+            "false_merge_families": {}
+          },
+          "combined": {
+            "false_merge": {
+              "k": 0,
+              "n": 676,
+              "rate": 0,
+              "ci95": [
+                0,
+                0.0056505215603617626
+              ]
+            },
+            "designed_recall": {
+              "k": 60,
+              "n": 436,
+              "rate": 0.13761467889908258,
+              "ci95": [
+                0.1084298570177665,
+                0.17312945563261137
+              ]
+            },
+            "precision": {
+              "k": 60,
+              "n": 60,
+              "rate": 1,
+              "ci95": [
+                0.93982814785791,
+                0.9999999999999998
+              ]
+            },
+            "recall": {
+              "k": 60,
+              "n": 436,
+              "rate": 0.13761467889908258,
+              "ci95": [
+                0.1084298570177665,
+                0.17312945563261137
+              ]
+            },
+            "b3": {
+              "precision": 1,
+              "recall": 0.8214624881291548,
+              "f1": 0.9019812304483837
+            },
+            "false_merges_anywhere": 0,
+            "false_merge_families": {}
+          },
+          "cross_type_merges": 0,
+          "verdict": {
+            "pass": false,
+            "shortfalls": [
+              "found 0 of 40 plain duplicates (same name, same email or domain, two sources; target all)"
+            ]
+          }
+        },
+        "reconcile:company-auto-link": {
+          "person": {
+            "false_merge": {
+              "k": 0,
+              "n": 488,
+              "rate": 0,
+              "ci95": [
+                0,
+                0.007810359927576925
+              ]
+            },
+            "designed_recall": {
+              "k": 0,
+              "n": 312,
+              "rate": 0,
+              "ci95": [
+                0,
+                0.012162617393668241
+              ]
+            },
+            "precision": {
+              "k": 0,
+              "n": 0,
+              "rate": null,
+              "ci95": null
+            },
+            "recall": {
+              "k": 0,
+              "n": 312,
+              "rate": 0,
+              "ci95": [
+                0,
+                0.012162617393668241
+              ]
+            },
+            "b3": {
+              "precision": 1,
+              "recall": 0.8020304568527918,
+              "f1": 0.8901408450704225
+            },
+            "false_merges_anywhere": 0,
+            "false_merge_families": {}
+          },
+          "company": {
+            "false_merge": {
+              "k": 0,
+              "n": 172,
+              "rate": 0,
+              "ci95": [
+                0,
+                0.0218461496307948
+              ]
+            },
+            "designed_recall": {
+              "k": 17,
+              "n": 124,
+              "rate": 0.13709677419354838,
+              "ci95": [
+                0.08739044155158841,
+                0.2086125857118067
+              ]
+            },
+            "precision": {
+              "k": 17,
+              "n": 17,
+              "rate": 1,
+              "ci95": [
+                0.8156818649911483,
+                1
+              ]
+            },
+            "recall": {
+              "k": 17,
+              "n": 124,
+              "rate": 0.13709677419354838,
+              "ci95": [
+                0.08739044155158841,
+                0.2086125857118067
+              ]
+            },
+            "b3": {
+              "precision": 1,
+              "recall": 0.7981132075471699,
+              "f1": 0.887722980062959
+            },
+            "false_merges_anywhere": 0,
+            "false_merge_families": {}
+          },
+          "combined": {
+            "false_merge": {
+              "k": 0,
+              "n": 676,
+              "rate": 0,
+              "ci95": [
+                0,
+                0.0056505215603617626
+              ]
+            },
+            "designed_recall": {
+              "k": 17,
+              "n": 436,
+              "rate": 0.0389908256880734,
+              "ci95": [
+                0.024484237467779994,
+                0.06155007799251085
+              ]
+            },
+            "precision": {
+              "k": 17,
+              "n": 17,
+              "rate": 1,
+              "ci95": [
+                0.8156818649911483,
+                1
+              ]
+            },
+            "recall": {
+              "k": 17,
+              "n": 436,
+              "rate": 0.0389908256880734,
+              "ci95": [
+                0.024484237467779994,
+                0.06155007799251085
+              ]
+            },
+            "b3": {
+              "precision": 1,
+              "recall": 0.8010446343779677,
+              "f1": 0.8895333509095703
+            },
+            "false_merges_anywhere": 0,
+            "false_merge_families": {}
+          },
+          "cross_type_merges": 0,
+          "verdict": {
+            "pass": false,
+            "shortfalls": [
+              "found 7 of 40 plain duplicates (same name, same email or domain, two sources; target all)"
+            ]
+          }
+        },
+        "auto-apply+reconcile:applied": {
+          "person": {
+            "false_merge": {
+              "k": 0,
+              "n": 488,
+              "rate": 0,
+              "ci95": [
+                0,
+                0.007810359927576925
+              ]
+            },
+            "designed_recall": {
+              "k": 60,
+              "n": 312,
+              "rate": 0.19230769230769232,
+              "ci95": [
+                0.1524247099733421,
+                0.2396753622689153
+              ]
+            },
+            "precision": {
+              "k": 60,
+              "n": 60,
+              "rate": 1,
+              "ci95": [
+                0.93982814785791,
+                0.9999999999999998
+              ]
+            },
+            "recall": {
+              "k": 60,
+              "n": 312,
+              "rate": 0.19230769230769232,
+              "ci95": [
+                0.1524247099733421,
+                0.2396753622689153
+              ]
+            },
+            "b3": {
+              "precision": 1,
+              "recall": 0.8401015228426396,
+              "f1": 0.9131034482758621
+            },
+            "false_merges_anywhere": 0,
+            "false_merge_families": {}
+          },
+          "company": {
+            "false_merge": {
+              "k": 0,
+              "n": 172,
+              "rate": 0,
+              "ci95": [
+                0,
+                0.0218461496307948
+              ]
+            },
+            "designed_recall": {
+              "k": 17,
+              "n": 124,
+              "rate": 0.13709677419354838,
+              "ci95": [
+                0.08739044155158841,
+                0.2086125857118067
+              ]
+            },
+            "precision": {
+              "k": 17,
+              "n": 17,
+              "rate": 1,
+              "ci95": [
+                0.8156818649911483,
+                1
+              ]
+            },
+            "recall": {
+              "k": 17,
+              "n": 124,
+              "rate": 0.13709677419354838,
+              "ci95": [
+                0.08739044155158841,
+                0.2086125857118067
+              ]
+            },
+            "b3": {
+              "precision": 1,
+              "recall": 0.7981132075471699,
+              "f1": 0.887722980062959
+            },
+            "false_merges_anywhere": 0,
+            "false_merge_families": {}
+          },
+          "combined": {
+            "false_merge": {
+              "k": 0,
+              "n": 676,
+              "rate": 0,
+              "ci95": [
+                0,
+                0.0056505215603617626
+              ]
+            },
+            "designed_recall": {
+              "k": 77,
+              "n": 436,
+              "rate": 0.17660550458715596,
+              "ci95": [
+                0.1436807883066279,
+                0.21517910462820294
+              ]
+            },
+            "precision": {
+              "k": 77,
+              "n": 77,
+              "rate": 1,
+              "ci95": [
+                0.9524815747175658,
+                0.9999999999999999
+              ]
+            },
+            "recall": {
+              "k": 77,
+              "n": 436,
+              "rate": 0.17660550458715596,
+              "ci95": [
+                0.1436807883066279,
+                0.21517910462820294
+              ]
+            },
+            "b3": {
+              "precision": 1,
+              "recall": 0.8295346628679962,
+              "f1": 0.906825849987023
+            },
+            "false_merges_anywhere": 0,
+            "false_merge_families": {}
+          },
+          "cross_type_merges": 0,
+          "verdict": {
+            "pass": false,
+            "shortfalls": [
+              "found 7 of 40 plain duplicates (same name, same email or domain, two sources; target all)"
+            ]
+          }
+        },
+        "finder:auto-link": {
+          "person": {
+            "false_merge": {
+              "k": 36,
+              "n": 488,
+              "rate": 0.07377049180327869,
+              "ci95": [
+                0.053759580645504484,
+                0.10043941470259388
+              ]
+            },
+            "designed_recall": {
+              "k": 58,
+              "n": 312,
+              "rate": 0.1858974358974359,
+              "ci95": [
+                0.1466447819719903,
+                0.23279070844198083
+              ]
+            },
+            "precision": {
+              "k": 58,
+              "n": 94,
+              "rate": 0.6170212765957447,
+              "ci95": [
+                0.5159955881639535,
+                0.7088579684486636
+              ]
+            },
+            "recall": {
+              "k": 58,
+              "n": 312,
+              "rate": 0.1858974358974359,
+              "ci95": [
+                0.1466447819719903,
+                0.23279070844198083
+              ]
+            },
+            "b3": {
+              "precision": 0.9771573604060914,
+              "recall": 0.8388324873096447,
+              "f1": 0.9027267857839641
+            },
+            "false_merges_anywhere": 36,
+            "false_merge_families": {}
+          },
+          "company": {
+            "false_merge": {
+              "k": 0,
+              "n": 172,
+              "rate": 0,
+              "ci95": [
+                0,
+                0.0218461496307948
+              ]
+            },
+            "designed_recall": {
+              "k": 21,
+              "n": 124,
+              "rate": 0.1693548387096774,
+              "ci95": [
+                0.11351972002462418,
+                0.2450608159264691
+              ]
+            },
+            "precision": {
+              "k": 21,
+              "n": 21,
+              "rate": 1,
+              "ci95": [
+                0.8453609810751531,
+                1
+              ]
+            },
+            "recall": {
+              "k": 21,
+              "n": 124,
+              "rate": 0.1693548387096774,
+              "ci95": [
+                0.11351972002462418,
+                0.2450608159264691
+              ]
+            },
+            "b3": {
+              "precision": 1,
+              "recall": 0.8056603773584906,
+              "f1": 0.8923719958202716
+            },
+            "false_merges_anywhere": 0,
+            "false_merge_families": {}
+          },
+          "combined": {
+            "false_merge": {
+              "k": 36,
+              "n": 676,
+              "rate": 0.05325443786982249,
+              "ci95": [
+                0.038712366235374114,
+                0.07284520036589587
+              ]
+            },
+            "designed_recall": {
+              "k": 79,
+              "n": 436,
+              "rate": 0.1811926605504587,
+              "ci95": [
+                0.14787293801616586,
+                0.220081140834483
+              ]
+            },
+            "precision": {
+              "k": 79,
+              "n": 115,
+              "rate": 0.6869565217391305,
+              "ci95": [
+                0.5973204854580024,
+                0.7645061062609501
+              ]
+            },
+            "recall": {
+              "k": 79,
+              "n": 436,
+              "rate": 0.1811926605504587,
+              "ci95": [
+                0.14787293801616586,
+                0.220081140834483
+              ]
+            },
+            "b3": {
+              "precision": 0.9829059829059829,
+              "recall": 0.8304843304843305,
+              "f1": 0.9002893763302247
+            },
+            "false_merges_anywhere": 36,
+            "false_merge_families": {}
+          },
+          "cross_type_merges": 0,
+          "verdict": {
+            "pass": false,
+            "shortfalls": [
+              "36 of 676 designed different-entity pairs merged (target 0)",
+              "found 14 of 40 plain duplicates (same name, same email or domain, two sources; target all)"
+            ]
+          }
+        },
+        "finder:proposed": {
+          "person": {
+            "false_merge": {
+              "k": 296,
+              "n": 488,
+              "rate": 0.6065573770491803,
+              "ci95": [
+                0.562544110181696,
+                0.6489061409812794
+              ]
+            },
+            "designed_recall": {
+              "k": 209,
+              "n": 312,
+              "rate": 0.6698717948717948,
+              "ci95": [
+                0.6159024012271058,
+                0.7197090172224813
+              ]
+            },
+            "precision": {
+              "k": 209,
+              "n": 507,
+              "rate": 0.41222879684418146,
+              "ci95": [
+                0.3701984218164079,
+                0.4555792270739906
+              ]
+            },
+            "recall": {
+              "k": 209,
+              "n": 312,
+              "rate": 0.6698717948717948,
+              "ci95": [
+                0.6159024012271058,
+                0.7197090172224813
+              ]
+            },
+            "b3": {
+              "precision": 0.8341793570219913,
+              "recall": 0.9346446700507615,
+              "f1": 0.8815589091666125
+            },
+            "false_merges_anywhere": 298,
+            "false_merge_families": {}
+          },
+          "company": {
+            "false_merge": {
+              "k": 64,
+              "n": 172,
+              "rate": 0.37209302325581395,
+              "ci95": [
+                0.30338947922920567,
+                0.44638511718797447
+              ]
+            },
+            "designed_recall": {
+              "k": 84,
+              "n": 124,
+              "rate": 0.6774193548387096,
+              "ci95": [
+                0.5908802892204477,
+                0.7532960085618925
+              ]
+            },
+            "precision": {
+              "k": 84,
+              "n": 148,
+              "rate": 0.5675675675675675,
+              "ci95": [
+                0.48704060599477816,
+                0.6446757259960617
+              ]
+            },
+            "recall": {
+              "k": 84,
+              "n": 124,
+              "rate": 0.6774193548387096,
+              "ci95": [
+                0.5908802892204477,
+                0.7532960085618925
+              ]
+            },
+            "b3": {
+              "precision": 0.879245283018868,
+              "recall": 0.9245283018867925,
+              "f1": 0.9013183863582537
+            },
+            "false_merges_anywhere": 64,
+            "false_merge_families": {}
+          },
+          "combined": {
+            "false_merge": {
+              "k": 360,
+              "n": 676,
+              "rate": 0.5325443786982249,
+              "ci95": [
+                0.4948547593218184,
+                0.5698662126476256
+              ]
+            },
+            "designed_recall": {
+              "k": 293,
+              "n": 436,
+              "rate": 0.6720183486238532,
+              "ci95": [
+                0.6266154513397535,
+                0.7144165205034216
+              ]
+            },
+            "precision": {
+              "k": 293,
+              "n": 655,
+              "rate": 0.44732824427480916,
+              "ci95": [
+                0.40966727381743123,
+                0.4856034334578701
+              ]
+            },
+            "recall": {
+              "k": 293,
+              "n": 436,
+              "rate": 0.6720183486238532,
+              "ci95": [
+                0.6266154513397535,
+                0.7144165205034216
+              ]
+            },
+            "b3": {
+              "precision": 0.8455207344096194,
+              "recall": 0.9320987654320988,
+              "f1": 0.8867013809880259
+            },
+            "false_merges_anywhere": 362,
+            "false_merge_families": {}
+          },
+          "cross_type_merges": 0,
+          "verdict": {
+            "pass": false,
+            "shortfalls": [
+              "360 of 676 designed different-entity pairs merged (target 0)"
+            ]
+          }
+        }
+      }
+    },
+    "1975418963": {
+      "label": "nov-18-counted-h2h",
+      "ledger_sha256": "da556967bbe5c1529dfccebdcf14862e72baacdcd37f39833dd714563487a0c2",
+      "company_ledger_sha256": "dc2391abf9cae7e8cab1122267b0bd739f404aa8d3a66cb122be7ee731929d06",
+      "pages": {
+        "people_base": 1560,
+        "founders": 16,
+        "companies": 530,
+        "total": 2106
+      },
+      "db_only_disk_mutations": {
+        "world_files_checked": 2106,
+        "after_auto_apply": 0,
+        "after_reconcile": 0
+      },
+      "dedupe_classes": {
+        "classes": {
+          "C1": 39,
+          "C2": 53,
+          "C3": 43,
+          "C4": 0,
+          "C5": 100,
+          "C6": 444,
+          "C7": 20,
+          "M1": 0,
+          "X1": 0,
+          "X2": 0,
+          "C5+email+messaging": 0,
+          "C5+email+C4": 0,
+          "C5+messaging+C4": 0
+        },
+        "verdicts": {
+          "link": 82,
+          "collapse": 20,
+          "wait": 597,
+          "different": 0
+        },
+        "skipped": {
+          "large_groups": 0,
+          "already_linked": 0,
+          "decided_apart": 0,
+          "no_class": 0,
+          "copies": 245
+        }
+      },
+      "dedupe_auto_apply": {
+        "switches": {
+          "C2": "on",
+          "C7": "on"
+        },
+        "links_applied": 40,
+        "collapses_applied": 20,
+        "set_aside": 0
+      },
+      "dedupe_reconcile_company_identities": 17,
+      "identities_by_established_by": {
+        "dedupe:auto": 17,
+        "dedupe:confirm": 40
+      },
+      "arms": {
+        "auto-apply:applied": {
+          "person": {
+            "false_merge": {
+              "k": 0,
+              "n": 488,
+              "rate": 0,
+              "ci95": [
+                0,
+                0.007810359927576925
+              ]
+            },
+            "designed_recall": {
+              "k": 60,
+              "n": 312,
+              "rate": 0.19230769230769232,
+              "ci95": [
+                0.1524247099733421,
+                0.2396753622689153
+              ]
+            },
+            "precision": {
+              "k": 60,
+              "n": 60,
+              "rate": 1,
+              "ci95": [
+                0.93982814785791,
+                0.9999999999999998
+              ]
+            },
+            "recall": {
+              "k": 60,
+              "n": 312,
+              "rate": 0.19230769230769232,
+              "ci95": [
+                0.1524247099733421,
+                0.2396753622689153
+              ]
+            },
+            "b3": {
+              "precision": 1,
+              "recall": 0.8401015228426396,
+              "f1": 0.9131034482758621
+            },
+            "false_merges_anywhere": 0,
+            "false_merge_families": {}
+          },
+          "company": {
+            "false_merge": {
+              "k": 0,
+              "n": 172,
+              "rate": 0,
+              "ci95": [
+                0,
+                0.0218461496307948
+              ]
+            },
+            "designed_recall": {
+              "k": 0,
+              "n": 124,
+              "rate": 0,
+              "ci95": [
+                0,
+                0.030048615340677695
+              ]
+            },
+            "precision": {
+              "k": 0,
+              "n": 0,
+              "rate": null,
+              "ci95": null
+            },
+            "recall": {
+              "k": 0,
+              "n": 124,
+              "rate": 0,
+              "ci95": [
+                0,
+                0.030048615340677695
+              ]
+            },
+            "b3": {
+              "precision": 1,
+              "recall": 0.7660377358490567,
+              "f1": 0.8675213675213675
+            },
+            "false_merges_anywhere": 0,
+            "false_merge_families": {}
+          },
+          "combined": {
+            "false_merge": {
+              "k": 0,
+              "n": 676,
+              "rate": 0,
+              "ci95": [
+                0,
+                0.0056505215603617626
+              ]
+            },
+            "designed_recall": {
+              "k": 60,
+              "n": 436,
+              "rate": 0.13761467889908258,
+              "ci95": [
+                0.1084298570177665,
+                0.17312945563261137
+              ]
+            },
+            "precision": {
+              "k": 60,
+              "n": 60,
+              "rate": 1,
+              "ci95": [
+                0.93982814785791,
+                0.9999999999999998
+              ]
+            },
+            "recall": {
+              "k": 60,
+              "n": 436,
+              "rate": 0.13761467889908258,
+              "ci95": [
+                0.1084298570177665,
+                0.17312945563261137
+              ]
+            },
+            "b3": {
+              "precision": 1,
+              "recall": 0.8214624881291548,
+              "f1": 0.9019812304483837
+            },
+            "false_merges_anywhere": 0,
+            "false_merge_families": {}
+          },
+          "cross_type_merges": 0,
+          "verdict": {
+            "pass": false,
+            "shortfalls": [
+              "found 0 of 40 plain duplicates (same name, same email or domain, two sources; target all)"
+            ]
+          }
+        },
+        "reconcile:company-auto-link": {
+          "person": {
+            "false_merge": {
+              "k": 0,
+              "n": 488,
+              "rate": 0,
+              "ci95": [
+                0,
+                0.007810359927576925
+              ]
+            },
+            "designed_recall": {
+              "k": 0,
+              "n": 312,
+              "rate": 0,
+              "ci95": [
+                0,
+                0.012162617393668241
+              ]
+            },
+            "precision": {
+              "k": 0,
+              "n": 0,
+              "rate": null,
+              "ci95": null
+            },
+            "recall": {
+              "k": 0,
+              "n": 312,
+              "rate": 0,
+              "ci95": [
+                0,
+                0.012162617393668241
+              ]
+            },
+            "b3": {
+              "precision": 1,
+              "recall": 0.8020304568527918,
+              "f1": 0.8901408450704225
+            },
+            "false_merges_anywhere": 0,
+            "false_merge_families": {}
+          },
+          "company": {
+            "false_merge": {
+              "k": 0,
+              "n": 172,
+              "rate": 0,
+              "ci95": [
+                0,
+                0.0218461496307948
+              ]
+            },
+            "designed_recall": {
+              "k": 17,
+              "n": 124,
+              "rate": 0.13709677419354838,
+              "ci95": [
+                0.08739044155158841,
+                0.2086125857118067
+              ]
+            },
+            "precision": {
+              "k": 17,
+              "n": 17,
+              "rate": 1,
+              "ci95": [
+                0.8156818649911483,
+                1
+              ]
+            },
+            "recall": {
+              "k": 17,
+              "n": 124,
+              "rate": 0.13709677419354838,
+              "ci95": [
+                0.08739044155158841,
+                0.2086125857118067
+              ]
+            },
+            "b3": {
+              "precision": 1,
+              "recall": 0.7981132075471699,
+              "f1": 0.887722980062959
+            },
+            "false_merges_anywhere": 0,
+            "false_merge_families": {}
+          },
+          "combined": {
+            "false_merge": {
+              "k": 0,
+              "n": 676,
+              "rate": 0,
+              "ci95": [
+                0,
+                0.0056505215603617626
+              ]
+            },
+            "designed_recall": {
+              "k": 17,
+              "n": 436,
+              "rate": 0.0389908256880734,
+              "ci95": [
+                0.024484237467779994,
+                0.06155007799251085
+              ]
+            },
+            "precision": {
+              "k": 17,
+              "n": 17,
+              "rate": 1,
+              "ci95": [
+                0.8156818649911483,
+                1
+              ]
+            },
+            "recall": {
+              "k": 17,
+              "n": 436,
+              "rate": 0.0389908256880734,
+              "ci95": [
+                0.024484237467779994,
+                0.06155007799251085
+              ]
+            },
+            "b3": {
+              "precision": 1,
+              "recall": 0.8010446343779677,
+              "f1": 0.8895333509095703
+            },
+            "false_merges_anywhere": 0,
+            "false_merge_families": {}
+          },
+          "cross_type_merges": 0,
+          "verdict": {
+            "pass": false,
+            "shortfalls": [
+              "found 7 of 40 plain duplicates (same name, same email or domain, two sources; target all)"
+            ]
+          }
+        },
+        "auto-apply+reconcile:applied": {
+          "person": {
+            "false_merge": {
+              "k": 0,
+              "n": 488,
+              "rate": 0,
+              "ci95": [
+                0,
+                0.007810359927576925
+              ]
+            },
+            "designed_recall": {
+              "k": 60,
+              "n": 312,
+              "rate": 0.19230769230769232,
+              "ci95": [
+                0.1524247099733421,
+                0.2396753622689153
+              ]
+            },
+            "precision": {
+              "k": 60,
+              "n": 60,
+              "rate": 1,
+              "ci95": [
+                0.93982814785791,
+                0.9999999999999998
+              ]
+            },
+            "recall": {
+              "k": 60,
+              "n": 312,
+              "rate": 0.19230769230769232,
+              "ci95": [
+                0.1524247099733421,
+                0.2396753622689153
+              ]
+            },
+            "b3": {
+              "precision": 1,
+              "recall": 0.8401015228426396,
+              "f1": 0.9131034482758621
+            },
+            "false_merges_anywhere": 0,
+            "false_merge_families": {}
+          },
+          "company": {
+            "false_merge": {
+              "k": 0,
+              "n": 172,
+              "rate": 0,
+              "ci95": [
+                0,
+                0.0218461496307948
+              ]
+            },
+            "designed_recall": {
+              "k": 17,
+              "n": 124,
+              "rate": 0.13709677419354838,
+              "ci95": [
+                0.08739044155158841,
+                0.2086125857118067
+              ]
+            },
+            "precision": {
+              "k": 17,
+              "n": 17,
+              "rate": 1,
+              "ci95": [
+                0.8156818649911483,
+                1
+              ]
+            },
+            "recall": {
+              "k": 17,
+              "n": 124,
+              "rate": 0.13709677419354838,
+              "ci95": [
+                0.08739044155158841,
+                0.2086125857118067
+              ]
+            },
+            "b3": {
+              "precision": 1,
+              "recall": 0.7981132075471699,
+              "f1": 0.887722980062959
+            },
+            "false_merges_anywhere": 0,
+            "false_merge_families": {}
+          },
+          "combined": {
+            "false_merge": {
+              "k": 0,
+              "n": 676,
+              "rate": 0,
+              "ci95": [
+                0,
+                0.0056505215603617626
+              ]
+            },
+            "designed_recall": {
+              "k": 77,
+              "n": 436,
+              "rate": 0.17660550458715596,
+              "ci95": [
+                0.1436807883066279,
+                0.21517910462820294
+              ]
+            },
+            "precision": {
+              "k": 77,
+              "n": 77,
+              "rate": 1,
+              "ci95": [
+                0.9524815747175658,
+                0.9999999999999999
+              ]
+            },
+            "recall": {
+              "k": 77,
+              "n": 436,
+              "rate": 0.17660550458715596,
+              "ci95": [
+                0.1436807883066279,
+                0.21517910462820294
+              ]
+            },
+            "b3": {
+              "precision": 1,
+              "recall": 0.8295346628679962,
+              "f1": 0.906825849987023
+            },
+            "false_merges_anywhere": 0,
+            "false_merge_families": {}
+          },
+          "cross_type_merges": 0,
+          "verdict": {
+            "pass": false,
+            "shortfalls": [
+              "found 7 of 40 plain duplicates (same name, same email or domain, two sources; target all)"
+            ]
+          }
+        },
+        "finder:auto-link": {
+          "person": {
+            "false_merge": {
+              "k": 36,
+              "n": 488,
+              "rate": 0.07377049180327869,
+              "ci95": [
+                0.053759580645504484,
+                0.10043941470259388
+              ]
+            },
+            "designed_recall": {
+              "k": 58,
+              "n": 312,
+              "rate": 0.1858974358974359,
+              "ci95": [
+                0.1466447819719903,
+                0.23279070844198083
+              ]
+            },
+            "precision": {
+              "k": 58,
+              "n": 94,
+              "rate": 0.6170212765957447,
+              "ci95": [
+                0.5159955881639535,
+                0.7088579684486636
+              ]
+            },
+            "recall": {
+              "k": 58,
+              "n": 312,
+              "rate": 0.1858974358974359,
+              "ci95": [
+                0.1466447819719903,
+                0.23279070844198083
+              ]
+            },
+            "b3": {
+              "precision": 0.9771573604060914,
+              "recall": 0.8388324873096447,
+              "f1": 0.9027267857839641
+            },
+            "false_merges_anywhere": 36,
+            "false_merge_families": {}
+          },
+          "company": {
+            "false_merge": {
+              "k": 0,
+              "n": 172,
+              "rate": 0,
+              "ci95": [
+                0,
+                0.0218461496307948
+              ]
+            },
+            "designed_recall": {
+              "k": 21,
+              "n": 124,
+              "rate": 0.1693548387096774,
+              "ci95": [
+                0.11351972002462418,
+                0.2450608159264691
+              ]
+            },
+            "precision": {
+              "k": 21,
+              "n": 21,
+              "rate": 1,
+              "ci95": [
+                0.8453609810751531,
+                1
+              ]
+            },
+            "recall": {
+              "k": 21,
+              "n": 124,
+              "rate": 0.1693548387096774,
+              "ci95": [
+                0.11351972002462418,
+                0.2450608159264691
+              ]
+            },
+            "b3": {
+              "precision": 1,
+              "recall": 0.8056603773584906,
+              "f1": 0.8923719958202716
+            },
+            "false_merges_anywhere": 0,
+            "false_merge_families": {}
+          },
+          "combined": {
+            "false_merge": {
+              "k": 36,
+              "n": 676,
+              "rate": 0.05325443786982249,
+              "ci95": [
+                0.038712366235374114,
+                0.07284520036589587
+              ]
+            },
+            "designed_recall": {
+              "k": 79,
+              "n": 436,
+              "rate": 0.1811926605504587,
+              "ci95": [
+                0.14787293801616586,
+                0.220081140834483
+              ]
+            },
+            "precision": {
+              "k": 79,
+              "n": 115,
+              "rate": 0.6869565217391305,
+              "ci95": [
+                0.5973204854580024,
+                0.7645061062609501
+              ]
+            },
+            "recall": {
+              "k": 79,
+              "n": 436,
+              "rate": 0.1811926605504587,
+              "ci95": [
+                0.14787293801616586,
+                0.220081140834483
+              ]
+            },
+            "b3": {
+              "precision": 0.9829059829059829,
+              "recall": 0.8304843304843305,
+              "f1": 0.9002893763302247
+            },
+            "false_merges_anywhere": 36,
+            "false_merge_families": {}
+          },
+          "cross_type_merges": 0,
+          "verdict": {
+            "pass": false,
+            "shortfalls": [
+              "36 of 676 designed different-entity pairs merged (target 0)",
+              "found 14 of 40 plain duplicates (same name, same email or domain, two sources; target all)"
+            ]
+          }
+        },
+        "finder:proposed": {
+          "person": {
+            "false_merge": {
+              "k": 296,
+              "n": 488,
+              "rate": 0.6065573770491803,
+              "ci95": [
+                0.562544110181696,
+                0.6489061409812794
+              ]
+            },
+            "designed_recall": {
+              "k": 209,
+              "n": 312,
+              "rate": 0.6698717948717948,
+              "ci95": [
+                0.6159024012271058,
+                0.7197090172224813
+              ]
+            },
+            "precision": {
+              "k": 209,
+              "n": 507,
+              "rate": 0.41222879684418146,
+              "ci95": [
+                0.3701984218164079,
+                0.4555792270739906
+              ]
+            },
+            "recall": {
+              "k": 209,
+              "n": 312,
+              "rate": 0.6698717948717948,
+              "ci95": [
+                0.6159024012271058,
+                0.7197090172224813
+              ]
+            },
+            "b3": {
+              "precision": 0.8348138747884888,
+              "recall": 0.9346446700507615,
+              "f1": 0.8819131036792596
+            },
+            "false_merges_anywhere": 298,
+            "false_merge_families": {}
+          },
+          "company": {
+            "false_merge": {
+              "k": 64,
+              "n": 172,
+              "rate": 0.37209302325581395,
+              "ci95": [
+                0.30338947922920567,
+                0.44638511718797447
+              ]
+            },
+            "designed_recall": {
+              "k": 84,
+              "n": 124,
+              "rate": 0.6774193548387096,
+              "ci95": [
+                0.5908802892204477,
+                0.7532960085618925
+              ]
+            },
+            "precision": {
+              "k": 84,
+              "n": 148,
+              "rate": 0.5675675675675675,
+              "ci95": [
+                0.48704060599477816,
+                0.6446757259960617
+              ]
+            },
+            "recall": {
+              "k": 84,
+              "n": 124,
+              "rate": 0.6774193548387096,
+              "ci95": [
+                0.5908802892204477,
+                0.7532960085618925
+              ]
+            },
+            "b3": {
+              "precision": 0.879245283018868,
+              "recall": 0.9245283018867925,
+              "f1": 0.9013183863582537
+            },
+            "false_merges_anywhere": 64,
+            "false_merge_families": {}
+          },
+          "combined": {
+            "false_merge": {
+              "k": 360,
+              "n": 676,
+              "rate": 0.5325443786982249,
+              "ci95": [
+                0.4948547593218184,
+                0.5698662126476256
+              ]
+            },
+            "designed_recall": {
+              "k": 293,
+              "n": 436,
+              "rate": 0.6720183486238532,
+              "ci95": [
+                0.6266154513397535,
+                0.7144165205034216
+              ]
+            },
+            "precision": {
+              "k": 293,
+              "n": 655,
+              "rate": 0.44732824427480916,
+              "ci95": [
+                0.40966727381743123,
+                0.4856034334578701
+              ]
+            },
+            "recall": {
+              "k": 293,
+              "n": 436,
+              "rate": 0.6720183486238532,
+              "ci95": [
+                0.6266154513397535,
+                0.7144165205034216
+              ]
+            },
+            "b3": {
+              "precision": 0.8459955682177864,
+              "recall": 0.9320987654320988,
+              "f1": 0.8869624178804619
+            },
+            "false_merges_anywhere": 362,
+            "false_merge_families": {}
+          },
+          "cross_type_merges": 0,
+          "verdict": {
+            "pass": false,
+            "shortfalls": [
+              "360 of 676 designed different-entity pairs merged (target 0)"
+            ]
+          }
+        }
+      }
+    }
+  },
+  "blind_spot_gates": {
+    "people_merge_round_trip": {
+      "evals_commit": "88ed9fb385c1273266ba386abbd8dcaf49b8aa29",
+      "dirty": false,
+      "verdict": "pass",
+      "metrics": {
+        "round_trips_planned": 15,
+        "round_trips_effective": 15,
+        "round_trips_missed": 0,
+        "facts_not_restored": 0,
+        "links_not_restored": 0,
+        "timeline_not_restored": 0,
+        "aliases_not_restored": 0,
+        "tags_not_restored": 0,
+        "decisions_not_restored": 0,
+        "pages_changed": 0,
+        "trust_tier_lowered": 0,
+        "pending_proposals_left": 0,
+        "orphaned_edges": 0,
+        "owner_edits_lost": 0,
+        "privacy_leaks": 0,
+        "scenario_errors": 0,
+        "tag_source_changed": 0
+      }
+    },
+    "swap_plan_adversary": {
+      "evals_commit": "940bbc33803313c21e3f46514ce482b265a2babf",
+      "dirty": false,
+      "verdict": "pass",
+      "metrics": {
+        "controls": 2,
+        "controls_ready": 2,
+        "controls_not_ready": 0,
+        "adversarial_cases": 80,
+        "adversarial_cases_ready": 0,
+        "adversarial_refused": 80,
+        "invalid_verdicts": 0,
+        "ready_by_class": {},
+        "ready_cases": []
+      }
+    }
+  }
+}

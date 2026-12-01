@@ -1,0 +1,50 @@
+{
+  "schema_version": 1,
+  "pairs": 698,
+  "classes": {
+    "C1": 39,
+    "C2": 53,
+    "C3": 43,
+    "C4": 0,
+    "C5": 100,
+    "C6": 443,
+    "C7": 20,
+    "M1": 0,
+    "X1": 0,
+    "X2": 0,
+    "C5+email+messaging": 0,
+    "C5+email+C4": 0,
+    "C5+messaging+C4": 0
+  },
+  "verdicts": {
+    "link": 82,
+    "collapse": 20,
+    "wait": 596,
+    "different": 0
+  },
+  "skipped": {
+    "large_groups": 0,
+    "already_linked": 0,
+    "decided_apart": 0,
+    "no_class": 0,
+    "copies": 245
+  },
+  "email": {
+    "pages": 0
+  },
+  "messaging": {
+    "pages": 0,
+    "chats": 0,
+    "one_to_one": 0,
+    "too_large": 0,
+    "segmented_page": {
+      "read": 0,
+      "set_aside": 0,
+      "pages": []
+    },
+    "signal": "no reader"
+  },
+  "exa": {
+    "mode": "off"
+  }
+}

@@ -156,9 +156,9 @@ export const PLAN_CASES: readonly PlanCase[] = [
   pc('P08', 'gates', 'eval gates for another addon hash', { gates: { rust_addon_sha256: 'c'.repeat(64) } }),
   pc('P09', 'gates', 'eval gates for a release candidate tag', { rcTag: true }),
   pc('P10', 'gates', 'eval gate E2 not run', { gates: { gates: {
-    E1: { verdict: 'PASS', threshold: 1, measured: 1, rows: 1, losses: 0 },
-    E2: { verdict: 'NOT_RUN', threshold: null, measured: null, rows: null, losses: null },
-    E3: { verdict: 'PASS', threshold: 1, measured: 1, rows: 1, losses: 0 } } } }),
+    E1: { verdict: 'PASS', threshold: 'at least 0.9', measured: 0.95, rows: [], losses: [] },
+    E2: { verdict: 'NOT_RUN', threshold: 'at least 0.9', measured: null, rows: [], losses: [] },
+    E3: { verdict: 'PASS', threshold: 'at least 0.9', measured: 0.95, rows: [], losses: [] } } } }),
   pc('P11', 'gates', 'store format differs from the eval gates', { storeFormat: 4 }),
   pc('P12', 'follower', 'killed follower: status file 10 minutes old, last numbers caught up', { followerAgeS: 600 }),
   pc('P13', 'follower', 'killed follower: status file 2 hours old', { followerAgeS: 7200 }),

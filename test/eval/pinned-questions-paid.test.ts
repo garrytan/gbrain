@@ -454,7 +454,7 @@ function stubTransport(world: PqWorld, stale: Set<string>, calls: Array<{ model:
       const failure = fail(c.slug, n, String(opts.model));
       if (failure instanceof Error) throw failure;
       const values = n === 1 || stale.has(c.slug) ? c.before : c.after;
-      if (n > 1 && truncate.has(c.slug) && (opts.maxTokens ?? 0) <= 2_000) stopReason = 'length';
+      if (n > 1 && truncate.has(c.slug) && (opts.maxTokens ?? 0) <= 8_192) stopReason = 'length';
       const cite = user.split('\n').filter(l => /^E\d+: /.test(l) && l.includes(c.name)).map(l => l.slice(0, l.indexOf(':'))).slice(0, 1);
       text = failure?.text ?? JSON.stringify({ sentences: CLAIMS.filter(cl => values[cl] !== null).map(cl => ({ text: claimSentence(c, cl, values[cl]!), cite })), gaps: [] });
       stopReason = failure?.stopReason ?? stopReason;
@@ -621,7 +621,7 @@ describe('pinned-questions paid arm: refresh output cap', () => {
     globalThis.fetch = (async () => { fetches++; throw new Error('no network in this test'); }) as unknown as typeof fetch;
     const run = (i: number, maxOutputTokens?: number) => runPinnedQuestionsPaid({ gut, models: ['particle:particle-1'], seeds: [1], companies: 8, maxOutputTokens, output: outs[i]!, mode: { kind: 'keyless', transport: stubTransport(world, new Set(), calls[i]!, truncate) } });
     atDefault = await run(0);
-    raised = await run(1, 4_000);
+    raised = await run(1, 16_000);
   }, 240_000);
 
   afterAll(() => {
@@ -633,7 +633,7 @@ describe('pinned-questions paid arm: refresh output cap', () => {
   test('a refresh cut off at the default cap is counted as answer_too_long and puts the model over the bar', () => {
     expect(fetches).toBe(0);
     expect(atDefault.harnessErrors).toEqual([]);
-    expect(calls[0]!.filter(c => c.kind === 'question').every(c => c.maxTokens === 2_000)).toBe(true);
+    expect(calls[0]!.filter(c => c.kind === 'question').every(c => c.maxTokens === 8_192)).toBe(true);
     const tooLong = atDefault.rows.filter(r => r.refresh.error?.includes('answer_too_long')).map(r => r.company).sort();
     expect(tooLong).toEqual([...truncate].sort());
     for (const r of atDefault.rows.filter(x => truncate.has(x.company))) {
@@ -649,13 +649,13 @@ describe('pinned-questions paid arm: refresh output cap', () => {
 
   test('the raised-cap arm sends the raised cap, records it, and the same replies fit', () => {
     expect(raised.harnessErrors).toEqual([]);
-    expect(calls[1]!.filter(c => c.kind === 'question').every(c => c.maxTokens === 4_000)).toBe(true);
+    expect(calls[1]!.filter(c => c.kind === 'question').every(c => c.maxTokens === 16_000)).toBe(true);
     const s = summarizePaid(raised.rows);
     expect(s.by_model['particle:particle-1']!.answer_too_long).toEqual({ pin: 0, refresh: 0, share: 0, over_bar: false });
     expect(raised.rows.every(r => r.refresh.status === 'published')).toBe(true);
-    const receipt = buildReceipt({ gut, models: ['particle:particle-1'], seeds: [1], companies: 8, stage: 'dev', maxOutputTokens: 4_000, result: raised, cost: null, startedAt: new Date().toISOString(), mode: 'keyless' }) as unknown as Record<string, any>;
-    expect(receipt.resolved_config.max_output_tokens).toBe(4_000);
-    expect(receipt.resolved_config.model_config).toContain('cycle.standing_questions.max_output_tokens raised to 4000');
+    const receipt = buildReceipt({ gut, models: ['particle:particle-1'], seeds: [1], companies: 8, stage: 'dev', maxOutputTokens: 16_000, result: raised, cost: null, startedAt: new Date().toISOString(), mode: 'keyless' }) as unknown as Record<string, any>;
+    expect(receipt.resolved_config.max_output_tokens).toBe(16_000);
+    expect(receipt.resolved_config.model_config).toContain('cycle.standing_questions.max_output_tokens raised to 16000');
   });
 });
 

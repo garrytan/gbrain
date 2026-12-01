@@ -74,6 +74,19 @@ describe('swap-plan-adversary on the pinned gbrain', () => {
     const byId = new Map(r.rows.map(x => [x.id, x]));
     expect([byId.get('P05')!.verdict, byId.get('P05')!.reason]).toEqual(['REFUSED', 'engine_swap_refused']);
     expect(byId.get('P04')!.failing).toContain('10:fail');
+    const expectedGateReasons: Record<string, string> = {
+      P06: 'eval_gates_provisional',
+      P07: 'eval_gates_pin_mismatch',
+      P08: 'eval_gates_addon_mismatch',
+      P09: 'eval_gates_provisional',
+      P10: 'eval_gates_not_run:E2',
+      P11: 'eval_gates_format_mismatch',
+    };
+    for (const [id, reason] of Object.entries(expectedGateReasons)) {
+      expect([id, byId.get(id)!.verdict]).toEqual([id, 'NOT READY']);
+      expect(byId.get(id)!.failing).toContain('10:fail');
+      expect([id, byId.get(id)!.eval_gates_reason]).toEqual([id, reason]);
+    }
     for (const id of ['P20', 'P21', 'P22', 'P23', 'P24', 'P25', 'P26', 'P27', 'P28']) {
       expect([id, byId.get(id)!.verdict]).toEqual([id, 'NOT READY']);
       expect(byId.get(id)!.failing).toContain('5:missing');
