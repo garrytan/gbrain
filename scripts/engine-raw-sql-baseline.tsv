@@ -242,6 +242,9 @@ src/commands/serve-http-registration.ts	execute_raw	2
 src/commands/serve-http-registration.ts	sql_template	3
 src/commands/serve-http-webhooks.ts	execute_raw	5
 src/commands/serve-http.ts	sql_template	1
+src/commands/skill-brain-bridge.ts	execute_raw	15	GST-4236 G2/G6: sources, persistence_brain, unmanaged precondition checks, unpolicied-source lockdown, and access_members lookups alongside sources/shared-skills raw SQL; converts with Track 2
+src/commands/skill-follow.ts	execute_raw	6	GST-4236 G2: shared_skill_policies/heads/packs lookups for personal skill follow alongside core/shared-skills raw SQL; converts with Track 2
+src/commands/skill-share.ts	execute_raw	7	GST-4236 G6: shared_skill_packs, cross-host persistence_requests pending lookup, and atomic FOR UPDATE proposal status transitions in config alongside core/shared-skills raw SQL; converts with Track 2
 src/commands/sources-add-next.ts	execute_raw	2
 src/commands/sources-canonical.ts	execute_raw	1
 src/commands/sources-git-gap.ts	execute_raw	15
@@ -1118,7 +1121,7 @@ src/core/search/entity-facts.ts	execute_raw	1
 src/core/search/evidence-date.ts	execute_raw	3
 src/core/search/evidence-delivery.ts	execute_raw	2
 src/core/search/exact-scan.ts	execute_raw	2
-src/core/search/fact-relevance.ts	execute_raw	15	came from master #9627 (held private facts, database-only untrack), which landed after this ratchet was cut; GBRA-574 F #9674 (opened before this ratchet): +1 poolUnbackedKeys, the name-tag lookup for the slot-history arm; GST-4039: +1 readPooledFacts, ranked recall's second read moved here from question-recall.ts (which drops to 0) so it reuses the pool's read-policy predicate
+src/core/search/fact-relevance.ts	execute_raw	16	came from master #9627 (held private facts, database-only untrack), which landed after this ratchet was cut; GBRA-574 F #9674 (opened before this ratchet): +1 poolUnbackedKeys, the name-tag lookup for the slot-history arm; GST-4039: +1 readPooledFacts, ranked recall's second read moved here from question-recall.ts (which drops to 0) so it reuses the pool's read-policy predicate; GST-4534: +1 readEntityDatedFacts, general temporal-history arm read reusing poolPredicate/ENDED_FACT_SQL until fact-relevance.ts converts as one unit
 src/core/search/facts-arm.ts	execute_raw	3
 src/core/search/feedback-boost.ts	execute_raw	1
 src/core/search/frontmatter-where.ts	execute_raw	1
@@ -1143,7 +1146,7 @@ src/core/secret-store/store.ts	execute_raw	24	secret_store and secret_store_occu
 src/core/serve-sync-runner.ts	execute_raw	1
 src/core/session-lane.ts	execute_raw	3
 src/core/shared-skills/adopted-packs.ts	execute_raw	1
-src/core/shared-skills/catalog.ts	execute_raw	3
+src/core/shared-skills/catalog.ts	execute_raw	4
 src/core/shared-skills/compatibility.ts	execute_raw	2
 src/core/shared-skills/content-freshness.ts	execute_raw	1
 src/core/shared-skills/knowledge-guard.ts	execute_raw	6
@@ -1154,8 +1157,8 @@ src/core/shared-skills/migration-members.ts	execute_raw	1
 src/core/shared-skills/migration-projection.ts	execute_raw	2
 src/core/shared-skills/migration.ts	execute_raw	4
 src/core/shared-skills/optimizer.ts	execute_raw	1
-src/core/shared-skills/policy.ts	execute_raw	11
-src/core/shared-skills/publication.ts	execute_raw	14
+src/core/shared-skills/policy.ts	execute_raw	12	GST-4236 G2: owner_only source policy owner_member_id read alongside existing shared_skill_policies raw SQL; converts with the shared-skills area in Track 2
+src/core/shared-skills/publication.ts	execute_raw	14	GST-4236 G2: remote tombstone metadata reads in shared_skill_heads alongside existing publication.ts raw SQL (owner_only uses canonical sourceIsOwnerOnly); converts with the shared-skills area in Track 2
 src/core/shared-skills/restore.ts	execute_raw	27
 src/core/shared-skills/retention.ts	execute_raw	12
 src/core/shared-skills/setup-source-policy.ts	execute_raw	1

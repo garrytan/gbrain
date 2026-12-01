@@ -1325,3 +1325,5 @@ src/core/telemetry/client.ts	fs_import	1	opt-in telemetry is per machine, not pe
 src/core/telemetry/client.ts	process_env	4	opt-in telemetry reads the person's machine settings, GBRAIN_TELEMETRY (force off) and GBRAIN_TELEMETRY_SOURCE, plus the runtime's NODE_ENV and CI to label test and CI traffic; no brain or engine is open; stays
 src/core/telemetry/endpoint.ts	process_env	2	opt-in telemetry's address override, GBRAIN_TELEMETRY_URL and GBRAIN_TELEMETRY_KEY, used by tests and the deploy check; no brain or engine is open; stays
 src/core/setup/hook-launcher.ts	process_env	1	#10775 Windows setup: CLAUDE_CODE_GIT_BASH_PATH and ProgramFiles locate the Git Bash that starts the launcher on Windows, where a #!/bin/sh script cannot be a process; stays
+src/core/facts/f6-incremental.ts	process_env	4	W6: settings plane out of the core (GST-4655: opt-in GBRAIN_F6 flag plus per-invocation cap, timeout, and max-sync-slugs env overrides)
+src/core/facts/f6-incremental.ts	als_store	1	W2: engine scope (decision E) replaces ad hoc async context (GST-4655: in-memory tracker scoping post-sync F6 extraction to pages committed by the active performSync call)

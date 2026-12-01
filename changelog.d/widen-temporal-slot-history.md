@@ -1,0 +1,5 @@
+**History queries now surface all dated changes for an entity across ten single-valued slot dimensions and unslotted dated facts without regressing current-value queries.**
+
+### Added
+- Widened `SLOT_DIMENSIONS` and `slotHistoryDimension` beyond `role`, `employer`, and `location` to cover `team`, `manager`, `compensation`, `status`, `plan`, `valuation`, and `budget`, with alias normalization and expanded state-change cues for read-time validity windows while keeping multi-valued attributes (`pricing`, `address`, `policy`, `advisor`, `board`, `project`, `owner`, `education`, `relation`, `deadline`) out of single-valued slot ending.
+- Added a deterministic general temporal-history arm in `src/core/search/slot-history.ts` (`slotHistoryDimensions`, `isTemporalHistoryQuery`, `extractTemporalWindows`, and `readEntityDatedFacts`) so history, point-in-time, multi-year comparison, multi-dimension, typed-claim, and open-attribute queries retrieve an entity's dated stints even when facts carry no slot, while vetoing ended-fact admission on current-value queries and preserving read-policy visibility gates.

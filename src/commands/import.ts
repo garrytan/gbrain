@@ -1,4 +1,5 @@
 import { writeJsonDocument } from '../core/cli-force-exit.ts';
+import { recordF6SyncCommitted } from '../core/facts/f6-incremental.ts';
 import { cliRenderContext, renderNotice } from '../core/agent-output.ts';
 import { ignoredPrivacyLabelRunNotice } from '../core/search/ignored-privacy-labels.ts';
 import { importFenceTally, type FencesNormalized } from '../core/fence-repair/report.ts';
@@ -766,6 +767,7 @@ export async function runImport(
         imported++;
         chunksCreated += result.chunks;
         importedSlugs.push(result.slug);
+        recordF6SyncCommitted(result.slug);
         // v0.33.2: path-based checkpoint — record only on success.
         completed.add(relativePath);
         succeededPaths.push(importRelPath); // #3839

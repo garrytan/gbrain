@@ -47,6 +47,10 @@
       },
       {
         "category": "skill",
+        "name": "skill_follow_health"
+      },
+      {
+        "category": "skill",
         "name": "skillpack_update_incomplete"
       },
       {

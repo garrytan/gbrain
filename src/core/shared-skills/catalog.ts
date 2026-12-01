@@ -7,7 +7,7 @@ import { stableJson } from '../persistence/digest.ts';
 import { approvedFiles, authorizeSkillRead, legacySharedSkillPolicy, normalizePolicy, publicationEnabled, readSharedSkillPolicy, skillPrincipal } from './policy.ts';
 import { skillName, skillPath, skillToolsDeclared } from './manifest.ts';
 import { SHARED_SKILL_LIMITS, type SharedSkillDetail, type SharedSkillKey, type SharedSkillList, type SharedSkillSelector,
-  type SharedSkillSummary, type SharedSkillPolicy, type StoredSkillRevision } from './model.ts';
+  type SharedSkillSourceStatus, type SharedSkillSummary, type SharedSkillPolicy, type StoredSkillRevision } from './model.ts';
 
 export function qualifiedSkillId(key: SharedSkillKey): string {
   return `skill:${[key.brain_id, key.source_id, key.source_incarnation, key.pack_id, key.name].map(encodeURIComponent).join(':')}`;
@@ -123,7 +123,45 @@ export async function listSharedSkills(ctx: OperationContext, params: { limit?: 
       }
       offset = cursor.offset;
     }
+    let sourceStatus: SharedSkillSourceStatus | null | undefined;
+    if (params.source_id && !params.cursor) {
+      const activeScope = sourceScopeOpts(active);
+      const activeAllowed = activeScope.sourceIds ?? (activeScope.sourceId ? [activeScope.sourceId] : null);
+      const permitted = (activeAllowed === null || activeAllowed.includes(params.source_id))
+        && (active.remote === false || snapshot.enabled);
+      if (permitted) {
+        const [srcRow] = await active.engine.executeRaw<{
+          id: string;
+          incarnation: string;
+          owner_only: boolean;
+          current_policy: SharedSkillPolicy | null;
+        }>(
+          `SELECT s.id, s.incarnation, COALESCE((s.config->>'owner_only')::boolean, false) AS owner_only, p.policy AS current_policy
+             FROM sources s
+             LEFT JOIN shared_skill_policies p ON p.source_id=s.id AND p.source_incarnation=s.incarnation
+             WHERE s.id=$1 AND NOT s.archived LIMIT 1`,
+          [params.source_id],
+        );
+        if (srcRow) {
+          const effectivePolicy = srcRow.current_policy
+            ? normalizePolicy(srcRow.current_policy)
+            : legacySharedSkillPolicy(snapshot.enabled).policy;
+          sourceStatus = {
+            source_id: srcRow.id,
+            source_incarnation: srcRow.incarnation,
+            owner_only: srcRow.owner_only === true,
+            policy_enabled: effectivePolicy.enabled === true,
+            allow_follow: effectivePolicy.allow_follow === true,
+          };
+        } else {
+          sourceStatus = null;
+        }
+      } else {
+        sourceStatus = null;
+      }
+    }
     return { schema_version: 2, brain_id: snapshot.brain.brain_id, view_token: view, skills: skills.slice(offset, offset + limit),
+      ...(sourceStatus !== undefined ? { source_status: sourceStatus } : {}),
       ...(offset + limit < skills.length ? { next_cursor: encodeCursor(snapshot.brain.token_secret,
         { auth: snapshot.auth, view, offset: offset + limit, limit, expires: Date.now() + 15 * 60_000 }) } : {}) };
   });

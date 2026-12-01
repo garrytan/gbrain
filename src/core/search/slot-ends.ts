@@ -18,14 +18,49 @@ import { readSlotRows, type FactPoolScope } from './fact-relevance.ts';
 export async function applySlotEnds<T extends { id: number; source_id: string; entity_slug: string | null; valid_until?: Date | string | null; dimension?: string | null }>(
   engine: BrainEngine, scope: FactPoolScope, rows: T[], opts: { activeOnly: boolean; entities?: ReadonlyArray<{ source_id: string; slugs: readonly string[] }> }): Promise<T[]> {
   const key = (source: string, slug: string) => source + '\u0000' + slug;
-  const keyed = new Map(rows.flatMap(r => (r.entity_slug && (r.dimension === undefined || SLOT_DIMENSIONS.has(r.dimension ?? '')) ? [[key(r.source_id, r.entity_slug), { source_id: r.source_id, entity_slug: r.entity_slug }] as const] : [])));
+  const keyed = new Map<string, { source_id: string; entity_slug: string }>();
+  const dimsByKey = new Map<string, Set<string>>();
+  const unknownDimKeys = new Set<string>();
+  for (const r of rows) {
+    if (!r.entity_slug) continue;
+    if (r.dimension !== undefined && !SLOT_DIMENSIONS.has(r.dimension ?? '')) continue;
+    const k = key(r.source_id, r.entity_slug);
+    keyed.set(k, { source_id: r.source_id, entity_slug: r.entity_slug });
+    if (r.dimension === undefined) unknownDimKeys.add(k);
+    else if (r.dimension) {
+      let set = dimsByKey.get(k);
+      if (!set) { set = new Set(); dimsByKey.set(k, set); }
+      set.add(r.dimension);
+    }
+  }
   if (!keyed.size) return rows;
   const canonical = new Map<string, string>();
-  for (const e of opts.entities ?? []) for (const s of e.slugs) {
-    canonical.set(key(e.source_id, s), e.slugs[0]!);
-    keyed.set(key(e.source_id, s), { source_id: e.source_id, entity_slug: s });
+  const entityDims = new Map<string, Set<string>>();
+  const entityUnknownDim = new Set<string>();
+  for (const e of opts.entities ?? []) {
+    if (!e.slugs.length) continue;
+    const canonKey = key(e.source_id, e.slugs[0]!);
+    const merged = new Set<string>();
+    let hasUnknown = false;
+    for (const s of e.slugs) {
+      const sk = key(e.source_id, s);
+      canonical.set(sk, e.slugs[0]!);
+      keyed.set(sk, { source_id: e.source_id, entity_slug: s });
+      if (unknownDimKeys.has(sk)) hasUnknown = true;
+      for (const d of dimsByKey.get(sk) ?? []) merged.add(d);
+    }
+    if (hasUnknown) entityUnknownDim.add(canonKey);
+    if (merged.size) entityDims.set(canonKey, merged);
   }
-  const slots = [...keyed.values()].flatMap(k => [...SLOT_DIMENSIONS].map(dimension => ({ ...k, dimension })));
+  const allDims = [...SLOT_DIMENSIONS];
+  const slots = [...keyed.entries()].flatMap(([k, entity]) => {
+    const canonKey = key(entity.source_id, canonical.get(k) ?? entity.entity_slug);
+    const dims = unknownDimKeys.has(k) || entityUnknownDim.has(canonKey)
+      ? allDims
+      : [...(entityDims.get(canonKey) ?? dimsByKey.get(k) ?? [])];
+    return dims.map(dimension => ({ ...entity, dimension }));
+  });
+  if (!slots.length) return rows;
   const slotRows = await readSlotRows(engine, scope, slots).catch(() => []);
   const ends = deriveSlotEnds(slotRows.map(r => ({ ...r, entity_slug: canonical.get(key(r.source_id, r.entity_slug)) ?? r.entity_slug })));
   if (!ends.size) return rows;
