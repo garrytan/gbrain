@@ -10,9 +10,9 @@
  *                            turns `accepted`, then the primary is marked cut over.
  *
  * A plan with a served destination also checks the brain server after the switch. For that check the run mints one
- * short-lived probe token in the Rust store after the final check and before the store fence goes up (probe-token.ts; the
- * fence refuses every store write, a mint included), keeps it in memory only, and removes it once the store fence is
- * lifted, or at once when the probe fails (the token's short expiry is the backstop while the fence still stands).
+ * short-lived probe token in the Rust store after the final check and before the store fence goes up (probe-token.ts;
+ * the mint and the removal run as the swap run, the one writer its fence lets through), keeps it in memory only, and
+ * removes it once the store fence is lifted, or at once when the probe fails (the token's short expiry is the backstop).
  *
  * Every step re-checks what the step before it left (the checkpoint hash, the fence) before it goes on. A failure
  * leaves the run at its last state with a sanitized diagnostic, and authority on the old engine: the switch is undone
@@ -294,8 +294,8 @@ export async function runSwapStates(record: SwapRecord, deps: SwapRunDeps): Prom
     if (state === 'verified') {
       const override = deps.routeCheck();
       if (override) { fail(record, deps, state, 'route_override', 'route_override'); throw override; }
-      // The probe token is minted before the store fence goes up: the fence refuses every write to the Rust store, a token
-      // mint included (swap_fence.rs). A run resumed with the store already fenced cannot mint, so it stops with the typed
+      // The probe token is minted before the store fence goes up. The mint runs as the swap run (probe-token.ts), so a
+      // run resumed with the store already fenced by this run mints too; a mint that fails stops with the typed
       // probe_token_failed refusal (run --resume: the old engine keeps authority).
       const minted = await mintProbeToken();
       if (minted !== null) {
@@ -349,8 +349,8 @@ export async function runSwapStates(record: SwapRecord, deps: SwapRunDeps): Prom
           'The probe did not run and the run stays switched with the old engine fenced. Fix what the error names, then run --resume.');
       }
       if (marker?.state !== 'accepted') {
-        // A resumed run has no token in memory: mint a fresh one (the mint removes any a killed attempt left). A store this
-        // run already fenced refuses the mint (swap_fence.rs), which is the probe_token_failed refusal below.
+        // A resumed run has no token in memory: mint a fresh one (the mint removes any a killed attempt left). It runs as
+        // the swap run, so this run's own store fence lets it through; another run's fence refuses it (probe_token_failed).
         const minted = await mintProbeToken();
         if (minted !== null) {
           const what = `the run could not create its brain server probe token in the Rust store (${minted}).`;
@@ -374,8 +374,8 @@ export async function runSwapStates(record: SwapRecord, deps: SwapRunDeps): Prom
         // every part of it, in case either echoes it back, before it reaches the record, a message or a progress line.
         if (presented) result = scrubbedDeep(result, presented);
         record.probe = { ...result, at: (deps.now?.() ?? new Date()).toISOString() };
-        // The store fence refuses the token's removal while it stands, so a passed probe removes the token after the fence
-        // is lifted (below); a failed one tries now, and the token's expiry is the backstop when the fenced store refuses it.
+        // A passed probe removes the token after the fence is lifted (below); a failed one removes it now, as the swap run
+        // under its fence, and the token's expiry is the backstop when the removal fails.
         if (!probePassed(result, deps.rustStore)) await dropProbeToken();
         // A served check runs only after the route probe passed, so a failed one names the brain server's typed reason.
         const served = result.served && !result.served.ok
