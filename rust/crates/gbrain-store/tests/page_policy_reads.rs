@@ -201,6 +201,14 @@ fn the_prefix_candidate_read_applies_the_policy_before_the_limit_and_counts_only
         count(&none_granted, "people/alice-03"),
         count(&before, "people/alice-03")
     );
+    // The granted sources alone narrow the count, with no page policy: the same count as under
+    // a policy that hides nothing here, and fewer than the unscoped one.
+    let sources_only = read(None, Some(&strings(&["other"])));
+    assert_eq!(
+        count(&sources_only, "people/alice-03"),
+        count(&none_granted, "people/alice-03")
+    );
+    assert!(count(&read(None, None), "people/alice-03") > count(&sources_only, "people/alice-03"));
 }
 
 #[test]
@@ -236,6 +244,13 @@ fn the_anchored_page_read_drops_hidden_pages_before_its_limit_and_hides_a_hidden
             page("note", "New", "Nova Example was here.", hidden()),
         );
     }
+    // A readable page that names the hidden entity must not come back for it.
+    put(
+        &store,
+        "default",
+        "notes/names-hush",
+        page("note", "Names", "Hush Example and hush-example were here.", json!({})),
+    );
     let read = |slug: &str, policy: Option<&PrivacyPolicy>| {
         store
             .read_entity_anchored_pages("default", slug, policy)
