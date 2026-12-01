@@ -259,7 +259,7 @@ export async function runNightlyReplay(deps: NightlyDeps, opts: { budgetMinutes?
         if (purgedNow) { purgeCapture(cap); result.status = 'purged'; return result; }
         if (!(e instanceof SeedStop) || !RESUMABLE_SEED_STOPS.has(e.code)) {
           // A stop the next run cannot resume: the copies are deleted and the epoch keeps recording, so the next run
-          // seeds that night's copies from empty and the night's recording is never lost.
+          // seeds that night's copies from empty. The recording is kept; its calls before that seed cannot be compared.
           resetBase(basesDir(cap, next.id));
           throw seedFailure(e);
         }

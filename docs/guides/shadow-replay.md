@@ -50,8 +50,10 @@ checkpoint`. The next run resumes from that checkpoint instead of starting over.
 A run resumes only when the partial copies can be trusted. The next run seeds the copies again from empty (both, in
 pieces) when the last run was killed in the middle of a write to a copy, when the files that record the seed's progress
 are missing or damaged, when the copies were made by another addon build or for another brain, and after any other
-seed stop (a seed budget, a cancel the database did not confirm, an error). The recording is never lost in any of these
-cases. Known limit: a hard crash (SIGKILL, power loss, a second Ctrl-C) during a write to a copy makes the next run
+seed stop (a seed budget, a cancel the database did not confirm, an error). The recording is kept in all these cases,
+but after a seed from empty the calls recorded before that new seed cannot be compared: the copies already hold their
+effects, so the report counts them as `pre_cut`. They use none of the replay's read budget, so they cannot crowd the
+later calls out of the replay. Known limit: a hard crash (SIGKILL, power loss, a second Ctrl-C) during a write to a copy makes the next run
 re-seed that night's copies from empty. A hard crash also leaves the replay lock behind: the next run stops with
 `shadow_replay_busy` and names the lock file. Check that no replay process is still running, remove that file, and run
 `gbrain engine shadow replay` again.
@@ -165,7 +167,7 @@ Nothing here needs the brain's owner. Run these on the brain's host only.
 |---|---|---|---|
 | `shadow_replay_busy` | another replay is running, or a crashed one left a stale lock | wait; for a stale lock, remove the file the message names | after fix |
 | `shadow_replay_purged` | the purge log changed or cannot be read, or a purge's deletion is not finished; the recording was deleted | nothing (an unreadable log: make it readable; an unfinished deletion: rerun) | safe |
-| `shadow_replay_seed_failed` | the brain could not be opened for the seed (nothing retired), or seeding failed (partial copies deleted, the recording kept) | on PGLite stop resident processes; else read stderr, fix, rerun | after fix |
+| `shadow_replay_seed_failed` | the brain could not be opened for the seed (nothing retired), or seeding failed (partial copies deleted, the recording kept; its calls before the next seed cannot be compared) | on PGLite stop resident processes; else read stderr, fix, rerun | after fix |
 | `shadow_replay_addon_unavailable` | no Rust addon for this release | install it | after fix |
 | `shadow_replay_postgres_unavailable` | postgres replay arm not in this release | unset `GBRAIN_SHADOW_REPLAY_POSTGRES_URL` | after fix |
 | `shadow_replay_key_invalid` | the per-brain hash key `capture/key` is empty, short or not hex; nothing was written | delete `capture/key` (a new one is written; earlier summaries become incomparable) | after fix |

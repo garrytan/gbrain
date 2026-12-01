@@ -177,8 +177,8 @@ export type Unit =
 export interface UnitPlan { units: Unit[]; counts: Record<string, number> }
 
 /** Groups records into replay units: single calls and committed transaction groups, in end-time order. */
-export function buildUnits(records: CaptureRecord[], cut: RunSpec['cut']): UnitPlan {
-  const counts: Record<string, number> = { records: records.length, gaps: 0, after_gap: 0, rolled_back: 0, orphaned: 0, pre_cut: 0, boundary: 0, replayed: 0 };
+export function buildUnits(records: CaptureRecord[], cut: RunSpec['cut'], pre?: PreCutTally): UnitPlan {
+  const counts: Record<string, number> = { records: records.length + (pre?.records ?? 0), gaps: 0, after_gap: 0, rolled_back: 0, orphaned: 0, pre_cut: pre?.records ?? 0, boundary: 0, replayed: 0 };
   const byProc = new Map<string, CaptureRecord[]>();
   for (const r of records) { const l = byProc.get(r.proc) ?? []; l.push(r); byProc.set(r.proc, l); }
   const top: Unit[] = [];
@@ -186,6 +186,8 @@ export function buildUnits(records: CaptureRecord[], cut: RunSpec['cut']): UnitP
     recs.sort((x, y) => x.seq - y.seq);
     const open = new Map<string, Extract<Unit, { kind: 'tx' }>>();
     let gapSeen = false;
+    const firstGap = recs.find(r => r.kind === 'gap')?.seq;
+    if (firstGap !== undefined) for (const seq of pre?.seqs.get(proc) ?? []) if (seq > firstGap) counts.after_gap++;
     for (const r of recs) {
       const order = `${String(r.t1).padStart(15, '0')}:${proc}:${String(r.seq).padStart(10, '0')}`;
       if (r.kind === 'gap') { counts.gaps += r.count ?? 1; gapSeen = true; continue; }
@@ -454,17 +456,45 @@ export const REPLAY_READ_BYTES = 512 * 1024 * 1024;
 export const TIMELINE_SWEEP_LIMIT = 10_000;
 
 /**
+ * Calls outside a transaction that end before the cut (recorded before the copies were seeded, for example before a
+ * reseed of a kept recording): never replayed, so the reader counts them here instead of storing them, and they use
+ * none of the read budget. `buildUnits` adds them back to its counts.
+ */
+export interface PreCutTally { before: number; records: number; known: Set<string>; seqs: Map<string, number[]> }
+
+export const preCutTally = (cut: RunSpec['cut']): PreCutTally => ({ before: cut.before, records: 0, known: new Set(), seqs: new Map() });
+
+/**
  * Reads one segment line by line in 1 MiB blocks (a segment may exceed the runtime's longest string), appending its
- * records to `into` while `budget` lasts; records past the budget are counted as skipped. A torn last line (no
+ * records to `into` while `budget` lasts; records past the budget are counted as skipped. With `pre`, a call that ends
+ * before the cut is tallied there (its ids join the known set) and neither stored nor charged. A torn last line (no
  * newline: a crash mid-write) is skipped and reported.
  */
-export function streamSegment(path: string, into: CaptureRecord[], budget: { left: number }): { torn: boolean; skipped: number } {
+export function streamSegment(path: string, into: CaptureRecord[], budget: { left: number }, pre?: PreCutTally): { torn: boolean; skipped: number } {
   const fd = openSync(path, 'r');
   const block = Buffer.alloc(1024 * 1024);
   let rest = Buffer.alloc(0);
   let skipped = 0;
   const take = (line: Buffer) => {
     if (!line.length) return;
+    if (pre && line.length <= REPLAY_READ_BYTES) {
+      let r: CaptureRecord | null = null;
+      try { r = JSON.parse(line.toString('utf8')) as CaptureRecord; } catch { r = null; } // silent-read-ok: an unreadable line falls through to the counted path below
+      if (r && r.kind === 'engine' && !r.tx && r.t1 < pre.before) {
+        pre.records++;
+        collectKnown(r.args, pre.known);
+        const seqs = pre.seqs.get(r.proc) ?? [];
+        seqs.push(r.seq);
+        pre.seqs.set(r.proc, seqs);
+        return;
+      }
+      if (r) {
+        if (budget.left < line.length) { skipped++; return; }
+        budget.left -= line.length;
+        into.push(r);
+        return;
+      }
+    }
     if (budget.left < line.length) { skipped++; return; }
     budget.left -= line.length;
     try { into.push(JSON.parse(line.toString('utf8')) as CaptureRecord); } catch { skipped++; } // silent-read-ok: an unreadable line is counted (the report says incomplete), never replayed
@@ -497,13 +527,14 @@ export async function runReplayChild(runDir: string, deps: ChildDeps, now: () =>
   let torn = 0;
   let overMemory = 0;
   const budget = { left: REPLAY_READ_BYTES };
+  const pre = preCutTally(spec.cut);
   for (const f of readdirSync(spec.segments).filter(f => f.endsWith('.jsonl')).sort()) {
-    const seg = streamSegment(join(spec.segments, f), records, budget);
+    const seg = streamSegment(join(spec.segments, f), records, budget, pre);
     if (seg.torn) torn++;
     overMemory += seg.skipped;
   }
-  const plan = buildUnits(records, spec.cut);
-  const known = new Set<string>();
+  const plan = buildUnits(records, spec.cut, pre);
+  const known = pre.known;
   for (const r of records) collectKnown(r.args, known);
   if (spec.seeded_ids && existsSync(spec.seeded_ids)) for (const id of JSON.parse(readFileSync(spec.seeded_ids, 'utf8')) as string[]) known.add(id);
   // Only times the replay itself produced are volatile: `to` moves to now before each comparison.

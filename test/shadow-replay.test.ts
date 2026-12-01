@@ -32,7 +32,7 @@ import { hmacKey } from '../src/shadow/replay.ts';
 import { encodeArgs } from '../src/shadow/codec.ts';
 import { decodeValue } from '../src/shadow/codec.ts';
 import {
-  buildUnits, childEnv, classify, firstDiff, jsonView, NormState, redactPath, runReplayChild, streamSegment, SWEEP_LIMIT, type ArmName, type RunSpec,
+  buildUnits, childEnv, classify, firstDiff, jsonView, NormState, redactPath, runReplayChild, streamSegment, SWEEP_LIMIT, type ArmName, type PreCutTally, type RunSpec,
 } from '../src/shadow/replay.ts';
 
 const dirs: string[] = [];
@@ -675,6 +675,34 @@ describe('fix round (review of aefcd32430)', () => {
     const r = streamSegment(join(dir, 's.jsonl'), into, { left: line(1).length * 2 });
     expect(into.map(x => x.seq)).toEqual([1, 2]);
     expect(r).toEqual({ torn: true, skipped: 1 });
+  });
+
+  test('#11 calls recorded before a reseed (they end before the cut) use no read budget, so later comparable calls are still read', () => {
+    const dir = tmp();
+    const cut = { before: 1_000, after: 2_000 };
+    const id = '11111111-2222-4333-8444-555555555555';
+    const call = (seq: number, t: number, extra: Record<string, unknown> = {}) => JSON.stringify({ v: 1, proc: 'p', seq, t0: t, t1: t, kind: 'engine', member: 'getPage', args: [id], ...extra });
+    const gap = (seq: number, t: number) => JSON.stringify({ v: 1, proc: 'p', seq, t0: t, t1: t, kind: 'gap', count: 1 });
+    // Far more than the budget before the cut: one gap, then 50 calls that end before the cut (one inside a transaction,
+    // which stays stored), then two comparable calls after the cut.
+    const before = [gap(1, 10), ...Array.from({ length: 50 }, (_, i) => call(i + 2, 20 + i)), call(52, 80, { tx: 'tx-1' })];
+    const after = [call(53, 3_000), call(54, 3_001)];
+    writeFileSync(join(dir, 's.jsonl'), `${[...before, ...after].join('\n')}\n`);
+    const budget = { left: gap(1, 10).length + call(52, 80, { tx: 'tx-1' }).length + after.join('').length };
+    const into: CaptureRecord[] = [];
+    const pre: PreCutTally = { before: cut.before, records: 0, known: new Set(), seqs: new Map() };
+    const r = streamSegment(join(dir, 's.jsonl'), into, budget, pre);
+    expect(r).toEqual({ torn: false, skipped: 0 });
+    expect(into.map(x => x.seq)).toEqual([1, 52, 53, 54]);
+    expect(pre.known.has(id)).toBe(true);
+    // The plan and its counts are those of reading everything with no budget.
+    const all: CaptureRecord[] = [];
+    streamSegment(join(dir, 's.jsonl'), all, { left: Number.MAX_SAFE_INTEGER });
+    const full = buildUnits(all, cut);
+    const tallied = buildUnits(into, cut, pre);
+    expect(tallied.counts).toEqual(full.counts);
+    expect(tallied.units.map(u => u.order)).toEqual(full.units.map(u => u.order));
+    expect(tallied.counts.replayed).toBe(2);
   });
 });
 
