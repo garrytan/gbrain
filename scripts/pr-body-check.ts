@@ -60,12 +60,14 @@ function wordPattern(extra: string[]): RegExp {
   return new RegExp(`(?<![A-Za-z])(?:${terms.join('|')})(?![A-Za-z])`, 'gi');
 }
 
+const OWNER_AS_AUTHOR = /repository owner(?:['’]s account)?\s+(?:shows\s+)?as\s+(?:the\s+)?author/i;
+
 export function checkPrBody(body: string, opts: CheckOptions = {}): Finding[] {
   const lines = body.split(/\r?\n/);
   const words = wordPattern((opts.extraWords ?? []).filter((w) => w.trim() !== ''));
   const opener = opts.opener ?? 'Ember';
   const findings: Finding[] = [];
-  let inFence = false;
+  let fence: { char: string; len: number } | null = null;
   let inComment = false;
   let folded = false;
   let visible = 0;
@@ -75,25 +77,34 @@ export function checkPrBody(body: string, opts: CheckOptions = {}): Finding[] {
   lines.forEach((raw, i) => {
     const n = i + 1;
     const t = raw.trim();
-    const fenceLine = /^(```|~~~)/.test(t);
-    const code = inFence || fenceLine;
-    if (!code && !folded && (t.startsWith('<details') || t === AGENT_NOTES_MARKER)) folded = true;
+    const fenceMark = inComment ? null : /^(`{3,}|~{3,})(.*)$/.exec(t);
+    let fenceLine = false;
+    if (fenceMark && !fence && !(fenceMark[1][0] === '`' && fenceMark[2].includes('`'))) {
+      fence = { char: fenceMark[1][0], len: fenceMark[1].length };
+      fenceLine = true;
+    } else if (fenceMark && fence && fenceMark[1][0] === fence.char && fenceMark[1].length >= fence.len && fenceMark[2].trim() === '') {
+      fence = null;
+      fenceLine = true;
+    }
+    const code = fence !== null || fenceLine;
+    const commentOnly = !code && (inComment || t.startsWith('<!--'));
+    if (!code) {
+      if (!inComment && t.startsWith('<!--') && !t.includes('-->')) inComment = true;
+      else if (inComment && t.includes('-->')) inComment = false;
+    }
+    if (!code && (t === AGENT_NOTES_MARKER || (!commentOnly && t.startsWith('<details')))) folded = true;
     const where: Where = code ? 'code' : folded ? 'folded' : 'visible';
 
-    const scan = raw.replace(/https?:\/\/\S+/g, (u) => ' '.repeat(u.length));
+    const scan = raw.replace(/https?:\/\/[^\s<>()[\]"'`]+/g, (u) => ' '.repeat(u.length));
     for (const m of scan.matchAll(words)) {
       findings.push({ rule: 'internal-word', line: n, word: m[0].toLowerCase(), where, message: `"${m[0].toLowerCase()}" (${where})` });
     }
 
+    if (!folded && t !== '' && !commentOnly && !fenceLine && ++visible === MAX_VISIBLE_LINES + 1) {
+      findings.push({ rule: 'visible-lines', line: n, message: '' });
+    }
+
     if (!code) {
-      const commentOnly = inComment || t.startsWith('<!--');
-      if (t.startsWith('<!--') && !t.includes('-->')) inComment = true;
-      else if (inComment && t.includes('-->')) inComment = false;
-
-      if (where === 'visible' && t !== '' && !commentOnly && ++visible === MAX_VISIBLE_LINES + 1) {
-        findings.push({ rule: 'visible-lines', line: n, message: '' });
-      }
-
       if (APPROVALS_HEADING.test(t)) inApprovals = true;
       else if (SECTION_END.test(t)) inApprovals = false;
       else if (t !== '' && !commentOnly && ((inApprovals && APPROVAL_WORD.test(t) && !RULED_NOTE.test(t)) || APPROVAL_LEAD.test(t)) && !DATED_GO_AHEAD.test(t)) {
@@ -101,9 +112,8 @@ export function checkPrBody(body: string, opts: CheckOptions = {}): Finding[] {
         findings.push({ rule: 'approval-form', line: n, text, message: `approval line lacks the dated "YYYY-MM-DD owner go-ahead" form: ${text}` });
       }
 
-      if (new RegExp(`\\b${escapeRe(opener)}\\b`).test(t) && /\bopened\b/i.test(t) && /sandbox['’]?s GitHub login/i.test(t) && /repository owner/i.test(t)) authorSeen = true;
+      if (new RegExp(`\\b${escapeRe(opener)}\\b`).test(t) && /\bopened\b/i.test(t) && /sandbox['’]?s GitHub login/i.test(t) && OWNER_AS_AUTHOR.test(t)) authorSeen = true;
     }
-    if (fenceLine) inFence = !inFence;
   });
 
   const over = findings.find((f) => f.rule === 'visible-lines');

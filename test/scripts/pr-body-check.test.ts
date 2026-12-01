@@ -117,6 +117,40 @@ describe('pr-body-check', () => {
     expect(rules(GOOD.replace(AUTHOR, "This PR was opened through the sandbox's GitHub login, so the repository owner shows as author."))).toEqual(['author-line']);
   });
 
+  test('an author line that never says GitHub shows the owner as author is partial', () => {
+    const partial = "Ember opened this PR through the sandbox's GitHub login for the repository owner.";
+    expect(rules(GOOD.replace(AUTHOR, partial))).toEqual(['author-line']);
+    const other = "Ember opened this PR through the sandbox's GitHub login, so the repository owner's account shows as the author.";
+    expect(rules(GOOD.replace(AUTHOR, other))).toEqual([]);
+  });
+
+  test('code lines before the fold count as visible lines; fence markers do not', () => {
+    const body = ['```text', 'One', 'Two', 'Three', 'Four', '```', '<details>', AUTHOR, '</details>'].join('\n');
+    expect(rules(body)).toEqual(['visible-lines']);
+    const three = ['```text', 'One', 'Two', 'Three', '```', '<details>', AUTHOR, '</details>'].join('\n');
+    expect(rules(three)).toEqual([]);
+  });
+
+  test('a <details> line inside an HTML comment is not a fold', () => {
+    const body = ['<!--', '<details>', '-->', 'One', 'Two', 'Three', 'Four', '<details>', AUTHOR, '</details>'].join('\n');
+    expect(rules(body)).toEqual(['visible-lines']);
+  });
+
+  test('a fence closes only on the same marker at least as long, so later approval lines are still read', () => {
+    const body = GOOD.replace('## Approvals', ['````md', '```', 'inner ~~~', '````', '## Approvals'].join('\n')).replace(
+      'Plan: approved (2026-11-29 owner go-ahead for the tie-break fix).',
+      'Plan: approved: yes',
+    );
+    expect(rules(body)).toEqual(['approval-form']);
+  });
+
+  test('a URL is masked only up to its closing delimiter, so words right after it are still found', () => {
+    const body = GOOD.replace('Nothing to do after upgrading.', 'See [the run](https://example.com/x)lane notes.');
+    expect(rules(body)).toEqual(['internal-word']);
+    const html = GOOD.replace('Nothing to do after upgrading.', 'See <a href="https://example.com/x">crew</a>.');
+    expect(rules(html)).toEqual(['internal-word']);
+  });
+
   test('--opener changes the name the author line must carry', () => {
     const body = GOOD.replace(AUTHOR, AUTHOR.replace('Ember', 'Nova'));
     expect(rules(body)).toEqual(['author-line']);
