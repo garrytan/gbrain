@@ -85,7 +85,7 @@ export function managedPurgeCandidatesSql(): string {
 /** purge-deleted.ts readRederiveHeldConcepts: the concept tombstones a purge input hid, whose re-derive mark is at their delete. */
 export const REDERIVE_HELD_CONCEPTS_SQL = `SELECT p.id FROM pages p WHERE p.deleted_at IS NOT NULL AND p.type = 'concept'
     AND EXISTS (SELECT 1 FROM needs_rederive n WHERE n.derived_table = 'pages' AND n.derived_id = p.id::text AND n.marked_at = p.deleted_at)`;
-/** purge-deleted.ts purgeExpired (the `only` filter's read, FOR UPDATE: a page restored and deleted again while the purge runs waits; `deleted_us` is the soft-delete time an approval binds); `$1` hours. */
+/** purge-deleted.ts purgeExpired (the `only` filter's read, locked so the delete is limited to the approved pages, GST-4183); `$1` hours. */
 export const EXPIRED_PAGES_SQL = `SELECT id, source_id, slug, floor(extract(epoch FROM deleted_at)*1000000)::bigint::text AS deleted_us FROM pages WHERE deleted_at IS NOT NULL AND deleted_at < now() - ($1 || ' hours')::interval FOR UPDATE`;
 /** purge-deleted.ts purgeExpired (the in-purge recheck's read); `$1` hours. */
 export const EXPIRED_PAGE_IDS_SQL = `SELECT id FROM pages WHERE deleted_at IS NOT NULL AND deleted_at < now() - ($1 || ' hours')::interval`;

@@ -6,8 +6,10 @@
 src/cli/enforced-commit-push.ts	execute_raw	1
 src/commands/access-read-by-nobody.ts	execute_raw	1
 src/commands/access-rules.ts	execute_raw	4
-src/commands/access-team.ts	execute_raw	11	O1 v1 team template: the fresh-brain preflight counts (pages, history tables, sources, live tokens, OAuth clients, credentials that may act for others), the source lookup and the member-key lookup, the same statements access-serves.ts and household-template.ts run; the key step locks pages and re-checks for a live key of the same name inside the transaction that mints it, so two runs never both issue keys
 src/commands/access.ts	execute_raw	1
+src/commands/engine-shadow-seed.ts	execute_raw	5	the shadow seed's start reads the primary's own catalog before anything is opened: server_version_num, pg_class reltuples (or a capped count(*) under a 30-second statement timeout) for the disk estimate, and the embedding dimensions; only the primary can size the copy and the Rust store has none of these rows yet
+src/commands/household-template.ts	execute_raw	2	H2 household template: the member-key lookup and the revoke on a failed key-file write, the same two statements access-serves.ts runs for its member keys
+src/commands/access-team.ts	execute_raw	11	O1 v1 team template: the fresh-brain preflight counts (pages, history tables, sources, live tokens, OAuth clients, credentials that may act for others), the source lookup and the member-key lookup, the same statements access-serves.ts and household-template.ts run; the key step locks pages and re-checks for a live key of the same name inside the transaction that mints it, so two runs never both issue keys
 src/commands/agent-logs.ts	execute_raw	1
 src/commands/agent-register.ts	sql_template	4
 src/commands/agent.ts	execute_raw	1
@@ -67,7 +69,6 @@ src/commands/frontmatter-install-hook.ts	execute_raw	3
 src/commands/git.ts	execute_raw	1	GST-2988 PR 2 gbrain git redact-unpushed: reads sources.local_path for --source; branched before the #9641 ratchet; no typed engine method for a source's local path exists yet
 src/commands/google-attachments.ts	execute_raw	3
 src/commands/google-setup-tail.ts	execute_raw	1
-src/commands/household-template.ts	execute_raw	2	master #10396 (GST-3825): the household setup reads the member list's live token and writes a revoke; no typed engine member yet (sync 20)
 src/commands/import-calls.ts	execute_raw	3	GST-2904 (open before #9641): reads the committed call page's id, frontmatter readers and whether a page_label_guards row exists, locked FOR UPDATE inside the maintenance transaction that raises the guard; no typed engine method exists yet
 src/commands/import.ts	execute_raw	3
 src/commands/init-prefer-postgres.ts	execute_raw	5
@@ -177,7 +178,7 @@ src/core/company-brain/receipts.ts	execute_raw	9
 src/core/company-brain/runtime.ts	execute_raw	14
 src/core/company-brain/verification.ts	execute_raw	3
 src/core/config-values.ts	execute_raw	1	the keyed config read for a narrow executeRaw-only handle (a test fake or wrapper without getConfigValues); real engines take the typed getConfigValues read, and 23 config sites moved here from their own executeRaw
-src/core/connection-manager.ts	sql_template	6
+src/core/connection-manager.ts	sql_template	6	3 to 4: the direct-pool open probe's identity read (one statement reads pg_backend_pid(), database, pg_control_system() system identifier and postmaster start, run only when the login may execute pg_control_system(), so a role that may not still opens the pool). 4 to 5: when that privilege check itself fails, a fallback statement reads only the pid and database, so the pool opens unproven. The shadow seal trusts no direct-pool pid until the driver proves each socket (the lane owner's ruling readiness-10635:1503-PST). 5 to 6: when even that fallback fails (a login that may not run pg_backend_pid() or current_database()), a plain SELECT 1 opens the pool with no probe recorded, as master did; the seal still checks each direct connection as any other (the lane owner's ruling readiness-10635:1602-PST)
 src/core/connectors/api-source.ts	execute_raw	1
 src/core/context/compile-view.ts	execute_raw	1
 src/core/context/corpus-source.ts	execute_raw	1
@@ -187,9 +188,9 @@ src/core/cycle/concept-publication.ts	execute_raw	3
 src/core/cycle/concept-redirects.ts	execute_raw	2
 src/core/cycle/derived-write-through.ts	execute_raw	5
 src/core/cycle/drift.ts	execute_raw	2
-src/core/cycle/extract-atoms-generation.ts	execute_raw	5
+src/core/cycle/extract-atoms-generation.ts	execute_raw	5	GST-4061: a managed page's renamed-from slug lists its managed atoms for the approved retirement, beside the module's other generation reads
 src/core/cycle/extract-atoms-input.ts	execute_raw	6
-src/core/cycle/extract-atoms-page-state.ts	execute_raw	12	GST-4020: latest-scan read, atom inventory, reused-atom hash move, the locked origin re-read, the discovery read clock and renamed-origin read sit with the module's scan-state SQL until extract_atoms state moves behind engine methods
+src/core/cycle/extract-atoms-page-state.ts	execute_raw	12	GST-4020: latest-scan read, atom inventory, reused-atom hash move, the locked origin re-read, the discovery read clock and renamed-origin read sit with the module's scan-state SQL until extract_atoms state moves behind engine methods; GST-4061 adds the withdrawn-quote atom read and the withdrawal-since-read check
 src/core/cycle/extract-atoms.ts	execute_raw	5
 src/core/cycle/extract-takes.ts	execute_raw	3
 src/core/cycle/inline-drain.ts	execute_raw	3
@@ -224,7 +225,9 @@ src/core/engine-swap/failback-copy.ts	execute_raw	18	failback writes the rows th
 src/core/engine-swap/failback-read.ts	execute_raw	1	failback's closed loss list reads the old primary's table and column names from information_schema; names only, read before any write
 src/core/engine-swap/fence.ts	execute_raw	1	the swap fence lists the tables to fence on the primary before installing gbrain_graduation_fence through the graduation helpers (same SQL family as graduation-schema.ts)
 src/core/engine-swap/gates.ts	execute_raw	2	the swap blockers count access_rules, access_tokens and oauth_clients rows on the primary; counts only, read before any write
+src/core/engine-swap/plan.ts	execute_raw	1	the swap plan and run list the sources a writer binding claims (persistence_source_bindings at the source's incarnation) on the primary being swapped; names only, read before any write and inside the fence transaction
 src/core/engine-swap/pg-checkpoint.ts	execute_raw	4	the Postgres swap checkpoint reads server_version_num, pg_database_size, the table list and other gbrain sessions in pg_stat_activity on the Postgres primary; counts and names only, read before any write
+src/core/engine-swap/seed-gap-recheck.ts	execute_raw	2	the swap plan recounts the seed plan's gap rows on the primary (countSeedGaps, the same SQL the seed runs) and counts shared_skill_state rows to name the token loss; counts only, read before any write
 src/core/enrichment-service.ts	execute_raw	2
 src/core/entities/near-name.ts	execute_raw	1
 src/core/entities/resolve-on-save.ts	execute_raw	1	GBRA-574 F #9674 (opened before this ratchet): the live-page check before keeping an unbacked name tag
@@ -311,7 +314,6 @@ src/core/onboard/propose-accept.ts	execute_raw	2	onboard --propose PR 1a (GST-41
 src/core/onboard/propose.ts	execute_raw	9	lane 5 O2 job proposals: five bounded keyless detector reads over open_loops, meeting, email and conversation pages under the caller source scope, the prep-page probe, and the google-synced source check; +2 onboard --propose PR 1a (GST-4184): the example-title read for the owner terminal and the oldest-open-loops read for the first-unit brief, same bounded shapes; converts when the detectors get engine-sql members
 src/core/onboard/mcp-onboarding.ts	execute_raw	1
 src/core/onboard/setup-history.ts	execute_raw	7	setup history import: install-receipt compare-and-swap in config and the card's archive-source counts; converts with src/core/transcripts/archive.ts
-src/core/ops/backlinks-paged.ts	execute_raw	1	sync 21: master 424b0fa0cf kept 3 here; the merged tree has one raw read left (the rest sit behind typed members); no typed member for the remaining read yet
 src/core/ops/jobs.ts	execute_raw	3
 src/core/ops/known-as-of.ts	execute_raw	3
 src/core/ops/page-upload.ts	execute_raw	2
@@ -340,16 +342,16 @@ src/core/page-state/versions.ts	execute_raw	5
 src/core/page-window/bounded-lead.ts	execute_raw	1
 src/core/page-window/segmented.ts	execute_raw	2
 src/core/pages-upsert-arbiter.ts	execute_raw	6
+src/core/persistence/admin-lock.ts	execute_raw	1
+src/core/persistence/administration.ts	execute_raw	5
+src/core/persistence/atom-maintenance.ts	execute_raw	18	GST-4061: the managed atom origin reads the newest world withdrawal of the page's claims for its run key, beside the origin's generation read; GST-4135: reuseManagedAtomCompletion copies a prior managed completion checkpoint under the new drain key, beside the other managed-atom checkpoint reads of this file
+src/core/persistence/authority.ts	execute_raw	3
 src/core/people/candidates.ts	execute_raw	6	#9906 people candidates: new tables (v347) with no typed engine methods yet; owner-only CLI
 src/core/people/moves.ts	execute_raw	5	#9906 people candidates: new tables (v347) with no typed engine methods yet; owner-only CLI
 src/core/people/plan.ts	execute_raw	9	#9906 people candidates: new tables (v347) with no typed engine methods yet; owner-only CLI; +1 reads which contributing conversation pages are private
 src/core/people/promote.ts	execute_raw	13	#9906 people candidates: new tables (v347) with no typed engine methods yet; owner-only CLI; +5 the receipt lease (take, release), the outstanding-request read, the target row read at write time and undo reading whether live facts still link to a created page
 src/core/people/purge.ts	execute_raw	5	#9906 people candidates: new tables (v347) with no typed engine methods yet; owner-only CLI
 src/core/people/synthesize.ts	execute_raw	4	#9906 people candidates: new tables (v347) with no typed engine methods yet; owner-only CLI; +1 deletes a label whose evidence changed while it was stored
-src/core/persistence/admin-lock.ts	execute_raw	1
-src/core/persistence/administration.ts	execute_raw	5
-src/core/persistence/atom-maintenance.ts	execute_raw	18
-src/core/persistence/authority.ts	execute_raw	3
 src/core/persistence/bounded-reads.ts	execute_raw	10
 src/core/persistence/capacity-view.ts	execute_raw	1
 src/core/persistence/change-reason.ts	execute_raw	1
@@ -364,7 +366,7 @@ src/core/persistence/connector-reset.ts	execute_raw	1
 src/core/persistence/connector-state.ts	execute_raw	3
 src/core/persistence/connector-sync.ts	execute_raw	1	#9990: callReads forwards a connector call's reads through one memoized call site; it adds no SQL
 src/core/persistence/consumer-lane.ts	execute_raw	2
-src/core/persistence/consumer.ts	execute_raw	4	GST-4230: the merge base's 6 raw sites are 3 after the persistence conversions, plus 1 for one pg_locks read of the schema migration lock, run only after a tick statement failed on a lock wait; a catalog probe with no storage domain, converts with the consumer's other raw sites
+src/core/persistence/consumer.ts	execute_raw	4	GST-4230: one pg_locks read of the schema migration lock, run only after a tick statement failed on a lock wait; a catalog probe with no storage domain, converts with the consumer's other raw sites
 src/core/persistence/content-author-schema.ts	execute_raw	1	GST-4056: verifiedContentAuthor, one read of a page's verified content author at a revision (oversized backfill); moves behind a typed engine method with the pages readers
 src/core/persistence/context.ts	execute_raw	1
 src/core/persistence/core-guard.ts	execute_raw	2
@@ -420,10 +422,10 @@ src/core/persistence/page-visibility.ts	execute_raw	1
 src/core/persistence/plain-directory-drift.ts	execute_raw	2	#8079: reads and records whether a page revision was written with its file in step (journal receipt join plus agreement checkpoint); persistence protocol state, no typed checkpoint methods yet.
 src/core/persistence/preadmit-cache.ts	execute_raw	3
 src/core/persistence/preparation-budget.ts	execute_raw	1
-src/core/persistence/prepared-maintenance.ts	execute_raw	14	batch 12 sync 14: master's maintenance reads (GST-3637, #10182) add raw sites the trunk typed elsewhere; 14 on master, 12 on trunk, 13 after the merge
+src/core/persistence/prepared-maintenance.ts	execute_raw	14	batch 12 sync 14: master's maintenance reads (GST-3637, #10182) add raw sites the trunk typed elsewhere; 14 on master, 12 on trunk, 13 after the merge; sync 22: 14 after merging master c2c04a57e0 (GST-3612: the think take preparer reads back the take row id its takes_add wrote)
 src/core/persistence/protocol.ts	execute_raw	1
 src/core/persistence/publication-deadline.ts	execute_raw	1
-src/core/persistence/purge-deleted.ts	execute_raw	1	#9653: the automatic purge's read of concepts hidden by an input purge, beside the sync-tombstone hold it mirrors
+src/core/persistence/purge-deleted.ts	execute_raw	2	#9653: the automatic purge's read of concepts hidden by an input purge, beside the sync-tombstone hold it mirrors; +1 sync 25 (master GST-4183 3c-B): the microsecond deleted_at of the unmanaged preview pages, so a purge approval binds the exact soft-delete (skipped on a Rust brain)
 src/core/persistence/purged-intent.ts	execute_raw	2
 src/core/persistence/put-page-screen.ts	execute_raw	1
 src/core/persistence/rebuildable-cache.ts	execute_raw	1
@@ -517,7 +519,7 @@ src/core/shared-skills/optimizer.ts	execute_raw	1
 src/core/shared-skills/publication.ts	execute_raw	8
 src/core/shared-skills/restore.ts	execute_raw	25
 src/core/shared-skills/retention.ts	execute_raw	12
-src/core/shared-skills/setup.ts	execute_raw	6
+src/core/shared-skills/setup.ts	execute_raw	4
 src/core/shared-skills/source-opt-out.ts	execute_raw	2
 src/core/similar-pages.ts	execute_raw	1
 src/core/skillpack/shared-brain-bridge.ts	execute_raw	4
@@ -590,6 +592,7 @@ src/shadow/follow.ts	execute_raw	1	selectWhere: the shadow follow producer reads
 src/shadow/follower.ts	execute_raw	1	the shadow follower re-reads the changed keys from the primary in one read-only REPEATABLE READ transaction; only the primary's rows can say what the Rust store must hold
 src/shadow/read-pool.ts	execute_raw	1	before each shadow read transaction, one catalog statement asks the primary whether owner_only_marks exists (to_regclass), so the read can lock that table ACCESS SHARE before its snapshot; it runs on its own because inside the transaction it would fix the snapshot before the lock, and no typed engine member reads catalog presence; only the primary's catalog can answer
 src/shadow/replay-copy.ts	execute_raw	10	shadow replay: writes seed rows into a fresh PGLite replay copy (the Rust copy takes the same rows through importRelation); +1 the copy skips its triggers while it loads, so it sets the owner-only held flag through gbrain_owner_only_hold() the way a mark write does
+src/shadow/seed-pieces.ts	execute_raw	10	the piece seed reads the primary's rows in short read-only transactions: each piece's set_config timeouts and backend pid, the digest session settings, pg_control_*() for restore detection, the pg_stat_activity poll that confirms a timed-out piece was released, the deadline fence over the piece's statements, and the byte-size column that keeps one oversized row from being read; only the primary's rows can seed the Rust store
 src/shadow/write-capture.ts	execute_raw	7	the write-comparison preimage copies the rows a sampled page or link write touches from the primary in one read-only snapshot, exactly as the seed reads them; only the primary's rows can seed the scratch Rust store; +1 the same snapshot counts the withdrawn and purged facts that overlay the copied pages' bodies (an overlay the scratch store does not have makes the sample uncomparable); +2 (061a42cf) two read-only reads on the primary, made only while the shadow write comparison is on and only for a sampled write (Postgres only; a PGLite brain samples none), so their cost is per sampled write while shadow runs: the id-to-page lookup in targetsOf (only for a write that names pages by id; source and slug by page id, before the write and inside the same 2 s preimage deadline, in a read-only transaction the database ends at that deadline) and readStateColumns (the three compared state columns links_extracted_at, links_attendance_blocked_revision and embedding_signature, in the text form the scratch store is read in: read back after the write returns, off the request path, and for a sampled putPage inside a transaction also once in that transaction's pre-commit pin, in a savepoint bounded by the same 2 s deadline, which the commit waits on); +1 readLinksAmong, the read-back's links among the written and copied pages in one statement bounded to MAX_PRE_LINKS + 1 rows (it replaces a getLinks call per page, which read each page's whole link list), made with readStateColumns after the write returns in one read-only transaction the database ends at the same 2 s deadline (Postgres only, only for a sampled write while shadow runs); +2 the preimage read's deadline wrapper (boundedBy): each preimage executeRaw is sent led by its own SET LOCAL statement_timeout set to what is left of the same 2 s deadline, in one pipeline, so no preimage statement outlives the deadline; it wraps the reads counted above and adds no read of its own (Postgres only, only for a sampled write while shadow runs)
 src/shadow/writer-hooks.ts	execute_raw	21	the maintainer-approved writer hooks on a Postgres primary while a Rust shadow runs: catalog reads of the brain's tables and triggers, CREATE/DROP TRIGGER, the hooks advisory lock and lock timeout inside each install, repair and removal transaction, the gap rows (a repair's, and the one a removal records), and the one-transaction replace of every hook with its server-version and effectiveness checks; trigger DDL has no typed engine method and Rust never holds these hooks
 src/shadow/writer-observations.ts	execute_raw	4	swap eligibility's writer observations live in the primary only while a Rust shadow follows it (Rust never holds them): one upsert per writing process after commit under a SET LOCAL lock timeout and statement timeout (two statements), and the eligibility read; the primary's own table by design

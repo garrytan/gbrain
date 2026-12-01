@@ -9,8 +9,10 @@
  * conflict) keeps nothing, and the callback runs again from a fresh snapshot, at most OPTIMISTIC_TRANSACTION_RETRIES
  * more times; then the call ends `revision_conflict` with reason `transaction_contention`.
  *
- * Deadline: one absolute `deadlineAt` (the call's own deadline, else now + GBRAIN_RUST_TXN_DEADLINE_MS, else none),
- * never reset by a retry. While the callback runs, a timer races it: when it fires first, the attempt is closed (its
+ * Deadline: one absolute `deadlineAt` (the earlier of the call's own deadline, else now + GBRAIN_RUST_TXN_DEADLINE_MS,
+ * and a deadline the options carry, `withTransactionDeadline`: the brain server's transaction time limit; else none),
+ * never reset by a retry. Every key wait inside the attempt ends with it, and a statement's calls also take that
+ * statement's own deadline. While the callback runs, a timer races it: when it fires first, the attempt is closed (its
  * scope ends, so a late call of the callback is refused and cannot commit), rolled back, and the call ends `timeout`
  * reason `transaction_deadline`. Once the callback has resolved the timer is disarmed before the commit is sent; the
  * store makes the last deadline check when the commit runs, and its answer is the result.
@@ -25,6 +27,8 @@ import { opError } from '../ops/contract.ts';
 import { transactionAborted } from '../postgres-engine/transaction-abort.ts';
 import type { RustEngine, RustTransactionScope } from '../rust-engine.ts';
 import { callDeadline } from './owner-ipc/client.ts';
+import { setDeadlineTimer } from './owner-ipc/timer.ts';
+import { nativeCallDeadline, nativeDeadlineAt } from './native-call-deadline.ts';
 import { mapStoreError, storeErrorCode } from './store-errors.ts';
 import { carryFoldersUnseeded, type StoreBrain } from './store.ts';
 
@@ -55,6 +59,22 @@ const TRANSACTION_RERUN: unique symbol = Symbol('gbrain.transaction-rerun') as n
 /** `opts` plus the rerun state the optimistic transaction they open starts from and records its runs into. */
 export function withTransactionRerun(opts: TransactionOptions | undefined, rerun: TransactionRerun): TransactionOptions {
   return { ...opts, [TRANSACTION_RERUN]: rerun } as TransactionOptions;
+}
+
+/** The options key that carries an absolute deadline (ms since the epoch) a server gives a transaction it runs for a client. */
+const TRANSACTION_DEADLINE: unique symbol = Symbol('gbrain.transaction-deadline') as never;
+
+/**
+ * `opts` plus a deadline for the optimistic transaction they open: it ends `timeout` at the earlier of `deadlineAt` and
+ * its call's own deadline, and so does every key wait inside it (the brain server's transaction time limit).
+ */
+export function withTransactionDeadline(opts: TransactionOptions | undefined, deadlineAt: number): TransactionOptions {
+  return { ...opts, [TRANSACTION_DEADLINE]: deadlineAt } as TransactionOptions;
+}
+
+/** The deadline `opts` carry (`withTransactionDeadline`), if any. */
+function transactionDeadlineOf(opts: TransactionOptions | undefined): number | undefined {
+  return (opts as { [TRANSACTION_DEADLINE]?: number } | undefined)?.[TRANSACTION_DEADLINE];
 }
 
 /**
@@ -98,12 +118,18 @@ async function settle(step: Promise<unknown>): Promise<void> {
 /** How long an attempt's executor waits for its last call when the attempt ends (milliseconds). */
 const EXECUTOR_SHUTDOWN_WAIT_MS = 5_000;
 
-/** The absolute deadline of a transaction that starts now, or undefined for none. */
+/**
+ * The absolute deadline of a transaction that starts now, or undefined for none: the caller's own deadline, else the
+ * configured budget (`GBRAIN_RUST_TXN_DEADLINE_MS`), and then the earlier of that and the deadline the client sent with
+ * the call the owner runs it for (native-call-deadline.ts), so a rerun's retry-key wait ends at it too. The client's
+ * deadline only ever shortens the budget. Capped at the native binding's horizon (`nativeDeadlineAt`).
+ */
 export function transactionDeadlineAt(): number | undefined {
-  const own = callDeadline().deadlineAt;
-  if (own !== undefined) return own;
-  const ms = rustTransactionDeadlineMs();
-  return ms === undefined ? undefined : Date.now() + ms;
+  const local = callDeadline().deadlineAt;
+  const ms = local === undefined ? rustTransactionDeadlineMs() : undefined;
+  const own = local ?? (ms === undefined ? undefined : Date.now() + ms);
+  const sent = nativeCallDeadline();
+  return nativeDeadlineAt(own === undefined ? sent : sent === undefined ? own : Math.min(own, sent));
 }
 
 function deadlineError(member: string): Error {
@@ -150,15 +176,16 @@ function raceDeadline<T>(work: Promise<T>, deadlineAt: number | undefined, onTim
   if (deadlineAt === undefined) return work;
   return new Promise<T>((resolve, reject) => {
     let settled = false;
-    const timer = setTimeout(() => {
+    // setDeadlineTimer, not setTimeout: a deadline more than 2^31 - 1 ms away must not fire at once (owner-ipc/timer.ts).
+    const timer = setDeadlineTimer(() => {
       if (settled) return;
       settled = true;
       onTimeout();
       reject(deadlineError('transaction'));
     }, Math.max(0, deadlineAt - Date.now()));
     work.then(
-      (value) => { if (settled) return; settled = true; clearTimeout(timer); resolve(value); },
-      (error) => { if (settled) return; settled = true; clearTimeout(timer); reject(error); },
+      (value) => { if (settled) return; settled = true; timer.clear(); resolve(value); },
+      (error) => { if (settled) return; settled = true; timer.clear(); reject(error); },
     );
   });
 }
@@ -182,7 +209,9 @@ export async function runOptimisticTransaction<T>(
 ): Promise<T> {
   const signal = opts?.signal;
   if (signal?.aborted) throw transactionAborted(signal);
-  const deadlineAt = transactionDeadlineAt();
+  const own = transactionDeadlineAt();
+  const given = transactionDeadlineOf(opts);
+  const deadlineAt = own === undefined ? given : given === undefined ? own : Math.min(own, given);
   // The keys earlier runs lost on (a rerun queues for them first, as a retried Store::write does) and the first run's
   // single-flight age (a rerun keeps it, so it becomes the oldest and gets through, wait-die); carried in from a lost
   // run over the wire when the brain server runs a client's rerun.
@@ -311,8 +340,14 @@ export async function endOptimisticTransactions(state: OptimisticTransactions, w
   await Promise.all(scopes.map((scope) => settle(scope.brain.close())));
 }
 
-/** A store handle whose calls run under the caller's deadline (multi-user mode; `brain` itself when there is none). */
+/**
+ * A store handle whose calls run under the caller's deadline (multi-user mode; `brain` itself when there is none): the
+ * earlier of this process's own (`callDeadline`) and the `deadline_at` a client sent with the call the owner runs
+ * (native-call-deadline.ts), capped at the native binding's horizon (`nativeDeadlineAt`).
+ */
 export function brainWithCallDeadline(brain: StoreBrain): StoreBrain {
-  const deadlineAt = callDeadline().deadlineAt;
+  const own = callDeadline().deadlineAt;
+  const sent = nativeCallDeadline();
+  const deadlineAt = nativeDeadlineAt(own === undefined ? sent : sent === undefined ? own : Math.min(own, sent));
   return deadlineAt !== undefined && typeof brain.withDeadline === 'function' ? carryFoldersUnseeded(brain, brain.withDeadline(deadlineAt) as StoreBrain) : brain;
 }

@@ -69,6 +69,7 @@ getTimeline	timeline rows reveal private pages unless excludePrivate forced
 getTimelineForDate	timeline rows reveal private pages unless excludePrivate forced
 getUnverifiedExtractionPageIds	client picks page ids; the server does not check that the caller may read those pages
 getVersions	old page bodies; privacy flag-gated
+hasNonOwnerAccessHolder	client picks the owner member id; the answer says whether the brain has any other enabled access holder
 hasNotifierCoverage	boolean only; counted across every source and private page, with the scope the client chose
 hasSupersedeEdges	boolean only; counted across every source and private page, with the scope the client chose
 hasUnsealedPages	reveals presence of unsealed private pages unless excludePrivate forced
@@ -92,6 +93,7 @@ listFactsKeyset	keyset pages through facts across sources
 listFactsSince	facts since time for any source; no privacy filter
 listFilesForPage	client picks page id; storage paths exposed
 listIdentityDecisions	decisions and evidence for all members
+listKnownNames	client picks the source ids, types and policy; names come back with the scope the client chose
 listLinkSources	per-source link counts with no privacy filter
 listLivePageTitles	returns the title of any live slug the client names, with no page-policy check
 listNameVariantCandidates	no privacy argument at all; the caller-scoped variant is a separate member, and the all-pages path is reachable on a relaxed brain with no members

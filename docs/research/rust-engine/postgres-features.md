@@ -685,19 +685,19 @@ Transaction-level (released at COMMIT or ROLLBACK):
 | Key | Purpose | Location |
 |---|---|---|
 | `42` via `pg_try_advisory_xact_lock(42)` inside `BEGIN ISOLATION LEVEL READ COMMITTED`, with `idle_in_transaction_session_timeout = 0` and `application_name='gbrain-schema-migration-lock'` | schema migration lock held across the whole migration run; `assertHeld` checked before each migration | src/core/postgres-engine/init-schema-lock.ts:190-226 (`holdSchemaMigrationTransactionLock`; `BEGIN ISOLATION LEVEL READ COMMITTED` at `:198`, `pg_try_advisory_xact_lock` at `:203`); src/core/schema-migration-lock.ts:12-38 (`withSchemaMigrationLock`, `assertSchemaMigrationLockHeld`) |
-| `hashtext('minion_admission:'||queue||':'||name||':'||...)` | admission check for queue submissions | src/core/engine-sql/jobs.ts:192 |
-| `hashtext('minion_quota:'||queue)` | queue quota | src/core/engine-sql/jobs.ts:208 |
-| `hashtext('minion_maxwaiting:'...)` | max-waiting cap | src/core/engine-sql/jobs.ts:215-218 (the cap is enforced under this lock, taken at `:218`) |
-| client-id hash (`clientLockKey`) | budget check-and-reserve (per client, and per budget key for a command group) | src/core/engine-sql/spend-log.ts:26-33 (`clientLockKey`), 83, 171; re-exported by src/core/minions/budget-meter.ts:279 |
-| `$1::bigint` from `hashKey` (FNV-1a, 64 bit, `rate-leases.ts:40-50`) | rate-lease reservation | src/core/minions/rate-leases.ts:75, 81 |
-| `hashtextextended('gbrain:derivation-scope:'||src, 0)` shared (trigger) and exclusive (segment-derive) | serialize derived-state purge against derivation writes | src/schema.sql:2398; src/core/page-body/schema.ts:255-256 (`derivationScopeLockSql`), :279 (shared, in the trigger text); src/core/page-body/segment-derive.ts:552 (try), :567 (blocking) |
-| `hashtextextended('gbrain:page-body-chunks:'||pageId, 0)` | rechunk per page | src/core/engine-sql/page-body.ts:236 |
-| `hashtextextended(source||':'||entitySlug, 0)` | facts per entity | src/core/engine-sql/facts.ts:126, 155 |
-| `hashtext(generationKeyLock(key))` | generation fence and publish | SQL at src/core/engine-sql/fence-holds.ts:46, 58-59 (`lockGenerationKey`); callers src/core/generations/fence.ts:124; publish.ts:72; managed.ts:149; adapters/fact-rows.ts:104, 127 |
-| `hashtext(registerClientNameLockKey(name))` | agent client registration | SQL at src/core/engine-sql/client-grants.ts:25, 101-103 (`lockOauthClientName`); callers src/commands/agent-register.ts:550; src/commands/serve-http-registration.ts:197; src/commands/mcp-provision.ts:42 |
-| `hashtextextended('gbrain:origin:'||[source,key], 0)` | origin guard | src/core/engine-sql/write-guards.ts:56 (`listOriginClaims`, one lock per origin key) |
-| `hashtext('memory_proposals:'||principal)` | memory proposal serialization | src/core/persistence/memory-proposals.ts:123 |
-| `hashtext('gbrain:mention-entries:'||sourceId)` | mention pass | src/core/engine-sql/mention-pass.ts:190 |
+| `hashtext('minion_admission:'||queue||':'||name||':'||...)` | admission check for queue submissions | src/core/minions/queue.ts:385 |
+| `hashtext('minion_quota:'||queue)` | queue quota | src/core/minions/queue.ts:431 |
+| `hashtext('minion_maxwaiting:'...)` | max-waiting cap | src/core/minions/queue.ts:458-488 (the comment says the cap is enforced under this lock; lock at `:488`) |
+| client-id hash (`clientLockKey`) | budget check-and-reserve | src/core/minions/budget-meter.ts:30-38, :99, :255 |
+| `$1::bigint` from `hashKey` (FNV-1a, 64 bit, `rate-leases.ts:40-50`) | rate-lease reservation | src/core/minions/rate-leases.ts:36, 81 |
+| `hashtextextended('gbrain:derivation-scope:'||src, 0)` shared (trigger) and exclusive (segment-derive) | serialize derived-state purge against derivation writes | src/schema.sql:2398; src/core/page-body/schema.ts:255-256 (`derivationScopeLockSql`), :279 (shared, in the trigger text); src/core/page-body/segment-derive.ts:542 (try), :557 (blocking) |
+| `hashtextextended('gbrain:page-body-chunks:'||pageId, 0)` | rechunk per page | src/core/engine-sql/page-body.ts:238 |
+| `hashtextextended(source||':'||entitySlug, 0)` | facts per entity | src/core/engine-sql/facts.ts:124, 153 |
+| `hashtext(generationKeyLock(key))` | generation fence and publish | src/core/generations/fence.ts:128; publish.ts:72; managed.ts:151; adapters/fact-rows.ts:127, 150 |
+| `hashtext(registerClientNameLockKey(name))` | agent client registration | src/commands/agent-register.ts:546, 818; src/commands/serve-http-registration.ts:199; src/commands/mcp-provision.ts:36 |
+| `hashtextextended('gbrain:origin:'||[source,key], 0)` | origin guard | src/core/persistence/origin-guard.ts:131 |
+| `hashtext('memory_proposals:'||principal)` | memory proposal serialization | src/core/persistence/memory-proposals.ts:121 |
+| `hashtext('gbrain:mention-entries:'||sourceId)` | mention pass | src/core/mentions/pass.ts:529 |
 | `hashtext(...)` on the output writer | output writer serialization | src/core/output/writer.ts:186-193 (comment says hashtext, not hashtextextended, must behave the same on both engines) |
 | `hashtext(AGENT_WRITEBACK_KEY)` | writeback settings | src/core/facts/writeback-settings.ts:122 |
 | `hashtext('gbrain:chronicle:daily_reservation')` | daily chronicle reservation | src/core/chronicle/ledger.ts:97 |

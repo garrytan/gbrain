@@ -21,7 +21,6 @@ import { mentionCoverageNotice, readMentionCoverage, type MentionCoverage } from
 import { readEntityReferencesConfig, readRowPageStatus } from '../entity-references-config.ts';
 import { visiblePageTypes } from './stats-by.ts';
 import { readPolicyOf } from '../search/read-policy-sql.ts';
-import { privatePagesFilterForCaller } from '../search/private-visibility.ts';
 
 export interface BacklinkPage {
   rows: ReferenceRow[];
@@ -50,15 +49,11 @@ async function scopeSources(ctx: OperationContext, policy: PageReadPolicy): Prom
 /**
  * The entity page's source: the first source in scope holding a live page with this slug that the caller may read.
  * A page the caller cannot read resolves like a missing one, so every later step (the type check, its refusal) answers
- * the same for both. Where the read policy excludes private pages the target is read with the caller's private-page filter
- * (`privatePagesFilterForCaller`, text built for the caller in context, which only a SQL engine can run: the Rust store refuses
- * it with `engine_capability_missing`, the same for every target); a trusted read keeps the typed member.
+ * the same for both. Where the read policy excludes private pages the typed member applies the caller's private-page filter
+ * (`privatePagesFilterForCaller`; the Rust store serves the same page policy).
  */
 async function targetSource(ctx: OperationContext, slug: string, sources: string[], excludePrivate: boolean): Promise<string | null> {
-  const found = excludePrivate
-    ? new Set((await ctx.engine.executeRaw<{ source_id: string }>(
-      `SELECT p.source_id FROM pages p WHERE p.slug = $1 AND p.source_id = ANY($2::text[]) AND p.deleted_at IS NULL AND ${privatePagesFilterForCaller('p')}`, [slug, sources])).map(r => r.source_id))
-    : new Set(await ctx.engine.listReferrerTargetSources(slug, sources));
+  const found = new Set(await ctx.engine.listReferrerTargetSources(slug, sources, { excludePrivate }));
   return sources.find(s => found.has(s)) ?? null;
 }
 
@@ -156,7 +151,11 @@ export async function backlinkTypeFilter(ctx: OperationContext, p: Record<string
   if (resolved) await assertKnownType(ctx, resolved.scope, type);
   const aliasSources: string[] = [];
   const aliases: string[] = [];
-  for (const id of await ctx.engine.listSourceIds()) {
+  // A remote read's link rows come only from referrers in its read scope (the all-endpoints branch of getBacklinks), so
+  // only those sources' aliases can match: they are read instead of every source of the brain, which a brain server
+  // does not list to a remote caller. A trusted local read may span sources and keeps the whole list.
+  const aliasScope = ctx.remote !== false && policy.sourceIds?.length ? policy.sourceIds : await ctx.engine.listSourceIds();
+  for (const id of aliasScope) {
     const pairs = typeAliasPairs(await loadSourcePack(ctx.engine, id));
     pairs.stored.forEach((stored, i) => {
       if (pairs.canonical[i] !== type) return;

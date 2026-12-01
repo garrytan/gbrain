@@ -205,7 +205,6 @@ export const filterPageIdsByFrontmatter: StoreMember<[ids: number[], where: Fron
 export const countKeywordPages: StoreMember<[query: string, opts?: SearchOpts & { timeoutMs?: number }], number> = async (brain, query, opts) => {
   const options = keywordOptions(brain, 'countKeywordPages', query, opts);
   if (query.trim() === '') return 0;
-  await refuseUnmodelledLineage(brain, 'countKeywordPages', options.excludePrivate as StorePrivacyPolicy | undefined);
   if (hasCJK(query)) {
     // buildKeywordMatch's CJK arm: the terms ANDed, no handle arm; no terms match nothing.
     options.cjkTerms = cjkTerms(query);
@@ -213,6 +212,7 @@ export const countKeywordPages: StoreMember<[query: string, opts?: SearchOpts & 
   } else {
     options.handles = slugHandles(query, true) ?? [];
   }
+  await refuseUnmodelledLineage(brain, 'countKeywordPages', options.excludePrivate as StorePrivacyPolicy | undefined);
   return Number(await storeCall({ member: 'countKeywordPages' }, () => brain.countKeywordPages(query, options)));
 };
 

@@ -21,7 +21,7 @@ import { identityDowngradePurgeHold } from '../src/core/sync-identity-downgrades
 import { ATOM_RESTORE_HOLD_DAYS, atomRetirementPurgeHold, atomRetirementsSql } from '../src/core/persistence/atom-retirement-hold.ts';
 import { derivedRetirementPurgeHold } from '../src/core/persistence/derived-retirement-hold.ts';
 import { derivedOriginPurgeHold } from '../src/core/persistence/derived-origin-hold.ts';
-import { derivationPrivateSql, folderRestrictedSql, privateSnapshotFilterFragment } from '../src/core/search/private-visibility.ts';
+import { derivationPrivateSql, folderRestrictedSql, privacyAliasSql, privateSnapshotFilterFragment } from '../src/core/search/private-visibility.ts';
 import { aliasOnlyPagesSql } from '../src/core/repair/visibility.ts';
 import { atomMovedOriginPrivateSql, atomOriginSlugSql, atomOriginSlugsSql } from '../src/core/persistence/atom-origin.ts';
 import { untiledSql, liveTilingSql } from '../src/core/page-body/schema.ts';
@@ -37,11 +37,18 @@ const holds = (sql: string, ...fragments: string[]): void => {
 };
 
 describe('doctor-derived composed SQL', () => {
-  test('the privacy-label scan holds the key, ignored-value and trim predicates', () => {
+  test('the privacy-label scan holds the key, ignored-value and trim predicates, with and without the alias values', () => {
     const values = PRIVACY_LABEL_KEYS.map(key => `('${key}', p.frontmatter->>'${key}', jsonb_typeof(p.frontmatter->'${key}') = 'string')`).join(', ');
-    for (const sql of [COMPOSED_SQL.PRIVACY_LABEL_SQL, COMPOSED_SQL.PRIVACY_LABEL_SCOPED_SQL]) {
-      holds(sql, privacyLabelKeySql('p'), ignoredPrivacyLabelSql('p'), `NULLIF(${edgeTrimSql('l.raw')}, '')`, `VALUES ${values}`, `LIMIT ${SCAN_CAP + 1}`);
+    const variants: Array<[string, boolean, string]> = [
+      [COMPOSED_SQL.PRIVACY_LABEL_SQL, true, 'LIMIT $1'], [COMPOSED_SQL.PRIVACY_LABEL_SCOPED_SQL, true, 'LIMIT $2'],
+      [COMPOSED_SQL.PRIVACY_LABEL_NO_ALIAS_SQL, false, 'LIMIT $1'], [COMPOSED_SQL.PRIVACY_LABEL_NO_ALIAS_SCOPED_SQL, false, 'LIMIT $2'],
+    ];
+    for (const [sql, honorAliases, limit] of variants) {
+      holds(sql, privacyLabelKeySql('p'), ignoredPrivacyLabelSql('p', { honorAliases }), `NULLIF(${edgeTrimSql('l.raw')}, '')`, `VALUES ${values}`, `LIMIT ${SCAN_CAP + 1}`, limit);
     }
+    // The alias predicate is the one thing the no-alias statements leave out.
+    expect(flat(COMPOSED_SQL.PRIVACY_LABEL_NO_ALIAS_SQL)).not.toContain(flat(privacyAliasSql('p')));
+    expect(flat(COMPOSED_SQL.PRIVACY_LABEL_SQL)).toContain(flat(privacyAliasSql('p')));
   });
 
   test('the safe-index and credential counts use the safe fence version', () => {

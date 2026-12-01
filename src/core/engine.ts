@@ -1813,6 +1813,11 @@ export interface BrainEngine extends ReadStatementMembers, FactsStatementMembers
   listActiveAccessMembers(): Promise<string[]>;
   /** Whether any access member, live or not, carries the labelled-only grant; a failed read throws (engine-sql/write-misc.ts). */
   hasLabelledOnlyMember(): Promise<boolean>;
+  /**
+   * whoami's `shared`: whether an enabled member other than `ownerMemberId`, or a live token or OAuth client bound to
+   * one, exists (engine-sql/write-misc.ts). An empty owner counts every enabled member. Read-only.
+   */
+  hasNonOwnerAccessHolder(ownerMemberId: string): Promise<boolean>;
   /** Every legacy access token (`auth list`), revoked ones too, newest first. */
   listAccessTokens(): Promise<AccessTokenListRow[]>;
   /** One resumable op's completed checkpoint keys, deduplicated; `corruptParent` when a legacy array was not an array (op-checkpoint.ts). */
@@ -2251,7 +2256,7 @@ export interface BrainEngine extends ReadStatementMembers, FactsStatementMembers
   readReferrerTargetCounts(target: { sources: readonly string[]; slugs: readonly string[]; indexes: readonly number[] },
     scope: LinkTemporalSql.ReferrerTargetCountScope): Promise<LinkTemporalSql.ReferrerTargetCountRow[]>;
   /** The referrer page (get_backlinks group "page") and the card's record rows (mentions/referrers.ts). */
-  listReferrerTargetSources(slug: string, sources: readonly string[]): Promise<string[]>;
+  listReferrerTargetSources(slug: string, sources: readonly string[], opts?: { excludePrivate?: boolean }): Promise<string[]>;
   countReferrerRows(target: { sources: readonly string[]; slugs: readonly string[] }, scope: LinkTemporalSql.ReferrerRowScope): Promise<number>;
   readReferrerRows(target: { sources: readonly string[]; slugs: readonly string[] },
     scope: LinkTemporalSql.ReferrerRowScope & { cursor: readonly [string | null, string, string] | null; limit: number }): Promise<LinkTemporalSql.ReferrerRow[]>;
@@ -3340,7 +3345,11 @@ export interface BrainEngine extends ReadStatementMembers, FactsStatementMembers
   readDreamDeferralReceipt(receiptId: string): Promise<DreamCycleSql.DreamDeferralReceipt | null>;
   /** The typed claim value of each fact in `ids` (consolidate). Reads facts. */
   listConsolidationClaimValues(ids: number[]): Promise<DreamCycleSql.ConsolidationClaimValue[]>;
-  /** Closes fact `id` at its successor's effective time (the earlier of its own expiry and the successor's valid_from, else created_at); a no-op when that is already its valid_until. Writes facts. */
+  /**
+   * Closes fact `id` at the effective time of its successor fact `successorId` (`COALESCE(valid_from, created_at)`, read
+   * in SQL so the close keeps its full precision), never later than an expiry the fact already carries (GST-4049); a
+   * no-op when that is already its valid_until or the successor is gone. Writes facts.
+   */
   setConsolidatedFactValidUntil(successorId: number, id: number): Promise<void>;
   /** The ids among `ids` of facts on a page that names readers or sits under a folder rule (consolidate). Reads facts and pages. */
   listReadersSourcedFactIds(ids: number[]): Promise<Array<{ id: number }>>;

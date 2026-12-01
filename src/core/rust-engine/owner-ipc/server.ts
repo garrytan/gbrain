@@ -53,6 +53,7 @@ import { chmodSync, lstatSync, unlinkSync } from 'node:fs';
 import type { BrainEngine } from '../../engine.ts';
 import { withRequestSignal } from '../../request-signal.ts';
 import { withReadDeadline } from '../../read-deadline.ts';
+import { withNativeCallDeadline } from '../native-call-deadline.ts';
 import { withCallerAccess, withoutCallerAccess, type CallerAccess } from '../../search/private-visibility.ts';
 import { parseMemberClaim, withMemberClaim } from '../../member-claim.ts';
 import { claimLocalIpcBinding, isWindowsIpcPipe } from '../../context/ipc-path.ts';
@@ -101,6 +102,8 @@ export interface OwnerServerOptions {
   serve?: boolean;
   /** Whole operations clients may forward, by name. */
   wholeOperations?: Readonly<Record<string, OwnerWholeOperation>>;
+  /** The registry operations the `runOperation` whole operation runs; the hello lists them (protocol.ts `operations`). */
+  forwardedOperations?: readonly string[];
   /** The frame cap; tests lower it to reach `response_too_large`. */
   maxFrameBytes?: number;
   /** Bounds on the owner's memory (OWNER_IPC_MAX_QUEUED and friends); tests lower them to reach `owner_busy`. */
@@ -636,6 +639,7 @@ export async function serveOwnerEngine(
     t: 'hello', version: OWNER_IPC_VERSION, pid: process.pid, kind: String(engine.kind),
     capabilities: [...((engine as { capabilities?: Iterable<string> }).capabilities ?? [])].map(String),
     serve: opts.serve === true,
+    ...(opts.forwardedOperations && Object.hasOwn(wholeOperations, 'runOperation') ? { operations: [...opts.forwardedOperations] } : {}),
   };
 
   const closeConnectionCalls = (calls: Map<number, PendingCall>) => endConnectionCalls(calls, leaveQueue);
@@ -780,7 +784,9 @@ export async function serveOwnerEngine(
     const readDeadlineAt = typeof frame.read_deadline_at === 'number' ? frame.read_deadline_at : undefined;
     let access: CallerAccess | null;
     try { access = frame.access === undefined ? null : callerAccessOf(member, decodeValue(frame.access as Wire)); } catch (error) { refuse(error); return; }
-    const invoke = () => runAsOwnerClientCall(() => readDeadlineAt === undefined ? target(...args) : withReadDeadline(readDeadlineAt, () => target(...args)));
+    // The store work runs under the caller's deadline too (native-call-deadline.ts): a multi-user key wait ends at it.
+    const invoke = () => runAsOwnerClientCall(() => withNativeCallDeadline(deadlineAt,
+      () => readDeadlineAt === undefined ? target(...args) : withReadDeadline(readDeadlineAt, () => target(...args))));
     // The call runs under the caller's access record (re-checked by withCallerAccess) or none, its claim (member-claim.ts, never inherited),
     // exempt from the owner's host-fence refusal (fence-dispatch.ts), and a v3 call inside its session's scope (served/session.ts).
     const scoped = () => withMemberClaim(parseMemberClaim(frame.claim), () => access ? withCallerAccess(access, invoke) : withoutCallerAccess(invoke));

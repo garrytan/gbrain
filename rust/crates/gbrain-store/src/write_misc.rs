@@ -115,7 +115,6 @@ impl Store {
                 return Ok(false);
             };
             crate::guest_sources::refuse_local_path_on_guest(&*tx, source_id)?;
-            record.local_path = Some(local_path.to_owned());
             if let Some(name) = name {
                 // The unique name index fails the SQL UPDATE when another source has the name, and the failure rolls
                 // the whole statement back, the sources trigger's hold with it: refuse before anything is written.

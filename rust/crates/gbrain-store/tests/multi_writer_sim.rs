@@ -57,7 +57,7 @@ use gbrain_sim::seed::seeds;
 use gbrain_sim::{CrashMode, Cx, FaultPlan, Scheduler, SimDisk, SimFile, SimRng, Step, Task};
 use gbrain_store::commit_log::{self, CommitPosition, LogOp};
 use gbrain_store::error::WRITE_CONFLICT;
-use gbrain_store::kv::CounterCheck;
+use gbrain_store::kv::{CounterCheck, CounterGuard, CounterOp};
 use gbrain_store::occ_kv::OccKv;
 use gbrain_store::redb_kv::RedbKv;
 use gbrain_store::{Env, FileBackend, Kv, KvWrite, Store, StoreError};
@@ -1365,13 +1365,33 @@ impl KvWrite for RecWrite {
         self.blind(key);
         self.inner.add_i64(key, delta)
     }
+    fn add_u64_be(&mut self, key: &[u8], delta: u64) -> Result<(), StoreError> {
+        self.blind(key);
+        self.inner.add_u64_be(key, delta)
+    }
+    fn add_i64_or_remove(&mut self, key: &[u8], delta: i64) -> Result<(), StoreError> {
+        self.blind(key);
+        self.inner.add_i64_or_remove(key, delta)
+    }
+    fn set_key_wait_guard(
+        &mut self,
+        give_up: gbrain_store::kv::KeyWaitGuard,
+        deadline: Option<std::time::Instant>,
+    ) {
+        self.inner.set_key_wait_guard(give_up, deadline)
+    }
     fn counter_below(&mut self, key: &[u8], cap: i64) -> Result<Option<i64>, StoreError> {
         self.blind(key);
         self.inner.counter_below(key, cap)
     }
-    fn counter_check(&mut self, key: &[u8], cap: i64) -> Result<CounterCheck, StoreError> {
+    fn counter_check(
+        &mut self,
+        key: &[u8],
+        then: &CounterOp,
+        cap: i64,
+    ) -> Result<CounterCheck, StoreError> {
         self.blind(key);
-        self.inner.counter_check(key, cap)
+        self.inner.counter_check(key, then, cap)
     }
     fn snapshot_sequence(&self) -> Option<u64> {
         self.inner.snapshot_sequence()
@@ -1386,9 +1406,9 @@ impl KvWrite for RecWrite {
         }
         Ok(moved)
     }
-    fn add_guard(&mut self, key: &[u8], bound: i64) -> Result<(), StoreError> {
+    fn add_guard(&mut self, key: &[u8], guard: CounterGuard) -> Result<(), StoreError> {
         self.blind(key);
-        self.inner.add_guard(key, bound)
+        self.inner.add_guard(key, guard)
     }
 }
 

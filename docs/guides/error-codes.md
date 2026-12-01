@@ -2419,6 +2419,16 @@ Override: reason `checkpoint_unavailable`: unavailable, exit 1, not retryable.
 
 More: [docs/guides/engine-swap.md#refusals](../../docs/guides/engine-swap.md#refusals)
 
+### engine_swap_write_fenced
+
+<a id="engine_swap_write_fenced"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| An engine swap is between its authority switch and its route probe, and it fences the brain's Rust store until the probe passes, so this write did not happen. | If the probe fails, authority goes back to the old engine; a write that landed only in the Rust store would be lost. Earlier writes of a compound operation may already have happened. | On the brain host, read the run with gbrain engine swap --status --json, then finish it with gbrain engine swap --to rust --resume; retry the write once after. Run: gbrain engine swap --status --json | user | `gbrain doctor --json` | 1 | no |
+
+More: [docs/guides/engine-swap.md#write-fence](../../docs/guides/engine-swap.md#write-fence)
+
 ### entity_types_unavailable
 
 <a id="entity_types_unavailable"></a>
@@ -5293,6 +5303,16 @@ More: [docs/guides/agent-policy.md#policy_approval_required](../../docs/guides/a
 
 More: [docs/guides/agent-policy.md#policy_approval_reserved](../../docs/guides/agent-policy.md#policy_approval_reserved)
 
+### policy_ask
+
+<a id="policy_ask"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| Enforcement is on and the agent policy asks before this outside action, so the harness policy hook asked the user (Codex, which cannot ask, blocked it). | A policy hook never lets a mapped outside action through on its own when a rule needs the owner: Claude Code shows its permission prompt, OpenClaw its approval request, and Codex blocks with this reason. | Tell the user what you wanted to run and why; they approve it in the harness prompt, or change the rule with gbrain policy in their own terminal. Run: gbrain policy show | user | `repeat the read that failed` | 1 | no |
+
+More: [docs/guides/agent-policy.md#policy_ask](../../docs/guides/agent-policy.md#policy_ask)
+
 ### policy_budget_exhausted
 
 <a id="policy_budget_exhausted"></a>
@@ -5325,6 +5345,36 @@ More: [docs/guides/agent-policy.md#policy_confirm_required](../../docs/guides/ag
 
 More: [docs/guides/agent-policy.md#policy_denied](../../docs/guides/agent-policy.md#policy_denied)
 
+### policy_hook_missing
+
+<a id="policy_hook_missing"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| Enforcement is on, but a harness on this machine (Claude Code or Codex) does not run gbrain's policy hook, so its own tool calls are not gated. | The policy gates gbrain operations itself, but another server's tools and shell commands reach the policy only through the harness hook. | Run the gbrain policy setup --harness <harness> line the message names; a rerun keeps what is already done. Run: gbrain policy setup --harness claude-code | agent | `repeat the read that failed` | 1 | no |
+
+More: [docs/guides/agent-policy.md#policy_hook_missing](../../docs/guides/agent-policy.md#policy_hook_missing)
+
+### policy_hook_silent
+
+<a id="policy_hook_silent"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| gbrain's policy hook is installed for a harness on this machine, but the harness has not run it for 7 days. | An installed hook the harness never runs gates nothing: the hook may be turned off in the harness, or the harness may read another settings file. | Run gbrain policy test to see what the hook answers, then make one gated tool call in the harness and run gbrain doctor again. Run: gbrain doctor --only policy_hook_missing --json | agent | `repeat the read that failed` | 1 | no |
+
+More: [docs/guides/agent-policy.md#policy_hook_silent](../../docs/guides/agent-policy.md#policy_hook_silent)
+
+### policy_hook_timeout
+
+<a id="policy_hook_timeout"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| The policy hook did not answer within 3 seconds, so it asked about the mapped action (Codex and OpenClaw blocked it). | A hook that runs out of time never lets a mapped action through on its own. | Run gbrain doctor to see why the hook was slow, then retry the action once. Run: gbrain doctor --json | agent | `repeat the read that failed` | 1 | yes |
+
+More: [docs/guides/agent-policy.md#policy_hook_timeout](../../docs/guides/agent-policy.md#policy_hook_timeout)
+
 ### policy_malformed
 
 <a id="policy_malformed"></a>
@@ -5345,6 +5395,16 @@ More: [docs/guides/agent-policy.md#policy_malformed](../../docs/guides/agent-pol
 
 More: [docs/guides/agent-policy.md#policy_owner_only](../../docs/guides/agent-policy.md#policy_owner_only)
 
+### policy_publication_failed
+
+<a id="policy_publication_failed"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| The policy change was saved but served.json could not be written, so the harness policy hooks still read the previous snapshot. | The database holds the policy; served.json is a derived copy the hooks read when serve is not answering, and a failed write never undoes the change. | Fix what the message names (disk space, permissions on <gbrain home>/policy), then run gbrain policy show to publish it again. Run: gbrain policy show | agent | `repeat the read that failed` | 1 | yes |
+
+More: [docs/guides/agent-policy.md#policy_publication_failed](../../docs/guides/agent-policy.md#policy_publication_failed)
+
 ### policy_revision_stale
 
 <a id="policy_revision_stale"></a>
@@ -5354,6 +5414,36 @@ More: [docs/guides/agent-policy.md#policy_owner_only](../../docs/guides/agent-po
 | The revision named for approval is not the policy page's current revision, so nothing was approved. | Approval binds one exact revision; approving an older one would serve rules the owner did not see. | Run gbrain policy status to see the pending revision, then approve that one. Run: gbrain policy status | agent | `repeat the read that failed` | 1 | no |
 
 More: [docs/guides/agent-policy.md#policy_revision_stale](../../docs/guides/agent-policy.md#policy_revision_stale)
+
+### policy_served_mismatch
+
+<a id="policy_served_mismatch"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| served.json differs from the approved policy: another writer changed it, or the policy changed while gbrain serve was not running. | The engine-free hook cannot check the file against the approvals, so serve and doctor compare them out of band, report this code, and publish the file again. | Run gbrain policy show to publish served.json again; if it keeps differing, find what writes to <gbrain home>/policy. Run: gbrain policy show | agent | `repeat the read that failed` | 1 | no |
+
+More: [docs/guides/agent-policy.md#policy_served_mismatch](../../docs/guides/agent-policy.md#policy_served_mismatch)
+
+### policy_served_missing
+
+<a id="policy_served_missing"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| gbrain serve did not answer the policy hook and this machine has no usable served.json (missing, unreadable, too open or another user's), so the hook asked about the mapped action. | Without serve the hook reads only the served snapshot file, and a file it cannot trust never lets a mapped action through. | Run gbrain policy show in your own terminal (it publishes served.json) or start gbrain serve, then retry. Run: gbrain policy show | user | `repeat the read that failed` | 1 | no |
+
+More: [docs/guides/agent-policy.md#policy_served_missing](../../docs/guides/agent-policy.md#policy_served_missing)
+
+### policy_served_stale
+
+<a id="policy_served_stale"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| gbrain serve did not answer the policy hook and served.json is older than a day, so the hook asked about the mapped action. | A day-old snapshot may miss a rule the owner tightened since, so it never lets a mapped action through. | Run gbrain policy show in your own terminal (it publishes served.json) or start gbrain serve, then retry. Run: gbrain policy show | user | `repeat the read that failed` | 1 | no |
+
+More: [docs/guides/agent-policy.md#policy_served_stale](../../docs/guides/agent-policy.md#policy_served_stale)
 
 ### policy_upgrade_reapproval
 
@@ -6665,6 +6755,160 @@ More: [docs/guides/secret-store.md#keys](../../docs/guides/secret-store.md#keys)
 
 More: [docs/guides/secret-store.md#when-an-original-cannot-be-kept](../../docs/guides/secret-store.md#when-an-original-cannot-be-kept)
 
+### seed_budget
+
+<a id="seed_budget"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| The shadow seed reached its time budget (`--budget-minutes`, GBRAIN_SHADOW_SEED_BUDGET_MINUTES, default 30) and stopped at its last checkpoint; nothing copied is lost. | The seed copies the brain in short pieces and records every import call, so a stop costs nothing and the next run continues. `no_progress` means this run and the one before both stopped at the budget without copying a row: the budget is shorter than one step. | Run gbrain engine shadow seed again: it resumes from the last checkpoint. | agent | `repeat the read that failed` | 1 | yes |
+
+Reasons: `no_progress`.
+
+### seed_busy
+
+<a id="seed_busy"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| Another shadow lifecycle command (seed, start or stop) holds this brain's lifecycle lock, so nothing was changed. | A temporary condition (a lock, a pending write, a rate limit); the same request can succeed later. | Wait for it to finish (gbrain engine shadow status shows a running seed), then run the command again. | agent | `repeat the read that failed` | 1 | yes |
+
+Reasons: `held`.
+
+### seed_checkpoint_failed
+
+<a id="seed_checkpoint_failed"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| The shadow seed could not write its progress, its generation marker or seed.json, or could not read the store receipt, so it stopped; the next run checks the progress file and the receipt before it moves on. | The server failed; this is not a caller mistake. | Check that the shadow directory's volume is writable and not full, then run gbrain engine shadow seed again. | host_admin | `gbrain doctor --json` | 1 | no |
+
+Reasons: `checkpoint`, `intent`, `final_record`, `receipt_read`, `marker`.
+
+### seed_connection_lost
+
+<a id="seed_connection_lost"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| The shadow seed lost its brain database connection three times in a row and stopped at its last checkpoint. | A temporary condition (a lock, a pending write, a rate limit); the same request can succeed later. | Check that the brain database is reachable, then run gbrain engine shadow seed again: it resumes from the last checkpoint. | agent | `repeat the read that failed` | 1 | yes |
+
+### seed_count_unknown
+
+<a id="seed_count_unknown"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| A count the shadow seed records in seed.json did not finish inside the piece cap, or did not return one valid number, so seed.json was not written; the counts already taken are kept. | A capability this request needs is not configured or not reachable on this brain. | Ask the database owner to check the query plan of the count on that table (an index range scan on its primary key), then run gbrain engine shadow seed again. A larger transaction limit is not an option. | user | `gbrain doctor --json` | 1 | no |
+
+### seed_disk_short
+
+<a id="seed_disk_short"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| The volume that holds the shadow store has too little free space for the estimated store, so the seed did not start (or, below the 1 GiB floor during the copy, stopped at its last checkpoint). | The estimate is the row count per table times measured bytes per row, plus embeddings, times 1.25 plus a 1 GiB reserve. Nothing is opened or deleted before the check. | Free or add the shortfall the message names, then run the same command again; --skip-disk-check is an informed override of the start check (the 1 GiB floor between pieces still applies). | user | `repeat the read that failed` | 1 | no |
+
+Reasons: `insufficient_free_space`, `runtime_floor`.
+
+### seed_disk_unknown
+
+<a id="seed_disk_unknown"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| The shadow seed could not tell whether the disk is big enough (the free space or the size estimate could not be read), so it did not start; that is never treated as enough space. | A capability this request needs is not configured or not reachable on this brain. | Fix the cause the message names, or rerun with --skip-disk-check as an informed override. | user | `gbrain doctor --json` | 1 | no |
+
+Reasons: `statfs`, `permissions`, `count_timeout`, `count_sqlstate`, `missing_sizing_inputs`.
+
+### seed_import_failed
+
+<a id="seed_import_failed"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| The Rust store refused an import call of the shadow seed, so the seed stopped with its cursor unmoved. | Only two live-brain races (a missing parent page, a natural-key collision) are split out and deferred to catch-up; any other store error stops the seed. `missing_parent_source` means a source was created after the seed copied sources; `split_limit` means split calls that found no single failing row used up the effort of an import call while a large part of it still failed; `row_too_large` means one row is over the 64 MiB cap on a single row, so it was never read in full; the next run resumes from the last committed part. | For missing_parent_source, ask the owner whether to start over with gbrain engine shadow seed --restart. Otherwise check the Rust store's disk and health (gbrain doctor), then run gbrain engine shadow seed again. | host_admin | `gbrain doctor --json` | 1 | no |
+
+Reasons: `store_error`, `missing_parent_source`, `split_limit`, `row_too_large`.
+
+### seed_interrupted
+
+<a id="seed_interrupted"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| The shadow seed was interrupted (Ctrl-C or SIGTERM) and stopped at its last checkpoint; an import call in flight was given 30 seconds to finish. | A second Ctrl-C, or the grace running out, exits at once; the next run settles that import call through the store receipt, so nothing is stored twice. | Run gbrain engine shadow seed again: it resumes from the last checkpoint. | agent | `repeat the read that failed` | 130 | yes |
+
+### seed_marks_unreadable
+
+<a id="seed_marks_unreadable"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| Row-level security limits what the shadow seed's brain database login reads of owner_only_marks, so the seed stopped and did not write seed.json; a store seeded so would read rows the brain hides. | The seed checks this before it writes anything, in every piece that reads the marks, and again before seed.json, so a policy that takes effect while it copies is seen too. | Seed with a login that reads every owner-only mark, then run gbrain engine shadow seed again: it resumes from the last checkpoint. | user | `repeat the read that failed` | 1 | no |
+
+Reasons: `owner_only_marks_unreadable`.
+
+### seed_partial
+
+<a id="seed_partial"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| The shadow store holds a seed that did not finish, so shadow mode was not started on it. | Starting on a partial store would compare reads against missing rows. `quarantined` means a damaged progress file was set aside; `damaged_final` means seed.json cannot be read. | Run gbrain engine shadow seed to finish the seed (it resumes), then start again. | user | `repeat the read that failed` | 1 | no |
+
+Reasons: `partial`, `quarantined`, `orphaned`, `legacy_partial`, `damaged_final`.
+
+### seed_piece_timeout
+
+<a id="seed_piece_timeout"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| A shadow seed read did not finish inside the 60-second piece cap even after the piece shrank, so the seed stopped at its last checkpoint. | Every seed read runs in its own short read-only transaction so the brain database can keep vacuuming; a read that cannot finish quickly (`one_row`, `attempts`) points at the table's key index or load. `cancel_unconfirmed` means the server still showed the timed-out transaction 5 seconds after the cancel, so the seed did not start another one. | Ask the database owner to check that table's primary-key index and load (for cancel_unconfirmed: that the seed's last backend has ended in pg_stat_activity), then run gbrain engine shadow seed again. Raising the cap is not an option. | user | `gbrain doctor --json` | 1 | no |
+
+Reasons: `one_row`, `attempts`, `cancel_unconfirmed`, `preflight`, `replay`.
+
+### seed_progress_corrupt
+
+<a id="seed_progress_corrupt"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| The shadow seed's progress file (seed-progress.json) could not be used, so the partial seed was not resumed; a damaged file is kept as evidence under a .corrupt- name. | The request itself was wrong or no longer matches the brain; nothing was changed. | Fix the file's access (access_denied), or ask the owner whether to start over with gbrain engine shadow seed --restart (it deletes only the partial store). | user | `repeat the read that failed` | 1 | no |
+
+Reasons: `access_denied`, `damaged`, `oversized`, `symlink`.
+
+### seed_progress_mismatch
+
+<a id="seed_progress_mismatch"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| The partial shadow seed does not match this brain, store or gbrain build, so it was not resumed and nothing was changed. | A resume is safe only against the same store directory, the same brain database (system identifier, database, schema, timeline), the same copy plan and addon build, and a store that holds exactly what the progress file says. `legacy_partial` is a partial store an older gbrain left with no progress file. | Run the seed again with the same store, the same brain and the same version of gbrain, or ask the owner whether to start over with gbrain engine shadow seed --restart (it deletes only the partial store). | user | `repeat the read that failed` | 1 | no |
+
+Reasons: `detached_store`, `identity_changed`, `identity_unavailable`, `incompatible_build`, `inventory`, `legacy_partial`, `store_ahead`.
+
+### seed_progress_orphan
+
+<a id="seed_progress_orphan"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| The shadow seed found a progress file without its Rust store, or a partial-seed marker without its progress file, so it could not resume; nothing was changed. | The request itself was wrong or no longer matches the brain; nothing was changed. | Ask the owner whether to start over with gbrain engine shadow seed --restart. | user | `repeat the read that failed` | 1 | no |
+
+Reasons: `orphan`.
+
+### seed_refused
+
+<a id="seed_refused"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| The shadow seed command refused before it copied anything (shadow mode is running, the brain is already seeded, the brain or the Rust engine could not be opened, or a reseed or restart could not move the old store), so nothing was changed. | These are checks of the state around the seed, not stops of a copy: each names the one command that fixes it. `--json` prints them in the same envelope as a typed stop, so automation can pick the recovery by `reason`. | Read the reason: for shadow_running run gbrain engine shadow stop; for already_seeded run gbrain engine shadow seed --reseed (a preview); for reseed_interrupted run gbrain engine shadow seed --reseed --yes; otherwise fix what the message names and run the command again. | user | `repeat the read that failed` | 1 | no |
+
+Reasons: `shadow_running`, `restart_finished`, `already_seeded`, `reseed_interrupted`, `nothing_to_reseed`, `brain_unavailable`, `addon_unavailable`, `reseed_refused`, `restart_refused`.
+
 ### segmented_mirror_writer_gate
 
 <a id="segmented_mirror_writer_gate"></a>
@@ -6923,7 +7167,7 @@ More: [docs/guides/shared-brain-skills.md#migrate-an-existing-brain](../../docs/
 
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
-| The destination already holds that skill, or the live skill changed after the draft was made, so nothing was replaced. | The request itself was wrong or no longer matches the brain; nothing was changed. | Save the draft under another name (change name: in its SKILL.md); replacing a live skill comes with gbrain skills evolve in a later release. | agent | `repeat the read that failed` | 1 | no |
+| The destination already holds that skill, or the live skill changed after the draft was made, so nothing was replaced. | The request itself was wrong or no longer matches the brain; nothing was changed. | To change a live skill, draft from it with gbrain skills evolve <name>; or save the draft under another name (change name: in its SKILL.md). | agent | `repeat the read that failed` | 1 | no |
 
 More: [docs/guides/skill-development.md#skill_activate_conflict](../../docs/guides/skill-development.md#skill_activate_conflict)
 
@@ -6942,6 +7186,16 @@ More: [docs/guides/skill-development.md#skill_activate_conflict](../../docs/guid
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
 | Import cannot publish skill paths. | The request itself was wrong or no longer matches the brain; nothing was changed. | Correct the request using the message above, then retry. | agent | `repeat the read that failed` | 1 | no |
+
+### skill_busy
+
+<a id="skill_busy"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| Another gbrain was changing the same skill or writing its undo history, so this command waited 2 to 5 seconds and then changed nothing. | One gbrain at a time checks a live skill, replaces it and records the write, so two writers never record each other's version. | Run the same command again in a few seconds. | agent | `repeat the read that failed` | 1 | yes |
+
+More: [docs/guides/skill-development.md#skill_busy](../../docs/guides/skill-development.md#skill_busy)
 
 ### skill_candidate_invalid
 
@@ -7430,6 +7684,16 @@ More: [docs/guides/skill-resolver.md#skill_source_unreadable](../../docs/guides/
 | The qualified shared skill is not in this installation's current authorized view. | The request itself was wrong or no longer matches the brain; nothing was changed. | Correct the request using the message above, then retry. | agent | `repeat the read that failed` | 1 | no |
 
 More: [docs/guides/shared-brain-skills.md#troubleshoot-leave-and-recover](../../docs/guides/shared-brain-skills.md#troubleshoot-leave-and-recover)
+
+### skill_version_not_found
+
+<a id="skill_version_not_found"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| There is no live skill by that name in the folder, or no kept version to restore (gbrain keeps one each time it activates or restores a skill); nothing was changed. | The request itself was wrong or no longer matches the brain; nothing was changed. | List the kept versions with gbrain skills versions <name>, or pass the folder that holds the skill with --skills-dir. | agent | `repeat the read that failed` | 1 | no |
+
+More: [docs/guides/skill-development.md#skill_version_not_found](../../docs/guides/skill-development.md#skill_version_not_found)
 
 ### skillpack_backup_corrupt
 

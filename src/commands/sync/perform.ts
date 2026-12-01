@@ -136,7 +136,7 @@ async function routeSync(engine: BrainEngine, opts: SyncOpts): Promise<SyncResul
       ...opts, signal: opts.signal ? AbortSignal.any([opts.signal, signal]) : signal,
     })), true);
   } catch (err) {
-    if (err instanceof LockUnavailableError) {
+    if (err instanceof LockUnavailableError && err.lockId === lockKey) {
       throw new SyncLockBusyError(await formatLockBusyMessage(engine, lockKey), lockKey);
     }
     throw err;

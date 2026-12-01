@@ -77,7 +77,9 @@ record is decoded to JSON it carries `"commit_time_us"`.
 
 What a record holds:
 
-- Optimistic store: the transaction's own buffered writes, exactly (`put`, `delete`, `add_i64`, `raise_counter`).
+- Optimistic store: the transaction's own buffered writes, exactly (`put`, `delete`, `add_i64`, `raise_counter`). A
+  big-endian add (`add_u64_be`, the vector generation) is logged as the `put` of the value it wrote, and an
+  add-or-remove (`add_i64_or_remove`, the keyword pending count) as the `put` or `delete` it made.
   A follower applies records in `(sequence, index)` order, which is the order the pipeline resolved them.
 - Single-writer store: the final value or delete of each key the commit wrote; an id sequence the commit only raised
   is logged as `raise_counter` (replayed as a max).

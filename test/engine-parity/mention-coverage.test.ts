@@ -36,7 +36,7 @@ import { operations } from '../../src/core/operations.ts';
 import { createSource, parityArms } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { readMentionCoverage } from '../../src/core/mentions/coverage.ts';
-import { INDEX_VERSION_STAMP, MENTION_EXTRACTOR_VERSION } from '../../src/core/mentions/pass.ts';
+import { INDEX_VERSION_STAMP, MENTION_COUNT_MARGIN_SECONDS, MENTION_EXTRACTOR_VERSION } from '../../src/core/mentions/pass.ts';
 import { buildEntityCard } from '../../src/core/verbs/entity-card.ts';
 import { lookupEntityNames } from '../../src/core/verbs/entity-names.ts';
 
@@ -157,6 +157,9 @@ describe('engine parity: mention-index coverage', () => {
     { methods: ['putPage', 'softDeletePage', 'setPageAliases', 'writeMentionIndexStatus', 'readMentionIndexStatus', 'countMentionDueSince'] },
     async (engine: BrainEngine, backend) => {
       await seed(engine, backend);
+      // A status row saves its count time less MENTION_COUNT_MARGIN_SECONDS, so wait past the margin: the seeded pages
+      // are then older than the saved count time, as a page written before the count is.
+      await Bun.sleep((MENTION_COUNT_MARGIN_SECONDS + 1) * 1000);
       // The pass counted the 4 live pages of `default`, none scanned, after the last write.
       await engine.writeMentionIndexStatus('default', { state: 'pending', pending: 4, lastPassAt: '2026-01-01T00:00:00.000Z', error: null,
         bumpGeneration: false, fingerprint: `h;${INDEX_VERSION_STAMP}`, setFingerprint: true });

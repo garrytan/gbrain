@@ -1,6 +1,5 @@
 import type { SlugStoreScrubber } from '../engine-sql/purge-slug-stores.ts';
 import { sweepPeopleStores } from '../people/purge.ts';
-import { lacksRawSql } from '../engine-capabilities.ts';
 
 export type { SlugStoreScrubber };
 
@@ -24,8 +23,7 @@ export async function scrubPurgedSlugStores(
 ): Promise<Record<string, number>> {
   if (!slugs.length) return {};
   const { removed, secretStore } = await engine.deletePurgedSlugStoreRows(sourceId, slugs, { ifPresent: opts.ifPresent });
-  // #9906: the people stores (promote receipts, candidate labels) naming these slugs. The Rust store keeps no people stores.
-  if (!lacksRawSql(engine)) for (const [table, n] of Object.entries(await sweepPeopleStores(engine, sourceId, { slugs }))) if (n) removed[table] = n;
+  for (const [table, n] of Object.entries(await sweepPeopleStores(engine, sourceId, { slugs }))) if (n) removed[table] = n;
   if (secretStore) {
     const onPages = [...opts.secretOccurrences ?? [], ...(await pageSecretOccurrences(engine, opts.pageIds ?? [])).map(o => o.id)];
     const secrets = await (await import('../secret-store/store.ts')).purgeSecretsForSlugs(engine, sourceId, slugs, onPages);

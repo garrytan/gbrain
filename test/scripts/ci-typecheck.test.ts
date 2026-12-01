@@ -7,7 +7,7 @@
  * its stale state.
  */
 import { afterEach, describe, expect, test } from 'bun:test';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -28,11 +28,23 @@ step=$(sed -n "$n"p "$FIXTURE_PLAN")
 case "$step" in
   ABRT|KILL) kill -s "$step" $$ ;;
   hang) sleep 30 ;;
+  orphan) ( trap '' TERM; echo "$BASHPID" > "$FIXTURE_LOG.child"; sleep 30 ) & trap 'exit 143' TERM; sleep 30 & wait ;;
   *) exit "$step" ;;
 esac
 `;
 
-function run(plan: string[], seconds = '20') {
+/** A PATH with neither timeout nor gtimeout, as on GitHub's macOS runners: only the tools the script and FAKE_TSC use. */
+function pathWithoutTimeout(root: string): string {
+  const bin = join(root, 'bin');
+  mkdirSync(bin);
+  for (const tool of ['bash', 'sed', 'wc', 'sleep', 'rm', 'mktemp', 'cat', 'uname', 'grep', 'ps', 'sort', 'head', 'awk', 'tr', 'paste']) {
+    const found = Bun.which(tool);
+    if (found) symlinkSync(found, join(bin, tool));
+  }
+  return bin;
+}
+
+function run(plan: string[], seconds = '20', opts: { noTimeoutBin?: boolean } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'gbrain-ci-typecheck-'));
   roots.push(root);
   mkdirSync(join(root, 'node_modules/.cache'), { recursive: true });
@@ -45,7 +57,7 @@ function run(plan: string[], seconds = '20') {
   const r = Bun.spawnSync(['bash', SCRIPT, join(root, 'tsc')], {
     cwd: root,
     env: {
-      PATH: process.env.PATH ?? '/usr/bin:/bin',
+      PATH: opts.noTimeoutBin ? pathWithoutTimeout(root) : process.env.PATH ?? '/usr/bin:/bin',
       FIXTURE_PLAN: join(root, 'plan'),
       FIXTURE_LOG: join(root, 'log'),
       GITHUB_OUTPUT: join(root, 'output'),
@@ -58,7 +70,25 @@ function run(plan: string[], seconds = '20') {
     attempts: readFileSync(join(root, 'log'), 'utf8').split('\n').filter(Boolean),
     output: readFileSync(join(root, 'output'), 'utf8').trim(),
     buildinfoLeft: existsSync(join(root, BUILDINFO)),
+    log: join(root, 'log'),
   };
+}
+
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+  } catch {
+    return false;
+  }
+  let state = '';
+  try {
+    state = existsSync('/proc/self/stat')
+      ? readFileSync(`/proc/${pid}/stat`, 'utf8').replace(/^.*\) /s, '').slice(0, 1)
+      : Bun.spawnSync(['ps', '-o', 'stat=', '-p', String(pid)]).stdout.toString().trim().slice(0, 1);
+  } catch {
+    return false;
+  }
+  return state !== '' && state !== 'Z';
 }
 
 describe('scripts/ci-typecheck.sh', () => {
@@ -108,5 +138,27 @@ describe('scripts/ci-typecheck.sh', () => {
   test('an attempt past its time limit is not retried and saves nothing', () => {
     const r = run(['hang', '0'], '1');
     expect(r).toMatchObject({ status: 124, attempts: ['warm'], output: 'state_written=false', buildinfoLeft: true });
+  });
+
+  test('with neither timeout nor gtimeout on PATH (macOS), the limit still ends the attempt, its children included, with 124 and a pressure report', () => {
+    const started = performance.now();
+    const r = run(['hang', '0'], '1', { noTimeoutBin: true });
+    expect(r).toMatchObject({ status: 124, attempts: ['warm'], output: 'state_written=false', buildinfoLeft: true });
+    expect(r.stdout).toContain('::error title=typecheck time limit::tsc ran past 1s');
+    expect(performance.now() - started).toBeLessThan(25_000); // the hang's own 30 s sleep was ended with it
+  });
+
+  test('without a timeout binary, a child that ignores SIGTERM is gone once its leader exits on the limit\'s SIGTERM', () => {
+    const r = run(['orphan'], '1', { noTimeoutBin: true });
+    expect(r).toMatchObject({ status: 124, attempts: ['warm'] });
+    const child = Number(readFileSync(`${r.log}.child`, 'utf8').trim());
+    expect(child).toBeGreaterThan(0);
+    expect(alive(child)).toBe(false);
+  });
+
+  test('without a timeout binary, the other outcomes are unchanged: a pass, a type error, and an abort retried cold', () => {
+    expect(run(['0'], '20', { noTimeoutBin: true })).toMatchObject({ status: 0, attempts: ['warm'], output: 'state_written=true' });
+    expect(run(['2', '0'], '20', { noTimeoutBin: true })).toMatchObject({ status: 2, attempts: ['warm'], output: 'state_written=true' });
+    expect(run(['134', '0'], '20', { noTimeoutBin: true })).toMatchObject({ status: 0, attempts: ['warm', 'cold'], output: 'state_written=true' });
   });
 });

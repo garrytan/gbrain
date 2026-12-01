@@ -50,6 +50,7 @@ describe('scoring', () => {
   });
   test('the wrong filter, an under-filled answer and an under-filled reference', () => {
     // pregate-literal: SHADOW_ADAPTER_VERSION=12 a reference set size, not the adapter version
+    // pregate-literal: SHADOW_ADAPTER_VERSION=30 an unrelated 30 (a count, size or delay), not the adapter version
     // pregate-literal: SHADOW_ADAPTER_VERSION=20 an id range bound beside a reference set size, not the adapter version
     expect(scoreRecall(ref(12), rows(ids(0, 10)), rows(ids(20, 30)))).toMatchObject({ vector: 0, primary: 1 }); // all outside the reference // pregate-literal: SHADOW_ADAPTER_VERSION=10 an unrelated 10 (a count or size), not the adapter version
     // pregate-literal: SHADOW_ADAPTER_VERSION=12 a reference set size, not the adapter version
@@ -129,7 +130,7 @@ describe('scoring', () => {
 
 describe('recall fields', () => {
   const line = (dir: string, epoch: string, n: number, vector: number, primary = 1) => { for (let i = 0; i < n; i++) appendRecall(dir, { ts, epoch_id: epoch, vector, primary, overlap: 0.8, ref_size: 10 }); }; // pregate-literal: SHADOW_ADAPTER_VERSION=10 an unrelated 10 (a count, limit or size), not the adapter version
-  test('absent under 30 samples of the epoch, then the epoch average, with the overlap apart', () => {
+  test('absent under 30 samples of the epoch, then the epoch average, with the overlap apart', () => { // pregate-literal: SHADOW_ADAPTER_VERSION=30 an unrelated 30 (a count, size or delay), not the adapter version
     const { dir, epoch } = epochDir();
     appendLedgerRows(dir, [row(epoch, 'getPage', 'match')]);
     line(dir, 'another-epoch', 40, 0);
@@ -151,8 +152,8 @@ describe('recall fields', () => {
     for (const [name, bad] of cases) {
       const { dir, epoch } = epochDir();
       appendLedgerRows(dir, [row(epoch, 'findByTitleFuzzy', 'match')]);
-      line(dir, epoch, 30, 1);
-      expect([name, readEpochRecall(dir, epoch)!.length]).toEqual([name, 30]);
+      line(dir, epoch, 30, 1); // pregate-literal: SHADOW_ADAPTER_VERSION=30 an unrelated 30 (a count, size or delay), not the adapter version
+      expect([name, readEpochRecall(dir, epoch)!.length]).toEqual([name, 30]); // pregate-literal: SHADOW_ADAPTER_VERSION=30 an unrelated 30 (a count, size or delay), not the adapter version
       mkdirSync(join(dir, 'recall'), { recursive: true });
       appendFileSync(join(dir, 'recall', `${ts.slice(0, 10)}.jsonl`), `${JSON.stringify(bad)}\n${JSON.stringify(good)}\n`); // pregate-literal: SHADOW_ADAPTER_VERSION=10 an unrelated 10 (a count, limit or size), not the adapter version
       expect([name, readEpochRecall(dir, epoch)]).toEqual([name, null]); // never skipped, never trusted
@@ -161,15 +162,15 @@ describe('recall fields', () => {
       expect(renderEvidenceStatus(status(dir)).join('\n')).toContain('vector recall@10: unavailable');
     }
     const torn = epochDir(); // a torn last line is the one thing skipped
-    line(torn.dir, torn.epoch, 30, 1);
+    line(torn.dir, torn.epoch, 30, 1); // pregate-literal: SHADOW_ADAPTER_VERSION=30 an unrelated 30 (a count, size or delay), not the adapter version
     // pregate-literal: SHADOW_ADAPTER_VERSION=10 an unrelated 10 (a count, limit or size), not the adapter version
     appendFileSync(join(torn.dir, 'recall', `${ts.slice(0, 10)}.jsonl`), '{"ts":"');
-    expect(readEpochRecall(torn.dir, torn.epoch)).toHaveLength(30);
+    expect(readEpochRecall(torn.dir, torn.epoch)).toHaveLength(30); // pregate-literal: SHADOW_ADAPTER_VERSION=30 an unrelated 30 (a count, size or delay), not the adapter version
   });
   test('an unreadable score file leaves the fields absent, and a degraded Rust answer fails criterion 4', () => {
     const { dir, epoch } = epochDir();
     appendLedgerRows(dir, [row(epoch, 'findByTitleFuzzy', 'match')]);
-    line(dir, epoch, 30, 0.9, 1);
+    line(dir, epoch, 30, 0.9, 1); // pregate-literal: SHADOW_ADAPTER_VERSION=30 an unrelated 30 (a count, size or delay), not the adapter version
     const search = { ...status(dir).search, trigram_exact_disagreements: 0, keyword_title: { ranker: 'ts_rank' as const, exact_disagreements: 0 } };
     expect(evaluateReadiness({ search }, NOW).criteria.find((c) => c.n === 4)).toMatchObject({ state: 'fail' });
     writeFileSync(join(dir, 'recall', `${ts.slice(0, 10)}.jsonl`), 'not json\n{"x":1}\n');
@@ -181,6 +182,7 @@ describe('the status document', () => {
   test('carries privacy_diverged and both recall fields from shadowStatusDocument, and the evaluator reads them', async () => {
     const { dir, epoch } = epochDir();
     appendLedgerRows(dir, [row(epoch, 'findByTitleFuzzy', 'match'), row(epoch, 'searchKeyword', 'match')]);
+    // pregate-literal: SHADOW_ADAPTER_VERSION=30 an unrelated 30 (a count, size or delay), not the adapter version
     for (let i = 0; i < 30; i++) appendRecall(dir, { ts, epoch_id: epoch, vector: 1, primary: 1, overlap: 1, ref_size: 10 }); // pregate-literal: SHADOW_ADAPTER_VERSION=10 an unrelated 10 (a count, limit or size), not the adapter version
     const doc = await shadowStatusDocument({ key: 'k', dir }, NOW);
     expect([doc.privacy_diverged, doc.search?.vector_recall_at_10, doc.search?.primary_recall_at_10]).toEqual([0, 1, 1]);

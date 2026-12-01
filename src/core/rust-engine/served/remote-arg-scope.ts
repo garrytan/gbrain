@@ -253,6 +253,20 @@ const ARG_SCOPES: Readonly<Record<string, ArgScope>> = {
   },
   readReferrerGroupRows: referrers(false),
   readReferrerRecordCandidates: referrers(true),
+  // The observed referrer types an unknown-type refusal of get_backlinks names: the same target and referrer scope.
+  readReferrerTypes: referrers(false),
+  // The pages of one source due for a mention scan since a count time: a source outside the grant counts nothing, and
+  // only pages the caller may read are counted (mentions/coverage.ts sends excludePrivate for a remote caller in process).
+  countMentionDueSince: (_e, grant, [sourceId, since, mentionVersion, opts, ...rest]) =>
+    typeof sourceId === 'string' && grant.has(sourceId) ? run(sourceId, since, mentionVersion, privateOff(opts), ...rest) : empty(0),
+  // The pages a guest stamp may ride on (guests/stamp-readable.ts readableGuestRefs), live or soft-deleted: an id or a ref
+  // outside the grant is left out, and the caller's page policy applies whatever flag the client sent.
+  readGuestRefPages: async (engine, grant, [ids, keys, , ...rest]) => {
+    const wanted = (Array.isArray(ids) ? ids : []).filter((n): n is number => typeof n === 'number' && Number.isSafeInteger(n));
+    const kept = wanted.length > 0 ? (await engine.listPageRefsByIds([...new Set(wanted)])).filter(r => grant.has(r.source_id)).map(r => Number(r.id)) : [];
+    const refs = grantedRefs(keys, grant).map(r => ({ source_id: r.source_id, slug: r.slug }));
+    return kept.length > 0 || refs.length > 0 ? run(kept, refs, true, ...rest) : empty([]);
+  },
   readSiblingGroupRows: (_e, grant, [sourceId, slugs, opts, ...rest]) =>
     typeof sourceId === 'string' && grant.has(sourceId) ? run(sourceId, slugs, privateOff(opts), ...rest) : empty([]),
   // The probe asks whether the caller's readable sources hold nothing while others do: they are its grant, whatever it sent.

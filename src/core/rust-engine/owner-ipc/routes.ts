@@ -75,7 +75,7 @@ export const OWNER_IPC_REMOTE_HAND_READS: ReadonlySet<string> = new Set([
   'getLinks', 'getOnThisDay', 'getOntology', 'getPage', 'getPageSealState', 'getPageTimestamps', 'getRawData',
   'getRecentSalience', 'getSalienceScores', 'getScorecard', 'getSince', 'getSource', 'getSourceStrictness',
   'getStats', 'getTags', 'getTakeEmbeddings', 'getTimeline', 'getTimelineForDate', 'getUnverifiedExtractionPageIds',
-  'getVersions', 'hasNotifierCoverage', 'hasSupersedeEdges', 'hasUnsealedPages', 'isFolderRestricted',
+  'getVersions', 'hasNonOwnerAccessHolder', 'hasNotifierCoverage', 'hasSupersedeEdges', 'hasUnsealedPages', 'isFolderRestricted',
   'listActiveTakesForPages', 'listAllPageRefs', 'listAllSources', 'listChunklessPagesWithContent', 'listConfigKeys',
   'listCorpusSample', 'listEmbeddingStateRows', 'listEnrichCandidates', 'listEntityKeyRows',
   'listEvalCaptureFailures', 'listFactsByEntity', 'listFactsBySession', 'listFactsKeyset', 'listFactsSince',
@@ -146,6 +146,13 @@ export const OWNER_IPC_REMOTE_TYPED_READS: readonly string[] = [
   // remote-member-policy.ts) and live keys and its usage counts.
   'readReflexPages', 'readReflexLiveKeys', 'readVolunteerUsage', 'readTrustGeneration',
   'readReferrerGroupRows', 'readReferrerRecordCandidates', 'readReferrerRecordPages', 'readTextMentionPages',
+  // backlinks-hidden-target, count-pages-untrusted, mention-coverage-private (served, both routes): a remote get_backlinks
+  // with an unknown type names its referrers' observed types, and its coverage counts the pages due since the last mention
+  // count. The server sets both reads' scope (served/remote-arg-scope.ts): granted sources only, the caller's page policy on.
+  'readReferrerTypes', 'countMentionDueSince',
+  // guest-promote (served, both routes): a remote get_page of a guest note stamps it after reading which of the pages it
+  // names the caller may read; the server sets that read's scope (served/remote-arg-scope.ts).
+  'readGuestRefPages',
   // S4 (retrieval), served-remote-segmented: a remote get_page and get_versions of a segmented page read its head and its
   // version body sizes (page-id guarded, remote-member-policy.ts); search reads the regions of a page with more than two
   // hits; search_exact scans a batch of pages for a phrase.
@@ -184,7 +191,7 @@ export const OWNER_IPC_REMOTE_TYPED_READS: readonly string[] = [
   'readBeliefHistoryRows', 'listVisibleBeliefLifetimes', 'readBeliefCoverageEvents',
   // served-remote-g1-link-notes: a remote entity card notes the relationships a page ended (a private target or origin is left out under
   // excludePrivate), and a record continuation of get_backlinks reads its referrers' amends and supersedes links and page status.
-  // Both operations also need members no group serves yet (readReferrerGroupRows, readReferrerTypes), so the proof calls the loaders.
+  // Both operations also needed members no group served yet (readReferrerGroupRows, readReferrerTypes), so the proof calls the loaders.
   'listRelationshipNoteRows', 'listRecordMetadataRows',
   // served-remote-g1-household-members: a remote household_due reads the member each stored reader names (readAccessMembers by id only;
   // served/remote-member-policy.ts refuses the list and email forms). The operation also needs listActiveAccessMembers (brainServes),
@@ -241,8 +248,8 @@ export const OWNER_IPC_REMOTE_DENY: Readonly<Record<string, string>> = {
   readSharedSourceRows: 'every live source\'s config, guest flag and owner list across all callers; the remote grant and personal-source checks need a server-side scoped form',
   listSourceRecords: 'every source\'s local_path and config across all callers, with no caller filter; sources_list filters its listing in the client after the whole registry crossed, and the remote rank_entities coverage read takes every source id; a caller-scoped listing must exist before this is served',
   // Lane L3 slice S4, args-scoped and unscoped reads that carry no privacy argument at all: the server cannot narrow them to what the caller may read.
-  countMentionDueSince: 'counts the pages changed since the last mention count over the whole source, private pages included, with no privacy predicate',
   countPagesDueForMentions: 'counts every live page due for mention scanning, private pages included, with no privacy predicate',
+  countPagesDueForMentionsAt: 'counts every live page due for mention scanning and reads the store clock with it, private pages included, with no privacy predicate (its caller saves the count on the status row)',
   countSourcePages: 'the page count of a source includes the private pages of an allowed source, so it reveals how many exist',
   findFuzzyEntityCandidates: 'returns the five live pages of a source nearest a title, private ones included, with no privacy argument',
   getJob: 'returns the whole job row, the private queue owner token included, before the owner fence and the redaction',

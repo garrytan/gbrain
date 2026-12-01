@@ -65,6 +65,9 @@ export interface Hit { rule: Rule; file: string; line: number; text: string }
  * belongs here; it goes through interaction.ts (readLine / promptYesNo).
  */
 export const INTERACTIVE_IO_ALLOW: Readonly<Record<string, Readonly<Record<string, string>>>> = {
+  'src/commands/hook-policy.ts': {
+    'process.stdin.on': 'harness policy hook payload: bounded stream read under the hook deadline (a hook never blocks the agent)',
+  },
   'src/commands/hook.ts': {
     'process.stdin.on': 'harness hook payload: bounded, fail-open stream read with its own hard timeout (a hook never blocks the agent)',
   },

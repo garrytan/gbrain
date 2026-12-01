@@ -27,14 +27,14 @@ export const PROPOSE_LIST_MAX_AGE_MS = 3 * 86_400_000;
 /** Store what a listing printed; best-effort (a failed write leaves rank accepts refusing as stale). */
 export async function recordProposeList(engine: BrainEngine, r: ProposeResult, now = new Date()): Promise<string | null> {
   const list_id = randomUUID().slice(0, 8);
-  const entries = [...r.jobs.map(j => ({ signal: j.signal, estimate: j.estimate, items: j.items_hash })), ...r.more.map(m => ({ signal: m.signal, estimate: null, items: null }))];
+  const entries = [...r.jobs.map(j => ({ signal: j.signal, estimate: j.estimate, items: j.items_hash })), ...r.more.map(m => ({ signal: m.signal, estimate: null, items: null, count: m.count }))];
   try {
     return (await writeProposeListReceipt(engine, { list_id, at: now.toISOString(), days: r.days, entries })) ? list_id : null;
   } catch { return null; } // silent-read-ok: the receipt only enables accept by rank, which then refuses as stale
 }
 
 export type ProposeTarget =
-  | { ok: true; signal: ProposeSignal; rank: number | null; days: number; estimate: Estimate | null; items: string | null; list_id: string | null }
+  | { ok: true; signal: ProposeSignal; rank: number | null; days: number; estimate: Estimate | null; items: string | null; count: number | null; list_id: string | null }
   | { ok: false; code: 'invalid_params' | 'propose_list_stale' | 'propose_list_changed'; message: string; suggestion: string };
 
 /**
@@ -60,7 +60,7 @@ export async function resolveProposeTarget(engine: BrainEngine, raw: string | un
     // Only a named list (signal@id) lends its window and estimate; a bare signal takes the job as found now.
     const entry = expectList ? list!.entries.find(e => e.signal === raw) : undefined;
     if (expectList && !entry) return { ok: false, code: 'propose_list_changed', message: `The list you read (${expectList}) does not include ${raw}, so there is no listed job to accept. Nothing was recorded.`, suggestion: `Run gbrain propose --days ${list!.days} and choose again, or pass the signal alone: gbrain propose accept ${raw}.` };
-    return { ok: true, signal: raw, rank: null, days: entry ? list!.days : PROPOSE_DEFAULT_DAYS, estimate: entry?.estimate ?? null, items: entry?.items ?? null, list_id: entry ? list!.list_id : null };
+    return { ok: true, signal: raw, rank: null, days: entry ? list!.days : PROPOSE_DEFAULT_DAYS, estimate: entry?.estimate ?? null, items: entry?.items ?? null, count: entry?.count ?? null, list_id: entry ? list!.list_id : null };
   }
   if (!raw || !/^[1-9][0-9]{0,2}$/.test(raw)) return { ok: false, code: 'invalid_params', message: `Name the job by its rank in the list or by its signal; nothing was recorded.`, suggestion: `For example gbrain propose accept 1 --expect owe_reply, or one of ${signals}.` };
   const rank = Number(raw);
@@ -68,7 +68,7 @@ export async function resolveProposeTarget(engine: BrainEngine, raw: string | un
   const entry = list!.entries[rank - 1];
   if (!entry || !isProposeSignal(entry.signal)) return { ok: false, code: 'invalid_params', message: `The last list has ${list!.entries.length} jobs, so rank ${rank} names none; nothing was recorded.`, suggestion: `Run gbrain propose --days ${list!.days} and choose again.` };
   if (expect && expect !== entry.signal) return { ok: false, code: 'propose_list_changed', message: `Rank ${rank} in the last printed list is ${entry.signal}, not ${expect}: a newer listing replaced the one you read. Nothing was recorded.`, suggestion: `Run gbrain propose --days ${list!.days} and choose again, or pass the signal: gbrain propose accept ${expect}.` };
-  return { ok: true, signal: entry.signal, rank, days: list!.days, estimate: entry.estimate, items: entry.items ?? null, list_id: list!.list_id };
+  return { ok: true, signal: entry.signal, rank, days: list!.days, estimate: entry.estimate, items: entry.items ?? null, count: entry.count ?? null, list_id: list!.list_id };
 }
 
 /** The listed or offered job no longer matches the brain (new mail, a closed loop, a meeting that passed, the signal turned off): nothing is recorded. */
@@ -89,6 +89,8 @@ export interface FirstUnitBrief {
   /** Page refs only (never titles or text); for a remote caller, only pages it may read. */
   items: Cite[];
   command: string;
+  /** The installed skill the listing names for this job, when it names one, with the job line the skill declared. */
+  skill?: { id: string; name: string; catalog: string; job?: string };
 }
 
 const BRIEF_ACTION: Record<ProposeSignal, string> = {
@@ -97,6 +99,8 @@ const BRIEF_ACTION: Record<ProposeSignal, string> = {
   meeting_prep: 'Write a prep brief for the next meeting in this series (open loops, last notes, decisions due) and save it as a page.',
   bulk_senders: 'Preview muting the sender of each of these threads with the dry run below, and mute only after the owner agrees.',
   repeat_question: 'Ask the owner once for the answer to the repeated question in these conversations, then save it so every agent can recall it.',
+  repeat_task: 'Read how the owner started the same task in these conversations and draft a skill that does it, for the owner to review. Install nothing.',
+  repasted_context: 'Find the block of context the owner pasted into these conversations and draft one page that holds it, for the owner to review before anything is saved. Save it only with readers no broader than those of every conversation it came from (their readable_by included); when that cannot be shown, leave it as a draft. The pasted text is not the owner\'s own words.',
 };
 
 export interface ProposalAnswer {
@@ -120,24 +124,30 @@ export interface ProposalAnswer {
 export async function answerProposal(engine: BrainEngine, opts: {
   signal: ProposeSignal; decision: ProposalDecision; by: StoppedBy; rank?: number | null; days?: number; estimate?: Estimate | null;
   items?: string | null; offer?: string; now?: Date; sourceIds?: string[] | null; forCaller?: boolean;
+  /** The listed count of a job past the display cap (listed with no estimate), which binds the accept the same way. */
+  count?: number | null;
 }): Promise<ProposalAnswer> {
   const days = opts.days ?? PROPOSE_DEFAULT_DAYS;
   let estimate: Estimate | null = opts.estimate ?? null;
   let items: JobItem[] = [];
   let current: Estimate | null = null;
+  let skill: FirstUnitBrief['skill'];
   if (opts.decision === 'accepted') {
     const found = new Map<ProposeSignal, JobItem[]>();
     const r = await proposeJobs(engine, { days, now: opts.now, sourceIds: opts.sourceIds, forCaller: opts.forCaller, maxJobs: PROPOSE_SIGNALS.length, items: found });
     const job = r.jobs.find(j => j.signal === opts.signal);
     // A listed or offered estimate is kept only while it still describes the pages that will be stored with it.
-    if ((opts.estimate || opts.offer) && (await proposalDecisions(engine))[opts.signal]?.decision !== 'accepted') {
+    if ((opts.estimate || opts.offer || typeof opts.count === 'number') && (await proposalDecisions(engine))[opts.signal]?.decision !== 'accepted') {
       if (r.off.includes(opts.signal)) throw new ProposeOfferChanged(opts.signal, 'off');
+      if (!opts.estimate && typeof opts.count === 'number' && (job?.count ?? 0) !== opts.count) throw new ProposeOfferChanged(opts.signal, 'count', opts.count, job?.count ?? 0);
       if (opts.offer && job?.offer !== opts.offer) throw new ProposeOfferChanged(opts.signal, 'offer');
       if (opts.estimate && (job?.estimate.units ?? 0) !== opts.estimate.units) throw new ProposeOfferChanged(opts.signal, 'count', opts.estimate.units, job?.estimate.units ?? 0);
       if (opts.items && job?.items_hash !== opts.items) throw new ProposeOfferChanged(opts.signal, 'items', 0, job?.estimate.units ?? 0);
     }
     estimate ??= job?.estimate ?? null;
     current = job?.estimate ?? null;
+    const h = job?.handled_by;
+    if (h?.kind === 'skill') skill = { id: h.id, name: h.name, catalog: h.catalog, ...(h.declared ? { job: h.declared.job } : {}) };
     items = found.get(opts.signal) ?? [];
   }
   const d = await decideProposal(engine, { signal: opts.signal, decision: opts.decision, by: opts.by, now: opts.now, estimate, items });
@@ -147,7 +157,7 @@ export async function answerProposal(engine: BrainEngine, opts: {
     // A remote caller sees the estimate under its own scope, never one stored from the owner's wider view or rate.
     estimate: state?.decision !== 'accepted' ? null : opts.forCaller ? current : state.estimate ?? null, accepted_at: state?.decision === 'accepted' ? state.at : null,
   };
-  if (opts.decision === 'accepted') out.brief = { preview: true, signal: opts.signal, action: BRIEF_ACTION[opts.signal], items: items.slice(0, opts.signal === 'meeting_prep' ? 1 : 3).map(i => ({ source_id: i.source_id, slug: i.slug })), command: CORE_COMMAND[opts.signal] };
+  if (opts.decision === 'accepted') out.brief = { preview: true, signal: opts.signal, action: BRIEF_ACTION[opts.signal], items: items.slice(0, opts.signal === 'meeting_prep' ? 1 : 3).map(i => ({ source_id: i.source_id, slug: i.slug })), command: CORE_COMMAND[opts.signal], ...(skill ? { skill } : {}) };
   return out;
 }
 

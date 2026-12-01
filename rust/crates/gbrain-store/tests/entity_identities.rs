@@ -529,3 +529,41 @@ fn identity_decisions_refuse_a_non_ascii_decided_at_and_keep_non_ascii_text() {
         json!("people/zo\u{eb}-example")
     );
 }
+
+#[test]
+fn identity_decisions_keep_the_never_export_mark_and_refuse_any_other() {
+    use gbrain_store::identity_reviews::ApplyDecisions;
+    let b = Brain::new("identity-decisions-git-export");
+    let decision = |id: &str, mark: Value| {
+        json!({
+            "decision_id": id, "verdict": "different",
+            "members": [{"source_id": "default", "slug": "people/alice-example"}, {"source_id": "default", "slug": "people/bob-example"}],
+            "group_id": null, "entity_id": null, "canonical": null, "decided_by": "owner", "decided_at": null,
+            "origin": "database", "home_source_id": null, "git_blob": null, "git_export": mark,
+        })
+    };
+    b.store
+        .apply_identity_decisions(&de::<ApplyDecisions>(
+            json!({ "upsert": [decision("01", json!("never")), decision("02", Value::Null)] }),
+        ))
+        .unwrap();
+    let read = b.store.list_identity_decisions().unwrap();
+    let marks: Vec<Value> = read["decisions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| d["git_export"].clone())
+        .collect();
+    assert_eq!(marks, [json!("never"), Value::Null]);
+    let refused = b.store.apply_identity_decisions(&de::<ApplyDecisions>(
+        json!({ "upsert": [decision("03", json!("always"))] }),
+    ));
+    assert!(refused.is_err());
+    assert_eq!(
+        b.store.list_identity_decisions().unwrap()["decisions"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+}

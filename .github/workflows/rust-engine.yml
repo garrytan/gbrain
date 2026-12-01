@@ -13,19 +13,19 @@ name: Rust engine
 #              (test/rust-cli-parity.serial.test.ts: each read command on a Rust brain is equal to PGLite,
 #              refused with a typed refusal, or has no Rust engine; only a diverged command fails), checks
 #              that the built addon, installed as a release asset, loads with no override, then uploads the
-#              .node file. Releases build and publish the addon in release.yml, not here.
+#              .node file. Releases build and publish the addon in release.yml, not here. Each target is one
+#              cell, named "Addon and Bun smoke / <target>".
 #              Speed: the built .node file is cached under the git tree id of rust/, so a run whose rust/
 #              tree matches an earlier run's reuses that addon and skips the Rust toolchain, the Cargo
 #              cache and the build (any change under rust/ builds again; the Cargo target cache, keyed
 #              on Cargo.lock and the toolchain, keeps dependencies from rebuilding). The test files run
 #              as a pool of Bun processes (one per file; the four store files share one), as many at once
 #              as the runner has CPUs, on a PGLite schema snapshot (the one `bun run test` uses).
-#              Each target (Linux and macOS) is two matrix halves, each under 45 minutes: both build (or reuse)
-#              the addon and run the smoke test, each runs its share of the pool (half of the parity files; the
-#              CLI parity and the other single lanes run on half 1), and the steps after the pool are divided
-#              between them (see the addon job).
-#   addon-linux-gate, addon-darwin-gate  one check per target named like the old single cell
-#              ("Addon and Bun smoke / <target>"): green only when every half of that target passed.
+#              The pool also holds the managed-mode hold files, the engine swap run and kill tests, the
+#              apply-migrations and upgrade tests, the second-process save test, and the token, member and
+#              MCP receipt tests, so no test of the addon job runs outside it. It holds the multi-user lanes too:
+#              the managed parity files with the multi-user switch on for the Rust arm, the multi-user lock, caller,
+#              fairness and claim-fence tests, and the multi-user HTTP gate tests on a real Rust store.
 #   shadow-follow  builds the addon and runs the shadow seed and follow test files that need it, on PGLite and
 #              against a PostgreSQL service container (Linux only; a missing addon, a skipped test or a lane
 #              that ran no test fails the job).
@@ -88,6 +88,7 @@ on:
       - '**/scripts/rust-unit-arms.ts'
       - 'test/rust-cli-parity.serial.test.ts'
       - 'test/apply-migrations-rust-owner.serial.test.ts'
+      - 'test/rust-owner-client-writes.serial.test.ts'
       - 'src/core/migration-orchestration-lock.ts'
       - 'test/apply-migrations-rust-swap.serial.test.ts'
       - 'test/apply-migrations-rust-client-conflict.serial.test.ts'
@@ -95,12 +96,17 @@ on:
       - 'src/core/shared-skills/migration.ts'
       - 'test/token-member-cli-parity.serial.test.ts'
       - 'test/rust-mcp-receipts.serial.test.ts'
+      - 'test/rust-owner-client-http-gate.serial.test.ts'
+      - 'test/rust-served-http-owner-gate.serial.test.ts'
+      - 'test/rust-mcp-http-transport.serial.test.ts'
+      - 'test/rust-principal-session.serial.test.ts'
       - 'test/fixtures/rust-cli-parity-brain/**'
       - 'test/shadow-seed*.test.ts'
       - 'test/shadow-follow*.test.ts'
       - 'test/e2e/shadow-seed*.test.ts'
       - 'test/e2e/shadow-follow*.test.ts'
       - 'test/e2e/shadow-serve*.test.ts'
+      - 'test/e2e/shadow-write*.test.ts'
       - 'test/helpers/shadow-*.ts'
       - 'test/helpers/follow-*.ts'
       - '.github/workflows/rust-engine.yml'
@@ -132,6 +138,7 @@ on:
       - '**/scripts/rust-unit-arms.ts'
       - 'test/rust-cli-parity.serial.test.ts'
       - 'test/apply-migrations-rust-owner.serial.test.ts'
+      - 'test/rust-owner-client-writes.serial.test.ts'
       - 'src/core/migration-orchestration-lock.ts'
       - 'test/apply-migrations-rust-swap.serial.test.ts'
       - 'test/apply-migrations-rust-client-conflict.serial.test.ts'
@@ -139,6 +146,10 @@ on:
       - 'src/core/shared-skills/migration.ts'
       - 'test/token-member-cli-parity.serial.test.ts'
       - 'test/rust-mcp-receipts.serial.test.ts'
+      - 'test/rust-owner-client-http-gate.serial.test.ts'
+      - 'test/rust-served-http-owner-gate.serial.test.ts'
+      - 'test/rust-mcp-http-transport.serial.test.ts'
+      - 'test/rust-principal-session.serial.test.ts'
       - 'test/fixtures/rust-cli-parity-brain/**'
       - '.github/workflows/rust-engine.yml'
   workflow_dispatch:
@@ -189,18 +200,11 @@ jobs:
               grep -Eq '^(rust/|src/core/rust-engine(\.ts$|/)|\.github/workflows/rust-engine\.yml$)' <<< "$files" || macos=false
             fi
           fi
-          # shard/shards: this cell runs the parity files whose position (sorted, counted from 1) is
-          # congruent to shard modulo shards. label is the job name suffix. The check named with the bare
-          # target is a gate job that needs every half of that target (addon-linux-gate, addon-darwin-gate).
-          # One Linux cell reached 29 min of its 30 (the parity step went from 17 to 24 min), so Linux is split in two as well.
-          linux1='{"target":"linux-x64-glibc","runner":"ubicloud-standard-4-ubuntu-2404","shard":"1","shards":"2","label":"linux-x64-glibc (1 of 2)"}'
-          linux2='{"target":"linux-x64-glibc","runner":"ubicloud-standard-4-ubuntu-2404","shard":"2","shards":"2","label":"linux-x64-glibc (2 of 2)"}'
+          linux='{"target":"linux-x64-glibc","runner":"ubicloud-standard-4-ubuntu-2404"}'
           # Unverified before the first CI run: the dylib name (libgbrain_napi.dylib) and Bun
           # loading an unsigned .node with process.dlopen.
-          # One macOS cell took 43 min in run 45126845000 (cap 45); two halves keep each under 30.
-          darwin1='{"target":"darwin-arm64","runner":"macos-26","shard":"1","shards":"2","label":"darwin-arm64 (1 of 2)"}'
-          darwin2='{"target":"darwin-arm64","runner":"macos-26","shard":"2","shards":"2","label":"darwin-arm64 (2 of 2)"}'
-          if [ "$macos" = true ]; then targets="[$linux1,$linux2,$darwin1,$darwin2]"; else targets="[$linux1,$linux2]"; fi
+          darwin='{"target":"darwin-arm64","runner":"macos-26"}'
+          if [ "$macos" = true ]; then targets="[$linux,$darwin]"; else targets="[$linux]"; fi
           echo "scope: event=$EVENT rust=$rust macos=$macos"
           echo "rust=$rust" >> "$GITHUB_OUTPUT"
           echo "targets=$targets" >> "$GITHUB_OUTPUT"
@@ -307,13 +311,11 @@ jobs:
   # Event parity (docs/TESTING.md#event-parity): the scope job picks the cells (named exception in
   # the header); the schedule runs only `checks`. macOS minutes cost more than Linux.
   addon:
-    name: Addon and Bun smoke / ${{ matrix.label }}
+    name: Addon and Bun smoke / ${{ matrix.target }}
     needs: scope
     if: github.event_name != 'schedule'
     runs-on: ${{ matrix.runner }}
-    # darwin-arm64 runners run about 1.3x slower; one cell took 43 min in run 45126845000 (the parity loop took 33 min of it).
-    # Each target is therefore two halves (shard 1 and 2 of 2), and every cell has the same 45 minute cap.
-    timeout-minutes: 45
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -424,44 +426,46 @@ jobs:
           export GBRAIN_RUST_ENGINE_ADDON="$PWD/rust/target/addon/gbrain_engine.${{ matrix.target }}.node"
           test -f "$GBRAIN_RUST_ENGINE_ADDON"
           bun rust/smoke/run.ts
-      # Saved only after the smoke test passes, so a later run never reuses an addon that does not load. The halves of a
-      # split cell build the same addon, so half 1 alone saves it.
+      # Saved only after the smoke test passes, so a later run never reuses an addon that does not load.
       - name: Keep the addon for runs with the same rust/ tree
-        if: steps.addoncache.outputs.cache-hit != 'true' && matrix.shard == '1'
+        if: steps.addoncache.outputs.cache-hit != 'true'
         uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
         with:
           path: rust/target/addon/gbrain_engine.${{ matrix.target }}.node
           key: ${{ steps.addonkey.outputs.value }}
-      # Every engine test file against the built addon, each in its own Bun process (the store files share one
+      # Every engine test file against the built addon, each in its own Bun process (the four store files share one
       # lane, as their step did), as many at once as the runner has CPUs, longest files first. Each lane keeps the
       # environment its own step had before the pool:
       #   - store and parity lanes (GBRAIN_TEST_RUST_ADDON_REQUIRED + GBRAIN_TEST_RUST_ARM): the store tests, the
       #     raw-value differential against PGLite, and every parity file with the Rust arm added. A missing build fails
       #     instead of skipping.
+      #   - hold and swap lanes (the same two variables, no PGLite schema snapshot): the managed-mode holds and the
+      #     skill activation serialisation, the engine swap run on the real addon (every state, kill and resume, full
+      #     disk, failed digest and probe, failback), and the swap killed mid-run by a real SIGKILL at each state, then
+      #     --resume. They keep their own test timeouts (120000 and 300000).
       #   - addon-install (GBRAIN_TEST_RUST_ADDON_REQUIRED): `gbrain engine install rust` with this addon served as the
       #     release asset, then the real loader opens it from the gbrain home with no GBRAIN_RUST_ENGINE_ADDON.
+      #   - token, member and MCP lanes (GBRAIN_TEST_RUST_ADDON_REQUIRED, no snapshot): the token and member commands
+      #     print the same bytes on a Rust brain as on PGLite, and the write-request receipt tools answer as on PGLite
+      #     through a stdio serve.
       #   - receipt lanes (GBRAIN_TEST_REQUIRE_RUST_ADDON from the step env, run-with-receipt.sh): withdrawn claims stay out of a Rust
       #     page lead; the shadow seed skips the writer-evidence tables; the restore drill copies a live shadow store;
       #     the write comparison pilot replays page and link writes on a real scratch store; a transaction holds the
       #     Rust writer (queued writes wait, reads do not); a transaction waits for writes already admitted; a pending
       #     nested transaction never commits and disconnect always ends; private-page reads on a Rust store match
       #     PGLite and are compared; CLI parity on a Rust brain against PGLite (no diverged command) and --source
-      #     reaches the Rust brain. This job owns these files, so the stress gate does not stress them where no addon
-      #     exists; the steps after the pool fail a lane that ran no test.
+      #     reaches the Rust brain; apply-migrations on a Rust brain (the smoke child, the JSON repair, the named
+      #     stops), an upgrade on a brain swapped from PGLite to Rust, an upgrade as a Rust serve's client, and shared
+      #     skills activated on a swapped brain (these four run with no snapshot and a 900000 test timeout); a second
+      #     process's saves reach a Rust brain's owner (no snapshot, 900000). This job owns these files, so the stress
+      #     gate does not stress them where no addon exists; the steps after the pool fail a lane that ran no test.
       # Every lane's log is printed in its own group after the pool ends; any failed lane fails the step.
-      # Each target is two halves (SHARD of SHARDS, from the scope job). Half 1 runs the single lanes (store, CLI parity,
-      # receipt lanes, install) and half 2 only writer-seed; the parity files are divided between the halves by their
-      # position in the sorted list, counted from 1 (every file lands in exactly one half), then run largest first. No
-      # bash 4 features: the macOS runner shell may be bash 3.2. The swap, managed, apply-migrations, token and MCP
-      # steps stay separate steps after the pool: they are serial files with their own timeouts, not yet timed in the pool.
-      - name: Engine tests against the built addon (store, parity suite Rust arm, install, shadow, transactions, CLI parity)
-        timeout-minutes: 30
+      - name: Engine tests against the built addon (store, holds, swap, parity suite Rust arm, install, migrations, shadow, transactions, CLI parity, tokens, MCP)
+        timeout-minutes: 20
         shell: bash
         env:
           # Read only by the receipt-lane files; the stress gate finds each file's owner by this key on this step.
           GBRAIN_TEST_REQUIRE_RUST_ADDON: '1'
-          SHARD: ${{ matrix.shard }}
-          SHARDS: ${{ matrix.shards }}
         run: |
           set -euo pipefail
           pool="$RUNNER_TEMP/test-pool"
@@ -473,6 +477,9 @@ jobs:
           arm='GBRAIN_TEST_RUST_ADDON_REQUIRED=1 GBRAIN_TEST_RUST_ARM=1'
           req="GBRAIN_TEST_RECEIPT_DIR=$(printf '%q' "$receipts")"
           t='bun test --timeout=60000'
+          # Lanes that ran with a cold PGLite init before the pool (no schema snapshot): the CLI flows that migrate,
+          # swap or upgrade a brain.
+          nosnap='GBRAIN_NO_SNAPSHOT=1'
           : > "$pool/order.txt"
           # A lane is a numbered pair of files, <id>.name and <id>.cmd; only the digit ids pass through xargs and the
           # result loop, so no lane name (taken from a filename for parity lanes) is parsed by either.
@@ -481,50 +488,60 @@ jobs:
             lanes=$((lanes + 1)); id="$(printf '%03d' "$lanes")"
             printf '%s\n' "$1" > "$pool/$id.name"; printf '%s\n' "$2" > "$pool/$id.cmd"; echo "$id" >> "$pool/order.txt"
           }
-          # The longest files first (measured), then the parity files by size, then the short files.
-          if [ "$SHARD" = 1 ]; then
-            lane write-compare "env $req bash scripts/run-with-receipt.sh rust-store write-compare -- $t test/shadow-write-compare.test.ts"
-            lane cli-parity "env $req GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bash scripts/run-with-receipt.sh rust-cli parity -- $t test/rust-cli-parity.serial.test.ts"
-            lane private-reads "env $req bash scripts/run-with-receipt.sh rust-private-reads private-reads -- $t test/rust-engine-private-reads.test.ts"
-            lane transaction-gate "env $req bash scripts/run-with-receipt.sh rust-store transaction-gate -- $t test/rust-engine-transaction-gate.test.ts"
-            lane transaction-lifetime "env $req bash scripts/run-with-receipt.sh rust-store transaction-lifetime -- $t test/rust-engine-transaction-lifetime.test.ts"
-            lane store "env $arm $t test/rust-engine-store.test.ts test/rust-engine-shell.test.ts test/rust-engine-differential.test.ts test/rust-engine-store-snapshot.test.ts test/rust-managed-hold.test.ts test/rust-managed-recovery-hold.test.ts test/rust-managed-refresh-hold.test.ts test/rust-skill-activation-serialized.test.ts test/serialized-transactions.test.ts"
-          fi
-          # This half's parity files: the sorted list's position (from 1) leaves SHARD - 1 when divided by SHARDS. Each path
-          # is quoted for the lane's command line. A half that gets no parity file fails the step (the loop alone would run
-          # no parity lane and stay green). The lifecycle file checks that initSchema on an existing brain keeps its data,
-          # which a PGLite brain restored from the snapshot skips, so it runs cold.
-          printf '%s\n' test/engine-parity/*.test.ts | LC_ALL=C sort > "$pool/parity-all.txt"
-          : > "$pool/parity-half.txt"
-          position=0
-          while IFS= read -r file; do
-            position=$((position + 1))
+          # The longest files first (measured for the first two; the rest are estimated from their test timeouts), then the
+          # parity files by size, then the short files.
+          lane write-compare "env $req bash scripts/run-with-receipt.sh rust-store write-compare -- $t test/shadow-write-compare.test.ts"
+          lane cli-parity "env $req bash scripts/run-with-receipt.sh rust-cli parity -- $t test/rust-cli-parity.serial.test.ts"
+          lane owner-client-writes "env $nosnap $req bash scripts/run-with-receipt.sh rust-store owner-client-writes -- bun test --timeout=900000 test/rust-owner-client-writes.serial.test.ts"
+          lane apply-migrations-rust-owner "env $nosnap $req bash scripts/run-with-receipt.sh rust-store apply-migrations-rust-owner -- bun test --timeout=900000 test/apply-migrations-rust-owner.serial.test.ts"
+          lane apply-migrations-rust-swap "env $nosnap $req bash scripts/run-with-receipt.sh rust-store apply-migrations-rust-swap -- bun test --timeout=900000 test/apply-migrations-rust-swap.serial.test.ts"
+          lane apply-migrations-rust-client-conflict "env $nosnap $req bash scripts/run-with-receipt.sh rust-store apply-migrations-rust-client-conflict -- bun test --timeout=900000 test/apply-migrations-rust-client-conflict.serial.test.ts"
+          lane apply-migrations-rust-skill-adoption "env $nosnap $req bash scripts/run-with-receipt.sh rust-store apply-migrations-rust-skill-adoption -- bun test --timeout=900000 test/apply-migrations-rust-skill-adoption.serial.test.ts"
+          lane engine-swap-kill "env $nosnap $arm bun test --timeout=300000 test/engine-swap-kill.serial.test.ts"
+          lane engine-swap-run "env $nosnap $arm bun test --timeout=120000 test/engine-swap-run.serial.test.ts"
+          lane private-reads "env $req bash scripts/run-with-receipt.sh rust-private-reads private-reads -- $t test/rust-engine-private-reads.test.ts"
+          lane transaction-gate "env $req bash scripts/run-with-receipt.sh rust-store transaction-gate -- $t test/rust-engine-transaction-gate.test.ts"
+          lane transaction-lifetime "env $req bash scripts/run-with-receipt.sh rust-store transaction-lifetime -- $t test/rust-engine-transaction-lifetime.test.ts"
+          lane store "env $arm $t test/rust-engine-store.test.ts test/rust-engine-shell.test.ts test/rust-engine-differential.test.ts test/rust-engine-store-snapshot.test.ts test/serialized-transactions.test.ts"
+          lane managed-holds "env $nosnap $arm $t test/rust-managed-hold.test.ts test/rust-managed-recovery-hold.test.ts test/rust-managed-refresh-hold.test.ts test/rust-skill-activation-serialized.test.ts"
+          # Managed mode on a multi-user Rust brain (lane LM, slice 3): the multi-user lock, caller, fairness and claim-fence
+          # tests, then the managed parity files and the sync stamp file run again with the multi-user switch on for the Rust
+          # arm (`rust-mu-env`, equal to PGLite and Postgres). They ran with no snapshot before the pool, so they keep it off.
+          lane managed-mu-locks "env $nosnap $arm GBRAIN_TEST_RUST_MU_ARM=env bun test --timeout=120000 test/managed-lock.test.ts test/managed-multiuser-callers.test.ts test/managed-multiuser-fairness.test.ts test/rust-managed-claim-fences.test.ts test/managed-lock-callers.test.ts"
+          managed_mu=0
+          for file in test/engine-parity/managed-*-on-rust.test.ts test/engine-parity/sync-stamp.test.ts; do
             [ -f "$file" ] || { echo "::error::parity file $file does not exist"; exit 1; }
-            [ $(( (position - 1) % SHARDS )) -eq $(( SHARD - 1 )) ] || continue
-            printf '%s\n' "$file" >> "$pool/parity-half.txt"
-          done < "$pool/parity-all.txt"
-          if [ ! -s "$pool/parity-half.txt" ]; then
-            echo "::error::Parity half $SHARD of $SHARDS has no test/engine-parity/*.test.ts file, so the parity suite's Rust arm would not run."
-            exit 1
-          fi
+            managed_mu=$((managed_mu + 1))
+            lane "managed-mu-$(basename "$file" .test.ts)" "env $nosnap $arm GBRAIN_TEST_RUST_MU_ARM=env bun test --timeout=240000 $(printf '%q' "$file")"
+          done
+          # Each path is quoted for the lane's command line. A discovery that finds no parity file fails the step
+          # (the loop alone would run no parity lane and stay green). The lifecycle file checks that initSchema on an
+          # existing brain keeps its data, which a PGLite brain restored from the snapshot skips, so it runs cold.
           parity=0
           while IFS= read -r file; do
             parity=$((parity + 1))
             cold=''
             [ "$(basename "$file")" = lifecycle.test.ts ] && cold='GBRAIN_NO_SNAPSHOT=1'
             lane "parity-$(basename "$file" .test.ts)" "env $cold $arm $t $(printf '%q' "$file")"
-          done < <(xargs ls -S < "$pool/parity-half.txt")
-          echo "parity half $SHARD of $SHARDS: $parity of $position files"
-          if [ "$SHARD" = 1 ]; then
-            lane drill-addon "env $req bash scripts/run-with-receipt.sh rust-store drill-addon -- $t test/shadow-drill-addon.test.ts"
-            lane source-target "env $req bash scripts/run-with-receipt.sh rust-cli source-target -- $t test/rust-cli-source-target.test.ts"
+          done < <(ls -S test/engine-parity/*.test.ts)
+          if [ "$parity" -eq 0 ]; then
+            echo "::error::No test/engine-parity/*.test.ts file was found, so the parity suite's Rust arm would not run."
+            exit 1
           fi
+          lane drill-addon "env $req bash scripts/run-with-receipt.sh rust-store drill-addon -- $t test/shadow-drill-addon.test.ts"
+          lane source-target "env $req bash scripts/run-with-receipt.sh rust-cli source-target -- $t test/rust-cli-source-target.test.ts"
           lane writer-seed "env $req bash scripts/run-with-receipt.sh rust-store writer-seed -- $t test/shadow-writer-seed.test.ts"
-          if [ "$SHARD" = 1 ]; then
-            lane withdrawn-lead "env $req bash scripts/run-with-receipt.sh rust-store withdrawn-lead -- $t test/rust-engine-withdrawn-lead.test.ts"
-            lane write-drain "env $req bash scripts/run-with-receipt.sh rust-store write-drain -- $t test/rust-engine-write-drain.test.ts"
-            lane addon-install "env GBRAIN_TEST_RUST_ADDON_REQUIRED=1 $t test/rust-engine-addon-install.test.ts"
-          fi
+          lane withdrawn-lead "env $req bash scripts/run-with-receipt.sh rust-store withdrawn-lead -- $t test/rust-engine-withdrawn-lead.test.ts"
+          lane write-drain "env $req bash scripts/run-with-receipt.sh rust-store write-drain -- $t test/rust-engine-write-drain.test.ts"
+          lane addon-install "env GBRAIN_TEST_RUST_ADDON_REQUIRED=1 $t test/rust-engine-addon-install.test.ts"
+          lane token-member-parity "env $nosnap GBRAIN_TEST_RUST_ADDON_REQUIRED=1 $t test/token-member-cli-parity.serial.test.ts"
+          lane mcp-receipts "env $nosnap GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=150000 test/rust-mcp-receipts.serial.test.ts"
+          # The multi-user HTTP gates on a real Rust store (receipt name rust-store, read after the pool): the owner-only check on
+          # every HTTP server of a multi-user brain, and the per-connection principal session under it. A missing addon is an error.
+          lane owner-client-http-gate "env $nosnap GBRAIN_TEST_RUST_ADDON_REQUIRED=1 $req bash scripts/run-with-receipt.sh rust-store owner-client-http-gate -- $t test/rust-owner-client-http-gate.serial.test.ts"
+          lane served-http-owner-gate "env $nosnap GBRAIN_TEST_RUST_ADDON_REQUIRED=1 $req bash scripts/run-with-receipt.sh rust-store served-http-owner-gate -- $t test/rust-served-http-owner-gate.serial.test.ts"
+          lane mcp-http-transport "env $nosnap GBRAIN_TEST_RUST_ADDON_REQUIRED=1 $req bash scripts/run-with-receipt.sh rust-store mcp-http-transport -- $t test/rust-mcp-http-transport.serial.test.ts"
+          lane principal-session "env $nosnap GBRAIN_TEST_RUST_ADDON_REQUIRED=1 $req bash scripts/run-with-receipt.sh rust-store principal-session -- $t test/rust-principal-session.serial.test.ts"
           # One lane: run its command, keep its log, record "<exit> <seconds>". Always exits 0 so xargs runs every lane.
           cat > "$pool/run-lane.sh" <<'LANE'
           id="$1"; pool="$2"; started=$(date +%s)
@@ -560,197 +577,28 @@ jobs:
         if: failure() || cancelled()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
         with:
-          name: engine-test-logs-${{ matrix.target }}-${{ matrix.shard }}
+          name: engine-test-logs-${{ matrix.target }}
           path: ${{ runner.temp }}/test-pool/
           if-no-files-found: ignore
           retention-days: 14
-      # The engine swap run on the real addon: every state, kill and resume, full disk, failed digest and probe, failback;
-      # then the swap killed mid-run (a real SIGKILL at each state) and --resume: one engine, the fence as recorded, every
-      # page once. Half 1 only. Not in the pool: both are serial files that were never timed beside the other lanes.
-      - name: The engine swap on the real addon (every state, kill and resume)
-        if: matrix.shard == '1'
-        shell: bash
-        env:
-          GBRAIN_TEST_RUST_ADDON_REQUIRED: '1'
-          GBRAIN_TEST_RUST_ARM: '1'
-        run: |
-          set -euo pipefail
-          bun test --timeout=120000 test/engine-swap-run.serial.test.ts
-          bun test --timeout=300000 test/engine-swap-kill.serial.test.ts
-      # Managed mode on Rust (lane LM): slice 2 lifted the managed_persistence hold on a single-host store, so the
-      # ordinary parity run above covers the managed files and rust-managed-tally.tsv equals rust-tally.tsv. Slice 3 serves
-      # a multi-user store too: the managed parity files run again with the multi-user switch on for the Rust arm
-      # (`rust-mu-env`, equal to PGLite and Postgres), with the multi-user lock, caller, fairness and claim-fence tests.
-      - name: Managed mode on a multi-user Rust brain (parity with the multi-user switch on, lock and fence tests)
-        if: matrix.shard == '1'
-        shell: bash
-        timeout-minutes: 40
-        env:
-          GBRAIN_TEST_RUST_ADDON_REQUIRED: '1'
-          GBRAIN_TEST_RUST_ARM: '1'
-          GBRAIN_TEST_RUST_MU_ARM: env
-        run: |
-          set -euo pipefail
-          bun test --timeout=120000 test/managed-lock.test.ts test/managed-multiuser-callers.test.ts test/managed-multiuser-fairness.test.ts test/rust-managed-claim-fences.test.ts test/managed-lock-callers.test.ts
-          for file in test/engine-parity/managed-*-on-rust.test.ts test/engine-parity/sync-stamp.test.ts; do
-            [ -f "$file" ] || { echo "::error::parity file $file does not exist"; exit 1; }
-            bun test --timeout=240000 "$file"
-          done
-      # apply-migrations on a Rust brain (the v0.11.0 smoke child, the v0.12.2 repair, the named stops). Same ownership
-      # rule as above: a missing addon is an error here, and the receipt check below fails the lane when no test ran.
-      - name: apply-migrations runs the smoke and JSON repair on a Rust brain
-        if: matrix.shard == '1'
-        shell: bash
-        env:
-          GBRAIN_TEST_REQUIRE_RUST_ADDON: '1'
-          GBRAIN_TEST_RECEIPT_DIR: ${{ runner.temp }}/receipts
-        run: bash scripts/run-with-receipt.sh rust-store apply-migrations-rust-owner -- bun test --timeout=900000 test/apply-migrations-rust-owner.serial.test.ts
-      # An upgrade on a brain swapped from PGLite to Rust (apply-migrations, then post-upgrade). Same ownership rule as
-      # above: a missing addon is an error here, and the receipt check below fails the lane when no test ran.
-      - name: An upgrade on a brain swapped from PGLite to Rust exits 0
-        if: matrix.shard == '1'
-        shell: bash
-        env:
-          GBRAIN_TEST_REQUIRE_RUST_ADDON: '1'
-          GBRAIN_TEST_RECEIPT_DIR: ${{ runner.temp }}/receipts
-        run: bash scripts/run-with-receipt.sh rust-store apply-migrations-rust-swap -- bun test --timeout=900000 test/apply-migrations-rust-swap.serial.test.ts
-      # An upgrade run as a client of a Rust brain's serve, on a swapped brain with a content root. Same ownership rule
-      # as above: a missing addon is an error here, and the receipt check below fails the lane when no test ran.
-      - name: An upgrade as a Rust serve's client exits 0 and never wedges v0.53.0
-        if: matrix.shard == '1'
-        shell: bash
-        env:
-          GBRAIN_TEST_REQUIRE_RUST_ADDON: '1'
-          GBRAIN_TEST_RECEIPT_DIR: ${{ runner.temp }}/receipts
-        run: bash scripts/run-with-receipt.sh rust-store apply-migrations-rust-client-conflict -- bun test --timeout=900000 test/apply-migrations-rust-client-conflict.serial.test.ts
-      # Shared skills on a swapped Rust brain: the reviewed activation, then v0.53.0 adopting the content root's pack.
-      # Same ownership rule as above: a missing addon is an error, and the receipt check fails the lane when no test ran.
-      - name: A swapped Rust brain activates shared skills and v0.53.0 adopts its pack
-        if: matrix.shard == '1'
-        shell: bash
-        env:
-          GBRAIN_TEST_REQUIRE_RUST_ADDON: '1'
-          GBRAIN_TEST_RECEIPT_DIR: ${{ runner.temp }}/receipts
-        run: bash scripts/run-with-receipt.sh rust-store apply-migrations-rust-skill-adoption -- bun test --timeout=900000 test/apply-migrations-rust-skill-adoption.serial.test.ts
+      # Every lane run through run-with-receipt.sh with the rust-store name (the shadow, transaction, apply-migrations, upgrade and owner-client-writes
+      # lanes and the withdrawn-lead lane) is read here: a skipped or missing test in any of them fails the job.
       - name: Fail the withdrawn-lead lane when no test ran
-        if: matrix.shard == '1'
         shell: bash
         run: bun scripts/require-executed-tests.ts "$RUNNER_TEMP/receipts" rust-store
       - name: Fail the private-reads lane when no test ran
-        if: matrix.shard == '1'
         shell: bash
         run: bun scripts/require-executed-tests.ts "$RUNNER_TEMP/receipts" rust-private-reads
       - name: Fail the CLI parity lane when no test ran
-        if: matrix.shard == '1'
         shell: bash
         run: bun scripts/require-executed-tests.ts "$RUNNER_TEMP/receipts" rust-cli
-      # The token and member commands print the same bytes on a Rust brain as on PGLite.
-      - name: Token and member command output on a Rust brain against PGLite
-        if: matrix.shard == matrix.shards
-        timeout-minutes: 10
-        env:
-          GBRAIN_TEST_RUST_ADDON_REQUIRED: '1'
-        run: bun test --timeout=60000 test/token-member-cli-parity.serial.test.ts
-      # The write-request receipt tools through a stdio serve on a new Rust brain answer as on PGLite.
-      - name: MCP receipt tools on a Rust brain against PGLite
-        if: matrix.shard == matrix.shards
-        timeout-minutes: 5
-        env:
-          GBRAIN_TEST_RUST_ADDON_REQUIRED: '1'
-        run: bun test --timeout=150000 test/rust-mcp-receipts.serial.test.ts
-      # Both halves of a split cell build the same addon; shard 1 uploads it under the unchanged name.
-      - if: matrix.shard == '1'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
         with:
           name: gbrain-engine-addon-${{ matrix.target }}
           path: rust/target/addon/gbrain_engine.${{ matrix.target }}.node
           if-no-files-found: error
           # The Nov 26 shadow build's addon is the evidence file's addon: keep it for the whole shadow window.
           retention-days: 90
-
-  # One check per target named like the single cell used to be ("Addon and Bun smoke / <target>"). It passes
-  # only when every half of that target's addon cells succeeded: it reads the conclusion of each job named
-  # "Addon and Bun smoke / <target> (n of m)" in this run, and fails when one is not a success or fewer than the
-  # scope job's cells for that target are there. `needs.addon.result` alone would also fail on the other target's
-  # failure, so the cells are read one by one. Skipped on the schedule, and the macOS gate when the scope job
-  # picked no macOS cell (like the macOS cells).
-  addon-linux-gate:
-    name: Addon and Bun smoke / linux-x64-glibc
-    needs: [scope, addon]
-    if: ${{ !cancelled() && github.event_name != 'schedule' && contains(needs.scope.outputs.targets, '"linux-x64-glibc"') }}
-    runs-on: ubicloud-standard-2-ubuntu-2404
-    timeout-minutes: 8
-    permissions:
-      contents: read
-      actions: read
-    steps:
-      - name: Every Linux half of the addon job passed
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          RUN_ID: ${{ github.run_id }}
-          TARGETS: ${{ needs.scope.outputs.targets }}
-          TARGET: linux-x64-glibc
-        run: |
-          set -euo pipefail
-          want=$(jq --arg t "$TARGET" '[.[] | select(.target == $t)] | length' <<< "$TARGETS")
-          # filter=all, newest attempt per half: re-running only this check leaves the halves in an earlier
-          # attempt, which filter=latest drops. Wait (bounded) while a half shows no conclusion: the jobs API
-          # can lag a half that finished seconds before this job started.
-          deadline=$(( $(date +%s) + ${GATE_POLL_SECS:-240} ))
-          while :; do
-            rows=$(gh api --paginate "repos/$REPO/actions/runs/$RUN_ID/jobs?filter=all&per_page=100" \
-              --jq ".jobs[] | select(.name | startswith(\"Addon and Bun smoke / $TARGET (\")) | [.name, (.run_attempt // 1), (.conclusion // \"running\")] | @tsv" \
-              | sort -t $'\t' -k1,1 -k2,2n | awk -F'\t' 'NF { last[$1] = $3 } END { for (n in last) print n "\t" last[n] }' | sort)
-            printf '%s\n' "$rows"
-            printf '%s\n' "$rows" | awk -F'\t' '$2 == "running"' | grep -q . || break
-            [ "$(date +%s)" -lt "$deadline" ] || break
-            sleep "${GATE_POLL_INTERVAL:-10}"
-          done
-          have=$(printf '%s\n' "$rows" | grep -c . || true)
-          ok=$(printf '%s\n' "$rows" | awk -F'\t' '$2 == "success"' | grep -c . || true)
-          echo "$TARGET halves expected $want, found $have, passed $ok"
-          [ "$want" -gt 0 ] && [ "$have" -eq "$want" ] && [ "$ok" -eq "$want" ] || { echo "::error::not every $TARGET half of the addon job passed"; exit 1; }
-
-  addon-darwin-gate:
-    name: Addon and Bun smoke / darwin-arm64
-    needs: [scope, addon]
-    if: ${{ !cancelled() && github.event_name != 'schedule' && contains(needs.scope.outputs.targets, '"darwin-arm64"') }}
-    runs-on: ubicloud-standard-2-ubuntu-2404
-    timeout-minutes: 8
-    permissions:
-      contents: read
-      actions: read
-    steps:
-      - name: Every macOS half of the addon job passed
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          RUN_ID: ${{ github.run_id }}
-          TARGETS: ${{ needs.scope.outputs.targets }}
-          TARGET: darwin-arm64
-        run: |
-          set -euo pipefail
-          want=$(jq --arg t "$TARGET" '[.[] | select(.target == $t)] | length' <<< "$TARGETS")
-          # filter=all, newest attempt per half: re-running only this check leaves the halves in an earlier
-          # attempt, which filter=latest drops. Wait (bounded) while a half shows no conclusion: the jobs API
-          # can lag a half that finished seconds before this job started.
-          deadline=$(( $(date +%s) + ${GATE_POLL_SECS:-240} ))
-          while :; do
-            rows=$(gh api --paginate "repos/$REPO/actions/runs/$RUN_ID/jobs?filter=all&per_page=100" \
-              --jq ".jobs[] | select(.name | startswith(\"Addon and Bun smoke / $TARGET (\")) | [.name, (.run_attempt // 1), (.conclusion // \"running\")] | @tsv" \
-              | sort -t $'\t' -k1,1 -k2,2n | awk -F'\t' 'NF { last[$1] = $3 } END { for (n in last) print n "\t" last[n] }' | sort)
-            printf '%s\n' "$rows"
-            printf '%s\n' "$rows" | awk -F'\t' '$2 == "running"' | grep -q . || break
-            [ "$(date +%s)" -lt "$deadline" ] || break
-            sleep "${GATE_POLL_INTERVAL:-10}"
-          done
-          have=$(printf '%s\n' "$rows" | grep -c . || true)
-          ok=$(printf '%s\n' "$rows" | awk -F'\t' '$2 == "success"' | grep -c . || true)
-          echo "$TARGET halves expected $want, found $have, passed $ok"
-          [ "$want" -gt 0 ] && [ "$have" -eq "$want" ] && [ "$ok" -eq "$want" ] || { echo "::error::not every $TARGET half of the addon job passed"; exit 1; }
 
   # The shadow seed and follow tests that need the built addon and a PostgreSQL server together. The addon job
   # has no database (and its macOS cell cannot start a service container), and no other job has the addon, so
@@ -773,6 +621,36 @@ jobs:
           - 5432:5432
         options: >-
           --shm-size=1g
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+      # A transaction-mode pgbouncer in front of the pg16 service for the pgbouncer arm of test/e2e/shadow-seed-pieces.test.ts
+      # (the same pooler settings as e2e.yml's graduation job).
+      pgbouncer:
+        image: edoburu/pgbouncer:latest
+        env:
+          DB_HOST: postgres
+          DB_PORT: '5432'
+          DB_USER: postgres
+          DB_PASSWORD: postgres
+          POOL_MODE: transaction
+          AUTH_TYPE: plain
+          MAX_CLIENT_CONN: '200'
+          DEFAULT_POOL_SIZE: '10'
+          IGNORE_STARTUP_PARAMETERS: extra_float_digits,statement_timeout,idle_in_transaction_session_timeout,search_path
+        ports:
+          - 55433:5432
+      # A Postgres 17 server for test/e2e/shadow-seed-pg17.test.ts: the piece cap's transaction_timeout branch exists only on 17+.
+      postgres17:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: gbrain_test
+        ports:
+          - 5433:5432
+        options: >-
           --health-cmd pg_isready
           --health-interval 10s
           --health-timeout 5s
@@ -829,6 +707,8 @@ jobs:
         run: bun scripts/ci-bun-install.ts --frozen-lockfile --ignore-scripts
       # The PGLite files seed and follow a PGLite primary with the real addon; the PostgreSQL files do the same
       # against the service container. Two receipt lanes, so the PostgreSQL half cannot pass on the PGLite half's receipt.
+      # The seed's PG17 file uses the postgres17 service. shadow-seed-pieces runs its pgbouncer arm through the pgbouncer service,
+      # and its COMMIT-stall case sends SIGSTOP to a pg16 backend inside the service container (docker exec), so no case skips.
       - name: Shadow seed and follow tests (PGLite primary, then PostgreSQL primary)
         timeout-minutes: 25
         shell: bash
@@ -838,10 +718,13 @@ jobs:
           GBRAIN_TEST_RECEIPT_DIR: ${{ runner.temp }}/receipts
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/gbrain_test
           GBRAIN_TEST_ALLOW_DATABASE_URL: '1'
+          GBRAIN_TEST_SEED_PG17_URL: postgresql://postgres:postgres@localhost:5433/gbrain_test
+          GBRAIN_PGBOUNCER_URL: postgresql://postgres:postgres@localhost:55433/gbrain_test?prepare=false
+          GBRAIN_TEST_SEED_PG_CONTAINER: ${{ job.services.postgres.id }}
         run: |
           set -euo pipefail
-          bash scripts/run-with-receipt.sh shadow-follow pglite -- bun test --timeout=200000 test/shadow-seed.test.ts test/shadow-seed-managed-gate.test.ts test/shadow-follow.test.ts
-          bash scripts/run-with-receipt.sh shadow-follow-pg postgres -- bun test --timeout=200000 test/e2e/shadow-seed.test.ts test/e2e/shadow-seed-managed-gate.test.ts test/e2e/shadow-follow.test.ts test/e2e/shadow-serve-short-sessions.test.ts
+          bash scripts/run-with-receipt.sh shadow-follow pglite -- bun test --timeout=200000 test/shadow-seed.test.ts test/shadow-seed-managed-gate.test.ts test/shadow-follow.test.ts test/shadow-seed-cli.test.ts test/shadow-seed-command.test.ts test/shadow-seed-safety.test.ts test/shadow-seed-live.test.ts test/shadow-seed-pieces-owner-only.test.ts
+          bash scripts/run-with-receipt.sh shadow-follow-pg postgres -- bun test --timeout=240000 test/e2e/shadow-seed.test.ts test/e2e/shadow-seed-managed-gate.test.ts test/e2e/shadow-follow.test.ts test/e2e/shadow-serve-short-sessions.test.ts test/e2e/shadow-seed-converge.test.ts test/e2e/shadow-seed-pieces.test.ts test/e2e/shadow-seed-pg17.test.ts test/e2e/shadow-write-compare.test.ts
       - name: Fail the shadow lanes when no test ran
         shell: bash
         run: |

@@ -158,7 +158,7 @@ struct FaultyWrite {
 }
 
 impl FaultyWrite {
-    fn check(&self, op: FaultOp, key: &[u8]) -> crate::Result<()> {
+    fn check(&self, op: FaultOp, key: &[u8]) -> crate::error::Result<()> {
         if self.ops.contains(&op) && (self.fail_on)(key) {
             return Err(crate::StoreError::new(
                 self.code,
@@ -192,7 +192,7 @@ impl crate::kv::KvWrite for FaultyWrite {
         self.wrote_match |= (self.fail_on)(key);
         self.inner.put(key, value)
     }
-    fn delete(&mut self, key: &[u8]) -> crate::Result<()> {
+    fn delete(&mut self, key: &[u8]) -> crate::error::Result<()> {
         self.check(FaultOp::Delete, key)?;
         self.inner.delete(key)
     }
@@ -247,6 +247,22 @@ pub(crate) fn mu_store_on_file(file: &FlakyFile) -> Store {
     mu_store_over(kv)
 }
 
+/// [`mu_store`], and the concurrent store under it, so a test can see its key waits.
+pub(crate) fn mu_store_and_kv() -> (Store, Arc<crate::occ_kv::OccKv>) {
+    let kv = RedbKv::open_backend(Box::<MemFile>::default()).unwrap();
+    let occ = Arc::new(crate::occ_kv::OccKv::new(kv).unwrap());
+    let store = Store::open_kv(
+        occ.clone(),
+        Arc::new(SystemEnv),
+        OpenOptions {
+            multiuser: true,
+            ..OpenOptions::default()
+        },
+    )
+    .unwrap();
+    (store, occ)
+}
+
 fn mu_store_over(kv: RedbKv) -> Store {
     Store::open_kv(
         Arc::new(crate::occ_kv::OccKv::new(kv).unwrap()),
@@ -278,4 +294,47 @@ pub(crate) fn mu_logged_store(env: Arc<dyn Env>) -> Store {
         },
     )
     .unwrap()
+}
+
+/// One counter call, for checking a writer's combined counter operations against the calls made
+/// one after the other (`counter_reference`).
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum CounterCall {
+    Add(i64),
+    AddOrRemove(i64),
+}
+
+impl CounterCall {
+    /// Every `Add` and `AddOrRemove` of -2, 0 and 1.
+    pub(crate) const ALL: [CounterCall; 6] = [
+        CounterCall::Add(-2),
+        CounterCall::Add(0),
+        CounterCall::Add(1),
+        CounterCall::AddOrRemove(-2),
+        CounterCall::AddOrRemove(0),
+        CounterCall::AddOrRemove(1),
+    ];
+
+    pub(crate) fn run(
+        self,
+        w: &mut dyn crate::kv::KvWrite,
+        key: &[u8],
+    ) -> crate::error::Result<()> {
+        match self {
+            CounterCall::Add(d) => w.add_i64(key, d),
+            CounterCall::AddOrRemove(d) => w.add_i64_or_remove(key, d),
+        }
+    }
+}
+
+/// The counter after `calls` run one at a time on `start` (`None`: no record); adds wrap, as the
+/// store's do.
+pub(crate) fn counter_reference(start: Option<i64>, calls: &[CounterCall]) -> Option<i64> {
+    calls.iter().fold(start, |value, call| {
+        let before = value.unwrap_or(0);
+        match *call {
+            CounterCall::Add(d) => Some(before.wrapping_add(d)),
+            CounterCall::AddOrRemove(d) => Some(before.wrapping_add(d)).filter(|v| *v > 0),
+        }
+    })
 }

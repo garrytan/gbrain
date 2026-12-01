@@ -4,6 +4,8 @@
  * promise that the pilot never changes what a primary write does. Everything here talks to a real primary.
  */
 import { describe, expect, spyOn, test } from 'bun:test';
+import { afterEach, beforeEach } from 'bun:test';
+import { sampleTransactionWritesForTests } from '../../src/shadow/write-capture.ts';
 import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { evaluateReadiness, WRITE_CLIENT_LIMIT, WRITE_COVERAGE_LIMIT, WRITE_COVERAGE_NAMED, WRITE_PGLITE_LIMIT, type ShadowStatus } from '../../src/core/engine-swap/readiness.ts';
@@ -47,9 +49,10 @@ import { lockEffectClaimRow } from '../../src/core/engine-sql/embedding-install.
 import { replaceWantedLinkRows } from '../../src/core/engine-sql/wanted-links.ts';
 import { createWriteComparer } from '../../src/shadow/write-compare-child.ts';
 import { openRustEngine, type RustEngineAddonHandle } from '../../src/core/rust-engine.ts';
-import { LOST_NONQUALIFYING, MAX_PRE_LINKS, QUALIFYING_LINE_REASONS, readWriteTally, WRITE_SAMPLE_FORMAT, WriteTally, type WriteEvent } from '../../src/shadow/write-compare.ts';
+import { LOST_NONQUALIFYING, MAX_PRE_LINKS, QUALIFYING_LINE_REASONS, readWriteSnapshot, readWriteTally, WRITE_SAMPLE_FORMAT, WriteTally, type WriteEvent } from '../../src/shadow/write-compare.ts';
 import { encodeArgs } from '../../src/shadow/codec.ts';
-import { ensureEpoch, readEpoch, SHADOW_ADAPTER_VERSION } from '../../src/shadow/evidence-epoch.ts';
+import { ensureEpoch, readEpoch } from '../../src/shadow/evidence-epoch.ts';
+import { shadowAdapterVersion } from '../../src/shadow/adapter-identity.ts';
 import { withEnv } from './with-env.ts';
 import { withStoredSlug } from '../../src/core/utils.ts';
 import { fillSeedFixture as fillSharedFixture, seedInto } from './shadow-seed-fixture.ts';
@@ -89,10 +92,10 @@ export function tallyOn(dir: string, pid: number = process.pid) {
 
 const UNWRITTEN = { slug: 'people/before-the-write-example', title: 'Before the write' };
 /** A comparer over fake scratch engines: `imported` shapes the import result, `put` stands for the Rust write and `connect` for the store open (it gets the store path). `counts()` is what its tally holds; `tally` replaces the real one; `pid` is the child the tally stands for. */
-export function fakeComparer(dir: string, over: { imported?: (rows: number) => Record<string, unknown>; put?: () => Promise<void>; page?: unknown; connect?: (path: string) => Promise<void>; scratchRoot?: string; alive?: () => boolean; tally?: WriteTally; pid?: number } = {}) {
+export function fakeComparer(dir: string, over: { imported?: (rows: number) => Record<string, unknown>; put?: () => Promise<void>; page?: unknown; connect?: (path: string) => Promise<void>; scratchRoot?: string; alive?: () => boolean; tally?: WriteTally; pid?: number; adapterVersion?: number | string } = {}) {
   const on = tallyOn(dir, over.pid);
   const comparer = createWriteComparer({
-    dir, tally: over.tally ?? on.tally, alive: over.alive ?? (() => true), load: { ok: true, addon: {} } as never, scratchRoot: over.scratchRoot,
+    dir, tally: over.tally ?? on.tally, alive: over.alive ?? (() => true), load: { ok: true, addon: {} } as never, scratchRoot: over.scratchRoot, adapterVersion: over.adapterVersion,
     // Each replay opens a fresh scratch store, so whether the Rust write ran is per store (outside-voice p16 finding 5).
     openEngine: (_addon, path) => { let wrote = false; return {
       connect: async () => { await over.connect?.(path); }, disconnect: async () => {},
@@ -148,6 +151,28 @@ export function watchPreimage(engine: BrainEngine): { count: () => number; resto
     })), opts);
   }) as never);
   return { count: () => n, restore: () => spy.mockRestore() };
+}
+
+/**
+ * Holds the next sampled write inside its preimage read, on a gate the test opens: once armed, the first statement of a preimage read waits. `entered` resolves when a read is
+ * waiting, so a test acts exactly then, whatever the load.
+ */
+export function holdPreimage(engine: BrainEngine): { arm: () => void; entered: Promise<void>; release: () => void; restore: () => void } {
+  let armed = false; let release!: () => void; let enter!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const entered = new Promise<void>((resolve) => { enter = resolve; });
+  const real = engine.transaction.bind(engine) as (fn: (tx: BrainEngine) => Promise<unknown>, opts?: unknown) => Promise<unknown>;
+  const spy = spyOn(engine, 'transaction').mockImplementation(((fn: (tx: BrainEngine) => Promise<unknown>, opts?: unknown) => real((tx) => fn(new Proxy(tx, {
+    get: (target, prop) => {
+      const value = Reflect.get(target, prop, target);
+      if (prop !== 'executeRaw' || typeof value !== 'function') return typeof value === 'function' ? value.bind(target) : value;
+      return async (sql: unknown, ...rest: unknown[]) => {
+        if (armed && typeof sql === 'string' && sql.includes('shadow write preimage')) { armed = false; enter(); await gate; }
+        return value.call(target, sql, ...rest);
+      };
+    },
+  })), opts)) as never);
+  return { arm: () => { armed = true; }, entered, release, restore: () => spy.mockRestore() };
 }
 
 /** What the write-counter scenarios share: the real wrapper with the real follower as its sink, a write from another process, and a hook between a commit and its read-back. */
@@ -349,7 +374,7 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
 
     test('a write that names no page to compare is uncomparable (target_unresolved), never comparable (it read back nothing from both sides)', async () => {
       const empty = { sources: [], pages: [], links: [] };
-      const tally = await lone({ t: 'write', op: 'addLinksBatch', v: WRITE_SAMPLE_FORMAT, producer_adapter_version: SHADOW_ADAPTER_VERSION, args: encodeArgs([[]]), pre: empty, post: { pages: [], links: [] }, moved: false });
+      const tally = await lone({ t: 'write', op: 'addLinksBatch', v: WRITE_SAMPLE_FORMAT, producer_adapter_version: shadowAdapterVersion(), args: encodeArgs([[]]), pre: empty, post: { pages: [], links: [] }, moved: false });
       expect(tally).toMatchObject({ comparable: 0, unexplained_difference: 0, uncomparable: 1, uncomparable_by_reason: { target_unresolved: 1 } });
     }, 60_000);
 
@@ -358,7 +383,7 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
       for (const reason of ['target_unresolved', 'nothing_to_compare']) { expect(QUALIFYING_LINE_REASONS.has(reason)).toBe(false); expect(LOST_NONQUALIFYING.has(reason)).toBe(false); }
       const noop = (await replay(async (e) => { await e.removeLink('companies/acme-example', 'people/alice-example', 'member_of'); }, 1)).inbox[0]!; // the link runs the other way
       const empty = { sources: [], pages: [], links: [] };
-      const unnamed: WriteEvent = { t: 'write', op: 'addLinksBatch', v: WRITE_SAMPLE_FORMAT, producer_adapter_version: SHADOW_ADAPTER_VERSION, args: encodeArgs([[]]), pre: empty, post: { pages: [], links: [] }, moved: false };
+      const unnamed: WriteEvent = { t: 'write', op: 'addLinksBatch', v: WRITE_SAMPLE_FORMAT, producer_adapter_version: shadowAdapterVersion(), args: encodeArgs([[]]), pre: empty, post: { pages: [], links: [] }, moved: false };
       const dir = ctx.tempDir(); const on = tallyOn(dir);
       on.tally.note('comparable'); on.tally.note('unexplained_difference'); on.tally.save();
       let before = on.counts();
@@ -590,7 +615,7 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
         dir, tally: on.tally, alive: () => true, load: { ok: true, addon: {} } as never, scratchRoot: ctx.tempDir(),
         openEngine: () => ({ connect: async () => {}, disconnect: async () => {}, storeFor: async () => ({ brain: {}, importRelation: async (_s: string, _r: string, rows: unknown[]) => ({ imported: rows.length, skipped: 0, dropped: 0, unmapped_columns: [], losses: {} }) }), putPage: async () => {}, getPage: async () => null, getLinks: async () => [] }),
       });
-      await settle(comparer, [{ t: 'write', op: 'putPage', v: WRITE_SAMPLE_FORMAT, producer_adapter_version: SHADOW_ADAPTER_VERSION, args: encodeArgs(['people/x-example', page('X Example')]), pre: { sources: [], pages: [], links: [] }, post: { pages: [null], links: [] }, moved: false }]);
+      await settle(comparer, [{ t: 'write', op: 'putPage', v: WRITE_SAMPLE_FORMAT, producer_adapter_version: shadowAdapterVersion(), args: encodeArgs(['people/x-example', page('X Example')]), pre: { sources: [], pages: [], links: [] }, post: { pages: [null], links: [] }, moved: false }]);
       expect(on.counts()).toMatchObject({ comparable: 0, uncomparable: 1, uncomparable_by_reason: { addon_unavailable: 1 } });
     });
 
@@ -679,6 +704,65 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
       expect(w.comparable).toBe(1);
       // The second sample was selected while mirroring was on: it must be counted (uncomparable with a named reason), never vanish.
       expect({ total: w.comparable + w.unexplained_difference + w.uncomparable + w.capability_missing, uncomparable: w.uncomparable }).toEqual({ total: selected, uncomparable: 1 });
+      expect(Object.keys(w.uncomparable_by_reason ?? {})).toHaveLength(1);
+    }, 180_000);
+
+    /**
+     * Shadow mode is turned off while a sampled write is still in its preimage read, and the first send after that is not a sampled write (a stats line: the reconciler's probe and the follower's
+     * lines do the same). Where the write ends is decided here, not by load: `releaseEarly` lets the read go while the disable is waiting for it; otherwise it goes only after the child has ended.
+     */
+    async function disableWhileInFlight(releaseEarly: boolean) {
+      const home = ctx.tempDir();
+      await ctx.reset();
+      await fillSeedFixture(primary());
+      const { record } = await seedInto(primary(), addonOf(), home, ctx.kind);
+      writeSeedRecord(home, record);
+      const state = { version: 1, enabled: true, started_at: 'x', sample_rate: 1, write_sample_rate: 1, queue_bound: 64, plan_hash: 'h', brain: 'b', primary_engine: ctx.kind };
+      let enabled = true; let selected = 0; let pid = 0;
+      const random = (): number => { if (new Error().stack?.includes('sampledWrite')) selected++; return 0; };
+      const gone = (): boolean => { try { process.kill(pid, 0); return false; } catch { return true; } };
+      const hold = holdPreimage(primary());
+      try {
+        await withEnv({ GBRAIN_HOME: ctx.tempDir(), GBRAIN_RUST_ENGINE_ADDON: ctx.addonPath! }, async () => {
+          const attached = attachShadowParts(primary(), home, state as never, { gbrainArgv: [process.execPath, join(import.meta.dir, '..', '..', 'src', 'cli.ts')], recordsWriteComparisons: true, random, supervisor: { stateCheckMs: 0, stillEnabled: () => enabled } });
+          try {
+            await attached.engine.addLink('people/alice-example', 'companies/acme-example', 'first', 'invests_in');
+            await until(() => { const w = buildFollowStatus(home, state as never, NOW).write_comparisons; return w.comparable + w.uncomparable + w.unexplained_difference > 0; }, 90_000);
+            pid = attached.supervisor.childPid ?? 0;
+            hold.arm();
+            const removing = attached.engine.removeLink('people/alice-example', 'companies/acme-example', 'invests_in'); // selected, and waiting in its preimage read
+            await hold.entered;
+            enabled = false;
+            attached.queue.flushStats(); // the first send after the flip is not a sampled write: it disables mirroring
+            expect(attached.supervisor.disabled).toBe('stopped');
+            if (!releaseEarly && pid) await until(gone, 60_000); // the child has seen the end of its input and gone
+            hold.release();
+            await removing;
+            if (pid) await until(gone, 60_000); // the disable ends the child's input once the samples it waits for are settled, and the child folds them in its last save
+          } finally { hold.release(); attached.supervisor.stop(); attached.reconciler?.stop(); }
+        });
+      } finally { hold.release(); hold.restore(); }
+      if (pid) await until(gone, 60_000);
+      return { w: buildFollowStatus(home, state as never, NOW).write_comparisons, selected, home };
+    }
+
+    /** What the child's last save left in the tally, and what is still waiting in a lost line nothing has folded (status reads that as no evidence, never as measured). */
+    const accounted = (w: Awaited<ReturnType<typeof disableWhileInFlight>>['w'], home: string): { total: number; uncomparable: number; unfolded: number } =>
+      ({ total: w.comparable + w.unexplained_difference + w.uncomparable + w.capability_missing, uncomparable: w.uncomparable, unfolded: readWriteSnapshot(home, readEpoch(home)?.epoch_id ?? null).unfolded });
+
+    test('a sampled write in its preimage read when a non-sampler send turns mirroring off ends in the tally with a named reason, never dropped', async () => {
+      if (ctx.kind !== 'postgres') return; // PGLite samples no write
+      const { w, selected, home } = await disableWhileInFlight(false);
+      expect(selected).toBe(2);
+      expect(accounted(w, home)).toEqual({ total: selected, uncomparable: 1, unfolded: 0 });
+      expect(Object.keys(w.uncomparable_by_reason ?? {})).toHaveLength(1);
+    }, 180_000);
+
+    test('a sampled write whose read finishes while mirroring is being turned off ends in the tally too (the disabled supervisor refuses it, and says so)', async () => {
+      if (ctx.kind !== 'postgres') return; // PGLite samples no write
+      const { w, selected, home } = await disableWhileInFlight(true);
+      expect(selected).toBe(2);
+      expect(accounted(w, home)).toEqual({ total: selected, uncomparable: 1, unfolded: 0 });
       expect(Object.keys(w.uncomparable_by_reason ?? {})).toHaveLength(1);
     }, 180_000);
   });
@@ -779,11 +863,10 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
       ];
       const tally = await tallyOf(events);
       expect(tally).toMatchObject({ comparable: 0, unexplained_difference: 0, uncomparable: reasons.length, capability_missing: 1 });
-      const row = row5({ write_comparisons: { state: 'measured', sample_rate: 1, comparable: tally.comparable, unexplained_difference: tally.unexplained_difference, uncomparable: tally.uncomparable, capability_missing: tally.capability_missing, capability_missing_by_family: tally.capability_missing_by_family,
-        // The trunk's criterion 5 needs the qualifying-write history (write-bar.ts): 20 days of 200 calls a day put the bar at its ceiling of 1,000.
-        qualifying_writes: { by_day: Object.fromEntries(Array.from({ length: 20 }, (_, i) => [new Date(NOW.getTime() - i * 86_400_000).toISOString().slice(0, 10), 200])), first_seen: new Date(NOW.getTime() - 20 * 86_400_000).toISOString() } } as ShadowStatus['write_comparisons'] });
+      const row = row5({ write_comparisons: { state: 'measured', sample_rate: 1, comparable: tally.comparable, unexplained_difference: tally.unexplained_difference, uncomparable: tally.uncomparable, capability_missing: tally.capability_missing, capability_missing_by_family: tally.capability_missing_by_family, qualifying_writes: { by_day: {}, first_seen: null } } as ShadowStatus['write_comparisons'] });
+      // The trunk's criterion 5 reads its bar from the write history (write-bar.ts): with no writes counted it is the 100 floor.
       expect(row.state).toBe('fail');
-      expect(row.detail).toContain('0 of 1000 compared writes');
+      expect(row.detail).toContain('0 of 100 compared writes');
     });
 
     test('samples the pipe refused are counted uncomparable on the next one (a full queue is never comparable)', async () => {
@@ -802,6 +885,10 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
   });
 
   describe('a sample that cannot reach the child is recorded by the serving process for the child to count (never lost)', () => {
+    // These cases sample writes inside a transaction (the settle, bulk and rollback ones); the in_transaction rule ships on, so the tests-only switch lifts it for them and puts it back.
+    beforeEach(() => sampleTransactionWritesForTests(true));
+    afterEach(() => sampleTransactionWritesForTests(false));
+
     test('a refused send is reported as send_shed once, and the next line carries no dropped count (it would count twice)', async () => {
       let refuse = 1;
       const lost: string[] = []; const lines: string[] = [];
@@ -910,6 +997,138 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
         expect(lost).toEqual(['readback_abandoned']);
       } finally { release(); spy.mockRestore(); }
     }, 60_000);
+
+    /** A sampled putPage held in its preimage read, with the preimage timeout far longer than any settle bound (so the read's own timeout never decides). `through`: the sampler the engine is wrapped with (a fork of the root, or the root). */
+    async function heldSample(through: 'root' | 'fork', send: boolean = true) {
+      const lost: string[] = []; const lines: string[] = [];
+      const base = rig({ send: (line) => { lines.push(line); return send; }, lost: (reason) => { lost.push(reason); return true; }, preimageTimeoutMs: 60_000 });
+      const sampler = base.sampler;
+      const wrapped = through === 'root' ? base.wrapped : wrapShadowEngine(primary(), { counters: newMirrorCounters(), offer: () => {}, active: () => true }, { sampleRate: 0, writes: sampler.fork() });
+      await ctx.reset();
+      const hold = holdPreimage(primary());
+      hold.arm();
+      const writing = wrapped.putPage('people/held-example', page('Held Example'));
+      await hold.entered;
+      return { sampler, lost, lines, hold, writing };
+    }
+
+    test('settle waits for a sample still in its preimage read, and when that read finishes inside the bound the sample is sent, not lost', async () => {
+      if (ctx.kind !== 'postgres') return; // PGLite samples no write
+      const { sampler, lost, lines, hold, writing } = await heldSample('root');
+      try {
+        let settled = false;
+        const settling = sampler.settle(20_000).then(() => { settled = true; });
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        expect(settled).toBe(false); // was true: a sample in its preimage read was not waited for
+        hold.release();
+        await writing; await settling;
+        expect(lost).toEqual([]);
+        expect(lines).toHaveLength(1);
+        expect(JSON.parse(lines[0]!).op).toBe('putPage');
+      } finally { hold.release(); hold.restore(); }
+    }, 60_000);
+
+    test('a sample still in its preimage read at the settle bound is counted readback_abandoned once, and sends nothing when it ends late', async () => {
+      if (ctx.kind !== 'postgres') return; // PGLite samples no write
+      const { sampler, lost, lines, hold, writing } = await heldSample('root');
+      try {
+        await sampler.settle(100);
+        expect(lost).toEqual(['readback_abandoned']); // was []: the sample was in no list settle looked at
+        hold.release();
+        await writing;
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        expect(lines).toHaveLength(0); // counted once, here: never also sent, and the write is not counted a second time (preimage_unreadable, primary_write_failed)
+        expect(lost).toEqual(['readback_abandoned']);
+      } finally { hold.release(); hold.restore(); }
+    }, 60_000);
+
+    test('the settle bound is one overall budget, whatever the wall clock does: a clock that runs backward does not stretch it, and each sample is lost once', async () => {
+      if (ctx.kind !== 'postgres') return; // PGLite samples no write
+      const { sampler, lost, lines, hold, writing } = await heldSample('root');
+      let t = Date.now(); const clock = spyOn(Date, 'now').mockImplementation(() => (t -= 1_000));
+      try {
+        const started = performance.now();
+        await sampler.settle(150);
+        const took = performance.now() - started;
+        clock.mockRestore();
+        expect(took).toBeLessThan(2_000);
+        expect(lost).toEqual(['readback_abandoned']);
+        hold.release();
+        await writing;
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        expect(lines).toHaveLength(0);
+        expect(lost).toEqual(['readback_abandoned']);
+      } finally { clock.mockRestore(); hold.release(); hold.restore(); }
+    }, 60_000);
+
+    /** A sampled putPage inside an open transaction: `during` runs inside the callback, after the write and before the commit. */
+    async function inOpenTransaction(during: (sampler: ReturnType<typeof rig>['sampler']) => Promise<void>, end: 'commit' | 'rollback' = 'commit') {
+      const lost: string[] = []; const lines: string[] = [];
+      const { wrapped, sampler } = rig({ send: (line) => { lines.push(line); return true; }, lost: (reason) => { lost.push(reason); return true; } });
+      await ctx.reset();
+      const finished = wrapped.transaction(async (tx) => { await tx.putPage('people/open-tx-example', page('Open Tx Example')); await during(sampler); if (end === 'rollback') throw new Error('rolled back'); });
+      await (end === 'rollback' ? finished.catch(() => {}) : finished);
+      return { sampler, lost, lines };
+    }
+
+    test('settle waits for a sample whose transaction is still open, and when it commits inside the bound the sample is sent, not lost', async () => {
+      if (ctx.kind !== 'postgres') return; // PGLite samples no write
+      let settled = false; let settling: Promise<void> = Promise.resolve();
+      const { lost, lines } = await inOpenTransaction(async (sampler) => {
+        settling = sampler.settle(20_000).then(() => { settled = true; });
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        expect(settled).toBe(false); // was true: a sample waiting for its commit was not waited for
+      });
+      await settling;
+      expect(lost).toEqual([]);
+      expect(lines).toHaveLength(1);
+    }, 60_000);
+
+    test('a transaction still open at the settle bound is counted readback_abandoned once, and sends nothing when it commits late', async () => {
+      if (ctx.kind !== 'postgres') return; // PGLite samples no write
+      const { lost, lines } = await inOpenTransaction(async (sampler) => {
+        await sampler.settle(100);
+      }).then(async (out) => { await new Promise((resolve) => setTimeout(resolve, 500)); return out; });
+      expect(lost).toEqual(['readback_abandoned']); // was []: a sample waiting for its commit was in no list settle looked at
+      expect(lines).toHaveLength(0);
+    }, 60_000);
+
+    test('a bulk transaction still open at the settle bound is recorded as one lost batch, not one flushed append per sample', async () => {
+      if (ctx.kind !== 'postgres') return; // PGLite samples no write
+      const calls: Array<{ reason: string; n: number }> = []; const lines: string[] = [];
+      const { wrapped, sampler } = rig({ send: (line) => { lines.push(line); return true; }, lost: (reason, n = 1) => { calls.push({ reason, n }); return true; } });
+      await ctx.reset();
+      await wrapped.transaction(async (tx) => {
+        for (let i = 0; i < 5; i++) await tx.putPage(`people/bulk-tx-example-${i}`, page(`Bulk Tx Example ${i}`));
+        await sampler.settle(100);
+      });
+      expect(calls).toEqual([{ reason: 'readback_abandoned', n: 5 }]); // was five calls of one: the production recorder appends and syncs the file and its directory for each call
+      expect(lines).toHaveLength(0);
+    }, 60_000);
+
+    test('a rolled-back transaction leaves nothing for settle to wait for or count', async () => {
+      if (ctx.kind !== 'postgres') return; // PGLite samples no write
+      const { sampler, lost, lines } = await inOpenTransaction(async () => {}, 'rollback');
+      const started = performance.now();
+      await sampler.settle(20_000);
+      expect(performance.now() - started).toBeLessThan(2_000);
+      expect(lost).toEqual([]);
+      expect(lines).toHaveLength(0);
+    }, 60_000);
+
+    test('a sample held by a forked sampler (a bulk import or sync worker) is settled by its parent\'s settle: counted readback_abandoned once, and sends nothing when it ends late', async () => {
+      if (ctx.kind !== 'postgres') return; // PGLite samples no write
+      const { sampler, lost, lines, hold, writing } = await heldSample('fork');
+      try {
+        await sampler.settle(100);
+        expect(lost).toEqual(['readback_abandoned']); // was []: a fork's samples are in its own list, which the root's settle never looked at
+        hold.release();
+        await writing;
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        expect(lines).toHaveLength(0);
+        expect(lost).toEqual(['readback_abandoned']);
+      } finally { hold.release(); hold.restore(); }
+    }, 60_000);
   });
 
   describe('what a sampled write copies and reads back (review findings)', () => {
@@ -952,7 +1171,7 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
 
     test('a write that names more pages than a copy can hold is refused before anything is read, and still goes through', async () => {
       await ctx.reset();
-      const links = Array.from({ length: 30 }, (_, i) => ({ from_slug: `people/m${i}-example`, to_slug: `people/n${i}-example`, link_type: 'knows' }));
+      const links = Array.from({ length: 30 }, (_, i) => ({ from_slug: `people/m${i}-example`, to_slug: `people/n${i}-example`, link_type: 'knows' })); // pregate-literal: SHADOW_ADAPTER_VERSION=30 an unrelated 30 (a count, size or delay), not the adapter version
       const watch = watchPreimage(primary());
       const getPage = spyOn(primary(), 'getPage');
       try {
@@ -1076,7 +1295,7 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
       } finally { await clear(); }
     }, 60_000);
 
-    (ctx.kind === 'pglite' ? test : test.skip)('on a single-connection engine a read that ran out of time ends at its next statement, so the write behind it is not held for the read', async () => {
+    if (ctx.kind === 'pglite') test('on a single-connection engine a read that ran out of time ends at its next statement, so the write behind it is not held for the read', async () => {
       await ctx.reset();
       let release = (): void => {};
       const holder = primary().transaction(async () => { await new Promise<void>((r) => { release = r; }); });
@@ -2031,7 +2250,7 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
       }
     }, 60_000);
 
-    (ctx.kind === 'pglite' ? test : test.skip)('a call that runs a callback (a bounded read) is never waited for: the sampled write is in_transaction, and a call the callback makes is not held', async () => {
+    if (ctx.kind === 'pglite') test('a call that runs a callback (a bounded read) is never waited for: the sampled write is in_transaction, and a call the callback makes is not held', async () => {
       // PGLite only: Postgres keywordBoundedRead opens its own scoped transaction, which cannot share the outer transaction's connection with a concurrent call; the rule tested (a running call that took a function is never waited for) is the wrapper's, the same on both engines.
       await ctx.reset(); await fillSeedFixture(primary());
       const { inbox, wrapped } = rig();
@@ -2268,7 +2487,7 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
       const [out, err] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
       expect(await proc.exited, err).toBe(0);
       const said = JSON.parse(out.trim().split('\n').at(-1)!) as { sent: number; refused: number };
-      await until(() => existsSync(done), (readerSleep + 30) * 1000); // the child outlives its parent: it reads what the pipe holds, then counts what it was never sent
+      await until(() => existsSync(done), (readerSleep + 30) * 1000); // the child outlives its parent: it reads what the pipe holds, then counts what it was never sent // pregate-literal: SHADOW_ADAPTER_VERSION=30 an unrelated 30 (a count, size or delay), not the adapter version
       const t = readWriteTally(home, readEpoch(home)!.epoch_id)!;
       // `cut`: the pipe holds a prefix of the stream, so at most its LAST line can be cut short (seen on macOS, whose pipe takes part of a write); the child reads that line, cannot parse it and settles it
       // `line_unreadable` (src/shadow/child.ts), so it is neither received whole nor lost in the pipe, and it is still counted.

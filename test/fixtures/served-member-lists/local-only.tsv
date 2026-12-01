@@ -1001,6 +1001,7 @@ readConceptStatedKinds	ruling A default
 readConfigForUpdate	run_doctor and write path only: run_doctor crosses whole and the brain server runs it as the owner (admin scope); a remote caller's write crosses whole and runs on the server, or is refused
 readConsolidationTakesMaxRowNum	owner process only: a gbrain command, a job worker or cycle phase, or the serve process reads it as the owner; no remote-callable operation reaches it
 readContentReceiptBinding	run_doctor and write path only: run_doctor crosses whole and the brain server runs it as the owner (admin scope); a remote caller's write crosses whole and runs on the server, or is refused
+readContentSetupSource	gbrain init only: content-root setup reads the selected source on the brain host and refuses a remote connection before it reads (shared-skills/setup.ts)
 readConversationSlotValueHash	ruling A default
 readCounterDrift	reached remotely only through run_doctor, which crosses whole: the brain server runs it as the owner (admin scope); no other remote operation reaches it
 readCounterRows	write path only: a write or purge operation reads it; a remote caller's write crosses whole and runs on the server, or is refused
@@ -1086,6 +1087,7 @@ readFirstLiveSlugAtPath	owner process only: a gbrain command, a job worker or cy
 readFirstSourceId	reached remotely only through run_doctor, which crosses whole: the brain server runs it as the owner (admin scope); no other remote operation reaches it
 readForecastPredictions	ruling A default
 readForgetTarget	ruling A default
+readFreshContentDatabase	gbrain init only: the new-database check runs once at init on the brain host; no remote-callable operation reaches it (shared-skills/setup.ts isNewContentDatabase)
 readGenerationActivationState	ruling A default
 readGenerationFenceBlocks	run_doctor and write path only: run_doctor crosses whole and the brain server runs it as the owner (admin scope); a remote caller's write crosses whole and runs on the server, or is refused
 readGenerationItemsByIds	ruling A default
@@ -1108,7 +1110,6 @@ readGroupSpendTotals	write path only: a write or purge operation reads it; a rem
 readGuestDeleteCheck	write path only: refuseRemoteGuestDelete (guests/admission.ts) reads it inside a delete; a remote caller's delete crosses whole and runs on the server, or is refused
 readGuestDeleteRow	ruling A default
 readGuestPromotionKept	owner process only: promote_guest_note (guests/promote.ts) is owner-only, refused for any other caller; no remote-callable read reaches it
-readGuestRefPages	write path only: the guest stamp (guests/stamp-readable.ts readableGuestRefs) reads it on a guest-marked result; a remote caller reaches it only through an operation that crosses whole, or it is refused
 readGuestSourceRow	run_doctor and write path only: run_doctor crosses whole and the brain server runs it as the owner (admin scope); a remote caller's write crosses whole and runs on the server, or is refused
 readHandoverRow	owner process only: a gbrain command, a job worker or cycle phase, or the serve process reads it as the owner; no remote-callable operation reaches it
 readHeadBlockerRows	run_doctor and write path only: run_doctor crosses whole and the brain server runs it as the owner (admin scope); a remote caller's write crosses whole and runs on the server, or is refused
@@ -1322,7 +1323,6 @@ readReceiptBudget	ruling A default
 readReceiptCompactionWindow	run_doctor and write path only: run_doctor crosses whole and the brain server runs it as the owner (admin scope); a remote caller's write crosses whole and runs on the server, or is refused
 readRecoveringHeadRow	run_doctor and write path only: run_doctor crosses whole and the brain server runs it as the owner (admin scope); a remote caller's write crosses whole and runs on the server, or is refused
 readReextractOutcomeRow	ruling A default
-readReferrerTypes	ruling A default
 readRefreshTiming	ruling A default
 readReindexSpendInputs	owner process only: a gbrain command, a job worker or cycle phase, or the serve process reads it as the owner; no remote-callable operation reaches it
 readRelinkSource	jobs and maintenance only: a worker, cycle phase or embedding migration reads it in the owner's process; no remote-callable operation reaches it

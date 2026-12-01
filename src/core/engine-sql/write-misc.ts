@@ -2,7 +2,8 @@
  * The statements a page write ran through `executeRaw` that belong to no other storage domain
  * (docs/research/rust-put-write-path.md): the source-state reads of admission, publication and effect recovery, the
  * shared-skillpack screen, the writer-binding read of ownership, the chronicle retire check, the access-member
- * read of `brainServes`, memory-proposal upkeep and the path attach of `sources add`. Each function keeps the statement text its call site ran, so PGLite
+ * read of `brainServes`, the credential-holder read of whoami's `shared`, memory-proposal upkeep and the path attach of
+ * `sources add`. Each function keeps the statement text its call site ran, so PGLite
  * and Postgres answer exactly as before; a Rust brain answers from its store
  * (rust/crates/gbrain-store/src/write_misc.rs, rust/docs/store/write_misc.md).
  */
@@ -296,6 +297,20 @@ export async function listActiveAccessMembers(exec: LegacyUnscopedRead): Promise
  */
 export async function hasLabelledOnlyMember(exec: LegacyUnscopedRead): Promise<boolean> {
   return (await exec.executeRaw('SELECT 1 FROM access_members WHERE labelled_only LIMIT 1')).length > 0;
+}
+
+/**
+ * whoami's `shared` read (access/serves.ts brainShared): one row when an enabled member other than the owner exists, or a
+ * live (unrevoked) token or live (undeleted) OAuth client bound to a member other than the owner. `deleted_at` is read
+ * through to_jsonb so a schema without the column reads as no deletion.
+ */
+const NON_OWNER_ACCESS_HOLDER_SQL = `SELECT 1 AS n FROM access_members WHERE disabled_at IS NULL AND tombstoned_at IS NULL AND id <> $1
+      UNION ALL SELECT 1 FROM access_tokens WHERE revoked_at IS NULL AND member_id IS NOT NULL AND member_id <> $1
+      UNION ALL SELECT 1 FROM oauth_clients WHERE (to_jsonb(oauth_clients)->>'deleted_at') IS NULL AND member_id IS NOT NULL AND member_id <> $1 LIMIT 1`;
+
+/** Whether anyone besides `ownerMemberId` holds access here (an empty owner counts every enabled member). */
+export async function hasNonOwnerAccessHolder(exec: LegacyUnscopedRead, ownerMemberId: string): Promise<boolean> {
+  return (await exec.executeRaw(NON_OWNER_ACCESS_HOLDER_SQL, [ownerMemberId])).length > 0;
 }
 
 /**

@@ -197,6 +197,12 @@ export interface RustStore {
    * does not match the store and `invalid_state` for a restore id already applied; each leaves the store as it was.
    */
   restoreQuarantine(plan: RestoreQuarantinePlan): Promise<RestoreQuarantineReport>;
+  /**
+   * `gbrain engine swap --to rust` only (rust/docs/store/swap-fence.md): `install` fences every store write for the
+   * run until `accept` records that its route probe passed; `read` returns the marker, or null when no run ever
+   * fenced the store. Rejects `invalid_state` for another run's fence. Refused writes reject `engine_swap_write_fenced`.
+   */
+  swapFence(op: 'install' | 'accept' | 'read', runId?: string): Promise<SwapFenceMarker | null>;
   close(): Promise<void>;
 }
 
@@ -207,6 +213,9 @@ export interface RustStore {
 export function readView(store: RustStore): StoreBrain {
   return store.readBrain ?? store.brain;
 }
+
+/** The engine swap's fence record in a Rust store. */
+export interface SwapFenceMarker { run_id: string; state: 'fenced' | 'accepted' }
 
 /** What `snapshotTo` takes. The two test seams only slow a copy down so a test can reach its middle. */
 export interface StoreSnapshotOptions {
@@ -466,6 +475,7 @@ export async function openRustStore(
     },
     restoreCensus: (purgeRequestIds) => call('restoreCensus', () => brain.restoreCensus(purgeRequestIds)),
     restoreQuarantine: (plan) => call('restoreQuarantine', () => brain.restoreQuarantine(plan)),
+    swapFence: (op, runId) => call('swapFence', () => brain.swapFence(op, runId ?? null)),
     async close() {
       try { await brain.close(); } finally { await pool.shutdown(STORE_SHUTDOWN_WAIT_MS).catch(() => undefined); }
     },
@@ -487,6 +497,22 @@ export async function verifyStoreDir(addon: object, dir: string, expected?: Stor
     return await pool.verifyStoreDir(dir, { v: 1, ...(expected ? { expected } : {}) }) as StoreVerifyReport;
   } catch (error) {
     throw mapStoreError(error, { member: 'verifyStoreDir' });
+  } finally {
+    await pool.shutdown(STORE_SHUTDOWN_WAIT_MS).then(() => undefined, () => undefined);
+  }
+}
+
+/**
+ * The seed plan of this addon build, read without opening a store (`Pool#seedPlan`): no store, lock or writer, so it
+ * answers while the shadow child holds the store. Advisory: the swap's fence step reads the store's own plan
+ * (`seedPlan` RPC) and refuses when the two differ.
+ */
+export async function readSeedPlanWithoutStore(addon: object): Promise<SeedPlan> {
+  const { Pool } = addon as { Pool: new (threads: number) => StorePool & { seedPlan?: () => unknown } };
+  const pool = new Pool(1);
+  try {
+    if (typeof pool.seedPlan !== 'function') throw new Error('this addon has no Pool#seedPlan');
+    return pool.seedPlan() as SeedPlan;
   } finally {
     await pool.shutdown(STORE_SHUTDOWN_WAIT_MS).then(() => undefined, () => undefined);
   }

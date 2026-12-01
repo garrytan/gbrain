@@ -650,59 +650,78 @@ fn attempts_forms_read_the_tried_paid_and_no_subject_memos() {
 }
 
 #[test]
-fn a_link_the_author_wrote_after_a_miss_re_arms_it_whatever_its_reason() {
+fn an_authored_link_gained_after_the_attempt_rearms_a_memoized_miss() {
     let b = brain("doctor-authored-rearm");
-    let conv = |b: &Brain, text: &str, slug: &str| {
+    for slug in ["conv/a", "conv/b", "conv/c", "conv/d"] {
+        page(&b, "default", slug, "note", json!({}));
+    }
+    page(&b, "default", "ent/x", "person", json!({}));
+    let conv = |b: &Brain, slug: &str| {
         fact(
             b,
             "default",
-            json!({ "fact": text, "source": CONVERSATION, "source_markdown_slug": slug }),
+            json!({ "fact": slug, "source": CONVERSATION, "source_markdown_slug": slug }),
         )
     };
-    page(&b, "default", "conv/m", "note", json!({}));
-    page(&b, "default", "conv/f", "note", json!({}));
-    page(&b, "default", "people/ada", "person", json!({}));
-    let by_markdown = conv(&b, "m", "conv/m");
-    let by_frontmatter = conv(&b, "f", "conv/f");
+    let ids = ["conv/a", "conv/b", "conv/c", "conv/d"].map(|slug| conv(&b, slug));
     b.clock.advance(1);
-    // A reason no newer page re-arms: the rows are tried until an authored link arrives.
-    for id in [by_markdown, by_frontmatter] {
+    // `ambiguous` is memoized: only an authored link re-arms it (#10588).
+    for id in ids {
         attempt(
             &b,
             id,
             "conversation_unresolved",
-            Some("memoized"),
+            Some("ambiguous"),
             Some("mention"),
             None,
         );
     }
-    let tried = |b: &Brain| -> u64 {
+    let tried = || -> u64 {
         let q = unlinked(json!({
             "sourceIds": ["default"], "sourceId": "default", "auditSources": [TERMINAL], "windowPerSource": 100,
             "fix": "relink", "hasAttempts": true, "rearmedReasons": REARMED,
-            "authoredLinkSources": ["markdown", "frontmatter", "wikilink-resolved", "manual"],
         }));
         let rows = b.count_unlinked_facts_by_origin(&q).unwrap();
-        let row = rows.iter().find(|r| r["origin"] == "conversation").unwrap();
-        row["conversation_tried"].as_u64().unwrap()
+        rows.iter().find(|r| r["origin"] == "conversation").unwrap()["conversation_tried"]
+            .as_u64()
+            .unwrap()
     };
-    assert_eq!(tried(&b), 2);
+    assert_eq!(tried(), 4);
     b.clock.advance(1);
-    // A link a tool derived (not an authored source) leaves the miss tried.
-    let derived: AddLinkOptions = args(json!({ "linkType": "mentions", "linkSource": "inferred" }));
-    b.add_link("conv/m", "people/ada", &derived).unwrap();
-    assert_eq!(tried(&b), 2);
-    // An authored link leaving the page re-arms its row.
-    let authored: AddLinkOptions =
-        args(json!({ "linkType": "mentions", "linkSource": "markdown" }));
-    b.add_link("conv/m", "people/ada", &authored).unwrap();
-    assert_eq!(tried(&b), 1);
-    // A frontmatter link whose origin is the page re-arms its row, though it leaves another page.
-    let fm: AddLinkOptions = args(json!({
-        "linkType": "mentions", "linkSource": "frontmatter", "originSlug": "conv/f", "originField": "people",
-    }));
-    b.add_link("people/ada", "conv/m", &fm).unwrap();
-    assert_eq!(tried(&b), 0);
+    let link = |from: &str, to: &str, extra: Value| {
+        let mut options = json!({});
+        for (k, v) in extra.as_object().unwrap() {
+            options[k] = v.clone();
+        }
+        b.add_link(from, to, &args::<AddLinkOptions>(options))
+            .unwrap();
+    };
+    // A link that leaves the page with a source that is not authored leaves the miss memoized.
+    link("conv/a", "ent/x", json!({ "linkSource": "inferred" }));
+    assert_eq!(tried(), 4);
+    // An authored link leaving the page re-arms its rows.
+    link("conv/b", "ent/x", json!({ "linkSource": "markdown" }));
+    assert_eq!(tried(), 3);
+    // So does a frontmatter link the page is the origin of.
+    link(
+        "ent/x",
+        "conv/c",
+        json!({ "linkSource": "frontmatter", "originSlug": "conv/c", "originField": "mentions" }),
+    );
+    assert_eq!(tried(), 2);
+    // A link made no later than the attempt does not: the attempt is re-recorded after it.
+    b.clock.advance(1);
+    for id in ids {
+        attempt(
+            &b,
+            id,
+            "conversation_unresolved",
+            Some("ambiguous"),
+            Some("mention"),
+            None,
+        );
+    }
+    assert_eq!(tried(), 4);
 }
 
 #[test]

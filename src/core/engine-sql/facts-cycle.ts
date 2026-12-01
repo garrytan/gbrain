@@ -212,16 +212,15 @@ export const TOP_SOURCES = 5;
 
 /** The claim's only date token: a YYYY-MM-DD not adjacent to another digit. */
 export const DATE_TOKEN = '(^|[^0-9])([0-9]{4}-[0-9]{2}-[0-9]{2})(?![0-9])';
+/** One ISO calendar date shape. */
+export const ISO_DATE = '[0-9]{4}-[0-9]{2}-[0-9]{2}';
+/**
+ * A date that dates a referenced document, not the fact (#9886): inside a wiki link (`[[...2024-03-14`), inside a Markdown
+ * link destination (`](...2024-03-14`, one level of parentheses allowed) or right before a quoted title (`2024-03-14 "Title"`).
+ */
+export const DATE_IN_REFERENCE = String.raw`\[\[[^\]\r\n]*${ISO_DATE}|\]\((?:[^()\r\n]|\([^()\r\n]*\))*${ISO_DATE}|${ISO_DATE}[ \t]*[「『《“"]`;
 /** The earliest day a claim date can name. */
 export const EARLIEST = '1900-01-01';
-
-/**
- * #9886: a date inside a wiki link, a Markdown link destination or right before a quoted title dates a referenced document.
- * claimDate (facts/bulk-days.ts) tests it as a JavaScript pattern and claimDateSql as a POSIX one; both read this text.
- * The Rust twin is `dated_claim` (rust/crates/gbrain-store/src/facts/cycle.rs).
- */
-export const ISO_DATE = '[0-9]{4}-[0-9]{2}-[0-9]{2}';
-export const DATE_IN_REFERENCE = String.raw`\[\[[^\]\r\n]*${ISO_DATE}|\]\((?:[^()\r\n]|\([^()\r\n]*\))*${ISO_DATE}|${ISO_DATE}[ \t]*[「『《“"]`;
 
 /** SQL truth of claimDate(claim, day) returning a date, for a text expression claim and a date expression day. */
 function claimDateSql(claim: string, day: string): string {

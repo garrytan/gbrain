@@ -8,7 +8,7 @@
  * and propose_decide.
  */
 import type { BrainEngine } from '../core/engine.ts';
-import type { ProposeResult } from '../core/onboard/propose.ts';
+import type { ProposeResult, ProposeSignal } from '../core/onboard/propose.ts';
 import type { FirstUnitBrief, ProposeStatus } from '../core/onboard/propose-accept.ts';
 import { describeEstimate } from '../core/onboard/propose-estimate.ts';
 
@@ -20,12 +20,14 @@ export const PROPOSE_HELP = 'Usage:\n'
   + '  gbrain propose decline <rank|signal> [--expect <signal>[@<list id>]] [--json]\n'
   + '                                   Say no to a job (it is not offered again)\n'
   + '  gbrain propose status [--json]   Each accepted job: its estimate, measured progress, and actions agents logged\n\n'
-  + 'Signals: waiting_on_you, owe_reply, meeting_prep, repeat_question, bulk_senders.\n'
+  + 'Signals: waiting_on_you, owe_reply, meeting_prep, repeat_question, bulk_senders, repeat_task, repasted_context.\n'
   + '--days looks back N days (1-90, default 7). Estimates are stated assumptions shown with their arithmetic, never\n'
   + 'totalled; dollars appear only with your own rate (--hourly-usd, or gbrain config set value.hourly_usd <rate>).\n'
   + '--examples adds page titles on this terminal only. No model or provider is called.\n'
   + 'MCP: propose_jobs, propose_decide (the owner only).\n'
   + 'Guide: docs/guides/job-proposals.md';
+
+const fillIn = (command: string) => /<[a-z]/.test(command) ? ' (replace each <...> first)' : '';
 
 /** The human listing shared by gbrain propose and gbrain onboard --propose. */
 export function renderProposeResult(r: ProposeResult, listId?: string | null): string[] {
@@ -35,23 +37,34 @@ export function renderProposeResult(r: ProposeResult, listId?: string | null): s
     out.push(`   ${describeEstimate(j.estimate)}`);
     if (j.cites.length) out.push(`   Pages: ${j.cites.map(c => c.slug).join(', ')}${j.count > j.cites.length && j.signal !== 'waiting_on_you' ? ' ...' : ''}`);
     if (j.examples?.length) out.push(`   Examples: ${j.examples.map(e => `${e.title} (${e.slug})`).join('; ')}`);
-    out.push(j.handled_by.kind === 'skill' ? `   Do it with: skill ${j.handled_by.id} (${j.handled_by.catalog}); or: ${j.fallback_command}` : `   Do it with: ${j.fallback_command}`);
+    const d = j.handled_by.kind === 'skill' ? j.handled_by.declared : undefined;
+    if (d?.est_minutes_per_unit !== undefined) out.push(`   The skill's own figure: about ${d.est_minutes_per_unit} minutes each, estimated (not used to rank)`);
+    out.push(j.handled_by.kind === 'skill' ? `   Do it with: skill ${j.handled_by.id} (${j.handled_by.catalog})${d?.job ? `, which says it can ${JSON.stringify(d.job)}` : ''}; or${fillIn(j.fallback_command)}: ${j.fallback_command}` : `   Do it with${fillIn(j.fallback_command)}: ${j.fallback_command}`);
     out.push(listId ? `   Take it: gbrain propose accept ${j.rank} --expect ${j.signal}@${listId}` : `   Take it: gbrain propose accept ${j.signal}`);
   }
   if (r.more.length) out.push(`Also found: ${r.more.map(m => `${m.rank}. ${m.signal} (${m.count})`).join(', ')}. Take one with gbrain propose accept <signal>.`);
   if (r.quiet.length) out.push(`Nothing found for: ${r.quiet.join(', ')}.`);
+  if (r.quiet_capped.length) out.push(`The read for ${r.quiet_capped.join(', ')} stopped at its size limit, so it may have missed some.`);
   if (r.off.length) out.push(`Turned off (propose.signals.off): ${r.off.join(', ')}.`);
   out.push('Estimates are assumptions, not measurements, and jobs overlap, so there is no total. Change one with');
   out.push('gbrain config set propose.minutes_per_unit.<signal> <minutes>; see dollars with gbrain config set value.hourly_usd <rate>.');
   return out;
 }
 
+/** One-line notices for stderr: estimate settings out of range, and jobs installed skills declared for unknown signals. */
+export function proposeNotices(r: ProposeResult): string[] {
+  const out = r.settings_ignored.map(ig => `[gbrain notice propose_config_ignored] ${ig.key} holds ${JSON.stringify(ig.value)}, which is out of range, so the default stood. Fix: gbrain config set ${ig.key} <value> (or unset it).`);
+  if (r.skill_jobs_ignored.length) out.push(`[gbrain notice propose_skill_jobs_ignored] Ignored ${r.skill_jobs_ignored.length} gbrain_jobs ${r.skill_jobs_ignored.length === 1 ? 'entry' : 'entries'} naming a signal this gbrain does not know: ${r.skill_jobs_ignored.map(i => `${i.skill} (${i.signal})`).join(', ')}. Check: gbrain skills check <skill folder>.`);
+  return out;
+}
+
 export function renderBrief(b: FirstUnitBrief): string[] {
   return [
-    'First unit (a preview: accepting sent, wrote and changed nothing):',
+    'First unit (a preview: only your acceptance was saved; no work has started):',
     `  ${b.action}`,
     ...(b.items.length ? b.items.map(i => `  - ${i.slug} (source ${i.source_id})`) : ['  (no page is open for this job right now)']),
-    `  Command: ${b.command}`,
+    ...(b.skill ? [`  Do it with: skill ${b.skill.id} (${b.skill.catalog})${b.skill.job ? `, which says it can ${JSON.stringify(b.skill.job)}` : ''}`] : []),
+    `  Command${fillIn(b.command)}: ${b.command}`,
   ];
 }
 
@@ -96,7 +109,7 @@ export async function runPropose(engine: BrainEngine, args: string[]): Promise<v
       exitCliError(t.code === 'invalid_params' ? usageError(t.message, t.suggestion) : opError(t.code, t.message, t.suggestion), 'propose', { json });
       return;
     }
-    const r = await answerProposal(engine, { signal: t.signal, decision: sub === 'accept' ? 'accepted' : 'declined', by: 'cli', rank: t.rank, days: t.days, estimate: t.estimate, items: t.items }).catch(e => {
+    const r = await answerProposal(engine, { signal: t.signal, decision: sub === 'accept' ? 'accepted' : 'declined', by: 'cli', rank: t.rank, days: t.days, estimate: t.estimate, items: t.items, count: t.count }).catch(e => {
       if (!(e instanceof ProposeOfferChanged)) throw e;
       return exitCliError(opError('propose_list_changed', e.message, e.why === 'off' ? `Choose another job, or take ${t.signal} out of propose.signals.off and run gbrain propose --days ${t.days} again.` : `Run gbrain propose --days ${t.days} and choose again.`), 'propose', { json });
     });
@@ -121,10 +134,11 @@ export async function runPropose(engine: BrainEngine, args: string[]): Promise<v
   const rate = rawRate === undefined ? null : parseHourlyUsd(rawRate);
   if (rawRate !== undefined && rate === null) exitCliError(usageError('--hourly-usd needs a number of dollars above 0 and at most 10000.', 'For example gbrain propose --hourly-usd 150.'), 'propose', { json });
   const settings = await readEstimateSettings(engine, PROPOSE_SIGNALS, { hourlyUsd: rate, noUsd });
-  const r = await proposeJobs(engine, { days: clampDays(days), settings, examples: args.includes('--examples') });
-  if (r.days === PROPOSE_DEFAULT_DAYS) await refreshProposalCache(engine, { jobs: r.jobs }).catch(() => null); // silent-read-ok: the session-start cache is optional
+  const ranking: Array<{ signal: ProposeSignal; sentence: string }> = [];
+  const r = await proposeJobs(engine, { days: clampDays(days), settings, examples: args.includes('--examples'), ranking });
+  if (r.days === PROPOSE_DEFAULT_DAYS) await refreshProposalCache(engine, { ranking }).catch(() => null); // silent-read-ok: the session-start cache is optional
   const listId = await recordProposeList(engine, r);
-  for (const ig of r.settings_ignored) console.error(`[gbrain notice propose_config_ignored] ${ig.key} holds ${JSON.stringify(ig.value)}, which is out of range, so the default stood. Fix: gbrain config set ${ig.key} <value> (or unset it).`);
+  for (const line of proposeNotices(r)) console.error(line);
   if (json) { console.log(JSON.stringify({ ...r, list_id: listId }, null, 2)); return; }
   if (!r.jobs.length) { console.log(`No jobs to propose from the last ${r.days} days of this brain. Connect more (gbrain google setup, gbrain transcripts archive) and run it again.`); return; }
   console.log(renderProposeResult(r, listId).join('\n'));

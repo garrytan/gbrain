@@ -51,8 +51,8 @@ use crate::trust::WriteTrust;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-/// `RELINKED_DERIVED_ROW`'s context markers: the free conversation relink's, and `gbrain people promote`'s
-/// (`PROMOTE_NOTE` and a space, master #9906).
+/// `RELINKED_DERIVED_ROW`'s context markers: the free conversation relink's, and a people promote's
+/// (`PROMOTE_NOTE` followed by the candidate id).
 const RELINKED_MARKER: &str = "entity relinked from ";
 const PROMOTE_MARKER: &str = "entity promoted from candidate ";
 
