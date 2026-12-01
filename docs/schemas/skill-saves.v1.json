@@ -99,18 +99,18 @@
         },
         "event": {
           "type": "string",
-          "description": "created, updated, restored (gbrain skills undo put a kept version back) or pending (a save into this folder started; no later created or updated means only that folder needs a look). Unknown values: ignore."
+          "description": "created, updated, restored (gbrain skills undo put a kept version back), deleted (gbrain skills retire removed the folder; skill_md_sha256 and files are null) or pending (a save into this folder started; no later created or updated means only that folder needs a look). Unknown values: ignore."
         },
         "saver": {
           "type": "string",
-          "description": "skill-creator, skillify, skillify-scaffold, gbrain-activate, gbrain-undo, manual, ... Unknown values: ignore."
+          "description": "skill-creator, skillify, skillify-scaffold, gbrain-activate, gbrain-undo, gbrain-retire, manual, ... Unknown values: ignore."
         },
         "prev_skill_md_sha256": {
           "type": [
             "string",
             "null"
           ],
-          "description": "gbrain-activate and gbrain-undo: SHA-256 of the SKILL.md this save replaced; null for a new skill."
+          "description": "gbrain-activate, gbrain-undo and gbrain-retire: SHA-256 of the SKILL.md this save replaced or removed; null for a new skill."
         },
         "check": {
           "type": "object",
