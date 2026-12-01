@@ -440,10 +440,13 @@ describe('person dedupe auto integrity (GST-4595)', () => {
       expect(transliterationNamesMatch(`${a} Example`, `${b} Example`)).toBe(true);
     }
     for (const [a, b] of [['Maria', 'Mario'], ['Daniel', 'Danielle'], ['Alex', 'Alexa'], ['Jon', 'John'],
-      ['Kate', 'Katie'], ['Idris', 'Yara'], ['Rex', 'Rita'], ['Maya', 'Mira'], ['Eva', 'Ava']]) {
+      ['Kate', 'Katie'], ['Idris', 'Yara'], ['Rex', 'Rita'], ['Maya', 'Mira'], ['Eva', 'Ava'],
+      ['Terry', 'Terri'], ['Jerry', 'Jeri'], ['Danny', 'Dani'], ['Tony', 'Toni'], ['Bobby', 'Bobbi'],
+      ['Jody', 'Jodi'], ['Ricky', 'Ricki'], ['Mari', 'Mary'], ['Nikki', 'Nicky']]) {
       expect([a, b, sameTransliteration(a, b)]).toEqual([a, b, false]);
       expect(transliterationNamesMatch(`${a} Example`, `${b} Example`)).toBe(false);
     }
+    expect(transliterationNamesMatch('Mira Pool', 'Mira Poll')).toBe(false);
     expect(isRoleAddress('support42@acme-example.invalid')).toBe(true);
     expect(isRoleAddress('team-orsini223@cobalt-example.invalid', ['Mira Orsini'])).toBe(true);
     expect(isRoleAddress('sato.family14@mail.invalid', ['Kenji Sato'])).toBe(true);
@@ -452,7 +455,83 @@ describe('person dedupe auto integrity (GST-4595)', () => {
     expect(isSharedOrgGithubHandle('releases-fathom-example-01', ['Samir Varga'])).toBe(true);
     expect(isSharedOrgGithubHandle('engineering-harbor-example-02', ['Iris Okafor'])).toBe(true);
     expect(isSharedOrgGithubHandle('acme-example-bot', ['Alice Example'])).toBe(true);
+    expect(isSharedOrgGithubHandle('acme-release-west', ['Alice Example'])).toBe(true);
     expect(isSharedOrgGithubHandle('finn-example', ['Finn Example'])).toBe(false);
+  });
+
+  test('review regression guards: gendered pairs, surname lookalikes, false former-name prose, mixed/org IDs, mailbox contradictions, and 3-source C3 links', async () => {
+    // 1. Gendered given-name pairs & distinct surnames must stay held on C2
+    await addPerson('people/terry-smith', 'Terry Smith', { email: 'thesmiths@mail.invalid' }, 'work');
+    await addPerson('people/terri-smith', 'Terri Smith', { email: 'thesmiths@mail.invalid' }, 'home');
+    await addPerson('people/danny-ortiz', 'Danny Ortiz', { email: 'ortizhouse@mail.invalid' }, 'work');
+    await addPerson('people/dani-ortiz', 'Dani Ortiz', { email: 'ortizhouse@mail.invalid' }, 'home');
+    await addPerson('people/mira-pool', 'Mira Pool', { phone: '+1 415 555 0177' }, 'work');
+    await addPerson('people/mira-poll', 'Mira Poll', { phone: '+1 415 555 0177' }, 'home');
+
+    // 2. Given-name-only alias must NOT clear former-name hold; ambiguous prose about employers, places, venues or relatives must stay held
+    await addPerson('people/iris-lane', 'Iris Lane', { email: 'ilane77@mail.invalid', aliases: ['Iris'] }, 'work', 'Her mother, née Stone, ran the office.');
+    await addPerson('people/iris-stone', 'Iris Stone', { email: 'ilane77@mail.invalid' }, 'home');
+    await addPerson('people/jane-doe-emp', 'Jane Doe', { email: 'jdoe77@mail.invalid' }, 'work', 'Jane Doe, formerly worked at Smith Corp.');
+    await addPerson('people/jane-smith-emp', 'Jane Smith', { email: 'jdoe77@mail.invalid' }, 'home');
+    await addPerson('people/maria-lopez-emp', 'Maria Lopez', { email: 'mlopez77@mail.invalid' }, 'work', 'Maria Lopez, formerly at Garcia.');
+    await addPerson('people/maria-garcia-emp', 'Maria Garcia', { email: 'mlopez77@mail.invalid' }, 'home');
+    await addPerson('people/claire-bell', 'Claire Bell', { email: 'cbell77@mail.invalid' }, 'work', 'Claire Bell (born in Jackson, Mississippi) gave her maiden speech at Jackson Hall.');
+    await addPerson('people/claire-jackson', 'Claire Jackson', { email: 'cbell77@mail.invalid' }, 'home');
+
+    // 3. True former-name prose without parentheses (e.g. "née Yilmaz is a contact.") and "(formerly Yilmaz)" MUST clear the hold
+    await addPerson('people/elena-kors', 'Elena Kors', { email: 'ekors88@mail.invalid' }, 'work', 'Elena Kors née Lind is a contact.');
+    await addPerson('people/elena-lind', 'Elena Lind', { email: 'ekors88@mail.invalid' }, 'home');
+    await addPerson('people/tessa-marlow', 'Tessa Marlow', { email: 'tmarlow88@mail.invalid' }, 'work', 'Tessa Marlow (formerly Vance) leads design.');
+    await addPerson('people/tessa-vance', 'Tessa Vance', { email: 'tmarlow88@mail.invalid' }, 'home');
+
+    // 4. Interior org GitHub token, mixed disqualified GitHub IDs, company LinkedIn URL, and shared ID + disjoint corporate emails -> all C6
+    await addPerson('people/owen-vale', 'Owen Vale', { github: 'acme-release-west' }, 'work');
+    await addPerson('people/owen-vale-2', 'Owen Vale', { github: 'acme-release-west' }, 'work');
+
+    await addPerson('people/liam-quinn', 'Liam Quinn', { github: ['acme-bot', 'shared-cofounder-gh'] }, 'work');
+    await addPerson('people/liam-quinn-2', 'Liam Quinn', { github: ['acme-bot', 'shared-cofounder-gh'] }, 'work');
+    await addPerson('people/zoe-cofounder', 'Zoe Cofounder', { github: 'shared-cofounder-gh' }, 'work');
+
+    await addPerson('people/priya-nair', 'Priya Nair', { linkedin: 'https://www.linkedin.com/company/harbor-example' }, 'work');
+    await addPerson('people/priya-nair-2', 'Priya Nair', { linkedin: 'https://www.linkedin.com/company/harbor-example' }, 'work');
+
+    await addPerson('people/alex-harper', 'Alex Harper', {
+      linkedin: 'https://www.linkedin.com/in/alex-harper-ex',
+      emails: ['team-west@cobalt-example.invalid', 'alex.one@cobalt-example.invalid'],
+    }, 'work');
+    await addPerson('people/alex-harper-2', 'Alex Harper', {
+      linkedin: 'https://www.linkedin.com/in/alex-harper-ex',
+      emails: ['team-west@cobalt-example.invalid', 'alex.two@cobalt-example.invalid'],
+    }, 'work');
+
+    // 5. Same person across 3 sources under 3 distinct slugs sharing a personal LinkedIn profile MUST stay C3 (not demoted to C6)
+    await isoEngine.executeRaw('INSERT INTO sources(id, name) VALUES($1, $1) ON CONFLICT DO NOTHING', ['crm']);
+    await addPerson('people/nora-park', 'Nora Park', { linkedin: 'https://www.linkedin.com/in/nora-park-ex' }, 'work');
+    await addPerson('contacts/n-park', 'Nora Park', { linkedin: 'https://www.linkedin.com/in/nora-park-ex' }, 'home');
+    await addPerson('records/norapark', 'Nora Park', { linkedin: 'https://www.linkedin.com/in/nora-park-ex' }, 'crm');
+
+    const { pairs } = await classifyPairs(isoEngine);
+    expect(one(pairs, 'Terry Smith')).toMatchObject({ base: 'C2', hold: 'names_disagree' });
+    expect(one(pairs, 'Danny Ortiz')).toMatchObject({ base: 'C2', hold: 'names_disagree' });
+    expect(one(pairs, 'Mira Pool')).toMatchObject({ base: 'C2', hold: 'names_disagree' });
+    expect(one(pairs, 'Iris Lane')).toMatchObject({ base: 'C2', hold: 'names_disagree' });
+    expect(one(pairs, 'Jane Doe')).toMatchObject({ base: 'C2', hold: 'names_disagree' });
+    expect(one(pairs, 'Maria Lopez')).toMatchObject({ base: 'C2', hold: 'names_disagree' });
+    expect(one(pairs, 'Claire Bell')).toMatchObject({ base: 'C2', hold: 'names_disagree' });
+
+    expect(one(pairs, 'Elena Kors')).toMatchObject({ base: 'C2' });
+    expect(one(pairs, 'Elena Kors').hold).toBeUndefined();
+    expect(one(pairs, 'Tessa Marlow')).toMatchObject({ base: 'C2' });
+    expect(one(pairs, 'Tessa Marlow').hold).toBeUndefined();
+
+    expect(one(pairs, 'Owen Vale')).toMatchObject({ base: 'C6', verdict: 'wait' });
+    expect(withTitle(pairs, 'Liam Quinn').find(p => p.members.every(m => m.title === 'Liam Quinn'))).toMatchObject({ base: 'C6', verdict: 'wait' });
+    expect(one(pairs, 'Priya Nair')).toMatchObject({ base: 'C6', verdict: 'wait' });
+    expect(one(pairs, 'Alex Harper')).toMatchObject({ base: 'C6', verdict: 'wait' });
+
+    const noraPairs = withTitle(pairs, 'Nora Park');
+    expect(noraPairs).toHaveLength(3);
+    for (const p of noraPairs) expect(p).toMatchObject({ base: 'C3', verdict: 'link' });
   });
 });
 

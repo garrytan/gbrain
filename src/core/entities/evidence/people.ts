@@ -64,8 +64,10 @@ export interface PersonPage {
   /** Not every reader may read it (see readPeople): never searched on the web. */
   restricted: boolean;
   entity_id: string | null;
-  /** Frontmatter aliases and explicit former/maiden name values (for C2 married/former-name checks). */
-  formerNames?: string[];
+  /** Frontmatter aliases (require full-name + surname match for C2 former-name checks). */
+  aliases?: string[];
+  /** Explicit frontmatter former/maiden name fields (maiden_name, former_name, birth_name, nee). */
+  explicitFormerNames?: string[];
 }
 
 export interface CandidatePair {
@@ -92,9 +94,9 @@ export interface PeopleScan {
 }
 
 const SENSITIVITY_KEYS = ['tags', 'groups', 'relationship', 'relation', 'family', 'minor', 'is_minor', 'age', 'born', 'birth_year', 'birthday', 'birthdate'];
-const FORMER_NAME_KEYS = ['aliases', 'maiden_name', 'former_name', 'birth_name', 'nee'];
+const EXPLICIT_FORMER_NAME_KEYS = ['maiden_name', 'former_name', 'birth_name', 'nee'];
 const PERSON_KEYS = ['email', 'emails', 'phone', 'phones', 'company', 'employer', 'organization', 'job_title', 'role', 'position', 'visibility',
-  'readable_by', ...FORMER_NAME_KEYS, ...SENSITIVITY_KEYS];
+  'readable_by', 'aliases', ...EXPLICIT_FORMER_NAME_KEYS, ...SENSITIVITY_KEYS];
 const EXA_PERSON_KEYS = [...PERSON_KEYS, ...EXA_WORK_FIELDS, ...EXA_SITE_FIELDS];
 const LINK_CLUE_CAP = 20;
 const FAMILY_WORDS = new Set(['family', 'spouse', 'wife', 'husband', 'mother', 'father', 'mom', 'mum', 'dad', 'parent', 'son', 'daughter', 'child',
@@ -177,8 +179,7 @@ export function isSharedOrgGithubHandle(handle: string, personNames?: readonly s
   const nameTokens = personNames?.length ? new Set(personNames.flatMap(n => nameWords(n))) : null;
   const parts = raw.split(/[-_]+/).map(p => p.replace(/\d+$/, '')).filter(Boolean);
   if (!parts.length) return false;
-  const edges = parts.length === 1 ? parts : [parts[0]!, parts.at(-1)!];
-  return edges.some(w => SHARED_ORG_GITHUB_TOKENS.has(w) && !(nameTokens && nameTokens.has(w)));
+  return parts.some(w => SHARED_ORG_GITHUB_TOKENS.has(w) && !(nameTokens && nameTokens.has(w)));
 }
 
 const NON_CORPORATE_MAIL_DOMAINS: ReadonlySet<string> = new Set([...FREE_MAIL_DOMAINS, 'mail.example', 'mail.invalid']);
@@ -256,7 +257,8 @@ function toPerson(row: { source_id: string; slug: string; page_id: number; title
     } : {}),
     sensitive: sensitivityOf(k), hold: sensitivityOf(k, new Date(), 'link'), nonPerson: readsAsNonPerson(title),
     restricted: visibility !== 'world' || strings(k.readable_by).length > 0, entity_id: row.identity?.entity_id ?? null,
-    ...((() => { const formerNames = FORMER_NAME_KEYS.flatMap(f => strings(k[f])); return formerNames.length ? { formerNames } : {}; })()) };
+    ...((() => { const aliases = strings(k.aliases); return aliases.length ? { aliases } : {}; })()),
+    ...((() => { const explicitFormerNames = EXPLICIT_FORMER_NAME_KEYS.flatMap(f => strings(k[f])); return explicitFormerNames.length ? { explicitFormerNames } : {}; })()) };
 }
 
 /** Every live person page, keyed by pageKey; `restricted` holds only the frontmatter rule until markRestricted runs. */
@@ -349,13 +351,7 @@ export function classify(a: PersonPage, b: PersonPage, fa: EntityPage | undefine
   const kbKey = pageKey(b);
   const contested = (id: string, v: string) => (idCarriers.get(`${id}\t${v}`) ?? [])
     .some(p => pageKey(p) !== kaKey && pageKey(p) !== kbKey && (namesAgree(p.title, a.title) === false || namesAgree(p.title, b.title) === false));
-  const distinctIdCarriers = (id: string, v: string) => {
-    const groups: PersonPage[] = [];
-    for (const p of idCarriers.get(`${id}\t${v}`) ?? []) {
-      if (!groups.some(g => pageKey(g) === pageKey(p) || isCopy(g, p))) groups.push(p);
-    }
-    return groups.length;
-  };
+  const isNonPersonLinkedin = (v: string) => v.startsWith('company/') || v.startsWith('school/') || v.startsWith('showcase/');
   let sharedId = false;
   let contestedId = false;
   let differingId = false;
@@ -364,18 +360,30 @@ export function classify(a: PersonPage, b: PersonPage, fa: EntityPage | undefine
     if (!kb) continue;
     const common = [...ka.values].filter(v => kb.values.has(v));
     if (!common.length) { differingId = true; why.push(`different ${ka.key}`); continue; }
-    if (ka.key === 'github' && common.every(v => isSharedOrgGithubHandle(v, personNames))) {
-      contestedId = true; why.push('shared github is an organization or role account');
-    } else if (common.every(v => contested(id, v))) {
-      contestedId = true; why.push(`shared ${ka.key} also on a page with another name`);
-    } else if (common.every(v => distinctIdCarriers(id, v) > 2)) {
-      contestedId = true; why.push(`shared ${ka.key} is held by a third person page`);
-    } else {
+    let usable = false;
+    const reasons = new Set<string>();
+    for (const v of common) {
+      if (ka.key === 'github' && isSharedOrgGithubHandle(v, personNames)) {
+        reasons.add('shared github is an organization or role account');
+      } else if (ka.key === 'linkedin' && isNonPersonLinkedin(v)) {
+        reasons.add('shared linkedin is an organization page');
+      } else if (contested(id, v)) {
+        reasons.add(`shared ${ka.key} also on a page with another name`);
+      } else {
+        usable = true;
+      }
+    }
+    if (usable) {
       sharedId = true; why.push(`shared ${ka.key}`);
+    } else {
+      contestedId = true; why.push(...reasons);
     }
   }
   const shared = [...a.handles].filter(h => b.handles.has(h)).sort();
   if (differingId || (!sharedId && contestedId)) return { base: 'C6', names, shared, why };
+  if (shared.length && hasDisjointSameCorporateDomainEmails(a, b, shared)) {
+    return { base: 'C6', names, shared, why: [...why, ...shared.map(h => (h.startsWith('e:') ? 'shared email' : 'shared phone')), 'each page also holds a different email at the same domain'] };
+  }
   if (sharedId) {
     if (names === true) return { base: sameSource ? 'C7' : 'C3', names, shared, why };
     if (!shared.length || sameSource) return { base: 'C6', names, shared, why: [...why, 'names disagree'] };

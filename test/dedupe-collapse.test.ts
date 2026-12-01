@@ -22,7 +22,9 @@ import { dedupeAutoLinksEntry } from '../src/commands/doctor/checks/entity-dupli
 import type { DoctorContext } from '../src/commands/doctor/context.ts';
 import { applyAutoLinks, planAutoLinks } from '../src/core/entities/evidence/auto.ts';
 import { decisionId, IDENTITY_DIR, recordDecisions } from '../src/core/entities/identity-decisions.ts';
-import { listCollapses } from '../src/core/entities/evidence/collapse.ts';
+import { applyCollapse, listCollapses } from '../src/core/entities/evidence/collapse.ts';
+import { claimWorktree } from '../src/core/persistence/ownership.ts';
+import { contentSetupKey } from '../src/core/shared-skills/setup.ts';
 import { importFromFile } from '../src/core/import-file.ts';
 import * as mutations from '../src/core/persistence/page-mutations.ts';
 import { OperationError } from '../src/core/ops/contract.ts';
@@ -508,17 +510,127 @@ for (const backend of testBackends()) describe(`db-only and non-git source file 
     await importFromFile(engine, join(gitSrc, 'people/nora-example.md'), 'people/nora-example.md', { sourceId: 'wt-off', noEmbed: true });
     await importFromFile(engine, join(gitSrc, 'people/nora-example-2.md'), 'people/nora-example-2.md', { sourceId: 'wt-off', noEmbed: true });
     await engine.setConfig('sync.write_through', 'false');
+    let dbCollapseId = '';
     try {
       const plan = await h.json(['auto', '--source', 'wt-off']);
       expect(plan.collapses).toHaveLength(1);
       expect(plan.collapses[0]).toMatchObject({ source_id: 'wt-off', store: 'database' });
+      dbCollapseId = plan.collapses[0].collapse;
       const applied = await h.json(['auto', '--source', 'wt-off', '--apply']);
       expect(applied.collapsed).toEqual([expect.objectContaining({ status: 'collapsed', store: 'database' })]);
       expect(readFileSync(join(gitSrc, 'people/nora-example.md'), 'utf8')).toBe(aText);
       expect(readFileSync(join(gitSrc, 'people/nora-example-2.md'), 'utf8')).toBe(bText);
       expect(Number(git(gitSrc, 'rev-list', '--count', 'HEAD'))).toBe(commitsBefore);
+      expect((await h.fm(plan.collapses[0].retired, 'wt-off')).dedupe_collapse).toMatchObject({ class: 'C7', store: 'database' });
     } finally {
       await engine.setConfig('sync.write_through', 'true');
+    }
+
+    // Re-enabling write-through and undoing a DB-only collapse must cleanly undo in DB without failing on untouched git files.
+    const undoneDb = await h.json(['undo', dbCollapseId]);
+    expect(undoneDb.collapses).toEqual([expect.objectContaining({ collapse: dbCollapseId, status: 'undone', store: 'database' })]);
+    expect(readFileSync(join(gitSrc, 'people/nora-example.md'), 'utf8')).toBe(aText);
+    expect(readFileSync(join(gitSrc, 'people/nora-example-2.md'), 'utf8')).toBe(bText);
+    expect(Number(git(gitSrc, 'rev-list', '--count', 'HEAD'))).toBe(commitsBefore);
+
+    // Reverse transition: collapse in git (write-through ON), then turn write-through OFF, then undo:
+    // must refuse rather than falsely reporting undone while leaving merged_into committed in git.
+    const gitPlan = await h.json(['auto', '--source', 'wt-off']);
+    expect(gitPlan.collapses[0]).toMatchObject({ source_id: 'wt-off', store: 'git' });
+    const gitApplied = await h.json(['auto', '--source', 'wt-off', '--apply']);
+    expect(gitApplied.collapsed).toEqual([expect.objectContaining({ status: 'collapsed', store: 'git' })]);
+    const gitCollapseId = gitPlan.collapses[0].collapse;
+    await engine.setConfig('sync.write_through', 'false');
+    try {
+      const refused = await h.json(['undo', gitCollapseId]);
+      expect(refused.collapses).toEqual([expect.objectContaining({ collapse: gitCollapseId, status: 'skipped', reason: 'read_only_source', store: 'git' })]);
+      expect((await h.fm(gitPlan.collapses[0].retired, 'wt-off')).merged_into).toBe(gitPlan.collapses[0].canonical);
+    } finally {
+      await engine.setConfig('sync.write_through', 'true');
+    }
+    const undoneGit = await h.json(['undo', gitCollapseId]);
+    expect(undoneGit.collapses).toEqual([expect.objectContaining({ collapse: gitCollapseId, status: 'undone', store: 'git' })]);
+    expect(readFileSync(join(gitSrc, 'people/nora-example.md'), 'utf8')).toBe(aText);
+    expect(readFileSync(join(gitSrc, 'people/nora-example-2.md'), 'utf8')).toBe(bText);
+  });
+
+  test('remote-host canonical binding is never bypassed into database-only, bound plain folders still write through, and content_directory inside an enclosing parent repo stays database-only even without a default db_only receipt', async () => {
+    // 1. Remote-host canonical git binding (owned by another host) must refuse as read_only_source.
+    const remoteSrcId = 'remote-owned';
+    const remoteGitDir = join(home, 'remote-owned-repo');
+    mkdirSync(join(remoteGitDir, 'people'), { recursive: true });
+    git(remoteGitDir, 'init', '-q', '-b', 'main');
+    git(remoteGitDir, 'config', 'user.email', 'test@example.invalid');
+    git(remoteGitDir, 'config', 'user.name', 'Test');
+    writeFileSync(join(remoteGitDir, 'people/leo-example.md'), '---\ntype: person\ntitle: Leo Example\nemail: leo@acme-example.invalid\n---\nLeo 1.\n');
+    writeFileSync(join(remoteGitDir, 'people/leo-example-2.md'), '---\ntype: person\ntitle: Leo Example\nemail: leo@acme-example.invalid\n---\nLeo 2.\n');
+    git(remoteGitDir, 'add', '-A');
+    git(remoteGitDir, 'commit', '-qm', 'seed');
+    await engine.executeRaw('INSERT INTO sources(id, name, local_path) VALUES($1, $1, $2) ON CONFLICT (id) DO UPDATE SET local_path = EXCLUDED.local_path', [remoteSrcId, remoteGitDir]);
+    await importFromFile(engine, join(remoteGitDir, 'people/leo-example.md'), 'people/leo-example.md', { sourceId: remoteSrcId, noEmbed: true });
+    await importFromFile(engine, join(remoteGitDir, 'people/leo-example-2.md'), 'people/leo-example-2.md', { sourceId: remoteSrcId, noEmbed: true });
+    const remoteBinding = await claimWorktree(engine, remoteSrcId, remoteGitDir);
+    await engine.executeRaw('UPDATE persistence_worktrees SET owner_host_id = $1 WHERE id = $2', ['00000000-0000-4000-8000-000000000099', remoteBinding.worktree_id]);
+    const remotePlan = await h.json(['auto', '--source', remoteSrcId]);
+    expect(remotePlan.collapses).toHaveLength(0);
+    const directRefusal = await applyCollapse(engine, {
+      collapse: decisionId([{ source_id: remoteSrcId, slug: 'people/leo-example' }, { source_id: remoteSrcId, slug: 'people/leo-example-2' }]),
+      pair: 'pair/remote', class: 'C7', source_id: remoteSrcId, canonical: 'people/leo-example', retired: 'people/leo-example-2', aliases: [], store: 'git',
+    });
+    expect(directRefusal).toMatchObject({ status: 'skipped', reason: 'read_only_source' });
+    expect(await h.fm('people/leo-example-2', remoteSrcId)).not.toHaveProperty('merged_into');
+
+    // 1b. Bound managed plain folder (canonical_git = false) with write-through ON writes through to disk so sync avoids file_drift.
+    const boundPlainId = 'bound-plain';
+    const boundPlainDir = join(home, 'bound-plain-dir');
+    mkdirSync(join(boundPlainDir, 'people'), { recursive: true });
+    const bp1 = '---\ntype: person\ntitle: Vera Example\nemail: vera@acme-example.invalid\n---\nVera 1.\n';
+    const bp2 = '---\ntype: person\ntitle: Vera Example\nemail: vera@acme-example.invalid\n---\nVera 2.\n';
+    writeFileSync(join(boundPlainDir, 'people/vera-example.md'), bp1);
+    writeFileSync(join(boundPlainDir, 'people/vera-example-2.md'), bp2);
+    await engine.executeRaw('INSERT INTO sources(id, name, local_path) VALUES($1, $1, $2) ON CONFLICT (id) DO UPDATE SET local_path = EXCLUDED.local_path', [boundPlainId, boundPlainDir]);
+    await importFromFile(engine, join(boundPlainDir, 'people/vera-example.md'), 'people/vera-example.md', { sourceId: boundPlainId, noEmbed: true });
+    await importFromFile(engine, join(boundPlainDir, 'people/vera-example-2.md'), 'people/vera-example-2.md', { sourceId: boundPlainId, noEmbed: true });
+    await claimWorktree(engine, boundPlainId, boundPlainDir);
+    const bpPlan = await h.json(['auto', '--source', boundPlainId]);
+    expect(bpPlan.collapses).toHaveLength(1);
+    const bpApplied = await h.json(['auto', '--source', boundPlainId, '--apply']);
+    expect(bpApplied.collapsed).toEqual([expect.objectContaining({ status: 'collapsed', store: 'database' })]);
+    expect(readFileSync(join(boundPlainDir, bpPlan.collapses[0].retired + '.md'), 'utf8')).toContain('merged_into: ' + bpPlan.collapses[0].canonical);
+
+    // 2. Normal (non-db_only default) source whose content_directory receipt sits inside an enclosing parent git repo.
+    const defInc = await engine.readSourceIncarnation('default');
+    const defKey = contentSetupKey('default', defInc!.incarnation);
+    const savedDefReceipt = await engine.getConfig(defKey);
+    await engine.setConfig(defKey, JSON.stringify({ repository_kind: 'git_repo' }));
+    try {
+      const subDir = join(parentRepoDir, 'content-dir-sub');
+      mkdirSync(join(subDir, 'people'), { recursive: true });
+      const p1 = '---\ntype: person\ntitle: Owen Example\nemail: owen@acme-example.invalid\n---\nOwen 1.\n';
+      const p2 = '---\ntype: person\ntitle: Owen Example\nemail: owen@acme-example.invalid\n---\nOwen 2.\n';
+      writeFileSync(join(subDir, 'people/owen-example.md'), p1);
+      writeFileSync(join(subDir, 'people/owen-example-2.md'), p2);
+      git(parentRepoDir, 'add', 'content-dir-sub');
+      git(parentRepoDir, 'commit', '-qm', 'add content-dir-sub');
+      const commitsBefore = Number(git(parentRepoDir, 'rev-list', '--count', 'HEAD'));
+
+      const cdId = 'plain-in-parent';
+      await engine.executeRaw('INSERT INTO sources(id, name, local_path) VALUES($1, $1, $2) ON CONFLICT (id) DO UPDATE SET local_path = EXCLUDED.local_path', [cdId, subDir]);
+      const cdInc = await engine.readSourceIncarnation(cdId);
+      await engine.setConfig(contentSetupKey(cdId, cdInc!.incarnation), JSON.stringify({ repository_kind: 'content_directory' }));
+      await importFromFile(engine, join(subDir, 'people/owen-example.md'), 'people/owen-example.md', { sourceId: cdId, noEmbed: true });
+      await importFromFile(engine, join(subDir, 'people/owen-example-2.md'), 'people/owen-example-2.md', { sourceId: cdId, noEmbed: true });
+
+      const cdPlan = await h.json(['auto', '--source', cdId]);
+      expect(cdPlan.collapses).toHaveLength(1);
+      expect(cdPlan.collapses[0]).toMatchObject({ source_id: cdId, store: 'database' });
+      const cdApplied = await h.json(['auto', '--source', cdId, '--apply']);
+      expect(cdApplied.collapsed).toEqual([expect.objectContaining({ status: 'collapsed', store: 'database' })]);
+      expect(readFileSync(join(subDir, 'people/owen-example.md'), 'utf8')).toBe(p1);
+      expect(readFileSync(join(subDir, 'people/owen-example-2.md'), 'utf8')).toBe(p2);
+      expect(Number(git(parentRepoDir, 'rev-list', '--count', 'HEAD'))).toBe(commitsBefore);
+    } finally {
+      if (savedDefReceipt !== null) await engine.setConfig(defKey, savedDefReceipt);
     }
   });
 });

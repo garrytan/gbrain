@@ -150,20 +150,24 @@ export const isKnownGivenName = (word: string) => NICKNAMES.has(word.toLowerCase
  * or lookalike pairs (`maria`/`mario`, `alex`/`alexa`, `jon`/`john`, `kate`/`katie`) stay apart.
  */
 const TRANSLITERATION_GROUPS: readonly string[] = [
-  'aleksandr alexander alexandr', 'aleksei alexei alexey aleksey', 'dmitri dmitry dmitriy dimitri dimitry',
-  'sergei sergey sergii', 'andrei andrey andriy', 'yevgeny evgeny evgeni evgeniy yevgeniy',
+  'aleksandr alexander alexandr', 'aleksandra alexandra', 'aleksei alexei alexey aleksey',
+  'dmitri dmitry dmitriy dimitri dimitry dmytro', 'sergei sergey sergii serhiy',
+  'andrei andrey andriy', 'yevgeny evgeny evgeni evgeniy yevgeniy',
   'fyodor fedor fiodor', 'mikhail michail mikhayl mykhailo', 'ksenia xenia kseniya xeniya',
-  'yuliya yulia julia iulia', 'natalya natalia nataliya', 'tatyana tatiana', 'anastasiya anastasia',
-  'oksana oxana', 'ekaterina yekaterina katerina', 'elena yelena', 'mariya maria', 'ilya ilia illya',
-  'yuri yury yuriy', 'nikolai nikolay mykola', 'oleg oleh', 'viktor victor', 'maksim maxim',
+  'yuliya yulia yuliia julia iulia', 'natalya natalia nataliya', 'tatyana tatiana',
+  'anastasiya anastasia', 'oksana oxana', 'ekaterina yekaterina katerina', 'elena yelena',
+  'mariya maria', 'viktoriya victoria', 'valeriya valeria', 'georgiy georgi',
+  'ilya ilia illya', 'yuri yury yuriy', 'nikolai nikolay mykola', 'oleg oleh',
+  'pavel pavlo pawel', 'viktor victor', 'maksim maxim', 'vladimir volodymyr',
   'mohammed muhammad mohammad muhammed mohamad', 'yusuf youssef yousef yousuf yusef',
   'ahmad ahmed', 'hussein hussain husein hossein', 'mustafa mostafa', 'aisha ayesha aishah',
   'zainab zaynab', 'fatima fatimah', 'nadiya nadia', 'khalid khaled', 'ismail ismael',
   'tariq tarik', 'karim kareem', 'salim saleem', 'rashid rasheed', 'hassan hasan',
   'catherine katherine katharine kathryn', 'sofia sophia', 'sara sarah', 'stephen steven',
-  'philip phillip', 'geoffrey jeffrey', 'kristina christina', 'kristine christine',
-  'lukas lucas', 'eric erik', 'carl karl', 'mark marc', 'brian bryan', 'sean shaun shawn',
-  'rebecca rebekah', 'rachel rachael', 'hannah hana', 'nicolas nicholas', 'jonathan johnathan',
+  'philip phillip filip', 'geoffrey jeffrey', 'kristina christina', 'kristine christine',
+  'clara klara', 'lukas lucas', 'eric erik', 'carl karl', 'mark marc', 'brian bryan',
+  'sean shaun shawn', 'rebecca rebekah', 'rachel rachael', 'hannah hana',
+  'nicolas nicholas', 'jonathan johnathan',
 ];
 
 const TRANSLITERATIONS: ReadonlyMap<string, ReadonlySet<number>> = (() => {
@@ -177,20 +181,7 @@ const TRANSLITERATIONS: ReadonlyMap<string, ReadonlySet<number>> = (() => {
   return map;
 })();
 
-function transliterationFold(raw: string): string {
-  let s = foldNonDecomposingLatin(raw).normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z]/g, '');
-  if (s.length < 4) return s;
-  s = s.replace(/^ye/, 'e').replace(/^(?:yu|ju|iu)/, 'ju');
-  s = s.replace(/ks/g, 'x').replace(/ph/g, 'f').replace(/chr/g, 'kr').replace(/ck/g, 'k');
-  s = s.replace(/c(?=[aourlt]|$)/g, 'k');
-  s = s.replace(/(?:iya|ija|ya|ia)$/g, 'ia');
-  s = s.replace(/(?:ey|ei|iy|ii|ij|y|i)$/g, 'i');
-  s = s.replace(/([a-z])\1+/g, '$1');
-  s = s.replace(/([aeiou])h$/g, '$1');
-  return s;
-}
-
-/** True when two single name words are transliteration or spelling variants of the same name. */
+/** True when two single given-name words belong to the same attested transliteration or spelling group. */
 export function sameTransliteration(a: string, b: string): boolean {
   const x = foldNonDecomposingLatin(a).normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z]/g, '');
   const y = foldNonDecomposingLatin(b).normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z]/g, '');
@@ -199,13 +190,13 @@ export function sameTransliteration(a: string, b: string): boolean {
   const gx = TRANSLITERATIONS.get(x);
   const gy = TRANSLITERATIONS.get(y);
   if (gx && gy) for (const g of gx) if (gy.has(g)) return true;
-  if (x.length < 4 || y.length < 4) return false;
-  return transliterationFold(x) === transliterationFold(y);
+  return false;
 }
 
 /**
- * True when two multi-word person names differ only by transliteration/spelling of the given name
- * (with identical surname) or transliteration/spelling of the surname (with matching given names).
+ * True when two multi-word person names have the exact same surname and differ only by attested
+ * transliteration or spelling variants of their given name(s). Surnames must match exactly so
+ * distinct surnames (such as `Pool` vs `Poll`) never match automatically.
  */
 export function transliterationNamesMatch(a: string, b: string): boolean {
   if (/[@\d]/.test(`${a}${b}`)) return false;
@@ -213,12 +204,8 @@ export function transliterationNamesMatch(a: string, b: string): boolean {
   const y = parsePersonName(b).core;
   if (x.length < 2 || x.length !== y.length) return false;
   const last = x.length - 1;
-  const xGiven = x.slice(0, last);
-  const yGiven = y.slice(0, last);
-  if (x[last] === y[last]) {
-    return xGiven.every((w, i) => w === yGiven[i] || sameTransliteration(w, yGiven[i]!));
-  }
-  return xGiven.every((w, i) => w === yGiven[i]) && sameTransliteration(x[last]!, y[last]!);
+  if (x[last] !== y[last]) return false;
+  return x.slice(0, last).every((w, i) => w === y[i] || sameTransliteration(w, y[i]!));
 }
 
 /** Alternate forms that are English stopwords: full-text search drops them, so a variant would lose its given name. */
