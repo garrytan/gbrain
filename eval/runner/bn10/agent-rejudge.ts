@@ -160,10 +160,12 @@ export function buildAgentRejudgeTasks(
       if (PRODUCT_FAILURES.has(a.outcome as Outcome)) { c.product_failures++; continue; }
       if (!JUDGED.has(a.outcome as Outcome)) { c.not_judged++; continue; }
       c.to_judge++;
-      const qualifiedId = `${spec.id}|${a.answer_id}`;
-      setOf.set(qualifiedId, spec.id);
+      if (setOf.has(a.answer_id)) {
+        throw refuse({ code: 'PREFLIGHT_FAILED', message: `duplicate answer_id ${a.answer_id} across ${setOf.get(a.answer_id)} and ${spec.id}`, why: 'each re-judged set must have distinct answer_ids', fix: { next: 'report' } });
+      }
+      setOf.set(a.answer_id, spec.id);
       tasks.push({
-        answer_id: qualifiedId,
+        answer_id: a.answer_id,
         question_id: a.question_id,
         set: 'S1',
         cell: spec.cell_id,

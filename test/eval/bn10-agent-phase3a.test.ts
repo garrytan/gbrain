@@ -91,9 +91,11 @@ describe('bn10-agent Phase 3a runners (keyless)', () => {
         }],
       }));
       writeFileSync(join(cellDir, 'receipt.json'), JSON.stringify({ run_status: 'complete', keyless: false }));
+      const id1 = 'a'.repeat(64);
+      const id2 = 'b'.repeat(64);
       writeFileSync(join(cellDir, 'answers.ndjson'), [
-        JSON.stringify({ answer_id: 'ans-1', question_id: '10m-1:information_extraction:0', reader: OPUS, replicate: 0, outcome: 'scored', text: 'Alpha' }),
-        JSON.stringify({ answer_id: 'ans-2', question_id: '10m-1:information_extraction:1', reader: OPUS, replicate: 0, outcome: 'context_overflow', text: '' }),
+        JSON.stringify({ answer_id: id1, question_id: '10m-1:information_extraction:0', reader: OPUS, replicate: 0, outcome: 'scored', text: 'Alpha' }),
+        JSON.stringify({ answer_id: id2, question_id: '10m-1:information_extraction:1', reader: OPUS, replicate: 0, outcome: 'context_overflow', text: '' }),
       ].join('\n') + '\n');
 
       const spec = ALL_AGENT_REJUDGE_SETS.find(s => s.id === 'q1-file-agent-opus')!;
