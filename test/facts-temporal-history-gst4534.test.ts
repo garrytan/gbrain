@@ -48,11 +48,11 @@ describe('GST-4534 widened SLOT_DIMENSIONS, normalizeSlot and deriveSlotEnds', (
   test('SLOT_DIMENSIONS includes strictly single-valued temporal dimensions, excludes multi-valued ones, and normalizes aliases', () => {
     for (const d of [
       'location', 'employer', 'role',
-      'team', 'manager', 'compensation', 'status', 'plan', 'pricing', 'valuation', 'budget', 'address',
+      'team', 'manager', 'compensation', 'status', 'plan', 'pricing', 'valuation', 'budget',
     ]) {
       expect(SLOT_DIMENSIONS.has(d)).toBe(true);
     }
-    for (const multi of ['policy', 'advisor', 'board', 'project', 'owner', 'education', 'relation', 'deadline']) {
+    for (const multi of ['address', 'office_address', 'home_address', 'mailing_address', 'policy', 'advisor', 'board', 'project', 'owner', 'education', 'relation', 'deadline']) {
       expect(SLOT_DIMENSIONS.has(multi)).toBe(false);
       expect(normalizeSlot(multi, 'some value', 'companies/acme-example')).toBeNull();
     }
@@ -63,7 +63,6 @@ describe('GST-4534 widened SLOT_DIMENSIONS, normalizeSlot and deriveSlotEnds', (
     expect(normalizeSlot('boss', 'Bob Example', 'people/alice-example')).toEqual({ dimension: 'manager', value: 'Bob Example' });
     expect(normalizeSlot('stage', 'Series B', 'companies/acme-example')).toEqual({ dimension: 'status', value: 'Series B' });
     expect(normalizeSlot('market_cap', '$1B', 'companies/acme-example')).toEqual({ dimension: 'valuation', value: '$1B' });
-    expect(normalizeSlot('hq', '100 Main St', 'companies/acme-example')).toEqual({ dimension: 'address', value: '100 Main St' });
     expect(normalizeSlot('sla', '99.9%', 'companies/acme-example')).toBeNull();
     expect(normalizeSlot('refund_window', '30 days', 'companies/acme-example')).toBeNull();
     expect(normalizeSlot('hobby', 'chess', 'people/alice-example')).toBeNull();
@@ -106,6 +105,14 @@ describe('GST-4534 widened SLOT_DIMENSIONS, normalizeSlot and deriveSlotEnds', (
       { start: '2019-01-01', end: '2019-12-31' },
       { start: '2023-01-01', end: '2023-12-31' },
     ]);
+    // Pass-3 regression checks: as-of/since bare years & past-reference clauses mentioning current/latest
+    expect(hasHistoryCue('What was the Acme Example price as of 2020?', AS_OF)).toBe(true);
+    expect(hasHistoryCue('What has the Acme Example budget been since 2020?', AS_OF)).toBe(true);
+    expect(hasHistoryCue('Where did Alice Example work before her current job?', AS_OF)).toBe(true);
+    expect(hasHistoryCue('Which cities did Alice Example live in before moving to her current one?', AS_OF)).toBe(true);
+    expect(hasHistoryCue("What was Acme Example's latest valuation before 2020?", AS_OF)).toBe(true);
+    expect(hasHistoryCue('What is her current title?', AS_OF)).toBe(false);
+    expect(hasHistoryCue('What is Acme Example 2026 plan?', AS_OF)).toBe(false);
   });
 });
 
@@ -674,6 +681,81 @@ for (const backend of testBackends()) {
         const topTwo = res!.rows.slice(0, 2).map(r => r.fact).join('\n');
         expect(topTwo).toContain('60 days in 2019');
         expect(topTwo).toContain('14 days in 2023');
+      });
+
+      test('recording an office address never closes a still-valid home address in applySlotEnds', async () => {
+        const entity = 'people/clara-address-example';
+        await putPage(engine, sourceId, entity, page('person', 'Clara Address Example', 'Contact page.'));
+        await insertFact('addr_home', 'Clara Address Example home address is 12 Oak St.', entity, '2024-01-10', { slot: ['address', '12 Oak St'], page: 'conversations/talk-1' });
+        await insertFact('addr_office', 'Clara Address Example office address is 500 Market St.', entity, '2024-02-15', { slot: ['address', '500 Market St'], page: 'conversations/talk-1' });
+        const kept = await applySlotEnds(
+          engine,
+          { sourceIds: [sourceId], worldOnly: false, excludePrivate: false },
+          [
+            { id: ids.addr_home!, source_id: sourceId, entity_slug: entity, dimension: 'address', valid_until: null },
+            { id: ids.addr_office!, source_id: sourceId, entity_slug: entity, dimension: 'address', valid_until: null },
+          ],
+          { activeOnly: true },
+        );
+        expect(kept.map(r => r.id)).toEqual([ids.addr_home!, ids.addr_office!]);
+      });
+
+      test('as-of and since bare-year queries ("as of 2020", "since 2020") admit history through readSlotHistory', async () => {
+        const entity = 'companies/cedar-budget-co';
+        await putPage(engine, sourceId, entity, page('company', 'Cedar Budget Co', 'Finance profile.'));
+        await insertFact('cb_price_2020', 'Cedar Budget Co price was $19/mo.', entity, '2020-04-01', { slot: ['pricing', '$19/mo'] });
+        await insertFact('cb_price_2024', 'Cedar Budget Co raised price to $39/mo.', entity, '2024-04-01', { slot: ['pricing', '$39/mo'] });
+        await insertFact('cb_budget_2020', 'Cedar Budget Co budget was $200k.', entity, '2020-02-01', { slot: ['budget', '$200k'] });
+        await insertFact('cb_budget_2024', 'Cedar Budget Co increased budget to $600k.', entity, '2024-02-01', { slot: ['budget', '$600k'] });
+        const scope = { sourceIds: [sourceId], worldOnly: false, excludePrivate: false };
+        const readScope = { sourceIds: [sourceId], excludePrivate: false };
+        const asOf2020 = await readSlotHistory(engine, 'What was the Cedar Budget Co price as of 2020?', scope, readScope, '2026-11-17');
+        expect(asOf2020).not.toBeNull();
+        expect(asOf2020!.rows[0]?.fact).toContain('$19/mo');
+        const since2020 = await readSlotHistory(engine, 'What has the Cedar Budget Co budget been since 2020?', scope, readScope, '2026-11-17');
+        expect(since2020).not.toBeNull();
+        expect(since2020!.rows.map(r => r.fact).join('\n')).toContain('$200k');
+        expect(since2020!.rows.map(r => r.fact).join('\n')).toContain('$600k');
+      });
+
+      test('multi-year comparison gives each window its #1 applicable row (including carry-forward) ahead of any window #2 under a 2-row cap', async () => {
+        const entity = 'companies/carry-compare-co';
+        await putPage(engine, sourceId, entity, page('company', 'Carry Compare Co', 'Pricing history.'));
+        await insertFact('cc_jan19', 'Carry Compare Co charged $10/mo.', entity, '2019-01-01', { slot: ['pricing', '$10/mo'] });
+        await insertFact('cc_aug19', 'Carry Compare Co raised pricing to $20/mo.', entity, '2019-08-01', { slot: ['pricing', '$20/mo'] });
+        await insertFact('cc_jan21', 'Carry Compare Co updated pricing to $30/mo.', entity, '2021-01-01', { slot: ['pricing', '$30/mo'] });
+        const scope = { sourceIds: [sourceId], worldOnly: false, excludePrivate: false };
+        const readScope = { sourceIds: [sourceId], excludePrivate: false };
+        const res = await readSlotHistory(engine, 'Compare Carry Compare Co prices in 2019 and 2023', scope, readScope, '2026-11-17');
+        expect(res).not.toBeNull();
+        const topTwo = res!.rows.slice(0, 2).map(r => r.fact).join('\n');
+        expect(topTwo).toContain('$20/mo');
+        expect(topTwo).toContain('$30/mo');
+        // Unslotted carry-forward variant through SQL path too
+        const unslottedEntity = 'companies/carry-unslotted-co';
+        await putPage(engine, sourceId, unslottedEntity, page('company', 'Carry Unslotted Co', 'Tariff archive.'));
+        await insertFact('cu_jan19', 'Carry Unslotted Co tariff was $10/mo.', unslottedEntity, '2019-01-01', { factSource: 'cli:extract-facts', validUntil: '2019-08-01' });
+        await insertFact('cu_aug19', 'Carry Unslotted Co tariff was $20/mo.', unslottedEntity, '2019-08-01', { factSource: 'cli:extract-facts', validUntil: '2021-01-01' });
+        await insertFact('cu_jan21', 'Carry Unslotted Co tariff was $30/mo.', unslottedEntity, '2021-01-01', { factSource: 'cli:extract-facts' });
+        const resU = await readSlotHistory(engine, 'Compare Carry Unslotted Co tariff in 2019 and 2023', scope, readScope, '2026-11-17');
+        expect(resU).not.toBeNull();
+        const topTwoU = resU!.rows.slice(0, 2).map(r => r.fact).join('\n');
+        expect(topTwoU).toContain('$20/mo');
+        expect(topTwoU).toContain('$30/mo');
+      });
+
+      test('past-reference question ("before her current job") still admits ended facts in the rendered facts block', async () => {
+        const entity = 'people/nora-prior-example';
+        await putPage(engine, sourceId, entity, page('person', 'Nora Prior Example', 'Profile.'));
+        await insertFact('np_old', 'Nora Prior Example worked at OldCorp before her current job.', entity, '2019-01-01', {
+          factSource: 'cli:extract-facts',
+          validUntil: '2022-01-01',
+        });
+        await insertFact('np_cur', 'Nora Prior Example works at NewCorp.', entity, '2022-01-01', {
+          factSource: 'cli:extract-facts',
+        });
+        const rendered = (await block('Where did Nora Prior Example work before her current job?', [sourceId])).map(r => r.chunk_text ?? '').join('\n');
+        expect(rendered).toContain('OldCorp');
       });
 
       test('a failed general temporal-history read marks rows history_unavailable and reports facts_history_unavailable', async () => {

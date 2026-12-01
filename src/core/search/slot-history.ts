@@ -30,8 +30,10 @@ import { BASENAME_DIRS, fallbackSlugify } from '../entities/resolve.ts';
 import { namedEntity } from './entity-anchor.ts';
 import { pageReadFilter } from './read-policy-sql.ts';
 import { factRecency, poolUnbackedKeys, queryTerms, readEntityDatedFacts, readSlotRows, type FactCandidate, type FactPoolScope } from './fact-relevance.ts';
-import { hasHistoryCue, isCurrentValueQuery } from './facts-arm.ts';
-import { addDays, findTimeMentions, type DayRange } from '../temporal-grammar.ts';
+import { extractTemporalWindows, hasHistoryCue, isCurrentValueQuery } from './facts-arm.ts';
+import type { DayRange } from '../temporal-grammar.ts';
+
+export { extractTemporalWindows } from './facts-arm.ts';
 
 /** Words of a name key the question may hold, at most. */
 const MAX_KEY_WORDS = 5;
@@ -46,7 +48,6 @@ const MAX_FALLBACK_EMPTY_ROWS = 16;
 const MAX_FALLBACK_SPARSE_ROWS = 12;
 
 const LIST_CUE = /\b(oldest first|newest first|held)\b/i;
-const today = () => new Date().toISOString().slice(0, 10);
 
 const EVERY_UNIT_BLOCK = '(?:day|days|week|weeks|month|months|year|years|hour|hours|minute|minutes|morning|mornings|afternoon|evening|night|weekday|weekdays|weekend|weekends|monday|tuesday|wednesday|thursday|friday|saturday|sunday|time|single|other)';
 const EVERY_STINT_CUE = new RegExp(
@@ -81,7 +82,7 @@ const DIMENSION_CUES: ReadonlyArray<readonly [string, RegExp, RegExp | null]> = 
   ['owner', /\b(owners?|points? of contact|dris?|project leads?|team leads?)\b/i, null],
   ['policy', /\b(polic(?:y|ies)|rules?|refund windows?|return windows?|slas?|quotas?|thresholds?)\b/i, null],
   ['deadline', /\b(deadlines?|due dates?|target dates?|launch dates?|renewal dates?)\b/i, null],
-  ['address', /\b(address(?:es)?|headquarters|hq)\b/i, /\b(addresses)\b/i],
+  ['address', /\b(address(?:es)?|headquarters|hq)\b/i, null],
   ['project', /\b(projects|initiatives?|(?:which|what|every|each|'s)\s+project)\b/i, null],
 ];
 
@@ -111,6 +112,7 @@ const DIMENSION_FACT_CUES: ReadonlyMap<string, RegExp> = new Map([
 
 /** Sub-attribute dimension aliases for multi-valued dimensions handled on the general dated-fact path. */
 const MULTI_VALUE_DIM_ALIASES: Readonly<Record<string, readonly string[]>> = {
+  address: ['address', 'mailing_address', 'office_address', 'home_address', 'headquarters', 'hq'],
   education: ['education', 'school', 'university', 'college', 'degree', 'alma_mater'],
   advisor: ['advisor', 'adviser', 'mentor', 'coach'],
   board: ['board', 'board_seat', 'board_member', 'board_role'],
@@ -185,65 +187,6 @@ export function isTemporalHistoryQuery(query: string, asOf?: string): boolean {
   return matchedHistoryDimensions(query, asOf).length > 0 || hasExplicitHistoryCue(query, asOf);
 }
 
-const MIN_WINDOW_DAY = '1900-01-01';
-const BEFORE_QUALIFIER_RE = /\b(?:before|prior\s+to|earlier\s+than|up\s+until|until|till|pre-)(?:\s+the)?\s*$/i;
-const AFTER_QUALIFIER_RE = /\b(?:after|following|post-)(?:\s+the)?\s*$/i;
-const SINCE_QUALIFIER_RE = /\bsince(?:\s+the)?\s*$/i;
-const PRESENT_TAIL_RE = /^\s+(?:to|until|till|through)\s+(?:today|now|the\s+present)\b/i;
-
-function applyDirection(query: string, matchStart: number, matchEnd: number, raw: DayRange, asOf: string): DayRange | null {
-  const prefix = query.slice(Math.max(0, matchStart - 28), matchStart);
-  const suffix = query.slice(matchEnd, Math.min(query.length, matchEnd + 28));
-  if (BEFORE_QUALIFIER_RE.test(prefix)) {
-    const end = addDays(raw.start, -1);
-    return end >= MIN_WINDOW_DAY ? { start: MIN_WINDOW_DAY, end } : null;
-  }
-  if (AFTER_QUALIFIER_RE.test(prefix)) {
-    const start = addDays(raw.end, 1);
-    return start <= asOf ? { start, end: asOf } : null;
-  }
-  if (SINCE_QUALIFIER_RE.test(prefix) || (/\bfrom\s*$/i.test(prefix) && PRESENT_TAIL_RE.test(suffix))) {
-    return raw.start <= asOf ? { start: raw.start, end: asOf } : null;
-  }
-  return raw.start <= asOf ? raw : null;
-}
-
-/**
- * Past date windows explicitly named in `query` (YYYY-MM-DD inclusive), preserving directional qualifiers
- * ("before March 2020", "after 2021", "from 2020 to today") and disjoint multi-year comparisons ("2019 and 2023").
- * Empty for unbounded timeline questions.
- */
-export function extractTemporalWindows(query: string, asOf = today()): DayRange[] {
-  const mentions = findTimeMentions(query, asOf, 'past');
-  const covered: Array<[number, number]> = [];
-  const rawEntries: Array<{ pos: number; range: DayRange }> = [];
-  for (const m of mentions) {
-    const endIdx = m.index + m.cue.length;
-    covered.push([m.index, endIdx]);
-    if (m.kind === 'relative' && m.start === asOf && m.end === asOf) continue;
-    const adjusted = applyDirection(query, m.index, endIdx, { start: m.start, end: m.end }, asOf);
-    if (adjusted) rawEntries.push({ pos: m.index, range: adjusted });
-  }
-  for (const m of query.matchAll(/\b((?:19|20)\d{2})\b(?!\s*(?:%|kg|km|mi|\$|k\b|m\b|b\b))/gi)) {
-    const pos = m.index ?? 0;
-    const endIdx = pos + m[0].length;
-    if (covered.some(([a, b]) => pos >= a && endIdx <= b)) continue;
-    const y = m[1]!;
-    const adjusted = applyDirection(query, pos, endIdx, { start: `${y}-01-01`, end: `${y}-12-31` }, asOf);
-    if (adjusted) rawEntries.push({ pos, range: adjusted });
-  }
-  rawEntries.sort((a, b) => a.pos - b.pos);
-  const seen = new Set<string>();
-  const out: DayRange[] = [];
-  for (const { range } of rawEntries) {
-    const k = `${range.start}..${range.end}`;
-    if (seen.has(k)) continue;
-    seen.add(k);
-    out.push(range);
-  }
-  return out;
-}
-
 const isoDay = (v: Date | string | null | undefined): string | null =>
   v == null ? null : new Date(v).toISOString().slice(0, 10);
 
@@ -271,24 +214,27 @@ function temporalWindowMatch(
   return coverIdx >= 0 ? { tier: 1, windowIdx: coverIdx } : { tier: 0, windowIdx: -1 };
 }
 
-/** Round-robin interleave rows across disjoint requested windows within each positive dateTier so every side of a comparison survives caps. */
+/**
+ * Round-robin interleave matching rows across disjoint requested windows so every requested window gets its #1 best
+ * applicable row (whether exact start tier 2 or carry-forward tier 1) before any window takes a #2 row.
+ */
 function interleaveByWindow<T extends { dateTier: number; windowIdx: number }>(sorted: readonly T[], windowCount: number): T[] {
   if (windowCount <= 1 || sorted.length <= 1) return [...sorted];
-  const perKeyCount = new Map<string, number>();
-  const tagged = sorted.map((item, idx) => {
-    let slot = 0;
+  const perWindowCount = new Map<number, number>();
+  const matched: Array<{ item: T; idx: number; slot: number }> = [];
+  const unmatched: T[] = [];
+  for (let idx = 0; idx < sorted.length; idx++) {
+    const item = sorted[idx]!;
     if (item.dateTier > 0 && item.windowIdx >= 0) {
-      const k = `${item.dateTier}:${item.windowIdx}`;
-      slot = perKeyCount.get(k) ?? 0;
-      perKeyCount.set(k, slot + 1);
+      const slot = perWindowCount.get(item.windowIdx) ?? 0;
+      perWindowCount.set(item.windowIdx, slot + 1);
+      matched.push({ item, idx, slot });
+    } else {
+      unmatched.push(item);
     }
-    return { item, idx, slot };
-  });
-  tagged.sort((a, b) =>
-    b.item.dateTier - a.item.dateTier
-    || (a.item.dateTier > 0 ? a.slot - b.slot : 0)
-    || a.idx - b.idx);
-  return tagged.map(t => t.item);
+  }
+  matched.sort((a, b) => a.slot - b.slot || b.item.dateTier - a.item.dateTier || a.idx - b.idx);
+  return [...matched.map(m => m.item), ...unmatched];
 }
 
 /** Lightweight deterministic English stemmer for matching query topic terms against unslotted dated facts. */

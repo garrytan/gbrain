@@ -467,11 +467,13 @@ export async function readEntityDatedFacts(
          WHERE ${baseWhere}
        ), ranked AS (
          SELECT f.*,
-           ROW_NUMBER() OVER (PARTITION BY f._wtier, f._widx ORDER BY f.valid_from DESC, f.id DESC) AS _wrank
+           ROW_NUMBER() OVER (PARTITION BY f._widx ORDER BY f._wtier DESC, f.valid_from DESC, f.id DESC) AS _wrank
          FROM matched f
        )
        SELECT ${COLS} FROM ranked f
-       ORDER BY f._wtier DESC, CASE WHEN f._wtier > 0 THEN f._wrank ELSE 0 END ASC, f.valid_from DESC, f.id DESC
+       ORDER BY (CASE WHEN f._wtier > 0 THEN 1 ELSE 0 END) DESC,
+         CASE WHEN f._wtier > 0 THEN f._wrank ELSE 0 END ASC,
+         f._wtier DESC, f.valid_from DESC, f.id DESC
        LIMIT ${limParam}`,
       params,
     };

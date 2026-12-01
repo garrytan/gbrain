@@ -10,12 +10,12 @@ import { normalizeDimension } from '../chronicle/ontology.ts';
 /**
  * Single-valued dimensions a fact slot may carry after normalizeDimension and slot aliases.
  * Each dimension holds at most one active value per entity at a time so deriveSlotEnds can close prior stints safely.
- * Multi-valued attributes (policy, advisor, board, project, owner, education, relation, deadline) stay out of
+ * Multi-valued attributes (address, policy, advisor, board, project, owner, education, relation, deadline) stay out of
  * SLOT_DIMENSIONS and are served by the general dated-fact history arm in slot-history.ts without auto-ending peers.
  */
 export const SLOT_DIMENSIONS: ReadonlySet<string> = new Set([
   'location', 'employer', 'role',
-  'team', 'manager', 'compensation', 'status', 'plan', 'pricing', 'valuation', 'budget', 'address',
+  'team', 'manager', 'compensation', 'status', 'plan', 'pricing', 'valuation', 'budget',
 ]);
 
 const SLOT_DIMENSION_ALIASES: Readonly<Record<string, string>> = {
@@ -27,7 +27,6 @@ const SLOT_DIMENSION_ALIASES: Readonly<Record<string, string>> = {
   price: 'pricing', fee: 'pricing', rate: 'pricing',
   market_cap: 'valuation',
   spending_limit: 'budget', spend_cap: 'budget', spending_cap: 'budget',
-  mailing_address: 'address', office_address: 'address', home_address: 'address', headquarters: 'address', hq: 'address',
 };
 
 export const MAX_SLOT_VALUE_CHARS = 80;
