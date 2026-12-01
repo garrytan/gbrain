@@ -1,5 +1,6 @@
-import { describe, test, expect, beforeEach, afterEach } from 'bun:test';
+import { describe, test, expect, beforeEach, afterEach, spyOn } from 'bun:test';
 import { mkdirSync, writeFileSync, symlinkSync, rmSync, mkdtempSync } from 'fs';
+import * as fs from 'fs';
 import { execSync } from 'child_process';
 import { tmpdir } from 'os';
 import { join } from 'path';
@@ -131,4 +132,34 @@ describe('collectSyncableFiles — malformed-filename exclusion (both routes)', 
     expect(files).not.toContain(join(root, JUNK));
     expect(files).not.toContain(join(root, 'notes', '[wip] draft.md'));
   });
+});
+
+test('FS walker visits directories whose distinct inodes round to the same Number', () => {
+  const root = mkdtempSync(join(tmpdir(), 'gbrain-walker-inodes-'));
+  const first = join(root, 'first');
+  const second = join(root, 'second');
+  const firstInode = -8074875493278981046n;
+  const secondInode = -8074875493278980617n;
+  expect(Number(firstInode)).toBe(Number(secondInode));
+
+  const lstatSync = fs.lstatSync;
+  const statSpy = spyOn(fs, 'lstatSync').mockImplementation(((...args: Parameters<typeof lstatSync>) => {
+    const stat = lstatSync(...args);
+    if (stat && (args[0] === first || args[0] === second)) {
+      const inode = args[0] === first ? firstInode : secondInode;
+      stat.ino = typeof stat.ino === 'bigint' ? inode : Number(inode);
+    }
+    return stat;
+  }) as typeof lstatSync);
+  try {
+    mkdirSync(first);
+    mkdirSync(second);
+    const files = [join(first, 'note.md'), join(second, 'note.md')];
+    for (const file of files) writeFileSync(file, '# note\n');
+
+    expect(collectSyncableFiles(root, { includeGitignored: true })).toEqual(files);
+  } finally {
+    statSpy.mockRestore();
+    rmSync(root, { recursive: true, force: true });
+  }
 });

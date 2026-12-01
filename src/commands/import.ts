@@ -1466,7 +1466,8 @@ export function collectSyncableFiles(dir: string, opts: CollectOpts = {}): strin
       const full = join(d, entry);
       let stat;
       try {
-        stat = lstatSync(full);
+        // VirtioFS inode numbers can exceed Number.MAX_SAFE_INTEGER.
+        stat = lstatSync(full, { bigint: true });
       } catch {
         console.warn(`[gbrain import] Skipping unreadable path: ${full}`);
         continue;
