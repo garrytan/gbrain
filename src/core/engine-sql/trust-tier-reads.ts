@@ -210,6 +210,11 @@ export interface BeliefHistoryRowQuery {
   remote?: boolean;
   /** The take holders a remote caller may read; `world` when absent. */
   takesHolders?: readonly string[] | null;
+  /**
+   * The sources a remote caller is granted (a brain server sends its member claim's). With `remote`, a link event is read only when every
+   * page its key names (each endpoint and the origin, by lifetime or by slug) is in one of them; absent: no source limit.
+   */
+  grantedSources?: readonly string[] | null;
 }
 
 /**
@@ -243,10 +248,12 @@ export async function readBeliefHistoryRows(tx: Raw, q: BeliefHistoryRowQuery): 
         AND h.event_type = 'derived.hidden' AND h.id <> e.id AND (h.id > e.id OR e.origin = 'backfill'))`;
   if (q.remote !== true) return rows(tx, sqlFragment`${events} ORDER BY e.id ${order} LIMIT ${q.limit}`);
   const holders = [...(q.takesHolders ?? ['world'])];
+  const granted = q.grantedSources ? [...q.grantedSources] : null;
   // The same rule as belief/history.ts remoteVisibleBeliefRows, judged in the read: the event and the claim's later events are world,
   // a take's holder is one the caller may read, the stream's page is visible now (a fact has no page lifetime and needs none), and
-  // every lifetime a link key names is open with a page that passes the floor. A link key that is no list of lifetimes names none the
-  // caller can check and hides its event.
+  // every lifetime a link key names is open with a page that passes the floor and, with a grant, lies in a granted source; a page named
+  // by slug (`S:<incarnation>:<slug>`) must lie in the incarnation of a granted source. A link key that is no list of lifetimes names none
+  // the caller can check and hides its event.
   return rows(tx, sqlFragment`SELECT x.* FROM (${events}) x
     WHERE x.visibility = 'world' AND NOT x.later_private
       AND (x.subject_kind <> 'take' OR (x.take_holder IS NOT NULL AND x.take_holder = ANY(${holders}::text[])))
@@ -254,10 +261,13 @@ export async function readBeliefHistoryRows(tx: Raw, q: BeliefHistoryRowQuery): 
       AND CASE WHEN x.subject_kind IN ('link', 'link_transition') THEN
         CASE WHEN jsonb_typeof(CASE WHEN x.subject_key::jsonb -> 0 = '"lt"'::jsonb THEN x.subject_key::jsonb -> 1 ELSE x.subject_key::jsonb END) = 'array' THEN
           NOT EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN x.subject_key::jsonb -> 0 = '"lt"'::jsonb THEN x.subject_key::jsonb -> 1 ELSE x.subject_key::jsonb END) AS el(v)
-            WHERE jsonb_typeof(el.v) = 'string' AND (el.v #>> '{}') LIKE 'L:%'
-              AND NOT EXISTS (SELECT 1 FROM belief_page_lifetimes l JOIN pages p ON p.source_id = l.source_id AND p.slug = l.slug
+            WHERE jsonb_typeof(el.v) = 'string' AND (
+              ((el.v #>> '{}') LIKE 'L:%' AND NOT EXISTS (SELECT 1 FROM belief_page_lifetimes l JOIN pages p ON p.source_id = l.source_id AND p.slug = l.slug
                 AND p.deleted_at IS NULL AND (l.page_id IS NULL OR p.id = l.page_id)
-                WHERE l.page_lifetime::text = lower(substr(el.v #>> '{}', 3)) AND l.ended_at IS NULL AND ${trustedSql(remoteReadFloorSql('p'))}))
+                WHERE l.page_lifetime::text = lower(substr(el.v #>> '{}', 3)) AND l.ended_at IS NULL AND ${trustedSql(remoteReadFloorSql('p'))}
+                  AND (${granted}::text[] IS NULL OR p.source_id = ANY(${granted}::text[]))))
+              OR ((el.v #>> '{}') LIKE 'S:%' AND ${granted}::text[] IS NOT NULL AND NOT EXISTS (SELECT 1 FROM sources gs
+                WHERE gs.id = ANY(${granted}::text[]) AND gs.incarnation::text = lower(split_part(substr(el.v #>> '{}', 3), ':', 1))))))
         ELSE false END
       ELSE true END
     ORDER BY x.id ${order} LIMIT ${q.limit}`);

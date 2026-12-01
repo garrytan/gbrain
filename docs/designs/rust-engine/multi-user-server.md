@@ -645,8 +645,11 @@ Slice g1 also fixed these (coordinator rulings EMBER-L3:0912-PST and EMBER-L3-g1
     the cursor apply (`remote` and `takesHolders` on the query, in engine-sql/trust-tier-reads.ts and the Rust store's
     `read_belief_history_rows`), by the rule the caller's own reader applies (`remoteVisibleBeliefRows` in
     belief/history.ts, with the take holder fixed to `world`): world visibility, no later private event of the claim, a
-    take holder the caller may read, a visible stream, and every lifetime a link key names open with a visible page. A
-    hidden event takes no place under the limit, moves no cursor and leaves no marker, so a subject key, key list, time
+    take holder the caller may read, a visible stream, and every page a link key names (each endpoint and the origin)
+    open with a visible page in a source of the caller's grant (the server sends it as `grantedSources`; a page named by
+    slug, with no lifetime, must lie in the incarnation of a granted source). A link recorded in a granted source to a
+    page of an ungranted one is hidden, so that page's lifetime id, source and slug never cross. A hidden
+    event takes no place under the limit, moves no cursor and leaves no marker, so a subject key, key list, time
     window or cursor that holds only hidden events answers `[]`, exactly as one that matches nothing does, however many
     hidden events lead the history (`test/engine-parity/belief-history-remote-read.test.ts` on all eight arms, and the
     600-event case of the g3 rules test). The server forces both arguments on a client's call and keeps the same rule

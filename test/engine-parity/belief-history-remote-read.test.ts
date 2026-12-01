@@ -7,7 +7,8 @@
  *    a private event, an event whose claim a later event made private, an event on a private page and a link to a private page take no
  *    place under the limit and move no cursor. A subject key, key list, time window or cursor that holds only hidden events answers
  *    as one that matches nothing, and a limit of 1 pages through the readable events one at a time. Without `remote` the read answers
- *    every event. Take holders come from the query.
+ *    every event. Take holders come from the query. With `grantedSources`, a link whose endpoint or origin page (by lifetime or by slug)
+ *    lies in a source outside them is hidden too, before the limit and the cursor.
  *  - Regression: a read that ignores `remote` (or applies the rule after the limit) answers the hidden events, or an empty page
  *    where a readable event follows them, or, behind a server that filters after the read, a marker that tells a hidden-only
  *    subject from an absent one.
@@ -165,8 +166,9 @@ parityTest('a remote belief history read with a source grant hides a link whose 
   await engine.markBeliefCommits([PUB_GRANT]);
   const base = { sourceId: 'default', slug: null, subjectKey: null, afterId: 0, limit: 50, recordedAfter: null, recordedUntil: null, subjectKeys: null, beforeId: null, descending: false, remote: true, takesHolders: ['world'] };
   const read = async (grantedSources: string[] | undefined, over: Record<string, unknown> = {}) =>
-    (await engine.readBeliefHistoryRows({ ...base, ...(grantedSources ? { grantedSources } : {}), ...over } as never)).map(r => ({ id: Number(r.id), kind: String(r.subject_kind), key: String(r.subject_key), row: JSON.stringify(r) }));
-  const view = (rows: Array<{ kind: string; key: string }>) => rows.map(r => `${r.kind}:${r.key}`);
+    (await engine.readBeliefHistoryRows({ ...base, ...(grantedSources ? { grantedSources } : {}), ...over } as never)).map(r => ({ id: Number(r.id), kind: String(r.subject_kind), key: String(r.subject_key), row: JSON.stringify(r, (_, v) => (typeof v === 'bigint' ? String(v) : v)) }));
+  // The incarnation of a source differs between engines; it is named for the answer.
+  const view = (rows: Array<{ kind: string; key: string }>) => rows.map(r => `${r.kind}:${r.key}`.replaceAll(otherInc, 'OTHER'));
   const granted = await read(['default']);
   const both = await read(['default', 'other']);
   const open = view(both);
@@ -185,11 +187,11 @@ parityTest('a remote belief history read with a source grant hides a link whose 
     walked.push(`${one[0]!.kind}:${one[0]!.key}`);
     cursor = one[0]!.id;
   }
-  expect(walked).toEqual(view(granted));
+  expect(walked.map(k => k.replaceAll(otherInc, 'OTHER'))).toEqual(view(granted));
   // A subject key or key list of a hidden link answers as one that matches nothing.
   const hiddenKey = away1;
   expect({ key: await read(['default'], { limit: 1, subjectKey: hiddenKey }), keys: await read(['default'], { limit: 1, subjectKeys: [hiddenKey] }) }).toEqual({ key: [], keys: [] });
   expect((await read(['default', 'other'], { limit: 1, subjectKey: hiddenKey })).map(r => r.kind)).toEqual(['link']);
   // A read with no grant keeps the rule as it was (every endpoint a live visible page).
-  return { open, granted: view(granted), walked };
+  return { open, granted: view(granted), walked: walked.map(k => k.replaceAll(otherInc, 'OTHER')) };
 });

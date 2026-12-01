@@ -11,6 +11,8 @@
 //! - `later_private`: the claim index, a later private event of the same claim and subject kind.
 //! - `take_holder`: the event's `value->>'holder'`, else the newest earlier take event of the same
 //!   subject that names one (the subject index).
+//! - the grant: with `granted_sources`, a link's lifetime must belong to a page of a granted source and a slug ref must lie in
+//!   the incarnation of a granted source.
 //! - the `derived.hidden` test: the subject index under every incarnation of the source.
 //!
 //! Text order is byte order, as PGLite's `C` collation gives it.
@@ -62,6 +64,10 @@ pub struct HistoryQuery {
     /// The take holders a remote caller may read (`world` when absent).
     #[serde(default)]
     pub takes_holders: Option<Vec<String>>,
+    /// The sources a remote caller is granted. With `remote`, a link event is read only when every page its key names (each
+    /// endpoint and the origin, by lifetime or by slug) lies in one of them. Absent: no source limit.
+    #[serde(default)]
+    pub granted_sources: Option<Vec<String>>,
     /// The remote read floor over `p` (`remoteReadFloorSql`).
     pub floor: PrivacyPolicy,
 }
@@ -180,8 +186,12 @@ struct RowFacts<'a> {
     streams: HashMap<String, Option<(bool, bool)>>,
     /// The `derived.hidden` event ids of each `(subject_kind, subject_key)`, every incarnation.
     hidden: HashMap<(String, String), Vec<u64>>,
-    /// Whether each lifetime a link key names is open with a live page that passes the floor.
+    /// Whether each lifetime a link key names is open with a live page that passes the floor (and lies in a granted source).
     lifetimes: HashMap<String, bool>,
+    /// The granted sources, when the read has a grant.
+    granted: Option<BTreeSet<String>>,
+    /// The incarnations of the granted sources, read when a link key names a page by slug.
+    granted_incarnations: Option<BTreeSet<String>>,
 }
 
 /// The per-row visibility facts the remote filter reads.
@@ -191,10 +201,10 @@ struct Facts {
     take_holder: Option<String>,
 }
 
-/// `linkLifetimes` (src/core/belief/history.ts): the lifetimes a link key names, as `L:<uuid>` components of its
-/// array (or of the array that follows a leading `lt`). A key that is not such an array names none that can be
-/// checked, so the caller reads no event of it.
-fn link_lifetimes(subject_key: &str) -> Option<Vec<String>> {
+/// `linkLifetimes` (src/core/belief/history.ts): the pages a link key names, as the `L:<uuid>` (lifetime) and
+/// `S:<incarnation>:<slug>` (slug) components of its array (or of the array that follows a leading `lt`). A key that
+/// is not such an array names none that can be checked, so the caller reads no event of it.
+fn link_refs(subject_key: &str) -> Option<Vec<String>> {
     let parts: Value = serde_json::from_str(subject_key).ok()?;
     let parts = parts.as_array()?;
     let flat = if parts.first().and_then(Value::as_str) == Some("lt") {
@@ -205,7 +215,8 @@ fn link_lifetimes(subject_key: &str) -> Option<Vec<String>> {
     Some(
         flat.iter()
             .filter_map(Value::as_str)
-            .filter_map(|p| p.strip_prefix("L:").map(str::to_owned))
+            .filter(|p| p.starts_with("L:") || p.starts_with("S:"))
+            .map(str::to_owned)
             .collect(),
     )
 }
@@ -303,11 +314,38 @@ impl RowFacts<'_> {
             return Ok(*seen);
         }
         let seen = match live_page(self.read, &lifetime)? {
-            Some(page) => !page_hidden_with(self.read, &page, self.floor, &self.owner_only)?,
+            Some(page) => {
+                self.granted
+                    .as_ref()
+                    .is_none_or(|g| g.contains(&page.source_id))
+                    && !page_hidden_with(self.read, &page, self.floor, &self.owner_only)?
+            }
             None => false,
         };
         self.lifetimes.insert(lifetime, seen);
         Ok(seen)
+    }
+
+    /// Whether a page a link key names by slug (`S:<incarnation>:<slug>`) lies in a granted source: the incarnation is
+    /// the incarnation of one of them. With no grant, any is.
+    fn slug_in_grant(&mut self, reference: &str) -> Result<bool> {
+        let Some(granted) = &self.granted else {
+            return Ok(true);
+        };
+        if self.granted_incarnations.is_none() {
+            let mut found = BTreeSet::new();
+            for source in granted {
+                if let Some(s) = read_source(self.read, source)? {
+                    found.insert(s.incarnation.to_ascii_lowercase());
+                }
+            }
+            self.granted_incarnations = Some(found);
+        }
+        let incarnation = reference.split(':').next().unwrap_or_default();
+        Ok(self
+            .granted_incarnations
+            .as_ref()
+            .is_some_and(|found| found.contains(&incarnation.to_ascii_lowercase())))
     }
 
     /// `remoteVisibleBeliefRows` (src/core/belief/history.ts): whether a remote caller reading the take holders
@@ -329,11 +367,16 @@ impl RowFacts<'_> {
             return Ok(false);
         }
         if matches!(e.subject_kind.as_str(), "link" | "link_transition") {
-            let Some(lifetimes) = link_lifetimes(&e.subject_key) else {
+            let Some(refs) = link_refs(&e.subject_key) else {
                 return Ok(false);
             };
-            for lifetime in lifetimes {
-                if !self.lifetime_visible(&lifetime)? {
+            for reference in refs {
+                let named = match (reference.strip_prefix("L:"), reference.strip_prefix("S:")) {
+                    (Some(lifetime), _) => self.lifetime_visible(lifetime)?,
+                    (None, Some(slug)) => self.slug_in_grant(slug)?,
+                    (None, None) => true,
+                };
+                if !named {
                     return Ok(false);
                 }
             }
@@ -431,6 +474,11 @@ impl Store {
             streams: HashMap::new(),
             hidden: HashMap::new(),
             lifetimes: HashMap::new(),
+            granted: q
+                .granted_sources
+                .as_ref()
+                .map(|g| g.iter().cloned().collect()),
+            granted_incarnations: None,
         };
         // A remote read judges each event before the limit and the cursor count it, so a hidden event takes no
         // place in a page and a cursor is only ever the id of an event the caller may read.

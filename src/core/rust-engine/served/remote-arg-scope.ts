@@ -764,7 +764,7 @@ const ARG_SCOPES: Readonly<Record<string, ArgScope>> = {
   // The caller-scoped form of the same read (excludePrivate: the page policy the call is under).
   listNameVariantCandidates: async (engine, grant, [sourceId, q], { floor }) =>
     (typeof sourceId === 'string' && grant.has(sourceId) ? empty(await engine.listVisibleNameVariantCandidates(sourceId, q as never, { excludePrivate: hidePrivate(undefined, floor) })) : empty([])),
-  // The store judges each event in the read itself (`remote`, take holders `world` only: belief/history.ts remoteVisibleBeliefRows, in
+  // The store judges each event in the read itself (`remote`, take holders `world` only, and `grantedSources`: a link to or from a page of a source outside the grant is hidden: belief/history.ts remoteVisibleBeliefRows, in
   // engine-sql/trust-tier-reads.ts and the Rust store), before the limit and the cursor apply. A hidden event takes no place in the page,
   // moves no cursor and leaves no marker, so a subject key, key list, time window or cursor that holds only hidden events answers
   // as one that matches nothing. A slug that names a page the caller may not read, or a source outside its grant, answers as a page
@@ -779,7 +779,7 @@ const ARG_SCOPES: Readonly<Record<string, ArgScope>> = {
       if (!(await readableRefKeys(engine, grant, [page])).has(refKey(page))) return empty([]);
     }
     const limit = typeof asked.limit === 'number' && Number.isFinite(asked.limit) ? Math.min(Math.max(Math.trunc(asked.limit), 1), 10_000) : 1000;
-    const rows = await engine.readBeliefHistoryRows({ ...asked, limit, remote: true, takesHolders: ['world'] } as never) as unknown as Array<Raw & RemoteBeliefRowFields>;
+    const rows = await engine.readBeliefHistoryRows({ ...asked, limit, remote: true, takesHolders: ['world'], grantedSources: [...grant] } as never) as unknown as Array<Raw & RemoteBeliefRowFields>;
     return empty(await remoteVisibleBeliefRows(engine, rows, ['world']));
   },
   scanExactBatch: (_e, grant, [opts, ...rest], { floor }) => {

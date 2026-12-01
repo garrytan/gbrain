@@ -533,7 +533,7 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g3 rules of t
     const bob = String(((await owner.readBeliefHistoryRows({ sourceId: 'team', slug: BOB, subjectKey: null, afterId: 0, limit: 5, recordedAfter: null, recordedUntil: null, subjectKeys: null, beforeId: null, descending: false } as never)) as Row[])[0]!.page_lifetime);
     expect(bob).toMatch(/^[0-9a-f-]{36}$/);
     const PUBLICATION = '00000000-0000-4000-8000-0000000000e2';
-    const link = (n: number, key: string[], label: Row) => ({
+    const link = (n: number, key: Array<string | null>, label: Row) => ({
       event_key: `b${n}`, source_id: 'ring', source_incarnation: ring, page_lifetime: LT.open, slug: 'notes/ring-open', subject_kind: 'link', subject_key: JSON.stringify(['l', ...key]),
       event_type: 'link.asserted', origin: 'live', trust_tier: 'owner', writer_tier: null, tier_basis: 'row', visibility: 'world', publication_id: PUBLICATION, ord: n,
       source_time: null, valid_from: null, valid_until: null, value: JSON.stringify({ link_type: 'mentions' }), value_hash: `lvh${n}`, prior_hash: null, state_hash: `lsh${n}`,
