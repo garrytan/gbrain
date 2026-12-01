@@ -962,6 +962,33 @@ describe('a Postgres-capable sampler engine keeps master\'s capability_missing l
       expect(inbox.map((e) => [e.op, e.outcome, e.family, (e as { fam?: string }).fam])).toEqual([[op, 'capability_missing', family, undefined]]);
     }, 60_000);
   }
+  test('an unsampled family write in a Postgres transaction runs no getter in its arguments before the primary write', async () => {
+    const counted = () => { const box = { reads: 0 }; return { box, opts: { get sourceId() { box.reads++; return 'default'; } } }; };
+    const direct = counted();
+    await primary.addTag(ALICE, 'pg-getter', direct.opts as never);
+    await primary.removeTag(ALICE, 'pg-getter');
+    const inbox: WriteEvent[] = [];
+    // rate 1, but random() = 1 never draws: the transaction's capture scope opens and logs each member, and nothing is sampled
+    const sampler = createWriteSampler({ rate: 1, random: () => 1, send: (line: string) => { inbox.push(JSON.parse(line)); return true; }, active: () => true } as never);
+    const wrapped = wrapShadowEngine(pg(), { counters: newMirrorCounters(), offer: () => {}, active: () => true }, { sampleRate: 0, writes: sampler }) as BrainEngine;
+    const viaShadow = counted();
+    await wrapped.transaction(async (tx) => { await tx.addTag(ALICE, 'pg-getter', viaShadow.opts as never); });
+    await sampler.settle(10_000);
+    expect({ reads: viaShadow.box.reads, tags: (await primary.getTags(ALICE)).includes('pg-getter') }).toEqual({ reads: direct.box.reads, tags: true });
+    await primary.removeTag(ALICE, 'pg-getter');
+  }, 60_000);
+  test('an unsampled page write in a Postgres transaction runs no getter in its arguments before the primary write (its config-key read)', async () => {
+    const page = { type: 'person', title: 'Alice Example', compiled_truth: 'Alice runs two teams.', timeline: '' };
+    const counted = () => { const box = { reads: 0 }; return { box, opts: { get sourceId() { box.reads++; return 'default'; } } }; };
+    const direct = counted();
+    await primary.putPage(ALICE, page as never, direct.opts as never);
+    const sampler = createWriteSampler({ rate: 1, random: () => 1, send: () => true, active: () => true } as never);
+    const wrapped = wrapShadowEngine(pg(), { counters: newMirrorCounters(), offer: () => {}, active: () => true }, { sampleRate: 0, writes: sampler }) as BrainEngine;
+    const viaShadow = counted();
+    await wrapped.transaction(async (tx) => { await tx.putPage(ALICE, page as never, viaShadow.opts as never); });
+    await sampler.settle(10_000);
+    expect(viaShadow.box.reads).toBe(direct.box.reads);
+  }, 60_000);
 });
 
 describe('the comparer admits a family sample only by its own rules', () => {

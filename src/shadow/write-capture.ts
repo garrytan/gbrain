@@ -574,17 +574,20 @@ type NoteScope = Pick<Scope, 'log'> & { samples: Array<{ fam?: string; bad?: str
  */
 const noteInto = (capture: Capture) => (sc: NoteScope): TxScope['note'] => (name, args, path = []) => {
   const table = FAMILY_WRITES.get(name); const fam = table !== undefined;
+  // The note runs before the primary write: a family write's arguments are read only as plain data (a getter is never run), as pageKey reads a page write's.
+  const plain = fam && plainArgs(args);
   let kept: { args?: unknown[]; lost?: true } | undefined;
   if (name === STAMP) kept = { args };
   else if (fam && sc.samples.some((x) => x.fam === table && !x.bad)) {
-    try {
+    if (!plain) kept = { lost: true };
+    else try {
       const seen = capture(args).seen;
       const bytes = heldBytes(seen, MAX_FAMILY_SCOPE_BYTES - sc.famBytes);
       if (sc.famBytes + bytes > MAX_FAMILY_SCOPE_BYTES) kept = { lost: true }; else { sc.famBytes += bytes; kept = { args: seen }; }
     } catch { kept = { lost: true }; } // silent-read-ok: arguments that cannot be encoded are not kept, and a later write of the sample's own page is then not compared
   }
   const cfg = configKeys(name, args);
-  const entry: Scope['log'][number] = { name, key: name === 'putPage' || name === 'createVersion' || name === STAMP ? pageKey(name, args) : fam ? familyKey(name, args) : '', path, ...(kept ?? {}), ...(cfg !== undefined ? { cfg } : {}), ...(name === 'executeRaw' ? { sql: args[0], kind: rawKind(args) } : {}), ...(BOOKKEEPING_MEMBERS.has(name) ? { kind: 'bookkeeping' as const } : name === SEAL_MEMBER ? { kind: 'seal' as const } : {}) };
+  const entry: Scope['log'][number] = { name, key: name === 'putPage' || name === 'createVersion' || name === STAMP ? pageKey(name, args) : plain ? familyKey(name, args) : '', path, ...(kept ?? {}), ...(cfg !== undefined ? { cfg } : {}), ...(name === 'executeRaw' ? { sql: args[0], kind: rawKind(args) } : {}), ...(BOOKKEEPING_MEMBERS.has(name) ? { kind: 'bookkeeping' as const } : name === SEAL_MEMBER ? { kind: 'seal' as const } : {}) };
   sc.log.push(entry);
   return fam ? entry : undefined;
 };

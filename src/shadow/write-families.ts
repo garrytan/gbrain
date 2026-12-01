@@ -491,6 +491,7 @@ export interface FamilyWriteEvent extends WriteEvent { fam: string }
 export function configKeys(name: string, args: unknown[]): string[] | null | undefined {
   const spec = memberKind(name) === 'mapped' ? WRITE_MAP[name] : undefined;
   if (!spec?.tables.includes('config')) return undefined;
+  if (!plainArgs(args)) return null; // read before the primary write: never run a getter in the caller's arguments
   try {
     const plan = spec.plan?.(args);
     if (!plan) return null;
