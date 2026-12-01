@@ -220,6 +220,11 @@ export function rustArmModeProblem(resolved: boolean | undefined, mode: 'off' | 
 export const UNBOUND_KEY_CODE = 'permission_denied';
 export const UNBOUND_KEY_MESSAGE = 'This credential cannot open a multi-user session on this brain.';
 export const UNBOUND_KEY_DETAIL = 'reason=mint';
+/**
+ * The served Rust arm's storeless front refuses the same unbound key at its owner-only gate (served/http-session.ts `ownerOnlyGate`):
+ * `front=served owner_member=unset credential_member=none`. The two details are the only session-gate refusals the matcher takes.
+ */
+export const UNBOUND_KEY_SERVED_DETAIL = 'credential_member=none';
 
 /** The pin for a case whose unbound key the gate refuses while the store is multi-user; `noEffect` asserts nothing was written. */
 export function UNBOUND_KEY_STOP(noEffect?: (engine: BrainEngine) => Promise<void>): NonNullable<ParityCaseOpts['rustMultiuserStop']> {
@@ -264,14 +269,15 @@ export class MultiuserStopError extends Error {
 
 /**
  * Call where a scenario sees the reply of a call to a served tool or route. While the Rust store runs multi-user and the reply
- * is the session gate's refusal of an unbound key (code, message text and `reason=mint` all present), throw `MultiuserStopError` (the harness accepts it
+ * is the session gate's refusal of an unbound key (code, message text and one of the two known details, `reason=mint` or `credential_member=none`, all present), throw `MultiuserStopError` (the harness accepts it
  * only for a case that pins it). `mustNotContain` are strings the call would have returned had it run (a page body): the
  * refusal carrying one means the call ran. Anything else, and any run with the switch off, returns and changes nothing.
  */
 export function stopOnUnboundKeyRefusal(reply: unknown, mustNotContain: readonly string[] = [], mode = rustArmMultiuser()): void {
   if (mode === 'off') return;
   const text = typeof reply === 'string' ? reply : JSON.stringify(reply ?? '');
-  if (!text.includes(UNBOUND_KEY_CODE) || !text.includes(UNBOUND_KEY_MESSAGE) || !text.includes(UNBOUND_KEY_DETAIL)) return;
+  if (!text.includes(UNBOUND_KEY_CODE) || !text.includes(UNBOUND_KEY_MESSAGE)) return;
+  if (!text.includes(UNBOUND_KEY_DETAIL) && !text.includes(UNBOUND_KEY_SERVED_DETAIL)) return;
   const leaked = mustNotContain.filter((needle) => text.includes(needle));
   if (leaked.length > 0) throw new Error(`the session gate refused the unbound key, yet its reply carries what the call would have returned (${leaked.join(', ')}): ${text.slice(0, 300)}`);
   throw new MultiuserStopError(UNBOUND_KEY_CODE, `${UNBOUND_KEY_CODE}: ${UNBOUND_KEY_MESSAGE}`);

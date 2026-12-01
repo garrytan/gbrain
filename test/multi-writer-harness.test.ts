@@ -648,6 +648,20 @@ describe('rustMultiuserStop: a case pinned to the multi-user refusal of an unbou
     for (const mode of ['env', 'config', 'ambient'] as const) await checkRustArm(kase({ mode, run: async () => { stop(); return 'x'; } }), tally());
   });
 
+  test("the matcher takes exactly the two session-gate details: the host's `reason=mint` and the served front's `credential_member=none`", () => {
+    const withDetail = (detail: string, message = UNBOUND_KEY_MESSAGE) => JSON.stringify({ error: 'permission_denied', code: 'permission_denied', message, detail });
+    const served = withDetail('front=served owner_member=unset credential_member=none');
+    expect(() => stopOnUnboundKeyRefusal(served, ['a page body'], 'env')).toThrow(MultiuserStopError);
+    expect(() => stopOnUnboundKeyRefusal(withDetail('front=owner_client owner_member=set credential_member=none'), [], 'env')).toThrow(MultiuserStopError);
+    expect(() => stopOnUnboundKeyRefusal(served, [], 'off')).not.toThrow(); // switch off: changes nothing
+    // any other detail, a bound-but-other member's refusal, or another message is not this refusal and returns
+    expect(() => stopOnUnboundKeyRefusal(withDetail('front=served owner_member=set credential_member=other'), [], 'env')).not.toThrow();
+    expect(() => stopOnUnboundKeyRefusal(withDetail('reason=something_else'), [], 'env')).not.toThrow();
+    expect(() => stopOnUnboundKeyRefusal(withDetail('credential_member=none', 'another message'), [], 'env')).not.toThrow();
+    // the leak check still holds on the served front's text
+    expect(() => stopOnUnboundKeyRefusal(`${served} a page body`, ['a page body'], 'env')).toThrow(/its reply carries what the call would have returned/);
+  });
+
   test('mode on, the case returns: the pin fails and says to remove it (the key is admitted)', async () => {
     await expect(checkRustArm(kase({ run: async () => 'same' }), tally())).rejects.toThrow(/returned in multi-user mode; the key is admitted now, so remove the pin/);
   });
