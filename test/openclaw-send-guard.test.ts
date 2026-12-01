@@ -137,8 +137,8 @@ describe('the pinned action list', () => {
     expect(recordSendGuardOptin(b.home, { main: { send_guard: 'off' } })).toEqual([]);
     expect([...(readSendGuardOptin(b.home) as Set<string>)]).toEqual(['main']);
     writeFileSync(b.statePath, agentState({ send_guard: 'ask', send_guard_allow: ['send_email'], send_guard_list: { version: SEND_GUARD_LIST.version, digest: SEND_GUARD_LIST_DIGEST } }));
-    const live = sendGuardStatus({ statePath: b.statePath, home: b.home, loader: 13, running: 13, registered: true, codeVersion: OPENCLAW_SKILL_PLUGIN_CODE_VERSION });
-    expect(live.agents).toEqual([expect.objectContaining({ id: 'main', send_guard: 'ask', effective: 'ask', send_guard_allow: ['send_email'], send_guard_list: { version: SEND_GUARD_LIST.version, digest: SEND_GUARD_LIST_DIGEST }, enforced: true, summary: 'locked (ask)', plugin_code_version: 13 })]);
+    const live = sendGuardStatus({ statePath: b.statePath, home: b.home, loader: 13, running: 13, registered: true, codeVersion: OPENCLAW_SKILL_PLUGIN_CODE_VERSION }); // pregate-literal: OPENCLAW_SKILL_PLUGIN_CODE_VERSION=13 exercises the SEND_GUARD_PLUGIN_VERSION (13) floor explicitly
+    expect(live.agents).toEqual([expect.objectContaining({ id: 'main', send_guard: 'ask', effective: 'ask', send_guard_allow: ['send_email'], send_guard_list: { version: SEND_GUARD_LIST.version, digest: SEND_GUARD_LIST_DIGEST }, enforced: true, summary: 'locked (ask)', plugin_code_version: 13 })]); // pregate-literal: OPENCLAW_SKILL_PLUGIN_CODE_VERSION=13 asserts the SEND_GUARD_PLUGIN_VERSION (13) floor fixture
     expect(live.send_guard_list).toMatchObject({ version: SEND_GUARD_LIST.version, digest: SEND_GUARD_LIST_DIGEST });
     expect(sendGuardStatus({ statePath: b.statePath, home: b.home, loader: 12, running: 12, registered: true, codeVersion: 13 }).agents[0]).toMatchObject({ enforced: false, summary: 'reminder only' });
     expect(sendGuardStatus({ statePath: b.statePath, home: b.home, loader: 13, running: null, registered: true, codeVersion: 13 }).agents[0]!.enforced).toBe(false);
