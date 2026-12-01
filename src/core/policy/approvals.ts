@@ -66,6 +66,9 @@ export function bindingDigest(r: Pick<ApprovalRecord, 'id' | keyof ApprovalBindi
   return createHash('sha256').update(JSON.stringify(canonical({ id, brain, op, principal, effect, params_digest, request_id, targets }))).digest('hex');
 }
 
+/** A stored time that is missing or not a date counts as passed, so a malformed record never reads as still valid. */
+const passed = (at: string | undefined, now: Date): boolean => { const t = at ? Date.parse(at) : NaN; return !Number.isFinite(t) || t <= now.getTime(); };
+
 function key(id: string): string {
   return `${ACTION_APPROVAL_PREFIX}${id}`;
 }
@@ -85,7 +88,7 @@ async function save(engine: BrainEngine, record: ApprovalRecord): Promise<void> 
 export async function createApprovalRequest(engine: BrainEngine, binding: ApprovalBinding, now = new Date()): Promise<ApprovalRecord> {
   for (const k of await engine.listConfigKeys(ACTION_APPROVAL_PREFIX)) {
     const open = await readApprovalRequest(engine, k.slice(ACTION_APPROVAL_PREFIX.length));
-    if (open?.state === 'pending' && Date.parse(open.expires_at) > now.getTime() && bindingDigest({ ...binding, id: open.id }) === bindingDigest(open)) return open;
+    if (open?.state === 'pending' && !passed(open.expires_at, now) && bindingDigest({ ...binding, id: open.id }) === bindingDigest(open)) return open;
   }
   const record: ApprovalRecord = { id: randomUUID(), ...binding, state: 'pending', created_at: now.toISOString(), expires_at: new Date(now.getTime() + APPROVAL_PENDING_MS).toISOString() };
   await save(engine, record);
@@ -112,7 +115,7 @@ export function approvalInvalid(id: string, reason: ApprovalProblem, detail = ''
  * Under the ledger's reservation lock (dispatch-guard.ts): claim an approval for exactly this call, once. A purge's
  * claim answers the pages the owner approved; the caller purges only those (its current set may have grown).
  */
-export async function claimApproval(engine: BrainEngine, id: string, binding: ApprovalBinding, now = new Date()): Promise<{ outcome: 'claimed' | 'replay'; targets?: string[] }> {
+export async function claimApproval(engine: BrainEngine, id: string, binding: ApprovalBinding, now = new Date()): Promise<{ outcome: 'claimed' | 'replay'; targets?: string[]; claimed_at?: string }> {
   const record = await readApprovalRequest(engine, id);
   if (!record) throw approvalInvalid(id, 'unknown');
   const differs = (['brain', 'op', 'principal', 'params_digest'] as const).find(k => record[k] !== binding[k])
@@ -122,16 +125,31 @@ export async function claimApproval(engine: BrainEngine, id: string, binding: Ap
   if (record.state === 'claimed') {
     const ranAs = record.claimed_request_id === undefined ? record.request_id : record.claimed_request_id;
     if (ranAs === null || ranAs !== binding.request_id) throw approvalInvalid(id, 'used');
-    if (!record.claimed_at || Date.parse(record.claimed_at) + APPROVAL_VALID_MS <= now.getTime()) throw approvalInvalid(id, 'expired');
+    if (passed(record.claimed_at, new Date(now.getTime() - APPROVAL_VALID_MS))) throw approvalInvalid(id, 'expired');
     return { outcome: 'replay', ...targets };
   }
   if (record.state !== 'approved' || !record.proof || (record.proof.method !== 'terminal' && record.proof.method !== 'owner_session') || record.proof.digest !== bindingDigest(record)) {
-    if (Date.parse(record.expires_at) <= now.getTime()) throw approvalInvalid(id, 'expired');
+    if (passed(record.expires_at, now)) throw approvalInvalid(id, 'expired');
     throw approvalInvalid(id, 'not_approved');
   }
-  if (!record.valid_until || Date.parse(record.valid_until) <= now.getTime()) throw approvalInvalid(id, 'expired');
+  if (passed(record.valid_until, now)) throw approvalInvalid(id, 'expired');
   await save(engine, { ...record, state: 'claimed', claimed_at: now.toISOString(), claimed_request_id: binding.request_id });
-  return { outcome: 'claimed', ...targets };
+  return { outcome: 'claimed', ...targets, claimed_at: now.toISOString() };
+}
+
+/**
+ * Undo a claim whose action never started (a queued purge whose enqueue failed), so the owner's approval is not spent on
+ * nothing. Only the claim made at `claimedAt` is undone, under the reservation lock claims take, and the record goes back
+ * to approved with its original valid_until.
+ */
+export async function releaseClaim(engine: BrainEngine, id: string, claimedAt: string): Promise<boolean> {
+  return (await import('../ledger/store.ts')).withReservationLock(engine, async () => {
+    const record = await readApprovalRequest(engine, id);
+    if (!record || record.state !== 'claimed' || record.claimed_at !== claimedAt) return false;
+    const { claimed_at: _c, claimed_request_id: _r, ...rest } = record;
+    await save(engine, { ...rest, state: 'approved' });
+    return true;
+  });
 }
 
 export function describeEffect(e: PolicyQuery): string {
@@ -144,8 +162,8 @@ export async function approveAction(engine: BrainEngine, id: string, opts: { pro
   const now = opts.now ?? new Date();
   if (!record) throw approvalInvalid(id, 'unknown');
   if (record.state === 'claimed') throw approvalInvalid(id, 'used');
-  if (record.state === 'approved' && record.valid_until && Date.parse(record.valid_until) > now.getTime()) return record;
-  if (Date.parse(record.expires_at) <= now.getTime()) throw approvalInvalid(id, 'expired');
+  if (record.state === 'approved' && !passed(record.valid_until, now)) return record;
+  if (passed(record.expires_at, now)) throw approvalInvalid(id, 'expired');
   const digest = bindingDigest(record);
   const argv = ['gbrain', 'policy', 'approve', id];
   const proof = opts.proof ? opts.proof(digest)

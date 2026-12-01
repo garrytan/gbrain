@@ -178,7 +178,9 @@ export async function checkPolicy(engine: BrainEngine, q: PolicyCheckInput, scop
   const budgets: BudgetView[] = [];
   for (const p of live) {
     const windowed = p.authoritative ? p.rules.filter(r => r.verb === q.verb && r.limit && r.window && r.window !== 'per_action') : [];
-    const usage = windowed.length && opts.usage ? await opts.usage(windowed, q) : new Map<string, WindowUsage | null>();
+    // A usage read that fails is a budget gbrain could not read, which asks; it never ends the check with an error.
+    const usage: ReadonlyMap<string, WindowUsage | null> = windowed.length && opts.usage
+      ? await opts.usage(windowed, q).catch(() => new Map(windowed.map(r => [r.id, null] as const))) : new Map<string, WindowUsage | null>();
     budgets.push(...windowed.map(r => budgetView(p.scope, r, usage.get(r.id))));
     exhausted ??= windowed.map(r => exhaustedBy(p, r, q, usage.get(r.id), now)).find(e => e !== null) ?? null;
     const blind = windowed.find(r => budgetCovers(r, q) && !usage.get(r.id));

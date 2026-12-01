@@ -249,6 +249,7 @@
       "  [OK] first_session_suggestion: The first-session suggestion is off: this brain was not created by a gbrain setup run (an upgrade, a restored or imported brain, or an older install), so there is no first session to suggest for. Details: gbrain onboarding status.",
       "  [OK] memory_proposals_pending: No memory proposals await the owner.",
       "  [OK] policy_valid: No agent policy is set; policy_check answers none (gbrain policy init sets one).",
+      "  [OK] policy_served_mismatch: No served.json yet; nothing is enforced, so the policy hooks stay silent.",
       "  [OK] rules_regression: No confirmed standing rules to check (gbrain correct saves one).",
       "  [OK] unlinked_facts: No active facts yet; nothing to link.",
       "  [OK] edge_validity: relationships: none yet; read policy on; contradiction mode propose (default)",
@@ -341,6 +342,7 @@
       "Skill checks:  95/100",
       "Ops checks:    100/100",
       "Meta checks:   100/100",
+      "Priority:      P0 0 failed, 0 warning(s); hygiene 1 failed, 5 warning(s), 1 unknown",
       "Weighted brain score: [WARN] Brain score 36/100 (embed 0/35, links 5/25, timeline density (entity and event pages) 15/15, orphans 6/15, dead-links 10/10)",
       "Overall health score: 55/100. Failed checks found."
     ]

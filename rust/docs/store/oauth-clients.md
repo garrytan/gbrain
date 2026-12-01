@@ -43,7 +43,8 @@ whole row) is read and written by the credential binding members (gbrain-store `
 token ([access-tokens.md](access-tokens.md) "Member binding"): `readCredentialBindingForUpdate` also returns
 `grant_types` and `confidential` (a secret hash is stored); `readLiveMember('oauth_client', id)` and
 `readMayActFor('oauth_client', id)` read the client not deleted with this id; `readAccessCredentials({ memberId })`
-lists the live clients bound to the member after its tokens. Every write goes through `put_client`, so the row is
+lists the live clients bound to the member after its tokens; `hasNonOwnerAccessHolder(owner)` (whoami's `shared`) counts a
+client not deleted bound to a member other than the owner. Every write goes through `put_client`, so the row is
 checked again. `readOAuthClientWriteGrant(clientId)` (`brain.readOauthClientWriteGrant`) returns the columns the write
 re-check reads and `deleted_at`, deleted or not, or null ([journal.md](journal.md)).
 
