@@ -251,8 +251,56 @@ describe('retired/staging underscore atom exclusion (GST-4658)', () => {
         'atoms/real-atom.md',
         'people/_draft.md',
       ]);
+
+      // includeHidden waives retired atom pruning in the non-git FS walker too
+      const withReview = collectSyncableFiles(tmp, {
+        strategy: 'markdown',
+        includeGitignored: true,
+        includeHidden: ['atoms/_review/**'],
+      })
+        .map(f => f.slice(tmp.length + 1).replace(/\\/g, '/'))
+        .sort();
+      expect(withReview).toEqual([
+        'atoms/_review/draft.md',
+        'atoms/my_atom.md',
+        'atoms/real-atom.md',
+        'people/_draft.md',
+      ]);
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
+
+    // Subpath-scoped git sources evaluate retired-atom pruning on scope-relative paths
+    const scopeRel = (p: string) => (p.startsWith('notes/') ? p.slice('notes/'.length) : p);
+    expect(isSyncable('notes/atoms/_culled/old.md', { scopeRel })).toBe(false);
+    expect(unsyncableReason('notes/atoms/_culled/old.md', { scopeRel })).toBe('pruned-dir');
+    expect(isSyncable('notes/atoms/real-atom.md', { scopeRel })).toBe(true);
+  });
+
+  test('lsd/brainstorm fetchFar never calls executeRaw when prefixListOverride is given (RustEngine + RLS parity)', async () => {
+    await seedPage('atoms/live/signal-a', { title: 'Live Signal A' });
+    await seedPage('atoms/live/_staging/draft-a', { title: 'Nested Staging A' });
+    await seedPage('atoms/_culled/old-a', { title: 'Culled A' });
+    await seedPage('wiki/biology/cell-a', { title: 'Cell A' });
+
+    let rawCalled = false;
+    const wrappedEngine = Object.create(engine) as PGLiteEngine;
+    wrappedEngine.executeRaw = (async () => {
+      rawCalled = true;
+      throw new Error('engine_capability_missing: executeRaw');
+    }) as PGLiteEngine['executeRaw'];
+
+    const res = await fetchFar(wrappedEngine, {
+      questionEmbedding: null,
+      closeSet: [],
+      m: 4,
+      staleBias: true,
+      prefixListOverride: ['atoms/live', 'atoms/_culled', 'wiki/biology'],
+    });
+    expect(rawCalled).toBe(false);
+    const slugs = res.pages.map(p => p.slug);
+    expect(slugs.some(s => s.includes('/_'))).toBe(false);
+    expect(slugs).toContain('atoms/live/signal-a');
+    expect(slugs).toContain('wiki/biology/cell-a');
   });
 });

@@ -412,7 +412,7 @@ export async function checkCalibrationFreshness(engine: BrainEngine, opts: { sou
   try {
     const resolvedOwner = await resolveOwnerHolders(engine, {
       configValue: await engine.getConfig('emotional_weight.user_holder'),
-      remote: opts.remote,
+      remote: opts.remote !== false,
     });
     const useList = resolvedOwner.holders.length > 1;
     const holderParam = useList ? resolvedOwner.holders : resolvedOwner.canonical;

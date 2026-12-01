@@ -232,7 +232,7 @@ class CalibrationProfilePhase extends BaseCyclePhase {
     const resolvedOwner = await resolveOwnerHolders(engine, {
       override: opts.holder,
       configValue: await engine.getConfig('emotional_weight.user_holder'),
-      remote: ctx.remote,
+      remote: ctx.remote !== false,
     });
     const holder = resolvedOwner.canonical;
     const holders = resolvedOwner.holders;
@@ -285,40 +285,59 @@ class CalibrationProfilePhase extends BaseCyclePhase {
     result.total_resolved = scorecard.resolved;
     result.brier = scorecard.brier;
 
-    // Cold-brain branch: distinguish unresolved/undated bets from an unmapped holder.
+    // Cold-brain branch: distinguish unresolved/undated takes from an unmapped holder.
     if (scorecard.resolved < 5) {
-      if (scorecard.total_bets > 0) {
-        const unresolvedBets = Math.max(0, scorecard.total_bets - scorecard.resolved - (scorecard.unresolvable_count ?? 0));
-        let undatedBets = 0;
-        try {
-          const holderPred = holders.length > 1 ? 't.holder = ANY($1::text[])' : 't.holder = $1';
-          const [row] = await engine.executeRaw<{ undated: number }>(
-            `SELECT COUNT(*)::int AS undated
-               FROM takes t
-               JOIN pages p ON p.id = t.page_id
-               LEFT JOIN take_horizons h ON h.take_id = t.id
-              WHERE p.deleted_at IS NULL
-                AND t.active = TRUE
-                AND t.kind <> 'fact'
-                AND ${holderPred}
-                AND t.resolved_quality IS NULL
-                AND h.take_id IS NULL`,
-            [holders.length > 1 ? holders : holder],
-          );
-          undatedBets = Number(row?.undated ?? 0);
-        } catch {
-          // Mock engine or pre-horizon schema — report unresolved count without undated breakdown.
+      const diagParams: unknown[] = [];
+      let sourcePred = '';
+      if (scope.sourceIds && scope.sourceIds.length > 0) {
+        diagParams.push(scope.sourceIds);
+        sourcePred = ` AND p.source_id = ANY($${diagParams.length}::text[])`;
+      } else if (scope.sourceId) {
+        diagParams.push(scope.sourceId);
+        sourcePred = ` AND p.source_id = $${diagParams.length}`;
+      }
+
+      let ownerTotalTakes = scorecard.total_bets;
+      let unresolvedBets = Math.max(0, scorecard.total_bets - scorecard.resolved - (scorecard.unresolvable_count ?? 0));
+      let undatedBets = 0;
+      try {
+        const ownerParams = [...diagParams, holders.length > 1 ? holders : holder];
+        const holderIdx = ownerParams.length;
+        const holderPred = holders.length > 1 ? `t.holder = ANY($${holderIdx}::text[])` : `t.holder = $${holderIdx}`;
+        const [row] = await engine.executeRaw<{ total: number; unresolved: number; undated: number }>(
+          `SELECT COUNT(*)::int AS total,
+                  COUNT(*) FILTER (WHERE t.resolved_quality IS NULL)::int AS unresolved,
+                  COUNT(*) FILTER (WHERE t.resolved_quality IS NULL AND h.take_id IS NULL)::int AS undated
+             FROM takes t
+             JOIN pages p ON p.id = t.page_id
+             LEFT JOIN take_horizons h ON h.take_id = t.id
+            WHERE p.deleted_at IS NULL
+              AND t.active = TRUE
+              AND t.kind <> 'fact'
+              AND ${holderPred}${sourcePred}`,
+          ownerParams,
+        );
+        if (row) {
+          ownerTotalTakes = Math.max(ownerTotalTakes, Number(row.total ?? 0));
+          unresolvedBets = Number(row.unresolved ?? 0);
+          undatedBets = Number(row.undated ?? 0);
         }
+      } catch {
+        // Mock engine or pre-horizon schema — keep scorecard-derived counts without undated breakdown.
+      }
+
+      if (ownerTotalTakes > 0 || scorecard.resolved > 0) {
         const undatedNote = undatedBets > 0 ? `, including ${undatedBets} undated` : '';
         return {
           summary:
             `calibration_profile: holder=${holder} has only ${scorecard.resolved} resolved takes (need >=5 for a profile; ` +
-            `${unresolvedBets} unresolved bet(s) remain${undatedNote} — resolve bets with \`gbrain takes resolve\` or \`gbrain takes grade\`)`,
+            `${unresolvedBets} unresolved take(s) remain${undatedNote} — resolve takes with \`gbrain takes resolve\` or \`gbrain takes grade\`)`,
           details: {
             ...result,
             skipped: 'insufficient_data',
             reason: 'unresolved_bets',
             total_bets: scorecard.total_bets,
+            total_takes: ownerTotalTakes,
             unresolved_bets: unresolvedBets,
             undated_bets: undatedBets,
             matched_holders: holders,
@@ -335,10 +354,11 @@ class CalibrationProfilePhase extends BaseCyclePhase {
                   COUNT(*) FILTER (WHERE t.resolved_quality IN ('correct','incorrect','partial'))::int AS resolved
              FROM takes t
              JOIN pages p ON p.id = t.page_id
-            WHERE p.deleted_at IS NULL AND t.active = TRUE AND t.kind <> 'fact'
+            WHERE p.deleted_at IS NULL AND t.active = TRUE AND t.kind <> 'fact'${sourcePred}
             GROUP BY t.holder
             ORDER BY resolved DESC, total DESC, t.holder ASC
             LIMIT 5`,
+          diagParams,
         )).map(r => ({ holder: r.holder, total: Number(r.total), resolved: Number(r.resolved) }));
       } catch {
         // Mock engine — fall back to neutral no_takes summary.
@@ -347,7 +367,7 @@ class CalibrationProfilePhase extends BaseCyclePhase {
         const listed = existingHolders.map(h => `${h.holder} (${h.resolved} resolved / ${h.total} total)`).join(', ');
         return {
           summary:
-            `calibration_profile: holder=${holder} has only 0 resolved takes (need >=5 for a profile; ` +
+            `calibration_profile: holder=${holder} has only ${scorecard.resolved} resolved takes (need >=5 for a profile; ` +
             `no takes found for ${holders.join(', ')} — unmapped holder? Existing take holders: ${listed}. ` +
             `Set \`gbrain config set emotional_weight.user_holder <holder>\` or pass \`--holder <holder>\`)`,
           details: {
@@ -361,7 +381,7 @@ class CalibrationProfilePhase extends BaseCyclePhase {
         };
       }
       return {
-        summary: `calibration_profile: holder=${holder} has only 0 resolved takes (need >=5 for a profile; brain has no active takes yet)`,
+        summary: `calibration_profile: holder=${holder} has only ${scorecard.resolved} resolved takes (need >=5 for a profile; brain has no active takes yet)`,
         details: {
           ...result,
           skipped: 'insufficient_data',

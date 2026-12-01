@@ -10,11 +10,16 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { runPhaseCalibrationProfile } from '../src/core/cycle/calibration-profile.ts';
-import { getLatestProfile, runCalibration } from '../src/commands/calibration.ts';
+import { getCalibrationProfileOp, getLatestProfile, runCalibration } from '../src/commands/calibration.ts';
 import { checkCalibrationFreshness } from '../src/commands/doctor/checks/calibration.ts';
 import { loadCalibrationContext } from '../src/core/brainstorm/orchestrator.ts';
 import { runTakes } from '../src/commands/takes.ts';
-import { scorecardGroups } from '../src/core/forecast-journal.ts';
+import { readForecastJournal } from '../src/core/forecast-journal.ts';
+import { resolveOwnerHolders } from '../src/core/owner-holder.ts';
+import { aggregateDomainScorecards } from '../src/core/calibration/domain-aggregators.ts';
+import { runThink } from '../src/core/think/index.ts';
+import type { CalibrationDomain } from '../src/core/schema-pack/manifest-v1.ts';
+import { batchSlugCuts, coverageAt, coverageIntervals } from '../src/core/belief/coverage-report.ts';
 import { addMember } from '../src/core/access/members.ts';
 import { setOwner } from '../src/core/access/owner.ts';
 import { beliefBrain, beliefPage } from './helpers/belief-ledger.ts';
@@ -150,8 +155,8 @@ describe('calibration / lsd / takes owner-holder resolution (GST-4658)', () => {
     expect(latest).not.toBeNull();
     expect(latest!.total_resolved).toBe(5);
 
-    // Doctor calibration_freshness finds the owner profile on local calls
-    const freshness = await checkCalibrationFreshness(engine);
+    // Doctor calibration_freshness finds the owner profile on trusted local calls
+    const freshness = await checkCalibrationFreshness(engine, { remote: false });
     expect(freshness.status).toBe('ok');
     expect(freshness.message).toContain('generated 0d ago');
 
@@ -178,10 +183,11 @@ describe('calibration / lsd / takes owner-holder resolution (GST-4658)', () => {
     const journalJson = JSON.parse(await captureLog(() => runTakes(engine, ['journal', '--who', 'self', '--json'])));
     expect(journalJson.totals.predictions).toBe(5);
 
-    // Remote checkCalibrationFreshness must NOT call ownerIdentity (no access_members query)
+    // Remote or omitted-remote checkCalibrationFreshness must NOT call ownerIdentity (fail-closed)
     const execSpy = spyOn(engine, 'executeRaw');
     try {
       await checkCalibrationFreshness(engine, { sourceIds: ['default'], remote: true });
+      await checkCalibrationFreshness(engine, { sourceIds: ['default'] });
       const touchedMembers = execSpy.mock.calls.some(([sql]) => String(sql).includes('access_members'));
       expect(touchedMembers).toBe(false);
     } finally {
@@ -299,4 +305,185 @@ describe('calibration / lsd / takes owner-holder resolution (GST-4658)', () => {
       execSpy.mockRestore();
     }
   }, { managed: true }), 120_000);
+
+  test('resolveOwnerHolders and getCalibrationProfileOp fail closed when remote is true or omitted, validate holder, and keep canonical first', async () => {
+    await seedOwnerIdentity({ aliases: ['alice-ex'] });
+    const spy = spyOn(engine, 'executeRaw');
+    try {
+      const omitted = await resolveOwnerHolders(engine, {});
+      expect(omitted).toEqual({ canonical: 'self', holders: ['self'], source: 'default', isOwner: true });
+      await getCalibrationProfileOp({ ...makeCtx(true), remote: undefined as unknown as boolean }, {});
+      await getCalibrationProfileOp(makeCtx(true), {});
+      expect(spy.mock.calls.some(([sql]) => String(sql).includes('access_members') || String(sql).includes('page_aliases'))).toBe(false);
+    } finally {
+      spy.mockRestore();
+    }
+
+    await expect(getCalibrationProfileOp(makeCtx(false), { holder: '   ' })).rejects.toThrow('non-empty string');
+
+    const nonString = await resolveOwnerHolders(engine, { override: ['a', 'b'] as unknown as string, remote: false });
+    expect(nonString.canonical).toBe('people/alice-example');
+
+    await engine.setConfig('emotional_weight.user_holder', 'brain');
+    const localBrain = await resolveOwnerHolders(engine, { remote: false });
+    const remoteBrain = await resolveOwnerHolders(engine, { remote: true });
+    expect(localBrain.holders[0]).toBe('brain');
+    expect(remoteBrain.holders[0]).toBe('brain');
+    expect(localBrain.holders).toContain('self');
+  });
+
+  test('aggregateDomainScorecards aggregates scalar_brier, weighted_brier, and count_based across multi-holder aliases', async () => {
+    await seedTake({ slug: 'companies/d1-example', claim: 'D1', holder: 'people/alice-example', weight: 0.8, quality: 'correct' });
+    await seedTake({ slug: 'companies/d2-example', claim: 'D2', holder: 'alice-ex', weight: 0.6, quality: 'incorrect' });
+    await seedTake({ slug: 'companies/d3-example', claim: 'D3', holder: 'self', weight: 0.9, quality: 'correct' });
+    await seedTake({ slug: 'companies/d4-example', claim: 'D4', holder: 'people/bob-example', weight: 0.1, quality: 'incorrect' });
+
+    const takeRows = await engine.executeRaw<{ id: number }>('SELECT id FROM takes ORDER BY id ASC');
+    for (const row of takeRows) {
+      for (const domainName of ['investing', 'weighted_inv', 'count_inv']) {
+        await engine.executeRaw(
+          `INSERT INTO take_domain_assignments (take_id, domain, pack, confidence) VALUES ($1, $2, 'test-pack', 1.0)`,
+          [row.id, domainName],
+        );
+      }
+    }
+
+    const domains: CalibrationDomain[] = [
+      { name: 'investing', aggregator: 'scalar_brier', page_types: ['company'] },
+      { name: 'weighted_inv', aggregator: 'weighted_brier', page_types: ['company'] },
+      { name: 'count_inv', aggregator: 'count_based', page_types: ['company'] },
+    ];
+    const scorecards = await aggregateDomainScorecards(
+      engine,
+      ['people/alice-example', 'alice-ex', 'self'],
+      domains,
+      'default',
+    );
+    expect(scorecards.investing?.n).toBe(3);
+    expect(scorecards.weighted_inv?.n).toBe(3);
+    expect(scorecards.count_inv?.n).toBe(3);
+  });
+
+  test('cold-start diagnostics count non-bet takes and scope to source without misclassifying as unmapped_holder', async () => {
+    await engine.setConfig('emotional_weight.user_holder', 'people/diana-example');
+    await engine.putPage('companies/t1-example', { type: 'company', title: 'T1', compiled_truth: 'T1', timeline: '' });
+    const [page] = await engine.executeRaw<{ id: number }>('SELECT id FROM pages WHERE slug = $1', ['companies/t1-example']);
+    await engine.addTakesBatch([{
+      page_id: page!.id,
+      row_num: 1,
+      claim: 'Non-bet take',
+      kind: 'take',
+      holder: 'people/diana-example',
+      weight: 0.7,
+      since_date: '2026-01',
+    }]);
+
+    const res = await runPhaseCalibrationProfile(makeCtx(false), {});
+    const details = res.details as Record<string, unknown>;
+    expect(details.skipped).toBe('insufficient_data');
+    expect(details.reason).toBe('unresolved_bets');
+    expect(details.total_takes).toBe(1);
+    expect(details.unresolved_bets).toBe(1);
+  });
+
+  test('batchSlugCuts handles empty slugs, exact equivalence with coverageAt, and uncovered sources', async () => {
+    await beliefBrain(async b => {
+      const intervals = await coverageIntervals(b.engine, b.sourceId);
+      expect(intervals.length).toBeGreaterThan(0);
+      expect(await batchSlugCuts(b.engine, b.sourceId, intervals[0]!, [])).toEqual(new Map());
+
+      await b.put('companies/old-name-example', beliefPage({
+        takes: [{ claim: 'Will launch by 2027-06', who: 'alice-example', weight: '0.7', since: '2026-01' }],
+      }));
+      const cuts = await batchSlugCuts(
+        b.engine,
+        b.sourceId,
+        intervals[0]!,
+        ['companies/old-name-example', 'companies/missing-example'],
+      );
+      const refOld = await coverageAt(b.engine, b.sourceId, new Date().toISOString(), 'companies/old-name-example');
+      expect(cuts.has('companies/old-name-example')).toBe(true);
+      expect(cuts.has('companies/missing-example')).toBe(false);
+      expect(refOld.ok).toBe(true);
+      if (refOld.ok) {
+        expect(cuts.get('companies/old-name-example')).toBe(refOld.cut);
+      }
+
+      const coveredJournal = await readForecastJournal(b.engine, {});
+      expect(coveredJournal.entries.some(e => e.source_id === b.sourceId && e.prediction.certified)).toBe(true);
+    }, { managed: true });
+
+    // Uncovered source (no belief ledger coverage intervals): batch path skips coverage cleanly
+    await seedTake({ slug: 'companies/uncov-example', claim: 'Uncovered claim', holder: 'alice-example', weight: 0.7 });
+    const uncovJournal = await readForecastJournal(engine, {});
+    expect(uncovJournal.entries.some(e => e.page_slug === 'companies/uncov-example' && !e.prediction.certified)).toBe(true);
+  }, 120_000);
+
+  test('runCalibration --regenerate preserves owner alias aggregation instead of collapsing to canonical slug', async () => {
+    await seedOwnerIdentity({ aliases: ['alice-ex'] });
+    await seedTake({ slug: 'companies/r1-example', claim: 'R1', holder: 'people/alice-example', weight: 0.8, quality: 'correct' });
+    await seedTake({ slug: 'companies/r2-example', claim: 'R2', holder: 'alice-ex', weight: 0.7, quality: 'correct' });
+    await seedTake({ slug: 'companies/r3-example', claim: 'R3', holder: 'self', weight: 0.6, quality: 'incorrect' });
+
+    const stderrLines: string[] = [];
+    const origErr = process.stderr.write.bind(process.stderr);
+    const origOut = process.stdout.write.bind(process.stdout);
+    (process.stderr as unknown as { write: (s: string) => boolean }).write = (chunk: string) => {
+      stderrLines.push(String(chunk));
+      return true;
+    };
+    (process.stdout as unknown as { write: (s: string) => boolean }).write = () => true;
+    try {
+      await runCalibration(engine, ['--regenerate', '--json'], {} as never);
+    } finally {
+      process.stderr.write = origErr;
+      process.stdout.write = origOut;
+    }
+    const errText = stderrLines.join('');
+    // All 3 takes across canonical + alias + self must be counted together (3 < 5 cold-start, NOT 1 < 5)
+    expect(errText).toContain('3 resolved takes');
+    expect(errText).toContain('holder=people/alice-example');
+  });
+
+  test('runThink withCalibration fails closed when remote is omitted/true and respects source scoping', async () => {
+    await seedOwnerIdentity({ aliases: ['alice-ex'] });
+    await engine.executeRaw("INSERT INTO sources (id, name) VALUES ('source-a', 'source-a'), ('source-b', 'source-b') ON CONFLICT (id) DO NOTHING");
+    await engine.executeRaw(
+      `INSERT INTO calibration_profiles (holder, source_id, generated_at, total_resolved, domain_scorecards, pattern_statements, active_bias_tags, voice_gate_passed, voice_gate_attempts, model_id, published)
+       VALUES ('people/alice-example', 'source-b', now(), 10, '{}'::jsonb, ARRAY['p1'], ARRAY['overconfident'], TRUE, 1, 'test-model', TRUE)`,
+    );
+
+    const spy = spyOn(engine, 'executeRaw');
+    try {
+      // Even on source-b where alice-example's profile exists, omitted remote fails closed (does not read ownerIdentity)
+      const resOmitted = await runThink(engine, {
+        question: 'What about companies?',
+        withCalibration: true,
+        sourceId: 'source-b',
+        stubResponse: { answer: 'stubbed', citations: [], gaps: [] },
+      });
+      expect(resOmitted.warnings).toContain('NO_CALIBRATION_PROFILE');
+      expect(spy.mock.calls.some(([sql]) => String(sql).includes('access_members'))).toBe(false);
+
+      const resScoped = await runThink(engine, {
+        question: 'What about companies?',
+        withCalibration: true,
+        remote: false,
+        sourceId: 'source-a',
+        stubResponse: { answer: 'stubbed', citations: [], gaps: [] },
+      });
+      expect(resScoped.warnings).toContain('NO_CALIBRATION_PROFILE');
+
+      const resRightSource = await runThink(engine, {
+        question: 'What about companies?',
+        withCalibration: true,
+        remote: false,
+        sourceId: 'source-b',
+        stubResponse: { answer: 'stubbed', citations: [], gaps: [] },
+      });
+      expect(resRightSource.warnings).not.toContain('NO_CALIBRATION_PROFILE');
+    } finally {
+      spy.mockRestore();
+    }
+  });
 });

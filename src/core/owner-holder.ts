@@ -54,46 +54,63 @@ function ownerBasename(slug: string): string | null {
 async function readUniqueOwnerAliases(engine: BrainEngine, targetSlugs: string[]): Promise<string[]> {
   if (targetSlugs.length === 0 || typeof engine.executeRaw !== 'function') return [];
   try {
-    const rows = await engine.executeRaw<{ alias: string | null }>(
-      `WITH target_aliases AS (
-         SELECT DISTINCT btrim(a) AS alias
-           FROM pages p,
-                LATERAL jsonb_array_elements_text(
-                  CASE WHEN jsonb_typeof(p.frontmatter->'aliases') = 'array' THEN p.frontmatter->'aliases' ELSE '[]'::jsonb END
-                ) AS a
-          WHERE p.slug = ANY($1::text[]) AND p.deleted_at IS NULL
-         UNION
-         SELECT DISTINCT btrim(COALESCE(pa.alias_text, pa.alias_norm)) AS alias
-           FROM page_aliases pa
-           JOIN pages p ON p.source_id = pa.source_id AND p.slug = pa.slug
-          WHERE pa.slug = ANY($1::text[]) AND p.deleted_at IS NULL
-       )
-       SELECT ta.alias
-         FROM target_aliases ta
-        WHERE ta.alias IS NOT NULL AND ta.alias <> ''
-          AND NOT EXISTS (
-            SELECT 1 FROM page_aliases other
-             JOIN pages op ON op.source_id = other.source_id AND op.slug = other.slug
-            WHERE lower(COALESCE(other.alias_text, other.alias_norm)) = lower(ta.alias)
-              AND op.deleted_at IS NULL
-              AND NOT (op.slug = ANY($1::text[]))
-          )
-          AND NOT EXISTS (
-            SELECT 1 FROM pages op
-            WHERE op.deleted_at IS NULL
-              AND NOT (op.slug = ANY($1::text[]))
-              AND jsonb_typeof(op.frontmatter->'aliases') = 'array'
-              AND EXISTS (
-                SELECT 1 FROM jsonb_array_elements_text(op.frontmatter->'aliases') AS oa
-                WHERE lower(btrim(oa)) = lower(ta.alias)
-              )
-          )
-        ORDER BY ta.alias`,
+    const candidateRows = await engine.executeRaw<{ alias: string | null; norm: string | null }>(
+      `SELECT DISTINCT btrim(a) AS alias, lower(btrim(a)) AS norm
+         FROM pages p,
+              LATERAL jsonb_array_elements_text(p.frontmatter->'aliases') AS a
+        WHERE p.slug = ANY($1::text[])
+          AND p.deleted_at IS NULL
+          AND p.frontmatter ? 'aliases'
+          AND jsonb_typeof(p.frontmatter->'aliases') = 'array'
+       UNION
+       SELECT DISTINCT btrim(COALESCE(pa.alias_text, pa.alias_norm)) AS alias, pa.alias_norm AS norm
+         FROM page_aliases pa
+         JOIN pages p ON p.source_id = pa.source_id AND p.slug = pa.slug
+        WHERE pa.slug = ANY($1::text[]) AND p.deleted_at IS NULL`,
       [targetSlugs],
     );
-    return rows
-      .map((r) => (typeof r.alias === 'string' ? r.alias.trim() : ''))
-      .filter((a) => a.length > 0 && !NON_OWNER_ALIAS_DENYLIST.has(a.toLowerCase()));
+    const candidates: Array<{ alias: string; lower: string; norm: string }> = [];
+    const seenAliases = new Set<string>();
+    for (const row of candidateRows) {
+      const alias = typeof row.alias === 'string' ? row.alias.trim() : '';
+      if (!alias || NON_OWNER_ALIAS_DENYLIST.has(alias.toLowerCase()) || seenAliases.has(alias)) continue;
+      seenAliases.add(alias);
+      const lower = alias.toLowerCase();
+      const norm = (typeof row.norm === 'string' && row.norm.trim() ? row.norm.trim().toLowerCase() : lower);
+      candidates.push({ alias, lower, norm });
+    }
+    if (candidates.length === 0) return [];
+
+    const lowerTargets = [...new Set(candidates.map((c) => c.lower))];
+    const normTargets = [...new Set([...candidates.map((c) => c.norm), ...lowerTargets])];
+
+    const collisionRows = await engine.executeRaw<{ norm: string | null }>(
+      `SELECT DISTINCT other.alias_norm AS norm
+         FROM page_aliases other
+         JOIN pages op ON op.source_id = other.source_id AND op.slug = other.slug
+        WHERE other.alias_norm = ANY($2::text[])
+          AND op.deleted_at IS NULL
+          AND NOT (op.slug = ANY($1::text[]))
+       UNION
+       SELECT DISTINCT lower(btrim(oa)) AS norm
+         FROM pages op,
+              LATERAL jsonb_array_elements_text(op.frontmatter->'aliases') AS oa
+        WHERE op.deleted_at IS NULL
+          AND NOT (op.slug = ANY($1::text[]))
+          AND op.frontmatter ? 'aliases'
+          AND jsonb_typeof(op.frontmatter->'aliases') = 'array'
+          AND lower(btrim(oa)) = ANY($3::text[])`,
+      [targetSlugs, normTargets, lowerTargets],
+    );
+    const colliding = new Set(
+      collisionRows
+        .map((r) => (typeof r.norm === 'string' ? r.norm.trim().toLowerCase() : ''))
+        .filter((s) => s.length > 0),
+    );
+    return candidates
+      .filter((c) => !colliding.has(c.lower) && !colliding.has(c.norm))
+      .map((c) => c.alias)
+      .sort();
   } catch {
     return [];
   }
@@ -103,15 +120,16 @@ async function readUniqueOwnerAliases(engine: BrainEngine, targetSlugs: string[]
  * Resolve the brain owner's canonical holder label and equivalent alias holder
  * strings for calibration / scorecard / brainstorm reads.
  *
- * Trust boundary: when `remote === true`, `ownerIdentity(engine)` and personal
- * alias tables are never queried — only `override` / `configValue` / `'self'`
- * are consulted.
+ * Trust boundary (fail-closed): only explicit `remote: false` (trusted local
+ * CLI / admin / cycle callers) queries `ownerIdentity(engine)` and personal
+ * alias tables; `remote: true` or omitted `remote` consults only `override` /
+ * `configValue` / `'self'`.
  */
 export async function resolveOwnerHolders(
   engine: BrainEngine,
   opts: { override?: string | null; configValue?: string | null; remote?: boolean } = {},
 ): Promise<ResolvedOwnerHolder> {
-  const override = opts.override?.trim() || undefined;
+  const override = typeof opts.override === 'string' ? opts.override.trim() || undefined : undefined;
   if (override && override !== DEFAULT_OWNER_HOLDER) {
     return { canonical: override, holders: [override], source: 'override', isOwner: false };
   }
@@ -124,10 +142,10 @@ export async function resolveOwnerHolders(
       rawConfig = null;
     }
   }
-  const configured = rawConfig?.trim() || null;
+  const configured = typeof rawConfig === 'string' ? rawConfig.trim() || null : null;
   const configuredNonSelf = configured && configured !== DEFAULT_OWNER_HOLDER ? configured : null;
 
-  if (opts.remote === true) {
+  if (opts.remote !== false) {
     if (configuredNonSelf) {
       return {
         canonical: configuredNonSelf,
@@ -203,15 +221,13 @@ export async function resolveOwnerHolders(
     };
   }
 
-  const ordered = new Set<string>();
+  const ordered = new Set<string>([canonical]);
   const add = (value: string | null | undefined) => {
     const trimmed = value?.trim();
     if (!trimmed) return;
     if (NON_OWNER_ALIAS_DENYLIST.has(trimmed.toLowerCase())) return;
     ordered.add(trimmed);
   };
-
-  add(canonical);
   add(DEFAULT_OWNER_HOLDER);
   add(ownerEntitySlug);
   add(ownerBasename(canonical));

@@ -718,11 +718,16 @@ export async function runThink(
       const resolvedOwner = await resolveOwnerHolders(engine, {
         override: opts.calibrationHolder,
         configValue: await engine.getConfig('emotional_weight.user_holder'),
-        remote: false,
+        remote: opts.remote !== false,
       });
       const profile = await getLatestProfile(engine, {
         holder: resolvedOwner.canonical,
         holders: resolvedOwner.holders,
+        ...(opts.allowedSources?.length
+          ? { sourceIds: opts.allowedSources }
+          : opts.sourceId
+            ? { sourceId: opts.sourceId }
+            : {}),
       });
       if (profile) {
         calibrationBlockOpts = {

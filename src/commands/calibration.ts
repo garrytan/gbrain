@@ -233,7 +233,7 @@ export async function runCalibration(
   if (opts.regenerate) {
     process.stderr.write(`[calibration] regenerating profile for holder=${holder}...\n`);
     const ctx = ctxFromCli(engine, config, sourceId);
-    const result = await runPhaseCalibrationProfile(ctx, { holder });
+    const result = await runPhaseCalibrationProfile(ctx, { holder: opts.holder });
     if (result.status === 'fail') {
       process.stderr.write(`[calibration] regenerate failed: ${result.error?.message ?? 'unknown'}\n`);
       process.exit(1);
@@ -270,7 +270,7 @@ export async function getCalibrationProfileOp(
   const resolvedOwner = await resolveOwnerHolders(ctx.engine, {
     override: params.holder,
     configValue: await ctx.engine.getConfig('emotional_weight.user_holder'),
-    remote: ctx.remote,
+    remote: ctx.remote !== false,
   });
   const scope = sourceScopeOpts(ctx);
   return getLatestProfile(ctx.engine, { holder: resolvedOwner.canonical, holders: resolvedOwner.holders, ...scope });
