@@ -1,1 +1,0 @@
-- Fixed a process-wide facts-drain notice leak in test teardown so `facts-drain-scheduler.test.ts` (and sibling facts-drain test suites) no longer pollute later stdio MCP tests in the same test runner process.
