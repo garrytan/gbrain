@@ -137,6 +137,7 @@ import type { TurnOutput } from './resolve.ts';
 import type { LaneWorkerPins, LaneWorkerTurn } from './hook-worker.ts';
 import { laneWorkerFailed, laneWorkerReady, startLaneWorker } from './lane-worker.ts';
 import { releaseLease } from './lock.ts';
+import { RECEIPT_CAP_BYTES } from './catalog-files.ts';
 import { RANKER_ID, RANKER_VERSION } from './index-format.ts';
 import { TOKENIZER_ID } from './tokenize.ts';
 
@@ -418,7 +419,8 @@ async function laneTurn(event: 'user-prompt' | 'session-start', harness: LaneHar
     if (reset) await Promise.all(['on', 'shadow'].map(scope => unlink(join(home, 'skill-index', 'sessions', `${sessionKey(scope as 'on' | 'shadow', harness, sessionId)}.json`)).catch(() => {})));
     if (!SESSION_START_SOURCES.includes(hookEvent.source as string)) return { outcome: reset ? 'reset' : 'off' };
     await scheduleBuild(home, `observe-${harness}`, ['skills', 'saves', '--refresh', '--harness', harness, '--limit', '0', '--json'], io.spawn ?? spawnDetached);
-    if (settings.autoRebuild) await scheduleStaleRebuilds(home, [userCatalogName(harness)], io.spawn ?? spawnDetached, { checkIncompatibleReceipt: true });
+    const sessionCatalogs = harness === 'claude-code' ? [userCatalogName(harness), CLAUDE_PLUGINS_CATALOG] : [userCatalogName(harness)];
+    if (settings.autoRebuild) await scheduleStaleRebuilds(home, sessionCatalogs, io.spawn ?? spawnDetached, { checkIncompatibleReceipt: true });
     const pins = (settings.section.pins as Record<string, unknown> | null | undefined)?.[userCatalogName(harness)];
     let pinned = '';
     if (Array.isArray(pins) && pins.length > 0) {
@@ -549,25 +551,27 @@ async function scheduleStaleRebuilds(
 ): Promise<void> {
   interface Candidate { name: string; argv: string[]; stale: boolean; incompatible: boolean }
   const candidates: Candidate[] = [];
+  let sawIncompatible = false;
   for (const name of catalogs) {
     try {
       const stale = await stat(catalogFile(home, name, 'stale.stamp')).then(() => true, () => false);
       if (!opts.checkIncompatibleReceipt && !stale) continue;
-      const receipt = await readJsonFile(catalogFile(home, name, 'receipt.json')) as {
+      const receipt = await readJsonFile(catalogFile(home, name, 'receipt.json'), RECEIPT_CAP_BYTES) as {
         schema_version?: unknown;
         ranker?: { id?: unknown; version?: unknown; tokenizer?: unknown };
         build?: { rebuild_argv?: unknown };
       };
-      const argv = receipt.build?.rebuild_argv;
-      if (!Array.isArray(argv) || argv[0] !== 'gbrain' || argv.some(a => typeof a !== 'string')) continue;
       const incompatible = receipt.schema_version !== 1
         || receipt.ranker?.id !== RANKER_ID
         || receipt.ranker?.version !== RANKER_VERSION
         || receipt.ranker?.tokenizer !== TOKENIZER_ID;
+      if (incompatible) sawIncompatible = true;
+      const argv = receipt.build?.rebuild_argv;
+      if (!Array.isArray(argv) || argv[0] !== 'gbrain' || argv.some(a => typeof a !== 'string')) continue;
       candidates.push({ name, argv: (argv as string[]).slice(1), stale, incompatible });
     } catch { /* not stale, or no receipt */ }
   }
-  const toRun = opts.fallbackAllIfNoneIncompatible && !candidates.some(c => c.incompatible)
+  const toRun = opts.fallbackAllIfNoneIncompatible && !sawIncompatible
     ? candidates
     : candidates.filter(c => c.stale || c.incompatible);
   for (const c of toRun) {

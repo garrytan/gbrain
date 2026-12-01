@@ -197,23 +197,40 @@ export function parseReferenceDoc(input: string, stemName: string): ReferenceDoc
 
   const headings: string[] = [];
   const triggerSectionLines: string[] = [];
-  let inFence = false;
+  let fenceChar = '';
+  let fenceLen = 0;
   let inTriggerSection = false;
   let triggerChars = 0;
   for (const line of bodyText.split('\n')) {
     const trimmed = line.trim();
-    if (/^(```|~~~)/.test(trimmed)) { inFence = !inFence; continue; }
-    if (inFence) continue;
-    const hm = /^#{1,3}\s+(.*)$/.exec(trimmed);
+    if (fenceLen > 0) {
+      if (trimmed.startsWith(fenceChar.repeat(fenceLen)) && trimmed.slice(fenceLen).replaceAll(fenceChar, '').trim() === '') {
+        fenceChar = '';
+        fenceLen = 0;
+      }
+      continue;
+    }
+    const fmLine = /^(`{3,}|~{3,})(.*)$/.exec(trimmed);
+    if (fmLine) {
+      const marker = fmLine[1]!;
+      const rest = fmLine[2]!;
+      if (!(marker[0] === '`' && rest.includes(marker))) {
+        fenceChar = marker[0]!;
+        fenceLen = marker.length;
+      }
+      continue;
+    }
+    const hm = /^(#{1,6})\s+(.*)$/.exec(trimmed);
     if (hm) {
-      let rawHeading = hm[1]!;
+      const level = hm[1]!.length;
+      let rawHeading = hm[2]!;
       let end = rawHeading.length;
       while (end > 0 && rawHeading[end - 1] === '#') end--;
       if (end < rawHeading.length && (end === 0 || /\s/.test(rawHeading[end - 1]!))) rawHeading = rawHeading.slice(0, end);
       const heading = cleanText(rawHeading.replace(/[`*_]/g, ''));
       const lower = heading.toLowerCase();
-      inTriggerSection = lower === 'when to use' || lower === 'triggers' || lower === 'trigger phrases';
-      if (heading && !GENERIC_REF_HEADINGS.has(lower) && headings.length < MAX_REF_HEADINGS) headings.push(heading);
+      inTriggerSection = level <= 3 && (lower === 'when to use' || lower === 'triggers' || lower === 'trigger phrases');
+      if (level <= 3 && heading && !GENERIC_REF_HEADINGS.has(lower) && headings.length < MAX_REF_HEADINGS) headings.push(heading);
       continue;
     }
     if (inTriggerSection && trimmed && triggerChars < MAX_REF_SECTION_CHARS) {

@@ -175,10 +175,10 @@ interface Prepared { records: SkillRecord[]; skipped: SkippedSkill[]; source: So
 export const RACY_MTIME_MS = 25;
 const RACY_REREADS = 2;
 
-function newestStat(source: SourceRead, routing: [string, number, number] | undefined): number {
-  let newest = routing?.[2] ?? -Infinity;
-  for (const [, m] of source.fingerprint?.dirs ?? []) if (m > newest) newest = m;
-  for (const [, , m] of source.fingerprint?.files ?? []) if (m > newest) newest = m;
+function newestStat(source: SourceRead, routing: [string, number, number] | undefined, nowMs: number): number {
+  let newest = routing && routing[2] <= nowMs ? routing[2] : -Infinity;
+  for (const [, m] of source.fingerprint?.dirs ?? []) if (m > newest && m <= nowMs) newest = m;
+  for (const [, , m] of source.fingerprint?.files ?? []) if (m > newest && m <= nowMs) newest = m;
   return newest;
 }
 
@@ -186,9 +186,10 @@ async function prepare(input: BuildInput): Promise<Prepared> {
   let source = await readSource(input);
   let routingInfo = input.routing ? applyRouting(source.skills, input.routing) : null;
   for (let reread = 0; source.fingerprint && reread < RACY_REREADS; reread++) {
-    const wait = newestStat(source, routingInfo?.stat) + RACY_MTIME_MS - Date.now();
+    const nowMs = Date.now();
+    const wait = newestStat(source, routingInfo?.stat, nowMs) + RACY_MTIME_MS - nowMs;
     if (wait <= 0) break;
-    await new Promise(r => setTimeout(r, wait));
+    await new Promise(r => setTimeout(r, Math.min(wait, RACY_MTIME_MS)));
     source = await readSource(input);
     routingInfo = input.routing ? applyRouting(source.skills, input.routing) : null;
   }

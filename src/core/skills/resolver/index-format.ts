@@ -256,11 +256,13 @@ export class IndexReader {
       if (requireCurrentRanker && (header.ranker?.id !== RANKER_ID || header.ranker.version !== RANKER_VERSION || header.tokenizer !== TOKENIZER_ID)) {
         throw incompatible(`format ${header.format}, ranker ${header.ranker?.id} v${header.ranker?.version}`, fixArgv);
       }
-      if (!Number.isInteger(header.n_skills) || header.n_skills < 0 || !header.sections?.metaOff || !header.sections?.meta || header.sections.metaOff[1] !== (header.n_skills + 1) * 4) {
+      const validRange = (v: unknown): v is [number, number] => Array.isArray(v) && v.length === 2 && Number.isSafeInteger(v[0]) && v[0] >= 0 && Number.isSafeInteger(v[1]) && v[1] >= 0;
+      const entries = header.sections && typeof header.sections === 'object' ? Object.values(header.sections) : [];
+      if (!Number.isInteger(header.n_skills) || header.n_skills < 0 || entries.length === 0 || !entries.every(validRange) || !validRange(header.sections.metaOff) || !validRange(header.sections.meta) || header.sections.metaOff[1] !== (header.n_skills + 1) * 4) {
         throw incompatible('a damaged metadata table', fixArgv);
       }
-      const end = Math.max(...Object.values(header.sections).map(([o, l]) => o + l));
-      if (end > size || size - end > 8) throw incompatible('a truncated file', fixArgv);
+      const end = Math.max(...entries.map(([o, l]) => o + l));
+      if (!Number.isFinite(end) || end > size || size - end > 8) throw incompatible('a truncated file', fixArgv);
       return new IndexReader(fd, header, !requireCurrentRanker);
     } catch (e) {
       closeSync(fd);

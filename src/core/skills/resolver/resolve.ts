@@ -513,7 +513,8 @@ async function resolveInner(input: ReturnType<typeof normalizeTurnInput>, opts: 
     await awaitVectors();
     const order = loaded.map((_, c) => fused(c, floorFor));
     const nearHit = cos.some(a => a?.some(x => x >= floorFor));
-    if (!pick && ranks.every(r => r.idfSum === 0) && !nearHit) return finish({ ...base, no_skill: true, no_skill_reason: 'no_match', block_reason: 'no_match' }, { tokens: 0, suggested: [], resuggested: [] });
+    const maybeSelector = /(?:^|[\s(])[$@/]|\bskill\b/i.test(input.message);
+    if (!pick && ranks.every(r => r.idfSum === 0) && !nearHit && !maybeSelector) return finish({ ...base, no_skill: true, no_skill_reason: 'no_match', block_reason: 'no_match' }, { tokens: 0, suggested: [], resuggested: [] });
 
     interface Cand { c: number; doc: number; score: number; id: string; explicit: boolean; picked?: boolean }
     const near = (x: { c: number; doc: number }) => (cos[x.c] ? cos[x.c]![x.doc]! >= floorFor : false);
@@ -531,13 +532,21 @@ async function resolveInner(input: ReturnType<typeof normalizeTurnInput>, opts: 
       seen.add(x.id);
       if (window.length < kEff && !excluded.has(x.id) && (x.explicit || !metaOf(x.c, x.doc).dep) && !(others && metaOf(x.c, x.doc).aud) && MATCH_STRENGTHS.indexOf(strengthOf(x)) <= floor) window.push(x);
     };
-    loaded.forEach((_, c) => {
+    loaded.forEach((l, c) => {
       for (const r of ranks[c]!.ranked) {
         if (!ranks[c]!.nameHits.has(r.doc)) continue;
         const m = metaOf(c, r.doc);
         if (!seen.has(m.id) && mentionsSkill(input.message, m.id, m.name)) admit({ c, doc: r.doc, score: r.score, id: m.id, explicit: true });
       }
+      if (maybeSelector && window.length < kEff) {
+        for (let d = 0; d < l.ix.n && window.length < kEff; d++) {
+          if (ranks[c]!.nameHits.has(d)) continue;
+          const m = metaOf(c, d);
+          if (!seen.has(m.id) && mentionsSkill(input.message, m.id, m.name)) admit({ c, doc: d, score: 0, id: m.id, explicit: true });
+        }
+      }
     });
+    if (!pick && ranks.every(r => r.idfSum === 0) && !nearHit && window.length === 0) return finish({ ...base, no_skill: true, no_skill_reason: 'no_match', block_reason: 'no_match' }, { tokens: 0, suggested: [], resuggested: [] });
     for (const id of pick?.ids ?? []) {
       const at = offered.get(id)!;
       if (!seen.has(id)) admit({ ...at, score: ranks[at.c]!.ranked.find(r => r.doc === at.doc)?.score ?? 0, id, explicit: false, picked: true });

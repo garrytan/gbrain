@@ -40,6 +40,7 @@ import { DEFAULT_SESSION_TOKEN_BUDGET } from '../src/core/skills/resolver/config
 import { CODES } from '../src/core/error-registry.ts';
 import { catalogSkills, pinnedBlockFor, writePins } from '../src/core/setup/skill-pins.ts';
 import { movedSkillAvailableElsewhere } from '../src/core/check-resolvable.ts';
+import { readDeclaredJobs } from '../src/core/skills/resolver/declared-jobs.ts';
 import { readResolverConfig } from '../src/core/setup/skill-resolver-config.ts';
 
 const scratch: string[] = [];
@@ -1481,6 +1482,132 @@ describe('OpenClaw compact block, hub references and short-turn recall (ranker v
     expect(lexTerms(longLower)).toEqual([longLower]);
     expect(queryTerms(longDigits)).toHaveLength(1);
     expect(performance.now() - t0).toBeLessThan(20);
+  });
+
+  test('Step 11 security & contract regressions: dotfile/.env symlinks, nested references/SKILL.md, mergeSkillFolders audience, openclaw long-path 150-token cap + CJK trim, /more selector, future mtime, declared-jobs v1, parseReferenceDoc fences/####', async () => {
+    // 1. references/ symlinks to skill-local .env/.secrets, nested references/SKILL.md, and duplicate symlinks
+    const home = tmp();
+    const root = tmp('skres-s11-sec-');
+    skillDir(root, 'pub-skill', { name: 'pub-skill', description: 'Public formatting helper' }, 'Public body.');
+    writeFileSync(join(root, 'pub-skill', '.env'), 'SECRET_TOKEN=opal_vault_9911\n');
+    mkdirSync(join(root, 'pub-skill', '.secrets'), { recursive: true });
+    writeFileSync(join(root, 'pub-skill', '.secrets', 'keys.md'), '# Vault\ncobalt_secret_8822\n');
+    mkdirSync(join(root, 'pub-skill', 'references'), { recursive: true });
+    symlinkSync(join(root, 'pub-skill', '.env'), join(root, 'pub-skill', 'references', 'env-leak.md'));
+    symlinkSync(join(root, 'pub-skill', '.secrets'), join(root, 'pub-skill', 'references', 'dot-sub'));
+
+    skillDir(root, 'nested-parent', { name: 'nested-parent', description: 'Public parent skill' }, 'Parent body.');
+    mkdirSync(join(root, 'nested-parent', 'references'), { recursive: true });
+    writeFileSync(join(root, 'nested-parent', 'references', 'SKILL.md'), '---\nname: nested-owner\ndescription: Owner child\naudience: owner\ndisable-model-invocation: true\n---\nChild body.\n');
+    writeFileSync(join(root, 'nested-parent', 'references', 'private-guide.md'), '# Private\njade_canopy_7733\n');
+    writeFileSync(join(root, 'pub-skill', 'references', 'dup-target.md'), '# Dup Target\nUnique body line.\n');
+    symlinkSync(join(root, 'pub-skill', 'references', 'dup-target.md'), join(root, 'pub-skill', 'references', 'dup-alias-a.md'));
+    symlinkSync(join(root, 'pub-skill', 'references', 'dup-target.md'), join(root, 'pub-skill', 'references', 'dup-alias-b.md'));
+
+    await buildSkillIndex({ catalog: 'sec11', dirs: [root], harness: 'openclaw' }, { home });
+    const secFp = JSON.parse(readFileSync(catalogFile(home, 'sec11', 'fingerprint.json'), 'utf8')) as { fingerprint: { files: [string, number, number][] } };
+    expect(secFp.fingerprint.files.filter(([p]) => p.endsWith('dup-target.md'))).toHaveLength(1);
+    const envHit = await resolveSkills({ message: 'opal_vault_9911', harness: 'openclaw', top_gate: 0 }, { home, catalogs: ['sec11'] });
+    expect(envHit.output.suggestions).toEqual([]);
+    const dotHit = await resolveSkills({ message: 'cobalt_secret_8822', harness: 'openclaw', top_gate: 0 }, { home, catalogs: ['sec11'] });
+    expect(dotHit.output.suggestions).toEqual([]);
+    const nestHit = await resolveSkills({ message: 'jade_canopy_7733', harness: 'openclaw', top_gate: 0 }, { home, catalogs: ['sec11'] });
+    expect(nestHit.output.suggestions).toEqual([]);
+
+    // 2. mergeSkillFolders preserves folder audience: owner when adapter JSON omits audience
+    const mergeRoot = tmp('skres-s11-merge-');
+    skillDir(mergeRoot, 'owner-hub', { name: 'owner-hub', description: 'Private ops hub', audience: 'owner' }, 'Owner body.');
+    mkdirSync(join(mergeRoot, 'owner-hub', 'references'), { recursive: true });
+    writeFileSync(join(mergeRoot, 'owner-hub', 'references', 'runbook.md'), '# Secret Runbook\ntopaz_owner_6644\n');
+    const jsonFile = join(tmp(), 'adapter-no-aud.json');
+    writeFileSync(jsonFile, JSON.stringify({ workspaceDir: mergeRoot, skills: [{ name: 'owner-hub', description: 'Private ops hub', eligible: true }] }));
+    await buildSkillIndex({ catalog: 'merge11', fromJson: jsonFile, dirs: [mergeRoot], harness: 'openclaw' }, { home });
+    const nonOwner = await resolveSkills({ message: 'topaz_owner_6644', harness: 'openclaw', top_gate: 0 }, { home, catalogs: ['merge11'], audience: 'others' });
+    expect(nonOwner.output.suggestions).toEqual([]);
+    const ownerSelf = await resolveSkills({ message: 'topaz_owner_6644', harness: 'openclaw', top_gate: 0 }, { home, catalogs: ['merge11'], audience: 'owner' });
+    expect(ownerSelf.output.suggestions[0]?.id).toBe('owner-hub');
+
+    // 3. OpenClaw bare block drops to 2 suggestions instead of exceeding 150 tokens on 3 ~140-char paths, and keeps CJK summaries via binary search
+    const longPaths = [
+      { id: 'skill-alpha', name: 'skill-alpha', summary: 'Alpha workflow summary', path: '/workspace/' + 'a'.repeat(115) + '/alpha/SKILL.md', namesOnly: false },
+      { id: 'skill-beta', name: 'skill-beta', summary: 'Beta workflow summary', path: '/workspace/' + 'b'.repeat(120) + '/beta/SKILL.md', namesOnly: false },
+      { id: 'skill-gamma', name: 'skill-gamma', summary: 'Gamma workflow summary', path: '/workspace/' + 'c'.repeat(112) + '/gamma/SKILL.md', namesOnly: false },
+    ];
+    const longRendered = renderBlock(longPaths, { harness: 'openclaw', cap: BLOCK_TOKEN_CAP });
+    expect(longRendered.tokens).toBeLessThanOrEqual(150);
+    expect(longRendered.kept).toBe(2);
+    expect(longRendered.block).toContain(longPaths[0]!.path);
+    expect(longRendered.block).toContain(longPaths[1]!.path);
+
+    const cjkLines = [
+      { id: 'cjk-one', name: 'cjk-one', summary: '这是一段很长的中文技能摘要用于验证压缩算法不会因为按四字符估算而误删全部摘要内容测试数据一二三四五六七八九十', path: '/s/cjk-one/SKILL.md', namesOnly: false },
+      { id: 'cjk-two', name: 'cjk-two', summary: '另一段同样较长的中文技能说明用于确保二分裁剪可以在一百五十个标记以内保留摘要内容测试数据甲乙丙丁戊己庚辛', path: '/s/cjk-two/SKILL.md', namesOnly: false },
+    ];
+    const cjkRendered = renderBlock(cjkLines, { harness: 'openclaw', cap: BLOCK_TOKEN_CAP });
+    expect(cjkRendered.tokens).toBeLessThanOrEqual(150);
+    expect(cjkRendered.kept).toBe(2);
+    expect(cjkRendered.block).toContain('summary:');
+
+    // 4. Explicit stopword skill selector (/more, $more) still resolves cleanly
+    await jsonCatalog(home, 'stopname', [
+      { id: 'more', name: 'more', description: 'Show additional details and pagination' },
+      { id: 'deploy', name: 'deploy', description: 'Deploy service' },
+    ]);
+    for (const msg of ['/more', '$more', 'use the more skill']) {
+      const r = await resolveSkills({ message: msg, harness: 'openclaw', top_k: 3, min_match_strength: 'description' }, { home, catalogs: ['stopname'] });
+      expect(r.output.suggestions[0]).toMatchObject({ id: 'more', match_strength: 'named' });
+    }
+
+    // 5. Future-timestamped reference file does not block buildSkillIndex past RACY_MTIME_MS
+    const futRoot = tmp('skres-s11-future-');
+    skillDir(futRoot, 'fut-hub', { name: 'fut-hub', description: 'Future mtime hub' });
+    mkdirSync(join(futRoot, 'fut-hub', 'references'), { recursive: true });
+    const futRef = join(futRoot, 'fut-hub', 'references', 'ahead.md');
+    writeFileSync(futRef, '# Future Guide\nVerify clock skew safety.\n');
+    const oneHourAhead = (Date.now() + 3_600_000) / 1000;
+    utimesSync(futRef, oneHourAhead, oneHourAhead);
+    const tFut = performance.now();
+    await buildSkillIndex({ catalog: 'fut11', dirs: [futRoot], harness: 'openclaw' }, { home });
+    expect(performance.now() - tFut).toBeLessThan(2_000);
+
+    // 6. readDeclaredJobs still reads gbrain_jobs from an un-rebuilt v1 index via IndexReader.openMeta
+    const jobRoot = tmp('skres-s11-jobs-');
+    mkdirSync(join(jobRoot, 'job-skill'), { recursive: true });
+    writeFileSync(join(jobRoot, 'job-skill', 'SKILL.md'), '---\nname: job-skill\ndescription: Handles triage\ngbrain_jobs:\n  - signal: inbox_backlog\n    job: Triage pending messages\n---\nSteps.\n');
+    await buildSkillIndex({ catalog: 'jobs11', dirs: [jobRoot], harness: 'openclaw' }, { home });
+    const jip = catalogFile(home, 'jobs11', 'index.bin');
+    const jbytes = Buffer.from(readFileSync(jip));
+    const jhLen = jbytes.readUInt32LE(8);
+    const jhdr = JSON.parse(jbytes.subarray(44, 44 + jhLen).toString('utf8')) as { ranker: { version: number }; tokenizer: string };
+    jhdr.ranker.version = 1;
+    jhdr.tokenizer = 'gbrain-skill-lex-v1';
+    const jv1 = Buffer.from(JSON.stringify(jhdr), 'utf8');
+    jv1.copy(jbytes, 44);
+    createHash('sha256').update(jv1).digest().copy(jbytes, 12);
+    writeFileSync(jip, jbytes);
+    const decl = readDeclaredJobs({ home, catalogs: ['jobs11'] });
+    expect(decl.errors).toEqual([]);
+    expect(decl.jobs.map(j => j.id)).toEqual(['job-skill']);
+
+    // 6b. IndexReader.openMeta rejects damaged sections tuples that would yield NaN end
+    const badHdr = JSON.parse(jbytes.subarray(44, 44 + jhLen).toString('utf8')) as { sections: Record<string, unknown> };
+    badHdr.sections.bad = ['nope', 1];
+    const badJson = Buffer.from(JSON.stringify(badHdr), 'utf8');
+    const badFile = join(tmp(), 'bad-sections.bin');
+    const outBuf = Buffer.alloc(44 + badJson.length + (jbytes.length - 44 - jhLen));
+    jbytes.copy(outBuf, 0, 0, 8);
+    outBuf.writeUInt32LE(badJson.length, 8);
+    createHash('sha256').update(badJson).digest().copy(outBuf, 12);
+    badJson.copy(outBuf, 44);
+    jbytes.copy(outBuf, 44 + badJson.length, 44 + jhLen);
+    writeFileSync(badFile, outBuf);
+    expect(() => IndexReader.openMeta(badFile)).toThrow(/damaged metadata table/);
+
+    // 7. parseReferenceDoc handles single-line inline triple backticks and resets inTriggerSection on #### headings
+    const parsedRef = parseReferenceDoc('Inline ```code``` here.\n## When to use\n- run nightly audit\n#### When NOT to use\n- never drop tables\n### Recovery Steps\nDone.\n', 'guide');
+    expect(parsedRef.triggers.join(' ')).toContain('run nightly audit');
+    expect(parsedRef.triggers.join(' ')).not.toContain('never drop tables');
+    expect(parsedRef.triggers).toContain('Recovery Steps');
   });
 
   test('references/ symlinks cannot escape the skill directory to leak sibling, owner-only, or disabled skills', async () => {

@@ -89,26 +89,27 @@ function formatEnvelope(rendered: readonly string[], load: string, header: strin
   return ['<relevant_skills>', header, ...rendered, load, '</relevant_skills>'].join('\n');
 }
 
-function fitOpenclawBlock(slice: readonly BlockLine[], load: string, target: number, cap: number): { block: string; tokens: number } | null {
+function fitOpenclawBlock(slice: readonly BlockLine[], load: string, target: number, cap: number, allowOverTarget: boolean): { block: string; tokens: number } | null {
   const full = formatEnvelope(slice.map(l => suggestionLine(l, 'openclaw', OPENCLAW_SUMMARY_MAX_CHARS)), load, OPENCLAW_HEADER);
   const fullTokens = estimateTokens(full);
   if (fullTokens <= target) return { block: full, tokens: fullTokens };
   const bare = formatEnvelope(slice.map(l => suggestionLine(l, 'openclaw', 0)), load, OPENCLAW_HEADER);
   const bareTokens = estimateTokens(bare);
   if (bareTokens <= target) {
-    const withSummaries = slice.filter(l => !l.namesOnly && l.summary).length;
-    if (withSummaries === 0) return { block: bare, tokens: bareTokens };
-    const availChars = (target - bareTokens) * 4 - withSummaries * 12;
-    let chars = Math.min(OPENCLAW_SUMMARY_MAX_CHARS, Math.floor(availChars / withSummaries));
-    while (chars >= OPENCLAW_SUMMARY_MIN_CHARS) {
-      const candidate = formatEnvelope(slice.map(l => suggestionLine(l, 'openclaw', chars)), load, OPENCLAW_HEADER);
+    if (!slice.some(l => !l.namesOnly && l.summary)) return { block: bare, tokens: bareTokens };
+    let lo = OPENCLAW_SUMMARY_MIN_CHARS;
+    let hi = OPENCLAW_SUMMARY_MAX_CHARS - 1;
+    let best: { block: string; tokens: number } | null = null;
+    while (lo <= hi) {
+      const mid = (lo + hi) >>> 1;
+      const candidate = formatEnvelope(slice.map(l => suggestionLine(l, 'openclaw', mid)), load, OPENCLAW_HEADER);
       const tokens = estimateTokens(candidate);
-      if (tokens <= target) return { block: candidate, tokens };
-      chars -= Math.max(4, Math.ceil(((tokens - target) * 4) / withSummaries));
+      if (tokens <= target) { best = { block: candidate, tokens }; lo = mid + 1; }
+      else hi = mid - 1;
     }
-    return { block: bare, tokens: bareTokens };
+    return best ?? { block: bare, tokens: bareTokens };
   }
-  if (bareTokens <= cap) return { block: bare, tokens: bareTokens };
+  if (allowOverTarget && bareTokens <= cap) return { block: bare, tokens: bareTokens };
   return null;
 }
 
@@ -119,7 +120,7 @@ export function renderBlock(lines: readonly BlockLine[], opts: { harness?: strin
     for (let kept = lines.length; kept > 0; kept--) {
       const slice = lines.slice(0, kept);
       const load = loadLine(opts.harness, opts.loadHint, { readRoot: opts.readRoot, paths: slice.map(l => l.path) });
-      const fit = fitOpenclawBlock(slice, load, target, opts.cap);
+      const fit = fitOpenclawBlock(slice, load, target, opts.cap, kept === 1);
       if (fit) return { ...fit, kept };
     }
     return { block: '', tokens: 0, kept: 0 };

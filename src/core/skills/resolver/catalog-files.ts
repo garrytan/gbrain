@@ -13,7 +13,7 @@ import { catalogFile, skillIndexRoot, validCatalogName } from './paths.ts';
 import type { BuildReceipt } from './build.ts';
 import type { DirFingerprint } from './sources.ts';
 
-const RECEIPT_CAP_BYTES = 32 * 1024 * 1024;
+export const RECEIPT_CAP_BYTES = 32 * 1024 * 1024;
 
 export function readReceipt(home: string, name: string): BuildReceipt | null {
   try {

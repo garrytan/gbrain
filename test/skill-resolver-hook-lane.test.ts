@@ -1169,6 +1169,52 @@ describe('skill-resolver lane: pins and session_start at SessionStart', () => {
     expect(startContext(r)).toContain('id: "deploy-widget"');
     expect(spawnStamps(b)).toContain('spawn-claude-code-user.stamp');
   });
+
+  test('SessionStart rebuilds incompatible claude-code-plugins with >1 MiB receipt, and UserPromptSubmit skips healthy siblings when an incompatible catalog lacks rebuild_argv', async () => {
+    const b = box();
+    seedSkills(claudeSkills(b));
+    await setup(b, 'claude-code');
+    const plugDir = join(b.root, 'plug-skills');
+    seedSkills(plugDir);
+    await buildCatalog(b, CLAUDE_PLUGINS_CATALOG, plugDir, 'claude-code');
+
+    // Downgrade claude-code-plugins to ranker v1 and pad receipt.json past the 1 MiB config cap.
+    const plugCat = join(catalogRoot(b), CLAUDE_PLUGINS_CATALOG);
+    const rp = join(plugCat, 'receipt.json');
+    const rec = readJson(rp);
+    rec.ranker.version = 1;
+    rec.ranker.tokenizer = 'gbrain-skill-lex-v1';
+    rec.extra_pad = 'p'.repeat(1_150_000);
+    writeFileSync(rp, JSON.stringify(rec));
+    const ip = join(plugCat, 'index.bin');
+    const bytes = Buffer.from(readFileSync(ip));
+    const hLen = bytes.readUInt32LE(8);
+    const hdr = JSON.parse(bytes.subarray(44, 44 + hLen).toString('utf8')) as { ranker: { version: number }; tokenizer: string };
+    hdr.ranker.version = 1;
+    hdr.tokenizer = 'gbrain-skill-lex-v1';
+    const v1Hdr = Buffer.from(JSON.stringify(hdr), 'utf8');
+    expect(v1Hdr.length).toBe(hLen);
+    v1Hdr.copy(bytes, 44);
+    createHash('sha256').update(v1Hdr).digest().copy(bytes, 12);
+    writeFileSync(ip, bytes);
+    rmSync(join(plugCat, 'stale.stamp'), { force: true });
+    for (const s of spawnStamps(b)) rmSync(join(catalogRoot(b), 'logs', s), { force: true });
+
+    // 1. SessionStart must schedule claude-code-plugins even though its receipt is >1 MiB and user catalog is already v2.
+    const rStart = await hook(b, wired(b, 'claude-code', 'SessionStart'), { source: 'startup', session_id: 'v1-plug-start' }, WIDE);
+    expect(rStart.exitCode).toBe(0);
+    expect(spawnStamps(b)).toContain(`spawn-${CLAUDE_PLUGINS_CATALOG}.stamp`);
+    expect(spawnStamps(b)).not.toContain('spawn-claude-code-user.stamp');
+
+    // 2. If the incompatible catalog has no rebuild_argv, UserPromptSubmit must NOT spuriously rebuild the healthy v2 user catalog.
+    delete rec.build.rebuild_argv;
+    writeFileSync(rp, JSON.stringify(rec));
+    for (const s of spawnStamps(b)) rmSync(join(catalogRoot(b), 'logs', s), { force: true });
+    const rPrompt = await hook(b, wired(b, 'claude-code'), { prompt: 'deploy the widget', session_id: 'v1-plug-turn', hook_event_name: 'UserPromptSubmit' }, WIDE);
+    expect(rPrompt.exitCode).toBe(0);
+    expect(spawnStamps(b)).not.toContain('spawn-claude-code-user.stamp');
+    expect(spawnStamps(b)).not.toContain(`spawn-${CLAUDE_PLUGINS_CATALOG}.stamp`);
+  });
 });
 
 

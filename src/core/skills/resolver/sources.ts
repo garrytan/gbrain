@@ -32,9 +32,9 @@
  * an ancestor holds a Claude Code plugin manifest (.claude-plugin/plugin.json).
  */
 import { existsSync, lstatSync, readdirSync, realpathSync, statSync } from 'node:fs';
-import { basename, dirname, join, sep } from 'node:path';
+import { basename, dirname, join, relative, sep } from 'node:path';
 import { ResolverError } from './errors.ts';
-import { readBounded, readHead } from './fsutil.ts';
+import { readBounded, readHead, readHeadRegular } from './fsutil.ts';
 import { boundBody, cleanText, parseReferenceDoc, parseSkillDoc, parseSkillJobs, REF_FILE_CAP_BYTES, restricted, SKILL_FILE_CAP_BYTES, type SkillJob } from './frontmatter.ts';
 import { parseRoutingTable } from './routing.ts';
 import { listingKey, skippedEntry } from './catalog-files.ts';
@@ -142,17 +142,22 @@ function readSkillReferences(
   if (budget.refFiles >= MAX_TOTAL_REF_FILES) return {};
   let skillReal: string;
   try { skillReal = realpathSync(skillDir); } catch { return {}; }
-  const allowed = (p: string) => inside(p) && (p === skillReal || p.startsWith(skillReal + sep));
+  const allowed = (p: string) => {
+    if (!inside(p) || !(p === skillReal || p.startsWith(skillReal + sep))) return false;
+    const rel = relative(skillReal, p);
+    return !rel || !rel.split(sep).some(seg => seg !== '' && skippedEntry(seg));
+  };
   const refRoot = join(skillDir, 'references');
   let rootReal: string;
   try {
     lstatSync(refRoot);
     rootReal = realpathSync(refRoot);
-    if (!allowed(rootReal) || !statSync(rootReal).isDirectory()) return {};
+    if (!allowed(rootReal) || !statSync(rootReal).isDirectory() || existsSync(join(rootReal, 'SKILL.md'))) return {};
   } catch {
     return {};
   }
   const visited = new Set<string>([rootReal]);
+  const seenFiles = new Set<string>();
   const queue: [string, number][] = [[refRoot, 0]];
   const triggers: string[] = [];
   const seenTrig = new Set<string>();
@@ -176,7 +181,7 @@ function readSkillReferences(
     for (const name of names) {
       if (refCount >= MAX_REF_FILES || budget.refFiles >= MAX_TOTAL_REF_FILES) break;
       const full = join(dir, name);
-      let real = full;
+      let real: string;
       let st;
       try {
         const l = lstatSync(full);
@@ -186,7 +191,8 @@ function readSkillReferences(
           st = statSync(real);
         } else {
           st = l;
-          if (st.isDirectory()) real = realpathSync(full);
+          real = realpathSync(full);
+          if (!allowed(real)) continue;
         }
       } catch { continue; }
       if (st.isDirectory()) {
@@ -197,12 +203,18 @@ function readSkillReferences(
         }
         continue;
       }
-      if (!st.isFile() || name.toLowerCase() === 'skill.md' || basename(real).toLowerCase() === 'skill.md' || !name.toLowerCase().endsWith('.md')) continue;
-      let text: string;
-      try { text = readHead(real, REF_FILE_CAP_BYTES).bytes.toString('utf8'); } catch { continue; }
+      const lowerName = name.toLowerCase();
+      const lowerReal = basename(real).toLowerCase();
+      if (!st.isFile() || lowerName === 'skill.md' || lowerReal === 'skill.md' || !lowerName.endsWith('.md') || !lowerReal.endsWith('.md')) continue;
+      if (seenFiles.has(real)) continue;
+      let head: { bytes: Buffer; size: number; mtimeMs: number } | null;
+      try { head = readHeadRegular(real, REF_FILE_CAP_BYTES); } catch { continue; }
+      if (!head) continue;
+      seenFiles.add(real);
+      const text = head.bytes.toString('utf8');
       refCount++;
       budget.refFiles++;
-      fp.files.push([real, st.size, st.mtimeMs]);
+      fp.files.push([real, head.size, head.mtimeMs]);
       const stemName = name.slice(0, -3);
       const parsed = parseReferenceDoc(text, stemName);
       for (const t of parsed.triggers) {
@@ -420,7 +432,7 @@ export function mergeSkillFolders(json: SourceRead, folders: SourceRead): Source
       ...(s.refDescription ?? f.refDescription ? { refDescription: s.refDescription ?? f.refDescription } : {}),
       ...(s.refBody ?? f.refBody ? { refBody: s.refBody ?? f.refBody } : {}),
       ...(s.path ?? f.path ? { path: s.path ?? f.path } : {}),
-      ...deprecation(s.deprecated ?? f.deprecated, s.replacedBy ?? f.replacedBy), ...(s.jobs ?? f.jobs ? { jobs: s.jobs ?? f.jobs } : {}) };
+      ...deprecation(s.deprecated ?? f.deprecated, s.replacedBy ?? f.replacedBy), ...(s.audience ?? f.audience ? { audience: s.audience ?? f.audience } : {}), ...(s.jobs ?? f.jobs ? { jobs: s.jobs ?? f.jobs } : {}) };
   });
   return { ...json, skills };
 }

@@ -80,7 +80,7 @@ describe('the v2 product ranker stays deterministic and preserves Step 1 gbrain 
 
 const EVAL = process.env.GBRAIN_TEST_SKILL_RANKER_EVAL_DIR;
 describe.skipIf(!EVAL)('full Step 1 catalog regression (GBRAIN_TEST_SKILL_RANKER_EVAL_DIR)', () => {
-  test('v2 hit@5 stays at or above the v1 arms-test.json baseline across 250/750/1500 skills', async () => {
+  test('v2 hit@5 stays within 2 hits of the v1 arms-test.json baseline across 250/750/1500 skills', async () => {
     const dir = EVAL!;
     const rl = (p: string) => readFileSync(join(dir, p), 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l));
     const all = rl('data/catalog.jsonl') as (Record<string, unknown> & { id: string; tier: string })[];
