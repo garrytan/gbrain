@@ -102,6 +102,33 @@ describe('the swap plan re-checks the evidence integrity after its last wait', (
     });
   });
 
+  test('a new epoch published while the re-check reads the ledger refuses evidence_epoch_changed, never a plan on the old epoch', async () => {
+    await withEnv({ GBRAIN_HOME: home() }, async () => {
+      const now = new Date();
+      const { dir, epoch } = shadowWithEpoch(now);
+      const original = ledgerModule.eachLedgerDay;
+      let scans = 0;
+      let next = '';
+      let spy: { mockRestore(): void } | null = null;
+      try {
+        // Armed after the status read: a shadow child with a new addon opens a new epoch mid-scan.
+        const run = await plan(now, () => {
+          spy = spyOn(ledgerModule, 'eachLedgerDay').mockImplementation((d, first, each) => {
+            if (scans++ === 0) next = ensureEpoch(dir, { seed_id: SEED.seed_id, rust_addon_sha256: 'b'.repeat(64), comparator_version: 1, adapter_version: 'abi1.catalog3', capability_set_hash: capabilitySetHash(['pages']), readiness_policy_hash: 'p' }, now.getTime() + 1).epoch_id;
+            return original(d, first, each);
+          });
+        });
+        expect(scans).toBe(1);
+        expect(next).not.toBe(epoch); // the injection published another epoch
+        expect(run.stdout).toBe(''); // before the fix: a plan, judged on the old epoch's status
+        expect(run.code).toBe(1);
+        const env = JSON.parse(run.error);
+        expect(env.reason).toBe('evidence_epoch_changed');
+        expect(String(env.detail)).toContain(`epoch before: ${epoch}; epoch after: ${epoch}:epoch_changed`);
+      } finally { (spy as { mockRestore(): void } | null)?.mockRestore(); }
+    });
+  });
+
   test('a ledger line cut off after the status read (a client child, which writes no loss record, died mid-append) refuses evidence_epoch_changed, never a plan', async () => {
     await withEnv({ GBRAIN_HOME: home() }, async () => {
       const now = new Date();

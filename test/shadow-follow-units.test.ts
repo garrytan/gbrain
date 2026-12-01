@@ -171,6 +171,32 @@ describe('follow child', () => {
     expect(state(4)).toMatchObject({ value: { valid: false, invalidated_reason: 'later_reason' } });
   });
 
+  test('a loss while the start doubt shows is on disk at once, not behind the write throttle: a child stopped before its next write leaves it for the restart', async () => {
+    const dir = tmp();
+    writeSeedRecord(dir, SEED);
+    const { child } = childOn(dir, {}, true, () => 5_000); // the clock never moves: every throttled write is held
+    child.tick(); // a write just now: the next unforced one waits a second
+    child.handle({ t: 'watermark', valid: false, reason: 'apply_failed:busy' });
+    for (let i = 0; i < 50; i++) await Promise.resolve(); // the event ran; the child is then stopped, with no close and no later write
+    expect(readFollowerFile(dir)!).toMatchObject({ coverage_lost: true, watermark: { valid: false, invalidated_reason: 'not_reconciled' } }); // before the fix: no coverage_lost on disk
+    const stopped = readFileSync(join(dir, 'follower.json')); // what a stop at this point leaves
+    await child.close(); // ends this session's work; the file is put back as the stop left it
+    writeFileSync(join(dir, 'follower.json'), stopped);
+    const next = childOn(dir, {}, true, () => 6_000).child;
+    next.handle(rpc(1, 'state'));
+    await next.close();
+    expect(next.coverageSound(next.fullInvalidations())).toBe(false); // the restart takes no recall sample until a full pass
+    const clean = tmp(); // control: a session with no loss restarts sound
+    writeSeedRecord(clean, SEED);
+    const first = childOn(clean, {}, true, () => 5_000).child;
+    first.tick();
+    await first.close();
+    const again = childOn(clean, {}, true, () => 6_000).child;
+    again.handle(rpc(1, 'state'));
+    await again.close();
+    expect(again.coverageSound(again.fullInvalidations())).toBe(true);
+  });
+
   test('a dirty relation is settled by a pass for it that started after it; a full pass settles everything older', async () => {
     const dir = tmp();
     writeSeedRecord(dir, SEED);

@@ -233,7 +233,8 @@ describe('a sealed close', () => {
       expect(readFollowerFile(dir)!.seal).toBeUndefined();
       const later = next(dir);
       expect(sealShown(dir)).toMatchObject({ outcome: 'refused', reason: 'seal_revoked' });
-      await refused(later, (await s.ask<{ continuity: string }>('state')).continuity);
+      // A coverage loss is on disk at once, with its reason: the next session keeps that first reason, as after any later write.
+      await refused(later, (await s.ask<{ continuity: string }>('state')).continuity, what === 'a watermark invalidation' ? 'relation_dirty' : undefined);
     });
   }
 

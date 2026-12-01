@@ -46,6 +46,8 @@ export const SHADOW_HEARTBEAT_MS = 5_000;
 export const SHADOW_CHILD_EXIT_DEADLINE_MS = 30_000;
 /** At a termination signal, how long running comparisons get to write their rows (under the cleanup pass's own deadline, process-cleanup.ts). */
 export const SHADOW_SIGNAL_SETTLE_MS = 1_000;
+/** The most bytes of first Rust answers the queued reruns keep (a rerun whose first privacy question stays open asks it again with that answer): a rerun past it is not queued and its sample closes `skipped:queue_full`, never compared. */
+export const SHADOW_RERUN_QUEUE_BYTES = 16 * 1024 * 1024;
 /** A timer that never keeps the process alive on its own. */
 const unrefTimer = <T>(timer: T): T => { (timer as { unref?: () => void }).unref?.(); return timer; };
 /** Timed-out calls that may still be running at once; past it new reads are shed and the heartbeat stops, so the supervisor restarts the child. */
@@ -101,6 +103,8 @@ export interface ShadowChildDeps {
   /** Seams for tests: the wait before a rerun after a moved check (default: a timer that the end of input cuts short) and its jitter source. */
   sleep?: (ms: number) => Promise<void>;
   random?: () => number;
+  /** Seam for tests: the byte cap of the queued reruns' kept Rust answers (default SHADOW_RERUN_QUEUE_BYTES). */
+  rerunQueueBytes?: number;
 }
 
 interface ReadEvent {
@@ -125,7 +129,7 @@ interface ReadEvent {
 type ReplayAs = Pick<ReadEvent, 'access' | 'schema_version'>;
 
 /** A mismatch no one could explain, waiting for its stable rerun (plan decision 7); its ledger row is written when that ends. */
-/** `first`: the sample's first privacy question, its Rust answer and position; `open` when it was not answered clean and complete (child.ts `judge`). */
+/** `first`: the sample's first privacy question, its Rust answer (kept only while the question is open) and position; `open` when it was not answered clean and complete (child.ts `judge`). */
 interface RerunTask { event: ReadEvent; args: unknown[]; c: Classification; rustMs: number; rows: number | null; first: { open: boolean; rust: unknown; at: number } }
 
 /** A sample's first privacy question that was left open, asked once more at the sample's own position before its rerun: `clean` closes it (clean and complete), `violation` is a leak, `open` keeps it open. */
@@ -133,6 +137,35 @@ async function reaskFirst(ask: ReturnType<typeof createAsker>, t: RerunTask): Pr
   const expectList = SHADOW_READ_MEMBERS[t.event.op as ShadowReadMember] === 'ranked' || Array.isArray(t.event.result);
   const { verdict, complete } = await privacyVerdict(ask, t.args, t.event.result, t.first.rust, t.event.sid, 'sample', t.first.at, expectList);
   return verdict === 'violation' ? 'violation' : verdict === 'clean' && complete ? 'clean' : 'open';
+}
+
+/**
+ * The queued reruns: at most RERUN_QUEUE_BOUND of them, keeping at most `maxBytes` of first Rust answers (`add` is false
+ * past either, and the caller closes the sample `skipped:queue_full`). Each queued rerun counts as a running comparison
+ * of its epoch (evidence-writer.ts `begin`) from its pending row until its completion row: a stop's settle wait covers
+ * it, and one still running at the sign-out records the epoch as lost (`comparison_interrupted`), never a writer record
+ * opened after it. `drop` hands each rerun not yet started to `each` (which writes its row), then releases it.
+ */
+function createRerunQueue(run: (task: RerunTask) => Promise<void>, maxBytes: number, begin: (epoch: string | null) => (() => void) | null) {
+  const held = new Map<RerunTask, () => void>();
+  let bytes = 0;
+  const release = (task: RerunTask): void => { const done = held.get(task); held.delete(task); done?.(); };
+  const queue = createSerialQueue<RerunTask>(RERUN_QUEUE_BOUND, async (task) => { try { await run(task); } finally { release(task); } });
+  return {
+    add(task: RerunTask, epoch: string | null): boolean {
+      let size = 0;
+      try { size = task.first.open ? Buffer.byteLength(JSON.stringify(task.first.rust) ?? '') : 0; } catch { return false; }
+      if (bytes + size > maxBytes) return false;
+      const done = begin(epoch);
+      bytes += size;
+      held.set(task, () => { bytes -= size; done?.(); });
+      if (queue.add(task)) return true;
+      release(task);
+      return false;
+    },
+    drop(each: (task: RerunTask) => void): void { for (const task of queue.drop()) { try { each(task); } finally { release(task); } } },
+    idle: queue.idle,
+  };
 }
 
 function rowCount(encoded: unknown): number | null {
@@ -389,8 +422,6 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
   // Finished comparisons reach disk within a couple of seconds even when no more reads arrive; a kill loses at most that window, and the writer record it leaves makes the epoch read missing (evidence-writer.ts).
   const ledger = createEvidenceWriter({ dir: shadowDir, now, flushMs: deps.flushMs, exit: deps.exit, afterFlush: () => { summary.updated_at = new Date(now()).toISOString(); writeSummaryFile(shadowDir, summary); } });
   const flush = ledger.flush;
-  // A termination signal (a service stop signals the whole process group) runs the cleanup pass, then exits: asks end unanswered (an open privacy check is written open), comparisons get SHADOW_SIGNAL_SETTLE_MS to write their rows, then the held rows are appended and the writer records go; a comparison still running records its epoch as lost (evidence-writer.ts). A read still queued, or arriving, then is shed, never begun: begun after the sign-out, its writer record would outlive the exit and force a reseed.
-  const releaseSignalEnd = registerCleanup('shadow-evidence', async () => { closing = true; summary.child_shed += pending.splice(0).length; ask.closeAll(); await ledger.idle(SHADOW_SIGNAL_SETTLE_MS); ledger.finish(); });
 
   const begun = new WeakMap<ReadEvent, string | null>(); const epochOf = (event: ReadEvent): string | null => (begun.has(event) ? begun.get(event)! : curEpoch()); // the epoch a comparison began under (its writer record's): a read begun as a client stays a no-epoch row after a takeover
   const record = (event: ReadEvent, c: Classification, rustMs: number | null, rustRows: number | null, rerun?: string, privacyOpen = false): void => {
@@ -522,7 +553,9 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
       skip(safeCode((error as { code?: unknown })?.code));
     } finally { flush(true); } // a rerun is rare and slow: its row is written the moment it ends
   };
-  const reruns = createSerialQueue<RerunTask>(RERUN_QUEUE_BOUND, rerunOne); const waiter = createWaiter(deps.sleep); // the wait before a rerun: a timer nothing else waits on; the end of input cuts it short
+  const reruns = createRerunQueue(rerunOne, deps.rerunQueueBytes ?? SHADOW_RERUN_QUEUE_BYTES, ledger.begin); const waiter = createWaiter(deps.sleep); // the wait before a rerun: a timer nothing else waits on; the end of input cuts it short
+  // A termination signal (a service stop signals the whole process group) runs the cleanup pass, then exits: asks end unanswered (an open privacy check is written open), a rerun waiting for a quiet window ends, a queued rerun ends `skipped:child_closing`, comparisons and the running rerun get SHADOW_SIGNAL_SETTLE_MS to write their rows, then the held rows are appended and the writer records go; a comparison or rerun still running records its epoch as lost (evidence-writer.ts). A read still queued, or arriving, then is shed, never begun: begun after the sign-out, its writer record would outlive the exit and force a reseed.
+  const releaseSignalEnd = registerCleanup('shadow-evidence', async () => { closing = true; summary.child_shed += pending.splice(0).length; ask.closeAll(); waiter.close(); reruns.drop((t) => record(t.event, t.c, t.rustMs, t.rows, 'skipped:child_closing')); await ledger.idle(SHADOW_SIGNAL_SETTLE_MS); ledger.finish(); });
 
   // Vector recall (recall.ts): at most one reference run a minute, asked of the serving process off the request path.
   const recallGate = new IntervalGate(RECALL_INTERVAL_MS, now);
@@ -569,12 +602,12 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
       const first = { open: false }; const dirty = follow.dirtyNow();
       const c = await judge(event.op, event.args, event.result, encoded, event.sid, 'sample', capturedAt, dirty ? 'relation_dirty' : lagged, first);
       if (!lagged && !dirty && !dirtyAtStart && !follow.dirtyNow() && follow.invalidations() === marksAtStart && soundAtStart && follow.coverageSound(coverageAtStart)) scoreRecallLater(event, args, encoded); // a lagged or dirty read is no recall sample: the stores differed
-      const task: RerunTask = { event, args, c, rustMs, rows: rowCount(encoded), first: { open: first.open, rust: encoded, at: capturedAt } };
+      const task: RerunTask = { event, args, c, rustMs, rows: rowCount(encoded), first: { open: first.open, rust: first.open ? encoded : undefined, at: capturedAt } };
       if (c.outcome !== 'inconclusive') record(event, c, rustMs, task.rows);
       else if (!epochOf(event)) record(event, c, rustMs, task.rows, 'skipped:no_epoch');
       else {
         record(event, c, rustMs, task.rows, 'pending'); // unresolved is on disk first: status reads it as unexplained until its completion row, even if this child dies
-        if (!reruns.add(task)) record(event, c, rustMs, task.rows, 'skipped:queue_full');
+        if (!reruns.add(task, epochOf(event))) record(event, c, rustMs, task.rows, 'skipped:queue_full'); // past the count or the byte cap: closed, never compared
       }
     } catch (error) {
       recordRustError('read', error);
@@ -612,7 +645,7 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
   const owedRecord = readOwed(shadowDir, session);
   // The serving process ended our stdin: nothing it was asked can still be answered. A queued rerun ends as skipped.
   ask.closeAll(); waiter.close(); // a rerun waiting for a quiet window ends now, as skipped
-  for (const task of reruns.drop()) record(task.event, task.c, task.rustMs, task.rows, 'skipped:child_closing');
+  reruns.drop((task) => record(task.event, task.c, task.rustMs, task.rows, 'skipped:child_closing'));
   await drain();
   await reruns.idle();
   await recalling;

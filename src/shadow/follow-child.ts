@@ -537,10 +537,14 @@ export class FollowChild {
       if (mark) { mark.first = Math.min(mark.first, at); mark.n++; } else this.deferred.set(relation, { first: at, n: 1 });
       if (relation === 'facts') this.file!.fingerprints.relation_level_fact_writes = (this.file!.fingerprints.relation_level_fact_writes ?? 0) + 1;
     } else { this.fullAt = Math.max(this.fullAt ?? 0, until); this.fullInvalidationCount++; }
-    if (!CARRIED_DOUBT.has(reason)) this.file!.coverage_lost = true; // saved apart from the reason, which may stay a start doubt
+    // Saved apart from the reason, which may stay a start doubt; written at once and durably the moment it is first set,
+    // never behind the write throttle: a stop before the next write would lose it, and the restart would score recall.
+    // That write keeps the throttle's last write time, so the write of what caused the loss (a fact write's count) still goes out.
+    const lostNow = !CARRIED_DOUBT.has(reason) && this.file!.coverage_lost !== true;
+    if (lostNow) this.file!.coverage_lost = true;
     // The first reason is kept, except a confirmation waiting for its commit: what invalidated it is the reason then.
-    if (!w.valid && w.invalidated_reason !== SEAL_CONFIRM_PENDING) return;
-    w.valid = false; w.through = null; w.invalidated_reason = reason;
+    if (w.valid || w.invalidated_reason === SEAL_CONFIRM_PENDING) { w.valid = false; w.through = null; w.invalidated_reason = reason; }
+    if (lostNow) { const last = this.lastWrite; this.write(true, true); this.lastWrite = last; }
   }
 
   /** The store removed rows to make room for a write: the relation differs from the primary until a pass for it repairs it (a displaced page takes its tags with it, so `tags` too). */

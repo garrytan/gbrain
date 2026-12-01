@@ -183,6 +183,49 @@ describe('a child that dies before it signs out', () => {
     expect(status(dir).evidence?.evidence_missing).toEqual({ reason: 'comparison_interrupted', durable: true }); // before the fix: absent, the writer record removed and the epoch read whole
   }, 30_000);
 
+  test('a service stop (SIGTERM) while a rerun asks its first privacy question again lets it write its row before the sign-out: the record goes and the epoch stays whole', async () => {
+    const dir = seeded();
+    const file = join(tmp(), 'rerun-child.ts');
+    const src = (p: string) => JSON.stringify(join(import.meta.dir, '..', 'src', p));
+    // A privacy-filtered read whose Rust answer keeps a row the primary's lacks: its first privacy question cannot be
+    // answered (left open), so a rerun is queued and asks it again; the signal comes while that second question waits.
+    writeFileSync(file, `import { PassThrough } from 'node:stream';
+import { runShadowChild } from ${src('shadow/child.ts')};
+import { installSignalHandlers } from ${src('core/process-cleanup.ts')};
+installSignalHandlers();
+const [dir] = process.argv.slice(2);
+const input = new PassThrough();
+process.stdin.pipe(input);
+let asks = 0;
+const n = await runShadowChild(dir!, {
+  input, flushMs: 600000, heartbeatMs: 60000, childId: 'k1', passMs: 600000,
+  loadAddon: async () => ({ ok: true, addon: { target: 'linux-x64-glibc', engineAbi: 1, engineBuild: 'b1', catalogVersion: 3 } }) as never,
+  addonSha256: () => 'a'.repeat(64), capabilities: () => ['search', 'pages'], readinessPolicyHash: () => 'p1',
+  openEngine: () => ({ async connect() {}, async disconnect() {}, listPages: async () => [{ id: 2, source_id: 'default', slug: 'synthetic' }] }) as never,
+  exit: (code: number) => process.exit(code),
+  writeControl: (line: string) => {
+    const q = JSON.parse(line);
+    if (q.t !== 'ask' || q.kind !== 'privacy') return;
+    if (++asks === 1) queueMicrotask(() => input.write(JSON.stringify({ t: 'answer', id: q.id, session: q.session, ok: true, value: { verdict: 'privacy_check_unavailable', complete: false } }) + '\\n'));
+    else process.stderr.write('second-privacy-ask\\n');
+  },
+});
+process.exit(n >= 0 ? 0 : 2);
+`);
+    const proc = spawn(process.execPath, ['run', file, dir], { stdio: ['pipe', 'ignore', 'pipe'] });
+    procs.push(proc);
+    const exited = new Promise<number | null>((resolve) => proc.on('exit', (code) => resolve(code)));
+    let err = '';
+    proc.stderr!.on('data', (b) => { err += String(b); if (err.includes('second-privacy-ask')) proc.kill('SIGTERM'); });
+    proc.stdin!.write(JSON.stringify({ t: 'read', id: 1, sid: 's1', at: DAY1, op: 'listPages', primary_ms: 2, args: encodeValue([{ excludePrivate: true }]), result: encodeValue([]) }) + '\n');
+    expect(await exited).toBe(143);
+    expect(err).toContain('second-privacy-ask'); // the signal came while the rerun waited on its question
+    expect(writerRecords(dir)).toEqual([]); // before the fix: the sign-out ran first, the rerun's row then opened a new writer record (writer_interrupted: a reseed)
+    expect(status(dir).evidence?.evidence_missing).toBeUndefined();
+    const reruns = ledgerText(dir).trim().split('\n').filter(Boolean).map((l) => JSON.parse(l).rerun);
+    expect(reruns).toEqual(['pending', 'skipped:closing']); // the rerun's own row, written before the writer record went
+  }, 30_000);
+
   test('when neither the writer record nor the loss record can be written, the child exits before it compares anything', async () => {
     const dir = seeded();
     const fail = () => { throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' }); }; // a full disk: the epoch was written, nothing after it can be
@@ -407,4 +450,33 @@ describe('the integrity records', () => {
     expect(appendLedgerRows(dir, [row('e1')])).toBeNull();
     expect(existsSync(dir)).toBe(false);
   });
+});
+
+describe('the queued reruns', () => {
+  test('keep at most their byte cap of first Rust answers: a rerun past it closes skipped:queue_full, never queued', async () => {
+    const dir = seeded();
+    const input = new PassThrough();
+    const rows: ShadowLedgerRow[] = [];
+    const big = [{ id: 2, source_id: 'default', slug: 'synthetic', pad: 'x'.repeat(4_000) }]; // ~4 KB a first answer
+    const done = runShadowChild(dir, {
+      input, ...BASE, flushMs: 600_000, rerunQueueBytes: 6_000, onRow: (row) => { rows.push(row); },
+      openEngine: () => ({ async connect() {}, async disconnect() {}, listPages: async () => big }) as never,
+      // Every privacy question is answered open; a rerun's own ask is never answered, so the first rerun holds the queue.
+      writeControl: (line) => {
+        const q = JSON.parse(line);
+        if (q.t === 'ask' && q.kind === 'privacy') queueMicrotask(() => input.write(JSON.stringify({ t: 'answer', id: q.id, session: q.session, ok: true, value: { verdict: 'privacy_check_unavailable', complete: false } }) + '\n'));
+      },
+    });
+    const sample = (sid: string): string => JSON.stringify({ t: 'read', id: 1, sid, at: DAY1, op: 'listPages', primary_ms: 2, args: encodeValue([{ excludePrivate: true }]), result: encodeValue([]) }) + '\n';
+    input.write(sample('s1')); input.write(sample('s2')); input.write(sample('s3'));
+    await until(() => rows.filter((r) => r.rerun === 'pending').length === 3);
+    await new Promise((r) => setTimeout(r, 50));
+    const bySid = (sid: string) => rows.filter((r) => r.sid === sid).map((r) => r.rerun);
+    expect(bySid('s2')).toEqual(['pending', 'skipped:queue_full']); // before the fix: queued with its 4 KB answer, past the cap
+    expect(bySid('s3')).toEqual(['pending', 'skipped:queue_full']);
+    input.end();
+    await done;
+    expect(bySid('s1')).toEqual(['pending', 'skipped:closing']); // control: the first rerun, under the cap, was queued and ran
+    expect(writerRecords(dir)).toEqual([]);
+  }, 30_000);
 });
