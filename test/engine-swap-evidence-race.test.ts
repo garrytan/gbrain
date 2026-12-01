@@ -200,6 +200,70 @@ describe('the swap plan re-checks the evidence integrity after its last wait', (
     });
   });
 
+  /** A status that passes every criterion on 2026-12-01 (test/engine-swap-managed-storage.test.ts), for the shadow's open epoch. */
+  const readyStatus = (epoch: string): ShadowStatus => ({
+    epoch_id: epoch, epoch_started_at: '2026-11-20T00:00:00Z',
+    follower: { state: 'following', lag_ms: 0, lag_ms_p99_24h: 900, lag_ms_p99_epoch: 1200, queue_depth: 0, applied_rows: 5000, coverage_watermark: { valid: true, through: 'x', invalidated_reason: null } },
+    reconcile: { state: 'idle', consecutive_clean_full_passes: 3, last_clean_full_pass_at: '2026-11-30T12:00:00Z' },
+    write_comparisons: { state: 'on', sample_rate: 1, comparable: 1500, unexplained_difference: 0, uncomparable: 2, capability_missing: 0 },
+    fingerprints: { checked_rows: 900, mismatches: 0, probe: { state: 'pass', checked_at: '2026-11-30T00:00:00Z', server_version: '16', collation: 'C' } },
+    allocators: { verified: true, checked_at: '2026-11-30T00:00:00Z' },
+    seed: { seed_id: 's', finished_at: '2026-11-10T01:00:00Z', unseeded_gap_rows_total: 0 },
+    reads: { ops: [{ op: 'search', successful: 8000, minimum: 1000 }, { op: 'get_page', successful: 4000, minimum: 1000 }], capability_missing_7d: 0, rust_error_unresolved_7d: 0, diverged_unexplained_7d: 0 },
+    search: { trigram_exact_disagreements: 0, keyword_title: { ranker: 'ts_rank', exact_disagreements: 0 }, vector_recall_at_10: 0.99, primary_recall_at_10: 0.985 },
+    privacy_diverged: 0,
+    bench: { pairs: 150, rust_no_worse: true, filtered_vector_margin_met: true, losses: [] },
+    child: { panics: 0, faults: 0 },
+    drills: { backup_restore_passed: true, eval_gates_e1_e3: true },
+    eligibility: { writer_hosts_7d: 1, unknown_writer_paths: 0, team_brain: false, preview_target: true },
+  });
+  const readyPlan = async (afterStatusRead: (dir: string, epoch: string) => void): Promise<{ code: number; stdout: string; error: string }> => {
+    const now = new Date('2026-12-01T00:00:00Z');
+    const { dir, epoch } = shadowWithEpoch(now);
+    let stdout = '';
+    let error = '';
+    const code = await runEngineSwap(['--to', 'rust', '--plan', '--json'], {
+      openEngine: async () => Object.assign(Object.create(engine), { disconnect: async () => undefined }) as BrainEngine,
+      readShadowStatus: async () => { const s = readyStatus(epoch); afterStatusRead(dir, epoch); return s; },
+      resolveBrain: () => 'host', env: {}, home: '', now,
+      readEpochId: () => readConfiguredEpochId(() => CONFIG),
+      out: t => { stdout += t; },
+      writeError: (e, o) => { const r = renderCliError(e, { json: o.json, command: 'engine swap', tty: false }); error = r.stdout ?? r.stderr ?? ''; return r.exitCode; },
+    });
+    return { code, stdout, error };
+  };
+
+  for (const [what, detail] of [['the child\'s own pause record (op=)', 'op=searchKeyword reason=extra_row'], ['the serving process\'s pause record (privacy_diverged:)', 'privacy_diverged: child requested a pause']] as const) {
+    test(`a privacy pause (${what}) that lands after the status read turns READY into evidence_epoch_changed, never a plan`, async () => {
+      await withEnv({ GBRAIN_HOME: home() }, async () => {
+        const run = await readyPlan((dir, epoch) => ledgerModule.appendFault(dir, { ts: new Date().toISOString(), kind: 'privacy_pause', detail, epoch_id: epoch }));
+        expect(run.stdout).toBe(''); // before the fix: a READY plan for the build that just returned a forbidden row
+        expect(run.code).toBe(1);
+        const env = JSON.parse(run.error);
+        expect(env.reason).toBe('evidence_epoch_changed');
+        expect(env.class).toBe('retryable');
+        expect(String(env.detail)).toContain(':privacy_paused');
+      });
+    });
+  }
+
+  test('control: a READY status with no pause after it gives a READY plan', async () => {
+    await withEnv({ GBRAIN_HOME: home() }, async () => {
+      const run = await readyPlan(() => {});
+      expect(run.error).toBe('');
+      expect(run.code).toBe(0);
+      expect((JSON.parse(run.stdout) as { verdict: string }).verdict).toBe('READY');
+    });
+  });
+
+  test('control: a pause with no epoch (a client that did not serve the read) after the status read refuses nothing', async () => {
+    await withEnv({ GBRAIN_HOME: home() }, async () => {
+      const run = await readyPlan((dir) => ledgerModule.appendFault(dir, { ts: new Date().toISOString(), kind: 'privacy_pause', detail: 'privacy_diverged: child requested a pause' }));
+      expect(run.error).toBe('');
+      expect(run.code).toBe(0);
+    });
+  });
+
   test('control: no loss, no refusal', async () => {
     await withEnv({ GBRAIN_HOME: home() }, async () => {
       const now = new Date();

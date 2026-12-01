@@ -75,7 +75,7 @@ export interface ShadowStatus {
   };
   privacy_diverged?: number;
   bench?: { pairs?: number; rust_no_worse?: boolean; filtered_vector_margin_met?: boolean; losses?: string[] };
-  child?: { panics?: number; faults?: number };
+  child?: { panics?: number; faults?: number; privacy_pauses?: number };
   /** Set when ledger rows of the evidence epoch may be lost (shadow/evidence-integrity.ts): criteria 2 to 6 read missing until a reseed opens a new epoch. */
   evidence?: { evidence_missing?: { reason?: string; durable?: boolean } };
   drills?: {

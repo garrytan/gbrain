@@ -9,7 +9,7 @@
  * Reads the files raw so it does not depend on the aggregator (test/shadow-evidence.test.ts covers that).
  */
 import { afterEach, describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { EventEmitter } from 'node:events';
@@ -24,7 +24,7 @@ import { SHADOW_COMPARATOR_VERSION } from '../src/shadow/exactness.ts';
 import { ensureEpoch, epochWatch } from '../src/shadow/evidence-epoch.ts';
 import { appendRecall, readEpochRecall } from '../src/shadow/recall.ts';
 import { buildEvidenceStatus } from '../src/shadow/evidence.ts';
-import { appendLedgerRows } from '../src/shadow/ledger.ts';
+import { appendLedgerRows, faultsPath } from '../src/shadow/ledger.ts';
 import { MirrorQueue, newMirrorCounters, UsageMeter, zeroUsage } from '../src/shadow/mirror.ts';
 import { appendUsage } from '../src/shadow/usage.ts';
 import { evaluateReadiness } from '../src/core/engine-swap/readiness.ts';
@@ -737,7 +737,7 @@ describe('owner identity, timeouts, adapter and follower evidence', () => {
     expect(ledgerRows(dir).map((r) => r.epoch_id)).toEqual([undefined]); // before the fix: the new epoch's id, stamped at record time on a comparison no writer record covered
   });
 
-  test('a privacy divergence in a read begun as a client that makes this child the owner pauses at once, but its fault counts toward no epoch', async () => {
+  test('a privacy divergence in a read begun as a client that makes this child the owner pauses at once, and its row and fault count against the current epoch', async () => {
     const dir = seeded();
     let release: (() => void) | null = null;
     const eng = { ownerRole: 'client', async connect() {}, async disconnect() {}, searchKeyword: () => new Promise((resolve) => { release = () => resolve([{ slug: 'x', source_id: 'other' }]); }) };
@@ -751,7 +751,7 @@ describe('owner identity, timeouts, adapter and follower evidence', () => {
     release!();
     input.end();
     await done;
-    expect(ledgerRows(dir).map((r) => [r.outcome, r.epoch_id])).toEqual([['privacy_diverged', undefined]]);
+    expect(ledgerRows(dir).map((r) => [r.outcome, r.epoch_id])).toEqual([['privacy_diverged', manifest(dir).epoch_id]]); // the row is the veto: it carries the epoch current at the pause
     expect(control).toContain('{"t":"pause","reason":"privacy_diverged"}\n'); // the pause is not delayed by the epoch question
     const pauses = faults(dir).filter((f) => f.kind === 'privacy_pause');
     expect(pauses.length).toBe(1);
@@ -782,6 +782,60 @@ describe('owner identity, timeouts, adapter and follower evidence', () => {
     await done;
     expect(faults(dir).filter((f) => f.kind === 'privacy_pause').map((f) => String(f.detail).slice(0, 3))).toEqual(['op=']);
     expect(criterion6(dir)).toEqual({ privacy_diverged: 1, state: 'fail' }); // before the fix: { privacy_diverged: 0, state: 'pass' }, the build reached READY
+  });
+
+  test('a read begun as a client and served after a takeover turns the current epoch NOT READY even when the fault file refuses appends', async () => {
+    const dir = seeded();
+    writeFileSync(faultsPath(dir), ''); chmodSync(faultsPath(dir), 0o444); // readable, but every append is refused (a full disk)
+    let release: (() => void) | null = null;
+    const eng = { ownerRole: 'client', async connect() {}, async disconnect() {}, searchKeyword: () => new Promise((resolve) => { release = () => resolve([{ slug: 'x', source_id: 'other' }]); }) };
+    const input = new PassThrough();
+    const done = runShadowChild(dir, { input, writeControl: () => {}, ...BASE, openEngine: () => eng as never });
+    input.write(read('searchKeyword', ['q', { sourceId: 'mine' }], [], Date.now())); // read now, in the epoch's ledger days
+    for (let i = 0; i < 200 && !release; i++) await tick();
+    expect(release).not.toBeNull();
+    eng.ownerRole = 'owner'; // this child took over the store while the Rust read ran: its own build returned the forbidden row
+    release!();
+    input.end();
+    await done;
+    chmodSync(faultsPath(dir), 0o644);
+    expect(faults(dir)).toEqual([]); // the failure fired: no pause record reached the file
+    expect(ledgerRows(dir).map((r) => [r.outcome, r.epoch_id])).toEqual([['privacy_diverged', manifest(dir).epoch_id]]); // before the fix: no epoch
+    expect(criterion6(dir)).toEqual({ privacy_diverged: 1, state: 'fail' }); // before the fix: { privacy_diverged: 0, state: 'pass' }, the build reached READY
+  });
+
+  test('a privacy divergence in a client that never took over tells the parent it did not serve the read', async () => {
+    const dir = seeded();
+    const eng = { ownerRole: 'client', async connect() {}, async disconnect() {}, searchKeyword: async () => [{ slug: 'x', source_id: 'other' }] };
+    const input = new PassThrough();
+    const control: string[] = [];
+    const done = runShadowChild(dir, { input, writeControl: (t: string) => { control.push(t); }, ...BASE, openEngine: () => eng as never });
+    input.write(read('searchKeyword', ['q', { sourceId: 'mine' }], []));
+    input.end();
+    await done;
+    expect(ledgerRows(dir).map((r) => [r.outcome, r.epoch_id])).toEqual([['privacy_diverged', undefined]]);
+    expect(control).toContain('{"t":"pause","reason":"privacy_diverged","served":false}\n'); // before the fix: the plain pause line, which the parent tags with the epoch
+  });
+
+  test('the serving process does not tag the epoch on a pause from a child that did not serve the read', async () => {
+    const dir = seeded();
+    await runChild(dir, [], { openEngine: () => engineOf({}) as never }); // opens the epoch
+    class FakeChild extends EventEmitter {
+      stdin = Object.assign(new PassThrough(), { unref() {} });
+      stdout = Object.assign(new PassThrough(), { unref() {} });
+      pid = 4243;
+      unref() {}
+      kill() { return true; }
+    }
+    const children: FakeChild[] = [];
+    const sup = new ShadowSupervisor({ dir, argv: ['gbrain', 'engine', 'shadow', '__child', dir], spawn: (() => { const c = new FakeChild(); children.push(c); return c; }) as never, stillEnabled: () => true });
+    sup.send('x\n');
+    children[0]!.stdout.write('{"t":"pause","reason":"privacy_diverged","served":false}\n');
+    for (let i = 0; i < 200 && sup.active(); i++) await tick();
+    expect(sup.active()).toBe(false); // mirroring still stops
+    const pauses = faults(dir).filter((f) => f.kind === 'privacy_pause');
+    expect(pauses.map((f) => [String(f.detail).split(':')[0], f.epoch_id])).toEqual([['privacy_diverged', undefined]]); // before the fix: the epoch id
+    expect(criterion6(dir)).toEqual({ privacy_diverged: 0, state: 'pass' });
   });
 
   test('the serving process\'s own pause record (privacy_diverged:, supervisor.ts) turns its epoch NOT READY', async () => {

@@ -27,7 +27,7 @@ import type { ShadowOutcome } from './classify.ts';
 import { readEpoch, type EpochBuild, type EpochManifest } from './evidence-epoch.ts';
 import { exactnessArm, RANKED_PRIVATE_EXCEPTION, SHADOW_KEYWORD_RANKER } from './exactness.ts';
 import { readEvidenceIntegrity, type EvidenceIntegrity } from './evidence-integrity.ts';
-import { eachLedgerDay, firstLedgerDay, readAllFaults, type ShadowLedgerRow } from './ledger.ts';
+import { eachLedgerDay, firstLedgerDay, readAllFaults, type ShadowFault, type ShadowLedgerRow } from './ledger.ts';
 import { readEpochRecall, RECALL_MIN_SAMPLES } from './recall.ts';
 import { zeroUsage, type OpUsage } from './mirror.ts';
 import { readEpochUsage } from './usage.ts';
@@ -57,7 +57,8 @@ export interface EvidenceStatus {
     primary_recall_at_10?: number;
   };
   privacy_diverged?: number;
-  child?: { panics: number; faults: number };
+  /** `privacy_pauses`: the epoch's privacy pause records (`privacyPauses`), present only when there are any. */
+  child?: { panics: number; faults: number; privacy_pauses?: number };
   /** The epoch and the rules the counts follow; printed by the status and the report. Absent without an epoch. */
   evidence?: {
     epoch_id: string;
@@ -227,18 +228,24 @@ function foldChild(dir: string, epoch: EpochManifest): { panics: number; faults:
   const started = Date.parse(epoch.started_at);
   let panics = 0;
   let count = 0;
-  let pauses = 0;
-  let served = 0;
   for (const f of faults) {
     if (!(f?.epoch_id !== undefined ? f.epoch_id === epoch.epoch_id : Date.parse(f?.ts) >= started)) continue;
     if (f.kind === 'rust_internal_error') panics++;
     else if (f.kind === 'child_exit') { count++; if (/signal=SIGABRT|code=134\b/.test(f.detail ?? '')) panics++; }
     else if (f.kind === 'spawn_failed') count++;
-    // Both pause records count: the child's own (`op=...`, one per child session) and the serving process's (`privacy_diverged: ...`,
-    // supervisor.ts, tagged by the manifest). Either alone turns the epoch NOT READY; one pause writes both, so the count is the larger tally.
-    else if (f.kind === 'privacy_pause' && f.epoch_id === epoch.epoch_id) { if (/^op=/.test(f.detail ?? '')) pauses++; else served++; }
   }
-  return { panics, faults: count, privacy_pauses: Math.max(pauses, served) };
+  return { panics, faults: count, privacy_pauses: privacyPauses(faults, epoch.epoch_id) };
+}
+
+/** The privacy pauses of an epoch. Both pause records count: the child's own (`op=...`, one per child session) and the serving
+ * process's (`privacy_diverged: ...`, supervisor.ts, tagged by the manifest unless the child did not serve the read). Either alone
+ * turns the epoch NOT READY; one pause writes both, so the count is the larger tally. The swap plan's evidence token reads the same
+ * (status-document.ts `readConfiguredEpochId`), so a pause that lands after the plan read its status refuses. */
+export function privacyPauses(faults: readonly ShadowFault[], epochId: string): number {
+  let own = 0;
+  let serving = 0;
+  for (const f of faults) if (f.kind === 'privacy_pause' && f.epoch_id === epochId) { if (/^op=/.test(f.detail ?? '')) own++; else serving++; }
+  return Math.max(own, serving);
 }
 
 /** The `reads`, `search` and `child` fields of the status document, plus the `evidence` block the status prints. */
@@ -283,7 +290,7 @@ export function buildEvidenceStatus(o: EvidenceOptions): EvidenceStatus {
   }
   const child = foldChild(o.dir, epoch);
   if (child) {
-    out.child = { panics: child.panics, faults: child.faults };
+    out.child = { panics: child.panics, faults: child.faults, ...(child.privacy_pauses > 0 ? { privacy_pauses: child.privacy_pauses } : {}) };
     if (out.privacy_diverged !== undefined) out.privacy_diverged = Math.max(out.privacy_diverged, child.privacy_pauses);
   }
   const recall = readEpochRecall(o.dir, epoch.epoch_id);

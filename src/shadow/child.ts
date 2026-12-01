@@ -433,7 +433,7 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
 
   const begun = new WeakMap<ReadEvent, string | null>(); const epochOf = (event: ReadEvent): string | null => (begun.has(event) ? begun.get(event)! : curEpoch()); // the epoch a comparison began under (its writer record's): a read begun as a client stays a no-epoch row after a takeover
   const record = (event: ReadEvent, c: Classification, rustMs: number | null, rustRows: number | null, rerun?: string, privacyOpen = false): void => {
-    const ts = new Date(event.at || now()).toISOString();
+    const ts = new Date(event.at || now()).toISOString(); const began = epochOf(event); const at = began ?? (c.outcome === 'privacy_diverged' ? curEpoch() : null); // a privacy divergence in a read begun as a client and served after a takeover carries the epoch current now: the ledger row is the veto
     summary.first_event_at ??= ts;
     summary.last_event_at = ts;
     if (rerun !== 'pending') { // an unresolved row is counted in the summary when its completion row is written
@@ -442,18 +442,18 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
     }
     const row: ShadowLedgerRow = {
       ts, op: event.op, outcome: c.outcome, ...(c.reason ? { reason: c.reason } : {}), ...(c.mismatch ? { mismatch: c.mismatch } : {}),
-      ...(epochOf(event) ? { epoch_id: epochOf(event)! } : {}), ...(rerun ? { rerun, sid: sidOf(event) } : {}), ...(privateRead(event.args) ? { private_read: true } : {}), ...(privacyOpen ? { privacy_open: true } : {}),
+      ...(at ? { epoch_id: at } : {}), ...(rerun ? { rerun, sid: sidOf(event) } : {}), ...(privateRead(event.args) ? { private_read: true } : {}), ...(privacyOpen ? { privacy_open: true } : {}),
       primary_ms: Math.round(event.primary_ms * 1000) / 1000,
       rust_ms: rustMs === null ? null : Math.round(rustMs * 1000) / 1000,
       primary_rows: rowCount(event.result), rust_rows: rustRows,
     };
-    // A privacy divergence is written down (the fault line, another file) and the parent told before the row is held: a ledger write that ends this child cannot take the pause with it. A read begun as a client with no epoch that ends here ran on this child's build after a takeover: its pause counts against the epoch current now (an old owner's violation may count too: NOT READY, never READY).
+    // A privacy divergence is written down (the fault line, another file) and the parent told before the row is held: a ledger write that ends this child cannot take the pause with it. A read begun as a client with no epoch that ends here ran on this child's build after a takeover: its pause and its row count against the epoch current now, the row through that epoch's writer record, so a lost row reads as missing evidence (an old owner's violation may count too: NOT READY, never READY). A client that never took over says so (`served: false`): the parent then tags no epoch.
     if (c.outcome === 'privacy_diverged' && !paused) {
       paused = true;
-      try { const at = epochOf(event) ?? curEpoch(); appendFault(shadowDir, { ts, kind: 'privacy_pause', detail: `op=${event.op} reason=${c.reason ?? 'unknown'}`, ...(at ? { epoch_id: at } : {}) }); } catch { /* disk */ }
-      try { deps.writeControl('{"t":"pause","reason":"privacy_diverged"}\n'); } catch { /* parent gone */ }
+      try { appendFault(shadowDir, { ts, kind: 'privacy_pause', detail: `op=${event.op} reason=${c.reason ?? 'unknown'}`, ...(at ? { epoch_id: at } : {}) }); } catch { /* disk */ }
+      try { deps.writeControl(isClient() ? '{"t":"pause","reason":"privacy_diverged","served":false}\n' : '{"t":"pause","reason":"privacy_diverged"}\n'); } catch { /* parent gone */ }
     }
-    ledger.push(row);
+    const veto = at && !began ? ledger.begin(at) : null; ledger.push(row); veto?.();
     try { deps.onRow?.(row); } catch { /* a test seam */ }
     if (rerun !== 'pending') handled++;
     if (rerun === 'pending' || (row.private_read === true && c.reason === 'relation_dirty')) flush(true); // the unresolved row is on disk before anything else can happen to this child, and so is a private read set aside while a relation is dirty: its privacy question stays open, and a crash must not lose the only row that says so

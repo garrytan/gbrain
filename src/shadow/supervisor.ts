@@ -496,17 +496,17 @@ export class ShadowSupervisor implements MirrorTransport {
     }
   }
 
-  private fault(kind: ShadowFault['kind'], detail: string): void {
-    // The epoch current when the fault happened (evidence-epoch.ts), so the status counts child exits per epoch.
-    const epoch_id = readEpochRaw(this.o.dir)?.epoch_id;
+  private fault(kind: ShadowFault['kind'], detail: string, tagEpoch = true): void {
+    // The epoch current when the fault happened (evidence-epoch.ts), so the status counts child exits per epoch; none for a privacy pause from a child that did not serve the read (a client of another owner).
+    const epoch_id = tagEpoch ? readEpochRaw(this.o.dir)?.epoch_id : undefined;
     const fault: ShadowFault = { ts: new Date(this.o.now()).toISOString(), kind, detail, ...(epoch_id ? { epoch_id } : {}) };
     try { (this.o.recordFault ?? ((f: ShadowFault) => appendFault(this.o.dir, f)))(fault); } catch { /* disk */ }
   }
 
-  private disable(reason: string, detail: string, record = true): void {
+  private disable(reason: string, detail: string, record = true, tagEpoch = true): void {
     if (this.disabledReason) return;
     this.disabledReason = reason;
-    if (record) this.fault(reason === 'privacy_diverged' ? 'privacy_pause' : 'mirroring_disabled', `${reason}: ${detail}`);
+    if (record) this.fault(reason === 'privacy_diverged' ? 'privacy_pause' : 'mirroring_disabled', `${reason}: ${detail}`, tagEpoch);
     this.settling = !!this.o.settle; // set before the settle runs: its final handoff may owe what it could not record
     const settled = this.o.settle?.(); // every send is refused from here; a read-back still running records its sample lost before the input ends
     const end = (): void => { this.settling = false; this.stop(); };
@@ -557,7 +557,7 @@ export class ShadowSupervisor implements MirrorTransport {
     while ((nl = this.controlBuffer.indexOf('\n')) >= 0) {
       const line = this.controlBuffer.slice(0, nl);
       this.controlBuffer = this.controlBuffer.slice(nl + 1);
-      let msg: { t?: string; reason?: string; relation?: string; id?: number; kind?: string; session?: string; ok?: boolean; value?: unknown; error?: { code?: string; message?: string } };
+      let msg: { t?: string; reason?: string; served?: boolean; relation?: string; id?: number; kind?: string; session?: string; ok?: boolean; value?: unknown; error?: { code?: string; message?: string } };
       try { msg = JSON.parse(line); } catch { continue; }
       if (msg.t === 'hb') this.lastHeartbeat = this.o.now();
       else if (msg.t === 'resp' && typeof msg.id === 'number') {
@@ -565,7 +565,7 @@ export class ShadowSupervisor implements MirrorTransport {
       }
       else if (msg.t === 'ask' && typeof msg.id === 'number' && msg.session === this.session) void this.answerAsk(msg as { id: number; kind: string }, from, this.session);
       else if (msg.t === 'dirty' && msg.relation) { try { this.o.onDirty?.(msg.relation); } catch { /* best effort */ } }
-      else if (msg.t === 'pause') this.disable('privacy_diverged', msg.reason ?? 'child requested a pause');
+      else if (msg.t === 'pause') this.disable('privacy_diverged', msg.reason ?? 'child requested a pause', true, msg.served !== false); // `served: false`: a client child that never took over, whose pause counts toward no epoch
     }
     // A `resp` line can carry thousands of digest entries; only a runaway partial line is dropped.
     if (this.controlBuffer.length > 16 * 1024 * 1024) this.controlBuffer = '';

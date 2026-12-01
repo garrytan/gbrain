@@ -71,12 +71,13 @@ export interface SwapPlanInputs {
 /** How long the swap check waits for a moment with every sample settled (a constant, not a knob): it takes the first read with nothing unsettled, and past it reads the busy brain as it is (criterion 5 then says "brain busy"). */
 export const SWAP_SETTLE_WAIT_MS = 60_000;
 const SETTLE_POLL_MS = 1_000;
-/** The evidence token of a status (shadow/status-document.ts `readConfiguredEpochId` reads the same from files): the epoch id, with `:evidence_missing` when a record says its rows were lost, else `:ledger_not_whole` when a ledger file ends in a cut-off line, else `:ledger_unreadable` when the ledger cannot be read. */
+/** The evidence token of a status (shadow/status-document.ts `readConfiguredEpochId` reads the same from files): the epoch id, with `:evidence_missing` when a record says its rows were lost, else `:ledger_not_whole` when a ledger file ends in a cut-off line, else `:ledger_unreadable` when the ledger cannot be read, else `:privacy_paused` when the epoch has a privacy pause record. */
 const evidenceToken = (status: ShadowStatus | null): string | null => {
   if ((status?.epoch_id ?? null) === null) return null;
   const missing = status!.evidence?.evidence_missing;
   const ledger = missing?.reason === 'ledger_tail_cut' ? ':ledger_not_whole' : missing?.reason === 'ledger_unreadable' ? ':ledger_unreadable' : '';
-  return `${status!.epoch_id}${missing?.durable === true ? ':evidence_missing' : ledger}`;
+  const paused = (status!.child?.privacy_pauses ?? 0) > 0 ? ':privacy_paused' : '';
+  return `${status!.epoch_id}${missing?.durable === true ? ':evidence_missing' : ledger || paused}`;
 };
 const unsettled = (status: ShadowStatus | null): boolean => { const n = status?.write_comparisons?.unresolved_replays; return typeof n === 'number' && n > 0; };
 

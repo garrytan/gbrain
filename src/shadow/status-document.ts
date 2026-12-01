@@ -9,11 +9,11 @@ import type { EngineConfig } from '../core/types.ts';
 import { buildDrillStatus } from './drill-status.ts';
 import { buildBenchStatus } from './bench.ts';
 import { buildEligibilityStatus } from './eligibility.ts';
-import { buildEvidenceStatus, swapReadinessMinimum, type EvidenceStatus } from './evidence.ts';
+import { buildEvidenceStatus, privacyPauses, swapReadinessMinimum, type EvidenceStatus } from './evidence.ts';
 import { readEpoch, readEpochState } from './evidence-epoch.ts';
 import { readEvidenceIntegrity } from './evidence-integrity.ts';
 import { buildFollowStatus } from './follow-status.ts';
-import { eachLedgerDay, firstLedgerDay, readFaults, readShadowSummary } from './ledger.ts';
+import { eachLedgerDay, firstLedgerDay, readAllFaults, readFaults, readShadowSummary } from './ledger.ts';
 import { storageReport, type StorageReport } from './managed-gate.ts';
 import { readSeedRecord, seedRecordPath, type SeedRecord } from './seed.ts';
 import { seedPartialView, type SeedPartialView } from './seed-progress.ts';
@@ -99,7 +99,8 @@ export function finishedSeedState(dir: string, record: SeedRecord | null = readS
  * last wait against the token of the status it judges (plan.ts `evidenceToken`), so a loss record, or a day file left cut off
  * or unreadable, that lands during that wait refuses; the loss records are read before and after the ledger scan, so one
  * published during the scan refuses too, and so does a new epoch published during it (`:epoch_changed`: the epoch file is
- * read again after the scan). A day file deleted or cut back at a line end during that wait
+ * read again after the scan). Otherwise `:privacy_paused` when the epoch has a privacy pause record, so a pause that lands
+ * during that wait refuses too. A day file deleted or cut back at a line end during that wait
  * changes no token: such a hand edit is not seen there (a running evidence writer records it when it next appends or ends). */
 export function readConfiguredEpochId(config: () => Pick<EngineConfig, 'engine' | 'database_path' | 'database_url'> | null): string | null {
   const c = config();
@@ -115,7 +116,10 @@ export function readConfiguredEpochId(config: () => Pick<EngineConfig, 'engine' 
   if (!readEvidenceIntegrity(dir, epoch.epoch_id).intact) return `${epoch.epoch_id}:evidence_missing`;
   // And the epoch file again: a new epoch published while the day files were read makes this token another epoch's.
   if (readEpoch(dir)?.epoch_id !== epoch.epoch_id) return `${epoch.epoch_id}:epoch_changed`;
-  return ledger === 'tail_cut' ? `${epoch.epoch_id}:ledger_not_whole` : ledger === 'unreadable' ? `${epoch.epoch_id}:ledger_unreadable` : epoch.epoch_id;
+  if (ledger === 'tail_cut' || ledger === 'unreadable') return `${epoch.epoch_id}:${ledger === 'tail_cut' ? 'ledger_not_whole' : 'ledger_unreadable'}`;
+  // Last, the epoch's privacy pause records (evidence.ts `privacyPauses`): a pause that lands after the plan read its status refuses.
+  const faults = readAllFaults(dir);
+  return faults !== null && privacyPauses(faults, epoch.epoch_id) > 0 ? `${epoch.epoch_id}:privacy_paused` : epoch.epoch_id;
 }
 
 /**
