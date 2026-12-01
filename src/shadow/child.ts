@@ -318,18 +318,47 @@ function privateRead(args: unknown): boolean {
 }
 
 /**
+ * Rows a failed append dropped, per evidence epoch, that no `evidence_write_lost` fault line records yet (`pending`), and the
+ * epochs this child has already recorded one for (`recorded`: one line per epoch is enough to close the swap check, and a
+ * disk that keeps failing must not fill with fault lines). It lives in the child's memory so a fault line that cannot be
+ * written (the disk that refused the rows often refuses this too) is retried on the next flush and nothing can be appended
+ * behind an unrecorded loss.
+ */
+interface UnrecordedLoss { pending: Map<string, number>; recorded: Set<string> }
+
+/** Writes the fault line for each epoch's unrecorded loss (kept in `loss` when the write fails). True when nothing is left unrecorded. */
+function recordEvidenceLoss(shadowDir: string, loss: UnrecordedLoss, now: () => number): boolean {
+  for (const [epochId, rows] of [...loss.pending]) {
+    try { appendFault(shadowDir, { ts: new Date(now()).toISOString(), kind: 'evidence_write_lost', detail: `rows=${rows}`, epoch_id: epochId }); loss.pending.delete(epochId); loss.recorded.add(epochId); } catch { /* retried on the next flush */ }
+  }
+  return loss.pending.size === 0;
+}
+
+/**
  * Appends a flush's rows and returns, when the append fails, its private relation_dirty rows for the next flush. Such a
  * row is written at once and is the only row that holds its privacy check open (no rerun says it again). Only these rows
  * are kept: written twice, a kept row adds one more open check (fail closed), while a compared row written twice would
- * count twice toward the read minimum. Every other row of a failed append is lost, as before.
+ * count twice toward the read minimum. Every other row of a failed append is lost, and a lost row may be a mismatch, so
+ * each lost row of an epoch is recorded in `loss` and as an `evidence_write_lost` fault: the swap check reads it as a child
+ * fault of that epoch (evidence.ts) and stays closed until a new epoch starts. While a loss is still unrecorded (its fault
+ * line cannot be written) no row is appended at all, so the ledger never grows behind a loss the status cannot see.
  */
-function appendHoldingPrivateDirty(shadowDir: string, rows: readonly ShadowLedgerRow[]): ShadowLedgerRow[] {
+function appendHoldingPrivateDirty(shadowDir: string, rows: readonly ShadowLedgerRow[], loss: UnrecordedLoss, now: () => number): ShadowLedgerRow[] {
   const held: ShadowLedgerRow[] = [];
+  const lose = (dayRows: readonly ShadowLedgerRow[], kept: readonly ShadowLedgerRow[]): void => {
+    for (const r of dayRows) if (r.epoch_id && !kept.includes(r) && !loss.recorded.has(r.epoch_id)) loss.pending.set(r.epoch_id, (loss.pending.get(r.epoch_id) ?? 0) + 1); // a row of no epoch counts for no epoch: nothing to lose
+  };
+  const open = loss.pending.size === 0 || recordEvidenceLoss(shadowDir, loss, now);
   for (const day of new Set(rows.map((r) => r.ts.slice(0, 10)))) { // one day file at a time: a day that takes no write never costs another day its rows, nor writes a written day twice
     const dayRows = rows.filter((r) => r.ts.slice(0, 10) === day);
-    try { appendLedgerRows(shadowDir, dayRows); } catch { held.push(...dayRows.filter((r) => r.private_read === true && r.reason === 'relation_dirty')); }
+    const keep = (): ShadowLedgerRow[] => dayRows.filter((r) => r.private_read === true && r.reason === 'relation_dirty');
+    if (!open) { const kept = keep(); held.push(...kept); lose(dayRows, kept); continue; }
+    try { appendLedgerRows(shadowDir, dayRows); } catch { const kept = keep(); held.push(...kept); lose(dayRows, kept); }
   }
-  return held.slice(-SHADOW_PRIVATE_DIRTY_HOLD_ROWS);
+  const kept = held.slice(-SHADOW_PRIVATE_DIRTY_HOLD_ROWS);
+  lose(held.filter((r) => !kept.includes(r)), []); // held rows over the cap are dropped for good
+  if (loss.pending.size > 0) recordEvidenceLoss(shadowDir, loss, now);
+  return kept;
 }
 
 /** Runs the child loop until stdin closes. Resolves with the number of events handled. */
@@ -388,10 +417,11 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
   let handled = 0; let paused = false; let lastFlush = now();
 
   let held: ShadowLedgerRow[] = []; // private relation_dirty rows whose append failed (appendHoldingPrivateDirty)
+  const lostRows: UnrecordedLoss = { pending: new Map(), recorded: new Set() }; // rows a failed append dropped that no fault line records yet
   const flush = (force: boolean): void => {
     if (!force && rows.length < 50 && now() - lastFlush < 2_000) return;
     lastFlush = now();
-    held = appendHoldingPrivateDirty(shadowDir, [...held.splice(0), ...rows.splice(0)]);
+    held = appendHoldingPrivateDirty(shadowDir, [...held.splice(0), ...rows.splice(0)], lostRows, now);
     try {
       summary.updated_at = new Date(now()).toISOString();
       writeSummaryFile(shadowDir, summary);

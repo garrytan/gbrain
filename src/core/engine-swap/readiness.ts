@@ -75,7 +75,7 @@ export interface ShadowStatus {
   };
   privacy_diverged?: number;
   bench?: { pairs?: number; rust_no_worse?: boolean; filtered_vector_margin_met?: boolean; losses?: string[] };
-  child?: { panics?: number; faults?: number };
+  child?: { panics?: number; faults?: number; evidence_writes_lost?: number };
   drills?: {
     backup_restore_passed?: boolean;
     eval_gates_e1_e3?: boolean;
@@ -308,6 +308,14 @@ function zeroCounts(r: Reader, fields: Array<[string, string]>): Check {
   });
 }
 
+/** Criterion 9: no panics or child faults. A failed ledger write (shadow/child.ts) is a child fault, and its detail says what was lost. */
+function childHealth(r: Reader): Check {
+  const check = zeroCounts(r, [['child.panics', 'panics'], ['child.faults', 'child faults']]);
+  const lost = r.peek<number>('child.evidence_writes_lost');
+  if (check.state !== 'fail' || !count(lost) || lost === 0) return check;
+  return { ...check, detail: `${check.detail}; ${lost} failed ledger write(s) lost evidence of this epoch, which may hide mismatches (only a new epoch clears it)` };
+}
+
 function searchArms(r: Reader): Check {
   return guarded(r, () => {
     const trigram = r.count('search.trigram_exact_disagreements');
@@ -503,7 +511,7 @@ export function evaluateReadiness(doc: ShadowStatus | null, now: Date = new Date
     zeroCounts(r, [['privacy_diverged', 'privacy_diverged']]),
     fingerprintsAndAllocators(r),
     speed(r),
-    zeroCounts(r, [['child.panics', 'panics'], ['child.faults', 'child faults']]),
+    childHealth(r),
     drills(r),
     elig,
   ];

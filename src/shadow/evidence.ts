@@ -58,7 +58,8 @@ export interface EvidenceStatus {
     primary_recall_at_10?: number;
   };
   privacy_diverged?: number;
-  child?: { panics: number; faults: number };
+  /** `evidence_writes_lost`, present only when above zero: failed ledger appends of this epoch (shadow/child.ts), already counted in `faults`. */
+  child?: { panics: number; faults: number; evidence_writes_lost?: number };
   /** The epoch and the rules the counts follow; printed by the status and the report. Absent without an epoch. */
   evidence?: {
     epoch_id: string;
@@ -223,23 +224,26 @@ function foldLedger(dir: string, epoch: EpochManifest, now: number): ReadFold | 
 }
 
 /** Child health from the whole fault history, in the epoch. A fault with no epoch tag counts when it is not older than the epoch. */
-function foldChild(dir: string, epoch: EpochManifest): { panics: number; faults: number; privacy_pauses: number } | null {
+function foldChild(dir: string, epoch: EpochManifest): { panics: number; faults: number; privacy_pauses: number; evidence_writes_lost: number } | null {
   const faults = readAllFaults(dir);
   if (faults === null) return null;
   const started = Date.parse(epoch.started_at);
   let panics = 0;
   let count = 0;
   let pauses = 0;
+  let lost = 0;
   for (const f of faults) {
     if (!(f?.epoch_id !== undefined ? f.epoch_id === epoch.epoch_id : Date.parse(f?.ts) >= started)) continue;
     if (f.kind === 'rust_internal_error') panics++;
     else if (f.kind === 'child_exit') { count++; if (/signal=SIGABRT|code=134\b/.test(f.detail ?? '')) panics++; }
     else if (f.kind === 'spawn_failed') count++;
+    // A failed ledger append dropped rows of this epoch (child.ts): the evidence may hide mismatches, so it counts as a child fault, and only a new epoch clears it.
+    else if (f.kind === 'evidence_write_lost' && f.epoch_id === epoch.epoch_id) { count++; lost++; }
     // The child's own pause record (`op=...`, tagged with its epoch: one per child session). The serving process writes a second line for the
     // same pause, tagged by the manifest and not by the child, so it cannot tell a client of another owner (which counts nothing).
     else if (f.kind === 'privacy_pause' && f.epoch_id === epoch.epoch_id && /^op=/.test(f.detail ?? '')) pauses++;
   }
-  return { panics, faults: count, privacy_pauses: pauses };
+  return { panics, faults: count, privacy_pauses: pauses, evidence_writes_lost: lost };
 }
 
 /** The `reads`, `search` and `child` fields of the status document, plus the `evidence` block the status prints. */
@@ -278,7 +282,7 @@ export function buildEvidenceStatus(o: EvidenceOptions): EvidenceStatus {
   }
   const child = foldChild(o.dir, epoch);
   if (child) {
-    out.child = { panics: child.panics, faults: child.faults };
+    out.child = { panics: child.panics, faults: child.faults, ...(child.evidence_writes_lost > 0 ? { evidence_writes_lost: child.evidence_writes_lost } : {}) };
     if (out.privacy_diverged !== undefined) out.privacy_diverged = Math.max(out.privacy_diverged, child.privacy_pauses);
   }
   const recall = readEpochRecall(o.dir, epoch.epoch_id);
@@ -347,5 +351,6 @@ export function renderEvidenceStatus(s: EvidenceStatus): string[] {
   const arm = (name: string, v: number | undefined): string => `${name} ${v ?? 'no comparisons'}`;
   lines.push(`  search disagreements: ${arm('trigram', s.search?.trigram_exact_disagreements)}; ${arm(`keyword/title (${SHADOW_KEYWORD_RANKER})`, s.search?.keyword_title?.exact_disagreements)}`);
   lines.push(s.child ? `  child: ${e.panics_label} ${s.child.panics}; faults (exits, failed spawns) ${s.child.faults}` : '  child: no fault evidence (the fault history cannot be read)');
+  if (s.child?.evidence_writes_lost) lines.push(`  evidence lost: ${s.child.evidence_writes_lost} failed ledger write(s) in this epoch (counted in the faults above); the evidence may hide mismatches, so the swap check stays closed until a new epoch starts`);
   return lines;
 }

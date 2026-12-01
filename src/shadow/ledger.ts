@@ -69,6 +69,8 @@ export interface ShadowFault {
   kind: 'child_exit' | 'child_hung' | 'spawn_failed' | 'mirroring_disabled' | 'privacy_pause' | 'writer_observation_failed'
     // The child's own record of a Rust panic or internal error (evidence-epoch.ts); one union member of its own.
     | 'rust_internal_error'
+    // The child could not append some comparison rows to the ledger (child.ts), so the epoch's evidence may lack mismatches; `detail` is `rows=<n>`. Counted as a child fault of the epoch: the swap check stays closed until a new epoch starts.
+    | 'evidence_write_lost'
     // Only an older writer writes this (the serving process could not write down its sent count, or a client child could not record its verdicts); status still reads it as no evidence for the epoch. A build that keeps the per-session obligation (write-compare.ts) writes none: its proof is the owed record and the settled count, never a fault line.
     | 'write_samples_unrecorded';
   detail: string;
