@@ -36,17 +36,6 @@ export interface CapabilityRefusalSite {
 /** Engine methods that send caller SQL; Rust refuses each statement it has not typed. */
 export const RAW_SQL_METHODS: ReadonlySet<string> = new Set(['executeRaw', 'executeRawDirect', 'executeRawJsonb']);
 
-/**
- * Calls that rethrow a capability refusal and let any other error through to the fallback.
- * `nullUnlessCapabilityRefusal` is defined in `src/core/engine-capability-refusal.ts` on the Rust engine branch;
- * until that lands here, only `rethrowCapabilityRefusal` has a definition in `src/`.
- */
-const RETHROW_HELPERS: ReadonlySet<string> = new Set(['rethrowCapabilityRefusal', 'nullUnlessCapabilityRefusal']);
-
-/** Files that implement an engine (Rust never runs them), relative to the repository root. */
-export const ENGINE_IMPLEMENTATION_PATH =
-  /(^|\/)src\/core\/(engine-sql|pglite-engine|postgres-engine|schema-migrations|rust-engine)\/|(^|\/)src\/core\/(pglite|postgres)-engine\.ts$|(^|\/)src\/core\/migrate\.ts$|\.generated\.ts$/;
-
 /** Bare helpers that send caller SQL on an engine passed as their first argument. */
 export const RAW_SQL_FUNCTIONS: ReadonlySet<string> = new Set(['executeRawJsonb']);
 
@@ -54,14 +43,57 @@ const isRawSqlCall = (n: ts.CallExpression): boolean =>
   (ts.isPropertyAccessExpression(n.expression) && RAW_SQL_METHODS.has(n.expression.name.text))
   || (ts.isIdentifier(n.expression) && RAW_SQL_FUNCTIONS.has(n.expression.text));
 
+/** Calls that rethrow a capability refusal and let any other error through to the fallback. */
+const RETHROW_HELPERS: ReadonlySet<string> = new Set(['rethrowCapabilityRefusal', 'nullUnlessCapabilityRefusal']);
+
+/** Files that implement an engine (Rust never runs them), relative to the repository root. */
+export const ENGINE_IMPLEMENTATION_PATH =
+  /(^|\/)src\/core\/(engine-sql|pglite-engine|postgres-engine|schema-migrations|rust-engine)\/|(^|\/)src\/core\/(pglite|postgres)-engine\.ts$|(^|\/)src\/core\/migrate\.ts$|\.generated\.ts$/;
+
 /**
- * Whether `node` runs a raw-SQL engine call whose failure reaches the catch. A function declaration or a
+ * Whether a failure of a raw-SQL engine call inside `node` reaches its catch. A call in the guarded
+ * code itself counts. A call inside a callback counts when the callback hands back the call's promise
+ * (an expression body, a `return`, or an `await` in its body) and the call that receives the callback
+ * is itself awaited or returned, for example `await engine.transaction(tx => Promise.all(ids.map(id =>
+ * tx.executeRaw(q, [id]))))`. A callback whose promise nothing awaits (`schedule(() => e.executeRaw(q))`
+ * as a statement) runs elsewhere and does not count. `node` is a try block, or the receiver of
+ * `.catch(fn)`, whose promise the handler catches.
+ */
+function guardsFlowingRawSqlCall(node: ts.Node): boolean {
+  let found = false;
+  // `flows`: the value of `n` reaches the catch (awaited, returned, or the `.catch` receiver).
+  const visit = (n: ts.Node, flows: boolean, inCallback: boolean): void => {
+    if (found) return;
+    if (n !== node && ts.isFunctionLike(n)) {
+      if (!flows) return;
+      const body = (n as ts.FunctionLikeDeclarationBase).body;
+      if (!body) return;
+      visit(body, !ts.isBlock(body), true);
+      return;
+    }
+    if (ts.isCallExpression(n) && isRawSqlCall(n)
+      && (!inCallback || flows)) {
+      found = true;
+      return;
+    }
+    // A statement starts a new value; await and return hand a value to the enclosing promise; other
+    // expressions (call arguments, arrays, `.then` chains, parentheses) pass on whether theirs flows.
+    let childFlows = ts.isStatement(n) || ts.isBlock(n) ? false : flows;
+    if (ts.isAwaitExpression(n) || ts.isReturnStatement(n)) childFlows = true;
+    ts.forEachChild(n, (c) => visit(c, childFlows, inCallback));
+  };
+  visit(node, !ts.isBlock(node), false);
+  return found;
+}
+
+/**
+ * Pass 2 of `guardsRawSqlCall`: whether `node` runs a raw-SQL engine call whose failure reaches the catch. A function declaration or a
  * callback nothing awaits runs elsewhere and does not count. A callback inside an awaited call
  * (`await tx(async t => t.executeRaw(..))`, `await Promise.all(xs.map(x => e.executeRaw(..)))`) does:
  * its rejection rejects the awaited call. `awaited` starts true when `node` is the receiver of a
  * `.catch(fn)`, since the whole chain rejects into the handler.
  */
-export function guardsRawSqlCall(node: ts.Node, awaited = false): boolean {
+function guardsAwaitedRawSqlCall(node: ts.Node, awaited: boolean): boolean {
   let found = false;
   const visit = (n: ts.Node, inAwait: boolean): void => {
     if (found) return;
@@ -75,6 +107,17 @@ export function guardsRawSqlCall(node: ts.Node, awaited = false): boolean {
     ts.forEachChild(n, c => visit(c, next));
   };
   visit(node, awaited);
+  return found;
+}
+
+/**
+ * Whether a failure of a raw-SQL engine call inside `node` reaches its catch: true when either pass finds a call.
+ * The flow pass follows a callback's returned promise (see `guardsFlowingRawSqlCall`); the awaited pass counts every
+ * call inside a callback of an awaited call, so a promise a callback keeps in a local before returning it still
+ * counts. `awaited` starts true when `node` is the receiver of a `.catch(fn)`.
+ */
+export function guardsRawSqlCall(node: ts.Node, awaited = false): boolean {
+  const found = guardsFlowingRawSqlCall(node) || guardsAwaitedRawSqlCall(node, awaited);
   return found;
 }
 
@@ -106,22 +149,49 @@ function thenRethrows(s: ts.Statement): boolean {
   return ts.isBlock(s) && s.statements.length > 0 && isThrow(s.statements[0]!);
 }
 
+/** A `return` of a fallback anywhere in `s` (not in a nested function); returning a rethrow helper's result is not a fallback. */
+function returnsFallback(s: ts.Node, errorName: string | undefined): boolean {
+  let found = false;
+  const visit = (n: ts.Node): void => {
+    if (found || ts.isFunctionLike(n)) return;
+    if (ts.isReturnStatement(n) && !(n.expression && isRethrowHelperCall(n.expression, errorName))) {
+      found = true;
+      return;
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(s);
+  return found;
+}
+
 /**
  * Whether the handler lets a capability refusal through before any fallback: one of its leading
- * statements, before the first return, branch or assignment, rethrows it.
+ * statements, before the first return, branch or assignment, rethrows it. A bare block is read as
+ * its statements; a switch ends the search outright (a case can shadow or overwrite the caught error and answer
+ * first), and any other statement that can return a fallback on some path (a loop, a labelled block) ends it too,
+ * since that path skips the later check.
  */
 export function handlerRethrowsCapabilityRefusal(site: CapabilityRefusalSite): boolean {
-  const { handlerStatements: body, errorName } = site;
-  for (const s of body) {
-    if (isThrow(s)) return true;
-    if (ts.isExpressionStatement(s) && isRethrowHelperCall(s.expression, errorName)) return true;
-    if (ts.isReturnStatement(s) && s.expression && isRethrowHelperCall(s.expression, errorName)) return true;
-    if (ts.isIfStatement(s) && testsCapabilityRefusal(s.expression, errorName) && thenRethrows(s.thenStatement)) return true;
-    // Logging, locals and other side effects may come first; the first answer or branch ends the search.
-    if (ts.isReturnStatement(s) || ts.isIfStatement(s) || ts.isSwitchStatement(s) || ts.isTryStatement(s)) return false;
-    if (ts.isExpressionStatement(s) && ts.isBinaryExpression(s.expression) && s.expression.operatorToken.kind === ts.SyntaxKind.EqualsToken) return false;
-  }
-  return false;
+  const { errorName } = site;
+  const scan = (body: readonly ts.Statement[]): boolean | undefined => {
+    for (const s of body) {
+      if (ts.isBlock(s)) {
+        const inner = scan(s.statements);
+        if (inner !== undefined) return inner;
+        continue;
+      }
+      if (isThrow(s)) return true;
+      if (ts.isExpressionStatement(s) && isRethrowHelperCall(s.expression, errorName)) return true;
+      if (ts.isReturnStatement(s) && s.expression && isRethrowHelperCall(s.expression, errorName)) return true;
+      if (ts.isIfStatement(s) && testsCapabilityRefusal(s.expression, errorName) && thenRethrows(s.thenStatement)) return true;
+      // Logging, locals and other side effects may come first; the first answer or branch ends the search.
+      if (ts.isReturnStatement(s) || ts.isIfStatement(s) || ts.isSwitchStatement(s) || ts.isTryStatement(s)) return false;
+      if (ts.isExpressionStatement(s) && ts.isBinaryExpression(s.expression) && s.expression.operatorToken.kind === ts.SyntaxKind.EqualsToken) return false;
+      if (returnsFallback(s, errorName)) return false;
+    }
+    return undefined;
+  };
+  return scan(site.handlerStatements) === true;
 }
 
 /** True for a violation: a catch around a raw-SQL engine call whose handler can swallow a capability refusal. */
