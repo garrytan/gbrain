@@ -38,6 +38,7 @@ fn sequence_key() -> [u8; 2] {
 struct VolunteerRecord {
     source_id: String,
     slug: String,
+    #[serde(with = "float8")]
     confidence: f64,
     match_arm: String,
     rationale: String,
@@ -45,6 +46,40 @@ struct VolunteerRecord {
     session_id: Option<String>,
     turn: Option<i32>,
     volunteered_at: i64,
+}
+
+/// The `confidence` column is `DOUBLE PRECISION`, which holds `NaN` and `Infinity`; JSON has no number for them (serde
+/// would write `null`, which no read takes back), so a nonfinite value is stored as the text Postgres prints.
+mod float8 {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(x: &f64, s: S) -> Result<S::Ok, S::Error> {
+        if x.is_nan() {
+            s.serialize_str("NaN")
+        } else if x.is_infinite() {
+            s.serialize_str(if *x > 0.0 { "Infinity" } else { "-Infinity" })
+        } else {
+            s.serialize_f64(*x)
+        }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Float {
+            Number(f64),
+            Text(String),
+        }
+        match Float::deserialize(d)? {
+            Float::Number(x) => Ok(x),
+            Float::Text(t) => match t.as_str() {
+                "NaN" => Ok(f64::NAN),
+                "Infinity" => Ok(f64::INFINITY),
+                "-Infinity" => Ok(f64::NEG_INFINITY),
+                other => Err(serde::de::Error::custom(format!("not a float8: {other:?}"))),
+            },
+        }
+    }
 }
 
 /// One volunteered page of `insertVolunteerEvents`.
@@ -294,4 +329,69 @@ pub(crate) fn remove_source_rows(tx: &mut dyn crate::kv::KvWrite, source_id: &st
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pages::{PageInput, PutPageOptions};
+
+    #[test]
+    fn a_nonfinite_confidence_is_stored_as_the_float8_column_takes_it_and_every_read_still_works() {
+        let store = crate::test_support::store();
+        store
+            .put_page(
+                "a",
+                &PageInput {
+                    page_type: "note".into(),
+                    title: "A".into(),
+                    compiled_truth: "body".into(),
+                    ..PageInput::default()
+                },
+                &PutPageOptions::default(),
+            )
+            .unwrap();
+        let event = |confidence: f64| VolunteerEventInput {
+            source_id: "default".into(),
+            slug: "a".into(),
+            confidence,
+            match_arm: "arm".into(),
+            rationale: String::new(),
+            channel: "op".into(),
+            session_id: None,
+            turn: None,
+        };
+        store
+            .insert_volunteer_events(&[
+                event(f64::NAN),
+                event(f64::INFINITY),
+                event(f64::NEG_INFINITY),
+                event(0.25),
+            ])
+            .unwrap();
+        let read = store.read().unwrap();
+        let mut confidences: Vec<f64> = all_events(&*read)
+            .unwrap()
+            .iter()
+            .map(|(_, e)| e.confidence)
+            .collect();
+        drop(read);
+        assert_eq!(confidences.len(), 4);
+        assert!(confidences[0].is_nan());
+        confidences.remove(0);
+        assert_eq!(confidences, vec![f64::INFINITY, f64::NEG_INFINITY, 0.25]);
+        assert_eq!(
+            store
+                .count_volunteer_events_for_slug("default", "a")
+                .unwrap(),
+            4
+        );
+        store.write(|tx| remove_source_rows(tx, "default")).unwrap();
+        assert_eq!(
+            store
+                .count_volunteer_events_for_slug("default", "a")
+                .unwrap(),
+            0
+        );
+    }
 }

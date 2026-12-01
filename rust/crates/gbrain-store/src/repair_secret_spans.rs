@@ -94,6 +94,10 @@ fn opt(text: &Option<String>) -> Value {
     text.as_ref().map_or(Value::Null, |t| json!(t))
 }
 
+/// The message of Postgres's `page_versions_body_chk`: an inline version has a body, a segmented one has none.
+const VERSION_BODY_CHECK: &str =
+    "new row for relation \"page_versions\" violates check constraint \"page_versions_body_chk\"";
+
 impl Store {
     /// `readPageRedactionRow(sourceId, slug)`: the live page as a redaction reads it, or `None`.
     pub fn read_page_redaction_row(&self, source_id: &str, slug: &str) -> Result<Option<Value>> {
@@ -206,7 +210,9 @@ impl Store {
     }
 
     /// `setRetainedVersionBody(pageId, id, compiledTruth, frontmatter)`: rewrites one retained version's text and
-    /// frontmatter; an unknown version changes nothing.
+    /// frontmatter; an unknown version changes nothing. A body that does not fit the version's storage refuses with
+    /// `page_versions_body_chk` before anything is written: an inline version needs text (`compiled_truth IS NOT
+    /// NULL`) and a segmented one keeps none (`compiled_truth IS NULL`).
     pub fn set_retained_version_body(
         &self,
         page_id: i64,
@@ -227,6 +233,13 @@ impl Store {
             let Some(mut row) = get_json::<crate::pages::VersionRecord>(&*tx, &key)? else {
                 return Ok(());
             };
+            let segmented = row.body_storage.as_deref() == Some("segmented");
+            if segmented == compiled_truth.is_some() {
+                return Err(StoreError::new(
+                    crate::error::CONSTRAINT_VIOLATION,
+                    VERSION_BODY_CHECK,
+                ));
+            }
             row.compiled_truth = match &compiled_truth {
                 Some(text) => text.as_str().into(),
                 None => crate::pages::PageText::null(),
@@ -275,7 +288,9 @@ impl Store {
 
     /// `setRedactedPageFields(pageId, fields)`: the page's title, frontmatter, body, timeline and content hash, stamped
     /// updated now. A changed field takes a new knowledge revision and clears the text projection seal, as the
-    /// revision trigger does; a write that changes none keeps the revision. A missing page changes nothing.
+    /// revision trigger does; a write that changes none keeps the revision. A missing page changes nothing. A segmented
+    /// page refuses with `pages_body_storage_chk` before anything is written: the SQL `UPDATE` sets inline body columns
+    /// the check forbids there (the TS repair flips a segmented body through `applySegmentedBody` instead).
     pub fn set_redacted_page_fields(
         &self,
         page_id: i64,
@@ -300,6 +315,14 @@ impl Store {
             let Some(mut page) = read_page_by_id(&*tx, page_id)? else {
                 return Ok(());
             };
+            if crate::page_body::read_body_state(&*tx, page.id)?
+                .is_some_and(|s| s.body_storage == "segmented")
+            {
+                return Err(StoreError::new(
+                    crate::error::CONSTRAINT_VIOLATION,
+                    crate::pages::BODY_STORAGE_CHECK,
+                ));
+            }
             let changed = page.title != fields.title
                 || page.compiled_truth != fields.compiled_truth.as_str()
                 || page.timeline != fields.timeline.as_str()
@@ -408,5 +431,175 @@ impl Store {
                 put_link(tx, &link)
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::error::CONSTRAINT_VIOLATION;
+    use crate::page_body::ShellOptions;
+    use crate::pages::{PageInput, PutPageOptions, read_page_by_id};
+
+    fn fields(truth: &str) -> RedactedPageFields {
+        serde_json::from_value(
+            json!({ "title": "Redacted", "frontmatter": {}, "compiledTruth": truth,
+            "timeline": "", "contentHash": "redacted-hash" }),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_segmented_page_refuses_the_inline_body_write_and_keeps_its_row_as_it_was() {
+        let store = crate::test_support::store();
+        let id = store
+            .create_segmented_page_shell(
+                "notes/seg",
+                &serde_json::from_value(json!({ "type": "note", "title": "Seg" })).unwrap(),
+                &ShellOptions {
+                    source_id: Some("default".into()),
+                },
+            )
+            .unwrap()["id"]
+            .as_i64()
+            .unwrap();
+        let before = read_page_by_id(&*store.read().unwrap(), id as u64)
+            .unwrap()
+            .unwrap();
+        let err = store
+            .set_redacted_page_fields(id, &fields("the secret is gone"))
+            .expect_err("the redaction body write of a segmented page must refuse");
+        assert_eq!(err.code, CONSTRAINT_VIOLATION, "{err:?}");
+        assert!(
+            err.message.contains("pages_body_storage_chk"),
+            "unexpected refusal: {err:?}"
+        );
+        // Atomic: nothing was written (title, body, hash, revision all as before).
+        let after = read_page_by_id(&*store.read().unwrap(), id as u64)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(&after).unwrap(),
+            serde_json::to_value(&before).unwrap()
+        );
+        assert!(after.compiled_truth.is_null());
+    }
+
+    #[test]
+    fn an_inline_page_still_takes_the_redacted_fields() {
+        let store = crate::test_support::store();
+        let input: PageInput = serde_json::from_value(
+            json!({ "type": "note", "title": "Inline", "compiled_truth": "the secret" }),
+        )
+        .unwrap();
+        let id = store
+            .put_page("notes/inline", &input, &PutPageOptions::default())
+            .unwrap()["id"]
+            .as_i64()
+            .unwrap();
+        store
+            .set_redacted_page_fields(id, &fields("the secret is gone"))
+            .unwrap();
+        let page = read_page_by_id(&*store.read().unwrap(), id as u64)
+            .unwrap()
+            .unwrap();
+        assert_eq!(page.title, "Redacted");
+        assert_eq!(page.compiled_truth, "the secret is gone");
+        assert_eq!(page.content_hash.as_deref(), Some("redacted-hash"));
+    }
+
+    fn version_row(store: &Store, page_id: i64, id: i64) -> Value {
+        let read = store.read().unwrap();
+        let rows = versions_of(&*read, page_id as u64).unwrap();
+        serde_json::to_value(rows.iter().find(|v| v.id == id as u64).unwrap()).unwrap()
+    }
+
+    fn assert_check_refusal(err: &StoreError) {
+        assert_eq!(err.code, CONSTRAINT_VIOLATION, "{err:?}");
+        assert!(
+            err.message.contains("page_versions_body_chk"),
+            "unexpected refusal: {err:?}"
+        );
+    }
+
+    #[test]
+    fn an_inline_version_refuses_a_null_body_and_keeps_its_row_and_still_restores() {
+        let store = crate::test_support::store();
+        let put = |truth: &str| -> i64 {
+            let input: PageInput = serde_json::from_value(
+                json!({ "type": "note", "title": "Inline", "compiled_truth": truth }),
+            )
+            .unwrap();
+            store
+                .put_page("notes/inline", &input, &PutPageOptions::default())
+                .unwrap()["id"]
+                .as_i64()
+                .unwrap()
+        };
+        let page_id = put("the original body");
+        let version = store.create_version("notes/inline", None).unwrap()["id"]
+            .as_i64()
+            .unwrap();
+        let before = version_row(&store, page_id, version);
+        let mut frontmatter = Map::new();
+        frontmatter.insert("changed".into(), json!(true));
+        let err = store
+            .set_retained_version_body(page_id, version, None, frontmatter)
+            .expect_err("a NULL body on an inline version must refuse");
+        assert_check_refusal(&err);
+        assert_eq!(version_row(&store, page_id, version), before);
+        // The version still restores its body.
+        put("a later body");
+        store
+            .revert_to_version("notes/inline", version, &Default::default())
+            .unwrap();
+        let page = read_page_by_id(&*store.read().unwrap(), page_id as u64)
+            .unwrap()
+            .unwrap();
+        assert_eq!(page.compiled_truth, "the original body");
+        // A text body is what an inline version takes.
+        store
+            .set_retained_version_body(page_id, version, Some("redacted".into()), Map::new())
+            .unwrap();
+        assert_eq!(
+            version_row(&store, page_id, version)["compiled_truth"],
+            "redacted"
+        );
+    }
+
+    #[test]
+    fn a_segmented_version_refuses_a_text_body_and_keeps_its_row() {
+        let store = crate::test_support::store();
+        let page_id = store
+            .create_segmented_page_shell(
+                "notes/seg",
+                &serde_json::from_value(json!({ "type": "note", "title": "Seg" })).unwrap(),
+                &ShellOptions {
+                    source_id: Some("default".into()),
+                },
+            )
+            .unwrap()["id"]
+            .as_i64()
+            .unwrap();
+        let version = store.create_version("notes/seg", None).unwrap()["id"]
+            .as_i64()
+            .unwrap();
+        let before = version_row(&store, page_id, version);
+        assert_eq!(before["body_storage"], "segmented");
+        let err = store
+            .set_retained_version_body(page_id, version, Some("text".into()), Map::new())
+            .expect_err("a text body on a segmented version must refuse");
+        assert_check_refusal(&err);
+        assert_eq!(version_row(&store, page_id, version), before);
+        // A segmented version keeps no text, so a NULL body (a frontmatter-only rewrite) is what it takes.
+        let mut frontmatter = Map::new();
+        frontmatter.insert("k".into(), json!(1));
+        store
+            .set_retained_version_body(page_id, version, None, frontmatter)
+            .unwrap();
+        assert_eq!(
+            version_row(&store, page_id, version)["frontmatter"],
+            json!({"k": 1})
+        );
     }
 }

@@ -47,6 +47,29 @@ fn code(e: gbrain_store::StoreError) -> &'static str {
 }
 
 #[test]
+fn a_page_written_under_a_decomposed_spelling_reads_by_that_spelling_and_by_its_composed_one() {
+    let dir = TempDir::new("pages-nfc-read");
+    let store = open(&dir);
+    let decomposed = "notes/cafe\u{301}";
+    let composed = "notes/caf\u{e9}";
+    let written = put(&store, decomposed, "body");
+    assert_eq!(
+        written["slug"], composed,
+        "a write stores the composed slug"
+    );
+    for spelling in [decomposed, composed, "NOTES/CAFE\u{301}", "Notes/Caf\u{c9}"] {
+        let snap = store
+            .read_page_snapshot(spelling, &ReadScope::default())
+            .unwrap();
+        assert_eq!(
+            snap.map(|s| s["page"]["slug"].clone()),
+            Some(json!(composed)),
+            "read by {spelling:?}"
+        );
+    }
+}
+
+#[test]
 fn an_empty_brain_has_no_pages_and_a_missing_slug_is_null() {
     let dir = TempDir::new("pages-empty");
     let store = open(&dir);

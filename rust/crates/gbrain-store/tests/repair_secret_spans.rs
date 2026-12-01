@@ -362,12 +362,17 @@ fn retained_versions_list_in_id_order_count_and_take_a_new_body() {
         (json!("[redacted] body"), json!({ "k": "[redacted]" }))
     );
     assert_eq!(after[1]["compiled_truth"], json!("second body"));
-    store
+    // An inline version needs text: no body is refused with the `page_versions_body_chk` message and the row stays.
+    let refusal = store
         .set_retained_version_body(id as i64, first, None, args(json!({})))
-        .unwrap();
+        .unwrap_err();
+    assert!(
+        refusal.message.contains("page_versions_body_chk"),
+        "{refusal:?}"
+    );
     assert_eq!(
         store.list_version_bodies_for_redaction(id as i64).unwrap()[0]["compiled_truth"],
-        Value::Null
+        json!("[redacted] body")
     );
 }
 

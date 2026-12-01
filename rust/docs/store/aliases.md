@@ -68,6 +68,9 @@ to the new slug; a row the new slug already had is kept once. Between the two, t
 `cascade::rename_slug_rows` (PGLite `moveSlugBindings` steps 1-6); the page alias move is steps 7
 and 8.
 
+`brain.recordRenameAlias(sourceId, oldSlug, newSlug)` does the same two writes without moving a page. A source that
+does not exist is `source_not_found` and nothing is written, as the source foreign key of both tables refuses it.
+
 Where this engine differs from PGLite:
 
 - `setPageAliases` writes the `frontmatter` rows and `replaceDerivedAliases` the `declared` and

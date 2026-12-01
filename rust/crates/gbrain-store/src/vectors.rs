@@ -1074,6 +1074,8 @@ fn window_walk(
     let mut nearest = NearestFirst::new(dists);
     let mut pages: HashMap<u64, Option<ScannedPage>> = HashMap::new();
     let mut window_pages = WindowPages::default();
+    // Pages that are gone, filtered out, or have no chunk the filters admit: only their ids are kept.
+    let mut dead: std::collections::HashSet<u64> = std::collections::HashSet::new();
     // Admitted chunks of the current run not yet taken, by chunk id: (chunk id, vector position).
     let mut pending: std::collections::VecDeque<(u64, usize)> = Default::default();
     let mut window = initial;
@@ -1096,8 +1098,35 @@ fn window_walk(
             let mut admitted = Vec::new();
             for &vector in run {
                 let stored = &index.chunks[vector];
+                if dead.contains(&stored.id) {
+                    continue;
+                }
                 if let std::collections::hash_map::Entry::Vacant(slot) = pages.entry(stored.id) {
-                    slot.insert(scan.load_page(stored.id)?);
+                    // Keep a page only with the chunks that can be a candidate; a page with none
+                    // is remembered by id alone, so memory follows the candidates, not the pages
+                    // read.
+                    let loaded = match scan.load_page(stored.id)? {
+                        Some(mut scanned) => {
+                            let mut kept = HashMap::new();
+                            for (chunk_index, chunk) in std::mem::take(&mut scanned.chunks) {
+                                if chunk_passes(&chunk, scan.options) && scan.admits(&chunk)? {
+                                    kept.insert(chunk_index, chunk);
+                                }
+                            }
+                            scanned.chunks = kept;
+                            (!scanned.chunks.is_empty()).then_some(scanned)
+                        }
+                        None => None,
+                    };
+                    match loaded {
+                        Some(scanned) => {
+                            slot.insert(Some(scanned));
+                        }
+                        None => {
+                            dead.insert(stored.id);
+                            continue;
+                        }
+                    }
                 }
                 let Some(scanned) = pages[&stored.id].as_ref() else {
                     continue;
@@ -1111,6 +1140,8 @@ fn window_walk(
             }
             admitted.sort_unstable();
             pending.extend(admitted);
+            #[cfg(test)]
+            tests::note_retained(&pages);
         }
         let full = window_pages.admitted >= window;
         if window_pages.best.len() >= keep || !full || escalations >= WINDOW_ESCALATIONS {
@@ -1456,6 +1487,19 @@ mod tests {
         /// Pages `ChunkScan::best_chunk` read on this thread, so a test can show the bounded scan
         /// reads fewer pages than the full scan.
         pub(super) static PAGES_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        /// The most pages and chunks the window walk held at once on this thread.
+        pub(super) static WALK_RETAINED: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+    }
+
+    /// Records what the window walk holds after a run, for the retention test.
+    pub(super) fn note_retained(pages: &HashMap<u64, Option<ScannedPage>>) {
+        let held = pages.values().flatten();
+        let chunks = held.clone().map(|p| p.chunks.len()).sum::<usize>();
+        let now = (held.count(), chunks);
+        WALK_RETAINED.with(|peak| {
+            let (p, c) = peak.get();
+            peak.set((p.max(now.0), c.max(now.1)));
+        });
     }
 
     #[test]
@@ -2487,6 +2531,48 @@ mod tests {
         assert_eq!(names(&rows[0]), ["best#0 1.0000"]);
         assert_eq!(rows[0], rows[1]);
         assert_eq!(reads, [1, 31]);
+    }
+
+    #[test]
+    fn the_window_walk_does_not_retain_pages_or_chunks_that_produced_no_candidate() {
+        // A filter that admits nothing must not leave every page the walk read in memory, and a page
+        // that has a candidate keeps only the chunks that can be one.
+        let s = store();
+        for i in 0..30 {
+            page(
+                &s,
+                "default",
+                &format!("p-{i:02}"),
+                &[
+                    vec![0.1 + i as f32, 1.0, 0.0, 0.0],
+                    vec![1.0, 0.1, 0.0, 0.0],
+                ],
+                json!({}),
+            );
+        }
+        let query = q(&[1.0, 0.0, 0.0, 0.0]);
+        let read = s.read().unwrap();
+        let index = load_index(&*read, Some(&s.vectors)).unwrap();
+        let walk = |o: Value| {
+            WALK_RETAINED.with(|n| n.set((0, 0)));
+            let rows = search_chunks_by(&*read, &index, &query, &opts(o), ScanPath::Walk).unwrap();
+            (rows, WALK_RETAINED.with(|n| n.get()))
+        };
+        let (rows, retained) = walk(json!({"limit": 1, "language": "rust"}));
+        assert!(rows.is_empty());
+        assert_eq!(
+            retained,
+            (0, 0),
+            "pages and chunks retained after no candidate"
+        );
+        let (rows, retained) = walk(json!({"limit": 1, "detail": "low"}));
+        assert_eq!(rows.len(), 1);
+        assert_eq!(retained.1, retained.0, "one admitted chunk kept per page");
+        // The answer is the full scan's.
+        let o = opts(json!({"limit": 5, "detail": "low"}));
+        let [default, walked, full] = all_paths(&s, &query, &o);
+        assert_eq!(default, full);
+        assert_eq!(walked, full);
     }
 
     #[test]

@@ -114,7 +114,7 @@ pub(super) fn real(x: f32) -> f64 {
 }
 
 /// A `REAL` parameter: refuses a NaN or infinity (native input only) and a finite number too large
-/// for `f32`, as Postgres refuses it out of range.
+/// for `f32` or a nonzero one so small it rounds to zero, as Postgres refuses it out of range.
 pub(super) fn to_real(op: &str, x: f64) -> Result<f32> {
     if !x.is_finite() {
         return Err(StoreError::invalid(format!(
@@ -122,7 +122,9 @@ pub(super) fn to_real(op: &str, x: f64) -> Result<f32> {
         )));
     }
     let r = x as f32;
-    if r.is_infinite() {
+    // Too large is an overflow, and a nonzero number that rounds to zero an underflow, as Postgres refuses both
+    // (`real4` in eval_capture/decide_store/receipts.rs).
+    if r.is_infinite() || (r == 0.0 && x != 0.0) {
         return Err(StoreError::invalid(format!(
             "{op}: confidence is out of range for type real"
         )));
@@ -427,6 +429,41 @@ mod tests {
             .unwrap_err();
         assert_eq!(nul.code, INVALID_ARGUMENT);
     }
+    #[test]
+    fn a_nonzero_confidence_that_rounds_to_zero_in_real_is_refused() {
+        let store = open_store();
+        for tiny in [1e-50, -1e-50] {
+            let err = store
+                .insert_take_grade(&input(8, "u", "correct", tiny))
+                .unwrap_err();
+            assert_eq!(err.code, INVALID_ARGUMENT, "{tiny}");
+            assert!(
+                err.message.contains("is out of range for type real"),
+                "{tiny}: {}",
+                err.message
+            );
+        }
+        assert_eq!(store.read_take_grade(&key(8, "u")).unwrap(), None);
+        // Zero itself, and a number `real` keeps as a denormal, are stored.
+        store
+            .insert_take_grade(&input(8, "z", "correct", 0.0))
+            .unwrap();
+        store
+            .insert_take_grade(&input(8, "d", "correct", 1e-40))
+            .unwrap();
+        assert!(store.read_take_grade(&key(8, "z")).unwrap().is_some());
+        assert!(store.read_take_grade(&key(8, "d")).unwrap().is_some());
+        // The `minConfidence` filter parameter is a REAL too.
+        let filter = TakeGradeFilter {
+            verdict: None,
+            min_confidence: Some(1e-50),
+            applied: None,
+            limit: 10,
+        };
+        let err = store.list_latest_take_grades(&filter).unwrap_err();
+        assert!(err.message.contains("is out of range for type real"));
+    }
+
     #[test]
     fn a_wave_lists_and_unapplies_only_its_applied_verdicts() {
         let store = open_store();

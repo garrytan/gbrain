@@ -53,6 +53,8 @@ chunks costs far more than scoring a vector, so the store scores first and reads
    read once, with every filter, the model guard and the source factor, when its first vector comes up,
    and admitted chunks fill the window; the window widens as above, continuing from where it stopped.
    Pages past the window are never read.
+   The walk keeps a page only with the chunks the filters admit and drops a page with none (it keeps the
+   page's id), so memory follows the candidates, not the pages read; a filter that admits nothing holds nothing.
 3. The bounded scan, when every vector fits the first window (so the window holds every admitted chunk).
    Each page gets a bound: the largest of `raw * f` over its best and worst raw score and every factor `f`
    the call can apply (1 and each source factor). A product is monotone in the raw for a fixed factor, so

@@ -98,10 +98,9 @@ impl Store {
     ///
     /// PGLite's `pages_derivation_scope_delete` trigger also notes the page for each derivation
     /// purge request of its source (`page_segment_derivation_purge_pages`) when `deleted_at` goes
-    /// from null to a time. The store keeps no purge requests (`recordDerivationPurge` refuses
-    /// `raw_sql` on a Rust brain), so that set is always empty here and the note writes nothing,
-    /// as it writes nothing on PGLite with no request open. The purge sweep that adds the requests
-    /// must add the note here too.
+    /// from null to a time: a page behind a sweep's verify cursor enters its scope, and the sweep
+    /// checks it again before it ends. This does the same through `note_scope_entry`; a page that
+    /// was already deleted notes nothing (the trigger's `OLD.deleted_at IS NULL`).
     pub fn restore_page_deleted_at(&self, page_id: i64, deleted_at: &str) -> Result<()> {
         let micros = parse_iso(deleted_at).ok_or_else(|| {
             StoreError::invalid(format!(
@@ -115,10 +114,15 @@ impl Store {
             if page.deleted_at_us == Some(micros) {
                 return Ok(());
             }
+            let was_live = page.deleted_at_us.is_none();
             page.deleted_at_us = Some(micros);
             page.knowledge_revision = self.env.new_uuid();
             page.text_projection_revision = None;
-            write_page(tx, &page)
+            write_page(tx, &page)?;
+            if was_live {
+                super::derivation_sweep::note_scope_entry(tx, &page.source_id, page.id)?;
+            }
+            Ok(())
         })
     }
 
@@ -321,6 +325,58 @@ mod tests {
         store
             .restore_page_deleted_at(id + 99, "2026-01-02T03:04:05Z")
             .unwrap();
+    }
+
+    #[test]
+    fn setting_deleted_at_on_a_live_page_notes_it_for_the_sources_derivation_sweeps() {
+        use super::super::purge_record::records_of_source;
+        let store = crate::test_support::store();
+        let id = published(&store);
+        let noted = |store: &Store| {
+            records_of_source(&*store.read().unwrap(), "default")
+                .unwrap()
+                .into_iter()
+                .flat_map(|r| r.noted)
+                .collect::<Vec<_>>()
+        };
+        store
+            .record_derivation_purge_row(
+                &serde_json::from_value(serde_json::json!({ "requestId": "d0000000-0000-4000-8000-0000000000d1",
+                    "sourceId": "default", "needles": [" alice likes tea "], "patterns": ["%alice%likes%tea%"],
+                    "pageIds": [] }))
+                .unwrap(),
+            )
+            .unwrap();
+        assert!(noted(&store).is_empty());
+        // Live to deleted: the SQL `pages_derivation_scope_delete` trigger notes the page; the sweep checks it again.
+        store
+            .restore_page_deleted_at(id, "2026-01-02T03:04:05.000Z")
+            .unwrap();
+        assert_eq!(noted(&store), vec![id as u64]);
+    }
+
+    #[test]
+    fn moving_the_deleted_at_of_an_already_deleted_page_notes_nothing() {
+        use super::super::purge_record::records_of_source;
+        let store = crate::test_support::store();
+        let id = published(&store);
+        store
+            .restore_page_deleted_at(id, "2026-01-02T03:04:05.000Z")
+            .unwrap();
+        store
+            .record_derivation_purge_row(
+                &serde_json::from_value(serde_json::json!({ "requestId": "d0000000-0000-4000-8000-0000000000d1",
+                    "sourceId": "default", "needles": [" alice likes tea "], "patterns": ["%alice%likes%tea%"],
+                    "pageIds": [] }))
+                .unwrap(),
+            )
+            .unwrap();
+        // Deleted to deleted: the trigger's `OLD.deleted_at IS NULL` guard does not fire.
+        store
+            .restore_page_deleted_at(id, "2026-02-03T03:04:05.000Z")
+            .unwrap();
+        let records = records_of_source(&*store.read().unwrap(), "default").unwrap();
+        assert!(records.iter().all(|r| r.noted.is_empty()));
     }
 
     #[test]

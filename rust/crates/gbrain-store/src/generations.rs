@@ -1617,8 +1617,10 @@ pub(crate) fn remove_source_rows(tx: &mut dyn KvWrite, source_id: &str) -> Resul
 /// own columns, the jsonb ones as Postgres prints them.
 pub(crate) fn probe_generations(read: &dyn KvRead, f: EachRow) -> Result<()> {
     each_json::<GenerationRecord>(read, &[keys::DERIVED_GENERATION, RECORD], &mut |_, g| {
+        // The kept text is already `column::text` as Postgres prints it (`pg_jsonb`, digits and scale of a number
+        // included); only a record without it prints from its value.
         let jsonb = |text: &Option<String>, value: &Option<Value>| match text {
-            Some(_) => ProbeCell::opt_jsonb_text(text.as_deref()),
+            Some(text) => ProbeCell::text(text),
             None => ProbeCell::opt_jsonb(value.as_ref()),
         };
         let cells = vec![
@@ -1630,7 +1632,13 @@ pub(crate) fn probe_generations(read: &dyn KvRead, f: EachRow) -> Result<()> {
             ("operation_id", ProbeCell::text(&g.operation_id)),
             ("hold_id", ProbeCell::opt_text(g.hold_id.as_deref())),
             ("input_pin", ProbeCell::opt_text(g.input_pin.as_deref())),
-            ("completeness", ProbeCell::jsonb(&g.completeness)),
+            (
+                "completeness",
+                match &g.completeness_text {
+                    Some(text) => ProbeCell::text(text),
+                    None => ProbeCell::jsonb(&g.completeness),
+                },
+            ),
             ("item_set_hash", ProbeCell::text(&g.item_set_hash)),
             ("held_reason", ProbeCell::opt_text(g.held_reason.as_deref())),
             ("held_context", jsonb(&g.held_context_text, &g.held_context)),
@@ -2236,5 +2244,37 @@ mod tests {
             vec![false, false, true, true]
         );
         assert!(kept(&proof));
+    }
+
+    /// The table probe prints the preserved jsonb text, so `1.50` and `8675309.00` stay as Postgres's `column::text` keeps
+    /// them (the `Value` path would print `1.5`).
+    #[test]
+    fn the_purge_probe_reads_the_preserved_jsonb_text_with_its_digits() {
+        let store = store();
+        let mut numbers = held("h1", "no_proof");
+        numbers.context = r#"{"n":1.50}"#.into();
+        numbers.proposal = Some(r#"[2.500]"#.into());
+        store.record_held_generation_row(&key(), &numbers).unwrap();
+        let fenced = GenerationKey {
+            kind: "other".into(),
+            ..key()
+        };
+        let mut row = activation("op1", 1.0);
+        row.completeness = r#"{"scale":8675309.00}"#.into();
+        store
+            .activate_generation_rows(&fenced, None, &row, &[owned("notes/a")])
+            .unwrap();
+        let count = |column: &str, needle: &str| {
+            let probe: crate::facts::purge_plan::PurgeProbeArgs = serde_json::from_value(json!({
+                "table": "derived_generations", "sourceId": "default", "scoped": true,
+                "columns": [column], "rows": 100,
+                "needles": [{ "text": needle, "lower": needle, "escaped": needle }],
+            }))
+            .unwrap();
+            store.count_purge_probe(&probe).unwrap()
+        };
+        assert_eq!(count("held_context", r#""n": 1.50}"#), 1);
+        assert_eq!(count("proposal", "[2.500]"), 1);
+        assert_eq!(count("completeness", "8675309.00}"), 1);
     }
 }

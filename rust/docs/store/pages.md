@@ -9,7 +9,9 @@ stored in its one normal form (`normalizeSlug`): lower-cased, then composed to U
 or decomposed slug that PGLite or Postgres still store from before slugs were normalized, so a write addressed to
 such an exact stored spelling (`withStoredSlug`, master #9944) finds no page here. That is a named typed stop
 (the parity case "every write by the exact spelling of a capital-stored page ..." refuses with capability `pages`),
-listed as row 50 of docs/designs/RUST_ENGINE.md. A `Page` is PGLite's `Page` plus `page_kind`; every date (`created_at`, `updated_at`,
+listed as row 50 of docs/designs/RUST_ENGINE.md. `readPageSnapshot` finds a page by the caller's lower-cased spelling
+first (a page stored before slugs were composed keeps its decomposed key, and a read by that spelling returns it even
+beside a composed twin), then by the normal spelling; a scope with `exactSlug` reads the spelling as sent. A `Page` is PGLite's `Page` plus `page_kind`; every date (`created_at`, `updated_at`,
 `updated_at_iso`, `deleted_at`, `effective_date`, `ingested_at`) is an ISO string with microseconds
 (`2026-08-10T12:00:00.000123Z`) or `null`, and the TypeScript wrapper turns them into `Date`.
 A page's `knowledge_revision` is a UUID that changes when its type, kind, title, body, timeline,
