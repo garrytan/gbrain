@@ -817,6 +817,50 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g3 rules of t
     expect(out).toEqual({ readPageAliasRows: expected, readTextMentionPages: expected });
   });
 
+  test('every list read by slug refuses a slug over 4096 bytes and a product of sources and slug bytes over 16 MiB, before any native read, on both routes', async () => {
+    const oversized = 'a'.repeat(4097);
+    // Two bytes a character: 2048 of them are 4096 bytes (allowed), 2049 are 4098 (not).
+    const two = (n: number) => `n/${'é'.repeat(n)}`;
+    // 4096 distinct slugs of 4096 bytes are 16 MiB for one source (the budget) and 32 MiB for two.
+    const heavy = Array.from({ length: 4096 }, (_, i) => `${String(i).padStart(6, '0')}${'x'.repeat(4090)}`);
+    const pairRead = ['readPageAliasRows', 'readTextMentionPages'];
+    const byPair = [...pairRead, 'readEntityIdentityIdsForPages'];
+    const members: Array<[string, (slugs: string[]) => unknown[]]> = [
+      ['readPageAliasRows', slugs => [['default', 'team'], slugs]],
+      ['readTextMentionPages', slugs => [['default', 'team'], slugs]],
+      ['listLivePageTitles', slugs => ['default', slugs]],
+      ['listPageAliasNames', slugs => ['default', slugs]],
+      ['readEntityIdentityIdsForPages', slugs => [slugs.map(slug => ({ sourceId: 'default', slug }))]],
+    ];
+    const refused = (reason: string) => `permission_denied:${reason}`;
+    const direct: Record<string, unknown> = {};
+    for (const [member, args] of members) {
+      // The native reads the scope lets through: a refused list must make none.
+      let natives = 0;
+      const scoped = remoteArgScope(owner, member, async () => { natives += 1; return []; }, () => true)!;
+      const answer = (slugs: string[]) => asCaller(() => scoped(...args(slugs)), WIDE).then(() => 'answered', (e: { code?: string; reason?: string }) => `${e.code}:${e.reason}`);
+      const outcome = { oversized: await answer([ALICE, oversized]), twoByteOversized: await answer([two(2049)]), natives };
+      direct[member] = { ...outcome, twoByteAllowed: await answer([two(2048)]), overBudget: await answer(heavy), overPairs: await answer(Array.from({ length: 16_385 }, (_, i) => `n/p-${i}`)), nativesAfter: natives };
+    }
+    expect(direct).toEqual(Object.fromEntries(members.map(([member]) => [member, {
+      oversized: refused('slug_too_long'), twoByteOversized: refused('slug_too_long'), natives: 0,
+      twoByteAllowed: 'answered',
+      // The two pair reads take two sources: their product is over the budget. The others take one: at the budget.
+      overBudget: pairRead.includes(member) ? refused('probe_too_large') : 'answered',
+      // The two pair reads and the identity read (the store reads every listed source with every listed slug) refuse over 16384 pairs.
+      overPairs: byPair.includes(member) ? refused('probe_too_large') : 'answered',
+      nativesAfter: pairRead.includes(member) ? 1 : byPair.includes(member) ? 2 : 3,
+    }])));
+    // Through the served client, on an ordinary frame and inside a transaction.
+    const served: Record<string, unknown> = {};
+    for (const [member, args] of members) {
+      served[member] = { oversized: await both(member, args([ALICE, oversized]), WIDE, same), ...(pairRead.includes(member) ? { overBudget: await both(member, args(heavy), WIDE, same) } : {}) };
+    }
+    expect(served).toEqual(Object.fromEntries(members.map(([member]) => [member, {
+      oversized: twice(refused('slug_too_long')), ...(pairRead.includes(member) ? { overBudget: twice(refused('probe_too_large')) } : {}),
+    }])));
+  });
+
   test('a cancelled slug read stops before it reads a batch of pages for the caller', async () => {
     const ctrl = new AbortController();
     let calls = 0;
