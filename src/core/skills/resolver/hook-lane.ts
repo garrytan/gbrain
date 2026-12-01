@@ -558,10 +558,14 @@ async function scheduleStaleRebuilds(
       if (!opts.checkIncompatibleReceipt && !stale) continue;
       const receipt = await readJsonFile(catalogFile(home, name, 'receipt.json'), RECEIPT_CAP_BYTES) as {
         schema_version?: unknown;
+        catalog?: unknown;
+        index?: unknown;
         ranker?: { id?: unknown; version?: unknown; tokenizer?: unknown };
         build?: { rebuild_argv?: unknown };
       } | null;
       const incompatible = !receipt || typeof receipt !== 'object' || Array.isArray(receipt)
+        || !receipt.catalog || typeof receipt.catalog !== 'object' || Array.isArray(receipt.catalog)
+        || !receipt.index || typeof receipt.index !== 'object' || Array.isArray(receipt.index)
         || receipt.schema_version !== 1
         || receipt.ranker?.id !== RANKER_ID
         || receipt.ranker?.version !== RANKER_VERSION

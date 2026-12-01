@@ -322,14 +322,13 @@ export function errorTurnOutput(err: ResolverError, opts: { shadow?: boolean; ca
 const PICKER_RENDER_RESERVE_MS = 20;
 const PICKER_FILE_CAP_BYTES = 16 * 1024 * 1024;
 
-interface ShortlistCand { c: number; doc: number; score: number; name: string; id: string; cat: string }
+interface ShortlistCand { c: number; doc: number; score: number; name: string; id: string }
 
 function cmpShortlist(a: ShortlistCand, b: ShortlistCand): number {
   return b.score - a.score
     || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)
     || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
-    || (a.c - b.c)
-    || (a.cat < b.cat ? -1 : a.cat > b.cat ? 1 : 0);
+    || (a.c - b.c);
 }
 
 /** Merge eligible shortlist candidates across catalogs by size-normalized BM25F score (or signal-balanced global RRF when vectors are active) with caller catalog precedence and deterministic tie-breaking. */
@@ -338,35 +337,45 @@ function selectPickerShortlist(
   ranks: readonly RankResult[],
   cos: readonly (Float64Array | null)[],
   others: boolean,
+  excluded: ReadonlySet<string>,
   offer: (c: number, doc: number) => void,
   offeredSize: () => number,
   check: () => void,
 ): void {
+  const hasVectors = cos.some(Boolean);
+  if (!hasVectors && ranks.every(r => r.ranked.length === 0)) return;
   let checked = 0;
   let ownerById: Map<string, number> | null = null;
-  if (loaded.length > 1) {
+  const hasSecondaryCand = loaded.length > 1 && loaded.some((_, c) => c > 0 && (ranks[c]!.ranked.length > 0 || cos[c] !== null));
+  if (hasSecondaryCand) {
     ownerById = new Map();
-    loaded.forEach((l, c) => {
+    for (let c = 0; c < loaded.length - 1; c++) {
+      const l = loaded[c]!;
       for (let d = 0; d < l.ix.n; d++) {
         if ((++checked & 255) === 0) check();
         const m = l.ix.meta(d);
-        if (!m.dep && !(others && m.aud) && !ownerById!.has(m.id)) ownerById!.set(m.id, c);
+        if (!m.dep && !(others && m.aud) && !ownerById.has(m.id)) ownerById.set(m.id, c);
       }
-    });
+    }
   }
+  const shadowed = (id: string, c: number) => {
+    if (!ownerById) return false;
+    const owner = ownerById.get(id);
+    return owner !== undefined && owner < c;
+  };
   const lexical: ShortlistCand[] = [];
   loaded.forEach((l, c) => {
     const scale = maxIdf(l.ix.n);
     for (const r of ranks[c]!.ranked) {
       if ((++checked & 255) === 0) check();
       const m = l.ix.meta(r.doc);
-      if (m.dep || (others && m.aud) || (ownerById && ownerById.get(m.id) !== c)) continue;
-      lexical.push({ c, doc: r.doc, score: scale > 0 ? r.score / scale : r.score, name: m.name, id: m.id, cat: l.name });
+      if (m.dep || (others && m.aud) || excluded.has(m.id) || shadowed(m.id, c)) continue;
+      lexical.push({ c, doc: r.doc, score: scale > 0 ? r.score / scale : r.score, name: m.name, id: m.id });
     }
   });
   lexical.sort(cmpShortlist);
   check();
-  if (!cos.some(Boolean)) {
+  if (!hasVectors) {
     for (const item of lexical) {
       if (offeredSize() >= PICKER_SHORTLIST) break;
       offer(item.c, item.doc);
@@ -380,8 +389,8 @@ function selectPickerShortlist(
     for (let d = 0; d < l.ix.n; d++) {
       if ((++checked & 255) === 0) check();
       const m = l.ix.meta(d);
-      if (m.dep || (others && m.aud) || (ownerById && ownerById.get(m.id) !== c)) continue;
-      vecCands.push({ c, doc: d, score: a[d]!, name: m.name, id: m.id, cat: l.name });
+      if (m.dep || (others && m.aud) || excluded.has(m.id) || shadowed(m.id, c)) continue;
+      vecCands.push({ c, doc: d, score: a[d]!, name: m.name, id: m.id });
     }
   });
   vecCands.sort(cmpShortlist);
@@ -564,6 +573,7 @@ async function resolveInner(input: ReturnType<typeof normalizeTurnInput>, opts: 
       return [...score.keys()].sort((x, y) => score.get(y)! - score.get(x)! || tie(x, y)).map(d => wordAt.get(d) ?? { doc: d, score: 0, norm: 0 });
     };
 
+    const excluded = new Set([...input.exclude, ...(opts.hidden ?? [])]);
     const offered = new Map<string, { c: number; doc: number }>();
     let pick: Extract<PickOutcome, { ok: true }> | null = null;
     if (pickerOn) {
@@ -572,7 +582,7 @@ async function resolveInner(input: ReturnType<typeof normalizeTurnInput>, opts: 
       if (total <= PICKER_FULL_CATALOG_MAX) loaded.forEach((l, c) => { for (let d = 0; d < l.ix.n; d++) offer(c, d); });
       else {
         await awaitVectors();
-        selectPickerShortlist(loaded, ranks, cos, others, offer, () => offered.size, check);
+        selectPickerShortlist(loaded, ranks, cos, others, excluded, offer, () => offered.size, check);
       }
       const skills: PickerSkill[] = [...offered].map(([id, { c, doc }]) => ({ id, description: loaded[c]!.receipt.catalog.hints === 'names_only' ? '' : descriptions[c]?.get(id) ?? metaOf(c, doc).summary }));
       const r0 = performance.now();
@@ -615,7 +625,6 @@ async function resolveInner(input: ReturnType<typeof normalizeTurnInput>, opts: 
       const fields = ranks[x.c]!.matchedFields(x.doc).fields;
       return STRENGTH_FIELDS.find(f => f !== 'body' && fields[f]?.length) ?? (near(x) ? 'vector' : 'body');
     };
-    const excluded = new Set([...input.exclude, ...(opts.hidden ?? [])]);
     const floor = MATCH_STRENGTHS.indexOf(input.min_match_strength ?? 'body');
     const window: Cand[] = [];
     const seen = new Set<string>();

@@ -24,7 +24,8 @@ import {
   buildSkillIndex, catalogStatus, openCatalog, removeSkillIndex, resolveSkills, sessionStatus, ResolverError, BLOCK_TOKEN_CAP, type TurnInput,
 } from '../src/core/skills/resolver/index.ts';
 import { lexTerms, queryTerms } from '../src/core/skills/resolver/tokenize.ts';
-import { extractSelectorCandidates, isAcknowledgement, maxIdf, mentionsSkill } from '../src/core/skills/resolver/rank.ts';
+import { extractSelectorCandidates, isAcknowledgement, maxIdf, mentionsSkill, mentionsSkillNormalized } from '../src/core/skills/resolver/rank.ts';
+import { dirFingerprintSlice, fingerprintChanged } from '../src/core/skills/resolver/catalog-files.ts';
 import { estimateTokens, renderBlock } from '../src/core/skills/resolver/block.ts';
 import { acquireLease, holdsLease, releaseLease, tryAcquireLease } from '../src/core/skills/resolver/lock.ts';
 import { commitSession, commitSessionAsync, gcSessions, gcSessionsAsync, loadSession, sessionGcSettled, sessionKey } from '../src/core/skills/resolver/session.ts';
@@ -32,6 +33,7 @@ import { catalogFile } from '../src/core/skills/resolver/paths.ts';
 import { createHash } from 'node:crypto';
 import { BODY_CAP_BYTES, parseReferenceDoc, parseSkillDoc } from '../src/core/skills/resolver/frontmatter.ts';
 import { readHeadRegular } from '../src/core/skills/resolver/fsutil.ts';
+import { readRegularWithRetry } from '../src/core/skills/resolver/sources.ts';
 import { IndexReader } from '../src/core/skills/resolver/index-format.ts';
 import { parseSkillFrontmatter } from '../src/core/skill-frontmatter.ts';
 import { appendDailyLog, appendDailyLogSync, DAILY_LOG_DAY_CAP_BYTES, dailyLogFile, LANE_LOG, readRecentDailyLog, RESOLVER_LOG } from '../src/core/skills/resolver/daily-log.ts';
@@ -1960,5 +1962,107 @@ describe('OpenClaw compact block, hub references and short-turn recall (ranker v
     expect(mentionsSkill('what a skill! more details', 'more', 'more')).toBe(false);
     expect(mentionsSkill('which skill? more context', 'more', 'more')).toBe(false);
     expect(mentionsSkill('run $do.it.extra', 'do.it', 'do.it')).toBe(false);
+    expect(mentionsSkill('use skill extra.do.it', 'do.it', 'do.it')).toBe(false);
+    expect(mentionsSkill('/gbrain:sync', 'gbrain', 'gbrain')).toBe(false);
+    expect(mentionsSkill('run $beta:deploy-prod', 'alpha:deploy-prod', 'deploy-prod')).toBe(false);
+    expect(mentionsSkill('docker pull my-app:latest', 'my-app', 'my-app')).toBe(false);
+    expect(mentionsSkill('use skill:do', 'do', 'do')).toBe(false);
+  });
+
+  test('mentionsSkillNormalized and extractSelectorCandidates stay linear on 16 KB padded/dot-leader inputs (no ReDoS)', () => {
+    const t0 = performance.now();
+    const cands = extractSelectorCandidates('/-' + '.'.repeat(16380) + 'x');
+    const t1 = performance.now();
+    expect(cands.length).toBeGreaterThan(0);
+    // gstack-timing-ok: linear-time ReDoS regression guard (must stay well under the 50 ms hook-lane deadline vs ~700 ms quadratic backtracking)
+    expect(t1 - t0).toBeLessThan(50);
+
+    const t2 = performance.now();
+    const hit = mentionsSkillNormalized(' '.repeat(16000) + ', ' + 'deploy '.repeat(10), 'deploy', 'deploy');
+    const t3 = performance.now();
+    expect(hit).toBe(false);
+    // gstack-timing-ok: linear-time ReDoS regression guard (must stay well under the 50 ms hook-lane deadline vs ~2100 ms quadratic backtracking)
+    expect(t3 - t2).toBeLessThan(50);
+  });
+
+  test('adding an owner-only SKILL.md to a symlinked reference ancestor invalidates the public parent catalog fingerprint', async () => {
+    const home = tmp();
+    const root = tmp('skref-ancestor-fp-');
+    const pub = join(root, 'public-parent');
+    mkdirSync(join(pub, 'references'), { recursive: true });
+    mkdirSync(join(pub, 'nested', 'sub'), { recursive: true });
+    writeFileSync(join(pub, 'SKILL.md'), '---\nname: public-parent\ndescription: Public parent workflow\n---\nGeneral public parent body.\n');
+    writeFileSync(join(pub, 'nested', 'sub', 'guide.md'), '# Guide\n\nSecretive xylophone reference procedure.\n');
+    symlinkSync(join('..', 'nested', 'sub', 'guide.md'), join(pub, 'references', 'guide.md'));
+
+    await buildSkillIndex({ catalog: 'cc-ref-fp', dirs: [root], harness: 'claude-code' }, { home });
+    expect(dirFingerprintSlice(home, 'cc-ref-fp', 0, 1000).changed).toBe(false);
+
+    // Adding an owner-only SKILL.md under nested/ changes the ownership boundary without touching references/ or guide.md.
+    const nestedDir = join(pub, 'nested');
+    const beforeMtime = statSync(nestedDir).mtimeMs;
+    writeFileSync(join(nestedDir, 'SKILL.md'), '---\nname: owner-sub\ndescription: Private sub-skill\naudience: owner\n---\nPrivate body.\n');
+    const future = new Date(Math.max(Date.now(), beforeMtime) + 5000);
+    utimesSync(nestedDir, future, future);
+
+    expect(dirFingerprintSlice(home, 'cc-ref-fp', 0, 1000).changed).toBe(true);
+  });
+
+  test('readRegularWithRetry recovers from atomic editor replacement, marks persistent regular-file races stale, and rejects FIFOs', () => {
+    const dir = tmp('sk-atomic-retry-');
+    const skillMd = join(dir, 'SKILL.md');
+    writeFileSync(skillMd, 'v1 content');
+    const st1 = statSync(skillMd);
+
+    // 1. Single atomic save between initial stat and first open -> retry succeeds with new content.
+    let calls = 0;
+    const recovered = readRegularWithRetry(
+      skillMd,
+      skillMd,
+      st1,
+      4096,
+      () => true,
+      (p, cap, expected) => {
+        if (calls++ === 0) {
+          const stage = join(dir, 'SKILL.md.tmp');
+          writeFileSync(stage, 'v2 atomic content');
+          renameSync(stage, skillMd);
+        }
+        return readHeadRegular(p, cap, expected);
+      },
+    );
+    expect(recovered.raced).toBe(false);
+    expect(recovered.head?.bytes.toString('utf8')).toBe('v2 atomic content');
+
+    // 2. Continuous atomic saves beating both attempts -> returns raced: true so caller records a stale sentinel.
+    const st2 = statSync(skillMd);
+    let raceSeq = 0;
+    const raced = readRegularWithRetry(
+      skillMd,
+      skillMd,
+      st2,
+      4096,
+      () => true,
+      (p, cap, expected) => {
+        const stage = join(dir, `SKILL.md.race.${++raceSeq}`);
+        writeFileSync(stage, `raced content ${raceSeq}`);
+        renameSync(stage, skillMd);
+        return readHeadRegular(p, cap, expected);
+      },
+    );
+    expect(raced.head).toBeNull();
+    expect(raced.raced).toBe(true);
+    expect(fingerprintChanged({ dirs: [], files: [[raced.real, -1, -1]] })).toBe(true);
+
+    // 3. Non-regular FIFO swapped in -> rejected with raced: false (never causes stale rebuild loops).
+    if (process.platform !== 'win32') {
+      const fifo = join(dir, 'pipe-skill');
+      const mk = spawnSync('mkfifo', [fifo], { stdio: 'ignore' });
+      if (mk.status === 0) {
+        const fifoRes = readRegularWithRetry(fifo, fifo, st2, 4096, () => true);
+        expect(fifoRes.head).toBeNull();
+        expect(fifoRes.raced).toBe(false);
+      }
+    }
   });
 });

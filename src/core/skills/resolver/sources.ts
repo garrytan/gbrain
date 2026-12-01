@@ -31,7 +31,7 @@
  * frontmatter name (else its directory name), prefixed with `<plugin>:` when
  * an ancestor holds a Claude Code plugin manifest (.claude-plugin/plugin.json).
  */
-import { existsSync, lstatSync, readdirSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, realpathSync, statSync, type Stats } from 'node:fs';
 import { basename, dirname, join, relative, sep } from 'node:path';
 import { ResolverError } from './errors.ts';
 import { readBounded, readHeadRegular } from './fsutil.ts';
@@ -132,6 +132,45 @@ function pluginNamespace(skillDir: string, root: string, cache: Map<string, stri
   return undefined;
 }
 
+/**
+ * Read a regular file while verifying (dev, ino) against st. Retries once on atomic
+ * replacement while re-validating symlink confinement; returns raced: true if a regular
+ * file keeps changing across attempts so callers can mark the fingerprint stale.
+ */
+export function readRegularWithRetry(
+  full: string,
+  real: string,
+  st: Stats,
+  cap: number,
+  allowSymlinkTarget: (targetReal: string, targetStat: Stats) => boolean,
+  reader: typeof readHeadRegular = readHeadRegular,
+): { head: { bytes: Buffer; size: number; mtimeMs: number } | null; real: string; raced: boolean } {
+  let curReal = real;
+  let curSt = st;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    let head: { bytes: Buffer; size: number; mtimeMs: number } | null;
+    try { head = reader(curReal, cap, curSt); } catch { return { head: null, real: curReal, raced: false }; }
+    if (head) return { head, real: curReal, raced: false };
+    try {
+      const l2 = lstatSync(full);
+      let nextReal = full;
+      let nextSt = l2;
+      if (l2.isSymbolicLink()) {
+        nextReal = realpathSync(full);
+        nextSt = statSync(nextReal);
+        if (!allowSymlinkTarget(nextReal, nextSt)) return { head: null, real: curReal, raced: false };
+      }
+      if (!nextSt.isFile()) return { head: null, real: curReal, raced: false };
+      if (nextSt.dev === curSt.dev && nextSt.ino === curSt.ino) return { head: null, real: curReal, raced: false };
+      curReal = nextReal;
+      curSt = nextSt;
+    } catch {
+      return { head: null, real: curReal, raced: false };
+    }
+  }
+  return { head: null, real: curReal, raced: true };
+}
+
 function readSkillReferences(
   skillDir: string,
   inside: (p: string) => boolean,
@@ -156,6 +195,14 @@ function readSkillReferences(
       if (has === undefined) {
         has = existsSync(join(cur, 'SKILL.md'));
         nestedSkillCache.set(cur, has);
+        if (!fpDirsSeen.has(cur)) {
+          try {
+            const curMtime = statSync(cur).mtimeMs;
+            const curListed = readdirSync(cur, { withFileTypes: true });
+            fpDirsSeen.add(cur);
+            fp.dirs.push([cur, curMtime, listingKey(cur, curListed)]);
+          } catch { /* silent-read-ok: unreadable intermediate dir skipped during ancestor fingerprint recording */ }
+        }
       }
       if (has) return true;
     }
@@ -226,9 +273,20 @@ function readSkillReferences(
       const lowerReal = basename(real).toLowerCase();
       if (!st.isFile() || lowerName === 'skill.md' || lowerReal === 'skill.md' || !lowerName.endsWith('.md') || !lowerReal.endsWith('.md')) continue;
       if (hasNestedSkill(real, false) || seenFiles.has(real)) continue;
-      let head: { bytes: Buffer; size: number; mtimeMs: number } | null;
-      try { head = readHeadRegular(real, REF_FILE_CAP_BYTES, st); } catch { continue; }
-      if (!head) continue;
+      const refRead = readRegularWithRetry(
+        full,
+        real,
+        st,
+        REF_FILE_CAP_BYTES,
+        (tr, ts) => allowed(tr) && ts.isFile() && basename(tr).toLowerCase().endsWith('.md') && basename(tr).toLowerCase() !== 'skill.md' && !hasNestedSkill(tr, false),
+      );
+      if (!refRead.head) {
+        if (refRead.raced) fp.files.push([refRead.real, -1, -1]);
+        continue;
+      }
+      real = refRead.real;
+      if (seenFiles.has(real)) continue;
+      const head = refRead.head;
       seenFiles.add(real);
       const text = head.bytes.toString('utf8');
       refCount++;
@@ -318,9 +376,20 @@ export function readDirSources(dirs: readonly string[], rootNamespaces: readonly
           }
           if (!st.isFile() || name !== 'SKILL.md' || (harness === 'claude-code' && depth !== 1)) continue;
           if (++files > MAX_SKILLS) throw tooLarge(`more than ${MAX_SKILLS} SKILL.md files`);
-          let head: { bytes: Buffer; size: number; mtimeMs: number } | null;
-          try { head = readHeadRegular(real, SKILL_FILE_CAP_BYTES, st); } catch { skipped.push({ reason: 'unreadable', path: real }); continue; }
-          if (!head) { skipped.push({ reason: 'unreadable', path: real }); continue; }
+          const skillRead = readRegularWithRetry(
+            full,
+            real,
+            st,
+            SKILL_FILE_CAP_BYTES,
+            (tr, ts) => ts.isFile() && (inside(tr) || basename(tr) === 'SKILL.md'),
+          );
+          if (!skillRead.head) {
+            if (skillRead.raced) fp.files.push([skillRead.real, -1, -1]);
+            skipped.push({ reason: 'unreadable', path: skillRead.real });
+            continue;
+          }
+          real = skillRead.real;
+          const head = skillRead.head;
           const text = head.bytes.toString('utf8');
           fp.files.push([real, head.size, head.mtimeMs]);
           const doc = parseSkillDoc(text);

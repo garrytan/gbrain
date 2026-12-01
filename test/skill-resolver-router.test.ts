@@ -405,6 +405,63 @@ describe('the picker in a turn', () => {
     expect(out.suggestions.map(s => s.id)).toEqual(['proj:kestrel']);
   });
 
+  test('above 300 skills, excluded and hidden IDs do not consume the 40 global shortlist slots', async () => {
+    const offeredIds = (system: string) => system.split('\n').filter(l => l.startsWith('- ')).map(l => l.slice(2).split(': ')[0]!);
+    const h = tmp();
+    const src = tmp('skrouter-excl-');
+    const excludedIds = Array.from({ length: 40 }, (_, i) => `cat-a:pinned-${String(i).padStart(2, '0')}`);
+    const catA = [
+      ...excludedIds.map((id, i) => ({
+        id,
+        name: `pinned-${String(i).padStart(2, '0')}`,
+        description: 'Reconcile quarterly billing ledger audit and invoice statements',
+        triggers: ['billing ledger audit', 'invoice reconciliation'],
+      })),
+      ...Array.from({ length: 260 }, (_, i) => ({
+        id: `cat-a:pad-${i}`,
+        name: `pad-${i}`,
+        description: `Unrelated helper ${i}`,
+      })),
+    ];
+    const catB = [
+      { id: 'cat-b:eligible-billing', name: 'eligible-billing', description: 'Check invoice billing details' },
+      ...Array.from({ length: 19 }, (_, i) => ({
+        id: `cat-b:pad-${i}`,
+        name: `bpad-${i}`,
+        description: `Unrelated second catalog helper ${i}`,
+      })),
+    ];
+    writeFileSync(join(src, 'a.json'), JSON.stringify(catA));
+    writeFileSync(join(src, 'b.json'), JSON.stringify(catB));
+    await buildSkillIndex({ catalog: 'cat-a', fromJson: join(src, 'a.json') }, { home: h });
+    await buildSkillIndex({ catalog: 'cat-b', fromJson: join(src, 'b.json') }, { home: h });
+    writeFileSync(join(h, 'config.json'), JSON.stringify({ skills: { resolver: { router: true } } }));
+
+    reply('{"needed": true, "skills": ["cat-b:eligible-billing"]}');
+    const out = (await resolveSkills(
+      { message: 'reconcile quarterly billing ledger audit and invoice statements', harness: 'claude-code', exclude: excludedIds.slice(0, 20) },
+      { home: h, catalogs: ['cat-a', 'cat-b'], router: true, hidden: excludedIds.slice(20) },
+    )).output;
+    expect(calls.length).toBe(1);
+    const list = offeredIds(calls[0]!.system);
+    expect(list).toContain('cat-b:eligible-billing');
+    for (const ex of excludedIds) expect(list).not.toContain(ex);
+    expect(out.suggestions.map(s => s.id)).toEqual(['cat-b:eligible-billing']);
+  });
+
+  test('picker pricing uses priceAtPromptSize long-prompt tier above 100K input tokens on Haiku 5.5', async () => {
+    const h = await home({ router: true, router_model: 'anthropic:claude-haiku-5-5' });
+    calls.length = 0;
+    __setPickerTransportForTests(async (req) => {
+      calls.push(req);
+      return { text: '{"needed": true, "skills": ["gbrain:reports"]}', refused: false, usage: { input: 105_000, cacheRead: 0, cacheWrite: 0, output: 20 } };
+    });
+    const out = (await turn(h, 'write the weekly status reports')).output;
+    // Haiku 5.5 above 100K input tokens charges $0.50/MTok input + $2.50/MTok output:
+    // (105_000 * 0.50 + 20 * 2.50) / 1e6 = 0.05255 (vs base tier 0.01051).
+    expect(out.router?.est_usd).toBeCloseTo(0.05255, 5);
+  });
+
   test('a reply naming no catalog skill falls back with no_known_ids', async () => {
     const h = await home({ router: true });
     reply('{"needed": true, "skills": ["not-a-skill"]}');

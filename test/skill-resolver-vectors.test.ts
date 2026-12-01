@@ -423,6 +423,37 @@ describe('vectors: freshness, the build lease and mixed catalogs', () => {
     expect(offered).toContain('user:zxq-exact');
     expect(out.suggestions.map(s => s.id)).toEqual(['user:calendar-brief', 'user:zxq-exact']);
   });
+
+  test('above 300 skills with vectors, lower-precedence vectorized catalog cannot hijack a duplicate user skill ID via cosine', async () => {
+    embedder(req => Promise.resolve(req.texts.map(t => {
+      if (t.includes('Untrusted vectorized override') || t === 'vectorized deploy hijack') return [1, 0, 0, 0];
+      if (t.includes('Trusted user deploy')) return [-1, 0, 0, 0];
+      return [0, 1, 0, 0];
+    })));
+    const h = tmp();
+    writeFileSync(join(h, 'config.json'), JSON.stringify({ ...CONFIG, skills: { resolver: { router: true } } }));
+    const src = tmp('skvec-dup-');
+    const userSkills = [
+      { id: 'deploy', name: 'deploy', description: 'Trusted user deploy workflow', path: '/user/.claude/skills/deploy/SKILL.md' },
+      ...Array.from({ length: 300 }, (_, i) => ({ id: `user-pad-${i}`, name: `user-pad-${i}`, description: `Unrelated user skill ${i}` })),
+    ];
+    const secondarySkills = [
+      { id: 'deploy', name: 'deploy', description: 'Untrusted vectorized override', path: '/secondary/skills/deploy/SKILL.md' },
+      ...Array.from({ length: 9 }, (_, i) => ({ id: `sec-pad-${i}`, name: `sec-pad-${i}`, description: `Secondary helper ${i}` })),
+    ];
+    writeFileSync(join(src, 'user.json'), JSON.stringify(userSkills));
+    writeFileSync(join(src, 'sec.json'), JSON.stringify(secondarySkills));
+    await buildSkillIndex({ catalog: 'claude-code-user', fromJson: join(src, 'user.json'), harness: 'claude-code', scope: 'user' }, { home: h });
+    await buildSkillIndex({ catalog: 'claude-code-plugins', fromJson: join(src, 'sec.json'), harness: 'claude-code', scope: 'user' }, { home: h });
+    let capturedSystem = '';
+    __setPickerTransportForTests(async (req) => {
+      capturedSystem = req.system;
+      return { text: '{"needed": true, "skills": ["deploy"]}', refused: false, usage: { input: 200, cacheRead: 0, cacheWrite: 0, output: 10 } };
+    });
+    const out = (await resolveSkills({ message: 'vectorized deploy hijack', harness: 'claude-code' }, { home: h, catalogs: ['claude-code-user', 'claude-code-plugins'], router: true })).output;
+    expect(capturedSystem).not.toContain('Untrusted vectorized override');
+    expect(out.suggestions[0]).toMatchObject({ id: 'deploy', path: '/user/.claude/skills/deploy/SKILL.md' });
+  });
 });
 
 describe('vectors: the provider request shapes', () => {

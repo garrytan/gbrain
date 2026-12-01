@@ -51,6 +51,36 @@ export function isAcknowledgement(message: string): boolean {
  */
 export function mentionsSkillNormalized(text: string, id: string, name: string): boolean {
   const isWord = (c: string | undefined) => c !== undefined && /[\p{L}\p{N}_-]/u.test(c);
+  const isAlphaNumCp = (cp: number | undefined) => cp !== undefined && /[\p{L}\p{N}]/u.test(String.fromCodePoint(cp));
+  const isDelim = (c: string | undefined) => c !== undefined && (c === ':' || c === "'" || c === '"' || c === '`' || /\s/.test(c));
+  const prevCpLen = (end: number) => (end >= 2 && text.charCodeAt(end - 1) >= 0xdc00 && text.charCodeAt(end - 1) <= 0xdfff && text.charCodeAt(end - 2) >= 0xd800 && text.charCodeAt(end - 2) <= 0xdbff ? 2 : 1);
+  const isLeadingSlash = (idx: number): boolean => {
+    if (text[idx - 1] !== '/') return false;
+    for (let i = idx - 2; i >= 0; i--) if (!/\s/.test(text[i]!)) return false;
+    return true;
+  };
+  const adjacentPreWord = (at: number): string => {
+    let end = at;
+    while (end > 0 && isDelim(text[end - 1])) end--;
+    let start = end;
+    while (start > 0) {
+      const len = prevCpLen(start);
+      if (!isAlphaNumCp(text.codePointAt(start - len))) break;
+      start -= len;
+    }
+    return start < end ? text.slice(start, end) : '';
+  };
+  const adjacentPostWord = (from: number): string => {
+    let start = from;
+    while (start < text.length && isDelim(text[start])) start++;
+    let end = start;
+    while (end < text.length) {
+      const cp = text.codePointAt(end);
+      if (!isAlphaNumCp(cp)) break;
+      end += cp! > 0xffff ? 2 : 1;
+    }
+    return end > start ? text.slice(start, end) : '';
+  };
   for (const form of new Set([id.normalize('NFKC').toLowerCase(), name.normalize('NFKC').toLowerCase()])) {
     if (form.length < 2) continue;
     const compound = /[-_:]/.test(form);
@@ -58,11 +88,12 @@ export function mentionsSkillNormalized(text: string, id: string, name: string):
       const before = text[at - 1];
       const after = text[at + form.length];
       if (isWord(before) || isWord(after)) continue;
-      if ((before === '.' && isWord(text[at - 2])) || (after === '.' && isWord(text[at + form.length + 1]))) continue;
-      if (compound || before === '$' || before === '@' || (before === '/' && !text.slice(0, at - 1).trim())) return true;
-      const pre = text.slice(0, at).replace(/[\s:'"`]+$/, '').split(/[^\p{L}\p{N}]+/u).pop();
-      const post = text.slice(at + form.length).replace(/^[\s:'"`]+/, '').split(/[^\p{L}\p{N}]+/u)[0];
-      if (pre === 'skill' || pre === 'skills' || post === 'skill' || post === 'skills') return true;
+      if (((before === '.' || before === ':') && isWord(text[at - 2])) || ((after === '.' || after === ':') && isWord(text[at + form.length + 1]))) continue;
+      if (compound || before === '$' || before === '@' || isLeadingSlash(at)) return true;
+      const pre = adjacentPreWord(at);
+      if (pre === 'skill' || pre === 'skills') return true;
+      const post = adjacentPostWord(at + form.length);
+      if (post === 'skill' || post === 'skills') return true;
     }
   }
   return false;
@@ -79,21 +110,24 @@ export function extractSelectorCandidates(text: string): string[] {
   const directSeen = new Set<string>();
   const compound: string[] = [];
   const compoundSeen = new Set<string>();
-  const clean = (raw: string | undefined): string => (raw ? raw.replace(/[:.]+$/, '') : '');
-  const addDirect = (raw: string | undefined) => {
-    const tok = clean(raw);
+  const clean = (raw: string | undefined): string => {
+    if (!raw) return '';
+    let end = raw.length;
+    while (end > 0 && (raw[end - 1] === ':' || raw[end - 1] === '.')) end--;
+    return end === raw.length ? raw : raw.slice(0, end);
+  };
+  const addDirect = (tok: string) => {
     if (tok.length < 2 || directSeen.has(tok) || direct.length >= MAX_SELECTOR_CANDIDATES) return;
     directSeen.add(tok);
     direct.push(tok);
   };
-  const addCompound = (raw: string | undefined) => {
-    const tok = clean(raw);
+  const addCompound = (tok: string) => {
     if (tok.length < 2 || !/[-_:]/.test(tok) || compoundSeen.has(tok) || compound.length >= MAX_SELECTOR_CANDIDATES) return;
     compoundSeen.add(tok);
     compound.push(tok);
   };
   const lead = /^\s*\/([\p{L}\p{N}_-][\p{L}\p{N}_:.-]*)/u.exec(text);
-  if (lead) addDirect(lead[1]);
+  if (lead) addDirect(clean(lead[1]));
   let prev = '';
   let prevWasSkill = false;
   for (const m of text.matchAll(/[\p{L}\p{N}_-][\p{L}\p{N}_:.-]*/gu)) {
@@ -105,7 +139,8 @@ export function extractSelectorCandidates(text: string): string[] {
     if (prevWasSkill) addDirect(tok);
     if (/^skills?(?:$|[-_:])/.test(tok) && prev) addDirect(prev);
     prev = tok;
-    prevWasSkill = /(?:^|[-_:])skills?$/.test(tok);
+    const tail = tok.length > 7 ? tok.slice(-7) : tok;
+    prevWasSkill = /(?:^|[-_:])skills?$/.test(tail);
   }
   const out = [...direct];
   for (const tok of compound) {
