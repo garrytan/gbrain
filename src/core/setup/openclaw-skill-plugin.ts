@@ -63,6 +63,8 @@ export const OPENCLAW_SKILL_STATE_FILE = 'openclaw-skill-resolver.json';
 export const OPENCLAW_TOP_K_DEFAULT = 3;
 export const OPENCLAW_FLOOR_DEFAULT = 'description';
 export type OpenclawSkillMode = 'live' | 'shadow' | 'off';
+/** Session classes that --suggest-in accepts (cron and relay are opt-in fail-closed read-only classes, off by default). */
+export type OpenclawSuggestClass = PinClass | 'cron' | 'relay';
 
 export interface OpenclawSkillRoot { dir: string; source: string }
 /** How the agent's model may read files by path: anywhere, only inside its workspace (tools.fs.workspaceOnly), or not at all (a sandbox). */
@@ -104,8 +106,8 @@ export interface OpenclawSkillAgentState extends SendGuardAgentFields {
   host_hidden?: string[];
   /** The catalog's build time (receipt build.built_at) the pins were rendered from; after a rebuild the plugin withholds conversation pins until a refresh renders them again. */
   pins_built_at?: string | null;
-  /** The session classes that get suggestions (relay, cron, heartbeat, webhook and internal turns never do); absent means both. */
-  suggest_classes?: PinClass[];
+  /** The session classes that get suggestions (cron and relay are opt-in read-only non-owner classes; heartbeat, webhook and internal turns never do); absent means owner and conversation. */
+  suggest_classes?: OpenclawSuggestClass[];
   owner_sender_ids: string[];
   /** --owner-skill: skill names kept to the owner's sessions whatever copy OpenClaw loads (a host-local copy without `audience: owner` included): never suggested or pinned in a conversation. */
   owner_skill_ids?: string[];
@@ -437,7 +439,7 @@ export function openclawHostDrift(agentId: string, catalogIds: string[], exclude
 const someNames = (ids: string[]) => `${ids.slice(0, 10).join(', ')}${ids.length > 10 ? ` and ${ids.length - 10} more` : ''}`;
 
 /** Rollout knobs from setup flags; an empty operator rule clears it. */
-export interface OpenclawSkillTuning extends SendGuardTuning { live_fraction?: number; pins_route?: 'system' | 'first_turn'; owner_sender_ids?: string[]; suggest_classes?: PinClass[]; operator_rule?: string; conversation_operator_rule?: string; require_owner_sender?: boolean; owner_skills_add?: string[]; owner_skills_remove?: string[] }
+export interface OpenclawSkillTuning extends SendGuardTuning { live_fraction?: number; pins_route?: 'system' | 'first_turn'; owner_sender_ids?: string[]; suggest_classes?: OpenclawSuggestClass[]; operator_rule?: string; conversation_operator_rule?: string; require_owner_sender?: boolean; owner_skills_add?: string[]; owner_skills_remove?: string[] }
 
 /**
  * Whether OpenClaw may put another person's direct message on this agent's shared main session: session.dmScope is
@@ -842,6 +844,31 @@ export function removeOpenclawSkillPlugin(opts: { home: string; agents: string[]
     ?? { mode: 'off', steps: [], agents: [], notes: [], error: { code: 'skill_resolver_setup_incomplete', message: `Another gbrain setup openclaw run held ${statePath}.lock for more than 10 seconds, so the state was not changed.`, recovery: 'partial: nothing was written; run the same command again once the other run finishes' } };
 }
 
+function sendGuardOffRefusal(opts: { home: string; agents: string[] | null; remove?: boolean; dropGuard?: boolean }, state: OpenclawSkillState | null): OpenclawSkillError | null {
+  if (opts.remove || (opts.dropGuard && !opts.agents)) return null;
+  const agents = { ...(state?.agents ?? {}) };
+  for (const id of opts.agents ?? Object.keys(agents)) {
+    if (agents[id]) agents[id] = { ...agents[id]!, mode: 'off', ...(opts.dropGuard ? { send_guard: 'off' as const } : {}) };
+  }
+  if (Object.values(agents).some((a) => a.mode !== 'off')) return null;
+  const optin = readSendGuardOptin(opts.home);
+  const dropped = new Set(opts.dropGuard ? opts.agents ?? [] : []);
+  const guarded = optin === 'unreadable' ? ['every agent (the opt-in record is unreadable)']
+    : [...new Set([...Object.keys(agents), ...(optin ?? [])])].filter((id) => !dropped.has(id) && effectiveSendGuard(agents[id]?.send_guard, !!optin?.has(id)).mode !== 'off');
+  if (!guarded.length) return null;
+  const named = optin === 'unreadable' ? [] : [...new Set([...(opts.agents ?? []), ...(opts.agents ? guarded : [])])];
+  const dropCmd = `gbrain setup openclaw --skill-loading off${named.map((id) => ` --agent ${id}`).join('')} --send-guard off`;
+  return { code: 'skill_resolver_send_guard_set', message: `Turning the resolver off here leaves no agent with it on, which would uninstall the plugin and with it the send guard set for ${guarded.join(', ')}${opts.dropGuard ? ' (this command drops only the guards of the agents it names)' : ''}, so nothing was written.`, commands: [dropCmd], recovery: `nothing changed: drop every one of those guards with the plugin (${dropCmd}), or use --remove to take everything out` };
+}
+
+/** Read-only send-guard preflight before setup mutates instructions, skills index or hooks when turning OpenClaw's resolver off. */
+export function preflightOpenclawSkillOff(opts: { home: string; agents: string[] | null; remove?: boolean; dropGuard?: boolean }): OpenclawSkillResult | null {
+  const prior = readOpenclawSkillState(opts.home);
+  if (!prior && !existsSync(openclawSkillPluginDir())) return null;
+  const error = sendGuardOffRefusal(opts, prior);
+  return error ? { mode: 'off', steps: [], agents: [], notes: [], error } : null;
+}
+
 function turnOpenclawSkillOff(opts: { home: string; agents: string[] | null; dryRun: boolean; remove?: boolean; dropGuard?: boolean; deps?: OpenclawSkillDeps }, state: OpenclawSkillState | null, dir: string): OpenclawSkillResult {
   const out: OpenclawSkillResult = { mode: 'off', steps: [], agents: [], notes: [] };
   const agents = { ...(state?.agents ?? {}) };
@@ -850,16 +877,8 @@ function turnOpenclawSkillOff(opts: { home: string; agents: string[] | null; dry
   }
   const writeOff = () => atomicWriteTextFile(openclawSkillStatePath(opts.home), `${JSON.stringify({ ...state!, agents }, null, 2)}\n`, { freshMode: 0o600 });
   const anyOn = Object.values(agents).some((a) => a.mode !== 'off');
-  const skipCheck = opts.remove || anyOn || (opts.dropGuard && !opts.agents);
-  const optin = skipCheck ? null : readSendGuardOptin(opts.home);
-  const dropped = new Set(opts.dropGuard ? opts.agents ?? [] : []);
-  const guarded = skipCheck ? [] : optin === 'unreadable' ? ['every agent (the opt-in record is unreadable)']
-    : [...new Set([...Object.keys(agents), ...(optin ?? [])])].filter((id) => !dropped.has(id) && effectiveSendGuard(agents[id]?.send_guard, !!optin?.has(id)).mode !== 'off');
-  if (guarded.length) {
-    const named = optin === 'unreadable' ? [] : [...new Set([...(opts.agents ?? []), ...(opts.agents ? guarded : [])])];
-    const dropCmd = `gbrain setup openclaw --skill-loading off${named.map((id) => ` --agent ${id}`).join('')} --send-guard off`;
-    return { mode: 'off', steps: [], agents: [], notes: [], error: { code: 'skill_resolver_send_guard_set', message: `Turning the resolver off here leaves no agent with it on, which would uninstall the plugin and with it the send guard set for ${guarded.join(', ')}${opts.dropGuard ? ' (this command drops only the guards of the agents it names)' : ''}, so nothing was written.`, commands: [dropCmd], recovery: `nothing changed: drop every one of those guards with the plugin (${dropCmd}), or use --remove to take everything out` } };
-  }
+  const refusal = sendGuardOffRefusal(opts, state);
+  if (refusal) return { mode: 'off', steps: [], agents: [], notes: [], error: refusal };
   if (state && anyOn) {
     if (!opts.dryRun) writeOff();
     out.steps.push({ step: 'state', action: 'write', detail: `${openclawSkillStatePath(opts.home)} (${(opts.agents ?? []).join(', ')} off; the plugin stays for the others)` });

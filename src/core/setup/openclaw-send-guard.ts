@@ -43,14 +43,16 @@ export interface SendGuardList {
   tools: SendGuardToolEntry[];
   /** OpenClaw's message tool: the actions that ask, by class, the passive ones that never do, and the sends that may pass in the turn's own conversation. Any other action asks as a send. */
   message: { tool: 'message'; source: string; actions: Record<string, SendGuardClass>; passive: string[]; in_conversation: string[] };
+  /** OpenClaw's cron tool: mutating and wake actions ask by class, read-only actions never do, and any unknown or missing action asks as a send. */
+  cron: { tool: 'cron'; source: string; actions: Record<string, SendGuardClass>; passive: string[] };
 }
 
 const tools = (cls: SendGuardClass, source: string, names: string[]): SendGuardToolEntry[] => names.map((name) => ({ name, class: cls, source }));
 
-/** Version 1 of the pinned outbound action list. Change it only with a version bump; the digest records every byte. */
+/** Version 2 of the pinned outbound action list. Change it only with a version bump; the digest records every byte. */
 export const SEND_GUARD_LIST: SendGuardList = {
   schema: 1,
-  version: 1,
+  version: 2,
   tools: [
     ...tools('send', 'mcp-email', ['send_email', 'reply_email', 'forward_email', 'send_draft', 'gmail_send_email', 'gmail_send_message', 'gmail_send_draft']),
     ...tools('send', 'mcp-chat', ['send_message', 'post_message', 'slack_post_message', 'chat_post_message', 'send_direct_message', 'send_dm', 'send_sms', 'send_text']),
@@ -70,13 +72,26 @@ export const SEND_GUARD_LIST: SendGuardList = {
       'emoji-list', 'channel-info', 'channel-list', 'voice-status', 'event-list', 'download-file', 'poll-vote'],
     in_conversation: ['send', 'reply', 'sendWithEffect', 'sendAttachment', 'thread-reply', 'sticker', 'upload-file'],
   },
+  cron: {
+    tool: 'cron',
+    source: 'openclaw-core',
+    actions: {
+      'add': 'send', 'create': 'send', 'update': 'send', 'edit': 'send', 'run': 'send', 'wake': 'send',
+      'remove': 'delete', 'delete': 'delete',
+    },
+    passive: ['status', 'list', 'get', 'runs', 'show', 'read'],
+  },
 };
 
 export const SEND_GUARD_LIST_DIGEST = createHash('sha256').update(JSON.stringify(SEND_GUARD_LIST)).digest('hex');
 export const SEND_GUARD_LIST_PIN = { version: SEND_GUARD_LIST.version, digest: SEND_GUARD_LIST_DIGEST } as const;
 
-/** The names --send-guard-allow accepts: every listed tool name, and message. */
-export const sendGuardToolNames = (): string[] => [...SEND_GUARD_LIST.tools.map((t) => t.name), SEND_GUARD_LIST.message.tool];
+/** The names --send-guard-allow accepts: every listed tool name, message, and cron. */
+export const sendGuardToolNames = (): string[] => [...SEND_GUARD_LIST.tools.map((t) => t.name), SEND_GUARD_LIST.message.tool, SEND_GUARD_LIST.cron.tool];
+
+const compactGuardTool = (s: string): string => s.trim().toLowerCase().replace(/-d+$/, '').replace(/[-_s]+/g, '');
+const SEND_GUARD_CANONICAL = new Map<string, string>(sendGuardToolNames().map((name) => [compactGuardTool(name), name]));
+export const normalizeSendGuardToolName = (raw: string): string | null => SEND_GUARD_CANONICAL.get(compactGuardTool(raw)) ?? null;
 
 export interface SendGuardTuning { send_guard?: SendGuardMode; send_guard_allow?: string[] }
 
@@ -89,12 +104,34 @@ export function parseSendGuardFlags(args: string[]): SendGuardTuning | string {
   if (modes.length > 1) return 'pass --send-guard once';
   const mode = modes[0];
   if (mode !== undefined && !(SEND_GUARD_MODES as readonly string[]).includes(mode)) return `unknown --send-guard '${mode}'; pass off (the default), ask (every send, spend, delete or publish asks) or owner-direct (the verified owner's own turns go straight through)`;
-  const known = sendGuardToolNames();
   const names = allow as string[];
-  if (names.includes(SEND_GUARD_ALLOW_NONE) && names.length > 1) return '--send-guard-allow none clears the list; pass it alone';
-  const unknown = names.filter((n) => n !== SEND_GUARD_ALLOW_NONE && !known.includes(n));
+  const isNone = (n: string) => n.trim().toLowerCase() === SEND_GUARD_ALLOW_NONE;
+  const hasNone = names.some(isNone);
+  if (hasNone && names.length > 1) return '--send-guard-allow none clears the list; pass it alone';
+  const canonical: string[] = [];
+  const unknown: string[] = [];
+  for (const n of names) {
+    if (isNone(n)) continue;
+    const hit = normalizeSendGuardToolName(n);
+    if (hit) canonical.push(hit); else unknown.push(n);
+  }
   if (unknown.length) return `--send-guard-allow takes a tool on the send guard's list (${unknown.join(', ')} is not); run gbrain setup openclaw --status --json to see the list`;
-  return { ...(mode !== undefined ? { send_guard: mode as SendGuardMode } : {}), ...(names.length ? { send_guard_allow: names.includes(SEND_GUARD_ALLOW_NONE) ? [] : [...new Set(names)].sort() } : {}) };
+  if (mode === 'off' && canonical.length) return '--send-guard-allow requires an active --send-guard mode (ask or owner-direct), not off; pass --send-guard-allow none to clear it';
+  return { ...(mode !== undefined ? { send_guard: mode as SendGuardMode } : {}), ...(names.length ? { send_guard_allow: hasNone ? [] : [...new Set(canonical)].sort() } : {}) };
+}
+
+/** Verify --send-guard-allow <tool> is paired with an active --send-guard mode (ask or owner-direct), either in this run or already saved on every target agent. */
+export function validateSendGuardAllow(guard: SendGuardTuning, opts: { agents: string[] | 'all' | null; stateAgents: Record<string, SendGuardAgentFields & { mode?: string }>; defaultToMain: boolean }): string | null {
+  if (!guard.send_guard_allow?.length) return null;
+  if (guard.send_guard === 'ask' || guard.send_guard === 'owner-direct') return null;
+  if (guard.send_guard === 'off') return '--send-guard-allow requires an active --send-guard mode (ask or owner-direct), not off; pass --send-guard-allow none to clear it';
+  if (opts.agents === 'all') return '--send-guard-allow with --all-agents requires an active --send-guard mode (ask or owner-direct); pass --send-guard ask or --send-guard owner-direct; nothing was written';
+  const active = Object.keys(opts.stateAgents).filter((id) => opts.stateAgents[id]?.mode !== 'off');
+  const targets = opts.agents?.length ? opts.agents : active.length ? active : opts.defaultToMain ? ['main'] : Object.keys(opts.stateAgents);
+  if (!targets.length || targets.some((id) => !sendGuardConfigured(opts.stateAgents[id]))) {
+    return '--send-guard-allow requires an active --send-guard mode (ask or owner-direct); pass --send-guard ask or --send-guard owner-direct; nothing was written';
+  }
+  return null;
 }
 
 export interface SendGuardAgentFields { send_guard?: SendGuardMode; send_guard_allow?: string[]; send_guard_list?: { version: number; digest: string } }
@@ -201,7 +238,7 @@ export interface SendGuardStatus {
   optin: 'ok' | 'none' | 'unreadable';
   /** registered: OpenClaw's config loads, enables and allows the plugin; running_code_version counts only turns logged since the plugin files were last written. */
   plugin: { registered: boolean; installed_code_version: number | null; running_code_version: number | null; code_version: number; send_guard_min_code_version: number };
-  send_guard_list: { schema: 1; version: number; digest: string; tools: SendGuardToolEntry[]; message: SendGuardList['message'] };
+  send_guard_list: { schema: 1; version: number; digest: string; tools: SendGuardToolEntry[]; message: SendGuardList['message']; cron: SendGuardList['cron'] };
   agents: SendGuardStatusAgent[];
 }
 
@@ -217,10 +254,11 @@ export function sendGuardStatus(opts: { statePath: string; home: string; loader:
     const recorded = a?.send_guard;
     const eff = state.status === 'ok' ? effectiveSendGuard(recorded, optedIn(id)) : effectiveSendGuard(undefined, optedIn(id));
     const reason = state.status === 'ok' ? eff.reason : eff.mode === 'off' ? null : `send_guard_state_${state.status}`;
+    const activeAllow = state.status === 'ok' && reason === null && (eff.mode === 'ask' || eff.mode === 'owner-direct');
     const enforced = eff.mode !== 'off' && opts.registered && runs(opts.loader) && runs(opts.running);
     return {
       id, skill_mode: typeof a?.mode === 'string' ? a.mode : null, send_guard: typeof recorded === 'string' ? recorded : null, effective: eff.mode, effective_reason: reason,
-      send_guard_allow: Array.isArray(a?.send_guard_allow) ? a!.send_guard_allow!.filter((t) => typeof t === 'string') : [],
+      send_guard_allow: activeAllow && Array.isArray(a?.send_guard_allow) ? a!.send_guard_allow!.filter((t) => typeof t === 'string') : [],
       send_guard_list: a?.send_guard_list && typeof a.send_guard_list.digest === 'string' ? { version: Number(a.send_guard_list.version), digest: a.send_guard_list.digest } : null,
       opted_in: optedIn(id), owner_sender_set: Array.isArray(a?.owner_sender_ids) && a!.owner_sender_ids!.length > 0,
       plugin_code_version: opts.loader, running_code_version: opts.running, enforced,
@@ -230,7 +268,7 @@ export function sendGuardStatus(opts: { statePath: string; home: string; loader:
   return {
     harness: 'openclaw', status: 'send_guard', state: state.status, optin: optin === null ? 'none' : optin === 'unreadable' ? 'unreadable' : 'ok',
     plugin: { registered: opts.registered, installed_code_version: opts.loader, running_code_version: opts.running, code_version: opts.codeVersion, send_guard_min_code_version: SEND_GUARD_PLUGIN_VERSION },
-    send_guard_list: { schema: SEND_GUARD_LIST.schema, version: SEND_GUARD_LIST.version, digest: SEND_GUARD_LIST_DIGEST, tools: SEND_GUARD_LIST.tools, message: SEND_GUARD_LIST.message },
+    send_guard_list: { schema: SEND_GUARD_LIST.schema, version: SEND_GUARD_LIST.version, digest: SEND_GUARD_LIST_DIGEST, tools: SEND_GUARD_LIST.tools, message: SEND_GUARD_LIST.message, cron: SEND_GUARD_LIST.cron },
     agents,
   };
 }
@@ -263,7 +301,19 @@ export const SEND_GUARD_LOADER_JS = String.raw`
 // agent, tool, class, mode, decision, owner_sender; never a sender id, recipient or message body.
 const SEND_GUARD_LIST = ${JSON.stringify(SEND_GUARD_LIST)};
 const SEND_GUARD_OPTIN_PATH = join(HOME, ${JSON.stringify(SEND_GUARD_OPTIN_FILE)});
-const SEND_GUARD_TOOLS = new Map(SEND_GUARD_LIST.tools.map((t) => [t.name.toLowerCase(), t.class]));
+function guardCompactKey(s) {
+  return String(s || '').trim().toLowerCase().replace(/-\d+$/, '').replace(/[-_\s]+/g, '');
+}
+const SEND_GUARD_TOOLS = new Map(SEND_GUARD_LIST.tools.map((t) => [guardCompactKey(t.name), { name: t.name, cls: t.class }]));
+const SEND_GUARD_ALLOW_CANON = new Map([
+  ...SEND_GUARD_LIST.tools.map((t) => [guardCompactKey(t.name), t.name]),
+  [guardCompactKey(SEND_GUARD_LIST.message.tool), SEND_GUARD_LIST.message.tool],
+  [guardCompactKey(SEND_GUARD_LIST.cron.tool), SEND_GUARD_LIST.cron.tool],
+]);
+const SEND_GUARD_MSG_ACTIONS = new Map(Object.entries(SEND_GUARD_LIST.message.actions).map(([k, v]) => [k.toLowerCase(), { action: k, cls: v }]));
+const SEND_GUARD_MSG_PASSIVE = new Set(SEND_GUARD_LIST.message.passive.map((a) => a.toLowerCase()));
+const SEND_GUARD_CRON_ACTIONS = new Map(Object.entries(SEND_GUARD_LIST.cron.actions).map(([k, v]) => [k.toLowerCase(), { action: k, cls: v }]));
+const SEND_GUARD_CRON_PASSIVE = new Set(SEND_GUARD_LIST.cron.passive.map((a) => a.toLowerCase()));
 const SEND_GUARD_SCHEDULED = new Set(['cron', 'heartbeat']);
 const SEND_GUARD_REPLY_KEYS = new Set(['action', 'message', 'media', 'attachments', 'caption', 'filename', 'contentType', 'mimeType', 'presentation', 'final', 'replyTo', 'threadId', 'channel', 'accountId', 'target', 'targets', 'to', 'channelId', 'silent']);
 const SEND_GUARD_TIMEOUT_MS = 120000;
@@ -307,12 +357,42 @@ function guardOptinParse(text) {
   return { all: true, agents: new Set() };
 }
 
+function guardAgentFromSession(key) {
+  if (typeof key !== 'string') return '';
+  const parts = key.split(':');
+  if (parts[0].toLowerCase() !== 'agent' || parts.length < 3) return '';
+  return parts[1].trim();
+}
+
+function guardAgentIdOf(event, ctx) {
+  const direct = (ctx && typeof ctx.agentId === 'string' && ctx.agentId.trim())
+    || (event && typeof event.agentId === 'string' && event.agentId.trim())
+    || '';
+  if (direct) return direct;
+  return guardAgentFromSession(ctx && ctx.sessionKey) || guardAgentFromSession(event && event.sessionKey) || '';
+}
+
 // The agent's mode and settings: a recorded mode wins (one this code does not know asks); with none recorded, an agent
-// that ever opted in (the record, or this process having seen it on) asks and every other agent is off.
+// that ever opted in (the record, or this process having seen it on) asks and every other agent is off. When no agent
+// id is available, ask whenever any agent in the state or opt-in record has a guard active. Scheduled allow exemptions
+// apply only when the recorded mode is a valid active mode (ask or owner-direct) with no fallback reason.
 function guardSettingsOf(agentId) {
   const st = guardRead(STATE_PATH, guardStateCache, guardStateParse);
   const optin = guardRead(SEND_GUARD_OPTIN_PATH, guardOptinCache, guardOptinParse);
-  const a = st.status === 'ok' && st.agents[agentId] && typeof st.agents[agentId] === 'object' ? st.agents[agentId] : {};
+  if (!agentId) {
+    const ids = new Set([...Object.keys(st.agents), ...optin.agents, ...guardSeen]);
+    const anyGuarded = optin.all
+      || (st.status !== 'ok' && (optin.agents.size > 0 || guardSeen.size > 0))
+      || [...ids].some((id) => {
+        const a = st.status === 'ok' && Object.prototype.hasOwnProperty.call(st.agents, id) && st.agents[id] && typeof st.agents[id] === 'object' ? st.agents[id] : {};
+        const set = st.status === 'ok' ? a.send_guard : undefined;
+        if (set === 'off') return false;
+        if (set !== undefined) return true;
+        return optin.agents.has(id) || guardSeen.has(id);
+      });
+    return { mode: anyGuarded ? 'ask' : 'off', reason: anyGuarded ? 'send_guard_agent_unknown' : null, owners: [], allow: [] };
+  }
+  const a = st.status === 'ok' && Object.prototype.hasOwnProperty.call(st.agents, agentId) && st.agents[agentId] && typeof st.agents[agentId] === 'object' ? st.agents[agentId] : {};
   const optedIn = optin.all || optin.agents.has(agentId) || guardSeen.has(agentId);
   const set = st.status === 'ok' ? a.send_guard : undefined;
   let mode = 'off';
@@ -322,27 +402,46 @@ function guardSettingsOf(agentId) {
   else if (set !== undefined) { mode = 'ask'; reason = 'send_guard_mode_unknown'; }
   else if (optedIn) { mode = 'ask'; reason = st.status === 'ok' ? 'send_guard_unset' : 'send_guard_state_' + st.status; }
   const owners = Array.isArray(a.owner_sender_ids) ? a.owner_sender_ids.filter((o) => typeof o === 'string') : [];
-  const allow = Array.isArray(a.send_guard_allow) ? a.send_guard_allow.filter((t) => typeof t === 'string').map((t) => t.toLowerCase()) : [];
+  const validActive = reason === null && (mode === 'ask' || mode === 'owner-direct');
+  const allow = validActive && Array.isArray(a.send_guard_allow)
+    ? a.send_guard_allow.filter((t) => typeof t === 'string').map((t) => SEND_GUARD_ALLOW_CANON.get(guardCompactKey(t)) || guardCompactKey(t)).filter(Boolean)
+    : [];
   return { mode, reason, owners, allow };
 }
 
-// The listed tool a call names, or null: an exact name, or the part after OpenClaw's MCP server separator (a collision
-// suffix such as -2 dropped); GBrain's own server is never listed. OpenClaw's message tool is classed by its action.
+// The listed tool a call names, or null: normalized across case, hyphens, underscores, whitespace and MCP server
+// prefixes (<server>__, <server>:, <server>/, <server>.), with collision suffixes (-2) dropped; GBrain's own server is
+// never listed. OpenClaw's message and cron tools are classed by their action.
 function guardClassOf(call) {
-  let name = String((call && call.tool_name) || '').toLowerCase();
-  if (name.startsWith('mcp__')) name = name.slice(5);
-  const parts = name.split('__');
-  const bare = parts[parts.length - 1].replace(/-\d+$/, '');
-  if (parts.length > 1 && parts[parts.length - 2] === 'gbrain') return null;
-  if (parts.length === 1 && bare === SEND_GUARD_LIST.message.tool) {
+  const shownName = String((call && call.tool_name) || '').trim();
+  let raw = shownName.toLowerCase();
+  if (!raw) return null;
+  if (/^mcp(?:__|[:/.])/.test(raw)) raw = raw.replace(/^mcp(?:__|[:/.])/, '');
+  const parts = raw.includes('__') ? raw.split('__') : raw.includes(':') ? raw.split(':') : raw.includes('/') ? raw.split('/') : raw.includes('.') ? raw.split('.') : [raw];
+  const clean = parts.map((p) => p.trim()).filter(Boolean);
+  if (!clean.length) return null;
+  const server = clean.length > 1 ? clean[clean.length - 2] : '';
+  if (server && guardCompactKey(server) === 'gbrain') return null;
+  const key = guardCompactKey(clean[clean.length - 1]);
+  if (!key) return null;
+  if (clean.length === 1 && key === SEND_GUARD_LIST.message.tool) {
     const p = call.tool_input && typeof call.tool_input === 'object' ? call.tool_input : {};
-    const action = typeof p.action === 'string' ? p.action.trim() : '';
-    if (SEND_GUARD_LIST.message.passive.includes(action)) return null;
-    const known = !!action && (Object.prototype.hasOwnProperty.call(SEND_GUARD_LIST.message.actions, action) || SEND_GUARD_LIST.message.in_conversation.includes(action));
-    return { tool: 'message', name: 'message', cls: (known && SEND_GUARD_LIST.message.actions[action]) || 'send', action: !action ? null : known ? action : 'unknown', shown: action ? guardClip(action, 32) : null };
+    const rawAction = typeof p.action === 'string' ? p.action.trim() : '';
+    const lower = rawAction.toLowerCase();
+    if (SEND_GUARD_MSG_PASSIVE.has(lower)) return null;
+    const hit = lower ? SEND_GUARD_MSG_ACTIONS.get(lower) : null;
+    return { tool: 'message', name: 'message', server: '', cls: hit ? hit.cls : 'send', action: !rawAction ? null : hit ? hit.action : 'unknown', shown: rawAction ? guardClip(rawAction, 32) : null };
   }
-  const cls = SEND_GUARD_TOOLS.get(bare);
-  return cls ? { tool: bare, name: String(call.tool_name).slice(0, 128), cls, action: null } : null;
+  if (clean.length === 1 && key === SEND_GUARD_LIST.cron.tool) {
+    const p = call.tool_input && typeof call.tool_input === 'object' ? call.tool_input : {};
+    const rawAction = typeof p.action === 'string' ? p.action.trim() : '';
+    const lower = rawAction.toLowerCase();
+    if (SEND_GUARD_CRON_PASSIVE.has(lower)) return null;
+    const hit = lower ? SEND_GUARD_CRON_ACTIONS.get(lower) : null;
+    return { tool: 'cron', name: 'cron', server: '', cls: hit ? hit.cls : 'send', action: !rawAction ? null : hit ? hit.action : 'unknown', shown: rawAction ? guardClip(rawAction, 32) : null };
+  }
+  const hit = SEND_GUARD_TOOLS.get(key);
+  return hit ? { tool: hit.name, name: shownName.slice(0, 128), server, cls: hit.cls, action: null } : null;
 }
 
 // A verified owner sender on this tool call, from host-derived fields only: a user trigger, a requester whose sender id is
@@ -429,12 +528,17 @@ function guardStrings(v) {
 function guardApproval(c, call, ctx, g, why, line) {
   const p = call.tool_input && typeof call.tool_input === 'object' ? call.tool_input : {};
   const req = ctx && ctx.requester && typeof ctx.requester === 'object' ? ctx.requester : {};
+  const cronObj = (p.job && typeof p.job === 'object' ? p.job : p.patch && typeof p.patch === 'object' ? p.patch : p);
+  const cronDeliv = cronObj && cronObj.delivery && typeof cronObj.delivery === 'object' ? cronObj.delivery : {};
   const recipients = c.tool === 'message'
     ? guardStrings([p.target, p.to, p.channelId, ...guardStrings(p.targets)].filter((x) => x !== undefined && x !== null && x !== ''))
-    : guardStrings([].concat(guardStrings(p.to), guardStrings(p.cc), guardStrings(p.bcc), guardStrings(p.recipient), guardStrings(p.recipients), guardStrings(p.email), guardStrings(p.channel), guardStrings(p.target), guardStrings(p.phone)));
-  const where = c.tool === 'message' ? guardClip(p.channel || req.channel || 'this channel', 40) : '';
+    : c.tool === 'cron'
+      ? guardStrings([cronDeliv.to, cronDeliv.webhook, cronObj.to, cronObj.webhook, p.sessionKey, p.agentId].filter((x) => x !== undefined && x !== null && x !== ''))
+      : guardStrings([].concat(guardStrings(p.to), guardStrings(p.cc), guardStrings(p.bcc), guardStrings(p.recipient), guardStrings(p.recipients), guardStrings(p.email), guardStrings(p.channel), guardStrings(p.target), guardStrings(p.phone)));
+  const where = c.tool === 'message' ? guardClip(p.channel || req.channel || 'this channel', 40)
+    : c.tool === 'cron' ? guardClip(cronDeliv.channel || cronDeliv.mode || cronObj.name || p.jobId || p.id || '', 40) : '';
   const target = recipients.length ? recipients.slice(0, 2).join(', ') + (recipients.length > 2 ? ' +' + (recipients.length - 2) : '') : where;
-  const action = c.tool === 'message' ? 'message ' + (c.shown || 'send') : c.name;
+  const action = c.tool === 'message' ? 'message ' + (c.shown || 'send') : c.tool === 'cron' ? 'cron ' + (c.shown || 'add') : c.name;
   const title = guardClip(SEND_GUARD_VERB[c.cls] + ': ' + action + (target ? ' to ' + target : ''), 80);
   const preview = [p.message, p.text, p.body, p.content, p.caption, p.status].find((x) => typeof x === 'string' && x.trim());
   const amount = p.amount !== undefined && /^-?\d+(\.\d+)?$/.test(String(p.amount)) ? String(p.amount) : null;
@@ -442,13 +546,14 @@ function guardApproval(c, call, ctx, g, why, line) {
   const merchant = [p.merchant, p.payee, p.vendor].find((x) => typeof x === 'string' && x.trim());
   const parts = ['GBrain send guard (' + g.mode + ') on agent ' + guardClip(line.agent, 40) + ': ' + why + '.'];
   if (c.tool === 'message') parts.push('Message action ' + (c.shown || 'send (none named)') + (c.action === 'unknown' ? ' (not one the guard list names)' : '') + ' on ' + where + '.');
+  else if (c.tool === 'cron') parts.push('Cron action ' + (c.shown || 'unspecified') + (c.action === 'unknown' ? ' (not one the guard list names)' : '') + (where ? ' (' + where + ')' : '') + '.');
   else parts.push('Tool ' + c.name + ' (' + c.cls + ').');
   if (recipients.length) parts.push('To: ' + recipients.slice(0, 5).join(', ') + (recipients.length > 5 ? ' and ' + (recipients.length - 5) + ' more' : '') + '.');
   if (typeof p.subject === 'string' && p.subject.trim()) parts.push('Subject: "' + guardClip(p.subject, 80) + '".');
   if (amount) parts.push('Amount: ' + amount + (currency ? ' ' + currency : '') + (merchant ? ' to ' + guardClip(merchant, 60) : '') + '.');
   if (preview) parts.push('Preview: "' + guardClip(preview, 60) + '".');
   parts.push('Allow once or deny; it expires in 2 minutes, and a timeout or no answer blocks it.');
-  const scopeTarget = guardClip(c.tool === 'message' ? where : c.name.split('__').length > 1 ? c.name.split('__').slice(-2, -1)[0] : c.name, 128);
+  const scopeTarget = guardClip(c.tool === 'message' ? where : c.tool === 'cron' ? (where || 'cron') : (c.server || c.name), 128);
   const scope = c.cls === 'send' ? { kind: 'message-send', target: scopeTarget, recipientCount: recipients.length, ...(recipients.length ? { recipients: recipients.slice(0, 5) } : {}), audience: 'external' }
     : c.cls === 'spend' ? { kind: 'payment', target: merchant ? guardClip(merchant, 128) : scopeTarget, ...(amount && amount.length <= 40 ? { amount } : {}), ...(currency ? { currency } : {}) }
       : c.cls === 'publish' ? { kind: 'external-post', target: scopeTarget, visibility: 'public' } : null;
@@ -465,19 +570,22 @@ const GUARD_FALLBACK = { requireApproval: { title: 'GBrain send guard: approve t
 async function sendGuard(call, event, ctx) {
   const c = guardClassOf(call);
   if (!c) return undefined;
-  const agent = String((ctx && ctx.agentId) || 'main');
+  const agentId = guardAgentIdOf(event, ctx);
+  const agent = agentId || 'unknown';
   let line = { guard: 'send', agent, tool: c.name, ...(c.action ? { action: c.action } : {}), class: c.cls, mode: 'ask', owner_sender: false, list: SEND_GUARD_LIST.version };
   try {
-    const g = guardSettingsOf(agent);
+    const g = guardSettingsOf(agentId);
     if (g.mode === 'off') return undefined;
     const owner = guardOwnerOf(g.owners, ctx);
     line = { ...line, mode: g.mode, owner_sender: owner };
     if (c.tool === 'message' && guardSameConversation(c, call, ctx)) { log({ ...line, decision: 'allowed-same-conversation' }); return undefined; }
     const trigger = ctx && typeof ctx.trigger === 'string' ? ctx.trigger : '';
-    if (SEND_GUARD_SCHEDULED.has(trigger) && g.allow.includes(c.tool)) { log({ ...line, decision: 'allowed-scheduled', trigger }); return undefined; }
+    if (!g.reason && SEND_GUARD_SCHEDULED.has(trigger) && g.allow.includes(c.tool)) { log({ ...line, decision: 'allowed-scheduled', trigger }); return undefined; }
     if (g.mode === 'owner-direct' && owner) { log({ ...line, decision: 'allowed-owner' }); return undefined; }
     const reason = g.reason || (trigger !== 'user' ? 'non_user_trigger' : g.mode === 'ask' ? 'ask' : 'not_owner');
-    const why = g.reason ? 'its send guard setting could not be read, so it asks' : trigger !== 'user' ? 'this is a ' + (guardClip(trigger, 20) || 'non-user') + ' run, not a user turn'
+    const why = g.reason === 'send_guard_agent_unknown' ? 'the agent id could not be read, so it asks'
+      : g.reason ? 'its send guard setting could not be read, so it asks'
+      : trigger !== 'user' ? 'this is a ' + (guardClip(trigger, 20) || 'non-user') + ' run, not a user turn'
       : g.mode === 'ask' ? 'every send, spend, delete or publish asks' : 'this turn is not from a verified owner sender';
     log({ ...line, decision: 'asked', reason });
     return guardApproval(c, call, ctx, g, why, line);
