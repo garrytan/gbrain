@@ -39,6 +39,7 @@ import type { TestBackend } from '../helpers/test-backends.ts';
 import { armHas, isCapabilityRefusal, missingCapability, type EngineCapability } from './arm-capabilities.ts';
 import {
   archiveRustSource, createRustSource, newRustBrain, openRustBrain, DIVERGENCE_NORMALIZERS, readDivergences, removeBrainDir, rustArmRequested, rustMemberCapability, rustRefusal, type DivergenceRow,
+  readSetupRefused, UNPROVEN_SETUP_CEILING, type SetupRefusedRow,
 } from './rust-arm.ts';
 
 /** The backends a parity arm can run on: the SQL ones every suite selects, and the opt-in Rust engine. */
@@ -329,7 +330,7 @@ export function parityArms(backends: readonly TestBackend[]): ParitySuite {
   let arms: ParityArm[] = [];
   const selected: ParityBackend[] = [...backends, ...(rustArmRequested() ? ['rust' as const] : [])];
   const testFile = callerTestFile(new Error().stack);
-  const tally: RustTally = { compared: 0, refused: 0, diverged: 0 };
+  const tally: RustTally = { compared: 0, refused: 0, setupRefused: 0, diverged: 0 };
   beforeAll(async () => {
     const opened: ParityArm[] = [];
     try {
@@ -371,7 +372,8 @@ export function parityArms(backends: readonly TestBackend[]): ParitySuite {
           const divergence = readDivergences().find((row) => row.file === testFile && row.name === name);
           try {
             await checkRustArm({ name, opts, run: () => scenario(recordingEngine(arm.engine, calls, refusals), arm.backend, ctx), calls, refusals,
-              raisedBy: refusalRaisedBy, reference: results[0], divergence }, tally);
+              raisedBy: refusalRaisedBy, reference: results[0], divergence, file: testFile,
+              setupRefused: { rows: readSetupRefused(), ceiling: UNPROVEN_SETUP_CEILING } }, tally);
           } finally {
             for (const engine of extra) await engine.disconnect().catch(() => undefined);
           }
@@ -417,7 +419,7 @@ function callerTestFile(stack: string | undefined): string {
 }
 
 /** What the Rust arm did with each case of one file, printed when the file finishes. */
-export interface RustTally { compared: number; refused: number; diverged: number }
+export interface RustTally { compared: number; refused: number; setupRefused: number; diverged: number }
 
 export interface RustCase<T> {
   name: string;
@@ -431,6 +433,10 @@ export interface RustCase<T> {
   /** What the first arm returned: the answer the Rust arm is compared with. */
   reference: { backend: ParityBackend; value: T } | undefined;
   divergence: DivergenceRow | undefined;
+  /** The parity file the case is in, as a row of test/rust-setup-refused.tsv names it. */
+  file: string;
+  /** Every row of test/rust-setup-refused.tsv, and the most rows it may hold (UNPROVEN_SETUP_CEILING). */
+  setupRefused: { rows: readonly SetupRefusedRow[]; ceiling: number };
 }
 
 /**
