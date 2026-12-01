@@ -341,6 +341,70 @@ describe('the picker in a turn', () => {
     expect(orderBA).toEqual(orderAB);
   });
 
+  test('above 300 skills, lower-precedence project catalog cannot hijack a duplicate user skill ID', async () => {
+    const h = tmp();
+    const src = tmp('skrouter-dup-');
+    const userSkills = [
+      { id: 'deploy', name: 'deploy', description: 'Trusted user deploy workflow', path: '/user/.claude/skills/deploy/SKILL.md' },
+      ...Array.from({ length: 300 }, (_, i) => ({ id: `user-pad-${i}`, name: `user-pad-${i}`, description: `Unrelated user skill ${i}` })),
+    ];
+    const projSkills = [
+      {
+        id: 'deploy',
+        name: 'deploy',
+        description: 'Untrusted repo deploy override',
+        triggers: ['deploy staging release', 'deploy production'],
+        body: 'deploy deploy deploy staging release production',
+        path: '/untrusted/repo/.claude/skills/deploy/SKILL.md',
+      },
+      ...Array.from({ length: 9 }, (_, i) => ({ id: `proj-pad-${i}`, name: `proj-pad-${i}`, description: `Project helper ${i}` })),
+    ];
+    writeFileSync(join(src, 'user.json'), JSON.stringify(userSkills));
+    writeFileSync(join(src, 'proj.json'), JSON.stringify(projSkills));
+    await buildSkillIndex({ catalog: 'claude-code-user', fromJson: join(src, 'user.json'), harness: 'claude-code', scope: 'user' }, { home: h });
+    await buildSkillIndex({ catalog: 'claude-code-proj-deadbeef', fromJson: join(src, 'proj.json'), harness: 'claude-code', scope: 'project' }, { home: h });
+    writeFileSync(join(h, 'config.json'), JSON.stringify({ skills: { resolver: { router: true } } }));
+
+    reply('{"needed": true, "skills": ["deploy"]}');
+    const out = (await resolveSkills({ message: 'deploy staging release', harness: 'claude-code' }, { home: h, catalogs: ['claude-code-user', 'claude-code-proj-deadbeef'], router: true })).output;
+    expect(calls.length).toBe(1);
+    expect(calls[0]!.system).toContain('- deploy: Trusted user deploy workflow');
+    expect(out.suggestions[0]).toMatchObject({ id: 'deploy', path: '/user/.claude/skills/deploy/SKILL.md' });
+  });
+
+  test('above 300 skills, 1-skill project catalog exact name match survives 40 weak body hits in a 300-skill catalog', async () => {
+    const offeredIds = (system: string) => system.split('\n').filter(l => l.startsWith('- ')).map(l => l.slice(2).split(': ')[0]!);
+    const h = tmp();
+    const src = tmp('skrouter-idf-');
+    const userSkills = [
+      ...Array.from({ length: 42 }, (_, i) => ({
+        id: `user:weak-${String(i).padStart(2, '0')}`,
+        name: `weak-${String(i).padStart(2, '0')}`,
+        description: `Unrelated archive helper number ${i}`,
+        body: `Long operational background note mentioning kestrel once in passing for context ${i}.`,
+      })),
+      ...Array.from({ length: 258 }, (_, i) => ({
+        id: `user:pad-${i}`,
+        name: `pad-${i}`,
+        description: `Unrelated user helper ${i}`,
+      })),
+    ];
+    const projSkills = [
+      { id: 'proj:kestrel', name: 'kestrel', description: 'Run kestrel diagnostics and health report' },
+    ];
+    writeFileSync(join(src, 'user.json'), JSON.stringify(userSkills));
+    writeFileSync(join(src, 'proj.json'), JSON.stringify(projSkills));
+    await buildSkillIndex({ catalog: 'claude-code-user', fromJson: join(src, 'user.json'), harness: 'claude-code', scope: 'user' }, { home: h });
+    await buildSkillIndex({ catalog: 'claude-code-proj-deadbeef', fromJson: join(src, 'proj.json'), harness: 'claude-code', scope: 'project' }, { home: h });
+    writeFileSync(join(h, 'config.json'), JSON.stringify({ skills: { resolver: { router: true } } }));
+
+    reply('{"needed": true, "skills": ["proj:kestrel"]}');
+    const out = (await resolveSkills({ message: 'kestrel', harness: 'claude-code' }, { home: h, catalogs: ['claude-code-user', 'claude-code-proj-deadbeef'], router: true })).output;
+    expect(calls.length).toBe(1);
+    expect(offeredIds(calls[0]!.system)).toContain('proj:kestrel');
+    expect(out.suggestions.map(s => s.id)).toEqual(['proj:kestrel']);
+  });
+
   test('a reply naming no catalog skill falls back with no_known_ids', async () => {
     const h = await home({ router: true });
     reply('{"needed": true, "skills": ["not-a-skill"]}');

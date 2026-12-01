@@ -1947,10 +1947,18 @@ describe('OpenClaw compact block, hub references and short-turn recall (ranker v
       ['/more: please', 'more'],
       ['run $do.it please', 'do.it'],
       ['run $do.it. please', 'do.it'],
+      ['use skill: do.it.', 'do.it'],
+      ['use skill: more', 'more'],
+      ['more: skill', 'more'],
       [`${manyCompounds} run $more: now`, 'more'],
     ] as const) {
       const r = await resolveSkills({ message: msg, harness: 'openclaw', top_k: 3, min_match_strength: 'description' }, { home, catalogs: ['selpunct'] });
       expect(r.output.suggestions[0]).toMatchObject({ id: want, match_strength: 'named' });
     }
+    expect(mentionsSkill('i need a skill. more info please', 'more', 'more')).toBe(false);
+    expect(mentionsSkill('read more. skill issue', 'more', 'more')).toBe(false);
+    expect(mentionsSkill('what a skill! more details', 'more', 'more')).toBe(false);
+    expect(mentionsSkill('which skill? more context', 'more', 'more')).toBe(false);
+    expect(mentionsSkill('run $do.it.extra', 'do.it', 'do.it')).toBe(false);
   });
 });

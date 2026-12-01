@@ -335,6 +335,53 @@ describe('vectors: freshness, the build lease and mixed catalogs', () => {
     for (let i = 0; i < 35; i++) expect(offered).toContain(`big:hit-${String(i).padStart(2, '0')}`);
     expect(out.suggestions.map(s => s.id)).toEqual(['big:hit-34']);
   });
+
+  test('above 300 skills, mixed vectorized user catalog and non-vectorized project catalog keep #1 lexical project skill in shortlist', async () => {
+    embedder(req => Promise.resolve(req.texts.map(t => (t.includes('billing-weak') || t === 'billing widget reconciliation' ? [1, 0, 0, 0] : [0, 1, 0, 0]))));
+    const h = tmp();
+    writeFileSync(join(h, 'config.json'), JSON.stringify({ ...CONFIG, skills: { resolver: { router: true } } }));
+    const src = tmp('skvec-mixed-');
+    const userSkills = [
+      ...Array.from({ length: 45 }, (_, i) => ({
+        id: `user:weak-${String(i).padStart(2, '0')}`,
+        name: `weak-${String(i).padStart(2, '0')}`,
+        description: `Unrelated billing-weak archive helper ${i}`,
+        body: `Background note mentioning billing once ${i}.`,
+      })),
+      ...Array.from({ length: 250 }, (_, i) => ({
+        id: `user:pad-${i}`,
+        name: `pad-${i}`,
+        description: `Unrelated helper ${i}`,
+      })),
+    ];
+    const projSkills = [
+      {
+        id: 'proj:billing-widget',
+        name: 'billing-widget',
+        description: 'Run billing widget reconciliation and ledger sync',
+        triggers: ['billing widget reconciliation'],
+      },
+      ...Array.from({ length: 20 }, (_, i) => ({
+        id: `proj:pad-${i}`,
+        name: `proj-pad-${i}`,
+        description: `Project helper ${i}`,
+      })),
+    ];
+    writeFileSync(join(src, 'user.json'), JSON.stringify(userSkills));
+    writeFileSync(join(src, 'proj.json'), JSON.stringify(projSkills));
+    await buildSkillIndex({ catalog: 'claude-code-user', fromJson: join(src, 'user.json'), harness: 'claude-code', scope: 'user' }, { home: h });
+    await buildSkillIndex({ catalog: 'claude-code-proj-deadbeef', fromJson: join(src, 'proj.json'), harness: 'claude-code', scope: 'project' }, { home: h });
+    let capturedSystem = '';
+    __setPickerTransportForTests(async (req) => {
+      capturedSystem = req.system;
+      return { text: '{"needed": true, "skills": ["proj:billing-widget"]}', refused: false, usage: { input: 200, cacheRead: 0, cacheWrite: 0, output: 10 } };
+    });
+    const out = (await resolveSkills({ message: 'billing widget reconciliation', harness: 'claude-code' }, { home: h, catalogs: ['claude-code-user', 'claude-code-proj-deadbeef'], router: true })).output;
+    const offered = capturedSystem.split('\n').filter(l => l.startsWith('- ')).map(l => l.slice(2).split(': ')[0]!);
+    expect(offered.length).toBe(40);
+    expect(offered).toContain('proj:billing-widget');
+    expect(out.suggestions.map(s => s.id)).toEqual(['proj:billing-widget']);
+  });
 });
 
 describe('vectors: the provider request shapes', () => {

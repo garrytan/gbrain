@@ -328,11 +328,11 @@ function cmpShortlist(a: ShortlistCand, b: ShortlistCand): number {
   return b.score - a.score
     || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)
     || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
-    || (a.cat < b.cat ? -1 : a.cat > b.cat ? 1 : 0)
-    || (a.c - b.c);
+    || (a.c - b.c)
+    || (a.cat < b.cat ? -1 : a.cat > b.cat ? 1 : 0);
 }
 
-/** Merge eligible shortlist candidates across catalogs by BM25F score (or global RRF when vectors are active) with deterministic tie-breaking. */
+/** Merge eligible shortlist candidates across catalogs by size-normalized BM25F score (or signal-balanced global RRF when vectors are active) with caller catalog precedence and deterministic tie-breaking. */
 function selectPickerShortlist(
   loaded: readonly OpenedCatalog[],
   ranks: readonly RankResult[],
@@ -342,13 +342,26 @@ function selectPickerShortlist(
   offeredSize: () => number,
   check: () => void,
 ): void {
-  const lexical: ShortlistCand[] = [];
   let checked = 0;
+  let ownerById: Map<string, number> | null = null;
+  if (loaded.length > 1) {
+    ownerById = new Map();
+    loaded.forEach((l, c) => {
+      for (let d = 0; d < l.ix.n; d++) {
+        if ((++checked & 255) === 0) check();
+        const m = l.ix.meta(d);
+        if (!m.dep && !(others && m.aud) && !ownerById!.has(m.id)) ownerById!.set(m.id, c);
+      }
+    });
+  }
+  const lexical: ShortlistCand[] = [];
   loaded.forEach((l, c) => {
+    const scale = maxIdf(l.ix.n);
     for (const r of ranks[c]!.ranked) {
       if ((++checked & 255) === 0) check();
       const m = l.ix.meta(r.doc);
-      if (!m.dep && !(others && m.aud)) lexical.push({ c, doc: r.doc, score: r.score, name: m.name, id: m.id, cat: l.name });
+      if (m.dep || (others && m.aud) || (ownerById && ownerById.get(m.id) !== c)) continue;
+      lexical.push({ c, doc: r.doc, score: scale > 0 ? r.score / scale : r.score, name: m.name, id: m.id, cat: l.name });
     }
   });
   lexical.sort(cmpShortlist);
@@ -367,18 +380,20 @@ function selectPickerShortlist(
     for (let d = 0; d < l.ix.n; d++) {
       if ((++checked & 255) === 0) check();
       const m = l.ix.meta(d);
-      if (!m.dep && !(others && m.aud)) vecCands.push({ c, doc: d, score: a[d]!, name: m.name, id: m.id, cat: l.name });
+      if (m.dep || (others && m.aud) || (ownerById && ownerById.get(m.id) !== c)) continue;
+      vecCands.push({ c, doc: d, score: a[d]!, name: m.name, id: m.id, cat: l.name });
     }
   });
   vecCands.sort(cmpShortlist);
   check();
   const rrf = new Map<string, ShortlistCand>();
-  lexical.forEach((item, i) => { rrf.set(`${item.c}:${item.doc}`, { ...item, score: 1 / (RRF_K + i) }); });
+  lexical.forEach((item, i) => { rrf.set(`${item.c}:${item.doc}`, { ...item, score: (cos[item.c] ? 0.5 : 1) / (RRF_K + i) }); });
   vecCands.forEach((item, i) => {
     const k = `${item.c}:${item.doc}`;
     const prev = rrf.get(k);
-    if (prev) prev.score += 1 / (RRF_K + i);
-    else rrf.set(k, { ...item, score: 1 / (RRF_K + i) });
+    const add = 0.5 / (RRF_K + i);
+    if (prev) prev.score += add;
+    else rrf.set(k, { ...item, score: add });
   });
   for (const item of [...rrf.values()].sort(cmpShortlist)) {
     if (offeredSize() >= PICKER_SHORTLIST) break;

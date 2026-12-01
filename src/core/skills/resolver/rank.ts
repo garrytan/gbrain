@@ -58,9 +58,10 @@ export function mentionsSkillNormalized(text: string, id: string, name: string):
       const before = text[at - 1];
       const after = text[at + form.length];
       if (isWord(before) || isWord(after)) continue;
+      if ((before === '.' && isWord(text[at - 2])) || (after === '.' && isWord(text[at + form.length + 1]))) continue;
       if (compound || before === '$' || before === '@' || (before === '/' && !text.slice(0, at - 1).trim())) return true;
-      const pre = text.slice(0, at).trimEnd().split(/[^\p{L}\p{N}]+/u).pop();
-      const post = text.slice(at + form.length).trimStart().split(/[^\p{L}\p{N}]+/u)[0];
+      const pre = text.slice(0, at).replace(/[\s:'"`]+$/, '').split(/[^\p{L}\p{N}]+/u).pop();
+      const post = text.slice(at + form.length).replace(/^[\s:'"`]+/, '').split(/[^\p{L}\p{N}]+/u)[0];
       if (pre === 'skill' || pre === 'skills' || post === 'skill' || post === 'skills') return true;
     }
   }
