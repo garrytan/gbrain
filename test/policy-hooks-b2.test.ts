@@ -229,6 +229,15 @@ for (const kind of testBackends()) describe('policy hooks part 2 on serve (' + k
     expect(await policyHookOnServe(engine, null, req('pre', BUY, { merchant: 'm-open' }, { tool_use_id: randomUUID() }))).toMatchObject({ decision: 'none' });
   });
 
+  test('a truncated spend whose amount string was cut asks instead of counting the cut prefix', async () => {
+    const padded = boundHookInput({ amount: '0'.repeat(1100) + '5000', currency: 'USD', merchant: 'm-open', pad: 'x'.repeat(70_000) });
+    expect(padded.truncated).toBe(true);
+    expect(matchToolCall(DEFAULT_TOOL_MAP, BUY, padded.input, true)?.effect.amount).toBeUndefined();
+    const r = await policyHookOnServe(engine, null, req('pre', BUY, padded.input, { tool_use_id: randomUUID(), truncated: true }));
+    expect(r).toMatchObject({ decision: 'ask', code: 'policy_ask' });
+    expect(r.reason).toContain('too large');
+  });
+
   test('a thin client keeps no post spool (nothing would replay it) and dates a fetched copy by its own clock', async () => {
     const home = tmp();
     const thin = { remote_mcp: { issuer_url: 'https://brain.example.com', mcp_url: 'https://brain.example.com/mcp', oauth_client_id: 'c' } } as never;

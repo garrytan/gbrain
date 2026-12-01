@@ -37,7 +37,7 @@ export interface PolicyHookResponse {
 
 /** Bounds on what the serve accepts, so a hook request never carries more than a tool call. */
 export const POLICY_HOOK_MAX_INPUT_BYTES = 64 * 1024;
-const CUT_STRING = 1024;
+export const POLICY_HOOK_CUT_STRING = 1024;
 const CUT_ITEMS = 64;
 
 /**
@@ -49,7 +49,7 @@ export function boundHookInput(input: unknown): { input: unknown; truncated?: tr
   let size = Infinity;
   try { size = JSON.stringify(input ?? {}).length; } catch { /* a cycle or BigInt: cut below */ }
   if (size <= POLICY_HOOK_MAX_INPUT_BYTES) return { input: input ?? {} };
-  const cut = (v: unknown, depth: number): unknown => typeof v === 'string' ? v.slice(0, CUT_STRING)
+  const cut = (v: unknown, depth: number): unknown => typeof v === 'string' ? v.slice(0, POLICY_HOOK_CUT_STRING)
     : typeof v === 'number' || typeof v === 'boolean' || v === null ? v
     : depth >= 8 || typeof v !== 'object' ? null
     : Array.isArray(v) ? v.slice(0, CUT_ITEMS).map(x => cut(x, depth + 1))

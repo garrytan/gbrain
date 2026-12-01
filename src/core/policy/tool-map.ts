@@ -16,6 +16,7 @@ import type { BrainEngine } from '../engine.ts';
 import { AGENT_VERBS, isAgentVerb, type AgentVerb } from '../agent-verbs.ts';
 import { opError } from '../ops/contract.ts';
 import { parseLimit, type PolicyLimit } from './fence.ts';
+import { POLICY_HOOK_CUT_STRING } from '../context/policy-hook-ipc.ts';
 import type { PolicyQuery } from './evaluate.ts';
 import { confirmOnTerminal, confirmRequiredError, OWNER_SESSION_ENFORCE_ROUTE, POLICY_TOOL_MAP_KEY, withOwnerProof, type OwnerProof, type TerminalProbe } from './authority.ts';
 
@@ -167,10 +168,11 @@ function pointerValue(input: unknown, pointer: string): unknown {
   return at;
 }
 
-function amountOf(input: unknown, e: ToolMapEntry): PolicyLimit | undefined {
+function amountOf(input: unknown, e: ToolMapEntry, truncated: boolean): PolicyLimit | undefined {
   const raw = e.amount ? pointerValue(input, e.amount) : undefined;
   if (typeof raw !== 'number' && typeof raw !== 'string') return undefined;
   const currency = e.currency ? pointerValue(input, e.currency) : undefined;
+  if (truncated && [raw, currency].some(v => typeof v === 'string' && v.length >= POLICY_HOOK_CUT_STRING)) return undefined;
   return parseLimit(`${raw}${typeof currency === 'string' ? ` ${currency}` : ''}`.trim()) ?? undefined;
 }
 
@@ -198,7 +200,7 @@ export function matchToolCall(entries: readonly ToolMapEntry[], tool: string, in
       if (!hit) continue;
     }
     const merchant = entry.merchant ? pointerValue(input, entry.merchant) : undefined;
-    const amount = amountOf(input, entry);
+    const amount = amountOf(input, entry, truncated);
     const ambiguous = truncated && entries.filter(e => e.tools.some(g => globRegex(g).test(tool))).length > 1;
     return { entry, effect: { verb: entry.verb, ...(amount ? { amount } : {}), ...(typeof merchant === 'string' && merchant.trim() ? { merchant: merchant.trim().slice(0, 200) } : {}) }, ...(ambiguous ? { ambiguous: true as const } : {}) };
   }
