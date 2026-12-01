@@ -1750,6 +1750,37 @@ describe('a hold release that arrives while an invalidation is still queued', ()
     await child.pending();
     expect(through(lines, 2)).toBeLessThan(12_000);
   });
+
+  test('merge of the hold release with the cancel tracking: a read queued behind a slow apply is cancelled while a queued mark still keeps the watermark short of the write it names', async () => {
+    // Drop the cancel tracking and the timed-out read still reaches the store and answers; drop marksQueued/servingFrom and
+    // the state asked before the mark claims coverage past the write still held on the serving side.
+    let open = (): void => {};
+    const hold = new Promise<void>((r) => { open = r; });
+    const digests: string[] = [];
+    const dir = tmp();
+    writeSeedRecord(dir, SEED);
+    const { child, lines } = childOn(dir, {
+      replaceRelationRows: async () => { await hold; return RESULT; },
+      relationDigest: async (_s, relation) => { digests.push(relation); return { rows: 0, digest: '' }; },
+    }, true, () => 10_000);
+    child.handle(rpc(1, 'watermark', { since: 10_500 }));
+    child.handle(apply(13_000, { queued: 1, held_from: 12_000 })); // holds the queue until the gate opens
+    child.handle(rpc(2, 'state'));
+    child.handle(rpc(3, 'relationDigest', { relation: 'tags' })); // a read queued behind the apply
+    child.handle({ t: 'watermark', valid: false, reason: 'relation_dirty', relation: 'links', committed_at: 12_000 });
+    child.handle({ t: 'depth', queued: 0, held_from: null }); // the hold releases while the mark is still queued
+    expect(child.queuedRpcCount()).toBe(3);
+    child.cancel(3);
+    child.cancel(3); // a duplicate changes nothing
+    open();
+    await child.close();
+    expect(digests).toEqual([]); // the cancelled read never reached the store
+    expect(lines.filter((l) => l.t === 'resp' && l.id === 3)).toEqual([]);
+    expect(lines.filter((l) => l.t === 'resp' && l.id === 2)).toHaveLength(1);
+    expect(child.queuedRpcCount()).toBe(0); // the bookkeeping drained
+    expect(through(lines, 2)).toBeLessThan(12_000); // the queued mark ran first: no coverage past the held write
+    expect(readFollowerFile(dir)!.watermark).toMatchObject({ valid: false, invalidated_reason: 'relation_dirty' });
+  });
 });
 
 describe('a timed-out call that is still queued is cancelled, and every call leaves a content-free record', () => {
