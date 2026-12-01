@@ -50,10 +50,12 @@ export function isAcknowledgement(message: string): boolean {
  * not a path such as "look at /reports") or next to the word "skill".
  */
 export function mentionsSkillNormalized(text: string, id: string, name: string): boolean {
-  const isWord = (c: string | undefined) => c !== undefined && /[\p{L}\p{N}_-]/u.test(c);
+  const isWordCp = (cp: number | undefined) => cp !== undefined && /[\p{L}\p{N}_-]/u.test(String.fromCodePoint(cp));
   const isAlphaNumCp = (cp: number | undefined) => cp !== undefined && /[\p{L}\p{N}]/u.test(String.fromCodePoint(cp));
   const isDelim = (c: string | undefined) => c !== undefined && (c === ':' || c === "'" || c === '"' || c === '`' || /\s/.test(c));
   const prevCpLen = (end: number) => (end >= 2 && text.charCodeAt(end - 1) >= 0xdc00 && text.charCodeAt(end - 1) <= 0xdfff && text.charCodeAt(end - 2) >= 0xd800 && text.charCodeAt(end - 2) <= 0xdbff ? 2 : 1);
+  const cpBefore = (idx: number): number | undefined => (idx > 0 ? text.codePointAt(idx - prevCpLen(idx)) : undefined);
+  const cpAt = (idx: number): number | undefined => (idx < text.length ? text.codePointAt(idx) : undefined);
   const isLeadingSlash = (idx: number): boolean => {
     if (text[idx - 1] !== '/') return false;
     for (let i = idx - 2; i >= 0; i--) if (!/\s/.test(text[i]!)) return false;
@@ -87,8 +89,8 @@ export function mentionsSkillNormalized(text: string, id: string, name: string):
     for (let at = text.indexOf(form); at >= 0; at = text.indexOf(form, at + 1)) {
       const before = text[at - 1];
       const after = text[at + form.length];
-      if (isWord(before) || isWord(after)) continue;
-      if (((before === '.' || before === ':') && isWord(text[at - 2])) || ((after === '.' || after === ':') && isWord(text[at + form.length + 1]))) continue;
+      if (isWordCp(cpBefore(at)) || isWordCp(cpAt(at + form.length))) continue;
+      if (((before === '.' || before === ':') && isWordCp(cpBefore(at - 1))) || ((after === '.' || after === ':') && isWordCp(cpAt(at + form.length + 1)))) continue;
       if (compound || before === '$' || before === '@' || isLeadingSlash(at)) return true;
       const pre = adjacentPreWord(at);
       if (pre === 'skill' || pre === 'skills') return true;

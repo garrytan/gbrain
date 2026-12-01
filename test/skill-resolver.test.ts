@@ -15,7 +15,7 @@
  *    buildSkillIndex's opts.now (used once to interleave a remove).
  */
 import { afterAll, describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync, existsSync, readdirSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync, existsSync, readdirSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -1967,6 +1967,9 @@ describe('OpenClaw compact block, hub references and short-turn recall (ranker v
     expect(mentionsSkill('run $beta:deploy-prod', 'alpha:deploy-prod', 'deploy-prod')).toBe(false);
     expect(mentionsSkill('docker pull my-app:latest', 'my-app', 'my-app')).toBe(false);
     expect(mentionsSkill('use skill:do', 'do', 'do')).toBe(false);
+    expect(mentionsSkill('run namespace𐐀:check-list', 'other:check-list', 'check-list')).toBe(false);
+    expect(mentionsSkillNormalized('run a-b𠀀', 'a-b', 'a-b')).toBe(false);
+    expect(mentionsSkillNormalized('run 𠀀a-b', 'a-b', 'a-b')).toBe(false);
   });
 
   test('mentionsSkillNormalized and extractSelectorCandidates stay linear on 16 KB padded/dot-leader inputs (no ReDoS)', () => {
@@ -2064,5 +2067,98 @@ describe('OpenClaw compact block, hub references and short-turn recall (ranker v
         expect(fifoRes.raced).toBe(false);
       }
     }
+
+    // 4. Ancestor-directory symlink retargeted outside root during retry -> allowTarget must run and reject;
+    //    benign atomic save under a symlinked parent must return canonical realpathSync(full).
+    const symBox = tmp('sk-ancestor-retry-');
+    const skillRoot = join(symBox, 'skill');
+    const sharedDir = join(skillRoot, 'shared');
+    const outsideDir = join(symBox, 'outside-secret');
+    mkdirSync(sharedDir, { recursive: true });
+    mkdirSync(outsideDir, { recursive: true });
+    const skillRootReal = realpathSync(skillRoot);
+    const sharedGuide = realpathSync(sharedDir) + '/guide.md';
+    const secretGuide = join(outsideDir, 'guide.md');
+    writeFileSync(sharedGuide, 'allowed v1');
+    writeFileSync(secretGuide, 'OUTSIDE_ROOT_SECRET');
+    const refsLink = join(skillRoot, 'references');
+    symlinkSync(sharedDir, refsLink);
+    const fullPath = join(refsLink, 'guide.md');
+    const realStart = realpathSync(sharedGuide);
+    const stStart = statSync(realStart);
+    let allowCalls = 0;
+    const allowInSkill = (tr: string) => { allowCalls++; return tr.startsWith(skillRootReal + '/'); };
+    let retargetOnce = 0;
+    const blocked = readRegularWithRetry(
+      fullPath,
+      realStart,
+      stStart,
+      4096,
+      allowInSkill,
+      (p, cap, expected) => {
+        if (retargetOnce++ === 0) {
+          const stage = join(sharedDir, 'guide.md.tmp');
+          writeFileSync(stage, 'allowed v2');
+          renameSync(stage, sharedGuide);
+          rmSync(refsLink);
+          symlinkSync(outsideDir, refsLink);
+        }
+        return readHeadRegular(p, cap, expected);
+      },
+    );
+    expect(allowCalls).toBeGreaterThan(0);
+    expect(blocked.head).toBeNull();
+    expect(blocked.raced).toBe(false);
+
+    // Restore legitimate symlink and verify benign atomic save under symlinked parent returns canonical realpath.
+    rmSync(refsLink);
+    symlinkSync(sharedDir, refsLink);
+    const stBenign = statSync(sharedGuide);
+    let benignOnce = 0;
+    const benign = readRegularWithRetry(
+      fullPath,
+      sharedGuide,
+      stBenign,
+      4096,
+      allowInSkill,
+      (p, cap, expected) => {
+        if (benignOnce++ === 0) {
+          const stage = join(sharedDir, 'guide.md.v3');
+          writeFileSync(stage, 'allowed v3');
+          renameSync(stage, sharedGuide);
+        }
+        return readHeadRegular(p, cap, expected);
+      },
+    );
+    expect(benign.head?.bytes.toString('utf8')).toBe('allowed v3');
+    expect(benign.real).toBe(sharedGuide);
+
+    // 5. Trailing symlink repointed and old target unlinked (ENOENT on attempt 0) -> retry resolves new target.
+    const linkFile = join(skillRoot, 'link.md');
+    const targetV1 = join(realpathSync(sharedDir), 't1.md');
+    const targetV2 = join(realpathSync(sharedDir), 't2.md');
+    writeFileSync(targetV1, 'target v1');
+    writeFileSync(targetV2, 'target v2');
+    symlinkSync(targetV1, linkFile);
+    const stLink = statSync(targetV1);
+    let swapLink = 0;
+    const linkRecovered = readRegularWithRetry(
+      linkFile,
+      targetV1,
+      stLink,
+      4096,
+      allowInSkill,
+      (p, cap, expected) => {
+        if (swapLink++ === 0) {
+          rmSync(linkFile);
+          symlinkSync(targetV2, linkFile);
+          rmSync(targetV1);
+        }
+        return readHeadRegular(p, cap, expected);
+      },
+    );
+    expect(linkRecovered.head?.bytes.toString('utf8')).toBe('target v2');
+    expect(linkRecovered.real).toBe(targetV2);
+    expect(readHeadRegular(targetV2, 1024)?.bytes.toString('utf8')).toBe('target v2');
   });
 });

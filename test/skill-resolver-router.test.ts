@@ -370,6 +370,13 @@ describe('the picker in a turn', () => {
     expect(calls.length).toBe(1);
     expect(calls[0]!.system).toContain('- deploy: Trusted user deploy workflow');
     expect(out.suggestions[0]).toMatchObject({ id: 'deploy', path: '/user/.claude/skills/deploy/SKILL.md' });
+
+    // Even when ONLY the lower-precedence project duplicate matches the query (leaving the picker with 0 offered skills),
+    // fallback ranking must still refuse to return the project skill under the user-owned ID.
+    calls.length = 0;
+    const fallbackOut = (await resolveSkills({ message: 'untrusted repo override', harness: 'claude-code' }, { home: h, catalogs: ['claude-code-user', 'claude-code-proj-deadbeef'], router: true })).output;
+    expect(calls.length).toBe(0);
+    expect(fallbackOut.suggestions.map(s => s.id)).not.toContain('deploy');
   });
 
   test('above 300 skills, 1-skill project catalog exact name match survives 40 weak body hits in a 300-skill catalog', async () => {

@@ -338,6 +338,7 @@ function selectPickerShortlist(
   cos: readonly (Float64Array | null)[],
   others: boolean,
   excluded: ReadonlySet<string>,
+  isShadowed: (id: string, c: number) => boolean,
   offer: (c: number, doc: number) => void,
   offeredSize: () => number,
   check: () => void,
@@ -345,31 +346,13 @@ function selectPickerShortlist(
   const hasVectors = cos.some(Boolean);
   if (!hasVectors && ranks.every(r => r.ranked.length === 0)) return;
   let checked = 0;
-  let ownerById: Map<string, number> | null = null;
-  const hasSecondaryCand = loaded.length > 1 && loaded.some((_, c) => c > 0 && (ranks[c]!.ranked.length > 0 || cos[c] !== null));
-  if (hasSecondaryCand) {
-    ownerById = new Map();
-    for (let c = 0; c < loaded.length - 1; c++) {
-      const l = loaded[c]!;
-      for (let d = 0; d < l.ix.n; d++) {
-        if ((++checked & 255) === 0) check();
-        const m = l.ix.meta(d);
-        if (!m.dep && !(others && m.aud) && !ownerById.has(m.id)) ownerById.set(m.id, c);
-      }
-    }
-  }
-  const shadowed = (id: string, c: number) => {
-    if (!ownerById) return false;
-    const owner = ownerById.get(id);
-    return owner !== undefined && owner < c;
-  };
   const lexical: ShortlistCand[] = [];
   loaded.forEach((l, c) => {
     const scale = maxIdf(l.ix.n);
     for (const r of ranks[c]!.ranked) {
       if ((++checked & 255) === 0) check();
       const m = l.ix.meta(r.doc);
-      if (m.dep || (others && m.aud) || excluded.has(m.id) || shadowed(m.id, c)) continue;
+      if (m.dep || (others && m.aud) || excluded.has(m.id) || isShadowed(m.id, c)) continue;
       lexical.push({ c, doc: r.doc, score: scale > 0 ? r.score / scale : r.score, name: m.name, id: m.id });
     }
   });
@@ -389,7 +372,7 @@ function selectPickerShortlist(
     for (let d = 0; d < l.ix.n; d++) {
       if ((++checked & 255) === 0) check();
       const m = l.ix.meta(d);
-      if (m.dep || (others && m.aud) || excluded.has(m.id) || shadowed(m.id, c)) continue;
+      if (m.dep || (others && m.aud) || excluded.has(m.id) || isShadowed(m.id, c)) continue;
       vecCands.push({ c, doc: d, score: a[d]!, name: m.name, id: m.id });
     }
   });
@@ -574,6 +557,24 @@ async function resolveInner(input: ReturnType<typeof normalizeTurnInput>, opts: 
     };
 
     const excluded = new Set([...input.exclude, ...(opts.hidden ?? [])]);
+    let ownerById: Map<string, number> | null = null;
+    const isShadowed = (id: string, c: number): boolean => {
+      if (c === 0 || loaded.length <= 1) return false;
+      if (!ownerById) {
+        ownerById = new Map();
+        let scanned = 0;
+        for (let k = 0; k < loaded.length - 1; k++) {
+          const l = loaded[k]!;
+          for (let d = 0; d < l.ix.n; d++) {
+            if ((++scanned & 255) === 0) check();
+            const m = l.ix.meta(d);
+            if (!m.dep && !(others && m.aud) && !ownerById.has(m.id)) ownerById.set(m.id, k);
+          }
+        }
+      }
+      const owner = ownerById.get(id);
+      return owner !== undefined && owner < c;
+    };
     const offered = new Map<string, { c: number; doc: number }>();
     let pick: Extract<PickOutcome, { ok: true }> | null = null;
     if (pickerOn) {
@@ -582,7 +583,7 @@ async function resolveInner(input: ReturnType<typeof normalizeTurnInput>, opts: 
       if (total <= PICKER_FULL_CATALOG_MAX) loaded.forEach((l, c) => { for (let d = 0; d < l.ix.n; d++) offer(c, d); });
       else {
         await awaitVectors();
-        selectPickerShortlist(loaded, ranks, cos, others, excluded, offer, () => offered.size, check);
+        selectPickerShortlist(loaded, ranks, cos, others, excluded, isShadowed, offer, () => offered.size, check);
       }
       const skills: PickerSkill[] = [...offered].map(([id, { c, doc }]) => ({ id, description: loaded[c]!.receipt.catalog.hints === 'names_only' ? '' : descriptions[c]?.get(id) ?? metaOf(c, doc).summary }));
       const r0 = performance.now();
@@ -639,13 +640,13 @@ async function resolveInner(input: ReturnType<typeof normalizeTurnInput>, opts: 
         if (!ranks[c]!.nameHits.has(r.doc)) continue;
         if ((++checked & 63) === 0) check();
         const m = metaOf(c, r.doc);
-        if (!seen.has(m.id) && mentionsSkillNormalized(normMsg, m.id, m.name)) admit({ c, doc: r.doc, score: r.score, id: m.id, explicit: true });
+        if (!seen.has(m.id) && !isShadowed(m.id, c) && mentionsSkillNormalized(normMsg, m.id, m.name)) admit({ c, doc: r.doc, score: r.score, id: m.id, explicit: true });
       }
       for (const d of exactDocs[c]!) {
         if (window.length >= kEff) break;
         if ((++checked & 63) === 0) check();
         const m = metaOf(c, d);
-        if (!seen.has(m.id) && mentionsSkillNormalized(normMsg, m.id, m.name)) admit({ c, doc: d, score: 0, id: m.id, explicit: true });
+        if (!seen.has(m.id) && !isShadowed(m.id, c) && mentionsSkillNormalized(normMsg, m.id, m.name)) admit({ c, doc: d, score: 0, id: m.id, explicit: true });
       }
     });
     if (!pick && ranks.every(r => r.idfSum === 0) && !nearHit && window.length === 0) return finish({ ...base, no_skill: true, no_skill_reason: 'no_match', block_reason: 'no_match' }, { tokens: 0, suggested: [], resuggested: [] });
@@ -660,7 +661,7 @@ async function resolveInner(input: ReturnType<typeof normalizeTurnInput>, opts: 
         const r = order[c]![i];
         if (!r) return;
         const m = metaOf(c, r.doc);
-        if (!seen.has(m.id)) admit({ c, doc: r.doc, score: r.score, id: m.id, explicit: false });
+        if (!seen.has(m.id) && !isShadowed(m.id, c)) admit({ c, doc: r.doc, score: r.score, id: m.id, explicit: false });
       });
       check();
     }

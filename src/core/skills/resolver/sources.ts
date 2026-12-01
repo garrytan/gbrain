@@ -142,30 +142,30 @@ export function readRegularWithRetry(
   real: string,
   st: Stats,
   cap: number,
-  allowSymlinkTarget: (targetReal: string, targetStat: Stats) => boolean,
+  allowTarget: (targetReal: string, targetStat: Stats) => boolean,
   reader: typeof readHeadRegular = readHeadRegular,
 ): { head: { bytes: Buffer; size: number; mtimeMs: number } | null; real: string; raced: boolean } {
   let curReal = real;
   let curSt = st;
   for (let attempt = 0; attempt < 2; attempt++) {
-    let head: { bytes: Buffer; size: number; mtimeMs: number } | null;
-    try { head = reader(curReal, cap, curSt); } catch { return { head: null, real: curReal, raced: false }; }
+    let head: { bytes: Buffer; size: number; mtimeMs: number } | null = null;
+    try {
+      head = reader(curReal, cap, curSt);
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException | null)?.code;
+      if (code !== 'ENOENT' && !(code === 'ELOOP' && curReal !== full)) return { head: null, real: curReal, raced: false };
+    }
     if (head) return { head, real: curReal, raced: false };
     try {
-      const l2 = lstatSync(full);
-      let nextReal = full;
-      let nextSt = l2;
-      if (l2.isSymbolicLink()) {
-        nextReal = realpathSync(full);
-        nextSt = statSync(nextReal);
-        if (!allowSymlinkTarget(nextReal, nextSt)) return { head: null, real: curReal, raced: false };
-      }
-      if (!nextSt.isFile()) return { head: null, real: curReal, raced: false };
-      if (nextSt.dev === curSt.dev && nextSt.ino === curSt.ino) return { head: null, real: curReal, raced: false };
+      const nextReal = realpathSync(full);
+      const nextSt = statSync(nextReal);
+      if (!nextSt.isFile() || !allowTarget(nextReal, nextSt)) return { head: null, real: curReal, raced: false };
+      if (nextReal === curReal && nextSt.dev === curSt.dev && nextSt.ino === curSt.ino) return { head: null, real: curReal, raced: false };
       curReal = nextReal;
       curSt = nextSt;
-    } catch {
-      return { head: null, real: curReal, raced: false };
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException | null)?.code;
+      return { head: null, real: curReal, raced: code === 'ENOENT' };
     }
   }
   return { head: null, real: curReal, raced: true };
@@ -193,16 +193,19 @@ function readSkillReferences(
       cur = join(cur, segs[i]!);
       let has = nestedSkillCache.get(cur);
       if (has === undefined) {
-        has = existsSync(join(cur, 'SKILL.md'));
-        nestedSkillCache.set(cur, has);
-        if (!fpDirsSeen.has(cur)) {
-          try {
-            const curMtime = statSync(cur).mtimeMs;
-            const curListed = readdirSync(cur, { withFileTypes: true });
+        if (++budget.visited > MAX_DIRS_VISITED) throw tooLarge(`more than ${MAX_DIRS_VISITED} directories under the --dir roots`);
+        try {
+          const curMtime = statSync(cur).mtimeMs;
+          const curListed = readdirSync(cur, { withFileTypes: true });
+          has = curListed.some(e => e.name === 'SKILL.md');
+          if (!fpDirsSeen.has(cur)) {
             fpDirsSeen.add(cur);
             fp.dirs.push([cur, curMtime, listingKey(cur, curListed)]);
-          } catch { /* silent-read-ok: unreadable intermediate dir skipped during ancestor fingerprint recording */ }
+          }
+        } catch {
+          has = existsSync(join(cur, 'SKILL.md'));
         }
+        nestedSkillCache.set(cur, has);
       }
       if (has) return true;
     }
