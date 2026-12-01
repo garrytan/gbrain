@@ -136,6 +136,7 @@
   {
    "input": "CamelCaseWord snake_case_word kebab-case-word",
    "expected": [
+    "camelcaseword",
     "camel",
     "cas",
     "word",

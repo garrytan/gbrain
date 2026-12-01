@@ -22,6 +22,8 @@ export const TOKENIZER_ID = 'gbrain-skill-lex-v2';
 const WORD_SPLIT = /[^\p{L}\p{N}]+/u;
 const HAS_CJK = new RegExp(`[${CJK_SLUG_CHARS}]`);
 const CJK_SEGMENTS = new RegExp(`[${CJK_SLUG_CHARS}]+|[^${CJK_SLUG_CHARS}]+`, 'g');
+const ASCII_ALNUM = /^[A-Za-z0-9]+$/;
+const PLURAL_ALLCAPS = /^[A-Z]{2,}s$/;
 const CAMEL_PARTS = /[A-Z]+(?=[A-Z][a-z]|\d|$)|[A-Z]?[a-z]+|\d+/g;
 const HAS_MIXED_CASE = /(?=.*[a-z])(?=.*[A-Z])/;
 
@@ -74,34 +76,56 @@ export function stem(w: string): string {
   return cur;
 }
 
-function pushWord(out: string[], w: string): void {
-  if (w.length >= 2 && !STOPWORDS.has(w)) out.push(stem(w));
+function pushWord(out: string[], w: string): string | null {
+  if (w.length < 2 || STOPWORDS.has(w)) return null;
+  const s = stem(w);
+  out.push(s);
+  return s;
 }
 
-function pushRawWord(out: string[], raw: string): void {
-  if (HAS_MIXED_CASE.test(raw)) {
+function pushRawWord(out: string[], raw: string, wholeOut?: string[]): void {
+  if (PLURAL_ALLCAPS.test(raw)) {
+    const whole = pushWord(out, raw.slice(0, -1).toLowerCase());
+    if (whole && wholeOut) wholeOut.push(whole);
+    return;
+  }
+  const lower = raw.toLowerCase();
+  const whole = pushWord(out, lower);
+  if (whole && wholeOut) wholeOut.push(whole);
+  if (ASCII_ALNUM.test(raw) && HAS_MIXED_CASE.test(raw)) {
     const parts = raw.match(CAMEL_PARTS);
     if (parts && parts.length >= 2) {
-      for (const p of parts) pushWord(out, p.toLowerCase());
-      return;
+      for (const p of parts) {
+        const pl = p.toLowerCase();
+        if (pl.length < 2 || STOPWORDS.has(pl)) continue;
+        const ps = stem(pl);
+        if (ps !== whole) out.push(ps);
+      }
     }
   }
-  pushWord(out, raw.toLowerCase());
+}
+
+function lexWithWhole(text: string, wholeOut?: string[]): string[] {
+  const out: string[] = [];
+  for (const piece of text.split(WORD_SPLIT)) {
+    if (!piece) continue;
+    if (!HAS_CJK.test(piece)) { pushRawWord(out, piece, wholeOut); continue; }
+    for (const seg of piece.match(CJK_SEGMENTS) ?? []) {
+      if (!HAS_CJK.test(seg)) { pushRawWord(out, seg, wholeOut); continue; }
+      if (seg.length === 1) { out.push(seg); if (wholeOut) wholeOut.push(seg); continue; }
+      for (let i = 0; i + 1 < seg.length; i++) {
+        const bi = seg.slice(i, i + 2);
+        out.push(bi);
+        if (wholeOut) wholeOut.push(bi);
+      }
+    }
+  }
+  return out;
 }
 
 /** BM25F terms of a text, in order (duplicates kept). */
 export function lexTerms(text: string): string[] {
-  const out: string[] = [];
-  for (const piece of text.split(WORD_SPLIT)) {
-    if (!piece) continue;
-    if (!HAS_CJK.test(piece)) { pushRawWord(out, piece); continue; }
-    for (const seg of piece.match(CJK_SEGMENTS) ?? []) {
-      if (!HAS_CJK.test(seg)) { pushRawWord(out, seg); continue; }
-      if (seg.length === 1) { out.push(seg); continue; }
-      for (let i = 0; i + 1 < seg.length; i++) out.push(seg.slice(i, i + 2));
-    }
-  }
-  return out;
+  return lexWithWhole(text);
 }
 
 export interface QueryTerm { term: string; weight: number; direct: boolean }
@@ -134,18 +158,18 @@ const STEMMED_EXPANSIONS = QUERY_EXPANSIONS.map(g => ({
   add: [...new Set(g.add.map(stem))],
 }));
 
-/** Unique query terms in first-occurrence order: direct terms at weight 1, intent expansions at EXPANSION_WEIGHT. */
+/** Unique query terms in first-occurrence order: direct terms at weight 1, intent expansions (matched on whole direct tokens only) at EXPANSION_WEIGHT. */
 export function queryTerms(text: string): QueryTerm[] {
   const byTerm = new Map<string, QueryTerm>();
-  const directSet = new Set<string>();
-  for (const t of lexTerms(text)) {
-    directSet.add(t);
+  const wholeTerms: string[] = [];
+  for (const t of lexWithWhole(text, wholeTerms)) {
     if (!byTerm.has(t)) byTerm.set(t, { term: t, weight: 1, direct: true });
   }
-  if (directSet.size === 0) return [];
+  if (byTerm.size === 0) return [];
+  const wholeSet = new Set(wholeTerms);
   for (const g of STEMMED_EXPANSIONS) {
     let hit = false;
-    for (const trig of g.triggers) if (directSet.has(trig)) { hit = true; break; }
+    for (const trig of g.triggers) if (wholeSet.has(trig)) { hit = true; break; }
     if (!hit) continue;
     for (const a of g.add) {
       if (!byTerm.has(a)) byTerm.set(a, { term: a, weight: EXPANSION_WEIGHT, direct: false });

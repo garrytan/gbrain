@@ -204,9 +204,13 @@ export function parseReferenceDoc(input: string, stemName: string): ReferenceDoc
     const trimmed = line.trim();
     if (/^(```|~~~)/.test(trimmed)) { inFence = !inFence; continue; }
     if (inFence) continue;
-    const hm = /^#{1,3}\s+(.+?)(?:\s+#+)?$/.exec(trimmed);
+    const hm = /^#{1,3}\s+(.*)$/.exec(trimmed);
     if (hm) {
-      const heading = cleanText(hm[1]!.replace(/[`*_]/g, ''));
+      let rawHeading = hm[1]!;
+      let end = rawHeading.length;
+      while (end > 0 && rawHeading[end - 1] === '#') end--;
+      if (end < rawHeading.length && (end === 0 || /\s/.test(rawHeading[end - 1]!))) rawHeading = rawHeading.slice(0, end);
+      const heading = cleanText(rawHeading.replace(/[`*_]/g, ''));
       const lower = heading.toLowerCase();
       inTriggerSection = lower === 'when to use' || lower === 'triggers' || lower === 'trigger phrases';
       if (heading && !GENERIC_REF_HEADINGS.has(lower) && headings.length < MAX_REF_HEADINGS) headings.push(heading);

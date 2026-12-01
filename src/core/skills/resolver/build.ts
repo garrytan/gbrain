@@ -321,8 +321,8 @@ export async function catalogStatus(name: string, opts: { home?: string } = {}):
   let indexVerified = false;
   try { indexVerified = sha(readFileSync(join(dir, 'index.bin'))) === r.index.index_hash; } catch { /* missing */ }
   let staleReason: string | null = indexVerified ? null : 'index_hash_mismatch';
-  if (!staleReason && r.gbrain_version !== VERSION) staleReason = 'gbrain_version_changed';
   if (!staleReason && (r.ranker?.id !== RANKER_ID || r.ranker?.version !== RANKER_VERSION || r.ranker?.tokenizer !== TOKENIZER_ID)) staleReason = 'ranker_changed';
+  if (!staleReason && r.gbrain_version !== VERSION) staleReason = 'gbrain_version_changed';
   if (!staleReason) {
     try {
       const src = r.catalog.source;

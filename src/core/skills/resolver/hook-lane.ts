@@ -134,6 +134,8 @@ import type { TurnOutput } from './resolve.ts';
 import type { LaneWorkerPins, LaneWorkerTurn } from './hook-worker.ts';
 import { laneWorkerFailed, laneWorkerReady, startLaneWorker } from './lane-worker.ts';
 import { releaseLease } from './lock.ts';
+import { RANKER_ID, RANKER_VERSION } from './index-format.ts';
+import { TOKENIZER_ID } from './tokenize.ts';
 
 export { WORKER_SRC_PATH } from './lane-worker.ts';
 
@@ -533,15 +535,31 @@ async function projectCatalog(harness: 'claude-code' | 'codex', root: string, ho
   } catch { return null; }
 }
 
-/** Rebuild each catalog the turn marked stale (stale.stamp), or incompatible after an upgrade, from its receipt's recorded command; an adapter-owned (stdin) catalog has none and is skipped. */
+/** Rebuild each catalog the turn marked stale (stale.stamp), or incompatible after an upgrade, from its receipt's recorded command; healthy sibling catalogs stay untouched. */
 async function scheduleStaleRebuilds(home: string, catalogs: string[], spawnFn: (argv: string[]) => void, includeIncompatible = false): Promise<void> {
+  interface Candidate { name: string; argv: string[]; needsRebuild: boolean }
+  const candidates: Candidate[] = [];
   for (const name of catalogs) {
     try {
-      if (!includeIncompatible) await stat(catalogFile(home, name, 'stale.stamp'));
-      const receipt = await readJsonFile(catalogFile(home, name, 'receipt.json')) as { build?: { rebuild_argv?: unknown } };
+      const hasStamp = await stat(catalogFile(home, name, 'stale.stamp')).then(() => true, () => false);
+      if (!includeIncompatible && !hasStamp) continue;
+      const receipt = await readJsonFile(catalogFile(home, name, 'receipt.json')) as {
+        schema_version?: unknown;
+        ranker?: { id?: unknown; version?: unknown; tokenizer?: unknown };
+        build?: { rebuild_argv?: unknown };
+      };
       const argv = receipt.build?.rebuild_argv;
       if (!Array.isArray(argv) || argv[0] !== 'gbrain' || argv.some(a => typeof a !== 'string')) continue;
-      await scheduleBuild(home, name, (argv as string[]).slice(1), spawnFn);
+      const incompatibleReceipt = receipt.schema_version !== 1
+        || receipt.ranker?.id !== RANKER_ID
+        || receipt.ranker?.version !== RANKER_VERSION
+        || receipt.ranker?.tokenizer !== TOKENIZER_ID;
+      candidates.push({ name, argv: (argv as string[]).slice(1), needsRebuild: hasStamp || incompatibleReceipt });
     } catch { /* not stale, or no receipt */ }
+  }
+  const targeted = candidates.filter(c => c.needsRebuild);
+  const toRun = targeted.length > 0 ? targeted : includeIncompatible ? candidates : [];
+  for (const c of toRun) {
+    try { await scheduleBuild(home, c.name, c.argv, spawnFn); } catch { /* best effort */ }
   }
 }

@@ -639,6 +639,40 @@ describe('skill-resolver lane: project catalog', () => {
     await Bun.sleep(1500);
     expect(readdirSync(join(b.home, '.gbrain', 'skill-index')).filter((n) => n.startsWith('claude-code-project-'))).toEqual([]);
   });
+
+  test('skill_index_incompatible without stale.stamp rebuilds only the incompatible v1 catalog and leaves a healthy v2 sibling untouched', async () => {
+    const b = box();
+    seedSkills(claudeSkills(b));
+    skill(join(b.project, '.claude', 'skills'), 'rotate-fixtures', 'Rotate the fixture files.');
+    await setup(b, 'claude-code');
+    const cmd = wired(b, 'claude-code');
+    // Build the project catalog first so two healthy v2 catalogs exist side by side.
+    await hook(b, cmd, { prompt: 'rotate the fixture files', session_id: 'inc-0' }, WIDE);
+    const projCat = await waitForCatalog(b, projectCatalogPrefix('claude-code'));
+    expect(projCat).toBeDefined();
+    // Downgrade ONLY the user catalog's receipt to v1 (no stale.stamp), leaving projCat healthy at v2.
+    const userReceiptPath = join(catalogRoot(b), 'claude-code-user', 'receipt.json');
+    const projReceiptPath = join(catalogRoot(b), projCat!, 'receipt.json');
+    const projGenBefore = readJson(projReceiptPath).build.generation;
+    const userRec = readJson(userReceiptPath);
+    userRec.ranker.version = 1;
+    writeFileSync(userReceiptPath, JSON.stringify(userRec, null, 2));
+    expect(existsSync(join(catalogRoot(b), 'claude-code-user', 'stale.stamp'))).toBe(false);
+    // Clear prior spawn stamps so we can verify exactly which catalog gets scheduled.
+    for (const s of spawnStamps(b)) rmSync(join(catalogRoot(b), 'logs', s), { force: true });
+    const r = await hook(b, cmd, { prompt: 'deploy the widget', session_id: 'inc-1' }, WIDE);
+    expect(r.exitCode).toBe(0);
+    expect(laneLog(b).at(-1)).toMatchObject({ outcome: 'error', code: 'skill_index_incompatible' });
+    // Wait for background rebuild of claude-code-user to restore ranker.version === 2.
+    let rebuilt = false;
+    for (let i = 0; i < 100 && !rebuilt; i++) {
+      try { rebuilt = readJson(userReceiptPath).ranker.version === 2; } catch { /* mid-write */ }
+      if (!rebuilt) await Bun.sleep(100);
+    }
+    expect(rebuilt).toBe(true);
+    expect(spawnStamps(b)).toEqual(['spawn-claude-code-user.stamp']);
+    expect(readJson(projReceiptPath).build.generation).toBe(projGenBefore);
+  });
 });
 
 const catalogRoot = (b: Box) => join(b.home, '.gbrain', 'skill-index');

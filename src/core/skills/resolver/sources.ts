@@ -54,6 +54,7 @@ const MAX_TRIGGERS = 256;
 const MAX_TRIGGER_CHARS = 512;
 const MAX_ROUTING_ROWS = 256;
 const MAX_REF_FILES = 64;
+const MAX_REF_SUBDIRS = 64;
 const MAX_REF_TRIGGERS = 256;
 const MAX_REF_DESC_CHARS = 8192;
 const MAX_REF_BODY_BYTES = 8 * 1024;
@@ -135,12 +136,13 @@ function readSkillReferences(
   inside: (p: string) => boolean,
   fp: DirFingerprint,
   fpDirsSeen: Set<string>,
+  budget: { visited: number },
 ): Pick<SkillRecord, 'refTriggers' | 'refDescription' | 'refBody'> {
   const refRoot = join(skillDir, 'references');
   let rootReal: string;
   try {
-    const l = lstatSync(refRoot);
-    rootReal = l.isSymbolicLink() ? realpathSync(refRoot) : refRoot;
+    lstatSync(refRoot);
+    rootReal = realpathSync(refRoot);
     if (!inside(rootReal) || !statSync(rootReal).isDirectory()) return {};
   } catch {
     return {};
@@ -154,8 +156,10 @@ function readSkillReferences(
   const bodies: string[] = [];
   let bodyBytes = 0;
   let refCount = 0;
+  let subdirsQueued = 0;
 
   while (queue.length && refCount < MAX_REF_FILES) {
+    if (++budget.visited > MAX_DIRS_VISITED) throw tooLarge(`more than ${MAX_DIRS_VISITED} directories under the --dir roots`);
     const [dir, depth] = queue.shift()!;
     let listed;
     try {
@@ -175,11 +179,15 @@ function readSkillReferences(
           real = realpathSync(full);
           if (!inside(real)) continue;
           st = statSync(real);
-        } else st = l;
+        } else {
+          st = l;
+          if (st.isDirectory()) real = realpathSync(full);
+        }
       } catch { continue; }
       if (st.isDirectory()) {
-        if (depth < 1 && !visited.has(real) && !existsSync(join(real, 'SKILL.md'))) {
+        if (depth < 1 && subdirsQueued < MAX_REF_SUBDIRS && !visited.has(real) && !existsSync(join(real, 'SKILL.md'))) {
           visited.add(real);
+          subdirsQueued++;
           queue.push([full, depth + 1]);
         }
         continue;
@@ -226,7 +234,7 @@ export function readDirSources(dirs: readonly string[], rootNamespaces: readonly
   const fpDirsSeen = new Set<string>();
   const seen = new Map<string, string>();
   const nsCache = new Map<string, string | null>();
-  let visited = 0;
+  const budget = { visited: 0 };
   let files = 0;
   for (const [di, given] of dirs.entries()) {
     let root: string;
@@ -244,7 +252,7 @@ export function readDirSources(dirs: readonly string[], rootNamespaces: readonly
     for (let depth = 0; level.length && depth <= maxDepth; depth++) {
       const next: string[] = [];
       for (const dir of level) {
-        if (++visited > MAX_DIRS_VISITED) throw tooLarge(`more than ${MAX_DIRS_VISITED} directories under the --dir roots`);
+        if (++budget.visited > MAX_DIRS_VISITED) throw tooLarge(`more than ${MAX_DIRS_VISITED} directories under the --dir roots`);
         let entries: string[];
         try {
           const mtime = statSync(dir).mtimeMs;
@@ -286,7 +294,7 @@ export function readDirSources(dirs: readonly string[], rootNamespaces: readonly
           const won = seen.get(id);
           if (won !== undefined) { skipped.push({ reason: 'duplicate_id', id, path: real, kept: won }); continue; }
           seen.set(id, real);
-          const refs = readSkillReferences(skillDir, inside, fp, fpDirsSeen);
+          const refs = readSkillReferences(skillDir, inside, fp, fpDirsSeen, budget);
           skills.push({ id, name: name0, description: cut(doc.description, MAX_DESCRIPTION), ...(doc.whenToUse ? { whenToUse: cut(doc.whenToUse, MAX_DESCRIPTION) } : {}),
             triggers: boundTriggers(doc.triggers), routing: [], body: doc.body, ...refs, path: real, ...(ns ? { namespace: ns } : {}), ...deprecation(doc.deprecated, doc.replacedBy), ...(doc.audience ? { audience: doc.audience } : {}), ...(doc.jobs ? { jobs: doc.jobs } : {}) });
         }
