@@ -78,6 +78,8 @@ export interface ShadowStatus {
   privacy_diverged?: number;
   bench?: { pairs?: number; rust_no_worse?: boolean; filtered_vector_margin_met?: boolean; losses?: string[] };
   child?: { panics?: number; faults?: number };
+  /** Set when ledger rows of the evidence epoch may be lost (shadow/evidence-integrity.ts): criteria 2 to 6 read missing until a reseed opens a new epoch. */
+  evidence?: { evidence_missing?: { reason?: string; durable?: boolean } };
   drills?: {
     backup_restore_passed?: boolean;
     eval_gates_e1_e3?: boolean;
@@ -524,6 +526,12 @@ export function evaluateReadiness(doc: ShadowStatus | null, now: Date = new Date
   if (checks[0]!.state === 'pass') {
     if (gap === undefined) checks[0] = missingCheck(['seed.unseeded_gap_rows_total']);
     else if (gap > 0) checks[0] = { state: 'fail', detail: `${gap} unseeded gap rows` };
+  }
+  // Lost ledger rows: no read, search, write-window or privacy count of the epoch can be trusted (shadow/evidence-integrity.ts).
+  const lost = doc?.evidence?.evidence_missing;
+  if (lost) {
+    const why = typeof lost.reason === 'string' && /^[a-z0-9_:]{1,80}$/.test(lost.reason) ? lost.reason : 'unknown';
+    for (const i of [1, 2, 3, 4, 5]) checks[i] = { state: 'missing', detail: `no evidence: the evidence epoch is missing rows (${why}); a reseed starts a new epoch` };
   }
   // Caught-up following can never be waived: a lagging follower fails criterion 1 whatever its p99 says (S3 rule).
   if (checks[0]!.state === 'pass' && followerBehind(doc)) {

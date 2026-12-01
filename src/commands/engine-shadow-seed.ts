@@ -5,7 +5,7 @@
  * deleted), Ctrl-C, and the rendering of a finished seed or a typed stop (stderr ends with the fix; `--json` prints one
  * value). Nothing here writes to the brain database.
  */
-import { appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, renameSync, rmSync } from 'node:fs';
+import { appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { shellQuote } from '../core/agent-output.ts';
@@ -31,6 +31,7 @@ import { readSeedIncomplete, readSeedProgress, removeSeedIncomplete, removeSeedP
 import { DEFAULT_SEED_BUDGET_MS, MAX_SEED_BATCH_ROWS, parseSeedBudgetMs, readSeedRecord, SEED_BUDGET_ENV, seedRecordPath } from '../shadow/seed.ts';
 import { finishedSeedState } from '../shadow/status-document.ts';
 import { readShadowState } from '../shadow/state.ts';
+import { ledgerDir, readLedgerDay } from '../shadow/ledger.ts';
 
 export type SeedStore = PieceTarget & { close(): Promise<void> };
 
@@ -507,7 +508,7 @@ class SeedRun {
   }
 
   /**
-   * `--reseed --yes`: seed.json, the finished store and any progress file or marker move to `retired/<timestamp>/`, holding
+   * `--reseed --yes`: seed.json, the finished store, any progress file or marker and any damaged ledger day file move to `retired/<timestamp>/`, holding
    * the store's lock; nothing is deleted. A generation marker naming that directory is written before seed.json moves, so
    * a stop between the moves reads as a partial seed (`start` refuses it, a rerun of `--reseed --yes` finishes the move
    * into the same directory) instead of a store with no completion record.
@@ -544,6 +545,7 @@ class SeedRun {
           return false;
         }
         begin();
+        if (!retireLedgerOrSay(dir, to, (line) => this.err(line))) return false;
         // seed.json first: a stop between the two moves leaves a store with no completion record, and the marker above says so.
         if (existsSync(seedRecordPath(dir))) renameSync(seedRecordPath(dir), join(to, 'seed.json'));
         renameSync(this.storePath, join(to, 'store'));
@@ -552,6 +554,7 @@ class SeedRun {
       }
     } else if (existsSync(seedRecordPath(dir))) {
       begin();
+      if (!retireLedgerOrSay(dir, to, (line) => this.err(line))) return false;
       renameSync(seedRecordPath(dir), join(to, 'seed.json'));
     }
     // A crash after seed.json became durable can leave the generation's progress file beside it; it belongs to the
@@ -559,9 +562,61 @@ class SeedRun {
     for (const leftover of [seedProgressPath(dir), seedIncompletePath(dir)]) {
       if (existsSync(leftover)) renameSync(leftover, join(to, basename(leftover)));
     }
-    this.err(`engine shadow: --reseed moved the finished store, seed.json and any progress file or marker left beside them to ${to}/ and deleted nothing. To free that space later: ${shellQuote(['rm', '-r', to])}`);
+    this.err(`engine shadow: --reseed moved the finished store, seed.json, any progress file or marker left beside them and any ledger day file that could not be read whole (or whatever else stood at the ledger path) to ${to}/ and deleted nothing. To free that space later: ${shellQuote(['rm', '-r', to])}`);
     return true;
   }
+}
+
+/**
+ * Moves the ledger day files a new epoch could not count aside (`retireDamagedLedger`). False, with the message written,
+ * when the ledger path cannot be read: the reseed then refuses, and the marker `begin` wrote lets a rerun resume.
+ */
+function retireLedgerOrSay(dir: string, to: string, err: (line: string) => void): boolean {
+  const blocked = retireDamagedLedger(dir, to);
+  if (blocked === null) return true;
+  err(`engine shadow: --reseed stopped before the store moved: the ledger folder could not be read (${blocked}). Fix ${ledgerDir(dir)} (its permissions, or what stands at that path), then run gbrain engine shadow seed --reseed --yes again.`);
+  return false;
+}
+
+/**
+ * Moves every ledger day file that cannot be read whole (a cut-off last line, a line that is not JSON, or an entry that is
+ * no plain file, such as a link or a named pipe, which is moved unread: a read never follows it or waits on it) into
+ * `<to>/ledger/`. The new epoch reads the day files from the day before it starts, and one damaged line in a file it
+ * shares with the retired generation would keep its reads, search and privacy evidence missing: a reseed must recover.
+ * Whole files stay (their rows name the epoch they belong to). Anything else standing at the ledger path (a plain file, or
+ * any link, which is never followed) is moved aside whole. Called with no shadow child running (shadow mode
+ * off, the store's lock held, or no store at all); a rerun after a stop moves what is still there. Returns null, or the
+ * error code when the ledger path exists and cannot be read: nothing is moved then.
+ */
+function retireDamagedLedger(dir: string, to: string): string | null {
+  const from = ledgerDir(dir);
+  const aside = (path: string, name: string): void => {
+    mkdirSync(join(to, 'ledger'), { recursive: true, mode: 0o700 });
+    let target = join(to, 'ledger', name);
+    for (let n = 1; existsSync(target); n++) target = join(to, 'ledger', `${name}.${n}`); // never over an earlier copy
+    renameSync(path, target);
+  };
+  const moveWhole = (): null => {
+    let target = join(to, 'ledger');
+    for (let n = 1; existsSync(target); n++) target = join(to, `ledger.${n}`); // never over an earlier copy
+    renameSync(from, target);
+    return null;
+  };
+  // A link at the ledger path is moved aside as the link, never followed: the folder it names is not this shadow's to empty.
+  if (lstatSync(from, { throwIfNoEntry: false })?.isSymbolicLink()) return moveWhole();
+  let names: string[];
+  try { names = readdirSync(from).filter((n) => /^\d{4}-\d{2}-\d{2}\.jsonl$/.test(n)); } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT' && !lstatSync(from, { throwIfNoEntry: false })) return null; // no ledger folder: nothing to move
+    if (code !== 'ENOTDIR' && code !== 'ENOENT') return typeof code === 'string' && /^[A-Z0-9_]{1,32}$/.test(code) ? code : 'unreadable';
+    return moveWhole();
+  }
+  for (const name of names) {
+    const rows = readLedgerDay(join(from, name));
+    if (Array.isArray(rows)) continue;
+    aside(join(from, name), name);
+  }
+  return null;
 }
 
 /** The addon refusal by reason, never the loader's text (it can carry an override path or a loader message). */

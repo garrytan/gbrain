@@ -433,10 +433,10 @@ export function defineCheckScenarios(ctx: { primary: () => BrainEngine; dialect:
         expect(r.rows[0]).toMatchObject({ outcome: 'inconclusive', rerun: expect.stringMatching(/^skipped:/) });
         expect(r.evidence.privacy_checks_unsettled_7d).toBeGreaterThan(0);
       });
-      test('control: the same rerun answered clean (the rerun\'s rows are the primary\'s own, so there is no extra row to judge) closes the sample as matched and settles it', async () => {
+      test('the same rerun answered clean (the rerun\'s rows are the primary\'s own) closes the sample as matched, but the first answer\'s question stays open: asked again, its row with no identity still leaves the check incomplete', async () => {
         const r = await ranked(reordered({ calls: 0 }), { settle: true, noRecall: true, child: { random: () => 0.5, sleep: async () => undefined } });
-        expect(r.rows[0]).toMatchObject({ outcome: 'inconclusive', rerun: 'matched' });
-        expect(r.evidence.privacy_checks_unsettled_7d).toBe(0);
+        expect(r.rows[0]).toMatchObject({ outcome: 'inconclusive', rerun: 'matched', privacy_open: true }); // a rerun answers a newer question (child.ts reaskFirst); the clean-close control is in test/shadow-rerun.test.ts
+        expect(r.evidence.privacy_checks_unsettled_7d).toBe(1);
       });
     });
 
@@ -571,10 +571,10 @@ export function defineCheckScenarios(ctx: { primary: () => BrainEngine; dialect:
         await ctx.primary().executeRaw(`DROP TABLE IF EXISTS ${probe}`);
         await ctx.primary().executeRaw(`CREATE TABLE ${probe} (x int)`);
         try {
-          const r = await unmoved(() => ranked(clearing, { settle: true, onPrivacyAsk: async (n) => { if (n <= 2) await ctx.primary().executeRaw(`INSERT INTO ${probe} VALUES (${n})`); } }));
-          expect(r.rows[0]).toMatchObject({ outcome: 'diff', reason: 'extra_rows_cleared' }); // asks 1 and 2 moved, ask 3 held
-          const never = await ranked(clearing, { settle: true, onPrivacyAsk: async (n) => { if (n <= 4) await ctx.primary().executeRaw(`INSERT INTO ${probe} VALUES (${n})`); } });
-          expect(never.rows[0]).toMatchObject({ outcome: 'inconclusive', rerun: 'skipped:moved' }); // the first check and the three reruns moved: no clearance
+          const r = await unmoved(() => ranked(clearing, { settle: true, onPrivacyAsk: async (n) => { if (n <= 3) await ctx.primary().executeRaw(`INSERT INTO ${probe} VALUES (${n})`); } }));
+          expect(r.rows[0]).toMatchObject({ outcome: 'diff', reason: 'extra_rows_cleared' }); // the first check (ask 1), its re-ask before the rerun (ask 2) and the first rerun (ask 3) moved; the second rerun (ask 4) held
+          const never = await ranked(clearing, { settle: true, onPrivacyAsk: async (n) => { if (n <= 5) await ctx.primary().executeRaw(`INSERT INTO ${probe} VALUES (${n})`); } });
+          expect(never.rows[0]).toMatchObject({ outcome: 'inconclusive', rerun: 'skipped:moved' }); // the first check, its re-ask and the three reruns moved: no clearance
         } finally { await ctx.primary().executeRaw(`DROP TABLE IF EXISTS ${probe}`); }
       });
 
@@ -619,7 +619,7 @@ export function defineCheckScenarios(ctx: { primary: () => BrainEngine; dialect:
           let first: { at: number; ticks: number; io: number } | undefined; let second: { at: number; ticks: number; io: number } | undefined;
           const r = await unmoved(() => { first = second = undefined; return ranked(clearing, { settle: true, child: { random: () => 0.5, sleep: undefined }, noRecall: true, onPrivacyAsk: async (n) => { // the real timer: the first check moves, the rerun asks after the wait
             const mark = { at: Date.now(), ticks, io };
-            if (n === 1) { first = mark; await ctx.primary().executeRaw(`INSERT INTO ${probe} VALUES (1)`); } else if (n === 2) second = mark;
+            if (n === 1) { first = mark; await ctx.primary().executeRaw(`INSERT INTO ${probe} VALUES (1)`); } else if (n === 3) second = mark; // ask 2 is the re-ask of the first answer, made at once; ask 3 is the rerun after the wait
           } }); });
           running = false; clearInterval(timer);
           expect(r.rows[0]).toMatchObject({ outcome: 'diff', reason: 'extra_rows_cleared' });

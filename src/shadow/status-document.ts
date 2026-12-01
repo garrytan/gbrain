@@ -11,8 +11,9 @@ import { buildBenchStatus } from './bench.ts';
 import { buildEligibilityStatus } from './eligibility.ts';
 import { buildEvidenceStatus, swapReadinessMinimum, type EvidenceStatus } from './evidence.ts';
 import { readEpoch, readEpochState } from './evidence-epoch.ts';
+import { readEvidenceIntegrity } from './evidence-integrity.ts';
 import { buildFollowStatus } from './follow-status.ts';
-import { readFaults, readShadowSummary } from './ledger.ts';
+import { eachLedgerDay, firstLedgerDay, readFaults, readShadowSummary } from './ledger.ts';
 import { storageReport, type StorageReport } from './managed-gate.ts';
 import { readSeedRecord, seedRecordPath, type SeedRecord } from './seed.ts';
 import { seedPartialView, type SeedPartialView } from './seed-progress.ts';
@@ -90,16 +91,31 @@ export function finishedSeedState(dir: string, record: SeedRecord | null = readS
   return record ? 'readable' : existsSync(seedRecordPath(dir)) ? 'unreadable' : 'absent';
 }
 
-/** The evidence epoch id the configured brain's epoch file names, read synchronously from that file alone (no database,
- * no wait); null when no shadow runs for the brain or no readable manifest exists, as the status document's `epoch_id`.
- * The swap plan re-checks it after its last storage-mode query. */
+/** The evidence token of the configured brain: the epoch id its epoch file names, with `:evidence_missing` added when the
+ * epoch's integrity records say rows were lost (evidence-integrity.ts), else `:ledger_not_whole` when one of its ledger
+ * day files ends in a cut-off line (a writer that writes no loss record, such as a client child, died mid-append), else
+ * `:ledger_unreadable` when a day file or the ledger folder cannot be read (the status then has no reads), read
+ * synchronously from files alone (no database, no wait); null when no shadow runs for the brain or no readable manifest exists. The swap plan re-checks it after its
+ * last wait against the token of the status it judges (plan.ts `evidenceToken`), so a loss record, or a day file left cut off
+ * or unreadable, that lands during that wait refuses; the loss records are read before and after the ledger scan, so one
+ * published during the scan refuses too, and so does a new epoch published during it (`:epoch_changed`: the epoch file is
+ * read again after the scan). A day file deleted or cut back at a line end during that wait
+ * changes no token: such a hand edit is not seen there (a running evidence writer records it when it next appends or ends). */
 export function readConfiguredEpochId(config: () => Pick<EngineConfig, 'engine' | 'database_path' | 'database_url'> | null): string | null {
   const c = config();
   const key = c ? shadowBrainKey(c) : null;
   if (!key) return null;
   const dir = shadowDirFor(key);
   if (!existsSync(shadowStatePath(dir))) return null;
-  return readEpoch(dir)?.epoch_id ?? null;
+  const epoch = readEpoch(dir);
+  if (!epoch) return null;
+  if (!readEvidenceIntegrity(dir, epoch.epoch_id).intact) return `${epoch.epoch_id}:evidence_missing`;
+  const ledger = eachLedgerDay(dir, firstLedgerDay(epoch.started_at), () => {});
+  // Read again after the scan: a loss record published while the day files were read still makes the token missing.
+  if (!readEvidenceIntegrity(dir, epoch.epoch_id).intact) return `${epoch.epoch_id}:evidence_missing`;
+  // And the epoch file again: a new epoch published while the day files were read makes this token another epoch's.
+  if (readEpoch(dir)?.epoch_id !== epoch.epoch_id) return `${epoch.epoch_id}:epoch_changed`;
+  return ledger === 'tail_cut' ? `${epoch.epoch_id}:ledger_not_whole` : ledger === 'unreadable' ? `${epoch.epoch_id}:ledger_unreadable` : epoch.epoch_id;
 }
 
 /**

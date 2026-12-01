@@ -28,7 +28,9 @@ import { currentBuild, ensureEpoch, internalErrorRecorder, type EpochBuild, type
 import { buildEpochInputs } from './epoch-inputs.ts';
 import { exactnessArm, qualifyMismatch } from './exactness.ts';
 import { FollowChild, type FollowEvent, type FollowStore } from './follow-child.ts';
-import { appendFault, appendLedgerRows, writeSummaryFile, type ShadowLedgerRow, type ShadowSummaryFile } from './ledger.ts';
+import { createEvidenceWriter } from './evidence-writer.ts';
+import { registerCleanup } from '../core/process-cleanup.ts';
+import { appendFault, writeSummaryFile, type ShadowLedgerRow, type ShadowSummaryFile } from './ledger.ts';
 import { newMirrorCounters, type MirrorCounters } from './mirror.ts';
 import { createWriteComparer } from './write-compare-child.ts';
 import { droppedWeight, readOwed, sampleQualifyingWeight, sampleWeight, WriteTally, type OwedRecord } from './write-compare.ts';
@@ -42,10 +44,16 @@ export const SHADOW_CHILD_QUEUE_BOUND = 1024;
 export const SHADOW_HEARTBEAT_MS = 5_000;
 /** After input ends the child drains, writes its evidence and exits; past this it flushes what it has and exits anyway (the parent's own kill timer dies with the parent). */
 export const SHADOW_CHILD_EXIT_DEADLINE_MS = 30_000;
+/** At a termination signal, how long running comparisons get to write their rows (under the cleanup pass's own deadline, process-cleanup.ts). */
+export const SHADOW_SIGNAL_SETTLE_MS = 1_000;
+/** The most bytes of first Rust answers the queued reruns keep (a rerun whose first privacy question stays open asks it again with that answer): a rerun past it is not queued and its sample closes `skipped:queue_full`, never compared. */
+export const SHADOW_RERUN_QUEUE_BYTES = 16 * 1024 * 1024;
+/** A timer that never keeps the process alive on its own. */
+const unrefTimer = <T>(timer: T): T => { (timer as { unref?: () => void }).unref?.(); return timer; };
 /** Timed-out calls that may still be running at once; past it new reads are shed and the heartbeat stops, so the supervisor restarts the child. */
 export const SHADOW_CHILD_STALL_LIMIT = 4;
-/** Private relation_dirty rows a child keeps for the next flush after their append failed; past it the oldest are dropped. */
-export const SHADOW_PRIVATE_DIRTY_HOLD_ROWS = 1_000;
+/** Private relation_dirty rows a child keeps for the next flush after their append failed (evidence-writer.ts). */
+export { SHADOW_PRIVATE_DIRTY_HOLD_ROWS } from './evidence-writer.ts';
 /** What a wait for the follow lock that ran out of time answers (child.ts `rerunOne`, `scoreWithReruns`): a timeout whose stall is the lock's chain, not a Rust call. */
 const LOCK_WAIT_TIMEOUT = Object.freeze({ timedOut: true as const });
 /** Runs of one sample (the first check, then reruns from a new freshness token) before one that keeps moving stays unresolved. */
@@ -95,6 +103,8 @@ export interface ShadowChildDeps {
   /** Seams for tests: the wait before a rerun after a moved check (default: a timer that the end of input cuts short) and its jitter source. */
   sleep?: (ms: number) => Promise<void>;
   random?: () => number;
+  /** Seam for tests: the byte cap of the queued reruns' kept Rust answers (default SHADOW_RERUN_QUEUE_BYTES). */
+  rerunQueueBytes?: number;
 }
 
 interface ReadEvent {
@@ -119,7 +129,44 @@ interface ReadEvent {
 type ReplayAs = Pick<ReadEvent, 'access' | 'schema_version'>;
 
 /** A mismatch no one could explain, waiting for its stable rerun (plan decision 7); its ledger row is written when that ends. */
-interface RerunTask { event: ReadEvent; args: unknown[]; c: Classification; rustMs: number; rows: number | null }
+/** `first`: the sample's first privacy question, its Rust answer (kept only while the question is open) and position; `open` when it was not answered clean and complete (child.ts `judge`). */
+interface RerunTask { event: ReadEvent; args: unknown[]; c: Classification; rustMs: number; rows: number | null; first: { open: boolean; rust: unknown; at: number } }
+
+/** A sample's first privacy question that was left open, asked once more at the sample's own position before its rerun: `clean` closes it (clean and complete), `violation` is a leak, `open` keeps it open. */
+async function reaskFirst(ask: ReturnType<typeof createAsker>, t: RerunTask): Promise<'clean' | 'violation' | 'open'> {
+  const expectList = SHADOW_READ_MEMBERS[t.event.op as ShadowReadMember] === 'ranked' || Array.isArray(t.event.result);
+  const { verdict, complete } = await privacyVerdict(ask, t.args, t.event.result, t.first.rust, t.event.sid, 'sample', t.first.at, expectList);
+  return verdict === 'violation' ? 'violation' : verdict === 'clean' && complete ? 'clean' : 'open';
+}
+
+/**
+ * The queued reruns: at most RERUN_QUEUE_BOUND of them, keeping at most `maxBytes` of first Rust answers (`add` is false
+ * past either, and the caller closes the sample `skipped:queue_full`). Each queued rerun counts as a running comparison
+ * of its epoch (evidence-writer.ts `begin`) from its pending row until its completion row: a stop's settle wait covers
+ * it, and one still running at the sign-out records the epoch as lost (`comparison_interrupted`), never a writer record
+ * opened after it. `drop` hands each rerun not yet started to `each` (which writes its row), then releases it.
+ */
+function createRerunQueue(run: (task: RerunTask) => Promise<void>, maxBytes: number, begin: (epoch: string | null) => (() => void) | null) {
+  const held = new Map<RerunTask, () => void>();
+  let bytes = 0;
+  const release = (task: RerunTask): void => { const done = held.get(task); held.delete(task); done?.(); };
+  const queue = createSerialQueue<RerunTask>(RERUN_QUEUE_BOUND, async (task) => { try { await run(task); } finally { release(task); } });
+  return {
+    add(task: RerunTask, epoch: string | null): boolean {
+      let size = 0;
+      try { size = task.first.open ? Buffer.byteLength(JSON.stringify(task.first.rust) ?? '') : 0; } catch { return false; }
+      if (bytes + size > maxBytes) return false;
+      const done = begin(epoch);
+      bytes += size;
+      held.set(task, () => { bytes -= size; done?.(); });
+      if (queue.add(task)) return true;
+      release(task);
+      return false;
+    },
+    drop(each: (task: RerunTask) => void): void { for (const task of queue.drop()) { try { each(task); } finally { release(task); } } },
+    idle: queue.idle,
+  };
+}
 
 function rowCount(encoded: unknown): number | null {
   if (Array.isArray(encoded)) return encoded.length;
@@ -317,21 +364,6 @@ function privateRead(args: unknown): boolean {
   try { return policyApplies(decodeValue(args) as unknown[]); } catch { return false; }
 }
 
-/**
- * Appends a flush's rows and returns, when the append fails, its private relation_dirty rows for the next flush. Such a
- * row is written at once and is the only row that holds its privacy check open (no rerun says it again). Only these rows
- * are kept: written twice, a kept row adds one more open check (fail closed), while a compared row written twice would
- * count twice toward the read minimum. Every other row of a failed append is lost, as before.
- */
-function appendHoldingPrivateDirty(shadowDir: string, rows: readonly ShadowLedgerRow[]): ShadowLedgerRow[] {
-  const held: ShadowLedgerRow[] = [];
-  for (const day of new Set(rows.map((r) => r.ts.slice(0, 10)))) { // one day file at a time: a day that takes no write never costs another day its rows, nor writes a written day twice
-    const dayRows = rows.filter((r) => r.ts.slice(0, 10) === day);
-    try { appendLedgerRows(shadowDir, dayRows); } catch { held.push(...dayRows.filter((r) => r.private_read === true && r.reason === 'relation_dirty')); }
-  }
-  return held.slice(-SHADOW_PRIVATE_DIRTY_HOLD_ROWS);
-}
-
 /** Runs the child loop until stdin closes. Resolves with the number of events handled. */
 export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): Promise<number> {
   const now = deps.now ?? Date.now;
@@ -374,6 +406,7 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
     onRustError: recordRustError,
     epochId: () => epochNow()?.epoch_id ?? null,
   });
+  const coverageAtStart = follow.fullInvalidations(); // the session start's own coverage doubt: a recall sample may still be taken under it
   const stalled = new Set<Promise<unknown>>();
   const wedged = createWedgeWatch(() => follow.pending(), (chain) => trackStall(chain));
   const heartbeat = setInterval(() => {
@@ -384,25 +417,14 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
   }, deps.heartbeatMs ?? SHADOW_HEARTBEAT_MS);
   if (!openTimedOut) try { deps.writeControl('{"t":"hb"}\n'); } catch { /* parent gone */ }
 
-  const pending: ReadEvent[] = []; const rows: ShadowLedgerRow[] = [];
-  let handled = 0; let paused = false; let lastFlush = now();
+  const pending: ReadEvent[] = [];
+  let handled = 0; let paused = false; let closing = false;
+  // Finished comparisons reach disk within a couple of seconds even when no more reads arrive; a kill loses at most that window, and the writer record it leaves makes the epoch read missing (evidence-writer.ts).
+  const ledger = createEvidenceWriter({ dir: shadowDir, now, flushMs: deps.flushMs, exit: deps.exit, afterFlush: () => { summary.updated_at = new Date(now()).toISOString(); writeSummaryFile(shadowDir, summary); } });
+  const flush = ledger.flush;
 
-  let held: ShadowLedgerRow[] = []; // private relation_dirty rows whose append failed (appendHoldingPrivateDirty)
-  const flush = (force: boolean): void => {
-    if (!force && rows.length < 50 && now() - lastFlush < 2_000) return;
-    lastFlush = now();
-    held = appendHoldingPrivateDirty(shadowDir, [...held.splice(0), ...rows.splice(0)]);
-    try {
-      summary.updated_at = new Date(now()).toISOString();
-      writeSummaryFile(shadowDir, summary);
-    } catch { /* a full disk loses evidence, never the child */ }
-  };
-
-  // Finished comparisons reach disk within a couple of seconds even when no more reads arrive (a kill loses at most that window).
-  const flusher = setInterval(() => { if (rows.length || held.length) flush(true); }, deps.flushMs ?? 2_000);
-  (flusher as { unref?: () => void }).unref?.();
-
-  const record = (event: ReadEvent, c: Classification, rustMs: number | null, rustRows: number | null, rerun?: string): void => {
+  const begun = new WeakMap<ReadEvent, string | null>(); const epochOf = (event: ReadEvent): string | null => (begun.has(event) ? begun.get(event)! : curEpoch()); // the epoch a comparison began under (its writer record's): a read begun as a client stays a no-epoch row after a takeover
+  const record = (event: ReadEvent, c: Classification, rustMs: number | null, rustRows: number | null, rerun?: string, privacyOpen = false): void => {
     const ts = new Date(event.at || now()).toISOString();
     summary.first_event_at ??= ts;
     summary.last_event_at = ts;
@@ -412,20 +434,21 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
     }
     const row: ShadowLedgerRow = {
       ts, op: event.op, outcome: c.outcome, ...(c.reason ? { reason: c.reason } : {}), ...(c.mismatch ? { mismatch: c.mismatch } : {}),
-      ...(epochNow() ? { epoch_id: epochNow()!.epoch_id } : {}), ...(rerun ? { rerun, sid: sidOf(event) } : {}), ...(privateRead(event.args) ? { private_read: true } : {}),
+      ...(epochOf(event) ? { epoch_id: epochOf(event)! } : {}), ...(rerun ? { rerun, sid: sidOf(event) } : {}), ...(privateRead(event.args) ? { private_read: true } : {}), ...(privacyOpen ? { privacy_open: true } : {}),
       primary_ms: Math.round(event.primary_ms * 1000) / 1000,
       rust_ms: rustMs === null ? null : Math.round(rustMs * 1000) / 1000,
       primary_rows: rowCount(event.result), rust_rows: rustRows,
     };
-    rows.push(row);
+    // A privacy divergence is written down (the fault line, another file) and the parent told before the row is held: a ledger write that ends this child cannot take the pause with it.
+    if (c.outcome === 'privacy_diverged' && !paused) {
+      paused = true;
+      try { appendFault(shadowDir, { ts, kind: 'privacy_pause', detail: `op=${event.op} reason=${c.reason ?? 'unknown'}`, ...(epochOf(event) ? { epoch_id: epochOf(event)! } : {}) }); } catch { /* disk */ }
+      try { deps.writeControl('{"t":"pause","reason":"privacy_diverged"}\n'); } catch { /* parent gone */ }
+    }
+    ledger.push(row);
     try { deps.onRow?.(row); } catch { /* a test seam */ }
     if (rerun !== 'pending') handled++;
     if (rerun === 'pending' || (row.private_read === true && c.reason === 'relation_dirty')) flush(true); // the unresolved row is on disk before anything else can happen to this child, and so is a private read set aside while a relation is dirty: its privacy question stays open, and a crash must not lose the only row that says so
-    if (c.outcome === 'privacy_diverged' && !paused) {
-      paused = true;
-      try { appendFault(shadowDir, { ts, kind: 'privacy_pause', detail: `op=${event.op} reason=${c.reason ?? 'unknown'}`, ...(curEpoch() ? { epoch_id: curEpoch()! } : {}) }); } catch { /* disk */ }
-      try { deps.writeControl('{"t":"pause","reason":"privacy_diverged"}\n'); } catch { /* parent gone */ }
-    }
     flush(false);
   };
 
@@ -435,12 +458,10 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
   const writes = createWriteComparer({ dir: shadowDir, load, tally: new WriteTally(shadowDir, curEpoch, () => !deleted(), process.pid, session, now, (save) => { setImmediate(save); }), alive: () => !deleted(), openEngine: deps.openEngine, onError: recordRustError, adapterVersion: deps.adapterVersion });
   const ask = createAsker(deps.writeControl, session);
   // A client child's (or a retired one's) lost lines are written on the same 2 s beat, never one durable write per verdict.
-  const lineFlusher = setInterval(() => { try { writes.flush(); } catch { /* the lines stay held; the next beat tries again */ } }, deps.flushMs ?? 2_000);
-  (lineFlusher as { unref?: () => void }).unref?.();
+  const lineFlusher = unrefTimer(setInterval(() => { try { writes.flush(); } catch { /* the lines stay held; the next beat tries again */ } }, deps.flushMs ?? 2_000));
   // Every 10 s: one more save of what could not be saved, the lines held, and the obligations of sessions that are gone (an owner child settles them). A save that keeps failing for a minute with outcomes held ends this child: the
   // supervisor restarts it, and the next owner books what it never settled, so the session is not held open for good by one child's failing save.
-  const obligationPass = setInterval(() => { try { if (writes.pass()) { flush(true); deps.exit?.(1); } } catch { /* a failed pass is retried at the next one */ } }, deps.passMs ?? 10_000);
-  (obligationPass as { unref?: () => void }).unref?.();
+  const obligationPass = unrefTimer(setInterval(() => { try { if (writes.pass()) { ledger.finish(); deps.exit?.(1); } } catch { /* a failed pass is retried at the next one */ } }, deps.passMs ?? 10_000));
 
   /** A call that never returns keeps its slot: that is what bounds the pile. */
   const trackStall = (call: Promise<unknown>): void => { stalled.add(call); const settled = (): void => { stalled.delete(call); }; call.then(settled, settled); };
@@ -465,23 +486,24 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
    * Classifies one comparison, then asks the serving process about the Rust pages the primary's answer lacked (privacy). A
    * mismatch on an exactness comparison is qualified as stale or inconclusive (`lagged`); a rerun passes null and keeps the raw mismatch.
    */
-  const judge = async (op: string, encodedArgs: unknown[], primary: unknown, rust: unknown, sid: string | undefined, phase: 'sample' | 'rerun', at: number, lagged: boolean | 'relation_dirty' | null): Promise<Classification> => {
+  const judge = async (op: string, encodedArgs: unknown[], primary: unknown, rust: unknown, sid: string | undefined, phase: 'sample' | 'rerun', at: number, lagged: boolean | 'relation_dirty' | null, first?: { open: boolean }): Promise<Classification> => {
     // A rerun holds the DIGESTS of the primary's answer (the serving process keeps the answer: nothing but digests crosses the control channel): the whole
     // answer, and for a ranked read its membership (rows without scores, in a fixed order). Only a leak, equality, or equal membership is decided here:
     // the same rows in another order or with other scores are an order_diff, as on a first read; anything else is a plain diff, and the privacy question compares rows there.
     const kind = SHADOW_READ_MEMBERS[op as ShadowReadMember];
     const asked = primary as { digest?: string; members?: string; list?: boolean; attempt?: string };
+    const args = decodeValue(encodedArgs) as unknown[]; // decoded first: an options object holding a codec tag key arrives escaped as `$obj`, and the leak check must read what it asks
     const c = phase === 'rerun'
       ? ((leak) => (leak.outcome === 'privacy_diverged' ? leak
         : resultDigest(rust) === asked.digest ? { outcome: 'match' as const }
         : kind === 'ranked' && asked.members !== undefined && membersDigest(rust) === asked.members ? { outcome: 'order_diff' as const }
-        : { outcome: 'diff' as const }))(classifyResult(kind, encodedArgs, null, rust, op))
-      : classifyResult(kind, encodedArgs, primary, rust, op);
+        : { outcome: 'diff' as const }))(classifyResult(kind, args, null, rust, op))
+      : classifyResult(kind, args, primary, rust, op);
     if (c.outcome === 'match' || c.outcome === 'privacy_diverged') return c;
-    const args = decodeValue(encodedArgs) as unknown[];
     // A read that answers a list is one the primary answered with a list (the first answer, for a rerun) or a ranked read: its answer must be a list.
     const expectList = kind === 'ranked' || (phase === 'rerun' ? asked.list === true : Array.isArray(primary));
     const { verdict, complete } = await privacyVerdict(ask, args, phase === 'rerun' ? undefined : primary, rust, sid, phase, at, expectList, phase === 'rerun' ? asked.attempt : undefined);
+    if (first) first.open = policyApplies(args) && verdict !== 'violation' && !(verdict === 'clean' && complete); // the question a rerun cannot answer: only a clean, complete check closes it
     if (verdict === 'violation') return { outcome: 'privacy_diverged', reason: 'row_not_readable_by_caller' };
     if (verdict !== 'clean') return { outcome: 'inconclusive', reason: verdict, mismatch: c.outcome as 'diff' | 'order_diff' };
     if (exactnessArm(op) === 'private_ranked') { // the ranked-search exception (exactness.ts RANKED_PRIVATE_EXCEPTION): reported, with its count per member, only when every extra Rust row passed the check
@@ -498,12 +520,15 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
    * the barrier) is run again, from a new position, up to RERUN_ATTEMPTS times, each after a growing wait (RERUN_BACKOFF_MS); a sample still moving then stays unresolved
    * (`skipped:moved`), which counts as unexplained.
    */
-  const rerunOne = async ({ event, args, c, rustMs, rows }: RerunTask): Promise<void> => {
+  const rerunOne = async (task: RerunTask): Promise<void> => {
+    const { event, args, c, rustMs, rows } = task;
     // The privacy reason found by any rerun of this sample (the first check may have named none) rides on every unsuccessful settlement after it, until a later completed check resolves the sample.
-    let unsettled: string | undefined;
+    let unsettled: string | undefined; let open = false; // `open`: the first privacy question stays unanswered, so every completion row is `privacy_open` and settles nothing
     const carried = (): Classification => (unsettled === undefined ? c : { ...c, reason: unsettled });
-    const skip = (why: string): void => record(event, carried(), rustMs, rows, `skipped:${why}`); let moves = c.reason === 'privacy_check_moved' ? 1 : 0; // checks of this sample whose position moved so far: each wait is longer than the last
+    const rec = (row: Classification, why: string): void => record(event, row, rustMs, rows, why, open);
+    const skip = (why: string): void => rec(carried(), `skipped:${why}`); let moves = c.reason === 'privacy_check_moved' ? 1 : 0; // checks of this sample whose position moved so far: each wait is longer than the last
     try {
+      if (task.first.open) { const v = await reaskFirst(ask, task); if (v === 'violation') return rec({ outcome: 'privacy_diverged', reason: 'row_not_readable_by_caller' }, 'differed'); open = v === 'open'; }
       for (let attempt = 1; attempt <= RERUN_ATTEMPTS; attempt++) {
         const retry = (): boolean => { const more = attempt < RERUN_ATTEMPTS; moves++; if (!more) skip('moved'); return more; };
         if (moves > 0) { await waiter.pause(rerunBackoffMs(moves, deps.random)); if (waiter.closed()) return skip('child_closing'); } const deadline = now() + RERUN_DEADLINE_MS; let answer: { digest: string; members?: string; stamp: number; epoch_id: string; attempt?: string };
@@ -520,7 +545,7 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
         const c2 = await judge(event.op, event.args, { digest: answer.digest, members: answer.members, attempt: answer.attempt, list: Array.isArray(event.result) }, encodeValue(out.value), event.sid, 'rerun', now(), null);
         if (c2.outcome === 'inconclusive' && c2.reason?.startsWith('privacy_check_')) unsettled = c2.reason; // this rerun's own privacy check could not be settled
         if (c2.outcome === 'inconclusive' && c2.reason === 'privacy_check_moved') { if (retry()) continue; return; }
-        settleRerun((why) => record(event, carried(), rustMs, rows, why), (row, why) => record(event, row, rustMs, rows, why), event.op, c, c2);
+        settleRerun((why) => rec(carried(), why), rec, event.op, c, c2);
         return;
       }
     } catch (error) {
@@ -528,7 +553,9 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
       skip(safeCode((error as { code?: unknown })?.code));
     } finally { flush(true); } // a rerun is rare and slow: its row is written the moment it ends
   };
-  const reruns = createSerialQueue<RerunTask>(RERUN_QUEUE_BOUND, rerunOne); const waiter = createWaiter(deps.sleep); // the wait before a rerun: a timer nothing else waits on; the end of input cuts it short
+  const reruns = createRerunQueue(rerunOne, deps.rerunQueueBytes ?? SHADOW_RERUN_QUEUE_BYTES, ledger.begin); const waiter = createWaiter(deps.sleep); // the wait before a rerun: a timer nothing else waits on; the end of input cuts it short
+  // A termination signal (a service stop signals the whole process group) runs the cleanup pass, then exits: asks end unanswered (an open privacy check is written open), a rerun waiting for a quiet window ends, a queued rerun ends `skipped:child_closing`, comparisons and the running rerun get SHADOW_SIGNAL_SETTLE_MS to write their rows, then the held rows are appended and the writer records go; a comparison or rerun still running records its epoch as lost (evidence-writer.ts). A read still queued, or arriving, then is shed, never begun: begun after the sign-out, its writer record would outlive the exit and force a reseed.
+  const releaseSignalEnd = registerCleanup('shadow-evidence', async () => { closing = true; summary.child_shed += pending.splice(0).length; ask.closeAll(); waiter.close(); reruns.drop((t) => record(t.event, t.c, t.rustMs, t.rows, 'skipped:child_closing')); await ledger.idle(SHADOW_SIGNAL_SETTLE_MS); ledger.finish(); });
 
   // Vector recall (recall.ts): at most one reference run a minute, asked of the serving process off the request path.
   const recallGate = new IntervalGate(RECALL_INTERVAL_MS, now);
@@ -536,7 +563,7 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
   const recallEnv: RecallEnv = { ask, now, timeoutMs, curEpoch, pause: waiter.pause, random: deps.random, exclusive: async (stamp, fn) => { const out = await follow.exclusive(stamp, fn, { ms: timeoutMs, onTimeout: LOCK_WAIT_TIMEOUT }); if (out === LOCK_WAIT_TIMEOUT) wedged.mark(); return out as never; }, callRust: (op, a, as, ms) => callRust(op, a, as, ms) as never,
     write: (score, epoch) => appendRecall(shadowDir, { ts: new Date(now()).toISOString(), epoch_id: epoch, ...score }, { currentEpochOnly: true }) };
   const scoreRecallLater = (event: ReadEvent, args: unknown[], rust: unknown): void => {
-    if (event.op !== 'searchVector' || !curEpoch() || recalling || !recallEligible(args) || !recallGate.take()) return;
+    if (event.op !== 'searchVector' || !epochOf(event) || recalling || !recallEligible(args) || !recallGate.take()) return;
     recalling = scoreWithReruns(recallEnv, event, args, rust).finally(() => { recalling = null; });
   };
 
@@ -547,11 +574,18 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
     const fn = engine[event.op];
     if (typeof fn !== 'function') { record(event, { outcome: 'capability_missing', reason: 'not_a_member' }, null, null); return; }
     if (stalled.size >= SHADOW_CHILD_STALL_LIMIT) { record(event, { outcome: 'timeout', reason: 'stalled' }, null, null); return; }
+    // The epoch's writer record (or its loss record) is durable before anything is compared: a comparison whose row could be lost with neither record on disk is never made.
+    const epoch = curEpoch(); const done = ledger.begin(epoch); if (!done) return; begun.set(event, epoch);
+    try { await compare(event); } finally { done(); } // counted until its row is held: a comparison cut off by a stop or the exit deadline records its epoch as lost
+  };
+  const compare = async (event: ReadEvent): Promise<void> => {
     const started = performance.now();
     // Stale needs evidence: committed work older than this read that the follower had not applied, when the read
     // started or when it was compared, or that the serving process had not yet sent (`behind`).
     const capturedAt = event.at || now();
     let lagged = event.behind === true || follow.pendingBefore(capturedAt);
+    // A relation dirty when the read starts, any invalidation while it runs (even one a pass repairs before the answer returns), or coverage lost since the session started and not restored by a full pass (a failed apply, a sequence gap) when the read starts or when it is compared makes the read no recall sample.
+    const dirtyAtStart = follow.dirtyNow(); const marksAtStart = follow.invalidations(); const soundAtStart = follow.coverageSound(coverageAtStart);
     try {
       const args = decodeValue(event.args) as unknown[]; // inside the try: one malformed event is recorded, never a wedged loop
       let call!: Promise<unknown>;
@@ -565,14 +599,15 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
       const encoded = encodeValue(out.value);
       lagged ||= follow.pendingBefore(capturedAt);
       // A relation dirty when the answers are compared: the store differs on it until a pass repairs it, so a mismatch is stale and never compared (a rerun could not settle it: its barrier refuses while the watermark is invalid). It wins over lag: a lagged stale row counts as compared.
-      const c = await judge(event.op, event.args, event.result, encoded, event.sid, 'sample', capturedAt, follow.dirtyNow() ? 'relation_dirty' : lagged);
-      scoreRecallLater(event, args, encoded);
-      const task: RerunTask = { event, args, c, rustMs, rows: rowCount(encoded) };
+      const first = { open: false }; const dirty = follow.dirtyNow();
+      const c = await judge(event.op, event.args, event.result, encoded, event.sid, 'sample', capturedAt, dirty ? 'relation_dirty' : lagged, first);
+      if (!lagged && !dirty && !dirtyAtStart && !follow.dirtyNow() && follow.invalidations() === marksAtStart && soundAtStart && follow.coverageSound(coverageAtStart)) scoreRecallLater(event, args, encoded); // a lagged or dirty read is no recall sample: the stores differed
+      const task: RerunTask = { event, args, c, rustMs, rows: rowCount(encoded), first: { open: first.open, rust: first.open ? encoded : undefined, at: capturedAt } };
       if (c.outcome !== 'inconclusive') record(event, c, rustMs, task.rows);
-      else if (!curEpoch()) record(event, c, rustMs, task.rows, 'skipped:no_epoch');
+      else if (!epochOf(event)) record(event, c, rustMs, task.rows, 'skipped:no_epoch');
       else {
         record(event, c, rustMs, task.rows, 'pending'); // unresolved is on disk first: status reads it as unexplained until its completion row, even if this child dies
-        if (!reruns.add(task)) record(event, c, rustMs, task.rows, 'skipped:queue_full');
+        if (!reruns.add(task, epochOf(event))) record(event, c, rustMs, task.rows, 'skipped:queue_full'); // past the count or the byte cap: closed, never compared
       }
     } catch (error) {
       recordRustError('read', error);
@@ -600,20 +635,17 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
     if (event.t === 'write') { const q = sampleQualifyingWeight(`${line}\n`); received += 1 + droppedWeight(event.dropped); receivedQualifying += q; writes.handle(event as never, line.length, q); continue; } // the weight the serving process counted when it sent the line (write-compare.ts sampleWeight)
     if (event.t === 'stats' && event.counters) { summary.primary = { ...newMirrorCounters(), ...event.counters }; summary.primary_pid = event.pid; continue; }
     if (event.t !== 'read' || paused) continue;
-    if (pending.length >= SHADOW_CHILD_QUEUE_BOUND) { summary.child_shed++; continue; }
+    if (closing || pending.length >= SHADOW_CHILD_QUEUE_BOUND) { summary.child_shed++; continue; }
     pending.push(event as ReadEvent);
     void drain();
   }
-  if (deps.exit) {
-    const timer = setTimeout(() => { summary.child_shed += pending.length; writes.abandon(); flush(true); deps.exit!(0); }, deps.exitDeadlineMs ?? SHADOW_CHILD_EXIT_DEADLINE_MS);
-    (timer as { unref?: () => void }).unref?.();
-  }
+  if (deps.exit) unrefTimer(setTimeout(() => { closing = true; summary.child_shed += pending.splice(0).length; writes.abandon(); ledger.finish(); deps.exit!(0); }, deps.exitDeadlineMs ?? SHADOW_CHILD_EXIT_DEADLINE_MS));
   // The serving process wrote down, durably and before any line reached the pipe, how many write samples it owes this session (`write-owed.<session>.json`). What it owed and this child never read was dropped in its pipe at its exit: it is
   // booked as `pipe_unflushed`, settled in this child's own saves. A file that is there and cannot be read stays, and status reads it as no evidence.
   const owedRecord = readOwed(shadowDir, session);
   // The serving process ended our stdin: nothing it was asked can still be answered. A queued rerun ends as skipped.
   ask.closeAll(); waiter.close(); // a rerun waiting for a quiet window ends now, as skipped
-  for (const task of reruns.drop()) record(task.event, task.c, task.rustMs, task.rows, 'skipped:child_closing');
+  reruns.drop((task) => record(task.event, task.c, task.rustMs, task.rows, 'skipped:child_closing'));
   await drain();
   await reruns.idle();
   await recalling;
@@ -626,10 +658,10 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
   if (await writes.idle()) { try { writes.finish(); } catch { /* the file stays: the next owner worker settles it, or status reads no evidence */ } }
   await follow.close();
   clearInterval(heartbeat);
-  clearInterval(flusher);
   clearInterval(lineFlusher);
   clearInterval(obligationPass);
-  flush(true);
+  ledger.finish(); // a clean end: the final append, then the writer records go (evidence-writer.ts); runShadowChild throwing leaves them, and the epoch reads missing
+  releaseSignalEnd();
   if (engine) { try { await engine.disconnect(); } catch { /* exiting anyway */ } }
   return handled;
 }

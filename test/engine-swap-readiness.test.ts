@@ -44,6 +44,16 @@ describe('swap readiness', () => {
     expect(v.missing_fields).toEqual([]);
   });
 
+  test('an evidence epoch with lost ledger rows reads criteria 2 to 6 missing, naming the reason; the rest stand', () => {
+    const v = evaluateReadiness(edit(d => { d.evidence = { evidence_missing: { reason: 'writer_interrupted', durable: true } }; }), NOW);
+    expect(v.verdict).toBe('NOT READY'); // before the fix: READY on counts the lost rows could have changed
+    expect([2, 3, 4, 5, 6].map(n => row(v, n).state)).toEqual(['missing', 'missing', 'missing', 'missing', 'missing']);
+    expect(row(v, 6).detail).toBe('no evidence: the evidence epoch is missing rows (writer_interrupted); a reseed starts a new epoch');
+    expect([1, 7, 9, 10, 11].map(n => row(v, n).state)).toEqual(['pass', 'pass', 'pass', 'pass', 'pass']);
+    const odd = evaluateReadiness(edit(d => { d.evidence = { evidence_missing: { reason: 'Not A Code <x>' } }; }), NOW);
+    expect(row(odd, 2).detail).toContain('(unknown)');
+  });
+
   test('no shadow: NOT READY, every gating criterion missing, reason no_shadow', () => {
     const v = evaluateReadiness(null, NOW);
     expect(v.verdict).toBe('NOT READY');

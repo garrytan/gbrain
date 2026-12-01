@@ -59,7 +59,7 @@ function rowsOf(epoch: string | undefined, op: string, counts: Counts, ts = new 
   }
   return out;
 }
-const put = (dir: string, rows: ShadowLedgerRow[]): void => appendLedgerRows(dir, rows);
+const put = (dir: string, rows: ShadowLedgerRow[]): void => { appendLedgerRows(dir, rows); };
 const used = (dir: string, epoch: string | null, ops: Record<string, Partial<{ offered: number; sampled_out: number; shed: number; skipped_in_transaction: number; unmirrorable: number }>>): void =>
   appendUsage(dir, { ts: new Date(NOW.getTime() - DAY).toISOString(), epoch_id: epoch, ops: Object.fromEntries(Object.entries(ops).map(([op, u]) => [op, { offered: 0, sampled_out: 0, shed: 0, skipped_in_transaction: 0, unmirrorable: 0, ...u }])) });
 const status = (dir: string, extra: Partial<Parameters<typeof buildEvidenceStatus>[0]> = {}) => buildEvidenceStatus({ dir, now: NOW, ...extra });
@@ -372,7 +372,8 @@ describe('reads', () => {
     expect(status(dir).reads!.ops).toHaveLength(1);
     const day = join(ledgerDir(dir), `${new Date(NOW.getTime() - DAY).toISOString().slice(0, 10)}.jsonl`);
     appendFileSync(day, '{"ts":"torn');
-    expect(status(dir).reads!.ops).toHaveLength(1); // a torn last line is skipped
+    expect(status(dir).reads).toBeUndefined(); // a torn last line is a row that did not land whole: the epoch reads missing
+    expect(status(dir).evidence?.evidence_missing).toEqual({ reason: 'ledger_tail_cut', durable: false });
     appendFileSync(day, '\nnot json\n');
     expect(status(dir).reads).toBeUndefined();
     expect(status(dir).search).toBeUndefined();

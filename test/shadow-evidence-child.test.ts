@@ -602,7 +602,7 @@ describe('evidence epoch in the child', () => {
   });
 
   test.each([4, 5])('a private read comparator %i booked stale does not settle the privacy question of the epoch the current comparator opens', async (older) => {
-    expect(SHADOW_COMPARATOR_VERSION).toBe(7); // pregate-literal: SHADOW_COMPARATOR_VERSION=7 an older comparator booked a lagged private read stale even when its privacy check was incomplete; 5 is the relation_dirty epoch
+    expect(SHADOW_COMPARATOR_VERSION).toBe(8); // pregate-literal: SHADOW_COMPARATOR_VERSION=8 an older comparator booked a lagged private read stale even when its privacy check was incomplete; 5 is the relation_dirty epoch
     const engine = () => ({ async connect() {}, async disconnect() {}, getPage: async () => ({ slug: 'a' }) }) as never;
     const probe = seeded();
     await runChild(probe, [], { openEngine: engine });
@@ -619,7 +619,7 @@ describe('evidence epoch in the child', () => {
 
   test('an unexplained divergence comparator 6 booked for a dirty-relation ranked read does not count in the epoch the current comparator opens', async () => {
     // pregate-literal: SHADOW_COMPARATOR_VERSION=6 the comparator that booked a privacy-filtered ranked read whose rows only moved while a relation was dirty inconclusive, with a rerun that could not run
-    expect(SHADOW_COMPARATOR_VERSION).toBe(7); // pregate-literal: SHADOW_COMPARATOR_VERSION=7 that read is now stale with reason relation_dirty
+    expect(SHADOW_COMPARATOR_VERSION).toBe(8); // pregate-literal: SHADOW_COMPARATOR_VERSION=8 that read is now stale with reason relation_dirty
     const engine = () => ({ async connect() {}, async disconnect() {}, getPage: async () => ({ slug: 'a' }) }) as never;
     const probe = seeded();
     await runChild(probe, [], { openEngine: engine });
@@ -719,6 +719,43 @@ describe('owner identity, timeouts, adapter and follower evidence', () => {
     expect(manifest(dir).inputs.rust_addon_sha256).toBe('a'.repeat(64));
   });
 
+  test('a read begun as a client that makes this child the owner before its answer returns is recorded under no epoch (no writer record covered it)', async () => {
+    const dir = seeded();
+    let release: (() => void) | null = null;
+    const eng = { ownerRole: 'client', async connect() {}, async disconnect() {}, getPage: () => new Promise((resolve) => { release = () => resolve({ slug: 'a' }); }) };
+    const input = new PassThrough();
+    const done = runShadowChild(dir, { input, writeControl: () => {}, ...BASE, openEngine: () => eng as never });
+    input.write(read('getPage', ['a'], { slug: 'a' }));
+    for (let i = 0; i < 200 && !release; i++) await tick();
+    expect(release).not.toBeNull();
+    eng.ownerRole = 'owner'; // the owner went away while the Rust read ran: this child now owns the store
+    release!();
+    input.end();
+    await done;
+    expect(ledgerRows(dir).map((r) => r.epoch_id)).toEqual([undefined]); // before the fix: the new epoch's id, stamped at record time on a comparison no writer record covered
+  });
+
+  test('a privacy divergence in a read begun as a client that makes this child the owner pauses at once, but its fault counts toward no epoch', async () => {
+    const dir = seeded();
+    let release: (() => void) | null = null;
+    const eng = { ownerRole: 'client', async connect() {}, async disconnect() {}, searchKeyword: () => new Promise((resolve) => { release = () => resolve([{ slug: 'x', source_id: 'other' }]); }) };
+    const input = new PassThrough();
+    const control: string[] = [];
+    const done = runShadowChild(dir, { input, writeControl: (t: string) => { control.push(t); }, ...BASE, openEngine: () => eng as never });
+    input.write(read('searchKeyword', ['q', { sourceId: 'mine' }], []));
+    for (let i = 0; i < 200 && !release; i++) await tick();
+    expect(release).not.toBeNull();
+    eng.ownerRole = 'owner'; // this child took over the store while the Rust read ran
+    release!();
+    input.end();
+    await done;
+    expect(ledgerRows(dir).map((r) => [r.outcome, r.epoch_id])).toEqual([['privacy_diverged', undefined]]);
+    expect(control).toContain('{"t":"pause","reason":"privacy_diverged"}\n'); // the pause is not delayed by the epoch question
+    const pauses = faults(dir).filter((f) => f.kind === 'privacy_pause');
+    expect(pauses.length).toBe(1);
+    expect(pauses[0]!.epoch_id).toBeUndefined(); // before the fix: the new epoch's id, so the owner's epoch counted a pause no comparison of it made
+  });
+
   test('an internal_error that rejects after the read timeout is recorded once, under the epoch', async () => {
     const dir = seeded();
     const input = new PassThrough();
@@ -807,7 +844,7 @@ describe('a rerun wait that starts after the end of input', () => {
     const started = Date.now();
     input.write(line);
     await done;
-    expect(asked).toBe(1); // the privacy question was asked, so the wait is the one that follows its moved answer
+    expect(asked).toBe(2); // the privacy question was asked, then asked again of the same answer before the rerun (child.ts reaskFirst): the wait is the one that follows its moved answer
     expect(Date.now() - started).toBeLessThan(450); // the full wait is 500 ms
     expect(ledgerRows(dir).at(-1)).toMatchObject({ op: 'listPages', reason: 'privacy_check_moved', rerun: expect.stringMatching(/^skipped:/) });
   });

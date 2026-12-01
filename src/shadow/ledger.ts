@@ -11,9 +11,10 @@
  * query, page content or source id. Every file is mode 0600. Each child owns its own summary file, so several
  * serving processes (CLI, serve, workers) never race on one file; `readShadowSummary` adds them up.
  */
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, constants, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { ShadowOutcome } from './classify.ts';
+import { appendWhole } from './evidence-integrity.ts';
 import { newMirrorCounters, type MirrorCounters } from './mirror.ts';
 
 export interface ShadowLedgerRow {
@@ -31,6 +32,8 @@ export interface ShadowLedgerRow {
   sid?: string;
   /** The read asked for the read policy (`excludePrivate`); content-free. The status counts a ranked-search diff only for such a read (exactness.ts). */
   private_read?: true;
+  /** On a rerun's completion row: the first read's privacy question was never answered clean, so the row settles no privacy question (evidence.ts), whatever the rerun showed. */
+  privacy_open?: true;
   primary_ms: number;
   rust_ms: number | null;
   primary_rows: number | null;
@@ -90,11 +93,15 @@ export function ledgerDir(shadowDir: string): string { return join(shadowDir, 'l
 export function summariesDir(shadowDir: string): string { return join(shadowDir, 'summaries'); }
 export function faultsPath(shadowDir: string): string { return join(shadowDir, 'faults.jsonl'); }
 
-/** Appends ledger rows for one UTC day file. */
-export function appendLedgerRows(shadowDir: string, rows: readonly ShadowLedgerRow[]): void {
-  if (rows.length === 0) return;
+/**
+ * Appends ledger rows, one write per UTC day file, and returns the files written. Null when the shadow directory is gone
+ * (nothing was written: a failure the caller records). A write that fails or stops short throws (evidence-integrity.ts
+ * `appendWhole`); the caller then marks the epoch's evidence missing.
+ */
+export function appendLedgerRows(shadowDir: string, rows: readonly ShadowLedgerRow[]): string[] | null {
+  if (rows.length === 0) return [];
   const dir = ledgerDir(shadowDir);
-  if (!ensureDir(dir, shadowDir)) return;
+  if (!ensureDir(dir, shadowDir)) return null;
   const byDay = new Map<string, string[]>();
   for (const row of rows) {
     const day = row.ts.slice(0, 10);
@@ -102,7 +109,59 @@ export function appendLedgerRows(shadowDir: string, rows: readonly ShadowLedgerR
     lines.push(JSON.stringify(row));
     byDay.set(day, lines);
   }
-  for (const [day, lines] of byDay) appendFileSync(join(dir, `${day}.jsonl`), lines.join('\n') + '\n', { mode: 0o600 });
+  const written: string[] = [];
+  for (const [day, lines] of byDay) { const path = join(dir, `${day}.jsonl`); appendWhole(path, lines.join('\n') + '\n'); written.push(path); }
+  return written;
+}
+
+/**
+ * Runs `fn` on `path` opened for reading when it is a plain file, never following a link and never waiting on a named
+ * pipe or a device; null when it is anything else or cannot be read. A ledger day file is only ever a plain file.
+ */
+function withRegularFile<T>(path: string, fn: (fd: number, size: number) => T): T | null {
+  let fd: number;
+  try { fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); } catch { return null; } // silent-read-ok: null is the unreadable marker
+  try {
+    const st = fstatSync(fd);
+    return st.isFile() ? fn(fd, st.size) : null;
+  } catch { return null; } finally { closeSync(fd); } // silent-read-ok: null is the unreadable marker
+}
+
+/** The first ledger day file an epoch started at `startedAt` reads: a row is written under the day of its capture, which can precede the start by the queue's delay. */
+export function firstLedgerDay(startedAt: string): string {
+  return new Date(Date.parse(startedAt) - 86_400_000).toISOString().slice(0, 10);
+}
+
+/**
+ * Reads the dated ledger day files from `firstDay` on, oldest first, and hands each file's rows to `each`; stops at the
+ * first file that is not whole and names why (`tail_cut`, or `unreadable` for a file, or a folder that cannot be listed).
+ * The evidence fold and the swap plan's last re-check both read through it, so they judge one ledger the same way.
+ */
+export function eachLedgerDay(shadowDir: string, firstDay: string, each: (rows: ShadowLedgerRow[]) => void): 'whole' | 'tail_cut' | 'unreadable' {
+  const root = ledgerDir(shadowDir);
+  if (!existsSync(root)) return 'whole';
+  let names: string[];
+  try { names = readdirSync(root).filter((n) => /^\d{4}-\d{2}-\d{2}\.jsonl$/.test(n) && n.slice(0, 10) >= firstDay).sort(); } catch { return 'unreadable'; } // silent-read-ok: the unreadable marker; reads stay absent, never zero
+  for (const n of names) {
+    const rows = readLedgerDay(join(root, n));
+    if (typeof rows === 'string') return rows;
+    each(rows);
+  }
+  return 'whole';
+}
+
+/** One ledger day file for the evidence fold: its rows, or why it cannot be counted. A file whose last line is cut off (no
+ * final newline) is `tail_cut`: a writer may be mid-append, or one died mid-write, and the rows around it are not known whole. */
+export function readLedgerDay(path: string): ShadowLedgerRow[] | 'unreadable' | 'tail_cut' {
+  const text = withRegularFile(path, (fd) => readFileSync(fd, 'utf8'));
+  if (text === null) return 'unreadable'; // the fold leaves its fields absent, never zero
+  if (text.length > 0 && !text.endsWith('\n')) return 'tail_cut';
+  const out: ShadowLedgerRow[] = [];
+  for (const line of text.split('\n')) {
+    if (!line) continue;
+    try { out.push(JSON.parse(line) as ShadowLedgerRow); } catch { return 'unreadable'; }
+  }
+  return out;
 }
 
 export function writeSummaryFile(shadowDir: string, summary: ShadowSummaryFile): void {

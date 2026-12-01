@@ -43,6 +43,8 @@ export const FOLLOW_CHILD_QUEUE_BOUND = 1024;
 const WRITE_EVERY_MS = 1_000;
 /** The watermark reason while a confirmed seal waits for its commit (seal.ts reads the primary a second time first). */
 export const SEAL_CONFIRM_PENDING = 'seal_confirm_pending';
+/** Watermark reasons that record only a session start's doubt, never a known loss: a restart that finds one may still take recall samples. */
+const CARRIED_DOUBT = new Set(['not_reconciled', 'follower_session_start', SEAL_CONFIRM_PENDING]);
 /** A commit for another mark, or with no confirmation waiting: the seal is dropped. */
 export const SEAL_COMMIT_MISMATCH = 'seal_commit_mismatch';
 const FOREIGN_FILE = 'follower-invalidations.jsonl';
@@ -172,6 +174,10 @@ export class FollowChild {
   private lastWrite = 0;
   private fullAt: number | null = null;
   private readonly dirty = new Map<string, number>();
+  /** Counts every invalidation, ever (a relation marked dirty included): a read that sees it move overlapped one, even one a pass already repaired. */
+  private invalidationCount = 0;
+  /** Counts the owner's invalidations that need a full pass (no relation named): coverage the store may lack until one settles it. */
+  private fullInvalidationCount = 0;
   /** Relation-level marks not yet settled by a pass: the earliest commit time and how many. A pass that settles them adds one lag sample each, measured from that earliest commit (so a deferred write is never faster in the histogram than it was). */
   private readonly deferred = new Map<string, { first: number; n: number }>();
   /** Whether this child owned the store when it last looked: a false-to-true change is a promotion (`owner()`). */
@@ -197,6 +203,8 @@ export class FollowChild {
   private confirmedPending: { seal: { db_at: string | null; watermark: Watermark }; reason: string | null } | null = null;
   /** The seal this session wrote; dropped by anything that happens after it. */
   private seal: FollowerSeal | null = null;
+  /** The saved watermark showed a loss (a failed apply, a sequence gap, a dirty relation) when this session started: coverage stays unsound until a full pass, never hidden by the session's own start doubt. */
+  private carriedLoss = false;
 
   constructor(private readonly o: FollowChildOptions) {
     this.now = o.now ?? Date.now;
@@ -213,6 +221,8 @@ export class FollowChild {
       allocators: { verified: false, checked_at: null },
     };
     delete this.file.seal; // only the owner start below may use it, and never twice
+    const saved = keep?.watermark;
+    this.carriedLoss = saved !== undefined && !saved.valid && (keep?.coverage_lost === true || !CARRIED_DOUBT.has(saved.invalidated_reason ?? ''));
     if (!o.owner()) { delete this.file.continuity; return; }
     this.wasOwner = true;
     // Why no seal is taken over, named in status: a close that would not seal left its own reason.
@@ -276,7 +286,7 @@ export class FollowChild {
     this.foreignOffset = size;
     this.continuity = seal.continuity;
     this.fullAt = typeof seal.full_at === 'number' ? seal.full_at : null;
-    for (const [relation, at] of Object.entries(seal.dirty ?? {})) if (typeof at === 'number') this.dirty.set(relation, at);
+    for (const [relation, at] of Object.entries(seal.dirty ?? {})) if (typeof at === 'number') { this.dirty.set(relation, at); this.invalidationCount++; }
     this.pendingSeal = { db_at: seal.db_at ?? null, watermark: { ...seal.watermark } };
     this.provisionalAt = this.now();
     this.changes++;
@@ -393,6 +403,20 @@ export class FollowChild {
   /** True while a relation is dirty: the store differs from the primary on it until a pass repairs it (evidence for a `stale` comparison, reason `relation_dirty`). */
   dirtyNow(): boolean { return this.dirty.size > 0; }
 
+  /** How many invalidations this follower has taken so far (relation dirty marks included). */
+  invalidations(): number { return this.invalidationCount; }
+
+  /** How many owner invalidations that need a full pass this follower has taken so far. */
+  fullInvalidations(): number { return this.fullInvalidationCount; }
+
+  /**
+   * Whether the store's coverage is as sound as at the session start: the watermark is valid, or no invalidation that
+   * needs a full pass came after `atStart` (`fullInvalidations()` when the session started). A failed apply, a sequence
+   * gap or a foreign write the session saw leaves it unsound until a full pass restores the watermark; so does a loss the
+   * saved watermark already showed when the session started (`carriedLoss`).
+   */
+  coverageSound(atStart: number): boolean { return this.file?.watermark.valid === true || (!this.carriedLoss && this.fullInvalidationCount === atStart); }
+
   /**
    * The barrier's answer, handed out by the `barrier` call: the child has applied every apply line before it and the
    * coverage watermark is valid. Returns the change count to hold the read to, or throws (`watermark_invalid`).
@@ -503,6 +527,7 @@ export class FollowChild {
     const w = this.file?.watermark;
     if (!w) return;
     this.changes++;
+    this.invalidationCount++;
     this.revokeSeal();
     if (!this.owner()) { this.noteForeign(reason); return; }
     if (relation) {
@@ -511,10 +536,15 @@ export class FollowChild {
       const mark = this.deferred.get(relation);
       if (mark) { mark.first = Math.min(mark.first, at); mark.n++; } else this.deferred.set(relation, { first: at, n: 1 });
       if (relation === 'facts') this.file!.fingerprints.relation_level_fact_writes = (this.file!.fingerprints.relation_level_fact_writes ?? 0) + 1;
-    } else this.fullAt = Math.max(this.fullAt ?? 0, until);
+    } else { this.fullAt = Math.max(this.fullAt ?? 0, until); this.fullInvalidationCount++; }
+    // Saved apart from the reason, which may stay a start doubt; written at once and durably the moment it is first set,
+    // never behind the write throttle: a stop before the next write would lose it, and the restart would score recall.
+    // That write keeps the throttle's last write time, so the write of what caused the loss (a fact write's count) still goes out.
+    const lostNow = !CARRIED_DOUBT.has(reason) && this.file!.coverage_lost !== true;
+    if (lostNow) this.file!.coverage_lost = true;
     // The first reason is kept, except a confirmation waiting for its commit: what invalidated it is the reason then.
-    if (!w.valid && w.invalidated_reason !== SEAL_CONFIRM_PENDING) return;
-    w.valid = false; w.through = null; w.invalidated_reason = reason;
+    if (w.valid || w.invalidated_reason === SEAL_CONFIRM_PENDING) { w.valid = false; w.through = null; w.invalidated_reason = reason; }
+    if (lostNow) { const last = this.lastWrite; this.write(true, true); this.lastWrite = last; }
   }
 
   /** The store removed rows to make room for a write: the relation differs from the primary until a pass for it repairs it (a displaced page takes its tags with it, so `tags` too). */
@@ -580,6 +610,8 @@ export class FollowChild {
     }
     if (this.fullAt === null && this.provisionalAt === null && this.dirty.size === 0 && !file.watermark.valid) {
       file.watermark = { valid: true, through: new Date(since).toISOString(), invalidated_reason: null };
+      this.carriedLoss = false;
+      delete file.coverage_lost;
     }
   }
 

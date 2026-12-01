@@ -13,7 +13,8 @@
  * (GBRAIN_TEST_RUST_ADDON_REQUIRED=1 makes a missing addon an error). Postgres: test/e2e/shadow-seed.test.ts.
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
@@ -348,6 +349,98 @@ describe('gbrain engine shadow seed', () => {
       await expectSeedReadParity(primary, addon!, join(dir, 'store'));
     });
   });
+
+  withAddon('--reseed --yes moves a ledger day file that cannot be read whole aside, so the new epoch\'s evidence can count; whole files stay', async () => {
+    await fill();
+    await inHome(async (dir, deps) => {
+      expect(await runEngineShadow(['seed'], { ...deps, ...capture().deps })).toBe(0);
+      const ledger = join(dir, 'ledger');
+      mkdirSync(ledger, { recursive: true });
+      const row = (epoch: string) => JSON.stringify({ ts: '2026-11-28T00:00:00.000Z', op: 'getPage', outcome: 'match', epoch_id: epoch, primary_ms: 1, rust_ms: 1, primary_rows: 1, rust_rows: 1 });
+      writeFileSync(join(ledger, '2026-11-28.jsonl'), `${row('old')}\n`);
+      writeFileSync(join(ledger, '2026-11-29.jsonl'), `${row('old')}\n${row('old').slice(0, 20)}`); // the retired generation's child died mid-write
+      writeFileSync(join(ledger, '2026-11-30.jsonl'), `${row('old')}\n{not json\n`);
+      const reseed = capture();
+      expect(await runEngineShadow(['seed', '--reseed', '--yes'], { ...deps, ...reseed.deps })).toBe(0);
+      const retired = readdirSync(join(dir, 'retired'));
+      expect(readdirSync(ledger)).toEqual(['2026-11-28.jsonl']); // before the fix: the torn file stayed, and the new epoch read it (from the day before it started) as ledger_tail_cut
+      expect(readdirSync(join(dir, 'retired', retired[0]!, 'ledger')).sort()).toEqual(['2026-11-29.jsonl', '2026-11-30.jsonl']);
+      expect(readFileSync(join(dir, 'retired', retired[0]!, 'ledger', '2026-11-29.jsonl'), 'utf8')).toBe(`${row('old')}\n${row('old').slice(0, 20)}`); // moved, never changed
+      expect(reseed.err.join('\n')).toContain('any ledger day file that could not be read whole');
+    });
+  });
+
+  withAddon('--reseed --yes moves a dated ledger entry that is no plain file (a named pipe, a link) aside unread, and never blocks on it', async () => {
+    await fill();
+    await inHome(async (dir, deps) => {
+      expect(await runEngineShadow(['seed'], { ...deps, ...capture().deps })).toBe(0);
+      const ledger = join(dir, 'ledger');
+      mkdirSync(ledger, { recursive: true });
+      execFileSync('mkfifo', [join(ledger, '2026-11-29.jsonl')]); // a read would wait for a writer that never comes, with the store's lock held
+      const outside = join(dir, 'outside.jsonl');
+      writeFileSync(outside, '{"ts":"2026-11-30T00:00:00.000Z","op":"getPage","outcome":"match","epoch_id":"old","primary_ms":1,"rust_ms":1,"primary_rows":1,"rust_rows":1}\n');
+      symlinkSync(outside, join(ledger, '2026-11-30.jsonl')); // its rows are some other file's
+      const reseed = capture();
+      expect(await runEngineShadow(['seed', '--reseed', '--yes'], { ...deps, ...reseed.deps })).toBe(0); // before the fix: never returns (the pipe read blocks)
+      const retired = readdirSync(join(dir, 'retired'));
+      expect(readdirSync(ledger)).toEqual([]);
+      const moved = join(dir, 'retired', retired[0]!, 'ledger');
+      expect(readdirSync(moved).sort()).toEqual(['2026-11-29.jsonl', '2026-11-30.jsonl']);
+      expect(lstatSync(join(moved, '2026-11-29.jsonl')).isFIFO()).toBe(true);
+      expect(lstatSync(join(moved, '2026-11-30.jsonl')).isSymbolicLink()).toBe(true); // moved as the link, never followed
+      expect(readFileSync(outside, 'utf8')).toContain('"epoch_id":"old"'); // the file it named is untouched
+    });
+  }, 60_000);
+
+  withAddon('--reseed --yes moves a ledger folder that is a link aside as the link, and never moves files out of the folder it names', async () => {
+    await fill();
+    await inHome(async (dir, deps) => {
+      expect(await runEngineShadow(['seed'], { ...deps, ...capture().deps })).toBe(0);
+      const elsewhere = join(dir, 'elsewhere');
+      mkdirSync(elsewhere);
+      const row = '{"ts":"2026-11-28T00:00:00.000Z","op":"getPage","outcome":"match","epoch_id":"old","primary_ms":1,"rust_ms":1,"primary_rows":1,"rust_rows":1}';
+      writeFileSync(join(elsewhere, '2026-11-28.jsonl'), `${row}\n`);
+      writeFileSync(join(elsewhere, '2026-11-29.jsonl'), `${row}\n${row.slice(0, 20)}`); // a damaged day file in the folder the link names
+      symlinkSync(elsewhere, join(dir, 'ledger'));
+      const reseed = capture();
+      expect(await runEngineShadow(['seed', '--reseed', '--yes'], { ...deps, ...reseed.deps })).toBe(0);
+      expect(readdirSync(elsewhere).sort()).toEqual(['2026-11-28.jsonl', '2026-11-29.jsonl']); // before the fix: the damaged file was moved out of the linked folder
+      const retired = readdirSync(join(dir, 'retired'));
+      expect(lstatSync(join(dir, 'retired', retired[0]!, 'ledger')).isSymbolicLink()).toBe(true); // moved as the link, never followed
+      expect(existsSync(join(dir, 'ledger'))).toBe(false);
+    });
+  }, 60_000);
+
+  withAddon('--reseed --yes moves a plain file or a link that loops standing where the ledger folder goes aside, and refuses on a ledger folder it cannot read', async () => {
+    await fill();
+    await inHome(async (dir, deps) => {
+      expect(await runEngineShadow(['seed'], { ...deps, ...capture().deps })).toBe(0);
+      writeFileSync(join(dir, 'ledger'), 'not a folder'); // every ledger append of the new epoch would fail (ENOTDIR)
+      const reseed = capture();
+      expect(await runEngineShadow(['seed', '--reseed', '--yes'], { ...deps, ...reseed.deps })).toBe(0);
+      const retired = readdirSync(join(dir, 'retired'));
+      expect(existsSync(join(dir, 'ledger'))).toBe(false); // before the fix: the file stayed, read as no ledger folder
+      expect(readFileSync(join(dir, 'retired', retired[0]!, 'ledger'), 'utf8')).toBe('not a folder'); // moved, never changed
+    });
+    await inHome(async (dir, deps) => {
+      expect(await runEngineShadow(['seed'], { ...deps, ...capture().deps })).toBe(0);
+      symlinkSync(join(dir, 'ledger'), join(dir, 'ledger')); // a link to itself: a read would fail (ELOOP)
+      const reseed = capture();
+      expect(await runEngineShadow(['seed', '--reseed', '--yes'], { ...deps, ...reseed.deps })).toBe(0); // a link is moved aside as the link, never read
+      const retired = readdirSync(join(dir, 'retired'));
+      expect(lstatSync(join(dir, 'retired', retired[0]!, 'ledger')).isSymbolicLink()).toBe(true);
+      expect(lstatSync(join(dir, 'ledger'), { throwIfNoEntry: false })).toBeUndefined();
+    });
+    if (process.getuid?.() !== 0) await inHome(async (dir, deps) => { // root reads any folder: no refusal to see
+      expect(await runEngineShadow(['seed'], { ...deps, ...capture().deps })).toBe(0);
+      mkdirSync(join(dir, 'ledger'), { mode: 0o000 }); // a folder it cannot read: the reseed refuses and moves nothing
+      try {
+        const reseed = capture();
+        expect(await runEngineShadow(['seed', '--reseed', '--yes'], { ...deps, ...reseed.deps })).not.toBe(0);
+        expect(reseed.err.join('\n')).toContain('the ledger folder could not be read (EACCES)');
+      } finally { chmodSync(join(dir, 'ledger'), 0o700); }
+    });
+  }, 90_000); // two seeded homes, each with a full seed and a reseed: past the 5 s default on a slow machine
 
   withAddon('refuses while shadow mode is on, and maps a locked store to the same step', async () => {
     await inHome(async (dir, deps) => {
