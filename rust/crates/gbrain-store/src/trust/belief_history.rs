@@ -232,6 +232,8 @@ struct RowFacts<'a> {
     /// The ids of every source by the lower-cased incarnation it holds, read once for the whole read, the first time a slug ref
     /// is judged: a new slug under a known incarnation then costs no pass over the source catalog.
     sources_by_incarnation: Option<HashMap<String, Vec<String>>>,
+    /// Whether the page a fact or take key names is quarantined, by its reference (lifetime, or incarnation and slug).
+    quarantined: HashMap<PageRef, bool>,
 }
 
 /// The per-row visibility facts the remote filter reads.
@@ -243,7 +245,7 @@ struct Facts {
 
 mod refs;
 mod table;
-use refs::PageRef;
+use refs::{NamedSubject, PageRef};
 
 const OP: &str = "readBeliefHistoryRows";
 
@@ -297,7 +299,8 @@ impl RowFacts<'_> {
             e.subject_kind.clone(),
         );
         if !self.private_claims.contains_key(&claim) {
-            let newest = self.newest_private(e, fp)?;
+            let newest =
+                self.newest_private(&e.source_id, &e.source_incarnation, &e.subject_kind, fp)?;
             self.private_claims.insert(claim.clone(), newest);
         }
         Ok(self.private_claims[&claim].is_some_and(|newest| newest > e.id))
@@ -305,8 +308,14 @@ impl RowFacts<'_> {
 
     /// The newest private event of `e`'s claim, incarnation and subject kind, read newest first in chunks and
     /// stopped at the first.
-    fn newest_private(&self, e: &EventRecord, fp: &str) -> Result<Option<u64>> {
-        let prefix = part_key(&[keys::TRUST, CLAIMS], &[&e.source_id, fp], None);
+    fn newest_private(
+        &self,
+        source: &str,
+        incarnation: &str,
+        kind: &str,
+        fp: &str,
+    ) -> Result<Option<u64>> {
+        let prefix = part_key(&[keys::TRUST, CLAIMS], &[source, fp], None);
         let mut below = None;
         loop {
             let chunk = index_chunk(self.read, id_range(&prefix, 0, below), CHUNK)?;
@@ -314,11 +323,11 @@ impl RowFacts<'_> {
                 return Ok(None);
             };
             for (inc, id) in &chunk {
-                if *inc != e.source_incarnation {
+                if inc != incarnation {
                     continue;
                 }
-                let v = load_event(self.read, OP, &e.source_id, inc, *id)?;
-                if v.subject_kind == e.subject_kind && v.visibility == "private" {
+                let v = load_event(self.read, OP, source, inc, *id)?;
+                if v.subject_kind == kind && v.visibility == "private" {
                     return Ok(Some(*id));
                 }
             }
@@ -338,24 +347,32 @@ impl RowFacts<'_> {
         if let Some(h) = holder(&e.value) {
             return Ok(Some(h));
         }
-        let key = (e.subject_key.clone(), e.source_incarnation.clone());
-        if !self.holders.contains_key(&key) {
-            let prefix = subject_prefix(&e.source_id, "take", &e.subject_key);
+        let named = self.holders_of(&e.source_id, &e.source_incarnation, &e.subject_key)?;
+        let before = named.partition_point(|(id, _)| *id < e.id);
+        Ok(before.checked_sub(1).map(|i| named[i].1.clone()))
+    }
+
+    /// The take events of a key in an incarnation that name a holder, as `(id, holder)` in id order, read once.
+    fn holders_of(
+        &mut self,
+        source: &str,
+        incarnation: &str,
+        key: &str,
+    ) -> Result<&Vec<(u64, String)>> {
+        let at = (key.to_owned(), incarnation.to_owned());
+        if !self.holders.contains_key(&at) {
+            let prefix = subject_prefix(source, "take", key);
             let mut named = Vec::new();
             for (inc, id) in index_entries(self.read, id_range(&prefix, 0, None), false)? {
-                if inc == e.source_incarnation {
-                    if let Some(h) =
-                        holder(&load_event(self.read, OP, &e.source_id, &inc, id)?.value)
-                    {
+                if inc == incarnation {
+                    if let Some(h) = holder(&load_event(self.read, OP, source, &inc, id)?.value) {
                         named.push((id, h));
                     }
                 }
             }
-            self.holders.insert(key.clone(), named);
+            self.holders.insert(at.clone(), named);
         }
-        let named = &self.holders[&key];
-        let before = named.partition_point(|(id, _)| *id < e.id);
-        Ok(before.checked_sub(1).map(|i| named[i].1.clone()))
+        Ok(&self.holders[&at])
     }
 
     fn facts(&mut self, e: &EventRecord) -> Result<Facts> {
@@ -452,16 +469,89 @@ impl RowFacts<'_> {
                 return Ok(false);
             }
         }
+        for subject in &named.subjects {
+            if !self.subject_readable(&e.source_id, subject, holders)? {
+                return Ok(false);
+            }
+        }
         Ok(true)
     }
 
-    /// Whether a page of an incarnation named by slug exists, in a source of that incarnation, and fails the floor: the page an
-    /// event names by slug when the page has no lifetime. A page that does not exist hides nothing.
-    fn slug_ref_hidden(&mut self, incarnation: &str, slug: &str) -> Result<bool> {
-        let key = (incarnation.to_owned(), slug.to_owned());
-        if let Some(seen) = self.slug_refs.get(&key) {
+    /// A fact or a take an event names by key, judged at its own visibility: a fact key must say `world`, its claim must be carried
+    /// by no private fact event of the source's current incarnation, and its page must pass the floor (the lifetime and slug
+    /// checks of `readable`) and not be quarantined; a take key's page must not be quarantined and its newest holder must be one the
+    /// caller may read.
+    fn subject_readable(
+        &mut self,
+        source: &str,
+        subject: &NamedSubject,
+        readable_holders: &[String],
+    ) -> Result<bool> {
+        let (NamedSubject::Fact { page, .. } | NamedSubject::Take { page, .. }) = subject;
+        if self.page_quarantined(page)? {
+            return Ok(false);
+        }
+        let Some(current) = read_source(self.read, source)? else {
+            return Ok(false);
+        };
+        match subject {
+            NamedSubject::Fact {
+                fingerprint,
+                visibility,
+                ..
+            } => {
+                if visibility.as_str() != Some("world") {
+                    return Ok(false);
+                }
+                let claim = (
+                    fingerprint.clone(),
+                    current.incarnation.clone(),
+                    "fact".to_owned(),
+                );
+                if !self.private_claims.contains_key(&claim) {
+                    let newest =
+                        self.newest_private(source, &current.incarnation, "fact", fingerprint)?;
+                    self.private_claims.insert(claim.clone(), newest);
+                }
+                Ok(self.private_claims[&claim].is_none())
+            }
+            NamedSubject::Take { key, .. } => {
+                let named = self.holders_of(source, &current.incarnation, key)?;
+                Ok(named
+                    .last()
+                    .is_some_and(|(_, h)| readable_holders.contains(h)))
+            }
+        }
+    }
+
+    /// Whether the page a key names is quarantined: the open lifetime's live page, or a page of that incarnation at the slug.
+    fn page_quarantined(&mut self, page: &PageRef) -> Result<bool> {
+        if let Some(seen) = self.quarantined.get(page) {
             return Ok(*seen);
         }
+        let marked = |p: &PageRecord| p.frontmatter.contains_key(QUARANTINE_KEY);
+        let quarantined = match page {
+            PageRef::Lifetime(lifetime) => match canonical_uuid(lifetime) {
+                Ok(lifetime) => live_page(self.read, &lifetime)?.is_some_and(|p| marked(&p)),
+                Err(_) => true,
+            },
+            PageRef::Slug { incarnation, slug } => {
+                let mut found = false;
+                for source in self.sources_of(incarnation)? {
+                    if read_page(self.read, &source, slug)?.is_some_and(|p| marked(&p)) {
+                        found = true;
+                        break;
+                    }
+                }
+                found
+            }
+        };
+        self.quarantined.insert(page.clone(), quarantined);
+        Ok(quarantined)
+    }
+
+    /// The ids of the sources that hold an incarnation (lower case), read once for the whole read.
+    fn sources_of(&mut self, incarnation: &str) -> Result<Vec<String>> {
         if self.sources_by_incarnation.is_none() {
             let mut by: HashMap<String, Vec<String>> = HashMap::new();
             for source in all_sources(self.read)? {
@@ -471,12 +561,22 @@ impl RowFacts<'_> {
             }
             self.sources_by_incarnation = Some(by);
         }
-        let sources = self
+        Ok(self
             .sources_by_incarnation
             .as_ref()
             .and_then(|by| by.get(incarnation))
             .cloned()
-            .unwrap_or_default();
+            .unwrap_or_default())
+    }
+
+    /// Whether a page of an incarnation named by slug exists, in a source of that incarnation, and fails the floor: the page an
+    /// event names by slug when the page has no lifetime. A page that does not exist hides nothing.
+    fn slug_ref_hidden(&mut self, incarnation: &str, slug: &str) -> Result<bool> {
+        let key = (incarnation.to_owned(), slug.to_owned());
+        if let Some(seen) = self.slug_refs.get(&key) {
+            return Ok(*seen);
+        }
+        let sources = self.sources_of(incarnation)?;
         let mut hidden = false;
         for source in sources {
             if self.slug_hidden(&source, slug)? {
@@ -634,6 +734,7 @@ impl Store {
             slugs: HashMap::new(),
             slug_refs: HashMap::new(),
             sources_by_incarnation: None,
+            quarantined: HashMap::new(),
         };
         // A remote read judges each event before the limit and the cursor count it, so a hidden event takes no
         // place in a page and a cursor is only ever the id of an event the caller may read.
@@ -1050,6 +1151,69 @@ mod tests {
         // Once the page of a link's lifetime is soft-deleted, the link's events are no longer readable.
         store.soft_delete_page("people/a", Some("default")).unwrap();
         assert_eq!(ids(remote(json!({}))), [7].map(Value::from));
+    }
+
+    #[test]
+    fn a_retier_that_names_a_fact_or_take_by_key_is_read_only_when_that_subject_is_readable() {
+        let store = store();
+        let open = page(&store, "people/a", json!({}));
+        let quarantined = page(&store, "people/q", json!({"quarantine": "x"}));
+        mint(&store, L1, "people/a", open);
+        mint(&store, L2, "people/q", quarantined);
+        let fk = |lifetime: &str, name: &str, visibility: &str| {
+            json!(["f", format!("L:{lifetime}"), 2, name, visibility]).to_string()
+        };
+        let tk = |claim: &str| json!(["t", format!("L:{L1}"), claim, 0]).to_string();
+        let held = json!(["h", format!("L:{L1}"), "fact", "abc"]).to_string();
+        let fact = |key: &str, extra: Value| {
+            let mut base = json!({"subject_kind": "fact", "subject_key": key, "page_lifetime": L1});
+            for (k, v) in extra.as_object().unwrap() {
+                base[k] = v.clone();
+            }
+            base
+        };
+        let take = |claim: &str, holder: &str| json!({"subject_kind": "take", "subject_key": tk(claim), "value": format!("{{\"holder\": \"{holder}\"}}"), "page_lifetime": L1});
+        let retier = |names: &str| {
+            let cause = json!({"op": "trust.propagation", "inputs": [{"subject_key": names, "event_key": "ab"}]});
+            fact(
+                &fk(L1, "own", "world"),
+                json!({"event_type": "trust.retiered", "value": "{\"from\": \"a\", \"to\": \"b\"}", "cause": cause.to_string()}),
+            )
+        };
+        // Ids 1..=4: a private event of the claim `moved`, a take of eve, a take of world, a plain world fact.
+        event(
+            &store,
+            "a1",
+            fact(
+                &fk(L1, "moved", "world"),
+                json!({"visibility": "private", "claim_fp": "moved"}),
+            ),
+        );
+        event(&store, "a2", take("te", "eve"));
+        event(&store, "a3", take("tw", "world"));
+        event(&store, "a4", fact(&fk(L1, "ok", "world"), json!({})));
+        // Ids 5..=11: retiers whose cause names a fact whose key says private, a fact of a claim a private event carries, a fact on a
+        // quarantined page, eve's take, a world fact, a world take and a hold.
+        event(&store, "b1", retier(&fk(L1, "x", "private")));
+        event(&store, "b2", retier(&fk(L1, "moved", "world")));
+        event(&store, "b3", retier(&fk(L2, "q", "world")));
+        event(&store, "b4", retier(&tk("te")));
+        event(&store, "b5", retier(&fk(L1, "ok", "world")));
+        event(&store, "b6", retier(&tk("tw")));
+        event(&store, "b7", retier(&held));
+        let ids = |extra: Value| {
+            let mut base = json!({"remote": true});
+            for (k, v) in extra.as_object().unwrap() {
+                base[k] = v.clone();
+            }
+            pick(&store.read_belief_history_rows(&query(base)).unwrap(), "id")
+        };
+        assert_eq!(ids(json!({"remote": false})).len(), 11);
+        assert_eq!(ids(json!({})), [3, 4, 9, 10].map(Value::from));
+        assert_eq!(
+            ids(json!({"takesHolders": ["eve"]})),
+            [2, 4, 8, 9].map(Value::from)
+        );
     }
 
     #[test]

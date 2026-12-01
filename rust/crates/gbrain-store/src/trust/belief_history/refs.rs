@@ -10,8 +10,9 @@
 //! value or cause is not an object, names pages that cannot be checked, so the caller hides it. Free text is never read for a page.
 //!
 //! - subject key (a JSON array, by its first element): `["p", ref]`, `["f", ref, version, fingerprint, visibility]`,
-//!   `["t", ref, claim, ordinal]`, `["h", ref, kind, fingerprint]`, `["o", entity, dimension, value, origin|null, from|null]`,
+//!   `["t", ref, claim, ordinal]`, `["o", entity, dimension, value, origin|null, from|null]`,
 //!   `["l", from, to, type, source|null, origin|null]`, `["lt", <an "l" array>, kind, occurred, producer]` and `["coverage"]`.
+//!   A key of a hold (`["h", ref, kind, fingerprint]`, whose fingerprint is a hash of held text) names nothing a remote caller may read.
 //! - a value or cause field is read by its class in the table: a lifetime (a uuid), a reference, a subject key, a slug in the event's
 //!   own source (a fact label's `entity_slug` also as a bare entity name), a list of slugs, or a `[source id, slug]` pair.
 
@@ -19,12 +20,28 @@ use super::table::{self, Class, Field, Fields};
 use serde_json::{Map, Value};
 
 /// A page an event names by reference.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(super) enum PageRef {
     /// A page lifetime, as the lower-cased uuid.
     Lifetime(String),
     /// A page with no lifetime: the lower-cased incarnation, and the slug whole.
     Slug { incarnation: String, slug: String },
+}
+
+/// A fact or a take another subject's key names (`inputs[].subject_key`, `replaces`, `replaced_by`, `from_key`): it is read only when
+/// the subject is one the caller may read at its OWN visibility, which the key itself holds (a fact key says `world` or `private`
+/// and carries the claim's fingerprint) beyond the page it lies on. A key of a hold is never read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum NamedSubject {
+    Fact {
+        page: PageRef,
+        fingerprint: String,
+        visibility: Value,
+    },
+    Take {
+        page: PageRef,
+        key: String,
+    },
 }
 
 /// Everything an event names, by the grammar.
@@ -37,6 +54,8 @@ pub(super) struct Named {
     pub entity_slug: Option<String>,
     /// The `[source id, slug]` pairs its label names (`from`, `to`, `origin`).
     pub label_pages: Vec<(String, String)>,
+    /// The facts and takes its value and cause name by key (not the event's own subject, which the event's own rules judge).
+    pub subjects: Vec<NamedSubject>,
 }
 
 /// Whether the text is a uuid: 8-4-4-4-12 hex digits.
@@ -89,7 +108,13 @@ fn text_at(part: Option<&Value>, or_null: bool) -> Option<()> {
 }
 
 /// The references of a subject key held as a parsed array (`inside` when it is the link of a transition).
-fn array_refs(parts: &Value, inside: bool, out: &mut Vec<PageRef>) -> Option<()> {
+fn array_refs(
+    parts: &Value,
+    inside: bool,
+    out: &mut Vec<PageRef>,
+    text: &str,
+    mut subjects: Option<&mut Vec<NamedSubject>>,
+) -> Option<()> {
     let a = parts.as_array()?;
     let tag = a.first()?.as_str()?;
     let arity = |n: usize| (a.len() == n).then_some(());
@@ -101,15 +126,27 @@ fn array_refs(parts: &Value, inside: bool, out: &mut Vec<PageRef>) -> Option<()>
         }
         "f" => {
             arity(5)?;
-            ref_at(a.get(1), false, out)
+            let fingerprint = a.get(3)?.as_str()?;
+            ref_at(a.get(1), false, out)?;
+            if let (Some(subjects), Some(page)) = (subjects.as_mut(), out.last()) {
+                subjects.push(NamedSubject::Fact {
+                    page: page.clone(),
+                    fingerprint: fingerprint.to_owned(),
+                    visibility: a[4].clone(),
+                });
+            }
+            Some(())
         }
         "t" => {
             arity(4)?;
-            ref_at(a.get(1), false, out)
-        }
-        "h" => {
-            arity(4)?;
-            ref_at(a.get(1), false, out)
+            ref_at(a.get(1), false, out)?;
+            if let (Some(subjects), Some(page)) = (subjects.as_mut(), out.last()) {
+                subjects.push(NamedSubject::Take {
+                    page: page.clone(),
+                    key: text.to_owned(),
+                });
+            }
+            Some(())
         }
         "o" => {
             arity(6)?;
@@ -129,24 +166,30 @@ fn array_refs(parts: &Value, inside: bool, out: &mut Vec<PageRef>) -> Option<()>
             if link.as_array()?.first()?.as_str() != Some("l") {
                 return None;
             }
-            array_refs(link, true, out)
+            array_refs(link, true, out, text, None)
         }
         _ => None,
     }
 }
 
-/// The references of a subject key text; `None` when the text is not a key by the grammar.
+/// The references of a subject key text; `None` when the text is not a key by the grammar (a key of a hold is none).
 pub(super) fn key_refs(key: &str) -> Option<Vec<PageRef>> {
+    key_subjects(key, None)
+}
+
+/// As `key_refs`, and with `subjects` the fact or take the key names is added to it.
+fn key_subjects(key: &str, subjects: Option<&mut Vec<NamedSubject>>) -> Option<Vec<PageRef>> {
     let parsed: Value = serde_json::from_str(key).ok()?;
     let mut out = Vec::new();
-    array_refs(&parsed, false, &mut out)?;
+    array_refs(&parsed, false, &mut out, key, subjects)?;
     Some(out)
 }
 
 /// One field of an event's value or cause by its class: `None` when it is not what its class says.
 fn read_field(class: Class, v: &Value, named: &mut Named) -> Option<()> {
     match class {
-        Class::Own | Class::Agg => {}
+        Class::Own | Class::Agg | Class::Bound => {}
+        Class::Hidden => return None,
         Class::Ref => named.refs.push(parse_ref(v.as_str()?)?),
         Class::Lifetime => {
             let lifetime = v.as_str()?;
@@ -157,7 +200,9 @@ fn read_field(class: Class, v: &Value, named: &mut Named) -> Option<()> {
                 .refs
                 .push(PageRef::Lifetime(lifetime.to_ascii_lowercase()));
         }
-        Class::Key => named.refs.extend(key_refs(v.as_str()?)?),
+        Class::Key => named
+            .refs
+            .extend(key_subjects(v.as_str()?, Some(&mut named.subjects))?),
         Class::Slug | Class::Eslug => {
             let slug = v.as_str()?.to_owned();
             if class == Class::Eslug {
@@ -220,6 +265,15 @@ pub(super) fn named_pages(
         refs: key_refs(subject_key)?,
         ..Named::default()
     };
+    // The event's own fact key says what the fact's own visibility is; one that says anything but `world` is hidden whatever the column says.
+    if subject_kind == "fact" {
+        let own: Value = serde_json::from_str(subject_key).ok()?;
+        if own.get(0).and_then(Value::as_str) == Some("f")
+            && own.get(4).and_then(Value::as_str) != Some("world")
+        {
+            return None;
+        }
+    }
     let shape = table::shape(subject_kind, event_type, value)?;
     match value {
         None | Some(Value::Null) => {}
@@ -323,10 +377,7 @@ mod tests {
             refs(json!(["t", l, "claim", 0])),
             Some(vec![PageRef::Lifetime(LT.into())])
         );
-        assert_eq!(
-            refs(json!(["h", s, "kind", "fp"])),
-            Some(vec![slug("notes/a")])
-        );
+        assert_eq!(refs(json!(["h", s, "kind", "fp"])), None);
         assert_eq!(
             refs(json!(["o", l, "dim", "vh", s, null])),
             Some(vec![PageRef::Lifetime(LT.into()), slug("notes/a")])
@@ -678,6 +729,50 @@ mod tests {
                 "fact",
                 "trust.retiered",
                 &fact,
+                Some(&json!({ "from": "a", "to": "b" })),
+                &cause
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn a_fact_or_take_a_value_or_cause_names_is_listed_with_its_own_key_and_a_private_own_key_hides_the_event()
+     {
+        let l = format!("L:{LT}");
+        let own = json!(["f", l, 2, "fp0", "world"]).to_string();
+        let fact = json!(["f", l, 3, "fp1", "private"]).to_string();
+        let take = json!(["t", l, "claim", 0]).to_string();
+        let cause = json!({ "op": "trust.propagation", "inputs": [
+            { "subject_key": fact, "event_key": "ab" }, { "subject_key": take, "event_key": "cd" }] });
+        let named = named_pages(
+            "fact",
+            "trust.retiered",
+            &own,
+            Some(&json!({ "from": "a", "to": "b" })),
+            &cause,
+        )
+        .unwrap();
+        assert_eq!(
+            named.subjects,
+            vec![
+                NamedSubject::Fact {
+                    page: PageRef::Lifetime(LT.into()),
+                    fingerprint: "fp1".into(),
+                    visibility: json!("private")
+                },
+                NamedSubject::Take {
+                    page: PageRef::Lifetime(LT.into()),
+                    key: take
+                },
+            ]
+        );
+        let private_own = json!(["f", l, 2, "fp0", "private"]).to_string();
+        assert!(
+            named_pages(
+                "fact",
+                "trust.retiered",
+                &private_own,
                 Some(&json!({ "from": "a", "to": "b" })),
                 &cause
             )

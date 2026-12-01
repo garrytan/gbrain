@@ -85,7 +85,15 @@ parityTest('a remote belief history read hides a held event and any event keyed 
   expect(JSON.stringify(remote)).not.toContain('hash-of-held');
   // A subject key or a window that holds only a held event answers as one that matches nothing, and the cursor passes it.
   expect(await read({ subjectKey: hk('fact', 'hash-of-held-fact-text') })).toEqual([]);
-  expect((await read({ limit: 1 })).map(r => r.key)).toContain(fk('seen-plain'));
+  const walked: string[] = [];
+  let cursor = 0;
+  for (let i = 0; i < 10; i += 1) {
+    const one = await read({ limit: 1, afterId: cursor });
+    if (one.length === 0) break;
+    walked.push(`${one[0]!.type} ${one[0]!.key}`);
+    cursor = one[0]!.id;
+  }
+  expect(named(walked.map(w => ({ key: w.slice(w.indexOf(' ') + 1), type: w.slice(0, w.indexOf(' ')) })))).toEqual(named(remote));
   // Without `remote` the events are all read, as they were.
   const local = (await engine.readBeliefHistoryRows({ ...base, remote: false } as never)).filter(r => String(r.event_type) === 'trust.held');
   expect(local).toHaveLength(3);

@@ -10,23 +10,23 @@ use std::sync::OnceLock;
 
 pub(super) const TABLE: &str = r##"
 # What a batch's cause may carry on any event it writes (the cause its caller gave, and the operation and publication).
-@BATCH op request proposal action refused hold guard purge_request derived_walk owner_decision.tier owner_decision.via owner_decision.action owner_decision.by
+@BATCH op:own request:own proposal:own action:own refused:own hold:own guard:own purge_request:own derived_walk:own owner_decision.tier:own owner_decision.via:own owner_decision.action:own owner_decision.by:own
 # The value of a subject, as its writer builds it.
-@FACT claim_metric claim_period claim_unit claim_value confidence context count entity:ref event_type fact kind notability valid_from valid_until value
-@TAKE active claim holder kind resolved_at resolved_by resolved_outcome resolved_quality resolved_source resolved_unit resolved_value since_date source until_date weight
-@LINK origin_field link_kind resolution_type assertion_tense context
-@TRANS date_precision line_hash
+@FACT claim_metric:own claim_period:own claim_unit:own claim_value:own confidence:own context:own count:own entity:ref event_type:own fact:own kind:own notability:own valid_from:own valid_until:own value:own
+@TAKE active:own claim:own holder:own kind:own resolved_at:own resolved_by:own resolved_outcome:own resolved_quality:own resolved_source:own resolved_unit:own resolved_value:own since_date:own source:own until_date:own weight:own
+@LINK origin_field:own link_kind:own resolution_type:own assertion_tense:own context:own
+@TRANS date_precision:own line_hash:own
 # The pages a subject's label names, and the keys and lifetimes a move or a replacement names.
-@LFACT row label.subject_slug:slug label.entity_slug:eslug
-@LTAKE row label.slug:slug
+@LFACT row:own label.subject_slug:slug label.entity_slug:eslug
+@LTAKE row:own label.slug:slug
 @LLINK label.from:pair label.to:pair label.origin:pair
 @FROM from_key:key from_lifetime:lifetime
 @REPLACES replaces:key
 @REPLACED replaced_by:key
-@INPUTS inputs[].subject_key:key inputs[].event_key
-@REPLAY cause request_id outcome
-@RUN op run row
-@BACKFILL version at_coverage_start
+@INPUTS inputs[].subject_key:key inputs[].event_key:bound
+@REPLAY cause:own request_id:own outcome:own
+@RUN op:own run:own row:own
+@BACKFILL version:own at_coverage_start:own
 
 fact fact.asserted | @FACT | @BATCH @LFACT @REPLACES @BACKFILL
 fact fact.revised | @FACT | @BATCH @LFACT @BACKFILL
@@ -42,36 +42,36 @@ link link.retracted | - | @BATCH @LLINK
 link_transition link.transition_added,link.transition_revised | @TRANS | @BATCH label.from:pair label.to:pair
 link_transition link.transition_removed | - | @BATCH label.from:pair label.to:pair
 
-page page.published | revision_before revision_after snapshot counts:agg deleted | @BATCH @BACKFILL
-page page.deleted,page.expired,page.restored,page.reverted,page.merged,page.view_changed,page.visibility_changed | revision_before revision_after hard materialized visible | @BATCH
+page page.published | revision_before:own revision_after:own snapshot:own counts:agg deleted:own | @BATCH @BACKFILL
+page page.deleted,page.expired,page.restored,page.reverted,page.merged,page.view_changed,page.visibility_changed | revision_before:own revision_after:own hard:own materialized:own visible:own | @BATCH
 page page.renamed | old_slug:slug new_slug:slug absorbed_lifetime:lifetime | @BATCH
 page page.purged | - | @BATCH @REPLAY
-page backfill | backfill_complete versions reasons coverage_start | op purge_epoch
-page baseline | revision_after snapshot counts:agg deleted | op run
-page reconcile | revision_after full_set counts:agg deleted absent | op drift prior_event uncertified_from absent
+page backfill | backfill_complete:own versions:own reasons:own coverage_start:own | op:own purge_epoch:own
+page baseline | revision_after:own snapshot:own counts:agg deleted:own | op:own run:own
+page reconcile | revision_after:own full_set:own counts:agg deleted:own absent:own | op:own drift:own prior_event:own uncertified_from:own absent:own
 
 fact baseline | @FACT | @RUN label.subject_slug:slug label.entity_slug:eslug
 take baseline | @TAKE | @RUN label.slug:slug
-link baseline | @LINK | op run @LLINK
-link_transition baseline | @TRANS | op run label.from:pair label.to:pair
-fact reconcile | @FACT | op drift prior_event uncertified_from absent @LFACT
-take reconcile | @TAKE | op drift prior_event uncertified_from absent @LTAKE
-link reconcile | @LINK | op drift prior_event uncertified_from absent @LLINK
-link_transition reconcile | @TRANS | op drift prior_event uncertified_from absent label.from:pair label.to:pair
+link baseline | @LINK | op:own run:own @LLINK
+link_transition baseline | @TRANS | op:own run:own label.from:pair label.to:pair
+fact reconcile | @FACT | op:own drift:own prior_event:own uncertified_from:own absent:own @LFACT
+take reconcile | @TAKE | op:own drift:own prior_event:own uncertified_from:own absent:own @LTAKE
+link reconcile | @LINK | op:own drift:own prior_event:own uncertified_from:own absent:own @LLINK
+link_transition reconcile | @TRANS | op:own drift:own prior_event:own uncertified_from:own absent:own label.from:pair label.to:pair
 
 # A tier change of one subject, or of a stream's subjects at once (the summary counts every subject of the stream, hidden ones too).
-page trust.retiered | from to | @BATCH @INPUTS
-fact trust.retiered | from to | @BATCH @INPUTS @LFACT
-take trust.retiered | from to | @BATCH @INPUTS @LTAKE
-page trust.retiered#summary | summary subjects:agg to:agg | op manifest
+page trust.retiered | from:own to:own | @BATCH @INPUTS
+fact trust.retiered | from:own to:own | @BATCH @INPUTS @LFACT
+take trust.retiered | from:own to:own | @BATCH @INPUTS @LTAKE
+page trust.retiered#summary | summary:own subjects:agg to:agg | op:own manifest:own
 page,fact,take trust.contested | - | @BATCH
-fact,take trust.held | value_hash | @BATCH
-page,fact,take,link,link_transition derived.hidden | - | @BATCH row
-page,fact,take,link,link_transition redaction.released | releases[].field releases[].purge_request releases[].released_hash | op released_by
+fact,take trust.held | value_hash:hidden | @BATCH
+page,fact,take,link,link_transition derived.hidden | - | @BATCH row:own
+page,fact,take,link,link_transition redaction.released | releases[].field:own releases[].purge_request:own releases[].released_hash:own | op:own released_by:own
 
-coverage coverage.started,coverage.stopped | - | op run
-coverage coverage.complete | - | op run certified pages unkeyable_slugs:slugs unbaselined_slugs:slugs
-coverage coverage.restored | - | op restore_id archived_at purge_replay replays
+coverage coverage.started,coverage.stopped | - | op:own run:own
+coverage coverage.complete | - | op:own run:own certified:own pages:own unkeyable_slugs:slugs unbaselined_slugs:slugs
+coverage coverage.restored | - | op:own restore_id:own archived_at:own purge_replay:own replays:own
 "##;
 
 /// What a field of a value or a cause is (the classes of the table).
@@ -95,6 +95,10 @@ pub(super) enum Class {
     Pair,
     /// An aggregate over other subjects of the page: not read, and hidden from a remote caller by the served layer.
     Agg,
+    /// Derived from text the event's own visibility does not cover (a hash of held text): the event is never read by a remote caller.
+    Hidden,
+    /// A hash bound to a subject key named beside it (the field names a `key` sibling); it names nothing by itself.
+    Bound,
 }
 
 impl Class {
@@ -109,6 +113,8 @@ impl Class {
             "slugs" => Class::Slugs,
             "pair" => Class::Pair,
             "agg" => Class::Agg,
+            "hidden" => Class::Hidden,
+            "bound" => Class::Bound,
             _ => return None,
         })
     }
@@ -134,7 +140,9 @@ pub(super) struct Shape {
 fn add_field(map: &mut Fields, token: &str) {
     let mut halves = token.split(':');
     let path = halves.next().unwrap_or_default();
-    let class = halves.next().unwrap_or("own");
+    let Some(class) = halves.next() else {
+        panic!("belief event table: {token} has no class (name one: {token}:own is plain content)");
+    };
     let class = Class::parse(class)
         .unwrap_or_else(|| panic!("belief event table: unknown class {class} in {token}"));
     let parts: Vec<&str> = path.split('.').collect();
