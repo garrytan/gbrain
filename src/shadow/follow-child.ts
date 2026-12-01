@@ -43,6 +43,8 @@ export const FOLLOW_CHILD_QUEUE_BOUND = 1024;
 const WRITE_EVERY_MS = 1_000;
 /** The watermark reason while a confirmed seal waits for its commit (seal.ts reads the primary a second time first). */
 export const SEAL_CONFIRM_PENDING = 'seal_confirm_pending';
+/** Watermark reasons that record only a session start's doubt, never a known loss: a restart that finds one may still take recall samples. */
+const CARRIED_DOUBT = new Set(['not_reconciled', 'follower_session_start', SEAL_CONFIRM_PENDING]);
 /** A commit for another mark, or with no confirmation waiting: the seal is dropped. */
 export const SEAL_COMMIT_MISMATCH = 'seal_commit_mismatch';
 const FOREIGN_FILE = 'follower-invalidations.jsonl';
@@ -201,6 +203,8 @@ export class FollowChild {
   private confirmedPending: { seal: { db_at: string | null; watermark: Watermark }; reason: string | null } | null = null;
   /** The seal this session wrote; dropped by anything that happens after it. */
   private seal: FollowerSeal | null = null;
+  /** The saved watermark showed a loss (a failed apply, a sequence gap, a dirty relation) when this session started: coverage stays unsound until a full pass, never hidden by the session's own start doubt. */
+  private carriedLoss = false;
 
   constructor(private readonly o: FollowChildOptions) {
     this.now = o.now ?? Date.now;
@@ -217,6 +221,8 @@ export class FollowChild {
       allocators: { verified: false, checked_at: null },
     };
     delete this.file.seal; // only the owner start below may use it, and never twice
+    const saved = keep?.watermark;
+    this.carriedLoss = saved !== undefined && !saved.valid && !CARRIED_DOUBT.has(saved.invalidated_reason ?? '');
     if (!o.owner()) { delete this.file.continuity; return; }
     this.wasOwner = true;
     // Why no seal is taken over, named in status: a close that would not seal left its own reason.
@@ -406,9 +412,10 @@ export class FollowChild {
   /**
    * Whether the store's coverage is as sound as at the session start: the watermark is valid, or no invalidation that
    * needs a full pass came after `atStart` (`fullInvalidations()` when the session started). A failed apply, a sequence
-   * gap or a foreign write the session saw leaves it unsound until a full pass restores the watermark.
+   * gap or a foreign write the session saw leaves it unsound until a full pass restores the watermark; so does a loss the
+   * saved watermark already showed when the session started (`carriedLoss`).
    */
-  coverageSound(atStart: number): boolean { return this.file?.watermark.valid === true || this.fullInvalidationCount === atStart; }
+  coverageSound(atStart: number): boolean { return this.file?.watermark.valid === true || (!this.carriedLoss && this.fullInvalidationCount === atStart); }
 
   /**
    * The barrier's answer, handed out by the `barrier` call: the child has applied every apply line before it and the
@@ -598,6 +605,7 @@ export class FollowChild {
     }
     if (this.fullAt === null && this.provisionalAt === null && this.dirty.size === 0 && !file.watermark.valid) {
       file.watermark = { valid: true, through: new Date(since).toISOString(), invalidated_reason: null };
+      this.carriedLoss = false;
     }
   }
 

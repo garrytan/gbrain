@@ -75,7 +75,7 @@ const blockEvidence = (dir: string): (() => void) => {
   return () => { rmSync(path, { force: true }); if (existsSync(aside)) renameSync(aside, path); };
 };
 
-/** A shadow child in its own process, reading the read lines the test writes to its stdin. `signals` installs the CLI's termination handlers; with `hang`, the Rust read of slug `hang` never returns. */
+/** A shadow child in its own process, reading the read lines the test writes to its stdin. `signals` installs the CLI's termination handlers; with `hang`, the Rust read of slug `hang` never returns; the Rust read of slug `slow` takes 300 ms. */
 function childProcess(dir: string, o: { flushMs?: number; signals?: boolean; hang?: boolean } = {}): { proc: ChildProcess; exited: Promise<number | null>; send: (line: string) => void; end: () => void } {
   const file = join(tmp(), 'child.ts');
   const src = (p: string) => JSON.stringify(join(import.meta.dir, '..', 'src', 'shadow', p));
@@ -86,7 +86,7 @@ const n = await runShadowChild(dir!, {
   input: process.stdin, writeControl: () => {}, flushMs: ${o.flushMs ?? 20}, heartbeatMs: 60000, childId: 'k1',
   loadAddon: async () => ({ ok: true, addon: { target: 'linux-x64-glibc', engineAbi: 1, engineBuild: 'b1', catalogVersion: 3 } }) as never,
   addonSha256: () => 'a'.repeat(64), capabilities: () => ['search', 'pages'], readinessPolicyHash: () => 'p1',
-  openEngine: () => ({ async connect() {}, async disconnect() {}, getPage: (slug: string) => (${o.hang ? "slug === 'hang' ? new Promise(() => {}) : " : ''}Promise.resolve({ slug })) }) as never,
+  openEngine: () => ({ async connect() {}, async disconnect() {}, getPage: (slug: string) => (${o.hang ? "slug === 'hang' ? new Promise(() => {}) : " : ''}slug === 'slow' ? new Promise((r) => setTimeout(() => r({ slug }), 300)) : Promise.resolve({ slug })) }) as never,
   exit: (code: number) => process.exit(code),
 });
 process.exit(n >= 0 ? 0 : 2);
@@ -155,6 +155,21 @@ describe('a child that dies before it signs out', () => {
     const s = status(dir);
     expect(s.evidence?.evidence_missing).toBeUndefined();
     expect(s.reads?.ops).toEqual([{ op: 'getPage', successful: 1, minimum: expect.any(Number) }]);
+  }, 30_000);
+
+  test('a service stop (SIGTERM) with reads queued behind a running comparison starts none of them: the record goes and the epoch stays whole', async () => {
+    const dir = seeded();
+    const c = childProcess(dir, { flushMs: 600_000, signals: true });
+    c.send(read('slow', DAY1)); // settles within the signal's settle wait
+    await until(() => writerRecords(dir).length === 1);
+    c.send(read('q1', DAY1 + 1)); c.send(read('q2', DAY1 + 2)); // queued behind it
+    await new Promise((r) => setTimeout(r, 100));
+    c.proc.kill('SIGTERM');
+    expect(await c.exited).toBe(143);
+    expect(writerRecords(dir)).toEqual([]); // before the fix: the next queued read began after the sign-out and left a new writer record (writer_interrupted: a reseed)
+    const s = status(dir);
+    expect(s.evidence?.evidence_missing).toBeUndefined();
+    expect(s.reads?.ops).toEqual([{ op: 'getPage', successful: 1, minimum: expect.any(Number) }]); // the queued reads are shed, never compared
   }, 30_000);
 
   test('a service stop (SIGTERM) while a comparison is still in flight records the epoch as missing (comparison_interrupted)', async () => {

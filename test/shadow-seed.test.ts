@@ -14,7 +14,7 @@
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
@@ -392,7 +392,26 @@ describe('gbrain engine shadow seed', () => {
     });
   }, 60_000);
 
-  withAddon('--reseed --yes moves a plain file standing where the ledger folder goes aside, and refuses on a ledger path it cannot read', async () => {
+  withAddon('--reseed --yes moves a ledger folder that is a link aside as the link, and never moves files out of the folder it names', async () => {
+    await fill();
+    await inHome(async (dir, deps) => {
+      expect(await runEngineShadow(['seed'], { ...deps, ...capture().deps })).toBe(0);
+      const elsewhere = join(dir, 'elsewhere');
+      mkdirSync(elsewhere);
+      const row = '{"ts":"2026-11-28T00:00:00.000Z","op":"getPage","outcome":"match","epoch_id":"old","primary_ms":1,"rust_ms":1,"primary_rows":1,"rust_rows":1}';
+      writeFileSync(join(elsewhere, '2026-11-28.jsonl'), `${row}\n`);
+      writeFileSync(join(elsewhere, '2026-11-29.jsonl'), `${row}\n${row.slice(0, 20)}`); // a damaged day file in the folder the link names
+      symlinkSync(elsewhere, join(dir, 'ledger'));
+      const reseed = capture();
+      expect(await runEngineShadow(['seed', '--reseed', '--yes'], { ...deps, ...reseed.deps })).toBe(0);
+      expect(readdirSync(elsewhere).sort()).toEqual(['2026-11-28.jsonl', '2026-11-29.jsonl']); // before the fix: the damaged file was moved out of the linked folder
+      const retired = readdirSync(join(dir, 'retired'));
+      expect(lstatSync(join(dir, 'retired', retired[0]!, 'ledger')).isSymbolicLink()).toBe(true); // moved as the link, never followed
+      expect(existsSync(join(dir, 'ledger'))).toBe(false);
+    });
+  }, 60_000);
+
+  withAddon('--reseed --yes moves a plain file or a link that loops standing where the ledger folder goes aside, and refuses on a ledger folder it cannot read', async () => {
     await fill();
     await inHome(async (dir, deps) => {
       expect(await runEngineShadow(['seed'], { ...deps, ...capture().deps })).toBe(0);
@@ -405,12 +424,23 @@ describe('gbrain engine shadow seed', () => {
     });
     await inHome(async (dir, deps) => {
       expect(await runEngineShadow(['seed'], { ...deps, ...capture().deps })).toBe(0);
-      symlinkSync(join(dir, 'ledger'), join(dir, 'ledger')); // a link to itself: reading it fails (ELOOP)
+      symlinkSync(join(dir, 'ledger'), join(dir, 'ledger')); // a link to itself: a read would fail (ELOOP)
       const reseed = capture();
-      expect(await runEngineShadow(['seed', '--reseed', '--yes'], { ...deps, ...reseed.deps })).not.toBe(0); // before the fix: 0, read as no ledger folder
-      expect(reseed.err.join('\n')).toContain('the ledger folder could not be read (ELOOP)');
+      expect(await runEngineShadow(['seed', '--reseed', '--yes'], { ...deps, ...reseed.deps })).toBe(0); // a link is moved aside as the link, never read
+      const retired = readdirSync(join(dir, 'retired'));
+      expect(lstatSync(join(dir, 'retired', retired[0]!, 'ledger')).isSymbolicLink()).toBe(true);
+      expect(lstatSync(join(dir, 'ledger'), { throwIfNoEntry: false })).toBeUndefined();
     });
-  }, 60_000); // two seeded homes, each with a full seed and a reseed: past the 5 s default on a slow machine
+    if (process.getuid?.() !== 0) await inHome(async (dir, deps) => { // root reads any folder: no refusal to see
+      expect(await runEngineShadow(['seed'], { ...deps, ...capture().deps })).toBe(0);
+      mkdirSync(join(dir, 'ledger'), { mode: 0o000 }); // a folder it cannot read: the reseed refuses and moves nothing
+      try {
+        const reseed = capture();
+        expect(await runEngineShadow(['seed', '--reseed', '--yes'], { ...deps, ...reseed.deps })).not.toBe(0);
+        expect(reseed.err.join('\n')).toContain('the ledger folder could not be read (EACCES)');
+      } finally { chmodSync(join(dir, 'ledger'), 0o700); }
+    });
+  }, 90_000); // two seeded homes, each with a full seed and a reseed: past the 5 s default on a slow machine
 
   withAddon('refuses while shadow mode is on, and maps a locked store to the same step', async () => {
     await inHome(async (dir, deps) => {

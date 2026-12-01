@@ -11,6 +11,8 @@
  *     (`comparison_interrupted`): its row, and any privacy question it would have left open, is never written. A day file
  *     written that is gone by then, or by the next append to it, records the epochs of its rows as lost
  *     (`ledger_file_missing`); so does one that is another file under its name, or shorter than this writer left it.
+ *     A file moved or replaced by another process while an append to it runs is not seen (gbrain itself never moves a
+ *     day file a writer holds: only a reseed moves them, with shadow mode off).
  *
  * A private read set aside as relation_dirty is the only row that holds its privacy check open (no rerun says it again),
  * so a failed append keeps such rows for the next flush (at most SHADOW_PRIVATE_DIRTY_HOLD_ROWS). Written twice, a kept row

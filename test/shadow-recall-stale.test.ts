@@ -39,10 +39,9 @@ const ledger = (dir: string): Array<Record<string, unknown>> => {
  * Runs one child over `lines`; Rust answers `rust`. Returns the recall references the child asked for and its ledger rows.
  * `during` runs while the Rust call is in flight, with a way to write lines to the child.
  */
-async function run(lines: string[], rust: unknown[], during?: (send: (line: string) => void) => Promise<void>): Promise<{ recallAsks: number; rows: Array<Record<string, unknown>> }> {
-  const dir = mkdtempSync(join(tmpdir(), 'gbrain-shadow-recall-stale-'));
-  dirs.push(dir);
-  writeSeedRecord(dir, SEED);
+async function run(lines: string[], rust: unknown[], during?: (send: (line: string) => void) => Promise<void>, at?: string): Promise<{ recallAsks: number; rows: Array<Record<string, unknown>>; dir: string }> {
+  const dir = at ?? mkdtempSync(join(tmpdir(), 'gbrain-shadow-recall-stale-'));
+  if (!at) { dirs.push(dir); writeSeedRecord(dir, SEED); }
   const input = new PassThrough();
   let recallAsks = 0;
   const writeControl = (line: string): void => {
@@ -57,7 +56,7 @@ async function run(lines: string[], rust: unknown[], during?: (send: (line: stri
   for (let i = 0; i < 50; i++) await tick(); // the recall ask, when there is one, is sent right after the comparison
   input.end();
   await done;
-  return { recallAsks, rows: ledger(dir).filter((r) => r.op === 'searchVector') };
+  return { recallAsks, rows: ledger(dir).filter((r) => r.op === 'searchVector'), dir };
 }
 
 describe('recall scoring of stale vector reads', () => {
@@ -115,6 +114,16 @@ describe('recall scoring of stale vector reads', () => {
     });
     expect(r.rows).toHaveLength(1);
     expect(r.recallAsks).toBe(0); // before the fix: 1, coverage read sound again by the time the answers were compared
+  });
+
+  test('a restarted follower whose saved watermark still shows a loss (a failed apply) takes no recall sample until a full pass', async () => {
+    const pass = JSON.stringify({ t: 'rpc', id: 7, method: 'watermark', args: { valid: true, since: Date.now() + 1_000 } }) + '\n';
+    const first = await run([pass, JSON.stringify({ t: 'watermark', valid: false, reason: 'apply_failed:busy' }) + '\n'], hits(['a', 'b', 'c'])); // the session ends with the loss on disk
+    const restarted = await run([vectorRead()], hits(['a', 'b', 'c']), undefined, first.dir);
+    expect(restarted.rows).toHaveLength(1);
+    expect(restarted.recallAsks).toBe(0); // before the fix: 1, the restart's own session-start doubt hid the saved loss
+    const clean = await run([pass], hits(['a', 'b', 'c'])); // control: a session that ended with coverage sound
+    expect((await run([vectorRead()], hits(['a', 'b', 'c']), undefined, clean.dir)).recallAsks).toBe(1);
   });
 
   test('control: after a full pass restores coverage, a fresh vector read asks again', async () => {

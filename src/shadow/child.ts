@@ -385,12 +385,12 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
   if (!openTimedOut) try { deps.writeControl('{"t":"hb"}\n'); } catch { /* parent gone */ }
 
   const pending: ReadEvent[] = [];
-  let handled = 0; let paused = false;
+  let handled = 0; let paused = false; let closing = false;
   // Finished comparisons reach disk within a couple of seconds even when no more reads arrive; a kill loses at most that window, and the writer record it leaves makes the epoch read missing (evidence-writer.ts).
   const ledger = createEvidenceWriter({ dir: shadowDir, now, flushMs: deps.flushMs, exit: deps.exit, afterFlush: () => { summary.updated_at = new Date(now()).toISOString(); writeSummaryFile(shadowDir, summary); } });
   const flush = ledger.flush;
-  // A termination signal (a service stop signals the whole process group) runs the cleanup pass, then exits: asks end unanswered (an open privacy check is written open), comparisons get SHADOW_SIGNAL_SETTLE_MS to write their rows, then the held rows are appended and the writer records go; a comparison still running records its epoch as lost (evidence-writer.ts).
-  const releaseSignalEnd = registerCleanup('shadow-evidence', async () => { ask.closeAll(); await ledger.idle(SHADOW_SIGNAL_SETTLE_MS); ledger.finish(); });
+  // A termination signal (a service stop signals the whole process group) runs the cleanup pass, then exits: asks end unanswered (an open privacy check is written open), comparisons get SHADOW_SIGNAL_SETTLE_MS to write their rows, then the held rows are appended and the writer records go; a comparison still running records its epoch as lost (evidence-writer.ts). A read still queued, or arriving, then is shed, never begun: begun after the sign-out, its writer record would outlive the exit and force a reseed.
+  const releaseSignalEnd = registerCleanup('shadow-evidence', async () => { closing = true; summary.child_shed += pending.splice(0).length; ask.closeAll(); await ledger.idle(SHADOW_SIGNAL_SETTLE_MS); ledger.finish(); });
 
   const begun = new WeakMap<ReadEvent, string | null>(); const epochOf = (event: ReadEvent): string | null => (begun.has(event) ? begun.get(event)! : curEpoch()); // the epoch a comparison began under (its writer record's): a read begun as a client stays a no-epoch row after a takeover
   const record = (event: ReadEvent, c: Classification, rustMs: number | null, rustRows: number | null, rerun?: string, privacyOpen = false): void => {
@@ -602,11 +602,11 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
     if (event.t === 'write') { const q = sampleQualifyingWeight(`${line}\n`); received += 1 + droppedWeight(event.dropped); receivedQualifying += q; writes.handle(event as never, line.length, q); continue; } // the weight the serving process counted when it sent the line (write-compare.ts sampleWeight)
     if (event.t === 'stats' && event.counters) { summary.primary = { ...newMirrorCounters(), ...event.counters }; summary.primary_pid = event.pid; continue; }
     if (event.t !== 'read' || paused) continue;
-    if (pending.length >= SHADOW_CHILD_QUEUE_BOUND) { summary.child_shed++; continue; }
+    if (closing || pending.length >= SHADOW_CHILD_QUEUE_BOUND) { summary.child_shed++; continue; }
     pending.push(event as ReadEvent);
     void drain();
   }
-  if (deps.exit) unrefTimer(setTimeout(() => { summary.child_shed += pending.length; writes.abandon(); ledger.finish(); deps.exit!(0); }, deps.exitDeadlineMs ?? SHADOW_CHILD_EXIT_DEADLINE_MS));
+  if (deps.exit) unrefTimer(setTimeout(() => { closing = true; summary.child_shed += pending.splice(0).length; writes.abandon(); ledger.finish(); deps.exit!(0); }, deps.exitDeadlineMs ?? SHADOW_CHILD_EXIT_DEADLINE_MS));
   // The serving process wrote down, durably and before any line reached the pipe, how many write samples it owes this session (`write-owed.<session>.json`). What it owed and this child never read was dropped in its pipe at its exit: it is
   // booked as `pipe_unflushed`, settled in this child's own saves. A file that is there and cannot be read stays, and status reads it as no evidence.
   const owedRecord = readOwed(shadowDir, session);

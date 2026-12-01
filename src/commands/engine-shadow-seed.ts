@@ -583,8 +583,8 @@ function retireLedgerOrSay(dir: string, to: string, err: (line: string) => void)
  * no plain file, such as a link or a named pipe, which is moved unread: a read never follows it or waits on it) into
  * `<to>/ledger/`. The new epoch reads the day files from the day before it starts, and one damaged line in a file it
  * shares with the retired generation would keep its reads, search and privacy evidence missing: a reseed must recover.
- * Whole files stay (their rows name the epoch they belong to). Anything else standing at the ledger path (a plain file or
- * a link to nothing, which would fail every append of the new epoch) is moved aside whole. Called with no shadow child running (shadow mode
+ * Whole files stay (their rows name the epoch they belong to). Anything else standing at the ledger path (a plain file, or
+ * any link, which is never followed) is moved aside whole. Called with no shadow child running (shadow mode
  * off, the store's lock held, or no store at all); a rerun after a stop moves what is still there. Returns null, or the
  * error code when the ledger path exists and cannot be read: nothing is moved then.
  */
@@ -596,15 +596,20 @@ function retireDamagedLedger(dir: string, to: string): string | null {
     for (let n = 1; existsSync(target); n++) target = join(to, 'ledger', `${name}.${n}`); // never over an earlier copy
     renameSync(path, target);
   };
+  const moveWhole = (): null => {
+    let target = join(to, 'ledger');
+    for (let n = 1; existsSync(target); n++) target = join(to, `ledger.${n}`); // never over an earlier copy
+    renameSync(from, target);
+    return null;
+  };
+  // A link at the ledger path is moved aside as the link, never followed: the folder it names is not this shadow's to empty.
+  if (lstatSync(from, { throwIfNoEntry: false })?.isSymbolicLink()) return moveWhole();
   let names: string[];
   try { names = readdirSync(from).filter((n) => /^\d{4}-\d{2}-\d{2}\.jsonl$/.test(n)); } catch (e) {
     const code = (e as NodeJS.ErrnoException).code;
     if (code === 'ENOENT' && !lstatSync(from, { throwIfNoEntry: false })) return null; // no ledger folder: nothing to move
     if (code !== 'ENOTDIR' && code !== 'ENOENT') return typeof code === 'string' && /^[A-Z0-9_]{1,32}$/.test(code) ? code : 'unreadable';
-    let target = join(to, 'ledger');
-    for (let n = 1; existsSync(target); n++) target = join(to, `ledger.${n}`); // never over an earlier copy
-    renameSync(from, target);
-    return null;
+    return moveWhole();
   }
   for (const name of names) {
     const rows = readLedgerDay(join(from, name));

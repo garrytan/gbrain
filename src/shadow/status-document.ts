@@ -96,7 +96,9 @@ export function finishedSeedState(dir: string, record: SeedRecord | null = readS
  * day files ends in a cut-off line (a writer that writes no loss record, such as a client child, died mid-append), else
  * `:ledger_unreadable` when a day file or the ledger folder cannot be read (the status then has no reads), read
  * synchronously from files alone (no database, no wait); null when no shadow runs for the brain or no readable manifest exists. The swap plan re-checks it after its
- * last wait against the token of the status it judges (plan.ts `evidenceToken`), so a loss that lands during that wait refuses. */
+ * last wait against the token of the status it judges (plan.ts `evidenceToken`), so a loss record, or a day file left cut off
+ * or unreadable, that lands during that wait refuses. A day file deleted or cut back at a line end during that wait
+ * changes no token: such a hand edit is not seen there (a running evidence writer records it when it next appends or ends). */
 export function readConfiguredEpochId(config: () => Pick<EngineConfig, 'engine' | 'database_path' | 'database_url'> | null): string | null {
   const c = config();
   const key = c ? shadowBrainKey(c) : null;
