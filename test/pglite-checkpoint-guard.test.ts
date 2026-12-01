@@ -284,7 +284,8 @@ describe('autocommit write statements take the guard', () => {
 
   test('a query that locks rows writes WAL, so it is a write; a query that only reads is not', () => {
     for (const sql of ['/* batch */ SELECT * FROM t FOR UPDATE', 'SELECT * FROM t WHERE id = 1 FOR NO KEY UPDATE', 'select * from t for share',
-      'SELECT * FROM t FOR KEY SHARE SKIP LOCKED', 'WITH x AS (SELECT id FROM t FOR UPDATE) SELECT * FROM x'])
+      'SELECT * FROM t FOR KEY SHARE SKIP LOCKED', 'WITH x AS (SELECT id FROM t FOR UPDATE) SELECT * FROM x',
+      '/* batch */ SELECT id FROM t FOR /* lock */ UPDATE', 'SELECT id FROM t FOR -- lock\n NO KEY UPDATE'])
       expect(writesWal(sql)).toBe(true);
     for (const sql of ['SELECT * FROM t', '/* batch */ SELECT id, forecast FROM t', 'SELECT 1 AS for_update'])
       expect(writesWal(sql)).toBe(false);

@@ -303,6 +303,7 @@ describe('a withReservedConnection callback cannot change the read-only mode of 
         ["SELECT set_config('statement_timeout', '2s', true), current_setting('transaction_read_only') AS transaction_read_only"],
         ["SELECT current_setting('transaction_read_only') transaction_read_only, set_config('statement_timeout', '2s', true)"],
         ["DO $$ BEGIN IF false THEN UPDATE ledger_note SET transaction = 'updated'; END IF; END $$"],
+        ["DO $$ BEGIN SET LOCAL \"transaction_read_only.note\" = 'ok'; END $$"],
       ];
       const { conn, write, rows } = await attempt(mode, allowed);
       expect(conn).toEqual(allowed.map(() => 'resolved'));

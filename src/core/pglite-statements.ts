@@ -364,7 +364,9 @@ function namesReadOnlySetting(sql: string, nonstandard: boolean, inBody = false,
   // after a closing parenthesis (current_setting('...') transaction_read_only) is an alias or type name, not either setting.
   const alias = (at: number) => tokens[at - 1]?.text === ')' || (tokens[at - 1]?.kind === 'word' && tokens[at - 1]!.text.toLowerCase() === 'as');
   return tokens.some((token, at) => token.kind !== 'other' && !skipped.has(at) && (token.kind === 'string' || (tokens[at + 1]?.text !== '.' && !alias(at)))
-    && (body && token.kind === 'string' && !token.unicode ? namesReadOnlySetting(token.text, nonstandard, true, depth + 1) : /transaction_read_only/i.test(token.text)));
+    && (body && token.kind === 'string' && !token.unicode ? namesReadOnlySetting(token.text, nonstandard, true, depth + 1)
+      // A quoted name is one identifier, so it names either setting only when it is one ("transaction_read_only.note" is not).
+      : token.kind === 'quoted' ? READ_ONLY_SETTING_NAMES.has(token.text.toLowerCase()) : /transaction_read_only/i.test(token.text)));
 }
 
 /**

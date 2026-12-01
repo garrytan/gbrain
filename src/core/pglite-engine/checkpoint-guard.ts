@@ -30,7 +30,8 @@ const READ_OR_CONTROL = /^(show|begin|start|commit|end|rollback|abort|savepoint|
  * UPDATE, FOR SHARE, FOR KEY SHARE mark each row it locks, which writes WAL) or is a WITH holding a data-changing statement.
  */
 const QUERY = /^(select|values|table|with)\b/i;
-const ROW_LOCK = /\bfor\s+(no\s+key\s+update|update|key\s+share|share)\b/i;
+/** A row-locking clause, read loosely (FOR and UPDATE or SHARE anywhere) so a comment between its words cannot hide it. */
+const rowLock = (statement: string) => /\bfor\b/i.test(statement) && /\b(update|share)\b/i.test(statement);
 
 /** `sql` after its leading whitespace, semicolons and comments (a line comment ends at CR or LF; block comments nest). */
 function leadingStatement(sql: string): string {
@@ -50,7 +51,7 @@ export function writesWal(sql: string): boolean {
   const statement = leadingStatement(sql);
   if (statement === '' || READ_OR_CONTROL.test(statement)) return false;
   if (/^explain\b/i.test(statement)) return /\banaly[sz]e\b/i.test(statement);
-  return !QUERY.test(statement) || /\binto\b/i.test(statement) || ROW_LOCK.test(statement)
+  return !QUERY.test(statement) || /\binto\b/i.test(statement) || rowLock(statement)
     || (/^with\b/i.test(statement) && /\b(insert|update|delete|merge)\b/i.test(statement));
 }
 
