@@ -5,6 +5,7 @@
   "commit": "57fdfbda89dac7f871c7a1ee6caf98c476b438c7",
   "source": "github",
   "measuredFiles": 5802,
-  "totalFiles": 5802,
-  "mergeExisting": false
+  "totalFiles": 6116,
+  "mergeExisting": true,
+  "coverageOnly": []
 }
