@@ -18,7 +18,7 @@ use crate::{Store, get_json, keys, put_json};
 use serde::{Deserialize, Serialize};
 
 pub(crate) const LIFETIMES: u8 = 0x0a;
-const RECORD: u8 = 0x00;
+pub(crate) const RECORD: u8 = 0x00;
 const OPEN: u8 = 0x01;
 const BY_PAGE: u8 = 0x02;
 
@@ -102,6 +102,14 @@ pub(crate) fn cast_uuid(text: &Option<String>) -> Result<Option<String>> {
 pub(crate) fn record_key(lifetime: &str) -> Vec<u8> {
     let mut key = vec![keys::TRUST, LIFETIMES, RECORD];
     key.extend_from_slice(lifetime.as_bytes());
+    key
+}
+
+/// `t 0x0a 0x01 incarnation \0`: every open lifetime of the incarnation (value: the lifetime id).
+pub(crate) fn open_prefix(incarnation: &str) -> Vec<u8> {
+    let mut key = vec![keys::TRUST, LIFETIMES, OPEN];
+    key.extend_from_slice(incarnation.as_bytes());
+    key.push(0);
     key
 }
 

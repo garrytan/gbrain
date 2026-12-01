@@ -25,9 +25,12 @@
 //! transaction's statement, so a flush error fails the statement and its writes and postings go
 //! together. `Store::write` makes a fresh wrapper for each OCC attempt and each bound statement.
 //!
-//! The flush rebuilds the postings of each touched document (`index.rs`) through the inner handle,
-//! so the postings never mark a document themselves. While the index is off the wrapper reads
-//! nothing and tracks nothing.
+//! The flush stages the postings of each touched document as one pending record (`pending.rs`,
+//! store format 13) through the inner handle, then runs the store's [`Upkeep`]: one pre-fold step
+//! on a store with one writer, in a write of its own or a statement of an explicit transaction
+//! (`prefold.rs`), or a fold of every pending record once enough are pending on a store with
+//! concurrent writers. The postings never mark a document themselves. While the index is off the wrapper
+//! reads nothing and tracks nothing.
 
 use crate::error::{INVALID_STATE, Result, StoreError};
 use crate::keys;
@@ -55,9 +58,24 @@ impl Touched {
     }
 }
 
+/// What a write's flush does with the pending records after staging (`pending.rs`, module docs).
+#[derive(Clone, Copy)]
+pub(crate) enum Upkeep<'h> {
+    /// A store with one writer, a write of its own or a statement of an explicit transaction:
+    /// stage under the pending limit, then one pre-fold step under `hint` for the write attempt
+    /// `ticket`.
+    Prefold {
+        hint: &'h super::prefold::Hint,
+        ticket: super::prefold::Ticket,
+    },
+    /// A store with concurrent writers: stage, then fold every pending record at `FOLD_AT`.
+    Fold,
+}
+
 /// The `Store::write` handle that tracks keyword index inputs (see the module docs).
 pub(crate) struct IndexingWriter<'a> {
     inner: &'a mut dyn KvWrite,
+    upkeep: Upkeep<'a>,
     /// Whether the index is on, read from the state record at the first tracked write.
     enabled: Option<bool>,
     touched: Touched,
@@ -70,9 +88,10 @@ struct PageId {
 }
 
 impl<'a> IndexingWriter<'a> {
-    pub(crate) fn new(inner: &'a mut dyn KvWrite) -> Self {
+    pub(crate) fn new(inner: &'a mut dyn KvWrite, upkeep: Upkeep<'a>) -> Self {
         IndexingWriter {
             inner,
+            upkeep,
             enabled: None,
             touched: Touched::default(),
         }
@@ -131,21 +150,43 @@ impl<'a> IndexingWriter<'a> {
         Ok(Some(touched))
     }
 
-    /// Ends the statement's index work (see the module docs): rebuilds the postings of every
-    /// touched chunk and page from the records as the statement leaves them.
+    /// Ends the statement's index work (see the module docs): stages the postings of every touched
+    /// chunk and page from the records as the statement leaves them (`pending.rs`), then runs the
+    /// store's [`Upkeep`].
     pub(crate) fn flush(mut self) -> Result<()> {
         let Some(touched) = self.resolve()? else {
             return Ok(());
         };
         #[cfg(test)]
         tests::FLUSHED.with(|flushed| flushed.borrow_mut().push(touched.clone()));
+        let upkeep = if super::pending::fold_at_overridden() {
+            Upkeep::Fold
+        } else {
+            self.upkeep
+        };
+        let limit = match upkeep {
+            Upkeep::Fold => None,
+            Upkeep::Prefold { .. } => Some(super::pending::SW_PENDING_LIMIT),
+        };
+        // The first document that drops the cursor record's term deletes the record; it is put
+        // back once, after every document is staged, so the write scans the pending records once.
+        let mut dropped = None;
         for &(page_id, index) in &touched.chunks {
-            super::index::reindex_chunk(self.inner, page_id, index)?;
+            let d = super::index::stage_chunk(self.inner, page_id, index, limit)?;
+            dropped = dropped.or(d);
         }
         for &page_id in &touched.pages {
-            super::index::reindex_page(self.inner, page_id)?;
+            let d = super::index::stage_page(self.inner, page_id, limit)?;
+            dropped = dropped.or(d);
         }
-        Ok(())
+        super::pending::resume_cursor_before(self.inner, dropped)?;
+        match upkeep {
+            Upkeep::Prefold { hint, ticket } => {
+                super::prefold::step(self.inner, hint, ticket)?;
+                Ok(())
+            }
+            Upkeep::Fold => super::pending::maybe_fold(self.inner),
+        }
     }
 }
 

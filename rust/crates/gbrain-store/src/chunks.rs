@@ -398,20 +398,13 @@ fn kept_meta(input: &ChunkInput) -> Map<String, Value> {
         .collect()
 }
 
-/// Writes a chunk record, its postings when the chunk is visible at `view_generation`, and its
-/// share of the stats (the caller stores them).
-fn write_chunk(
-    tx: &mut dyn KvWrite,
-    record: &ChunkRecord,
-    view_generation: u64,
-    stats: &mut StatsDelta,
-) -> Result<()> {
+/// Writes a chunk record and its share of the stats (the caller stores them). The keyword index
+/// (`keyword/index_writer.rs`) keeps its own postings in step; the legacy word postings (`T`) are
+/// gone since store format 14.
+fn write_chunk(tx: &mut dyn KvWrite, record: &ChunkRecord, stats: &mut StatsDelta) -> Result<()> {
     // `chunk_search_vector_trigger` builds the vector before the row is stored and its error aborts the statement.
     crate::keyword::check_chunk_vector(record)?;
     put_json(tx, &keys::chunk(record.page_id, record.chunk_index), record)?;
-    if record.visible_at(view_generation) {
-        put_postings(tx, record)?;
-    }
     stats.chunks += 1;
     stats.total_length += i64::from(record.length);
     Ok(())
@@ -427,9 +420,8 @@ pub(crate) fn seed_chunk(
     vector: Option<(&str, i64, &[f32])>,
 ) -> Result<()> {
     record.length = term_frequencies(&record.chunk_text).1;
-    let view_generation = segment_view_generation(&*tx, record.page_id)?;
     let mut stats = StatsDelta::default();
-    write_chunk(tx, &record, view_generation, &mut stats)?;
+    write_chunk(tx, &record, &mut stats)?;
     add_stats(tx, &stats)?;
     if let Some((model, embedded_at_us, values)) = vector {
         crate::embeddings::put_chunk_vector(
@@ -444,32 +436,13 @@ pub(crate) fn seed_chunk(
     Ok(())
 }
 
-fn put_postings(tx: &mut dyn KvWrite, record: &ChunkRecord) -> Result<()> {
-    for (term, count) in &term_frequencies(&record.chunk_text).0 {
-        tx.put(
-            &keys::posting(term, record.page_id, record.chunk_index),
-            &count.to_be_bytes(),
-        )?;
-    }
-    Ok(())
-}
-
-fn delete_postings(tx: &mut dyn KvWrite, record: &ChunkRecord) -> Result<()> {
-    for term in term_frequencies(&record.chunk_text).0.keys() {
-        tx.delete(&keys::posting(term, record.page_id, record.chunk_index))?;
-    }
-    Ok(())
-}
-
-/// Deletes a chunk record and its postings (deleting a posting that was never written is a
-/// no-op) and takes its share off the stats (the caller stores them). It does not call the
-/// chunk-delete hook.
+/// Deletes a chunk record and its vector and takes its share off the stats (the caller stores
+/// them). It does not call the chunk-delete hook.
 fn remove_chunk_record(
     tx: &mut dyn KvWrite,
     chunk: &ChunkRecord,
     stats: &mut StatsDelta,
 ) -> Result<()> {
-    delete_postings(tx, chunk)?;
     tx.delete(&keys::chunk(chunk.page_id, chunk.chunk_index))?;
     crate::embeddings::remove_chunk_vector(tx, chunk.page_id, chunk.chunk_index)?;
     stats.chunks -= 1;
@@ -525,8 +498,9 @@ pub(crate) fn embedding_dimensions(read: &dyn KvRead) -> Result<usize> {
         .unwrap_or(1536))
 }
 
-/// Replaces a page's chunks with `chunks` (an empty list removes them all). A chunk that keeps
-/// its index keeps its id; the chunk-delete hook gets the ids of the indexes that are gone. When
+/// Replaces a page's chunks with `chunks` (an empty list removes them all). On a merge a chunk that
+/// keeps its index keeps its id; a full replacement (`merge` false) gives every chunk a new id, in
+/// chunk order, as PGLite's delete-then-insert does. The chunk-delete hook gets the ids that are gone. When
 /// `seal` is set the page's `text_projection_revision` becomes its `knowledge_revision`: the
 /// chunks now describe the current text. A `certified` seal (the caller sends chunks it ran
 /// through the protected-fence sanitizer: `sealChunks`) also stamps the page `chunker_version`
@@ -584,14 +558,12 @@ pub(crate) fn replace_chunks_at(
         .values()
         .any(|old| !by_index.contains_key(&old.chunk_index));
     // The rows the write lands on: on a merge, embedded rows first follow their exact chunk to its new index.
+    // A full replacement (not a merge: the seal, the page's own re-chunk) is PGLite's delete-then-insert: every chunk
+    // gets a new id from the shared counter, in chunk order, and every old id goes to the chunk-delete hook.
     let placed = if merge {
         move_displaced_chunks(&previous, &mut old_vectors, chunks, &by_index)
     } else {
-        previous
-            .iter()
-            .filter(|(index, _)| by_index.contains_key(index))
-            .map(|(index, old)| (*index, old.clone()))
-            .collect()
+        HashMap::new()
     };
     let kept_ids: HashSet<u64> = placed.values().map(|old| old.id).collect();
     let mut removed: Vec<u64> = previous
@@ -612,7 +584,6 @@ pub(crate) fn replace_chunks_at(
         0
     };
     let mut stats = StatsDelta::default();
-    let view_generation = segment_view_generation(&*tx, page.id)?;
     // `chunkWriteInvalidations`: a stored chunk the write leaves out (or an empty write that removes any) changes the page.
     let mut changes_chunks = leaves_out;
     for (index, input) in by_index {
@@ -718,7 +689,7 @@ pub(crate) fn replace_chunks_at(
             segment: old.and_then(|old| old.segment),
             embed,
         };
-        write_chunk(tx, &record, view_generation, &mut stats)?;
+        write_chunk(tx, &record, &mut stats)?;
         if let Some((model, embedded_at_us, vector)) = vector {
             crate::embeddings::put_chunk_vector(
                 tx,
@@ -896,10 +867,11 @@ fn next_chunk_id(tx: &mut dyn KvWrite) -> Result<u64> {
 // - A segment chunk is a normal chunk record (`K page_id chunk_index`) whose `segment` field is
 //   set. An inline chunk (`segment` absent) is what `upsert_chunks` and `put_page` write; records
 //   written before the field existed decode as inline chunks, so the format version is unchanged.
-// - `append_segment_chunks(tx, page_id, generation, chunks)` writes the chunks at the indexes
+// - `append_segment_chunks(tx, page_id, generation, chunks, now_us)` writes the chunks at the indexes
 //   after the page's highest existing `chunk_index` (staged, live and retired rows all count, as
 //   PGLite's `COALESCE(MAX(chunk_index), -1) + 1`), in input order, and returns those indexes. It validates `chunk_source` as
-//   `upsert_chunks` does, strips NUL from the text and keeps no vector.
+//   `upsert_chunks` does and strips NUL from the text. A chunk that carries a vector (one reused from a
+//   retired row) keeps it, with its model and recorded input, embedded at `now_us`.
 // - Visibility follows PGLite's `chunkVisibleFilter`: an inline chunk is visible, a segment chunk
 //   is visible when its `body_generation` is at or below the page's body generation. This file
 //   keeps its own copy of that generation, the page's segment view (`publish_segment_chunks`),
@@ -964,10 +936,6 @@ fn segment_view_key(page_id: u64) -> Vec<u8> {
 
 pub(crate) fn read_segment_view(read: &dyn KvRead, page_id: u64) -> Result<SegmentView> {
     Ok(get_json(read, &segment_view_key(page_id))?.unwrap_or_default())
-}
-
-fn segment_view_generation(read: &dyn KvRead, page_id: u64) -> Result<u64> {
-    Ok(read_segment_view(read, page_id)?.generation)
 }
 
 impl ChunkRecord {
@@ -1059,16 +1027,24 @@ pub(crate) fn append_segment_chunks(
     page_id: u64,
     generation: u64,
     chunks: &[SegmentChunkInput],
+    now_us: i64,
 ) -> Result<Vec<u32>> {
     if chunks.is_empty() {
         return Ok(Vec::new());
     }
+    let dims = if chunks
+        .iter()
+        .any(|c| c.chunk.rest.get("embedding").is_some_and(|v| !v.is_null()))
+    {
+        embedding_dimensions(&*tx)?
+    } else {
+        0
+    };
     let first = read_chunks(&*tx, page_id)?
         .iter()
         .map(|c| c.chunk_index + 1)
         .max()
         .unwrap_or(0);
-    let view_generation = segment_view_generation(&*tx, page_id)?;
     let mut stats = StatsDelta::default();
     let mut indexes = Vec::with_capacity(chunks.len());
     for (offset, input) in chunks.iter().enumerate() {
@@ -1078,6 +1054,40 @@ pub(crate) fn append_segment_chunks(
             .ok_or_else(|| StoreError::invalid("chunk_index would pass the largest index"))?;
         let chunk = &input.chunk;
         let text = chunk.chunk_text.replace('\0', "");
+        let meta = kept_meta(chunk);
+        // A reused vector (`reuseSegmentChunkVectors`) is stored as PGLite's insert stores it: the
+        // vector, its model label and recorded input, embedded now.
+        let vector = input_vector(chunk, dims)?;
+        let model = meta
+            .get("model")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        if vector.is_some() && model.is_empty() {
+            return Err(StoreError::invalid(
+                "Embedding model provenance is unknown. Supply an explicit chunk model or run gbrain migrate embeddings --status before an explicit migration.",
+            ));
+        }
+        let embed = match &vector {
+            Some(vector) => EmbedState {
+                dims: u32::try_from(vector.len())
+                    .map_err(|_| StoreError::invalid("vector too long"))?,
+                embedded_at_us: Some(now_us),
+                text_hash: Some(crate::embeddings::text_hash(&text)),
+                input_hash: chunk
+                    .rest
+                    .get("embedding_input_hash")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                pending_since_us: None,
+            },
+            // A segment chunk written without a vector is pending from now, as the Postgres
+            // insert stamps `embedding_pending_since` when the vector is null.
+            None => EmbedState {
+                pending_since_us: Some(now_us),
+                ..EmbedState::default()
+            },
+        };
         let record = ChunkRecord {
             id: next_chunk_id(tx)?,
             page_id,
@@ -1086,7 +1096,7 @@ pub(crate) fn append_segment_chunks(
             chunk_text: text,
             chunk_source: checked_source(chunk)?,
             modality: chunk.modality.clone().unwrap_or_else(|| "text".into()),
-            meta: kept_meta(chunk),
+            meta,
             segment: Some(SegmentPlace {
                 occurrence_id: input.occurrence_id,
                 local_ordinal: input.local_ordinal,
@@ -1094,20 +1104,19 @@ pub(crate) fn append_segment_chunks(
                 raw_byte_end: input.raw_byte_end,
                 body_generation: generation,
             }),
-            // A segment chunk is written without a vector; it carries no pending stamp (the
-            // page-body writer has no clock here), which `readEmbeddingStateCounts` reports as
-            // `unstamped_pending`.
-            embed: EmbedState::default(),
+            embed,
         };
-        write_chunk(tx, &record, view_generation, &mut stats)?;
+        write_chunk(tx, &record, &mut stats)?;
+        if let Some(vector) = vector {
+            crate::embeddings::put_chunk_vector(tx, page_id, index, &model, now_us, &vector)?;
+        }
         indexes.push(index);
     }
     add_stats(tx, &stats)?;
     Ok(indexes)
 }
 
-/// Records the page's new body generation and live occurrence offsets, and writes or removes
-/// the postings of the chunks whose visibility changed.
+/// Records the page's new body generation and live occurrence offsets.
 // The page-body family is the first caller.
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn publish_segment_chunks(
@@ -1116,16 +1125,6 @@ pub(crate) fn publish_segment_chunks(
     generation: u64,
     offsets: BTreeMap<u64, u64>,
 ) -> Result<()> {
-    let before = segment_view_generation(&*tx, page_id)?;
-    if before != generation {
-        for chunk in read_chunks(&*tx, page_id)? {
-            match (chunk.visible_at(before), chunk.visible_at(generation)) {
-                (false, true) => put_postings(tx, &chunk)?,
-                (true, false) => delete_postings(tx, &chunk)?,
-                _ => {}
-            }
-        }
-    }
     put_json(
         tx,
         &segment_view_key(page_id),
@@ -1252,6 +1251,9 @@ pub struct GetChunksOptions {
     /// `requireSafeChunks`: only a page past the chunker-version fence (`safeChunksFilter(p)`)
     /// has chunks to read.
     pub require_safe_chunks: bool,
+    /// `excludePrivate`: only a page the page policy keeps (`facts/privacy.rs` `page_hidden`) has
+    /// chunks to read.
+    pub exclude_private: Option<crate::facts::PrivacyPolicy>,
 }
 
 /// The page's visible chunks as `getChunks` returns them, with their vectors when `with_vectors`. A sealed read takes
@@ -1538,12 +1540,18 @@ impl Store {
         let mut seen = HashSet::new();
         sources.retain(|id| seen.insert(id.clone()));
         let mut rows: Vec<(DocumentKey, String, Value)> = Vec::new();
+        let mut owner_only = crate::facts::OwnerOnlyCache::default();
         for source in sources {
             // The slug is matched as written, and a soft-deleted page is read like a live one: PGLite's
             // chunk read has neither a case fold nor a `deleted_at` filter.
             let Some(page) = read_page(&*read, &source, slug)? else {
                 continue;
             };
+            if let Some(policy) = &options.exclude_private
+                && owner_only.page_hidden(&*read, &page, policy)?
+            {
+                continue;
+            }
             if !options.include_unsealed
                 && page.text_projection_revision.as_deref()
                     != Some(page.knowledge_revision.as_str())
@@ -1659,7 +1667,7 @@ mod segment_tests {
         chunks: &[SegmentChunkInput],
     ) -> Vec<u32> {
         store
-            .write(|tx| append_segment_chunks(tx, page_id, generation, chunks))
+            .write(|tx| append_segment_chunks(tx, page_id, generation, chunks, 0))
             .unwrap()
     }
 
@@ -1701,10 +1709,26 @@ mod segment_tests {
         let mut bad = seg(9, 0, "w");
         bad.chunk.chunk_source = Some("nope".into());
         let err = store
-            .write(|tx| append_segment_chunks(tx, id, 1, &[bad.clone()]))
+            .write(|tx| append_segment_chunks(tx, id, 1, &[bad.clone()], 0))
             .unwrap_err();
         assert_eq!(err.code, INVALID_ARGUMENT);
         assert_eq!(store.count_chunks().unwrap(), 4);
+    }
+
+    #[test]
+    fn an_appended_chunk_without_a_vector_is_pending_from_the_write() {
+        let store = crate::test_support::store();
+        let id = page(&store);
+        store
+            .write(|tx| append_segment_chunks(tx, id, 1, &[seg(7, 0, "x")], 1_700_000_000_000_000))
+            .unwrap();
+        let records = read_chunks(&*store.read().unwrap(), id).unwrap();
+        assert_eq!(
+            records[1].embed.pending_since_us,
+            Some(1_700_000_000_000_000)
+        );
+        assert_eq!(records[1].embed.embedded_at_us, None);
+        assert_eq!(records[1].embed.dims, 0);
     }
 
     #[test]
@@ -1769,7 +1793,12 @@ mod segment_tests {
         let store = crate::test_support::store();
         let id = page(&store);
         append(&store, id, 1, &[seg(1, 0, "one"), seg(2, 0, "two")]);
-        append(&store, id, 2, &[seg(1, 0, "one again"), seg(3, 0, "three")]);
+        append(
+            &store,
+            id,
+            2,
+            &[seg(1, 0, "one aardvark"), seg(3, 0, "three")],
+        );
         publish(&store, id, 2, &[(1, 0), (3, 5)]);
         let ids: HashMap<String, u64> = read_chunks(&*store.read().unwrap(), id)
             .unwrap()
@@ -1790,16 +1819,17 @@ mod segment_tests {
             .unwrap();
         assert_eq!(gone, vec![ids["one"]]);
         assert_eq!(fired(), vec![(id, vec![ids["one"]])]);
-        assert_eq!(hits(&store, "again"), 1);
+        // "again" is an English stopword the keyword index drops, so the probe word is "aardvark".
+        assert_eq!(hits(&store, "aardvark"), 1);
 
         // Generation 2 except occurrence 3: occurrence 1's second chunk.
         let keep: BTreeSet<u64> = [3].into();
         let gone = store
             .write(|tx| delete_generation_chunks(tx, id, 2, &keep))
             .unwrap();
-        assert_eq!(gone, vec![ids["one again"]]);
-        assert_eq!(fired(), vec![(id, vec![ids["one again"]])]);
-        assert_eq!(hits(&store, "again"), 0);
+        assert_eq!(gone, vec![ids["one aardvark"]]);
+        assert_eq!(fired(), vec![(id, vec![ids["one aardvark"]])]);
+        assert_eq!(hits(&store, "aardvark"), 0);
         assert_eq!(texts(&store), vec!["three", "two", "inline body"]);
         assert_eq!(store.count_chunks().unwrap(), 3);
 
@@ -1860,15 +1890,8 @@ mod segment_tests {
         let records = read_chunks(&*store.read().unwrap(), id).unwrap();
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].segment.map(|p| p.occurrence_id), Some(5));
-        // Still staged above the view: no posting.
-        assert!(
-            store
-                .read()
-                .unwrap()
-                .get(&keys::posting("rewritten", id, 1))
-                .unwrap()
-                .is_none()
-        );
+        // Still staged above the view: keyword search does not find it.
+        assert_eq!(hits(&store, "rewritten"), 0);
     }
 
     #[test]

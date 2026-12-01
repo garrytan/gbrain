@@ -15,12 +15,14 @@ use crate::Store;
 use crate::cli_reads::pg_text::fm_text;
 use crate::env::iso;
 use crate::error::Result;
-use crate::facts::PrivacyPolicy;
+use crate::facts::privacy::{FolderCoverage, LabelledOnly, fact_labelled};
 use crate::facts::purge::{outcome_marker, unbacked};
 use crate::facts::{
-    FactRecord, access_readers, fact_fingerprint, hidden_by_deleted_page, hidden_by_policy,
-    hidden_by_provenance_page, hidden_by_quarantine, read_fact, source_rows,
+    FactRecord, OwnerOnlyCache, access_id, access_readers, fact_fingerprint,
+    hidden_by_deleted_page, hidden_by_policy, hidden_by_provenance_page, hidden_by_quarantine,
+    read_fact, source_rows,
 };
+use crate::facts::{PrivacyPolicy, VisibilityWidening, owner_reads_page, world_admits};
 use crate::kv::KvRead;
 use crate::links::no_nul;
 use crate::owner_only::{OwnerOnlyForm, fact_owner_only};
@@ -38,6 +40,10 @@ pub struct FactReadableQuery {
     pub source_id: String,
     /// The brain owner reads a fact of any visibility; anyone else only a `world` one.
     pub any_visibility: bool,
+    /// What widens the world-only rule for the caller (`factVisibilitySql(facts, ['world'])`): a private fact on the caller's own
+    /// member page, or in a source of its private-facts grant (`facts/widen.rs`). Unused with `any_visibility`.
+    #[serde(default)]
+    pub widen: Option<VisibilityWidening>,
     /// `eligibility.floor`: `trustFloorSql` over the fact's stored tier; null sets none.
     pub min_trust: Option<String>,
     /// `eligibility.suppressFlagged`: drop a fact `activationSuppressedSql('facts')` flags.
@@ -57,7 +63,8 @@ pub struct RemoteForgetTierQuery {
     pub remote_floor: Option<RemoteFloor>,
 }
 
-/// The settings the remote provenance floor renders with, for a caller that is not labelled-only.
+/// The settings the remote provenance floor renders with: those of the no-caller floor, and for a labelled-only caller or a caller
+/// whose record holds pending folder prefixes, the terms the floor adds for them.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RemoteFloor {
@@ -70,6 +77,17 @@ pub struct RemoteFloor {
     /// takes `closed`, which hides the most.
     #[serde(default)]
     pub owner_only: OwnerOnlyForm,
+    /// A labelled-only caller's conjunct (`labelledOnlyFactSql`): the fact sits on its own member page, or with lineage on on a
+    /// provenance page that names it. Absent for any other caller.
+    #[serde(default)]
+    pub labelled_only: Option<Box<LabelledOnly>>,
+    /// The prefixes the caller's record reads as nobody: a provenance page under one (in its source) is hidden.
+    #[serde(default)]
+    pub folder_coverage: Vec<FolderCoverage>,
+    /// The floor is a caller record's rendering (`PrivacyPolicy::caller_record`): the folder rules a labelled-only caller meets
+    /// are read as the record keeps them.
+    #[serde(default)]
+    pub caller_record: bool,
 }
 
 /// `readForgetTarget(spec)`; `lock` (FOR UPDATE) is dropped by the TypeScript member: one store
@@ -116,12 +134,16 @@ pub struct HiddenCopyQuery {
     pub remote_floor: RemoteFloor,
 }
 
-/// `ownerReachesFact(spec)` for an owner with no member identity (the TypeScript member refuses the rest).
+/// `ownerReachesFact(spec)`. With no `policy` the owner is bound to no member, so its read rule reads no page. With one
+/// the owner is bound to the member the policy's `identity` names, and the policy's `identity` and `satisfied_rule_ids`
+/// are the spec's `identity` and `satisfied` (the TypeScript member refuses a rendering the policy cannot carry).
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct OwnerReachQuery {
     pub id: i64,
     pub source_id: String,
+    #[serde(default)]
+    pub policy: Option<PrivacyPolicy>,
 }
 
 /// `readFactWithdrawalClaim`'s spec: the fact a withdrawal admits.
@@ -152,8 +174,17 @@ pub(crate) fn floor_hides(
         honor_aliases: floor.honor_aliases,
         provenance_only: true,
         owner_only: floor.owner_only,
+        labelled_only: floor.labelled_only.clone(),
+        folder_coverage: floor.folder_coverage.clone(),
+        caller_record: floor.caller_record,
         ..PrivacyPolicy::default()
     };
+    // `labelledOnlyFactSql`, ahead of the provenance page the way the floor's text reads it.
+    if let Some(labelled) = &policy.labelled_only
+        && !fact_labelled(read, row, labelled, policy.caller_record)?
+    {
+        return Ok(true);
+    }
     hidden_by_provenance_page(read, row, &policy, floor.restricted)
 }
 
@@ -240,8 +271,8 @@ impl Store {
     }
 
     /// `factReadableUnder`: whether fact `id` of `source_id` passes the caller's visibility rule,
-    /// `projectionEligibleSql('facts')` (deleted and quarantined provenance pages, the trust floor and flag
-    /// suppression; the store keeps no `needs_rederive` queue, so that clause hides nothing) and, with
+    /// `projectionEligibleSql('facts')` (deleted and quarantined provenance pages, a row marked in
+    /// `needs_rederive`, the trust floor and flag suppression) and, with
     /// `excludePrivate`, the private-provenance policy.
     pub fn fact_readable_under(&self, q: &FactReadableQuery) -> Result<bool> {
         no_nul("factReadableUnder", &[("sourceId", &q.source_id)])?;
@@ -254,11 +285,17 @@ impl Store {
             return Ok(false);
         };
         Ok(row.source_id == q.source_id
-            && (q.any_visibility || row.visibility == "world")
+            && (q.any_visibility || world_admits(&*read, &q.widen, &row)?)
             && !hidden_by_deleted_page(&*read, &row)?
             && !hidden_by_quarantine(&*read, &row)?
+            && !crate::facts::hidden_by_rederive(&*read, &row)?
             && trust.admits(&*read, "facts", row.id, row.tier())?
-            && !hidden_by_policy(&*read, &row, &q.exclude_private)?)
+            && !hidden_by_policy(
+                &*read,
+                &row,
+                &q.exclude_private,
+                &mut OwnerOnlyCache::default(),
+            )?)
     }
 
     /// `readRemoteForgetTier`: the stored tier of fact `fact_id` when it belongs to `source_id` and
@@ -398,9 +435,11 @@ impl Store {
         Ok(false)
     }
 
-    /// `ownerReachesFact` for an owner with no member identity, whose read rule reads no page:
-    /// fact `id` of `source_id` sits on no owned memory page and no page record (a deleted one
-    /// too) exists at its `source_markdown_slug` or `entity_slug`.
+    /// `ownerReachesFact`: fact `id` of `source_id` sits on no owned memory page and every page record (a deleted one
+    /// too) at its `source_markdown_slug` and `entity_slug` passes the owner's read rule. An owner bound to no member
+    /// (no `policy`, or a policy whose identity names no valid first `member:` principal, as `lineageReadPage` reads
+    /// it) has a read rule of `FALSE`, so any page record at either slug fails it. An owner bound to a member
+    /// ([`owner_reads_page`]) reaches a page it reads under GST-2490's owner read rule and the member read rule.
     pub fn owner_reaches_fact(&self, q: &OwnerReachQuery) -> Result<bool> {
         no_nul("ownerReachesFact", &[("sourceId", &q.source_id)])?;
         let read = self.read()?;
@@ -410,6 +449,7 @@ impl Store {
         if row.on_owned_memory_page() {
             return Ok(false);
         }
+        let policy = q.policy.as_ref().filter(|p| owner_member(&p.identity));
         for slug in [
             row.source_markdown_slug.as_deref(),
             row.entity_slug.as_deref(),
@@ -417,8 +457,12 @@ impl Store {
         .into_iter()
         .flatten()
         {
-            if read_page(&*read, &q.source_id, slug)?.is_some() {
-                return Ok(false);
+            let Some(page) = read_page(&*read, &q.source_id, slug)? else {
+                continue;
+            };
+            match policy {
+                Some(policy) if owner_reads_page(&*read, &page, policy)? => {}
+                _ => return Ok(false),
             }
         }
         Ok(true)
@@ -466,5 +510,151 @@ impl Store {
             "subject": subject,
             "expired": row.expired_at_us.is_some(),
         })))
+    }
+}
+
+/// `lineageReadPage`: the first `member:` principal of the identity names the owner's member, and its id passes
+/// `ACCESS_ID_RE`; any other identity leaves the owner read rule `FALSE`.
+fn owner_member(identity: &[String]) -> bool {
+    identity
+        .iter()
+        .find_map(|p| p.strip_prefix("member:"))
+        .is_some_and(access_id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn floor(value: Value) -> RemoteFloor {
+        let mut base = json!({ "honorAliases": true, "restricted": true, "ownerOnly": "off" });
+        base.as_object_mut()
+            .unwrap()
+            .extend(value.as_object().unwrap().clone());
+        serde_json::from_value(base).unwrap()
+    }
+
+    fn fixture() -> crate::Store {
+        let store = crate::test_support::store();
+        let put = |slug: &str, frontmatter: Value| {
+            let input: crate::pages::PageInput = serde_json::from_value(json!({
+                "type": "note", "title": slug, "compiled_truth": "body", "timeline": "", "frontmatter": frontmatter,
+            }))
+            .unwrap();
+            store.put_page(slug, &input, &Default::default()).unwrap();
+        };
+        put("open/plain", json!({}));
+        put("pend/plain", json!({}));
+        put(
+            "named/carol",
+            json!({ "readable_by": ["member:carol-example"] }),
+        );
+        put(
+            "memory/members/carol-example",
+            json!({ "readable_by": ["member:carol-example"] }),
+        );
+        store
+    }
+
+    fn on(slug: &str) -> FactRecord {
+        FactRecord {
+            source_id: "default".into(),
+            source_markdown_slug: Some(slug.into()),
+            ..Default::default()
+        }
+    }
+
+    fn hides(store: &crate::Store, floor: &RemoteFloor, slug: &str) -> bool {
+        let read = store.read().unwrap();
+        floor_hides(&*read, &on(slug), floor).unwrap()
+    }
+
+    /// A caller whose record holds a pending prefix never reads a fact whose provenance page is under it, in that source only; the
+    /// plain floor (no prefix) reads it.
+    #[test]
+    fn a_pending_prefix_hides_a_fact_under_it_in_its_source_only() {
+        let store = fixture();
+        let plain = floor(json!({}));
+        assert!(!hides(&store, &plain, "pend/plain"));
+        let covered = floor(
+            json!({ "callerRecord": true, "folderCoverage": [{ "source_id": "default", "prefix": "pend/" }] }),
+        );
+        assert!(hides(&store, &covered, "pend/plain"));
+        assert!(!hides(&store, &covered, "open/plain"));
+        let other = floor(
+            json!({ "callerRecord": true, "folderCoverage": [{ "source_id": "team", "prefix": "pend/" }] }),
+        );
+        assert!(!hides(&store, &other, "pend/plain"));
+    }
+
+    /// A labelled-only caller reads a fact only on a provenance page it is labelled on: its own member page while that page names
+    /// it (never through the plain floor, which judges the page with no identity: the page names readers), and with lineage on a
+    /// page the labelled terms pass. Never an open page.
+    #[test]
+    fn a_labelled_only_floor_reads_a_fact_only_where_the_caller_is_labelled() {
+        let store = fixture();
+        let labelled = |lineage: bool| {
+            floor(json!({
+                "callerRecord": true,
+                "labelledOnly": { "identity": ["member:carol-example", "carol-example"], "lineage": lineage, "member": "carol-example" },
+            }))
+        };
+        for lineage in [false, true] {
+            let f = labelled(lineage);
+            assert!(
+                hides(&store, &f, "open/plain"),
+                "an open page is labelled by nobody"
+            );
+            assert!(hides(&store, &f, "nowhere/page"));
+            // The plain floor judges the provenance page with no identity, and these pages name readers.
+            assert!(hides(&store, &f, "memory/members/carol-example"));
+            assert!(hides(&store, &f, "named/carol"));
+        }
+        let mut no_floor_labels = labelled(true);
+        no_floor_labels.labelled_only = None;
+        assert!(
+            !hides(&store, &no_floor_labels, "open/plain"),
+            "without the terms the plain floor reads an open page"
+        );
+    }
+
+    /// The world-only fact check (`factReadableUnder`) admits a private fact only on the caller's own member page while that page
+    /// names it, never one on another member's page or an open page, and a world fact whatever the widening.
+    #[test]
+    fn a_widened_world_rule_admits_a_private_fact_on_the_callers_own_member_page_only() {
+        let store = fixture();
+        let widen: Option<VisibilityWidening> = Some(
+            serde_json::from_value(json!({
+                "member": "carol-example",
+                "memberPagePolicy": { "honorAliases": true, "entityPrivacy": true, "ownerOnly": "off", "identity": ["member:carol-example", "carol-example"] },
+            }))
+            .unwrap(),
+        );
+        let private = |slug: &str| FactRecord {
+            visibility: "private".into(),
+            ..on(slug)
+        };
+        let read = store.read().unwrap();
+        let admits = |widen: &Option<VisibilityWidening>, row: &FactRecord| {
+            world_admits(&*read, widen, row).unwrap()
+        };
+        assert!(admits(&widen, &private("memory/members/carol-example")));
+        assert!(
+            !admits(&widen, &private("memory/members/dana-example")),
+            "another member's page"
+        );
+        assert!(!admits(&widen, &private("open/plain")), "an open page");
+        assert!(admits(
+            &widen,
+            &FactRecord {
+                visibility: "world".into(),
+                ..on("open/plain")
+            }
+        ));
+        assert!(
+            !admits(&None, &private("memory/members/carol-example")),
+            "no widening: world only"
+        );
     }
 }
