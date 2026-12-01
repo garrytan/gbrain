@@ -486,4 +486,52 @@ describe('calibration / lsd / takes owner-holder resolution (GST-4658)', () => {
       spy.mockRestore();
     }
   });
+
+  test('resolveOwnerHolders tolerates pre-migration access_member_sources/alias_text errors and ignores archived source aliases', async () => {
+    await seedOwnerIdentity({ aliases: ['alice-active-alias'] });
+    await engine.executeRaw(
+      "INSERT INTO sources (id, name, archived) VALUES ('archived-src', 'archived-src', TRUE) ON CONFLICT (id) DO UPDATE SET archived = TRUE",
+    );
+    await engine.putPage(
+      'people/alice-example',
+      {
+        type: 'person',
+        title: 'Alice Example (Archived)',
+        compiled_truth: 'Archived copy.',
+        timeline: '',
+        frontmatter: { aliases: ['archived-only-alias'] },
+      },
+      { sourceId: 'archived-src' },
+    );
+
+    const resolved = await resolveOwnerHolders(engine, { remote: false });
+    expect(resolved.holders).toContain('alice-active-alias');
+    expect(resolved.holders).not.toContain('archived-only-alias');
+
+    // Pre-v299 missing access_member_sources table falls back cleanly instead of throwing
+    const preV299 = Object.create(engine) as PGLiteEngine;
+    preV299.executeRaw = (async (sql: string, params?: unknown[]) => {
+      if (String(sql).includes('access_member_sources')) {
+        const err = new Error('relation "access_member_sources" does not exist') as Error & { code: string };
+        err.code = '42P01';
+        throw err;
+      }
+      return engine.executeRaw(sql, params);
+    }) as PGLiteEngine['executeRaw'];
+    const fallbackV299 = await resolveOwnerHolders(preV299, { remote: false, configValue: 'people/alice-example' });
+    expect(fallbackV299.canonical).toBe('people/alice-example');
+
+    // Pre-v206 missing alias_text column falls back cleanly without losing canonical holder
+    const preV206 = Object.create(engine) as PGLiteEngine;
+    preV206.executeRaw = (async (sql: string, params?: unknown[]) => {
+      if (String(sql).includes('alias_text')) {
+        const err = new Error('column pa.alias_text does not exist') as Error & { code: string };
+        err.code = '42703';
+        throw err;
+      }
+      return engine.executeRaw(sql, params);
+    }) as PGLiteEngine['executeRaw'];
+    const fallbackV206 = await resolveOwnerHolders(preV206, { remote: false });
+    expect(fallbackV206.canonical).toBe('people/alice-example');
+  });
 });

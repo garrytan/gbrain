@@ -30,7 +30,8 @@ import { createAuditWriter } from '../audit/audit-writer.ts';
 import { listSources } from '../sources-ops.ts';
 import { ALL_SOURCES } from '../source-id.ts';
 import { resolveEntitySlugWithSource, retiredPageSql } from '../entities/resolve.ts';
-import { buildVisibilityClause } from './sql-ranking.ts';
+import { buildHardExcludeClause, buildVisibilityClause } from './sql-ranking.ts';
+import { resolveHardExcludes } from './source-boost.ts';
 import { hasReadPolicy, pageReadFilter } from './read-policy-sql.ts';
 import { boundedProjectedPrefix } from '../page-window/document.ts';
 import { boundedBodyPrefixSql, overlaidBoundedRows } from '../page-window/bounded-lead.ts';
@@ -187,6 +188,7 @@ async function hydrate(
   if (rows.length === 0) return [];
   const params: unknown[] = [rows.map(r => r.source_id), rows.map(r => r.slug)];
   const filter = pageReadFilter('p', policy, params);
+  const hardExcludeClause = buildHardExcludeClause('p.slug', resolveHardExcludes());
   const pageRows = await engine.executeRaw<{
     page_id: number; slug: string; source_id: string; title: string; type: string; synopsis: string | null;
   }>(
@@ -196,7 +198,7 @@ async function hydrate(
      JOIN sources s ON s.id = p.source_id
      JOIN unnest($1::text[], $2::text[]) AS refs(source_id, slug)
        ON p.source_id = refs.source_id AND p.slug = refs.slug
-     WHERE ${filter} ${buildVisibilityClause('p', 's', { excludePrivate: policy.excludePrivate, requireSafeChunks: false })}`,
+     WHERE ${filter} ${buildVisibilityClause('p', 's', { excludePrivate: policy.excludePrivate, requireSafeChunks: false })} ${hardExcludeClause}`,
     params,
   );
   // Large pages: a bounded, withdrawal-overlaid prefix per row is sanitized, never the whole body.

@@ -146,8 +146,9 @@ export async function scanMissingRecordedFiles(engine: BrainEngine, sourceId: st
   const fileOf = (row: { slug: string; source_path: string }) => resolveSourceLocalFilePath(root, row.source_path, row.slug, mode) ?? join(root, row.source_path);
   const files = new Map(rows.map(row => [row.source_path, relative(root, fileOf(row)).split('\\').join('/')]));
   const metafilePages = await readMetafilePagesMode(engine);
-  const metafilePage = recordedMetafilePage(metafilePages, root, source.last_commit, path => files.get(path) ?? path);
-  const inspected = rows.slice(0, scanLimit).filter(row => isSyncable(row.source_path, { strategy, metafilePage }));
+  const scopeRel = (path: string) => files.get(path) ?? path;
+  const metafilePage = recordedMetafilePage(metafilePages, root, source.last_commit, scopeRel);
+  const inspected = rows.slice(0, scanLimit).filter(row => isSyncable(row.source_path, { strategy, metafilePage, scopeRel }));
   const result: MissingRecordedFiles = { source_id: sourceId, pages: [], inspected: inspected.length, truncated, limit: scanLimit };
   if (!inspected.length) return result;
   const { collectSyncableFiles } = await import('../../commands/import.ts');

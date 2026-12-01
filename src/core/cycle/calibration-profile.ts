@@ -402,8 +402,8 @@ class CalibrationProfilePhase extends BaseCyclePhase {
 
     // Load the holder's scorecard (aggregating owner aliases when resolving owner).
     const scorecard = holders.length > 1
-      ? await engine.getScorecard({}, holders)
-      : await engine.getScorecard({ holder }, undefined);
+      ? await engine.getScorecard({ ...scope }, holders)
+      : await engine.getScorecard({ ...scope, holder }, undefined);
     result.total_resolved = scorecard.resolved;
     result.brier = scorecard.brier;
 

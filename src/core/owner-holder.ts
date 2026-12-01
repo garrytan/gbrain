@@ -18,6 +18,7 @@
 import type { BrainEngine } from './engine.ts';
 import { rethrowCapabilityRefusal } from './engine-capability-refusal.ts';
 import { ownerIdentity } from './identity/owner.ts';
+import { normalizeAlias } from './search/alias-normalize.ts';
 import { isMissingSchemaObject } from './utils.ts';
 
 export const DEFAULT_OWNER_HOLDER = 'self';
@@ -53,23 +54,35 @@ function ownerBasename(slug: string): string | null {
   return null;
 }
 
-async function readUniqueOwnerAliases(engine: BrainEngine, targetSlugs: string[]): Promise<string[]> {
+async function readUniqueOwnerAliases(
+  engine: BrainEngine,
+  targetSlugs: string[],
+  ownerSourceId: string | null = null,
+): Promise<string[]> {
   if (targetSlugs.length === 0 || typeof engine.executeRaw !== 'function') return [];
   try {
+    const sourceFilter = ownerSourceId ? ' AND p.source_id = $2' : '';
+    const candidateParams: unknown[] = ownerSourceId ? [targetSlugs, ownerSourceId] : [targetSlugs];
     const candidateRows = await engine.executeRaw<{ alias: string | null; norm: string | null }>(
       `SELECT DISTINCT btrim(a) AS alias, lower(btrim(a)) AS norm
-         FROM pages p,
+         FROM pages p
+         JOIN sources s ON s.id = p.source_id AND s.archived IS NOT TRUE,
               LATERAL jsonb_array_elements_text(p.frontmatter->'aliases') AS a
         WHERE p.slug = ANY($1::text[])
           AND p.deleted_at IS NULL
+          AND NOT (COALESCE(p.frontmatter, '{}'::jsonb) ? 'quarantine')
           AND p.frontmatter ? 'aliases'
-          AND jsonb_typeof(p.frontmatter->'aliases') = 'array'
+          AND jsonb_typeof(p.frontmatter->'aliases') = 'array'${sourceFilter}
        UNION
        SELECT DISTINCT btrim(COALESCE(pa.alias_text, pa.alias_norm)) AS alias, pa.alias_norm AS norm
          FROM page_aliases pa
          JOIN pages p ON p.source_id = pa.source_id AND p.slug = pa.slug
-        WHERE pa.slug = ANY($1::text[]) AND p.deleted_at IS NULL`,
-      [targetSlugs],
+         JOIN sources s ON s.id = p.source_id AND s.archived IS NOT TRUE
+        WHERE pa.slug = ANY($1::text[])
+          AND pa.origin = 'frontmatter'
+          AND p.deleted_at IS NULL
+          AND NOT (COALESCE(p.frontmatter, '{}'::jsonb) ? 'quarantine')${sourceFilter}`,
+      candidateParams,
     );
     const candidates: Array<{ alias: string; lower: string; norm: string }> = [];
     const seenAliases = new Set<string>();
@@ -78,45 +91,59 @@ async function readUniqueOwnerAliases(engine: BrainEngine, targetSlugs: string[]
       if (!alias || NON_OWNER_ALIAS_DENYLIST.has(alias.toLowerCase()) || seenAliases.has(alias)) continue;
       seenAliases.add(alias);
       const lower = alias.toLowerCase();
-      const norm = (typeof row.norm === 'string' && row.norm.trim() ? row.norm.trim().toLowerCase() : lower);
+      const canonicalNorm = normalizeAlias(alias) || lower;
+      const norm = (typeof row.norm === 'string' && row.norm.trim() ? normalizeAlias(row.norm) || row.norm.trim().toLowerCase() : canonicalNorm);
       candidates.push({ alias, lower, norm });
     }
     if (candidates.length === 0) return [];
 
     const lowerTargets = [...new Set(candidates.map((c) => c.lower))];
-    const normTargets = [...new Set([...candidates.map((c) => c.norm), ...lowerTargets])];
+    const normTargets = [...new Set([...candidates.map((c) => c.norm), ...candidates.map((c) => normalizeAlias(c.alias) || c.lower), ...lowerTargets])];
 
     const collisionRows = await engine.executeRaw<{ norm: string | null }>(
       `SELECT DISTINCT other.alias_norm AS norm
          FROM page_aliases other
          JOIN pages op ON op.source_id = other.source_id AND op.slug = other.slug
+         JOIN sources os ON os.id = op.source_id AND os.archived IS NOT TRUE
         WHERE other.alias_norm = ANY($2::text[])
           AND op.deleted_at IS NULL
+          AND NOT (COALESCE(op.frontmatter, '{}'::jsonb) ? 'quarantine')
           AND NOT (op.slug = ANY($1::text[]))
        UNION
        SELECT DISTINCT lower(btrim(oa)) AS norm
-         FROM pages op,
+         FROM pages op
+         JOIN sources os ON os.id = op.source_id AND os.archived IS NOT TRUE,
               LATERAL jsonb_array_elements_text(op.frontmatter->'aliases') AS oa
         WHERE op.deleted_at IS NULL
+          AND NOT (COALESCE(op.frontmatter, '{}'::jsonb) ? 'quarantine')
           AND NOT (op.slug = ANY($1::text[]))
           AND op.frontmatter ? 'aliases'
           AND jsonb_typeof(op.frontmatter->'aliases') = 'array'
           AND lower(btrim(oa)) = ANY($3::text[])`,
       [targetSlugs, normTargets, lowerTargets],
     );
-    const colliding = new Set(
-      collisionRows
-        .map((r) => (typeof r.norm === 'string' ? r.norm.trim().toLowerCase() : ''))
-        .filter((s) => s.length > 0),
-    );
+    const colliding = new Set<string>();
+    for (const r of collisionRows) {
+      if (typeof r.norm !== 'string') continue;
+      const trimmed = r.norm.trim().toLowerCase();
+      if (!trimmed) continue;
+      colliding.add(trimmed);
+      const n = normalizeAlias(trimmed);
+      if (n) colliding.add(n);
+    }
     return candidates
-      .filter((c) => !colliding.has(c.lower) && !colliding.has(c.norm))
+      .filter((c) => !colliding.has(c.lower) && !colliding.has(c.norm) && !colliding.has(normalizeAlias(c.alias) || c.lower))
       .map((c) => c.alias)
       .sort();
   } catch (err) {
-    // silent-read-ok: pre-alias schema without page_aliases/pages table has no aliases; real errors rethrow
+    // silent-read-ok: pre-alias/pre-v206 schema without page_aliases/sources/alias_text/origin has no aliases; real errors rethrow
     rethrowCapabilityRefusal(err);
-    if (isMissingSchemaObject(err, 'table', ['page_aliases', 'pages'])) return [];
+    if (
+      isMissingSchemaObject(err, 'table', ['page_aliases', 'pages', 'sources'])
+      || isMissingSchemaObject(err, 'column', ['alias_text', 'origin'])
+    ) {
+      return [];
+    }
     throw err;
   }
 }
@@ -173,6 +200,7 @@ export async function resolveOwnerHolders(
   let canonical: string | null = configuredNonSelf;
   let source: ResolvedOwnerHolder['source'] = canonical ? 'config' : 'default';
   let ownerEntitySlug: string | null = null;
+  let ownerEntitySourceId: string | null = null;
   let ownerMember: string | null = null;
 
   if (typeof engine.executeRaw === 'function') {
@@ -180,16 +208,26 @@ export async function resolveOwnerHolders(
       const identity = await ownerIdentity(engine);
       const idMember = identity.member;
       let idEntitySlug: string | null = null;
+      let idEntitySourceId: string | null = null;
       if (identity.entity.basis === 'identifier_page') {
         idEntitySlug = identity.entity.slug;
+        idEntitySourceId = identity.entity.source_id ?? null;
       } else if (idMember) {
         const candidateSlug = `people/${idMember}`;
-        const personRows = await engine.executeRaw<{ slug: string }>(
-          `SELECT slug FROM pages WHERE slug = $1 AND deleted_at IS NULL LIMIT 1`,
+        const personRows = await engine.executeRaw<{ slug: string; source_id: string }>(
+          `SELECT p.slug, p.source_id
+             FROM pages p
+             JOIN sources s ON s.id = p.source_id AND s.archived IS NOT TRUE
+            WHERE p.slug = $1
+              AND p.deleted_at IS NULL
+              AND NOT (COALESCE(p.frontmatter, '{}'::jsonb) ? 'quarantine')
+            ORDER BY p.source_id ASC
+            LIMIT 1`,
           [candidateSlug],
         );
         if (personRows.length > 0 && personRows[0]?.slug === candidateSlug) {
           idEntitySlug = candidateSlug;
+          idEntitySourceId = personRows[0].source_id ?? null;
         }
       }
 
@@ -202,6 +240,7 @@ export async function resolveOwnerHolders(
       if (idMatchesConfigured) {
         ownerMember = idMember;
         ownerEntitySlug = idEntitySlug;
+        ownerEntitySourceId = idEntitySourceId;
         if (!canonical) {
           if (identity.entity.basis === 'identifier_page' && idEntitySlug) {
             canonical = idEntitySlug;
@@ -216,9 +255,9 @@ export async function resolveOwnerHolders(
         }
       }
     } catch (err) {
-      // silent-read-ok: pre-access schema without access_members/config/pages stays on configured value or 'self'; real errors rethrow
+      // silent-read-ok: pre-access/pre-v299 schema without access_members/access_member_sources/access_member_links/sources/config/pages stays on configured value or 'self'; real errors rethrow
       rethrowCapabilityRefusal(err);
-      if (!isMissingSchemaObject(err, 'table', ['access_members', 'config', 'pages'])) throw err;
+      if (!isMissingSchemaObject(err, 'table', ['access_members', 'access_member_sources', 'access_member_links', 'sources', 'config', 'pages'])) throw err;
     }
   }
 
@@ -250,7 +289,7 @@ export async function resolveOwnerHolders(
   }
 
   const aliasTargets = [...new Set([canonical, ownerEntitySlug].filter((s): s is string => Boolean(s && s.includes('/'))))];
-  for (const alias of await readUniqueOwnerAliases(engine, aliasTargets)) {
+  for (const alias of await readUniqueOwnerAliases(engine, aliasTargets, ownerEntitySourceId)) {
     add(alias);
   }
 

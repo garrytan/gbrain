@@ -14,6 +14,8 @@ import { DEFAULT_HARD_EXCLUDES, resolveHardExcludes } from '../src/core/search/s
 import { hiddenPrefixesFor, parseFindPattern } from '../src/core/page-find.ts';
 import { fetchFar, _resetPrefixCacheForTests } from '../src/core/brainstorm/domain-bank.ts';
 import { unsyncableReason, isPathPruned, isSyncable } from '../src/core/sync.ts';
+import { planReconcileDeletes } from '../src/core/sync-reconcile.ts';
+import { selectionEligible } from '../src/core/persistence/sync-pass-episode.ts';
 import { collectSyncableFiles } from '../src/commands/import.ts';
 import { operationsByName } from '../src/core/operations.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
@@ -302,5 +304,31 @@ describe('retired/staging underscore atom exclusion (GST-4658)', () => {
     expect(slugs.some(s => s.includes('/_'))).toBe(false);
     expect(slugs).toContain('atoms/live/signal-a');
     expect(slugs).toContain('wiki/biology/cell-a');
+  });
+
+  test('scoped managed selectionEligible and scoped full-sync reconcile never import or soft-delete subpath atoms/_* pages', () => {
+    const scope = 'brain';
+    const eligible = selectionEligible(
+      { exclude: [], includeHidden: [], strategy: 'markdown', srcSubpath: null, mode: 'committed' },
+      scope,
+      'source-root',
+    );
+    expect(eligible('brain/atoms/_culled/old.md')).toBe(false);
+    expect(eligible('brain/atoms/topic/_staging/draft.md')).toBe(false);
+    expect(eligible('brain/atoms/live.md')).toBe(true);
+
+    // Scoped full-sync reconcile (git-root source_path values with scopeRel) spares retired-atom rows instead of soft-deleting them
+    const scopeRel = (p: string) => (p.startsWith('brain/') ? p.slice('brain/'.length) : p);
+    const plan = planReconcileDeletes(
+      [
+        { slug: 'brain/atoms/_culled/old', source_path: 'brain/atoms/_culled/old.md' },
+        { slug: 'brain/atoms/live', source_path: 'brain/atoms/live.md' },
+        { slug: 'brain/atoms/deleted-live', source_path: 'brain/atoms/deleted-live.md' },
+      ],
+      ['brain/atoms/live.md'],
+      p => isSyncable(p, { scopeRel }),
+    );
+    expect(plan.staleSlugs).toEqual(['brain/atoms/deleted-live']);
+    expect(plan.reconcilableCount).toBe(2);
   });
 });
