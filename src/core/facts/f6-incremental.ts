@@ -60,6 +60,8 @@ import { isGuestWrite, skipsGuestNote } from '../guests/derived.ts';
 export const DEFAULT_F6_INCREMENTAL_MAX_COST_USD = 0.5;
 /** Per-invocation wall-clock timeout when GBRAIN_F6_INCREMENTAL_TIMEOUT_MS is unset. */
 export const DEFAULT_F6_INCREMENTAL_TIMEOUT_MS = 30_000;
+/** Maximum changed pages inspected per incremental sync when GBRAIN_F6_INCREMENTAL_MAX_SYNC_SLUGS is unset. */
+export const DEFAULT_F6_INCREMENTAL_MAX_SYNC_SLUGS = 100;
 
 const TYPES_CONFIG_KEY = 'cycle.conversation_facts_backfill.types';
 const F6_INCREMENTAL_OPERATIONS: ReadonlySet<string> = new Set([
@@ -117,6 +119,17 @@ export function resolveF6IncrementalTimeoutMs(
   return DEFAULT_F6_INCREMENTAL_TIMEOUT_MS;
 }
 
+export function resolveF6IncrementalMaxSyncSlugs(
+  env: Record<string, string | undefined> = process.env,
+): number {
+  const raw = env.GBRAIN_F6_INCREMENTAL_MAX_SYNC_SLUGS?.trim();
+  if (raw !== undefined && raw !== '') {
+    const parsed = Number(raw);
+    if (Number.isInteger(parsed) && parsed > 0) return parsed;
+  }
+  return DEFAULT_F6_INCREMENTAL_MAX_SYNC_SLUGS;
+}
+
 function isNoopOutcome(outcome: WriteRequest['outcome']): boolean {
   if (!outcome) return false;
   return outcome.noop === true || outcome.status === 'noop' || outcome.status === 'unchanged';
@@ -161,6 +174,8 @@ async function filterEligibleSlugs(
   engine: BrainEngine,
   sourceId: string,
   slugs: readonly string[],
+  deadlineAtMs: number,
+  signal?: AbortSignal,
 ): Promise<string[]> {
   const unique = [...new Set(slugs.filter(s => s.length > 0 && !s.startsWith('wiki/agents/')))];
   if (unique.length === 0) return [];
@@ -171,6 +186,7 @@ async function filterEligibleSlugs(
 
   const eligible: string[] = [];
   for (const slug of unique) {
+    if (Date.now() >= deadlineAtMs || signal?.aborted) break;
     const page = await engine.getPage(slug, { sourceId });
     if (!page || page.deleted_at) continue;
     const fm = page.frontmatter ?? {};
@@ -188,10 +204,13 @@ async function buildStdioMaintenanceAuthority(
   authority: WriteAuthority,
   slugs: readonly string[],
   deadlineAtMs: number,
+  signal?: AbortSignal,
 ): Promise<MaintenanceAuthority | null> {
   try {
+    if (Date.now() >= deadlineAtMs || signal?.aborted) return null;
     await authorizeWrite(engine, authority, 'submit_job', ANCHOR_SLUG);
     for (const slug of slugs) {
+      if (Date.now() >= deadlineAtMs || signal?.aborted) return null;
       await authorizeWrite(engine, authority, 'submit_job', slug);
     }
     return {
@@ -210,11 +229,21 @@ async function runIncrementalF6ForSlugs(
     sourceId: string;
     slugs: readonly string[];
     writerAuthority?: WriteAuthority;
+    remainingWaitMs?: number;
     signal?: AbortSignal;
   },
 ): Promise<F6IncrementalResult> {
   const { sourceId, slugs } = opts;
   if (slugs.length === 0) return { ran: false, skipped: 'no_slugs' };
+  if (opts.remainingWaitMs !== undefined && opts.remainingWaitMs <= 0) {
+    return { ran: false, skipped: 'wait_budget_exhausted' };
+  }
+
+  const configuredTimeoutMs = resolveF6IncrementalTimeoutMs();
+  const timeoutMs = opts.remainingWaitMs !== undefined
+    ? Math.min(configuredTimeoutMs, Math.max(1, Math.floor(opts.remainingWaitMs)))
+    : configuredTimeoutMs;
+  const deadlineAtMs = Date.now() + timeoutMs;
 
   try {
     if (skipsGuestNote('facts_backstop', await isGuestSource(engine, sourceId))) {
@@ -227,27 +256,30 @@ async function runIncrementalF6ForSlugs(
     const { cap, explicit } = resolveF6IncrementalMaxCostUsd();
     if (cap === 0) return { ran: false, skipped: 'budget_zero' };
 
-    const eligibleSlugs = await filterEligibleSlugs(engine, sourceId, slugs);
+    const eligibleSlugs = await filterEligibleSlugs(engine, sourceId, slugs, deadlineAtMs, opts.signal);
+    if (Date.now() >= deadlineAtMs) return { ran: false, skipped: 'timeout' };
     if (eligibleSlugs.length === 0) return { ran: false, skipped: 'ineligible' };
 
     configureGatewayIfUninitialized();
     if (!isAvailable('chat')) return { ran: false, skipped: 'chat_unavailable' };
 
-    const timeoutMs = resolveF6IncrementalTimeoutMs();
-    const deadlineAtMs = Date.now() + timeoutMs;
-
     let maintenanceAuthority: MaintenanceAuthority | undefined;
     const managed = await managedPersistenceEnabled(engine);
     if (managed && opts.writerAuthority?.principal.kind === 'local_stdio') {
-      const stdioAuthority = await buildStdioMaintenanceAuthority(engine, opts.writerAuthority, eligibleSlugs, deadlineAtMs);
-      if (!stdioAuthority) return { ran: false, skipped: 'stdio_maintenance_unauthorized' };
+      const stdioAuthority = await buildStdioMaintenanceAuthority(engine, opts.writerAuthority, eligibleSlugs, deadlineAtMs, opts.signal);
+      if (!stdioAuthority) {
+        return { ran: false, skipped: Date.now() >= deadlineAtMs ? 'timeout' : 'stdio_maintenance_unauthorized' };
+      }
       maintenanceAuthority = stdioAuthority;
     }
+
+    const remainingMs = deadlineAtMs - Date.now();
+    if (remainingMs <= 0) return { ran: false, skipped: 'timeout' };
 
     const controller = new AbortController();
     const timer = setTimeout(() => {
       controller.abort(new Error(`f6 incremental extraction timed out after ${timeoutMs}ms`));
-    }, timeoutMs);
+    }, remainingMs);
     timer.unref?.();
 
     const effectiveSignal = opts.signal
@@ -302,12 +334,15 @@ async function runIncrementalF6ForSlugs(
 export async function extractIncrementalF6ForMutation(
   ctx: OperationContext,
   row: WriteRequest,
-  opts: { wireWaitMs?: number } = {},
+  opts: { wireWaitMs?: number; remainingWaitMs?: number } = {},
 ): Promise<F6IncrementalResult | null> {
   if (!isF6IncrementalEnabled()) return null;
   if (!F6_INCREMENTAL_OPERATIONS.has(row.operation)) return null;
   if (row.state !== 'committed' || isNoopOutcome(row.outcome)) return null;
   if (opts.wireWaitMs === 0) return null;
+  if (opts.remainingWaitMs !== undefined && opts.remainingWaitMs <= 0) {
+    return { ran: false, skipped: 'wait_budget_exhausted' };
+  }
 
   const skip = callerSkipReason(ctx, row);
   if (skip) return { ran: false, skipped: skip };
@@ -330,6 +365,7 @@ export async function extractIncrementalF6ForMutation(
     sourceId: row.source_id,
     slugs: [row.slug],
     writerAuthority: row.authority,
+    remainingWaitMs: opts.remainingWaitMs,
   });
 }
 
@@ -341,10 +377,13 @@ export async function extractIncrementalF6ForBatch(
   ctx: OperationContext,
   sourceId: string,
   rows: readonly WriteRequest[],
-  opts: { wireWaitMs?: number } = {},
+  opts: { wireWaitMs?: number; remainingWaitMs?: number } = {},
 ): Promise<F6IncrementalResult | null> {
   if (!isF6IncrementalEnabled() || rows.length === 0) return null;
   if (opts.wireWaitMs === 0) return null;
+  if (opts.remainingWaitMs !== undefined && opts.remainingWaitMs <= 0) {
+    return { ran: false, skipped: 'wait_budget_exhausted' };
+  }
 
   const slugs: string[] = [];
   let writerAuthority: WriteAuthority | undefined;
@@ -367,6 +406,7 @@ export async function extractIncrementalF6ForBatch(
     sourceId,
     slugs,
     writerAuthority,
+    remainingWaitMs: opts.remainingWaitMs,
   });
 }
 
@@ -427,7 +467,8 @@ export async function extractIncrementalF6ForSync(
     }
   }
 
-  let slugs = [...opts.pagesAffected];
+  const maxSyncSlugs = resolveF6IncrementalMaxSyncSlugs();
+  let slugs = [...new Set(opts.pagesAffected.filter(s => s.length > 0))].slice(0, maxSyncSlugs);
   if (slugs.length === 0 && opts.since && (opts.changedCount > 0 || opts.firstSync)) {
     try {
       const sinceMs = Date.parse(opts.since);
@@ -437,7 +478,7 @@ export async function extractIncrementalF6ForSync(
         updated_after: updatedAfter,
         listColumnsOnly: true,
         sort: 'slug',
-        limit: 1000,
+        limit: maxSyncSlugs,
       });
       slugs = pages.map(p => p.slug);
     } catch { // capability-refusal-ok: incremental F6 extraction is strictly fail-open so sync never fails

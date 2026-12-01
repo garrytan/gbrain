@@ -340,7 +340,11 @@ export async function submitPageBatch(ctx: OperationContext, params: Record<stri
   const settled = await waitForWrites(ctx.engine, journaled.map(result => result.row!), ctx.config, remaining());
   journaled.forEach((result, position) => { result.row = settled[position]!; });
   const newlySettled = journaled.filter(result => newlyAdmittedIndexes.has(result.index) && result.row).map(result => result.row!);
-  await extractIncrementalF6ForBatch(ctx, sourceId, newlySettled, { wireWaitMs: parseWireWriteWaitMs(params.wait_ms) });
+  const wireWaitMs = parseWireWriteWaitMs(params.wait_ms);
+  await extractIncrementalF6ForBatch(ctx, sourceId, newlySettled, {
+    wireWaitMs,
+    remainingWaitMs: wireWaitMs !== undefined ? remaining() : undefined,
+  });
   repeats.repeatOf.forEach((firstIndex, index) => {
     if (firstIndex === undefined) return;
     const original = results[firstIndex]!;

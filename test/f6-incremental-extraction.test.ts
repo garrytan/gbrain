@@ -18,7 +18,10 @@ import { configureGateway, resetGateway, __setChatTransportForTests } from '../s
 import { registerLocalWriter, withVerifiedLocalRegistration } from '../src/core/persistence/identity.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { performSync } from '../src/commands/sync/perform.ts';
-import { CONVERSATION_FACTS_INTENT, CONVERSATION_FACTS_SOURCE_PREFIX } from '../src/core/facts/conversation-publication.ts';
+import { ANCHOR_SLUG, CONVERSATION_FACTS_INTENT, CONVERSATION_FACTS_PROTOCOL, CONVERSATION_FACTS_SOURCE_PREFIX } from '../src/core/facts/conversation-publication.ts';
+import { extractIncrementalF6ForMutation, extractIncrementalF6ForSync } from '../src/core/facts/f6-incremental.ts';
+import type { WriteAuthority, WriteRequest } from '../src/core/persistence/model.ts';
+import { prepareMaintenanceMutation } from '../src/core/persistence/prepared-maintenance.ts';
 import { runExtractConversationFactsCore } from '../src/commands/extract-conversation-facts.ts';
 import { TERMINAL_AUDIT_SOURCE } from '../src/core/facts/audit-sources.ts';
 import { managedBrain, settleManagedGitEffects } from './helpers/managed-brain.ts';
@@ -613,6 +616,185 @@ for (const backend of testBackends()) {
         const privFacts = await extractedFacts(engine, privateSlug);
         expect(privFacts.length).toBeGreaterThanOrEqual(1);
         expect(privFacts.every(f => f.visibility === 'private')).toBe(true);
+      });
+    });
+  }, 60_000);
+
+  test(`${backend}: prepareMaintenanceMutation admits only unconfined local_stdio conversation-facts rows`, async () => {
+    await managedBrain(async ({ engine, ctx, root }) => {
+      initGitRepo(root);
+      commitFile(root, 'README.md', '# Managed guard test\n', 'init repo');
+      const reg = await registerLocalWriter(engine, 'stdio', {
+        sourceIds: ['*'],
+        operations: null,
+        scopes: ['read', 'write'],
+        slugPrefixes: null,
+      }, true);
+      const src = await engine.readSourceIncarnation('default');
+      const baseAuthority: WriteAuthority = {
+        version: 1,
+        principal: { kind: 'local_stdio', id: reg.id },
+        remote: true,
+        sourceId: 'default',
+        sourceIncarnation: src!.incarnation,
+        scopes: ['read', 'write'],
+        operations: null,
+        slugPrefixes: null,
+      };
+      const makeRow = (
+        kind: string,
+        authority: WriteAuthority,
+        principalKind: WriteRequest['principal_kind'] = authority.principal.kind,
+      ): WriteRequest => ({
+        id: randomUUID(),
+        principal_kind: principalKind,
+        principal_id: authority.principal.id,
+        request_id: randomUUID(),
+        operation: 'submit_job',
+        source_id: 'default',
+        source_incarnation: src!.incarnation,
+        page_id: null,
+        slug: ANCHOR_SLUG,
+        worktree_id: null,
+        topology_generation: null,
+        digest: 'test-digest',
+        intent: { kind, protocol: CONVERSATION_FACTS_PROTOCOL, entries: [] },
+        authority,
+        sequence: 1,
+        state: 'running',
+        execution_token: null,
+        claim_expires_at: null,
+        recovery: null,
+        recovery_bytes: 0,
+        intent_bytes: 64,
+        terminal_reservation: 0,
+        outcome: null,
+        error_code: null,
+        error_message: null,
+        blocked_reason: null,
+        compacted: false,
+        publication_started: false,
+        created_at: new Date(),
+        updated_at: new Date(),
+        completed_at: null,
+      });
+
+      const rejectedCases: Array<{ label: string; row: WriteRequest }> = [
+        {
+          label: 'slugPrefixes confined',
+          row: makeRow(CONVERSATION_FACTS_INTENT, { ...baseAuthority, slugPrefixes: ['conversations/'] }),
+        },
+        {
+          label: 'operations missing extract_facts',
+          row: makeRow(CONVERSATION_FACTS_INTENT, { ...baseAuthority, operations: ['put_page'] }),
+        },
+        {
+          label: 'delegated authority',
+          row: makeRow(CONVERSATION_FACTS_INTENT, { ...baseAuthority, delegated: true }),
+        },
+        {
+          label: 'restrictedNamespace authority',
+          row: makeRow(CONVERSATION_FACTS_INTENT, { ...baseAuthority, restrictedNamespace: true }),
+        },
+        {
+          label: 'other maintenance kind under local_stdio',
+          row: makeRow('managed_maintenance_restore_extractor_facts', baseAuthority),
+        },
+        {
+          label: 'oauth_client principal on conversation_facts',
+          row: makeRow(CONVERSATION_FACTS_INTENT, {
+            ...baseAuthority,
+            principal: { kind: 'oauth_client', id: 'oauth-client-1' },
+          }, 'oauth_client'),
+        },
+        {
+          label: 'mismatched row.principal_kind',
+          row: makeRow(CONVERSATION_FACTS_INTENT, baseAuthority, 'oauth_client'),
+        },
+      ];
+
+      for (const c of rejectedCases) {
+        await expect(
+          prepareMaintenanceMutation(engine, c.row, ctx.config),
+          c.label,
+        ).rejects.toThrow(/Remote maintenance publication/);
+      }
+
+      for (const ops of [null, ['put_page', 'extract_facts']]) {
+        const row = makeRow(CONVERSATION_FACTS_INTENT, { ...baseAuthority, operations: ops });
+        try {
+          await prepareMaintenanceMutation(engine, row, ctx.config);
+        } catch (err) {
+          expect(err instanceof Error ? err.message : String(err)).not.toMatch(/Remote maintenance publication/);
+        }
+      }
+      await disposePersistenceConsumer(engine).catch(() => {});
+    }, { databaseUrl });
+  }, 60_000);
+
+  test(`${backend}: respects exhausted wait budget and GBRAIN_F6_INCREMENTAL_MAX_SYNC_SLUGS cap`, async () => {
+    await withUnmanagedBrain(databaseUrl, async ({ engine, ctx }) => {
+      const counter = { calls: 0 };
+      installStubChat(
+        (prompt) => prompt.includes('slug-1')
+          ? 'Acme Example shipped sync cap one.'
+          : 'Acme Example shipped sync cap two.',
+        counter,
+      );
+
+      // 1. Exhausted remainingWaitMs skips before any LLM call.
+      await withEnv({ GBRAIN_F6: '1', GBRAIN_F6_EXTRACT_CAP_USD: '0.50' }, async () => {
+        const dummyRow = {
+          operation: 'put_page',
+          state: 'committed',
+          outcome: { status: 'created' },
+          source_id: 'default',
+          slug: 'conversations/2026-10-12/wait-budget',
+          principal_kind: 'local_cli',
+          authority: {
+            version: 1,
+            principal: { kind: 'local_cli', id: 'cli' },
+            remote: false,
+            sourceId: 'default',
+            sourceIncarnation: 'inc-1',
+            scopes: ['read', 'write'],
+            operations: null,
+            slugPrefixes: null,
+          },
+          intent: {},
+        } as unknown as WriteRequest;
+        const res = await extractIncrementalF6ForMutation(ctx(), dummyRow, { wireWaitMs: 500, remainingWaitMs: 0 });
+        expect(res).toEqual({ ran: false, skipped: 'wait_budget_exhausted' });
+        expect(counter.calls).toBe(0);
+      });
+
+      // 2. Sync slug cap bounds how many changed pages are inspected and extracted per sync.
+      await withEnv({ GBRAIN_F6: '0' }, async () => {
+        for (const n of [1, 2, 3]) {
+          await operationsByName.put_page.handler(ctx(), {
+            slug: `conversations/2026-10-12/cap-slug-${n}`,
+            content: CONVERSATION_BODY(`slug-${n}`),
+            request_id: randomUUID(),
+          });
+        }
+      });
+      expect(counter.calls).toBe(0);
+
+      await withEnv({ GBRAIN_F6: '1', GBRAIN_F6_EXTRACT_CAP_USD: '0.50', GBRAIN_F6_INCREMENTAL_MAX_SYNC_SLUGS: '1' }, async () => {
+        const syncRes = await extractIncrementalF6ForSync(engine, {
+          sourceId: 'default',
+          pagesAffected: [
+            'conversations/2026-10-12/cap-slug-1',
+            'conversations/2026-10-12/cap-slug-2',
+            'conversations/2026-10-12/cap-slug-3',
+          ],
+          since: new Date(Date.now() - 60_000).toISOString(),
+          changedCount: 3,
+          firstSync: false,
+        });
+        expect(syncRes?.ran).toBe(true);
+        expect(syncRes?.pagesProcessed).toBe(1);
+        expect(counter.calls).toBe(1);
       });
     });
   }, 60_000);
