@@ -172,7 +172,7 @@ test/engine-status-brain-ref-safety.test.ts	the PGLite lock is unchanged	3	readF
 test/engine-status-brain-ref-safety.test.ts	the brain_ref write is best-effort and off the critical path	4	readFileSync
 test/engine-swap-cli.test.ts	engine_swap_refused recovery table	1	readFileSync
 test/engine-swap-cli.test.ts	the swap report names each write type criterion 5 does not compare	10	readFileSync
-test/engine-swap-managed-storage.test.ts	engine swap refuses a managed brain unless this build's Rust can hold it and the managed-swap switch is on (${kind})	22	readFileSync
+test/engine-swap-managed-storage.test.ts	engine swap refuses a managed brain unless this build's Rust can hold it and the managed-swap switch is on (${kind})	27	readFileSync
 test/engine-swap-managed-storage.test.ts	the managed known losses match the open managed-mode rows of the conflict table	3	readFileSync
 test/engine-swap-managed-storage.test.ts	the managed-storage refusals name no way out that drops a deletion review hold	2	readFileSync
 test/env-trust-protected-keys.test.ts	CWD_DOTENV_PROTECTED_KEYS covers every suspicious GBRAIN_* env read in src/	3	readFileSync
@@ -296,7 +296,6 @@ test/openclaw-plugin-manifest.test.ts	plugin membership curation (skills = plugi
 test/openclaw-plugin-manifest.test.ts	root OpenClaw plugin manifest	2	readFileSync
 test/openclaw-route.test.ts	OpenClaw route	4	readFileSync
 test/openclaw-skill-plugin-session-classes.serial.test.ts	(file-level)	21	readFileSync
-test/openclaw-skill-plugin.serial.test.ts	(file-level)	95	readFileSync
 test/owner-widening-census-gst3058.test.ts	(file-level)	1	exec-scan
 test/page-embedding-budget-statements.test.ts	the ledger grant statement writes out page-spend.ts\'s reservation text	1	readFileSync
 test/paid-lanes-switch-5903.test.ts	#5903 e2e-status accepts a skipped tier2 only under GBRAIN_PAID_LANES=0	9	readFileSync

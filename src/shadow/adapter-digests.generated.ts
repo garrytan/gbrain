@@ -15,15 +15,15 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["members/doctor.ts", "448e324f4889217333032020bda2d038070d79a4a8eeff374768663b46ae8e9c"],
 
-  ["members/facts.ts", "1f09f603c0ff68c25f833fa8e36f0e30008eb5a4f45adb8da78471ea0b08a64d"],
+  ["members/facts.ts", "899cd7052479b9458011120bdf4ce34f96605bc6a31883854837daefc48e9b4f"],
 
   ["members/foundation.ts", "b40096dc48242456b5dfcb6c0eb695ffcaa5c943ae09e31314e8a4a8589bbd9e"],
 
   ["members/jobs.ts", "e0edda269f3dc072d6632ee22b6a3388bc6cd06bd85e6f07f305a6ff85746061"],
 
-  ["members/ledgers.ts", "6c60bb181e25a8b023c965f17ba188fdf3b2cd5399dd2c572698258a6944991c"],
+  ["members/ledgers.ts", "96654dbdb1c012e6ce6804b6a508dde1f5e72ce6617e093d74f6b5d8cda2d1e3"],
 
-  ["members/pages.ts", "ae47409c3ff17cd9747e3bad85532cb53a7742c9dca42a465bbb3c0d0afd97de"],
+  ["members/pages.ts", "8fa34ec1f621560a3dfb561fef35643fea5a18abcdb57a6beb20a4a1038ee7d6"],
 
   ["members/persistence.ts", "24efcb5e8adec7e8b69e22e16869215fa28779fea3effb47056897cba5397bf1"],
 
@@ -33,17 +33,19 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-codec.ts", "a86be217529246e83c2dc5ac286950413503e88038d328d530751f26effded8b"],
 
-  ["store-errors.ts", "2ed2a815bced6ceb955d99ffb0ee08e691ff9db5f58f34741a2c60e5372dd136"],
+  ["store-errors.ts", "faedb90df0a6db52e6bb1ef09c076524897506b283a6fb7bd9227241914eec5b"],
 
-  ["store-members/access-grants.ts", "be2ce879db449b290e1941951f4754bde8d0004a0d9313bfc96ed423197073e5"],
+  ["store-members/access-grants.ts", "b41387ccf67f65f978d8f8ea8a010c0dff17fc946ea6e8d5cf95bf624fa6b61e"],
 
-  ["store-members/access-members.ts", "5f9c7a917a69bcec1e56a55f971a02e84a7d3325f11e2556e08511af68041038"],
+  ["store-members/access-members.ts", "3178dbfb63af14408259d00b8bb4a7ffc0d59c50efc74638e689d13d591ec3f4"],
+
+  ["store-members/access-policies.ts", "7310c8cb16aa8554a604afa3c29b532a8ccd61dc560ac3391475de7ff0e0fb33"],
 
   ["store-members/access-policy.ts", "e7779635905646a6173e4f340af2b341f8f044e8c653557862cb66add1ff73f4"],
 
   ["store-members/access-read-log.ts", "e2d0ef52767676c38522b3c261b6c35850247e4a026feae2ed51224ace3ff872"],
 
-  ["store-members/access-setup.ts", "493a4babec7efb9c84a8d842dd398b6e15edcbed91f25f252766ae0b4f0e4311"],
+  ["store-members/access-setup.ts", "8baf254138730942ecd1f5b32968f77ef6f6ed6a58d59ae162cd164a0d07377f"],
 
   ["store-members/access.ts", "dac4bfbdeed0756fbd2fe94f63aae53c4e12bf316907d277e427accbc522140f"],
 
@@ -55,13 +57,13 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/aliases.ts", "2606b3190d36ae6bab0c73bd2f06efee569507f3ee22bf311f87f79a765ebc37"],
 
-  ["store-members/belief-ledger.ts", "a26ed471c0972c11e71dd3fcd7c7f285af387f3f071813a94b2db9e70b5477c6"],
+  ["store-members/belief-ledger.ts", "dc749f3c4976a7410fb85549038053516c05ce66bbe1afd50ef003b900cce0d3"],
 
-  ["store-members/belief-purge-ledger.ts", "a37af4bf785612b47238f0df108efd08d0123c9e702864330b92dd1bfdde8a6e"],
+  ["store-members/belief-purge-ledger.ts", "5844f983f36abc54f5cfd3eb6ba5a68ae91b5bd2a8038dc23d56ad91f85add73"],
 
-  ["store-members/belief-purge.ts", "e2e908e4c0b2b69198feea138f4f1db185443b670c74c54471f6371663d8aaf6"],
+  ["store-members/belief-purge.ts", "26b47fe130f742abb704a40b40311cd35b2f7590de89e23a42e60463287623dc"],
 
-  ["store-members/brief-reads.ts", "01a0709c367460ccbe4e5ae31df05c920eeee76e11ec91137ae3d35745a6bd47"],
+  ["store-members/brief-reads.ts", "6642c6e9b144633986036d5871980400e4369a669825d87e92c65bba50cea97b"],
 
   ["store-members/budget-ledger.ts", "20a0f04016892971af4f2d5828f5dea778e5451747851fae8f1058071600e312"],
 
@@ -85,13 +87,13 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/cli-reads-export.ts", "52b6c96084467403a45fbee884245c66359e66aaf4de00d5c9ef04a6da263dba"],
 
-  ["store-members/cli-reads-import.ts", "014dfd4ddcea8adab54ebd82fbffcf6650f70f0f2a60438838c8fe67ab517666"],
+  ["store-members/cli-reads-import.ts", "66ee34ae4559becbf39143f13b8909d7d90ac2049ac6f60c85a8fe0908ff7c94"],
 
   ["store-members/cli-reads-ops.ts", "9d336e48b6366838979ea9ef4561c40b4967fc9d905949d57d267849129ee1a4"],
 
   ["store-members/cli-reads-search-pages.ts", "34a3e96338a17e96f16efadd5abdf4a1ef901797f0eebbf04cc1a92c215150cf"],
 
-  ["store-members/cli-sources.ts", "d2ef79a4700c03d0bfa224a42e1fae672d121534cce845d9da2cf5b116f2ed50"],
+  ["store-members/cli-sources.ts", "16f8a6e0b6ceea5163e3ea3f2adc8854b7e61f25869c323a6ac8c74085ed4364"],
 
   ["store-members/code-edges.ts", "aa22c5e2637d8850e90dc365b73c477d71dbef9b6d2dc0220d5a156e1b2dda06"],
 
@@ -99,9 +101,11 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/collate-store-reads.ts", "ada50c6e25f585b24367ea77afea589a7d80a2c0df49125edc32f4c24bc2ceed"],
 
-  ["store-members/common.ts", "1ff0665ea45395ff87317dbf3acc3f9ecb11019589892ac149bb6bec2f124e5b"],
+  ["store-members/commit-log.ts", "3aabb692d63ef31f2dbd3b3dcd1430c085bf9d39c42d8a0e3a5b4df5ecf1d73f"],
 
-  ["store-members/concept-rebuild.ts", "c287b92b3b66201d3a6a2bd246bc70b68ff0c3aaf9def8753051f7767925c874"],
+  ["store-members/common.ts", "92c22f5ae5849409ea9bbab06e268af0fe9f4397aa225dc0d4022b851ae97a51"],
+
+  ["store-members/concept-rebuild.ts", "9d05f6ea43fdb62d2b9591be64bf6e60e6ca4e71456454651a4b1de21bf1dfda"],
 
   ["store-members/config.ts", "3b5e0f6c818a57325656934d716780ac8e2394ac73a4024f8117c9d11ac854e1"],
 
@@ -119,7 +123,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/cycle-reads.ts", "b382ba2ae275f17669b1dc921919ca10672c5ce5e93f9a514fb909417041f455"],
 
-  ["store-members/decide-proposals.ts", "b73f0b1a2ef6608170fcf9f23bceefd923a554493eb048629df973dfa0f45187"],
+  ["store-members/decide-proposals.ts", "b3c262f53bfd079d35ec4a95ba2cc8c19bc26ee051a11cfabcc00eca582ee0b9"],
 
   ["store-members/decide-store.ts", "4af8d7669209569787c9fcb1acfa3edaaa67787ec3f807aad5b74514d4365f4f"],
 
@@ -133,7 +137,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/doctor-checkpoints.ts", "89bb183a9f92e2b5d3c8748a0eacb5b2f640920cb51b19ac11cfc50be9c5ecac"],
 
-  ["store-members/doctor-derived.ts", "5833ebbf0ad628e763ee6968c3882d1a640c8b006589e2c4efc75754d6112527"],
+  ["store-members/doctor-derived.ts", "f23a06db358a7315b38309f934d760f6e388469310e18cf260d7c2ba67eb9253"],
 
   ["store-members/doctor-facts-trust.ts", "4bc7dc53a0ba6208ce754275af7e90d5400ada93a0a37af983ae7bf7d6491069"],
 
@@ -143,7 +147,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/doctor-persistence.ts", "8480fa89ab4647e7d6299a2120b94e5c1ee850620d250e96921374b0ae87e6f2"],
 
-  ["store-members/doctor-search.ts", "292219f601beee0a491aa808d0b8ef99c77020260498c242b29b46ae58acc67b"],
+  ["store-members/doctor-search.ts", "6868b32e2413d906a847c7840278e99ae33abc11c484a8c209861d176088188e"],
 
   ["store-members/doctor-sources.ts", "5e0fcd3944478a69fb7497a28b33fd47bf5f79db1fe72e8b1e9f29f7fb0531a9"],
 
@@ -151,11 +155,11 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/doctor-tallies.ts", "d18bf3c715cbb1aeeabb8c0082155fbed1acb7e3d087a97ec6dce52b7a547b4c"],
 
-  ["store-members/doctor-terminal.ts", "e64f4d5912f54c2a308b26ff79de1d8862e0cb8f62cf20dfa4315f570022e984"],
+  ["store-members/doctor-terminal.ts", "38a5f84a4d2e520823345f28fb2d8e2ccd029b9bce8bf443a4146f82d2c891ee"],
 
   ["store-members/dream-config.ts", "3764079f76917f38ce885d91e2e25436ad4b52dff58d1f8d8cdc4aa8bff64668"],
 
-  ["store-members/dream-cycle.ts", "8e3b15c06a51fd0f883a1414f4d2188969fa276013cf11032a6f7ccef0013d06"],
+  ["store-members/dream-cycle.ts", "a36cfe7846e5c5ca8b258d053218dc54ec09fd79a177387a39527de34be079a8"],
 
   ["store-members/dream-journal.ts", "b171f3b0c953e7ec8958da42023d93a3fbf1f0593cadff339e9570f7c5e7ce9f"],
 
@@ -165,19 +169,21 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/effect-scans.ts", "fe9b407603083421ac8925dd7e77485e70b23b8706be6e2005922a281b0d4284"],
 
-  ["store-members/effect-worker.ts", "a3b9abd623ebaf8fe3902648232e82641152afb528f0804ed62d0782886d47a7"],
+  ["store-members/effect-worker.ts", "dd0ff0f89afb2936ab17c0b5ab4b5e28d7441732b95fedb0f8a12c0ff6a10e15"],
 
-  ["store-members/embed-stale-work.ts", "650c994e4f91a0d0ca09ce14abf26647e0a714bfb55e78bd1507275b2ca7faf4"],
+  ["store-members/embed-stale-work.ts", "2b0c2363aa48424847c98e10807c9c2f99894ee1d5d5af68ba2dc70e28d53fcd"],
 
   ["store-members/embedding-catalog.ts", "252c1d964631a56e9cbb892784e9362608eafb5fb59a878305eaa159ac105a45"],
 
-  ["store-members/embedding-install.ts", "2f6a0104d7e6a7ac0ee46972f746cfc3925e15da5c3d1f305c59440b7f2098a9"],
+  ["store-members/embedding-install.ts", "17fe51969752f494a9e43e460497334e499b8540ae574e7458b192a7eef5fc08"],
 
   ["store-members/embeddings.ts", "be9c00f5ec777af37cd5de5e7e22b79acfc73f1162aa8d0286ed25bccd8ce923"],
 
+  ["store-members/enforced-member-policy.ts", "c584ef96767db584d81a31436ae2f161a8750a8ac63e526472c2e9044ca8b11c"],
+
   ["store-members/engine-migration.ts", "71e230c057194daa3683fc609df1176e5ad6e53f1c7488a9d0f4163b675faae7"],
 
-  ["store-members/entity-identities.ts", "6fedf31ca6e8dd24ab61c89392ee0737a1abe88b913982872ddae96ba50794ef"],
+  ["store-members/entity-identities.ts", "1a433efc6b5877838b0690b43024acd96648db3afd8195390f1a12d4180ccaf0"],
 
   ["store-members/eval-capture.ts", "9825af4f926fec6fd0cd7ea090eb77a60e0a56c8c1893470502c9758a6d8b733"],
 
@@ -189,29 +195,29 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/fact-codec.ts", "3e136ccf73f301ed51dff1b6cac49c04933faf1f046b1a4a11e1d9ecbf771a75"],
 
-  ["store-members/fact-pool.ts", "73599f397d0a9a8c61780c763544e9a20c2dfb59d9a37d05001134626b4d8f67"],
+  ["store-members/fact-pool.ts", "4c6ec3c12f3e8ab298753823bdc6907c45f25e5d703240628cb2e0bbcc600c4c"],
 
   ["store-members/fact-relink-attempts.ts", "459d047ea9923d6b35e4817518bd719155eeea0477974bbc42392263d20ad54a"],
 
-  ["store-members/fact-relink-writes.ts", "d12939f1e8657e344cbc1fe1290d84a96c95eb9aa120ccfe61f1ef1ebf02f5e8"],
+  ["store-members/fact-relink-writes.ts", "bce1d7cd95b71aaa196d6638e33deb5309f2eb01923fdf3672460745dbf358f4"],
 
-  ["store-members/fact-text-repair.ts", "2b6040a0c0784ff8d7dc01f72dcb470e9ab31ea5faaade6e0ad909800594fd2d"],
+  ["store-members/fact-text-repair.ts", "4c1e42dcced9cfab53a2cbcd6ec6917443a8c973fb1c072cf1aa40a3b70654e5"],
 
-  ["store-members/fact-visibility.ts", "826a67851ed29e9e8e87c8c277472c21f1e1e8f33713dbc6407d84b2e065cce0"],
+  ["store-members/fact-visibility.ts", "c2eb5e89d02f2d61598a8dabfbf64304beb0fd04ea3d9455ff867cc6ad734a29"],
 
   ["store-members/facts-backstop.ts", "5ac84daa0f0b85203d81f4d6555fb2ee9376014ef02ec2bef8fb5e684f870e68"],
 
-  ["store-members/facts-conversation.ts", "c2cb101e9eb5f5d8f0ca26b3730936009bbfec67ad731dfe54f67d986299edcc"],
+  ["store-members/facts-conversation.ts", "e6d064ca71b263872c994d5692a748e5ac93608aabb73384835a1106784eff76"],
 
   ["store-members/facts-cycle-fence.ts", "1f9494873eab57832e06fed7d18d84e049eef5f7757ab87961f35a6b4f302c39"],
 
-  ["store-members/facts-cycle.ts", "c1bb77d922ac29f73023ea10d6abd307abc89a8cb1fc15fa50b8ec6b1a2bc528"],
+  ["store-members/facts-cycle.ts", "6eba23aef2c00686397d45181bf274027dfc05fae199dfc89734bc46afbe0481"],
 
-  ["store-members/facts-doctor.ts", "8cb36fc836b8215d8c6394be3a591ce61567ffbaa29418adf3bae316a31ef48b"],
+  ["store-members/facts-doctor.ts", "dcdd73a7123d8b7f71b404bdb7f207524af098bd906d77a8be05d616da6c9580"],
 
   ["store-members/facts-forget.ts", "76719ef4eeacebc92a43a5dc629d6682428470ef5b5876df8b97ac414284bd0e"],
 
-  ["store-members/facts-held.ts", "53ebc6f89fe8fd107b495c5f6e386efb5fe17c9e922524c1364098004412971a"],
+  ["store-members/facts-held.ts", "ad98ec26321a2ef99a9bfd0bbeb89f27314e88faf9fffb481c6d9e69321ff4be"],
 
   ["store-members/facts-holding-purges.ts", "c69963f37bd39f8db5481ffea170279cb68f6ad104e20ae32c4151f778b654ad"],
 
@@ -227,7 +233,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/facts-purge-tx.ts", "0763b27a8d862187df1b1d603e96eecf7d19dcda3df0ce2392094e1ed0c05bfc"],
 
-  ["store-members/facts-purge.ts", "973b86cf98a3c7cf087948bfbe480abb62f65985d24b2389bbe727a190c82ddb"],
+  ["store-members/facts-purge.ts", "d44dec129e780964429e178a3947892c8102e83dff1f9b19af398e2a162e4e8e"],
 
   ["store-members/facts-quoted.ts", "c6f63a00318b3b6d434e97c8823e2e857ba7a8be725f33e1378a5c735cccc459"],
 
@@ -237,21 +243,21 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/facts-repair.ts", "48ba60805487ca9cb21e0709f773ab8279677f9957e864644255fdccd4dba970"],
 
-  ["store-members/facts-rest.ts", "071cd0e4735d98047f01ec138b2349e5c92d4b163bd77d399ff92c7f1f79b693"],
+  ["store-members/facts-rest.ts", "4456fdb67862f43b6fac706587e43fd141297716f126fffac366f46222272d1b"],
 
   ["store-members/facts-trust-owner.ts", "729a1f8e3ec62700b40777ba849f6a0a5df996ee818ae3c946bf13e1226197e8"],
 
   ["store-members/facts-trust-reads.ts", "5c73d67840335c1153201cba37e31acc6deb65f905a40c680cf53426c33fd069"],
 
-  ["store-members/facts-trust.ts", "27ef8f995a04c1a89e614a8c5e97f2188a40e1af689f3b78af7b71ca644fa611"],
+  ["store-members/facts-trust.ts", "5370aefcfe711998618ad176d36769e696cc52266179f98d31a697c8c9774d55"],
 
-  ["store-members/facts-write-path.ts", "03a2170436f006a74b66a926a8523aac31d638f78f5fd4ae0f65405fed90af02"],
+  ["store-members/facts-write-path.ts", "f6def40bf9fe1d4f1ba07d28afa0da6fdd1c2474aa9dbcb7190a2dea37fc5792"],
 
-  ["store-members/facts.ts", "8460aeb1f5e077260601f918596bf76045c8d1f8190bf7796cff994e9d4e631d"],
+  ["store-members/facts.ts", "c37e3f75a568f7b7b1f6a5a5d310a57444647918de7db8a8cf4ef13422ea6eb7"],
 
   ["store-members/fence-census.ts", "e616b197332aca36b4cb93938f7d715393482c1acb00cd6ae1e4c386ecbdb146"],
 
-  ["store-members/fence-holds.ts", "d60e647954d7c15e973145351fb581c97d3149995dd09a2d47360a038cda2d81"],
+  ["store-members/fence-holds.ts", "afac6779f83f95daad53d976186574e597883c5e42411ee77c637b3a50f98d46"],
 
   ["store-members/fence-projection.ts", "bdd6266e87322c73bac9eca38d33cc44edcc02a358bd5b4246121290e423da52"],
 
@@ -267,9 +273,9 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/git-durability.ts", "6abcf928ae21bf2d96dda81fbe723f285be14cb976315536d0d43d541c338ba2"],
 
-  ["store-members/git-effects.ts", "1c16d6b57d300bee64b01a0029ff339ec3a4e57a52b4165df901bc6d52405169"],
+  ["store-members/git-effects.ts", "641dcf42fa3349df5a90c6e9a0062c1fa5bdaaa9c2a5c3dde7be1f4019001f94"],
 
-  ["store-members/git-gap-census.ts", "88d15e268262ebb242ef00dc6008df7f4bf38895ede0a23dc4bc63327dd1ca1b"],
+  ["store-members/git-gap-census.ts", "4ba5283593ac9efef4bc47b69a5e195486c1810a0fe31c93deea41572cfddd80"],
 
   ["store-members/git-holds.ts", "df684e5ec480e3d583be5ca2102f2b1a73525e398f0a15df45b15ca0a8ef2824"],
 
@@ -279,7 +285,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/graph.ts", "20633ddc657498f27ffc9e5e43dd8e51e130034bfeb22dd75953838b60476c91"],
 
-  ["store-members/group-publish-store.ts", "6afb43112e1eced456c0a5ab8be14b385efebac7bdb948e0230f55d0ad94bd7b"],
+  ["store-members/group-publish-store.ts", "d1dc1672e811edae2f1ee6250a03d253746a3208b1f65250b75d3dbf1db3c610"],
 
   ["store-members/guest-notes.ts", "279907ac1e6f7821e72f3ab115fce6ad79f00ec8f9fbbeeb2e0fe87275479911"],
 
@@ -289,7 +295,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/head-blocker.ts", "7e919f1ac4e86aad6371912713ec7dae4c57a99effeb4da9c6c3fc26b97eb671"],
 
-  ["store-members/housekeeping.ts", "55c62fc6804fee32558a39b2fbc2c8ed3a7681e4afc41cdb416c80d98c114731"],
+  ["store-members/housekeeping.ts", "8db400b5bb6fdc7f72718a817fbe4569dc062aeb9bd3bd885c1a89397584b842"],
 
   ["store-members/import-members.ts", "8d0d8d26f9cf268e4419b7860dd90f1e857a7d6b700a9e826a2622d11abaaa71"],
 
@@ -301,7 +307,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/jobs-checks.ts", "0c46a7c09046aa152cb27f8dd8a30036c391b8e2d02ec81679478e928ba7d809"],
 
-  ["store-members/jobs-client-grants.ts", "653ce706e42d2cd3aa7a2a7122d3e8654265f3fd0a5bf213fd67c57e7975543a"],
+  ["store-members/jobs-client-grants.ts", "5426aec327420f0aef2d80d8eb43f5439da11c1079a83dd0d781ee957a6a3c26"],
 
   ["store-members/jobs-health.ts", "ead4eb6a8f1b83d75cfc9e81b1a3451176f5d519bb89d57cc79763229492b308"],
 
@@ -311,7 +317,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/jobs-oauth-revocation.ts", "ae97c44005b2a6a717f69914e717b1322e229a6603ef0ef3b43d463bada1ce0c"],
 
-  ["store-members/jobs-queue.ts", "62bc48d2b6e10ed72c74b6695e261273175297ba489cf87ad25d5c29da2d9c9b"],
+  ["store-members/jobs-queue.ts", "aad35e86ebf82e6bdc1f536cd28b37ab185d2b06ab41c67de342c368a5e22610"],
 
   ["store-members/jobs-spend-log.ts", "63f0b30ce22fdd6a63316e1ea41f22414664d3f2db917f1d53f843fb336a91fb"],
 
@@ -321,11 +327,11 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/jobs-subagent.ts", "c3940c2344bcec728706dd2eaf8549e37076ebd14f81dfea44c49b0a8a45c17b"],
 
-  ["store-members/jobs-wake.ts", "0b2d3b87ab59ff2565ffc27eb2477d8bf2d7c8732b8503fa3ad29473b5bfd032"],
+  ["store-members/jobs-wake.ts", "6a5fe61d3b69dc699f56b0e2f013287c31a3f78785813f1b2b39faf99c7f093b"],
 
-  ["store-members/jobs.ts", "f11c0ddb5e373d0f87933eea2873c8b4ca748f2eec7d8f8512e8b63c975657e9"],
+  ["store-members/jobs.ts", "17203cbb164b4342e9a428d8ec8f672ed8ec5995cf3abf07af0cb2a5e6924481"],
 
-  ["store-members/keyword.ts", "e717b14648b7892c94f822c58f484512448733d7cb9c2df3919eca60963c6f17"],
+  ["store-members/keyword.ts", "621a7f94129b6e287017a5b48ac5e4044f8307d391095a4fda36580cb6f10ab0"],
 
   ["store-members/label-door.ts", "f626b9b2678bcc3df670e47bce36b82c81c038a284376a242af36bdd391ffcff"],
 
@@ -335,41 +341,43 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/large-page.ts", "81481f901718ed253f8331a0158c01bc5812e92e2fa490d47dd50b64db628cfa"],
 
-  ["store-members/link-queries.ts", "9ece922f3bf2df6ec853935835cdd30ad839178c2f1f6c6ae80dd7752bf897e9"],
+  ["store-members/leases.ts", "8ac0c3b625a334211cbfa1b0becaa393997245f75abba2666f80f709a29fb103"],
+
+  ["store-members/link-queries.ts", "76ae6fdc118126697e8f7240d5dd7fcc9d2ae3d02bd0fecadc6db8b14153bbfb"],
 
   ["store-members/link-refresh.ts", "9ab62a57809e7afb1bda98e78f785b94b286cded5f5b8f6f56edd1428e4b8057"],
 
   ["store-members/link-temporal-dates.ts", "cf43aefe7dd325bdc314ba11fb3feccdfd3b87f2bd3f37a82b13b4574e0a5736"],
 
-  ["store-members/link-temporal.ts", "2e94d0789d080e3ae0e2e4c5513db75aa3da1a07b502df56c00961b98a004c4a"],
+  ["store-members/link-temporal.ts", "d26ace6563ccd1b58f7ebf44bb2d3d30e66f84491c22abfb8bca770a00a3bbff"],
 
-  ["store-members/links.ts", "e40f7b94b5c857e0b4d030f69bb07fc28a15f7cc105ab2a5b3a9c40e3d712a4b"],
+  ["store-members/links.ts", "35ed0252b5d27589b6a3009d5045c7d79e4aa5b7a51197a46f5787815d7cf1d6"],
 
-  ["store-members/list-reads.ts", "c3497d3cb1cdd4928721efa9643d69e900f9777527b2a74f4c99b8f0f7b5ba99"],
+  ["store-members/list-reads.ts", "d82cf12dd2251bbeef64bdf9f33f870d159f52aebad0a7a52a36bfcb437daf17"],
 
   ["store-members/loop-mutes.ts", "2b9156c51cec58126b463765323868191e9cb1ad18524d5b29f3c2193f814d96"],
 
   ["store-members/lost-fence-reads.ts", "597f62f9a638ed44ce2e34e3828d8e43a48fa31b777f412cf4b7698056b7b47c"],
 
-  ["store-members/managed-hold.ts", "bcde09e26e2b818f13fb691c5b9a158bb6f4838a50bc10f0a449e3dcbe7be996"],
+  ["store-members/managed-hold.ts", "e7732865a2fc51f301eec1a68abdca5c376ffbeb3d3e651842ea6e52fbd3b314"],
 
-  ["store-members/managed-sync-orphans.ts", "b522045c05c468da7da55800b4772f684b00126e8f78ff8a950302f4ef35d9ad"],
+  ["store-members/managed-sync-orphans.ts", "25d9c4448052d4aa8a285f8b8391e27be1a93bdf7525db3b2722af406b4a643a"],
 
-  ["store-members/managed-sync-store.ts", "e4942a583becb4e22ae89a9b605c1c3324df733b7c0ae8fcde8a69ff83baeaa3"],
+  ["store-members/managed-sync-store.ts", "439b76a9d74d3ddb9cdcfb28789eb1f05afae351e5cfeafd70a11e02896f9a47"],
 
   ["store-members/manual-links.ts", "9a9ab312261d8f28f274597d292268bc0ec3325a33b390d45d3a276aa59f5ab1"],
 
-  ["store-members/memory-mutation-reads.ts", "8c749b2caf647772c5f763217bb888d82c71d1e29fd4fd92f6589c996fdabacb"],
+  ["store-members/memory-mutation-reads.ts", "e2169b0a6a1ce4e9755cfcb9f79fc10457f1d45ab13050a0cfab4ba3d393ae91"],
 
-  ["store-members/mention-pass.ts", "2c10f02c555d48b4025b5bb5789c5c75a3d4925eda7bad27309de74977c9d5eb"],
+  ["store-members/mention-pass.ts", "3fa21cbc6ca726eda3f9e831d6e2a184a7fcd6f68109b87e3af98ead394e7a82"],
 
-  ["store-members/noop-settle.ts", "f3473937b18c3e3f4bd0eb87f63a32dca3b25a5dadd675b560e2ac0d6d25d464"],
+  ["store-members/noop-settle.ts", "5fe96e58093a4fcae606da40d6fda098477a4c734152d65610d2005481451228"],
 
-  ["store-members/notifier.ts", "77133248cfba84a100ee06ae9e5f9c7ca0637aa8cede0f1c774b3efe389df5a6"],
+  ["store-members/notifier.ts", "875ef088a568b2066017504110a4e5c296f6c5ac379bec8cad9306c226f14b3b"],
 
   ["store-members/ontology-repair.ts", "b40ed84f6a7e5e3bcbf35ac60ab07520c3f2132ab783c082d87bcbf2866ecaaa"],
 
-  ["store-members/ontology.ts", "57ef8a9ff227bc2ab7a21d1840813cb751ffb8b9c81b11003c41f5d8065745d6"],
+  ["store-members/ontology.ts", "82394dba60e9f0412ac6ba4215f8db7292de4377d0789e8f31333c48aeb6a00b"],
 
   ["store-members/op-checkpoint.ts", "b86279ed0d032d2216b6de283493a053fd636f00be60671bec6ee7297009c4cf"],
 
@@ -385,7 +393,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/page-extraction-state.ts", "875e5b459e64eb71d32b8a9f913d662ec8100c7ba8dcf4dbcd7d0edeca3783f4"],
 
-  ["store-members/page-mutation-reads.ts", "1defdbe5fdf1c365bb683f0f030164f655ed5762e0898a2369fa45efc2dece9e"],
+  ["store-members/page-mutation-reads.ts", "07a07a2eb928c76241d4a2fb7b2974b26001e68184b053a7645e1ee3c2357ad0"],
 
   ["store-members/page-ops.ts", "ae045ef340c17e44219a017ab2f645ff1a8a6a87ec77b7443a1b90f87528dac3"],
 
@@ -395,7 +403,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/page-purge-scrubs.ts", "455a4d130c15752a9ab2127f2551919b81d10eb2bae7999c5af5a46708ce9c87"],
 
-  ["store-members/page-purge-sweep.ts", "1ce5c1a4c2ff24418641a7b6b172e57da0d4a744fa2aba7ff29f1785cd1396f4"],
+  ["store-members/page-purge-sweep.ts", "edceb23c7fb6af2dd52ef62b7884fc854bbe702099477a759271dc79700f64db"],
 
   ["store-members/page-purge.ts", "bd6e4037fd1b8c5f6c8df27066a0c5d63d3e3e11303462d380be7be6f8efa761"],
 
@@ -403,25 +411,25 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/page-view-digests.ts", "e97a4709600352f30a1e0fea7e03378bb02adebae2cedaf679e64b3857e1bb49"],
 
-  ["store-members/page-visibility.ts", "c5ac404a9e787eb77499692286216ccdf0ab891947b239ab32ecd0084a9ffdfe"],
+  ["store-members/page-visibility.ts", "24c04e866975edd9c1eabd65b84a460e2b691a304826a4760197a66ab5e36cfa"],
 
-  ["store-members/pages.ts", "2511141c23d0b241d5d1e44aa451651cecd4a6a2a694f4538a0a93b21e38a2d1"],
+  ["store-members/pages.ts", "fe1655eb226b9f40059ebd95f22e5458e84b9813599391ecd1cab89a8ff845b7"],
 
-  ["store-members/persistence-admission.ts", "13ddb7af1960723c4ab593499d2b83f78c28cbd5b67a54fba432082b1cffbae2"],
+  ["store-members/persistence-admission.ts", "26229901938b1899e7320a221b6ead98f1494bae771d959ad770b3302e0c6a4b"],
 
   ["store-members/persistence-identity.ts", "86c720996ab58d6e40ca4231be0f9d08d768e7c3ffd347a35771e6cbc8de0091"],
 
   ["store-members/persistence-upkeep.ts", "4fec53d53a1e84a77a94e254b90dc2d52d617dec537fb64a847bf4a7d4c76c8e"],
 
-  ["store-members/persistence.ts", "dd16ccb8e004d0deb3aece70aba5fade58cceff83b29ca6b3a9c09bbe012fcff"],
+  ["store-members/persistence.ts", "8d1bf3167d64e4814cbc07df0bd5de1d703dd3be755a52d8914c0a5f783ba170"],
 
   ["store-members/pinned-questions.ts", "caed1d3a094fa975bb123ac5c40e77f2aeafc9db261dd8ddc0472636478f1cc1"],
 
-  ["store-members/private-provenance.ts", "20491915a1910034cf5d50d9f0fa466f27c9ed79077acd309cceb608b039b366"],
+  ["store-members/private-provenance.ts", "7f482ba822e7f5c45bba1bc52be7e6b42258b1f4acca064d529f03a7b412f996"],
 
-  ["store-members/projection-rebuild.ts", "682536a65fc96acf6c449ea8b101413a39bcbee8c2fb95c7c7b29013c0d8c810"],
+  ["store-members/projection-rebuild.ts", "150a4eb89fa832a4b1308e55aaf3871457e4bf63ee36eb52b1b9140462536f0a"],
 
-  ["store-members/publication-journal.ts", "f639659c83bf5e98395dd7b4ee0856bd7974681c88e4a9321b360b111575c366"],
+  ["store-members/publication-journal.ts", "d584119fe61537dddc38e0352e4d342213d0e088b52c7c07eebbaeda5be71d87"],
 
   ["store-members/purge-absent-stores.ts", "7fc2e45995aecf4a283b20a704636d62c3b83879880d942488da969104d654cb"],
 
@@ -437,27 +445,27 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/reflex-reads.ts", "b5f30c7d258ae3b86839ef7c14caf517c005d1059586cd413b8f9c6d89cb3e12"],
 
-  ["store-members/refresh-store.ts", "6001b6b94255ad64c7af618783e00249fc1f1b8ba244d157cb623a2e86b54533"],
+  ["store-members/refresh-store.ts", "317530752bab5c22912c8b8ece55abc539536f18e4ade0eb191c76e57b9e26f9"],
 
   ["store-members/relations.ts", "995bf1262d7d1a0bf7186477a01f6b6f491ba1b1e91cab8eea1bd3cee9bbafa6"],
 
   ["store-members/remediation-records.ts", "dc54b737cb532762d3dffde8cbb364051ba83f11b8c271271c8e80fa8e3dcf82"],
 
-  ["store-members/remote-floor.ts", "f3c6038bb8f2703929e6e03ba2b4fc688d425a5292cbe319b07bfc9f0df4a7ac"],
+  ["store-members/remote-floor.ts", "63b39b69693ec0d5cc2041e5bd93b31408549577ffd1e3a98108001c7dd61605"],
 
-  ["store-members/remote-links.ts", "640eba9ad6e2ca22808afacea38ee13711e1c15b29f26a74f2f2a19976e083a1"],
+  ["store-members/remote-links.ts", "571569b64c5e9df98d229b506c73672a89b8dbed160c3d92dd92e6cdd7127a69"],
 
-  ["store-members/repair-applies.ts", "5dc1cdec0b670e5c4038aeb8f0a3ed80b9eedc4dd770fa9c47cf913381b4ffb2"],
+  ["store-members/repair-applies.ts", "09b00280fe36cf9d45c0d8f366287d260c9ad2de2b3a32484952fb14cd972ca7"],
 
-  ["store-members/repair-bookkeeping.ts", "5b063955ac752db516a46a4956386bdb7f73ef3045643f8295ba31f33fb5bf63"],
+  ["store-members/repair-bookkeeping.ts", "190208bbe216b42517e351ae542b70597fb9af9aa3681eed843f61c11f5c70ac"],
 
   ["store-members/repair-fence-scans.ts", "3abb70edcbe9979ce154f3799f641799bdd4bbf6ca132ac01b37bbf9484b8309"],
 
   ["store-members/repair-page-reads.ts", "30e1e396719587a5db6af32cc1e340ffaf78625d86beb3b5e44c92b5b7ddd57a"],
 
-  ["store-members/repair-page-scans.ts", "e7c723fbef0e07eddd9c5fa0e7cb05027f00ee90fec6330a374db97b164d106c"],
+  ["store-members/repair-page-scans.ts", "c01a2bba0e11c699ad86ab184b87aab4c989ae46df63f95c36fb1e38b509db0e"],
 
-  ["store-members/repair-plan-scans.ts", "a842828e47540fbdcb7f1ff79cc8518324f90b23df74aaf44c07c11545b9cdd7"],
+  ["store-members/repair-plan-scans.ts", "2d90a246b01a0f88a762ddc8d12e8dbb55fda4d5f183ab4179b4fafb1d11b6bd"],
 
   ["store-members/retention-purge.ts", "78d050ed191f5579c2242663497e2e645ce6c3a6a7bad6432754824f512a40a5"],
 
@@ -471,13 +479,13 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/search.ts", "546f0a703b1ce16d6959fbe2c65df297fecf7fd00aca79434aaf66704ff5c074"],
 
-  ["store-members/secret-store.ts", "c58ca1c616364e0885ce2fb875773e34c47f2bdaa9b1bcee0829e603ac71629f"],
+  ["store-members/secret-store.ts", "96a508c5a3b2928d293d5c28a20a1f07319975cc11a98008e71621d90ac759cd"],
 
-  ["store-members/segmented-writes.ts", "cd850f75b5631713512fcd65e71a4815dc369ea8e6a0a7e75d0fb8addb532f46"],
+  ["store-members/segmented-writes.ts", "58b99e20f901fcfbcd538ba98e2c7c615004d0ca62ef86305232538beb9d4602"],
 
   ["store-members/session-state.ts", "7483e46764da09c26de0b13c5a36eda72404b194b237459b0e96b65aa09b2ead"],
 
-  ["store-members/shared-skill-members.ts", "40398775f041b0f73495c0476c04218c96df03e321e476d59666d6aa949c929f"],
+  ["store-members/shared-skill-members.ts", "34bdd8d2d0b55022722801838d21457dafeb890f0f1a6c9fba7c63936ba57885"],
 
   ["store-members/slug-spelling-repair.ts", "a630a7cd8ef42d0b477dd134839be432ca947e6c238e7cd5e623c9537b8ab7de"],
 
@@ -497,7 +505,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/sync-run-reads.ts", "5873d205b1ab9d5a0527b5ba00a5fd8fa2da536481ae21246456a6c4e808e2ae"],
 
-  ["store-members/sync-status-reads.ts", "26489cb2a1b1f0fae458c68bf35745c2e1e87d1d9df54e66963a3623cd33eac6"],
+  ["store-members/sync-status-reads.ts", "815fe6d70d08ab3307f6d06a63a2509afdc138081f187639e8f788d895f866cc"],
 
   ["store-members/synopsis-tier.ts", "4e88ac47990e45538c728fc006cd6b746fd0dbf864ab0ad562b145e4f3cf9b93"],
 
@@ -517,19 +525,19 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/timeline-repair-reads.ts", "cfe4e5960f219997eeb1c61ec3f8394d57d03e2bd65a6d24cb3ab4db2623cd26"],
 
-  ["store-members/timeline.ts", "4efd37fdb94af5fefcb5a1fd041e1dc60999b62ddba79d3ffc0b29b63de2020f"],
+  ["store-members/timeline.ts", "9ef48a07300deea328ff0625dfd5f2893f8996cb899703284004bd62d7fdf6b9"],
 
-  ["store-members/topology-store.ts", "3e3f649fad0028787666241a3fb8a0c04dc697ef4f83cf4aa212e08348c53eaf"],
+  ["store-members/topology-store.ts", "de5fb0a8a14eaac4bbf0f90528a9f1c828825b75af5b689e2fe7f5981b78e4c1"],
 
-  ["store-members/transactions.ts", "b275fbf4fa796bc91e51b0138def22a512994827398c956670599240dd2a72e4"],
+  ["store-members/transactions.ts", "61e2a8ee3585f5ffa5bd7f163dbf425f5f8349f13e09c009530bd25784fc2dcd"],
 
-  ["store-members/trust-fence.ts", "5bae89c9eca59405591690146a2beab95ea0ebd76c093bc98c4d9a8ccf61905a"],
+  ["store-members/trust-fence.ts", "64510a246aed9a52b8f508fd4e4f14337f6404959df966f5e710437d5775f439"],
 
-  ["store-members/trust-proposals.ts", "14290f0b4d7c3e47d6fd99a0a8f4584e5646f4a4b4c249c888f1675c57f7cfd3"],
+  ["store-members/trust-proposals.ts", "673136bb419facd681e01bfe1d89b5b48cf01a96a152d75cefaa611ea23b7317"],
 
   ["store-members/trust-scan.ts", "66d1819b46ba541f28195e4eff3567ee608e61c9775137b2caadbb1e0cc36d55"],
 
-  ["store-members/trust-tier-reads.ts", "f52f4437b9352d91421b0ab86520f06198e917dcb7149b6dc672615deec1fba5"],
+  ["store-members/trust-tier-reads.ts", "e554b670f6e227714d81cc1c2b3dc70351de4812c560a0190ebefdacf1ad75e3"],
 
   ["store-members/trust-withdrawals.ts", "5ef87e9fe707c9e4feda53efcd2f250d62e5fc2f991f3c107619bd9d9e914cc3"],
 
@@ -555,23 +563,23 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/withdrawal-pages.ts", "b5547683422dde6c261201e9c62b735e01060f976998ceedf99d53c994496954"],
 
-  ["store-members/worktree-claim.ts", "f02d29c03fccfe57c61ca5be5d12f21b41fa54676a89174394d1e88f02aa00dc"],
+  ["store-members/worktree-claim.ts", "5c8b38018ad099a5ed282bece6aa553e92a0da2561c002b24c284f01537f731e"],
 
-  ["store-members/write-attribution.ts", "1efc782e1f26f5351bc2900c28000ca41a5d7d3a664b2ccc3d70d63fb9e52223"],
+  ["store-members/write-attribution.ts", "e94dd5249d7871cf010baeb6d37b4224b90310dd9367d83ee083324921bd4d03"],
 
   ["store-members/write-context.ts", "b4cc9928353534f5940f6a270ffc33df67cb3cb09ce068aab78c24a35d3fd695"],
 
-  ["store-members/write-guards.ts", "c6a1a8edfad6370dc98e772f7f8c2f4e84d13589e2468fb6207fa013edbe2afc"],
+  ["store-members/write-guards.ts", "f3cbf818c23f4e197ef94f0703dfceec16fe4539a0e66a92a256074b22102c7c"],
 
-  ["store-members/write-misc.ts", "0a59704966ea533182752536e9d9c50fd26296713b0296141f0149c95bf18371"],
+  ["store-members/write-misc.ts", "2a789cce7e95d81eabf7a39c2268584ff102af1d47adb5ed054cf7818f12efcf"],
 
   ["store-members/write-scope.ts", "a3b1efe408218b3f447e74b20ffec06d90f8c8c4ce90f1c4f2f100e138ff7380"],
 
-  ["store-members/writer-admin.ts", "cd70697f2fbabe9f00ff1c76388c7a7efd19ca22df518624ccd860ce19d63703"],
+  ["store-members/writer-admin.ts", "4411194497c72aef82a066fcadd89be45247d2a0e5ae6d9ae0f7fca659a06429"],
 
-  ["store-members/writer-release.ts", "f63f13a4c5d909cc01ec41d3cf09bba602692c2cece772ca333b8aac8df2e203"],
+  ["store-members/writer-release.ts", "69c2be205f384176d42841fa6fb630617b3e077077986e2eea22ef814e95e593"],
 
   ["store-members/writer-status.ts", "9e53918a3be06ae6989fce1a1e4b1451f1fdc628c907a8a22bcfd4feca685479"],
 
-  ["store.ts", "4b4bfbe6be69f71a25149b81f0e59428b134a15b1543bef867fac13e9d8b0cd5"],
+  ["store.ts", "fc6ac2f0e363859f9490e1f8caebbfeeb1d15abb887494dcf25b831aef39a45e"],
 ];

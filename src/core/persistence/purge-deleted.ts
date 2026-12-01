@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
 import { assertPurgeAge } from '../engine-errors.ts';
+import { lacksRawSql } from '../engine-capabilities.ts';
 import { loadConfig } from '../config.ts';
 import type { OperationContext } from '../ops/contract.ts';
 import { requireConsent, type ConsentRequest } from '../consent.ts';
@@ -233,9 +234,12 @@ export async function guardPurgeReplay(engine: BrainEngine, job: { name: string;
     'Submit the purge again with gbrain jobs submit purge (or the submit_job op), which asks the owner to approve the pages it would purge.');
 }
 
-/** The engine preview's pages carry their soft-delete time to the millisecond; an approval binds the microsecond the row stores. */
+/**
+ * The engine preview's pages carry their soft-delete time to the millisecond; an approval binds the microsecond the row
+ * stores. A Rust brain refuses raw SQL, so its preview pages keep the millisecond only (no `deleted_us`).
+ */
 async function withDeletedUs(engine: BrainEngine, pages: Array<{ slug: string; source_id: string; deleted_at: Date }>): Promise<Array<{ slug: string; source_id: string; deleted_at: Date; deleted_us?: string }>> {
-  if (!pages.length) return pages;
+  if (!pages.length || lacksRawSql(engine)) return pages;
   const rows = await engine.executeRaw<{ source_id: string; slug: string; deleted_us: string }>(`SELECT p.source_id, p.slug, floor(extract(epoch FROM p.deleted_at)*1000000)::bigint::text AS deleted_us
     FROM pages p WHERE p.deleted_at IS NOT NULL AND (p.source_id || '/' || p.slug) = ANY($1::text[])`, [pages.map(p => `${p.source_id}/${p.slug}`)]);
   const us = new Map(rows.map(r => [`${r.source_id}/${r.slug}`, r.deleted_us]));
