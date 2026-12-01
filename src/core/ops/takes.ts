@@ -205,17 +205,22 @@ const takes_scorecard: Operation = {
     // domain params (coarse by design; documented).
     const base = { ...card, mcp_resolved: await countMcpResolved(ctx) };
     if (!grouped) return base;
-    const { readForecastJournal, scorecardGroups } = await import('../forecast-journal.ts');
+    const { readScorecardGroups } = await import('../forecast-journal.ts');
     const scope = sourceScopeOpts(ctx);
     const query = {
       ...(scope.sourceIds?.length ? { sourceIds: scope.sourceIds } : scope.sourceId ? { sourceId: scope.sourceId } : {}),
       ...(p.holder ? { holder: p.holder as string } : {}), ...(p.domain_prefix ? { about: p.domain_prefix as string } : {}),
       ...(p.since ? { since: p.since as string } : {}), ...(p.until ? { until: p.until as string } : {}),
     };
+    const { groups, totals } = await readScorecardGroups(ctx.engine, {
+      ...query,
+      groupBy: p.group_by as 'holder' | 'source',
+      ...(p.min_n !== undefined ? { minN: p.min_n as number } : {}),
+    });
     return {
       ...base,
-      groups: await scorecardGroups(ctx.engine, { ...query, groupBy: p.group_by as 'holder' | 'source', ...(p.min_n !== undefined ? { minN: p.min_n as number } : {}) }),
-      journal: (await readForecastJournal(ctx.engine, { ...query, limit: 0 })).totals,
+      groups,
+      journal: totals,
     };
   },
   cliHints: { name: 'takes-scorecard' },

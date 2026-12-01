@@ -19,6 +19,7 @@
  */
 
 import { escapeLikePattern } from './search/sql-ranking.ts';
+import { RETIRED_ATOMS_EXCLUDE_PREFIX, isRetiredAtomSlug } from './search/source-boost.ts';
 import type { PageReadScope } from './types.ts';
 
 /**
@@ -47,7 +48,12 @@ export interface FindPattern {
  */
 export function hiddenPrefixesFor(pattern: FindPattern, excluded: readonly string[]): string[] {
   const lead = pattern.lead.toLowerCase();
-  return excluded.filter((prefix) => !lead.startsWith(prefix.toLowerCase()));
+  return excluded.filter((prefix) => {
+    const lower = prefix.toLowerCase();
+    if (lead.startsWith(lower)) return false;
+    if (lower === RETIRED_ATOMS_EXCLUDE_PREFIX && isRetiredAtomSlug(lead)) return false;
+    return true;
+  });
 }
 
 export interface FindPagesQuery {

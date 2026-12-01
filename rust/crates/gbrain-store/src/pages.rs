@@ -1568,7 +1568,9 @@ impl Store {
                         .slug_prefix
                         .as_ref()
                         .is_none_or(|x| p.slug.starts_with(x.as_str()))
-                    && !excluded.iter().any(|x| p.slug.starts_with(x))
+                    && !excluded
+                        .iter()
+                        .any(|x| crate::search::slug_matches_hard_exclude(&p.slug, x))
                     && filters
                         .slug_after
                         .as_ref()

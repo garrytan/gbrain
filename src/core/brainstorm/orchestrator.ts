@@ -39,6 +39,8 @@ import { hybridSearch, hybridSearchCached } from '../search/hybrid.ts';
 import { INTERNAL_BREADTH_SEARCH_OPTS } from '../search/internal-breadth.ts';
 import { fetchFar, type CloseRef, type FarPage } from './domain-bank.ts';
 import { StructuredAgentError } from '../errors.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
+import { isMissingSchemaObject } from '../utils.ts';
 import { classifyBrainstormError } from './error-classify.ts';
 import {
   runJudge,
@@ -87,7 +89,7 @@ import {
   type BrainstormCheckpoint,
   type CheckpointCross,
 } from './checkpoint.ts';
-import { resolveOwnerHolder } from '../owner-holder.ts';
+import { resolveOwnerHolders } from '../owner-holder.ts';
 
 export { BudgetExhausted };
 
@@ -389,20 +391,22 @@ export async function previewCostAndWait(opts: {
  */
 export async function loadCalibrationContext(
   engine: BrainEngine,
-  opts: { holder: string; sourceId?: string }
+  opts: { holder: string; holders?: string[]; sourceId?: string }
 ): Promise<{ active_bias_tags: string[]; pattern_statements: string[] } | null> {
-  const sourceClause = opts.sourceId
-    ? `AND source_id = '${opts.sourceId.replace(/'/g, "''")}'`
-    : '';
+  const useList = Boolean(opts.holders && opts.holders.length > 1);
+  const holderClause = useList ? 'holder = ANY($1::text[])' : 'holder = $1';
+  const params: unknown[] = [useList ? opts.holders : opts.holder];
+  const sourceClause = opts.sourceId ? 'AND source_id = $2' : '';
+  if (opts.sourceId) params.push(opts.sourceId);
   let rows: Array<{ active_bias_tags: string[]; pattern_statements: string[] }>;
   try {
     rows = await engine.executeRaw(
       `SELECT active_bias_tags, pattern_statements
          FROM calibration_profiles
-         WHERE holder = $1 ${sourceClause}
+         WHERE ${holderClause} ${sourceClause}
          ORDER BY generated_at DESC
          LIMIT 1`,
-      [opts.holder]
+      params
     ) as Array<{ active_bias_tags: string[]; pattern_statements: string[] }>;
   } catch {
     // Pre-v0.36.1 brains: calibration_profiles table doesn't exist.
@@ -414,6 +418,33 @@ export async function loadCalibrationContext(
   const patterns = Array.isArray(row.pattern_statements) ? row.pattern_statements : [];
   if (tags.length === 0) return null; // codex #8 cold-start gate
   return { active_bias_tags: tags, pattern_statements: patterns };
+}
+
+async function resolveBrainstormCalibrationContext(
+  engine: BrainEngine,
+  config: { emotional_weight?: { user_holder?: string } },
+  opts: { holderOverride?: string; sourceId?: string },
+): Promise<{ active_bias_tags: string[]; pattern_statements: string[] } | null> {
+  let dbUserHolder: string | null = null;
+  if (typeof engine.getConfig === 'function') {
+    try {
+      dbUserHolder = await engine.getConfig('emotional_weight.user_holder');
+    } catch (err) {
+      // silent-read-ok: pre-config schema lacks config table; fall back to file config and rethrow real errors
+      rethrowCapabilityRefusal(err);
+      if (!isMissingSchemaObject(err, 'table', 'config')) throw err;
+    }
+  }
+  const resolvedOwner = await resolveOwnerHolders(engine, {
+    override: opts.holderOverride,
+    configValue: dbUserHolder ?? config.emotional_weight?.user_holder ?? null,
+    remote: false,
+  });
+  return loadCalibrationContext(engine, {
+    holder: resolvedOwner.canonical,
+    holders: resolvedOwner.holders,
+    sourceId: opts.sourceId,
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -750,11 +781,7 @@ async function _runBrainstormInner(
   }
 
   // ---- Phase 3: calibration context (cold-start fallback) ----
-  const holder = resolveOwnerHolder({ override: opts.holderOverride, configValue: config.emotional_weight?.user_holder });
-  const calibContext = await loadCalibrationContext(engine, {
-    holder,
-    sourceId: opts.sourceId,
-  });
+  const calibContext = await resolveBrainstormCalibrationContext(engine, config, opts);
   const activeBiasTags = calibContext?.active_bias_tags ?? null;
   if (!activeBiasTags) {
     stderr(`[${profile.label}] calibration cold-start, judging without bias context.\n`);

@@ -190,6 +190,8 @@ export async function buildRelationalList(req: HybridRequest): Promise<SearchRes
       takesHoldersAllowList: opts?.takesHoldersAllowList,
       minTrust: opts?.minTrust,
       suppressFlagged: opts?.suppressFlagged,
+      excludeSlugPrefixes: opts?.exclude_slug_prefixes,
+      includeSlugPrefixes: opts?.include_slug_prefixes,
       planner: resolvedMode.relational_planner,
       orientOneHop: resolvedMode.relational_orient_onehop ?? resolvedMode.relational_planner,
       onMeta: (m) => {

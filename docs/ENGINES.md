@@ -1916,7 +1916,7 @@ store cannot be cancelled, which is a difference from PGLite. Overlapping `conne
 A scope that names no source (an empty string `sourceId` or `sourceIds` entry) is never widened: `getChunks` and `getTags` answer it as PGLite does, with nothing, instead of reading every source. A keyword hit always carries `effective_date` and `effective_date_source`, null when the page has no date.
 
 Keyword search hides what PGLite hides: soft-deleted pages, archived sources, pages that carry a `quarantine` or
-`pinned_question` frontmatter key, whatever its value, and the slug prefixes `test/`, `attachments/` and `.raw/` plus any
+`pinned_question` frontmatter key, whatever its value, and the slug prefixes `test/`, `attachments/`, `.raw/` and `atoms/_` (including nested `atoms/**/_*`) plus any
 that `GBRAIN_SEARCH_EXCLUDE` names (`include_slug_prefixes` opts back in). Keyword and title search rank with a port of `ts_rank` and
 `ts_rank_cd` over a port of PostgreSQL's english text search, and match PGLite's scores and order. No keyword case is
 listed in `test/rust-expected-divergence/` (`search.tsv` is empty).

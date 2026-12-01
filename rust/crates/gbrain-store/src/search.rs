@@ -21,7 +21,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 const DEFAULT_LIMIT: usize = 20;
 /// `MAX_SEARCH_LIMIT` of `src/core/engine.ts`.
 pub const MAX_SEARCH_LIMIT: usize = 100;
-const DEFAULT_HARD_EXCLUDES: &[&str] = &["test/", "attachments/", ".raw/"];
+const DEFAULT_HARD_EXCLUDES: &[&str] = &["test/", "attachments/", ".raw/", "atoms/_"];
 /// Frontmatter keys that hide a page from keyword search whatever their value is, as the JSONB
 /// `?` test of `buildVisibilityClause` does: `quarantine` (junk the content gate caught) and
 /// `pinned_question` (a pinned question's page is read through the questions API, never ranked).
@@ -114,11 +114,17 @@ fn postings(read: &dyn KvRead, term: &str) -> Result<BTreeMap<(u64, u32), u32>> 
     Ok(out)
 }
 
+pub(crate) fn slug_matches_hard_exclude(slug: &str, prefix: &str) -> bool {
+    !prefix.is_empty()
+        && (slug.starts_with(prefix)
+            || (prefix == "atoms/_" && slug.starts_with("atoms/") && slug.contains("/_")))
+}
+
 fn hidden_by_slug(slug: &str, prefixes: &[String], exact: &[String]) -> bool {
     exact.iter().any(|s| s == slug)
         || prefixes
             .iter()
-            .any(|p| !p.is_empty() && slug.starts_with(p.as_str()))
+            .any(|p| slug_matches_hard_exclude(slug, p.as_str()))
 }
 
 struct Hit {
