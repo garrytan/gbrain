@@ -27,6 +27,8 @@ import { assertSafeE2eDatabaseUrl } from '../helpers/db-guard.ts';
 import { persistencePostgresTemplate } from '../helpers/persistence-postgres.ts';
 import { openReadSource, type ReadSource } from '../../src/shadow/read-pool.ts';
 import { installWriterHooks } from '../../src/shadow/writer-hooks.ts';
+import { installCaptureHooks } from '../../src/shadow/capture-hooks.ts';
+import { captureReader, closeCaptureReaders } from '../../src/shadow/pg-capture.ts';
 import { confirmSeal, quietSince, sealMark } from '../../src/shadow/seal.ts';
 import * as sealModule from '../../src/shadow/seal.ts';
 import { readSeedRecord, SEED_RECORD_VERSION, writeSeedRecord, type SeedRecord } from '../../src/shadow/seed.ts';
@@ -534,6 +536,86 @@ d('the seal change token on Postgres', () => {
     // The commit hands back the store settings digest the second read compared (the copy mirrors Postgres here).
     expect(calls[2]!.args).toEqual({ db_at: token, held: (await configDigestNow()).held });
   }, 60_000);
+
+  /**
+   * The write-capture reader (pg-capture.ts) opens its own one-connection pool, with this process's connection name, and
+   * ticks every 250 ms, so its backend is never idle for the seal's settle window. Master had no reader, and a quiet
+   * session confirmed its seal without a full pass. The seal leaves that connection out only by the pid its driver holds,
+   * and only while it is this process's live reader of the primary; any other connection still blocks the seal.
+   */
+  describe("this process's write-capture reader", () => {
+    const TICKS = "SELECT pid FROM pg_stat_activity WHERE datname = current_database() AND query LIKE '/* shadow capture tick */%' AND pid <> pg_backend_pid()";
+    const tickPids = async (): Promise<number[]> => (await engine.executeRaw<{ pid: number }>(TICKS)).map((r) => Number(r.pid));
+    /** Waits until exactly one backend runs the reader's tick other than `not`, and returns its pid. */
+    const tickingPid = async (not?: number): Promise<number> => {
+      for (let i = 0; i < 200; i++) {
+        const pids = (await tickPids()).filter((pid) => pid !== not);
+        if (pids.length === 1) return pids[0]!;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      throw new Error('the capture reader never ticked');
+    };
+    /**
+     * As a second session runs it: the capture is installed, the previous session sealed with no reader open (a close
+     * shuts its reader before the seal), and this session's reader is open and ticking when its confirm runs.
+     */
+    const sealedThenTicking = async (): Promise<{ token: string; pid: number }> => {
+      await installCaptureHooks(engine, dir);
+      const token = await sealed();
+      await captureReader(engine).start();
+      return { token, pid: await tickingPid() };
+    };
+    /** `r` with `hook` run once, just before the seal's activity read (after the read named this process's connections). */
+    const beforeActivity = (r: ReadSource, hook: () => Promise<void>): ReadSource => {
+      let ran = false;
+      return {
+        pauseMs: r.pauseMs,
+        close: () => r.close(),
+        read: (fn) => r.read((tx, query) => fn(tx, (async (sql: string, params?: unknown[]) => {
+          if (!ran && sql.includes(') AS recent,')) { ran = true; await hook(); }
+          return query(sql as never, params as never);
+        }) as never)),
+      };
+    };
+    afterEach(async () => { await closeCaptureReaders(); }, 30_000);
+
+    test('an open, ticking capture reader does not refuse a quiet seal confirm (master: a quiet session confirms the seal without a full pass)', async () => {
+      const { token } = await sealedThenTicking();
+      expect(await quietSince(deps(), token)).toEqual({ ok: true });
+      const { calls, rpc } = fakeRpc(token);
+      expect(await confirmSeal({ ...deps(), rpc })).toEqual({ doubt: null, basis: token });
+      expect(calls.map((c) => c.method)).toEqual(['state', 'confirmSeal', 'commitSeal']);
+      expect(calls[1]!.args).toEqual({ db_at: token, ok: true, reason: null });
+    }, 60_000);
+
+    test('a reader that reconnects (a new backend pid) during the confirm still refuses it: the trust is proven by pid, not by the name', async () => {
+      const { token, pid: first } = await sealedThenTicking();
+      // The reader's backend ends between the read that named this process's connections and the activity read; its next
+      // tick reconnects with a new pid and the same name. The pid proven before the read is no longer the pool's.
+      const r = beforeActivity(reads, async () => {
+        await engine.executeRaw('SELECT pg_terminate_backend($1)', [first]);
+        await tickingPid(first);
+      });
+      const { calls, rpc } = fakeRpc(token);
+      expect(await confirmSeal({ ...deps(r), rpc })).toEqual({ doubt: null });
+      expect(calls.map((c) => c.method)).toEqual(['state', 'confirmSeal']);
+      expect(calls[1]!.args).toEqual({ db_at: token, ok: false, reason: 'own_backends_unproven' });
+    }, 60_000);
+
+    test('control: another pool with the same connection name, running the same tick, still refuses the seal while the reader is open', async () => {
+      const { token, pid: reader } = await sealedThenTicking();
+      const impostor = new PostgresEngine();
+      await impostor.connect({ engine: 'postgres', database_url: url(), poolSize: 1 });
+      let stop = false;
+      const loop = (async () => { while (!stop) { await impostor.executeRaw('/* shadow capture tick */ SELECT pg_current_snapshot()::text AS snap').catch(() => undefined); await new Promise((x) => setTimeout(x, 100)); } })();
+      try {
+        expect((await tickingPid(reader))).not.toBe(reader);
+        const { calls, rpc } = fakeRpc(token);
+        await confirmSeal({ ...deps(), rpc });
+        expect(calls[1]!.args).toEqual({ db_at: token, ok: false, reason: 'other_backend_recent' });
+      } finally { stop = true; await loop; await impostor.disconnect(); }
+    }, 60_000);
+  });
 
   test('a commit the child does not acknowledge is revoked (seal_commit_unacknowledged): a lost answer does not prove it was not applied', async () => {
     const token = await sealed();

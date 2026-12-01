@@ -848,6 +848,9 @@ export class Reconciler {
     let displaced = from?.displaced ?? 0;
     let checkFailed = false;
     for (;;) {
+      // A write still on its way to the follower when the interval is read (or sent while it is repaired) is not a miss: the store had not been told yet.
+      // The mark is taken before the first read, so it also covers a reread after a page_not_found refusal.
+      const quiet = this.o.follower?.quietMark() ?? 0;
       const interval = await this.repairInterval(rp.relation, lo, after, read, size, marks);
       if (interval === null) return null; // the relation turned unreadable after the check above: the interval that saw it replaced nothing
       const { rows, hi, result } = interval;
@@ -860,7 +863,7 @@ export class Reconciler {
       if (result.repaired) {
         rec.repaired_rows += result.repaired;
         rec.repaired_by_relation[rp.relation] = (rec.repaired_by_relation[rp.relation] ?? 0) + result.repaired;
-        if (validAtStart) rec.follower_misses += result.repaired;
+        if (validAtStart && (this.o.follower?.quietSince(quiet) ?? true)) rec.follower_misses += result.repaired;
         onRepaired?.(); // saved before anything else is read: the interval's own checkpoint below does not come after the last one
       }
       if (hi === null) return displaced;

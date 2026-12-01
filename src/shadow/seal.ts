@@ -82,6 +82,7 @@ const SEAL_READ_MS = 2_000;
 
 import { CONFIG_DIFFERS, CONFIG_UNREADABLE, PGLITE_NO_DB_CONTINUITY } from './follow-status.ts';
 import { noteLostWrite } from './follow-child.ts';
+import { captureReaderPool } from './pg-capture.ts';
 
 export { PGLITE_NO_DB_CONTINUITY };
 
@@ -270,7 +271,8 @@ interface ServerId { sysid: string | null; postmaster: string; db: string | null
 
 /**
  * The backend pids of the primary's live connections, whatever they are doing (idle, running a statement, or held
- * reserved by another part of the process, such as the persistence consumer's idle lane), in its ordinary pool. Each
+ * reserved by another part of the process, such as the persistence consumer's idle lane), in its ordinary pool and in
+ * the pool of this process's live write-capture reader of it (pg-capture.ts `captureReaderPool`). Each
  * pid is the one the server sent that connection over its own socket at startup (BackendKeyData), so another client
  * cannot claim it by copying this process's connection name. The direct pool of a dual-pool brain (Supabase, or an
  * explicit direct URL) adds no pid: nothing yet proves which server each of its sockets reached, so its connections
@@ -283,6 +285,10 @@ function poolPids(primary: BrainEngine | undefined, _server: ServerId): number[]
   const pools: Array<PidPool | null | undefined> = [];
   try {
     pools.push((primary as unknown as { sql?: PidPool }).sql);
+    // The write-capture reader's own one-connection pool (pg-capture.ts), only while it is this process's live reader of
+    // `primary`: its connection carries this process's name and ticks every 250 ms, so without its pid a quiet session
+    // never confirms its seal. A reconnect gives it a new pid, which `stillOwn` sees, so the read is then refused.
+    pools.push(captureReaderPool(primary));
     // The direct pool adds no pid (the lane owner's ruling readiness-10635:1503-PST): until the driver proves each
     // socket, its connections are checked as any other connection, so a recently active one refuses the seal.
   } catch { return null; } // silent-read-ok: a torn-down pool proves nothing, refused as own_backends_unproven
