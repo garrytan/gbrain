@@ -1563,14 +1563,15 @@ impl Store {
     /// page is not visible in the scope.
     pub fn read_page_snapshot(&self, slug: &str, scope: &ReadScope) -> Result<Option<Value>> {
         let read = self.read()?;
-        // Writes store the normal slug (lowercase, then NFC; `validate_slug`), so a read names it by that
-        // spelling. A page stored before slugs were composed keeps its lowercase-only decomposed key, which
-        // still opens by its own spelling (the TypeScript read tries the caller's spellings the same way).
-        let normal = normal_slug(slug);
+        // The TypeScript read matches `p.slug = $1` on the spelling the caller sent (lowercased), so a page stored
+        // before slugs were composed keeps its lowercase-only decomposed key and a read by that spelling returns it,
+        // even beside a composed twin. A write stores the normal slug (lowercase, then NFC; `validate_slug`), so a
+        // read by another spelling of a composed page finds it by the normal spelling second.
         let lower = slug.to_lowercase();
-        let mut found = snapshot_page(&*read, &normal, scope)?;
+        let normal = normal_slug(slug);
+        let mut found = snapshot_page(&*read, &lower, scope)?;
         if found.is_none() && lower != normal {
-            found = snapshot_page(&*read, &lower, scope)?;
+            found = snapshot_page(&*read, &normal, scope)?;
         }
         let Some(page) = found else {
             return Ok(None);
@@ -3590,5 +3591,35 @@ mod tests {
 
         store.delete_page("a", None).unwrap();
         assert_eq!(stored_timeline(&store, page.id), None);
+    }
+
+    /// A legacy page keeps its lowercase-only decomposed key beside a composed twin; the TypeScript read matches
+    /// `p.slug = $1` exactly, so a read by the decomposed spelling gets the decomposed page, not the twin.
+    #[test]
+    fn a_decomposed_page_beside_its_composed_twin_reads_by_its_own_spelling() {
+        let store = crate::test_support::store();
+        let composed = "notes/caf\u{e9}";
+        let decomposed = "notes/cafe\u{301}";
+        let twin = put(&store, composed);
+        let legacy = put(&store, "notes/legacy-twin");
+        store
+            .write(|tx| {
+                let mut page = read_page(&*tx, DEFAULT_SOURCE, "notes/legacy-twin")?.unwrap();
+                tx.delete(&page_key(&page.source_id, &page.slug))?;
+                page.slug = decomposed.into();
+                write_page(tx, &page)
+            })
+            .unwrap();
+        assert_ne!(twin.id, legacy.id);
+        let id_of = |spelling: &str| {
+            store
+                .read_page_snapshot(spelling, &ReadScope::default())
+                .unwrap()
+                .map(|s| s["page"]["id"].as_u64().unwrap())
+        };
+        assert_eq!(id_of(decomposed), Some(legacy.id));
+        assert_eq!(id_of(composed), Some(twin.id));
+        // Capitals are lowered first: the caller's lowercase spelling still wins over the normal one.
+        assert_eq!(id_of("NOTES/CAFE\u{301}"), Some(legacy.id));
     }
 }
