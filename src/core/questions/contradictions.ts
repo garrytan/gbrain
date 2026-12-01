@@ -16,7 +16,7 @@
 import type { BrainEngine } from '../engine.ts';
 import type { PinRow } from './store.ts';
 import { PINNED_QUESTION_MARKER } from './identity.ts';
-import { entityNames, mentionsValue, pageParagraphs, paragraphAnchor, textClaims, type TextClaim } from '../paragraphs.ts';
+import { canonicalClaimAttribute, entityNames, headingMatchesEntity, mentionsValue, pageParagraphs, paragraphAnchor, textClaims, type TextClaim } from '../paragraphs.ts';
 import { quarantineFilterFragment, quarantinedProvenanceFilterFragment } from '../quarantine.ts';
 import { privateFactFilterForReader, privatePagesFilterForCaller } from '../search/private-visibility.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
@@ -69,13 +69,14 @@ const escapeRegex = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'
 const iso = (v: unknown): string | null => (v === null || v === undefined ? null : new Date(v as string).toISOString());
 
 /** The text a cited item contributes as a template: the paragraph it names, else the whole current page, else its own row text. */
-function templateTexts(item: CitedItem, bodies: Map<number, string>): string[] {
+interface TemplateChunk { text: string; headings?: string[]; pageSlug?: string | null; isFact?: boolean }
+function templateChunks(item: CitedItem, bodies: Map<number, string>): TemplateChunk[] {
   if (item.kind === 'page' && item.page_id !== null) {
     const paragraphs = pageParagraphs(bodies.get(item.page_id) ?? '');
-    if (item.paragraph_id) return paragraphs.filter(p => p.id === item.paragraph_id).map(p => p.text);
-    return paragraphs.map(p => p.text);
+    const selected = item.paragraph_id ? paragraphs.filter(p => p.id === item.paragraph_id) : paragraphs;
+    return selected.map(p => ({ text: p.text, headings: p.headings, pageSlug: item.page_slug }));
   }
-  return item.text ? [item.text] : [];
+  return item.text ? [{ text: item.text, isFact: item.kind === 'fact' }] : [];
 }
 
 /**
@@ -136,23 +137,33 @@ export async function findContradictions(engine: BrainEngine, pin: Pick<PinRow, 
       seen.add(key);
       found.push(c);
     };
-    const templates = [s.text, ...s.cited.flatMap(c => templateTexts(c, s.bodies))];
+    const templates: TemplateChunk[] = [{ text: s.text }, ...s.cited.flatMap(c => templateChunks(c, s.bodies))];
     const typed = s.cited.filter(c => c.kind === 'fact').flatMap(typedOf);
     for (const e of entities.filter(e => pin.scope_entity || s.cited.some(c => c.page_slug === e.slug || c.fact_entity === e.slug))) {
       const known = new Map<string, Set<string>>();
-      for (const claim of templates.flatMap(t => textClaims(t, e.names))) known.set(claim.attribute, (known.get(claim.attribute) ?? new Set()).add(claim.value));
-      const disagrees = (claim: TextClaim) => known.has(claim.attribute) && !known.get(claim.attribute)!.has(claim.value) && !mentionsValue(s.text, claim.display);
+      for (const t of templates) {
+        const headingEntity = t.isFact ? true : t.headings ? headingMatchesEntity(t.headings, e.names, t.pageSlug === e.slug) : false;
+        for (const claim of textClaims(t.text, e.names, { headingEntity })) {
+          const attr = canonicalClaimAttribute(claim.attribute);
+          known.set(attr, (known.get(attr) ?? new Set()).add(claim.value));
+        }
+      }
+      const disagrees = (claim: TextClaim) => {
+        const attr = canonicalClaimAttribute(claim.attribute);
+        return known.has(attr) && !known.get(attr)!.has(claim.value) && !mentionsValue(s.text, claim.display);
+      };
       for (const { page, para } of candidateParagraphs) {
         if (cited.has(`${page.id}|${para.id}`)) continue;
-        for (const claim of textClaims(para.text, e.names).filter(disagrees)) {
+        const headingEntity = headingMatchesEntity(para.headings, e.names, page.slug === e.slug);
+        for (const claim of textClaims(para.text, e.names, { headingEntity }).filter(disagrees)) {
           add({ kind: 'paragraph', source_id: pin.source_id, page_slug: page.slug, paragraph_id: para.id, anchor: paragraphAnchor(page.slug, para.id), fact_id: null,
-            event_ts: iso(page.event_ts), entity: e.slug, attribute: claim.attribute, value: claim.display, quote: claim.quote });
+            event_ts: iso(page.event_ts), entity: e.slug, attribute: canonicalClaimAttribute(claim.attribute), value: claim.display, quote: claim.quote });
         }
       }
       for (const f of facts.filter(f => f.entity_slug === e.slug && !citedFacts.has(f.fact))) {
         const typedHit = typedOf({ dimension: f.dimension, dimension_value: f.value, claim_key: f.claim_key, claim_value: f.claim_value })
           .find(t => typed.some(k => k.key === t.key && k.value !== t.value) && !mentionsValue(s.text, t.value));
-        const textHit = textClaims(f.fact, e.names).find(disagrees);
+        const textHit = textClaims(f.fact, e.names, { headingEntity: true }).find(disagrees);
         const hit = typedHit ? { attribute: typedHit.key, value: typedHit.value } : textHit ? { attribute: textHit.attribute, value: textHit.display } : null;
         if (hit) add({ kind: 'fact', source_id: pin.source_id, page_slug: f.source_markdown_slug, paragraph_id: null, anchor: null, fact_id: Number(f.id),
           event_ts: iso(f.event_ts), entity: e.slug, attribute: hit.attribute, value: hit.value, quote: f.fact.slice(0, 240) });

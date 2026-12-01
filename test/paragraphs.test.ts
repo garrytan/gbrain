@@ -96,4 +96,123 @@ describe('textClaims', () => {
     expect(value('Acme example employs 1,200 people.')).toEqual(['1200']);
     expect(mentionsValue('It employs 1,200 people.', '1200')).toBe(true);
   });
+
+  test('GST-4628: temporal adverbs do not shift claim attributes (dated_change)', () => {
+    const base = textClaims('Acme example is based in Austin.', names);
+    for (const sentence of [
+      'Acme example is now based in Denver.',
+      'Acme example is currently based in Denver.',
+      'Acme example was recently based in Denver.',
+      'Acme example is still based in Denver.',
+      'Acme example was previously based in Denver.',
+      'Acme example was formerly based in Denver.',
+      'Today, Acme example is based in Denver.',
+      'Currently, Acme example is based in Denver.',
+    ]) {
+      const got = textClaims(sentence, names);
+      expect(got, sentence).toHaveLength(1);
+      expect(got[0]!.attribute, sentence).toBe(base[0]!.attribute);
+      expect(got[0]!.value, sentence).toBe('denver');
+    }
+    expect(textClaims('Acme example now employs 200 people.', names).map(c => [c.attribute, c.value])).toEqual([['@ employs _ people', '200']]);
+    expect(textClaims('Acme example currently has 200 employees.', names).map(c => [c.attribute, c.value])).toEqual([['@ has _ employees', '200']]);
+  });
+
+  test('GST-4628: subject-position entity and role flips match across phrasings', () => {
+    const alice = entityNames('people/alice-example', 'Alice Example');
+    for (const [sentence, expected] of [
+      ['Alice Example is CEO of Acme example.', 'alice example'],
+      ['Bob Example is now the CEO of Acme example.', 'bob example'],
+      ['Carol Example became CEO of Acme example.', 'carol example'],
+      ['Dave Example serves as CEO of Acme example.', 'dave example'],
+      ['The CEO of Acme example is Eve Example.', 'eve example'],
+      ["Acme example's CEO is Frank Example.", 'frank example'],
+      ["Acme example's Chief Executive Officer is Grace Example.", 'grace example'],
+      ['Acme example named Heidi Example as its new CEO.', 'heidi example'],
+    ] as const) {
+      const claims = textClaims(sentence, names);
+      expect(claims.some(c => c.attribute === 'ceo of @' && c.value === expected), `${sentence} -> ${JSON.stringify(claims)}`).toBe(true);
+    }
+    for (const [sentence, expected] of [
+      ['Alice Example is CEO of Acme example.', 'ceo'],
+      ['Alice Example became CTO of Acme example.', 'cto'],
+      ['Alice Example serves as CEO.', 'ceo'],
+      ['Alice Example serves as CTO.', 'cto'],
+      ['Alice Example is now Chief Financial Officer of Acme example.', 'cfo'],
+    ] as const) {
+      const claims = textClaims(sentence, alice);
+      expect(claims.some(c => c.attribute === '@ role' && c.value === expected), `${sentence} -> ${JSON.stringify(claims)}`).toBe(true);
+    }
+  });
+
+  test('GST-4628: numeric sign reversals preserve polarity and mentionsValue respects signs', () => {
+    const pos = textClaims('Acme example revenue growth was +12%.', names);
+    const neg = textClaims('Acme example revenue growth was -12%.', names);
+    const plain = textClaims('Acme example revenue growth was 12%.', names);
+    const unicodeNeg = textClaims('Acme example revenue growth was −12%.', names);
+    expect(pos).toHaveLength(1);
+    expect(neg).toHaveLength(1);
+    expect(pos[0]!.attribute).toBe(neg[0]!.attribute);
+    expect(pos[0]!.value).toBe('12%');
+    expect(plain[0]!.value).toBe('12%');
+    expect(neg[0]!.value).toBe('-12%');
+    expect(unicodeNeg[0]!.value).toBe('-12%');
+    expect(pos[0]!.display).toBe('+12%');
+    expect(neg[0]!.display).toBe('-12%');
+    expect(mentionsValue('Acme example revenue growth was +12%.', '-12%')).toBe(false);
+    expect(mentionsValue('Acme example revenue growth was 12%.', '-12%')).toBe(false);
+    expect(mentionsValue('Acme example revenue growth was -12%.', '-12%')).toBe(true);
+    expect(mentionsValue('Acme example revenue growth was +12%.', '+12%')).toBe(true);
+    expect(mentionsValue('Acme example revenue growth was 12%.', '+12%')).toBe(true);
+  });
+
+  test('GST-4628: relocation and high-signal verb synonyms normalize without false positives', () => {
+    for (const sentence of [
+      'Acme example is based in Austin.',
+      'Acme example is headquartered in Denver.',
+      'Acme example is located in Seattle.',
+      'Acme example moved to Portland.',
+      'Acme example relocated to Chicago.',
+      'Acme example moved its headquarters to Boston.',
+      "Acme example's HQ is in Miami.",
+      'Denver is the headquarters of Acme example.',
+    ]) {
+      const claims = textClaims(sentence, names);
+      expect(claims.some(c => c.attribute === 'based in'), `${sentence} -> ${JSON.stringify(claims)}`).toBe(true);
+    }
+    for (const verb of ['builds', 'manufactures', 'produces', 'makes']) {
+      expect(textClaims(`Acme example ${verb} widgets in Porto.`, names)).toMatchObject([{ attribute: 'builds widgets in', value: 'porto' }]);
+    }
+    expect(textClaims('Acme example opened a branch in Chicago.', names).some(c => c.attribute === 'based in')).toBe(false);
+    expect(textClaims('Acme example hosted a summit in Chicago.', names).some(c => c.attribute === 'based in')).toBe(false);
+    const alice = entityNames('people/alice-example', 'Alice Example');
+    expect(textClaims('Alice Example is a founder of Acme example.', alice).some(c => c.attribute === '@ role')).toBe(false);
+    expect(textClaims('Alice Example is a board member at Beta Corp.', alice).some(c => c.attribute === '@ role')).toBe(false);
+    expect(textClaims('Alice Example is a co-founder of Acme example.', names).some(c => c.attribute.endsWith(' of @'))).toBe(false);
+  });
+
+  test('GST-4628: co-mentioned entity claims are not attributed to the queried entity', () => {
+    const alice = entityNames('people/alice-example', 'Alice Example');
+    expect(textClaims('Acme example partnered with Beta Corp, which is based in Boston.', names).some(c => c.value === 'boston')).toBe(false);
+    expect(textClaims('Beta Corp is based in Boston and partnered with Acme example.', names).some(c => c.value === 'boston')).toBe(false);
+    expect(textClaims('Acme example is based in Austin, while Beta Corp is based in Boston.', names).map(c => c.value)).toEqual(['austin']);
+    expect(textClaims('Alice Example met Bob Example, who works at Beta Corp.', alice).some(c => c.value === 'beta corp')).toBe(false);
+    expect(textClaims('According to Alice Example, Beta Corp is based in Boston.', alice).some(c => c.value === 'boston')).toBe(false);
+    expect(textClaims('Alice Example works at Acme example, which is based in Austin.', names)).toMatchObject([{ attribute: 'based in', value: 'austin' }]);
+    expect(textClaims('Alice Example works at Acme example, which is based in Austin.', alice).some(c => c.value === 'austin')).toBe(false);
+  });
+
+  test('GST-4628: heading-carried entity context keeps paragraph ids immutable and guards against conflicting subjects', () => {
+    const bare = pageParagraphs('It is now based in Denver.\n\nBeta Corp is based in Boston.\n');
+    const headed = pageParagraphs('# Q1 Review\n\n## Acme example\n\nIt is now based in Denver.\n\n### Locations\n\nBased in Seattle.\n\nBeta Corp is based in Boston.\n\n## Beta Corp\n\nIt is based in Boston.\n');
+    expect(headed[0]!.id).toBe(bare[0]!.id);
+    expect(headed[2]!.id).toBe(bare[1]!.id);
+    const tc = textClaims as (text: string, names: readonly string[], opts?: { headingEntity?: boolean }) => ReturnType<typeof textClaims>;
+    expect(tc('It is now based in Denver.', names, { headingEntity: true })).toMatchObject([{ attribute: 'based in', value: 'denver' }]);
+    expect(tc('Based in Seattle.', names, { headingEntity: true })).toMatchObject([{ attribute: 'based in', value: 'seattle' }]);
+    expect(tc('CEO: Bob Example.', names, { headingEntity: true })).toMatchObject([{ attribute: 'ceo of @', value: 'bob example' }]);
+    expect(tc('Alice Example is the CEO.', names, { headingEntity: true })).toMatchObject([{ attribute: 'ceo of @', value: 'alice example' }]);
+    expect(tc('Beta Corp is based in Boston.', names, { headingEntity: true })).toEqual([]);
+    expect(tc('Alice Example is the CEO of Beta Corp.', names, { headingEntity: true })).toEqual([]);
+  });
 });

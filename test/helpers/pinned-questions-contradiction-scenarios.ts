@@ -209,6 +209,19 @@ export function registerContradictionSuite(label: string, getEngine: () => Brain
       expect(lisbon.conflicts![0]).toMatchObject({ page_slug: 'notes/acme-example-press', value: 'Porto' });
     });
 
+    run('GST-4628: catches temporal-adverb, synonym-verb, sign-reversal and heading-carried contradictions while ignoring co-mentioned entities', async (engine) => {
+      const sourceId = await seed(engine);
+      const first = await pin(engine, sourceId);
+      await putPage(engine, sourceId, 'notes/acme-example-partner', page('note', 'Partner note',
+        'Acme example partnered with Beta Corp, which builds widgets in Faro.'));
+      expect((await status(engine, sourceId, first.id)).freshness).toBe('fresh');
+      await putPage(engine, sourceId, 'notes/acme-example-heading', page('note', 'Heading note',
+        '## Acme example\n\nIt now manufactures widgets in Porto.'));
+      const lisbon = said(await status(engine, sourceId, first.id), 'builds widgets in Lisbon');
+      expect(lisbon).toMatchObject({ stale: true, reasons: ['contradicted'] });
+      expect(lisbon.conflicts![0]).toMatchObject({ page_slug: 'notes/acme-example-heading', value: 'Porto' });
+    });
+
     run('a page that contradicts another entity leaves this answer alone', async (engine) => {
       const sourceId = await seed(engine);
       const first = await pin(engine, sourceId);

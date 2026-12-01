@@ -106,6 +106,26 @@ export function registerEntityViewSuite(label: string, getEngine: () => BrainEng
       expect(slot.values.map((v: { value: string }) => v.value).sort()).toEqual(['Lisbon', 'Porto']);
     });
 
+    run('GST-4628: catches dated_change, subject-position CEO, sign reversal, relocation and heading context with 0 FP on hard negatives', async (engine) => {
+      const sourceId = await newSource(engine);
+      await putPage(engine, sourceId, ENTITY, page('company', 'Acme example',
+        'Acme example is based in Austin.\n\nAlice Example is CEO of Acme example.\n\nAcme example revenue growth was +12%.', 'date: 2024-01-10\n'));
+      await putPage(engine, sourceId, 'notes/acme-update', page('note', 'Q1 Update',
+        '# Q1 Account Review\n\n## Acme example\n\nIt is now based in Denver.\n\nBob Example is now the CEO of Acme example.\n\nAcme example revenue growth was -12%.\n\n'
+        + 'Acme example partnered with Beta Corp, which is based in Boston.\n\nBeta Corp is based in Miami.\n\n'
+        + 'Carol Example is CTO of Acme example.\n\nAcme example opened a branch in Chicago.\n\nAcme example revenue growth was 12%.\n\n'
+        + '## Beta Corp\n\nIt is based in Orlando.', 'date: 2026-03-15\n'));
+      const view = await local(engine, sourceId, 'find_conflicts', { slug: ENTITY });
+      const byAttr = new Map<string, { attribute: string; values: Array<{ value: string; citations: Array<{ anchor: string }> }> }>(view.conflicts.map((c: any) => [c.attribute, c]));
+      expect(byAttr.get('based in')?.values.map(v => v.value)).toEqual(['Denver', 'Austin']);
+      expect(byAttr.get('based in')?.values[0]?.citations[0]?.anchor).toMatch(/^notes\/acme-update#p-[0-9a-f]{12}$/);
+      expect(byAttr.get('ceo of @')?.values.map(v => v.value)).toEqual(['Bob Example', 'Alice Example']);
+      const growth = [...byAttr.values()].find(c => c.attribute.includes('revenue growth'));
+      expect(growth?.values.map(v => v.value)).toEqual(['-12%', '+12%']);
+      const serialized = JSON.stringify(view.conflicts);
+      for (const forbidden of ['Boston', 'Miami', 'Orlando', 'Chicago', 'Carol Example']) expect(serialized).not.toContain(forbidden);
+    });
+
     run('a remote caller never sees a private page or a private fact in the view', async (engine) => {
       const sourceId = await seed(engine);
       await putPage(engine, sourceId, 'notes/acme-example-board', page('note', 'Board memo', 'Acme example builds widgets in Braga.', 'visibility: private\n'));
@@ -142,6 +162,20 @@ export function registerEntityViewSuite(label: string, getEngine: () => BrainEng
       const limited = await local(engine, sourceId, 'entity_timeline', { slug: ENTITY, limit: 1 });
       expect(limited).toMatchObject({ truncated: true });
       expect(limited.events[0].citation).toMatchObject({ fact_id: late });
+    });
+
+    run('GST-4628: heading-scoped timeline rows on another page attribute to the heading entity only and keep immutable anchors', async (engine) => {
+      const sourceId = await seed(engine);
+      await putPage(engine, sourceId, 'notes/q1-review', page('note', 'Q1 Review',
+        '## Acme example\n\nRelocated headquarters to Denver in Q1.\n\nBeta Corp opened a Miami hub.\n\n## Beta Corp\n\nExpanded operations in Boston.', 'date: 2026-03-20\n'));
+      const [review] = await engine.executeRaw<{ id: number }>('SELECT id FROM pages WHERE source_id = $1 AND slug = $2', [sourceId, 'notes/q1-review']);
+      await engine.executeRaw(`INSERT INTO timeline_entries (page_id, date, source, summary, detail) VALUES
+        ($1, '2026-03-10', 'test', 'Relocated headquarters to Denver in Q1.', ''),
+        ($1, '2026-03-11', 'test', 'Beta Corp opened a Miami hub.', ''),
+        ($1, '2026-03-12', 'test', 'Expanded operations in Boston.', '')`, [review!.id]);
+      const view = await local(engine, sourceId, 'entity_timeline', { slug: ENTITY });
+      expect(view.events.map((e: { text: string }) => e.text)).toEqual(['Relocated headquarters to Denver in Q1.']);
+      expect(view.events[0].citation.anchor).toMatch(/^notes\/q1-review#p-[0-9a-f]{12}$/);
     });
 
     run('a remote caller does not see a private fact on the timeline', async (engine) => {
