@@ -1,0 +1,6 @@
+**`gbrain setup codex` now preserves `[mcp_servers.<name>.env]` and `[mcp_servers.<name>.tools.*]` subtables without triggering false ownership conflicts, and two timing flakes in child-tree termination and take-proposal deadline tests are fixed.**
+
+### Fixed
+- `gbrain setup codex` now tolerates and preserves valid `[mcp_servers.<name>.tools.*]` tool-policy subtables and `[mcp_servers.<name>.env]` user environment override subtables across idempotent re-runs, surface or source updates, plain-serve adoption, fresh installs, and `--remove`, while still refusing genuine foreign server overrides and conflicting routing variables (`GBRAIN_HOME`, `GBRAIN_SOURCE`, `GBRAIN_BRAIN_ID`).
+- `execFileBounded` with `killTree` now spawns POSIX children in their own process group, reads Linux process trees directly from `/proc` without depending on an external `ps` subprocess, and re-scans for late-forked descendants before settling, fixing the `test/reconcile-publish-opt-out-gst2250.test.ts` process-kill timing flake.
+- `runPhaseProposeTakes` now accepts an optional injected clock (`now`) so deadline-override unit tests in `test/propose-takes.test.ts` verify the 5 ms cap deterministically without depending on wall-clock scheduling jitter.
