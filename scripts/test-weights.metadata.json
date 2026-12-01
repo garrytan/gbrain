@@ -5,7 +5,7 @@
   "commit": "57fdfbda89dac7f871c7a1ee6caf98c476b438c7",
   "source": "github",
   "measuredFiles": 5802,
-  "totalFiles": 5802,
+  "totalFiles": 6116,
   "mergeExisting": true,
   "trunkFill": {
     "run": "44896557949",
@@ -13,5 +13,6 @@
     "source": "github",
     "addedFiles": 325,
     "note": "Rust trunk only: unit files with no mined weight take their time from the trunk's last green Test run; every existing weight is unchanged."
-  }
+  },
+  "coverageOnly": []
 }

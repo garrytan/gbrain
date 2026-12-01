@@ -1,0 +1,5 @@
+**On Postgres, a page write whose preparation stalls in the company-brain receipt or guest-source read now stops at its preparation deadline instead of waiting forever.**
+
+### Fixed
+- On the multi-user trunk, the Postgres reads `hasCompanyBrainReceipt` and `readGuestSourceRow` ran on the engine's own pool, not on the connection the page-write preparer bounds. A preparation stalled in either read never hit `preparation_deadline`. Both reads now run through the caller's connection again, as on the single-host trunk, so the preparation clock ends them. `test/typed-preparation-read-members.test.ts` covers both.
+- Trunk upkeep after a merge: the generated shadow adapter digests are fresh again, the swap write-bar tests match the shipped 2-day shadow minimum (to the end of Dec 13 PST, then 14 days), the page-purge member list no longer names two reads twice, four files that only describe locks have a stated reason in the lock-skip guard, and the unit test-weights metadata counts every weighted file.
