@@ -425,7 +425,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/pinned-questions.ts", "caed1d3a094fa975bb123ac5c40e77f2aeafc9db261dd8ddc0472636478f1cc1"],
 
-  ["store-members/private-provenance.ts", "7f482ba822e7f5c45bba1bc52be7e6b42258b1f4acca064d529f03a7b412f996"],
+  ["store-members/private-provenance.ts", "b2a29c53ed1cf62547fd6d91c3eb63325b274e0b579a7ecf0b15c896686ebd73"],
 
   ["store-members/projection-rebuild.ts", "150a4eb89fa832a4b1308e55aaf3871457e4bf63ee36eb52b1b9140462536f0a"],
 
