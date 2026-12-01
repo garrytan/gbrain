@@ -205,7 +205,7 @@ What moves the pending records into the postings depends on the store (`lib.rs` 
   the write reads, each waiting retirement is checked against the record before it runs, and both are dropped when
   a write fails, so they cost time, never a result. Nothing folds every pending record at once. When 512 records are pending (`SW_PENDING_LIMIT`), a document
   with no pending record writes its postings at once; so does a document whose pending record would be over 32 KiB,
-  so a retirement costs at most 10 units.
+  so a retirement costs at most 11 units (1 plus up to 8 for the forward record, plus 2).
   A statement's step is part of the statement's writes, cursor record included, so a rolled-back statement,
   savepoint or transaction loses it and leaves no key; the next step starts from the cursor as it was before the
   statement and redoes the undone work at once.
