@@ -472,6 +472,22 @@ async function budgetCut(q: Q, mark: CaptureMark, before: string[]): Promise<boo
   return r?.cut === true;
 }
 
+/**
+ * Whether W changed a links row with an end that is neither a copied page nor one W wrote under the write's own slugs (a links image's alt is its page ids).
+ * A derived-link rewrite that deletes such rows and inserts the same ones again (every column but `id` and `created_at`, as S has them) changed nothing.
+ */
+async function linksBeyond(q: Q, w: string, targets: PageRef[], pre: PreImage): Promise<boolean> {
+  const copied = pre.pages.map((p) => p.id).filter((id) => id != null).map(String);
+  const [r] = await q<{ beyond: boolean }>(`/* shadow capture links beyond */ WITH mine AS (SELECT l.op, l.key, l.old FROM ${CAPTURE_IMAGES} l
+      WHERE l.xid = $1::text::xid8 AND l.rel = 'links' AND EXISTS (SELECT 1 FROM unnest(l.alt) a(id) WHERE NOT (a.id = ANY($2::text[]))
+        AND NOT EXISTS (SELECT 1 FROM ${CAPTURE_IMAGES} p WHERE p.xid = $1::text::xid8 AND p.rel = 'pages' AND p.alt && $3::text[] AND p.key = a.id))),
+    gone AS (SELECT (old - 'id' - 'created_at')::text AS r FROM mine WHERE op = 'D'),
+    came AS (SELECT (to_jsonb(k) - 'id' - 'created_at')::text AS r FROM mine m JOIN links k ON k.id::text = m.key WHERE m.op = 'I')
+    SELECT EXISTS (SELECT 1 FROM mine WHERE op NOT IN ('I', 'D')) OR (SELECT count(*) FROM mine WHERE op = 'I') <> (SELECT count(*) FROM came)
+      OR (SELECT array_agg(r ORDER BY r) FROM gone) IS DISTINCT FROM (SELECT array_agg(r ORDER BY r) FROM came) AS beyond`, [w, copied, targets.map(pageAlt)]);
+  return r?.beyond !== false;
+}
+
 /** One proven write: its before picture (S without W), the moved checks, its after picture (S). */
 async function compareOne(tx: BrainEngine, q: Q, job: CaptureJob, item: CapturedWrite, w: string, before: string[], reads: CaptureReads): Promise<WriteEvent> {
   const { op, seen } = item;
@@ -483,6 +499,9 @@ async function compareOne(tx: BrainEngine, q: Q, job: CaptureJob, item: Captured
     pre = await reads.readPreimage(tx, op, targets, undefined, tx, new Set(), false, undefined, w);
     if (temporalLinkWrite(op, seen, targets, pre, isTemporalLinkType)) return uncomparable(op, 'temporal_state');
   } catch (error) { return uncomparable(op, reads.reasonOf(error)); }
+  // The replay runs the page write alone and the read-back reads only the links among the copied pages: a link W writes, changes or removes with an end
+  // outside them (a derived link to another page) is never compared, so an engine that dropped it would still pass. Uncomparable, never a quiet pass.
+  if (op === 'putPage' && await linksBeyond(q, w, targets, pre)) return uncomparable(op, 'in_transaction_other_write');
   let moved = await movedByOthers(q, job.mark, w, before, targets, pre);
   // W's own changes to rows outside the write's footprint (another statement of its transaction, or more than the write names).
   if (!moved) {

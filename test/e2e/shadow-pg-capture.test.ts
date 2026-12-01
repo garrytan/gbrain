@@ -174,28 +174,33 @@ const reason = (e: Ev): string => e.reason ?? (e.pre !== undefined ? (e.moved ? 
     } finally { await removeCaptureHooks(e, d); }
   }, 120_000);
 
-  test('a page write and then its derived-link replacement in one transaction compare; a replacement that adds or removes a self-link is in_transaction_other_write', async () => {
+  test('a page write and then its derived-link replacement in one transaction compare only when the replacement changes no link; one that writes a link to another page, or adds or removes a self-link, is in_transaction_other_write', async () => {
     const e = clones[1]!.engine;
-    await e.putPage(SLUG, page('initial'));
+    const PAGE = 'notes/capture-derived'; // its own page: the earlier tests leave links on the shared page, which a first replacement would remove
+    await e.putPage(PAGE, page('initial'));
     await e.putPage('notes/capture-other', page('other'));
     const { wrapped, events, sampler, d } = await shadowed(e);
-    const link = (to: string) => ({ from_slug: SLUG, to_slug: to, link_type: 'mentions', link_source: 'markdown', context: to });
+    const link = (to: string) => ({ from_slug: PAGE, to_slug: to, link_type: 'mentions', link_source: 'markdown', context: to });
     const save = (body: string, links: Array<ReturnType<typeof link>>) => wrapped.transaction(async (tx) => {
-      await tx.putPage(SLUG, page(body));
-      const snap = (await tx.readPageSnapshot(SLUG))!;
-      await tx.replaceDerivedLinks({ slug: SLUG, sourceId: 'default', expectedRevision: snap.revision, sourceIncarnation: snap.sourceIncarnation }, links as never);
+      await tx.putPage(PAGE, page(body));
+      const snap = (await tx.readPageSnapshot(PAGE))!;
+      await tx.replaceDerivedLinks({ slug: PAGE, sourceId: 'default', expectedRevision: snap.revision, sourceIncarnation: snap.sourceIncarnation }, links as never);
     });
-    const selfLinks = async () => (await e.getLinks(SLUG)).filter((l) => l.to_slug === SLUG).length;
+    const selfLinks = async () => (await e.getLinks(PAGE)).filter((l) => l.to_slug === PAGE).length;
     try {
       const verdicts: Array<[string, number]> = [];
-      for (const [body, links] of [['links another page', [link('notes/capture-other')]], ['adds a self-link', [link('notes/capture-other'), link(SLUG)]], ['removes the self-link', [link('notes/capture-other')]]] as const) {
+      const steps = [['no links', []], ['links another page', [link('notes/capture-other')]], ['adds a self-link', [link('notes/capture-other'), link(PAGE)]],
+        ['removes the self-link', [link('notes/capture-other')]], ['keeps its links', [link('notes/capture-other')]]] as const;
+      for (const [body, links] of steps) {
         await save(body, [...links]);
         await sampler.settle(10_000);
         verdicts.push([events.filter((ev) => ev.op === 'putPage').map(reason).join(','), await selfLinks()]);
         events.length = 0;
       }
-      // The derived links of a page's own markdown are what the replay derives too; a self-link is a link among the compared pages the page write did not make.
-      expect(verdicts).toEqual([['compared', 0], ['in_transaction_other_write', 1], ['in_transaction_other_write', 0]]);
+      // The replay runs the page write alone and the read-back reads only the links among the copied pages, so a link the replacement writes to another page
+      // is never compared: an engine that dropped it would still pass. Any link the replacement writes, removes or changes books in_transaction_other_write;
+      // a page write whose replacement leaves every link as it was still compares.
+      expect(verdicts).toEqual([['compared', 0], ['in_transaction_other_write', 0], ['in_transaction_other_write', 1], ['in_transaction_other_write', 0], ['compared', 0]]);
     } finally { await removeCaptureHooks(e, d); }
   }, 120_000);
 

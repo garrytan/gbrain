@@ -234,8 +234,8 @@ const knownOptions = (name: string, args: unknown[]): boolean => name !== 'putPa
 const STAMP = 'updatePageContextualRetrievalState'; // changes a compared page column (contextual_retrieval_mode) after the page write: the replay runs the same call (WriteEvent.then)
 /**
  * Writes after a sampled putPage in its transaction that leave the compared page row and links as the write made them (chunks are not compared).
- * `replaceDerivedLinks` rewrites only the links the page's own markdown derives, which the replay derives the same way; one that touches a link outside
- * the write's own footprint (a self-link) is caught by the read-back (write-compare.ts `movedOutsideFootprint`, run by pg-capture.ts) and booked `in_transaction_other_write`.
+ * `replaceDerivedLinks` is allowed only when it leaves every link as it was: the replay runs the page write alone, so a link it writes, changes or removes is
+ * not compared. pg-capture.ts books one with an end outside the copied pages (`linksBeyond`), or a self-link (write-compare.ts `movedOutsideFootprint`), `in_transaction_other_write`.
  */
 const LATER_WRITES: ReadonlySet<string> = new Set(['upsertChunks', 'deleteChunks', 'deleteChunksExcept', 'moveChunkIndexes', 'setPageAliases', 'replaceDerivedAliases', 'pruneFrontmatterTags', 'addPageTagsById', 'writeTextProjectionSeal', 'replaceDerivedLinks', STAMP]);
 /**
