@@ -322,8 +322,9 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
       return { tally: on.counts(), inbox, dir, scratch };
     }
 
-    // Postgres: addLink and deletePage are void root writes: the capture cannot name their transaction, so each is uncomparable (capture_unowned) by design; the other three compare.
-    test('a write whose changed rows match is counted comparable (putPage, addLink, addLinksBatch, removeLink, deletePage; on Postgres addLink and deletePage are capture_unowned)', async () => {
+    // Postgres: deletePage is a void root write: the capture cannot name its transaction, so it is uncomparable (capture_unowned) by design. addLink returns nothing either, but its one-row
+    // upsert names its transaction by the links image of that row (pg-capture.ts `candidates`, lane-owner ruling EMBER-swapgap-plan-doit:1828-PST), so it compares with the other three.
+    test('a write whose changed rows match is counted comparable (putPage, addLink, addLinksBatch, removeLink, deletePage; on Postgres deletePage is capture_unowned)', async () => {
       const out = await replay(async (e, sampled) => {
         await e.putPage('people/dora-example', page('Dora Example')); await sampled(1);
         await e.addLink('people/dora-example', 'companies/acme-example', 'works at', 'member_of'); await sampled(2);
@@ -332,9 +333,9 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
         await e.deletePage('people/alice-example');
       }, 5);
       if (ctx.kind === 'postgres') {
-        expect(out.inbox.map((e) => [e.op, e.reason])).toEqual([['putPage', undefined], ['addLink', 'capture_unowned'], ['addLinksBatch', undefined], ['removeLink', undefined], ['deletePage', 'capture_unowned']]);
-        expect(out.tally).toMatchObject({ comparable: 3, unexplained_difference: 0, uncomparable: 2, capability_missing: 0, uncomparable_by_reason: { capture_unowned: 2 } });
-        expect(await primary().getPage('people/alice-example')).toBeNull(); // the unowned samples did not change the writes
+        expect(out.inbox.map((e) => [e.op, e.reason])).toEqual([['putPage', undefined], ['addLink', undefined], ['addLinksBatch', undefined], ['removeLink', undefined], ['deletePage', 'capture_unowned']]);
+        expect(out.tally).toMatchObject({ comparable: 4, unexplained_difference: 0, uncomparable: 1, capability_missing: 0, uncomparable_by_reason: { capture_unowned: 1 } });
+        expect(await primary().getPage('people/alice-example')).toBeNull(); // the unowned sample did not change the write
       } else expect(out.tally).toMatchObject({ comparable: 5, unexplained_difference: 0, uncomparable: 0, capability_missing: 0 });
       expect(readdirSync(out.scratch)).toEqual([]); // every scratch store is deleted
     }, 120_000);
@@ -357,7 +358,7 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
       expect((await primary().getLinks('people/alice-example')).some((l) => l.to_slug === 'companies/acme-example' && l.link_type === 'mentions')).toBe(true);
     }, 120_000);
 
-    test('addLink, removeLink and deletePage inside a transaction: PGLite books each in_transaction at its call and never replays it; Postgres compares removeLink, books a lone addLink or deletePage capture_unowned, and a rolled-back write is booked rolled_back; rolled back, they leave no change', async () => {
+    test('addLink, removeLink and deletePage inside a transaction: PGLite books each in_transaction at its call and never replays it; Postgres compares removeLink and a lone addLink, books a lone deletePage capture_unowned, and a rolled-back write is booked rolled_back; rolled back, they leave no change', async () => {
       const out = await replay(async (e, sampled) => {
         await e.transaction(async (tx) => { await tx.addLink('people/alice-example', 'companies/acme-example', 'in a transaction', 'member_of'); }); await sampled(1);
         await e.transaction(async (tx) => { await tx.removeLink('people/alice-example', 'companies/acme-example', 'member_of'); }); await sampled(2);
@@ -369,8 +370,8 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
         expect(await primary().getPage('people/alice-example')).toBeNull();
       }, 6);
       if (ctx.kind === 'postgres') {
-        expect(out.inbox.map((e) => [e.op, e.reason ?? (e.pre !== undefined ? 'compared' : undefined)])).toEqual([['addLink', 'capture_unowned'], ['removeLink', 'compared'], ['addLink', 'rolled_back'], ['removeLink', 'rolled_back'], ['deletePage', 'rolled_back'], ['deletePage', 'capture_unowned']]);
-        expect(out.tally).toMatchObject({ comparable: 1, unexplained_difference: 0, uncomparable: 5, capability_missing: 0, uncomparable_by_reason: { capture_unowned: 2, rolled_back: 3 } });
+        expect(out.inbox.map((e) => [e.op, e.reason ?? (e.pre !== undefined ? 'compared' : undefined)])).toEqual([['addLink', 'compared'], ['removeLink', 'compared'], ['addLink', 'rolled_back'], ['removeLink', 'rolled_back'], ['deletePage', 'rolled_back'], ['deletePage', 'capture_unowned']]);
+        expect(out.tally).toMatchObject({ comparable: 2, unexplained_difference: 0, uncomparable: 4, capability_missing: 0, uncomparable_by_reason: { capture_unowned: 1, rolled_back: 3 } });
       } else {
         expect(out.inbox.map((e) => [e.op, e.reason])).toEqual([['addLink', 'in_transaction'], ['removeLink', 'in_transaction'], ['addLink', 'in_transaction'], ['removeLink', 'in_transaction'], ['deletePage', 'in_transaction'], ['deletePage', 'in_transaction']]);
         expect(out.tally).toMatchObject({ comparable: 0, unexplained_difference: 0, uncomparable: 6, capability_missing: 0 });
@@ -769,7 +770,7 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
           const attached = attachShadowParts(primary(), home, state as never, { gbrainArgv: [process.execPath, join(import.meta.dir, '..', '..', 'src', 'cli.ts')], recordsWriteComparisons: true, random, supervisor: { stateCheckMs: 0, stillEnabled: () => enabled } });
           await captureReader(primary()).start(); // attach.ts starts the capture reader in the background; a sampled write before its first tick is capture_unbounded
           try {
-            await attached.engine.addLinksBatch([{ from_slug: 'people/alice-example', to_slug: 'companies/acme-example', link_type: 'invests_in', context: 'first' }]); // compares on Postgres (a root addLink is capture_unowned)
+            await attached.engine.addLinksBatch([{ from_slug: 'people/alice-example', to_slug: 'companies/acme-example', link_type: 'invests_in', context: 'first' }]); // compares on Postgres (a counted link write)
             await until(() => { const w = buildFollowStatus(home, state as never, NOW).write_comparisons; return w.comparable + w.uncomparable + w.unexplained_difference > 0; }, 90_000);
             pid = attached.supervisor.childPid ?? 0;
             hold.arm();
@@ -827,7 +828,7 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
         await captureReader(primary()).start(); // attach.ts starts the capture reader in the background; a sampled write before its first tick is capture_unbounded
         const send = spyOn(attached.supervisor, 'send');
         try {
-          await attached.engine.addLinksBatch([{ from_slug: 'people/alice-example', to_slug: 'companies/acme-example', link_type: 'invests_in', context: 'first' }]); // compares on Postgres (a root addLink is capture_unowned)
+          await attached.engine.addLinksBatch([{ from_slug: 'people/alice-example', to_slug: 'companies/acme-example', link_type: 'invests_in', context: 'first' }]); // compares on Postgres (a counted link write)
           await until(() => { const w = buildFollowStatus(home, state as never, NOW).write_comparisons; return w.comparable + w.uncomparable + w.unexplained_difference > 0; }, 90_000);
           pid = attached.supervisor.childPid ?? 0;
           await attached.engine.transaction(async (tx) => {
@@ -896,15 +897,17 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
     const absent = await sample((e) => e.deletePage('people/never-example'));
     // The primary write failed (the link names no page), the write ran inside a transaction, and the preimage could not be read (the write still goes through).
     const failed = await sample((e) => e.addLink('people/nobody-example', 'people/ghost-example'));
-    const inTx = await sample((e) => e.transaction((tx) => tx.transaction((nested) => nested.addLink('people/alice-example', 'companies/acme-example', 'in a transaction', 'invests_in')))); // PGLite: a write in a nested transaction (a savepoint) is not compared; Postgres: a lone addLink returns nothing, so it is capture_unowned
+    const inTx = await sample((e) => e.transaction((tx) => tx.transaction((nested) => nested.addLink('people/alice-example', 'companies/acme-example', 'in a transaction', 'invests_in')))); // PGLite: a write in a nested transaction (a savepoint) is not compared; Postgres: sampled (the capture owns it by its link row)
     // Only PGLite reads a preimage through a snapshot of the primary: a Postgres sample is compared by the capture reader's own connection (the read cannot be made to fail from here; test/e2e/shadow-pg-capture.test.ts covers its failures).
     const snapshot = ctx.kind === 'postgres' ? undefined : onlyShadowRead(primary(), 'transaction', () => Promise.reject(new Error('no snapshot')));
     const unreadable = ctx.kind === 'postgres' ? [] : await sample((e) => e.putPage('people/hank-example', page('Hank Example')));
     snapshot?.mockRestore();
     if (ctx.kind !== 'postgres') expect(await primary().getPage('people/hank-example')).not.toBeNull();
-    const events = [...failed, ...inTx, ...unreadable];
+    // On Postgres the nested addLink is sent for comparison (no reason); this stand-in store replays only putPage, so it stays out of the tally.
+    if (ctx.kind === 'postgres') expect(inTx.map((e) => [e.op, e.outcome, e.reason])).toEqual([['addLink', undefined, undefined]]);
+    const events = [...failed, ...(ctx.kind === 'postgres' ? [] : inTx), ...unreadable];
     expect(await tallyOf(events)).toMatchObject(ctx.kind === 'postgres'
-      ? { comparable: 0, unexplained_difference: 0, uncomparable: 2, uncomparable_by_reason: { primary_write_failed: 1, capture_unowned: 1 } }
+      ? { comparable: 0, unexplained_difference: 0, uncomparable: 1, uncomparable_by_reason: { primary_write_failed: 1 } }
       : { comparable: 0, unexplained_difference: 0, uncomparable: 3, uncomparable_by_reason: { primary_write_failed: 1, in_transaction: 1, preimage_unreadable: 1 } });
     expect(await tallyOf(absent)).toMatchObject({ comparable: 0, unexplained_difference: 0, uncomparable: 1 });
   }, 60_000);
@@ -1273,7 +1276,7 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
       await primary().putPage('people/ann-example', page('Ann Example'), { sourceId: SOURCE } as never);
       await primary().putPage('people/bea-example', page('Bea Example'), { sourceId: SOURCE } as never);
       const { inbox, wrapped } = await rig();
-      // On Postgres a lone addLink returns nothing, so the capture cannot name its transaction (capture_unowned): the same link as a batch of one, which counts its row.
+      // The link is made as a batch of one, which counts its row (the capture owns it by that count on Postgres).
       if (ctx.kind === 'postgres') await wrapped.addLinksBatch([{ from_slug: 'people/ann-example', to_slug: 'people/bea-example', link_type: 'knows', context: 'knows', link_source: 'frontmatter', origin_slug: 'people/alice-example', origin_field: 'frontmatter', from_source_id: SOURCE, to_source_id: SOURCE }] as never);
       else await wrapped.addLink('people/ann-example', 'people/bea-example', 'knows', 'knows', 'markdown', 'people/alice-example', 'frontmatter', { fromSourceId: SOURCE, toSourceId: SOURCE } as never);
       await until(() => inbox.length >= 1);
@@ -1321,7 +1324,7 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
       await ctx.reset();
       await fillSeedFixture(primary());
       await primary().putPage('people/bob-example', page('Bob Example'));
-      // Postgres compares only a write that counts its rows (a lone addLink returns nothing: capture_unowned), so it makes the link as a batch of one.
+      // It makes the link as a batch of one, which counts its row (the capture owns it by that count on Postgres).
       const method = ctx.kind === 'postgres' ? 'addLinksBatch' : 'addLink';
       const real = primary()[method] as (...a: unknown[]) => Promise<unknown>;
       // The write runs on the caller's own `this`; the edit "elsewhere" goes to the raw engine after it, in a transaction of its own that no mark of the sample saw.
@@ -1386,7 +1389,7 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
       await primary().executeRaw("INSERT INTO fact_withdrawals (source_id, visibility, subject, fact_hash) VALUES ('default', 'world', '*', 'h1')");
       try {
         const overlay = await rig();
-        if (ctx.kind === 'postgres') await overlay.wrapped.addLinksBatch([{ from_slug: 'people/alice-example', to_slug: 'companies/acme-example', link_type: 'invests_in', context: 'again' }]); // a lone addLink is capture_unowned on Postgres
+        if (ctx.kind === 'postgres') await overlay.wrapped.addLinksBatch([{ from_slug: 'people/alice-example', to_slug: 'companies/acme-example', link_type: 'invests_in', context: 'again' }]); // a counted link write
         else await overlay.wrapped.addLink('people/alice-example', 'companies/acme-example', 'again', 'invests_in');
         await until(() => overlay.inbox.length >= 1);
         expect(overlay.inbox.map((e) => [e.outcome, e.reason])).toEqual([['uncomparable', 'fact_overlay']]);
@@ -1542,7 +1545,7 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
       expect(await primary().getPage('people/quiet-example')).toBeNull(); // the writes themselves all went through
       const loud = attachShadowParts(primary(), seeded(), state as never, { gbrainArgv: ['unused'], recordsWriteComparisons: true }); // the same writes with a recorder wired do read
       if (ctx.kind === 'postgres') await captureReader(primary()).start(); // attach.ts starts the capture reader in the background; a sampled write before its first tick is capture_unbounded
-      // Postgres compares a write that counts its rows (a lone addLink returns nothing: capture_unowned, never handed to the reader).
+      // A batch of one counts its row, so the capture owns it by that count on Postgres.
       try { if (ctx.kind === 'postgres') await loud.engine.addLinksBatch([{ from_slug: 'people/alice-example', to_slug: 'companies/acme-example', link_type: 'invests_in', context: 'again' }]); else await loud.engine.addLink('people/alice-example', 'companies/acme-example', 'again', 'invests_in'); if (ctx.kind === 'postgres') await until(() => watch.count() >= 1); } finally { loud.supervisor.stop(); loud.reconciler?.stop(); }
       expect(watch.count()).toBe(ctx.kind === 'postgres' ? 1 : 0);
       watch.restore();
@@ -1582,7 +1585,7 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
         await withEnv({ GBRAIN_HOME: ctx.tempDir() }, async () => { // its child stops when the primary disconnects at the end of the file
           const engine = attachShadow(primary(), home, state as never);
           if (ctx.kind === 'postgres') await captureReader(primary()).start(); // attach.ts starts the capture reader in the background; a sampled write before its first tick is capture_unbounded
-          // Postgres compares a write that counts its rows (a lone addLink returns nothing: capture_unowned, never handed to the reader).
+          // A batch of one counts its row, so the capture owns it by that count on Postgres.
           if (ctx.kind === 'postgres') { await engine.addLinksBatch([{ from_slug: 'people/alice-example', to_slug: 'companies/acme-example', link_type: 'invests_in', context: 'once more' }]); await until(() => watch.count() >= 1); } else await engine.addLink('people/alice-example', 'companies/acme-example', 'once more', 'invests_in');
         });
         if (ctx.kind === 'postgres') expect(watch.count()).toBe(1); // the write was handed to the capture reader
@@ -2344,7 +2347,7 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
       }
     }, 60_000);
 
-    test('a sampled write the callback started and did not await, behind a slow call, is sent before COMMIT: it commits as it would without the shadow, and it is in_transaction on PGLite (capture_unowned on Postgres)', async () => {
+    test('a sampled write the callback started and did not await, behind a slow call, is sent before COMMIT: it commits as it would without the shadow, and it is in_transaction on PGLite (sent for comparison on Postgres)', async () => {
       for (const viaLane of ctx.kind === 'postgres' ? [false, true] : [false]) {
         await ctx.reset(); await fillSeedFixture(primary());
         const { inbox, wrapped } = await rig();
@@ -2357,7 +2360,7 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
         await until(() => inbox.some((e) => e.op === 'addLink'));
         expect(failures).toEqual([]); // a write held past the callback was sent after COMMIT (CONNECTION_CLOSED)
         expect((await primary().getLinks('people/alice-example')).filter((l: { link_type?: string }) => l.link_type === 'unawaited')).toHaveLength(1);
-        expect(inbox.filter((e) => e.op === 'addLink').map((e) => [e.outcome, e.reason])).toEqual([['uncomparable', PGX ? 'capture_unowned' : 'in_transaction']]); // Postgres: a lone void root write
+        expect(inbox.filter((e) => e.op === 'addLink').map((e) => [e.outcome, e.reason])).toEqual([PGX ? [undefined, undefined] : ['uncomparable', 'in_transaction']]); // Postgres: sent for comparison, the capture owns it by its link row
       }
     }, 60_000);
 
@@ -2451,21 +2454,20 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
   describe('the write counter and the data fence, wired as production wires them', () => {
     const { pg, putEvents, sampled, prod, opCtx, replay, between, fresh } = fenceKit(ctx);
 
-    test('a remove_link through the operation layer is compared: its own second write (the link transition delete) is not another writer (the add_link calls beside it are capture_unowned on Postgres)', async () => {
+    test('a remove_link through the operation layer is compared: its own second write (the link transition delete) is not another writer, and the add_link calls beside it are compared too', async () => {
       await fresh();
       for (let i = 0; i < 3; i++) await primary().putPage(`people/p${i}`, { type: 'person', title: `P${i}`, compiled_truth: `P${i}.`, timeline: '' });
       const { follower, inbox, sampler, wrapped } = await prod(); const c = opCtx(wrapped);
       // A write's read-back runs after the call returns, and any later page or link write of this process before it rightly marks the sample moved (the counter cannot tell another edge from its own):
       // each call waits for its sample, so only the call's own writes can land before its read-back.
-      // Postgres: addLink is a void root write, so the capture books it capture_unowned (never compared); removeLink returns a count and is compared.
+      // Postgres: the capture owns each addLink by its link row and each removeLink by its count, and a fresh capture tick before each call keeps the write before it out of its comparison.
       const events = (op: string) => inbox.filter((e) => e.op === op);
-      for (let i = 0; i < 3; i++) { await operationsByName.add_link.handler(c, { from: 'people/alice-example', to: `people/p${i}`, link_type: 'related_to' }); await until(() => events('addLink').length > i); }
+      for (let i = 0; i < 3; i++) { await captureQuiet(sampler); await operationsByName.add_link.handler(c, { from: 'people/alice-example', to: `people/p${i}`, link_type: 'related_to' }); await until(() => events('addLink').length > i); }
       for (let i = 0; i < 3; i++) { await captureQuiet(sampler); await operationsByName.remove_link.handler(c, { from: 'people/alice-example', to: `people/p${i}`, link_type: 'related_to' }); await until(() => events('removeLink').length > i); } // a fresh capture tick first: the write before it is neither moved nor ambiguous for this call
       await follower.settle();
       expect(sampled(inbox, 'removeLink').map((e) => Boolean(e.moved))).toEqual([false, false, false]);
-      if (pg) expect(events('addLink').map((e) => [e.outcome, e.reason])).toEqual(Array.from({ length: 3 }, () => ['uncomparable', 'capture_unowned']));
-      else expect(sampled(inbox, 'addLink').map((e) => Boolean(e.moved))).toEqual([false, false, false]);
-      if (ctx.addon) expect(await replay(pg ? sampled(inbox, 'removeLink') : [...sampled(inbox, 'removeLink'), ...sampled(inbox, 'addLink')])).toMatchObject(pg ? { comparable: 3, unexplained_difference: 0, uncomparable: 0 } : { comparable: 6, unexplained_difference: 0, uncomparable: 0 });
+      expect(sampled(inbox, 'addLink').map((e) => Boolean(e.moved))).toEqual([false, false, false]);
+      if (ctx.addon) expect(await replay([...sampled(inbox, 'removeLink'), ...sampled(inbox, 'addLink')])).toMatchObject({ comparable: 6, unexplained_difference: 0, uncomparable: 0 });
     }, 120_000);
 
     test('a put_page through the operation layer writes its page in a transaction: on PGLite each page write is in_transaction and nothing is replayed (ruling 0055 C); on Postgres the capture compares each and the replay finds no difference', async () => {
@@ -2479,7 +2481,7 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
       if (ctx.addon) expect(await replay(booked(inbox))).toMatchObject(pg ? { comparable: 4, unexplained_difference: 0, uncomparable: 0 } : { comparable: 0, unexplained_difference: 0, uncomparable: 4 });
     }, 120_000);
 
-    // PGLite only: the data fence and the write counter are read-back mechanisms the Postgres capture removed (lane-owner ruling EMBER-pgcapture-plan:2143-PST); a root addLink is capture_unowned there, and a competing transaction on a named page is capture_ambiguous (covered in test/e2e/shadow-pg-capture.test.ts).
+    // PGLite only: the data fence and the write counter are read-back mechanisms the Postgres capture removed (lane-owner ruling EMBER-pgcapture-plan:2143-PST); a competing transaction on a named page is capture_ambiguous (covered in test/e2e/shadow-pg-capture.test.ts).
     if (ctx.kind !== 'postgres') test('a concurrent wrapped addLink that updates the same edge before the first read-back marks the first sample moved: the fence exempts the write\'s own edge, so the counter still decides for a link write', async () => {
       await fresh(); await primary().putPage('people/bob-example', page('Bob Example'));
       const { inbox, wrapped } = await prod();
@@ -2764,7 +2766,7 @@ export function defineFenceNegatives(ctx: WriteCompareContext): void {
     }
     /** Alice and Bob exist and are linked. */
     const linked = async () => { await fresh(); await primary().putPage('people/bob-example', page('Bob Example')); await primary().addLink('people/alice-example', 'people/bob-example', 'knows', 'knows'); };
-    /** A counted link write (a root addLink is a void write the capture never compares). */
+    /** A counted link write (the capture owns it by its count). */
     const linkAlice = (wrapped: BrainEngine, type = 'member_of') => wrapped.addLinksBatch([{ from_slug: 'people/alice-example', to_slug: 'people/bob-example', link_type: type, context: type }]);
     const putAlice = (wrapped: BrainEngine, more?: (tx: BrainEngine, written: { id: number }) => Promise<unknown>) => wrapped.transaction(async (tx) => { const written = await tx.putPage('people/alice-example', page('Alice Renamed')); await more?.(tx, written as { id: number }); });
     const verdict = (e: WriteEvent) => [e.outcome, e.reason];

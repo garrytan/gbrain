@@ -63,6 +63,11 @@ export interface ShadowWrapperOptions {
   onCommittedWrite?: () => void;
   /** Write comparisons (write-capture.ts): sampled writes are copied, counted and replayed on a scratch store. Left out when the brain was never seeded. */
   writes?: WriteSampler;
+  /**
+   * Runs after each public `connect()` that resolves, before it returns (attach.ts `captureOnConnect`: starts the Postgres capture reader once the primary
+   * has its database URL). A connect that fails rejects with its own error and runs no hook. Never run for a sibling worker or inside a transaction.
+   */
+  afterConnect?: () => Promise<void>;
 }
 
 /** Whether the outermost transaction saw a write, and (with write comparisons on) the sampler's scope of it; shared by the transaction engine proxies it hands out. `nested`: inside a savepoint. */
@@ -110,7 +115,7 @@ export function wrapShadowEngine<E extends BrainEngine>(engine: E, sink: ShadowS
     if (!sameDatabase(engine, worker)) return worker; // a worker of another database (a config that changed while this brain was open) never reaches this brain's shadow
     const writes = opts.writes?.fork();
     if (writes) (worker as unknown as BrainEngine).registerBeforeDisconnect(async () => { try { await writes.settle(SIBLING_SETTLE_MS); } catch { /* the shadow never fails a disconnect */ } });
-    return wrapShadowEngine(worker as unknown as BrainEngine, sink, { ...opts, writes }) as unknown as W;
+    return wrapShadowEngine(worker as unknown as BrainEngine, sink, { ...opts, writes, afterConnect: undefined }) as unknown as W;
   });
   return proxy;
 }
@@ -543,6 +548,7 @@ function buildProxy<E extends BrainEngine>(engine: E, sink: ShadowSink, opts: Sh
     if (opts.writes && typeof prop === 'string' && !isShadowReadMember(prop) && !TX_MEMBERS.has(prop)) wrapped = opts.writes.wrap(prop, wrapped, { engine, inTransaction, mayWrite, scope, nested: txWrites?.nested, path: txWrites?.path });
     if (opts.onCommittedWrite && typeof prop === 'string' && !isShadowReadMember(prop) && !TX_MEMBERS.has(prop)) wrapped = wrapObserved(prop, wrapped);
     if (scope && !scope.capture) wrapped = counted(prop, wrapped, scope);
+    if (prop === 'connect' && opts.afterConnect && !inTransaction) { const connect = wrapped, after = opts.afterConnect; wrapped = async function connectThenHook(this: unknown, ...args: unknown[]) { const out = await connect.apply(this, args); await after(); return out; }; }
     if (prop === 'withReservedConnection' && opts.writes && !inTransaction) { const reserved = wrapped; wrapped = function laneReserved(this: unknown, callback: unknown, ...rest: unknown[]) { return reserved.call(this, typeof callback === 'function' ? (conn: unknown) => (callback as (conn: unknown) => unknown)(laneConnection(conn)) : callback, ...rest); }; }
     return wrapped;
   };

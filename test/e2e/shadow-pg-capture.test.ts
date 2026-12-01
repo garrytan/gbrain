@@ -21,7 +21,7 @@ import { newMirrorCounters } from '../../src/shadow/mirror.ts';
 import { wrapShadowEngine } from '../../src/shadow/wrapper.ts';
 import { createWriteSampler } from '../../src/shadow/write-capture.ts';
 import { CAPTURE_TABLES, CAPTURE_TRIGGERS, captureIntact, captureManifestPath, ensureCaptureHooks, installCaptureHooks, removeCaptureHooks } from '../../src/shadow/capture-hooks.ts';
-import { closeCaptureReaders } from '../../src/shadow/pg-capture.ts';
+import { TICK_MS, captureReader, closeCaptureReader, closeCaptureReaders } from '../../src/shadow/pg-capture.ts';
 import { persistencePostgresTemplate } from '../helpers/persistence-postgres.ts';
 import { assertSafeE2eDatabaseUrl } from '../helpers/db-guard.ts';
 import { hasDatabase } from './helpers.ts';
@@ -128,20 +128,22 @@ const reason = (e: Ev): string => e.reason ?? (e.pre !== undefined ? (e.moved ? 
     } finally { await other.end({ timeout: 5 }); await removeCaptureHooks(e, d); }
   }, 120_000);
 
-  test('void root writes are capture_unowned, a write that changes nothing is zero_effect, and no event is postgres_sampling_off', async () => {
+  test('a void root write is capture_unowned, a root addLink is compared (its one row names its transaction), a write that changes nothing is zero_effect, and no event is postgres_sampling_off', async () => {
     const e = clones[1]!.engine;
     await e.putPage(SLUG, page('initial'));
     await e.putPage('notes/capture-other', page('other'));
     const { wrapped, events, sampler, d } = await shadowed(e);
     try {
-      await wrapped.setPageEmbeddingSignature(SLUG, { signature: 'first' });
       await wrapped.addLink(SLUG, 'notes/capture-other', 'ctx', 'mentions');
+      // The addLink sample must finish before the next write to the same page: a later write would move it.
+      await sampler.settle(10_000);
+      await wrapped.setPageEmbeddingSignature(SLUG, { signature: 'first' });
       await wrapped.removeLink(SLUG, 'notes/capture-missing-target');
       await sampler.settle(10_000);
-      const reasons = events.map(reason);
-      expect(reasons).not.toContain('postgres_sampling_off');
-      expect(reasons).toEqual(['capture_unowned', 'capture_unowned', 'zero_effect']);
-      expect(events.every((ev) => ev.outcome === 'uncomparable')).toBe(true); // never comparable: they never count toward the write bar
+      const byOp = Object.fromEntries(events.map((ev) => [ev.op, [reason(ev), ev.outcome === 'uncomparable']]));
+      expect(events.map(reason)).not.toContain('postgres_sampling_off');
+      // The uncomparable two never count toward the write bar.
+      expect(byOp).toEqual({ addLink: ['compared', false], setPageEmbeddingSignature: ['capture_unowned', true], removeLink: ['zero_effect', true] });
     } finally { await removeCaptureHooks(e, d); }
   }, 120_000);
 
@@ -169,6 +171,36 @@ const reason = (e: Ev): string => e.reason ?? (e.pre !== undefined ? (e.moved ? 
       await withImportTransaction(wrapped, { slug: SLUG, page: page('import'), hadExisting: true } as never);
       await sampler.settle(10_000);
       expect(events.filter((ev) => ev.op === 'putPage').map(reason)).toEqual(['compared']);
+    } finally { await removeCaptureHooks(e, d); }
+  }, 120_000);
+
+  test('a page write and then its derived-link replacement in one transaction compare only when the replacement changes no link; one that writes a link to another page, or adds or removes a self-link, is in_transaction_other_write', async () => {
+    const e = clones[1]!.engine;
+    const PAGE = 'notes/capture-derived'; // its own page: the earlier tests leave links on the shared page, which a first replacement would remove
+    await e.putPage(PAGE, page('initial'));
+    await e.putPage('notes/capture-other', page('other'));
+    const { wrapped, events, sampler, d } = await shadowed(e);
+    const link = (to: string) => ({ from_slug: PAGE, to_slug: to, link_type: 'mentions', link_source: 'markdown', context: to });
+    const save = (body: string, links: Array<ReturnType<typeof link>>) => wrapped.transaction(async (tx) => {
+      await tx.putPage(PAGE, page(body));
+      const snap = (await tx.readPageSnapshot(PAGE))!;
+      await tx.replaceDerivedLinks({ slug: PAGE, sourceId: 'default', expectedRevision: snap.revision, sourceIncarnation: snap.sourceIncarnation }, links as never);
+    });
+    const selfLinks = async () => (await e.getLinks(PAGE)).filter((l) => l.to_slug === PAGE).length;
+    try {
+      const verdicts: Array<[string, number]> = [];
+      const steps = [['no links', []], ['links another page', [link('notes/capture-other')]], ['adds a self-link', [link('notes/capture-other'), link(PAGE)]],
+        ['removes the self-link', [link('notes/capture-other')]], ['keeps its links', [link('notes/capture-other')]]] as const;
+      for (const [body, links] of steps) {
+        await save(body, [...links]);
+        await sampler.settle(10_000);
+        verdicts.push([events.filter((ev) => ev.op === 'putPage').map(reason).join(','), await selfLinks()]);
+        events.length = 0;
+      }
+      // The replay runs the page write alone and the read-back reads only the links among the copied pages, so a link the replacement writes to another page
+      // is never compared: an engine that dropped it would still pass. Any link the replacement writes, removes or changes books in_transaction_other_write;
+      // a page write whose replacement leaves every link as it was still compares.
+      expect(verdicts).toEqual([['compared', 0], ['in_transaction_other_write', 0], ['in_transaction_other_write', 1], ['in_transaction_other_write', 0], ['compared', 0]]);
     } finally { await removeCaptureHooks(e, d); }
   }, 120_000);
 
@@ -290,6 +322,32 @@ const reason = (e: Ev): string => e.reason ?? (e.pre !== undefined ? (e.moved ? 
       expect(events.map(reason)).toEqual(['capture_off']);
     } finally { await other.end({ timeout: 5 }); await removeCaptureHooks(e, d); }
   }, 120_000);
+
+  // One-shot CLI writes (lane-owner ruling EMBER-swapgap-plan-doit:1828-PST): the reader's first tick could run before the primary connected.
+  test('a reader whose first connects fail keeps start() waiting and retries soon: start() resolves with a mark once a tick succeeds', async () => {
+    const e = clones[1]!.engine;
+    const d = dir();
+    await installCaptureHooks(e, d);
+    const late = { connectedDatabaseUrl: undefined as string | undefined } as unknown as PostgresEngine; // not connected yet, as at attach time in a CLI process
+    const reader = captureReader(late);
+    try {
+      setTimeout(() => { (late as unknown as { connectedDatabaseUrl: string }).connectedDatabaseUrl = urlOf(e); }, 40);
+      const t0 = performance.now();
+      await reader.start();
+      const waited = performance.now() - t0;
+      expect({ mark: reader.mark() !== undefined, generation: reader.mark()?.generation !== null, fast: waited < TICK_MS }).toEqual({ mark: true, generation: true, fast: true });
+    } finally { await closeCaptureReader(late); await removeCaptureHooks(e, d); }
+  }, 60_000);
+
+  test('a reader that can never connect ends start() within the fast retries, with no mark', async () => {
+    const never = { connectedDatabaseUrl: undefined } as unknown as PostgresEngine;
+    const reader = captureReader(never);
+    try {
+      const t0 = performance.now();
+      await reader.start();
+      expect({ mark: reader.mark(), bounded: performance.now() - t0 < 2_000 }).toEqual({ mark: undefined, bounded: true });
+    } finally { await closeCaptureReader(never); }
+  }, 60_000);
 
   test('every sample reserved at sampling time (B1 item 11) is consumed by exactly one line, at the root and in transactions, committed or rolled back', () => {
     expect(tokens.reserved).toBeGreaterThan(10); // the tests above reserved samples on every path

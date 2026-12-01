@@ -14,13 +14,16 @@ import { isTemporalLinkType } from '../core/link-validity.ts';
 import { CAPTURE_GAPS, CAPTURE_IMAGES, CAPTURE_LOST, CAPTURE_MARKED_SQL, CAPTURE_STATE, CAPTURE_TRIGGERS, CAPTURED_RELATIONS, CAPTURE_FUNCTION, captureUncoveredSql, renewCaptureMarker } from './capture-hooks.ts';
 import { CAPTURE_BUDGET_BYTES, encodeArgs, encodeValue } from './codec.ts';
 import { shadowAdapterVersion } from './adapter-identity.ts';
-import { MAX_PRE_PAGES, movedOutsideFootprint, pageRefs, pageSet, readBack, temporalLinkWrite, WRITE_SAMPLE_FORMAT, type PageRef, type PreImage, type WriteEvent } from './write-compare.ts';
+import { addLinkEnds, MAX_PRE_PAGES, movedOutsideFootprint, namesNoTransaction, pageRefs, pageSet, readBack, temporalLinkWrite, WRITE_SAMPLE_FORMAT, type PageRef, type PreImage, type WriteEvent } from './write-compare.ts';
 import type * as WriteCapture from './write-capture.ts';
 
 /** How often the ticker takes a snapshot: a write's mark is at most this old plus one tick's round trip (four snapshot reads a second). */
 export const TICK_MS = 250;
 /** How often the ticker runs while there is no capture (never installed, or stopped while this process runs): a mark then only says "no capture". */
 const IDLE_TICK_MS = 5_000;
+/** Ticks that fail (the reader cannot connect yet) are retried this soon, this many times in a row, before start() stops waiting and the ticker falls back to TICK_MS. */
+const RETRY_MS = 20;
+const FAST_RETRIES = 5;
 /** A mark older than this (the reader's connection is stuck or gone) bounds nothing: the sample is `capture_unbounded`. */
 const MARK_MAX_AGE_MS = 10_000;
 /** Most jobs waiting, and most bytes of arguments they hold: past either, a sample is `capture_queue_full`. */
@@ -166,13 +169,17 @@ function newReader(primary: BrainEngine): CaptureReader {
   let renewedAt = -Infinity;
   /** This process's own proven write transactions and when their call was done: a later call's transaction saw them committed. */
   const known: Array<{ xid: string; doneAt: number }> = [];
+  /** Ticks failed in a row: start()'s callers wait through the first FAST_RETRIES of them. */
+  let failures = 0;
 
   const connect = (): Promise<BrainEngine> => {
     if (closed) return Promise.reject(new Error('capture reader is closed'));
     engine ??= (async () => {
+      const url = (primary as { connectedDatabaseUrl?: string }).connectedDatabaseUrl;
+      if (!url) throw new Error('the primary is not connected yet'); // never fall back to an ambient database URL
       const { PostgresEngine } = await import('../core/postgres-engine.ts');
       const own = new PostgresEngine();
-      await own.connect({ engine: 'postgres', database_url: (primary as { connectedDatabaseUrl?: string }).connectedDatabaseUrl, poolSize: 1 })
+      await own.connect({ engine: 'postgres', database_url: url, poolSize: 1 })
         .catch(async (error) => { await own.disconnect().catch(() => undefined); throw error; }); // a half-opened pool must not outlive the attempt
       if (!closed) connected = own; // one that opens after close() is closed there, never offered to the seal
       return own;
@@ -201,13 +208,18 @@ function newReader(primary: BrainEngine): CaptureReader {
       latest = { snap: row!.snap, generation: null, trig: '', intact: false, at: performance.now(), uncovered: 0, lost: '', lostXmax: null };
     }
   };
+  /** One tick for the callers waiting when it began. A tick that fails keeps them waiting for the next one, FAST_RETRIES times in a row (close() wakes them all). */
   const once = (): Promise<void> => {
     const woken = waiting; waiting = [];
-    return tick().catch(() => undefined).finally(() => { for (const wake of woken) wake(); });
+    const wake = (): void => { for (const w of woken) w(); };
+    return tick().then(() => { failures = 0; wake(); }, () => {
+      if (++failures <= FAST_RETRIES && !closed) waiting = [...woken, ...waiting]; else wake();
+    });
   };
   const loop = (): void => {
     if (closed) return;
-    timer = setTimeout(() => { void once().finally(loop); }, latest && latest.generation === null ? IDLE_TICK_MS : TICK_MS);
+    const delay = failures > 0 && failures <= FAST_RETRIES ? RETRY_MS : latest && latest.generation === null ? IDLE_TICK_MS : TICK_MS;
+    timer = setTimeout(() => { void once().finally(loop); }, delay);
     (timer as { unref?: () => void }).unref?.();
   };
 
@@ -334,7 +346,8 @@ export function untilLate(tx: BrainEngine, late: () => boolean): BrainEngine {
 }
 const uncomparable = (op: string, reason: string): WriteEvent => ({ t: 'write', op, outcome: 'uncomparable', reason });
 const pageAlt = (r: PageRef): string => `${r.source}${SEP}${r.slug}`;
-const VOID_OF_PROOF = (item: CapturedWrite): boolean => item.op !== 'putPage' && typeof item.kept.said.affected !== 'number';
+/** A write that returns nothing to name its transaction by (write-compare.ts `namesNoTransaction`). */
+const VOID_OF_PROOF = (item: CapturedWrite): boolean => namesNoTransaction(item.op, item.kept.said);
 
 /**
  * Why nothing in the job's window can be compared, or null: the capture must have been on, unchanged, from the mark to S (the same generation, its marker
@@ -360,13 +373,28 @@ async function windowBroken(q: Q, mark: CaptureMark, before: string[]): Promise<
   return null;
 }
 
-/** The transactions that may be this write's: for a putPage the one whose image of the page carries the revision it returned; for a write that counts rows, any later one that changed its pages or their links. */
-async function candidates(q: Q, mark: CaptureMark, item: CapturedWrite, targets: PageRef[], before: string[]): Promise<string[]> {
+/**
+ * The transactions that may be this write's: for a putPage the one whose image of the page carries the revision it returned; for an addLink the ones that
+ * wrote its one row (the links image of exactly its from, to and origin page, an upsert's new row or an update's old and new); for a write that counts
+ * rows, any later one that changed its pages or their links.
+ */
+export async function candidates(q: Q, mark: CaptureMark, item: CapturedWrite, targets: PageRef[], before: string[]): Promise<string[]> {
   const later = `i.xid >= pg_snapshot_xmin($1::text::pg_snapshot) AND NOT pg_visible_in_snapshot(i.xid, $1::text::pg_snapshot) AND NOT (i.xid::text = ANY($2::text[]))`;
   if (item.op === 'putPage') {
     if (typeof item.kept.revision !== 'string') return [];
     return (await q<{ xid: string }>(`/* shadow capture owner */ SELECT DISTINCT i.xid::text AS xid FROM ${CAPTURE_IMAGES} i WHERE ${later}
       AND i.rel = 'pages' AND i.op IN ('I', 'U') AND i.alt && $3::text[] AND i.n->>'knowledge_revision' = $4 LIMIT 2`, [mark.snap, before, targets.slice(0, 1).map(pageAlt), item.kept.revision])).map((r) => r.xid);
+  }
+  if (item.op === 'addLink') {
+    // The ends as the upsert looked them up (exact slug, the named source or 'default'), never the lower-cased refs: a slug that is not lower case names no proof.
+    const ends = addLinkEnds(item.seen);
+    if (!ends[0] || !ends[1] || ends.some((r) => r !== null && r.slug !== r.slug.toLowerCase())) return [];
+    const idOf = async (r: PageRef | null): Promise<string | null> => (r ? (await q<{ id: string }>(`/* shadow capture ids */ SELECT id::text AS id FROM pages WHERE source_id = $1 AND slug = $2`, [r.source, r.slug]))[0]?.id ?? null : null);
+    const [from, to, origin] = [await idOf(ends[0]), await idOf(ends[1]), await idOf(ends[2])];
+    if (!from || !to) return [];
+    const row = origin ? [from, to, origin] : [from, to]; // capture-hooks.ts: a links image's alt is its from, to and origin page ids, nulls left out
+    return (await q<{ xid: string }>(`/* shadow capture owner */ SELECT DISTINCT i.xid::text AS xid FROM ${CAPTURE_IMAGES} i WHERE ${later}
+      AND i.rel = 'links' AND i.op IN ('I', 'U') AND (i.alt = $3::text[] OR i.alt = $3::text[] || $3::text[]) LIMIT 2`, [mark.snap, before, row])).map((r) => r.xid);
   }
   const ids = await targetIds(q, targets);
   return (await q<{ xid: string }>(`/* shadow capture owner */ SELECT DISTINCT i.xid::text AS xid FROM ${CAPTURE_IMAGES} i WHERE ${later} AND i.op IN ('I', 'U', 'D')
@@ -444,6 +472,22 @@ async function budgetCut(q: Q, mark: CaptureMark, before: string[]): Promise<boo
   return r?.cut === true;
 }
 
+/**
+ * Whether W changed a links row with an end that is neither a copied page nor one W wrote under the write's own slugs (a links image's alt is its page ids).
+ * A derived-link rewrite that deletes such rows and inserts the same ones again (every column but `id` and `created_at`, as S has them) changed nothing.
+ */
+async function linksBeyond(q: Q, w: string, targets: PageRef[], pre: PreImage): Promise<boolean> {
+  const copied = pre.pages.map((p) => p.id).filter((id) => id != null).map(String);
+  const [r] = await q<{ beyond: boolean }>(`/* shadow capture links beyond */ WITH mine AS (SELECT l.op, l.key, l.old FROM ${CAPTURE_IMAGES} l
+      WHERE l.xid = $1::text::xid8 AND l.rel = 'links' AND EXISTS (SELECT 1 FROM unnest(l.alt) a(id) WHERE NOT (a.id = ANY($2::text[]))
+        AND NOT EXISTS (SELECT 1 FROM ${CAPTURE_IMAGES} p WHERE p.xid = $1::text::xid8 AND p.rel = 'pages' AND p.alt && $3::text[] AND p.key = a.id))),
+    gone AS (SELECT (old - 'id' - 'created_at')::text AS r FROM mine WHERE op = 'D'),
+    came AS (SELECT (to_jsonb(k) - 'id' - 'created_at')::text AS r FROM mine m JOIN links k ON k.id::text = m.key WHERE m.op = 'I')
+    SELECT EXISTS (SELECT 1 FROM mine WHERE op NOT IN ('I', 'D')) OR (SELECT count(*) FROM mine WHERE op = 'I') <> (SELECT count(*) FROM came)
+      OR (SELECT array_agg(r ORDER BY r) FROM gone) IS DISTINCT FROM (SELECT array_agg(r ORDER BY r) FROM came) AS beyond`, [w, copied, targets.map(pageAlt)]);
+  return r?.beyond !== false;
+}
+
 /** One proven write: its before picture (S without W), the moved checks, its after picture (S). */
 async function compareOne(tx: BrainEngine, q: Q, job: CaptureJob, item: CapturedWrite, w: string, before: string[], reads: CaptureReads): Promise<WriteEvent> {
   const { op, seen } = item;
@@ -455,6 +499,9 @@ async function compareOne(tx: BrainEngine, q: Q, job: CaptureJob, item: Captured
     pre = await reads.readPreimage(tx, op, targets, undefined, tx, new Set(), false, undefined, w);
     if (temporalLinkWrite(op, seen, targets, pre, isTemporalLinkType)) return uncomparable(op, 'temporal_state');
   } catch (error) { return uncomparable(op, reads.reasonOf(error)); }
+  // The replay runs the page write alone and the read-back reads only the links among the copied pages: a link W writes, changes or removes with an end
+  // outside them (a derived link to another page) is never compared, so an engine that dropped it would still pass. Uncomparable, never a quiet pass.
+  if (op === 'putPage' && await linksBeyond(q, w, targets, pre)) return uncomparable(op, 'in_transaction_other_write');
   let moved = await movedByOthers(q, job.mark, w, before, targets, pre);
   // W's own changes to rows outside the write's footprint (another statement of its transaction, or more than the write names).
   if (!moved) {
