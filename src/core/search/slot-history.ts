@@ -504,14 +504,40 @@ export interface SlotHistory {
  * unslotted dated facts), or null when the query is not a history question or names zero/several entities.
  * Throws on a read error (the block reports facts_history_unavailable).
  */
+const WORD_SPAN_RE = /[\p{L}\p{N}]+/gu;
+
 function stripEntityName(query: string, slug: string, pageTitle: string | null): string {
-  const names = [pageTitle, slug.split('/').pop()?.replace(/-/g, ' ')].filter((s): s is string => !!s && s.trim().length > 1);
-  let out = query;
-  for (const name of names) {
-    const escaped = name.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+');
-    out = out.replace(new RegExp('(?<![\\p{L}\\p{N}])' + escaped + '(?![\\p{L}\\p{N}])', 'giu'), ' ');
+  const candidates = [pageTitle, slug.split('/').pop()?.replace(/-/g, ' ')]
+    .map(s => (s ? (s.toLowerCase().match(WORD_SPAN_RE) ?? []) : []))
+    .filter(words => words.length > 0);
+  if (!candidates.length) return query;
+  const spans = [...query.matchAll(WORD_SPAN_RE)].map(m => ({
+    word: m[0]!.toLowerCase(),
+    start: m.index!,
+    end: m.index! + m[0]!.length,
+  }));
+  const mask: Array<[number, number]> = [];
+  for (const needle of candidates) {
+    for (let i = 0; i + needle.length <= spans.length; i++) {
+      let ok = true;
+      for (let j = 0; j < needle.length; j++) {
+        if (spans[i + j]!.word !== needle[j]) { ok = false; break; }
+      }
+      if (ok) mask.push([spans[i]!.start, spans[i + needle.length - 1]!.end]);
+    }
   }
-  return out;
+  if (!mask.length) return query;
+  mask.sort((a, b) => a[0] - b[0]);
+  let out = '';
+  let cursor = 0;
+  for (const [s, e] of mask) {
+    if (s > cursor) out += query.slice(cursor, s);
+    if (e > cursor) {
+      out += ' ';
+      cursor = e;
+    }
+  }
+  return out + query.slice(cursor);
 }
 
 export async function readSlotHistory(
