@@ -18,8 +18,7 @@
  */
 import { randomBytes } from 'node:crypto';
 import type { BrainEngine } from '../../engine.ts';
-import { loadConfigSnapshot } from '../../config-snapshot.ts';
-import { readDecideConfig, type DecideConfig } from './config.ts';
+import { loadDecideSnapshot, readDecideConfig, type DecideConfig } from './config.ts';
 import {
   CONFLICT_INSTRUCTIONS, CONFLICT_OPTIONS, DEFAULT_PROPOSAL_FLOOR, conflictQuestion, conflictState, datedConflictQuestion,
   datedConflictState, eligibleCandidate, isOlderFact, pairKey, proposalDirection, reduceConflict, supersedeProbability, sweepWindow, type ConflictOutcome,
@@ -264,7 +263,7 @@ function emptyResult(sweepId: string, sourceId: string, policy: SlotPolicy): Con
 export async function runConflictSweep(engine: BrainEngine, opts: ConflictSweepOpts = {}): Promise<ConflictSweepResult> {
   const now = opts.now ?? Date.now;
   const sourceId = opts.sourceId ?? 'default';
-  const snapshot = await loadConfigSnapshot(engine);
+  const snapshot = await loadDecideSnapshot(engine);
   const cfg = readDecideConfig(snapshot, { typesafeKey: hasTypesafeKey() });
   const [calibrations, recent] = await Promise.all([listCalibrations(engine, { slot: 'conflict' }), recentResolvedModels(engine, 24 * 7)]);
   const lastResolved: Record<string, string> = {};
@@ -316,7 +315,7 @@ export async function runConflictSweep(engine: BrainEngine, opts: ConflictSweepO
  * output stays byte-identical), else the sweep counts for the phase details.
  */
 export async function conflictSweepTail(engine: BrainEngine, sourceId: string, signal?: AbortSignal): Promise<Record<string, unknown> | undefined> {
-  const cfg = readDecideConfig(await loadConfigSnapshot(engine), { typesafeKey: hasTypesafeKey() });
+  const cfg = readDecideConfig(await loadDecideSnapshot(engine), { typesafeKey: hasTypesafeKey() });
   if (cfg.slots.conflict.mode === 'off') return undefined;
   try {
     const r = await runConflictSweep(engine, { sourceId, signal });

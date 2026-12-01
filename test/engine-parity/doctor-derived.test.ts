@@ -16,6 +16,7 @@ import type { BrainEngine } from '../../src/core/engine.ts';
 import { parityArms } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { pageMeta, sha256 } from '../helpers/page-body-fixtures.ts';
+import { privacyLabelIgnoredCheck } from '../../src/commands/doctor/checks/privacy-label-ignored.ts';
 
 const { parityTest } = parityArms(testBackends());
 
@@ -31,7 +32,7 @@ describe('doctor-derived reads', () => {
     'readIgnoredPrivacyLabelCounts groups ignored access labels of live pages by key and value',
     { methods: ['putPage', 'deletePage', 'readIgnoredPrivacyLabelCounts'] },
     async (engine) => {
-      const empty = await engine.readIgnoredPrivacyLabelCounts({ timeoutMs: 5000 });
+      const empty = await engine.readIgnoredPrivacyLabelCounts({ limit: 50, timeoutMs: 5000 });
       // `private`, `restricted` and `confidential` are recognized labels, so the filter honors them: not ignored.
       await put(engine, 'notes/secret-a', { frontmatter: { access: 'secret' } });
       await put(engine, 'notes/secret-b', { frontmatter: { access: 'secret', confidentiality: 'internal' } });
@@ -44,14 +45,88 @@ describe('doctor-derived reads', () => {
       await engine.deletePage('notes/gone');
       await engine.putPage('atoms/skipped', { type: 'atom', title: 'a', compiled_truth: 'a', timeline: '', frontmatter: { access: 'secret' } } as never);
       await put(engine, 'notes/plain');
-      const all = await engine.readIgnoredPrivacyLabelCounts({ timeoutMs: 5000 });
-      const scoped = await engine.readIgnoredPrivacyLabelCounts({ sourceIds: SRC, timeoutMs: 5000 });
-      const other = await engine.readIgnoredPrivacyLabelCounts({ sourceIds: ['nowhere'], timeoutMs: 5000 });
+      const all = await engine.readIgnoredPrivacyLabelCounts({ limit: 50, timeoutMs: 5000 });
+      const scoped = await engine.readIgnoredPrivacyLabelCounts({ sourceIds: SRC, limit: 50, timeoutMs: 5000 });
+      const other = await engine.readIgnoredPrivacyLabelCounts({ sourceIds: ['nowhere'], limit: 50, timeoutMs: 5000 });
       expect(empty).toEqual([]);
       expect(other).toEqual([]);
       expect(all.length).toBeGreaterThan(0);
       expect(scoped).toEqual(all);
       return { empty, all, scoped, other };
+    },
+  );
+
+  parityTest(
+    'readIgnoredPrivacyLabelCounts counts the alias values when honorAliases is false and returns at most `limit` groups',
+    { methods: ['putPage', 'readIgnoredPrivacyLabelCounts'] },
+    async (engine) => {
+      await put(engine, 'notes/alias-a', { frontmatter: { access: 'private' } });
+      await put(engine, 'notes/alias-b', { frontmatter: { access: ' Restricted ' } });
+      await put(engine, 'notes/alias-c', { frontmatter: { access: 'private' } });
+      await put(engine, 'notes/team', { frontmatter: { access: 'team-a' } });
+      // An event page with no `captured_via` is not a Life Chronicle one, so it still counts (null-safe exclusion).
+      await engine.putPage('events/offsite', { type: 'event', title: 'e', compiled_truth: 'e', timeline: '', frontmatter: { confidentiality: 'secret plans' } } as never);
+      await engine.putPage('events/chronicle', { type: 'event', title: 'c', compiled_truth: 'c', timeline: '', frontmatter: { confidentiality: 'secret plans', captured_via: 'life-chronicle:x' } } as never);
+      const honored = await engine.readIgnoredPrivacyLabelCounts({ limit: 1000, timeoutMs: 5000 });
+      const defaulted = await engine.readIgnoredPrivacyLabelCounts({ honorAliases: true, limit: 1000, timeoutMs: 5000 });
+      const off = await engine.readIgnoredPrivacyLabelCounts({ honorAliases: false, limit: 1000, timeoutMs: 5000 });
+      const offScoped = await engine.readIgnoredPrivacyLabelCounts({ sourceIds: SRC, honorAliases: false, limit: 1000, timeoutMs: 5000 });
+      const two = await engine.readIgnoredPrivacyLabelCounts({ honorAliases: false, limit: 2, timeoutMs: 5000 });
+      const twoScoped = await engine.readIgnoredPrivacyLabelCounts({ sourceIds: SRC, honorAliases: false, limit: 2, timeoutMs: 5000 });
+      const none = await engine.readIgnoredPrivacyLabelCounts({ honorAliases: false, limit: 0, timeoutMs: 5000 });
+      expect(honored.map(r => [r.key, r.raw, r.pages])).toEqual([['access', 'team-a', 1], ['confidentiality', 'secret plans', 1]]);
+      expect(defaulted).toEqual(honored);
+      expect(off.map(r => [r.key, r.raw, r.pages, r.groups])).toEqual([['access', 'private', 2, 4], ['access', ' Restricted ', 1, 4], ['access', 'team-a', 1, 4], ['confidentiality', 'secret plans', 1, 4]]);
+      expect(offScoped).toEqual(off);
+      expect(two).toEqual(off.slice(0, 2));
+      expect(twoScoped).toEqual(two);
+      expect(none).toEqual([]);
+      await expect(engine.readIgnoredPrivacyLabelCounts({ limit: -1, timeoutMs: 5000 })).rejects.toThrow(/limit/);
+      return { honored, off, two, none };
+    },
+  );
+
+  parityTest(
+    'readIgnoredPrivacyLabelCounts keeps the 1000 most frequent of more than 1000 values and reports the total',
+    { methods: ['putPage', 'readIgnoredPrivacyLabelCounts'] },
+    async (engine) => {
+      for (let i = 0; i < 1005; i++) await put(engine, `notes/team-${String(i).padStart(4, '0')}`, { frontmatter: { access: `team-${String(i).padStart(4, '0')}` } });
+      // The three most frequent values come first whatever the arm.
+      for (let i = 0; i < 2; i++) await put(engine, `notes/team-0004-copy-${i}`, { frontmatter: { access: 'team-0004' } });
+      await put(engine, 'notes/team-0007-copy', { frontmatter: { access: 'team-0007' } });
+      const rows = await engine.readIgnoredPrivacyLabelCounts({ limit: 1000, timeoutMs: 20_000 });
+      const scoped = await engine.readIgnoredPrivacyLabelCounts({ sourceIds: SRC, limit: 1000, timeoutMs: 20_000 });
+      expect(rows.length).toBe(1000);
+      expect(rows[0]).toMatchObject({ raw: 'team-0004', pages: 3, scanned: 1008, groups: 1005 });
+      expect(rows[1]).toMatchObject({ raw: 'team-0007', pages: 2 });
+      expect(rows.every(r => r.groups === 1005 && r.scanned === 1008)).toBe(true);
+      expect(scoped).toEqual(rows);
+      return { first: rows.slice(0, 5), last: rows[rows.length - 1], count: rows.length };
+    },
+  );
+
+  parityTest(
+    'the privacy_label_ignored check reads the same finding on each engine: honor_aliases off, the git sentence and the classify cap',
+    { methods: ['putPage', 'readIgnoredPrivacyLabelCounts', 'getConfig', 'setConfig', 'getSource', 'listSourceRecords'] },
+    async (engine) => {
+      const summary = (c: Awaited<ReturnType<typeof privacyLabelIgnoredCheck>>) => ({ status: c.status, message: c.message, details: c.details });
+      await put(engine, 'notes/alias-only', { frontmatter: { access: 'private' } });
+      const honored = summary(await privacyLabelIgnoredCheck(engine));
+      await engine.setConfig('visibility.honor_aliases', 'false');
+      const off = summary(await privacyLabelIgnoredCheck(engine));
+      await engine.setConfig('visibility.honor_aliases', 'true');
+      await put(engine, 'notes/personal', { frontmatter: { access: 'personal' } });
+      const repoLess = summary(await privacyLabelIgnoredCheck(engine));
+      await engine.setConfig('sync.repo_path', '/tmp/brain-example');
+      const withRepo = summary(await privacyLabelIgnoredCheck(engine));
+      expect(honored.status).toBe('ok');
+      expect(off.status).toBe('warn');
+      expect(off.message).toContain('visibility.honor_aliases is off');
+      expect(off.details?.honor_aliases).toBe(false);
+      expect(repoLess.details?.git).toBe(false);
+      expect(withRepo.details?.git).toBe(true);
+      expect(withRepo.message).toContain('does not keep them out of git');
+      return { honored, off, repoLess, withRepo };
     },
   );
 

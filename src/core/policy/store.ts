@@ -18,6 +18,10 @@ import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { parsePolicyFence, policyDigest, renderPolicyFence, type PolicyParseError, type PolicyRule } from './fence.ts';
 import { AGENT_POLICY_TYPE, POLICY_SLUGS, POLICY_SOURCE, type PolicyScope } from './slugs.ts';
 import { confirmOnTerminal, confirmRequiredError, POLICY_APPROVAL_PREFIX, terminalAuthorityProblem, withOwnerProof, type OwnerProof, type TerminalProbe } from './authority.ts';
+import { userInfo } from 'node:os';
+import { ownerWriteAgentMarker } from '../interaction.ts';
+import { enforcementMode } from './enforcement.ts';
+import { isNarrowing } from './narrowing.ts';
 
 export { AGENT_POLICY_TYPE, isPolicySlug, POLICY_SCOPES, POLICY_SLUGS, POLICY_SOURCE, type PolicyScope } from './slugs.ts';
 /** How long a confirmed change is announced in the session-start pack. */
@@ -33,6 +37,12 @@ export interface PolicyApproval {
   /** One line naming what changed, read by the change notice. */
   change: string;
   proof: OwnerProof;
+  /**
+   * The preset the rules were layered on (decision J): its name, version (digest prefix of its rules) and the ids of the
+   * rules that came from it; every other rule is a user rule. Absent on approvals written before presets were layered:
+   * those read as user rules with preset none, and their digest (over `rules`, as always) is unchanged (R2-K).
+   */
+  preset?: { name: string; version: string; rule_ids: string[] };
 }
 
 export type PolicyState = 'none' | 'ok' | 'malformed' | 'changed_outside_gbrain' | 'unapproved';
@@ -48,6 +58,8 @@ export interface ServedPolicy {
   approval: PolicyApproval | null;
   parse_error?: PolicyParseError;
   foreign?: { revision: string; author: string };
+  /** An approval record exists but no longer verifies (an upgrade or rollback changed its form): policy_upgrade_reapproval. */
+  reapproval?: true;
 }
 
 interface PolicyPage { body: string; revision: string; author: string }
@@ -60,24 +72,28 @@ async function readPolicyPage(engine: BrainEngine, scope: PolicyScope): Promise<
   return { body: isSegmentedPage(page) ? '' : page.compiled_truth ?? '', revision: String(page.knowledge_revision ?? ''), author: row?.kind ? `${row.kind}:${row.pid ?? ''}` : 'unrecorded' };
 }
 
-/** The approval record, or null when absent or when its digest does not cover its own rules and proof. */
-export async function readApproval(engine: BrainEngine, scope: PolicyScope): Promise<PolicyApproval | null> {
-  const raw = await engine.getConfig(`${POLICY_APPROVAL_PREFIX}${scope}`);
-  if (!raw) return null;
+function verifiedApproval(raw: string, scope: PolicyScope): PolicyApproval | null {
   try {
     const a = JSON.parse(raw) as PolicyApproval;
     if (!Array.isArray(a.rules) || typeof a.digest !== 'string' || typeof a.revision !== 'string' || !a.proof) return null;
     if (policyDigest(a.rules) !== a.digest || a.proof.digest !== a.digest) return null;
-    if (a.proof.method !== 'terminal' && a.proof.method !== 'owner_session') return null;
+    if (a.proof.method !== 'terminal' && a.proof.method !== 'owner_session' && a.proof.method !== 'narrowing_only') return null;
     return { ...a, scope };
   } catch {
-    return null;
+    return null; // silent-read-ok: an approval that does not parse is reported as policy_upgrade_reapproval by resolvePolicy
   }
 }
 
+/** The approval record, or null when absent or when its digest does not cover its own rules and proof. */
+export async function readApproval(engine: BrainEngine, scope: PolicyScope): Promise<PolicyApproval | null> {
+  const raw = await engine.getConfig(`${POLICY_APPROVAL_PREFIX}${scope}`);
+  return raw ? verifiedApproval(raw, scope) : null;
+}
+
 export async function resolvePolicy(engine: BrainEngine, scope: PolicyScope): Promise<ServedPolicy> {
-  const [page, approval] = await Promise.all([readPolicyPage(engine, scope), readApproval(engine, scope)]);
-  const base = { scope, approval, page_revision: page?.revision ?? null };
+  const [page, raw] = await Promise.all([readPolicyPage(engine, scope), Promise.resolve().then(() => engine.getConfig(`${POLICY_APPROVAL_PREFIX}${scope}`))]);
+  const approval = raw ? verifiedApproval(raw, scope) : null;
+  const base = { scope, approval, page_revision: page?.revision ?? null, ...(raw && !approval ? { reapproval: true as const } : {}) };
   if (!page && !approval) return { ...base, state: 'none', authoritative: false, rules: [], served_revision: null };
   if (!page) return { ...base, state: 'changed_outside_gbrain', authoritative: true, rules: approval!.rules, served_revision: approval!.revision, foreign: { revision: 'deleted', author: 'unrecorded' } };
   const parsed = parsePolicyFence(page.body);
@@ -121,6 +137,12 @@ export interface PolicyChange {
   /** One line naming the change, shown at the prompt and in the change notice. */
   change: string;
   probe?: TerminalProbe;
+  preset?: PolicyApproval['preset'];
+  /**
+   * A preset apply (decision J): when the comparator finds the new rules same or stricter than the served ones for every
+   * query, it is approved without the typed code, recorded with proof kind narrowing_only. A widening one still needs it.
+   */
+  narrowingOnly?: boolean;
 }
 
 export type PolicyWriteResult = { status: 'unchanged'; revision: string | null } | { status: 'approved'; revision: string; digest: string; proof: OwnerProof };
@@ -135,6 +157,16 @@ export async function applyPolicyChange(engine: BrainEngine, c: PolicyChange): P
   const current = await resolvePolicy(engine, c.scope);
   const digest = policyDigest(c.rules);
   if (current.state === 'ok' && current.approval?.digest === digest) return { status: 'unchanged', revision: current.served_revision };
+  if (c.narrowingOnly && (current.state === 'ok' || current.state === 'none')
+    && isNarrowing(current.state === 'ok' ? current.rules : null, c.rules, await enforcementMode(engine))) {
+    const marker = ownerWriteAgentMarker(c.probe?.env);
+    let by = 'owner';
+    try { by = userInfo().username || by; } catch { /* no passwd entry */ }
+    const proof: OwnerProof = { method: 'narrowing_only', at: new Date().toISOString(), digest, by: marker ? `${by} (agent session, ${marker})` : by };
+    const revision = await writePage(engine, c.scope, c.rules, current.page_revision);
+    await saveApproval(engine, { scope: c.scope, digest, revision, rules: c.rules, change: `${c.change} (narrowing only)`, proof, ...(c.preset ? { preset: c.preset } : {}) });
+    return { status: 'approved', revision, digest, proof };
+  }
   const problem = terminalAuthorityProblem(c.probe);
   if (problem) {
     const revision = await writePage(engine, c.scope, c.rules, current.page_revision);
@@ -143,7 +175,7 @@ export async function applyPolicyChange(engine: BrainEngine, c: PolicyChange): P
   }
   const proof = await confirmOnTerminal({ argv: ['gbrain', 'policy', 'accept'], summary: [`Scope: ${c.scope}`, `Change: ${c.change}`, `Rules after the change: ${c.rules.length}`], digest, probe: c.probe });
   const revision = await writePage(engine, c.scope, c.rules, current.page_revision);
-  await saveApproval(engine, { scope: c.scope, digest, revision, rules: c.rules, change: c.change, proof });
+  await saveApproval(engine, { scope: c.scope, digest, revision, rules: c.rules, change: c.change, proof, ...(c.preset ? { preset: c.preset } : {}) });
   return { status: 'approved', revision, digest, proof };
 }
 
@@ -166,6 +198,7 @@ export async function acceptRevision(engine: BrainEngine, scope: PolicyScope, re
     : await confirmOnTerminal({ argv: ['gbrain', 'policy', 'accept', revision, ...(scope === 'company' ? ['--scope', 'company'] : [])],
       summary: [`Scope: ${scope}`, `Revision: ${revision}`, `Written by: ${page.author}`, ...renderPolicyFence(parsed.rules).split('\n').slice(1, -1)], digest, probe: opts.probe });
   if (proof.digest !== digest) throw confirmRequiredError(['gbrain', 'policy', 'accept', revision], { reason: 'declined' });
-  await saveApproval(engine, { scope, digest, revision, rules: parsed.rules, change, proof });
+  const preset = current?.preset ? { ...current.preset, rule_ids: current.preset.rule_ids.filter(id => parsed.rules.some(r => r.id === id)) } : undefined;
+  await saveApproval(engine, { scope, digest, revision, rules: parsed.rules, change, proof, ...(preset ? { preset } : {}) });
   return { status: 'approved', revision, digest, proof };
 }

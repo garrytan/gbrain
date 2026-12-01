@@ -80,12 +80,13 @@ use std::time::Instant;
 use serde::{Deserialize, Serialize};
 
 use crate::commit_log::{CommitMeta, CommitPosition};
+use crate::counter_op::CounterOp;
 use crate::env::Env;
 use crate::error::{
     INVALID_STATE, READ_ONLY_TRANSACTION, Result, SOURCE_CHANGED, SOURCE_NOT_FOUND, STORE_CLOSED,
     STORE_CORRUPT, StoreError, WRITE_CONFLICT,
 };
-use crate::kv::{CounterCheck, Kv, KvRead, KvWrite};
+use crate::kv::{CounterCheck, CounterGuard, Kv, KvRead, KvWrite};
 use crate::write_origin::WriteOrigin;
 use crate::{Store, keys, sources};
 
@@ -102,6 +103,12 @@ impl TransactionClock {
             started_us: inner.now_micros(),
             inner,
         }
+    }
+
+    /// A clock whose transaction started at `started_us` (read when the transaction registered as
+    /// an open write, `open_writes.rs`).
+    pub(crate) fn starting_at(inner: Arc<dyn Env>, started_us: i64) -> Self {
+        TransactionClock { started_us, inner }
     }
 }
 
@@ -394,6 +401,15 @@ impl SingleFlight {
         self.released.notify_all();
     }
 
+    /// True when another transaction waits for a key `owner` holds: `owner` must not wait for
+    /// anything itself then (the guard of its admission waits, `occ_kv.rs`).
+    fn someone_waits_on(&self, owner: u64) -> bool {
+        let table = lock(&self.table);
+        table.queued.iter().any(|(key, line)| {
+            !line.is_empty() && table.held.get(key).is_some_and(|(o, _)| *o == owner)
+        })
+    }
+
     /// Gives back every key `owner` holds.
     fn release_all(&self, owner: u64) {
         let mut table = lock(&self.table);
@@ -429,6 +445,11 @@ enum LayerOp {
     Add(i64),
     /// Raise an 8-byte big-endian u64 (absent = 0) to at least this value.
     Max(u64),
+    /// Add to an 8-byte big-endian u64 (absent = 0).
+    AddBe(u64),
+    /// Adds and add-or-removes of an 8-byte little-endian i64 (absent = 0), at least one of them an
+    /// add-or-remove, combined exactly (`CounterOp`).
+    AddOrRemove(CounterOp),
 }
 
 fn decode_le_i64(bytes: Option<&[u8]>) -> Result<i64> {
@@ -459,7 +480,27 @@ fn resolve(op: &LayerOp, below: Option<&[u8]>) -> Result<Option<Vec<u8>>> {
                 .to_vec(),
         ),
         LayerOp::Max(m) => Some(decode_be_u64(below)?.max(*m).to_be_bytes().to_vec()),
+        LayerOp::AddBe(d) => Some(
+            decode_be_u64(below)?
+                .wrapping_add(*d)
+                .to_be_bytes()
+                .to_vec(),
+        ),
+        LayerOp::AddOrRemove(c) => c
+            .apply(decode_le_i64(below)?)
+            .map(|v| v.to_le_bytes().to_vec()),
     })
+}
+
+/// `upper` applied after `lower`, written into `lower`; two counter operations are joined in
+/// place, so a transaction that adds to one counter many times stays linear.
+fn compose_into(lower: &mut LayerOp, upper: LayerOp) -> Result<()> {
+    match (&mut *lower, upper) {
+        (LayerOp::AddOrRemove(a), LayerOp::AddOrRemove(b)) => a.append(&b),
+        (LayerOp::AddOrRemove(a), LayerOp::Add(b)) => a.append(&CounterOp::add(b)),
+        (_, upper) => *lower = compose(lower, upper)?,
+    }
+    Ok(())
 }
 
 /// `upper` applied after `lower`, as one operation.
@@ -469,9 +510,30 @@ fn compose(lower: &LayerOp, upper: LayerOp) -> Result<LayerOp> {
         (LayerOp::Set(v), op) => LayerOp::Set(resolve(&op, v.as_deref())?),
         (LayerOp::Add(a), LayerOp::Add(b)) => LayerOp::Add(a.wrapping_add(b)),
         (LayerOp::Max(a), LayerOp::Max(b)) => LayerOp::Max((*a).max(b)),
+        (LayerOp::AddBe(a), LayerOp::AddBe(b)) => LayerOp::AddBe(a.wrapping_add(b)),
+        // Exact: an add after a removal starts from zero.
+        (LayerOp::Add(a), LayerOp::AddOrRemove(b)) => {
+            LayerOp::AddOrRemove(CounterOp::add(*a).then(&b))
+        }
+        (LayerOp::AddOrRemove(a), LayerOp::AddOrRemove(b)) => LayerOp::AddOrRemove(a.then(&b)),
+        (LayerOp::AddOrRemove(a), LayerOp::Add(b)) => {
+            LayerOp::AddOrRemove(a.then(&CounterOp::add(b)))
+        }
         (LayerOp::Add(_), LayerOp::Max(_)) | (LayerOp::Max(_), LayerOp::Add(_)) => {
             return Err(StoreError::invalid(
                 "a counter key is also an id sequence inside the transaction",
+            ));
+        }
+        (LayerOp::AddBe(_) | LayerOp::AddOrRemove(_), LayerOp::Max(_))
+        | (LayerOp::Max(_), LayerOp::AddBe(_) | LayerOp::AddOrRemove(_)) => {
+            return Err(StoreError::invalid(
+                "a counter key is also an id sequence inside the transaction",
+            ));
+        }
+        (LayerOp::AddBe(_), LayerOp::Add(_) | LayerOp::AddOrRemove(_))
+        | (LayerOp::Add(_) | LayerOp::AddOrRemove(_), LayerOp::AddBe(_)) => {
+            return Err(StoreError::invalid(
+                "a counter key has two encodings inside the transaction",
             ));
         }
     })
@@ -494,9 +556,9 @@ pub struct PageKeyHint {
 struct Layer {
     writes: BTreeMap<Vec<u8>, LayerOp>,
     locks: BTreeSet<HeldKey>,
-    /// Admission checks (`counter_below`) kept by this layer: `(key, bound)`, handed to the base when
-    /// the layer merges into it (optimistic mode).
-    guards: Vec<(Vec<u8>, i64)>,
+    /// Admission checks (`counter_below`) kept by this layer, handed to the base when the layer
+    /// merges into it (optimistic mode).
+    guards: Vec<(Vec<u8>, CounterGuard)>,
     /// What the layer's statements say about themselves for the commit record (multi-user mode):
     /// kept and dropped with the layer's writes.
     meta: CommitMeta,
@@ -560,6 +622,9 @@ pub struct OpenTransaction {
     doomed: Mutex<Option<StoreError>>,
     #[allow(dead_code)] // lane L2 stamps it on the write journal
     origin: Option<WriteOrigin>,
+    /// Multi-user mode: the transaction's start, registered as an open write until it ends, so the
+    /// cycle's listing instant stays before it (`open_writes.rs`, `cycle_window.rs`).
+    pub(crate) registration: crate::open_writes::Registration,
     /// The primary fence of the store it began on (`primary.rs`): judged again at its commit, and carried by the
     /// id-sequence write of a refusal or a rollback.
     fencer: crate::primary::Fencer,
@@ -574,6 +639,7 @@ impl Drop for OpenTransaction {
         if self.optimistic {
             self.flights.release_all(self.owner);
         }
+        self.registration.release();
     }
 }
 
@@ -859,11 +925,12 @@ impl State {
         };
         match layer {
             Some(layer) => {
-                let combined = match layer.writes.get(key) {
-                    Some(lower) => compose(lower, op)?,
-                    None => op,
-                };
-                layer.writes.insert(key.to_vec(), combined);
+                match layer.writes.get_mut(key) {
+                    Some(lower) => compose_into(lower, op)?,
+                    None => {
+                        layer.writes.insert(key.to_vec(), op);
+                    }
+                }
                 Ok(())
             }
             None => self.apply_base(key, op),
@@ -875,6 +942,22 @@ impl State {
         match op {
             LayerOp::Set(value) => self.write_base(key, value.as_deref()),
             LayerOp::Add(delta) => self.base.as_mut().ok_or_else(closed)?.add_i64(key, delta),
+            LayerOp::AddBe(delta) => self
+                .base
+                .as_mut()
+                .ok_or_else(closed)?
+                .add_u64_be(key, delta),
+            LayerOp::AddOrRemove(c) => {
+                // The same update as the base's own calls, in order (`CounterOp::calls`).
+                let base = self.base.as_mut().ok_or_else(closed)?;
+                for call in c.calls() {
+                    match call {
+                        Ok(delta) => base.add_i64(key, delta)?,
+                        Err(delta) => base.add_i64_or_remove(key, delta)?,
+                    }
+                }
+                Ok(())
+            }
             LayerOp::Max(value) => self
                 .base
                 .as_mut()
@@ -922,46 +1005,63 @@ impl State {
     fn counter_below(&mut self, key: &[u8], cap: i64) -> Result<Option<i64>> {
         self.base()?;
         self.touched.set(true);
-        let mut pending = 0i64;
-        let mut plain = false;
-        for layer in self.layers_top_down() {
-            match layer.writes.get(key) {
-                None => {}
-                Some(LayerOp::Add(d)) => pending = pending.wrapping_add(*d),
-                Some(_) => {
-                    plain = true;
-                    break;
+        // The layers' counter operations, combined lowest first; any other write means a read.
+        let mut combined = Some(CounterOp::add(0));
+        let mut above = self
+            .layers_top_down()
+            .filter_map(|layer| layer.writes.get(key))
+            .collect::<Vec<_>>();
+        above.reverse();
+        for op in above {
+            combined = match (combined, op) {
+                (Some(mut c), LayerOp::Add(d)) => {
+                    c.append(&CounterOp::add(*d));
+                    Some(c)
                 }
-            }
+                (Some(mut c), LayerOp::AddOrRemove(next)) => {
+                    c.append(next);
+                    Some(c)
+                }
+                _ => None,
+            };
         }
-        if plain {
+        let Some(combined) = combined else {
+            // A key a layer set outright (its value is the layers' own) or holds in another
+            // encoding: decide on the value itself, which `get` gives with the layers applied.
+            let set = self
+                .layers_top_down()
+                .any(|layer| matches!(layer.writes.get(key), Some(LayerOp::Set(_))));
+            if !set {
+                // The value depends on the base's: first the same wait as any admission. Under
+                // `i64::MIN` every value is refused, so the base decides nothing here; it returns
+                // the value it read, or `write_conflict` when it waited (its snapshot is older
+                // than the holder's commit).
+                let base = self.base.as_mut().ok_or_else(closed)?;
+                base.counter_check(key, &CounterOp::add(0), i64::MIN)?;
+            }
             let value = decode_le_i64(self.get(key)?.as_deref())?;
             return Ok((value >= cap).then_some(value));
-        }
-        let Some(base_cap) = cap.checked_sub(pending) else {
-            // The cap minus the pending delta is out of range: decide on the value itself (a read).
-            let value = decode_le_i64(self.get(key)?.as_deref())?;
-            return Ok(match value.checked_add(pending) {
-                Some(total) if total < cap => None,
-                Some(total) => Some(total),
-                None => Some(if pending > 0 { i64::MAX } else { i64::MIN }),
-            });
         };
+        // The base decides on the exact value its own writes and then the layers' leave, after
+        // the same wait as any admission, and gives the check that keeps the decision.
         let base = self.base.as_mut().ok_or_else(closed)?;
-        match base.counter_check(key, base_cap)? {
-            CounterCheck::Refused(value) => Ok(Some(value.wrapping_add(pending))),
-            CounterCheck::Admitted { bound } => {
+        match base.counter_check(key, &combined, cap)? {
+            CounterCheck::Refused(value) => Ok(Some(value)),
+            CounterCheck::Admitted { guard } => {
+                let Some(guard) = guard else {
+                    return Ok(None);
+                };
                 let layer = match self.statement.as_mut() {
                     Some(layer) => Some(layer),
                     None => self.savepoints.last_mut(),
                 };
                 match layer {
-                    Some(layer) => layer.guards.push((key.to_vec(), bound)),
+                    Some(layer) => layer.guards.push((key.to_vec(), guard)),
                     None => self
                         .base
                         .as_mut()
                         .ok_or_else(closed)?
-                        .add_guard(key, bound)?,
+                        .add_guard(key, guard)?,
                 }
                 Ok(None)
             }
@@ -972,11 +1072,12 @@ impl State {
     fn merge_down(&mut self, layer: Layer) -> Result<()> {
         if let Some(parent) = self.savepoints.last_mut() {
             for (key, op) in layer.writes {
-                let combined = match parent.writes.get(&key) {
-                    Some(lower) => compose(lower, op)?,
-                    None => op,
-                };
-                parent.writes.insert(key, combined);
+                match parent.writes.get_mut(&key) {
+                    Some(lower) => compose_into(lower, op)?,
+                    None => {
+                        parent.writes.insert(key, op);
+                    }
+                }
             }
             parent.locks.extend(layer.locks);
             parent.guards.extend(layer.guards);
@@ -990,8 +1091,8 @@ impl State {
             self.apply_base(&key, op)?;
         }
         let base = self.base.as_mut().ok_or_else(closed)?;
-        for (key, bound) in layer.guards {
-            base.add_guard(&key, bound)?;
+        for (key, guard) in layer.guards {
+            base.add_guard(&key, guard)?;
         }
         Ok(())
     }
@@ -1199,6 +1300,27 @@ impl KvWrite for StatementWriter<'_> {
         }
         lock(&self.0.state).write_top_op(key, LayerOp::Add(delta))
     }
+    fn add_u64_be(&mut self, key: &[u8], delta: u64) -> Result<()> {
+        if !self.0.optimistic {
+            // The trait's own default: a serialized transaction holds the writer.
+            let value = decode_be_u64(self.get(key)?.as_deref())
+                .map_err(|_| StoreError::new(STORE_CORRUPT, "bad counter record"))?;
+            return self.put(key, &value.wrapping_add(delta).to_be_bytes());
+        }
+        lock(&self.0.state).write_top_op(key, LayerOp::AddBe(delta))
+    }
+    fn add_i64_or_remove(&mut self, key: &[u8], delta: i64) -> Result<()> {
+        if !self.0.optimistic {
+            // The trait's own default: a serialized transaction holds the writer.
+            let value = decode_le_i64(self.get(key)?.as_deref())?.wrapping_add(delta);
+            return if value > 0 {
+                self.put(key, &value.to_le_bytes())
+            } else {
+                self.delete(key)
+            };
+        }
+        lock(&self.0.state).write_top_op(key, LayerOp::AddOrRemove(CounterOp::add_or_remove(delta)))
+    }
     fn counter_below(&mut self, key: &[u8], cap: i64) -> Result<Option<i64>> {
         if !self.0.optimistic {
             let value = crate::kv::read_i64(&*self, key)?;
@@ -1397,7 +1519,7 @@ impl Store {
         if deadline_passed(options.deadline) {
             return Err(transaction_deadline());
         }
-        let base = if optimistic && !options.retry_keys.is_empty() {
+        let mut base = if optimistic && !options.retry_keys.is_empty() {
             let keys: BTreeSet<Vec<u8>> = options.retry_keys.iter().cloned().collect();
             self.kv.begin_write_locked_until(&keys, options.deadline)?
         } else if optimistic {
@@ -1406,6 +1528,23 @@ impl Store {
             self.kv.begin_write_exclusive()?
         };
         let owner = NEXT_OWNER.fetch_add(1, Ordering::Relaxed);
+        if optimistic {
+            // The transaction may hold page keys: an admission that waits for a key a retried
+            // write holds stops with `write_conflict` once another transaction waits for one of
+            // them, so the two never wait for each other (`occ_kv.rs`, `counter_below`).
+            let flights = self.flights.clone();
+            base.set_key_wait_guard(
+                Arc::new(move || flights.someone_waits_on(owner)),
+                options.deadline,
+            );
+        }
+        // Multi-user mode: the start is read under the open-write registry's lock and kept for the
+        // transaction's clock (`bound_to`). With the mode off the clock starts as before.
+        let registration = if self.multiuser() {
+            crate::open_writes::Registration::open(&self.open_writes, &*self.env)
+        } else {
+            crate::open_writes::Registration::none()
+        };
         let tx = Arc::new(OpenTransaction {
             state: Mutex::new(State {
                 base: Some(base),
@@ -1431,6 +1570,7 @@ impl Store {
             flights: self.flights.clone(),
             doomed: Mutex::new(None),
             origin: options.origin,
+            registration,
             fencer: self.fencer(),
         });
         Ok(self.bound_to(tx))
@@ -1475,6 +1615,13 @@ impl Store {
             .is_some_and(|tx| lock(&tx.state).base.is_some())
     }
 
+    /// The depth of the innermost open savepoint: 0 outside every savepoint or transaction.
+    pub(crate) fn savepoint_depth(&self) -> u32 {
+        self.bound
+            .as_ref()
+            .map_or(0, |tx| lock(&tx.state).savepoints.len() as u32)
+    }
+
     /// Opens a savepoint and returns its depth (1 for the first).
     pub fn savepoint(&self) -> Result<u32> {
         let tx = self.transaction()?;
@@ -1507,8 +1654,9 @@ impl Store {
         Self::top_savepoint(&state, depth)?;
         let layer = state.savepoints.pop().unwrap_or_default();
         let merged = state.merge_down(layer);
-        if let Err(error) = &merged {
-            tx.doom(error);
+        match &merged {
+            Err(error) => tx.doom(error),
+            Ok(()) => self.write_context.release_fences(depth),
         }
         merged
     }
@@ -1529,6 +1677,7 @@ impl Store {
                 dropped.locks.iter().filter(|k| !still.contains(*k)),
             );
         }
+        self.write_context.roll_back_fences(depth);
         // The dropped writes take the vector generation back with them; the cached index was
         // built from them.
         self.vectors.clear();
@@ -1573,6 +1722,8 @@ impl Store {
     /// The commit itself (`Transaction::commit`, and `commit_transaction_at` after its check).
     pub(crate) fn commit_owned_at(&self) -> Result<CommitPosition> {
         let tx = self.transaction()?;
+        // The open-write registration ends with the call, after the commit (or its refusal).
+        let _registered = tx.registration.release_at_exit();
         let _exclusive = lock(&tx.exclusive);
         let mut state = lock(&tx.state);
         state.base()?;
@@ -1740,6 +1891,7 @@ impl Store {
     /// The rollback itself (`Transaction::rollback`, and `rollback_transaction` after its check).
     pub(crate) fn rollback_owned(&self) -> Result<()> {
         let tx = self.transaction()?;
+        let _registered = tx.registration.release_at_exit();
         let _exclusive = lock(&tx.exclusive);
         let ended = {
             let mut state = lock(&tx.state);
@@ -1762,7 +1914,9 @@ impl Store {
     /// <id>`). The keys are held by the innermost savepoint (or the transaction) until it ends.
     /// An optimistic transaction also takes them in the single-flight table first (see the module
     /// docs). Returns every key the transaction holds, sorted.
+    /// In multi-user mode it passes through its row in `lock_skips::MULTIUSER_PROVEN` (single flight, `page_keys_are_held_single_flight_so_a_slug_is_created_once`): the keys are held in the brain's single-flight table until the transaction ends.
     pub fn hold_page_keys(&self, keys: &[PageKeyHint], hinted: bool) -> Result<Vec<HeldKey>> {
+        self.assert_serialized_transactions("holdPageKeys")?;
         let tx = self.transaction()?;
         let _exclusive = lock(&tx.exclusive);
         let mut ordered: Vec<&PageKeyHint> = keys.iter().collect();
@@ -1838,8 +1992,12 @@ impl Store {
             .filter(|k| !already.contains(*k))
             .cloned()
             .collect();
+        // The wait ends at the earlier of the transaction's deadline and the call's (multi-user mode).
+        let deadline = crate::call_context::deadline().map_or(tx.deadline, |call| {
+            Some(tx.deadline.map_or(call, |own| own.min(call)))
+        });
         tx.flights
-            .acquire(tx.owner, tx.age, &new, !already.is_empty(), tx.deadline)
+            .acquire(tx.owner, tx.age, &new, !already.is_empty(), deadline)
     }
 
     /// `single_flight(keys)` (interface I-1): holds exact page keys until `txn` commits or rolls

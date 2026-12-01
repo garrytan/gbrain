@@ -256,13 +256,18 @@ describe('managed claims on a Rust brain, hold kept for users', () => {
     (consumer.inner ?? consumer).effectsStop!.abort();
     const claimed = await claimNextWrite(engine, host, 30_000);
     await engine.transaction(async tx => { await tx.lockPersistenceCounters(KEYS); await completeWrite(tx, (await tx.lockWriteRequest(claimed!.id))!, 'committed', {}); });
+    // The write is settled, so the hold has done its job: stop the owner before the effect is staged. The staged effect is
+    // the case's alone; a live owner's effect drain would run the queued withdrawal itself once the hold lifts (effects.ts
+    // runEffectPass, effect-targets.ts), which is not what this case is about and, on Rust, goes through executeRaw.
+    release();
+    await disposePersistenceConsumer(engine);
+    expect(persistenceConsumerConfig(engine)).toBeUndefined();
     const incarnation = (await engine.readSourceMembership('work'))!.incarnation;
     await engine.insertPublicationEffects({ requestId: claimed!.id, revision: null, sourceId: 'work', sourceIncarnation: incarnation, worktreeId: await worktreeOf(engine),
       effects: [{ kind: 'withdrawal-mirror', data: {} }] });
     const candidate = await engine.selectClaimableEffect<{ id: string | number; state: string; attempts: number; kind: string }>(host, []);
     const recovered = await claimAndRecoverEffect(engine, candidate!.id, host);
     const after = await engine.selectClaimableEffect<{ id: string | number; state: string; attempts: number }>(host, []);
-    release();
     const answer = { queued: candidate && { state: candidate.state, attempts: Number(candidate.attempts) }, recovered: recovered ?? null,
       unchanged: after && String(after.id) === String(candidate!.id) && after.state === candidate!.state && Number(after.attempts) === Number(candidate!.attempts) };
     expect(answer).toEqual({ queued: { state: 'queued', attempts: 0 }, recovered: null, unchanged: true });

@@ -10,7 +10,7 @@
  * engine-swap-readiness.test.ts and engine-swap-cli.test.ts. This proves eligibility only: moving a two-host brain
  * through shadow mode and back is a separate acceptance item that waits for the swap run on the multi-user trunk.
  * (4) Seam: the injected destination probe drives the evidence rules; the production default, this host's configuration
- * only (destination.ts configDestination), is driven through an injected environment and `rust_server.url`; the switch is set with withEnv; the disk reading is fixed, and the byte-identical cases write to the
+ * only (destination.ts configDestination), is driven through an injected environment and `rust_server.url`; the switch is set with withEnv; the disk reading and the fresh seed-gap count are fixed, and the byte-identical cases write to the
  * disk between their two plans (diskMoves) so a live reading fails them.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
@@ -29,9 +29,12 @@ import { plannedProbeTarget } from '../src/core/engine-swap/served-probe.ts';
 import { readStoreBrainId, swapStoreDir } from '../src/shadow/store-identity.ts';
 import type { ShadowStatus } from '../src/core/engine-swap/readiness.ts';
 import { withEnv } from './helpers/with-env.ts';
+import { noSeedGaps } from './helpers/swap-ready-status.ts';
 import { RUST_MULTIUSER_CONFIG_KEY } from '../src/core/rust-engine/multiuser-switch.ts';
 
 const NOW = new Date('2026-12-01T00:00:00Z');
+/** After the B1 override (2 days until 2026-12-14T08:00Z) expires: the plan then binds no brain reference, so its hash is the same on every run. */
+const AFTER_OVERRIDE = new Date('2026-12-15T00:00:00Z');
 const SWITCH = 'GBRAIN_RUST_MULTIUSER';
 const LISTEN = 'GBRAIN_RUST_SERVER_LISTEN';
 const CERT = 'GBRAIN_RUST_SERVER_TLS_CERT';
@@ -88,6 +91,9 @@ async function run(extra: Partial<EngineSwapCliDeps> & { hosts?: number | null; 
     rustServerUrl: () => null,
     // The swap's Rust store already exists and has this brain id (store-identity.ts); the cases that read FORMAT pass undefined.
     storeBrainId: () => STORE_ID,
+    // Criterion 1 needs a fresh gap count on the primary (seed-gap-recheck.ts); its default reads the Rust addon's seed
+    // plan, which a test run does not load. A count that finds no gap keeps the status document passing every criterion.
+    readGapEvidence: noSeedGaps,
     out: t => { stdout += t; },
     writeError: (e, o) => { const r = renderCliError(e, { json: o.json, command: 'engine swap', tty: false }); error = r.stdout ?? r.stderr ?? ''; return r.exitCode; },
     ...deps,
@@ -514,10 +520,13 @@ describe('engine swap --plan with the switch on only through the brain\'s config
     // names the last clean full pass age, criterion 5 names more unsampled write classes, new tables and known losses), so
     // the hashes were reprinted on the synced tree; the switch and the row still change none of them (the tests below).
     // Before the sync: { 1: '56f801e63ae175ab', 2: 'a9615cb275ad9058', null: '573716f6e87cc6b6' }.
-    const PINNED: Record<string, string> = { 1: '5ef986775fc71574', 2: '11c605c7b418ffbe', null: 'b25fbfdbe8540bca' };
+    // The Nov 30 merge of master (B1 override, criterion 5's write bar text) changed it again: reprinted on the merged tree,
+    // at a clock after the override expires, because an applying override binds the brain reference, which differs per run.
+    // Before that merge: { 1: '5ef986775fc71574', 2: '11c605c7b418ffbe', null: 'b25fbfdbe8540bca' }.
+    const PINNED: Record<string, string> = { 1: '2e167abd421b4817', 2: 'c0fa260cf97c2d19', null: 'fbf7daefbadac2e8' };
     for (const hosts of [1, 2, null]) {
       // An injected environment: engine-selecting variables of the machine running the test (DATABASE_URL) are bound too.
-      const r = await run({ hosts, resolveDestination: served, env: { HOME: home } });
+      const r = await run({ hosts, resolveDestination: served, env: { HOME: home }, now: AFTER_OVERRIDE });
       expect({ hosts, hash: r.plan.plan_hash }).toEqual({ hosts, hash: PINNED[String(hosts)] });
     }
   });

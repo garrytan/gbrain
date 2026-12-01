@@ -232,8 +232,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.prepare-e2e.outputs.matrix) }}
-    # 2 vCPUs, up to 14 shards (C1; 14 since GBRA-135 L2): run-e2e.sh runs one bun process at a time,
-    # and a 25-file sample took 442s on 2 cores vs 455s on 4.
+    # 2 vCPUs, up to 32 shards (C1; 14 since GBRA-135 L2, 20 since GST-4289: fourteen shards ran 10.6 to 18.3
+    # minutes on full run 46329013433, the longest job of a full CI run; 32 since GST-4399: twenty ran 557 to 769 s
+    # on full runs 46462115173 and 46464219209, the E2E critical path): run-e2e.sh runs one bun process at a
+    # time, and a 25-file sample took 442s on 2 cores vs 455s on 4. Weights re-mined from the newest three
+    # master runs (scripts/mine-shard-weights.ts --lane e2e --latest 3).
     if: ${{ needs.prepare-e2e.outputs.reuse != 'true' }}
     runs-on: ubicloud-standard-2-ubuntu-2404
     timeout-minutes: 60
@@ -489,18 +492,19 @@ jobs:
   # PGLite -> Postgres graduation (docs/guides/move-to-postgres.md), split
   # from Tier 1 (GBRA-135 L2): the files run one at a time, so the step took
   # about 891 s on 16 vCPUs and set the E2E critical path. On 8 vCPUs it took
-  # 712-958 s whole (GBRA-135 pilot), so two weighted shards on 8 vCPUs halve
-  # it. Same 15 named files, same direct Postgres and PgBouncer targets, same
+  # 712-958 s whole (GBRA-135 pilot), so two weighted shards on 8 vCPUs halved
+  # it; at 568-601 s a shard they were the E2E critical path again (GST-4399),
+  # so three shards bring each to ~400 s of mined weight. Same 15 named files, same direct Postgres and PgBouncer targets, same
   # receipt lane (tier1).
   tier1-graduation:
-    name: Tier 1 graduation (direct + PgBouncer) ${{ matrix.shard }}/2
+    name: Tier 1 graduation (direct + PgBouncer) ${{ matrix.shard }}/3
     needs: [prepare-e2e]
     if: ${{ needs.prepare-e2e.outputs.reuse != 'true' }}
     runs-on: ubicloud-standard-8-ubuntu-2404
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: [1, 2, 3]
     timeout-minutes: 45
     services:
       postgres:
@@ -565,7 +569,7 @@ jobs:
           E2E_FILE_TIMEOUT_SECS: '900'
           GBRAIN_TEST_RECEIPT_DIR: ${{ runner.temp }}/receipts
           GBRAIN_TEST_RECEIPT_LANE: tier1
-          SHARD: ${{ matrix.shard }}/2
+          SHARD: ${{ matrix.shard }}/3
       # #8003: the graduation files skip without DATABASE_URL and run-e2e.sh
       # exits 0 on an all-skip run, so a shard with a broken database env
       # fails here instead of passing with nothing executed.
@@ -994,7 +998,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64]
     steps:
       - id: checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
@@ -1010,8 +1014,8 @@ jobs:
       - name: Install dependencies (bounded, retried once)
         timeout-minutes: 8
         run: bun scripts/ci-bun-install.ts --frozen-lockfile
-      - name: Coverage shard ${{ matrix.shard }}/46
-        run: scripts/test-shard.sh ${{ matrix.shard }} 46
+      - name: Coverage shard ${{ matrix.shard }}/64
+        run: scripts/test-shard.sh ${{ matrix.shard }} 64
         env:
           COVERAGE_DIR: ${{ runner.temp }}/coverage
           GBRAIN_TEST_RECEIPT_DIR: ${{ runner.temp }}/receipts
@@ -1371,7 +1375,7 @@ jobs:
           bun scripts/merge-lcov.ts \
             --out-lcov "$RUNNER_TEMP/coverage-full-merged/lcov.info" \
             --out-json "$RUNNER_TEMP/coverage-full-merged/summary.json" \
-            --manifest-expect shard-1,shard-2,shard-3,shard-4,shard-5,shard-6,shard-7,shard-8,shard-9,shard-10,shard-11,shard-12,shard-13,shard-14,shard-15,shard-16,shard-17,shard-18,shard-19,shard-20,shard-21,shard-22,shard-23,shard-24,shard-25,shard-26,shard-27,shard-28,shard-29,shard-30,shard-31,shard-32,shard-33,shard-34,shard-35,shard-36,shard-37,shard-38,shard-39,shard-40,shard-41,shard-42,shard-43,shard-44,shard-45,shard-46,serial,slow,e2e-1,e2e-2,e2e-3,e2e-4 \
+            --manifest-expect shard-1,shard-2,shard-3,shard-4,shard-5,shard-6,shard-7,shard-8,shard-9,shard-10,shard-11,shard-12,shard-13,shard-14,shard-15,shard-16,shard-17,shard-18,shard-19,shard-20,shard-21,shard-22,shard-23,shard-24,shard-25,shard-26,shard-27,shard-28,shard-29,shard-30,shard-31,shard-32,shard-33,shard-34,shard-35,shard-36,shard-37,shard-38,shard-39,shard-40,shard-41,shard-42,shard-43,shard-44,shard-45,shard-46,shard-47,shard-48,shard-49,shard-50,shard-51,shard-52,shard-53,shard-54,shard-55,shard-56,shard-57,shard-58,shard-59,shard-60,shard-61,shard-62,shard-63,shard-64,serial,slow,e2e-1,e2e-2,e2e-3,e2e-4 \
             "$RUNNER_TEMP/coverage-artifacts"
       - name: Coverage summary → step summary
         if: steps.shards.outputs.state == 'complete'

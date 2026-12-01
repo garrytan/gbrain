@@ -22,8 +22,7 @@
 import { randomBytes } from 'node:crypto';
 import type { BrainEngine } from '../../engine.ts';
 import { boundedBodyPrefixSql } from '../../page-window/bounded-lead.ts';
-import { loadConfigSnapshot } from '../../config-snapshot.ts';
-import { readDecideConfig, type DecideConfig } from './config.ts';
+import { loadDecideSnapshot, readDecideConfig, type DecideConfig } from './config.ts';
 import { CONFLICT_INSTRUCTIONS, CONFLICT_MIN_COSINE, CONFLICT_NEIGHBOURS, CONFLICT_OPTIONS } from './conflict.ts';
 import { hasTypesafeKey, runDecide } from './index.ts';
 import { packShape } from './pack.ts';
@@ -274,7 +273,7 @@ export function reviewGate(policy: SlotPolicy, cfg: DecideConfig): { effective: 
 export async function runReviewLane(engine: BrainEngine, opts: { kind: ReviewKind; sourceId?: string; signal?: AbortSignal; maxAnchors?: number; deadlineMs?: number }): Promise<ReviewLaneResult> {
   const kind = opts.kind;
   const sourceId = opts.sourceId ?? 'default';
-  const snapshot = await loadConfigSnapshot(engine);
+  const snapshot = await loadDecideSnapshot(engine);
   const cfg = readDecideConfig(snapshot, { typesafeKey: hasTypesafeKey() });
   const sweepId = `${new Date().toISOString().replace(/[-:]/g, '').slice(0, 15)}-r${randomBytes(3).toString('hex')}`;
   const result: ReviewLaneResult = { kind, source_id: sourceId, sweep_id: sweepId, effective: 'off', anchors: 0, pairs: 0, proposals: 0,
@@ -349,7 +348,7 @@ export async function runReviewLane(engine: BrainEngine, opts: { kind: ReviewKin
 
 /** Every enabled review kind for one source; undefined when none is enabled. */
 export async function runReviewLanes(engine: BrainEngine, sourceId: string, signal?: AbortSignal): Promise<ReviewLaneResult[] | undefined> {
-  const snapshot = await loadConfigSnapshot(engine);
+  const snapshot = await loadDecideSnapshot(engine);
   const kinds = REVIEW_KINDS.filter(k => reviewKindEnabled(snapshot, k));
   if (kinds.length === 0) return undefined;
   const out: ReviewLaneResult[] = [];
@@ -390,7 +389,7 @@ export interface ProposalReviewRate {
 
 /** Whether owners act on proposals: pending backlog and 30-day decisions per kind (supersede proposals and each review kind). */
 export async function proposalReviewRates(engine: BrainEngine): Promise<ProposalReviewRate[]> {
-  const snapshot = await loadConfigSnapshot(engine);
+  const snapshot = await loadDecideSnapshot(engine);
   const rows = await engine.readProposalReviewRates();
   return (['supersede', ...REVIEW_KINDS] as const).map((kind) => {
     const r = rows.find(x => x.kind === kind);

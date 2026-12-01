@@ -26,7 +26,7 @@ import {
 } from '../link-relationships.ts';
 import { pipelined } from '../page-state/transactions.ts';
 import {
-  REFERRER_RECORD_PAGES_SQL, REFERRER_TARGET_SOURCES_SQL, referrerCountSql, referrerGroupsSql, referrerPageDetailsSql, referrerRecordCandidatesSql,
+  REFERRER_RECORD_PAGES_SQL, referrerTargetSourcesSql, referrerCountSql, referrerGroupsSql, referrerPageDetailsSql, referrerRecordCandidatesSql,
   referrerRowsSql, referrerTargetCountsSql, referrerTypesSql,
 } from '../mentions/referrers-sql.ts';
 import type { ReadEligibility } from '../eligibility/policy.ts';
@@ -518,9 +518,13 @@ export async function readReferrerTargetCounts(exec: Exec,
 // (mentions/referrers.ts readTargetReferences)
 // ---------------------------------------------------------------------------------------------------------------------
 
-/** The sources among `sources` that hold a live page with this slug, in no set order (ops/backlinks-paged.ts targetSource). */
-export async function listReferrerTargetSources(exec: Exec, slug: string, sources: readonly string[]): Promise<string[]> {
-  const rows = await exec.executeRaw<{ source_id: string }>(REFERRER_TARGET_SOURCES_SQL, [slug, [...sources]]);
+/**
+ * The sources among `sources` that hold a live page with this slug, in no set order (ops/backlinks-paged.ts targetSource).
+ * With `excludePrivate` a page the caller cannot read is left out, the same as a missing one.
+ */
+export async function listReferrerTargetSources(exec: Exec, slug: string, sources: readonly string[],
+  opts?: { excludePrivate?: boolean }): Promise<string[]> {
+  const rows = await exec.executeRaw<{ source_id: string }>(referrerTargetSourcesSql(opts?.excludePrivate === true), [slug, [...sources]]);
   return rows.map(r => r.source_id);
 }
 

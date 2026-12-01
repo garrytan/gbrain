@@ -17,7 +17,7 @@
 
 use crate::env::iso;
 use crate::error::{CONSTRAINT_VIOLATION, INVALID_ARGUMENT, Result, StoreError};
-use crate::facts::{PrivacyPolicy, page_hidden};
+use crate::facts::{OwnerOnlySources, PrivacyPolicy, page_hidden};
 use crate::kv::{KvRead, KvWrite, prefix_end, scan_prefix};
 use crate::links::{missing, no_nul};
 use crate::pages::{PageRecord, clean, next_id, read_page, read_page_by_id, scope_sources};
@@ -636,6 +636,10 @@ impl Store {
         let before = bound(&options.before)?;
         let trust = TrustPolicy::parse(options.min_trust.as_deref(), options.suppress_flagged)?;
         let read = self.read()?;
+        let owner_only = match &options.exclude_private {
+            Some(_) => Some(OwnerOnlySources::read(&*read)?),
+            None => None,
+        };
         let mut rows = Vec::new();
         for source in scope_sources(&*read, &options.source_id, &options.source_ids)? {
             if let Some(page) = read_page(&*read, &source, slug)?
@@ -653,9 +657,17 @@ impl Store {
                     {
                         return Ok(false);
                     }
-                    match &options.exclude_private {
-                        Some(policy) => event_visible(&*read, row, policy),
-                        None => Ok(true),
+                    match (&options.exclude_private, &owner_only) {
+                        // `privateTimelineEventFilterForCaller(te)`: the event page, then the row's own owner-only
+                        // test (`ownerOnlyTimelineAllowedSql`), so a row derived from an owner-only row drops.
+                        (Some(policy), Some(sources)) => Ok(event_visible(&*read, row, policy)?
+                            && !sources.row_hidden(
+                                &*read,
+                                policy.owner_only,
+                                "timeline_entries",
+                                row.id,
+                            )?),
+                        _ => Ok(true),
                     }
                 };
                 rows.extend(page_entries(
@@ -1026,5 +1038,85 @@ mod tests {
         assert_eq!(count("people/open", true), 1);
         assert_eq!(count("people/gone", true), 0);
         assert_eq!(count("people/held", true), 0);
+    }
+
+    /// `privateTimelineEventFilterForCaller(te)` ends with the row's own owner-only test
+    /// (`ownerOnlyTimelineAllowedSql`): under the function form, a row on an open page whose recorded
+    /// inputs reach an owner-only page drops, and a plain row on the same page stays. The closed form
+    /// hides the page itself; with no policy, or the owner's (`off`), both rows read.
+    #[test]
+    fn get_timeline_hides_a_row_derived_from_an_owner_only_page() {
+        use crate::facts::OwnerOnlyForm;
+        use crate::sources::SourceInput;
+        let store = crate::test_support::store();
+        let source: SourceInput =
+            serde_json::from_value(json!({ "id": "vault", "config": { "owner_only": true } }))
+                .unwrap();
+        store.upsert_source(&source).unwrap();
+        let vault_input = PageInput {
+            page_type: "note".into(),
+            title: "vault".into(),
+            compiled_truth: "body".into(),
+            ..PageInput::default()
+        };
+        let vault_options = PutPageOptions {
+            source_id: Some("vault".into()),
+            ..PutPageOptions::default()
+        };
+        store
+            .put_page("notes/vault", &vault_input, &vault_options)
+            .unwrap();
+        let vault = read_page(&*store.read().unwrap(), "vault", "notes/vault")
+            .unwrap()
+            .unwrap()
+            .id;
+        let attendee = page(&store, "people/attendee");
+        for summary in ["derived from the vault", "plain"] {
+            let input = TimelineInput {
+                date: Some("2026-05-03".into()),
+                summary: Some(summary.into()),
+                ..TimelineInput::default()
+            };
+            assert!(
+                store
+                    .add_timeline_entry("people/attendee", &input, &AddTimelineOptions::default())
+                    .unwrap()
+            );
+        }
+        let derived =
+            crate::owner_only_marks::timeline_rows(&*store.read().unwrap(), Some(attendee))
+                .unwrap()
+                .into_iter()
+                .find(|e| e.summary == "derived from the vault")
+                .unwrap()
+                .id;
+        let args: crate::generations::DerivationInputsArgs = serde_json::from_value(json!({
+            "derived": { "table": "timeline_entries", "id": derived.to_string() }, "sourceId": "default",
+            "inputs": [{ "table": "pages", "id": vault.to_string() }],
+        }))
+        .unwrap();
+        store.record_derivation_inputs(&args).unwrap();
+        let read = |form: Option<OwnerOnlyForm>| -> Vec<String> {
+            let options = TimelineOptions {
+                exclude_private: form.map(|owner_only| PrivacyPolicy {
+                    owner_only,
+                    ..PrivacyPolicy::default()
+                }),
+                ..TimelineOptions::default()
+            };
+            let mut out: Vec<String> = store
+                .get_timeline("people/attendee", &options)
+                .unwrap()
+                .iter()
+                .map(|r| r["summary"].as_str().unwrap().to_string())
+                .collect();
+            out.sort();
+            out
+        };
+        let both = vec!["derived from the vault".to_string(), "plain".to_string()];
+        assert_eq!(read(None), both);
+        assert_eq!(read(Some(OwnerOnlyForm::Off)), both);
+        assert_eq!(read(Some(OwnerOnlyForm::Fn)), vec!["plain".to_string()]);
+        assert_eq!(read(Some(OwnerOnlyForm::Closed)), Vec::<String>::new());
     }
 }

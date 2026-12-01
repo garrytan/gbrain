@@ -32,7 +32,7 @@ import { serveOwnerEngine } from '../src/core/rust-engine/owner-ipc/server.ts';
 import { OWNER_IPC_ROUTES } from '../src/core/rust-engine/owner-ipc/routes.ts';
 import { waitFor } from './helpers/wait-for.ts';
 import { OWNER_IPC_VERSION, ownerLockPath, ownerSocketPath, readFrames } from '../src/core/rust-engine/owner-ipc/protocol.ts';
-import { forwardWholeOperation } from '../src/core/rust-engine/owner-ipc/whole-op.ts';
+import { forwardWholeOperation, OWNER_FORWARDED_OPERATIONS } from '../src/core/rust-engine/owner-ipc/whole-op.ts';
 import { importFromContent, type ImportResult } from '../src/core/import-file.ts';
 import { callerAccessRecord, currentCallerAccess, withCallerAccess } from '../src/core/search/private-visibility.ts';
 import { storePagePolicy } from '../src/core/rust-engine/store-members/private-provenance.ts';
@@ -132,7 +132,7 @@ describe('two or more client processes on one owner', () => {
     owner = new PGLiteEngine();
     await owner.connect({});
     await owner.initSchema();
-    role = await electOwner(owner, db, { wholeOperations: ownerWholeOperations() });
+    role = await electOwner(owner, db, { wholeOperations: ownerWholeOperations(), forwardedOperations: [...OWNER_FORWARDED_OPERATIONS] });
   }, 120_000);
 
   afterAll(async () => {
@@ -624,7 +624,8 @@ describe('a page write sent whole to an owner that reports persistence_journal',
     await owner.connect({ database_path: join(dir, 'owner.pglite') });
     await owner.initSchema();
     const ops = ownerWholeOperations({ config: { engine: 'pglite' } as never });
-    const server = await serveOwnerEngine(owner, ownerSocketPath(join(dir, 'brain.rust')), { wholeOperations: countedWholeOperations(ops as never, () => { ran++; }) });
+    const server = await serveOwnerEngine(owner, ownerSocketPath(join(dir, 'brain.rust')), { wholeOperations: countedWholeOperations(ops as never, () => { ran++; }),
+      forwardedOperations: [...OWNER_FORWARDED_OPERATIONS] });
     if (!server) throw new Error('no socket');
     served = server;
     putPage = (await import('../src/core/operations.ts')).operationsByName.put_page!.handler as never;
@@ -667,6 +668,27 @@ describe('a page write sent whole to an owner that reports persistence_journal',
       expect(JSON.stringify(remote)).toBe(JSON.stringify(local));
     } finally { close(); }
   });
+
+  // Value: protects=a put run inside a registered checkout keeps naming that checkout's source when the client sends it whole to the owner; fails_when=the owner refuses it slug_in_other_source because the checkout marker was dropped on the way; why_new=the Rust owner cannot write a rooted source yet, so only this PGLite-backed owner shows it; seam=the real owner socket and put_page registry handler; no_claim=put_pages (a second process's put_pages is refused, test/rust-owner-forwarded-writes.test.ts), begin_page_upload
+  test('a put_page run inside a source checkout writes to that source through the owner, as in process', async () => {
+    mkdirSync(join(dir, 'side'), { recursive: true });
+    await owner.executeRaw(`INSERT INTO sources (id, name, local_path, config) VALUES ('side', 'side', $1, '{"federated": true}'::jsonb) ON CONFLICT DO NOTHING`, [join(dir, 'side')]);
+    const fromCheckout = { sourceId: 'side', localSourceImplicit: true, localSourceFromCheckout: true };
+    const run = async (engine: BrainEngine, slug: string) => {
+      await putPage(localCtx(owner), { slug, content: wholePage('Default'), request_id: crypto.randomUUID() });
+      const out = await putPage(localCtx(engine, fromCheckout), { slug, content: wholePage('Side'), request_id: crypto.randomUUID() }) as Record<string, any>;
+      return { state: out.state, side: (await owner.getPage(slug, { sourceId: 'side' }))?.title ?? null,
+        default: (await owner.getPage(slug, { sourceId: 'default' }))?.title ?? null };
+    };
+    const local = await run(owner, 'checkout/local');
+    expect(local).toEqual({ state: 'committed', side: 'Side', default: 'Default' });
+    const { engine, close } = await clientOf(served.socketPath);
+    try {
+      const before = ran;
+      expect(await run(engine, 'checkout/remote')).toEqual(local);
+      expect(ran - before).toBe(1);
+    } finally { close(); }
+  }, 120_000);
 
   test('a caller other than the trusted local CLI is refused at the client and nothing is sent', async () => {
     const { engine, close } = await clientOf(served.socketPath);
@@ -755,6 +777,52 @@ describe.skipIf(!HAVE_ADDON)('a page write sent whole to a real Rust owner on th
   }, 120_000);
 });
 
+describe('the writer gate on the owner socket', () => {
+  test('snapshot calls run while the gate holds a whole import back for the open transaction', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gbrain-owner-ipc-gate-'));
+    let end!: () => void;
+    const transactionEnds = new Promise<void>((resolve) => { end = resolve; });
+    let open = true;
+    const asked: Array<string | null> = [];
+    // A stand-in for RustEngine._writeWouldWait while a transaction is open: every write waits for it to end.
+    const writerGate = { waitFor: (member: string | null) => { asked.push(member); return open ? transactionEnds : null; } };
+    const ran: string[] = [];
+    const wholeOperations = {
+      importFromContent: async () => { ran.push('importFromContent'); return 'imported'; },
+      snapshotStore: async () => { ran.push('snapshotStore'); return { state: 'completed' }; },
+      snapshotStatus: async () => { ran.push('snapshotStatus'); return { state: 'unknown' }; },
+    };
+    // A Rust owner writes a whole operation through its persistence journal; a client refuses one to an owner that does
+    // not report it (requireOwnerJournal, owner-ipc/whole-op.ts; 'a Rust owner whose engine does not report
+    // persistence_journal' below), so this stand-in reports it.
+    const owner = { kind: 'rust', capabilities: new Set<string>(['persistence_journal']) } as unknown as BrainEngine;
+    const server = await serveOwnerEngine(owner, join(dir, 'owner.sock'), { writerGate, wholeOperations });
+    if (!server) throw new Error('no socket');
+    const { engine, close } = await clientOf(server.socketPath);
+    const by = (call: Promise<unknown>, ms: number): Promise<unknown> => Promise.race([call, Bun.sleep(ms).then(() => 'pending')]);
+    try {
+      const imported = forwardWholeOperation<string>(engine, 'importFromContent', ['gate/held', 'body'])!;
+      await waitFor(() => server.writerHeld() === 1, { timeoutMs: 2_000 });
+      // Neither snapshot call needs the writer, so neither waits for the open transaction.
+      expect(await by(forwardWholeOperation(engine, 'snapshotStatus', ['op-1'])!, 2_000)).toEqual({ state: 'unknown' });
+      expect(await by(forwardWholeOperation(engine, 'snapshotStore', [join(dir, 'copy'), { opId: 'op-1' }])!, 2_000))
+        .toEqual({ state: 'completed' });
+      expect(ran).toEqual(['snapshotStatus', 'snapshotStore']);
+      expect(server.writerHeld()).toBe(1);
+      expect(await by(imported, 200)).toBe('pending');
+      open = false;
+      end();
+      expect(await by(imported, 2_000)).toBe('imported');
+      expect(ran).toEqual(['snapshotStatus', 'snapshotStore', 'importFromContent']);
+      expect(server.writerHeld()).toBe(0);
+    } finally {
+      close();
+      await server.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 30_000);
+});
+
 describe('closing the owner server', () => {
   test('close() resolves only after every running engine call has settled', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'gbrain-owner-ipc-close-'));
@@ -800,7 +868,8 @@ describe('an owner that exits', () => {
     return { child, pid: ready.pid as number };
   }
   /** A store with one config key, so a call this process serves itself is told apart from one the owner served. */
-  class ConfigBrain { async open() {} async close() {} async getConfig(key: string): Promise<string | null> { return key === 'who' ? 'this-process' : null; } }
+  // `open` resolves the store's open result, which promises serialized_transactions as the real store does.
+  class ConfigBrain { async open(): Promise<unknown> { return { serialized_transactions: true }; } async close() {} async getConfig(key: string): Promise<string | null> { return key === 'who' ? 'this-process' : null; } }
   const configAddon = { target: 'linux-x64-glibc', engine_abi: 1, Pool: class { async shutdown() {} }, Brain: ConfigBrain } as never;
 
   test('a client installed without rejoin: calls in flight end outcome_unknown and later calls fail fast with not_sent', async () => {
@@ -940,7 +1009,7 @@ describe('an owner that exits', () => {
       expect(await Promise.all([brain.getConfig('who'), brain.getConfig('who')])).toEqual(['this-process', 'this-process']);
       expect(rust.ownerRole).toBe('owner');
       expect(rust.ownerStats()).not.toBeNull();
-      expect([...rust.capabilities].sort()).toEqual([...servedCapabilities()].sort());
+      expect([...rust.capabilities].sort()).toEqual([...servedCapabilities(), 'serialized_transactions' as const].sort());
       // A process that opens the brain now is a client of this one.
       const { engine, close } = await clientOf(ownerSocketPath(db));
       try { expect(await engine.getConfig('who')).toBe('this-process'); } finally { close(); }
@@ -1443,7 +1512,7 @@ describe('a Rust owner whose engine does not report persistence_journal', () => 
       Object.defineProperty(rust, member, { configurable: true, writable: true, value: (...a: unknown[]) => { asked++; return refuse.apply(rust, a); } });
     }
     const served = await serveOwnerEngine(rust as unknown as BrainEngine, ownerSocketPath(db), { serve: true,
-      wholeOperations: countedWholeOperations(ownerWholeOperations() as never, () => { asked++; }) });
+      wholeOperations: countedWholeOperations(ownerWholeOperations() as never, () => { asked++; }), forwardedOperations: [...OWNER_FORWARDED_OPERATIONS] });
     if (!served) throw new Error('no socket');
     ownerServer = served;
   });
@@ -1584,7 +1653,7 @@ describe('gbrain CLI in a second process on a Rust brain', () => {
     const { home, db } = rustHome('gbrain-owner-ipc-cli-rust-');
     const rust = withoutJournal(openRustEngine({ addon: { target: 'linux-x64-glibc', engine_abi: 1 } as never, databasePath: db }));
     expect(rust.capabilities.has('persistence_journal')).toBe(false);
-    const ownerServer = await serveOwnerEngine(rust as unknown as BrainEngine, ownerSocketPath(db), { serve: true, wholeOperations: ownerWholeOperations() });
+    const ownerServer = await serveOwnerEngine(rust as unknown as BrainEngine, ownerSocketPath(db), { serve: true, wholeOperations: ownerWholeOperations(), forwardedOperations: [...OWNER_FORWARDED_OPERATIONS] });
     try {
       expect(ownerServer).not.toBeNull();
       const result = await cli(home, ['call', 'put_page', JSON.stringify({ slug: 'notes/rust', content: page('Rust') })]);
@@ -1669,7 +1738,7 @@ describe('gbrain CLI in a second process on a Rust brain', () => {
         await engine.initSchema();
         const provider = await createPersistenceIpcProvider(engine, served.config);
         await runPersistenceAdministration(engine, 'writer_activate', { confirm_quiesced: true, ...await reviewedWriterIntent(engine, 'writer_activate') });
-        ownerServer = await serveOwnerEngine(engine, ownerSocketPath(served.db), { serve: true, wholeOperations: ownerWholeOperations() });
+        ownerServer = await serveOwnerEngine(engine, ownerSocketPath(served.db), { serve: true, wholeOperations: ownerWholeOperations(), forwardedOperations: [...OWNER_FORWARDED_OPERATIONS] });
         binding = await startPersistenceIpcServer(persistenceSocketPathForConfig(served.config)!, provider);
       });
     }, 120_000);

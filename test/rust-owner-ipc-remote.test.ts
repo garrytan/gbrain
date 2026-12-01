@@ -69,8 +69,14 @@ const refusal = async (promise: Promise<unknown>) => {
   return { code: error?.code, message: error?.message };
 };
 
-/** The hand-listed remote reads as of ruling A (2026-11-26); new remote reads are typed reads (OWNER_IPC_REMOTE_TYPED_READS). */
-const HAND_READS_FROZEN_SIZE = 145;
+/**
+ * The hand-listed remote reads as of ruling A (2026-11-26), less the ones slice h0 denied (ruling EMBER-L3-a1-hand:
+ * getAllConfig); new remote reads are typed reads (OWNER_IPC_REMOTE_TYPED_READS). The list only shrinks, except for
+ * master's #10778, which hand-listed `listKnownNames` (135 -> 136) and came in with the merge of master, and master's
+ * #10797, which hand-listed `hasNonOwnerAccessHolder` (136 -> 137, a remote whoami reports whether the brain is
+ * shared) and came in with the sync 25 merge of rust-engine/main.
+ */
+const HAND_READS_FROZEN_SIZE = 137;
 
 /**
  * The remote read list guard (multi-user lane L3, ruling A on batch 1): a member reaches the remote list only as a typed

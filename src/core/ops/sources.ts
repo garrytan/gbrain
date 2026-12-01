@@ -29,7 +29,8 @@ function managedLifecycleRefusal(ctx: OperationContext, args: string[]) {
 }
 
 /** GBRA-498: what this server supports, so a harness checks once per connection (room: room-aware results, access/room.ts). */
-const WHOAMI_FEATURES = { room: true } as const;
+/** known_names_v1: the brain has known_names, so an unknown_tool for it means this connection's surface leaves it out (whoami is always on the surface). */
+const WHOAMI_FEATURES = { room: true, known_names_v1: true } as const;
 
 const whoami: Operation = {
   name: 'whoami',
@@ -52,6 +53,8 @@ const whoami: Operation = {
       return transport === 'http' ? readinessHttpView(entries) : entries;
     };
     const { accessView, appliedAccessSummary, credentialAccessView, stdioAccessView } = await import('../access/caller.ts');
+    // GBRA-108 ruling d: whether anyone besides the owner holds a member or a member-bound credential here (null when this engine cannot read it).
+    const shared = await (await import('../access/serves.ts')).brainShared(ctx.engine).catch(() => null); // silent-read-ok: null says the engine could not answer, never "not shared"
     // GBRA-231: the view this call is answered under (the shared-agent audience when the harness asserted one), so a
     // model can check it when its harness does not forward _meta.access.
     // GST-2490: and, while the owner opt-in is on, that the owner reads the pages kept to this caller; GBRA-108: and,
@@ -65,7 +68,7 @@ const whoami: Operation = {
       // GBRA-218: a local --as <member> preview reports the member it reads as; the plain local CLI reads every page.
       const access = ctx.applyRemoteReadPolicy && ctx.accessIdentity?.length ? accessView(ctx.accessIdentity, 'as')
         : accessView([], 'none', null, 'The local CLI reads every page; pass --as <member> to preview what a member can read.');
-      return { transport: 'local', scopes: [], features: WHOAMI_FEATURES, access, readiness: readiness('cli') };
+      return { transport: 'local', scopes: [], features: WHOAMI_FEATURES, shared, access, readiness: readiness('cli') };
     }
     // #1061: stdio MCP is remote/untrusted by design but has no per-token
     // auth (local pipe) — a known transport, not a bug. Report it instead of
@@ -79,7 +82,7 @@ const whoami: Operation = {
         if (verified.remote) scopes = verified.grant.scopes;
       } catch { /* no registration: no scopes */ }
       const session = ctx.stdioSurface;
-      return { transport: 'stdio', scopes, features: WHOAMI_FEATURES, ...(session ? { surface: session.surface, surface_source: session.source } : {}), access: await withApplied(await stdioAccessView(ctx.engine, ctx.stdioMember)), readiness: readiness('stdio') };
+      return { transport: 'stdio', scopes, features: WHOAMI_FEATURES, shared, ...(session ? { surface: session.surface, surface_source: session.source } : {}), access: await withApplied(await stdioAccessView(ctx.engine, ctx.stdioMember)), readiness: readiness('stdio') };
     }
     if (!ctx.auth) {
       throw opError(
@@ -105,6 +108,7 @@ const whoami: Operation = {
       return {
         transport: 'oauth',
         features: WHOAMI_FEATURES,
+        shared,
         client_id: ctx.auth.clientId,
         client_name: ctx.auth.clientName ?? ctx.auth.clientId,
         ...sourcesView,
@@ -115,6 +119,7 @@ const whoami: Operation = {
     return {
       transport: 'legacy',
       features: WHOAMI_FEATURES,
+      shared,
       token_name: ctx.auth.clientName ?? ctx.auth.clientId,
       scopes: ctx.auth.scopes,
       expires_at: null,

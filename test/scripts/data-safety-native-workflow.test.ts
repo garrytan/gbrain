@@ -64,7 +64,7 @@ describe('data-safety native CI coverage', () => {
   test('a Linux job after every cell finalizes a darwin-x64 heartbeat its cell left pending, never on a fork pull request', () => {
     const finalize = (workflow.jobs as unknown as Record<string, { needs: string[]; if: string; 'runs-on': string; permissions: Record<string, string>; steps: Step[] }>)['heartbeat-finalize']!;
     expect(finalize.needs).toEqual(['native']);
-    expect(finalize.if).toBe("${{ always() && inputs.scope != 'smoke' && github.event_name != 'pull_request' }}");
+    expect(finalize.if).toBe("${{ always() && inputs.scope != 'smoke' && inputs.darwin != 'skip' && github.event_name != 'pull_request' }}");
     expect(finalize['runs-on']).toBe('ubicloud-standard-2-ubuntu-2404');
     expect(finalize.permissions).toEqual({ actions: 'read', contents: 'read', statuses: 'write' });
     const step = finalize.steps.at(-1)!;
@@ -237,7 +237,7 @@ describe('data-safety native CI coverage', () => {
     const stdout = result.stdout.toString();
     expect(stdout).toContain(`::error::${stuck} was still running after 2 s, this target's bound`);
     expect(stdout.trim().split('\n').filter(line => line.startsWith('test/'))).toEqual(suites.filter(suite => suite !== stuck));
-  });
+  }, 70_000);
 
   test('a stall in every suite still ends the step, with its diagnostics, before the job timeout cancels the log', () => {
     // Two darwin-x64 cells (#7303 on Bun 1.4.0, #7238 on Bun 1.4.3) ran this step into the 15-minute job timeout and kept
@@ -376,16 +376,18 @@ describe('data-safety native CI coverage', () => {
     expect(step?.env?.ROBOT_SCOPE).toBe("${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && 'pr' || 'full' }}");
     expect(step?.env?.ROBOT_SECONDS).toBe("${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && (matrix.engine == 'postgres' && '620' || '820') || (matrix.engine == 'postgres' && '880' || '1200') }}");
     expect(step?.env?.ROBOT_EXPLORE).toBe("${{ github.event_name == 'schedule' && 'nightly' || '' }}");
+    expect(step?.env?.ROBOT_CONCURRENCY).toBe("${{ matrix.engine == 'pglite' && '4' || '2' }}");
+    expect((job as unknown as { 'runs-on': string })['runs-on']).toBe("${{ matrix.engine == 'pglite' && 'ubicloud-standard-8-ubuntu-2404' || 'ubicloud-standard-4-ubuntu-2404' }}");
     expect(step?.env?.GBRAIN_PGBOUNCER_URL).toContain(':55433/');
     const argv = (env: Record<string, string>) => Bun.spawnSync(['bash', '-e', '-o', 'pipefail', '-c', `
       bun() { printf '%s\\n' "$@"; }
       ${step!.run!.replaceAll('${{ matrix.engine }}', 'postgres')}
     `], { env: { PATH: process.env.PATH ?? '', ...env } }).stdout.toString().trim().split('\n');
     const head = ['--no-env-file', 'scripts/persistence/validate.ts', '--engine=postgres', '--schedules=0', '--operations=0', '--no-crashes'];
-    expect(argv({ ROBOT_SCOPE: 'pr', ROBOT_SECONDS: '820', ROBOT_EXPLORE: '' })).toEqual([...head, '--robot-scope=pr', '--robot-seconds=820',
-      '--manifest=.context/persistence-robot.json']);
-    const nightly = argv({ ROBOT_SCOPE: 'full', ROBOT_SECONDS: '880', ROBOT_EXPLORE: 'nightly' });
-    expect(nightly.slice(0, -2)).toEqual([...head, '--robot-scope=full', '--robot-seconds=880']);
+    expect(argv({ ROBOT_SCOPE: 'pr', ROBOT_SECONDS: '820', ROBOT_EXPLORE: '', ROBOT_CONCURRENCY: '2' })).toEqual([...head, '--robot-scope=pr', '--robot-seconds=820',
+      '--robot-concurrency=2', '--manifest=.context/persistence-robot.json']);
+    const nightly = argv({ ROBOT_SCOPE: 'full', ROBOT_SECONDS: '880', ROBOT_EXPLORE: 'nightly', ROBOT_CONCURRENCY: '4' });
+    expect(nightly.slice(0, -2)).toEqual([...head, '--robot-scope=full', '--robot-seconds=880', '--robot-concurrency=4']);
     expect(nightly.at(-2)).toBe(`--explore-day=${Math.floor(Date.now() / 86_400_000)}`);
     expect(nightly.at(-1)).toBe('--manifest=.context/persistence-robot.json');
   });

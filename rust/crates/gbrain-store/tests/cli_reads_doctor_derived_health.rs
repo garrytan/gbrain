@@ -332,7 +332,7 @@ fn credential_pending_counts_key_blocks_behind_their_projection() {
 fn ignored_labels_group_by_key_and_value() {
     let b = brain("derived-health-labels");
     assert!(
-        b.read_ignored_privacy_label_counts(None)
+        b.read_ignored_privacy_label_counts(None, true, 1000)
             .unwrap()
             .is_empty()
     );
@@ -373,7 +373,9 @@ fn ignored_labels_group_by_key_and_value() {
         "atom",
         json!({ "frontmatter": { "access": "secret" } }),
     );
-    let rows = b.read_ignored_privacy_label_counts(None).unwrap();
+    let rows = b
+        .read_ignored_privacy_label_counts(None, true, 1000)
+        .unwrap();
     assert_eq!(
         rows,
         vec![
@@ -383,14 +385,113 @@ fn ignored_labels_group_by_key_and_value() {
         ]
     );
     assert_eq!(
-        b.read_ignored_privacy_label_counts(Some(&strings(&["default"])))
+        b.read_ignored_privacy_label_counts(Some(&strings(&["default"])), true, 1000)
             .unwrap(),
         rows
     );
     assert!(
-        b.read_ignored_privacy_label_counts(Some(&strings(&["nowhere"])))
+        b.read_ignored_privacy_label_counts(Some(&strings(&["nowhere"])), true, 1000)
             .unwrap()
             .is_empty()
+    );
+}
+
+#[test]
+fn ignored_labels_honor_aliases_and_limit() {
+    let b = brain("derived-health-labels-aliases");
+    for (slug, access) in [
+        ("notes/alias-a", "private"),
+        ("notes/alias-b", " Restricted "),
+        ("notes/alias-c", "private"),
+        ("notes/team-a", "team-a"),
+    ] {
+        put(
+            &b,
+            slug,
+            "note",
+            json!({ "frontmatter": { "access": access } }),
+        );
+    }
+    // A derived page (event with no `captured_via`, then one with a Life Chronicle origin).
+    put(
+        &b,
+        "events/offsite",
+        "event",
+        json!({ "frontmatter": { "confidentiality": "secret plans" } }),
+    );
+    put(
+        &b,
+        "events/chronicle",
+        "event",
+        json!({ "frontmatter": { "confidentiality": "secret plans", "captured_via": "life-chronicle:x" } }),
+    );
+    let view = |rows: &[Value]| -> Vec<(String, String, u64, u64, u64)> {
+        rows.iter()
+            .map(|r| {
+                (
+                    r["key"].as_str().unwrap().to_string(),
+                    r["raw"].as_str().unwrap().to_string(),
+                    r["pages"].as_u64().unwrap(),
+                    r["scanned"].as_u64().unwrap(),
+                    r["groups"].as_u64().unwrap(),
+                )
+            })
+            .collect()
+    };
+    // Aliases honored: `private` and `restricted` are recognized labels, so only the unknown values count.
+    let honored = b
+        .read_ignored_privacy_label_counts(None, true, 1000)
+        .unwrap();
+    assert_eq!(
+        view(&honored),
+        vec![
+            ("access".to_string(), "team-a".to_string(), 1, 2, 2),
+            (
+                "confidentiality".to_string(),
+                "secret plans".to_string(),
+                1,
+                2,
+                2
+            ),
+        ]
+    );
+    // Aliases off: the alias values count too (the edge-spaced one keeps its raw text), largest first.
+    let off = b
+        .read_ignored_privacy_label_counts(None, false, 1000)
+        .unwrap();
+    assert_eq!(
+        view(&off),
+        vec![
+            ("access".to_string(), "private".to_string(), 2, 5, 4),
+            ("access".to_string(), " Restricted ".to_string(), 1, 5, 4),
+            ("access".to_string(), "team-a".to_string(), 1, 5, 4),
+            (
+                "confidentiality".to_string(),
+                "secret plans".to_string(),
+                1,
+                5,
+                4
+            ),
+        ]
+    );
+    // The limit caps the rows, not the group count each row reports.
+    let two = b.read_ignored_privacy_label_counts(None, false, 2).unwrap();
+    assert_eq!(
+        view(&two),
+        vec![
+            ("access".to_string(), "private".to_string(), 2, 5, 4),
+            ("access".to_string(), " Restricted ".to_string(), 1, 5, 4),
+        ]
+    );
+    assert!(
+        b.read_ignored_privacy_label_counts(None, false, 0)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        b.read_ignored_privacy_label_counts(Some(&strings(&["default"])), false, 1000)
+            .unwrap(),
+        off
     );
 }
 

@@ -5,7 +5,9 @@
  * fingerprint totals and the probe and allocator results. Every number is an EPOCH total (one epoch is one seed).
  *
  * Coverage watermark. Valid means: every committed primary write up to `through` is in the store, or a reconcile
- * pass has proven it. The first reason it went invalid is kept. The child holds the obligations behind an invalid
+ * pass has proven it. Batches are applied in the order they were called, but their commit times can be out of that
+ * order, so an apply moves `through` only up to the latest commit time applied, kept below the earliest batch still
+ * queued, and never back. The first reason it went invalid is kept. The child holds the obligations behind an invalid
  * watermark: `fullAt` (something that only a full pass can prove: the time of the last such invalidation) and `dirty`
  * (relations a pass for just those relations repairs, with the time each was last marked). A restore names the time
  * its pass started: it settles an obligation only when that is older than the pass, and the watermark is valid again
@@ -35,7 +37,9 @@ import { readSeedRecord } from './seed.ts';
 import { readShadowState } from './state.ts';
 
 /** The store calls the follower makes; RustStore has them all. */
-export type FollowStore = Pick<RustStore, 'replaceRelationRows' | 'replaceInterval' | 'relationDigest' | 'relationEntries' | 'allocatorCheck' | 'allocatorAdvance' | 'factFingerprints' | 'seedPlan'>;
+export type FollowStore = Pick<RustStore, 'replaceRelationRows' | 'replaceInterval' | 'relationDigest' | 'relationEntries' | 'allocatorCheck' | 'allocatorAdvance' | 'factFingerprints' | 'seedPlan' | 'holdOwnerOnly'>
+  // The engine swap's store fence (docs/guides/engine-swap.md#write-fence); a store without it refuses the call.
+  & Partial<Pick<RustStore, 'swapFence'>>;
 
 export const FOLLOW_CHILD_QUEUE_BOUND = 1024;
 const WRITE_EVERY_MS = 1_000;
@@ -111,6 +115,8 @@ interface ApplyEvent {
   t: 'apply'; seq: number; committed_at: number; relation: string; generation: number; queued?: number;
   keys: Parameters<RustStore['replaceRelationRows']>[3]; rows: Record<string, string | null>[];
   digests: Parameters<RustStore['replaceRelationRows']>[5]; fp?: (FingerprintPair | null)[];
+  /** The primary's owner-only held flag was set when the serving process read these rows. */
+  held?: boolean;
 }
 export type FollowEvent = ApplyEvent
   | { t: 'watermark'; valid: false; reason: string; relation?: string; committed_at?: number }
@@ -135,6 +141,22 @@ export interface FollowChildOptions {
   epochId?: () => string | null;
 }
 
+/** Fingerprint counters as follower.json must hold them: whole, non-negative numbers (`relation_level_fact_writes` may be absent). */
+function validFingerprints(v: unknown): boolean {
+  if (typeof v !== 'object' || v === null) return false;
+  const f = v as Record<string, unknown>;
+  const count = (n: unknown): boolean => Number.isSafeInteger(n) && (n as number) >= 0;
+  return count(f.checked_rows) && count(f.mismatches) && (f.relation_level_fact_writes === undefined || count(f.relation_level_fact_writes));
+}
+
+/**
+ * Whether follower.json holds evidence that keeps criterion 7 from passing: a fingerprint mismatch, a failed probe or a
+ * failed allocator check. Every write of such a file is flushed, so no later write leaves it to a power loss.
+ */
+function holdsVeto(file: FollowerFile): boolean {
+  return file.fingerprints.mismatches > 0 || file.probe?.state === 'fail' || (file.allocators?.verified === false && file.allocators.checked_at !== null);
+}
+
 /** A short code for a failure: the error's `code`, else its class name, and only when it is a plain token (never text that could hold content). */
 const errorCode = (error: unknown): string => {
   const raw = (error as { code?: unknown } | null)?.code ?? (error instanceof Error ? error.name : 'rpc_failed');
@@ -147,6 +169,8 @@ export class FollowChild {
   private depth = 0;
   private servingQueued = 0;
   private readonly waiting: number[] = [];
+  /** The latest commit time of a batch this session applied. With `waiting`, it bounds how far the watermark may move (`advanceThrough`). */
+  private appliedThrough = -Infinity;
   private lastWrite = 0;
   private fullAt: number | null = null;
   private readonly dirty = new Map<string, number>();
@@ -154,6 +178,8 @@ export class FollowChild {
   private readonly deferred = new Map<string, { first: number; n: number }>();
   /** Whether this child owned the store when it last looked: a false-to-true change is a promotion (`owner()`). */
   private wasOwner = false;
+  /** A promotion whose invalid coverage is not on disk yet: every write is flushed, and none is throttled, until one lands. */
+  private promotionUnflushed = false;
   /** Counts everything that can change what the store holds or whether it is covered; a stable read needs it unmoved (`barrier`, `exclusive`). */
   private changes = 0;
   private foreignOffset = 0;
@@ -179,7 +205,8 @@ export class FollowChild {
     const seed = readSeedRecord(o.dir);
     if (seed?.digests !== true) { this.file = null; return; } // no seed, or one written before follow: nothing to follow
     const old = readFollowerFile(o.dir);
-    const keep = old && old.seed_id === seed.seed_id ? old : null;
+    // Counters that are not whole numbers are unreadable evidence: added to, they would be written as null.
+    const keep = old && old.seed_id === seed.seed_id && validFingerprints(old.fingerprints) ? old : null;
     const seal = keep?.seal;
     this.file = keep ?? {
       version: 1, epoch_id: seed.seed_id, seed_id: seed.seed_id, epoch_started_at: seed.finished_at, updated_at: new Date(this.now()).toISOString(), applied_rows: 0,
@@ -246,7 +273,7 @@ export class FollowChild {
       : { ...file.watermark, valid: false, through: null };
     const out: FollowerFile = { ...file, updated_at: at, watermark, seal_outcome: { outcome: 'taken', reason: null, at } };
     delete out.seal;
-    try { writeFollowerFile(this.o.dir, out); } catch { return 'seal_consume_failed'; }
+    try { writeFollowerFile(this.o.dir, out, { durable: holdsVeto(out) }); } catch { return 'seal_consume_failed'; }
     Object.assign(file, out);
     this.foreignOffset = size;
     this.continuity = seal.continuity;
@@ -285,24 +312,54 @@ export class FollowChild {
   /** Whether this child owns the Rust store now; a child that becomes the owner first takes in the last owner's lag evidence (`promoted`). */
   private owner(): boolean {
     const owns = this.o.owner();
-    if (owns && !this.wasOwner) { this.wasOwner = true; this.promoted(); } else if (!owns) this.wasOwner = false;
+    if (owns && !this.wasOwner) {
+      this.wasOwner = true;
+      this.promoted();
+      // Until this write lands, follower.json is the last owner's and may still show its coverage valid: it goes out
+      // flushed now, before the caller awaits anything (the store's open). A failed write is retried by every later one.
+      // It keeps the throttle's last write time, so the write of what caused the promotion (a fact write's count) still goes out.
+      this.promotionUnflushed = true;
+      const last = this.lastWrite;
+      this.write(true, true);
+      this.lastWrite = last;
+    } else if (!owns) this.wasOwner = false;
     return owns;
   }
 
   /**
    * A child that started as a client and now owns the store: its copy of follower.json is from its start, so before its
-   * first owner write it takes the waiting lag samples and the lag histograms the last owner wrote since (same seed and
-   * evidence epoch only). Nothing else in the file is reread here.
+   * first owner write it takes what the last owner wrote since: the waiting lag samples, the lag histograms and the
+   * fingerprint evidence (mismatch counts, probe, allocator check), from a file of the same seed and of its own or the
+   * current evidence epoch. A missing or unreadable file, or one of another seed or epoch, may have held mismatches:
+   * the probe and allocator check start over and coverage is invalid, so criterion 7 cannot pass until a full pass
+   * earns them again. Either way the promoted session holds a full obligation, as a new owner session does. Nothing
+   * else in the file is reread here.
    */
   private promoted(): void {
     const file = this.file;
     if (!file) return;
-    const disk = readFollowerFile(this.o.dir); // null for a missing or unreadable file: nothing to take in
-    if (!disk || disk.seed_id !== file.seed_id || (disk.evidence_epoch ?? null) !== (file.evidence_epoch ?? null)) return;
+    const disk = readFollowerFile(this.o.dir); // null for a missing or unreadable file
+    const epoch = disk?.evidence_epoch ?? null;
+    const current = this.o.epochId ? this.o.epochId() : (file.evidence_epoch ?? null);
+    const isObject = (v: unknown): boolean => typeof v === 'object' && v !== null;
+    if (!disk || disk.seed_id !== file.seed_id || (epoch !== (file.evidence_epoch ?? null) && epoch !== current)
+      || !validFingerprints(disk.fingerprints) || !isObject(disk.probe) || !isObject(disk.allocators)) {
+      file.probe = NOT_RUN_PROBE;
+      file.allocators = { verified: false, checked_at: null };
+      this.invalidate('promoted_evidence_unreadable');
+      return;
+    }
+    if (epoch !== (file.evidence_epoch ?? null)) file.evidence_epoch = epoch; // the last owner already moved to the current epoch
+    file.fingerprints = disk.fingerprints;
+    file.probe = disk.probe;
+    file.allocators = disk.allocators;
     if (disk.lag && typeof disk.lag === 'object') file.lag = disk.lag;
     this.deferred.clear(); // the file is the record of what is still waiting: a sample this child wrote before may since have been taken
     file.pending_lag = disk.pending_lag;
     this.takePendingLag();
+    // Like a new owner session, a promoted one proves nothing about the writes before it (the last owner's relation
+    // obligations are not in the file): only a full pass that starts after this settles it.
+    this.invalidate('owner_promoted');
   }
 
   /**
@@ -326,11 +383,17 @@ export class FollowChild {
     const apply = event.t === 'apply';
     if (apply && this.depth >= FOLLOW_CHILD_QUEUE_BOUND) { this.invalidate('child_queue_full'); return; }
     if (apply) { this.depth++; this.servingQueued = event.queued ?? 0; this.waiting.push(event.committed_at); }
+    // A relation the serving process reports as unverified goes dirty at once, not behind the queue: a fact check that never
+    // returns holds every line behind it. It only marks, and `changes` moves, so a read waiting on the queue is dropped.
+    if (event.t === 'rpc' && event.method === 'relationDirty') { void this.run(event); return; }
     this.chain = this.chain.then(() => this.run(event)).catch(() => { /* run never throws */ }).finally(() => { if (apply) this.depth--; });
   }
 
   /** True while the follower holds committed work, older than `ms`, that it has not applied (evidence for a `stale` comparison). */
   pendingBefore(ms: number): boolean { return this.waiting.some((committed) => committed < ms); }
+
+  /** True while a relation is dirty: the store differs from the primary on it until a pass repairs it (evidence for a `stale` comparison, reason `relation_dirty`). */
+  dirtyNow(): boolean { return this.dirty.size > 0; }
 
   /**
    * The barrier's answer, handed out by the `barrier` call: the child has applied every apply line before it and the
@@ -538,34 +601,68 @@ export class FollowChild {
     this.changes++;
     this.readForeign();
     const store = this.owner() ? await this.o.store() : null;
-    const done = (): void => { const i = this.waiting.indexOf(e.committed_at); if (i >= 0) this.waiting.splice(i, 1); };
+    let removed = false;
+    const done = (): void => { if (removed) return; removed = true; const i = this.waiting.indexOf(e.committed_at); if (i >= 0) this.waiting.splice(i, 1); };
     if (!file || !store) { done(); this.invalidate(`apply_failed:${this.owner() ? 'addon_unavailable' : 'not_owner'}`); return; }
     let boundary = 'apply';
     try {
+      // Held first: the flag is sticky and the primary already holds, so a stop between the two calls leaves the store
+      // held, never an owner-only row stored without it.
+      if (e.held) await store.holdOwnerOnly(file.seed_id);
+      // The fingerprint check comes first: a mismatch is on disk, durably, before the row and its digest are committed.
+      // When that write fails nothing is committed, so the store keeps a digest that differs from the primary, and the
+      // relation is queued for a dirty pass that repairs the row and checks its fact again (reconcile.ts `checkFacts`).
+      // The count stays in memory: counted again by that check, it can only hold criterion 7 failed, never pass it.
+      if (e.fp) {
+        boundary = 'fingerprint';
+        const rust = await store.factFingerprints(e.rows.map((r) => r.fact ?? ''));
+        const pairs = e.fp.filter((p): p is FingerprintPair => p !== null);
+        const bad = countFingerprintMismatches(pairs, rust);
+        file.fingerprints.checked_rows += pairs.length;
+        file.fingerprints.mismatches += bad;
+        if (bad > 0 && !this.write(true, true)) {
+          this.invalidate('fingerprint_unrecorded', e.relation);
+          try { this.o.writeControl(`${JSON.stringify({ t: 'dirty', relation: e.relation })}\n`); } catch { /* parent gone */ }
+          return;
+        }
+        boundary = 'apply';
+      }
       const result = await store.replaceRelationRows(file.seed_id, e.relation, e.generation, e.keys, e.rows, e.digests);
       file.applied_rows += result.upserted + result.deleted;
       file.last_seq = e.seq;
       if (result.displaced > 0) this.relationDisplaced(e.relation);
       const at = this.now();
       this.sampleLag(at, at - e.committed_at);
-      if (file.watermark.valid) file.watermark.through = new Date(e.committed_at).toISOString();
-      if (e.fp) {
-        boundary = 'fingerprint';
-        const rust = await store.factFingerprints(e.rows.map((r) => r.fact ?? ''));
-        const pairs = e.fp.filter((p): p is FingerprintPair => p !== null);
-        file.fingerprints.checked_rows += pairs.length;
-        file.fingerprints.mismatches += countFingerprintMismatches(pairs, rust);
-      }
+      done(); // off the queue before the watermark moves: what is still queued bounds it
+      this.advanceThrough(e.committed_at);
     } catch (error) {
       this.o.onRustError?.(boundary, error);
       this.invalidate(`apply_failed:${errorCode(error)}`);
     } finally { done(); }
   }
 
+  /**
+   * Moves a valid watermark after an apply. A batch called later can carry an earlier commit time (commits finish out of
+   * call order), so a write up to the latest applied commit time may still be queued: `through` stops 1 ms before the
+   * earliest batch still queued, and it never moves back (a restore or an earlier apply may already claim a later time).
+   */
+  private advanceThrough(committedAt: number): void {
+    const w = this.file!.watermark;
+    this.appliedThrough = Math.max(this.appliedThrough, committedAt);
+    if (!w.valid) return;
+    const queued = this.waiting.length ? Math.min(...this.waiting) : Infinity;
+    const reach = Math.min(this.appliedThrough, queued - 1);
+    const current = w.through === null ? -Infinity : Date.parse(w.through);
+    if (Number.isFinite(reach) && (!Number.isFinite(current) || reach > current)) w.through = new Date(reach).toISOString();
+  }
+
   private async rpc(e: Extract<FollowEvent, { t: 'rpc' }>): Promise<void> {
     let line: Record<string, unknown>;
     try { line = { t: 'resp', id: e.id, ok: true, value: await this.call(e.method, e.args) }; } catch (error) {
-      this.o.onRustError?.(e.method === 'probe' ? 'fingerprint' : 'reconcile', error);
+      this.o.onRustError?.(e.method === 'probe' || e.method === 'factCheck' ? 'fingerprint' : 'reconcile', error);
+      // The interval this check covered stays unrewritten, so the store still holds the stale facts: coverage goes with them
+      // until a pass that starts after this failure repairs and checks them.
+      if (e.method === 'factCheck') this.invalidate('fact_fingerprint_failed', 'facts');
       line = { t: 'resp', id: e.id, ok: false, error: { code: errorCode(error), message: errorCode(error) } }; // a code, never the exception's text: the control channel carries no content
     }
     try { this.o.writeControl(JSON.stringify(line) + '\n'); } catch { /* parent gone */ }
@@ -575,6 +672,16 @@ export class FollowChild {
     const file = this.file;
     if (!file) throw Object.assign(new Error('the store has no seed'), { code: 'not_seeded' });
     if (!this.owner()) throw Object.assign(new Error('another process owns the Rust store'), { code: 'not_owner' });
+    // Before the store is acquired: the mark does not use it, and a store that is slow or refused must not leave coverage valid.
+    if (method === 'relationDirty') {
+      // The serving process found a relation it could not verify (owner-only marks it cannot read in full): dirty here
+      // until a pass that reads it in full restores it. `at` is just before the start of the pass that found it, so a
+      // resumed run of that pass, which reads the relation again, can settle it; never later than now.
+      const reason = typeof a.reason === 'string' && /^[A-Za-z0-9_.:-]{1,64}$/.test(a.reason) ? a.reason : 'relation_dirty';
+      const at = typeof a.at === 'number' && Number.isFinite(a.at) ? Math.min(a.at, this.now()) : this.now();
+      this.invalidate(reason, a.relation as string, at);
+      return { ...file.watermark };
+    }
     const store = await this.o.store();
     if (!store) throw Object.assign(new Error('the Rust addon is unavailable'), { code: 'addon_unavailable' });
     const id = file.seed_id;
@@ -597,9 +704,16 @@ export class FollowChild {
         if (result.displaced > 0) this.relationDisplaced(a.relation as string);
         return result;
       }
+      case 'holdOwnerOnly': {
+        const wrote = await store.holdOwnerOnly(id);
+        if (wrote) this.changes++;
+        return wrote;
+      }
       case 'allocatorCheck': {
         const checks = await store.allocatorCheck(id, a.primaryMax as Record<string, string | null>);
         file.allocators = { verified: checks.every((c) => c.ok), checked_at: new Date(this.now()).toISOString() };
+        // A failed check is on disk, durably, before it is acknowledged, as a failed probe is.
+        if (!file.allocators.verified) this.recorded();
         return checks;
       }
       case 'allocatorAdvance': {
@@ -612,9 +726,32 @@ export class FollowChild {
         const rust = await store.factFingerprints([...PROBE_CORPUS]);
         const { sql, ...meta } = a as { sql: FingerprintPair[] } & Partial<ProbeMeta>;
         file.probe = probeRecord(sql, rust, meta, new Date(this.now()));
+        // A probe that did not pass is on disk, durably, before it is acknowledged: a worker killed after the answer
+        // never leaves an earlier passing probe behind for a promoted owner to copy.
+        if (file.probe.state !== 'pass') this.recorded();
         return file.probe;
       }
-      case 'probeReset': file.probe = NOT_RUN_PROBE; return file.probe;
+      // The same for a reset: the earlier passing probe is off the disk before reconcile moves on.
+      case 'probeReset': file.probe = NOT_RUN_PROBE; this.recorded(); return file.probe;
+      // The engine swap's store fence (rust/docs/store/swap-fence.md): installed before the authority switch, accepted after the route probe passes.
+      case 'swapFence':
+        if (!store.swapFence) throw new Error('this Rust store has no swap fence');
+        return store.swapFence(a.op as 'install' | 'accept' | 'read', a.runId as string | undefined);
+      // The facts a reconcile interval repaired, with the primary's fingerprints of each (reconcile.ts `checkFacts`).
+      case 'factCheck': {
+        const texts = a.texts as string[];
+        const sql = a.sql as FingerprintPair[];
+        const rust = await store.factFingerprints(texts);
+        const bad = sql.length === texts.length ? countFingerprintMismatches(sql, rust) : texts.length;
+        file.fingerprints.checked_rows += texts.length;
+        file.fingerprints.mismatches += bad;
+        // Every check is on disk, durably, before it is acknowledged: a worker killed after the answer keeps a mismatch,
+        // and keeps the checked rows of a clean check. When that write fails the check is refused, so reconcile keeps the
+        // facts queued; the count stays in memory (it may be counted again by the retry, which can only hold criterion
+        // 7 failed, never pass it).
+        this.recorded();
+        return { checked: texts.length };
+      }
       case 'watermark': {
         this.readForeign();
         this.restore(a.since as number, a.relations as string[] | undefined);
@@ -697,18 +834,31 @@ export class FollowChild {
     return { ...this.file!.watermark };
   }
 
-  /** False only when the write was attempted and failed. */
-  private write(force: boolean): boolean {
+  /** Writes fingerprint evidence durably before it is acknowledged; a failed write refuses the call (`fingerprint_unrecorded`). */
+  private recorded(): void {
+    if (!this.write(true, true)) throw Object.assign(new Error('the fingerprint evidence was not recorded'), { code: 'fingerprint_unrecorded' });
+  }
+
+  /**
+   * False only when the write was attempted and failed. `durable`: flushed to disk before it returns (`writeFollowerFile`).
+   * Every write is durable while the file holds a fingerprint mismatch, a failed probe or a failed allocator check
+   * (`holdsVeto`), so no later write (a heartbeat, the close) replaces the flushed evidence with a file a power loss could
+   * leave empty. After a promotion every write is also durable and unthrottled until one lands (`promotionUnflushed`).
+   */
+  private write(force: boolean, durable = false): boolean {
     const file = this.file;
     if (!file || !this.owner()) return true;
+    durable ||= holdsVeto(file) || this.promotionUnflushed;
     const at = this.now();
-    if (!force && at - this.lastWrite < WRITE_EVERY_MS) return true;
+    if (!force && !this.promotionUnflushed && at - this.lastWrite < WRITE_EVERY_MS) return true;
     this.lastWrite = at;
     file.updated_at = new Date(at).toISOString();
     if (this.seal) file.seal = { ...this.seal, at: file.updated_at }; else delete file.seal;
     if (this.deferred.size) file.pending_lag = Object.fromEntries([...this.deferred].map(([relation, mark]) => [relation, { ...mark }])); else delete file.pending_lag;
     file.queue_depth = this.servingQueued + this.depth;
     file.lag_ms = this.waiting.length ? Math.max(0, at - Math.min(...this.waiting)) : 0;
-    try { writeFollowerFile(this.o.dir, file); return true; } catch { return false; /* a full disk loses the status, never the follower */ }
+    try { writeFollowerFile(this.o.dir, file, { durable }); } catch { return false; /* a full disk loses the status, never the follower */ }
+    this.promotionUnflushed = false;
+    return true;
   }
 }

@@ -702,6 +702,17 @@
         ],
         "flagOnScopes": []
       },
+      "countPagesDueForMentionsAt#sourceId+aliases": {
+        "flagOffLanes": [
+          "pool"
+        ],
+        "flagOffOpensTransaction": false,
+        "flagOn": "unscoped",
+        "flagOnLanes": [
+          "pool"
+        ],
+        "flagOnScopes": []
+      },
       "countPeopleFolderPages#default": {
         "flagOffLanes": [
           "pool"
@@ -3830,6 +3841,32 @@
           "pool"
         ],
         "flagOnScopes": []
+      },
+      "listKnownNames#person": {
+        "flagOffLanes": [
+          "pool"
+        ],
+        "flagOffOpensTransaction": false,
+        "flagOn": "scoped",
+        "flagOnLanes": [
+          "tx"
+        ],
+        "flagOnScopes": [
+          "src-a,src-b"
+        ]
+      },
+      "listKnownNames#remote": {
+        "flagOffLanes": [
+          "pool"
+        ],
+        "flagOffOpensTransaction": false,
+        "flagOn": "scoped",
+        "flagOnLanes": [
+          "tx"
+        ],
+        "flagOnScopes": [
+          "src-a,src-b"
+        ]
       },
       "listLinkSources#default": {
         "flagOffLanes": [
@@ -9585,7 +9622,7 @@
       }
     },
     "static": {
-      "callSites": 36,
+      "callSites": 37,
       "directMethods": {
         "_searchKeywordCJK": 1,
         "countChunklessPagesWithContent": 1,
@@ -9607,6 +9644,7 @@
         "listChunklessPagesWithContent": 1,
         "listCorpusSample": 1,
         "listEmbeddingStateRows": 1,
+        "listKnownNames": 1,
         "listLinkSources": 1,
         "listPages": 1,
         "listPrefixSampledPages": 1,
@@ -9862,6 +9900,7 @@
         "countPagesByTypeAndOwner": "none",
         "countPagesByTypeForSource": "none",
         "countPagesDueForMentions": "none",
+        "countPagesDueForMentionsAt": "none",
         "countPagesHiddenByPrefix": "none",
         "countPagesWithMentionLinks": "none",
         "countParkedEffects": "none",
@@ -10225,6 +10264,7 @@
         "hasMcpLogRowsPastWindow": "none",
         "hasNewQuestionFacts": "none",
         "hasNewQuestionPages": "none",
+        "hasNonOwnerAccessHolder": "none",
         "hasNotifierCoverage": "none",
         "hasOAuthBoundSourceColumn": "none",
         "hasOverdueWatchdogSuspect": "none",
@@ -10640,6 +10680,7 @@
         "listKeysReadingSource": "none",
         "listKnownBeliefSubjectKeys": "none",
         "listKnownEdgeProposals": "none",
+        "listKnownNames": "direct",
         "listLabelFactCandidates": "none",
         "listLabelledOnlyMemberIds": "none",
         "listLabelledPages": "none",
@@ -11334,6 +11375,7 @@
         "readConfigForUpdate": "none",
         "readConsolidationTakesMaxRowNum": "none",
         "readContentReceiptBinding": "none",
+        "readContentSetupSource": "none",
         "readConversationSlotValueHash": "none",
         "readCounterDrift": "none",
         "readCounterRows": "none",
@@ -11434,6 +11476,7 @@
         "readFolderAccess": "none",
         "readForecastPredictions": "none",
         "readForgetTarget": "none",
+        "readFreshContentDatabase": "none",
         "readGenerationActivationState": "none",
         "readGenerationFenceBlocks": "none",
         "readGenerationItemsByIds": "none",

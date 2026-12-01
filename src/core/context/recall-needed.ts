@@ -22,8 +22,7 @@
  * Receipts carry hashes only (never prompt text).
  */
 import type { BrainEngine } from '../engine.ts';
-import { loadConfigSnapshot } from '../config-snapshot.ts';
-import { pickDecideConfig, readDecideConfig, RECALL_SUPPRESS_BELOW_DEFAULT, type DecideConfig } from '../ai/decide/config.ts';
+import { loadDecideSnapshot, pickDecideConfig, readDecideConfig, RECALL_SUPPRESS_BELOW_DEFAULT, type DecideConfig } from '../ai/decide/config.ts';
 import { hasTypesafeKey, runDecide } from '../ai/decide/index.ts';
 import { packShape } from '../ai/decide/pack.ts';
 import { driftReason, resolveSlotPolicy, type SlotPolicy } from '../ai/decide/policy.ts';
@@ -92,7 +91,7 @@ export async function startRecallNeeded(
   engine: BrainEngine,
   opts: { sourceId: string; window: readonly WindowTurn[]; sessionId?: string; startedAt: number },
 ): Promise<RecallNeededPrepared | null> {
-  const picked = pickDecideConfig(await loadConfigSnapshot(engine));
+  const picked = pickDecideConfig(await loadDecideSnapshot(engine));
   if (!picked) return null;
   const cfg = readDecideConfig(picked);
   if (cfg.slots.recall_needed.mode === 'off') return null;

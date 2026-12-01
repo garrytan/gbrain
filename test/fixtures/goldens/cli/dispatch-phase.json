@@ -1959,6 +1959,25 @@
         "thinClient": "none",
         "thinClientRoutedSubcommands": []
       },
+      "skills-loop": {
+        "hasSwitchCase": false,
+        "phase": "pre-connect",
+        "preConnectRules": [
+          {
+            "condition": "command === 'skills-loop'",
+            "connectsEngine": false,
+            "refusesThinClient": false,
+            "routesThinClient": false,
+            "terminates": true,
+            "thinClientCheck": false,
+            "unconditionalFor": [
+              "skills-loop"
+            ]
+          }
+        ],
+        "thinClient": "none",
+        "thinClientRoutedSubcommands": []
+      },
       "smoke-test": {
         "hasSwitchCase": false,
         "phase": "pre-connect",

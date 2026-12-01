@@ -23,7 +23,7 @@ import { flushDirectory } from '../core/fs-durable.ts';
 import { withoutReadDeadline } from '../core/read-deadline.ts';
 import { withRequestSignal } from '../core/request-signal.ts';
 import { spawn as defaultSpawn } from '../core/spawn.ts';
-import { readEpoch } from './evidence-epoch.ts';
+import { readEpochRaw } from './evidence-epoch.ts';
 import { appendFault, type ShadowFault } from './ledger.ts';
 import type { MirrorTransport } from './mirror.ts';
 import { readShadowState } from './state.ts';
@@ -71,6 +71,8 @@ export interface ShadowSupervisorOptions {
   onAsk?: (ask: { id: number; kind: string; [key: string]: unknown }) => Promise<unknown>;
   /** A child was spawned (each restart too): attach.ts asks it whether the last session's seal holds (seal.ts). */
   onStart?: () => void;
+  /** At a disable, before the child's input ends: lets the samples still being read back finish (bounded), so one the disable refuses is recorded lost while the child can still fold it in its last save. */
+  settle?: () => Promise<void>;
 }
 
 /** The longest one question of the child may hold the serving process (past the 30 s a stable rerun is allowed): its own signal cancels its reads then. */
@@ -107,6 +109,7 @@ interface Kept { rec: OwedRecord | null; marked: boolean }
 export class ShadowSupervisor implements MirrorTransport {
   private child: ChildProcess | null = null;
   private disabledReason: string | null = null;
+  private settling = false; // a disable is waiting for the sampler's read-backs: sends stay refused, but a count the sampler could not record is still owed
   private exits: number[] = [];
   private backoffMs: number;
   private nextSpawnAt = 0;
@@ -148,7 +151,7 @@ export class ShadowSupervisor implements MirrorTransport {
   private closedRecord = false; // a closed record was made durable for this session: later records stay closed
   private stdinRef: (NodeJS.WritableStream & { writableFinished?: boolean }) | null = null;
   private readonly drainWaiters = new Set<() => void>();
-  private readonly o: Required<Omit<ShadowSupervisorOptions, 'spawn' | 'recordFault' | 'stillEnabled' | 'onDirty' | 'onAsk' | 'onStart'>> & Pick<ShadowSupervisorOptions, 'spawn' | 'recordFault' | 'stillEnabled' | 'onDirty' | 'onAsk' | 'onStart'>;
+  private readonly o: Required<Omit<ShadowSupervisorOptions, 'spawn' | 'recordFault' | 'stillEnabled' | 'onDirty' | 'onAsk' | 'onStart' | 'settle'>> & Pick<ShadowSupervisorOptions, 'spawn' | 'recordFault' | 'stillEnabled' | 'onDirty' | 'onAsk' | 'onStart' | 'settle'>;
 
   constructor(opts: ShadowSupervisorOptions) {
     this.o = {
@@ -218,7 +221,7 @@ export class ShadowSupervisor implements MirrorTransport {
    * (owed above settled) until the worker books them, as `pipe_unflushed` at the end of its input or as `receipt_orphaned` by the next owner. False when there is no running worker to owe them to.
    */
   owe(n: number): boolean {
-    if (!this.session || !this.child || this.disabledReason || !Number.isInteger(n) || n < 1) return false;
+    if (!this.session || !this.child || (this.disabledReason && !this.settling) || !Number.isInteger(n) || n < 1) return false;
     this.acceptedWeight += n; this.acceptedQualifying += n; this.oweDirty = true; // which write each was is not known: counted as page and link writes, never as fewer
     if (this.closing) { this.flushStaged(); return true; } // a close is in doubt: the debt is published at once with the record that closes it (the keeper retains the larger record on a failure), never held where an exit-time record could discharge a lower count
     this.scheduleFlush();
@@ -245,7 +248,7 @@ export class ShadowSupervisor implements MirrorTransport {
    * under the tally lock like any record and marked while it cannot be, so no refused sample lives only in memory. The next owner worker books them once, as `receipt_orphaned`.
    */
   oweRefused(n: number): boolean {
-    if (!Number.isInteger(n) || n < 1 || this.disabledReason) return false;
+    if (!Number.isInteger(n) || n < 1 || (this.disabledReason && !this.settling)) return false;
     if (this.session && this.child) return this.owe(n);
     const session = this.refusal ||= `r${randomBytes(8).toString('hex')}`;
     const key = sessionKey(session);
@@ -495,7 +498,7 @@ export class ShadowSupervisor implements MirrorTransport {
 
   private fault(kind: ShadowFault['kind'], detail: string): void {
     // The epoch current when the fault happened (evidence-epoch.ts), so the status counts child exits per epoch.
-    const epoch_id = readEpoch(this.o.dir)?.epoch_id;
+    const epoch_id = readEpochRaw(this.o.dir)?.epoch_id;
     const fault: ShadowFault = { ts: new Date(this.o.now()).toISOString(), kind, detail, ...(epoch_id ? { epoch_id } : {}) };
     try { (this.o.recordFault ?? ((f: ShadowFault) => appendFault(this.o.dir, f)))(fault); } catch { /* disk */ }
   }
@@ -504,7 +507,10 @@ export class ShadowSupervisor implements MirrorTransport {
     if (this.disabledReason) return;
     this.disabledReason = reason;
     if (record) this.fault(reason === 'privacy_diverged' ? 'privacy_pause' : 'mirroring_disabled', `${reason}: ${detail}`);
-    this.stop();
+    this.settling = !!this.o.settle; // set before the settle runs: its final handoff may owe what it could not record
+    const settled = this.o.settle?.(); // every send is refused from here; a read-back still running records its sample lost before the input ends
+    const end = (): void => { this.settling = false; this.stop(); };
+    if (settled) void settled.then(end, end); else end();
   }
 
   private start(): void {

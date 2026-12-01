@@ -11,3 +11,7 @@ export function offPath(): unknown { if (!accessDerivationOn()) return storeThin
 // The shape enforcedMemberPolicy had before it asked the store: a helper that renders and reads the flags itself.
 export function enforcedLeaks(): unknown { const reference = renderForStoreCaller({}, () => 'x'); return pagePolicyFlags(reference); }
 export function enforcedChecked(): unknown { return selfChecked('m', {}, () => { const reference = renderForStoreCaller({}, () => 'x'); return pagePolicyFlags(reference); }); }
+// The unseeded shadow judge (private-provenance.ts storePageTextPolicy): only `!accessDerivationOn() || opts.unseeded` passes.
+export function unseededOff(opts: { unseeded?: boolean }): unknown { if (!accessDerivationOn() || opts.unseeded) return storeThingRendered(); return selfChecked('m', {}, storeThingRendered); }
+export function unseededOnly(opts: { unseeded?: boolean }): unknown { if (opts.unseeded) return storeThingRendered(); return null; }
+export function unseededOther(opts: { unseeded?: boolean }): unknown { if (Math.random() || opts.unseeded) return storeThingRendered(); return null; }

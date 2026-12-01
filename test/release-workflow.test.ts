@@ -13,7 +13,7 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSyn
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { load } from 'js-yaml';
-import { EXPECTED_BUILDER_IDS, expectedAssetName } from '../src/core/binary-self-update.ts';
+import { EXPECTED_BUILDER_IDS, expectedArchiveName, expectedAssetName } from '../src/core/binary-self-update.ts';
 import { RELEASE_ADDON_TARGETS, RUST_ADDON_MANIFEST_ASSET, rustAddonAssetName } from '../src/core/rust-engine/addon-manifest.ts';
 
 const ROOT = join(import.meta.dir, '..');
@@ -26,6 +26,14 @@ const EXPECTED_ASSETS = (
     ['linux', 'x64'],
   ] as const
 ).map(([p, a]) => expectedAssetName(p, a) as string);
+
+/** The compressed archive of each binary, which the installer and the self-updater download first. */
+const EXPECTED_ARCHIVES = (
+  [
+    ['darwin', 'arm64'],
+    ['linux', 'x64'],
+  ] as const
+).map(([p, a]) => expectedArchiveName(p, a) as string);
 
 /** The Rust engine addon files `gbrain engine install rust` downloads from a release (addon-install.ts). */
 const RUST_ADDON_ASSETS = [...RELEASE_ADDON_TARGETS.map(rustAddonAssetName), RUST_ADDON_MANIFEST_ASSET];
@@ -71,11 +79,31 @@ describe('release.yml ↔ binary-self-update asset contract', () => {
     }
   });
 
+  test('every compressed archive is packed, attested on its own, uploaded and attached to the release', () => {
+    const build = WORKFLOW.slice(WORKFLOW.indexOf('  build:'), WORKFLOW.indexOf('  release:'));
+    expect(build).toContain('-cJf "bin/$ARTIFACT.tar.xz" -C "$d" gbrain');
+    expect(build).toContain('cmp "$x/gbrain" "bin/$ARTIFACT"');
+    expect(build).toMatch(/subject-path:\s*bin\/\$\{\{ matrix\.artifact \}\}\.tar\.xz/);
+    expect(build).toContain('bin/${{ matrix.artifact }}.tar.xz\n');
+    expect(build.indexOf('Pack the compressed install archive')).toBeLessThan(build.indexOf('Attest build provenance for the compressed archive'));
+    for (const name of EXPECTED_ARCHIVES) {
+      expect(WORKFLOW).toContain(`artifacts/${name.replace(/\.tar\.xz$/, '')}/${name}`);
+    }
+  });
+
+  test('scripts/install.sh checks the same builder id and asset names as the self-updater', () => {
+    const script = readFileSync(join(ROOT, 'scripts/install.sh'), 'utf8');
+    expect([...EXPECTED_BUILDER_IDS]).toEqual([script.match(/^BUILDER='([^']+)'$/m)?.[1] ?? '']);
+    expect(script).toContain('asset="gbrain-$target"');
+    expect(script).toContain('"$asset.tar.xz"');
+    for (const name of EXPECTED_ASSETS) expect(script).toContain(`target=${name.replace(/^gbrain-/, '')}`);
+  });
+
   test('idempotency completeness check names every expected asset', () => {
     // The version job only skips when the existing release carries ALL assets;
     // its sorted-join comparison string must stay in sync with the matrix and
     // with the Rust engine addon files `gbrain engine install rust` downloads.
-    const all = [...EXPECTED_ASSETS, ...RUST_ADDON_ASSETS, 'gbrain-skill-resolver.mjs', 'gbrain-skill-resolver.mjs.sha256'];
+    const all = [...EXPECTED_ASSETS, ...EXPECTED_ARCHIVES, ...RUST_ADDON_ASSETS, 'gbrain-skill-resolver.mjs', 'gbrain-skill-resolver.mjs.sha256'];
     // The check is a subset check (the eval-gates pin workflow attaches one more asset later), so the sorted-join string is
     // the `expected` list; test/eval-gates-pin.test.ts runs the check against each missing name.
     expect(WORKFLOW).toContain(`expected="${all.sort().join(',')}"`);

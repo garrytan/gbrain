@@ -24,7 +24,9 @@ Under contract v1 an `error` value never changes. Where a surface sends a legacy
 | `page_identity_changed` | `page_not_found` | No page with that slug exists in the selected source. |
 | `invalid_params` | `page_too_large_for_inline` | The whole page does not fit one result on this connection, so get_page did not return its body. |
 | `invalid_params` | `profile_entity_not_self` | remember with facet named an entity other than the caller's own profile, or came from a credential that has no profile; nothing was saved. |
-| `invalid_params` | `profile_facet_unknown` | remember's facet is not one of the profile facets (size.<item>, brand, diet, allergy, style, constraint, schedule, household, other); nothing was saved. |
+| `invalid_params` | `profile_facet_unknown` | remember's facet is not one of the profile facets (size.<item>, brand, diet, allergy, style, constraint, schedule, household, instruction, other); nothing was saved. |
+| `invalid_params` | `profile_flag_conflict` | profile import --from or profile export --for named a product whose format differs from the --format passed with it; nothing was read, sent or written. |
+| `invalid_params` | `profile_format_unknown` | profile import or export was given a --format, --from or --for value it does not know; nothing was read, sent or written. |
 | `invalid_params` | `profile_metric_reserved` | remember's claim_metric used the reserved profile. prefix, or was passed together with facet; nothing was saved. |
 | `invalid_params` | `result_too_large` | The tool's result is larger than this connection can carry in one response, so it was replaced by this error; nothing was cut. |
 | `invalid_params` | `revision_changed` | The page changed since the cursor or chunk id was issued, so that position no longer names the same text. |
@@ -672,6 +674,36 @@ More: [docs/guides/conversation-archive.md#privacy](../../docs/guides/conversati
 | Another conversation archive run holds this source, so this run read and wrote nothing. | A run decides each day from the archive ledger it read when it started, so two runs at once could publish older history over newer; runs on one source take turns on a database lease. | Wait for the other run to finish, then rerun gbrain transcripts archive run. Run: gbrain status --section locks --json | agent | `repeat the read that failed` | 1 | yes |
 
 More: [docs/guides/conversation-archive.md#openclaw](../../docs/guides/conversation-archive.md#openclaw)
+
+### at_risk_digest_stale
+
+<a id="at_risk_digest_stale"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| The at_risk candidate cache is older than the newest household write and could not be rebuilt in this read, so the section said it was incomplete instead of showing a count. | A count from a cache that missed a write could hide a new record or show a changed one, so a stale cache is rebuilt before it is read, and never shown when that fails. | Call at_risk (gbrain at-risk), which reads every record in scope. Run: gbrain at-risk --json | agent | `repeat the read that failed` | 1 | yes |
+
+More: [docs/guides/household.md#at-risk-digest](../../docs/guides/household.md#at-risk-digest)
+
+### at_risk_digest_unverifiable
+
+<a id="at_risk_digest_unverifiable"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| More records need the user than the at_risk section checks against their pages in one read, so it said it was incomplete instead of showing a count. | Every item the section counts is read again under the caller's own access first; a count it could not check is not shown. | Call at_risk (gbrain at-risk), which ranks every record in scope. Run: gbrain at-risk --json | agent | `repeat the read that failed` | 1 | yes |
+
+More: [docs/guides/household.md#at-risk-digest](../../docs/guides/household.md#at-risk-digest)
+
+### at_risk_read_failed
+
+<a id="at_risk_read_failed"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| at_risk could not read every record in scope, so it returned state partial with no items and no counts instead of an all-clear. | An empty answer after a failed read would read as nothing needing the user; the answer says it is partial and names the call that reads again. | Call at_risk again (gbrain at-risk), or narrow it with kinds, team or source_id. Run: gbrain at-risk --json | agent | `repeat the read that failed` | 1 | yes |
+
+More: [docs/guides/household.md#at_risk_read_failed](../../docs/guides/household.md#at_risk_read_failed)
 
 ### atom_drain_incomplete
 
@@ -2255,7 +2287,7 @@ More: [docs/guides/enforced-member.md#refused](../../docs/guides/enforced-member
 |---|---|---|---|---|---|---|
 | The brain's engine does not implement the capability this call needs (reason names it), so the call was refused before any work and nothing was written. | The Rust engine preview grows one capability at a time. A call that needs a capability it does not report is refused up front instead of running part of the way; detail names the member, the capability and whether anything was written (written=nothing unless the outcome is partial or unknown). | Run the call on a pglite or postgres brain, or wait for a gbrain release whose Rust engine reports the capability. | agent | `repeat the read that failed` | 1 | no |
 
-Reasons: `raw_sql`, `persistence_journal`, `managed_persistence`, `minion_queue`, `access_control`, `belief_ledger`, `single_owner`, `postgres_admin`, `schema`, `transactions`, `sources`, `config`, `pages`, `page_versions`, `page_body`, `tags`, `chunks`, `embeddings`, `keyword_search`, `vector_search`, `links`, `timeline`, `graph`, `facts`, `takes`, `files`, `code_edges`, `salience`, `health`, `raw_data`, `eval_capture`, `telemetry`, `entity_identities`, `ingest_log`, `dream_verdicts`, `contradictions`, `ontology`, `session_state`, `commit_log`, `guest_sources`, `oauth_refresh_families`.
+Reasons: `raw_sql`, `persistence_journal`, `managed_persistence`, `minion_queue`, `access_control`, `belief_ledger`, `single_owner`, `postgres_admin`, `serialized_transactions`, `schema`, `transactions`, `sources`, `config`, `pages`, `page_versions`, `page_body`, `tags`, `chunks`, `embeddings`, `keyword_search`, `vector_search`, `links`, `timeline`, `graph`, `facts`, `takes`, `files`, `code_edges`, `salience`, `health`, `raw_data`, `eval_capture`, `telemetry`, `entity_identities`, `ingest_log`, `dream_verdicts`, `contradictions`, `ontology`, `session_state`, `commit_log`, `guest_sources`, `oauth_refresh_families`.
 
 More: [docs/ENGINES.md#the-rust-engine-shell](../../docs/ENGINES.md#the-rust-engine-shell)
 
@@ -2343,11 +2375,13 @@ More: [docs/ENGINES.md#opening-an-engine-from-settings-experimental](../../docs/
 
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
-| The move to another engine (`gbrain engine swap`) was refused before anything changed; the current engine keeps authority. | A swap needs a settled, unmanaged brain and readiness evidence that cannot be waived: managed storage, unfinished worktree refreshes, failing readiness criteria, more than one writer host, a team brain, a lagging follower, differing digests or fingerprints, an engine-selecting override, or host access that would change. Each reason has one recovery row in docs/guides/engine-swap.md. | Correct the request using the message above, then retry. Run: gbrain engine swap --to rust --plan --json | agent | `repeat the read that failed` | 1 | no |
+| The move to another engine (`gbrain engine swap`) was refused before anything changed; the current engine keeps authority. | A swap needs a settled, unmanaged brain and readiness evidence that cannot be waived: managed storage, unfinished worktree refreshes, failing readiness criteria, more than one writer host, a team brain, a lagging follower, differing digests or fingerprints, an engine-selecting override, host access that would change, or a shadow evidence epoch that changed while the plan was read. Each reason has one recovery row in docs/guides/engine-swap.md. | Correct the request using the message above, then retry. Run: gbrain engine swap --to rust --plan --json | agent | `repeat the read that failed` | 1 | no |
 
-Reasons: `refresh_unsettled`, `managed_storage`, `no_shadow`, `not_ready`, `multiple_writer_hosts`, `writer_coverage_unknown`, `team_brain`, `follower_behind`, `digest_mismatch`, `route_override`, `host_access_unbound`, `host_access_changed`, `fingerprint_semantics_differ`, `folder_rules_unserved`, `remote_access_unserved`, `brain_in_use`, `verification_incomplete`, `checkpoint_unavailable`, `failback_unavailable`, `failback_mismatch`.
+Reasons: `refresh_unsettled`, `managed_storage`, `no_shadow`, `not_ready`, `multiple_writer_hosts`, `writer_coverage_unknown`, `team_brain`, `follower_behind`, `digest_mismatch`, `route_override`, `host_access_unbound`, `host_access_changed`, `fingerprint_semantics_differ`, `folder_rules_unserved`, `remote_access_unserved`, `brain_in_use`, `verification_incomplete`, `checkpoint_unavailable`, `failback_unavailable`, `failback_mismatch`, `evidence_epoch_changed`.
 
 Override: reason `refresh_unsettled`: retryable, exit 1, retryable.
+
+Override: reason `evidence_epoch_changed`: retryable, exit 1, retryable.
 
 Override: reason `failback_mismatch`: unavailable, exit 1, not retryable.
 
@@ -2384,6 +2418,16 @@ Override: reason `verification_incomplete`: unavailable, exit 1, not retryable.
 Override: reason `checkpoint_unavailable`: unavailable, exit 1, not retryable.
 
 More: [docs/guides/engine-swap.md#refusals](../../docs/guides/engine-swap.md#refusals)
+
+### engine_swap_write_fenced
+
+<a id="engine_swap_write_fenced"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| An engine swap is between its authority switch and its route probe, and it fences the brain's Rust store until the probe passes, so this write did not happen. | If the probe fails, authority goes back to the old engine; a write that landed only in the Rust store would be lost. Earlier writes of a compound operation may already have happened. | On the brain host, read the run with gbrain engine swap --status --json, then finish it with gbrain engine swap --to rust --resume; retry the write once after. Run: gbrain engine swap --status --json | user | `gbrain doctor --json` | 1 | no |
+
+More: [docs/guides/engine-swap.md#write-fence](../../docs/guides/engine-swap.md#write-fence)
 
 ### entity_types_unavailable
 
@@ -3527,6 +3571,36 @@ More: [docs/guides/household.md#household_reclassify](../../docs/guides/househol
 
 More: [docs/guides/household.md#household_scale](../../docs/guides/household.md#household_scale)
 
+### household_team_needs_members
+
+<a id="household_team_needs_members"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| A team record was refused because the brain serves one person, so no team group can read it; nothing was written. | A team record is read by the owner and one access group; on a brain that serves one person there are no other readers, and an explicit access.serves one stays one person whatever members exist. | Run the read-only diagnosis (gbrain access serves), then ask the brain owner to take the step the refusal names: gbrain access serves several --members <id,...> when the brain is set to one person, or gbrain access member add <id> --groups <team> when it has fewer than two members. Run: gbrain access serves | agent | `repeat the read that failed` | 1 | no |
+
+More: [docs/guides/household.md#household_team_needs_members](../../docs/guides/household.md#household_team_needs_members)
+
+### household_team_not_member
+
+<a id="household_team_not_member"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| A team record write was refused because the connection is not in the team's group and is not the brain owner; nothing was written. | Only a team's members and the brain owner write its records, so one team cannot place records in another team's folder or readers. | Ask the brain owner to add you to the team (gbrain access group add <team> --members <your member id>), or write a home record instead. Run: gbrain whoami --json | agent | `repeat the read that failed` | 1 | no |
+
+More: [docs/guides/household.md#household_team_not_member](../../docs/guides/household.md#household_team_not_member)
+
+### household_team_unknown
+
+<a id="household_team_unknown"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| A team record was refused because it names no team, or a team that is not an access group on this brain; nothing was written. | A team record's readers are the owner and the team's group; a group that does not exist would leave the record readable by the owner alone, or by a group created later for someone else. | Name an existing group (gbrain access group list), or ask the brain owner to create it with gbrain access group add <team> --members <id,...>. Run: gbrain access group list --json | host_admin | `repeat the read that failed` | 1 | no |
+
+More: [docs/guides/household.md#household_team_unknown](../../docs/guides/household.md#household_team_unknown)
+
 ### household_transition
 
 <a id="household_transition"></a>
@@ -3875,6 +3949,68 @@ More: [docs/guides/sync-unblock-runbook.md#decision-table](../../docs/guides/syn
 
 More: [docs/guides/repair.md#known-as-of-unproven](../../docs/guides/repair.md#known-as-of-unproven)
 
+### known_names_changed
+
+<a id="known_names_changed"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| The names list (or the scope it was read under) changed between two pages of a known_names read, so the pages would not fit together. | Each next_cursor carries the digest of the whole list it was cut from; a later page is served only while the list still has that digest. | Discard the pages read so far and read again without cursor. | agent | `repeat the read that failed` | 1 | yes |
+
+More: [docs/guides/known-names.md#cannot-check-codes](../../docs/guides/known-names.md#cannot-check-codes)
+
+### known_names_not_granted
+
+<a id="known_names_not_granted"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| This connection may not list every person name the brain knows: it is bound to a member who is not the brain owner, or it is an app that registered itself, and it holds neither the known_names scope nor admin. | A bulk list of every readable person name is more than page-by-page reading exposes at once, so on a brain that serves several people the owner grants it per connection. The brain owner's own connections and every credential on a single-person brain need no grant. | Ask the brain owner to add the known_names scope to this connection (`gbrain auth rescope ... --scopes <current>,known_names` on the brain host); until then treat names as unchecked. | host_admin | `gbrain doctor --json` | 1 | no |
+
+More: [docs/guides/known-names.md#who-may-read-the-list](../../docs/guides/known-names.md#who-may-read-the-list)
+
+### known_names_owner_busy
+
+<a id="known_names_owner_busy"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| known_names was run as a member (--as) while a running gbrain serve holds this PGLite brain; the serve answers only as the owner, so the read was not run. | Answering through the serve would return the owner's list, not the member's, and opening the brain beside the serve would wait on its lock. | Read as the member through the member's own MCP connection, or stop the serve and run the command again. | agent | `repeat the read that failed` | 1 | no |
+
+More: [docs/guides/known-names.md#member-reads](../../docs/guides/known-names.md#member-reads)
+
+### known_names_schema_mismatch
+
+<a id="known_names_schema_mismatch"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| known_names was sent to the running gbrain serve, but this shell's GBRAIN_SCHEMA_PACK differs from the serve's, so the two would disagree about which pages are people. | The serve reads person types from its own schema pack setting; answering with them would silently use a different definition of a person than this command asked for. | Run the command with the same GBRAIN_SCHEMA_PACK as the serve (or none), or restart the serve with the setting you want. | agent | `repeat the read that failed` | 1 | no |
+
+More: [docs/guides/known-names.md#cannot-check-codes](../../docs/guides/known-names.md#cannot-check-codes)
+
+### known_names_surface_hidden
+
+<a id="known_names_surface_hidden"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| The brain has known_names (whoami says known_names_v1), but this connection's tool surface or operation list leaves it out, so the names could not be checked. | A hidden tool answers the same unknown_tool as a missing one, so no connection learns which tools exist; whoami, which every surface includes, says the brain has it. | Ask the brain owner to add known_names to this connection's operations (gbrain auth rescope ... --operations <current>,known_names) or switch it to the full surface; until then treat names as unchecked. | host_admin | `gbrain doctor --json` | 1 | no |
+
+More: [docs/guides/known-names.md#cannot-check-codes](../../docs/guides/known-names.md#cannot-check-codes)
+
+### known_names_unavailable
+
+<a id="known_names_unavailable"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| The brain could not produce a complete, trustworthy names list: it has no stored identity, a schema pack in scope did not load, one person carries more names than fit in one reply, or a source-pinned connection cannot read every source that holds pages. | Each case would otherwise give an empty or partial list that reads as clean, and a caller would publish names it meant to hold back. | Treat names as unchecked; `gbrain doctor --json` (or get_brain_identity) shows the brain, engine and schema pack. | agent | `gbrain doctor --json` | 1 | no |
+
+Reasons: `identity_unavailable`, `pack_unavailable`, `person_too_large`, `source_bound`.
+
+More: [docs/guides/known-names.md#cannot-check-codes](../../docs/guides/known-names.md#cannot-check-codes)
+
 ### label_edit_refused
 
 <a id="label_edit_refused"></a>
@@ -3898,6 +4034,16 @@ More: [docs/guides/write-refusals.md#label_edit_refused](../../docs/guides/write
 Reasons: `not_found`, `epoch_moved`, `released`, `expired`, `claim_epoch_mismatch`, `held_by_another`.
 
 More: [docs/designs/rust-engine/multi-user-server.md#m3-writers-on-many-machines](../../docs/designs/rust-engine/multi-user-server.md#m3-writers-on-many-machines)
+
+### ledger_action_not_found
+
+<a id="ledger_action_not_found"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| get_action found no action with that action_id or request_id that this caller can read; nothing was written. | A missing action and one the caller may not read answer the same, so no caller learns whether another member's action exists. | Pass the action_id log_action or policy_reserve returned, or the request_id you sent with it; list what you can read with ledger_entries. | agent | `repeat the read that failed` | 1 | no |
+
+More: [docs/guides/action-ledger.md#ledger_action_not_found](../../docs/guides/action-ledger.md#ledger_action_not_found)
 
 ### ledger_busy
 
@@ -3930,6 +4076,16 @@ More: [docs/guides/action-ledger.md#ledger_confirm_required](../../docs/guides/a
 | A remote caller tried to write, move or retype an action ledger page directly, so nothing was written. | log_action stamps who logged an action and works out on the server whether its evidence holds; a direct page write would let a caller set both itself. | Record the action with log_action, or hold budget with policy_reserve. | agent | `repeat the read that failed` | 1 | no |
 
 More: [docs/guides/action-ledger.md#ledger_log_action_only](../../docs/guides/action-ledger.md#ledger_log_action_only)
+
+### ledger_owner_member_missing
+
+<a id="ledger_owner_member_missing"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| An owner-only ledger entry (owner_only: true, or ledger.owner_only on) was asked for, but the brain names no owner member to label it for, so nothing was recorded. | An owner-only entry is labelled readable_by the owner member; with no owner member configured there is no one to label it for, and recording it unlabelled would leave it readable by members with private grants. | Record it without owner_only, or ask the brain owner to name their member on the brain host (gbrain access owner set <member>). Run: gbrain access serves | host_admin | `gbrain doctor --json` | 3 | no |
+
+More: [docs/guides/action-ledger.md#ledger_owner_member_missing](../../docs/guides/action-ledger.md#ledger_owner_member_missing)
 
 ### ledger_scan_too_large
 
@@ -4509,6 +4665,70 @@ More: [docs/guides/write-refusals.md#on_behalf_of_not_permitted](../../docs/guid
 
 More: [docs/guides/write-refusals.md#on_behalf_of_unknown_member](../../docs/guides/write-refusals.md#on_behalf_of_unknown_member)
 
+### onboard_import_decision_expired
+
+<a id="onboard_import_decision_expired"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| The session import decision expired before it was answered, so nothing was imported. | An old preview no longer describes what is on disk, so it is never applied late; gbrain onboard --propose offers a new preview in its place. | Run gbrain onboard --propose to preview the import again. | agent | `repeat the read that failed` | 1 | no |
+
+More: [docs/guides/job-proposals.md#starting-from-a-new-brain](../../docs/guides/job-proposals.md#starting-from-a-new-brain)
+
+### onboard_import_decision_unavailable
+
+<a id="onboard_import_decision_unavailable"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| No pending session import decision with that id can be used on this brain, so nothing was imported. | A decision imports exactly the sessions one preview showed; a newer preview replaces it and a changed archive source refuses it. | Run gbrain onboard --propose to preview the import and get a new decision. | agent | `repeat the read that failed` | 1 | no |
+
+More: [docs/guides/job-proposals.md#starting-from-a-new-brain](../../docs/guides/job-proposals.md#starting-from-a-new-brain)
+
+### onboard_import_failed
+
+<a id="onboard_import_failed"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| The session import gbrain onboard --propose ran wrote nothing: every reader or day it tried failed. | The import reads the previewed session files and writes through the conversation archive; a reader or write error is reported per harness and day. | Run gbrain transcripts archive status for each reader's error, then run gbrain onboard --propose --import-history again. Run: gbrain transcripts archive status --json | agent | `repeat the read that failed` | 1 | yes |
+
+More: [docs/guides/job-proposals.md#starting-from-a-new-brain](../../docs/guides/job-proposals.md#starting-from-a-new-brain)
+
+### onboard_import_ineligible
+
+<a id="onboard_import_ineligible"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| gbrain onboard --propose imports this machine's agent sessions only into a personal brain with the conversation archive on, and this brain is not one, so nothing was read or written. | A shared, team or member-bound brain would show the owner's sessions to other people, and with the archive off there is nowhere to write them. | Propose from what the brain already holds with gbrain propose, or turn the archive on with gbrain transcripts archive on. | agent | `repeat the read that failed` | 1 | no |
+
+Reasons: `shared_brain`, `audience_unproven`, `archive_off`, `member_bound`, `team_brain`.
+
+More: [docs/guides/job-proposals.md#starting-from-a-new-brain](../../docs/guides/job-proposals.md#starting-from-a-new-brain)
+
+### onboard_ingest_google_failed
+
+<a id="onboard_ingest_google_failed"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| The Google sync gbrain onboard --propose ran failed for every connected Google source, so no new mail or calendar came in. | The run syncs each Google source the brain already has; a revoked sign-in, a Google quota, the time budget or another sync error stops it, and the stage reports which. | Run gbrain sync --source <id> to see the error in full; gbrain google setup signs in again. Then run gbrain onboard --propose again. | agent | `repeat the read that failed` | 1 | yes |
+
+Reasons: `auth`, `quota`, `aborted`, `error`.
+
+More: [docs/guides/job-proposals.md#starting-from-a-new-brain](../../docs/guides/job-proposals.md#starting-from-a-new-brain)
+
+### onboard_propose_ingest_failed
+
+<a id="onboard_propose_ingest_failed"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| Every ingest stage gbrain onboard --propose tried failed, and the brain holds no job to propose yet. | Jobs are ranked from mail, calendar, open loops and agent sessions already in the brain; with nothing brought in and nothing there, there is nothing to rank. | Run the next command each failed stage names, then gbrain onboard --propose again. | agent | `repeat the read that failed` | 1 | yes |
+
+More: [docs/guides/job-proposals.md#starting-from-a-new-brain](../../docs/guides/job-proposals.md#starting-from-a-new-brain)
+
 ### onboarding_owner_only
 
 <a id="onboarding_owner_only"></a>
@@ -5051,6 +5271,28 @@ More: [docs/ENGINES.md#pglite-vector-index-ceiling](../../docs/ENGINES.md#pglite
 |---|---|---|---|---|---|---|
 | The saved plan has no valid repository identity. | The request itself was wrong or no longer matches the brain; nothing was changed. | Correct the request using the message above, then retry. | agent | `repeat the read that failed` | 1 | no |
 
+### policy_approval_invalid
+
+<a id="policy_approval_invalid"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| The approval_id on the call could not be used: no such request, the owner has not approved it, it expired, it was already used, or it was approved for a different call; nothing ran. | An owner approval covers one exact call (brain, operation, caller, effect, parameters and request_id) once, within 10 minutes of the approval; anything else needs a new approval. | For not_approved, ask the owner to run gbrain policy approve <id>; otherwise retry the call without approval_id to get a new request. | user | `repeat the read that failed` | 3 | no |
+
+Reasons: `unknown`, `not_approved`, `expired`, `used`, `mismatch`.
+
+More: [docs/guides/agent-policy.md#policy_approval_invalid](../../docs/guides/agent-policy.md#policy_approval_invalid)
+
+### policy_approval_required
+
+<a id="policy_approval_required"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| Enforcement is on and the agent policy needs the owner's approval for this outside action, so it did not run; the error names an approval request id. | Only the owner approves an action (their own terminal or the owner session), once, for that exact call, within 10 minutes; no caller flag counts as approval. With no policy set, send, publish and delete ask first too, except in host mode. | Ask the user to run gbrain policy approve <id>, then retry the same call with approval_id <id>. Do not retry before they approve. | user | `repeat the read that failed` | 3 | no |
+
+More: [docs/guides/agent-policy.md#policy_approval_required](../../docs/guides/agent-policy.md#policy_approval_required)
+
 ### policy_approval_reserved
 
 <a id="policy_approval_reserved"></a>
@@ -5060,6 +5302,26 @@ More: [docs/ENGINES.md#pglite-vector-index-ceiling](../../docs/ENGINES.md#pglite
 | A write to a reserved agent-policy setting (policy.approved.<scope>, or brain_first.policy_line from an agent session) was refused, so nothing was changed. | The approved agent policy is what policy_check serves, so only an owner-confirmed gbrain policy command may write it; a plain config set, an agent session or a remote caller cannot approve a policy for itself. | Change the policy with gbrain policy allow\|ask\|deny\|edit, or approve a pending revision with gbrain policy accept <revision>, in your own terminal. | user | `gbrain doctor --json` | 1 | no |
 
 More: [docs/guides/agent-policy.md#policy_approval_reserved](../../docs/guides/agent-policy.md#policy_approval_reserved)
+
+### policy_ask
+
+<a id="policy_ask"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| Enforcement is on and the agent policy asks before this outside action, so the harness policy hook asked the user (Codex, which cannot ask, blocked it). | A policy hook never lets a mapped outside action through on its own when a rule needs the owner: Claude Code shows its permission prompt, OpenClaw its approval request, and Codex blocks with this reason. | Tell the user what you wanted to run and why; they approve it in the harness prompt, or change the rule with gbrain policy in their own terminal. Run: gbrain policy show | user | `repeat the read that failed` | 1 | no |
+
+More: [docs/guides/agent-policy.md#policy_ask](../../docs/guides/agent-policy.md#policy_ask)
+
+### policy_budget_exhausted
+
+<a id="policy_budget_exhausted"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| Enforcement is on and the amount would pass a day, week or month budget, so nothing ran and nothing was held; the error names the rule and when the window resets. | In enforced mode a spent budget refuses before any hold, whatever a fallback rule allows, so two agents cannot spend past the cap. | Retry after window_resets_at (in detail), or tell the user the budget is spent. | agent | `repeat the read that failed` | 3 | yes |
+
+More: [docs/guides/agent-policy.md#policy_budget_exhausted](../../docs/guides/agent-policy.md#policy_budget_exhausted)
 
 ### policy_confirm_required
 
@@ -5072,6 +5334,46 @@ More: [docs/guides/agent-policy.md#policy_approval_reserved](../../docs/guides/a
 Reasons: `agent_marker`, `no_terminal`, `declined`.
 
 More: [docs/guides/agent-policy.md#policy_confirm_required](../../docs/guides/agent-policy.md#policy_confirm_required)
+
+### policy_denied
+
+<a id="policy_denied"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| Enforcement is on and the agent policy denies this outside action (a purge counts as delete), so it did not run; the error names the rule and policy revision. | With gbrain policy enforce enforced, gbrain refuses its own outside actions the owner-approved policy denies. A deny is not approvable; only the owner can change the rule. | Do not retry. Tell the user; they can change the rule with gbrain policy in their own terminal. Run: gbrain policy show | user | `repeat the read that failed` | 3 | no |
+
+More: [docs/guides/agent-policy.md#policy_denied](../../docs/guides/agent-policy.md#policy_denied)
+
+### policy_hook_missing
+
+<a id="policy_hook_missing"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| Enforcement is on, but a harness on this machine (Claude Code or Codex) does not run gbrain's policy hook, so its own tool calls are not gated. | The policy gates gbrain operations itself, but another server's tools and shell commands reach the policy only through the harness hook. | Run the gbrain policy setup --harness <harness> line the message names; a rerun keeps what is already done. Run: gbrain policy setup --harness claude-code | agent | `repeat the read that failed` | 1 | no |
+
+More: [docs/guides/agent-policy.md#policy_hook_missing](../../docs/guides/agent-policy.md#policy_hook_missing)
+
+### policy_hook_silent
+
+<a id="policy_hook_silent"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| gbrain's policy hook is installed for a harness on this machine, but the harness has not run it for 7 days. | An installed hook the harness never runs gates nothing: the hook may be turned off in the harness, or the harness may read another settings file. | Run gbrain policy test to see what the hook answers, then make one gated tool call in the harness and run gbrain doctor again. Run: gbrain doctor --only policy_hook_missing --json | agent | `repeat the read that failed` | 1 | no |
+
+More: [docs/guides/agent-policy.md#policy_hook_silent](../../docs/guides/agent-policy.md#policy_hook_silent)
+
+### policy_hook_timeout
+
+<a id="policy_hook_timeout"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| The policy hook did not answer within 3 seconds, so it asked about the mapped action (Codex and OpenClaw blocked it). | A hook that runs out of time never lets a mapped action through on its own. | Run gbrain doctor to see why the hook was slow, then retry the action once. Run: gbrain doctor --json | agent | `repeat the read that failed` | 1 | yes |
+
+More: [docs/guides/agent-policy.md#policy_hook_timeout](../../docs/guides/agent-policy.md#policy_hook_timeout)
 
 ### policy_malformed
 
@@ -5093,6 +5395,16 @@ More: [docs/guides/agent-policy.md#policy_malformed](../../docs/guides/agent-pol
 
 More: [docs/guides/agent-policy.md#policy_owner_only](../../docs/guides/agent-policy.md#policy_owner_only)
 
+### policy_publication_failed
+
+<a id="policy_publication_failed"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| The policy change was saved but served.json could not be written, so the harness policy hooks still read the previous snapshot. | The database holds the policy; served.json is a derived copy the hooks read when serve is not answering, and a failed write never undoes the change. | Fix what the message names (disk space, permissions on <gbrain home>/policy), then run gbrain policy show to publish it again. Run: gbrain policy show | agent | `repeat the read that failed` | 1 | yes |
+
+More: [docs/guides/agent-policy.md#policy_publication_failed](../../docs/guides/agent-policy.md#policy_publication_failed)
+
 ### policy_revision_stale
 
 <a id="policy_revision_stale"></a>
@@ -5102,6 +5414,46 @@ More: [docs/guides/agent-policy.md#policy_owner_only](../../docs/guides/agent-po
 | The revision named for approval is not the policy page's current revision, so nothing was approved. | Approval binds one exact revision; approving an older one would serve rules the owner did not see. | Run gbrain policy status to see the pending revision, then approve that one. Run: gbrain policy status | agent | `repeat the read that failed` | 1 | no |
 
 More: [docs/guides/agent-policy.md#policy_revision_stale](../../docs/guides/agent-policy.md#policy_revision_stale)
+
+### policy_served_mismatch
+
+<a id="policy_served_mismatch"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| served.json differs from the approved policy: another writer changed it, or the policy changed while gbrain serve was not running. | The engine-free hook cannot check the file against the approvals, so serve and doctor compare them out of band, report this code, and publish the file again. | Run gbrain policy show to publish served.json again; if it keeps differing, find what writes to <gbrain home>/policy. Run: gbrain policy show | agent | `repeat the read that failed` | 1 | no |
+
+More: [docs/guides/agent-policy.md#policy_served_mismatch](../../docs/guides/agent-policy.md#policy_served_mismatch)
+
+### policy_served_missing
+
+<a id="policy_served_missing"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| gbrain serve did not answer the policy hook and this machine has no usable served.json (missing, unreadable, too open or another user's), so the hook asked about the mapped action. | Without serve the hook reads only the served snapshot file, and a file it cannot trust never lets a mapped action through. | Run gbrain policy show in your own terminal (it publishes served.json) or start gbrain serve, then retry. Run: gbrain policy show | user | `repeat the read that failed` | 1 | no |
+
+More: [docs/guides/agent-policy.md#policy_served_missing](../../docs/guides/agent-policy.md#policy_served_missing)
+
+### policy_served_stale
+
+<a id="policy_served_stale"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| gbrain serve did not answer the policy hook and served.json is older than a day, so the hook asked about the mapped action. | A day-old snapshot may miss a rule the owner tightened since, so it never lets a mapped action through. | Run gbrain policy show in your own terminal (it publishes served.json) or start gbrain serve, then retry. Run: gbrain policy show | user | `repeat the read that failed` | 1 | no |
+
+More: [docs/guides/agent-policy.md#policy_served_stale](../../docs/guides/agent-policy.md#policy_served_stale)
+
+### policy_upgrade_reapproval
+
+<a id="policy_upgrade_reapproval"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| The agent policy's approval no longer verifies after an upgrade or rollback, so every outside action answers ask until the owner accepts the revision again. | An approval is bound to a digest of the exact rules; a record whose form a gbrain version cannot verify is never served, and it is reported instead of silently reading as unapproved. | Ask the owner to review gbrain policy show and run the gbrain policy accept <revision> it names in their own terminal; for a stored enforcement mode, the gbrain policy enforce <mode> line the answer names. Run: gbrain policy show | user | `repeat the read that failed` | 3 | no |
+
+More: [docs/guides/agent-policy.md#policy_upgrade_reapproval](../../docs/guides/agent-policy.md#policy_upgrade_reapproval)
 
 ### pool_inflight_over_budget
 
@@ -5177,9 +5529,29 @@ More: [docs/guides/profile.md#who-a-profile-belongs-to](../../docs/guides/profil
 
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
-| remember's facet is not one of the profile facets (size.<item>, brand, diet, allergy, style, constraint, schedule, household, other); nothing was saved. | Profile facts are typed by a fixed facet list so every connected agent reads the same profile shape; an unlisted facet would be a facet no reader knows. | Pass one of the listed facets (size takes an item, e.g. size.shoe), or "other", or omit facet to save an ordinary fact. | agent | `repeat the read that failed` | 2 | no |
+| remember's facet is not one of the profile facets (size.<item>, brand, diet, allergy, style, constraint, schedule, household, instruction, other); nothing was saved. | Profile facts are typed by a fixed facet list so every connected agent reads the same profile shape; an unlisted facet would be a facet no reader knows. | Pass one of the listed facets (size takes an item, e.g. size.shoe), or "other", or omit facet to save an ordinary fact. | agent | `repeat the read that failed` | 2 | no |
 
 More: [docs/guides/profile.md#facets](../../docs/guides/profile.md#facets)
+
+### profile_flag_conflict
+
+<a id="profile_flag_conflict"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| profile import --from or profile export --for named a product whose format differs from the --format passed with it; nothing was read, sent or written. | A preset sets the format the product actually gives or takes (ChatGPT memories, custom instructions, a Claude export, a Muse Memory.md), so a second, different format would make the preview hash and the provenance name the wrong one. | Drop --format to use the format the product gives or takes, or drop --from/--for and keep --format. | agent | `repeat the read that failed` | 2 | no |
+
+More: [docs/guides/profile.md#presets](../../docs/guides/profile.md#presets)
+
+### profile_format_unknown
+
+<a id="profile_format_unknown"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| profile import or export was given a --format, --from or --for value it does not know; nothing was read, sent or written. | Each format is a parser or renderer with fixed rules (headings, dates, box limits), so an unknown name would guess at the input or the destination. | Pass one of the values the refusal lists (gbrain profile import --help and gbrain profile export --help list them too). | agent | `repeat the read that failed` | 2 | no |
+
+More: [docs/guides/profile.md#presets](../../docs/guides/profile.md#presets)
 
 ### profile_incompatible
 
@@ -5249,6 +5621,46 @@ Reasons: `actor`, `credential`.
 
 More: [docs/guides/qm.md#proposed-writes](../../docs/guides/qm.md#proposed-writes)
 
+### propose_answer_unverified
+
+<a id="propose_answer_unverified"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| The answer to the proposed job did not show up in the stored state after the write, so it is not confirmed. | Another writer changed the first-session record at the same moment, or the write did not land. | Run gbrain propose --json to read what is stored, then answer again. | agent | `repeat the read that failed` | 1 | yes |
+
+More: [docs/guides/job-proposals.md#answering-a-job](../../docs/guides/job-proposals.md#answering-a-job)
+
+### propose_list_changed
+
+<a id="propose_list_changed"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| The list or the job the answer names changed since it was printed, so nothing was recorded. | A newer listing replaced the one the owner read, or new mail, a closed loop or a passed meeting changed the job's count, so the estimate read no longer fits. | Run gbrain propose and choose again, or pass the signal instead of the rank. | agent | `repeat the read that failed` | 1 | no |
+
+More: [docs/guides/job-proposals.md#answering-a-job](../../docs/guides/job-proposals.md#answering-a-job)
+
+### propose_list_stale
+
+<a id="propose_list_stale"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| There is no ranked job list from the last 3 days, so a rank names no job and nothing was recorded. | A rank means the position in the list the owner read; with no recent list it could name a different job. | Run gbrain propose and answer from the list it prints, or pass the signal instead of the rank. | agent | `repeat the read that failed` | 1 | no |
+
+More: [docs/guides/job-proposals.md#answering-a-job](../../docs/guides/job-proposals.md#answering-a-job)
+
+### propose_nothing_found
+
+<a id="propose_nothing_found"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| No job was found in the window looked at, so there is nothing to propose yet. | The detectors read open loops, meetings, mail and archived conversations already in the brain, and none showed a job in that window. | Look further back with gbrain propose --days 30, or connect mail and calendar with gbrain google setup. | agent | `repeat the read that failed` | 1 | no |
+
+More: [docs/guides/job-proposals.md#nothing-found](../../docs/guides/job-proposals.md#nothing-found)
+
 ### propose_owner_only
 
 <a id="propose_owner_only"></a>
@@ -5256,6 +5668,16 @@ More: [docs/guides/qm.md#proposed-writes](../../docs/guides/qm.md#proposed-write
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
 | Only the owner of this install can read or answer job proposals, and this connection is not bound to the owner, so nothing was read or changed. | Job proposals read the owner's mail, calendar, open loops and agent history; a member-bound connection never sees them. | Ask the brain owner to run gbrain propose on the brain host. | agent | `repeat the read that failed` | 1 | no |
+
+More: [docs/guides/job-proposals.md#who-can-see-them](../../docs/guides/job-proposals.md#who-can-see-them)
+
+### propose_unexpected
+
+<a id="propose_unexpected"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| Reading or answering job proposals failed unexpectedly; the reference id in the message matches the log line on the brain host. | Something other than a known refusal went wrong, for example a database read. | Try again; if it repeats, give the brain owner the reference id so they can find the log line. | agent | `repeat the read that failed` | 1 | yes |
 
 More: [docs/guides/job-proposals.md#who-can-see-them](../../docs/guides/job-proposals.md#who-can-see-them)
 
@@ -6333,6 +6755,160 @@ More: [docs/guides/secret-store.md#keys](../../docs/guides/secret-store.md#keys)
 
 More: [docs/guides/secret-store.md#when-an-original-cannot-be-kept](../../docs/guides/secret-store.md#when-an-original-cannot-be-kept)
 
+### seed_budget
+
+<a id="seed_budget"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| The shadow seed reached its time budget (`--budget-minutes`, GBRAIN_SHADOW_SEED_BUDGET_MINUTES, default 30) and stopped at its last checkpoint; nothing copied is lost. | The seed copies the brain in short pieces and records every import call, so a stop costs nothing and the next run continues. `no_progress` means this run and the one before both stopped at the budget without copying a row: the budget is shorter than one step. | Run gbrain engine shadow seed again: it resumes from the last checkpoint. | agent | `repeat the read that failed` | 1 | yes |
+
+Reasons: `no_progress`.
+
+### seed_busy
+
+<a id="seed_busy"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| Another shadow lifecycle command (seed, start or stop) holds this brain's lifecycle lock, so nothing was changed. | A temporary condition (a lock, a pending write, a rate limit); the same request can succeed later. | Wait for it to finish (gbrain engine shadow status shows a running seed), then run the command again. | agent | `repeat the read that failed` | 1 | yes |
+
+Reasons: `held`.
+
+### seed_checkpoint_failed
+
+<a id="seed_checkpoint_failed"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| The shadow seed could not write its progress, its generation marker or seed.json, or could not read the store receipt, so it stopped; the next run checks the progress file and the receipt before it moves on. | The server failed; this is not a caller mistake. | Check that the shadow directory's volume is writable and not full, then run gbrain engine shadow seed again. | host_admin | `gbrain doctor --json` | 1 | no |
+
+Reasons: `checkpoint`, `intent`, `final_record`, `receipt_read`, `marker`.
+
+### seed_connection_lost
+
+<a id="seed_connection_lost"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| The shadow seed lost its brain database connection three times in a row and stopped at its last checkpoint. | A temporary condition (a lock, a pending write, a rate limit); the same request can succeed later. | Check that the brain database is reachable, then run gbrain engine shadow seed again: it resumes from the last checkpoint. | agent | `repeat the read that failed` | 1 | yes |
+
+### seed_count_unknown
+
+<a id="seed_count_unknown"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| A count the shadow seed records in seed.json did not finish inside the piece cap, or did not return one valid number, so seed.json was not written; the counts already taken are kept. | A capability this request needs is not configured or not reachable on this brain. | Ask the database owner to check the query plan of the count on that table (an index range scan on its primary key), then run gbrain engine shadow seed again. A larger transaction limit is not an option. | user | `gbrain doctor --json` | 1 | no |
+
+### seed_disk_short
+
+<a id="seed_disk_short"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| The volume that holds the shadow store has too little free space for the estimated store, so the seed did not start (or, below the 1 GiB floor during the copy, stopped at its last checkpoint). | The estimate is the row count per table times measured bytes per row, plus embeddings, times 1.25 plus a 1 GiB reserve. Nothing is opened or deleted before the check. | Free or add the shortfall the message names, then run the same command again; --skip-disk-check is an informed override of the start check (the 1 GiB floor between pieces still applies). | user | `repeat the read that failed` | 1 | no |
+
+Reasons: `insufficient_free_space`, `runtime_floor`.
+
+### seed_disk_unknown
+
+<a id="seed_disk_unknown"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| The shadow seed could not tell whether the disk is big enough (the free space or the size estimate could not be read), so it did not start; that is never treated as enough space. | A capability this request needs is not configured or not reachable on this brain. | Fix the cause the message names, or rerun with --skip-disk-check as an informed override. | user | `gbrain doctor --json` | 1 | no |
+
+Reasons: `statfs`, `permissions`, `count_timeout`, `count_sqlstate`, `missing_sizing_inputs`.
+
+### seed_import_failed
+
+<a id="seed_import_failed"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| The Rust store refused an import call of the shadow seed, so the seed stopped with its cursor unmoved. | Only two live-brain races (a missing parent page, a natural-key collision) are split out and deferred to catch-up; any other store error stops the seed. `missing_parent_source` means a source was created after the seed copied sources; `split_limit` means split calls that found no single failing row used up the effort of an import call while a large part of it still failed; `row_too_large` means one row is over the 64 MiB cap on a single row, so it was never read in full; the next run resumes from the last committed part. | For missing_parent_source, ask the owner whether to start over with gbrain engine shadow seed --restart. Otherwise check the Rust store's disk and health (gbrain doctor), then run gbrain engine shadow seed again. | host_admin | `gbrain doctor --json` | 1 | no |
+
+Reasons: `store_error`, `missing_parent_source`, `split_limit`, `row_too_large`.
+
+### seed_interrupted
+
+<a id="seed_interrupted"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| The shadow seed was interrupted (Ctrl-C or SIGTERM) and stopped at its last checkpoint; an import call in flight was given 30 seconds to finish. | A second Ctrl-C, or the grace running out, exits at once; the next run settles that import call through the store receipt, so nothing is stored twice. | Run gbrain engine shadow seed again: it resumes from the last checkpoint. | agent | `repeat the read that failed` | 130 | yes |
+
+### seed_marks_unreadable
+
+<a id="seed_marks_unreadable"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| Row-level security limits what the shadow seed's brain database login reads of owner_only_marks, so the seed stopped and did not write seed.json; a store seeded so would read rows the brain hides. | The seed checks this before it writes anything, in every piece that reads the marks, and again before seed.json, so a policy that takes effect while it copies is seen too. | Seed with a login that reads every owner-only mark, then run gbrain engine shadow seed again: it resumes from the last checkpoint. | user | `repeat the read that failed` | 1 | no |
+
+Reasons: `owner_only_marks_unreadable`.
+
+### seed_partial
+
+<a id="seed_partial"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| The shadow store holds a seed that did not finish, so shadow mode was not started on it. | Starting on a partial store would compare reads against missing rows. `quarantined` means a damaged progress file was set aside; `damaged_final` means seed.json cannot be read. | Run gbrain engine shadow seed to finish the seed (it resumes), then start again. | user | `repeat the read that failed` | 1 | no |
+
+Reasons: `partial`, `quarantined`, `orphaned`, `legacy_partial`, `damaged_final`.
+
+### seed_piece_timeout
+
+<a id="seed_piece_timeout"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| A shadow seed read did not finish inside the 60-second piece cap even after the piece shrank, so the seed stopped at its last checkpoint. | Every seed read runs in its own short read-only transaction so the brain database can keep vacuuming; a read that cannot finish quickly (`one_row`, `attempts`) points at the table's key index or load. `cancel_unconfirmed` means the server still showed the timed-out transaction 5 seconds after the cancel, so the seed did not start another one. | Ask the database owner to check that table's primary-key index and load (for cancel_unconfirmed: that the seed's last backend has ended in pg_stat_activity), then run gbrain engine shadow seed again. Raising the cap is not an option. | user | `gbrain doctor --json` | 1 | no |
+
+Reasons: `one_row`, `attempts`, `cancel_unconfirmed`, `preflight`, `replay`.
+
+### seed_progress_corrupt
+
+<a id="seed_progress_corrupt"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| The shadow seed's progress file (seed-progress.json) could not be used, so the partial seed was not resumed; a damaged file is kept as evidence under a .corrupt- name. | The request itself was wrong or no longer matches the brain; nothing was changed. | Fix the file's access (access_denied), or ask the owner whether to start over with gbrain engine shadow seed --restart (it deletes only the partial store). | user | `repeat the read that failed` | 1 | no |
+
+Reasons: `access_denied`, `damaged`, `oversized`, `symlink`.
+
+### seed_progress_mismatch
+
+<a id="seed_progress_mismatch"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| The partial shadow seed does not match this brain, store or gbrain build, so it was not resumed and nothing was changed. | A resume is safe only against the same store directory, the same brain database (system identifier, database, schema, timeline), the same copy plan and addon build, and a store that holds exactly what the progress file says. `legacy_partial` is a partial store an older gbrain left with no progress file. | Run the seed again with the same store, the same brain and the same version of gbrain, or ask the owner whether to start over with gbrain engine shadow seed --restart (it deletes only the partial store). | user | `repeat the read that failed` | 1 | no |
+
+Reasons: `detached_store`, `identity_changed`, `identity_unavailable`, `incompatible_build`, `inventory`, `legacy_partial`, `store_ahead`.
+
+### seed_progress_orphan
+
+<a id="seed_progress_orphan"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| The shadow seed found a progress file without its Rust store, or a partial-seed marker without its progress file, so it could not resume; nothing was changed. | The request itself was wrong or no longer matches the brain; nothing was changed. | Ask the owner whether to start over with gbrain engine shadow seed --restart. | user | `repeat the read that failed` | 1 | no |
+
+Reasons: `orphan`.
+
+### seed_refused
+
+<a id="seed_refused"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| The shadow seed command refused before it copied anything (shadow mode is running, the brain is already seeded, the brain or the Rust engine could not be opened, or a reseed or restart could not move the old store), so nothing was changed. | These are checks of the state around the seed, not stops of a copy: each names the one command that fixes it. `--json` prints them in the same envelope as a typed stop, so automation can pick the recovery by `reason`. | Read the reason: for shadow_running run gbrain engine shadow stop; for already_seeded run gbrain engine shadow seed --reseed (a preview); for reseed_interrupted run gbrain engine shadow seed --reseed --yes; otherwise fix what the message names and run the command again. | user | `repeat the read that failed` | 1 | no |
+
+Reasons: `shadow_running`, `restart_finished`, `already_seeded`, `reseed_interrupted`, `nothing_to_reseed`, `brain_unavailable`, `addon_unavailable`, `reseed_refused`, `restart_refused`.
+
 ### segmented_mirror_writer_gate
 
 <a id="segmented_mirror_writer_gate"></a>
@@ -6539,6 +7115,16 @@ More: [docs/tutorials/household-brain.md#if-a-run-stops](../../docs/tutorials/ho
 |---|---|---|---|---|---|---|
 | gbrain setup could not read whether the existing brain serves several people, so it wrote nothing. | Setup writes an unbound connection only on a brain it knows serves one person; a brain it cannot read might serve several. | Run gbrain access serves --json to see why the brain cannot be read, fix that, then run setup again. Run: gbrain access serves --json | agent | `repeat the read that failed` | 1 | no |
 
+### setup_team_unbound
+
+<a id="setup_team_unbound"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| gbrain setup --template team was refused because the team template would set the brain to serve several people while this harness's connection stays bound to nobody (a shared stdio harness such as OpenClaw or Hermes is installed), so nothing was written. | On a brain that serves several people a connection bound to nobody is refused on every read, so the owner's own agent could not use the team brain. | Run the team template on a machine without a shared stdio harness, or run gbrain access team alone and give the owner a key over HTTP (gbrain auth create <name> --member <owner>). | agent | `repeat the read that failed` | 1 | no |
+
+More: [docs/guides/setup.md#a-brand-new-brain-for-a-team](../../docs/guides/setup.md#a-brand-new-brain-for-a-team)
+
 ### shadow_drill_failed
 
 <a id="shadow_drill_failed"></a>
@@ -6575,6 +7161,16 @@ More: [docs/guides/shared-brain-skills.md#migrate-an-existing-brain](../../docs/
 |---|---|---|---|---|---|---|
 | The server does not expose the shared-skills protocol. | A capability this request needs is not configured or not reachable on this brain. | A required capability is not available on this brain. Run `gbrain doctor --json` to see what is missing. | agent | `gbrain doctor --json` | 1 | no |
 
+### skill_activate_conflict
+
+<a id="skill_activate_conflict"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| The destination already holds that skill, or the live skill changed after the draft was made, so nothing was replaced. | The request itself was wrong or no longer matches the brain; nothing was changed. | To change a live skill, draft from it with gbrain skills evolve <name>; or save the draft under another name (change name: in its SKILL.md). | agent | `repeat the read that failed` | 1 | no |
+
+More: [docs/guides/skill-development.md#skill_activate_conflict](../../docs/guides/skill-development.md#skill_activate_conflict)
+
 ### skill_asset_not_found
 
 <a id="skill_asset_not_found"></a>
@@ -6590,6 +7186,16 @@ More: [docs/guides/shared-brain-skills.md#migrate-an-existing-brain](../../docs/
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
 | Import cannot publish skill paths. | The request itself was wrong or no longer matches the brain; nothing was changed. | Correct the request using the message above, then retry. | agent | `repeat the read that failed` | 1 | no |
+
+### skill_busy
+
+<a id="skill_busy"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| Another gbrain was changing the same skill or writing its undo history, so this command waited 2 to 5 seconds and then changed nothing. | One gbrain at a time checks a live skill, replaces it and records the write, so two writers never record each other's version. | Run the same command again in a few seconds. | agent | `repeat the read that failed` | 1 | yes |
+
+More: [docs/guides/skill-development.md#skill_busy](../../docs/guides/skill-development.md#skill_busy)
 
 ### skill_candidate_invalid
 
@@ -6628,6 +7234,26 @@ More: [docs/guides/skill-resolver.md#skill_catalog_too_large](../../docs/guides/
 | The catalog name is not valid, or no catalog was named while several exist. | The request itself was wrong or no longer matches the brain; nothing was changed. | Pass --catalog with a name from gbrain skills index status (a-z, 0-9, _ and -, up to 64 characters). Run: gbrain skills index status --json | agent | `repeat the read that failed` | 2 | no |
 
 More: [docs/guides/skill-resolver.md#skill_catalog_unknown](../../docs/guides/skill-resolver.md#skill_catalog_unknown)
+
+### skill_check_failed
+
+<a id="skill_check_failed"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| The skill check found an error (missing SKILL.md, bad frontmatter, a placeholder, a size limit, a symlink or a secret), so the skill was not put live. | A skill loads into every session of the harness, so a broken one or one holding a secret is stopped before it goes live. | Fix what gbrain skills check <draft> --json lists under lint and privacy, then check again. | agent | `repeat the read that failed` | 1 | no |
+
+More: [docs/guides/skill-development.md#skill_check_failed](../../docs/guides/skill-development.md#skill_check_failed)
+
+### skill_draft_exists
+
+<a id="skill_draft_exists"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| A draft with that name already exists, or the name is not valid; nothing was written. | The request itself was wrong or no longer matches the brain; nothing was changed. | Edit the existing draft, remove it, or pick a lowercase name with digits and dashes. | agent | `repeat the read that failed` | 1 | no |
+
+More: [docs/guides/skill-development.md#skill_draft_exists](../../docs/guides/skill-development.md#skill_draft_exists)
 
 ### skill_index_incompatible
 
@@ -6668,6 +7294,16 @@ More: [docs/guides/skill-resolver.md#skill_index_missing](../../docs/guides/skil
 | The catalog was removed while a build ran, so the build published nothing (a remove always wins). | The request itself was wrong or no longer matches the brain; nothing was changed. | Run the build again if the catalog should exist. | agent | `repeat the read that failed` | 1 | no |
 
 More: [docs/guides/skill-resolver.md#skill_index_removed](../../docs/guides/skill-resolver.md#skill_index_removed)
+
+### skill_managed_readonly
+
+<a id="skill_managed_readonly"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| The target folder belongs to a plugin, marketplace or package, or is not writable by you; gbrain never writes there. | The request itself was wrong or no longer matches the brain; nothing was changed. | Save into a skills folder you own (--skills-dir). | agent | `repeat the read that failed` | 1 | no |
+
+More: [docs/guides/skill-development.md#skill_managed_readonly](../../docs/guides/skill-development.md#skill_managed_readonly)
 
 ### skill_not_found
 
@@ -6915,6 +7551,110 @@ More: [docs/guides/skill-resolver.md#skill_resolver_worker_unavailable](../../do
 |---|---|---|---|---|---|---|
 | Retained skill revisions exceed this source storage budget. | The request itself was wrong or no longer matches the brain; nothing was changed. | Correct the request using the message above, then retry. | agent | `repeat the read that failed` | 1 | no |
 
+### skill_save_agent_unknown
+
+<a id="skill_save_agent_unknown"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| gbrain skills save-dir --harness openclaw --agent <id> named an agent that is not in OpenClaw's agent list, so no folder was chosen (never another agent's). | The request itself was wrong or no longer matches the brain; nothing was changed. | Pass an agent id from openclaw.json, or the folder itself with --skills-dir. | agent | `repeat the read that failed` | 1 | no |
+
+More: [docs/guides/skill-development.md#where-agent-saved-skills-go](../../docs/guides/skill-development.md#where-agent-saved-skills-go)
+
+### skill_save_agent_unresolved
+
+<a id="skill_save_agent_unresolved"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| The OpenClaw agent's workspace could not be determined (an unreadable agent list) or does not exist yet, so no folder was chosen. | The request itself was wrong or no longer matches the brain; nothing was changed. | Pass the agent's skills folder with --skills-dir <agent workspace>/skills. | agent | `repeat the read that failed` | 1 | no |
+
+Reasons: `roster_unreadable`, `workspace_missing`.
+
+More: [docs/guides/skill-development.md#where-agent-saved-skills-go](../../docs/guides/skill-development.md#where-agent-saved-skills-go)
+
+### skill_save_dir_invalid
+
+<a id="skill_save_dir_invalid"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| skills.save_dir is not an absolute folder that exists or can be created, so it was not saved (or, already in config.json, not used). | The request itself was wrong or no longer matches the brain; nothing was changed. | Set skills.save_dir to an absolute folder whose nearest existing parent is a writable folder. | agent | `repeat the read that failed` | 2 | no |
+
+More: [docs/guides/skill-development.md#where-agent-saved-skills-go](../../docs/guides/skill-development.md#where-agent-saved-skills-go)
+
+### skill_save_dir_managed
+
+<a id="skill_save_dir_managed"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| The chosen save folder is inside a managed brain checkout, which only the brain's writer changes, so no skill was written there. | The request itself was wrong or no longer matches the brain; nothing was changed. | Publish the skill through the managed route (docs/guides/shared-brain-skills.md), or save it in another folder with --skills-dir. | agent | `repeat the read that failed` | 1 | no |
+
+More: [docs/guides/skill-development.md#where-agent-saved-skills-go](../../docs/guides/skill-development.md#where-agent-saved-skills-go)
+
+### skill_save_dir_unresolved
+
+<a id="skill_save_dir_unresolved"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| gbrain skills save-dir (or skillify scaffold) found no folder to save a skill in: no --skills-dir, GBRAIN_SKILLS_DIR, OpenClaw workspace, project skills/ folder with an index file, gbrain repo, skills.save_dir or harness user folder applied. | A save never guesses a folder no harness loads; the message names the harness and every place checked. | Pass --skills-dir <folder>, or set one for every save with gbrain config set skills.save_dir <absolute folder>. | agent | `repeat the read that failed` | 1 | no |
+
+More: [docs/guides/skill-development.md#where-agent-saved-skills-go](../../docs/guides/skill-development.md#where-agent-saved-skills-go)
+
+### skill_save_invalid
+
+<a id="skill_save_invalid"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| gbrain skills saved refused the folder: no SKILL.md, SKILL.md over 256 KB or not a regular file, no frontmatter, no name, or a bad --saver; nothing was recorded. | The request itself was wrong or no longer matches the brain; nothing was changed. | Finish SKILL.md (a frontmatter block with a non-empty name), then record the save again. | agent | `repeat the read that failed` | 1 | no |
+
+Reasons: `saver`, `too_long`.
+
+More: [docs/guides/skill-development.md#where-agent-saved-skills-go](../../docs/guides/skill-development.md#where-agent-saved-skills-go)
+
+### skill_save_log_io
+
+<a id="skill_save_log_io"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| The skill save log could not be read or written (the message names the operation, the path, the error and what was already written). | The request itself was wrong or no longer matches the brain; nothing was changed. | Check the folder is on a writable local disk with free space, then run the same command again. | agent | `repeat the read that failed` | 1 | no |
+
+More: [docs/guides/skill-development.md#where-agent-saved-skills-go](../../docs/guides/skill-development.md#where-agent-saved-skills-go)
+
+### skill_save_log_locked
+
+<a id="skill_save_log_locked"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| Another save held the skill save log for 5 seconds, so this save was not recorded. | Appends are serialized by an OS lock the kernel releases when its holder exits, so there is never a lock file to delete. | Run the same command again in a few seconds. | agent | `repeat the read that failed` | 1 | yes |
+
+More: [docs/guides/skill-development.md#where-agent-saved-skills-go](../../docs/guides/skill-development.md#where-agent-saved-skills-go)
+
+### skill_save_log_unsafe
+
+<a id="skill_save_log_unsafe"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| A file or folder of the skill save log is a symbolic link, not owned by this user, or readable by others, so the log was not used and nothing was changed. | The log names local folders; gbrain never changes permissions on its own. | Set GBRAIN_HOME to a folder you own, or have the folder's owner fix its owner and mode (0700 folder, 0600 files). | user | `repeat the read that failed` | 1 | no |
+
+More: [docs/guides/skill-development.md#where-agent-saved-skills-go](../../docs/guides/skill-development.md#where-agent-saved-skills-go)
+
+### skill_saves_cursor_invalid
+
+<a id="skill_saves_cursor_invalid"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| gbrain skills saves --after got a value that is not a save-log cursor. | The request itself was wrong or no longer matches the brain; nothing was changed. | Pass a next_cursor from an earlier gbrain skills saves --json, or v1.0.0 to read from the oldest save. | agent | `repeat the read that failed` | 2 | no |
+
+More: [docs/guides/skill-development.md#where-agent-saved-skills-go](../../docs/guides/skill-development.md#where-agent-saved-skills-go)
+
 ### skill_source_invalid
 
 <a id="skill_source_invalid"></a>
@@ -6944,6 +7684,16 @@ More: [docs/guides/skill-resolver.md#skill_source_unreadable](../../docs/guides/
 | The qualified shared skill is not in this installation's current authorized view. | The request itself was wrong or no longer matches the brain; nothing was changed. | Correct the request using the message above, then retry. | agent | `repeat the read that failed` | 1 | no |
 
 More: [docs/guides/shared-brain-skills.md#troubleshoot-leave-and-recover](../../docs/guides/shared-brain-skills.md#troubleshoot-leave-and-recover)
+
+### skill_version_not_found
+
+<a id="skill_version_not_found"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| There is no live skill by that name in the folder, or no kept version to restore (gbrain keeps one each time it activates or restores a skill); nothing was changed. | The request itself was wrong or no longer matches the brain; nothing was changed. | List the kept versions with gbrain skills versions <name>, or pass the folder that holds the skill with --skills-dir. | agent | `repeat the read that failed` | 1 | no |
+
+More: [docs/guides/skill-development.md#skill_version_not_found](../../docs/guides/skill-development.md#skill_version_not_found)
 
 ### skillpack_backup_corrupt
 
@@ -7004,6 +7754,16 @@ More: [docs/guides/skillpacks-as-scaffolding.md#updating-installed-skills](../..
 | Another gbrain skillpack command holds this workspace's writer lock (.gbrain-skillpack.lock). | One writer per skills root keeps an update and a restore from interleaving. Side effects: nothing was written. A lock left by a crash is reclaimed after 10 minutes. | Wait for the other command to finish and run this one again. Run: gbrain skillpack restore --list --json | agent | `repeat the read that failed` | 2 | yes |
 
 More: [docs/guides/skillpacks-as-scaffolding.md#updating-installed-skills](../../docs/guides/skillpacks-as-scaffolding.md#updating-installed-skills)
+
+### skills_subcommand_unavailable
+
+<a id="skills_subcommand_unavailable"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| The gbrain skills subcommand is planned but not in this release; nothing ran. | The request itself was wrong or no longer matches the brain; nothing was changed. | Upgrade gbrain (gbrain upgrade), then check gbrain skills --help. | agent | `repeat the read that failed` | 2 | no |
+
+More: [docs/guides/skill-development.md#skills_subcommand_unavailable](../../docs/guides/skill-development.md#skills_subcommand_unavailable)
 
 ### slug_page_mismatch
 
@@ -7522,6 +8282,26 @@ More: [docs/guides/write-refusals.md#tail_exposure_approval](../../docs/guides/w
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
 | The skill target must remain within its selected root. | The request itself was wrong or no longer matches the brain; nothing was changed. | Correct the request using the message above, then retry. | agent | `repeat the read that failed` | 1 | no |
+
+### team_template_not_fresh
+
+<a id="team_template_not_fresh"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| The team template (gbrain setup <harness> --template team, gbrain access team) refused a brain that is not brand-new: it holds pages (soft-deleted ones included), facts or page history, a source folder holds files a sync would import, or members, groups, an owner, folder rules or unbound credentials exist beyond what the template itself writes. Nothing was written. | The first version of the team template only sets up fresh brains, so no existing note or credential can end up readable by the wrong teammate; converting a brain that already holds notes is not supported. | Create a new brain for the team (a new GBRAIN_HOME) and run the template there, or label an existing brain by hand with gbrain setup <harness> --serves several --members <id,...>. | agent | `repeat the read that failed` | 1 | no |
+
+More: [docs/guides/setup.md#a-brand-new-brain-for-a-team](../../docs/guides/setup.md#a-brand-new-brain-for-a-team)
+
+### team_template_rules_pending
+
+<a id="team_template_rules_pending"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| The team template wrote its folder rules, but the rule write was recorded rather than applied, so it issued no member key. | Member keys come last, after every rule is in force, so no member reads anything before the rules keep each person's folder to them. | Finish the rule write with gbrain access resume --source <id>, then run the team template again; every step is idempotent. | agent | `repeat the read that failed` | 1 | no |
+
+More: [docs/guides/setup.md#a-brand-new-brain-for-a-team](../../docs/guides/setup.md#a-brand-new-brain-for-a-team)
 
 ### telemetry_forget_failed
 

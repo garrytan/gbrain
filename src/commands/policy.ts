@@ -11,6 +11,10 @@
  *   gbrain policy check <verb> [--amount 60 --currency USD] [--merchant <m>] [--to <class>] [--json]
  *   gbrain policy presets [--json]
  *   gbrain policy status [--json]
+ *   gbrain policy enforce advisory|enforced|host (on = enforced, off = advisory)
+ *   gbrain policy approve <approval_id> [--json]
+ *   gbrain policy setup --harness claude-code|codex|openclaw [--preset <name>] [--dry-run] [--gbrain-bin <path>] [--json]
+ *   gbrain policy test <tool> [--input <json>] [--harness claude-code|codex|openclaw] [--json]
  */
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -23,8 +27,10 @@ import { writeCliError } from '../cli/cli-error.ts';
 import { AGENT_VERBS, isAgentVerb, isRecipientClass } from '../core/agent-verbs.ts';
 import { formatLimit, parseLimit, parsePolicyFence, POLICY_WINDOWS, renderPolicyFence, type PolicyDecision, type PolicyLimit, type PolicyRule, type PolicyWindow } from '../core/policy/fence.ts';
 import { ledgerReader, usageLookup } from '../core/ledger/store.ts';
-import { DEFAULT_PRESET, POLICY_PRESETS, findPreset } from '../core/policy/presets.ts';
-import { acceptRevision, applyPolicyChange, POLICY_SCOPES, POLICY_SLUGS, renderPolicyPage, resolvePolicy, type PolicyScope } from '../core/policy/store.ts';
+import { DEFAULT_PRESET, POLICY_PRESETS, findPreset, layerPreset } from '../core/policy/presets.ts';
+import { acceptRevision, applyPolicyChange, POLICY_SCOPES, POLICY_SLUGS, renderPolicyPage, resolvePolicy, type PolicyApproval, type PolicyScope } from '../core/policy/store.ts';
+import { describeMode, parseEnforcementMode, readEnforcement, setEnforcement, unverifiedFix, ENFORCEMENT_MODES } from '../core/policy/enforcement.ts';
+import { approveAction, describeEffect } from '../core/policy/approvals.ts';
 import { checkPolicy, describePolicy, stateFix } from '../core/policy/check.ts';
 import { confirmRequiredError, terminalAuthorityProblem } from '../core/policy/authority.ts';
 
@@ -33,8 +39,9 @@ export function usage(): string {
     'Usage: gbrain policy <subcommand>',
     '',
     'The agent policy says when an agent may send, spend, delete, sign up, call or publish on your behalf',
-    'outside this brain. It is advice agents check with policy_check; your harness keeps its own approvals.',
-    'Every change asks you, in your own terminal, to type a short code.',
+    'outside this brain. Agents check it with policy_check. It is advice until you run gbrain policy enforce enforced;',
+    'then gbrain refuses its own outside actions the policy denies or asks about until you approve that one action.',
+    'Every change asks you, in your own terminal, to type a short code; a preset that only narrows what agents may do applies without one.',
     '',
     '  init [--preset <name>] [--scope owner|company]       write a preset (default ask-all); gbrain policy presets lists them',
     '  show [--check] [--scope owner|company] [--json]     the policy agents are served; --check validates the page',
@@ -46,7 +53,14 @@ export function usage(): string {
     '  check <verb> [--amount 60 --currency USD] [--merchant <m>] [--to <class>] [--json]',
     '                                                       what policy_check answers, e.g. gbrain policy check send --to new',
     '  presets [--json]                                     the named presets',
-    '  status [--json]                                      the state, and when each client last fetched the policy',
+    '  status [--json]                                      the state, the enforcement mode, and when each client last fetched the policy',
+    '  enforce advisory|enforced|host                       advisory (default) answers advice; enforced refuses gbrain\'s own denied or',
+    '                                                       unapproved outside actions; host leaves your host in charge (on/off: enforced/advisory)',
+    '  approve <approval_id> [--json]                       let an agent run the one action a policy_approval_required named, once, within 10 minutes',
+    '  setup --harness claude-code|codex|openclaw [--preset <name>] [--dry-run] [--gbrain-bin <path>] [--json]',
+    '                                                       turn enforcement on for one harness: policy, its tool hooks, one code; rerun to finish',
+    '  test <tool> [--input <json>] [--harness claude-code|codex|openclaw] [--json]',
+    '                                                       what the harness policy hook answers for that tool call, and why',
     '',
     `Verbs: ${AGENT_VERBS.join(', ')}.`,
   ].join('\n');
@@ -87,16 +101,23 @@ export function ruleFromArgs(decision: PolicyDecision, args: string[]): PolicyRu
   if (window && !limit) throw opError('invalid_params', '--window needs --amount.', 'Pass --amount 60 --currency USD with --window.');
   const merchant = flag(args, '--merchant');
   const note = flag(args, '--note');
+  const unattended = args.includes('--no-approval');
+  if (unattended && decision !== 'allow') throw opError('invalid_params', '--no-approval goes only with gbrain policy allow.', 'Drop --no-approval, or use gbrain policy allow.');
   const id = flag(args, '--id') ?? [verb, merchant ?? '', to ?? '', limit ? `upto-${limit.amount}${limit.currency}` : '', window && window !== 'per_action' ? `per-${window}` : ''].filter(Boolean).join('-')
     .toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 64).replace(/^-+|-+$/g, '');
-  const rule: PolicyRule = { id, verb, decision, ...(to ? { when: to } : {}), ...(limit ? { limit } : {}), ...(window ? { window: window as PolicyWindow } : {}), ...(merchant ? { merchant } : {}), ...(note ? { note } : {}) };
+  const rule: PolicyRule = { id, verb, decision, ...(to ? { when: to } : {}), ...(limit ? { limit } : {}), ...(window ? { window: window as PolicyWindow } : {}), ...(merchant ? { merchant } : {}), ...(note ? { note } : {}), ...(unattended ? { approval: 'none' as const } : {}) };
   const parsed = parsePolicyFence(renderPolicyFence([rule]));
   if (!parsed.ok) throw opError('invalid_params', `That rule cannot be saved: ${parsed.error.message}. Nothing was changed.`, 'Shorten --merchant or --note, or pass --id with lowercase letters, digits, - or _ (at most 64).');
   return parsed.rules[0]!;
 }
 
 function describeRule(r: PolicyRule): string {
-  return `${r.decision} ${r.verb}${r.merchant ? ` at ${r.merchant}` : ''}${r.when ? ` to ${r.when}` : ''}${r.limit ? ` up to ${formatLimit(r.limit)}` : ''} (rule ${r.id})`;
+  return `${r.decision} ${r.verb}${r.merchant ? ` at ${r.merchant}` : ''}${r.when ? ` to ${r.when}` : ''}${r.limit ? ` up to ${formatLimit(r.limit)}` : ''}${r.approval === 'none' ? ' without asking each time' : ''} (rule ${r.id})`;
+}
+
+/** The preset a one-rule change keeps: the same preset, minus a preset rule the owner replaced (it becomes a user rule). */
+function keptPreset(approval: PolicyApproval | null, replaced: string): PolicyApproval['preset'] {
+  return approval?.preset ? { ...approval.preset, rule_ids: approval.preset.rule_ids.filter(id => id !== replaced) } : undefined;
 }
 
 async function startingRules(engine: BrainEngine, scope: PolicyScope): Promise<PolicyRule[]> {
@@ -135,6 +156,12 @@ async function editRules(engine: BrainEngine, scope: PolicyScope): Promise<Polic
   }
 }
 
+/** After a change the harness hooks read, served.json is published again (policy/served.ts); a failure is named, never fatal. */
+async function republish(engine: BrainEngine): Promise<void> {
+  const published = await (await import('../core/policy/served.ts')).tryPublishServedPolicy(engine);
+  if (!published.ok) process.stderr.write(`${published.code}: the harness hooks still read the previous policy (${published.message}). Run gbrain policy show to check it, or start gbrain serve, which publishes it again.\n`);
+}
+
 export async function runPolicy(engine: BrainEngine, args: string[]): Promise<void> {
   const [sub, ...rest] = args;
   const json = rest.includes('--json');
@@ -150,15 +177,20 @@ export async function runPolicy(engine: BrainEngine, args: string[]): Promise<vo
         const preset = findPreset(name);
         if (!preset) throw opError('invalid_params', `Unknown preset ${name}.`, `Run gbrain policy presets; known: ${POLICY_PRESETS.map(p => p.name).join(', ')}.`);
         const scope = scopeOf(rest);
-        const result = await applyPolicyChange(engine, { scope, rules: preset.rules, change: `set to the ${preset.name} preset` });
-        out(result, result.status === 'unchanged' ? `The ${scope} policy already is ${preset.name}.` : `The ${scope} policy is now ${preset.name} (revision ${result.revision}).`);
+        const served = await resolvePolicy(engine, scope);
+        const layered = layerPreset(preset, served.approval);
+        const result = await applyPolicyChange(engine, { scope, rules: layered.rules, preset: layered.preset, narrowingOnly: true, change: `set to the ${preset.name} preset${layered.user ? ` with ${layered.user} user rule(s) kept` : ''}` });
+        await republish(engine);
+        out(result, result.status === 'unchanged' ? `The ${scope} policy already is ${preset.name}.`
+          : `The ${scope} policy is now ${preset.name} (revision ${result.revision})${result.proof.method === 'narrowing_only' ? ', applied without a code because it only narrows what agents may do' : ''}.`);
         return;
       }
       case 'allow': case 'ask': case 'deny': {
         const scope = scopeOf(rest);
         const r = ruleFromArgs(sub, rest);
         const rules = [...(await startingRules(engine, scope)).filter(x => x.id !== r.id), r];
-        const result = await applyPolicyChange(engine, { scope, rules, change: describeRule(r) });
+        const result = await applyPolicyChange(engine, { scope, rules, change: describeRule(r), preset: keptPreset((await resolvePolicy(engine, scope)).approval, r.id) });
+        await republish(engine);
         out(result, result.status === 'unchanged' ? 'No change: that rule is already in force.' : `Rule in force: ${describeRule(r)} (revision ${result.revision}).`);
         return;
       }
@@ -166,6 +198,7 @@ export async function runPolicy(engine: BrainEngine, args: string[]): Promise<vo
         const scope = scopeOf(rest);
         const rules = await editRules(engine, scope);
         const result = await applyPolicyChange(engine, { scope, rules, change: `edited (${rules.length} rules)` });
+        await republish(engine);
         out(result, result.status === 'unchanged' ? 'No change.' : `Saved and approved revision ${result.revision}.`);
         return;
       }
@@ -173,6 +206,7 @@ export async function runPolicy(engine: BrainEngine, args: string[]): Promise<vo
         const revision = rest.find(a => !a.startsWith('-') && a !== flag(rest, '--scope'));
         if (!revision) throw opError('invalid_params', 'accept needs a revision.', 'Run gbrain policy show to see the revision, then gbrain policy accept <revision>.');
         const result = await acceptRevision(engine, scopeOf(rest), revision);
+        await republish(engine);
         out(result, `Approved revision ${result.revision}; agents are served it now.`);
         return;
       }
@@ -194,12 +228,14 @@ export async function runPolicy(engine: BrainEngine, args: string[]): Promise<vo
           if (bad) setCliExitVerdict(1);
           return;
         }
+        await republish(engine);
         const view = await describePolicy(engine, scopes);
         out(view, served.map(p => {
           const fix = stateFix(p);
           return [`${p.scope} policy (${POLICY_SLUGS[p.scope]}): ${p.state}${p.served_revision ? `, serving revision ${p.served_revision}` : ''}`,
             ...(p.authoritative ? renderPolicyFence(p.rules).split('\n').slice(1, -1) : []),
-            ...(p.approval ? [`Approved by ${p.approval.proof.by} (${p.approval.proof.method}) at ${p.approval.proof.at}: ${p.approval.change}`] : []),
+            ...(p.approval ? [`Approved by ${p.approval.proof.by} (${p.approval.proof.method}) at ${p.approval.proof.at}: ${p.approval.change}`,
+              `Preset: ${p.approval.preset ? `${p.approval.preset.name} (version ${p.approval.preset.version}), with ${p.rules.length - p.approval.preset.rule_ids.length} user rule(s)` : 'none (user rules only)'}`] : []),
             ...(fix ? [`Next: ${fix.argv?.join(' ') ?? ''} (${fix.why})`] : [])].join('\n');
         }).join('\n\n'));
         return;
@@ -207,11 +243,53 @@ export async function runPolicy(engine: BrainEngine, args: string[]): Promise<vo
       case 'status': {
         const served = await Promise.all(POLICY_SCOPES.map(s => resolvePolicy(engine, s)));
         const fetches = await lastFetches(engine);
-        out({ scopes: served.map(p => ({ scope: p.scope, state: p.state, served_revision: p.served_revision })), clients: fetches },
-          [...served.map(p => `${p.scope}: ${p.state}${p.served_revision ? ` (revision ${p.served_revision})` : ''}`),
+        const enforcement = await readEnforcement(engine);
+        const mode = enforcement.mode;
+        const reset = unverifiedFix(enforcement);
+        const enforcedBy = (await import('../core/setup/policy-hook.ts')).policyHookHealth().filter(h => h.present).map(h => ({ harness: h.harness, state: h.state, last_seen: h.last_seen }));
+        out({ enforcement: mode, enforced_by: enforcedBy, ...(enforcement.unverified ? { enforcement_unverified: enforcement.unverified } : {}), scopes: served.map(p => ({ scope: p.scope, state: p.state, served_revision: p.served_revision, ...(p.reapproval ? { code: 'policy_upgrade_reapproval' } : {}) })), clients: fetches },
+          [`Enforcement: ${describeMode(mode)}`, ...(reset ? [`Warning: ${reset.why} Next: ${reset.argv!.join(' ')}`] : []), ...served.map(p => `${p.scope}: ${p.state}${p.served_revision ? ` (revision ${p.served_revision})` : ''}${p.reapproval ? ' (policy_upgrade_reapproval: run gbrain policy show, then accept the revision it names)' : ''}`),
             fetches === null ? 'The MCP request log could not be read, so the last fetch per client is unknown.'
               : fetches.length ? 'Last fetched by:' : 'No client has fetched the policy over MCP yet.',
-            ...(fetches ?? []).map(f => `  ${f.client}: ${f.operation} at ${f.last_fetched}`)].join('\n'));
+            ...(fetches ?? []).map(f => `  ${f.client}: ${f.operation} at ${f.last_fetched}`),
+            'Harness policy hooks on this machine:', ...enforcedBy.map(h => `  ${h.harness}: ${h.state}${h.last_seen ? `, last ran ${h.last_seen}` : ''}`)].join('\n'));
+        return;
+      }
+      case 'enforce': {
+        const mode = parseEnforcementMode(rest.find(a => !a.startsWith('-')));
+        if (!mode) throw opError('invalid_params', 'enforce needs a mode.', `Run gbrain policy enforce ${ENFORCEMENT_MODES.join('|')} (on and off are aliases for enforced and advisory).`);
+        const result = await setEnforcement(engine, mode);
+        await republish(engine);
+        out(result, result.status === 'unchanged' ? `Enforcement already is ${mode}.` : `Enforcement is now ${describeMode(mode)}`);
+        return;
+      }
+      case 'approve': {
+        const id = rest.find(a => !a.startsWith('-'));
+        if (!id) throw opError('invalid_params', 'approve needs the approval id from policy_approval_required.', 'Run gbrain policy approve <approval_id>.');
+        const record = await approveAction(engine, id);
+        const retry = record.op.startsWith('hook:') ? 'The agent can retry now: the same tool call, once.' : `The agent can retry the same call with approval_id ${record.id} now.`;
+        out({ approval_id: record.id, op: record.op, effect: record.effect, valid_until: record.valid_until }, `Approved ${record.op} (${describeEffect(record.effect)}) once, until ${record.valid_until}. ${retry}`);
+        return;
+      }
+      case 'setup': {
+        const m = await import('./policy-setup.ts');
+        const { resolveGbrainBin, absoluteGbrainBin } = await import('../core/gbrain-bin.ts');
+        const opts = { harness: m.harnessOf(rest, null), preset: flag(rest, '--preset'), dryRun: rest.includes('--dry-run'),
+          gbrainBin: absoluteGbrainBin(flag(rest, '--gbrain-bin') ?? resolveGbrainBin()), gbrainHome: process.env.GBRAIN_HOME?.trim() || undefined };
+        if (!json) process.stderr.write((await m.setupPlan(engine, opts)).join('\n') + '\n');
+        const result = await m.policySetup(engine, opts);
+        out(result, m.describeSetup(result));
+        if (!opts.dryRun && (result.protection === 'not_active' || result.protection === 'needs_retrust')) setCliExitVerdict(1);
+        return;
+      }
+      case 'test': {
+        const m = await import('./policy-setup.ts');
+        const tool = rest.find((a, i) => !a.startsWith('-') && !['--input', '--harness'].includes(rest[i - 1] ?? ''));
+        if (!tool) throw opError('invalid_params', 'test needs a tool name.', 'Run gbrain policy test <tool> [--input <json>], e.g. gbrain policy test Bash --input \'{"command":"gbrain delete x --purge"}\'.');
+        let input: unknown = {};
+        try { input = JSON.parse(flag(rest, '--input') ?? '{}'); } catch { throw opError('invalid_params', '--input is not JSON.', 'Pass the tool input as one JSON object, e.g. --input \'{"command":"ls"}\'.'); }
+        const result = await m.policyTest(engine, { tool, input, harness: m.harnessOf(rest, 'claude-code') });
+        out(result, m.describeTest(result));
         return;
       }
     }

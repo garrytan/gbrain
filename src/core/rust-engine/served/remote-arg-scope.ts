@@ -1,0 +1,298 @@
+/**
+ * The brain server's scope for a remote caller's member call whose privacy and sources come from arguments the client
+ * chose (lane L3, slices h0 and g0; coordinator rulings EMBER-L3-a1-hand and EMBER-L3-a1-guards). The server does not
+ * trust those arguments. Before the member runs, it sets them from the call's frame:
+ *  - `getPage` reads under the remote read policy of this brain for this caller (`resolveExcludePrivatePages(engine,
+ *    true)`, under the caller access record the served session set), whatever the client sent or left out;
+ *  - every other member's page privacy flag (`excludePrivate`) is true, which applies the caller's own page policy
+ *    (fail-closed: on a brain whose operator relaxed privacy for remote reads, these members answer less than get_page);
+ *    an inbound-link read counts only links whose origin page is in the target's source (`originSameSource`), and a
+ *    target the caller may not read answers nothing;
+ *    a fact read's `worldOnly` is what an in-process remote caller sends (`worldOnlyFacts(true)`), and its `remote` is
+ *    true; a purge-withdrawal read is world-only unless the caller may read private facts; a brief read sent with no page policy (`none`) is served the caller's (`caller`);
+ *  - the sources are narrowed to the source grant of the call's member claim (member-claim.ts), read as in process
+ *    (ops/context.ts sourceScopeOpts): a non-empty allowlist is the grant, else the claim's scalar source is. A call
+ *    with no claim names no grant, so nothing is read (a remote operation on the client sends its caller's claim, on
+ *    the served wire and on the owner socket alike: operation-load.ts, member-claim.ts memberClaimOf). A scalar source,
+ *    a ref or a target outside the grant is left out, and a page id the caller may not read (its source outside the
+ *    grant, or the page hidden from the caller: persistence/page-visibility.ts remotePageAccess) is dropped, as is a
+ *    relationship-note subject the caller may not read;
+ *  - a scope that names no granted source, or no ref or id is left, answers the member's empty answer (the value the
+ *    store gives for a scope that reads no page) and nothing is read: a member never runs with an empty source list,
+ *    which some members read as every source. The one exception is the link-target list of a record read
+ *    (`referrerSources`), which both stores read as "no source": its readable pages still answer their status.
+ * The page check and the member's own read are two reads: a page whose readers change between them is answered as the
+ * check saw it.
+ * `readPageHiddenFromCaller` keeps the policy part the client chose (`read` or `access`; anything else is `read`): both
+ * run under the caller's access record, and the in-process subagent path sends `access`. For a source outside the grant
+ * it answers true (hidden) without a read. Within the grant it still tells its caller whether a page it may not read
+ * exists, as it does in process.
+ * A local caller's call runs unchanged. remote-member-policy.ts routes the members of ARG_SCOPES here on both served
+ * call paths (a call frame and a call in a transaction the caller holds).
+ */
+import { currentMemberClaim } from '../../member-claim.ts';
+import { resolveExcludePrivatePages, worldOnlyFacts } from '../../search/private-visibility.ts';
+import { phrasePattern } from '../../search/exact-scan.ts';
+import type { BrainEngine } from '../../engine.ts';
+
+type Member = (...args: unknown[]) => Promise<unknown>;
+type Raw = Record<string, unknown>;
+type Grant = ReadonlySet<string>;
+
+/**
+ * A scope's verdict: the arguments the member runs with (and, when the scope changed the positions an answer row names,
+ * how a row maps back onto the client's arguments), or the answer given without a read.
+ */
+type Verdict = { args: unknown[]; mapRow?: (row: Raw) => Raw } | { empty: unknown };
+/** One member's scope for a remote caller with source grant `grant`. */
+type ArgScope = (engine: BrainEngine, grant: Grant, args: unknown[]) => Promise<Verdict> | Verdict;
+
+/** The source grant of the current claim: its non-empty allowlist, else its scalar source; null with no claim. */
+function grantedSources(): Grant | null {
+  const claim = currentMemberClaim();
+  if (!claim) return null;
+  const allowed = claim.allowedSources;
+  return new Set(allowed && allowed.length > 0 ? allowed : [claim.sourceId]);
+}
+
+const obj = (given: unknown): Raw => (typeof given === 'object' && given !== null && !Array.isArray(given) ? { ...(given as Raw) } : {});
+const strings = (given: unknown): string[] => (Array.isArray(given) ? given.filter((x): x is string => typeof x === 'string') : []);
+const run = (...args: unknown[]): Verdict => ({ args });
+const empty = (answer: unknown): Verdict => ({ empty: answer });
+
+/**
+ * The `sourceId` / `sourceIds` of `opts` narrowed to the grant, or null when no granted source is left. A non-empty
+ * `sourceIds` wins and drops `sourceId`; a lone `sourceId` stays when granted; a scope with neither reads every
+ * source, so it is given the grant.
+ */
+function narrowSources(opts: Raw, grant: Grant): Raw | null {
+  const ids = Array.isArray(opts.sourceIds) && opts.sourceIds.length > 0 ? (opts.sourceIds as unknown[]) : null;
+  const { sourceId, sourceIds: _ids, ...rest } = opts;
+  if (ids) {
+    const kept = ids.filter((id): id is string => typeof id === 'string' && grant.has(id));
+    return kept.length > 0 ? { ...rest, sourceIds: kept } : null;
+  }
+  if (typeof sourceId === 'string') return grant.has(sourceId) ? { ...rest, sourceId } : null;
+  return grant.size > 0 ? { ...rest, sourceIds: [...grant] } : null;
+}
+
+/** A source list (a list field the member reads as "these sources") narrowed to the grant; a missing list is the grant. */
+function narrowList(given: unknown, grant: Grant): string[] {
+  return Array.isArray(given) ? strings(given).filter(id => grant.has(id)) : [...grant];
+}
+
+/** A page read scope or policy (PageReadScope, PageReadPolicy): sources narrowed, the caller's page policy on. */
+function pageScope(given: unknown, grant: Grant): Raw | null {
+  const narrowed = narrowSources(obj(given), grant);
+  return narrowed && { ...narrowed, excludePrivate: true };
+}
+
+/** Options whose `excludePrivate` the server sets to true. */
+const privateOff = (given: unknown): Raw => ({ ...obj(given), excludePrivate: true });
+
+/** A brief read's options: no page policy (`none`) becomes the caller's (`caller`); `caller` and `floor` pass. */
+const briefOpts = (given: unknown): Raw => {
+  const opts = obj(given);
+  return opts.privacy === 'caller' || opts.privacy === 'floor' ? opts : { ...opts, privacy: 'caller' };
+};
+
+type Ref = { source_id: string; slug: string };
+const refKey = (r: Ref) => `${r.source_id}\u0000${r.slug}`;
+
+/** The keys (`refKey`) of the refs among `refs` in a granted source that name a page the caller may read. */
+async function readableRefKeys(engine: BrainEngine, grant: Grant, refs: readonly Ref[]): Promise<Set<string>> {
+  const granted = refs.filter(r => grant.has(r.source_id));
+  if (granted.length === 0) return new Set();
+  const { remotePageAccess } = await import('../../persistence/page-visibility.ts');
+  return (await remotePageAccess(engine, granted.map(r => ({ source_id: r.source_id, slug: r.slug })))).readable;
+}
+
+/** The page ids among `given` that name a page the caller may read in a granted source, in their order. */
+async function readableIds(engine: BrainEngine, grant: Grant, given: unknown): Promise<Set<number>> {
+  const ids = (Array.isArray(given) ? given : []).filter((id): id is number => typeof id === 'number' && Number.isSafeInteger(id));
+  if (ids.length === 0 || grant.size === 0) return new Set();
+  const refs = (await engine.listPageRefsByIds([...new Set(ids)])).filter(r => grant.has(r.source_id));
+  const readable = await readableRefKeys(engine, grant, refs);
+  return new Set(refs.filter(r => readable.has(refKey(r))).map(r => Number(r.id)));
+}
+
+/** The refs (`{source_id, slug}`) among `given` in a granted source. */
+const grantedRefs = (given: unknown, grant: Grant): Raw[] =>
+  (Array.isArray(given) ? given : []).filter((r): r is Raw => typeof r === 'object' && r !== null && typeof (r as Raw).source_id === 'string' && grant.has((r as Raw).source_id as string));
+
+/**
+ * An inbound-link read `(slug, sourceId, opts)`: the target must be a page the caller may read in a granted source (in
+ * process a remote entity card reads its page first); the caller's page policy applies, and a link's origin page must
+ * be in the same source (`originSameSource`), as a remote entity card sends in process (verbs/entity-card.ts).
+ */
+const inbound = (answer: unknown): ArgScope => async (engine, grant, [slug, sourceId, opts, ...rest]) => {
+  if (typeof sourceId !== 'string' || typeof slug !== 'string') return empty(answer);
+  const target = { source_id: sourceId, slug };
+  return (await readableRefKeys(engine, grant, [target])).has(refKey(target))
+    ? run(slug, sourceId, { ...privateOff(opts), originSameSource: true }, ...rest) : empty(answer);
+};
+
+/** A page-policy read keyed by one slug `(slug, policy, ...)`. */
+const slugPolicy = (answer: unknown): ArgScope => (_e, grant, [slug, policy, ...rest]) => {
+  const scope = pageScope(policy, grant);
+  return scope ? run(slug, scope, ...rest) : empty(answer);
+};
+
+/** A page-policy read keyed by refs `(refs, policy?)`: refs outside the grant are left out. */
+const refsPolicy: ArgScope = (_e, grant, [refs, policy, ...rest]) => {
+  const kept = grantedRefs(refs, grant);
+  const scope = pageScope(policy, grant);
+  return kept.length > 0 && scope ? run(kept, scope, ...rest) : empty([]);
+};
+
+/**
+ * A referrer read keyed by index-aligned targets: targets outside the grant are left out (with their slugs and, for
+ * the record read, their result indexes, so an answer row still names the caller's own target), the referrer sources
+ * are narrowed, and the caller's page policy applies.
+ */
+const referrers = (indexed: boolean): ArgScope => (_e, grant, [target, scope, ...rest]) => {
+  const t = obj(target);
+  const sources = Array.isArray(t.sources) ? (t.sources as unknown[]) : [];
+  const keep = sources.map((s, i) => (typeof s === 'string' && grant.has(s) ? i : -1)).filter(i => i >= 0);
+  const pick = (field: unknown) => (Array.isArray(field) ? keep.map(i => field[i]) : field);
+  const s = obj(scope);
+  const referrerSources = narrowList(s.referrerSources, grant);
+  if (keep.length === 0 || referrerSources.length === 0) return empty([]);
+  const next: Raw = { ...t, sources: pick(t.sources), slugs: pick(t.slugs), ...(indexed ? { indexes: pick(t.indexes) } : {}) };
+  return run(next, { ...s, referrerSources, excludePrivate: true }, ...rest);
+};
+
+/** The closed table: members whose privacy or sources come from arguments a remote client chose. */
+const ARG_SCOPES: Readonly<Record<string, ArgScope>> = {
+  getPage: async (engine, grant, [slug, opts, ...rest]) => {
+    const narrowed = narrowSources(obj(opts), grant);
+    if (!narrowed) return empty(null);
+    return run(slug, { ...narrowed, excludePrivate: await resolveExcludePrivatePages(engine, true) }, ...rest);
+  },
+  countInboundLinks: inbound(0),
+  readEntityInboundEdges: inbound([]),
+  countWorldFacts: (_e, grant, [opts, ...rest]) => {
+    const o = obj(opts);
+    return typeof o.sourceId === 'string' && grant.has(o.sourceId) ? run({ ...o, worldOnly: worldOnlyFacts(true), excludePrivate: true }, ...rest) : empty(0);
+  },
+  readEntityNewestFacts: (_e, grant, [q, ...rest]) => {
+    const o = obj(q);
+    return typeof o.sourceId === 'string' && grant.has(o.sourceId) ? run({ ...o, remote: true, worldOnly: worldOnlyFacts(true) }, ...rest) : empty([]);
+  },
+  listCorePageRows: (_e, grant, [spec, ...rest]) => {
+    const s = obj(spec);
+    const sourceIds = narrowList(Array.isArray(s.sourceIds) && s.sourceIds.length > 0 ? s.sourceIds : undefined, grant);
+    return sourceIds.length > 0 ? run({ ...s, sourceIds, excludePrivate: true, forCaller: true }, ...rest) : empty([]);
+  },
+  listEntityIdentityRows: (_e, grant, [filter, ...rest]) => {
+    const f = obj(filter);
+    const allowedSources = narrowList(f.allowedSources, grant);
+    if (allowedSources.length === 0 || (f.slugSourceId !== undefined && !(typeof f.slugSourceId === 'string' && grant.has(f.slugSourceId)))) return empty([]);
+    return run({ ...f, allowedSources, excludePrivate: true }, ...rest);
+  },
+  listExactRescanChunks: async (engine, grant, [pageIds, opts, ...rest]) => {
+    const ok = await readableIds(engine, grant, pageIds);
+    const kept = (Array.isArray(pageIds) ? pageIds : []).filter(id => ok.has(id as number));
+    return kept.length > 0 ? run(kept, privateOff(opts), ...rest) : empty([]);
+  },
+  readExactSnippetChunks: async (engine, grant, [keys, opts, ...rest]) => {
+    const list = Array.isArray(keys) ? (keys as unknown[]) : [];
+    const ok = await readableIds(engine, grant, list.map(k => obj(k).pageId));
+    const at = list.map((k, i) => (ok.has(obj(k).pageId as number) ? i : -1)).filter(i => i >= 0);
+    // The answer's `i` is the 1-based position of a key in the list sent; mapRow puts it back on the client's list.
+    return at.length > 0 ? { args: [at.map(i => list[i]), privateOff(opts), ...rest], mapRow: row => ({ ...row, i: at[Number(row.i) - 1]! + 1 }) } : empty([]);
+  },
+  // In process `worldOnly` is the snapshot's own view (page-state/snapshot.ts); a caller that may not read private facts
+  // gets the world-only rows whatever it sent.
+  listGlobalPurgeWithdrawals: (_e, grant, [sourceId, hashes, worldOnly, ...rest]) =>
+    typeof sourceId === 'string' && grant.has(sourceId) ? run(sourceId, hashes, worldOnly === true || worldOnlyFacts(true), ...rest) : empty([]),
+  listReadablePageSlugs: (_e, grant, [sourceId, slugs, scope, ...rest]) => {
+    const s = pageScope(scope, grant);
+    return typeof sourceId === 'string' && grant.has(sourceId) && s ? run(sourceId, slugs, s, ...rest) : empty([]);
+  },
+  listRecordMetadataRows: async (engine, grant, [pageIds, scope, ...rest]) => {
+    const ok = await readableIds(engine, grant, pageIds);
+    const kept = (Array.isArray(pageIds) ? pageIds : []).filter(id => ok.has(id as number));
+    const s = obj(scope);
+    const referrerSources = narrowList(s.referrerSources, grant);
+    // An empty `referrerSources` reads no link target in either store, so the readable pages still answer their status.
+    return kept.length > 0 ? run(kept, { ...s, referrerSources, excludePrivate: true }, ...rest) : empty({ status: [], links: [] });
+  },
+  // The store read does not filter a target by source, so this member keeps its a1-arg-guards.tsv row.
+  listRelationshipNoteRows: async (engine, grant, [subjects, opts, ...rest]) => {
+    const granted = grantedRefs(subjects, grant).filter((r): r is Raw & Ref => typeof r.slug === 'string');
+    const readable = await readableRefKeys(engine, grant, granted);
+    const kept = granted.filter(r => readable.has(refKey(r)));
+    return kept.length > 0 ? run(kept, privateOff(opts), ...rest) : empty([]);
+  },
+  probePageTypes: (_e, grant, [sets, scope, ...rest]) => {
+    const s = pageScope(scope, grant);
+    if (s) return run(sets, s, ...rest);
+    // A scope that reads no page: every probe is false, and a non-empty set lists the types found, none.
+    const list = Array.isArray(sets) ? (sets as unknown[]) : [];
+    return empty({ present: list.map(() => false), available: list.some(set => Array.isArray(set) && set.length > 0) ? [] : null });
+  },
+  probeTargetRows: slugPolicy([]),
+  resolveChainAnchorRows: slugPolicy([]),
+  readAdmittedPageDateFields: refsPolicy,
+  readPageSynopses: refsPolicy,
+  readBriefEditPage: (_e, grant, [sourceId, slug, maxBytes, opts, ...rest]) =>
+    typeof sourceId === 'string' && grant.has(sourceId) ? run(sourceId, slug, maxBytes, briefOpts(opts), ...rest) : empty(null),
+  readBriefEntityPages: (_e, grant, [sourceId, slugs, opts, ...rest]) =>
+    typeof sourceId === 'string' && grant.has(sourceId) ? run(sourceId, slugs, briefOpts(opts), ...rest) : empty([]),
+  readBriefTimelineEntry: async (engine, grant, [pageId, since, opts, ...rest]) =>
+    (await readableIds(engine, grant, [pageId])).has(pageId as number) ? run(pageId, since, briefOpts(opts), ...rest) : empty(null),
+  readLongPageSizes: (_e, grant, [ids, scope, ...rest]) => {
+    const s = pageScope(scope, grant);
+    return s ? run(ids, s, ...rest) : empty([]);
+  },
+  readPageHiddenFromCaller: (_e, grant, [sourceId, slug, opts, ...rest]) => {
+    if (!(typeof sourceId === 'string' && grant.has(sourceId))) return empty(true);
+    const policy = obj(opts).policy === 'access' ? 'access' : 'read';
+    return run(sourceId, slug, { ...obj(opts), policy }, ...rest);
+  },
+  readReferrerGroupRows: referrers(false),
+  readReferrerRecordCandidates: referrers(true),
+  // The observed referrer types an unknown-type refusal of get_backlinks names: the same target and referrer scope.
+  readReferrerTypes: referrers(false),
+  // The pages of one source due for a mention scan since a count time: a source outside the grant counts nothing, and
+  // only pages the caller may read are counted (mentions/coverage.ts sends excludePrivate for a remote caller in process).
+  countMentionDueSince: (_e, grant, [sourceId, since, mentionVersion, opts, ...rest]) =>
+    typeof sourceId === 'string' && grant.has(sourceId) ? run(sourceId, since, mentionVersion, privateOff(opts), ...rest) : empty(0),
+  // The pages a guest stamp may ride on (guests/stamp-readable.ts readableGuestRefs), live or soft-deleted: an id or a ref
+  // outside the grant is left out, and the caller's page policy applies whatever flag the client sent.
+  readGuestRefPages: async (engine, grant, [ids, keys, , ...rest]) => {
+    const wanted = (Array.isArray(ids) ? ids : []).filter((n): n is number => typeof n === 'number' && Number.isSafeInteger(n));
+    const kept = wanted.length > 0 ? (await engine.listPageRefsByIds([...new Set(wanted)])).filter(r => grant.has(r.source_id)).map(r => Number(r.id)) : [];
+    const refs = grantedRefs(keys, grant).map(r => ({ source_id: r.source_id, slug: r.slug }));
+    return kept.length > 0 || refs.length > 0 ? run(kept, refs, true, ...rest) : empty([]);
+  },
+  readSiblingGroupRows: (_e, grant, [sourceId, slugs, opts, ...rest]) =>
+    typeof sourceId === 'string' && grant.has(sourceId) ? run(sourceId, slugs, privateOff(opts), ...rest) : empty([]),
+  // The probe asks whether the caller's readable sources hold nothing while others do: they are its grant, whatever it sent.
+  readSourcesNotReadable: (_e, grant, [, opts, ...rest]) => (grant.size > 0 ? run([...grant], privateOff(opts), ...rest) : empty(false)),
+  scanExactBatch: (_e, grant, [opts, ...rest]) => {
+    const o = obj(opts);
+    const s = narrowSources(o, grant);
+    if (s) return run({ ...s, excludePrivate: true, remote: true }, ...rest);
+    // A scope that reads no page answers no rows; null stays the answer for a phrase with no searchable word.
+    return empty(typeof o.phrase === 'string' && phrasePattern(o.phrase) ? [] : null);
+  },
+};
+
+/** The member wrapped in its scope for a remote caller, or undefined when the member is not in the table. */
+export function remoteArgScope(engine: object, member: string, plain: Member, isRemote: () => boolean): Member | undefined {
+  const scope = Object.hasOwn(ARG_SCOPES, member) ? ARG_SCOPES[member]! : undefined;
+  if (!scope) return undefined;
+  return async (...args) => {
+    if (!isRemote()) return plain(...args);
+    // A call with no claim names no grant: every scope answers its empty answer for the empty grant.
+    const grant = grantedSources() ?? new Set<string>();
+    const verdict = await scope(engine as BrainEngine, grant, args);
+    if ('empty' in verdict) return verdict.empty;
+    if (grant.size === 0) throw new Error(`the ${member} scope ran a read with no granted source`);
+    const rows = await plain(...verdict.args);
+    const mapRow = verdict.mapRow;
+    return mapRow && Array.isArray(rows) ? rows.map(row => mapRow(row as Raw)) : rows;
+  };
+}

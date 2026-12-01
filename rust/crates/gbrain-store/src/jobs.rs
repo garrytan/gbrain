@@ -52,7 +52,7 @@
 //! Postgres transaction reads one `now()`. A millisecond duration becomes `round(ms * 1000)` µs.
 //!
 //! Two claims never take the same `waiting` row, which is what `FOR UPDATE SKIP LOCKED` gives the
-//! SQL engines. With one writer, the write transaction is the lock. With concurrent writes on, a
+//! SQL engines. While explicit transactions hold the writer (`serialized_transactions`), the write transaction is the lock. With concurrent writes on, a
 //! claim reads the claim index up to the row it takes; when another claim, completion or
 //! submission commits a change to that part of the index first, the claim conflicts and runs
 //! again on the new state, so it takes the next job. `FOR KEY SHARE` on a lease (the fence) has
@@ -283,7 +283,7 @@ fn owned_key(owner: i64, id: i64) -> Vec<u8> {
 /// The id prefix of every page embedding lease (page-embedding-lease.ts `PAGE_EMBEDDING_LEASE_PREFIX`).
 const PAGE_EMBEDDING_LEASE_PREFIX: &str = "embed-page:";
 
-fn lock_key(id: &str) -> Vec<u8> {
+pub(crate) fn lock_key(id: &str) -> Vec<u8> {
     let mut k = prefix(LOCK);
     k.extend_from_slice(id.as_bytes());
     k
@@ -2050,19 +2050,22 @@ impl Store {
             .collect())
     }
 
-    /// `assertCycleLease`: the lease is held under this token and unexpired.
+    /// `assertCycleLease`: the lease is held under this token and unexpired. The fence's `FOR KEY SHARE` is skipped while
+    /// explicit transactions hold the writer (`serialized_transactions`), which this fn asserts.
     pub fn assert_cycle_lease(&self, lock_id: &str, acquisition_token: &str) -> Result<bool> {
         self.assert_cycle_lease_fenced(lock_id, acquisition_token, None)
     }
 
     /// `assert_cycle_lease` under the caller's host fence: the host's lease must be held, and when the lock is held
     /// under this token it must have been taken under this fence's epoch (`lease_lost` otherwise).
+    /// In multi-user mode it passes through its row in `lock_skips::MULTIUSER_PROVEN` (read set, `assert_cycle_lease_refuses_when_the_lock_is_retaken`): a concurrent writer of what the lock protected refuses the commit `write_conflict`.
     pub fn assert_cycle_lease_fenced(
         &self,
         lock_id: &str,
         acquisition_token: &str,
         fence: Option<&LeaseToken>,
     ) -> Result<bool> {
+        self.assert_serialized_transactions("assertCycleLease")?;
         uuid_arg("assertCycleLease", acquisition_token)?;
         let now = self.lease_clock();
         let read = self.read()?;

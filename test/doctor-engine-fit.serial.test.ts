@@ -192,7 +192,6 @@ describe('pgliteScaleCheck', () => {
     expect((await pgliteScaleCheck(chunkEngine(10, 100_000)))!.status).toBe('ok');
     expect((await pgliteScaleCheck(chunkEngine(1500, 100_000)))!.message).toContain(String(PGLITE_SCALE_PAGE_THRESHOLD));
   });
-
   test('getStats throwing → null (other checks own that failure)', async () => {
     const engine = {
       kind: 'pglite',

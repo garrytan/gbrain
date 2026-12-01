@@ -65,6 +65,17 @@ pub struct MentionIndexRecount {
     pub pending: i64,
     pub fingerprint: String,
     pub expected_fingerprint: Option<String>,
+    /// The ISO time (microseconds) of the clock reading taken with the `pending` count; saved less
+    /// `MENTION_COUNT_MARGIN_US`. Unset: the write's own time less the margin.
+    #[serde(default)]
+    pub counted_at: Option<String>,
+}
+
+/// `countPagesDueForMentionsAt(q)`: the due count and the clock reading taken with it (ISO, microseconds).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct MentionDueCount {
+    pub n: u64,
+    pub counted_at: String,
 }
 
 /// `countPagesDueForMentions(q)`.
@@ -387,8 +398,17 @@ impl Store {
     /// row (pending, counted_at, the fingerprint; `complete` becomes `pending` above 0) while its
     /// fingerprint is still `expected_fingerprint`; a source with no row is untouched.
     pub fn recount_mention_index_status(&self, q: &MentionIndexRecount) -> Result<()> {
+        let counted = match q.counted_at.as_deref() {
+            None => None,
+            Some(t) => Some(parse_iso(t).ok_or_else(|| {
+                StoreError::invalid(format!(
+                    "recountMentionIndexStatus: countedAt is not an ISO time: {t:?}"
+                ))
+            })?),
+        };
         let now = crate::env::transaction_clock::transaction_now()
             .unwrap_or_else(|| self.env.now_micros());
+        let counted_at_us = counted.unwrap_or(now) - crate::mention_state::MENTION_COUNT_MARGIN_US;
         self.write(|tx| {
             let Some(mut row) = crate::mention_state::read_status(&*tx, &q.source_id)? else {
                 return Ok(());
@@ -397,7 +417,7 @@ impl Store {
                 return Ok(());
             }
             row.pending = q.pending;
-            row.counted_at_us = Some(now);
+            row.counted_at_us = Some(counted_at_us);
             row.policy_fingerprint = Some(q.fingerprint.clone());
             row.updated_at_us = now;
             if row.state == "complete" && q.pending > 0 {
@@ -412,6 +432,18 @@ impl Store {
     /// `aliases`, also the pages of its types whose derived aliases are behind; `exclude_private`
     /// leaves out the pages the page policy hides.
     pub fn count_pages_due_for_mentions(&self, q: &MentionDueQuery) -> Result<u64> {
+        Ok(self.count_pages_due_for_mentions_at(q)?.n)
+    }
+
+    /// `countPagesDueForMentionsAt(q)`: the count of `count_pages_due_for_mentions` and the clock
+    /// reading taken just before the read it counts in. A status write that saves the count passes the
+    /// reading as `counted_at`, so a page written after the count is never older than the saved bound.
+    /// The reading is `Env::clock_micros`, the time of the statement as Postgres's
+    /// `statement_timestamp()` is: inside a transaction-bound store `now_micros` is the transaction's
+    /// start, which can be long before the count.
+    // READ COMMITTED only: under REPEATABLE READ the saved cutoff can be newer than the snapshot.
+    pub fn count_pages_due_for_mentions_at(&self, q: &MentionDueQuery) -> Result<MentionDueCount> {
+        let counted_at = self.env.clock_micros();
         let read = self.read()?;
         let mut owner_only = OwnerOnlyCache::default();
         let mut n = 0u64;
@@ -435,7 +467,10 @@ impl Store {
                 n += 1;
             }
         }
-        Ok(n)
+        Ok(MentionDueCount {
+            n,
+            counted_at: iso(counted_at),
+        })
     }
 
     /// `readIdentitySiblingCandidates(sourceId, q)`: live pages of the source whose type is one of

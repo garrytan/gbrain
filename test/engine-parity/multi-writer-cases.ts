@@ -210,7 +210,7 @@ export const MW_CASES: readonly MwCase[] = [
     members: ['acquireCycleLock', 'transaction', 'assertCycleLease', 'putPage', 'readPageSnapshot'],
     storeTests: {
       runnable: ['c06_stale_holder_data_write_refused_by_its_token', 'c06_old_holder_cannot_refresh_release_or_write_after_a_takeover', 'c06_partitioned_host_claims_and_leases_are_refused_by_reason', 'c06_stale_holder_data_write_refused_by_its_token_multi_writer', 'c06_partitioned_host_old_epoch_work_refused_multi_writer'],
-      pending: [],
+      pending: ['c06_fenced_transaction_rechecks_its_lease_at_commit_multi_writer'],
     },
     cells: {
       pglite: RUNS, postgres: RUNS,

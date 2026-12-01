@@ -53,6 +53,7 @@ import { chmodSync, lstatSync, unlinkSync } from 'node:fs';
 import type { BrainEngine } from '../../engine.ts';
 import { withRequestSignal } from '../../request-signal.ts';
 import { withReadDeadline } from '../../read-deadline.ts';
+import { withNativeCallDeadline } from '../native-call-deadline.ts';
 import { withCallerAccess, withoutCallerAccess, type CallerAccess } from '../../search/private-visibility.ts';
 import { parseMemberClaim, withMemberClaim } from '../../member-claim.ts';
 import { claimLocalIpcBinding, isWindowsIpcPipe } from '../../context/ipc-path.ts';
@@ -101,6 +102,8 @@ export interface OwnerServerOptions {
   serve?: boolean;
   /** Whole operations clients may forward, by name. */
   wholeOperations?: Readonly<Record<string, OwnerWholeOperation>>;
+  /** The registry operations the `runOperation` whole operation runs; the hello lists them (protocol.ts `operations`). */
+  forwardedOperations?: readonly string[];
   /** The frame cap; tests lower it to reach `response_too_large`. */
   maxFrameBytes?: number;
   /** Bounds on the owner's memory (OWNER_IPC_MAX_QUEUED and friends); tests lower them to reach `owner_busy`. */
@@ -154,7 +157,7 @@ export interface PendingCall {
   deadlineAt?: number;
   /** The deadline as the caller gave it, in ms from arrival, for the error. */
   deadlineMs?: number;
-  /** True for a call that can write: a whole operation, or a member that does not only read. */
+  /** True for a call that can write: a whole operation other than the snapshot ones, or a member that does not only read. */
   write: boolean;
   /** The member the writer gate is asked about: null for a whole operation (it may open its own transaction). */
   gateMember: string | null;
@@ -252,6 +255,33 @@ function holdExpired(call: PendingCall, earlier: string): void {
   call.timer?.clear();
   call.reply({ t: 'result', id: call.id, ok: false, error: callError(call, ownerEarlierCallRunning(call.member, earlier, call.deadlineMs ?? 0)) });
   call.controller.abort(timeoutReason());
+}
+
+/**
+ * Whole operations that never take the writer, so the writer gate does not hold them back: `snapshotStore` copies one
+ * committed generation into a new directory and `snapshotStatus` reads what the owner remembers (store-snapshot.ts).
+ * In process neither waits for an open transaction, and a client's call must not wait for one either.
+ */
+const WRITER_FREE_WHOLE_OPERATIONS: ReadonlySet<string> = new Set(['snapshotStore', 'snapshotStatus']);
+
+/**
+ * Tells the pump whether a queued call is held back by the writer gate. While any call is held, one `wake` is booked for
+ * the end of the open transaction, so the pump runs again then (a call the gate holds takes no permit meanwhile).
+ */
+function writerHold(writerGate: OwnerWriterGate | undefined, wake: () => void): (call: PendingCall) => boolean {
+  // Set while a wake is booked for the end of the open transaction that holds queued writes back.
+  let booked = false;
+  return (call) => {
+    if (!writerGate || !call.write) return false;
+    const free = writerGate.waitFor(call.gateMember);
+    if (!free) return false;
+    if (!booked) {
+      booked = true;
+      const done = () => { booked = false; wake(); };
+      free.then(done, done);
+    }
+    return true;
+  };
 }
 
 /** Answers a started call with its engine result once it settles, unless the call already ended. */
@@ -575,19 +605,7 @@ export async function serveOwnerEngine(
   // Calls start in turn order, one connection after another, except that a call an orphan holds back is passed over until
   // the orphan settles.
   const writerGate = opts.writerGate;
-  // Set while a pump is booked for the end of the open transaction that holds queued writes back.
-  let writerWake = false;
-  const heldByWriter = (call: PendingCall): boolean => {
-    if (!writerGate || !call.write) return false;
-    const free = writerGate.waitFor(call.gateMember);
-    if (!free) return false;
-    if (!writerWake) {
-      writerWake = true;
-      const wake = () => { writerWake = false; pump(); };
-      free.then(wake, wake);
-    }
-    return true;
-  };
+  const heldByWriter = writerHold(writerGate, () => pump());
   const pump = () => {
     while (active < permits) {
       const next = takeInTurn(lanes, calls => runnableCall(calls, closing, started, leaveQueue, heldByWriter, handOff));
@@ -621,6 +639,7 @@ export async function serveOwnerEngine(
     t: 'hello', version: OWNER_IPC_VERSION, pid: process.pid, kind: String(engine.kind),
     capabilities: [...((engine as { capabilities?: Iterable<string> }).capabilities ?? [])].map(String),
     serve: opts.serve === true,
+    ...(opts.forwardedOperations && Object.hasOwn(wholeOperations, 'runOperation') ? { operations: [...opts.forwardedOperations] } : {}),
   };
 
   const closeConnectionCalls = (calls: Map<number, PendingCall>) => endConnectionCalls(calls, leaveQueue);
@@ -721,7 +740,7 @@ export async function serveOwnerEngine(
     const controller = new AbortController();
     const call: PendingCall = {
       id, seq: 0, member, controller, done: false, queued: false, lane: calls, bytes, released: true, run: () => Promise.resolve(),
-      write: frame.t === 'fn' || !ownerMemberOnlyReads(member), gateMember: frame.t === 'fn' ? null : member, settled: false,
+      write: frame.t === 'fn' ? !WRITER_FREE_WHOLE_OPERATIONS.has(member) : !ownerMemberOnlyReads(member), gateMember: frame.t === 'fn' ? null : member, settled: false,
       ...(served ? { served } : {}),
       reply: out => {
         if (calls.get(id) === call) calls.delete(id);
@@ -765,7 +784,9 @@ export async function serveOwnerEngine(
     const readDeadlineAt = typeof frame.read_deadline_at === 'number' ? frame.read_deadline_at : undefined;
     let access: CallerAccess | null;
     try { access = frame.access === undefined ? null : callerAccessOf(member, decodeValue(frame.access as Wire)); } catch (error) { refuse(error); return; }
-    const invoke = () => runAsOwnerClientCall(() => readDeadlineAt === undefined ? target(...args) : withReadDeadline(readDeadlineAt, () => target(...args)));
+    // The store work runs under the caller's deadline too (native-call-deadline.ts): a multi-user key wait ends at it.
+    const invoke = () => runAsOwnerClientCall(() => withNativeCallDeadline(deadlineAt,
+      () => readDeadlineAt === undefined ? target(...args) : withReadDeadline(readDeadlineAt, () => target(...args))));
     // The call runs under the caller's access record (re-checked by withCallerAccess) or none, its claim (member-claim.ts, never inherited),
     // exempt from the owner's host-fence refusal (fence-dispatch.ts), and a v3 call inside its session's scope (served/session.ts).
     const scoped = () => withMemberClaim(parseMemberClaim(frame.claim), () => access ? withCallerAccess(access, invoke) : withoutCallerAccess(invoke));

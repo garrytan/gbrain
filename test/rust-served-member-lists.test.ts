@@ -36,8 +36,8 @@ const BASELINE_REASON = 'ruling A default';
  * BASELINE_FROZEN_SIZE and update BASELINE_DIGEST only in the commit that moves a row out of the baseline reason; never to
  * add a member. A new local-only member takes its own real reason.
  */
-const BASELINE_FROZEN_SIZE = 469;
-const BASELINE_DIGEST = '3c2ee65bc9c7573175aaeda664f79392e318bd22fb5cfbbd25ab2be7890b103f';
+const BASELINE_FROZEN_SIZE = 468;
+const BASELINE_DIGEST = 'e215b62789fc1a4d2ddfc0f012d29819f35ee6a7b7c009990de8b9bb8bbbcbc2';
 
 const localOnlyRows = readFileSync(join(ROOT, LOCAL_ONLY_FILE), 'utf8').split('\n')
   .filter(line => line !== '' && !line.startsWith('#') && line !== 'member\treason')

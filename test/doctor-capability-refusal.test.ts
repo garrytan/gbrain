@@ -54,7 +54,7 @@ describe('doctor: a capability refusal is unknown health, not a stopped run', ()
 
 /** An engine whose every member refuses, as the Rust engine refuses a member it does not serve. */
 const refusingEngine = new Proxy({}, {
-  get: (_t, key) => (key === 'then' ? undefined : async () => { throw capabilityMissing('raw_sql', String(key)); }),
+  get: (_t, key) => (key === 'then' || typeof key === 'symbol' ? undefined : async () => { throw capabilityMissing('raw_sql', String(key)); }),
 }) as unknown as BrainEngine;
 
 describe('doctor: a check that catches its own read error still reports a refusal as unknown health', () => {

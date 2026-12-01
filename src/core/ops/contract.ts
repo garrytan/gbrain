@@ -863,6 +863,14 @@ export interface Operation {
   description: string;
   params: Record<string, ParamDef>;
   /**
+   * Three-features PR 3: what a call changes. read (nothing), brain (this brain's own data) or outside (the world
+   * beyond it). Stamped centrally by finalizeOperation (operation-load.ts) from `mutating` and the policy effect map
+   * (policy/effects.ts), so every op in the generated manifest carries one.
+   */
+  effect?: 'read' | 'brain' | 'outside';
+  /** The agent policy verb a call can derive (policy/effects.ts); enforcement checks it at dispatch (policy/dispatch-guard.ts). */
+  policyVerb?: import('../agent-verbs.ts').AgentVerb;
+  /**
    * GST-1493: one sentence with a valid call as JSON, appended to the suggestion when dispatch refuses an unknown
    * parameter, so a client that never read the schema gets the whole required shape, not only the nearest name.
    */

@@ -23,7 +23,6 @@ src/cli/main.ts#parseOpArgs	catch_empty	1
 src/cli/main.ts#printIdentityBannerBestEffort	catch_empty	1
 src/cli/migrations-notice.ts#pendingUpgradeMigrationsNotice	catch_empty	1
 src/cli/op-notices.ts#cliBrainKey	catch_empty	1
-src/commands/agent-register.ts#runAgentRegister	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
 src/commands/apple-contacts.ts#runAppleContacts	promise_catch_empty	9	raised 7->9: landed on master (#9950) after this guard was written; known debt, fix by a typed degraded marker
 src/commands/apply-migrations-schema.ts#schemaAheadRefusal	catch_empty	1
 src/commands/auth.ts#registerClient<anon@1>	promise_catch_empty	1
@@ -205,7 +204,6 @@ src/commands/doctor/skill-checks.ts#skillsManifestIntegrityCheck	catch_empty	1
 src/commands/embed.ts#embedAllStale	catch_empty	2
 src/commands/embed.ts#preflightDimMismatch	catch_empty	2
 src/commands/embed.ts#runEmbedCore	catch_empty	1
-src/commands/engine-shadow.ts#seedFrom	promise_catch_empty	1	added on the shadow seed branch (rust-engine/shadow-s3) before it merged this guard; known debt, fix by a typed degraded marker
 src/commands/engine-status.ts#mountFor	catch_empty	1
 src/commands/enrich.ts#retrieveEvidence	catch_empty	1
 src/commands/eval-cross-modal.ts#runBatchMode	catch_empty	1
@@ -238,7 +236,7 @@ src/commands/hook.ts#clearDriftStatus	catch_empty	1
 src/commands/hook.ts#dirtyTreePush	catch_empty	1
 src/commands/hook.ts#gcOldFiles	catch_empty	1
 src/commands/hook.ts#hookSessionEnd	catch_empty	2
-src/commands/hook.ts#hookSessionStart<anon@1>	catch_empty	1
+src/commands/hook.ts#hookSessionStart<anon@3>	catch_empty	1
 src/commands/hook.ts#memoryDigest	catch_empty	1
 src/commands/hook.ts#pendingPushFailureBanner	catch_empty	1
 src/commands/hook.ts#pushStatusNote	catch_empty	1
@@ -469,7 +467,6 @@ src/core/audit/self-upgrade-audit.ts#readAllSelfUpgrades	catch_empty	1
 src/core/autopilot-heartbeat.ts#readAutopilotHeartbeat	catch_empty	1
 src/core/autopilot-heartbeat.ts#readDaemonStaleAfter	catch_empty	1
 src/core/autopilot-lock.ts#readProcessCommand	catch_empty	1
-src/core/autopilot-paths.ts#autopilotPauseReason	catch_empty	1
 src/core/autopilot-paths.ts#readInstallIdRecord	catch_empty	1
 src/core/backfill-base.ts#ensureBackfillIndex	capability_refusal_swallowed	1
 src/core/backfill-base.ts#getCheckpoint	catch_empty	1
@@ -1281,7 +1278,6 @@ src/core/rust-engine/addon-loader.ts#readCachedManifest	catch_empty	1
 src/core/rust-engine/chunk-input.ts#defaultModel	catch_empty	1
 src/core/rust-engine/store-members/chunks.ts#writeChunks	promise_catch_empty	1
 src/core/rust-engine/store-members/pages.ts#currentRevision	promise_catch_empty	1
-src/core/rust-engine/store-members/transactions.ts#savepoint<anon@5>	promise_catch_empty	1	sync 13b: the read is a typed engine member on the Rust trunk; master's tree reads it through the sql tag or executeRaw, which this guard counts under another metric or not at all; the handler is unchanged from master
 src/core/rust-engine/store.ts#openRustStore	promise_catch_empty	1
 src/core/rust-engine/store.ts#openRustStore>close	promise_catch_empty	1
 src/core/schema-events.ts#readRecentSchemaEvents	catch_empty	3

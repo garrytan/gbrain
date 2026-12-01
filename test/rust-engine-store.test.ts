@@ -181,11 +181,12 @@ describe('Rust engine on the store', () => {
 
   withAddon('a transaction setting the engine does not keep refuses before any work', async () => {
     const { engine } = await open();
-    // gbrain.topology_change is read by a PGLite guard trigger the store does not run: setting it would be a guard
-    // nobody enforces, so both setting members refuse it (transaction-settings parity covers the kept names).
+    // gbrain.refresh_barrier is read by PGLite schema SQL the store does not run: setting it would be a check nobody
+    // enforces, so both setting members refuse it (transaction-settings parity covers the kept names, and
+    // gbrain.topology_change is now kept: the managed writer guard reads it).
     for (const run of [
-      (tx: RustEngine): Promise<unknown> => tx.readTransactionSettings(['gbrain.topology_change']),
-      (tx: RustEngine): Promise<unknown> => tx.applyTransactionSettings(['gbrain.topology_change'], ['true']),
+      (tx: RustEngine): Promise<unknown> => tx.readTransactionSettings(['gbrain.refresh_barrier']),
+      (tx: RustEngine): Promise<unknown> => tx.applyTransactionSettings(['gbrain.refresh_barrier'], ['true']),
     ]) {
       const refusal = await engine.transaction((tx) => run(tx as RustEngine)).then(() => null, (error: unknown) => error);
       expect(refusal).toMatchObject({ code: 'engine_capability_missing', reason: 'transactions' });
@@ -424,9 +425,10 @@ describe('Rust engine on the store', () => {
     expect(await engine.getConfig('access.restrictions_present')).toBe('1');
   });
 
-  withAddon('a brain on a partial capability set reports exactly what the store serves', async () => {
+  withAddon('a brain on a partial capability set reports exactly what the store serves, plus what the open store promised', async () => {
     const { engine } = await open();
-    expect([...engine.capabilities].sort()).toEqual([...servedCapabilities()].sort());
+    // serialized_transactions comes from the open store (store.ts storePromisesSerializedTransactions), not the static set.
+    expect([...engine.capabilities].sort()).toEqual([...servedCapabilities(), 'serialized_transactions' as const].sort());
   });
 
   withAddon('search on a Rust brain carries the freshness notice once the brain opts in, and none before', async () => {

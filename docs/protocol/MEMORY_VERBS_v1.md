@@ -48,14 +48,14 @@ the same registry.
 ## Install (the 4-command quickstart)
 
 ```bash
-gbrain init --pglite                                      # 2-second local brain
+gbrain init --pglite                                      # local brain; finishes its setup and checks memory
 gbrain setup claude-code                                  # registers serve behind gbrain's launcher; lists the verbs, the daily-driver tools stay callable
-gbrain remember "gbrain install check" --provenance install-check
-gbrain recall --query "gbrain install check"              # …now ask your agent in a NEW session
 ```
 
-The marker is a test value, never a fact about the user; ask the agent to
-`forget` it once the new session recalled it.
+Init's first-run check saves a note on a throwaway check brain, recalls it and
+deletes that brain (`Memory check: passed` in its readout), so your brain holds
+no test fact. Then ask your agent, in a NEW session, to remember something and
+recall it.
 
 > Memories agents save are readable by every agent connected to this brain;
 > pass `visibility: "private"` for local-CLI-only facts.
@@ -88,7 +88,7 @@ plus `request_tools`, which describes the rest; all of `--surface` stays callabl
 **Surface modes:** `--surface verbs` exposes EXACTLY the seven verbs —
 advertised list AND dispatch are filtered fail-closed (a hidden op returns
 `unknown_tool` even when called by name). `--surface starter` exposes the
-40-op daily-driver set (`STARTER_OPS` in `src/mcp/surface.ts`): the seven
+47-op daily-driver set (`STARTER_OPS` in `src/mcp/surface.ts`): the seven
 verbs plus the daily brain-tool slice, the agent lane, `whoami`, `capture`, and the
 `request_tools` discovery meta-op (re-derivable from production usage via
 `scripts/derive-starter-ops.ts`). Monotonic by construction: verbs ⊆ starter ⊆ full
@@ -402,6 +402,10 @@ text equal to the target is `status: duplicate` and changes nothing. On success
 `replaced_by_caller` is `true`; the replaced fact is expired with
 `superseded_by` and its `## Facts` row is struck with `superseded by #N` in
 the same publication. Every `superseded` response carries `superseded_fact_id`.
+`replaces` is left out of the starter surface's schema, but a starter client
+that passes it (per call or per `items[]` entry) is honored under the same
+target checks, so the `remember {fact, replaces}` call that `correct`'s
+rule-less refusal names works there.
 
 Remembering a claim with an entity (given or inferred) when the same claim is
 an active fact saved without an entity, in the same source and visibility,

@@ -136,7 +136,9 @@ export {
   buildRetrievalReflexCheck,
 } from './doctor/checks/verbs-reflex.ts';
 import type { DoctorContext, DoctorTier } from './doctor/context.ts';
-import { doctorRunSummary, parseDoctorScope, parseDoctorTier, scoredChecks, startDoctorDeadline, tierFields, type DoctorDeadline, type DoctorRunSummary, type ScoreCategory } from './doctor/budget.ts';
+import type { CheckPriority, DoctorPriority } from '../core/doctor-priority.ts';
+import { assertOnlyMatchesPriority, checksAtPriority, p0AlertLines, priorityCounts, priorityLine, reportedPriority, type PriorityCounts } from './doctor/priority.ts';
+import { doctorRunSummary, parseDoctorPriority, parseDoctorScope, parseDoctorTier, scoredChecks, startDoctorDeadline, tierFields, type DoctorDeadline, type DoctorRunSummary, type ScoreCategory } from './doctor/budget.ts';
 export { doctorRunSummary, type DoctorRunSummary } from './doctor/budget.ts';
 import { runDoctorRegistry, parseOnlyChecks, doctorRefreshRegistry } from './doctor/registry.ts';
 import { finalizeCheckFixes, fixLine, unknownScoreCategories, type CheckAgentFields } from './doctor/check-fix.ts';
@@ -178,6 +180,8 @@ export interface Check extends CheckAgentFields {
    * Source of truth: `src/core/doctor-categories.ts`.
    */
   category?: CheckCategory;
+  /** GST-4426: p0 or hygiene, assigned by `reportedPriority` (its name's, from src/core/doctor-priority.ts) at report compute time (src/core/doctor-priority.ts). */
+  priority?: CheckPriority;
   /** #6696 B1: wall time of the registry entry that produced this check. */
   elapsed_ms?: number;
   /** Wave B decision #10: pages stored in segments this whole-body check did not read; only when > 0 (`withSkippedSegmented`). */
@@ -228,6 +232,10 @@ export interface DoctorReport {
     ops: number;
     meta: number;
   };
+  /** GST-4426: non-ok checks by priority (unknowns apart), what a monitor pages on (`p0_failures`, `p0_warnings`). */
+  priority_counts: PriorityCounts;
+  /** GST-4426, only with `--priority p0|hygiene`: the priority this report was limited to. */
+  priority_filter?: CheckPriority;
   checks: Check[];
   /**
    * v0.42.x (#1685 GAP C) — non-ok checks ranked by cause (root before symptom,
@@ -285,11 +293,11 @@ function _penaltyScore(checks: Check[]): number {
  */
 export function computeDoctorReport(
   checks: Check[],
-  extras?: { engine?: EngineKind; db_url_source?: DbUrlSource | null; render?: RenderContext; run?: DoctorRunSummary; alertRan?: ReadonlySet<string> },
+  extras?: { engine?: EngineKind; db_url_source?: DbUrlSource | null; render?: RenderContext; run?: DoctorRunSummary; alertRan?: ReadonlySet<string>; priority?: DoctorPriority },
 ): DoctorReport {
   const tagged = finalizeCheckFixes(checks, extras?.render).map((c) =>
     c.category ? c : { ...c, category: categorizeCheck(c.name) },
-  );
+  ).map((c) => (c.priority ? c : { ...c, priority: reportedPriority(c) }));
   const capped_by = tagged.some((c) => c.name === 'embeddings' && c.readiness_state === 'disabled_by_choice') ? ['embeddings_disabled'] : [];
 
   const hasFail = tagged.some((c) => c.status === 'fail');
@@ -315,6 +323,8 @@ export function computeDoctorReport(
       ops: _penaltyScore(ops),
       meta: _penaltyScore(meta),
     },
+    priority_counts: priorityCounts(tagged),
+    ...(extras?.priority && extras.priority !== 'all' ? { priority_filter: extras.priority } : {}),
     checks: tagged,
     top_issues: rankIssues(tagged),
     alert: computeAlert(tagged, { ran: extras?.alertRan, render: extras?.render }),
@@ -485,13 +495,14 @@ export async function buildChecks(
     connectionFailed: false,
     only: parseOnlyChecks(args),
     tier: parseDoctorTier(args),
+    priority: assertOnlyMatchesPriority(parseOnlyChecks(args), parseDoctorPriority(args)),
     deadline,
     ...(remoteScope.sourceIds ? { sourceIds: remoteScope.sourceIds } : {}), ...(remoteScope.remote ? { remote: true } : {}),
     ...(remoteScope.lastKnown ? { lastKnown: remoteScope.lastKnown } : {}),
     ...(remoteScope.entryBudgetOverrideMs ? { entryBudgetOverrideMs: remoteScope.entryBudgetOverrideMs } : {}),
   };
 
-  return runDoctorRegistry(ctx, remoteScope.refreshOnly ? doctorRefreshRegistry() : undefined);
+  return checksAtPriority(await runDoctorRegistry(ctx, remoteScope.refreshOnly ? doctorRefreshRegistry() : undefined), ctx.priority ?? 'all');
 }
 
 /**
@@ -534,9 +545,9 @@ export async function runDoctor(
   if (args.includes('--probe') && !(await (await import('./doctor/probe-consent.ts')).authorizeProviderProbe(engine, args, jsonOutput))) return;
   const checks = await buildChecks(engine, args, dbSource, connectError, deadline, { lastKnown: 'cli' });
   const run = doctorRunSummary(args, deadline);
-  const extras = { engine: engine?.kind, db_url_source: dbSource ?? null, run, alertRan: alertRanChecks(checks, parseDoctorTier(args), parseOnlyChecks(args)) };
+  const extras = { engine: engine?.kind, db_url_source: dbSource ?? null, run, alertRan: alertRanChecks(checks, parseDoctorTier(args), parseOnlyChecks(args), parseDoctorPriority(args)), priority: parseDoctorPriority(args) };
   if (args.includes('--alert')) return setCliExitVerdict(printAlertReport(computeDoctorReport(checks, extras), jsonOutput));
-  const hasFail = outputResults(checks, jsonOutput, extras, !parseOnlyChecks(args) && !args.includes('--fast') && parseDoctorScope(args) === 'all' && parseDoctorTier(args) !== 'ops');
+  const hasFail = outputResults(checks, jsonOutput, extras, !parseOnlyChecks(args) && !args.includes('--fast') && parseDoctorScope(args) === 'all' && parseDoctorTier(args) !== 'ops' && extras.priority === 'all');
 
   // Features teaser (non-JSON, non-failing only; never under the ops deadline)
   if (!jsonOutput && !hasFail && engine && run?.tier !== 'ops') {
@@ -604,6 +615,7 @@ function outputResults(
     }
     console.log('');
   }
+  for (const line of p0AlertLines(report)) console.log(line);
 
   for (const c of report.checks) {
     const icon = c.status === 'ok' ? (c.severity === 'info' ? 'INFO' : 'OK') : c.status === 'warn' ? 'WARN' : 'FAIL';
@@ -635,6 +647,7 @@ function outputResults(
   console.log(`Skill checks:  ${catLine('skill', `${report.category_scores.skill}/100`)}`);
   console.log(`Ops checks:    ${catLine('ops', `${report.category_scores.ops}/100`)}`);
   console.log(`Meta checks:   ${catLine('meta', `${report.category_scores.meta}/100`)}`);
+  console.log(priorityLine(report.priority_counts, report.priority_filter));
   if (report.unknown_count) console.log(`Unknown:       ${report.unknown_count} check(s) did not finish within the budget; the scores count only the checks that finished.`);
   if (brainScoreLine) console.log(brainScoreLine);
   if (report.tier) console.log(`Tier: ${report.tier}, ${report.complete ? 'complete' : `incomplete (${[report.unknown_sections!.length ? `unknown: ${report.unknown_sections!.join(', ')}` : '', report.last_known_sections?.length ? `${report.last_known_sections.length} from last known results` : ''].filter(Boolean).join('; ')})`}, ${report.elapsed_ms} ms${report.budget_ms ? ` of ${report.budget_ms} ms` : ''}`);

@@ -314,8 +314,9 @@ describe('a local caller\'s own writes on a Rust brain still reach the owner', (
     expect(report.checks.find(c => c.id === 'doctor_green')).toMatchObject({ ok: true });
     const roundtrip = report.checks.find(c => c.id === 'roundtrip');
     expect(roundtrip?.ok).toBe(false);
-    // Master's client stops at write admission (`transaction`); the trunk's whole-operation forward stops the journaled write first (`runOperation`). Neither is the remote-caller refusal.
-    expect(roundtrip?.detail).toMatch(/(transaction|runOperation) cannot run from a second process/);
+    // Master's client stops at write admission (`transaction`); the trunk's whole-operation forward stops the journaled
+    // write first, at the client, because this owner's hello lists no operation it runs. Neither is the remote-caller refusal.
+    expect(roundtrip?.detail).toMatch(/transaction cannot run from a second process|cannot be sent to the process that owns this brain/);
     expect(roundtrip?.detail).not.toContain('remote caller');
     const calls = await expectNoRemoteCall();
     expect(calls.filter(call => call.outcome !== 'sent' && !['transaction', 'runOperation'].includes(call.member))).toEqual([]);

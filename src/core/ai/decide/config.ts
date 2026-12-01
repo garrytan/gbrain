@@ -13,6 +13,7 @@
  * exactly which slots are on.
  */
 import { parsePricingOverrides } from '../../budget/budget-tracker.ts';
+import { loadConfigSnapshot, type BulkConfigReader } from '../../config-snapshot.ts';
 import type { PricingOverrides } from '../../budget/reservation-cost.ts';
 import { recommendedSlots } from './reference-calibrations.ts';
 import { SLOT_SPECS } from './slots.ts';
@@ -96,6 +97,32 @@ export const DECIDE_CONFIG_KEYS: readonly string[] = [
   ...Object.keys(GLOBAL_KEYS),
   ...DECIDE_SLOTS.flatMap((slot) => Object.keys(SLOT_KEY_VALIDATORS).map((k) => `decide.slots.${slot}.${k}`)),
 ];
+
+/** Every config key a decide reader takes: the decide.* keys and the operator prices (`pricing.overrides`). */
+const DECIDE_READ_KEYS: readonly string[] = [...DECIDE_CONFIG_KEYS, 'pricing.overrides'];
+
+type DecideConfigReader = BulkConfigReader & {
+  getConfigValues?(keys: readonly string[]): Promise<Array<{ key: string; value: string }>>;
+};
+
+/**
+ * The decide keys and operator prices in one keyed read, for a caller whose whole-table read gave nothing. A client of
+ * a Rust brain's owner refuses the whole table to a remote caller (member-refusal.ts), so a remote request still reads
+ * the same decide settings as a local one. Null when the engine has no keyed read or it fails.
+ */
+export async function readDecideKeys(engine: DecideConfigReader | null | undefined): Promise<Record<string, string> | null> {
+  if (!engine || typeof engine.getConfigValues !== 'function') return null;
+  try {
+    return Object.fromEntries((await engine.getConfigValues(DECIDE_READ_KEYS)).map(r => [r.key, r.value]));
+  } catch { // silent-read-ok: a failed keyed read leaves every decide stage off, as the whole-table read's own catch does
+    return null;
+  }
+}
+
+/** The config snapshot the decide readers take: the whole table (config-snapshot.ts), else `readDecideKeys`. */
+export async function loadDecideSnapshot(engine: DecideConfigReader | null | undefined): Promise<Record<string, string> | null> {
+  return (await loadConfigSnapshot(engine)) ?? readDecideKeys(engine);
+}
 
 /** Validation error text for a decide.* key/value, or null when valid. Unknown decide.* keys are errors. */
 export function validateDecideConfigValue(key: string, value: string): string | null {

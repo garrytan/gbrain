@@ -1256,6 +1256,19 @@ pub(crate) fn chronicle_depth(page: &PageRecord) -> Option<String> {
         .and_then(jsonb_field_text)
 }
 
+/// An origin claimant's `guarded` (`listOriginClaimants`): the page names readers, a folder rule is stamped on it,
+/// the privacy part hides it, or a restricted origin closes it (`gbrain_access_origin_restricted`).
+pub(crate) fn page_guarded(
+    read: &dyn KvRead,
+    page: &PageRecord,
+    honor_aliases: bool,
+) -> Result<bool> {
+    Ok(names_readers(page)
+        || !stamped_rules(read, page)?.is_empty()
+        || !privacy_allows(read, page, honor_aliases)?
+        || origin_restricted_by(read, page, &|o| origin_closed(read, o))?)
+}
+
 /// `privacyPartSql`: the page's own fields, its derived origin and its declared lineage.
 pub(crate) fn privacy_allows(
     read: &dyn KvRead,

@@ -79,15 +79,22 @@ impl Brain {
         })
     }
 
-    /// `readIgnoredPrivacyLabelCounts(sourceIds?)`: `{ key, raw, is_string, pages, scanned, groups }` rows.
+    /// `readIgnoredPrivacyLabelCounts(sourceIds?, honorAliases, limit)`: at most `limit`
+    /// `{ key, raw, is_string, pages, scanned, groups }` rows.
     #[napi]
     pub fn read_ignored_privacy_label_counts<'env>(
         &self,
         env: &'env Env,
         source_ids: Option<Vec<String>>,
+        honor_aliases: bool,
+        limit: u32,
     ) -> napi::Result<Object<'env>> {
         self.run(env, move |s| {
-            s.read_ignored_privacy_label_counts(source_ids.as_deref())
+            s.read_ignored_privacy_label_counts(
+                source_ids.as_deref(),
+                honor_aliases,
+                limit as usize,
+            )
         })
     }
 

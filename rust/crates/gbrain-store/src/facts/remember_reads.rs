@@ -58,7 +58,8 @@ pub struct AcceptedMarkArgs {
     pub mark: String,
 }
 
-/// `readPairFactRow(id, lock)`: the row lock changes nothing here, as every write is serialised.
+/// `readPairFactRow(id, lock)`: the row lock is skipped while explicit transactions hold the writer
+/// (`serialized_transactions`); the fn asserts that when `lock` is true.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PairFactArgs {
@@ -351,7 +352,11 @@ impl Store {
     }
 
     /// `readPairFactRow`: one fact of a supersede pair by id (any source).
+    /// In multi-user mode it passes through its row in `lock_skips::MULTIUSER_PROVEN` (read set, `read_pair_fact_row_refuses_when_the_fact_changed`): a concurrent writer of what the lock protected refuses the commit `write_conflict`.
     pub fn read_pair_fact_row(&self, args: &PairFactArgs) -> Result<Option<Value>> {
+        if args.lock == Some(true) {
+            self.assert_serialized_transactions("readPairFactRow")?;
+        }
         let Some(id) = fact_number("readPairFactRow", args.id)? else {
             return Ok(None);
         };
@@ -471,7 +476,11 @@ impl Store {
     /// source and visibility with the fact's current or v1 fingerprint that `withdrawalCoversFactSql` reaches), or `None`
     /// for a fact that is gone, in another source or, under `excludePrivate`, hidden by the remote floor: a row of
     /// `ownPage` stays.
+    /// In multi-user mode it passes through its row in `lock_skips::MULTIUSER_PROVEN` (read set, `read_replacement_target_refuses_when_the_fact_changed`): a concurrent writer of what the lock protected refuses the commit `write_conflict`.
     pub fn read_replacement_target(&self, args: &ReplacementTargetArgs) -> Result<Option<Value>> {
+        if args.lock == Some(true) {
+            self.assert_serialized_transactions("readReplacementTarget")?;
+        }
         const OP: &str = "readReplacementTarget";
         no_nul(OP, &[("sourceId", &args.source_id)])?;
         let Some(id) = fact_number(OP, args.target_id)? else {
