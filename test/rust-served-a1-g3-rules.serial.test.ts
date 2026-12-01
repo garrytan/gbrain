@@ -861,6 +861,89 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g3 rules of t
     }])));
   });
 
+  test('every lifted member that takes a client list refuses a list of more than 16384 distinct entries, an entry over 4096 bytes and more than 16 MiB of entries, and a prefix list of more than 64 patterns, before any native read', async () => {
+    const MANY = Array.from({ length: 16_385 }, (_, i) => `n/p-${i}`);
+    const AT_LIMIT = MANY.slice(0, 16_384);
+    // 4097 distinct entries of 4096 bytes are over 16 MiB and under the count cap.
+    const HEAVY = Array.from({ length: 4097 }, (_, i) => `${String(i).padStart(6, '0')}${'x'.repeat(4090)}`);
+    const refs = (items: unknown[]) => items.map(slug => ({ source_id: 'default', slug }));
+    const reflex = { sourceIds: ['default'], privacy: 'caller' };
+    const lists: Array<[string, (items: string[]) => unknown[], string?]> = [
+      ['listReadablePageSlugs', items => ['default', items, { sourceId: 'default' }, 2]],
+      ['readBriefEntityPages', items => ['default', items, { privacy: 'none' }]],
+      ['readSiblingGroupRows', items => ['default', items, {}]],
+      ['readReflexLiveKeys', items => [reflex, items]],
+      ['readReflexPages', items => [reflex, { kind: 'titles', titlesLc: items }]],
+      ['readEntityNewestFacts', items => [{ sourceId: 'default', slugs: items }]],
+      ['countWorldFacts', items => [{ sourceId: 'default', entitySlugs: items }]],
+      ['listNameVariantCardCandidates', items => ['default', { types: ['person'], slugPatterns: items, probes: [], limit: 5 }, {}]],
+      ['listGlobalPurgeWithdrawals', items => ['default', items, false]],
+      ['probePageTypes', items => [[items], { sourceId: 'default' }]],
+      ['scanExactBatch', items => [{ sourceIds: ['default'], phrase: 'alice', excludeSlugPrefixes: items }, 0, 10, 1000]],
+      ['listRelationshipNoteRows', items => [items.map(slug => ({ slug, source_id: 'default' })), {}]],
+      ['readAdmittedPageDateFields', items => [refs(items), {}]],
+      ['readPageSynopses', items => [refs(items), {}]],
+      ['readGuestRefPages', items => [[], refs(items), false]],
+      ['readReferrerGroupRows', items => [{ sources: items.map(() => 'default'), slugs: items }, { referrerSources: ['default'] }]],
+      // The prefix and title lists: the resolver builds two patterns for each directory, so more than 64 is not its call.
+      ['readPrefixDirs', items => ['default', items, 'caller'], 'too_many_patterns'],
+      ['readPrefixTitleMatches', items => ['default', items, 'alice'], 'too_many_patterns'],
+      ['readPrefixCandidates', items => ['default', { patterns: items }], 'too_many_patterns'],
+      ['readSeedTitleSlugs', items => ['default', items, 'alice'], 'too_many_types'],
+    ];
+    const refused = (reason: string) => `permission_denied:${reason}`;
+    let natives = 0;
+    const orig = owner.readCallerPageAccess.bind(owner);
+    const spy = spyOn(owner, 'readCallerPageAccess').mockImplementation((async (...args: Parameters<RustEngine['readCallerPageAccess']>) => {
+      natives += 1;
+      return orig(...args);
+    }) as never);
+    const out: Record<string, unknown> = {};
+    try {
+      for (const [member, args, small] of lists) {
+        const scoped = remoteArgScope(owner, member, async () => { natives += 1; return []; }, () => true)!;
+        const answer = (items: string[]) => asCaller(() => scoped(...args(items)), WIDE).then(() => 'answered', (e: { code?: string; reason?: string }) => `${e.code}:${e.reason}`);
+        const before = natives;
+        const refusals = { tooLong: await answer(['n/a', 'a'.repeat(4097)]), tooMany: await answer(MANY), overBudget: await answer(HEAVY), nativesDuringRefusals: natives - before };
+        out[member] = { ...refusals, atTheLimit: await answer(small ? MANY.slice(0, 64) : AT_LIMIT), overSmall: small ? await answer(MANY.slice(0, 65)) : undefined };
+      }
+    } finally { spy.mockRestore(); }
+    expect(out).toEqual(Object.fromEntries(lists.map(([member, , small]) => [member, {
+      tooLong: refused('slug_too_long'),
+      tooMany: small ? refused(small) : refused('probe_too_large'),
+      overBudget: small ? refused(small) : refused('probe_too_large'),
+      nativesDuringRefusals: 0,
+      atTheLimit: 'answered',
+      overSmall: small ? refused(small) : undefined,
+    }])));
+    // A list of page ids has the same count cap; a lone prefix pattern the same size cap; both before any native read.
+    const idList = (n: number) => Array.from({ length: n }, (_, i) => i + 1);
+    let idReads = 0;
+    const sizes = remoteArgScope(owner, 'readLongPageSizes', async () => { idReads += 1; return []; }, () => true)!;
+    const one = remoteArgScope(owner, 'readPrefixCandidates', async () => { idReads += 1; return []; }, () => true)!;
+    const settleCall = (run: () => Promise<unknown>) => asCaller(run, WIDE).then(() => 'answered', (e: { code?: string; reason?: string }) => `${e.code}:${e.reason}`);
+    expect({
+      idsOver: await settleCall(() => sizes(idList(16_385), { sourceId: 'default' }, {})),
+      readsAfterIdsOver: idReads,
+      idsAt: await settleCall(() => sizes(idList(16_384), { sourceId: 'default' }, {})),
+      idsRepeated: await settleCall(() => sizes(idList(16_384).concat(idList(16_384)), { sourceId: 'default' }, {})),
+      patternOver: await settleCall(() => one('default', { pattern: 'p'.repeat(4097) })),
+      patternAt: await settleCall(() => one('default', { pattern: 'p'.repeat(4096) })),
+    }).toEqual({ idsOver: refused('probe_too_large'), readsAfterIdsOver: 0, idsAt: 'answered', idsRepeated: 'answered', patternOver: refused('pattern_too_long'), patternAt: 'answered' });
+    // Through the served client, on an ordinary frame and inside a transaction.
+    expect({
+      dirs: await both('readPrefixDirs', ['default', MANY.slice(0, 65), 'caller'], WIDE, same),
+      titles: await both('readPrefixTitleMatches', ['default', MANY.slice(0, 65), 'alice'], WIDE, same),
+      candidates: await both('readPrefixCandidates', ['default', { patterns: MANY.slice(0, 65) }], WIDE, same),
+      seed: await both('readSeedTitleSlugs', ['default', MANY.slice(0, 65), 'alice'], WIDE, same),
+      siblings: await both('readSiblingGroupRows', ['default', MANY, {}], WIDE, same),
+      long: await both('readBriefEntityPages', ['default', ['a'.repeat(4097)], { privacy: 'none' }], WIDE, same),
+    }).toEqual({
+      dirs: twice(refused('too_many_patterns')), titles: twice(refused('too_many_patterns')), candidates: twice(refused('too_many_patterns')),
+      seed: twice(refused('too_many_types')), siblings: twice(refused('probe_too_large')), long: twice(refused('slug_too_long')),
+    });
+  });
+
   test('a cancelled slug read stops before it reads a batch of pages for the caller', async () => {
     const ctrl = new AbortController();
     let calls = 0;
