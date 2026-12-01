@@ -134,7 +134,9 @@ const reason = (e: Ev): string => e.reason ?? (e.pre !== undefined ? (e.moved ? 
     await e.putPage('notes/capture-other', page('other'));
     const { wrapped, events, sampler, d } = await shadowed(e);
     try {
-      await wrapped.addLink(SLUG, 'notes/capture-other', 'ctx', 'mentions'); // first: a write after the mark it is compared under would move it
+      await wrapped.addLink(SLUG, 'notes/capture-other', 'ctx', 'mentions');
+      // The addLink sample must finish before the next write to the same page: a later write would move it.
+      await sampler.settle(10_000);
       await wrapped.setPageEmbeddingSignature(SLUG, { signature: 'first' });
       await wrapped.removeLink(SLUG, 'notes/capture-missing-target');
       await sampler.settle(10_000);
