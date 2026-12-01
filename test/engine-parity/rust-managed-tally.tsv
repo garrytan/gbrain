@@ -94,7 +94,7 @@ test/engine-parity/distinct-page-writers.test.ts	2	0
 test/engine-parity/doctor-acc.test.ts	9	0
 test/engine-parity/doctor-brain.test.ts	4	0
 test/engine-parity/doctor-checkpoints.test.ts	5	0
-test/engine-parity/doctor-derived.test.ts	15	0
+test/engine-parity/doctor-derived.test.ts	18	0
 test/engine-parity/doctor-facts-trust.test.ts	6	0
 test/engine-parity/doctor-fence-census.test.ts	5	0
 test/engine-parity/doctor-join-checks.test.ts	4	0

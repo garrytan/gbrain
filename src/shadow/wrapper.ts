@@ -27,7 +27,7 @@ import type { CapturedRead, MirrorCounters, UsageField } from './mirror.ts';
 import { isShadowReadMember, SHADOW_TRANSACTION_MEMBERS } from './reads.ts';
 import { sqlWrites } from './sql-writes.ts';
 import { registerShadowSibling } from './state.ts';
-import { type TxScope, type WriteSampler } from './write-capture.ts';
+import { transactionWritesSampledForTests, type TxScope, type WriteSampler } from './write-capture.ts';
 import { holdFacade, holdIdle, rootHoldOf, whenIdle } from './statement-hold.ts';
 import { types } from 'node:util';
 import { IGNORED_WRITE_MEMBERS, memberKind } from './write-map.ts';
@@ -394,7 +394,7 @@ function buildProxy<E extends BrainEngine>(engine: E, sink: ShadowSink, opts: Sh
     const outer = txWrites;
     // Write sampling is off inside transactions: no sampler scope is opened, so nothing a transaction sends is held, noted or read by the sampler, and the sampler
     // adds no statement (savepoint, preimage read, pin) to it. A pilot write made in one is counted uncomparable (`in_transaction`) and runs as with sampling off.
-    const scope = undefined as TxScope | undefined;
+    const scope: TxScope | undefined = outer ? outer.scope : transactionWritesSampledForTests() ? opts.writes?.scope(engine) : undefined; // a scope only after the tests-only switch (write-capture.ts)
     const writes: TxWrites = { wrote: false, scope, nested: !!outer, path: outer && scope ? [...outer.path, scope.open()] : [] };
     const call = (scope: Frame | null) => fn.apply(self, [
       (tx: BrainEngine) => beforeCommit(drained(() => (callback as (tx: BrainEngine) => unknown)(tx && typeof tx === 'object' ? buildProxy(tx, sink, opts, true, scope, writes) : tx), writes.scope, !outer), tx, outer ? undefined : writes.scope),
@@ -454,7 +454,7 @@ function buildProxy<E extends BrainEngine>(engine: E, sink: ShadowSink, opts: Sh
     if (!scope) return out;
     const done = (): void => { try { scope.commit(); } catch { /* the shadow never fails a call */ } };
     if (!isThenable(out)) { done(); return out; }
-    return out.then((value: unknown) => { done(); return value; });
+    return out.then((value: unknown) => { done(); return value; }, (error: unknown) => { try { scope.release(); } catch { /* the shadow never fails a call */ } throw error; });
   };
 
   /** Tells the sampler's scope each write member the transaction makes (before it runs); an ignored member (locks, logs, caches) changes nothing the comparison reads. */

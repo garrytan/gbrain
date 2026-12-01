@@ -64,6 +64,20 @@ const agent_policy: Operation = {
   handler: async (ctx: OperationContext) => describePolicy(ctx.engine, callerScopes(ctx.remote !== false)),
 };
 
+const policy_snapshot: Operation = {
+  name: 'policy_snapshot',
+  description: 'The served-policy snapshot a harness policy hook reads (served.json): the rules, enforcement mode and tool map that apply to you, for a client with no local brain.',
+  params: {},
+  scope: 'read',
+  mutating: false,
+  idempotent: true,
+  outputRedaction: { exempt: 'the owner-approved rules, mode and tool map, projected to the scopes this caller may read; never the policy page' },
+  cliHints: { name: 'policy-snapshot', hidden: true },
+  annotations: { title: 'policy_snapshot', readOnlyHint: true },
+  // R2-F: projected before it leaves the host, so a member's copy never carries the owner's rules.
+  handler: async (ctx: OperationContext) => (await import('../policy/served.ts')).buildServedSnapshot(ctx.engine, { scopes: callerScopes(ctx.remote !== false) }),
+};
+
 type CapabilityReason = 'unsupported_build' | 'hidden_listing' | 'surface_ceiling' | 'blocked_grant';
 
 interface CapabilityRow { op: string; served: boolean; listed: boolean; granted: boolean; callable: boolean; reason?: CapabilityReason; discovery?: string; fix?: Action }
@@ -143,4 +157,4 @@ const capabilities: Operation = {
   },
 };
 
-export const policyOperations: Operation[] = [policy_check, agent_policy, capabilities];
+export const policyOperations: Operation[] = [policy_check, agent_policy, policy_snapshot, capabilities];

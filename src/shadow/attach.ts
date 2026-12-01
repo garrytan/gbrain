@@ -87,6 +87,7 @@ export function attachShadowParts<E extends BrainEngine>(engine: E, dir: string,
     onAsk: (ask) => asks(ask),
     // Each new child is asked once whether the last session's seal holds; deferred, as start() runs inside a send.
     onStart: () => { confirm = undefined; revoking = null; basis = null; setImmediate(() => { if (sealDeps) askConfirm(); }); },
+    settle: (): Promise<void> => writes?.settle(2_000) ?? Promise.resolve(), // a disable (shadow stop, a pause, the restart budget) ends the child's input only after this, like a disconnect
     ...deps.supervisor,
   });
   let confirm: Promise<SealConfirmOutcome> | undefined; // the running child's seal confirmation (seal.ts), once asked
@@ -241,7 +242,7 @@ export function attachShadowParts<E extends BrainEngine>(engine: E, dir: string,
   // A sample the pipe refuses, or a read-back left running at disconnect, is recorded for the owner child to count `uncomparable`: one line appended without a lock to this process's own file (this process never
   // writes the tally, whose lock could stall a write; see recordLost). With no epoch yet there is nothing to count under: the count then rides on the next line the child accepts, as it always did.
   const sampling = reads && deps.recordsWriteComparisons && hasCapability(engine, 'postgres_admin');
-  const writes = sampling ? createWriteSampler({ rate: writeSampleRate(state), random: deps.random, send: (line) => supervisor.send(line), generation: writeGeneration(follower), active: () => supervisor.active(), owe: (n) => supervisor.owe(n), refuse: (n) => !!readEpochRaw(dir) && supervisor.oweRefused(n), lost: (reason) => { const epoch = readEpochRaw(dir)?.epoch_id; return epoch !== undefined && recordLost(dir, epoch, reason); } }) : undefined;
+  const writes = sampling ? createWriteSampler({ rate: writeSampleRate(state), random: deps.random, send: (line) => supervisor.send(line), generation: writeGeneration(follower), active: () => supervisor.active(), owe: (n) => supervisor.owe(n), refuse: (n) => !!readEpochRaw(dir) && supervisor.oweRefused(n), lost: (reason, n = 1) => { const epoch = readEpochRaw(dir)?.epoch_id; return epoch !== undefined && recordLost(dir, epoch, reason, n); } }) : undefined;
   return { engine: wrapShadowEngine(engine, sink, { sampleRate: state.sample_rate, random: deps.random, follow, onCommittedWrite, writes }), queue, supervisor, follower, reconciler, observer, lsnWatch: watch };
 }
 

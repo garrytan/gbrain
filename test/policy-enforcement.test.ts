@@ -86,7 +86,7 @@ function agentPurge(engine: BrainEngine, params: Record<string, unknown>): Promi
 }
 
 async function approvalCount(engine: BrainEngine): Promise<number> {
-  return Number((await engine.executeRaw<{ n: number }>("SELECT count(*)::int AS n FROM config WHERE key LIKE 'policy.approval.%'"))[0]!.n);
+  return Number((await engine.executeRaw<{ n: number }>("SELECT count(*)::int AS n FROM config WHERE key LIKE 'policy.approval.%' AND key NOT LIKE 'policy.approval.by.%'"))[0]!.n);
 }
 
 async function setRules(engine: BrainEngine, rules: PolicyRule[]): Promise<void> {

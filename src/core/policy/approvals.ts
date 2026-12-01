@@ -11,7 +11,10 @@
  * replay is bounded too, to APPROVAL_VALID_MS after the claim, so a claim never stands for a call made much later. No caller flag is an approval: only a record the owner proved.
  *
  * Records live in reserved config (`policy.approval.<id>`), so they work on every engine and on repo-less brains, and
- * no plain config writer can create, approve or reset one.
+ * no plain config writer can create, approve or reset one. Beside each, `policy.approval.by.<binding digest>` names the
+ * newest request for that exact call, so a refusal reads one record instead of every one ever made (GST-4340), and
+ * gbrain serve prunes records settled more than APPROVAL_RETENTION_MS ago (pruneApprovalRecords); each claimed one is
+ * already recorded in the action ledger by the op it approved.
  */
 import { createHash, randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
@@ -24,6 +27,9 @@ import type { PolicyQuery } from './evaluate.ts';
 export const APPROVAL_VALID_MS = 10 * 60 * 1000;
 /** How long a request waits for the owner before it can no longer be approved. */
 export const APPROVAL_PENDING_MS = 24 * 3600 * 1000;
+/** How long a used or expired request is kept before serve prunes it. */
+export const APPROVAL_RETENTION_MS = 7 * 24 * 3600 * 1000;
+const BY_BINDING = `${ACTION_APPROVAL_PREFIX}by.`;
 
 export interface ApprovalBinding {
   /** The brain's one-way ref (brain-ref.ts), so an approval never carries to another brain. */
@@ -66,6 +72,9 @@ export function bindingDigest(r: Pick<ApprovalRecord, 'id' | keyof ApprovalBindi
   return createHash('sha256').update(JSON.stringify(canonical({ id, brain, op, principal, effect, params_digest, request_id, targets }))).digest('hex');
 }
 
+/** A stored time that is missing or not a date counts as passed, so a malformed record never reads as still valid. */
+const passed = (at: string | undefined, now: Date): boolean => { const t = at ? Date.parse(at) : NaN; return !Number.isFinite(t) || t <= now.getTime(); };
+
 function key(id: string): string {
   return `${ACTION_APPROVAL_PREFIX}${id}`;
 }
@@ -81,15 +90,54 @@ async function save(engine: BrainEngine, record: ApprovalRecord): Promise<void> 
   await withReservedConfigWrite(() => engine.setConfig(key(record.id), JSON.stringify(record)), [ACTION_APPROVAL_PREFIX]);
 }
 
+const bindingKey = (b: ApprovalBinding): string => BY_BINDING + bindingDigest({ ...b, id: '' }).slice(0, 32);
+
+/** The newest request made for exactly this call, or null. One index read and one record read. */
+async function latestFor(engine: BrainEngine, binding: ApprovalBinding): Promise<ApprovalRecord | null> {
+  const id = await engine.getConfig(bindingKey(binding));
+  const record = id ? await readApprovalRequest(engine, id) : null;
+  return record && bindingDigest({ ...binding, id: record.id }) === bindingDigest(record) ? record : null;
+}
+
 /** A refused retry of the same call gets the request it already has, so retries never pile up pending rows. */
 export async function createApprovalRequest(engine: BrainEngine, binding: ApprovalBinding, now = new Date()): Promise<ApprovalRecord> {
-  for (const k of await engine.listConfigKeys(ACTION_APPROVAL_PREFIX)) {
-    const open = await readApprovalRequest(engine, k.slice(ACTION_APPROVAL_PREFIX.length));
-    if (open?.state === 'pending' && Date.parse(open.expires_at) > now.getTime() && bindingDigest({ ...binding, id: open.id }) === bindingDigest(open)) return open;
-  }
+  const open = await latestFor(engine, binding);
+  if (open?.state === 'pending' && !passed(open.expires_at, now)) return open;
   const record: ApprovalRecord = { id: randomUUID(), ...binding, state: 'pending', created_at: now.toISOString(), expires_at: new Date(now.getTime() + APPROVAL_PENDING_MS).toISOString() };
   await save(engine, record);
+  await withReservedConfigWrite(() => engine.setConfig(bindingKey(binding), record.id), [ACTION_APPROVAL_PREFIX]);
   return record;
+}
+
+/** The owner-approved, unexpired, unused request for exactly this call (the hook path, R2-A), or null. */
+export async function findApprovedRequest(engine: BrainEngine, binding: ApprovalBinding, now = new Date()): Promise<ApprovalRecord | null> {
+  const record = await latestFor(engine, binding);
+  return record?.state === 'approved' && !passed(record.valid_until, now) ? record : null;
+}
+
+/**
+ * gbrain serve, on its publisher tick: delete requests whose last moment (claimed, approval window or pending window)
+ * is more than APPROVAL_RETENTION_MS old, reading at most `max` records a run, and their index entries. Never throws.
+ */
+export async function pruneApprovalRecords(engine: BrainEngine, now = new Date(), max = 500): Promise<number> {
+  let pruned = 0;
+  try {
+    const keys = (await engine.listConfigKeys(ACTION_APPROVAL_PREFIX)).filter(k => !k.startsWith(BY_BINDING)).slice(0, max);
+    const cutoff = new Date(now.getTime() - APPROVAL_RETENTION_MS);
+    for (const k of keys) {
+      const record = await readApprovalRequest(engine, k.slice(ACTION_APPROVAL_PREFIX.length));
+      if (!record) continue;
+      const last = record.state === 'claimed' ? record.claimed_at : record.state === 'approved' ? record.valid_until : record.expires_at;
+      if (!passed(last, cutoff)) continue;
+      const index = bindingKey(record);
+      await withReservedConfigWrite(async () => {
+        if (await engine.getConfig(index) === record.id) await engine.unsetConfig(index);
+        await engine.unsetConfig(k);
+      }, [ACTION_APPROVAL_PREFIX]);
+      pruned++;
+    }
+  } catch { /* the next tick tries again */ } // silent-read-ok: pruning is housekeeping; what it could not delete is retried on the next serve tick
+  return pruned;
 }
 
 export type ApprovalProblem = 'unknown' | 'not_approved' | 'expired' | 'used' | 'mismatch';
@@ -112,7 +160,7 @@ export function approvalInvalid(id: string, reason: ApprovalProblem, detail = ''
  * Under the ledger's reservation lock (dispatch-guard.ts): claim an approval for exactly this call, once. A purge's
  * claim answers the pages the owner approved; the caller purges only those (its current set may have grown).
  */
-export async function claimApproval(engine: BrainEngine, id: string, binding: ApprovalBinding, now = new Date()): Promise<{ outcome: 'claimed' | 'replay'; targets?: string[] }> {
+export async function claimApproval(engine: BrainEngine, id: string, binding: ApprovalBinding, now = new Date()): Promise<{ outcome: 'claimed' | 'replay'; targets?: string[]; claimed_at?: string }> {
   const record = await readApprovalRequest(engine, id);
   if (!record) throw approvalInvalid(id, 'unknown');
   const differs = (['brain', 'op', 'principal', 'params_digest'] as const).find(k => record[k] !== binding[k])
@@ -122,16 +170,32 @@ export async function claimApproval(engine: BrainEngine, id: string, binding: Ap
   if (record.state === 'claimed') {
     const ranAs = record.claimed_request_id === undefined ? record.request_id : record.claimed_request_id;
     if (ranAs === null || ranAs !== binding.request_id) throw approvalInvalid(id, 'used');
-    if (!record.claimed_at || Date.parse(record.claimed_at) + APPROVAL_VALID_MS <= now.getTime()) throw approvalInvalid(id, 'expired');
+    if (passed(record.claimed_at, new Date(now.getTime() - APPROVAL_VALID_MS))) throw approvalInvalid(id, 'expired');
     return { outcome: 'replay', ...targets };
   }
   if (record.state !== 'approved' || !record.proof || (record.proof.method !== 'terminal' && record.proof.method !== 'owner_session') || record.proof.digest !== bindingDigest(record)) {
-    if (Date.parse(record.expires_at) <= now.getTime()) throw approvalInvalid(id, 'expired');
+    if (passed(record.expires_at, now)) throw approvalInvalid(id, 'expired');
     throw approvalInvalid(id, 'not_approved');
   }
-  if (!record.valid_until || Date.parse(record.valid_until) <= now.getTime()) throw approvalInvalid(id, 'expired');
+  if (passed(record.valid_until, now)) throw approvalInvalid(id, 'expired');
   await save(engine, { ...record, state: 'claimed', claimed_at: now.toISOString(), claimed_request_id: binding.request_id });
-  return { outcome: 'claimed', ...targets };
+  return { outcome: 'claimed', ...targets, claimed_at: now.toISOString() };
+}
+
+/**
+ * Undo a claim whose action never started (a queued purge whose enqueue failed), so the owner's approval is not spent on
+ * nothing. Only the claim made at `claimedAt` is undone, under the reservation lock claims take, and the record goes back
+ * to approved with its original valid_until.
+ */
+export async function releaseClaim(engine: BrainEngine, id: string, claimedAt: string): Promise<boolean> {
+  return (await import('../ledger/store.ts')).withReservationLock(engine, async () => {
+    const record = await readApprovalRequest(engine, id);
+    if (!record || record.state !== 'claimed' || record.claimed_at !== claimedAt) return false;
+    const { claimed_at: _c, claimed_request_id: _r, ...rest } = record;
+    await save(engine, { ...rest, state: 'approved' });
+    await withReservedConfigWrite(() => engine.setConfig(bindingKey(record), id), [ACTION_APPROVAL_PREFIX]);
+    return true;
+  });
 }
 
 export function describeEffect(e: PolicyQuery): string {
@@ -144,8 +208,8 @@ export async function approveAction(engine: BrainEngine, id: string, opts: { pro
   const now = opts.now ?? new Date();
   if (!record) throw approvalInvalid(id, 'unknown');
   if (record.state === 'claimed') throw approvalInvalid(id, 'used');
-  if (record.state === 'approved' && record.valid_until && Date.parse(record.valid_until) > now.getTime()) return record;
-  if (Date.parse(record.expires_at) <= now.getTime()) throw approvalInvalid(id, 'expired');
+  if (record.state === 'approved' && !passed(record.valid_until, now)) return record;
+  if (passed(record.expires_at, now)) throw approvalInvalid(id, 'expired');
   const digest = bindingDigest(record);
   const argv = ['gbrain', 'policy', 'approve', id];
   const proof = opts.proof ? opts.proof(digest)

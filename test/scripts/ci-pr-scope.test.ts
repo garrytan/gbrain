@@ -13,7 +13,7 @@ const root = join(import.meta.dir, '../..');
 const load = (name: string) => loadYaml(readFileSync(join(root, '.github/workflows', name), 'utf8')) as { jobs: Record<string, Job> };
 // A job gated by Trunk Dynamic CI reads needs['dynamic-ci']: no verdict (the filter skipped off pull requests) runs it.
 const evaluate = (expression: string, context: Record<string, unknown>) =>
-  runInNewContext(expression.replace(/^\$\{\{\s*|\s*\}\}$/g, '').replace(/needs\.dynamic-ci\.outputs\.([\w-]+)/g, "needs['dynamic-ci'].outputs['$1']"),
+  runInNewContext(expression.replace(/^\$\{\{\s*|\s*\}\}$/g, '').replace(/needs\.dynamic-ci\.outputs\.([\w-]+)/g, "needs['dynamic-ci'].outputs['$1']").replace(/needs\.macos-scope\./g, "needs['macos-scope']."),
     { fromJSON: JSON.parse, cancelled: () => false, needs: { 'dynamic-ci': { outputs: {} }, changes: { result: 'success', outputs: {} } }, ...context }, { timeout: 100 });
 
 function cells(job: Job, context: Record<string, unknown>): string[] {
@@ -167,7 +167,8 @@ esac
   test('security and persistence matrices run every supported Bun version on every event that runs them; pull requests run only the crash robot and convergence', () => {
     // The changes job's macos output: never 'run' on a pull request; 'run' on every full event whose changes select macOS.
     const on = (event_name: string, macos = event_name === 'pull_request' ? 'skip' : 'run') =>
-      ({ github: { event_name }, inputs: {}, needs: { 'dynamic-ci': { outputs: {} }, changes: { result: 'success', outputs: { macos } } } });
+      ({ github: { event_name }, inputs: {}, needs: { 'dynamic-ci': { outputs: {} }, changes: { result: 'success', outputs: { macos: event_name === 'workflow_dispatch' ? 'run' : macos } },
+        'macos-scope': { result: event_name === 'workflow_dispatch' ? 'success' : 'skipped', outputs: { macos: event_name === 'workflow_dispatch' ? macos : '' } } } });
     const security = load('test.yml').jobs['security-regressions'];
     const persistence = load('persistence-validation.yml').jobs;
     const cheap = [security, persistence['crash-robot']!, persistence.convergence!];

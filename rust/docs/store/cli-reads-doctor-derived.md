@@ -40,7 +40,7 @@ No member is refused any more: the nine that were (wave 1) are served now, and t
 | `brain.readBodyRecheckPage(pageId)` | `{ body_storage, compiled_truth, timeline }` of the page with this id (soft-deleted too), or null; `body_storage` is `segmented` for a segmented shell, else `inline` | `readBodyRecheckPage` |
 | `brain.listBodyRecheckVersions(pageId)` | the newest 20 inline versions of the page that hold a body, newest first: `{ compiled_truth, timeline, title, type, frontmatter, tags }` | `listBodyRecheckVersions` |
 | `brain.countCredentialProjectionPending(sourceIds?)` | `{ rebuildable, kept }` of live pages with a private key block and a projection behind the knowledge revision | `countCredentialProjectionPending` |
-| `brain.readIgnoredPrivacyLabelCounts(sourceIds?)` | up to 50 `{ key, raw, is_string, pages, scanned, groups }` groups of access labels the privacy filter ignores | `readIgnoredPrivacyLabelCounts` |
+| `brain.readIgnoredPrivacyLabelCounts(sourceIds?, honorAliases, limit)` | up to `limit` `{ key, raw, is_string, pages, scanned, groups }` groups of access labels the privacy filter ignores | `readIgnoredPrivacyLabelCounts` |
 | `brain.countDerivedVisibility(sourceIds)` | the six derived-visibility counts of the named sources | `countDerivedVisibility` |
 | `brain.listUntiledSegmentedPageRows(sourceIds?, slugs?, limit)` | live segmented pages whose published rows do not tile the body, by source and slug | `listUntiledSegmentedPageRows` |
 | `brain.listOntologyFactCandidates(sourceIds)` | facts an ontology stint wrote, in id order, with `withdrawn`, `consolidated` and `duplicate` verdicts | `listOntologyFactCandidates` |
@@ -81,6 +81,10 @@ No member is refused any more: the nine that were (wave 1) are served now, and t
 - `countCredentialProjectionPending`: the key marker is `-----(BEGIN|END) [A-Z ]*PRIVATE KEY-----` in the compiled truth or timeline (the store
   has no regex crate, so `has_private_key_marker` matches it by hand), or a published `pem` protected region for a segmented page.
 - `readIgnoredPrivacyLabelCounts`: the Unicode edge trim is the one `facts/privacy.rs` already uses. At most 100001 pages are scanned.
+  `limit` caps the groups returned (the doctor check asks for 1000; each row still carries the total group count in `groups`).
+  `honorAliases` false (the brain's `visibility.honor_aliases` is off) stops excluding a page whose `access` or `confidentiality` is an
+  alias value (private, secret, ...), so those count as ignored. A page with no type or no `captured_via` is not a derived page (the
+  null-safe form of the SQL).
   The statement deadline has no effect: the store answers from one snapshot.
 - `countDerivedVisibility`: the store keeps no folder access rules and no pending access coverage, so those two terms are false, as in
   `facts/privacy.rs`. The `looser_*` counts follow the atom origin, the concept-provenance links and the life-chronicle `event.depth` slug.

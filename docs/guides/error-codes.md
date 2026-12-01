@@ -5303,6 +5303,16 @@ More: [docs/guides/agent-policy.md#policy_approval_required](../../docs/guides/a
 
 More: [docs/guides/agent-policy.md#policy_approval_reserved](../../docs/guides/agent-policy.md#policy_approval_reserved)
 
+### policy_ask
+
+<a id="policy_ask"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| Enforcement is on and the agent policy asks before this outside action, so the harness policy hook asked the user (Codex, which cannot ask, blocked it). | A policy hook never lets a mapped outside action through on its own when a rule needs the owner: Claude Code shows its permission prompt, OpenClaw its approval request, and Codex blocks with this reason. | Tell the user what you wanted to run and why; they approve it in the harness prompt, or change the rule with gbrain policy in their own terminal. Run: gbrain policy show | user | `repeat the read that failed` | 1 | no |
+
+More: [docs/guides/agent-policy.md#policy_ask](../../docs/guides/agent-policy.md#policy_ask)
+
 ### policy_budget_exhausted
 
 <a id="policy_budget_exhausted"></a>
@@ -5335,6 +5345,36 @@ More: [docs/guides/agent-policy.md#policy_confirm_required](../../docs/guides/ag
 
 More: [docs/guides/agent-policy.md#policy_denied](../../docs/guides/agent-policy.md#policy_denied)
 
+### policy_hook_missing
+
+<a id="policy_hook_missing"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| Enforcement is on, but a harness on this machine (Claude Code or Codex) does not run gbrain's policy hook, so its own tool calls are not gated. | The policy gates gbrain operations itself, but another server's tools and shell commands reach the policy only through the harness hook. | Run the gbrain policy setup --harness <harness> line the message names; a rerun keeps what is already done. Run: gbrain policy setup --harness claude-code | agent | `repeat the read that failed` | 1 | no |
+
+More: [docs/guides/agent-policy.md#policy_hook_missing](../../docs/guides/agent-policy.md#policy_hook_missing)
+
+### policy_hook_silent
+
+<a id="policy_hook_silent"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| gbrain's policy hook is installed for a harness on this machine, but the harness has not run it for 7 days. | An installed hook the harness never runs gates nothing: the hook may be turned off in the harness, or the harness may read another settings file. | Run gbrain policy test to see what the hook answers, then make one gated tool call in the harness and run gbrain doctor again. Run: gbrain doctor --only policy_hook_missing --json | agent | `repeat the read that failed` | 1 | no |
+
+More: [docs/guides/agent-policy.md#policy_hook_silent](../../docs/guides/agent-policy.md#policy_hook_silent)
+
+### policy_hook_timeout
+
+<a id="policy_hook_timeout"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| The policy hook did not answer within 3 seconds, so it asked about the mapped action (Codex and OpenClaw blocked it). | A hook that runs out of time never lets a mapped action through on its own. | Run gbrain doctor to see why the hook was slow, then retry the action once. Run: gbrain doctor --json | agent | `repeat the read that failed` | 1 | yes |
+
+More: [docs/guides/agent-policy.md#policy_hook_timeout](../../docs/guides/agent-policy.md#policy_hook_timeout)
+
 ### policy_malformed
 
 <a id="policy_malformed"></a>
@@ -5355,6 +5395,16 @@ More: [docs/guides/agent-policy.md#policy_malformed](../../docs/guides/agent-pol
 
 More: [docs/guides/agent-policy.md#policy_owner_only](../../docs/guides/agent-policy.md#policy_owner_only)
 
+### policy_publication_failed
+
+<a id="policy_publication_failed"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| The policy change was saved but served.json could not be written, so the harness policy hooks still read the previous snapshot. | The database holds the policy; served.json is a derived copy the hooks read when serve is not answering, and a failed write never undoes the change. | Fix what the message names (disk space, permissions on <gbrain home>/policy), then run gbrain policy show to publish it again. Run: gbrain policy show | agent | `repeat the read that failed` | 1 | yes |
+
+More: [docs/guides/agent-policy.md#policy_publication_failed](../../docs/guides/agent-policy.md#policy_publication_failed)
+
 ### policy_revision_stale
 
 <a id="policy_revision_stale"></a>
@@ -5364,6 +5414,36 @@ More: [docs/guides/agent-policy.md#policy_owner_only](../../docs/guides/agent-po
 | The revision named for approval is not the policy page's current revision, so nothing was approved. | Approval binds one exact revision; approving an older one would serve rules the owner did not see. | Run gbrain policy status to see the pending revision, then approve that one. Run: gbrain policy status | agent | `repeat the read that failed` | 1 | no |
 
 More: [docs/guides/agent-policy.md#policy_revision_stale](../../docs/guides/agent-policy.md#policy_revision_stale)
+
+### policy_served_mismatch
+
+<a id="policy_served_mismatch"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| served.json differs from the approved policy: another writer changed it, or the policy changed while gbrain serve was not running. | The engine-free hook cannot check the file against the approvals, so serve and doctor compare them out of band, report this code, and publish the file again. | Run gbrain policy show to publish served.json again; if it keeps differing, find what writes to <gbrain home>/policy. Run: gbrain policy show | agent | `repeat the read that failed` | 1 | no |
+
+More: [docs/guides/agent-policy.md#policy_served_mismatch](../../docs/guides/agent-policy.md#policy_served_mismatch)
+
+### policy_served_missing
+
+<a id="policy_served_missing"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| gbrain serve did not answer the policy hook and this machine has no usable served.json (missing, unreadable, too open or another user's), so the hook asked about the mapped action. | Without serve the hook reads only the served snapshot file, and a file it cannot trust never lets a mapped action through. | Run gbrain policy show in your own terminal (it publishes served.json) or start gbrain serve, then retry. Run: gbrain policy show | user | `repeat the read that failed` | 1 | no |
+
+More: [docs/guides/agent-policy.md#policy_served_missing](../../docs/guides/agent-policy.md#policy_served_missing)
+
+### policy_served_stale
+
+<a id="policy_served_stale"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| gbrain serve did not answer the policy hook and served.json is older than a day, so the hook asked about the mapped action. | A day-old snapshot may miss a rule the owner tightened since, so it never lets a mapped action through. | Run gbrain policy show in your own terminal (it publishes served.json) or start gbrain serve, then retry. Run: gbrain policy show | user | `repeat the read that failed` | 1 | no |
+
+More: [docs/guides/agent-policy.md#policy_served_stale](../../docs/guides/agent-policy.md#policy_served_stale)
 
 ### policy_upgrade_reapproval
 
@@ -7106,6 +7186,16 @@ More: [docs/guides/skill-development.md#skill_activate_conflict](../../docs/guid
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
 | Import cannot publish skill paths. | The request itself was wrong or no longer matches the brain; nothing was changed. | Correct the request using the message above, then retry. | agent | `repeat the read that failed` | 1 | no |
+
+### skill_busy
+
+<a id="skill_busy"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| Another gbrain was changing the same skill or writing its undo history, so this command waited 2 to 5 seconds and then changed nothing. | One gbrain at a time checks a live skill, replaces it and records the write, so two writers never record each other's version. | Run the same command again in a few seconds. | agent | `repeat the read that failed` | 1 | yes |
+
+More: [docs/guides/skill-development.md#skill_busy](../../docs/guides/skill-development.md#skill_busy)
 
 ### skill_candidate_invalid
 

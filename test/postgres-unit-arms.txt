@@ -1254,8 +1254,11 @@ test/physical-root-birth-tolerance-6501.test.ts
 test/physical-root-container-copy.test.ts
 test/physical-root-copied-brain-fix-7671.test.ts
 test/physical-root-moved-8625.test.ts
+test/policy-carried-notes-3c-b.test.ts
 test/policy-carried-notes.test.ts
 test/policy-enforcement.test.ts
+test/policy-hook-serve.test.ts
+test/policy-hooks-b2.test.ts
 test/postgres-source-lock-contention.test.ts
 test/privacy-label-ignored.test.ts
 test/projection-readiness-postgres.test.ts

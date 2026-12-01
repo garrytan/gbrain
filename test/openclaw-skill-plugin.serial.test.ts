@@ -1077,7 +1077,7 @@ describe.skipIf(!NODE)('owner senders in shared group sessions (plugin code 10)'
     const dir = join(gbrainHome(b), 'skill-index', 'logs');
     mkdirSync(dir, { recursive: true });
     const now = new Date().toISOString();
-    writeFileSync(join(dir, 'openclaw-' + now.slice(0, 10) + '.jsonl'), JSON.stringify({ at: now, plugin: String(OPENCLAW_SKILL_PLUGIN_CODE_VERSION), agent: 'main', audience: 'unknown', outcome: 'suggested', session_class: 'channel', owner_sender: false, suggested: ['private-ledger'] }) + '\n');
+    writeFileSync(join(dir, 'openclaw-' + now.slice(0, 10) + '.jsonl'), JSON.stringify({ at: now, plugin: String(OPENCLAW_SKILL_PLUGIN_CODE_VERSION), agent: 'main', audience: 'unknown', outcome: 'suggested', session_class: 'channel', owner_sender: false, suggested: ['private-ledger'] }) + '\n'); // pregate-literal: OPENCLAW_SKILL_PLUGIN_CODE_VERSION=10 the 10 is the date slice, not the plugin version
     const d = await doctor(b);
     expect(d.details.code).toBe('skill_resolver_owner_unverified');
     expect(d.details.openclaw.recent.owner_skills_outside_owner).toBe(1);

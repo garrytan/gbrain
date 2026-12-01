@@ -2567,7 +2567,7 @@ readBriefPageVersions	brief_reads	yes	2	no	yes	yes	serves
 readReflexLiveKeys	reflex_reads	yes	4	no	yes	yes	serves
 readReflexPages	reflex_reads	yes	6	no	yes	yes	serves
 readBriefEntityPages	reflex_reads	yes	4	no	yes	yes	serves
-readIgnoredPrivacyLabelCounts	doctor_derived	yes	1	no	yes	yes	serves
+readIgnoredPrivacyLabelCounts	doctor_derived	yes	4	no	yes	yes	serves
 countSafeIndexPending	doctor_derived	yes	1	no	yes	yes	serves
 countCredentialProjectionPending	doctor_derived	yes	1	no	yes	yes	serves
 countPagesByTypeAndOwner	doctor_derived	yes	1	no	yes	yes	serves

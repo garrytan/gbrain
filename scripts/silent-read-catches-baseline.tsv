@@ -236,7 +236,7 @@ src/commands/hook.ts#clearDriftStatus	catch_empty	1
 src/commands/hook.ts#dirtyTreePush	catch_empty	1
 src/commands/hook.ts#gcOldFiles	catch_empty	1
 src/commands/hook.ts#hookSessionEnd	catch_empty	2
-src/commands/hook.ts#hookSessionStart<anon@1>	catch_empty	1
+src/commands/hook.ts#hookSessionStart<anon@3>	catch_empty	1
 src/commands/hook.ts#memoryDigest	catch_empty	1
 src/commands/hook.ts#pendingPushFailureBanner	catch_empty	1
 src/commands/hook.ts#pushStatusNote	catch_empty	1
