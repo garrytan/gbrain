@@ -1071,6 +1071,9 @@ impl Store {
         slugs: &[String],
     ) -> Result<Vec<TextMentionPageRow>> {
         let read = self.read()?;
+        // Sets, so a long slug list costs one lookup per page and not a pass over the list.
+        let source_ids: BTreeSet<&String> = source_ids.iter().collect();
+        let slugs: BTreeSet<&String> = slugs.iter().collect();
         Ok(all_pages(&*read)?
             .into_iter()
             .filter(|p| {

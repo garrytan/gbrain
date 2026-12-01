@@ -639,8 +639,9 @@ Slice g1 also fixed these (coordinator rulings EMBER-L3:0912-PST and EMBER-L3-g1
     server sets from the claim), so a link a hidden page authored does not bring its page into the answer. The local default (`none`) keeps its statements.
   - Filter the rows after the read, for `listLivePageTitles`, `listPageAliasNames`, `readEntityIdentityIdsForPages`,
     `readPageAliasRows` and `readTextMentionPages`: a row whose page the caller may not read is dropped. None has a
-    limit, so a dropped row never displaces a readable one, and no pair is built from the arguments, so the list reads
-    need no bound.
+    limit, so a dropped row never displaces a readable one. `readPageAliasRows` and `readTextMentionPages` take a source list and a slug
+    list and the store reads once for every (source, slug) pair, so the distinct sources of the grant times the distinct slugs
+    may not pass 16384: a longer pair list is refused (`probe_too_large`) before any read. The other list reads build no pair and need no bound.
   - Run the member under the caller's page policy, for `readPrefixDirs` (a `privacy` argument that the engine SQL
     applies; the server now runs it under `caller` whatever the client sent, `floor` included) and
     `listNameVariantCandidates` (answered by `listVisibleNameVariantCandidates` under the page policy of the call).

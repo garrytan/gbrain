@@ -209,6 +209,8 @@ const MAX_PRIVATE_SLUGS = 64;
 const MAX_SLUG_BYTES = 4096;
 const MAX_PROBE_BYTES = 64 << 20;
 const PAIR_BATCH = 1024;
+/** At most this many (source, slug) pairs in one alias or text-mention read: the store reads once for every pair. */
+const MAX_LISTED_PAIRS = 16 * PAIR_BATCH;
 const BATCH_BYTES = 1 << 20;
 
 /**
@@ -388,14 +390,18 @@ const sourceRows = (answer: unknown): ArgScope => (engine, grant, [sourceId, ...
 
 /**
  * A read keyed by a source list and a slug list `(sourceIds, slugs)` whose rows name their (source, slug): the sources
- * are narrowed to the grant, and each row of a page the caller may not read is dropped. No pair is built from the
- * arguments, so the lists need no bound; the rows are bounded by the pages that exist.
+ * are narrowed to the grant, and each row of a page the caller may not read is dropped. The store reads once for every
+ * (source, slug) pair, so the distinct sources of the grant times the distinct slugs may not pass MAX_LISTED_PAIRS: a
+ * longer pair list is refused before any read. The rows are bounded by the pages that exist.
  */
-const sourcesRows: ArgScope = (engine, grant, [sourceIds, ...rest]) => {
-  const sources = narrowList(sourceIds ?? undefined, grant);
-  return sources.length > 0
-    ? { args: [sources, ...rest], mapAnswer: (rows: unknown) => readableRows(engine, grant, rows, row => ({ source_id: String((row as Raw).source_id), slug: slugOf(row) })) }
-    : empty([]);
+const sourcesRows = (member: string, what: string): ArgScope => (engine, grant, [sourceIds, slugs, ...rest]) => {
+  const sources = [...new Set(narrowList(sourceIds ?? undefined, grant))];
+  if (sources.length === 0) return empty([]);
+  const distinct = new Set(strings(slugs)).size;
+  if (sources.length * distinct > MAX_LISTED_PAIRS) {
+    throw refusedForm(member, what, 'probe_too_large', `its source and slug pairs pass ${MAX_LISTED_PAIRS}`);
+  }
+  return { args: [sources, slugs, ...rest], mapAnswer: (rows: unknown) => readableRows(engine, grant, rows, row => ({ source_id: String((row as Raw).source_id), slug: slugOf(row) })) };
 };
 
 /**
@@ -741,8 +747,8 @@ const ARG_SCOPES: Readonly<Record<string, ArgScope>> = {
     (typeof sourceId === 'string' && grant.has(sourceId) ? run(sourceId, patterns, title, 'caller') : empty([])),
   readSeedTitleSlugs: (_e, grant, [sourceId, types, title]) =>
     (typeof sourceId === 'string' && grant.has(sourceId) ? run(sourceId, types, title, 'caller') : empty([])),
-  readPageAliasRows: sourcesRows,
-  readTextMentionPages: sourcesRows,
+  readPageAliasRows: sourcesRows('readPageAliasRows', 'The page alias read'),
+  readTextMentionPages: sourcesRows('readTextMentionPages', 'The text-mention read'),
   readPageTitle: policyPage,
   readPageReferenceDate: policyPage,
   readEntityIdentityIdsForPages: (engine, grant, [pages, ...rest]) => {
