@@ -503,6 +503,12 @@ export const ENTITY_ANCHORED_LIMIT = 10;
 export interface EntityAnchoredPages { entity: { id: number; title: string | null } | null; pages: Array<{ id: number; slug: string }> }
 
 const escapeRegex = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+// The same escape for a title inside a statement (`regexp_replace`): the characters, the replacement (a backslash, then the match) and the
+// word-boundary ends of the pattern. The set puts `]` first and `[` last so neither opens a collating element.
+const REGEX_SPECIALS = '[]\\\\.*+?^${}()|[]';
+const REGEX_ESCAPED = '\\\\\\&';
+const WORD_OPEN = '\\m(';
+const WORD_CLOSE = ')\\M';
 
 /**
  * The live entity page at `entitySlug` in the source, then up to ENTITY_ANCHORED_LIMIT other live pages (no question,
@@ -516,20 +522,28 @@ const escapeRegex = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'
 export async function readEntityAnchoredPages(exec: TimedRawRead, sourceId: string, entitySlug: string, privacy: ResolverPrivacy = 'none'): Promise<EntityAnchoredPages> {
   if (privacy !== 'none') {
     // Under a page policy (see the doc above) the entity page and every anchored page must be one `privacy` admits, and the policy
-    // applies before the order and the limit, so a hidden page never takes one of the places. An entity the policy hides (or that is
-    // missing) is no entity and names no page. The text is built as a fragment (the policy is rendered text, and the entity id is
-    // bound by hand where the plain statement writes `$4` twice).
-    const entityQuery = renderFragment(sqlFragment`SELECT p.id, p.title FROM pages p WHERE p.source_id = ${sourceId} AND p.slug = ${entitySlug} AND p.deleted_at IS NULL ${retirementPrivacySql(privacy)}`);
-    const [entity] = await exec.executeRaw<{ id: number; title: string | null }>(entityQuery.text, entityQuery.params);
-    if (!entity) return { entity: null, pages: [] };
-    const names = [...new Set([entitySlug.split('/').pop()!, ...(entity.title ? [entity.title] : [])].filter(n => n.length >= 3))];
-    const pattern = `\\m(${names.map(escapeRegex).join('|')})\\M`;
-    const { text, params } = renderFragment(sqlFragment`SELECT p.id, p.slug FROM pages p WHERE p.source_id = ${sourceId} AND p.deleted_at IS NULL AND p.slug <> ${entitySlug}
-         AND p.type NOT IN ('question', 'synthesis') AND NOT (p.frontmatter ? 'pinned_question') ${retirementPrivacySql(privacy)}
-         AND (p.compiled_truth ~* ${pattern} OR EXISTS (SELECT 1 FROM links l WHERE l.from_page_id = p.id AND l.to_page_id = ${Number(entity.id)}::integer AND l.link_type <> ALL(ARRAY['amends']::text[])))
-       ORDER BY COALESCE(p.effective_date, p.updated_at) DESC, p.id DESC LIMIT 10`);
-    const rows = await exec.executeRaw<{ id: number; slug: string }>(text, params);
-    return { entity: { id: Number(entity.id), title: entity.title }, pages: rows.map(r => ({ id: Number(r.id), slug: r.slug })) };
+    // applies before the order and the limit, so a hidden page never takes one of the places. It is one statement: the entity check
+    // (a CTE) and the anchored read share one snapshot, so a page whose readers change cannot pass the check and then be read. An
+    // entity the policy hides (or that is missing) is no entity and names no page. The word pattern is built in the statement from
+    // the entity's own title (the last slug segment is escaped here); an entity with no name of three characters matches no text.
+    const tail = entitySlug.split('/').pop()!;
+    const { text, params } = renderFragment(sqlFragment`WITH e AS (
+         SELECT p.id, p.title FROM pages p WHERE p.source_id = ${sourceId} AND p.slug = ${entitySlug} AND p.deleted_at IS NULL ${retirementPrivacySql(privacy)}
+       ), a AS (
+         SELECT q.id, q.slug, COALESCE(q.effective_date, q.updated_at) AS anchored_at FROM pages q, e
+          WHERE q.source_id = ${sourceId} AND q.deleted_at IS NULL AND q.slug <> ${entitySlug}
+            AND q.type NOT IN ('question', 'synthesis') AND NOT (q.frontmatter ? 'pinned_question') ${retirementPrivacySql(privacy, 'q')}
+            AND (q.compiled_truth ~* (${WORD_OPEN}::text || concat_ws('|', ${tail.length >= 3 ? escapeRegex(tail) : null}::text, CASE WHEN char_length(e.title) >= 3 THEN regexp_replace(e.title, ${REGEX_SPECIALS}::text, ${REGEX_ESCAPED}::text, 'g') END) || ${WORD_CLOSE}::text)
+                 OR EXISTS (SELECT 1 FROM links l WHERE l.from_page_id = q.id AND l.to_page_id = e.id AND l.link_type <> ALL(ARRAY['amends']::text[])))
+          ORDER BY anchored_at DESC, q.id DESC LIMIT 10)
+       SELECT e.id AS entity_id, e.title AS entity_title, a.id AS page_id, a.slug AS page_slug
+         FROM e LEFT JOIN a ON true ORDER BY a.anchored_at DESC NULLS LAST, a.id DESC`);
+    const rows = await exec.executeRaw<{ entity_id: number; entity_title: string | null; page_id: number | null; page_slug: string | null }>(text, params);
+    if (rows.length === 0) return { entity: null, pages: [] };
+    return {
+      entity: { id: Number(rows[0]!.entity_id), title: rows[0]!.entity_title },
+      pages: rows.flatMap(r => (r.page_id === null ? [] : [{ id: Number(r.page_id), slug: r.page_slug! }])),
+    };
   }
   const [entity] = await exec.executeRaw<{ id: number; title: string | null }>(
     'SELECT id, title FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NULL', [sourceId, entitySlug]);
