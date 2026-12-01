@@ -720,7 +720,7 @@ function reseedSteps(
         return cleared;
       },
             // hookDeps: the seed's reads run in the schema the plan approved. The drill lock is already held, so this is `seed`, not `seedWithLock`.
-      seed: (o, io) => seed(brain, { json: o.json, reseed: false, yes: false, restart: false, skipDiskCheck: false, budgetMs: o.budgetMs, budgetSource: 'default', batchRows: o.batchRows }, hookDeps, io.out, io.err, now),
+      seed: (o, io) => seed(brain, { json: o.json, reseed: false, yes: false, restart: false, skipDiskCheck: false, budgetMs: o.budgetMs, budgetSource: 'default', batchRows: o.batchRows, ...(o.estimate ? { acceptedEstimate: o.estimate } : {}) }, hookDeps, io.out, io.err, now),
       // The same estimate the seed's admission check reads, through the same schema-bound opens: the floor --plan and --yes check.
       seedSize: async () => (await import('./engine-shadow-seed.ts')).sizeFreshSeed(brain, seedDeps(hookDeps, () => undefined, () => undefined, now)),
       start: (s, io) => {

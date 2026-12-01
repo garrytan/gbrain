@@ -19,7 +19,7 @@ import { runEngineShadow, type EngineShadowDeps } from '../src/commands/engine-s
 import { RESEED_WRITE_MARGIN_BYTES } from '../src/commands/engine-shadow-reseed.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { writeJournal } from '../src/shadow/reseed-state.ts';
-import { requiredBytes } from '../src/shadow/seed-disk.ts';
+import { BYTES_PER_ROW, gbString, requiredBytes } from '../src/shadow/seed-disk.ts';
 import { SEED_RECORD_VERSION, writeSeedRecord, type SeedRecord } from '../src/shadow/seed.ts';
 import { SHADOW_STATE_VERSION, shadowBrainKey, shadowDirFor, writeShadowState, type ShadowState } from '../src/shadow/state.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -242,6 +242,53 @@ describe('gbrain engine shadow reseed: refusals change nothing', () => {
       c.out.length = 0; c.err.length = 0;
       await c.run(['reseed', '--yes', '--expect', hash], model(seedFloor + 16 * MIB)).catch(() => undefined);
       expect(c.err.join('\n')).not.toMatch(/disk_space|seed_disk_short/);
+    }, { on: true });
+  });
+
+  test('--yes seeds with the estimate it accepted before the move: a row count that grows after the move is no seed_disk_short', async () => {
+    await inCase(async c => {
+      // The brain has one table to copy. Its row count is 1,000 when the reseed sizes the new seed and 100,000 once the old
+      // store has moved (ANALYZE or live writes in between): the second estimate's floor is far past the 16 MiB margin.
+      const moved = (): boolean => existsSync(join(c.dir, 'retired'));
+      const rows = (): number => (moved() ? 100_000 : 1_000);
+      const growing = (): BrainEngine => {
+        const e = {
+          capabilities: new Set(), disconnect: async () => undefined,
+          executeRaw: async (sql: string) => {
+            if (/pg_class/.test(sql)) return [{ relname: 'pages', n: -1 }];
+            if (/count\(\*\)/.test(sql)) return [{ n: rows() }];
+            return [{ schema: 'public', search_path: '"$user", public' }];
+          },
+          transaction: async (fn: (tx: unknown) => Promise<unknown>) => fn(e),
+        };
+        return e as unknown as BrainEngine;
+      };
+      const store = async () => ({ ...(await fakeStore()), seedPlan: async () => ({ relations: [{ relation: 'pages' }], not_copied: [], gaps: [] }) as never });
+      const accepted = requiredBytes(1_000 * BYTES_PER_ROW.pages!);
+      expect(requiredBytes(100_000 * BYTES_PER_ROW.pages!)).toBeGreaterThan(accepted + RESEED_WRITE_MARGIN_BYTES);
+      // Free space is the accepted floor plus the margin at each reseed check, less what the run allocates after the last one.
+      const used = (p: string): number => {
+        const st = lstatSync(p);
+        return st.blocks * 512 + (st.isDirectory() ? readdirSync(p).reduce((n, x) => n + used(join(p, x)), 0) : 0);
+      };
+      const base = accepted + RESEED_WRITE_MARGIN_BYTES;
+      let start = 0;
+      const extra: Partial<EngineShadowDeps> = {
+        openPrimary: async () => growing(), openStore: store as never,
+        statfs: () => { start = used(c.dir); return { bavail: base / 4096, bsize: 4096 }; },
+        seed: { freeBytes: () => ({ ok: true as const, bytes: Math.floor(Math.max(0, base - (used(c.dir) - start)) / 4096) * 4096, usedAncestor: false }) },
+      };
+      expect(await c.run(['reseed', '--plan'], extra), c.err.join('\n')).toBe(0);
+      const hash = planHashOf(c);
+      c.out.length = 0; c.err.length = 0;
+      await c.run(['reseed', '--yes', '--expect', hash], extra).catch(() => undefined);
+      const text = c.err.join('\n');
+      // Before the fix, the seed read the count again after the move and refused for disk with shadow mode off.
+      expect(moved(), text).toBe(true);
+      expect(text).not.toMatch(/seed_disk_short|disk_space/);
+      // The seed's admission line names the accepted estimate (1,000 rows), not the grown count read after the move.
+      expect(text).toContain(`Estimated store size: ${gbString(1_000 * BYTES_PER_ROW.pages!)}`);
+      expect(text).not.toContain(gbString(100_000 * BYTES_PER_ROW.pages!));
     }, { on: true });
   });
 

@@ -64,6 +64,11 @@ export interface SeedArgs {
   budgetSource: 'flag' | typeof SEED_BUDGET_ENV | 'default';
   /** Rows per import call from `--batch-rows`; null means the piece seed's default calls (up to 10000 rows or 16 MiB). */
   batchRows: number | null;
+  /**
+   * Set only by `reseed`: the estimate its disk floor accepted before it stopped shadow mode and moved the old store. The
+   * admission check reads it instead of a new estimate, and still reads free space now; the runtime floor between pieces stays.
+   */
+  acceptedEstimate?: SeedEstimate;
 }
 
 /** Flags of other shadow commands, named back when given to `seed`; any other unknown token is reported by position only. */
@@ -360,7 +365,8 @@ class SeedRun {
       }
     }
     // The disk check runs before anything is opened or deleted.
-    const sized = await this.estimate(primary, load.addon);
+    const accepted = this.a.acceptedEstimate;
+    const sized = accepted ? { estimate: accepted, rows: accepted.relations.reduce((a, r) => a + r.remaining_rows, 0) } : await this.estimate(primary, load.addon);
     if (sized.rows > PGLITE_WARN_ROWS && !hasCapability(primary, 'postgres_admin')) this.warn(PGLITE_NO_CAP_WARNING);
     if (!this.a.json) this.err(`engine shadow: ${estimateLine(sized.estimate)}`);
     const check = checkSeedDisk({ estimate: sized.estimate, free: this.free(this.storePath), skipDiskCheck: this.a.skipDiskCheck });

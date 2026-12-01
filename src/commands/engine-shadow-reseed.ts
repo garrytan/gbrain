@@ -36,7 +36,7 @@ import {
   allocatedBytes, gather, journalPath, oldStoreBytes, readJournal, reseedPlan, RESEED_COMMAND, retiredDir, retiredEntry, sameSchema, shown, storeMismatchRefusal, writeJournal,
   type Facts, type Journal, type RefusalFound, type ReseedPlan, type ReseedSettings, type SchemaIdentity,
 } from '../shadow/reseed-state.ts';
-import { checkSeedDisk, type SeedSizing } from '../shadow/seed-disk.ts';
+import { checkSeedDisk, type SeedEstimate, type SeedSizing } from '../shadow/seed-disk.ts';
 import { readShadowState, writeSampleRate } from '../shadow/state.ts';
 
 export { allocatedBytes, reseedPlan };
@@ -77,7 +77,11 @@ export interface ReseedSteps {
   clearPartialStore(io: ReseedIo): Promise<boolean>;
   /** The seed's estimate of a fresh copy, which its admission check reads: the reseed's disk floor is checked with it first. */
   seedSize(): Promise<SeedSizing>;
-  seed(o: { json: boolean; budgetMs: number | null; batchRows: number | null }, io: ReseedIo): Promise<number>;
+  /**
+   * `estimate` is the estimate the disk floor accepted before the old store moved: the seed's admission check reads it instead
+   * of a new one, so a row count that grows after the move (ANALYZE, live writes) does not refuse the seed for disk.
+   */
+  seed(o: { json: boolean; budgetMs: number | null; batchRows: number | null; estimate: SeedEstimate | null }, io: ReseedIo): Promise<number>;
   start(settings: ReseedSettings, io: ReseedIo): Promise<number>;
 }
 
@@ -203,7 +207,7 @@ function refuse(e: OperationError, json: boolean, io: ReseedIo): number {
 const foundRefusal = (f: RefusalFound): OperationError =>
   refusal(f.reason, `The reseed is refused: ${f.message}. Nothing was changed.`, f.suggestion, f.fix);
 
-interface Assessed { facts: Facts; plan: ReseedPlan; hash: string; required: number; seedRequired: number; free: number }
+interface Assessed { facts: Facts; plan: ReseedPlan; hash: string; required: number; seedRequired: number; free: number; estimate: SeedEstimate | null }
 
 /**
  * The plan and its checks that change nothing: the facts, the hash, and the disk floor. `size` is the seed's estimate of a
@@ -226,6 +230,7 @@ async function assess(brain: BrainRef, ctx: Pick<ReseedContext, 'statfs'>, schem
   const reclaimed = found.facts.phase === 'moved' ? allocatedBytes(join(brain.dir, 'store')) : 0;
   // A seed is still to run: its own admission floor counts too, or the seed would refuse for disk after shadow mode stopped and the store moved.
   let seedRequired = 0;
+  let estimate: SeedEstimate | null = null;
   if (found.facts.phase !== 'seeded') {
     const sized = await size();
     if (!sized.ok) return { ok: false, error: sizingError(sized) };
@@ -234,10 +239,11 @@ async function assess(brain: BrainRef, ctx: Pick<ReseedContext, 'statfs'>, schem
       return { ok: false, error: sizingError({ ok: false, kind: 'sizing', code: check.status === 'unknown' ? `${check.cause}: ${check.missing}` : 'unknown' }) };
     }
     seedRequired = check.required + RESEED_WRITE_MARGIN_BYTES;
+    estimate = sized.estimate;
   }
   const required = Math.max(2 * old, seedRequired);
   if (free + reclaimed < required) return { ok: false, error: diskError(free, required, old, seedRequired, brain.key) };
-  return { ok: true, facts: found.facts, plan, hash, required, seedRequired, free };
+  return { ok: true, facts: found.facts, plan, hash, required, seedRequired, free, estimate };
 }
 
 const RESUME_NOTE: Record<Facts['phase'], string | null> = {
@@ -277,6 +283,8 @@ interface Run {
   facts: Facts;
   hash: string;
   journal: Journal | null;
+  /** The seed estimate the last disk-floor check accepted; the seed checks free space against it, not a new estimate. */
+  estimate: SeedEstimate | null;
 }
 
 const retryOf = (hash: string): string => `${COMMAND} --yes --expect ${hash}`;
@@ -482,7 +490,7 @@ async function runSeedStep(r: Run): Promise<number | null> {
   const io: ReseedIo = r.opts.json ? { out: l => seedOut.push(l), err: l => { seedErr.push(l); r.io.err(l); } } : r.io;
   let code: number;
   try {
-    code = await r.steps.seed({ json: r.opts.json, budgetMs: r.seed.budgetMs, batchRows: r.seed.batchRows }, io);
+    code = await r.steps.seed({ json: r.opts.json, budgetMs: r.seed.budgetMs, batchRows: r.seed.batchRows, estimate: r.estimate }, io);
   } catch (e) {
     r.io.err(`engine shadow reseed: the new seed stopped. The old store is kept under ${where}/. Run the same command again to seed from the start: ${again}`);
     if (!r.opts.json) throw e;
@@ -646,7 +654,7 @@ export async function runShadowReseedCommand<B extends BrainRef>(args: string[],
   if (opts.plan || !opts.yes) return printPlan(brain, first, opts, ctx);
   if (opts.expect !== first.hash) return refuse(planChangedError(first.hash, opts.expect), opts.json, top);
 
-  const run: Run = { ctx, steps, brain, opts, seed, io, top, notes, facts: first.facts, hash: first.hash, journal: first.facts.journal };
+  const run: Run = { ctx, steps, brain, opts, seed, io, top, notes, facts: first.facts, hash: first.hash, journal: first.facts.journal, estimate: first.estimate };
   // The check that needs no lock and no store open runs first (the brain opens), so a refusal here leaves the directory and the old
   // store exactly as they were; the full check, with the store probe, runs under the lock.
   const early = await precheck(run, false);
@@ -660,6 +668,7 @@ export async function runShadowReseedCommand<B extends BrainRef>(args: string[],
     if (again.hash !== opts.expect) return refuse(planChangedError(again.hash, opts.expect), opts.json, top);
     run.facts = again.facts;
     run.journal = again.facts.journal;
+    run.estimate = again.estimate;
     const late = await precheck(run, true);
     if (late !== null) return late;
     return await runUnderLock(run);
