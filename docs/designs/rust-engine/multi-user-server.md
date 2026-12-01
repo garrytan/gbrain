@@ -763,7 +763,8 @@ an event is linear in its size, and no length cut applies.
   a uuid of 36 characters, then a colon, then the rest of the string is the slug whole. The slug may be empty, may hold a
   quote, a colon or a backslash, and has no length limit.
 - A subject key is a JSON array, read by its first element. `["p", ref]`, `["f", ref, version, fingerprint, visibility]`,
-  `["t", ref, claim, ordinal]` and `["h", ref, kind, fingerprint]` name one page. `["o", entity, dimension, value,
+  and `["t", ref, claim, ordinal]` name one page. `["h", ref, kind, fingerprint]` is the key of a hold, whose fingerprint is a hash of
+  held text: it parses as nothing, so an event keyed by a hold is hidden. `["o", entity, dimension, value,
   origin|null, from|null]` names its entity and its origin (when not null). `["l", from, to, type, source|null,
   origin|null]` names its two endpoints and its origin (when not null). `["lt", <an "l" array>, kind, occurred, producer]` is
   a transition of a link and names what its inner link names (the inner one must be `l`; a transition does not nest).
@@ -777,15 +778,26 @@ an event is linear in its size, and no length cut applies.
   A slug reference must lie in the incarnation of a granted source and must name no page the caller may not read.
   Deliberately, a slug reference of a page that does not exist hides nothing, so facts about an entity with no page stay
   readable. A label pair names a source, which must be in the grant, and a slug that names no readable page there.
+- A fact or a take that a value or a cause names by key (an input of a retier, a replaced or replacing key, the key a move came
+  from) is judged at its own visibility, which is more than the page of its key. A fact key must say `world`, its claim
+  must be carried by no private fact event of the source, and its page must pass the floor and not be quarantined. A take key's
+  page must not be quarantined and its newest holder must be one the caller may read. Both stores do it the same way
+  (`NamedSubject` in the two `refs` modules). A fact event whose own key says anything but `world` is hidden whatever its
+  visibility column says.
 
 #### The allowlist table
 
 The rule is an allowlist by event kind, in one table (`src/core/engine-sql/belief-event-table.ts`, the text the Rust store
 parses from `rust/crates/gbrain-store/src/trust/belief_history/table.rs`; `test/belief-event-table-parity.test.ts` pins the
 two texts equal). Each row lists, for one subject kind and one or more event types, every field of the value and of the cause
-the writers put there, and a class for it: plain content of the subject (the default), a page lifetime, a page reference
+the writers put there, and a class for it. A field with no class is refused when the table is read, and there is no default:
+plain content of the subject is written `own`. The classes are: plain content, a page lifetime, a page reference
 (`L:` or `S:`), a subject key, a slug of the event's own source (also read as a bare entity name for a fact's `entity`), a
-list of slugs, a `[source, slug]` pair, or an aggregate. The classes that name a page are checked as references: a rename's
+list of slugs, a `[source, slug]` pair, an aggregate, `hidden` or `bound`. A `hidden` field is derived from text the event's own
+visibility does not cover (the hash of the text a write gate held), so the event that carries it is never read by a remote caller.
+A `bound` field is a hash of a subject key that sits beside it in the same object (the key is checked, the hash names nothing by
+itself); `test/belief-event-table-classes.test.ts` pins that every field has a class, that every `bound` field has a `key` sibling,
+and the classes of the derived fields. The classes that name a page are checked as references: a rename's
 `old_slug` and `new_slug` are slugs, and an `absorbed_lifetime` is a lifetime, so a rename that names a private page, or one
 whose absorbed lifetime has ended, is hidden. An aggregate field (a page event's totals, a bulk retier summary's `subjects`
 and `to`) counts rows the caller may not read, so a remote read removes it and sends hashes over the value without it.

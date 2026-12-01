@@ -20,6 +20,7 @@ test/engine-parity/attest-rights.test.ts	1	0
 test/engine-parity/attested-actor-link.test.ts	1	0
 test/engine-parity/backlinks-hidden-target.test.ts	1	2
 test/engine-parity/backup-readiness-callers.test.ts	3	0
+test/engine-parity/belief-history-remote-named-subjects.test.ts	3	0
 test/engine-parity/belief-history-remote-read.test.ts	2	0
 test/engine-parity/belief-history-remote-rename.test.ts	1	0
 test/engine-parity/belief-ledger.test.ts	13	0
