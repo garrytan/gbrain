@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { configDir } from '../core/config.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import type { EngineConfig } from '../core/types.ts';
+import { registerSignalOwner } from '../core/process-cleanup.ts';
 import { REPLAY_ERRORS, ReplayError } from '../shadow/replay-errors.ts';
 import { spawnReplayChild } from '../shadow/replay-spawn.ts';
 
@@ -23,10 +24,15 @@ export interface ShadowReplayIo {
   exit?: (code: number) => void;
 }
 
-function defaultOnSignal(handler: () => void): () => void {
+/**
+ * Subscribes the replay's stop handler to Ctrl-C and SIGTERM. The CLI's generic SIGTERM handler runs cleanup and exits
+ * 143 unless a command owns the signal, so SIGTERM is claimed as the signal owner (the generic handler then only
+ * forwards it here, once per signal). SIGINT has no generic handler and is subscribed directly.
+ */
+export function replayStopSignals(handler: () => void): () => void {
+  const release = registerSignalOwner('engine-shadow-replay', () => handler(), ['SIGTERM']);
   process.on('SIGINT', handler);
-  process.on('SIGTERM', handler);
-  return () => { process.off('SIGINT', handler); process.off('SIGTERM', handler); };
+  return () => { release(); process.off('SIGINT', handler); };
 }
 
 /**
@@ -63,7 +69,7 @@ export async function runShadowReplayCommand(sub: string, rest: string[], io: Sh
     // Ctrl-C or SIGTERM stops the seed at its next checkpoint (the run reports seed_partial); a second signal quits at once.
     const abort = new AbortController();
     let signals = 0;
-    const unsubscribe = (io.onSignal ?? defaultOnSignal)(() => {
+    const unsubscribe = (io.onSignal ?? replayStopSignals)(() => {
       signals += 1;
       if (signals > 1) { (io.exit ?? ((c: number) => process.exit(c)))(130); return; }
       io.err('engine shadow: stopping the seed at the next checkpoint (a signal again quits at once; the next run then seeds that night\'s copies from empty).');
