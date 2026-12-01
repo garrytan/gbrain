@@ -10,9 +10,12 @@ import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:tes
 import { closeSync, ftruncateSync, mkdtempSync, openSync, rmSync, writeFileSync, writeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { Database } from 'bun:sqlite';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
 import { fileReader } from '../src/core/transcripts/archive-readers.ts';
+import { hermesAdapter } from '../src/core/transcripts/hermes.ts';
+import { classifyItemFailure } from '../src/core/item-failure.ts';
 import { runTranscriptArchive, scanReader } from '../src/core/transcripts/archive.ts';
 import { findPagesOperations } from '../src/core/ops/find-pages.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
@@ -95,6 +98,131 @@ describe('#10820 / #10823 — Hermes oversized store surfaces in conversation ar
       expect(entries).toEqual([]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('preserves valid Hermes sessions yielded before a malformed session while surfacing the reader error', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gbrain-wave-hermes-partial-'));
+    try {
+      const dbPath = join(dir, 'state.db');
+      const db = new Database(dbPath);
+      db.exec(`
+        CREATE TABLE sessions (id TEXT PRIMARY KEY, title TEXT, display_name TEXT, started_at REAL, cwd TEXT, model TEXT, source TEXT);
+        CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT, role TEXT, content TEXT, timestamp REAL);
+      `);
+      const baseSec = Math.floor(Date.now() / 1000) - 3600;
+      db.query('INSERT INTO sessions (id, title, started_at) VALUES (?, ?, ?)').run('sess-good-1', 'Good 1', baseSec);
+      db.query('INSERT INTO messages (session_id, role, content, timestamp) VALUES (?, ?, ?, ?)').run('sess-good-1', 'user', 'Hello from good session one', baseSec + 1);
+      db.query('INSERT INTO messages (session_id, role, content, timestamp) VALUES (?, ?, ?, ?)').run('sess-good-1', 'assistant', 'Reply in good session one', baseSec + 2);
+      db.query('INSERT INTO sessions (id, title, started_at) VALUES (?, ?, ?)').run('sess-good-2', 'Good 2', baseSec + 100);
+      db.query('INSERT INTO messages (session_id, role, content, timestamp) VALUES (?, ?, ?, ?)').run('sess-good-2', 'user', 'Hello from good session two', baseSec + 101);
+      db.query('INSERT INTO messages (session_id, role, content, timestamp) VALUES (?, ?, ?, ?)').run('sess-good-2', 'assistant', 'Reply in good session two', baseSec + 102);
+      db.query('INSERT INTO sessions (id, title, started_at) VALUES (?, ?, ?)').run('sess-bad-ts', 'Bad TS', baseSec + 200);
+      db.query('INSERT INTO messages (session_id, role, content, timestamp) VALUES (?, ?, ?, ?)').run('sess-bad-ts', 'user', 'Out of range ts', 1e18);
+      db.close();
+
+      await engine.setConfig('transcripts.archive.enabled', 'true');
+      const reader = fileReader({ format: 'hermes', root: dir, extension: '.db' });
+      const res = await runTranscriptArchive(engine, {
+        mode: 'run',
+        dryRun: false,
+        readers: [reader],
+      });
+      expect(res.errors.length).toBe(1);
+      expect(res.errors[0]!.harness).toBe('hermes');
+      expect(res.errors[0]!.code).toBe('archive_reader_failed');
+      expect(res.written).toBe(2);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('surfaces Hermes sessions schema failure as a reader error while treating genuinely empty store as ok', async () => {
+    const badDir = mkdtempSync(join(tmpdir(), 'gbrain-wave-hermes-schema-'));
+    const emptyDir = mkdtempSync(join(tmpdir(), 'gbrain-wave-hermes-empty-'));
+    try {
+      const badDb = new Database(join(badDir, 'state.db'));
+      badDb.exec('CREATE TABLE unrelated (id TEXT)');
+      badDb.close();
+
+      const emptyDb = new Database(join(emptyDir, 'state.db'));
+      emptyDb.exec(`
+        CREATE TABLE sessions (id TEXT PRIMARY KEY, title TEXT, display_name TEXT, started_at REAL, cwd TEXT, model TEXT, source TEXT);
+        CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT, role TEXT, content TEXT, timestamp REAL);
+      `);
+      emptyDb.close();
+
+      await engine.setConfig('transcripts.archive.enabled', 'true');
+      const badRes = await runTranscriptArchive(engine, {
+        mode: 'run',
+        dryRun: true,
+        readers: [fileReader({ format: 'hermes', root: badDir, extension: '.db' })],
+      });
+      expect(badRes.errors.length).toBe(1);
+      expect(badRes.errors[0]!.harness).toBe('hermes');
+      expect(badRes.errors[0]!.message).toContain('schema mismatch');
+      expect(badRes.info.some((line) => line.includes('no readable sessions for hermes'))).toBe(false);
+
+      const emptyRes = await runTranscriptArchive(engine, {
+        mode: 'run',
+        dryRun: true,
+        readers: [fileReader({ format: 'hermes', root: emptyDir, extension: '.db' })],
+      });
+      expect(emptyRes.errors).toEqual([]);
+    } finally {
+      rmSync(badDir, { recursive: true, force: true });
+      rmSync(emptyDir, { recursive: true, force: true });
+    }
+  });
+
+  test('wraps Hermes ENOSPC errors as item-scoped so sibling harnesses keep archiving', async () => {
+    const hermesDir = mkdtempSync(join(tmpdir(), 'gbrain-wave-hermes-enospc-'));
+    const claudeDir = mkdtempSync(join(tmpdir(), 'gbrain-wave-claude-ok-'));
+    const origParse = hermesAdapter.parse;
+    try {
+      const db = new Database(join(hermesDir, 'state.db'));
+      db.exec('CREATE TABLE sessions (id TEXT PRIMARY KEY)');
+      db.close();
+
+      const t1 = new Date(Date.now() - 3600_000).toISOString();
+      const t2 = new Date(Date.now() - 3595_000).toISOString();
+      const claudeSession = [
+        JSON.stringify({ type: 'user', sessionId: 'claude-sibling-1', timestamp: t1, message: { role: 'user', content: 'Sibling question' } }),
+        JSON.stringify({ type: 'assistant', sessionId: 'claude-sibling-1', timestamp: t2, message: { role: 'assistant', content: 'Sibling answer' } }),
+      ].join('\n') + '\n';
+      writeFileSync(join(claudeDir, 'session.jsonl'), claudeSession);
+
+      hermesAdapter.parse = async function* () {
+        throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });
+      };
+
+      const hermesReader = fileReader({ format: 'hermes', root: hermesDir, extension: '.db' });
+      let thrown: unknown;
+      try {
+        for await (const _ of scanReader(hermesReader, { dayOf: (ts) => ts.slice(0, 10) })) {
+          // expect throw
+        }
+      } catch (err) {
+        thrown = err;
+      }
+      expect(classifyItemFailure(thrown).scope).toBe('item');
+
+      await engine.setConfig('transcripts.archive.enabled', 'true');
+      const claudeReader = fileReader({ format: 'claude-code', root: claudeDir, extension: '.jsonl' });
+      const res = await runTranscriptArchive(engine, {
+        mode: 'run',
+        dryRun: false,
+        readers: [claudeReader, hermesReader],
+      });
+      expect(res.errors.length).toBe(1);
+      expect(res.errors[0]!.harness).toBe('hermes');
+      expect(res.errors[0]!.code).toBe('archive_reader_failed');
+      expect(res.errors[0]!.message).toContain('ENOSPC');
+      expect(res.written).toBe(1);
+    } finally {
+      hermesAdapter.parse = origParse;
+      rmSync(hermesDir, { recursive: true, force: true });
+      rmSync(claudeDir, { recursive: true, force: true });
     }
   });
 });
@@ -231,6 +359,23 @@ describe('#10824 — subagent_health warns on non-42P01 lease-query errors and s
     expect(otherCheck.status).toBe('warn');
   });
 
+  test('returns warn when minion_jobs query fails after lease-pressure bounces exist', async () => {
+    for (const bounces of ['5', '100']) {
+      const connErr = Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' });
+      const failingJobsEngine = Object.create(engine) as PGLiteEngine;
+      failingJobsEngine.executeRaw = (async (sql: string) => {
+        if (sql.includes('minion_lease_pressure_log')) return [{ count: bounces }];
+        throw connErr;
+      }) as PGLiteEngine['executeRaw'];
+
+      const check = await checkSubagentHealth(failingJobsEngine);
+      expect(check.status).toBe('warn');
+      expect(check.message).toContain('ECONNRESET');
+      expect(check.message).not.toContain('throughput is healthy');
+      expect(check.message).not.toContain('cap is too tight');
+    }
+  });
+
   test('control: genuine missing minion_lease_pressure_log table still returns ok skip', async () => {
     const check = await checkSubagentHealth(legacyEngine);
     expect(check.status).toBe('ok');
@@ -295,6 +440,35 @@ describe('#10826 — person_title_duplicates warns with boundUnknownDetails when
     expect(check!.status).toBe('warn');
     expect(check!.details).toMatchObject({ scanned: PAIR_SCAN_CAP, capped: true, pairs: [], health: 'unknown', reason: 'bound', bound: 'pair_scan_cap', exact: false });
     expect(check!.message).toContain('--source <id>');
+  });
+
+  test('stays ok when one source has exactly PAIR_SCAN_CAP titled pages and remaining sources have none', async () => {
+    await engine.executeRaw("INSERT INTO sources (id, name) VALUES ('source-empty', 'source-empty')");
+    const values: string[] = [];
+    const params: string[] = [];
+    for (let i = 1; i <= PAIR_SCAN_CAP; i++) {
+      const idx = String(i).padStart(3, '0');
+      const base = params.length;
+      values.push(`('default', $${base + 1}, $${base + 2}, 'person', 'Synthetic stub.')`);
+      params.push(`people/dr-exact-${idx}`, `Dr. Exact ${idx}`);
+    }
+    await engine.executeRaw(
+      `INSERT INTO pages (source_id, slug, title, type, compiled_truth) VALUES ${values.join(', ')}`,
+      params,
+    );
+    const ctx = { engine, orphanRatioSourceId: undefined, progress: { heartbeat() {} } } as unknown as DoctorContext;
+    const [okCheck] = await personTitleDuplicatesEntry.run(ctx) as Array<{
+      name: string; status: string; details?: Record<string, unknown>;
+    }>;
+    expect(okCheck!.status).toBe('ok');
+    expect(okCheck!.details).toEqual({ scanned: PAIR_SCAN_CAP, capped: false, pairs: [] });
+
+    await engine.putPage('people/dr-overflow-example', { title: 'Dr. Overflow Example', type: 'person', compiled_truth: 'Overflow.' } as never, { sourceId: 'source-empty' });
+    const [warnCheck] = await personTitleDuplicatesEntry.run(ctx) as Array<{
+      name: string; status: string; details?: Record<string, unknown>;
+    }>;
+    expect(warnCheck!.status).toBe('warn');
+    expect(warnCheck!.details).toMatchObject({ scanned: PAIR_SCAN_CAP, capped: true, health: 'unknown', bound: 'pair_scan_cap' });
   });
 
   test('control: uncapped scan with zero pairs stays ok', async () => {

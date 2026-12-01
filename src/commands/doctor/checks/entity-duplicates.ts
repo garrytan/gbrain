@@ -54,7 +54,7 @@ async function runPersonTitleDuplicates(ctx: DoctorContext): Promise<Check[]> {
     let scanned = 0;
     let capped = false;
     for (const sourceId of sources) {
-      if (scanned >= PAIR_SCAN_CAP) { capped = true; break; }
+      if (capped) break;
       const stubs = await engine.executeRaw<{ slug: string; title: string | null }>(
         `SELECT slug, title FROM pages
           WHERE source_id = $1 AND deleted_at IS NULL AND slug LIKE ANY($2::text[]) AND NOT ${retiredPageSql('pages')}

@@ -74,10 +74,14 @@ holder and connect Claude Desktop through a local thin-client stdio bridge:
    gbrain auth rescope --client <client_id> --read-sources default,<your-source>
    ```
    Add these explicit opt-ins only if this client needs them:
-   - **Writes to `<your-source>` as well as reads:** use `--sources <your-source>,default`
-     (or `--sources default,<your-source>` to keep `default` as the write target).
-   - **Private pages or facts in granted sources:** add
-     `--private-pages granted-sources --private-facts granted-sources`.
+   - **Writes to `<your-source>` as well as reads:** use
+     `--sources <your-source>,default` (`--sources` makes only the first listed
+     source writable; omit `--read-sources`).
+   - **Private pages in granted sources:** add
+     `--private-pages granted-sources`.
+   - **Private facts in granted sources:** add
+     `--private-facts granted-sources` (pass both flags only if the client needs
+     both).
    - **All shared sources (now and future):** add `--read-shared on`.
 3. **Create a private thin-client config (`0600`)** at
    `~/.gbrain/thin-client/.gbrain/config.json`:

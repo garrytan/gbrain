@@ -540,7 +540,7 @@ export async function checkSubagentHealth(engine: BrainEngine): Promise<Check> {
         WHERE finished_at > now() - interval '24 hours'
           AND status = 'completed'
           AND name = 'subagent'`,
-    ).catch(() => [{ count: '0' }]);
+    );
     const completed = parseInt(completedRows[0]?.count ?? '0', 10);
     if (bounces >= 100 && completed === 0) {
       return {
