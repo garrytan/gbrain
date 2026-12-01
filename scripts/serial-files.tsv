@@ -559,3 +559,4 @@ test/doctor-rust-owner-client.serial.test.ts	global-state	global-state: spawns r
 test/backup-rust-cli.serial.test.ts	R1	R1: mutates GBRAIN_HOME and GBRAIN_RUST_ENGINE_ADDON to run the backup CLI, create and restore against a real Rust brain in a temp home; restored in afterEach and afterAll
 test/multiuser-lock-skips.serial.test.ts	R1	R1: sets GBRAIN_RUST_MULTIUSER=1 in process.env to open real multi-user Rust engines with a concurrent second writer, and restores it after each case
 test/known-names-thin-client.serial.test.ts	R2	R2: mock.module(../src/core/mcp-client.ts) replaces the module for every file in the process
+test/rust-served-native-deadline.serial.test.ts	R1	R1: sets GBRAIN_RUST_MULTIUSER and GBRAIN_RUST_TXN_DEADLINE_MS in process.env so each case opens the Rust engine in or out of multi-user mode, and serves owner sockets in-process; both restored after each case
