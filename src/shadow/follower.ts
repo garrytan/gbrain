@@ -31,6 +31,10 @@ const UNMAPPED = 'unmapped_write:';
  */
 const movesComparedRows = (item: Invalidation): boolean =>
   item.kind === 'invalid' ? !(item.reason.startsWith(UNMAPPED) && bookkeepingMember(item.reason.slice(UNMAPPED.length))) : COMPARED_RELATIONS.has(item.relation);
+/** The derived-link side relations a paired save-and-rewrite sample also reads back (derived-links-capture.ts `readSideRows`). */
+const DERIVED_SIDE_RELATIONS: ReadonlySet<string> = new Set(['wanted_links', 'link_relationships', 'link_transitions']);
+/** Whether an item can change a row a paired derived-link sample reads: what `movesComparedRows` counts, or a derived-link side relation. */
+const movesDerivedRows = (item: Invalidation): boolean => movesComparedRows(item) || (item.kind !== 'invalid' && DERIVED_SIDE_RELATIONS.has(item.relation));
 const TYPED = new Set(['smallint', 'integer', 'bigint', 'uuid', 'text', 'character varying']);
 
 let lastGeneration = 0;
@@ -73,6 +77,8 @@ export class ShadowFollower implements InvalidationSink {
    * The write sampler's `generation` (attach.ts `writeGeneration`): this process's own bookkeeping (journal, effect and lease rows, a link's transition rows, the journal members' declarations and locks) does not move it.
    */
   pageLinkWrites = 0;
+  /** Batches that can change a row a paired save-and-rewrite sample reads (`movesDerivedRows`): `pageLinkWrites` plus wanted rows, relationships and transitions. The sampler's `derivedGeneration`. */
+  derivedLinkWrites = 0;
   private readonly queue: InvalidationBatch[] = [];
   private draining: Promise<void> | null = null;
   private lastSeq: number | null = null;
@@ -101,6 +107,7 @@ export class ShadowFollower implements InvalidationSink {
     try {
       this.published++;
       if (batch.items.some(movesComparedRows)) this.pageLinkWrites++;
+      if (batch.items.some(movesDerivedRows)) this.derivedLinkWrites++;
       if (this.closed) {
         // Only a write the store follows is lost: a relation outside the seed plan (a lease, a queue) never reaches it.
         if (this.followed(batch)) { this.lastInvalidatedAt = Date.now(); this.lost('published_after_close'); }

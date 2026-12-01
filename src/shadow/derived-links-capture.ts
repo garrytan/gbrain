@@ -61,8 +61,9 @@ const strings = (rows: Row[], ...keys: string[]): string[] => [...new Set(keys.f
  */
 export async function derivedClosure(rowsOf: RowsOf, tx: BrainEngine, live: () => void, args: unknown[]): Promise<{ pages: Row[]; links: Row[]; sides: DerivedSides }> {
   // The semantics are process-global and hold the built-in table until a write entry point primes them; the save does not, and the held rewrite does
-  // (derived-links.ts), so the checks below read the active packs first, as the rewrite will.
-  live(); await primeRelationSemantics(tx);
+  // (derived-links.ts) unless its caller says it already primed them (`semanticsPrimed`), so the checks below prime exactly when the rewrite will: priming
+  // for a caller that did would replace the semantics it chose and change what the primary writes.
+  live(); if (!(args[2] as { semanticsPrimed?: unknown } | undefined)?.semanticsPrimed) await primeRelationSemantics(tx);
   if ((args[1] as any[]).some((l) => isTemporalLinkType(typeof l?.link_type === 'string' ? l.link_type : undefined))) throw new Error('rust_temporal_evidence_missing');
   const named = namedPages(args);
   const pages = await rowsOf('pages', '(t.source_id::text, t.slug::text) IN (SELECT * FROM unnest($1::text[], $2::text[]))', [named.map((r) => r.source), named.map((r) => r.slug)], MAX_PRE_PAGES);

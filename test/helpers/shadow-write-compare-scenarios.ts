@@ -114,7 +114,7 @@ export const settle = async (c: { handle(e: WriteEvent): void; idle(): Promise<u
  * Calls `act` before every read-back page read of a sampled write: the getPage on the engine itself, or, on Postgres, on the read-only transaction
  * the read-back runs in. The pin read (a nested transaction's engine, inside the sampled transaction) never triggers it.
  */
-function onReadBack(engine: BrainEngine, act: () => Promise<unknown>): { restore: () => void } {
+export function onReadBack(engine: BrainEngine, act: () => Promise<unknown>): { restore: () => void } {
   const realGetPage = engine.getPage as (...a: Parameters<BrainEngine['getPage']>) => ReturnType<BrainEngine['getPage']>;
   const realTransaction = engine.transaction as (...a: Parameters<BrainEngine['transaction']>) => ReturnType<BrainEngine['transaction']>;
   const readOnly = new WeakSet<object>();

@@ -40,6 +40,8 @@ export interface WriteSamplerOptions {
   send: (line: string) => boolean;
   /** The serving process's count of writes that can change a compared row (follower.pageLinkWrites): a move beyond the sampled write's own marks the sample `moved`. Only an in-transaction putPage with a completed data fence and a pre-commit pin of its page is exempt from it (see `readBackAndSend`). */
   generation?: () => number | undefined;
+  /** The same count for a page save paired with its own derived-link rewrite (follower.derivedLinkWrites), whose read-back also reads wanted rows, relationships and transitions; `generation` when unset. */
+  derivedGeneration?: () => number | undefined;
   active: () => boolean;
   /** Records a sample that will never reach the child (`send_shed`, `readback_abandoned`) for the child to count uncomparable; false when it could not be recorded, and the count then rides on the next accepted line. */
   lost?: (reason: string) => boolean;
@@ -519,6 +521,7 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
       } else if (!o.lost?.('send_shed') && !o.refuse?.(1)) unsaid.push('send_shed');
     } catch { /* the shadow never fails a write */ }
   };
+  const sideCount = o.derivedGeneration ?? o.generation; // what a paired save-and-rewrite sample counts (its wanted rows, relationships and transitions too): another write to them is a move
   const uncomparable = (op: string, reason: string): void => send({ t: 'write', op, outcome: 'uncomparable', reason });
   /** Read-backs still running; `abandoned` is set when settle() has counted one, so it sends nothing later (a sample is counted once). */
   const reading = new Set<{ abandoned: boolean; done: Promise<void> }>();
@@ -531,11 +534,11 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
         if (!kept) throw new Error('result_unreadable');
         const result = { knowledge_revision: kept.revision };
         const back = await boundedReadBack(engine, name, targets, pageSet(targets, pre), derived !== undefined);
-        const after = o.generation?.();
+        const after = (derived ? sideCount : o.generation)?.();
         // A brain other processes can write (not PGLite, whose single-writer file lock rules them out) needs the data fence (write-compare.ts). The counter (this process's writes to pages or links, whichever rows) keeps deciding
         // too, because the fence exempts the write's own target rows, which a concurrent same-process write can change (a link's context, a page's contextual-retrieval mode). The one exemption: an in-transaction putPage
         // whose fence completed and whose page was pinned just before the commit: the fence and the pin (the revision and every compared field of the page, read again here) cover its target rows, so the counter does not also decide.
-        // A save paired with its own derived-link rewrite keeps the counter: the pin covers the page only, and the fence exempts every link the origin owns.
+        // A save paired with its own derived-link rewrite keeps the counter: the pin covers the page only, and the fence exempts every link the origin owns. Its counter also counts the side rows it reads back (`sideCount`).
         // A fence that failed marks the sample moved. Without a completed fence the counter decides, as it always did.
         const counterMoved = before !== undefined && after !== undefined && after - before > own;
         const fence = hasCapability(engine, 'postgres_admin') ? await fenced(engine, name, args, targets, pre, result, back, pin?.revision, derived) : undefined;
@@ -596,7 +599,7 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
     } catch (error) { s.bad ??= reasonOf(error); }
     if (s.bad || !kept) return run();
     const { encoded, text, seen } = kept;
-    const before = o.generation?.();
+    const before = o.generation?.(); const beforeSides = sideCount === o.generation ? before : sideCount?.(); // the second when the save turns out paired with its own rewrite
     const deadline = Date.now() + (o.preimageTimeoutMs ?? PREIMAGE_TIMEOUT_MS);
     const closing = closeHoldInOrder(h); // closed now when idle; else at this call's place in the queue
     let opened = false;
@@ -624,7 +627,7 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
         s.read = (then, derived) => {
           let joined = copy;
           if (derived) try { joined = joinPreimages(copy, derived, targets[0]!); } catch (error) { uncomparable(name, reasonOf(error)); return; }
-          readBackAndSend(scope.root, name, seen, encoded, targets, joined, out.kept, before, then, s.pin, scope.followed ? 1 : 0, derived ? targets[0] : undefined);
+          readBackAndSend(scope.root, name, seen, encoded, targets, joined, out.kept, derived ? beforeSides : before, then, s.pin, scope.followed ? 1 : 0, derived ? targets[0] : undefined);
         };
       }
     })().catch(() => { s.bad ??= 'preimage_unreadable'; }).finally(() => { scope.running.delete(call); });

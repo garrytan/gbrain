@@ -20,6 +20,7 @@ import { FollowChild, type FollowStore } from '../src/shadow/follow-child.ts';
 import { appendPass, buildFollowStatus, lagBucket, lagP99, NOT_RUN_PROBE, readFollowerFile, type FollowStatus } from '../src/shadow/follow-status.ts';
 import { openReadSource } from '../src/shadow/read-pool.ts';
 import { ShadowFollower } from '../src/shadow/follower.ts';
+import { writeGeneration } from '../src/shadow/attach.ts';
 import type { Invalidation } from '../src/shadow/invalidations.ts';
 import { Reconciler } from '../src/shadow/reconcile.ts';
 import * as reconcileModule from '../src/shadow/reconcile.ts';
@@ -1109,6 +1110,20 @@ describe('the follower\'s two write counts', () => {
     f.publish(batch(6, [{ kind: 'relation', relation: 'links', reason: 'raw_sql' }]));
     f.publish(batch(7, [{ kind: 'invalid', reason: 'unmapped_write:somethingNew' }])); // a write nothing can describe may have changed them: it counts
     expect([f.published, f.pageLinkWrites]).toEqual([7, 5]);
+    await f.settle();
+  });
+
+  test('`derivedLinkWrites` counts what `pageLinkWrites` counts and also a batch writing wanted rows, relationships or transitions, which a paired save-and-rewrite sample reads back', async () => {
+    const f = follower();
+    f.publish(batch(1, [rows('persistence_effects'), rows('config')]));
+    f.publish(batch(2, [rows('wanted_links')]));
+    f.publish(batch(3, [rows('link_relationships')]));
+    f.publish(batch(4, [{ kind: 'relation', relation: 'link_transitions', reason: 'raw_sql' }]));
+    expect([f.pageLinkWrites, f.derivedLinkWrites]).toEqual([0, 3]);
+    f.publish(batch(5, [rows('pages'), rows('wanted_links')]));
+    f.publish(batch(6, [{ kind: 'invalid', reason: 'unmapped_write:somethingNew' }]));
+    expect([f.pageLinkWrites, f.derivedLinkWrites]).toEqual([2, 5]);
+    expect([writeGeneration(f)(), writeGeneration(f, true)()]).toEqual([2, 5]);
     await f.settle();
   });
 

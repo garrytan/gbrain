@@ -14,7 +14,9 @@ import type { WriteEvent } from '../../src/shadow/write-compare.ts';
 import { newMirrorCounters } from '../../src/shadow/mirror.ts';
 import { wrapShadowEngine } from '../../src/shadow/wrapper.ts';
 import { fillSeedFixture } from './shadow-seed-fixture.ts';
-import { page, row5, settle, tallyOn, until, type WriteCompareContext } from './shadow-write-compare-scenarios.ts';
+import { onReadBack, page, row5, settle, tallyOn, until, type WriteCompareContext } from './shadow-write-compare-scenarios.ts';
+import { ShadowFollower } from '../../src/shadow/follower.ts';
+import { writeGeneration } from '../../src/shadow/attach.ts';
 import type { ShadowStatus } from '../../src/core/engine-swap/readiness.ts';
 import { projectLinksFence } from '../../src/core/links-fence-projection.ts';
 import { relationSemantics, setPackRelationSemantics } from '../../src/core/link-validity.ts';
@@ -52,19 +54,22 @@ async function savePage(tx: BrainEngine, slug: string, title: string, edges: Edg
 
 export function defineDerivedLinkScenarios(ctx: WriteCompareContext): void {
   const primary = ctx.primary;
-  function rig(generation?: () => number) {
+  /** With `follow`, the real follower is the wrapper's sink and its write counts are the sampler's, as attach.ts wires them (it reads nothing: no child). */
+  function rig(generation?: () => number, follow = false) {
     const inbox: WriteEvent[] = [];
-    const sampler = createWriteSampler({ rate: 1, generation, send: (line) => { inbox.push(JSON.parse(line)); return true; }, active: () => true });
+    const follower = follow ? new ShadowFollower({ reads: { pauseMs: 0, read: async () => { throw new Error('no reads in this rig'); }, close: async () => {} } as never, send: () => true, rpc: async () => { throw new Error('no child in this rig'); } }) : undefined;
+    const counts = follower ? { generation: writeGeneration(follower), derivedGeneration: writeGeneration(follower, true) } : { generation };
+    const sampler = createWriteSampler({ rate: 1, ...counts, send: (line) => { inbox.push(JSON.parse(line)); return true; }, active: () => true });
     const sink = { counters: newMirrorCounters(), offer: () => {}, active: () => true };
-    return { inbox, wrapped: wrapShadowEngine(primary(), sink, { sampleRate: 0, writes: sampler }) };
+    return { inbox, wrapped: wrapShadowEngine(primary(), sink, { sampleRate: 0, writes: sampler, ...(follower ? { follow: { sink: follower } } : {}) }) };
   }
   /** Runs `act` on the sampled primary (after the seed and `seed`), waits for `expectEvents` events, then replays them on scratch Rust stores. */
-  async function replay(act: (engine: BrainEngine, sent: (n: number) => Promise<void>) => Promise<unknown>, expectEvents: number, opts: { seed?: (engine: BrainEngine) => Promise<unknown>; tamper?: (e: WriteEvent) => void; generation?: () => number } = {}) {
+  async function replay(act: (engine: BrainEngine, sent: (n: number) => Promise<void>) => Promise<unknown>, expectEvents: number, opts: { seed?: (engine: BrainEngine) => Promise<unknown>; tamper?: (e: WriteEvent) => void; generation?: () => number; follow?: boolean } = {}) {
     await ctx.reset();
     await fillSeedFixture(primary(), 'member_of');
     await opts.seed?.(primary());
     const dir = ctx.tempDir();
-    const { inbox, wrapped } = rig(opts.generation);
+    const { inbox, wrapped } = rig(opts.generation, opts.follow);
     // `sent(n)`: waits until n page-save events are sent (a sample reads its rows back after the commit: a later transaction would otherwise move them first).
     await act(wrapped, (n) => until(() => inbox.filter((e) => e.op === 'putPage').length >= n));
     await until(() => inbox.length >= expectEvents);
@@ -327,6 +332,51 @@ export function defineDerivedLinkScenarios(ctx: WriteCompareContext): void {
         }), 2, { seed: (p) => savePage(p, DORA, 'Dora Example', [{ to: ACME }], { wanted: { rows: wantedRows(2), producers: ['body'] } }) });
         expect(shape(out.inbox)).toEqual([['executeRaw', 'capability_missing', undefined], ['putPage', 'uncomparable', 'in_transaction_later_write']]);
         expect(out.tally).toMatchObject({ comparable: 0, unexplained_difference: 0 });
+      }, 120_000);
+
+      test('a rewrite whose caller primed the semantics (semanticsPrimed) commits what it commits with capture off: the capture never primes them again', async () => {
+        // The caller chose the semantics (here `coaches` is a dated state type); the brain's active pack says `coaches` is a plain reference. Priming again
+        // would replace the caller's semantics with the pack's, and the rewrite would then write no relationship rows.
+        const pack = { api_version: 'gbrain-schema-pack-v1', name: 'plain-coaches-fixture', version: '1.0.0', extends: null, page_types: [], frontmatter_links: [],
+          link_types: [{ name: 'coaches' }] };
+        const file = join(ctx.tempDir(), 'pack.json');
+        writeFileSync(file, JSON.stringify(pack));
+        __setPackLocatorForTests((name) => name === pack.name ? file : bundledPackPath(name));
+        _resetPackCacheForTests();
+        const relationshipRows = async () => Number((await primary().executeRaw<{ n: string }>(`SELECT count(*)::text AS n FROM link_relationships r JOIN pages f ON f.id = r.from_page_id WHERE f.slug = $1 AND r.link_type = 'coaches'`, [DORA]))[0]!.n);
+        const act = (e: BrainEngine) => { setPackRelationSemantics(new Map([['coaches', 'state']])); return e.transaction((tx) => savePage(tx, DORA, 'Dora Example', [{ to: ACME, type: 'coaches' }], { semanticsPrimed: true })); };
+        const seed = { seed: (p: BrainEngine) => p.setConfig('schema_pack', pack.name) };
+        try {
+          captureTransactionWritesForTests(false);
+          await replay(act, 2, seed);
+          const off = await relationshipRows();
+          captureTransactionWritesForTests(true);
+          const out = await replay(act, 1, seed);
+          expect(off).toBeGreaterThan(0);
+          expect(await relationshipRows()).toBe(off);
+          expect(shape(out.inbox)).toEqual([['putPage', 'uncomparable', 'rust_temporal_evidence_missing']]); // by the caller's semantics, as the rewrite wrote
+        } finally {
+          captureTransactionWritesForTests(true);
+          await primary().executeRaw(`DELETE FROM config WHERE key = 'schema_pack'`);
+          setPackRelationSemantics(new Map());
+          _resetPackLocatorForTests(); _resetPackCacheForTests();
+        }
+      }, 180_000);
+
+      test('a same-process wanted-row write between the commit and the read-back marks a paired sample moved: its write count counts the side rows it reads back', async () => {
+        // The real follower counts the batches: the wanted-row write moves no page or link, so only the side-row count can say another write changed a row the read-back reads.
+        const out = await replay(async (e, sent) => {
+          const [{ id }] = await primary().executeRaw<{ id: string }>('SELECT id::text AS id FROM pages WHERE source_id = $1 AND slug = $2', [SRC, DORA]);
+          let once = true;
+          const hook = onReadBack(primary(), async () => { if (once) { once = false; await e.replaceWantedLinkRows({ pageId: Number(id), sourceId: SRC }, { rows: wantedRows(1), producers: ['body'] }); } });
+          try {
+            await e.transaction((tx) => savePage(tx, DORA, 'Dora Edited', [{ to: ACME }]));
+            await sent(1);
+          } finally { hook.restore(); }
+        }, 2, { follow: true, seed: (p) => savePage(p, DORA, 'Dora Example', [{ to: ACME }], { wanted: { rows: wantedRows(2), producers: ['body'] } }) });
+        const save = out.inbox.find((ev) => ev.op === 'putPage')!;
+        expect([save.outcome, save.moved]).toEqual([undefined, true]);
+        expect(out.tally).toMatchObject({ comparable: 0, unexplained_difference: 0, uncomparable_by_reason: { moved: 1 } });
       }, 120_000);
 
       test('the rewrite returns what it returned on the primary: the counts ride with the sample, and a replay that returns other counts is unexplained_difference', async () => {
