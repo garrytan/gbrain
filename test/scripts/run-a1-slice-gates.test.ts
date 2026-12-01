@@ -50,6 +50,16 @@ describe('the A1 slice gate runner', () => {
     expect(existsSync(join(r.logDir, 'later.mark'))).toBe(true);
   });
 
+  test('a final row with no trailing newline still runs, and a failing one is red', () => {
+    const manifest = join(dir, 'no-newline.tsv');
+    writeFileSync(manifest, 'step\tcommand\nfirst\ttrue\nlast\texit 4');
+    const logDir = join(dir, 'logs-no-newline');
+    const r = spawnSync('bash', [SCRIPT, manifest], { cwd: ROOT, encoding: 'utf8', env: { ...process.env, A1_SLICE_GATES_LOG_DIR: logDir } });
+    expect(r.status).toBe(1);
+    expect(r.stdout).toContain('last rc=4');
+    expect(r.stdout).toContain('ran 2 of 2 steps, 1 red');
+  });
+
   test('a manifest with no step is red', () => {
     const r = run([]);
     expect(r.status).toBe(1);
