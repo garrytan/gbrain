@@ -22,6 +22,9 @@
  *    - the belief history read sends only rows the caller may read (not their ids), a slug or a subject key that names
  *      only unreadable events answers as a missing one with every time window and cursor, the caller's own reader still
  *      pages through every row it may read, and nothing of a source outside the grant is answered;
+ *    - a run of hidden belief events longer than any scan budget (600) leaves no trace: a hidden-only subject key, key list,
+ *      time window or cursor answers as an absent one, with no continuation marker, and the readable events behind the run are
+ *      found a page at a time;
  *    - on a brain whose operator relaxed privacy for remote reads, the reads answer as in process: a private page
  *      reads, and the grant still holds;
  *    - a cancelled call stops before it reads a batch of pages for the caller.
@@ -44,6 +47,7 @@ import { REMOTE_PRIVATE_PAGES_KEY, __resetPrivateVisibilityCacheForTests, withCa
 import { withMemberClaim, type MemberClaim } from '../src/core/member-claim.ts';
 import { remoteArgScope } from '../src/core/rust-engine/served/remote-arg-scope.ts';
 import { withRequestSignal } from '../src/core/request-signal.ts';
+import type { BeliefEventInsertRow } from '../src/core/engine-sql/belief-ledger.ts';
 import { enableBeliefLedger } from '../src/core/belief/coverage.ts';
 import { readBeliefHistoryPage } from '../src/core/belief/history.ts';
 import { createRustSource, loadRustArmAddon, rustArmAddonPath, RUST_MULTIUSER_CONFIG_KEY } from './engine-parity/rust-arm.ts';
@@ -460,6 +464,56 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g3 rules of t
         expect({ limit, descending, seen: [...seen].sort((x, y) => x - y) }).toEqual({ limit, descending, seen: allowed });
       }
     }
+  });
+
+  test('a long run of hidden belief events leaves no trace: a hidden-only subject, key list, window and cursor answer as absent ones, on both routes', async () => {
+    // The `spare` source holds 600 events the caller may not read (more than any scan budget a server could set), then two it may.
+    const incarnation = (await owner.readLedgerSource('spare'))!.incarnation;
+    const PUBLICATION = '00000000-0000-4000-8000-0000000000e1';
+    const event = (n: number, over: Partial<BeliefEventInsertRow>): BeliefEventInsertRow => ({
+      event_key: n.toString(16).padStart(4, '0'), source_id: 'spare', source_incarnation: incarnation, page_lifetime: null, slug: 'notes/run', subject_kind: 'fact',
+      subject_key: `fact:run-${n}`, event_type: 'fact.asserted', origin: 'live', trust_tier: 'owner', writer_tier: null, tier_basis: 'row', visibility: 'private',
+      publication_id: PUBLICATION, ord: n, source_time: null, valid_from: null, valid_until: null, value: JSON.stringify({ fact: `claim ${n}` }), value_hash: `vh${n}`,
+      prior_hash: null, state_hash: `sh${n}`, cause: JSON.stringify({ op: 'put_page' }), claim_fp: `fp${n}`, purged: false, redacted_fields: null, ...over,
+    });
+    await owner.insertBeliefEvents(Array.from({ length: 600 }, (_, i) => event(0x100 + i, { subject_key: i % 2 === 0 ? 'fact:run-even' : 'fact:run-odd' })));
+    await new Promise(resolve => setTimeout(resolve, 60));
+    const hiddenOnly = new Date().toISOString();
+    await new Promise(resolve => setTimeout(resolve, 60));
+    await owner.insertBeliefEvents([event(0x400, { visibility: 'world', subject_key: 'fact:late-a' }), event(0x401, { visibility: 'world', subject_key: 'fact:late-b' })]);
+    await owner.markBeliefCommits([PUBLICATION]);
+    const spec = (over: Row = {}) => ({ sourceId: 'spare', slug: null, subjectKey: null, afterId: 0, limit: 1, recordedAfter: null, recordedUntil: null, subjectKeys: null, beforeId: null, descending: false, ...over });
+    const SPARE = claim('spare', ['spare']);
+    const keys: Pick = v => (Array.isArray(v) ? (v as Row[]).map(r => (r.continuation === true ? 'marker' : String(r.subject_key))) : v);
+    const lastId = Number(((await owner.readBeliefHistoryRows(spec({ limit: 5000 }) as never)) as Row[]).at(-1)!.id);
+    const ask = async (over: Row) => (await both('readBeliefHistoryRows', [spec(over)], SPARE, keys)).frame;
+    const hiddenAsks = {
+      subjectKey: await ask({ subjectKey: 'fact:run-even' }), subjectKeys: await ask({ subjectKeys: ['fact:run-even', 'fact:run-odd'] }),
+      window: await ask({ recordedAfter: '2000-01-01T00:00:00Z', recordedUntil: hiddenOnly }), after: await ask({ afterId: lastId }), descendingBefore: await ask({ descending: true, beforeId: 0x1ff }),
+    };
+    const absentAsks = {
+      subjectKey: await ask({ subjectKey: 'fact:absent' }), subjectKeys: await ask({ subjectKeys: ['fact:absent', 'fact:none'] }),
+      window: await ask({ recordedAfter: '2000-01-01T00:00:00Z', recordedUntil: '2001-01-01T00:00:00Z' }), after: await ask({ afterId: lastId + 100 }), descendingBefore: await ask({ descending: true, beforeId: 1 }),
+    };
+    expect(hiddenAsks).toEqual(absentAsks);
+    expect(Object.values(absentAsks).flat()).toEqual([]);
+    // With a limit of 1 the readable events are still found, one at a time, behind the whole run, and no marker is sent.
+    const first = await ask({});
+    const afterFirst = await ask({ afterId: Number(((await owner.readBeliefHistoryRows(spec({ limit: 5000, subjectKeys: ['fact:late-a'] }) as never)) as Row[])[0]!.id) });
+    const newest = await ask({ descending: true });
+    expect({ first, afterFirst, newest }).toEqual({ first: ['fact:late-a'], afterFirst: ['fact:late-b'], newest: ['fact:late-b'] });
+    const all = await ask({ limit: 5000 });
+    expect(all).toEqual(['fact:late-a', 'fact:late-b']);
+    // The caller's own reader walks the same way, a page at a time.
+    const seen: string[] = [];
+    let cursor = 0;
+    for (let pages = 0; pages < 5; pages += 1) {
+      const page = await asCaller(() => readBeliefHistoryPage(client, { sourceId: 'spare', remote: true, limit: 1, afterId: cursor }), SPARE);
+      seen.push(...page.rows.map(r => r.subject_key));
+      if (page.lastScannedId === null || page.scanned < 1) break;
+      cursor = page.lastScannedId;
+    }
+    expect(seen).toEqual(['fact:late-a', 'fact:late-b']);
   });
 
   test('the limited slug reads take at most 64 slugs of at most 4096 bytes, on both routes', async () => {
