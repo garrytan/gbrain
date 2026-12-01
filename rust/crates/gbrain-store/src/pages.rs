@@ -2330,7 +2330,9 @@ pub(crate) fn snapshot_in(
         title: page.title.clone(),
         page_type: page.page_type.clone(),
         tags,
-        frontmatter: page.frontmatter.clone(),
+        // `createPageVersion` inserts `JSON.stringify` of the page it read, so a new version holds
+        // the digits of the value (a double), not the page's kept Postgres digits.
+        frontmatter: (*page.frontmatter).clone().into(),
         source_path: page.source_path.clone(),
         content_hash: page.content_hash.clone(),
         knowledge_revision: page.knowledge_revision.clone(),

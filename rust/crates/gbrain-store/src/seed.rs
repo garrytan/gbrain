@@ -25,6 +25,8 @@ mod follow;
 mod format_5;
 mod history;
 mod not_copied;
+#[cfg(test)]
+mod number_text_tests;
 mod privacy;
 mod spend;
 mod state;

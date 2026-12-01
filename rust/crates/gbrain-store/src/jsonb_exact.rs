@@ -364,8 +364,9 @@ impl<T: JsonbColumn + PartialEq> PartialEq for Exact<T> {
     /// every kept digit does (`98765432109876543210 != 98765432109876543211`, though both read
     /// as one f64).
     fn eq(&self, other: &Self) -> bool {
-        if self.text.is_none() && other.text.is_none() {
-            return self.value == other.value;
+        // Equal values are equal jsonb; unequal ones may still be (`1` and `1.0`).
+        if self.text.is_none() && other.text.is_none() && self.value == other.value {
+            return true;
         }
         same_jsonb(self.kept(), &self.value, other.kept(), &other.value)
             .unwrap_or_else(|| self.value == other.value)
@@ -374,8 +375,8 @@ impl<T: JsonbColumn + PartialEq> PartialEq for Exact<T> {
 
 impl<T: JsonbColumn + PartialEq> PartialEq<T> for Exact<T> {
     fn eq(&self, other: &T) -> bool {
-        if self.text.is_none() {
-            return self.value == *other;
+        if self.text.is_none() && self.value == *other {
+            return true;
         }
         same_jsonb(self.kept(), &self.value, None, other).unwrap_or_else(|| self.value == *other)
     }
