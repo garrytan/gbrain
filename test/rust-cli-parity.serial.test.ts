@@ -7,9 +7,10 @@
  * other's says `engine: 'rust'` (the opt-in engine value). Then every read command below runs with `--json` on both
  * brains, and the parsed JSON is compared after what no two runs can share is normalised: time stamps, UUIDs, row ids
  * timings, clock-derived values and each brain's temp path (the rules of test/rust-engine-differential.test.ts),
- * and, in the named fields of the named commands only (`FRACTION_FIELDS`), fractions agree to one part in a million
- * (clock-decayed scores move between runs milliseconds apart); every other number compares exactly. A date-time
- * string is only masked when it lies inside this run's window (a 1970 `updated_at` is compared, not masked).
+ * and, in the named fields of the named commands only (`FRACTION_FIELDS`), two non-integer scores agree to one part in
+ * a million (clock-decayed scores move between runs milliseconds apart); every other number, and any integer, compares
+ * exactly. A date-time string is only masked at a named JSON path of a named command (`CLOCK_PATHS`), and only when it
+ * lies in the interval that produced it (the setup, or the command, plus 2 s); elsewhere it is compared exactly.
  * Every one of those is a named entry of `MASKS` with its reason, and the summary says which fired and which hid a
  * real difference (a mask that hid nothing in any command is a candidate to drop).
  *
@@ -130,7 +131,7 @@ function makeBrain(backend: Backend, name: BrainName | string = backend, base = 
  */
 const MASKS = {
   uuid: 'a UUID is minted at random in every run',
-  'instant-string': 'a full date-time string inside this run\'s window: the fixture holds calendar days only, so one is always a run clock (outside the window it is compared)',
+  'instant-string': 'a clock-generated date-time (CLOCK_PATHS: command and JSON path) inside the interval that produced it; any other date-time is compared exactly',
   // Kept unproven here: two PGLite brains agree on ids, but each engine numbers rows itself (test/engine-parity/search-reads.test.ts: "ids are serial and engine-dependent").
   'row-id': 'a serial id follows insert order, and each engine numbers its own rows',
   'clock-value': 'a timing, or a value read off the clock (days since a page changed), moves between two runs',
@@ -141,8 +142,12 @@ type MaskName = keyof typeof MASKS;
 const MASK_NAMES = Object.keys(MASKS) as MaskName[];
 
 /** What a comparison did with the masks: `off` disables some (to learn whether they mattered), `hits` counts firings. */
-interface MaskUse { off: ReadonlySet<MaskName>; hits: Map<MaskName, number> }
-const maskUse = (off: MaskName[] = []): MaskUse => ({ off: new Set(off), hits: new Map() });
+interface MaskUse {
+  off: ReadonlySet<MaskName>; hits: Map<MaskName, number>;
+  /** Whether the date-time `text` at JSON path `path` is this command's own clock (see CLOCK_PATHS). */
+  clock: (path: string, text: string) => boolean;
+}
+const maskUse = (off: MaskName[] = [], clock: MaskUse['clock'] = () => false): MaskUse => ({ off: new Set(off), hits: new Map(), clock });
 const fire = (use: MaskUse, name: MaskName): boolean => {
   if (use.off.has(name)) return false;
   use.hits.set(name, (use.hits.get(name) ?? 0) + 1);
@@ -159,12 +164,37 @@ const FRACTION_FIELDS: Record<string, readonly string[]> = {
   'whoknows search --json': ['score', 'recency_decay', 'recency_factor'],
 };
 
-/** The window a date-time string must lie in to count as this run's clock: from the start of the suite, a little slack either side. */
-const INSTANT_SLACK_MS = 120_000;
-let suiteStart = Date.now();
-const inRunWindow = (text: string): boolean => {
+/**
+ * The date-time strings that are a run's own clock, by command (as `label()` prints it) and JSON path (`$` the root,
+ * `[]` any array element, `.name` a key), found by running the 19 pinned commands on the fixture brain: `setup` values
+ * are written while the brains are built (an import time), `command` values are read off the clock by the command
+ * itself. Nothing else is masked: a date-time anywhere else (a semantic date such as a timeline entry's `date`, or any
+ * field of a command that is not listed) compares exactly. A command not pinned has no entry, so when the Rust engine
+ * starts serving it, its own clock fields must be added here deliberately.
+ */
+const CLOCK_PATHS: Record<string, { setup?: readonly string[]; command?: readonly string[] }> = {
+  'find people/* --json': { setup: ['$.pages[].updated_at'] },
+  'find acme --json': { setup: ['$.pages[].updated_at'] },
+  'timeline companies/acme-example --json': { setup: ['$[].created_at', '$[].last_written_at'] },
+  'salience --json': { setup: ['$[].updated_at'] },
+  'health --json': { command: ['$.computed_at'] },
+};
+
+/** How far outside its interval a clock value may lie (same machine, so only rounding): beyond it the value is compared. */
+const INSTANT_SLACK_MS = 2_000;
+/** From the start of the suite to the end of the setup writes: when every `setup` clock value was written. */
+let setupFrom = Date.now();
+let setupTo = Date.now();
+const inInterval = (text: string, from: number, to: number): boolean => {
   const t = Date.parse(/(Z|[+-]\d{2}:?\d{2})$/.test(text) ? text.replace(' ', 'T') : `${text.replace(' ', 'T')}Z`);
-  return Number.isFinite(t) && t >= suiteStart - INSTANT_SLACK_MS && t <= Date.now() + INSTANT_SLACK_MS;
+  return Number.isFinite(t) && t >= from - INSTANT_SLACK_MS && t <= to + INSTANT_SLACK_MS;
+};
+/** The clock rule of one command: `commandFrom` is when its runs started; the interval ends when the comparison runs. */
+const clockRule = (command: string, commandFrom: number): MaskUse['clock'] => (path, text) => {
+  const rule = CLOCK_PATHS[command];
+  if (rule?.setup?.includes(path)) return inInterval(text, setupFrom, setupTo);
+  if (rule?.command?.includes(path)) return inInterval(text, commandFrom, Date.now());
+  return false;
 };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -181,11 +211,11 @@ const CLOCK_KEY = /(^|_)(latency_ms|duration_ms|duration_s|elapsed_ms|took_ms|da
 const ID_KEY = /^(id|page_id|event_page_id|chunk_id)$/;
 
 /** The JSON with run-specific values replaced; `paths` maps this brain's temp paths to a shared placeholder. */
-function normalize(value: unknown, paths: Array<[string, string]>, use: MaskUse, key = ''): unknown {
+function normalize(value: unknown, paths: Array<[string, string]>, use: MaskUse, key = '', path = '$'): unknown {
   if (value === null || value === undefined) return value === null ? null : '<undefined>';
   if (typeof value === 'string') {
     if (UUID.test(value) && fire(use, 'uuid')) return '<uuid>';
-    if (INSTANT.test(value) && inRunWindow(value) && fire(use, 'instant-string')) return '<timestamp>';
+    if (INSTANT.test(value) && use.clock(path, value) && fire(use, 'instant-string')) return '<timestamp>';
     if (use.off.has('brain-path')) return value;
     return paths.reduce((text, [path, mark]) => {
       if (!text.includes(path)) return text;
@@ -198,10 +228,10 @@ function normalize(value: unknown, paths: Array<[string, string]>, use: MaskUse,
     if (CLOCK_KEY.test(key) && fire(use, 'clock-value')) return '<clock>';
     return value;
   }
-  if (Array.isArray(value)) return value.map((item) => normalize(item, paths, use, key));
+  if (Array.isArray(value)) return value.map((item) => normalize(item, paths, use, key, `${path}[]`));
   if (typeof value === 'object') {
     const obj = value as Record<string, unknown>;
-    return Object.fromEntries(Object.keys(obj).sort().map((k) => [k, normalize(obj[k], paths, use, k)]));
+    return Object.fromEntries(Object.keys(obj).sort().map((k) => [k, normalize(obj[k], paths, use, k, `${path}.${k}`)]));
   }
   return value;
 }
@@ -209,13 +239,15 @@ function normalize(value: unknown, paths: Array<[string, string]>, use: MaskUse,
 const pathsOf = (brain: Brain): Array<[string, string]> => [[brain.db, '<db>'], [brain.home, '<home>'], [root, '<root>']];
 
 /**
- * Same normalised JSON. Only a number under one of the `fractions` keys (`FRACTION_FIELDS` of this command) may differ,
- * by one part in a million (the `fraction-1e-6` mask); every other number, string and the order compare exactly.
+ * Same normalised JSON. Only two non-integer numbers under one of the `fractions` keys (`FRACTION_FIELDS` of this
+ * command) may differ, by one part in a million (the `fraction-1e-6` mask); every other number, string and the order
+ * compare exactly.
  */
 function same(a: unknown, b: unknown, use: MaskUse, fractions: readonly string[] = [], key = ''): boolean {
   if (typeof a === 'number' && typeof b === 'number') {
     if (a === b) return true;
-    if (!fractions.includes(key) || use.off.has('fraction-1e-6') || Math.abs(a - b) > 1e-6 * Math.max(Math.abs(a), Math.abs(b))) return false;
+    // An integer on either side is exact, even in a score field (1_000_000 is not 1_000_001; 3 is not 3.000001).
+    if (!fractions.includes(key) || Number.isInteger(a) || Number.isInteger(b) || use.off.has('fraction-1e-6') || Math.abs(a - b) > 1e-6 * Math.max(Math.abs(a), Math.abs(b))) return false;
     return fire(use, 'fraction-1e-6');
   }
   if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((x, i) => same(x, b[i], use, fractions, key));
@@ -368,7 +400,7 @@ function printTable(): void {
 
 describe.skipIf(!HAVE_ADDON)('the CLI on a Rust brain answers like the CLI on a PGLite brain', () => {
   beforeAll(async () => {
-    suiteStart = Date.now();
+    setupFrom = Date.now();
     root = mkdtempSync(join(tmpdir(), 'gb-rust-cli-parity-'));
     brains.pglite = makeBrain('pglite');
     brains.rust = makeBrain('rust');
@@ -386,6 +418,7 @@ describe.skipIf(!HAVE_ADDON)('the CLI on a Rust brain answers like the CLI on a 
       const member = refusedMember(rust);
       setupRows.push({ command: label(args), state: rust.exitCode === 0 ? 'equal' : member ? 'refused' : 'diverged', note: rust.exitCode === 0 ? 'ran' : member ?? rust.stdout.slice(0, 300) + rust.stderr.slice(0, 300) });
     }
+    setupTo = Date.now();
   }, 600_000);
 
   afterAll(() => {
@@ -405,6 +438,7 @@ describe.skipIf(!HAVE_ADDON)('the CLI on a Rust brain answers like the CLI on a 
 
   for (const args of COMMANDS) {
     test(label(args), async () => {
+      const commandFrom = Date.now();
       const [pg, rust] = await Promise.all([cli(brains.pglite, args), rustArm === 'on' ? cli(brains.rust, args) : Promise.resolve(null)]);
       const pgJson = parseJson(pg.stdout);
       // The PGLite answer is the reference: it must succeed with JSON on stdout.
@@ -426,7 +460,7 @@ describe.skipIf(!HAVE_ADDON)('the CLI on a Rust brain answers like the CLI on a 
       };
       /** The comparison with the named masks switched off (none: the real one). */
       const compare = (off: MaskName[]) => {
-        const use = maskUse(off);
+        const use = maskUse(off, clockRule(label(args), commandFrom));
         const want = { exitCode: ref.exitCode, json: asJson(ref, refBrain, use) };
         const got = { exitCode: rust.exitCode, json: asJson(rust, brains.rust, use) };
         return { use, want, got, equal: got.exitCode === want.exitCode && same(got.json, want.json, use, FRACTION_FIELDS[label(args)] ?? []) };
@@ -604,7 +638,8 @@ describe.skipIf(!HAVE_ADDON)('raw bytes: the CLI, MCP and markdown output of a R
         mkdirSync(BYTES_DIR, { recursive: true });
         writeFileSync(goldenPath(c), pgRun.bytes);
         goldensRewritten++;
-        return;
+        // This test fails itself, so a run filtered down to any one case can never end green with a pin rewritten.
+        throw new Error(`pinned file ${c.id}.stdout was rewritten from the PGLite brain; nothing was verified. Review the diff, then run again WITHOUT GBRAIN_TEST_UPDATE_GOLDENS.`);
       }
       // Bytes, not text: the pinned file and the PGLite output must be the same bytes (a byte-order mark counts).
       expect({ pinned: existsSync(goldenPath(c)), stdout: existsSync(goldenPath(c)) ? asBytes(readFileSync(goldenPath(c))) : null })
