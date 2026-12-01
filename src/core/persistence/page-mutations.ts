@@ -288,10 +288,14 @@ export async function submitPageMutation(ctx: OperationContext,
   const settled = await waitForWrite(ctx.engine, row, ctx.config, waitMs());
   const response = await withLiveSearchable(ctx, throwIfHeld(pendingAwareResponse(ctx, settled), false));
   emitFenceNotice(ctx, response, row.slug);
-  await extractIncrementalF6ForMutation(ctx, settled, {
-    wireWaitMs,
-    deadlineAtMs: wireWaitMs !== undefined ? arrivedEpochMs + wireWaitMs : undefined,
-  });
+  const isInternalPut = input.operation === 'put_page'
+    && (input.managedFileImport === true || Object.hasOwn(params, 'fence_repair') || typeof params.kind === 'string');
+  if (!isInternalPut) {
+    await extractIncrementalF6ForMutation(ctx, settled, {
+      wireWaitMs,
+      deadlineAtMs: wireWaitMs !== undefined ? arrivedEpochMs + wireWaitMs : undefined,
+    });
+  }
   return { ...response, ...(prepared.typeWarning ? { type_warning: prepared.typeWarning } : {}), ...(prepared.slugAdvisory ? { slug_advisory: prepared.slugAdvisory } : {}),
     ...(prepared.secretsRedacted ? { secrets_redacted: prepared.secretsRedacted } : {}) };
 }

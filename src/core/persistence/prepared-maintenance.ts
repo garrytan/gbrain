@@ -722,20 +722,7 @@ export async function prepareMaintenanceMutation(engine: BrainEngine, row: Write
 
 /** `clock` (#6278): the claim's phase clock, threaded to the page and adoption preparers' step boundaries. */
 async function prepareMaintenanceKind(engine: BrainEngine, row: WriteRequest, config: GBrainConfig, clock?: ClaimPhaseClock): Promise<PreparedMutation> {
-  // GST-4655: an unconfined local stdio MCP writer (gbrain serve) publishing database-only
-  // conversation facts under its own verified local_stdio principal (never escalating to
-  // local_cli, never allowing HTTP/OAuth/confined/delegated writers or any other maintenance kind).
-  const allowedLocalStdioConversationFacts =
-    row.intent?.kind === 'managed_maintenance_conversation_facts'
-    && row.principal_kind === 'local_stdio'
-    && row.authority.principal.kind === 'local_stdio'
-    && row.authority.slugPrefixes === null
-    && !row.authority.delegated
-    && !row.authority.restrictedNamespace
-    && (row.authority.operations === null || row.authority.operations.includes('extract_facts'));
-  if (row.authority.remote && !allowedLocalStdioConversationFacts) {
-    throw trustedCliRequired('Remote maintenance publication is not supported.');
-  }
+  if (row.authority.remote) throw trustedCliRequired('Remote maintenance publication is not supported.');
   enterClaimStep(clock, 'maintenance_dispatch');
   if (row.intent?.kind === 'managed_maintenance_restore_extractor_facts') return (await import('../repair/extractor-facts.ts')).prepareExtractorFactsRestore(engine, row);
   if (row.intent?.kind === 'managed_maintenance_restore_unwithdrawn_facts') return (await import('../repair/unwithdrawn-facts.ts')).prepareUnwithdrawnFactsRestore(engine, row);

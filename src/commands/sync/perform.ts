@@ -59,20 +59,26 @@ async function performSyncWithRecursionFlag(engine: BrainEngine, opts: SyncOpts,
     && result.status !== 'dry_run'
     && result.status !== 'up_to_date'
     && result.status !== 'blocked_by_failures'
-    && !(await getCompanyBrainProfile(engine, sourceId))
   ) {
-    await extractIncrementalF6ForSync(engine, {
-      sourceId,
-      pagesAffected: result.pagesAffected ?? [],
-      committedPages: f6Committed,
-      since,
-      changedCount: (result.added ?? 0) + (result.modified ?? 0) + (result.renamed ?? 0),
-      firstSync: result.status === 'first_sync',
-      noExtract: effectiveNoExtract,
-      noEmbed: effectiveNoEmbed,
-      dryRun: opts.dryRun,
-      signal: opts.signal,
-    });
+    try {
+      if (!(await getCompanyBrainProfile(engine, sourceId))) {
+        await extractIncrementalF6ForSync(engine, {
+          sourceId,
+          pagesAffected: result.pagesAffected ?? [],
+          committedPages: f6Committed,
+          since,
+          changedCount: (result.added ?? 0) + (result.modified ?? 0) + (result.renamed ?? 0),
+          firstSync: result.status === 'first_sync',
+          noExtract: effectiveNoExtract,
+          noEmbed: effectiveNoEmbed,
+          dryRun: opts.dryRun,
+          deadlineAtMs: opts.deadlineAtMs,
+          signal: opts.signal,
+        });
+      }
+    } catch (err) { // capability-refusal-ok: incremental F6 extraction is strictly fail-open so sync never fails
+      serr(`[f6-incremental] post-sync skipped (${sourceId}): ${err instanceof Error ? err.message : String(err)}`);
+    }
   }
   if (!since || result.privacy_label_notice || result.status === 'up_to_date' || result.status === 'dry_run') return result;
   const notice = await ignoredPrivacyLabelRunNotice(engine, sourceId, result.pagesAffected?.length ? { slugs: result.pagesAffected } : { since }, 'sync');

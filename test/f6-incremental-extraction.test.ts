@@ -23,7 +23,7 @@ import { extractIncrementalF6ForMutation, extractIncrementalF6ForSync, resolveF6
 import { BudgetTracker } from '../src/core/budget/budget-tracker.ts';
 import type { WriteAuthority, WriteRequest } from '../src/core/persistence/model.ts';
 import { prepareMaintenanceMutation } from '../src/core/persistence/prepared-maintenance.ts';
-import { runExtractConversationFactsCore } from '../src/commands/extract-conversation-facts.ts';
+import { findFreshExtractionOutcomes, runExtractConversationFactsCore } from '../src/commands/extract-conversation-facts.ts';
 import { TERMINAL_AUDIT_SOURCE } from '../src/core/facts/audit-sources.ts';
 import { managedBrain, settleManagedGitEffects } from './helpers/managed-brain.ts';
 import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
@@ -390,7 +390,7 @@ for (const backend of testBackends()) {
     });
   }, 60_000);
 
-  test(`${backend}: GBRAIN_F6=1 extracts on managed git-backed brain for CLI put_page, local stdio MCP put_page (no CLI escalation), and managed incremental sync`, async () => {
+  test(`${backend}: GBRAIN_F6=1 extracts on managed git-backed brain for CLI put_page and managed incremental sync, while managed local_stdio skips without LLM calls`, async () => {
     await managedBrain(async ({ engine, ctx, root }) => {
       initGitRepo(root);
       commitFile(root, 'README.md', '# Managed brain\n', 'init repo');
@@ -398,7 +398,6 @@ for (const backend of testBackends()) {
 
       const counter = { calls: 0 };
       installStubChat((prompt) => {
-        if (prompt.includes('managed-stdio')) return 'Bob Example verified managed stdio fact publication.';
         if (prompt.includes('managed-sync')) return 'Alice Example enabled managed incremental sync extraction.';
         return 'Acme Example runs managed persistence cleanly.';
       }, counter);
@@ -412,6 +411,7 @@ for (const backend of testBackends()) {
         });
         expect((await extractedFacts(engine, cliSlug)).some(f => f.fact.includes('managed persistence'))).toBe(true);
 
+        const callsBeforeStdio = counter.calls;
         const stdioSlug = 'conversations/2026-10-12/managed-stdio';
         const stdioReg = await registerLocalWriter(engine, 'stdio');
         await withVerifiedLocalRegistration(engine, stdioReg, () =>
@@ -422,16 +422,9 @@ for (const backend of testBackends()) {
             wait_ms: 30000,
           }),
         );
-        expect((await extractedFacts(engine, stdioSlug)).some(f => f.fact.includes('managed stdio fact publication'))).toBe(true);
-        const stdioReqs = await engine.executeRaw<{ principal_kind: string }>(
-          `SELECT principal_kind FROM persistence_requests
-            WHERE intent->>'kind' = $1
-              AND state = 'committed'
-              AND intent::text LIKE $2`,
-          [CONVERSATION_FACTS_INTENT, `%${stdioSlug}%`],
-        );
-        expect(stdioReqs.length).toBeGreaterThanOrEqual(1);
-        expect(stdioReqs.every(r => r.principal_kind === 'local_stdio')).toBe(true);
+        // Managed local_stdio skips inline F6 before any LLM call (no trust-posture widening).
+        expect(counter.calls).toBe(callsBeforeStdio);
+        expect((await extractedFacts(engine, stdioSlug)).length).toBe(0);
 
         await settleManagedGitEffects(engine);
         const syncSlug = 'conversations/2026-10-12/managed-sync';
@@ -621,7 +614,30 @@ for (const backend of testBackends()) {
     });
   }, 60_000);
 
-  test(`${backend}: prepareMaintenanceMutation admits only unconfined local_stdio conversation-facts rows`, async () => {
+  test(`${backend}: unmanaged unconfined local_stdio extracts inline, while prepareMaintenanceMutation keeps refusing remote local_stdio on managed brains`, async () => {
+    await withUnmanagedBrain(databaseUrl, async ({ engine, ctx }) => {
+      const counter = { calls: 0 };
+      installStubChat(() => 'Bob Example verified unmanaged stdio extraction.', counter);
+      const stdioReg = await registerLocalWriter(engine, 'stdio', {
+        sourceIds: ['*'],
+        operations: null,
+        scopes: ['read', 'write'],
+        slugPrefixes: null,
+      }, true);
+      await withEnv({ GBRAIN_F6: '1' }, async () => {
+        const slug = 'conversations/2026-10-12/unmanaged-stdio';
+        await withVerifiedLocalRegistration(engine, stdioReg, () =>
+          operationsByName.put_page.handler(ctx({ remote: true, transport: 'stdio' }), {
+            slug,
+            content: CONVERSATION_BODY('unmanaged-stdio'),
+            request_id: randomUUID(),
+          }),
+        );
+        expect(counter.calls).toBeGreaterThanOrEqual(1);
+        expect((await extractedFacts(engine, slug)).some(f => f.fact.includes('unmanaged stdio extraction'))).toBe(true);
+      });
+    });
+
     await managedBrain(async ({ engine, ctx, root }) => {
       initGitRepo(root);
       commitFile(root, 'README.md', '# Managed guard test\n', 'init repo');
@@ -632,24 +648,10 @@ for (const backend of testBackends()) {
         slugPrefixes: null,
       }, true);
       const src = await engine.readSourceIncarnation('default');
-      const baseAuthority: WriteAuthority = {
-        version: 1,
-        principal: { kind: 'local_stdio', id: reg.id },
-        remote: true,
-        sourceId: 'default',
-        sourceIncarnation: src!.incarnation,
-        scopes: ['read', 'write'],
-        operations: null,
-        slugPrefixes: null,
-      };
-      const makeRow = (
-        kind: string,
-        authority: WriteAuthority,
-        principalKind: WriteRequest['principal_kind'] = authority.principal.kind,
-      ): WriteRequest => ({
+      const row: WriteRequest = {
         id: randomUUID(),
-        principal_kind: principalKind,
-        principal_id: authority.principal.id,
+        principal_kind: 'local_stdio',
+        principal_id: reg.id,
         request_id: randomUUID(),
         operation: 'submit_job',
         source_id: 'default',
@@ -659,8 +661,17 @@ for (const backend of testBackends()) {
         worktree_id: null,
         topology_generation: null,
         digest: 'test-digest',
-        intent: { kind, protocol: CONVERSATION_FACTS_PROTOCOL, entries: [] },
-        authority,
+        intent: { kind: CONVERSATION_FACTS_INTENT, protocol: CONVERSATION_FACTS_PROTOCOL, entries: [] },
+        authority: {
+          version: 1,
+          principal: { kind: 'local_stdio', id: reg.id },
+          remote: true,
+          sourceId: 'default',
+          sourceIncarnation: src!.incarnation,
+          scopes: ['read', 'write'],
+          operations: null,
+          slugPrefixes: null,
+        },
         sequence: 1,
         state: 'running',
         execution_token: null,
@@ -678,57 +689,8 @@ for (const backend of testBackends()) {
         created_at: new Date(),
         updated_at: new Date(),
         completed_at: null,
-      });
-
-      const rejectedCases: Array<{ label: string; row: WriteRequest }> = [
-        {
-          label: 'slugPrefixes confined',
-          row: makeRow(CONVERSATION_FACTS_INTENT, { ...baseAuthority, slugPrefixes: ['conversations/'] }),
-        },
-        {
-          label: 'operations missing extract_facts',
-          row: makeRow(CONVERSATION_FACTS_INTENT, { ...baseAuthority, operations: ['put_page'] }),
-        },
-        {
-          label: 'delegated authority',
-          row: makeRow(CONVERSATION_FACTS_INTENT, { ...baseAuthority, delegated: true }),
-        },
-        {
-          label: 'restrictedNamespace authority',
-          row: makeRow(CONVERSATION_FACTS_INTENT, { ...baseAuthority, restrictedNamespace: true }),
-        },
-        {
-          label: 'other maintenance kind under local_stdio',
-          row: makeRow('managed_maintenance_restore_extractor_facts', baseAuthority),
-        },
-        {
-          label: 'oauth_client principal on conversation_facts',
-          row: makeRow(CONVERSATION_FACTS_INTENT, {
-            ...baseAuthority,
-            principal: { kind: 'oauth_client', id: 'oauth-client-1' },
-          }, 'oauth_client'),
-        },
-        {
-          label: 'mismatched row.principal_kind',
-          row: makeRow(CONVERSATION_FACTS_INTENT, baseAuthority, 'oauth_client'),
-        },
-      ];
-
-      for (const c of rejectedCases) {
-        await expect(
-          prepareMaintenanceMutation(engine, c.row, ctx.config),
-          c.label,
-        ).rejects.toThrow(/Remote maintenance publication/);
-      }
-
-      for (const ops of [null, ['put_page', 'extract_facts']]) {
-        const row = makeRow(CONVERSATION_FACTS_INTENT, { ...baseAuthority, operations: ops });
-        try {
-          await prepareMaintenanceMutation(engine, row, ctx.config);
-        } catch (err) {
-          expect(err instanceof Error ? err.message : String(err)).not.toMatch(/Remote maintenance publication/);
-        }
-      }
+      };
+      await expect(prepareMaintenanceMutation(engine, row, ctx.config)).rejects.toThrow(/Remote maintenance publication/);
       await disposePersistenceConsumer(engine).catch(() => {});
     }, { databaseUrl });
   }, 60_000);
@@ -856,7 +818,10 @@ for (const backend of testBackends()) {
         expect(Number(sidecarAudit[0]?.n ?? 0)).toBe(0);
       });
 
-      // 3. Stale revision bound to WriteRequest skips under lock with 0 LLM calls.
+      // 3. Stale revision bound to WriteRequest with REAL source incarnation passes authorizeFactsBackstop
+      //    and skips on revision mismatch; lockPageGuard also rejects stale revision under lock;
+      //    findFreshExtractionOutcomes({ allowSidecar: false }) never follows sidecars;
+      //    internal put_page intents (managed_file_repair / fence_repair) and expired sync deadlines skip with 0 LLM calls.
       await withEnv({ GBRAIN_F6: '0' }, async () => {
         await operationsByName.put_page.handler(ctx(), {
           slug: 'conversations/2026-10-12/rev-check',
@@ -866,28 +831,62 @@ for (const backend of testBackends()) {
       });
       await withEnv({ GBRAIN_F6: '1' }, async () => {
         const snap = await engine.readPageSnapshot('conversations/2026-10-12/rev-check', { sourceId: 'default' });
-        const staleRow = {
-          operation: 'put_page',
-          state: 'committed',
-          page_id: snap!.page.id,
-          outcome: { status: 'created_or_updated', revision: 'stale-revision-does-not-match' },
-          source_id: 'default',
-          slug: 'conversations/2026-10-12/rev-check',
-          principal_kind: 'local_cli',
-          authority: {
-            version: 1,
-            principal: { kind: 'local_cli', id: 'cli' },
-            remote: false,
-            sourceId: 'default',
-            sourceIncarnation: 'inc-1',
-            scopes: ['read', 'write'],
-            operations: null,
-            slugPrefixes: null,
-          },
-          intent: {},
-        } as unknown as WriteRequest;
+        const [committedRow] = await engine.executeRaw<WriteRequest>(
+          `SELECT * FROM persistence_requests WHERE source_id='default' AND slug=$1 AND state='committed' ORDER BY sequence DESC LIMIT 1`,
+          ['conversations/2026-10-12/rev-check'],
+        );
+        expect(committedRow).toBeDefined();
+        const staleRow: WriteRequest = {
+          ...committedRow!,
+          outcome: { ...(committedRow!.outcome ?? {}), status: 'created_or_updated', revision: 'stale-revision-does-not-match' },
+        };
         const revRes = await extractIncrementalF6ForMutation(ctx(), staleRow);
-        expect(revRes?.ran).toBe(false);
+        expect(revRes).toEqual({ ran: false, skipped: 'ineligible' });
+        expect(counter.calls).toBe(0);
+
+        // Direct lockPageGuard check under advisory lock: mismatched revision skips with 0 LLM calls.
+        let lockGuardSawRevision = '';
+        const lockRes = await runExtractConversationFactsCore(engine, {
+          sourceId: 'default',
+          slugs: ['conversations/2026-10-12/rev-check'],
+          sleepMs: 0,
+          skipReceiptPage: true,
+          lockPageGuard: (_page, rev) => {
+            lockGuardSawRevision = rev;
+            return rev === 'stale-revision-does-not-match';
+          },
+        });
+        expect(lockGuardSawRevision).toBe(snap!.revision);
+        expect(lockRes.pages_processed).toBe(0);
+        expect(lockRes.pages_skipped).toBeGreaterThanOrEqual(1);
+        expect(counter.calls).toBe(0);
+
+        // findFreshExtractionOutcomes with allowSidecar: false ignores raw_transcript sidecar bytes.
+        const sidecarPage = await engine.getPage('conversations/2026-10-12/sidecar-attempt', { sourceId: 'default' });
+        const freshNoSidecar = await findFreshExtractionOutcomes(engine, 'default', [sidecarPage!], { allowSidecar: false });
+        expect(freshNoSidecar.size).toBe(0);
+
+        // Internal put_page intents (managed_file_repair / fence_repair) never trigger F6.
+        for (const intent of [{ kind: 'managed_file_repair' }, { fence_repair: { reason: 'unparseable' } }]) {
+          const internalRow = {
+            ...staleRow,
+            outcome: { status: 'updated', revision: snap!.revision },
+            intent,
+          } as unknown as WriteRequest;
+          expect(await extractIncrementalF6ForMutation(ctx(), internalRow)).toBeNull();
+        }
+        expect(counter.calls).toBe(0);
+
+        // Expired deadlineAtMs on extractIncrementalF6ForSync skips before any LLM call.
+        const expiredRes = await extractIncrementalF6ForSync(engine, {
+          sourceId: 'default',
+          pagesAffected: ['conversations/2026-10-12/rev-check'],
+          since: null,
+          changedCount: 1,
+          firstSync: false,
+          deadlineAtMs: Date.now() - 1000,
+        });
+        expect(expiredRes).toEqual({ ran: false, skipped: 'wait_budget_exhausted' });
         expect(counter.calls).toBe(0);
       });
 

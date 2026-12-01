@@ -17,10 +17,11 @@
  *     remote jobs, subagents, confined writers (`derivedExtractionSkip`),
  *     operation-bound CLI/stdio sync writers, guest writes/sources, and writers
  *     failing `authorizeFactsBackstop` never trigger inline LLM calls.
- *   - Local stdio MCP (`local_stdio`) on a managed brain publishes through
- *     `managed_maintenance_conversation_facts` under its OWN verified
- *     `WriteAuthority` (never escalating to `local_cli`) and never follows
- *     `frontmatter.raw_transcript` filesystem sidecars.
+ *   - Local stdio MCP (`local_stdio`) runs inline F6 on unmanaged brains with
+ *     `disableSidecarRead: true` (never following `frontmatter.raw_transcript`
+ *     filesystem sidecars). On managed brains, `local_stdio` skips inline F6
+ *     before any LLM call and relies on explicit `extract_facts`/backfill so
+ *     `prepared-maintenance.ts` keeps its trusted-CLI-only boundary unchanged.
  *   - Authorization is bound to the committed page identity/revision and
  *     re-verified under the per-page advisory lock together with page exclusions
  *     (`wiki/agents/`, quarantined, `dream_generated: true`, `facts_backstop: false`,
@@ -48,16 +49,12 @@ import {
   requireParseableConversationFlag,
   type AllowedType,
 } from './conversation-types.ts';
-import { ANCHOR_SLUG } from './conversation-publication.ts';
 import type { WriteAuthority, WriteRequest } from '../persistence/model.ts';
 import { authorizeWrite } from '../persistence/authority.ts';
 import { derivedExtractionSkip } from '../persistence/derived-extraction-gate.ts';
 import { authorizeFactsBackstop } from '../persistence/effect-facts.ts';
 import { currentVerifiedLocalWriter, withRegisteredLocalWriter, type VerifiedLocalWriter } from '../persistence/identity.ts';
-
-import { MaintenanceWriteWait } from '../persistence/maintenance-wait.ts';
 import { managedPersistenceEnabled } from '../persistence/ownership.ts';
-import type { MaintenanceAuthority } from '../persistence/prepared-maintenance.ts';
 import { currentSubmissionAuthority } from '../minions/submission-authority.ts';
 import { isRemoteCaller } from '../remote-caller.ts';
 import { isGuestWrite, skipsGuestNote } from '../guests/derived.ts';
@@ -175,6 +172,16 @@ function isNoopOutcome(outcome: WriteRequest['outcome']): boolean {
   return outcome.noop === true || outcome.status === 'noop' || outcome.status === 'unchanged';
 }
 
+function isInternalPageIntent(row: WriteRequest): boolean {
+  const intent = row.intent;
+  if (!intent || typeof intent !== 'object') return false;
+  if (row.operation === 'put_page') {
+    if (typeof intent.kind === 'string' && intent.kind.length > 0) return true;
+    if ('fence_repair' in intent && intent.fence_repair != null) return true;
+  }
+  return false;
+}
+
 function expectedRevisionFromRow(row: WriteRequest): ExpectedPageRevision {
   const rev = row.outcome && typeof row.outcome.revision === 'string' && row.outcome.revision.length > 0
     ? row.outcome.revision
@@ -256,35 +263,6 @@ async function filterEligibleSlugs(
   return { slugs: eligible };
 }
 
-async function buildStdioMaintenanceAuthority(
-  engine: BrainEngine,
-  authority: WriteAuthority,
-  slugs: readonly string[],
-  deadlineAtMs: number,
-  signal?: AbortSignal,
-): Promise<{ authority?: MaintenanceAuthority; skipped?: string }> {
-  if (signal?.aborted) return { skipped: 'aborted' };
-  if (Date.now() >= deadlineAtMs) return { skipped: 'timeout' };
-  try {
-    await authorizeWrite(engine, authority, 'extract_facts', 'maintenance');
-    await authorizeWrite(engine, authority, 'submit_job', ANCHOR_SLUG);
-    for (const slug of slugs) {
-      if (signal?.aborted) return { skipped: 'aborted' };
-      if (Date.now() >= deadlineAtMs) return { skipped: 'timeout' };
-      await authorizeWrite(engine, authority, 'submit_job', slug);
-    }
-    return {
-      authority: {
-        writer: authority,
-        binding: null,
-        wait: new MaintenanceWriteWait(deadlineAtMs),
-      },
-    };
-  } catch {
-    return { skipped: 'stdio_maintenance_unauthorized' };
-  }
-}
-
 async function runIncrementalF6ForSlugs(
   engine: BrainEngine,
   opts: {
@@ -309,6 +287,11 @@ async function runIncrementalF6ForSlugs(
     }
     if (!(await isFactsExtractionEnabled(engine))) {
       return { ran: false, skipped: 'extraction_disabled' };
+    }
+
+    const managed = await managedPersistenceEnabled(engine);
+    if (managed && (opts.writerAuthority?.remote === true || opts.writerAuthority?.principal.kind === 'local_stdio')) {
+      return { ran: false, skipped: 'managed_remote_unsupported' };
     }
 
     const { cap, explicit, invalid } = resolveF6IncrementalMaxCostUsd();
@@ -336,14 +319,6 @@ async function runIncrementalF6ForSlugs(
     configureGatewayIfUninitialized();
     const { model: extractionModel } = await resolveFactsExtractionModel(engine);
     if (!isAvailable('chat', extractionModel)) return { ran: false, skipped: 'chat_unavailable' };
-
-    let maintenanceAuthority: MaintenanceAuthority | undefined;
-    const managed = await managedPersistenceEnabled(engine);
-    if (managed && opts.writerAuthority?.principal.kind === 'local_stdio') {
-      const stdio = await buildStdioMaintenanceAuthority(engine, opts.writerAuthority, eligibleSlugs, deadlineAtMs, opts.signal);
-      if (!stdio.authority) return { ran: false, skipped: stdio.skipped ?? 'stdio_maintenance_unauthorized' };
-      maintenanceAuthority = stdio.authority;
-    }
 
     if (opts.signal?.aborted) return { ran: false, skipped: 'aborted' };
     const remainingMs = deadlineAtMs - Date.now();
@@ -393,7 +368,6 @@ async function runIncrementalF6ForSlugs(
               if (disableSidecarRead && extractRawTranscriptPath(currentPage) !== null) return false;
               return isConversationFactsEligiblePage(currentPage, concreteTypes, strict);
             },
-            ...(maintenanceAuthority ? { maintenanceAuthority } : {}),
           },
           effectiveSignal,
         ),
@@ -435,7 +409,7 @@ export async function extractIncrementalF6ForMutation(
   opts: { wireWaitMs?: number; deadlineAtMs?: number; remainingWaitMs?: number } = {},
 ): Promise<F6IncrementalResult | null> {
   if (!isF6IncrementalEnabled()) return null;
-  if (!F6_INCREMENTAL_OPERATIONS.has(row.operation)) return null;
+  if (!F6_INCREMENTAL_OPERATIONS.has(row.operation) || isInternalPageIntent(row)) return null;
   if (row.state !== 'committed' || isNoopOutcome(row.outcome)) return null;
   if (opts.wireWaitMs === 0) return null;
   if (opts.remainingWaitMs !== undefined && opts.remainingWaitMs <= 0) {
@@ -500,7 +474,7 @@ export async function extractIncrementalF6ForBatch(
   let anyRemote = ctx.remote === true;
   for (const row of rows) {
     if (Date.now() >= deadlineAtMs) return { ran: false, skipped: 'timeout' };
-    if (!F6_INCREMENTAL_OPERATIONS.has(row.operation)) continue;
+    if (!F6_INCREMENTAL_OPERATIONS.has(row.operation) || isInternalPageIntent(row)) continue;
     if (row.state !== 'committed' || isNoopOutcome(row.outcome)) continue;
     if (callerSkipReason(ctx, row)) continue;
     try {
@@ -542,6 +516,7 @@ export async function extractIncrementalF6ForSync(
     noExtract?: boolean;
     noEmbed?: boolean;
     dryRun?: boolean;
+    deadlineAtMs?: number;
     signal?: AbortSignal;
   },
 ): Promise<F6IncrementalResult | null> {
@@ -549,85 +524,95 @@ export async function extractIncrementalF6ForSync(
   if (opts.dryRun || opts.noExtract) return null;
   if (opts.signal?.aborted) return { ran: false, skipped: 'aborted' };
 
-  const { deadlineAtMs } = resolveDeadlineAtMs();
+  const { deadlineAtMs } = resolveDeadlineAtMs(opts.deadlineAtMs);
+  if (Date.now() >= deadlineAtMs) return { ran: false, skipped: 'wait_budget_exhausted' };
 
   // Trust boundaries for sync callers (CLI, local stdio MCP, or trusted job).
   const job = currentSubmissionAuthority();
   if (job && job.kind !== 'application') return { ran: false, skipped: 'remote_job' };
 
-  let writerAuthority: WriteAuthority | undefined;
-  const remote = isRemoteCaller();
-  let verified: VerifiedLocalWriter | undefined = currentVerifiedLocalWriter();
-  if (!remote && !verified && await managedPersistenceEnabled(engine)) {
-    try {
-      verified = await withRegisteredLocalWriter(engine, 'cli', async writer => writer);
-    } catch { // capability-refusal-ok: incremental F6 extraction is strictly fail-open so sync never fails
-      return { ran: false, skipped: 'cli_sync_unauthorized' };
-    }
-  }
+  try {
+    let writerAuthority: WriteAuthority | undefined;
+    const remote = isRemoteCaller();
+    const managed = await managedPersistenceEnabled(engine);
+    if (remote && managed) return { ran: false, skipped: 'managed_remote_unsupported' };
 
-  // Enforce verified local writer confinement for BOTH remote stdio and local CLI registrations.
-  if (verified) {
-    if (verified.grant.slugPrefixes != null) return { ran: false, skipped: 'slug_bound_client' };
-    if (verified.grant.operations != null && !verified.grant.operations.includes('extract_facts')) {
-      return { ran: false, skipped: 'operation_bound_client' };
-    }
-    if (verified.grant.sourceIds != null && !verified.grant.sourceIds.includes('*') && !verified.grant.sourceIds.includes(opts.sourceId)) {
-      return { ran: false, skipped: 'source_bound_client' };
-    }
-  }
-
-  if (remote) {
-    if (!verified || verified.principal.kind !== 'local_stdio') {
-      return { ran: false, skipped: 'remote_untrusted_sync' };
-    }
-    try {
-      const active = (await engine.listAllSources({ includeArchived: false })).some(s => s.id === opts.sourceId);
-      const src = active ? await engine.readSourceIncarnation(opts.sourceId) : null;
-      if (!src) return { ran: false, skipped: 'source_changed' };
-      writerAuthority = {
-        version: 1,
-        principal: verified.principal,
-        remote: true,
-        sourceId: opts.sourceId,
-        sourceIncarnation: src.incarnation,
-        excludePrivate: true,
-        autoLinkTrusted: false,
-        takesHolders: ['world'],
-        scopes: [...verified.grant.scopes],
-        operations: verified.grant.operations ? [...verified.grant.operations] : null,
-        slugPrefixes: null,
-      };
-      await authorizeWrite(engine, writerAuthority, 'extract_facts', 'maintenance');
-    } catch { // capability-refusal-ok: incremental F6 extraction is strictly fail-open so sync never fails
-      return { ran: false, skipped: 'stdio_sync_unauthorized' };
-    }
-  }
-
-  const maxSyncSlugs = resolveF6IncrementalMaxSyncSlugs();
-  const expectedRevisions = new Map<string, ExpectedPageRevision>();
-  let slugs: string[];
-  if (opts.committedPages && opts.committedPages.size > 0) {
-    slugs = [...opts.committedPages.keys()].slice(0, maxSyncSlugs);
-    for (const slug of slugs) {
-      const rev = opts.committedPages.get(slug);
-      if (rev && (rev.pageId != null || rev.revision != null)) {
-        expectedRevisions.set(slug, rev);
+    let verified: VerifiedLocalWriter | undefined = currentVerifiedLocalWriter();
+    if (!remote && !verified && managed) {
+      try {
+        verified = await withRegisteredLocalWriter(engine, 'cli', async writer => writer);
+      } catch { // capability-refusal-ok: incremental F6 extraction is strictly fail-open so sync never fails
+        return { ran: false, skipped: 'cli_sync_unauthorized' };
       }
     }
-  } else {
-    slugs = [...new Set(opts.pagesAffected.filter(s => s.length > 0))].slice(0, maxSyncSlugs);
-  }
-  if (slugs.length === 0) return { ran: false, skipped: 'no_changed_pages' };
 
-  return runIncrementalF6ForSlugs(engine, {
-    sourceId: opts.sourceId,
-    slugs,
-    writerAuthority,
-    deadlineAtMs,
-    disableSidecarRead: remote,
-    noEmbed: opts.noEmbed,
-    expectedRevisions: expectedRevisions.size > 0 ? expectedRevisions : undefined,
-    signal: opts.signal,
-  });
+    // Enforce verified local writer confinement for BOTH remote stdio and local CLI registrations.
+    if (verified) {
+      if (verified.grant.slugPrefixes != null) return { ran: false, skipped: 'slug_bound_client' };
+      if (verified.grant.operations != null && !verified.grant.operations.includes('extract_facts')) {
+        return { ran: false, skipped: 'operation_bound_client' };
+      }
+      if (verified.grant.sourceIds != null && !verified.grant.sourceIds.includes('*') && !verified.grant.sourceIds.includes(opts.sourceId)) {
+        return { ran: false, skipped: 'source_bound_client' };
+      }
+    }
+
+    if (remote) {
+      if (!verified || verified.principal.kind !== 'local_stdio') {
+        return { ran: false, skipped: 'remote_untrusted_sync' };
+      }
+      try {
+        const active = (await engine.listAllSources({ includeArchived: false })).some(s => s.id === opts.sourceId);
+        const src = active ? await engine.readSourceIncarnation(opts.sourceId) : null;
+        if (!src) return { ran: false, skipped: 'source_changed' };
+        writerAuthority = {
+          version: 1,
+          principal: verified.principal,
+          remote: true,
+          sourceId: opts.sourceId,
+          sourceIncarnation: src.incarnation,
+          excludePrivate: true,
+          autoLinkTrusted: false,
+          takesHolders: ['world'],
+          scopes: [...verified.grant.scopes],
+          operations: verified.grant.operations ? [...verified.grant.operations] : null,
+          slugPrefixes: null,
+        };
+        await authorizeWrite(engine, writerAuthority, 'extract_facts', 'maintenance');
+      } catch { // capability-refusal-ok: incremental F6 extraction is strictly fail-open so sync never fails
+        return { ran: false, skipped: 'stdio_sync_unauthorized' };
+      }
+    }
+
+    const maxSyncSlugs = resolveF6IncrementalMaxSyncSlugs();
+    const expectedRevisions = new Map<string, ExpectedPageRevision>();
+    let slugs: string[];
+    if (opts.committedPages && opts.committedPages.size > 0) {
+      slugs = [...opts.committedPages.keys()].slice(0, maxSyncSlugs);
+      for (const slug of slugs) {
+        const rev = opts.committedPages.get(slug);
+        if (rev && (rev.pageId != null || rev.revision != null)) {
+          expectedRevisions.set(slug, rev);
+        }
+      }
+    } else {
+      slugs = [...new Set(opts.pagesAffected.filter(s => s.length > 0))].slice(0, maxSyncSlugs);
+    }
+    if (slugs.length === 0) return { ran: false, skipped: 'no_changed_pages' };
+
+    return await runIncrementalF6ForSlugs(engine, {
+      sourceId: opts.sourceId,
+      slugs,
+      writerAuthority,
+      deadlineAtMs,
+      disableSidecarRead: remote,
+      noEmbed: opts.noEmbed,
+      expectedRevisions: expectedRevisions.size > 0 ? expectedRevisions : undefined,
+      signal: opts.signal,
+    });
+  } catch (err) { // capability-refusal-ok: incremental F6 extraction is strictly fail-open so sync never fails
+    const msg = err instanceof Error ? err.message : String(err);
+    process.stderr.write(`[f6-incremental] skipped (${opts.sourceId}): ${msg}\n`);
+    return { ran: false, skipped: 'error', error: msg };
+  }
 }

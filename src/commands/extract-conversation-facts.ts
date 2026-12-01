@@ -265,7 +265,6 @@ export interface ExtractConversationFactsCoreOpts {
   /** Bypass `facts.extraction_enabled=false`. Power-user escape. */
   overrideDisabled?: boolean;
   skipReceiptPage?: boolean; disableSidecarRead?: boolean; noEmbed?: boolean; deadlineAtMs?: number;
-  maintenanceAuthority?: import('../core/facts/conversation-publication.ts').MaintenanceAuthority;
   lockPageGuard?: (page: Page, revision: string) => boolean;
   /**
    * v0.41.15.0 (D9 wrapper): in-process worker count for the per-page
@@ -766,6 +765,7 @@ export async function findFreshExtractionOutcomes(
   engine: BrainEngine,
   sourceId: string,
   pages: readonly Page[],
+  opts: { allowSidecar?: boolean } = {},
 ): Promise<Map<string, DurableExtractionOutcome>> {
   if (pages.length === 0) return new Map();
   const expected = new Map<string, string>();
@@ -775,7 +775,7 @@ export async function findFreshExtractionOutcomes(
     const current = await engine.getPage(page.slug, { sourceId });
     if (!current) continue;
     const token = hasRawTranscriptSidecar(current)
-      ? (await preparePageSnapshot(engine, current)).versionToken
+      ? (await preparePageSnapshot(engine, current, { allowSidecar: opts.allowSidecar })).versionToken
       : regularPageVersionToken(current);
     expected.set(current.slug, token);
   }
@@ -826,10 +826,11 @@ async function snapshotIsCurrent(
   engine: BrainEngine,
   sourceId: string,
   snapshot: ConversationPageSnapshot,
+  opts: { allowSidecar?: boolean } = {},
 ): Promise<boolean> {
   const current = await engine.getPage(snapshot.page.slug, { sourceId });
   if (!current) return false;
-  const currentSnapshot = await preparePageSnapshot(engine, current);
+  const currentSnapshot = await preparePageSnapshot(engine, current, { allowSidecar: opts.allowSidecar });
   return currentSnapshot.versionToken === snapshot.versionToken;
 }
 
@@ -1041,7 +1042,7 @@ async function processPage(
   const inScope = (list: typeof segments) => list.reduce((n, seg) => n + seg.messages.length, 0);
   const scope: ConversationScope = inScope(segments) < inScope(allSegments) ? 'window' : !fullyProcessed ? 'partial' : declined.length > 0 ? 'window' : 'full'; // #9956: a cut --since run stays a window
   // #9956: a cut --since window publishes its facts, so an unmanaged one checks the page too (managed batches check at publish).
-  const current = newestEnd !== null && (fullyProcessed || (scope === 'window' && !managed)) ? await snapshotIsCurrent(state.engine, state.sourceId, snapshot) : null;
+  const current = newestEnd !== null && (fullyProcessed || (scope === 'window' && !managed)) ? await snapshotIsCurrent(state.engine, state.sourceId, snapshot, { allowSidecar: !state.disableSidecarRead }) : null;
   if (fullyProcessed && current) {
     // The terminal row publishes in the same transaction as the page's facts.
     // A publication failure propagates, so bulk accounting, CLI exit status,
@@ -1237,7 +1238,7 @@ export async function runExtractConversationFactsCore(
             // Close the race between batch selection and lock acquisition.
             if (!opts.force && opts.grammar === undefined) {
               const outcome = (
-                await findFreshExtractionOutcomes(engine, sourceId, [currentPage])
+                await findFreshExtractionOutcomes(engine, sourceId, [currentPage], { allowSidecar: !state.disableSidecarRead })
               ).get(currentPage.slug);
               if (outcome) {
                 recordDurableOutcomeSkip(state, outcome);
@@ -1336,6 +1337,7 @@ export async function runExtractConversationFactsCore(
               engine,
               sourceId,
               claimable,
+              { allowSidecar: !state.disableSidecarRead },
             );
             claimable = claimable.filter((page) => {
               const outcome = fresh.get(page.slug);
