@@ -114,6 +114,7 @@ const BOUND_DEFAULT = claim('default', null);
 const TEAM_LIST = claim('team', ['team', 'spare']);
 
 const ALICE = 'people/alice-example';
+const REL_SUBJECT = 'people/rel-subject';
 const BOB = 'people/bob-example';
 const NAMED = [ALICE, 'notes/hush', 'notes/gone-hush', 'people/eve'];
 const VARIANTS = { types: ['person'], slugPatterns: [], probes: ['%alice%'], limit: 20 };
@@ -209,6 +210,17 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g3 rules of t
     ] as const) await put(slug, PAGE('person', slug.split('/')[1]!, 'An identity group member.', hidden ? HIDDEN : {}), sourceId);
     for (const [entityId, members] of IDENTITY_GROUPS) {
       for (const [at, m] of members.entries()) await owner.linkEntityIdentityRow({ entityId, slug: m.slug, sourceId: m.source_id, confidence: 1, establishedBy: 'test', canonical: at === 0 });
+    }
+    // A readable person in `rel` whose relationships name a readable company in `rel`, a private company in `rel` and a company in `relaway`,
+    // a source outside the grant of the claims below: the targets a relationship note may name, and two it may not.
+    await createRustSource(owner, 'rel', {});
+    await createRustSource(owner, 'relaway', {});
+    await put(REL_SUBJECT, PAGE('person', 'Rel Subject', 'A person with relationships.'), 'rel');
+    await put('companies/rel-open', PAGE('company', 'Rel Open', 'A readable company.'), 'rel');
+    await put('companies/rel-hush', PAGE('company', 'Rel Hush', 'A private company.', HIDDEN), 'rel');
+    await put('companies/rel-away', PAGE('company', 'Rel Away', 'A company in a source outside the grant.'), 'relaway');
+    for (const [to, toSourceId] of [['companies/rel-open', 'rel'], ['companies/rel-hush', 'rel'], ['companies/rel-away', 'relaway']] as const) {
+      await owner.addLink(REL_SUBJECT, to, `works at ${to}`, 'works_at', 'manual', undefined, undefined, { fromSourceId: 'rel', toSourceId });
     }
     // The ledger baselines every page now there: one event per page, world or private by the page's own visibility.
     for (const sourceId of ['default', 'team']) await enableBeliefLedger(owner, sourceId);
@@ -1171,6 +1183,70 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g3 rules of t
       // A client that asks for the private floor still gets it.
       floor: twice(['people']),
       outside: twice([]),
+    });
+  });
+
+  test('the reflex reads serve only the caller\'s grant and page policy: a source list outside the grant, a source list that is no list, a relaxed page policy and a call with no claim read no page the caller may not', async () => {
+    const REFLEX = [ALICE, 'people/eve', BOB];
+    const reads = [
+      ['readReflexPages', (scope: unknown) => [scope, { kind: 'slugs', slugs: REFLEX }]],
+      ['readReflexLiveKeys', (scope: unknown) => [scope, REFLEX]],
+    ] as const;
+    const keyed = field('source_id', 'slug');
+    const out: Record<string, unknown> = {};
+    for (const [member, args] of reads) {
+      const read = (scope: unknown, who: MemberClaim | null) => both(member, args(scope), who, keyed);
+      out[member] = {
+        // The control: a source in the grant and a readable page.
+        granted: await read({ sourceIds: ['default'], privacy: 'caller' }, BOUND_DEFAULT),
+        // A source list outside the grant reads nothing of it; one that names it among granted sources reads the granted ones only.
+        outside: await read({ sourceIds: ['team'], privacy: 'caller' }, BOUND_DEFAULT),
+        mixed: await read({ sourceIds: ['default', 'team'], privacy: 'caller' }, BOUND_DEFAULT),
+        // A source list that is no list, or none, is the grant.
+        scalar: await read({ sourceIds: 'team', privacy: 'caller' }, BOUND_DEFAULT),
+        missing: await read({ privacy: 'caller' }, BOUND_DEFAULT),
+        // A page policy that reads private pages is served as the caller's; the private page of the grant stays hidden.
+        relaxed: await read({ sourceIds: ['default'], privacy: 'none' }, BOUND_DEFAULT),
+        floor: await read({ sourceIds: ['default'], privacy: 'floor' }, BOUND_DEFAULT),
+        // A caller granted `team` and `spare` reads its own source and nothing of `default`.
+        teamControl: await read({ sourceIds: ['team'], privacy: 'caller' }, TEAM_LIST),
+        teamOutside: await read({ sourceIds: ['default'], privacy: 'caller' }, TEAM_LIST),
+        noClaim: await read({ sourceIds: ['default'], privacy: 'caller' }, null),
+      };
+    }
+    const alice = twice([`default:${ALICE}`]);
+    const none = twice([]);
+    const expected = {
+      granted: alice, outside: none, mixed: alice, scalar: alice, missing: alice, relaxed: alice, floor: alice,
+      teamControl: twice([`team:${BOB}`]), teamOutside: none, noClaim: none,
+    };
+    expect(out).toEqual({ readReflexPages: expected, readReflexLiveKeys: expected });
+  });
+
+  test('listRelationshipNoteRows names no target outside the caller\'s grant or on a page the caller may not read, and keeps a readable granted target', async () => {
+    const REL = claim('rel', ['rel']);
+    const subjects = [{ source_id: 'rel', slug: REL_SUBJECT }];
+    const rows = (who: MemberClaim | null, opts: unknown = { excludePrivate: true }) => both('listRelationshipNoteRows', [subjects, opts], who, field('source_id', 'from_slug', 'to_slug'));
+    const name = (...to: string[]) => twice(to.map(slug => `rel:${REL_SUBJECT}:${slug}`).sort());
+    // What the owner itself answers: the three relationships, the private and the other source's target included.
+    expect(field('source_id', 'from_slug', 'to_slug')(await owner.listRelationshipNoteRows(subjects, { excludePrivate: false }))).toEqual(
+      ['companies/rel-away', 'companies/rel-hush', 'companies/rel-open'].map(slug => `rel:${REL_SUBJECT}:${slug}`));
+    expect({
+      // The caller granted `rel` reads the target in `rel` and not the private one or the one in `relaway`.
+      granted: await rows(REL),
+      // The privacy flag left out, or false, is the caller's own page policy.
+      noFlag: await rows(REL, {}),
+      flagOff: await rows(REL, { excludePrivate: false }),
+      // The caller's own source list names the other source: it is the grant, not a way past it.
+      namesAway: await rows(REL, { excludePrivate: true, targetSources: ['rel', 'relaway'] }),
+      // A caller granted both sources reads the target in `relaway` too, never the private one.
+      bothGranted: await rows(claim('rel', ['rel', 'relaway'])),
+      // A caller whose grant leaves out the subject's source reads nothing.
+      subjectOutside: await rows(claim('relaway', ['relaway'])),
+      noClaim: await rows(null),
+    }).toEqual({
+      granted: name('companies/rel-open'), noFlag: name('companies/rel-open'), flagOff: name('companies/rel-open'), namesAway: name('companies/rel-open'),
+      bothGranted: name('companies/rel-away', 'companies/rel-open'), subjectOutside: twice([]), noClaim: twice([]),
     });
   });
 });
