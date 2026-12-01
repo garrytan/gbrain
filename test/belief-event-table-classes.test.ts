@@ -87,4 +87,19 @@ describe('the belief event table names the class of every field', () => {
     expect(classes.has('key')).toBe(false);
     expect(classes.has('bound')).toBe(false);
   });
+
+  test('a remote read returns page and link events only: every fact, take and coverage kind, and the backfill summary, is marked as never read', () => {
+    const shapes = parseBeliefEventTable(BELIEF_EVENT_TABLE);
+    const wrong: string[] = [];
+    for (const [name, shape] of shapes) {
+      const kind = name.split(' ')[0]!;
+      const mustHide = kind === 'fact' || kind === 'take' || kind === 'coverage' || name === 'page backfill' || name === 'page trust.retiered#summary' || name.endsWith(' redaction.released');
+      if (mustHide !== shape.hidden) wrong.push(`${name}: ${shape.hidden ? 'hidden' : 'read'}`);
+    }
+    expect(wrong).toEqual([]);
+    // The classes that only judged a fact's, a take's or an ontology key's pages are gone with them.
+    const classes = new Set<string>();
+    for (const shape of shapes.values()) for (const part of [shape.value, shape.cause]) for (const leaf of leaves(part)) classes.add(leaf.cls);
+    for (const gone of ['ref', 'slug', 'eslug', 'slugs']) expect(classes.has(gone)).toBe(false);
+  });
 });

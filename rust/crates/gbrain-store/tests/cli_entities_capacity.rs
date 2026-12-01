@@ -1,0 +1,89 @@
+//! `readTextMentionPages` projects each page it finds as it scans (slug, source, title, type, frontmatter and date) and never keeps a
+//! page body. This binary counts heap bytes with a global allocator and reads pages with large bodies, by key lookup and by the
+//! scan of a listed source (a long slug list): the peak a read adds must stay far below the bodies' total size, which a read that
+//! kept every full page record before projecting it would add in whole.
+
+mod common;
+
+use common::{TempDir, open};
+use gbrain_store::pages::{PageInput, PutPageOptions};
+use serde_json::json;
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::sync::atomic::{AtomicUsize, Ordering};
+struct Counting;
+static CURRENT: AtomicUsize = AtomicUsize::new(0);
+static PEAK: AtomicUsize = AtomicUsize::new(0);
+
+unsafe impl GlobalAlloc for Counting {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        let now = CURRENT.fetch_add(layout.size(), Ordering::SeqCst) + layout.size();
+        PEAK.fetch_max(now, Ordering::SeqCst);
+        unsafe { System.alloc(layout) }
+    }
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        CURRENT.fetch_sub(layout.size(), Ordering::SeqCst);
+        unsafe { System.dealloc(ptr, layout) }
+    }
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        if new_size >= layout.size() {
+            let now = CURRENT.fetch_add(new_size - layout.size(), Ordering::SeqCst) + new_size
+                - layout.size();
+            PEAK.fetch_max(now, Ordering::SeqCst);
+        } else {
+            CURRENT.fetch_sub(layout.size() - new_size, Ordering::SeqCst);
+        }
+        unsafe { System.realloc(ptr, layout, new_size) }
+    }
+}
+
+#[global_allocator]
+static ALLOC: Counting = Counting;
+
+const PAGES: usize = 100;
+const BODY: usize = 128 * 1024;
+/// What a read may add on top of what was live before it: a few pages' worth, not the 12 MB of bodies.
+const BUDGET: usize = 4 * 1024 * 1024;
+
+/// The peak heap bytes `f` adds to what was live when it started.
+fn peak_added<T>(f: impl FnOnce() -> T) -> (T, usize) {
+    let before = CURRENT.load(Ordering::SeqCst);
+    PEAK.store(before, Ordering::SeqCst);
+    let out = f();
+    (out, PEAK.load(Ordering::SeqCst).saturating_sub(before))
+}
+
+#[test]
+fn a_text_mention_read_keeps_no_page_body() {
+    let dir = TempDir::new("text-mention-capacity");
+    let store = open(&dir);
+    let body = "x".repeat(BODY);
+    let slugs: Vec<String> = (0..PAGES).map(|n| format!("notes/cap-{n:03}")).collect();
+    for slug in &slugs {
+        let input: PageInput = serde_json::from_value(
+            json!({"type": "note", "title": slug, "compiled_truth": body, "frontmatter": {}}),
+        )
+        .unwrap();
+        store
+            .put_page(slug, &input, &PutPageOptions::default())
+            .unwrap();
+    }
+    let sources = vec!["default".to_string()];
+
+    // A short list is one key lookup for each pair.
+    let (rows, added) = peak_added(|| store.read_text_mention_pages(&sources, &slugs).unwrap());
+    assert_eq!(rows.len(), PAGES);
+    assert!(
+        added < BUDGET,
+        "the lookup read added {added} bytes at its peak over {PAGES} bodies of {BODY} bytes (budget {BUDGET})"
+    );
+
+    // A long list scans the listed source.
+    let mut many = slugs.clone();
+    many.extend((0..5000).map(|n| format!("notes/absent-{n}")));
+    let (rows, added) = peak_added(|| store.read_text_mention_pages(&sources, &many).unwrap());
+    assert_eq!(rows.len(), PAGES);
+    assert!(
+        added < BUDGET,
+        "the scan read added {added} bytes at its peak over {PAGES} bodies of {BODY} bytes (budget {BUDGET})"
+    );
+}

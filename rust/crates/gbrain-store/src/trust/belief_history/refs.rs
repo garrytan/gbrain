@@ -792,4 +792,78 @@ mod tests {
             .is_some()
         );
     }
+
+    #[test]
+    fn a_fact_a_take_a_coverage_event_and_the_backfill_summary_are_never_named() {
+        let l = format!("L:{LT}");
+        let fact = json!(["f", l, 2, "fp0", "world"]).to_string();
+        let take = json!(["t", l, "claim", 0]).to_string();
+        let cover = json!(["coverage"]).to_string();
+        let page_key = json!(["p", l]).to_string();
+        let cause = json!({ "op": "put_page" });
+        // A remote read returns page and link events only: whatever its fields, an event of any other subject names nothing.
+        assert!(
+            named_pages(
+                "fact",
+                "fact.asserted",
+                &fact,
+                Some(&json!({ "fact": "x" })),
+                &cause
+            )
+            .is_none()
+        );
+        assert!(
+            named_pages(
+                "fact",
+                "fact.purged",
+                &fact,
+                None,
+                &json!({ "op": "restore_replay" })
+            )
+            .is_none()
+        );
+        assert!(
+            named_pages(
+                "take",
+                "take.asserted",
+                &take,
+                Some(&json!({ "claim": "x" })),
+                &cause
+            )
+            .is_none()
+        );
+        assert!(
+            named_pages(
+                "coverage",
+                "coverage.started",
+                &cover,
+                None,
+                &json!({ "op": "run", "run": "r" })
+            )
+            .is_none()
+        );
+        let summary =
+            json!({ "backfill_complete": true, "versions": 1, "reasons": [], "coverage_start": 1 });
+        assert!(
+            named_pages(
+                "page",
+                "backfill",
+                &page_key,
+                Some(&summary),
+                &json!({ "op": "page_backfill", "purge_epoch": 0 })
+            )
+            .is_none()
+        );
+        // A page event stays readable.
+        assert!(
+            named_pages(
+                "page",
+                "page.published",
+                &page_key,
+                Some(&json!({ "revision_after": 1 })),
+                &cause
+            )
+            .is_some()
+        );
+    }
 }
