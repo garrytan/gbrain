@@ -210,7 +210,12 @@ const CONTEXT_TEXT = /context[_ ]length|context window|prompt is too long|too ma
 /** Type a non-2xx answer. The body is kept short in the message and never carries a key. */
 export function classifyHttpFailure(provider: 'anthropic' | 'openai' | 'particle', status: number, body: string): ProviderFailure {
   const text = `${provider} HTTP ${status}: ${body.slice(0, 300)}`;
-  if (status === 402 || body.includes('mpw_budget_refused')) return new ProviderFailure('budget_refused', text, true, status);
+  if (status === 402 || body.includes('mpw_budget_refused')) {
+    const preSend = body.includes('mpw_budget_refused')
+      && body.includes('metering proxy refused ')
+      && body.includes('Nothing was sent upstream.');
+    return new ProviderFailure('budget_refused', text, preSend, status);
+  }
   if (status === 502 && body.includes('mpw_proxy_upstream_unreachable')) return new ProviderFailure('transport_error', text, provider === 'particle', status);
   if (status === 504 && body.includes('mpw_proxy_upstream_lost')) return new ProviderFailure('transport_error', text, false, status);
   if (status === 429 || status >= 500) return new ProviderFailure('transport_error', text, false, status);
@@ -541,7 +546,12 @@ export async function runUnit(input: UnitInput): Promise<{ prediction: Predictio
       messages.push({ role: 'tool', results });
     }
   } catch (error) {
-    if (error instanceof ProviderFailure) finish(error.outcome, error.message, error.outcome === 'transport_error' || error.outcome === 'harness_error' ? error.provenPreSend : null);
+    if (error instanceof ProviderFailure) {
+      const preSend = error.outcome === 'transport_error' || error.outcome === 'harness_error'
+        || (error.outcome === 'budget_refused' && client.model.startsWith('particle:'))
+        ? error.provenPreSend : null;
+      finish(error.outcome, error.message, preSend);
+    }
     else if (error instanceof UnmeteredProviderError) finish('harness_error', error.message, true);
     else finish('harness_error', (error as Error)?.stack?.slice(0, 1_000) ?? String(error), false);
   }

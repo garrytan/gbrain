@@ -36,9 +36,10 @@
  * once; particle-1 only when the failure is proven to have happened before anything was sent and no model turn came
  * back. A budget refusal anywhere in the run (the agent's request, gbrain's embedding or rerank, an unpriced answer)
  * pauses it: scheduling stops, a gbrain unit still running when the pause began is counted `budget_refused` (its
- * searches may have been refused), and such a unit writes no prediction, so rerunning the same command with the same
- * `--output` resumes. A resumed unit continues its attempt numbering from attempts.jsonl and keeps its one retry; a
- * particle-1 unit whose refused attempt had already billed a turn is not run again (its question drops) under the
+ * searches may have been refused) unless it is an unproven particle-1 attempt that may already have been billed, and
+ * an unbilled `budget_refused` writes no prediction, so rerunning the same command with the same `--output` resumes.
+ * A resumed unit continues its attempt numbering from attempts.jsonl and keeps its one retry; a particle-1 unit with
+ * any prior attempt that billed a turn or was not proven pre-send is not run again (its question drops) under the
  * crew's particle resend rule (#287). The output directory remembers what it was started for (cell.json: dataset,
  * arms, model, evidence condition, seed, task selection and settings) and refuses a resume that differs
  * (RESUME_MISMATCH). A receipt is publishable only when every planned unit has a prediction. Outputs in `--output`:
@@ -200,6 +201,31 @@ export function shouldRetry(model: string, p: Pick<Prediction, 'outcome' | 'atte
 /** True when the attempt got a model turn back or reported tokens (a 200 with missing usage still counts a turn). */
 export function billedAnyTurn(p: Pick<Prediction, 'usage' | 'model_turns'>): boolean {
   return (p.model_turns ?? 0) > 0 || p.usage.input_tokens + p.usage.output_tokens > 0;
+}
+
+/**
+ * True when a particle-1 attempt cannot be proven free of upstream billing (#287): a turn or tokens came back, or
+ * `proven_pre_send` is not `true` (covering unproven transport/harness failures, post-response 402 unpriced-usage
+ * charges from the metering proxy, and any legacy paused entry lacking pre-send proof).
+ */
+export function particleMayHaveBilled(p: Pick<Prediction, 'proven_pre_send' | 'usage' | 'model_turns'>): boolean {
+  return billedAnyTurn(p) || p.proven_pre_send !== true;
+}
+
+/**
+ * Whether a gbrain unit finishing during a budget pause may be relabelled `budget_refused`. Non-Particle models
+ * always relabel. For particle-1, unproven unbilled `transport_error` and `harness_error` failures fail closed and
+ * keep their outcome so they are written to predictions.jsonl and never resent on resume (#287); proven pre-send
+ * failures, billed attempts, and non-error outcomes still relabel to `budget_refused` (with non-pre-send or billed
+ * Particle entries persisted to predictions.jsonl via `particleMayHaveBilled` so they are neither scored nor resent).
+ */
+export function canRelabelPaused(model: string, p: Pick<Prediction, 'outcome' | 'proven_pre_send' | 'usage' | 'model_turns'>): boolean {
+  if (p.outcome === 'budget_refused') return false;
+  if (!model.startsWith('particle:')) return true;
+  if (p.outcome === 'transport_error' || p.outcome === 'harness_error') {
+    return billedAnyTurn(p) || p.proven_pre_send === true;
+  }
+  return true;
 }
 
 export interface PilotCheck {
@@ -407,8 +433,8 @@ export async function execute(opts: RunOptions, ctx: Context): Promise<RunSummar
     const key = unitKey(arm, opts.model, opts.evidence, task.id);
     if (paused || ctx.paused() || done.has(key)) return;
     const prior = priorAttempts.get(key) ?? [];
-    const billedRefusal = prior.find(p => p.outcome === 'budget_refused' && billedAnyTurn(p));
-    if (isParticle && billedRefusal) { appendFileSync(predictionsPath, JSON.stringify(billedRefusal) + '\n'); return; }
+    const nonResendable = isParticle ? prior.find(particleMayHaveBilled) : undefined;
+    if (nonResendable) { appendFileSync(predictionsPath, JSON.stringify(nonResendable) + '\n'); return; }
     const db = dbs.get(task.db_id)!;
     let gb: Awaited<ReturnType<typeof brainFor>> | null = null;
     if (arm !== 'C2') {
@@ -423,16 +449,21 @@ export async function execute(opts: RunOptions, ctx: Context): Promise<RunSummar
       attempt++;
       const { prediction, trace } = await runUnit({ arm, task, db, client: makeClient(arm, task), gbrain: gb?.tools ?? null, evidence: opts.evidence, attempt, traceDir: join(out, 'traces') });
       if (gb && prediction.outcome !== 'budget_refused' && ctx.paused()) {
-        prediction.outcome = trace.outcome = 'budget_refused';
-        prediction.sql = null;
-        prediction.error = trace.error = 'the run paused on a budget refusal while this gbrain unit ran, so its gbrain searches may have been refused';
-        if (prediction.trace_path) writeFileSync(prediction.trace_path, JSON.stringify(trace, null, 2) + '\n');
+        paused = true;
+        if (canRelabelPaused(opts.model, prediction)) {
+          const priorError = prediction.error;
+          const pauseNote = 'the run paused on a budget refusal while this gbrain unit ran, so its gbrain searches may have been refused';
+          prediction.outcome = trace.outcome = 'budget_refused';
+          prediction.sql = null;
+          prediction.error = trace.error = priorError ? `${pauseNote} (prior error: ${priorError})` : pauseNote;
+          if (prediction.trace_path) writeFileSync(prediction.trace_path, JSON.stringify(trace, null, 2) + '\n');
+        }
       }
       prediction.trace_path = prediction.trace_path ? relative(out, prediction.trace_path) : undefined;
       appendFileSync(attemptsPath, JSON.stringify(prediction) + '\n');
       if (prediction.outcome === 'budget_refused') {
         paused = true;
-        if (isParticle && billedAnyTurn(prediction)) appendFileSync(predictionsPath, JSON.stringify(prediction) + '\n');
+        if (isParticle && particleMayHaveBilled(prediction)) appendFileSync(predictionsPath, JSON.stringify(prediction) + '\n');
         return;
       }
       if (shouldRetry(opts.model, prediction, failures === 0)) { failures++; retries++; continue; }

@@ -211,6 +211,32 @@ describe('outcome typing', () => {
     expect(c.log().every(l => l.refused)).toBe(true);
   });
 
+  test('particle-1 records proven_pre_send on budget_refused only for pre-send proxy refusals, not post-response 402 charges', async () => {
+    const drained = await createMeteredTestCell({ labels: ['agent'], drained: true, dirPrefix: 'osql-particle-drained-' });
+    cells.push(drained);
+    const preSend = await unit(particleClient('particle:particle-1', drained.proxy.envFor('agent')));
+    expect(preSend.prediction).toMatchObject({ outcome: 'budget_refused', proven_pre_send: true });
+
+    const s = stub(() => ({
+      status: 402,
+      body: {
+        type: 'error',
+        error: {
+          type: 'mpw_budget_refused',
+          code: 402,
+          status: 'MPW_BUDGET_REFUSED',
+          message: 'metering proxy charged particle:particle-1 for cell test (process agent) at its reservation and stops this cell\'s paid requests: unpriced cache tier',
+        },
+      },
+    }));
+    try {
+      const postCharge = await unit(particleClient('particle:particle-1', envFor(s.url)));
+      expect(postCharge.prediction).toMatchObject({ outcome: 'budget_refused', proven_pre_send: false });
+    } finally {
+      s.stop();
+    }
+  });
+
   test('a scripted provider failure keeps its type', async () => {
     const lost = new ProviderFailure('transport_error', 'lost', false, 504);
     expect((await unit(script([{ fail: lost }]))).prediction).toMatchObject({ outcome: 'transport_error', proven_pre_send: false });

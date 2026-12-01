@@ -16,7 +16,7 @@
  * executed separately as a CLI smoke against in-memory PGLite.
  */
 
-import { describe, test, expect } from 'bun:test';
+import { describe, test, expect, spyOn } from 'bun:test';
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import {
@@ -118,17 +118,24 @@ describe('timeMany', () => {
 
   test('CAN FAIL differently now: p95 of 20 samples is NOT the maximum (misc-runners-09)', async () => {
     // One pathological 1000ms outlier among 20 calls. Under the old
-    // floor((p/100)*n) index, p95 at n=20 hit index 19 = the max sample.
-    // Linear interpolation lands between ranks 18 and 19 — strictly below
-    // the outlier when the rest of the distribution is fast.
-    let i = 0;
-    const delays = Array.from({ length: 20 }, (_, k) => (k === 19 ? 60 : 1));
-    const sample = await timeMany('op', 1000, async () => {
-      const d = delays[i++ % delays.length];
-      await new Promise(res => setTimeout(res, d));
-    }, 20, 0);
-    expect(sample.p95_ms).toBeLessThan(55); // old code reported ~60 (the max)
-    expect(sample.p50_ms).toBeLessThan(20);
+    // floor((p/100)*n) index, p95 at n=20 hit index 19 = the max sample
+    // (1000ms). Linear interpolation lands at idx = 0.95 * 19 = 18.05:
+    // 1 + 0.05 * (1000 - 1) = 50.95ms, strictly below p99 and the max.
+    let clock = 0;
+    const nowSpy = spyOn(performance, 'now').mockImplementation(() => clock);
+    try {
+      const durations = Array.from({ length: 20 }, (_, k) => (k === 19 ? 1000 : 1));
+      const sample = await timeMany('op', 1000, async (i) => {
+        clock += durations[i];
+      }, 20, 0);
+      expect(sample.p50_ms).toBeCloseTo(1, 6);
+      expect(sample.p95_ms).toBeCloseTo(50.95, 6);
+      expect(sample.p99_ms).toBeCloseTo(810.19, 6);
+      expect(sample.p95_ms).toBeLessThan(sample.p99_ms);
+      expect(sample.p95_ms).toBeLessThan(1000);
+    } finally {
+      nowSpy.mockRestore();
+    }
   });
 });
 
