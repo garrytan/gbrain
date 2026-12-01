@@ -19,8 +19,9 @@
  *
  *   - claude-opus-5-5: Anthropic's native Messages API through `fitAnthropicRequest` (tool-based structured output,
  *     no forced tool choice), `max_tokens` from `withThinkingRoom`. Thinking blocks are sent back with each turn.
- *   - gpt-6.2-sol: OpenAI Chat Completions with `reasoning_effort: medium`. Chat Completions keeps no reasoning
- *     between turns; it is the same request shape particle-1 gets, so the two models see one loop.
+ *   - gpt-6.2-sol: OpenAI's Responses API with `reasoning: { effort: medium }`, `store: false` and its encrypted
+ *     reasoning sent back with each turn (the dated amendment of 2026-11-30: Chat Completions refuses function tools
+ *     with a reasoning effort for this model, which the pilot hit on every request).
  *   - particle:particle-1: Chat Completions built by eval/runner/providers/openai-compatible.ts with
  *     `reasoning_effort: high`.
  *
@@ -312,7 +313,27 @@ function chatTurn(provider: 'openai' | 'particle', model: string, json: unknown)
   };
 }
 
-/** OpenAI Chat Completions for gpt-6.2-sol at its fixed reasoning effort. */
+/** Responses API input items for the loop's messages; an assistant turn sends back the output items it received. */
+function responsesWire(messages: Message[]): Array<Record<string, unknown>> {
+  const out: Array<Record<string, unknown>> = [];
+  for (const m of messages) {
+    if (m.role === 'user') out.push({ role: 'user', content: m.text });
+    else if (m.role === 'assistant') out.push(...(m.raw as Array<Record<string, unknown>>));
+    else for (const r of m.results) out.push({ type: 'function_call_output', call_id: r.id, output: r.content });
+  }
+  return out;
+}
+
+/** An output item as it goes back as input: without its id, which store:false leaves unresolvable upstream. */
+function asInputItem(item: Record<string, any>): Record<string, unknown> | null {
+  const { id: _id, status: _status, ...rest } = item;
+  if (item.type === 'reasoning') return { type: 'reasoning', summary: Array.isArray(item.summary) ? item.summary : [], encrypted_content: item.encrypted_content ?? null };
+  if (item.type === 'function_call') return { type: 'function_call', call_id: item.call_id, name: item.name, arguments: item.arguments };
+  if (item.type === 'message') return rest;
+  return null;
+}
+
+/** OpenAI's Responses API for gpt-6.2-sol at its fixed reasoning effort, with its reasoning carried between turns. */
 export function openaiClient(model: string, env: Record<string, string | undefined>, options: ClientOptions = {}): ModelClient {
   const base = (env.OPENAI_BASE_URL || 'https://api.openai.com/v1').replace(/\/+$/, '');
   assertLoopback(model, base);
@@ -325,9 +346,29 @@ export function openaiClient(model: string, env: Record<string, string | undefin
       const key = env.OPENAI_API_KEY;
       if (!key) throw new ProviderFailure('harness_error', 'OPENAI_API_KEY is not set in the client environment', true);
       assertLoopback(model, base);
-      const body = { model, messages: chatWire(system, messages), tools: chatTools(tools), tool_choice: 'auto', reasoning_effort: setting.reasoning_effort, max_completion_tokens: CHAT_MAX_COMPLETION_TOKENS };
-      const json = await post('openai', `${base}/chat/completions`, { 'content-type': 'application/json', authorization: `Bearer ${key}`, 'x-mpw-tag': tag }, body, fetchImpl);
-      return chatTurn('openai', model, json);
+      const body = {
+        model, instructions: system, input: responsesWire(messages),
+        tools: tools.map(t => ({ type: 'function', name: t.name, description: t.description, parameters: t.input_schema, strict: false })), tool_choice: 'auto',
+        reasoning: { effort: setting.reasoning_effort }, max_output_tokens: CHAT_MAX_COMPLETION_TOKENS, store: false, include: ['reasoning.encrypted_content'],
+      };
+      const json = await post('openai', `${base}/responses`, { 'content-type': 'application/json', authorization: `Bearer ${key}`, 'x-mpw-tag': tag }, body, fetchImpl) as Record<string, any>;
+      if (!Array.isArray(json?.output)) throw new ProviderFailure('harness_error', `openai answered without output: ${JSON.stringify(json).slice(0, 200)}`, false, 200);
+      if (json.status === 'failed') throw new ProviderFailure('harness_error', `openai response failed: ${JSON.stringify(json.error ?? null).slice(0, 200)}`, false, 200);
+      const items = json.output as Array<Record<string, any>>;
+      const parts = items.filter(i => i.type === 'message').flatMap(i => (Array.isArray(i.content) ? i.content : []) as Array<Record<string, any>>);
+      const calls = items.filter(i => i.type === 'function_call').map(i => {
+        let input: Record<string, unknown> = {};
+        try { const v = JSON.parse(i.arguments ?? '{}'); if (v && typeof v === 'object') input = v; } catch { input = { _unparsed_arguments: String(i.arguments ?? '') }; }
+        return { id: String(i.call_id), name: String(i.name ?? ''), input };
+      });
+      const incomplete = json.status === 'incomplete' ? json.incomplete_details?.reason : null;
+      const refused = incomplete === 'content_filter' || parts.some(p => p.type === 'refusal');
+      return {
+        text: parts.filter(p => p.type === 'output_text').map(p => String(p.text)).join(''), calls,
+        stop: refused ? 'refusal' : calls.length ? 'tool_use' : incomplete === 'max_output_tokens' ? 'length' : 'end',
+        usage: { input_tokens: num(json.usage?.input_tokens), output_tokens: num(json.usage?.output_tokens), usd: usdOf('openai', model, json) },
+        raw: items.map(asInputItem).filter(i => i !== null),
+      };
     },
   };
 }
@@ -509,7 +550,7 @@ export async function runUnit(input: UnitInput): Promise<{ prediction: Predictio
     sql: trace.outcome === 'answered' ? trace.sql : null, outcome: trace.outcome,
     ...(trace.error ? { error: trace.error } : {}),
     ...(trace.proven_pre_send !== null ? { proven_pre_send: trace.proven_pre_send } : {}),
-    attempt: input.attempt, tool_calls: trace.tool_calls, sql_runs: trace.sql_runs, usage: trace.usage,
+    attempt: input.attempt, model_turns: trace.turns.length, tool_calls: trace.tool_calls, sql_runs: trace.sql_runs, usage: trace.usage,
   };
   if (input.traceDir) {
     const path = tracePath(input.traceDir, arm, client.model, task.id, input.attempt);

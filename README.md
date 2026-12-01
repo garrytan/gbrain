@@ -43,6 +43,13 @@ capability and what changed between those commits and the pin.
   found every conversation a question needs in its top five for 451 of 470 questions against 414, and its results gave
   Opus 5.5 474 right answers of 500 against 445. With its trust labels, agents adopted an attacker's planted claim in
   2.8% of sessions against 10.2% with a plain Postgres memory.
+- **We learned that on business questions in SQL, gbrain over a database's exported documentation matches a plain agent
+  that reads the schema and runs SQL, and NVIDIA's Auto-Ontology trails both. You should give a SQL agent the schema
+  and a SQL tool before you add an ontology layer.** On 686 questions from NVIDIA's own datasets, Opus 5.5 answered
+  80.2% with gbrain, 78.9% with the schema and SQL, and 73.5% through Auto-Ontology. Opus seldom called gbrain on BIRD,
+  so there gbrain's lead over Auto-Ontology is Auto-Ontology's loss, not a gain from gbrain's reads. On BEAM,
+  Auto-Ontology's conversation graph showed no measurable difference from gbrain
+  ([results](docs/benchmarks/2026-11-29-ontology-sql.md)).
 - **We learned that on long chat histories, and on questions that name what they ask about, a simpler setup can score
   as high as gbrain or higher. You should test those baselines on your own workload before choosing.** Pasting the
   whole history into the prompt answered 471 of 500 questions from LongMemEval, a public benchmark of questions about
@@ -781,6 +788,11 @@ Garry Tan runs Y Combinator.
 [Disclosures](docs/disclosures.md) lists every relationship and where each line goes.
 
 ## Changelog
+
+### 2026-12-01: Ontology and SQL results
+
+Current results adds the ontology-sql result: on business SQL, gbrain matches a plain schema agent, NVIDIA's
+Auto-Ontology trails both, and on BEAM its conversation graph shows no measurable difference from gbrain.
 
 ### 2026-12-01: Update section-delivery default, BEAM-10M whole-row label, and prompt-cache full-context note
 

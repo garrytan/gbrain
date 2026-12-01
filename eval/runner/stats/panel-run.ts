@@ -184,12 +184,12 @@ export interface LabelRun {
  * `--window-cap-usd` or `--keyless-upstream` in argv. Every refusal comes before any request or ledger run. The ledger's
  * program cap is set from --budget-usd when the ledger is created, pinned at preflight so a cap raise between preflight
  * and open or mid-run cannot be silently adopted; a later run on the same ledger opens a budget within what the ledger
- * has left.
+ * has left. `retries` sets how often a 429 or 5xx is sent again (three by default; zero sends each vote once).
  */
 export async function labelRun(
   argv: readonly string[],
   out: string,
-  o: { what: string; runner: string; preregistration: string; root: string; labels: readonly string[]; sourceFingerprint: string; voters: readonly PanelMember[]; verifySource?: (ctx: { upstream: string | null }) => void },
+  o: { what: string; runner: string; preregistration: string; root: string; labels: readonly string[]; sourceFingerprint: string; voters: readonly PanelMember[]; verifySource?: (ctx: { upstream: string | null }) => void; retries?: number },
   body: (r: LabelRun) => Promise<void>,
 ): Promise<void> {
   const upstream = flag(argv, '--keyless-upstream') ?? null;
@@ -227,7 +227,7 @@ export async function labelRun(
         throw capRaised;
       }
     };
-    const votes = cachedVoter(out, upstream, o.labels, undefined, undefined, undefined, undefined, { sourceFingerprint: o.sourceFingerprint, beforeSend: checkCapNotRaised });
+    const votes = cachedVoter(out, upstream, o.labels, undefined, o.retries, undefined, undefined, { sourceFingerprint: o.sourceFingerprint, beforeSend: checkCapNotRaised });
     run = BudgetRun.open({
       runner: o.runner,
       budgetUsd,

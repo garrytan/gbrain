@@ -23,7 +23,7 @@ Start with [what gbrain does today](../README.md), then follow the route that fi
 | What does the nightly check of gbrain master run, and how do I run it myself? | [Nightly gbrain check](nightly.md) |
 | Where does gbrain master start, and which feature ideas won or lost their held-out tests? | [October 5 nine-plan held-out program: starting line, verdicts and scorecard](benchmarks/2026-10-05-heldout-program.md); [October 6 BEAM-1M rerun with every session dated](benchmarks/2026-10-06-beam-1m-dates.md); [October 8 BEAM-1M failure analysis: the 1M no-memory floor, frontier readers, the oracle ceiling and the reranker](benchmarks/2026-10-08-beam-1m-failure-analysis.md); [October 12 BEAM-1M S1 fixes: the harness reranker, the diverse pool knob (ships off) and reading breadth, three readers](benchmarks/2026-10-12-beam-1m-s1-fixes.md); [Q2 parser gaps: typed list-line guards and relationship phrasings](benchmarks/2026-10-05-heldout-program/q2.md) |
 | Which agent-written labels has a person checked? | [November 29 human-labelled judge check](benchmarks/2026-11-29-human-labelled-judge-check.md): people labelled 736 judged answers and session-page items behind three published judges. The [October 6 review packets](benchmarks/2026-10-06-w11-review/README.md) ([preregistration](benchmarks/2026-10-06-w11-review-preregistration.md)) were never labelled, so they checked nothing |
-| Does an auto-built database ontology (NVIDIA's Auto-Ontology) help frontier agents answer business questions in SQL, and what does gbrain add? | [ontology-sql preregistration](benchmarks/2026-11-29-ontology-sql-preregistration.md): preregistered, not yet run |
+| Does an auto-built database ontology (NVIDIA's Auto-Ontology) help frontier agents answer business questions in SQL, and what does gbrain add? | [ontology-sql results](benchmarks/2026-11-29-ontology-sql.md) ([preregistration](benchmarks/2026-11-29-ontology-sql-preregistration.md)): a plain agent with the schema and SQL beats Auto-Ontology, gbrain matches that agent, and on BEAM Auto-Ontology's graph shows no measurable difference from gbrain |
 | When a personal task (an order, a booking, a message) depends on facts said only in past conversations, does an agent finish more tasks correctly with gbrain's memory tools than with list, grep and read over the same files? | [past-chat-actions preregistration](benchmarks/2026-11-30-past-chat-actions-preregistration.md): preregistered, not yet run |
 | How can I contribute a competing system, new questions or a category? | [Contributor guide](../eval/CONTRIBUTING.md) |
 | Which outside scores are actually comparable? | [Cross-system comparison](comparison-systems.md) |
@@ -335,6 +335,11 @@ spots](benchmarks/2026-12-01-keyless-blind-spots-v060791.md) at gbrain v0.60.791
 November 29 are fixed, 11 new plan-layer write-loss and build-upgrade cases pass, and both categories now gate CI. The
 duplicate-people row adds the [December 1 keyless write-path check](benchmarks/2026-12-01-dedupe-auto-apply-v060791.md)
 measuring `gbrain dedupe auto --apply`, `gbrain dedupe reconcile`, and `eval/adapters/er-h2h/dedupe_arm.py`.
+
+### 2026-12-01: Ontology and SQL results row
+
+The ontology-sql row links its [results](benchmarks/2026-11-29-ontology-sql.md) in place of "preregistered, not yet
+run".
 
 ### 2026-11-30: Skill-edit safety gate preregistration row
 

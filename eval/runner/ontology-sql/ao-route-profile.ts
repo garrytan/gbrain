@@ -10,8 +10,9 @@
  * Routes (relative to AO_ROUTE_PREFIX):
  *
  *   POST /chat/completions  The request's model must be an alias in AO_ALIASES; anything else is refused with
- *                           AO_UNKNOWN_ALIAS before a byte is sent. OpenAI and Particle aliases pass through as
- *                           OpenAI chat with the real model id. Anthropic aliases become native Messages requests
+ *                           AO_UNKNOWN_ALIAS before a byte is sent. Particle aliases pass through as OpenAI chat
+ *                           with the real model id; the OpenAI alias (gpt-6.2-sol) becomes an OpenAI Responses
+ *                           request and its reply a chat completion (toOpenAiResponses). Anthropic aliases become native Messages requests
  *                           (plan F9: Anthropic's OpenAI-compatible endpoint ignores `response_format` and `strict`),
  *                           tools and tool calls translated both ways, a `json_schema` response format turned into a
  *                           forced tool, every request through fitAnthropicRequest and withThinkingRoom, and the reply
@@ -34,7 +35,7 @@
  * extra_body at the AO pin.
  *
  * Streaming: NeMo Gym's chat schema types `stream` as false only and Auto-Ontology's clients do not stream, so an
- * Anthropic alias asked to stream is refused with AO_STREAM_UNSUPPORTED rather than translated. OpenAI and Particle
+ * Anthropic or OpenAI alias asked to stream is refused with AO_STREAM_UNSUPPORTED rather than translated. Particle
  * aliases pass a stream through unchanged, metered by the proxy's existing server-sent-events path.
  *
  * Thinking in tool loops: Claude 5 thinks by default, and REASONING_SETTING keeps it that way. Anthropic's rule
@@ -153,7 +154,9 @@ export function translateAoRequest(route: string, body: unknown, context: AoCont
   const b = obj(body);
   if (route === '/chat/completions') {
     const [name, alias] = aliasFor(b.model, 'chat');
-    return alias.provider === 'anthropic' ? toAnthropic(name, alias, b, context) : toOpenAiCompatible(name, alias, b);
+    return alias.provider === 'anthropic' ? toAnthropic(name, alias, b, context)
+      : alias.provider === 'openai' ? toOpenAiResponses(name, alias, b)
+      : toOpenAiCompatible(name, alias, b);
   }
   if (route === '/embeddings') return toVoyageEmbeddings(aliasFor(b.model, 'embedding')[0], b);
   if (route === '/rerank') return toVoyageRerank(aliasFor(b.model, 'rerank')[0], b);
@@ -180,6 +183,102 @@ function toOpenAiCompatible(name: string, alias: AoAlias, b: Record<string, any>
     out.max_completion_tokens = Math.max(out.max_completion_tokens, COMPAT_PROVIDERS.particle.models[alias.model].output_floor);
   }
   return { alias: name, provider: alias.provider, path: '/v1/chat/completions', body: out, stream: out.stream === true, notes: [] };
+}
+
+function responsesInput(messages: unknown): { instructions: string[]; input: Block[] } {
+  if (!Array.isArray(messages)) throw bad('the request has no messages list');
+  const instructions: string[] = [];
+  const input: Block[] = [];
+  for (const raw of messages) {
+    const m = obj(raw);
+    if (m.role === 'system' || m.role === 'developer') { const text = partsText(m.content, `a ${m.role} message's`); if (text) instructions.push(text); continue; }
+    if (m.role === 'user') { input.push({ role: 'user', content: partsText(m.content, 'a user message\'s') }); continue; }
+    if (m.role === 'assistant') {
+      const text = partsText(m.content, 'an assistant message\'s');
+      if (text) input.push({ role: 'assistant', content: text });
+      for (const call of Array.isArray(m.tool_calls) ? m.tool_calls.map(obj) : []) {
+        if (call.type !== undefined && call.type !== 'function') throw bad(`an assistant message carries a ${JSON.stringify(call.type)} tool call`);
+        const fn = obj(call.function);
+        input.push({ type: 'function_call', call_id: String(call.id), name: String(fn.name), arguments: typeof fn.arguments === 'string' ? fn.arguments : JSON.stringify(fn.arguments ?? {}) });
+      }
+      continue;
+    }
+    if (m.role === 'tool') { input.push({ type: 'function_call_output', call_id: String(m.tool_call_id), output: partsText(m.content, 'a tool message\'s') }); continue; }
+    throw bad(`a message has role ${JSON.stringify(m.role)}; the AO route translates system, developer, user, assistant and tool`);
+  }
+  return { instructions, input };
+}
+
+/**
+ * gpt-6.2-sol goes to OpenAI's Responses API (dated amendment of 2026-11-30: Chat Completions refuses function tools
+ * with a reasoning effort for this model). Messages, tools, tool choice and a json_schema or json_object response
+ * format are translated to their Responses forms, the fixed effort is injected, and sampling and stop fields, which a
+ * reasoning request does not take, are dropped with a note. The reply comes back as a chat completion.
+ */
+function toOpenAiResponses(name: string, alias: AoAlias, b: Record<string, any>): AoTranslation {
+  if (b.stream === true) {
+    throw new AoProfileError('AO_STREAM_UNSUPPORTED', 400, `${name} is served by translating to OpenAI's Responses API, and the AO route does not translate streams`, 'send the request with stream false, as NeMo Gym and Auto-Ontology do');
+  }
+  if (typeof b.n === 'number' && b.n !== 1) throw bad(`n is ${b.n}; the Responses API answers one output per request`);
+  if (b.logprobs === true) throw bad('logprobs is true; the AO route does not translate log probabilities to the Responses API');
+  const setting = alias.reasoning ? REASONING_SETTING[alias.reasoning] : null;
+  if (!setting || !('reasoning_effort' in setting)) throw new Error(`no reasoning setting for ${name} in models.ts`);
+  const notes: string[] = [];
+  const dropped = ['temperature', 'top_p', 'stop', 'presence_penalty', 'frequency_penalty', 'seed'].filter(f => b[f] !== undefined && b[f] !== null);
+  if (dropped.length) notes.push(`AO_SAMPLING_DROPPED: ${dropped.join(', ')} (a reasoning request on the Responses API takes none of them)`);
+  const { instructions, input } = responsesInput(b.messages);
+  const tools = (b.tools === undefined || b.tools === null ? [] : Array.isArray(b.tools) ? b.tools : (() => { throw bad('tools is not a list'); })()).map((raw: unknown) => {
+    const t = obj(raw);
+    if (t.type !== 'function') throw bad(`a tool has type ${JSON.stringify(t.type)}; the AO route translates function tools only`);
+    const fn = obj(t.function);
+    return { type: 'function', name: String(fn.name), ...(typeof fn.description === 'string' ? { description: fn.description } : {}), parameters: fn.parameters ?? { type: 'object', properties: {} }, strict: typeof fn.strict === 'boolean' ? fn.strict : false };
+  });
+  const choice = b.tool_choice;
+  const toolChoice = choice === 'auto' || choice === 'none' || choice === 'required' ? choice
+    : obj(choice).type === 'function' ? { type: 'function', name: String(obj(obj(choice).function).name) } : undefined;
+  const format = obj(b.response_format);
+  const spec = obj(format.json_schema);
+  const text = format.type === 'json_schema'
+    ? { format: { type: 'json_schema', name: typeof spec.name === 'string' && spec.name ? spec.name : 'structured_response', schema: spec.schema ?? { type: 'object', properties: {} }, ...(typeof spec.strict === 'boolean' ? { strict: spec.strict } : {}), ...(typeof spec.description === 'string' ? { description: spec.description } : {}) } }
+    : format.type === 'json_object' ? { format: { type: 'json_object' } } : undefined;
+  const limit = [b.max_completion_tokens, b.max_tokens].find(v => typeof v === 'number') as number | undefined;
+  const body: Record<string, unknown> = {
+    model: alias.model,
+    ...(instructions.length ? { instructions: instructions.join('\n\n') } : {}),
+    input,
+    ...(tools.length ? { tools } : {}),
+    ...(toolChoice !== undefined ? { tool_choice: toolChoice } : {}),
+    ...(typeof b.parallel_tool_calls === 'boolean' ? { parallel_tool_calls: b.parallel_tool_calls } : {}),
+    ...(text ? { text } : {}),
+    reasoning: { effort: setting.reasoning_effort },
+    ...(limit !== undefined ? { max_output_tokens: limit } : {}),
+    store: false,
+  };
+  return { alias: name, provider: 'openai', path: '/v1/responses', body, stream: false, notes, respond: responsesToChatCompletion };
+}
+
+/** A Responses API answer as a chat completion, with OpenAI chat usage. */
+export function responsesToChatCompletion(native: unknown): Record<string, unknown> {
+  const r = obj(native);
+  const items = Array.isArray(r.output) ? r.output.map(obj) : [];
+  const parts = items.filter(i => i.type === 'message').flatMap(i => (Array.isArray(i.content) ? i.content.map(obj) : []));
+  const text = parts.filter(p => p.type === 'output_text').map(p => String(p.text)).join('');
+  const refusal = parts.filter(p => p.type === 'refusal').map(p => String(p.refusal)).join('');
+  const calls = items.filter(i => i.type === 'function_call').map(i => ({ id: String(i.call_id), type: 'function', function: { name: String(i.name), arguments: typeof i.arguments === 'string' ? i.arguments : JSON.stringify(i.arguments ?? {}) } }));
+  const incomplete = r.status === 'incomplete' ? obj(r.incomplete_details).reason : null;
+  const finish = incomplete === 'content_filter' || refusal ? 'content_filter' : calls.length ? 'tool_calls' : incomplete === 'max_output_tokens' ? 'length' : 'stop';
+  const u = obj(r.usage);
+  const n = (v: unknown) => (typeof v === 'number' ? v : 0);
+  return {
+    id: typeof r.id === 'string' ? r.id : 'ao-openai-responses', object: 'chat.completion', created: typeof r.created_at === 'number' ? r.created_at : Math.floor(Date.now() / 1000),
+    model: typeof r.model === 'string' ? r.model : '',
+    choices: [{ index: 0, finish_reason: finish, message: { role: 'assistant', content: text || null, ...(refusal ? { refusal } : {}), ...(calls.length ? { tool_calls: calls } : {}) } }],
+    usage: {
+      prompt_tokens: n(u.input_tokens), completion_tokens: n(u.output_tokens), total_tokens: n(u.input_tokens) + n(u.output_tokens),
+      prompt_tokens_details: { cached_tokens: n(obj(u.input_tokens_details).cached_tokens) },
+      completion_tokens_details: { reasoning_tokens: n(obj(u.output_tokens_details).reasoning_tokens) },
+    },
+  };
 }
 
 // ─── Anthropic ─────────────────────────────────────────────────────────

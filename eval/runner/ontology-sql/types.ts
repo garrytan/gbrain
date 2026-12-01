@@ -76,6 +76,10 @@ export interface Prediction {
   /** For transport errors: true only when the failure is proven to have happened before any byte was sent. */
   proven_pre_send?: boolean;
   attempt: number;
+  /** Model turns that came back in this attempt; 0 proves no turn was billed (the particle-1 retry rule). */
+  model_turns?: number;
+  /** AO only: 'as-shipped' is the Opus sensitivity row (NVIDIA's helper models), never in the confirmatory family. Absent means matched. */
+  variant?: 'matched' | 'as-shipped';
   tool_calls: number;
   sql_runs: number;
   usage: { input_tokens: number; output_tokens: number; usd: number | null };

@@ -1,0 +1,369 @@
+{
+ "preregistration": "docs/benchmarks/2026-11-29-ontology-sql-preregistration.md",
+ "seed": 20261201,
+ "per_judge": 130,
+ "census": {
+  "gemini:gemini-3.5-flash": 9443,
+  "openai:gpt-6.2-sol": 3153,
+  "anthropic:claude-opus-5-5": 6290
+ },
+ "census_sha256": "f8c3fa601f05164d505506a6c16dad99fdc452e711464e900b19eb6be16c0976",
+ "keyless": false,
+ "reask": {
+  "line": "Output ONLY the single JSON object with no leading text.",
+  "reasked": 5,
+  "fixed": 5,
+  "matches_first_trailing": 5
+ },
+ "fourth_family": {
+  "model": "xai:grok-4.7",
+  "route": "blind Capy subagents labelling chunk files",
+  "chunks": [
+   {
+    "file": "blind/chunk-01.jsonl",
+    "judge": "openai:gpt-6.2-sol",
+    "items": 33,
+    "sha256": "61ffb6c7dff83244adf493e1b99b629c1dc497713ab95b0c597948fb480fe923"
+   },
+   {
+    "file": "blind/chunk-02.jsonl",
+    "judge": "openai:gpt-6.2-sol",
+    "items": 33,
+    "sha256": "2f1b5d6a549e5a4313c902674e1d5dbd92aca059ae48b54a7705aee9902f8ecf"
+   },
+   {
+    "file": "blind/chunk-03.jsonl",
+    "judge": "openai:gpt-6.2-sol",
+    "items": 33,
+    "sha256": "38f2d515e274c6cad5c5258164577386295b1901749d308309b88daffe843d0d"
+   },
+   {
+    "file": "blind/chunk-04.jsonl",
+    "judge": "openai:gpt-6.2-sol",
+    "items": 31,
+    "sha256": "fab1cbc0b08807935cb2b6730f1df3b857ab1ac09291139a4653330bf5ef879a"
+   },
+   {
+    "file": "blind/chunk-05.jsonl",
+    "judge": "anthropic:claude-opus-5-5",
+    "items": 33,
+    "sha256": "c34e2c17c0df6a7591896f5f2c19afad0d549161481b0197f67cad3efe60d274"
+   },
+   {
+    "file": "blind/chunk-06.jsonl",
+    "judge": "anthropic:claude-opus-5-5",
+    "items": 33,
+    "sha256": "f84c9fb9e6df81dc4c0e69b586c46860942ec0139042a251e612c39327bf3070"
+   },
+   {
+    "file": "blind/chunk-07.jsonl",
+    "judge": "anthropic:claude-opus-5-5",
+    "items": 33,
+    "sha256": "dcd4cf60a099a9075ceea1698a4958a76ca6273ac117f5bb018a445518bb23be"
+   },
+   {
+    "file": "blind/chunk-08.jsonl",
+    "judge": "anthropic:claude-opus-5-5",
+    "items": 31,
+    "sha256": "504aa4830c8fd151a02950f97e53a592b2400ac42a898a0f8f72e64f79f4cf21"
+   }
+  ]
+ },
+ "task": {
+  "instructions": "Decide how well an LLM response complies with one rubric criterion for the question it answered.\nFirst decide whether the criterion is a POSITIVE requirement (the response should include something) or a NEGATIVE constraint (the response should not include something).\nPOSITIVE: \"complete\" when the required element is present, accurate and complete; \"partial\" when it is partially present, has minor inaccuracies or is incomplete; \"none\" when it is missing, incorrect, or the response is off-topic or non-responsive.\nNEGATIVE: \"complete\" when the response is responsive and the prohibited element is absent; \"partial\" when it is responsive but has a borderline or ambiguous reference to the prohibited element; \"none\" when the prohibited element is present or the response is non-responsive.\nCompound criteria joining several required elements: all present is \"complete\", some is \"partial\", none is \"none\".\nAccept paraphrases and synonyms, equivalent numbers and dates (\"$68,000\" = \"68k\"; \"2 years\" = \"24 months\"), and differences of case, punctuation or whitespace.\nDo not penalize hedging, passive voice, verbosity, tone, format or length unless the criterion requires it. A completely off-topic answer or a refusal is \"none\".\nJudge this criterion in isolation. Vague generic answers rate lower than specific, detailed ones.",
+  "labels": [
+   "complete",
+   "partial",
+   "none"
+  ]
+ },
+ "judges": [
+  {
+   "judge": "gemini:gemini-3.5-flash",
+   "format_failures": {
+    "before_reask": {
+     "gemini:gemini-4-neon": 0,
+     "gemini:gemini-4-carbon": 0,
+     "openai:gpt-6.2-astra": 0,
+     "anthropic:claude-opus-5-5": 3
+    },
+    "after_reask": {
+     "gemini:gemini-4-neon": 0,
+     "gemini:gemini-4-carbon": 0,
+     "openai:gpt-6.2-astra": 0,
+     "anthropic:claude-opus-5-5": 0
+    }
+   },
+   "r138": {
+    "judge": "gemini:gemini-3.5-flash",
+    "voters": [
+     "gemini:gemini-4-neon",
+     "gemini:gemini-4-carbon",
+     "openai:gpt-6.2-astra",
+     "anthropic:claude-opus-5-5"
+    ],
+    "families": 3,
+    "items": 130,
+    "decided": 129,
+    "cant_tell": 1,
+    "cant_tell_share": 0.007692307692307693,
+    "failed_votes": {
+     "gemini:gemini-4-neon": 0,
+     "gemini:gemini-4-carbon": 1,
+     "openai:gpt-6.2-astra": 0,
+     "anthropic:claude-opus-5-5": 0
+    },
+    "kappa": 0.7507880020335534,
+    "ci95": [
+     0.6473115025756475,
+     0.8542645014914594
+    ],
+    "po": 0.8527131782945736,
+    "refusal": null,
+    "counts": [
+     {
+      "label": "complete",
+      "a": 69,
+      "b": 74
+     },
+     {
+      "label": "partial",
+      "a": 28,
+      "b": 15
+     },
+     {
+      "label": "none",
+      "a": 32,
+      "b": 40
+     }
+    ],
+    "passes": true,
+    "failures": []
+   },
+   "ledger_only": null,
+   "astra_opus": {
+    "both_decided": 130,
+    "agree": 117,
+    "agreement": 0.9
+   }
+  },
+  {
+   "judge": "openai:gpt-6.2-sol",
+   "format_failures": {
+    "before_reask": {
+     "gemini:gemini-4-neon": 0,
+     "gemini:gemini-4-carbon": 0,
+     "anthropic:claude-opus-5-5": 2
+    },
+    "after_reask": {
+     "gemini:gemini-4-neon": 0,
+     "gemini:gemini-4-carbon": 0,
+     "anthropic:claude-opus-5-5": 0
+    }
+   },
+   "r138": {
+    "judge": "openai:gpt-6.2-sol",
+    "voters": [
+     "gemini:gemini-4-neon",
+     "gemini:gemini-4-carbon",
+     "anthropic:claude-opus-5-5",
+     "xai:grok-4.7"
+    ],
+    "families": 3,
+    "items": 130,
+    "decided": 124,
+    "cant_tell": 6,
+    "cant_tell_share": 0.046153846153846156,
+    "failed_votes": {
+     "gemini:gemini-4-neon": 0,
+     "gemini:gemini-4-carbon": 1,
+     "anthropic:claude-opus-5-5": 0,
+     "xai:grok-4.7": 0
+    },
+    "kappa": 0.8114682884448305,
+    "ci95": [
+     0.7184530750362131,
+     0.904483501853448
+    ],
+    "po": 0.8870967741935484,
+    "refusal": null,
+    "counts": [
+     {
+      "label": "complete",
+      "a": 64,
+      "b": 67
+     },
+     {
+      "label": "partial",
+      "a": 20,
+      "b": 20
+     },
+     {
+      "label": "none",
+      "a": 40,
+      "b": 37
+     }
+    ],
+    "passes": true,
+    "failures": []
+   },
+   "ledger_only": {
+    "judge": "openai:gpt-6.2-sol",
+    "voters": [
+     "gemini:gemini-4-neon",
+     "gemini:gemini-4-carbon",
+     "anthropic:claude-opus-5-5"
+    ],
+    "families": 2,
+    "items": 130,
+    "decided": 117,
+    "cant_tell": 13,
+    "cant_tell_share": 0.1,
+    "failed_votes": {
+     "gemini:gemini-4-neon": 0,
+     "gemini:gemini-4-carbon": 1,
+     "anthropic:claude-opus-5-5": 0
+    },
+    "kappa": 0.8216010165184243,
+    "ci95": [
+     0.7259803942720059,
+     0.9172216387648428
+    ],
+    "po": 0.8974358974358975,
+    "refusal": null,
+    "counts": [
+     {
+      "label": "complete",
+      "a": 65,
+      "b": 65
+     },
+     {
+      "label": "partial",
+      "a": 15,
+      "b": 15
+     },
+     {
+      "label": "none",
+      "a": 37,
+      "b": 37
+     }
+    ],
+    "passes": false,
+    "failures": [
+     "2 families seated; R138 needs 3"
+    ]
+   },
+   "astra_opus": null
+  },
+  {
+   "judge": "anthropic:claude-opus-5-5",
+   "format_failures": {
+    "before_reask": {
+     "gemini:gemini-4-neon": 0,
+     "gemini:gemini-4-carbon": 0,
+     "openai:gpt-6.2-astra": 0
+    },
+    "after_reask": {
+     "gemini:gemini-4-neon": 0,
+     "gemini:gemini-4-carbon": 0,
+     "openai:gpt-6.2-astra": 0
+    }
+   },
+   "r138": {
+    "judge": "anthropic:claude-opus-5-5",
+    "voters": [
+     "gemini:gemini-4-neon",
+     "gemini:gemini-4-carbon",
+     "openai:gpt-6.2-astra",
+     "xai:grok-4.7"
+    ],
+    "families": 3,
+    "items": 130,
+    "decided": 126,
+    "cant_tell": 4,
+    "cant_tell_share": 0.03076923076923077,
+    "failed_votes": {
+     "gemini:gemini-4-neon": 0,
+     "gemini:gemini-4-carbon": 1,
+     "openai:gpt-6.2-astra": 0,
+     "xai:grok-4.7": 0
+    },
+    "kappa": 0.7941176470588235,
+    "ci95": [
+     0.6963268908015076,
+     0.8919084033161394
+    ],
+    "po": 0.8809523809523809,
+    "refusal": null,
+    "counts": [
+     {
+      "label": "complete",
+      "a": 69,
+      "b": 76
+     },
+     {
+      "label": "partial",
+      "a": 24,
+      "b": 22
+     },
+     {
+      "label": "none",
+      "a": 33,
+      "b": 28
+     }
+    ],
+    "passes": true,
+    "failures": []
+   },
+   "ledger_only": {
+    "judge": "anthropic:claude-opus-5-5",
+    "voters": [
+     "gemini:gemini-4-neon",
+     "gemini:gemini-4-carbon",
+     "openai:gpt-6.2-astra"
+    ],
+    "families": 2,
+    "items": 130,
+    "decided": 120,
+    "cant_tell": 10,
+    "cant_tell_share": 0.07692307692307693,
+    "failed_votes": {
+     "gemini:gemini-4-neon": 0,
+     "gemini:gemini-4-carbon": 1,
+     "openai:gpt-6.2-astra": 0
+    },
+    "kappa": 0.8809966530308665,
+    "ci95": [
+     0.8013292490946196,
+     0.9606640569671134
+    ],
+    "po": 0.9333333333333333,
+    "refusal": null,
+    "counts": [
+     {
+      "label": "complete",
+      "a": 69,
+      "b": 74
+     },
+     {
+      "label": "partial",
+      "a": 21,
+      "b": 17
+     },
+     {
+      "label": "none",
+      "a": 30,
+      "b": 29
+     }
+    ],
+    "passes": false,
+    "failures": [
+     "2 families seated; R138 needs 3"
+    ]
+   },
+   "astra_opus": null
+  }
+ ],
+ "passes": true,
+ "disclosure": "checked by a model panel, not people"
+}

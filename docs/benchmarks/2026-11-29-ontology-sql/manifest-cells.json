@@ -1,0 +1,61 @@
+[
+  {
+    "model": "claude-opus-5-5",
+    "evidence_condition": "with-evidence",
+    "arms": [
+      "C1",
+      "C2",
+      "AO",
+      "GB",
+      "GBPLUS"
+    ],
+    "datasets": [
+      "bird-minidev",
+      "fdabench-lite",
+      "wwi"
+    ]
+  },
+  {
+    "model": "gpt-6.2-sol",
+    "evidence_condition": "with-evidence",
+    "arms": [
+      "C1",
+      "C2",
+      "AO",
+      "GB"
+    ],
+    "datasets": [
+      "bird-minidev",
+      "fdabench-lite",
+      "wwi"
+    ]
+  },
+  {
+    "model": "particle:particle-1",
+    "evidence_condition": "with-evidence",
+    "arms": [
+      "C1",
+      "C2",
+      "AO",
+      "GB"
+    ],
+    "datasets": [
+      "bird-minidev",
+      "fdabench-lite",
+      "wwi"
+    ]
+  },
+  {
+    "model": "claude-opus-5-5",
+    "evidence_condition": "no-evidence",
+    "arms": [
+      "C2",
+      "AO",
+      "GB",
+      "GBPLUS"
+    ],
+    "datasets": [
+      "bird-minidev"
+    ]
+  }
+]

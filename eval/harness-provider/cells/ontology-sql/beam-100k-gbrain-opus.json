@@ -67,6 +67,7 @@
   },
   "facts_tokens": 600,
   "delivered_tokens": 8100,
+  "trim_to_delivered": true,
   "extraction_model": "anthropic:claude-opus-5-5",
   "expand": false
  },

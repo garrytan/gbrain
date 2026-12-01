@@ -531,9 +531,15 @@ class CellRun:
         except Exception as e:  # noqa: BLE001
             sent = [p["prompt"] for p in cap.prompts if "prompt" in p]
             if type(e).__name__ == "ModelRefusal":
+                delivered = {}
+                if len(sent) == 1:
+                    ins = ctxmod.inserted_context(lambda qq, cc, meta: prompt_fn(qq, cc, meta=meta), pq.query, rendered,
+                                                  {k: v for k, v in meta.items() if k != "_prompt_fn"}, ret.raw_response, sent[0])
+                    delivered = dict(inserted_context=ins.text, inserted_kind=ins.kind, inserted_tokens_cl100k=ins.tokens,
+                                     final_prompt_sha256=hashlib.sha256(sent[0].encode()).hexdigest())
                 return AnswerRecord(ok=True, outcome=ANSWERED, answer=REFUSAL_ANSWER, rendered_context=rendered,
                                     final_prompt=sent[0] if len(sent) == 1 else "",
-                                    error=f"reader refusal: {e}", requests=self._requests(tag), **base)
+                                    error=f"reader refusal: {e}", requests=self._requests(tag), **delivered, **base)
             return AnswerRecord(ok=False, outcome=ANSWER_FAILURE, rendered_context=rendered, final_prompt=sent[0] if len(sent) == 1 else "",
                                 error=f"{type(e).__name__}: {e}", requests=self._requests(tag), **base)
         prompts = [p for p in cap.prompts if "prompt" in p]

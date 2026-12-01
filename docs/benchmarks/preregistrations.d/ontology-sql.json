@@ -113,6 +113,10 @@
           "role": "judge"
         },
         {
+          "model": "xai:grok-4.7",
+          "role": "judge"
+        },
+        {
           "model": "voyage:voyage-4-large",
           "role": "system-internal",
           "system": "Auto-Ontology (our replacement for NVIDIA's Nemotron embedder, at 2,048 dimensions)"

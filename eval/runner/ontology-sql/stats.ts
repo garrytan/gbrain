@@ -22,19 +22,36 @@
  *   (f) A cluster bootstrap by conversation for the BEAM lane's overall score (20 conversations), same wording.
  *   (g) FIXED and BROKE question lists per contrast.
  *   (h) The health gate: more than 5% no_output in an arm fails it; provider refusals are counted on their own.
- *   (i) Cost per correct answer per arm, model and evidence condition, from the usage usd fields of every attempt.
+ *   (i) Cost per correct answer per arm, model and evidence condition, from the metering proxy's spend records
+ *       (spend.json beside each run's predictions: every attempt and every label, gbrain's Voyage requests included),
+ *       with an Auto-Ontology ontology build spread evenly over the matched AO rows of every reader model that reused
+ *       it on that dataset. Spend over correct answers among every scored question the spend paid for (WWI's leaked
+ *       questions included, BEAVER apart). Without spend records it falls back to the usage usd fields, and says so.
+ *   (j) The frozen manifest. A counted verdict needs `--manifest`: the planned confirmatory questions per dataset, the
+ *       planned cells (model, evidence condition, arms, datasets) and the stratified interim schedule, written once
+ *       before the counted runs by `stats.ts manifest` and committed. With it, a row outside the plan refuses
+ *       (OSQL_STATS_UNPLANNED) and a planned question or arm with no row refuses the final analysis
+ *       (OSQL_STATS_INCOMPLETE). The interim look reads exactly the scheduled half (OSQL_STATS_OFF_SCHEDULE otherwise)
+ *       against the manifest's full size, and never runs without a manifest. Without one the report is marked
+ *       "not a counted verdict". Auto-Ontology's as-shipped variant (NVIDIA's helper models) is kept out of every
+ *       cell and reported apart.
  *
  * CLI (prints Markdown; refusals are typed and print a fix line):
- *   bun eval/runner/ontology-sql/stats.ts --scored <dir> [--seed N] [--draws N] [--after-interim]
- *       [--interim --planned-effect <points> [--planned-units N]] [--beam <beam-pairs.jsonl>] [--json]
- * It reads every file under <dir> whose name ends in scored.jsonl, recursively.
+ *   bun eval/runner/ontology-sql/stats.ts --scored <dir> [--manifest <manifest.json>] [--seed N] [--draws N]
+ *       [--after-interim] [--interim --planned-effect <points>] [--beam <beam-pairs.jsonl>] [--json]
+ *   bun eval/runner/ontology-sql/stats.ts manifest --tasks <tasks.jsonl> [--tasks ...] --cells <cells.json> --out <manifest.json>
+ *       [--seed N] [--task-ids-dir <dir>]
+ * It reads every file under <dir> whose name ends in scored.jsonl or spend.json, recursively. `manifest` writes the
+ * manifest and, with --task-ids-dir, each dataset's planned and interim id lists for run.ts --task-ids and ao-arm.sh.
  */
-import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { clusteredPairedDelta, exactMcNemar, type PairedItem, seededRandom } from '../stats/paired.ts';
 import { WWI_LEAKED_TASK_IDS } from './datasets.ts';
 import { CONFIRMATORY_MODEL, MODELS_UNDER_TEST } from './models.ts';
-import { ARMS, type ArmId, type EvidenceCondition, type ScoredRow, type UnitOutcome } from './types.ts';
+import type { SpendRecord } from './spend.ts';
+import { ARMS, type ArmId, type EvidenceCondition, type OsqlTask, type ScoredRow, type UnitOutcome } from './types.ts';
 
 export const BOOTSTRAP_DRAWS = 10_000;
 export const DEFAULT_SEED = 20261201;
@@ -57,7 +74,8 @@ export const CONTRASTS: readonly Contrast[] = [
 ];
 export const CONFIRMATORY_EVIDENCE: EvidenceCondition = 'with-evidence';
 
-export type StatsErrorCode = 'OSQL_STATS_BAD_ROW' | 'OSQL_STATS_DUPLICATE_ROW' | 'OSQL_STATS_NO_ROWS' | 'OSQL_STATS_BAD_OPTION' | 'OSQL_STATS_BEAM_CLUSTERS';
+export type StatsErrorCode = 'OSQL_STATS_BAD_ROW' | 'OSQL_STATS_DUPLICATE_ROW' | 'OSQL_STATS_NO_ROWS' | 'OSQL_STATS_BAD_OPTION' | 'OSQL_STATS_BEAM_CLUSTERS'
+  | 'OSQL_STATS_NO_MANIFEST' | 'OSQL_STATS_BAD_MANIFEST' | 'OSQL_STATS_UNPLANNED' | 'OSQL_STATS_INCOMPLETE' | 'OSQL_STATS_OFF_SCHEDULE' | 'OSQL_STATS_BAD_SPEND';
 
 export class OsqlStatsError extends Error {
   constructor(readonly code: StatsErrorCode, readonly detail: string, readonly fix: string) {
@@ -110,11 +128,13 @@ export function holmStepDown(ps: readonly number[], m: number, alpha = ALPHA): {
 const qkey = (r: Pick<ScoredRow, 'dataset' | 'task_id'>) => r.dataset + '/' + r.task_id;
 const cellKey = (model: string, ev: EvidenceCondition) => model + '|' + ev;
 
+const variantOf = (r: Pick<ScoredRow, 'variant'>) => r.variant ?? 'matched';
+
 /** Keep the highest attempt per unit; two rows for one attempt is a refusal. */
 export function latestAttempts(rows: readonly ScoredRow[]): ScoredRow[] {
   const best = new Map<string, ScoredRow>();
   for (const r of rows) {
-    const k = [r.dataset, r.task_id, r.arm, r.model, r.evidence_condition].join('|');
+    const k = [r.dataset, r.task_id, r.arm, r.model, r.evidence_condition, variantOf(r)].join('|');
     const prev = best.get(k);
     if (prev && prev.attempt === r.attempt) throw new OsqlStatsError('OSQL_STATS_DUPLICATE_ROW', 'two rows for ' + k + ' attempt ' + r.attempt, 'keep one scored row per unit and attempt (rescore into a fresh directory)');
     if (!prev || r.attempt > prev.attempt) best.set(k, r);
@@ -147,13 +167,92 @@ function dropReason(row: ScoredRow | undefined): DropReason | null {
 
 const isLeaked = (r: Pick<ScoredRow, 'dataset' | 'task_id'>) => r.dataset === 'wwi' && WWI_LEAKED_TASK_IDS.has(r.task_id);
 const pooled = (r: Pick<ScoredRow, 'dataset' | 'task_id'>) => r.dataset !== 'beaver-dw' && !isLeaked(r);
+const isAsShipped = (r: Pick<ScoredRow, 'variant'>) => variantOf(r) === 'as-shipped';
+
+/** The frozen plan a counted analysis is checked against (`stats.ts manifest` writes it before the counted runs). */
+export interface Manifest {
+  kind: 'ontology-sql-manifest';
+  seed: number;
+  /** Planned pooled (confirmatory) question ids per dataset: WWI's leaked questions and BEAVER are not in it. */
+  datasets: Record<string, string[]>;
+  /** The stratified half each dataset runs first, in the seeded order; the interim look reads exactly these. */
+  interim: Record<string, string[]>;
+  cells: Array<{ model: string; evidence_condition: EvidenceCondition; arms: ArmId[]; datasets: string[] }>;
+}
+
+export const manifestSha256 = (m: Manifest) => createHash('sha256').update(JSON.stringify(m)).digest('hex');
+
+/** Seeded Fisher-Yates over ids sorted first, so the schedule depends only on the id set and the seed. */
+function seededShuffle(ids: readonly string[], seed: number): string[] {
+  const rnd = seededRandom(seed);
+  const out = [...ids].sort();
+  for (let i = out.length - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); [out[i], out[j]] = [out[j]!, out[i]!]; }
+  return out;
+}
+
+/** (j) Build the manifest from the datasets' task lists: pooled ids per dataset and the first half of each in seeded order. */
+export function buildManifest(tasks: readonly Pick<OsqlTask, 'id' | 'dataset'>[], cells: Manifest['cells'], seed = 1): Manifest {
+  const datasets: Record<string, string[]> = {};
+  for (const t of tasks) if (pooled({ dataset: t.dataset, task_id: t.id })) (datasets[t.dataset] ??= []).push(t.id);
+  for (const [d, ids] of Object.entries(datasets)) {
+    if (new Set(ids).size !== ids.length) throw new OsqlStatsError('OSQL_STATS_BAD_MANIFEST', d + ' lists a task id twice', 'pass each dataset\'s tasks.jsonl once');
+    datasets[d] = [...ids].sort();
+  }
+  const interim = Object.fromEntries(Object.entries(datasets).sort(([a], [b]) => a.localeCompare(b)).map(([d, ids]) => [d, seededShuffle(ids, seed).slice(0, Math.floor(ids.length / 2))]));
+  for (const c of cells) for (const d of c.datasets) if (!datasets[d]) throw new OsqlStatsError('OSQL_STATS_BAD_MANIFEST', 'cell ' + c.model + ' ' + c.evidence_condition + ' names dataset ' + d + ', which has no tasks', 'pass that dataset\'s tasks.jsonl');
+  return { kind: 'ontology-sql-manifest', seed, datasets: Object.fromEntries(Object.entries(datasets).sort(([a], [b]) => a.localeCompare(b))), interim, cells };
+}
+
+/** Check a manifest's shape; it is read as data a person committed, so every field is checked. */
+export function parseManifest(value: unknown): Manifest {
+  const m = value as Manifest;
+  const ok = m && m.kind === 'ontology-sql-manifest' && Number.isSafeInteger(m.seed) && m.datasets && m.interim && Array.isArray(m.cells)
+    && Object.entries(m.datasets).every(([d, ids]) => Array.isArray(ids) && ids.length > 0 && Array.isArray(m.interim[d]) && m.interim[d]!.every(id => ids.includes(id)))
+    && m.cells.every(c => typeof c.model === 'string' && (c.evidence_condition === 'with-evidence' || c.evidence_condition === 'no-evidence')
+      && Array.isArray(c.arms) && c.arms.every(a => (ARMS as readonly string[]).includes(a)) && Array.isArray(c.datasets) && c.datasets.every(d => Array.isArray(m.datasets[d])))
+    && new Set(m.cells.map(c => cellKey(c.model, c.evidence_condition))).size === m.cells.length;
+  if (!ok) throw new OsqlStatsError('OSQL_STATS_BAD_MANIFEST', 'the manifest is not an ontology-sql manifest (stats.ts Manifest)', 'regenerate it with bun eval/runner/ontology-sql/stats.ts manifest');
+  return m;
+}
+
+/**
+ * (j) Check pooled rows against the manifest and return the planned question keys per cell. `look` is 'final' (every
+ * planned question and arm needs a row) or 'interim' (the confirmatory cell holds exactly the scheduled half, no more
+ * and no fewer; other cells are checked only for being planned, since the look reads the confirmatory family alone).
+ */
+export function checkAgainstManifest(rows: readonly ScoredRow[], m: Manifest, look: 'final' | 'interim'): Map<string, Set<string>> {
+  const planned = new Map<string, Set<string>>();
+  const scheduled = (c: Manifest['cells'][number]) => look === 'final' || (c.model === CONFIRMATORY_MODEL && c.evidence_condition === CONFIRMATORY_EVIDENCE);
+  for (const c of m.cells) {
+    const ids = new Set(c.datasets.flatMap(d => (look === 'interim' && scheduled(c) ? m.interim[d]! : m.datasets[d]!).map(id => d + '/' + id)));
+    planned.set(cellKey(c.model, c.evidence_condition), ids);
+  }
+  const latest = latestAttempts(rows).filter(r => pooled(r) && !isAsShipped(r));
+  const seen = new Set<string>();
+  const offSchedule: string[] = [];
+  for (const r of latest) {
+    const cell = m.cells.find(c => c.model === r.model && c.evidence_condition === r.evidence_condition);
+    if (!cell || !cell.arms.includes(r.arm) || !cell.datasets.includes(r.dataset)) throw new OsqlStatsError('OSQL_STATS_UNPLANNED', r.arm + ' ' + r.model + ' ' + r.evidence_condition + ' on ' + r.dataset + ' is not a planned cell, arm or dataset of the manifest', 'score only the runs the manifest plans, or regenerate the manifest before the counted runs');
+    const q = qkey(r);
+    if (!(m.datasets[r.dataset] ?? []).includes(r.task_id)) throw new OsqlStatsError('OSQL_STATS_UNPLANNED', q + ' is not a planned question of the manifest', 'score only the planned questions');
+    if (!planned.get(cellKey(r.model, r.evidence_condition))!.has(q)) { offSchedule.push(q); continue; }
+    seen.add([cellKey(r.model, r.evidence_condition), r.arm, q].join('|'));
+  }
+  if (offSchedule.length) throw new OsqlStatsError('OSQL_STATS_OFF_SCHEDULE', offSchedule.length + ' scored questions are outside the interim schedule (first: ' + offSchedule[0] + ')', 'take the interim look on exactly the manifest\'s interim lists, before any other question is scored');
+  let missing = 0, example = '';
+  for (const c of m.cells.filter(scheduled)) for (const q of planned.get(cellKey(c.model, c.evidence_condition))!) for (const a of c.arms) {
+    if (!seen.has([cellKey(c.model, c.evidence_condition), a, q].join('|'))) { missing++; example ||= a + ' ' + c.model + ' ' + q; }
+  }
+  if (missing) throw new OsqlStatsError('OSQL_STATS_INCOMPLETE', missing + ' planned units have no scored row (first: ' + example + ')', look === 'interim' ? 'finish every unit of the interim schedule before the look' : 'finish (or resume) every planned run before the final analysis; a persistent failure still writes a row');
+  return planned;
+}
 
 /**
  * (a) The analysis set per model and evidence condition, from latest attempts. The pooled set leaves out WWI's 11
  * leaked questions and BEAVER, which are reported apart; includeApart keeps every row given, for those tables.
  */
 export function analysisSet(rows: readonly ScoredRow[], o: { includeApart?: boolean } = {}): Cell[] {
-  const latest = latestAttempts(rows).filter(r => o.includeApart || pooled(r));
+  const latest = latestAttempts(rows).filter(r => !isAsShipped(r) && (o.includeApart || pooled(r)));
   const cells = new Map<string, { model: string; ev: EvidenceCondition; rows: ScoredRow[] }>();
   for (const r of latest) {
     const k = cellKey(r.model, r.evidence_condition);
@@ -296,7 +395,7 @@ export function contrasts(cells: readonly Cell[], o: AnalyzeOptions = {}): Contr
  * that the planned direction is positive.
  */
 export function conditionalPower(o: { z: number; t: number; plannedEffect: number; sigma: number; finalN: number; bound?: number }): number {
-  if (!(o.t > 0 && o.t < 1) || !(o.finalN > 0) || o.plannedEffect === 0) throw new OsqlStatsError('OSQL_STATS_BAD_OPTION', 'conditional power needs 0 < t < 1, a final size and a non-zero planned effect', 'pass --planned-effect and --planned-units from the plan');
+  if (!(o.t > 0 && o.t < 1) || !(o.finalN > 0) || o.plannedEffect === 0) throw new OsqlStatsError('OSQL_STATS_BAD_OPTION', 'conditional power needs 0 < t < 1, a final size and a non-zero planned effect', 'pass --planned-effect from the plan and --manifest, which sets the final size');
   if (!(o.sigma > 0)) return 1;
   const dir = Math.sign(o.plannedEffect), c = o.bound ?? OBF_FINAL_Z;
   const theta = Math.abs(o.plannedEffect) * Math.sqrt(o.finalN) / o.sigma;
@@ -313,14 +412,15 @@ export interface InterimResult { decision: InterimDecision; rows: InterimRow[]; 
  * below 10% conditional power under its planned effect (proportion units, positive when the treatment is planned to
  * win). A missing contrast blocks both stops.
  */
-export function interimLook(results: readonly ContrastResult[], o: { plannedEffect: Partial<Record<Contrast['id'], number>>; finalN?: Partial<Record<Contrast['id'], number>> }): InterimResult {
+export function interimLook(results: readonly ContrastResult[], o: { plannedEffect: Partial<Record<Contrast['id'], number>>; finalN: Partial<Record<Contrast['id'], number>> }): InterimResult {
   const family = results.filter(r => r.family === 'confirmatory');
   const missing = CONTRASTS.map(c => c.id).filter(id => !family.some(r => r.id === id));
   const rows = family.map(r => {
     const planned = o.plannedEffect[r.id];
     if (planned === undefined || planned === 0) throw new OsqlStatsError('OSQL_STATS_BAD_OPTION', 'no planned effect for ' + r.id, 'pass --planned-effect <points> as preregistered');
-    const finalN = o.finalN?.[r.id] ?? 2 * r.n;
-    if (!(finalN > r.n)) throw new OsqlStatsError('OSQL_STATS_BAD_OPTION', r.id + ' has ' + r.n + ' questions, not fewer than the planned ' + finalN, 'run the interim look on half the units, or pass the planned --planned-units');
+    const finalN = o.finalN?.[r.id];
+    if (finalN === undefined) throw new OsqlStatsError('OSQL_STATS_BAD_OPTION', 'no planned final size for ' + r.id, 'take the interim look through analyze with the frozen manifest, which sets it');
+    if (!(finalN > r.n)) throw new OsqlStatsError('OSQL_STATS_BAD_OPTION', r.id + ' has ' + r.n + ' questions, not fewer than the planned ' + finalN, 'take the interim look on the manifest\'s interim half, before the rest is scored');
     return { id: r.id, n: r.n, final_n: finalN, z: r.z, crosses: Math.abs(r.z) >= OBF_INTERIM_Z,
       conditional_power: conditionalPower({ z: r.z, t: r.n / finalN, plannedEffect: planned, sigma: Math.sqrt(r.diff_variance), finalN }) };
   });
@@ -362,7 +462,7 @@ export function healthGate(rows: readonly ScoredRow[]): HealthRow[] {
   }).sort(sortArmRows);
 }
 
-export interface CostRow { arm: ArmId; model: string; evidence_condition: EvidenceCondition; usd_total: number; rows_without_usd: number; correct: number; scored: number; accuracy: number | null; usd_per_correct: number | null }
+export interface CostRow { arm: ArmId; model: string; evidence_condition: EvidenceCondition; usd_total: number; rows_without_usd: number; correct: number; scored: number; accuracy: number | null; usd_per_correct: number | null; build_usd?: number }
 
 /**
  * (i) Spend over every attempt (a retried unit was paid for twice) divided by correct answers in the analysis set.
@@ -385,23 +485,81 @@ export function costPerCorrect(rows: readonly ScoredRow[], cells: readonly Cell[
   })).sort(sortArmRows);
 }
 
+/**
+ * (i) Cost per correct answer from the metering proxy's spend records, for one variant. Per arm, model and evidence
+ * condition: the spend of every run (every attempt and label) plus, for AO, its share of each dataset's ontology build,
+ * spread evenly over the AO rows of every reader model and evidence condition on that dataset; divided by correct
+ * answers among every scored question those runs paid for (WWI's leaked questions included, BEAVER apart).
+ * `rows_without_usd` counts rows on a dataset with no spend record, which makes the cost unknown.
+ */
+export function spendPerCorrect(rows: readonly ScoredRow[], spends: readonly SpendRecord[], variant: 'matched' | 'as-shipped'): CostRow[] {
+  const rs = latestAttempts(rows).filter(r => variantOf(r) === variant && r.dataset !== 'beaver-dw');
+  const ss = spends.filter(s => s.variant === variant && s.dataset !== 'beaver-dw');
+  const gk = (arm: ArmId, model: string, ev: EvidenceCondition) => [arm, model, ev].join('|');
+  const groups = new Map<string, { arm: ArmId; model: string; evidence_condition: EvidenceCondition; rows: ScoredRow[]; usd: number; datasets: Set<string> }>();
+  const group = (arm: ArmId, model: string, ev: EvidenceCondition) => {
+    const k = gk(arm, model, ev);
+    let g = groups.get(k);
+    if (!g) groups.set(k, g = { arm, model, evidence_condition: ev, rows: [], usd: 0, datasets: new Set() });
+    return g;
+  };
+  for (const r of rs) group(r.arm, r.model, r.evidence_condition).rows.push(r);
+  const build = new Map<string, number>();
+  for (const s of ss) {
+    const g = group(s.arms[0]!, s.model, s.evidence_condition);
+    g.usd += s.usd;
+    g.datasets.add(s.dataset);
+    if (s.ontology_build) build.set(s.dataset, (build.get(s.dataset) ?? 0) + s.ontology_build.usd);
+  }
+  const aoRows = new Map<string, number>();
+  for (const r of rs) if (r.arm === 'AO') aoRows.set(r.dataset, (aoRows.get(r.dataset) ?? 0) + 1);
+  return [...groups.values()].map(g => {
+    let build_usd = 0;
+    if (g.arm === 'AO') for (const [d, usd] of build) build_usd += usd * g.rows.filter(r => r.dataset === d).length / (aoRows.get(d) ?? 1);
+    const correct = g.rows.filter(r => r.correct === true).length;
+    const scored = g.rows.filter(r => r.correct !== null).length;
+    const rows_without_usd = g.rows.filter(r => !g.datasets.has(r.dataset)).length;
+    const usd_total = g.usd + build_usd;
+    return { arm: g.arm, model: g.model, evidence_condition: g.evidence_condition, usd_total, rows_without_usd, correct, scored,
+      accuracy: scored ? correct / scored : null, usd_per_correct: rows_without_usd || !correct ? null : usd_total / correct, build_usd };
+  }).sort(sortArmRows);
+}
+
 function sortArmRows(a: { model: string; evidence_condition: string; arm: ArmId }, b: { model: string; evidence_condition: string; arm: ArmId }) {
   return modelOrder(a.model) - modelOrder(b.model) || a.evidence_condition.localeCompare(b.evidence_condition) || ARMS.indexOf(a.arm) - ARMS.indexOf(b.arm);
 }
 
-export interface Report { cells: Cell[]; contrasts: ContrastResult[]; health: HealthRow[]; cost: CostRow[]; wwi_all: CostRow[] | null; beaver: CostRow[] | null; interim: InterimResult | null; beam: BeamResult | null; alpha: number; seed: number; draws: number }
+export interface Report {
+  cells: Cell[]; contrasts: ContrastResult[]; health: HealthRow[]; cost: CostRow[]; cost_source: 'proxy' | 'usage'; wwi_all: CostRow[] | null; beaver: CostRow[] | null;
+  as_shipped: CostRow[] | null; interim: InterimResult | null; beam: BeamResult | null; alpha: number; seed: number; draws: number;
+  /** True only when the rows were checked against a frozen manifest. */
+  counted: boolean; manifest_sha256: string | null;
+}
 
-export function analyze(rows: readonly ScoredRow[], o: AnalyzeOptions & { interim?: { plannedEffect: number; finalN?: number }; beam?: readonly BeamPair[] } = {}): Report {
+export function analyze(rows: readonly ScoredRow[], o: AnalyzeOptions & { interim?: { plannedEffect: number }; beam?: readonly BeamPair[]; manifest?: Manifest; spends?: readonly SpendRecord[] } = {}): Report {
   if (!rows.length) throw new OsqlStatsError('OSQL_STATS_NO_ROWS', 'no scored rows', 'point --scored at the directory score.py wrote');
+  if (o.interim && !o.manifest) throw new OsqlStatsError('OSQL_STATS_NO_MANIFEST', 'the interim look reads the frozen stratified schedule, and no manifest was given', 'pass --manifest <manifest.json>, the one committed before the counted runs');
+  const planned = o.manifest ? checkAgainstManifest(rows, o.manifest, o.interim ? 'interim' : 'final') : null;
   const cells = analysisSet(rows);
   const results = contrasts(cells, o);
+  const confirmatoryN = planned?.get(cellKey(CONFIRMATORY_MODEL, CONFIRMATORY_EVIDENCE));
+  const fullN = o.manifest?.cells.find(c => c.model === CONFIRMATORY_MODEL && c.evidence_condition === CONFIRMATORY_EVIDENCE)?.datasets.reduce((n, d) => n + o.manifest!.datasets[d]!.length, 0);
+  if (o.interim && (!confirmatoryN || !fullN)) throw new OsqlStatsError('OSQL_STATS_BAD_MANIFEST', 'the manifest plans no ' + CONFIRMATORY_MODEL + ' ' + CONFIRMATORY_EVIDENCE + ' cell, so there is no confirmatory family to look at', 'regenerate the manifest with the confirmatory cell');
   const interim = o.interim ? interimLook(results, {
     plannedEffect: Object.fromEntries(CONTRASTS.map(c => [c.id, o.interim!.plannedEffect])),
-    finalN: o.interim.finalN === undefined ? undefined : Object.fromEntries(CONTRASTS.map(c => [c.id, o.interim!.finalN!])),
+    finalN: Object.fromEntries(CONTRASTS.map(c => [c.id, fullN!])),
   }) : null;
-  const apart = (dataset: string) => { const d = rows.filter(r => r.dataset === dataset); return d.length ? costPerCorrect(d, analysisSet(d, { includeApart: true })) : null; };
-  return { cells, contrasts: results, health: healthGate(rows), cost: costPerCorrect(rows.filter(pooled), cells), wwi_all: apart('wwi'), beaver: apart('beaver-dw'), interim,
-    beam: o.beam ? beamClusterContrast(o.beam, o) : null, alpha: o.afterInterim ? OBF_FINAL_ALPHA : ALPHA, seed: o.seed ?? DEFAULT_SEED, draws: o.draws ?? BOOTSTRAP_DRAWS };
+  const spends = o.spends ?? [];
+  const useSpend = spends.length > 0;
+  const apart = (dataset: string) => { const d = rows.filter(r => r.dataset === dataset && !isAsShipped(r)); return d.length ? costPerCorrect(d, analysisSet(d, { includeApart: true })) : null; };
+  const shipped = rows.filter(isAsShipped);
+  return {
+    cells, contrasts: results, health: healthGate(rows.filter(r => !isAsShipped(r))),
+    cost: useSpend ? spendPerCorrect(rows, spends, 'matched') : costPerCorrect(rows.filter(r => pooled(r) && !isAsShipped(r)), cells), cost_source: useSpend ? 'proxy' : 'usage',
+    wwi_all: apart('wwi'), beaver: apart('beaver-dw'), as_shipped: shipped.length ? spendPerCorrect(shipped, spends, 'as-shipped') : null, interim,
+    beam: o.beam ? beamClusterContrast(o.beam, o) : null, alpha: o.afterInterim ? OBF_FINAL_ALPHA : ALPHA, seed: o.seed ?? DEFAULT_SEED, draws: o.draws ?? BOOTSTRAP_DRAWS,
+    counted: !!o.manifest, manifest_sha256: o.manifest ? manifestSha256(o.manifest) : null,
+  };
 }
 
 const pts = (x: number) => (x * 100).toFixed(1);
@@ -412,8 +570,14 @@ const table = (head: string[], body: Array<Array<string | number>>) => ['| ' + h
 export function renderMarkdown(r: Report): string {
   const out: string[] = [];
   out.push('## Accuracy and cost per correct answer\n');
-  out.push(table(['Model', 'Evidence', 'Arm', 'Correct', 'Questions', 'Accuracy', 'Spend (usd)', 'Usd per correct', 'Rows without usd'],
-    r.cost.map(c => [c.model, c.evidence_condition, c.arm, c.correct, c.scored, pct(c.accuracy), c.usd_total.toFixed(4), c.usd_per_correct === null ? 'unknown' : c.usd_per_correct.toFixed(4), c.rows_without_usd])));
+  if (!r.counted) out.push('**Not a counted verdict:** no frozen manifest was given, so these rows were not checked against the planned questions and arms.\n');
+  const costTable = (rows: CostRow[]) => table(['Model', 'Evidence', 'Arm', 'Correct', 'Questions', 'Accuracy', 'Spend (usd)', 'Usd per correct', 'Rows without usd'],
+    rows.map(c => [c.model, c.evidence_condition, c.arm, c.correct, c.scored, pct(c.accuracy), c.usd_total.toFixed(4), c.usd_per_correct === null ? 'unknown' : c.usd_per_correct.toFixed(4), c.rows_without_usd]));
+  out.push(costTable(r.cost));
+  out.push(r.cost_source === 'proxy'
+    ? '\nSpend is the metering proxy\'s, every attempt and label, with each Auto-Ontology build spread evenly over the AO rows that reused it; correct answers and questions count every scored question the spend paid for (WWI\'s leaked questions included, BEAVER apart).'
+    : '\nSpend is from the rows\' usage fields (no spend.json records were found), not the metering proxy; correct answers and questions are the analysis set\'s.');
+  if (r.manifest_sha256) out.push('\nChecked against the frozen manifest, sha256 ' + r.manifest_sha256 + '.');
   const rowsOf = (family: ContrastResult['family']) => r.contrasts.filter(c => c.family === family).map(c => [
     c.id, c.model, c.evidence_condition, c.treatment + ' - ' + c.control, c.n, pct(c.rate_treatment), pct(c.rate_control), pts(c.delta),
     (c.level * 100).toFixed(2) + '%', '[' + pts(c.ci[0]) + ', ' + pts(c.ci[1]) + ']', c.wins + '/' + c.losses, pval(c.mcnemar_p), pval(c.holm_p), c.verdict]);
@@ -433,6 +597,10 @@ export function renderMarkdown(r: Report): string {
   };
   apartTable('WWI, all 41 questions (descriptive; the 11 leaked questions included)', r.wwi_all);
   apartTable('BEAVER (descriptive; outside the pooled endpoint)', r.beaver);
+  if (r.as_shipped) {
+    out.push('\n## Auto-Ontology as shipped (descriptive; NVIDIA\'s helper models; outside every contrast)\n');
+    out.push(costTable(r.as_shipped));
+  }
   out.push('\n## Health gate (more than ' + NO_OUTPUT_LIMIT * 100 + '% no_output fails)\n');
   out.push(table(['Model', 'Evidence', 'Arm', 'Units', 'No output', 'No-output rate', 'Provider refusals', 'Transport errors', 'Harness errors', 'Gate'],
     r.health.map(h => [h.model, h.evidence_condition, h.arm, h.units, h.no_output, pct(h.no_output_rate), h.model_refusal, h.transport_error, h.harness_error, h.pass ? 'pass' : 'FAIL'])));
@@ -471,22 +639,48 @@ export function parseScoredJsonl(text: string, source: string): ScoredRow[] {
   });
 }
 
-export function readScoredDir(dir: string): ScoredRow[] {
+/** Check spend.json records; a paid record covering more than one arm can't be split by arm, so it refuses. */
+export function parseSpend(text: string, source: string): SpendRecord {
+  let s: SpendRecord;
+  try { s = JSON.parse(text); } catch { throw new OsqlStatsError('OSQL_STATS_BAD_SPEND', source + ' is not JSON', 'rewrite it with bun eval/runner/ontology-sql/spend.ts write'); }
+  const money = (x: unknown) => typeof x === 'number' && Number.isFinite(x) && x >= 0;
+  const ok = s && s.kind === 'ontology-sql-spend' && typeof s.dataset === 'string' && Array.isArray(s.arms) && s.arms.length > 0 && s.arms.every(a => (ARMS as readonly string[]).includes(a))
+    && typeof s.model === 'string' && (s.evidence_condition === 'with-evidence' || s.evidence_condition === 'no-evidence') && (s.variant === 'matched' || s.variant === 'as-shipped')
+    && typeof s.hermetic === 'boolean' && money(s.usd) && (s.ontology_build === null || (s.ontology_build && money(s.ontology_build.usd)));
+  if (!ok) throw new OsqlStatsError('OSQL_STATS_BAD_SPEND', source + ' is not a spend record (spend.ts SpendRecord)', 'rewrite it with bun eval/runner/ontology-sql/spend.ts write');
+  if (s.arms.length > 1 && !s.hermetic) throw new OsqlStatsError('OSQL_STATS_BAD_SPEND', source + ' covers ' + s.arms.join('+') + ', and one proxy log cannot be split by arm', 'run one arm per paid run');
+  return s;
+}
+
+function walkFiles(dir: string, keep: (name: string) => boolean): string[] {
   const files: string[] = [];
   const walk = (d: string) => {
     for (const name of readdirSync(d).sort()) {
       const p = join(d, name);
       if (statSync(p).isDirectory()) walk(p);
-      else if (name.endsWith('scored.jsonl')) files.push(p);
+      else if (keep(name)) files.push(p);
     }
   };
   walk(dir);
+  return files;
+}
+
+/** Every spend.json under dir; a hermetic record covering several arms becomes one zero record per arm. */
+export function readSpendDir(dir: string): SpendRecord[] {
+  return walkFiles(dir, n => n.endsWith('spend.json')).flatMap(f => {
+    const s = parseSpend(readFileSync(f, 'utf8'), f);
+    return s.arms.map(arm => ({ ...s, arms: [arm] }));
+  });
+}
+
+export function readScoredDir(dir: string): ScoredRow[] {
+  const files = walkFiles(dir, n => n.endsWith('scored.jsonl'));
   if (!files.length) throw new OsqlStatsError('OSQL_STATS_NO_ROWS', 'no file ending in scored.jsonl under ' + dir, 'point --scored at the directory score.py wrote');
   return files.flatMap(f => parseScoredJsonl(readFileSync(f, 'utf8'), f));
 }
 
 function parseArgs(argv: string[]) {
-  const o: { scored?: string; seed?: number; draws?: number; afterInterim: boolean; interim: boolean; plannedEffect?: number; plannedUnits?: number; beam?: string; json: boolean } = { afterInterim: false, interim: false, json: false };
+  const o: { scored?: string; manifest?: string; seed?: number; draws?: number; afterInterim: boolean; interim: boolean; plannedEffect?: number; beam?: string; json: boolean } = { afterInterim: false, interim: false, json: false };
   const num = (flag: string, v: string | undefined) => {
     const x = Number(v);
     if (v === undefined || !Number.isFinite(x)) throw new OsqlStatsError('OSQL_STATS_BAD_OPTION', flag + ' needs a number', 'pass ' + flag + ' <number>');
@@ -500,7 +694,7 @@ function parseArgs(argv: string[]) {
     else if (a === '--after-interim') o.afterInterim = true;
     else if (a === '--interim') o.interim = true;
     else if (a === '--planned-effect') o.plannedEffect = num(a, argv[++i]);
-    else if (a === '--planned-units') o.plannedUnits = num(a, argv[++i]);
+    else if (a === '--manifest') o.manifest = argv[++i];
     else if (a === '--beam') o.beam = argv[++i];
     else if (a === '--json') o.json = true;
     else throw new OsqlStatsError('OSQL_STATS_BAD_OPTION', 'unknown flag ' + a, 'see the usage in the header of eval/runner/ontology-sql/stats.ts');
@@ -508,15 +702,62 @@ function parseArgs(argv: string[]) {
   if (!o.scored) throw new OsqlStatsError('OSQL_STATS_BAD_OPTION', '--scored <dir> is required', 'pass the directory of scored.jsonl files');
   if (o.interim && o.plannedEffect === undefined) throw new OsqlStatsError('OSQL_STATS_BAD_OPTION', '--interim needs --planned-effect <points>', 'pass the planned effect the preregistration names');
   if (o.interim && o.afterInterim) throw new OsqlStatsError('OSQL_STATS_BAD_OPTION', '--interim and --after-interim are different analyses', 'pass --interim at the half look, --after-interim at the final analysis');
+  if (o.interim && !o.manifest) throw new OsqlStatsError('OSQL_STATS_NO_MANIFEST', 'the interim look reads the frozen stratified schedule, and no manifest was given', 'pass --manifest <manifest.json>, the one committed before the counted runs');
   return o;
 }
 
+function readJsonFile(path: string, code: StatsErrorCode, fix: string): unknown {
+  try { return JSON.parse(readFileSync(path, 'utf8')); } catch { throw new OsqlStatsError(code, path + ' is missing or not JSON', fix); }
+}
+
+/**
+ * `stats.ts manifest`: write the frozen manifest, and with --task-ids-dir each dataset's interim and remaining id lists,
+ * plus <dataset>.apart.txt for the questions reported apart (WWI's leaked questions), which run too but count in no contrast.
+ */
+export function manifestMain(argv: string[]): string {
+  const tasksFiles: string[] = [];
+  let cells: string | undefined, out: string | undefined, idsDir: string | undefined, seed = 1;
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === '--tasks') tasksFiles.push(argv[++i]!);
+    else if (a === '--cells') cells = argv[++i];
+    else if (a === '--out') out = argv[++i];
+    else if (a === '--task-ids-dir') idsDir = argv[++i];
+    else if (a === '--seed') { seed = Number(argv[++i]); if (!Number.isSafeInteger(seed)) throw new OsqlStatsError('OSQL_STATS_BAD_OPTION', '--seed needs an integer', 'pass --seed <integer>'); }
+    else throw new OsqlStatsError('OSQL_STATS_BAD_OPTION', 'unknown flag ' + a, 'see the usage in the header of eval/runner/ontology-sql/stats.ts');
+  }
+  if (!tasksFiles.length || !cells || !out) throw new OsqlStatsError('OSQL_STATS_BAD_OPTION', 'manifest needs --tasks <tasks.jsonl> (one or more), --cells <cells.json> and --out <manifest.json>', 'write each dataset\'s tasks with bun eval/runner/ontology-sql/datasets.ts tasks');
+  const tasks = tasksFiles.flatMap(f => readFileSync(f, 'utf8').split('\n').filter(l => l.trim()).map((l, i) => {
+    let t: Pick<OsqlTask, 'id' | 'dataset'>;
+    try { t = JSON.parse(l); } catch { throw new OsqlStatsError('OSQL_STATS_BAD_MANIFEST', f + ':' + (i + 1) + ' is not JSON', 'write it with bun eval/runner/ontology-sql/datasets.ts tasks'); }
+    if (typeof t?.id !== 'string' || typeof t.dataset !== 'string') throw new OsqlStatsError('OSQL_STATS_BAD_MANIFEST', f + ':' + (i + 1) + ' has no string id and dataset', 'write it with bun eval/runner/ontology-sql/datasets.ts tasks');
+    return t;
+  }));
+  const parsedCells = readJsonFile(cells, 'OSQL_STATS_BAD_MANIFEST', 'write the planned cells as a JSON array of { model, evidence_condition, arms, datasets }');
+  const m = parseManifest(buildManifest(tasks, parsedCells as Manifest['cells'], seed));
+  writeFileSync(out, JSON.stringify(m, null, 2) + '\n');
+  if (idsDir) {
+    mkdirSync(idsDir, { recursive: true });
+    for (const [d, ids] of Object.entries(m.datasets)) {
+      const first = new Set(m.interim[d]);
+      writeFileSync(join(idsDir, d + '.interim.txt'), m.interim[d]!.join('\n') + '\n');
+      writeFileSync(join(idsDir, d + '.rest.txt'), ids.filter(id => !first.has(id)).join('\n') + '\n');
+    }
+    const apart = new Map<string, string[]>();
+    for (const t of tasks) if (!pooled({ dataset: t.dataset, task_id: t.id })) apart.set(t.dataset, [...(apart.get(t.dataset) ?? []), t.id]);
+    for (const [d, ids] of apart) writeFileSync(join(idsDir, d + '.apart.txt'), [...new Set(ids)].sort().join('\n') + '\n');
+  }
+  return 'manifest ' + out + ' sha256 ' + manifestSha256(m) + ': ' + Object.entries(m.datasets).map(([d, ids]) => d + ' ' + ids.length + ' planned, ' + m.interim[d]!.length + ' at the interim look').join('; ') + '\n';
+}
+
 export function main(argv: string[]): string {
+  if (argv[0] === 'manifest') return manifestMain(argv.slice(1));
   const o = parseArgs(argv);
   const beam = o.beam ? readFileSync(o.beam, 'utf8').split('\n').filter(l => l.trim()).map(l => JSON.parse(l) as BeamPair) : undefined;
+  const manifest = o.manifest ? parseManifest(readJsonFile(o.manifest, 'OSQL_STATS_BAD_MANIFEST', 'pass the manifest stats.ts manifest wrote')) : undefined;
   const report = analyze(readScoredDir(o.scored!), {
-    seed: o.seed, draws: o.draws, afterInterim: o.afterInterim, beam,
-    interim: o.interim ? { plannedEffect: o.plannedEffect! / 100, finalN: o.plannedUnits } : undefined,
+    seed: o.seed, draws: o.draws, afterInterim: o.afterInterim, beam, manifest, spends: readSpendDir(o.scored!),
+    interim: o.interim ? { plannedEffect: o.plannedEffect! / 100 } : undefined,
   });
   return o.json ? JSON.stringify(report, (k, v) => k === 'byArm' ? undefined : v, 2) + '\n' : renderMarkdown(report);
 }

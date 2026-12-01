@@ -1,0 +1,17 @@
+{
+  "kind": "ontology-sql-spend",
+  "dataset": "bird-minidev",
+  "arms": [
+    "C2"
+  ],
+  "model": "particle:particle-1",
+  "evidence_condition": "with-evidence",
+  "variant": "matched",
+  "hermetic": false,
+  "usd": 0.8627386100000005,
+  "usd_by_label": {
+    "agent": 0.8627386100000005
+  },
+  "requests": 1481,
+  "ontology_build": null
+}

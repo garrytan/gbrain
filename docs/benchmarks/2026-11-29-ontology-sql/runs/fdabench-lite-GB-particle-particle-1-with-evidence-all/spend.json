@@ -1,0 +1,18 @@
+{
+  "kind": "ontology-sql-spend",
+  "dataset": "fdabench-lite",
+  "arms": [
+    "GB"
+  ],
+  "model": "particle:particle-1",
+  "evidence_condition": "with-evidence",
+  "variant": "matched",
+  "hermetic": false,
+  "usd": 1.0080243899999992,
+  "usd_by_label": {
+    "gbrain": 0.021375480000000006,
+    "agent": 0.9866489099999994
+  },
+  "requests": 2320,
+  "ontology_build": null
+}

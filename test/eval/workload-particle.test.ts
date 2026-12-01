@@ -116,22 +116,23 @@ describe('a workload-suite question read by particle-1', () => {
     expect(b.attempts()).toHaveLength(1);
   });
 
-  test('429 with Retry-After, 429, then 200: three receipts and three log lines, failed attempts with null response fields', async () => {
+  test('429 with Retry-After: the retry of that body is refused 409 and never sent (ruling A on #674), and the reply reports it', async () => {
     const b = await particleBench();
+    const before = fakeLines().length;
     await faults([{ status: 429, retry_after: '0' }, { status: 429, retry_after: '0' }]);
     const reply = await b.model('particle:particle-1', 'Answer: ?', { tag: 'beliefs/gbrain-combined/reader/q-retry', maxTokens: maxTokensFor('particle:particle-1') });
-    expect(reply).toMatchObject({ text: 'ok', cached: false });
+    expect(reply).toMatchObject({ text: '', cached: false });
+    expect(reply.error).toContain('mpw_particle_resend_refused');
     const receipts = b.attempts();
-    expect(receipts.map(r => [r.attempt, r.status])).toEqual([[0, 'error'], [1, 'error'], [2, 'ok']]);
-    for (const failed of receipts.slice(0, 2)) {
-      expect(failed).toMatchObject({ response_model: null, finish: null, usage: null, usage_raw: null, answer: '', request: SENT, response_meta: NULL_META });
-      expect(failed.error).toContain('particle 429');
-      expect(failed.error).toContain('retrying in 0 ms (Retry-After)');
-    }
-    expect(receipts[2]).toMatchObject({ response_model: 'particle-ai/particle-1', request: SENT });
-    const lines = b.log();
-    expect(lines.map(l => [l.status, l.settlement])).toEqual([[429, 'rejected-unbilled'], [429, 'rejected-unbilled'], [200, 'reconciled']]);
-    for (const l of lines.slice(0, 2)) expect(l).toMatchObject({ response_model: null, reasoning_tokens: null, response_meta: NULL_META, request: { effort_sent: 'high', output_limit: 16_000 } });
+    expect(receipts.map(r => [r.attempt, r.status])).toEqual([[0, 'error'], [1, 'error']]);
+    for (const failed of receipts) expect(failed).toMatchObject({ response_model: null, finish: null, usage: null, usage_raw: null, answer: '', request: SENT, response_meta: NULL_META });
+    expect(receipts[0]!.error).toContain('particle 429');
+    expect(receipts[0]!.error).toContain('retrying in 0 ms (Retry-After)');
+    expect(receipts[1]!.error).toContain('particle 409');
+    expect(receipts[1]!.error).toContain('mpw_particle_resend_refused');
+    expect(b.log().map(l => [l.status, l.settlement, l.refused])).toEqual([[429, 'rejected-unbilled', false], [409, null, true]]);
+    expect(b.log()[0]).toMatchObject({ response_model: null, reasoning_tokens: null, response_meta: NULL_META, request: { effort_sent: 'high', output_limit: 16_000 } });
+    expect(fakeLines().length - before).toBe(1);
   });
 
   test('a Particle credit 402 writes its receipt, then stops every later reader and judge call without sending', async () => {

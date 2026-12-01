@@ -7,7 +7,7 @@
  * reservation and logging through the existing ledger, the per-provider queue and Retry-After passing through.
  */
 import { afterEach, describe, expect, test } from 'bun:test';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { createServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -64,20 +64,58 @@ async function deadPort(): Promise<number> {
 const NVIDIA_FIELDS = { chat_template_kwargs: { enable_thinking: true }, nvext: { annotations: [] }, thinking: { type: 'adaptive' }, output_config: { effort: 'high' }, reasoning_effort: 'low' };
 
 describe('alias routing, one stub upstream per provider', () => {
-  test('openai/gpt-6.2-sol passes through as OpenAI chat with the real model, the fixed effort and no NVIDIA fields', async () => {
+  test('openai/gpt-6.2-sol becomes an OpenAI Responses request with the real model, the fixed effort and no NVIDIA fields', async () => {
     const c = await cell();
-    const res = await post(c, '/chat/completions', { model: 'openai/gpt-6.2-sol', messages: [{ role: 'user', content: 'Count the orders.' }], max_tokens: 2000, ...NVIDIA_FIELDS });
+    const res = await post(c, '/chat/completions', { model: 'openai/gpt-6.2-sol', temperature: 0, messages: [{ role: 'system', content: 'You write SQL.' }, { role: 'user', content: 'Count the orders.' }], max_tokens: 2000, ...NVIDIA_FIELDS });
     expect(res.status).toBe(200);
     const json = await res.json() as any;
     expect(json.object).toBe('chat.completion');
-    expect(c.stub.hits.byPath['/openai/v1/chat/completions']).toBe(1);
+    expect(json.choices[0]).toMatchObject({ finish_reason: 'stop', message: { role: 'assistant' } });
+    expect(typeof json.choices[0].message.content).toBe('string');
+    expect(json.usage.total_tokens).toBe(json.usage.prompt_tokens + json.usage.completion_tokens);
+    expect(c.stub.hits.byPath['/openai/v1/responses']).toBe(1);
     const sent = c.stub.requests[0].body;
-    expect(sent.model).toBe('gpt-6.2-sol');
-    expect(sent.reasoning_effort).toBe('medium');
-    expect(sent.max_completion_tokens).toBe(2000);
-    expect(sent.max_tokens).toBeUndefined();
-    for (const field of AO_STRIPPED_FIELDS.filter(f => f !== 'reasoning_effort')) expect(sent[field]).toBeUndefined();
+    expect(sent).toMatchObject({ model: 'gpt-6.2-sol', instructions: 'You write SQL.', input: [{ role: 'user', content: 'Count the orders.' }], reasoning: { effort: 'medium' }, max_output_tokens: 2000, store: false });
+    for (const field of [...AO_STRIPPED_FIELDS.filter(f => f !== 'reasoning'), 'messages', 'max_tokens', 'max_completion_tokens', 'temperature']) expect(sent[field]).toBeUndefined();
     expect(c.stub.requests[0].headers.get('authorization')).not.toContain(c.token);
+    const line = c.log().find(l => l.path === '/v1/responses' || String(l.path ?? '').endsWith('/v1/responses'));
+    expect(line?.settlement).toBe('reconciled');
+  });
+
+  test('Sol tools, earlier tool calls, tool results and a json_schema format translate to Responses and back', () => {
+    const tools = [{ type: 'function', function: { name: 'lookup', description: 'Look up', parameters: { type: 'object', properties: { q: { type: 'string' } } }, strict: true } }];
+    const t = translateAoRequest('/chat/completions', {
+      model: 'openai/gpt-6.2-sol', tools, tool_choice: { type: 'function', function: { name: 'lookup' } }, parallel_tool_calls: false, stop: ['\n\n'],
+      response_format: { type: 'json_schema', json_schema: { name: 'SqlAnswer', schema: { type: 'object' }, strict: true } },
+      messages: [
+        { role: 'user', content: [{ type: 'text', text: 'Q' }] },
+        { role: 'assistant', content: null, tool_calls: [{ id: 'call_a', type: 'function', function: { name: 'lookup', arguments: '{"q":"x"}' } }] },
+        { role: 'tool', tool_call_id: 'call_a', content: 'found' },
+      ],
+    });
+    expect(t).toMatchObject({ provider: 'openai', path: '/v1/responses', stream: false });
+    expect(t.body).toMatchObject({
+      tools: [{ type: 'function', name: 'lookup', description: 'Look up', parameters: { type: 'object', properties: { q: { type: 'string' } } }, strict: true }],
+      tool_choice: { type: 'function', name: 'lookup' }, parallel_tool_calls: false,
+      text: { format: { type: 'json_schema', name: 'SqlAnswer', schema: { type: 'object' }, strict: true } },
+      input: [{ role: 'user', content: 'Q' }, { type: 'function_call', call_id: 'call_a', name: 'lookup', arguments: '{"q":"x"}' }, { type: 'function_call_output', call_id: 'call_a', output: 'found' }],
+    });
+    expect(t.body.stop).toBeUndefined();
+    const loose = translateAoRequest('/chat/completions', { model: 'openai/gpt-6.2-sol', tools: [{ type: 'function', function: { name: 'f', parameters: { type: 'object' } } }], messages: [{ role: 'user', content: 'x' }] });
+    expect((loose.body.tools as Array<{ strict: boolean }>)[0].strict).toBe(false);
+    expect(t.notes.join(' ')).toContain('AO_SAMPLING_DROPPED: stop');
+    const back = t.respond!({ id: 'r', status: 'completed', model: 'gpt-6.2-sol', output: [{ type: 'reasoning', summary: [] }, { type: 'function_call', call_id: 'call_b', name: 'lookup', arguments: '{"q":"y"}' }],
+      usage: { input_tokens: 7, input_tokens_details: { cached_tokens: 2 }, output_tokens: 3, output_tokens_details: { reasoning_tokens: 1 } } }) as any;
+    expect(back.choices[0]).toEqual({ index: 0, finish_reason: 'tool_calls', message: { role: 'assistant', content: null, tool_calls: [{ id: 'call_b', type: 'function', function: { name: 'lookup', arguments: '{"q":"y"}' } }] } });
+    expect(back.usage).toMatchObject({ prompt_tokens: 7, completion_tokens: 3, total_tokens: 10, prompt_tokens_details: { cached_tokens: 2 } });
+    const cut = t.respond!({ status: 'incomplete', incomplete_details: { reason: 'max_output_tokens' }, output: [] }) as any;
+    expect(cut.choices[0].finish_reason).toBe('length');
+    const refused = t.respond!({ status: 'completed', output: [{ type: 'message', content: [{ type: 'refusal', refusal: 'no' }] }] }) as any;
+    expect(refused.choices[0]).toMatchObject({ finish_reason: 'content_filter', message: { refusal: 'no' } });
+  });
+
+  test('stream true on the Sol alias is refused before anything is sent', () => {
+    expect(() => translateAoRequest('/chat/completions', { model: 'openai/gpt-6.2-sol', stream: true, messages: [{ role: 'user', content: 'x' }] })).toThrow(/AO_STREAM_UNSUPPORTED/);
   });
 
   test('openai/particle-1 goes to the Particle route with effort high and the output floor', async () => {
@@ -107,6 +145,7 @@ describe('alias routing, one stub upstream per provider', () => {
     expect(sent.temperature).toBeUndefined();
     for (const field of ['thinking', 'output_config', 'chat_template_kwargs', 'nvext', 'reasoning_effort']) expect(sent[field]).toBeUndefined();
     expect(c.stub.requests[0].headers.get('x-api-key')).not.toContain(c.token);
+    expect(c.stub.requests[0].headers.get('anthropic-version')).toBe('2023-06-01');
     const json = await res.json() as any;
     expect(json.object).toBe('chat.completion');
     expect(json.choices[0].message.role).toBe('assistant');
@@ -309,7 +348,7 @@ describe('the existing ledger meters translated requests', () => {
     await post(c, '/rerank', { model: 'voyage/' + AO_RERANK_MODEL, query: 'q', documents: ['a'] });
     const log = readRequestLog(c.requestLogPath, c.bodiesDir);
     expect(log.map(l => [l.provider, l.model, l.kind, l.path, l.settlement, l.ao_alias])).toEqual([
-      ['openai', 'gpt-6.2-sol', 'chat', '/v1/chat/completions', 'reconciled', 'openai/gpt-6.2-sol'],
+      ['openai', 'gpt-6.2-sol', 'chat', '/v1/responses', 'reconciled', 'openai/gpt-6.2-sol'],
       ['anthropic', 'claude-opus-5-5', 'chat', '/v1/messages', 'reconciled', 'azure/anthropic/claude-opus-5-5'],
       ['voyage', AO_EMBED_MODEL, 'embedding', '/v1/embeddings', 'reconciled', 'voyage/' + AO_EMBED_MODEL],
       ['voyage', AO_RERANK_MODEL, 'rerank', '/v1/rerank', 'reconciled', 'voyage/' + AO_RERANK_MODEL],
@@ -366,7 +405,7 @@ describe('per-provider concurrency', () => {
     const c = await cell({ concurrency: { openai: 1 } });
     let inFlight = 0;
     let peak = 0;
-    c.stub.respond('openai.chat', async () => { inFlight++; peak = Math.max(peak, inFlight); await Bun.sleep(150); inFlight--; return undefined; });
+    c.stub.respond('openai.responses', async () => { inFlight++; peak = Math.max(peak, inFlight); await Bun.sleep(150); inFlight--; return undefined; });
     const results = await Promise.all([0, 1, 2].map(() => post(c, '/chat/completions', { model: 'openai/gpt-6.2-sol', messages: [{ role: 'user', content: 'x' }] })));
     expect(results.map(r => r.status)).toEqual([200, 200, 200]);
     expect(peak).toBe(1);
@@ -438,5 +477,149 @@ describe('thinking blocks across a tool loop', () => {
     expect(small.get('big')).toBeUndefined();
     expect(small.get('next')?.[0].thinking).toBe('b'.repeat(150));
     expect(small.size().bytes).toBeLessThanOrEqual(300);
+  });
+});
+
+describe('particle resend guard (ruling A on #674)', () => {
+  const ask = (text: string) => ({ model: 'openai/particle-1', messages: [{ role: 'user', content: text }] });
+  const errorType = async (res: Response) => ((await res.json()) as any).error?.type;
+
+  test.each([429, 503, 504])('an identical particle body after an upstream %i is refused with 409 and never sent again', async status => {
+    const c = await cell();
+    c.stub.respond('particle.chat', () => ({ status, body: { error: { message: 'upstream trouble' } } }));
+    const first = await post(c, '/chat/completions', ask('q1'));
+    expect(first.status).toBe(status);
+    const again = await post(c, '/chat/completions', ask('q1'));
+    expect(again.status).toBe(409);
+    expect(await errorType(again)).toBe('mpw_particle_resend_refused');
+    expect(c.stub.hits.byPath['/particle/v1/chat/completions']).toBe(1);
+    const other = await post(c, '/chat/completions', ask('q2'));
+    expect(other.status).toBe(status);
+    expect(c.stub.hits.byPath['/particle/v1/chat/completions']).toBe(2);
+    expect(c.log().filter(l => l.status === 409)).toHaveLength(1);
+    expect(c.proxy.exhausted).toBe(false);
+  });
+
+  test('an identical body that arrives while the first is in flight waits, and goes out once the first is answered (ruling A1)', async () => {
+    const c = await cell();
+    let release!: () => void;
+    const gate = new Promise<void>(r => { release = r; });
+    c.stub.respond('particle.chat', async () => { await gate; return undefined; });
+    const slow = post(c, '/chat/completions', ask('q3'));
+    await Bun.sleep(100);
+    const dup = post(c, '/chat/completions', ask('q3'));
+    await Bun.sleep(100);
+    expect(c.stub.hits.byPath['/particle/v1/chat/completions']).toBe(1);
+    release();
+    expect((await slow).status).toBe(200);
+    expect((await dup).status).toBe(200);
+    expect(c.stub.hits.byPath['/particle/v1/chat/completions']).toBe(2);
+    expect(c.log().filter(l => l.status === 409)).toHaveLength(0);
+  });
+
+  test('a retry that arrives while the request its client gave up on is still in flight waits, and is refused once that one settles', async () => {
+    const c = await cell();
+    let release!: () => void;
+    const gate = new Promise<void>(r => { release = r; });
+    c.stub.respond('particle.chat', async () => { await gate; return undefined; });
+    const abort = new AbortController();
+    const gaveUp = post(c, '/chat/completions', ask('q8'), abort.signal).catch(() => null);
+    await Bun.sleep(100);
+    abort.abort();
+    await gaveUp;
+    const retry = post(c, '/chat/completions', ask('q8'));
+    await Bun.sleep(100);
+    release();
+    const res = await retry;
+    expect(res.status).toBe(409);
+    expect(await errorType(res)).toBe('mpw_particle_resend_refused');
+    expect(c.stub.hits.byPath['/particle/v1/chat/completions']).toBe(1);
+  });
+
+  test('an identical body whose client goes away while it waits is never sent', async () => {
+    const c = await cell();
+    let release!: () => void;
+    const gate = new Promise<void>(r => { release = r; });
+    c.stub.respond('particle.chat', async () => { await gate; return undefined; });
+    const slow = post(c, '/chat/completions', ask('q9'));
+    await Bun.sleep(100);
+    const abort = new AbortController();
+    const waiting = post(c, '/chat/completions', ask('q9'), abort.signal).catch(() => null);
+    await Bun.sleep(100);
+    abort.abort();
+    await waiting;
+    for (let i = 0; i < 50 && !c.log().some(l => l.status === 499); i++) await Bun.sleep(20);
+    release();
+    expect((await slow).status).toBe(200);
+    await Bun.sleep(100);
+    expect(c.stub.hits.byPath['/particle/v1/chat/completions']).toBe(1);
+    expect(c.log().filter(l => l.status === 499)).toHaveLength(1);
+  });
+
+  test('a 200 the client already gave up on still holds the body, so the client\'s retry is never sent', async () => {
+    const c = await cell();
+    let release!: () => void;
+    const gate = new Promise<void>(r => { release = r; });
+    c.stub.respond('particle.chat', async () => { await gate; return undefined; });
+    const abort = new AbortController();
+    const gaveUp = post(c, '/chat/completions', ask('q7'), abort.signal).catch(() => null);
+    await Bun.sleep(100);
+    abort.abort();
+    await gaveUp;
+    await Bun.sleep(50);
+    release();
+    for (let i = 0; i < 50 && c.stub.hits.byPath['/particle/v1/chat/completions'] !== 1; i++) await Bun.sleep(20);
+    await Bun.sleep(200);
+    const retry = await post(c, '/chat/completions', ask('q7'));
+    expect(retry.status).toBe(409);
+    expect(c.stub.hits.byPath['/particle/v1/chat/completions']).toBe(1);
+  });
+
+  test('a send proven never to leave (unreachable upstream) releases the body, so it may go again', async () => {
+    const port = await deadPort();
+    const c = await cell({ stubbed: false, upstreams: { particle: 'http://127.0.0.1:' + port } });
+    const first = await post(c, '/chat/completions', ask('q4'));
+    const second = await post(c, '/chat/completions', ask('q4'));
+    expect(first.status).toBe(502);
+    expect(((await first.json()) as any).error.type).toBe('mpw_proxy_upstream_unreachable');
+    expect(second.status).toBe(502);
+  });
+
+  test('a proxy error before sending releases the body, so an identical body that waits on it is not left hanging', async () => {
+    const c = await cell({ drained: true });
+    for (const suffix of ['', '-wal', '-shm']) rmSync(c.ledgerPath + suffix, { force: true });
+    mkdirSync(c.ledgerPath);
+    const outcomes = await Promise.all([post(c, '/chat/completions', ask('q10')), post(c, '/chat/completions', ask('q10'))].map(p =>
+      Promise.race([p.then(r => r.status), Bun.sleep(3000).then(() => 'hung')])));
+    expect(outcomes).toEqual([400, 400]);
+    expect(c.stub.hits.total).toBe(0);
+  });
+
+  test('a proxy error after a body was sent and answered holds it, so the same body is never sent again', async () => {
+    const c = await cell();
+    rmSync(c.requestLogPath, { force: true });
+    mkdirSync(c.requestLogPath);
+    expect((await post(c, '/chat/completions', ask('q11'))).status).toBe(400);
+    rmSync(c.requestLogPath, { recursive: true });
+    const again = await post(c, '/chat/completions', ask('q11'));
+    expect(again.status).toBe(409);
+    expect(await errorType(again)).toBe('mpw_particle_resend_refused');
+    expect(c.stub.hits.byPath['/particle/v1/chat/completions']).toBe(1);
+  });
+
+  test('a budget refusal sends nothing and does not hold the body', async () => {
+    const c = await cell({ drained: true });
+    expect((await post(c, '/chat/completions', ask('q5'))).status).toBe(402);
+    expect((await post(c, '/chat/completions', ask('q5'))).status).toBe(402);
+    expect(c.stub.hits.total).toBe(0);
+  });
+
+  test('other providers are not held: an identical OpenAI body after a 503 is sent again', async () => {
+    const c = await cell();
+    c.stub.respond('openai.responses', () => ({ status: 503, body: { error: { message: 'busy' } } }));
+    const body = { model: 'openai/gpt-6.2-sol', messages: [{ role: 'user', content: 'q6' }] };
+    expect((await post(c, '/chat/completions', body)).status).toBe(503);
+    expect((await post(c, '/chat/completions', body)).status).toBe(503);
+    expect(c.stub.hits.byPath['/openai/v1/responses']).toBe(2);
   });
 });

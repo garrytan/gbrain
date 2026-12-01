@@ -116,7 +116,7 @@ describe('a paid run refuses when gbrain would embed without the proxy', () => {
   test('a paid GB run without a Voyage key refuses before it opens the budget run or sends anything', async () => {
     const fetchSpy = spyOn(globalThis, 'fetch');
     try {
-      const argv = ['--dataset', 'wwi', '--arm', 'GB', '--model', 'claude-opus-5-5', '--output', join(work, 'paid-gb'), '--paid', '--budget-run-id', run.runId, '--budget-ledger', ledgerPath];
+      const argv = ['--dataset', 'wwi', '--arm', 'GB', '--model', 'claude-opus-5-5', '--output', join(work, 'paid-gb'), '--paid', '--budget-run-id', run.runId, '--budget-ledger', ledgerPath, '--paid-window', 'pw-test', '--window-cap-usd', '1000'];
       let code: string | null = null;
       try { await runOntologySql(parseArgs(argv)); } catch (e) { code = e instanceof RunRefusal ? e.code : String(e); }
       expect(code).toBe('GBRAIN_NOT_METERED');

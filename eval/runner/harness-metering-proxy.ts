@@ -36,6 +36,20 @@
  * certificate) is a 502 `mpw_proxy_upstream_unreachable` that a client may
  * send again (issues #282, #288). Other providers keep the 502.
  *
+ * Clients the proxy does not control (NeMo Gym's model client, Auto-Ontology's
+ * LangChain helpers) retry 429, 5xx and dropped connections on their own, and
+ * their retry counts are not settable from outside. So the proxy holds every
+ * particle body it sends, keyed by the sha256 of the client's own bytes, until
+ * it succeeds: an identical body that arrives after the first failed in any way
+ * not proven to happen before sending (an upstream 4xx or 5xx,
+ * `mpw_proxy_upstream_lost`, a stream that broke) is answered 409
+ * `mpw_particle_resend_refused` and nothing is sent (a 200 the client had already given up on counts as such a
+ * failure, since the client's own retry would otherwise go out once the first request finished) (ruling A on #674; #287,
+ * #293). An identical body that arrives while the first is in flight waits for it to settle and then meets the same
+ * rule, so a different question with the same text (FDABench repeats some) goes out once the first was answered to a
+ * client still waiting for it (ruling A1, 2026-11-30). A body whose send was proven never to leave (`mpw_proxy_upstream_unreachable`)
+ * is released, so that one may go again.
+ *
  * Refusal messages never contain the substrings 429, 500, 502, 503, 504,
  * 529 or "rate": the harness's Gemini, OpenAI and Groq clients retry any
  * error whose text contains them. Where a value (a cap, a path, an id) would
@@ -370,7 +384,13 @@ export async function startMeteringProxy(options: MeteringProxyOptions): Promise
   }
 
   /** `slot.release` frees an Auto-Ontology provider slot; it runs when the request is logged, and again (a no-op) if handling throws. */
-  async function handle(req: Request, slot: { release: () => void }): Promise<Response> {
+  /** Particle bodies by the sha256 of the client's bytes: in flight, or failed without proof that nothing was sent. */
+  const particleHeld = new Map<string, 'in-flight' | 'failed'>();
+  /** Resolved when a particle body leaves 'in-flight', so an identical body that waits on it can go on. */
+  const particleSettled = new Map<string, PromiseWithResolvers<void>>();
+  const leaveInFlight = (key: string) => { particleSettled.get(key)?.resolve(); particleSettled.delete(key); };
+
+  async function handle(req: Request, slot: { release: () => void; abandon?: () => void }): Promise<Response> {
     const url = new URL(req.url);
     const aoRoute = aoGate !== null && (url.pathname === AO_ROUTE_PREFIX || url.pathname.startsWith(`${AO_ROUTE_PREFIX}/`));
     const routed = aoRoute ? undefined : PROVIDER_IDS.find(p => url.pathname === METERED_PROVIDERS[p].prefix || url.pathname.startsWith(`${METERED_PROVIDERS[p].prefix}/`));
@@ -402,7 +422,11 @@ export async function startMeteringProxy(options: MeteringProxyOptions): Promise
       response_model: null, reasoning_tokens: null, response_meta: responseMeta(null),
       ...(aoRoute ? { ao_alias: ao?.alias ?? null, ao_inbound_sha256: sha256(inbound), ...(ao?.notes.length ? { ao_notes: ao.notes } : {}) } : {}),
     };
-    const finish = (response: Response, patch: Partial<RequestLogLine> = {}) => { record({ ...line, ...patch, status: response.status }); slot.release(); return response; };
+    let resendKey: string | null = null, sent = false;
+    const finish = (response: Response, patch: Partial<RequestLogLine> = {}) => {
+      if (resendKey && !sent && particleHeld.get(resendKey) === 'in-flight') { particleHeld.delete(resendKey); leaveInFlight(resendKey); }
+      record({ ...line, ...patch, status: response.status }); slot.release(); return response;
+    };
 
     if (!label) {
       return finish(errorResponse(401, 'mpw_proxy_unknown_token', `metering proxy: the request to ${routedProvider ?? 'the Auto-Ontology route'} carries no proxy token this cell issued. Use the credentials the launcher put in this process's environment; nothing was sent upstream.`),
@@ -419,6 +443,37 @@ export async function startMeteringProxy(options: MeteringProxyOptions): Promise
       return finish(errorResponse(401, 'mpw_proxy_no_key', `metering proxy: the launcher has no ${METERED_PROVIDERS[provider].keyEnv[0]} for ${provider}, so this cell cannot call it. Declare the key for the cell or use another provider.`),
         { error: 'no launcher key for provider' });
     }
+    const particleKey = provider === 'particle' ? sha256(inbound) : null;
+    for (let first; particleKey && (first = particleSettled.get(particleKey));) {
+      const gone = await new Promise<boolean>(resolve => {
+        if (req.signal.aborted) return resolve(true);
+        const onAbort = () => resolve(true);
+        req.signal.addEventListener('abort', onAbort, { once: true });
+        void first.promise.then(() => { req.signal.removeEventListener('abort', onAbort); resolve(false); });
+      });
+      if (gone) {
+        const message = 'metering proxy: the client went away while an identical particle body was in flight; nothing was sent upstream';
+        return finish(errorResponse(499, 'mpw_proxy_client_gone', message), { error: message });
+      }
+    }
+    const held = particleKey ? particleHeld.get(particleKey) : undefined;
+    if (held) {
+      const message = `metering proxy refused a particle request whose exact body (${bodySha.slice(0, 12)}) was already sent and failed in a way not proven to happen before sending, or was answered after its client had gone, because Particle may have billed it. Nothing was sent upstream. A particle body goes out again only after a failure proven to happen before sending (mpw_proxy_upstream_unreachable)`;
+      return finish(errorResponse(409, 'mpw_particle_resend_refused', message), { refused: true, error: message });
+    }
+    if (particleKey) {
+      resendKey = particleKey; particleHeld.set(particleKey, 'in-flight'); particleSettled.set(particleKey, Promise.withResolvers<void>());
+      slot.abandon = () => {
+        if (sent) particleHeld.set(particleKey, 'failed');
+        else if (particleHeld.get(particleKey) === 'in-flight') particleHeld.delete(particleKey);
+        leaveInFlight(particleKey);
+      };
+    }
+    const settleHeld = (outcome: 'ok' | 'failed' | 'never-sent') => {
+      if (!resendKey) return;
+      if (outcome === 'failed') particleHeld.set(resendKey, 'failed'); else particleHeld.delete(resendKey);
+      leaveInFlight(resendKey);
+    };
     if (ao && aoGate) {
       try { slot.release = await aoGate.acquire(ao.provider, req.signal); } catch (error) {
         const message = `metering proxy: ${(error as Error).message}; nothing was sent upstream`;
@@ -461,7 +516,7 @@ export async function startMeteringProxy(options: MeteringProxyOptions): Promise
     for (const h of ['host', 'content-length', 'connection', 'accept-encoding', 'x-mpw-tag', 'authorization', 'x-api-key', 'x-goog-api-key']) headers.delete(h);
     const credential = keyFor(provider) ?? STUB_CREDENTIAL;
     const geminiOpenAi = provider === 'gemini' && rest.startsWith('/v1beta/openai/');
-    if (provider === 'anthropic') headers.set('x-api-key', credential);
+    if (provider === 'anthropic') { headers.set('x-api-key', credential); if (!headers.has('anthropic-version')) headers.set('anthropic-version', '2023-06-01'); }
     else if (provider === 'gemini' && !geminiOpenAi) headers.set('x-goog-api-key', credential);
     else headers.set('authorization', `Bearer ${credential}`);
     const target = `${upstreams[provider] ?? METERED_PROVIDERS[provider].upstream}${rest}${search}`;
@@ -475,10 +530,12 @@ export async function startMeteringProxy(options: MeteringProxyOptions): Promise
     };
 
     let upstream: Response;
+    sent = true;
     try {
       upstream = await unguardedFetch(target, { method: req.method, headers, body: raw.length ? raw : undefined, redirect: 'manual', timeout: false, signal: AbortSignal.timeout(UPSTREAM_DEADLINE_MS) } as RequestInit);
     } catch (error) {
       const lost = (provider === 'particle' || geminiOpenAi) && compatMayHaveBilled(error);
+      settleHeld(lost ? 'failed' : 'never-sent');
       const message = `metering proxy ${lost ? 'lost the request it sent to' : 'could not reach'} ${provider}: ${(error as Error).message}`;
       return finish(lost ? errorResponse(504, 'mpw_proxy_upstream_lost', message) : errorResponse(502, 'mpw_proxy_upstream_unreachable', message), { ...settle(null, 0, message), error: message });
     }
@@ -489,9 +546,11 @@ export async function startMeteringProxy(options: MeteringProxyOptions): Promise
     if (!isStream || !upstream.body) {
       let bytes: Uint8Array<ArrayBuffer>;
       try { bytes = new Uint8Array(await upstream.arrayBuffer()); } catch (error) {
+        settleHeld('failed');
         const message = `metering proxy lost the ${provider} response: ${(error as Error).message}`;
         return finish(provider === 'particle' || geminiOpenAi ? errorResponse(504, 'mpw_proxy_upstream_lost', message) : errorResponse(502, 'mpw_proxy_upstream_unreachable', message), { ...settle(null, upstream.status, message), error: message });
       }
+      settleHeld(upstream.ok && !req.signal.aborted ? 'ok' : 'failed');
       let parsed: unknown = null;
       try { parsed = JSON.parse(new TextDecoder().decode(bytes)); } catch {}
       const { cost, error } = priced(() => (price && parsed !== null ? usageCost(price, parsed) : null));
@@ -513,7 +572,9 @@ export async function startMeteringProxy(options: MeteringProxyOptions): Promise
         const text = await new Response(toMeter).text();
         const { cost, error } = priced(() => (price ? streamUsageCost(price, text) : null));
         patch = { ...settle(cost, status, error), ...responseFields(provider, streamResponse(text)), ...(error ? { error } : {}) };
+        settleHeld(status >= 200 && status < 300 && !req.signal.aborted ? 'ok' : 'failed');
       } catch (error) {
+        settleHeld('failed');
         const message = `stream from ${provider} ended early: ${(error as Error).message}`;
         patch = { ...settle(null, status, message), error: message };
       }
@@ -530,8 +591,9 @@ export async function startMeteringProxy(options: MeteringProxyOptions): Promise
     port: options.port ?? 0,
     idleTimeout: 0,
     async fetch(req) {
-      const slot = { release: () => {} };
+      const slot: { release: () => void; abandon?: () => void } = { release: () => {} };
       try { return await handle(req, slot); } catch (error) {
+        slot.abandon?.();
         slot.release();
         return Response.json({ type: 'error', error: { type: 'mpw_proxy_error', message: retrySafe(`metering proxy error: ${(error as Error).message}`) } }, { status: 400 });
       }

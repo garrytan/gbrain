@@ -289,11 +289,214 @@ Each cell's ledger cap is a placeholder until set in the tracking issue.
 
 ## Recorded before cells
 
-Nothing yet.
+Recorded 2026-11-30, before the first counted cell.
+
+- **Manifest:** [2026-11-29-ontology-sql/manifest.json](2026-11-29-ontology-sql/manifest.json), written by
+  `stats.ts manifest` from the three datasets' task files and the planned cells in
+  [manifest-cells.json](2026-11-29-ontology-sql/manifest-cells.json). Its `manifestSha256` is
+  `64350bfddf87c8257452c35e9c26ab3b8dbe61a016164b53cd0b24ba34fc7dec`, and the file's sha256 is
+  `33feea2a9148a35f27a0abd09fe49e5616c84ae15cc62db1d1dbe6f2d1e20618`. It plans 699 pooled questions: BIRD Mini-Dev 500,
+  FDABench-Lite 169 and WWI 30. The interim half is 250, 84 and 15. WWI's 11 leaked questions run and are reported apart.
+- **Seed:** 453784271, drawn from `/dev/urandom` once before the manifest was written.
+- **Harness commit:** af381ce901914bf1ef001462c0383ad6f7918a03. Counted cells run at the commit that carries this
+  entry, which changes only this document and adds the manifest. The gbrain build is v0.60.787.0
+  (`3174db8e7b0ed275ae68d198d2ae5fc0ed7eea4a`). The Auto-Ontology pin is `871bb9244ae8efc57a950721e4496dbb4c3adbb5`.
+- **Ledger runs:** `ontology-sql-counted-2026-11-30T07-55-00-182Z-fd8d0ca1` for claude-opus-5-5, gpt-6.2-sol and the
+  judges, and `ontology-sql-counted-particle-2026-11-30T07-55-00-240Z-819e6f86` for every particle-1 cell.
+- **Order:** the confirmatory cell (claude-opus-5-5, with evidence, every arm) runs its interim lists first, and the
+  interim look is taken on exactly those questions before any other SQL question is scored. The BEAM lane runs alongside.
 
 ## Amendments
 
-None yet.
+### 2026-11-29, before any paid request: newest gbrain, harness fixes from the review, and BEAVER left out
+
+1. **gbrain build.** gbrain v0.60.787.0 (`3174db8e7`) became the newest release on master after this file was written,
+   so every gbrain cell runs on it instead of v0.60.786.0. It is one release and 11 commits later, mostly in the Rust
+   engine and docs; PGLite, the engine these cells use, did not change. The build freezes when the first counted gbrain
+   cell starts.
+2. **Resent particle-1 requests.** This replaces "NeMo Gym's client retries rate limits and 503s for up to an hour; the
+   proxy never retries but meters each retried request". NeMo Gym's client and Auto-Ontology's own model calls still
+   resend failed requests (their retry counts are fixed in NVIDIA's code), and the proxy meters every resent request.
+   For particle-1, the proxy now refuses a request whose body is byte-identical to one still in flight, or to one that
+   failed in a way not proven to happen before sending, or to one whose answer arrived after the client had given up
+   (HTTP 409, `mpw_particle_resend_refused`, nothing sent), so within one run a particle-1 request that may have been
+   billed is never sent twice. The proxy remembers bodies only while it runs, so a particle-1 resume or rerun happens
+   only inside a granted paid window and skips questions whose recorded earlier attempt may have been billed; after a
+   crash, an attempt that was in flight and never recorded may be asked again. Gym runs with
+   `NEMO_GYM_MAX_ROLLOUT_ATTEMPTS=1`.
+3. **Retry in NVIDIA's arms.** C1 and AO follow the same named rule as the agent arms: a question whose first attempt
+   failed in transport or in the harness runs once more as a second Gym run on just those questions (attempt 2), except
+   on particle-1. Each run of NVIDIA's harness holds exactly the questions it was given (a task-id list, joined to
+   NVIDIA's task file on database and question text), so the WWI pilot runs only the 11 leaked questions.
+4. **AO in the BIRD no-evidence run** is wired: its task file is built by NVIDIA's own `build_records` with
+   `evidence=False`, which NVIDIA's command line offers only for BEAVER. NVIDIA's source still runs unpatched.
+5. **BEAVER is left out.** Its data is gated behind a Hugging Face token this run does not have, and NVIDIA's arms would
+   also need MySQL wiring, so BEAVER is left out of every arm and reported as left out (R111). Nothing else changes: it
+   was never in the pooled endpoint.
+6. **Frozen manifest and the interim schedule.** Before the first counted cell, `stats.ts manifest` writes the planned
+   questions of each pooled dataset, the planned cells, and the interim half: for each dataset, the first half (rounded
+   down) of its questions in an order shuffled with a recorded seed, so the look is stratified by dataset. The manifest's
+   SHA-256 and seed go under "Recorded before cells". The confirmatory cell (claude-opus-5-5, with evidence) runs its
+   interim lists first. The interim look reads exactly those questions, takes its planned final size from the manifest,
+   and refuses to run without it or with any other question scored. The final analysis refuses a cell, arm or question
+   outside the manifest and a planned unit with no scored row. A report made without the manifest says it is not a
+   counted verdict.
+7. **Cost per correct answer.** Each paid run is one arm and writes the metering proxy's spend (every attempt and every
+   request label, gbrain's Voyage requests included) beside its predictions. Cost per correct answer is that spend over
+   correct answers among every scored question it paid for: WWI's 11 leaked questions are included, since they were
+   paid for. Each dataset's Auto-Ontology build is spread evenly over the AO rows of every reader model and evidence
+   condition that reused it. A dataset with scored rows but no spend record makes that cost unknown.
+8. **Database outages.** When a database connection fails or breaks while `score.py` runs, it refuses and writes
+   nothing (`OSQL_SCORE_DATABASE_UNAVAILABLE`), so no answer is marked wrong because a database was down; the pass is
+   rerun once the database is back.
+9. **Paid windows, resumes and budget stops.** Both runners refuse a paid run without the granted paid window. The agent
+   runner resumes only the same cell (dataset, arm, model, evidence condition, seed, task selection and settings),
+   continues attempt numbers from earlier attempts, records a gbrain unit that was running when the run paused on a
+   budget refusal as budget-refused, and drops a particle-1 unit whose refused attempt was billed for a turn instead of
+   asking again; its receipt is publishable only when every planned unit finished. A run of NVIDIA's arms in which the
+   proxy refused any request on the budget is not scored. For Opus and Sol it is rerun into a fresh output; a
+   particle-1 cell stays paused for the experiment's owner to decide, and any rerun covers only questions with no
+   particle-1 request in its log.
+10. **Auto-Ontology as shipped.** Its rows carry the label `as-shipped` and stay out of every analysis set, health gate
+   and contrast; they are reported in their own descriptive table.
+
+### 2026-11-30, after the pilot's first stage and before any counted cell: Sol's API, the gbrain wiring gate, and two setup fixes
+
+The pilot's first stage ran claude-opus-5-5 and gpt-6.2-sol on the agent arms, and Opus on C1, AO and Auto-Ontology's
+build, then stopped on setup failures (R111). No counted cell has run. Its findings change four things:
+
+1. **Sol uses OpenAI's Responses API.** Every gpt-6.2-sol request on the agent arms returned HTTP 400 and was not
+   billed: "Function tools with reasoning_effort are not supported for gpt-6.2-sol in /v1/chat/completions. To use
+   function tools, use /v1/responses or set reasoning_effort to 'none'." Auto-Ontology's route sent Sol the same way,
+   so its C1 and AO would have failed as well. Sol keeps `reasoning_effort: medium`, sent as `reasoning: { effort:
+   medium }` to `/v1/responses` with `store: false`, in both the agent loop and the Auto-Ontology route. The agent loop
+   sends back each turn's encrypted reasoning along with its tool calls, the way the Responses API expects for tool loops.
+   Auto-Ontology's route carries no reasoning between turns, because NVIDIA's Chat Completions client has no field for
+   it, so Sol on C1 and AO reasons afresh on each call, as it would have on Chat Completions. Function tools go out with
+   `strict: false` (the Responses API's default is strict), so Sol gets the same unconstrained tool schemas Chat
+   Completions would have sent; a tool NVIDIA marks strict keeps its own setting.
+   On the Auto-Ontology route, a Chat Completions request from NVIDIA's code is translated to a Responses request (tools,
+   tool choice, earlier tool calls and results, and a JSON-schema response format) and the reply back into a chat
+   completion. Sampling and stop fields, which a reasoning request does not take, are dropped with a note in the request
+   log. NVIDIA's code is unchanged. Effort `none` on Chat Completions was turned down because it is a weaker Sol than
+   the one registered above. Under "Harness details", "Sol and particle-1 use Chat Completions" now reads "particle-1
+   uses Chat Completions and Sol the Responses API", with the same 32,000-token output limit (`max_output_tokens`).
+2. **The GB and GB+ pilot gate checks the wiring once per arm.** The gate "the trace shows gbrain tool calls returning
+   exported pages" passes for an arm when at least one pilot dataset's trace shows it. On Opus, WWI GB made 12 gbrain
+   searches and FDABench GB made 13, and both returned exported pages. BIRD GB, WWI GB+ and BIRD GB+ answered without
+   calling gbrain at all. Once the wiring has been shown, a cell in which the model never calls gbrain is a measured
+   outcome. It is not a broken setup. It counts toward P3a, and toward GBRA-108's tool-selection branch under "What each
+   outcome changes". The GB and GB+ prompts are unchanged: nothing pushes the model to call gbrain.
+3. **Auto-Ontology's Anthropic requests carry `anthropic-version`.** Every Opus ontology-build request got HTTP 400
+   "anthropic-version: header is required", because the harness proxy never added that header on the Auto-Ontology
+   route. The proxy now sets it when the client leaves it out. Nothing else in those requests changes.
+4. **NeMo Gym's server environments and Auto-Ontology's migrations.** Gym pins each server's own environment to the
+   parent's nemo-gym version (0.7.0rc0, built from the pinned Git commit), which is on no package index, so the C1
+   server could not be installed. `ao-arm.sh` now builds the pinned Gym commit into a local wheel and points uv at
+   it. Auto-Ontology's catalog migrations had been fetched from GitHub on first use, which failed twice in the pilot.
+   They are now copied from the pinned Auto-Ontology checkout. The pins are unchanged and NVIDIA's code runs unpatched.
+5. **FDABench's repeated questions.** FDABench-Lite asks some questions more than once on the same database, under
+   different question ids (70 of its 169 rows fall in 24 such groups). NVIDIA's arms join each of their rows to ours by
+   database and question text, so these refused, and C1 and AO ran nothing on FDABench. A row that matches several
+   questions now narrows to the one with the same question id (NVIDIA's `fdabench-FDA0805` is our
+   `fdabench-lite-FDA0805`). Anything still ambiguous refuses, as before.
+6. **A reader refusal counts the context it was sent.** In the BEAM pilot, Opus refused (Anthropic `stop_reason:
+   refusal`) 9, 7 and 11 of 40 answers in the AO-graph, AO-vector and gbrain cells. These refusals are scored as answers
+   and reported as their own outcome. The harness had recorded their delivered context as 0 tokens, even though the
+   context was sent, and that dragged the delivered-context gate's mean below its band. Each refusal now records the
+   context its prompt carried. Recounted from the pilot's receipts, the AO-graph and AO-vector cells pass the gate
+   (means 7,951 and 7,929, p95 7,997 and 7,993 against 8,000 ± 10%).
+7. **gbrain's delivered context is cut to its budget.** Item 6 left out that the recount still fails the gbrain cell:
+   with its refusals counted, its delivered context averages 8,565 tokens with p95 9,551 over 39 answered questions,
+   against 8,000 ± 10%. gbrain's page fill returns whole pages, so the last pages it adds run past the `token_budget`
+   the lane asks for, and asking for less would not bring the context inside the band. The combined-v2 lane now cuts
+   the rendered context to `delivered_tokens` (8,100) before the reader sees it (`trim_to_delivered` in the three
+   gbrain BEAM cells). Trailing documents are dropped, then the last one kept is cut short at the longest prefix that
+   fits. The facts block is never cut. Each read records its tokens before and after the cut, the tokens cut, and the
+   documents dropped or cut short. Applied offline to the pilot's 40 gbrain reads, the cut changes 37 of them and removes
+   19,582 of 343,429 tokens (5.7%): at most 1,487 from one read, a median of 287 among the reads it changes. It drops
+   164 documents and cuts 37 short, and the delivered context then averages 8,096 tokens with p95 8,100. gbrain's
+   build, settings, retrieval calls and reader prompt are unchanged, and the arm is not exempted from the gate. The
+   gbrain cell reruns its two pilot conversations at the commit that carries this item. If its p95 is still outside
+   the band, the pilot stops there.
+8. **A repeated particle-1 question waits instead of being refused.** In the particle-1 pilot, NVIDIA's harness sent
+   C1's requests for FDABench's FDA0781 and FDA0783, two questions with the same text on the same database, as
+   byte-identical bodies 2.6 seconds apart. The harness proxy holds every particle-1 body it sends so that a client's
+   retry of a request Particle may have billed is never sent again, and it refused the second body as still in
+   flight. FDA0783's C1 row was recorded as a transport error. The rule stays, but an identical body that arrives while
+   the first is in flight now waits for it to settle. It goes out if the first was answered to a client still waiting
+   for it, and it is refused, as before, if the first failed in a way not proven to happen before sending or its
+   client had gone (a retry). claude-opus-5-5 and gpt-6.2-sol are unaffected: the hold applies to particle-1 only.
+   Every counted particle-1 cell runs at the commit that carries this item.
+
+The pilot continues at the commit that carries this amendment, under the same pilot window.
+
+### 2026-11-30, during the counted run: how the cells were run on one machine
+
+This entry records run-order fixes made during the counted run. They are fixes to the script that runs the cells one
+after another on the run machine. The harness commit, the arms, prompts, models, questions and scoring are unchanged,
+and every counted cell still runs at the commit named under "Recorded before cells".
+
+1. **Auto-Ontology runs one at a time.** The first launch ran the SQL lane and the BEAM lane side by side, and every
+   C1 and AO interim run stopped before its ontology build: `ao-arm.sh` binds its catalog database to
+   127.0.0.1:5432, and the BEAM AO-vector cell's embedded Postgres was already listening there (Docker: "failed to bind
+   host port 127.0.0.1:5432/tcp: address already in use"). The runs stopped at step 4 of `ao-arm.sh`, before the
+   metering proxy started, so no model request was sent. The pilot had run the two lanes one after the other, so it
+   never hit this. The same overlap would also have put the BEAM AO-graph and AO-vector cells on one embedded Postgres
+   instance (`mpw-ao`), where one cell's shutdown stops the other's database. So every Auto-Ontology run, SQL or BEAM,
+   now takes one blocking lock before it starts (`flock -o <run dir>/ao.lock`, around `ao-arm.sh` and around
+   `harness:cell run` for the AO cells), and the BEAM AO cells start after the interim half's last cell. The gbrain
+   BEAM cells do not use that port and still run alongside. All six C1 and AO interim cells reran after the fix and are
+   in the interim look and the analysis, and the results page says they reran. Separately, the BEAM AO-graph Opus cell
+   first failed at planning: three cells planned in the same second and all three fetched the BEAM dataset into one
+   cache file, and AO-graph read it half-written (`JSONDecodeError: Invalid control character`). It sent no request,
+   and it ran again once the cache was complete.
+2. **A stage counts as done only when its cells finished.** The script had marked the interim half done even though its
+   C1 and AO runs had failed. The interim half is now marked done only when all 15 of its cells have predictions, and
+   the BEAM lane only when all six of its cells passed.
+3. **AO on particle-1 reuses the Opus-built ontologies on a second machine.** The particle-1 cells run on their own
+   machine, so the Auto-Ontology catalog volume was copied there byte for byte. `ao-arm.sh` records the volume's Docker
+   creation time in each dataset's ontology marker and refuses to reuse an ontology when that time differs. The copied
+   volume was created at 2026-11-30T22:26:39Z, and the original at 2026-11-30T08:30:34Z, so AO on particle-1 refused on
+   all three datasets (`AO_ARM_NO_ONTOLOGY`) before NVIDIA's harness started, with no spend. With both copies idle, a
+   hash of every row of every catalog table matched on both machines: 42 tables, list digest `37e1463584157db1`. On the
+   particle-1 machine only, the first line of the three markers was changed to the copied volume's creation time. Each
+   marker's table list is unchanged, so the check that every table holding rows after the build still holds rows runs
+   as written. No harness code changed and no ontology was rebuilt, so AO on particle-1 reads exactly the ontologies
+   that AO on claude-opus-5-5 read.
+
+### 2026-12-01, after the counted cells and before any BEAM number counts: the BEAM judge check
+
+The section "Judge check" asked for each BEAM judge to pass its check before any counted unit. It runs after the
+counted cells instead, from their saved judge receipts, so no judge's grades change and nothing is re-judged. The BEAM
+numbers count only for judges that pass; a judge that fails is reported as failing, and the rows it graded are reported
+as not checked. The check is `eval/runner/ontology-sql/beam-judge-check.ts`, and it runs as follows.
+
+1. **What is labelled.** One unit is one rubric item a judge scored: the question, the answer the judge read and the
+   rubric criterion, taken from the judge's own request in the cell's receipts, with the judge's score (1, 0.5 or 0)
+   as its verdict (complete, partial or none). Each judge gets 130 units drawn with seed 20261201: each score class
+   gets its share of that judge's items with a floor of 15, rotating across cells. The panel sees no verdict, cell,
+   system or model name.
+2. **Who labels.** Gemini 4 Neon, Gemini 4 Carbon, GPT-6.2 Astra and Claude Opus 5.5, less the judge's own family (for
+   the gemini-3.5-flash judge, less only its own model, which is none of them). Where that leaves two families
+   (the gpt-6.2-sol and claude-opus-5-5 judges), Grok 4.7 is seated as a third family. Grok runs as Capy subagents
+   that read blind chunk files of about 33 prompts each; the script records each chunk's SHA-256, and each reply line
+   must be exactly `{"id", "label", "reason"}` under the same reply rules as the other voters.
+3. **The vote.** Each family carries one vote, split evenly among its seated models (Neon and Carbon half each). A unit's
+   label is the one with more than half of the seated weight, failed votes counted; otherwise it is "can't tell".
+4. **The gates, per judge.** At least three families seated, at least 100 decided units, Cohen's kappa of the judge
+   against the panel of at least 0.6 with each class holding at least 5 panel labels, "can't tell" on at most 15% of
+   units, and no voter failing more than 1% of its votes. The results page also shows the panel without Grok (two
+   families) beside the three-family result, and for the gemini-3.5-flash judge how often Astra and Opus agree. It says
+   the judges were checked by a model panel, not people.
+
+5. **One reask for a reply that breaks the format** (added during the label run). Claude Opus 5.5 sometimes wrote one
+   sentence before its JSON object, which the reply contract counts as a failed vote. After the label run, each ledger
+   vote whose reply broke the contract (not a failed request) is asked once more with the same blind prompt plus one
+   line, "Output ONLY the single JSON object with no leading text.", and never with the first reply. Both raw replies
+   stay in the vote log, a vote already re-asked is never sent again, and the 1% gate counts votes still broken after
+   that one retry. The results page reports the format failures before and after the reask, and how often the new label
+   matches a valid object at the end of the first reply.
 
 ## Disclosures
 

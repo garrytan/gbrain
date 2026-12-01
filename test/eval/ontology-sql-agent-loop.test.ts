@@ -70,6 +70,9 @@ async function deadPort(): Promise<number> {
 
 const anthropicSubmit = { id: 'm1', type: 'message', role: 'assistant', model: 'claude-opus-5-5', stop_reason: 'tool_use',
   content: [{ type: 'thinking', thinking: 'plan', signature: 'sig' }, { type: 'tool_use', id: 'tu1', name: 'submit', input: { sql: 'SELECT 1' } }], usage: { input_tokens: 10, output_tokens: 5 } };
+const responsesSubmit = { id: 'r1', object: 'response', status: 'completed', model: 'gpt-6.2-sol',
+  output: [{ id: 'rs_1', type: 'reasoning', summary: [], encrypted_content: 'enc-1' }, { id: 'fc_1', type: 'function_call', status: 'completed', call_id: 'call_1', name: 'submit', arguments: '{"sql":"SELECT 1"}' }],
+  usage: { input_tokens: 10, input_tokens_details: { cached_tokens: 0 }, output_tokens: 5, output_tokens_details: { reasoning_tokens: 3 } } };
 const chatSubmit = (model: string) => ({ id: 'c1', model, choices: [{ index: 0, finish_reason: 'tool_calls', message: { role: 'assistant', content: null, tool_calls: [{ id: 'tc1', type: 'function', function: { name: 'submit', arguments: '{"sql":"SELECT 1"}' } }] } }], usage: { prompt_tokens: 10, completion_tokens: 5 } });
 
 describe('budgets and the nudge', () => {
@@ -107,6 +110,7 @@ describe('outcome typing', () => {
   test('answers and safety stops from each provider', async () => {
     const s = stub((body, url) => {
       if (url.endsWith('/v1/messages')) return { status: 200, body: body.messages.length > 0 && body.system.includes('refuse-me') ? { ...anthropicSubmit, stop_reason: 'refusal', content: [] } : anthropicSubmit };
+      if (url.endsWith('/v1/responses')) return { status: 200, body: body.instructions.includes('refuse-me') ? { ...responsesSubmit, output: [{ type: 'message', role: 'assistant', content: [{ type: 'refusal', refusal: 'no' }] }] } : responsesSubmit };
       return { status: 200, body: body.messages[0].content.includes('refuse-me') ? { id: 'c', choices: [{ finish_reason: 'content_filter', message: { role: 'assistant', content: '' } }], usage: {} } : chatSubmit(body.model) };
     });
     try {
@@ -123,10 +127,32 @@ describe('outcome typing', () => {
       expect(anthropic.body.max_tokens).toBeGreaterThanOrEqual(4096);
       expect(anthropic.body.tools.map((t: { name: string }) => t.name)).toEqual(['run_sql', 'submit']);
       const sol = s.requests.find(r => r.body?.model === 'gpt-6.2-sol')!;
-      expect(sol.body.reasoning_effort).toBe('medium');
+      expect(sol.url).toBe('/v1/responses');
+      expect(sol.body).toMatchObject({ reasoning: { effort: 'medium' }, max_output_tokens: 32_000, store: false, include: ['reasoning.encrypted_content'], tool_choice: 'auto' });
+      expect(sol.body.reasoning_effort).toBeUndefined();
+      expect(sol.body.tools.map((t: { type: string; name: string; strict: boolean }) => [t.type, t.name, t.strict])).toEqual([['function', 'run_sql', false], ['function', 'submit', false]]);
       const particle = s.requests.find(r => r.body?.model === 'particle-1')!;
       expect(particle.body.reasoning_effort).toBe('high');
       expect(particle.headers.get('authorization')).toBe('Bearer test-not-a-key');
+    } finally { s.stop(); }
+  });
+
+  test('Sol on the Responses API: a tool result goes back with the turn\'s encrypted reasoning and call, ids stripped', async () => {
+    let turn = 0;
+    const s = stub(() => (turn++ === 0
+      ? { status: 200, body: { ...responsesSubmit, output: [responsesSubmit.output[0], { ...responsesSubmit.output[1], name: 'run_sql', arguments: '{"sql":"SELECT 1"}' }] } }
+      : { status: 200, body: { ...responsesSubmit, output: [{ id: 'rs_2', type: 'reasoning', summary: [], encrypted_content: 'enc-2' }, { id: 'fc_2', type: 'function_call', call_id: 'call_2', name: 'submit', arguments: '{"sql":"SELECT 2"}' }] } }));
+    try {
+      const { prediction } = await unit(openaiClient('gpt-6.2-sol', envFor(s.url)));
+      expect(prediction).toMatchObject({ outcome: 'answered', sql: 'SELECT 2', sql_runs: 1 });
+      const input = s.requests[1].body.input as Array<Record<string, unknown>>;
+      expect(input[0]).toMatchObject({ role: 'user' });
+      expect(input.slice(1)).toEqual([
+        { type: 'reasoning', summary: [], encrypted_content: 'enc-1' },
+        { type: 'function_call', call_id: 'call_1', name: 'run_sql', arguments: '{"sql":"SELECT 1"}' },
+        { type: 'function_call_output', call_id: 'call_1', output: expect.any(String) },
+      ]);
+      expect(s.requests[1].body.instructions).toBe(s.requests[0].body.instructions);
     } finally { s.stop(); }
   });
 

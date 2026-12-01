@@ -227,6 +227,45 @@ class ScorerAdditions(unittest.TestCase):
         self.assertEqual([(r["dataset"], r["correct"], r["score_rule"]) for r in rows],
                          [("beaver-dw", True, "beaver"), ("ci-slice", False, "bird")])
 
+    def test_a_database_outage_refuses_the_pass_instead_of_scoring(self):
+        tasks = [{"id": f"t-{ds}", "dataset": ds, "db_id": "ci_wholesale", "dialect": "sqlite",
+                  "gold_sql": "SELECT customer_name FROM customers WHERE city = 'Atlantis'"} for ds in ("beaver-dw", "ci-slice")]
+        preds = [{"task_id": t["id"], "dataset": t["dataset"], "arm": "C2", "model": "m", "evidence_condition": "with-evidence",
+                  "attempt": 1, "outcome": "answered", "sql": "SELECT customer_name FROM customers WHERE city = 'Atlantis'"} for t in tasks]
+        dbs = [{"db_id": "ci_wholesale", "dialect": "sqlite", "dsn": self.db}]
+        original = score.RUNNERS["sqlite"]
+        for down_on in ("gold", "prediction"):
+            calls = {"n": 0}
+
+            def flaky(path, sql, timeout_s):
+                calls["n"] += 1
+                if down_on == "gold" or calls["n"] > len(tasks):
+                    return None, score.UNAVAILABLE
+                return original(path, sql, timeout_s)
+
+            score.RUNNERS["sqlite"] = flaky
+            try:
+                with self.subTest(down_on), self.assertRaises(score.ScoreError) as caught:
+                    score.score(tasks, dbs, preds)
+                self.assertEqual(caught.exception.code, "OSQL_SCORE_DATABASE_UNAVAILABLE")
+            finally:
+                score.RUNNERS["sqlite"] = original
+        self.assertEqual([r["correct"] for r in score.score(tasks, dbs, preds)], [True, True])
+
+    def test_runners_tell_an_unreachable_database_from_a_failed_query(self):
+        missing = os.path.join(self.tmp.name, "gone.sqlite")
+        self.assertEqual(score.run_sqlite(missing, "SELECT 1", 5.0), (None, score.UNAVAILABLE))
+        self.assertEqual(score.run_sqlite(self.db, "SELECT nope FROM customers", 5.0), (None, "error"))
+        try:
+            import psycopg  # noqa: F401
+        except ImportError:
+            return
+        import socket
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        self.assertEqual(score.run_postgres(f"postgresql://127.0.0.1:{port}/db", "SELECT 1", 5.0), (None, score.UNAVAILABLE))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=1)

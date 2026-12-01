@@ -1,0 +1,18 @@
+{
+  "kind": "ontology-sql-spend",
+  "dataset": "bird-minidev",
+  "arms": [
+    "GB"
+  ],
+  "model": "gpt-6.2-sol",
+  "evidence_condition": "with-evidence",
+  "variant": "matched",
+  "hermetic": false,
+  "usd": 4.474569139999993,
+  "usd_by_label": {
+    "gbrain": 0.01648234,
+    "agent": 4.458086799999997
+  },
+  "requests": 2347,
+  "ontology_build": null
+}

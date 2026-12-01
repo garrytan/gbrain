@@ -1,0 +1,21 @@
+cell	units	units_with_a_gbrain_call	gbrain_calls	calls_by_tool
+bird-minidev-GB-claude-opus-5-5-no-evidence-all	500	106	118	{'search': 117, 'get_page': 1}
+bird-minidev-GB-claude-opus-5-5-with-evidence-interim	250	6	6	{'search': 6}
+bird-minidev-GB-claude-opus-5-5-with-evidence-rest-apart	250	6	7	{'search': 7}
+bird-minidev-GB-gpt-6.2-sol-with-evidence-all	500	500	596	{'search': 527, 'get_page': 68, 'get_backlinks': 1}
+bird-minidev-GB-particle-particle-1-with-evidence-all	500	500	1381	{'search': 1210, 'get_page': 90, 'query': 71, 'get_links': 8, 'get_backlinks': 2}
+bird-minidev-GBPLUS-claude-opus-5-5-no-evidence-all	500	0	0	{}
+bird-minidev-GBPLUS-claude-opus-5-5-with-evidence-interim	250	0	0	{}
+bird-minidev-GBPLUS-claude-opus-5-5-with-evidence-rest-apart	250	0	0	{}
+fdabench-lite-GB-claude-opus-5-5-with-evidence-interim	84	46	53	{'search': 53}
+fdabench-lite-GB-claude-opus-5-5-with-evidence-rest-apart	85	53	67	{'search': 67}
+fdabench-lite-GB-gpt-6.2-sol-with-evidence-all	169	169	362	{'search': 272, 'query': 34, 'get_backlinks': 14, 'get_page': 40, 'get_links': 2}
+fdabench-lite-GB-particle-particle-1-with-evidence-all	169	169	739	{'search': 613, 'query': 51, 'get_links': 21, 'get_page': 52, 'get_backlinks': 2}
+fdabench-lite-GBPLUS-claude-opus-5-5-with-evidence-interim	84	0	0	{}
+fdabench-lite-GBPLUS-claude-opus-5-5-with-evidence-rest-apart	85	0	0	{}
+wwi-GB-claude-opus-5-5-with-evidence-interim	15	15	25	{'search': 25}
+wwi-GB-claude-opus-5-5-with-evidence-rest-apart	26	25	37	{'search': 36, 'get_page': 1}
+wwi-GB-gpt-6.2-sol-with-evidence-all	41	41	78	{'search': 60, 'get_page': 10, 'query': 8}
+wwi-GB-particle-particle-1-with-evidence-all	41	41	210	{'search': 170, 'query': 17, 'get_page': 17, 'get_backlinks': 4, 'get_links': 2}
+wwi-GBPLUS-claude-opus-5-5-with-evidence-interim	15	2	4	{'search': 4}
+wwi-GBPLUS-claude-opus-5-5-with-evidence-rest-apart	26	1	1	{'search': 1}

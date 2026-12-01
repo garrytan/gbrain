@@ -59,7 +59,9 @@ Two lanes read a facts store differently. `combined-v2` calls `recall(question)`
 question-ranked recall: `facts_order: "relevance"`, else the row fails, as does any `facts_degraded` or `unavailable`
 answer), packs its facts in recall's order under `facts_tokens`, then calls `query` with `token_budget` =
 `delivered_tokens` minus the block; facts-arm rows that repeat a block fact are dropped and not refilled, and
-`saved_facts` are not used. `filler-removed` is the combined lane's page query alone, on the facts store, with no
+`saved_facts` are not used. gbrain's page fill can return whole pages past `token_budget`, so with `trim_to_delivered`
+the lane cuts the rendered context to `delivered_tokens`: trailing pages are dropped, then the last page kept is cut
+short; the facts block is never cut, and `trim` in the read's meta records the cut. `filler-removed` is the combined lane's page query alone, on the facts store, with no
 facts block. `search_config` sets read-time keys such as `search.mode` on each unit before its server starts.
 
 Every read reports `timing`: the wait for the provider lock, the unit's server start and `service_ms`, the time inside
@@ -121,6 +123,8 @@ DEFAULTS = {
     "facts_limit": 100,
     # combined-v2: the delivered total the facts block and the page query share.
     "delivered_tokens": None,
+    # combined-v2: cut the rendered context to delivered_tokens before the reader sees it (pages only, from the end).
+    "trim_to_delivered": False,
     # Prefix each fact line with the fact's own valid_from date (read time only).
     "fact_dates": False,
 }
@@ -145,6 +149,45 @@ class GbrainIngestError(RuntimeError):
 
 class GbrainRetrieveError(RuntimeError):
     pass
+
+
+def trim_rendered(docs: list[Document], keep: int, budget: int) -> tuple[list[Document], dict]:
+    """Cut `docs` until `render_rag_context` of them is at most `budget` cl100k tokens; the first `keep` are never cut.
+
+    Trailing documents are dropped while the rest still exceed the budget, then the last one left is cut short to the
+    longest prefix that fits, or dropped when no prefix does.
+    """
+    from dataclasses import replace
+
+    from .context import count_tokens, render_rag_context
+
+    def size(ds: list[Document]) -> int:
+        return count_tokens(render_rag_context(ds))
+
+    before = size(docs)
+    docs = list(docs)
+    dropped = truncated = 0
+    while len(docs) > keep and size(docs[:-1]) > budget:
+        docs.pop()
+        dropped += 1
+    if len(docs) > keep and size(docs) > budget:
+        last = docs[-1]
+        lo, hi = 0, len(last.content)
+        while lo < hi:
+            mid = (lo + hi + 1) // 2
+            if size(docs[:-1] + [replace(last, content=last.content[:mid])]) <= budget:
+                lo = mid
+            else:
+                hi = mid - 1
+        if lo:
+            docs[-1] = replace(last, content=last.content[:lo])
+            truncated = 1
+        else:
+            docs.pop()
+            dropped += 1
+    after = size(docs)
+    return docs, {"budget": budget, "tokens_before": before, "tokens_after": after, "tokens_cut": before - after,
+                  "docs_dropped": dropped, "docs_truncated": truncated}
 
 
 def render_body(doc: Document) -> str:
@@ -715,9 +758,12 @@ class GbrainMemoryProvider(MemoryProvider):
             _, pages, page_meta, _saved = self._query_pages(query, user_id, expand_default=False, token_budget=page_budget,
                                                             drop_fact_ids=set(fact_meta["ids"]))
         docs = block + pages
+        trim = None
+        if self.cfg.get("trim_to_delivered"):
+            docs, trim = trim_rendered(docs, len(block), int(self.cfg["delivered_tokens"]))
         fact_meta.update({"facts_order": recalled["facts_order"], "facts_degraded": degraded or None})
         return docs, None, {"lane": "combined-v2", "facts": fact_meta, "pages": page_meta, "tokenizer": "cl100k",
-                            "delivered_target": int(self.cfg["delivered_tokens"]), "page_budget": page_budget,
+                            "delivered_target": int(self.cfg["delivered_tokens"]), "page_budget": page_budget, "trim": trim,
                             "tokens_delivered": fact_meta["tokens"] + int(page_meta.get("tokens_delivered") or 0),
                             "rendered_tokens": count_tokens(render_rag_context(docs)),
                             "budget_clamped": bool(page_meta.get("budget_clamped")),

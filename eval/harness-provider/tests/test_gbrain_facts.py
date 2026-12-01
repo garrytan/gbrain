@@ -149,6 +149,25 @@ def test_combined_v2_packs_the_ranked_block_first_and_gives_pages_the_rest(tmp_p
     assert meta["facts"]["facts_order"] == "relevance" and meta["timing"]["service_ms"] is not None
 
 
+def test_combined_v2_trims_whole_pages_past_the_budget_and_never_cuts_the_block(tmp_path):
+    from mpw.context import count_tokens, render_rag_context
+
+    rows = [{"slug": f"conversations/d-{i}", "chunk_text": f"user: Day {i} in Kyoto. " + "We walked to the temple and back. " * 300}
+            for i in range(1, 7)]
+    untrimmed, _, plain = _v2(_stub_unit(tmp_path, RANKED, rows)).retrieve_with_meta("Who went to Kyoto?", 10, "u-1")
+    assert plain["trim"] is None and plain["rendered_tokens"] > 8100
+    docs, _, meta = _v2(_stub_unit(tmp_path, RANKED, rows), trim_to_delivered=True).retrieve_with_meta("Who went to Kyoto?", 10, "u-1")
+    block = [d for d in untrimmed if "\nSaved facts:\n" in d.content]
+    assert docs[:len(block)] == block
+    rendered = count_tokens(render_rag_context(docs))
+    assert 8000 < rendered <= 8100 == meta["trim"]["budget"] and meta["rendered_tokens"] == rendered
+    assert meta["trim"] == {"budget": 8100, "tokens_before": plain["rendered_tokens"], "tokens_after": rendered,
+                            "tokens_cut": plain["rendered_tokens"] - rendered, "docs_dropped": len(untrimmed) - len(docs), "docs_truncated": 1}
+    assert meta["trim"]["docs_dropped"] >= 1
+    assert docs[-1].id == untrimmed[len(docs) - 1].id and untrimmed[len(docs) - 1].content.startswith(docs[-1].content)
+    assert docs[-1].content != untrimmed[len(docs) - 1].content
+
+
 def test_combined_v2_refuses_an_unranked_degraded_or_unavailable_recall(tmp_path):
     from mpw.gbrain_provider import GbrainRetrieveError
 
