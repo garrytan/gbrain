@@ -278,7 +278,25 @@ describe('autocommit write statements take the guard', () => {
     for (const sql of ['/* c */', '-- c', ';', ' ; /* a */ ; ', 'EXPLAIN SELECT 1', '/* c */ EXPLAIN INSERT INTO t VALUES (1)'])
       expect(writesWal(sql)).toBe(false);
     for (const sql of ['EXPLAIN ANALYZE INSERT INTO t VALUES (1)', 'EXPLAIN (ANALYZE) INSERT INTO t VALUES (1)',
-      '/* c */ EXPLAIN (ANALYZE, BUFFERS) INSERT INTO t VALUES (1)']) expect(writesWal(sql)).toBe(true);
+      '/* c */ EXPLAIN (ANALYZE, BUFFERS) INSERT INTO t VALUES (1)', '/* batch */ EXPLAIN ANALYSE INSERT INTO t VALUES (1)',
+      'EXPLAIN (ANALYSE) INSERT INTO t VALUES (1)']) expect(writesWal(sql)).toBe(true);
+  });
+
+  test('a query that locks rows writes WAL, so it is a write; a query that only reads is not', () => {
+    for (const sql of ['/* batch */ SELECT * FROM t FOR UPDATE', 'SELECT * FROM t WHERE id = 1 FOR NO KEY UPDATE', 'select * from t for share',
+      'SELECT * FROM t FOR KEY SHARE SKIP LOCKED', 'WITH x AS (SELECT id FROM t FOR UPDATE) SELECT * FROM x'])
+      expect(writesWal(sql)).toBe(true);
+    for (const sql of ['SELECT * FROM t', '/* batch */ SELECT id, forecast FROM t', 'SELECT 1 AS for_update'])
+      expect(writesWal(sql)).toBe(false);
+  });
+
+  test('a comment-prefixed row-locking read or EXPLAIN ANALYSE takes the probe, so a run of them still checkpoints', async () => {
+    const spy = install(engine, { threshold: 0 });
+    await engine.executeRaw('/* batch */ SELECT * FROM autocommit_probe FOR UPDATE');
+    expect(spy.checkpoints()).toBe(1);
+    await engine.executeRaw("/* batch */ EXPLAIN ANALYSE INSERT INTO autocommit_probe VALUES (90, 'analysed')");
+    expect(spy.checkpoints()).toBe(2);
+    await engine.executeRaw('DELETE FROM autocommit_probe WHERE id = 90');
   });
 
   test('an autocommit write past the threshold checkpoints before the next statement; a read never does', async () => {

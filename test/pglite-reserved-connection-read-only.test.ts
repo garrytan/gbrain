@@ -301,6 +301,8 @@ describe('a withReservedConnection callback cannot change the read-only mode of 
         [String.raw`DO $$ BEGIN PERFORM 'C:\temp\transaction_count'; END $$`],
         [String.raw`SELECT current_setting('transaction_read_only') WHERE 'a' LIKE 'a' ESCAPE '\' /* set_config does not run */`],
         ["SELECT set_config('statement_timeout', '2s', true), current_setting('transaction_read_only') AS transaction_read_only"],
+        ["SELECT current_setting('transaction_read_only') transaction_read_only, set_config('statement_timeout', '2s', true)"],
+        ["DO $$ BEGIN IF false THEN UPDATE ledger_note SET transaction = 'updated'; END IF; END $$"],
       ];
       const { conn, write, rows } = await attempt(mode, allowed);
       expect(conn).toEqual(allowed.map(() => 'resolved'));

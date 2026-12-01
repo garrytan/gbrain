@@ -20,13 +20,17 @@ export const CHECKPOINT_GUARD_MAX_BYTES = 256 * 1024 * 1024;
  * LISTEN, NOTIFY, UNLISTEN) never start a WAL-writing transaction of their own. Inside a transaction, a probe after one
  * of the latter would be the transaction's first snapshot and fail a later SET TRANSACTION ISOLATION LEVEL with 25001.
  * FETCH and MOVE run a cursor's query, which can call a writing function, so they still count as writes, as does EXPLAIN
- * ANALYZE, which runs its statement. A statement that is only comments or semicolons is no write. Known limit: a FETCH
+ * ANALYZE (or ANALYSE), which runs its statement. A statement that is only comments or semicolons is no write. Known limit: a FETCH
  * from a WITH HOLD cursor takes no snapshot, so as a transaction's first statement its probe makes a later SET TRANSACTION
  * ISOLATION LEVEL fail with 25001.
  */
 const READ_OR_CONTROL = /^(show|begin|start|commit|end|rollback|abort|savepoint|release|set|reset|checkpoint|lock|listen|notify|unlisten)\b/i;
-/** A query statement: a write only when it is SELECT ... INTO (it creates a table) or a WITH holding a data-changing statement. */
+/**
+ * A query statement: a write only when it is SELECT ... INTO (it creates a table), locks rows (FOR UPDATE, FOR NO KEY
+ * UPDATE, FOR SHARE, FOR KEY SHARE mark each row it locks, which writes WAL) or is a WITH holding a data-changing statement.
+ */
 const QUERY = /^(select|values|table|with)\b/i;
+const ROW_LOCK = /\bfor\s+(no\s+key\s+update|update|key\s+share|share)\b/i;
 
 /** `sql` after its leading whitespace, semicolons and comments (a line comment ends at CR or LF; block comments nest). */
 function leadingStatement(sql: string): string {
@@ -45,8 +49,9 @@ function leadingStatement(sql: string): string {
 export function writesWal(sql: string): boolean {
   const statement = leadingStatement(sql);
   if (statement === '' || READ_OR_CONTROL.test(statement)) return false;
-  if (/^explain\b/i.test(statement)) return /\banalyze\b/i.test(statement);
-  return !QUERY.test(statement) || /\binto\b/i.test(statement) || (/^with\b/i.test(statement) && /\b(insert|update|delete|merge)\b/i.test(statement));
+  if (/^explain\b/i.test(statement)) return /\banaly[sz]e\b/i.test(statement);
+  return !QUERY.test(statement) || /\binto\b/i.test(statement) || ROW_LOCK.test(statement)
+    || (/^with\b/i.test(statement) && /\b(insert|update|delete|merge)\b/i.test(statement));
 }
 
 /**

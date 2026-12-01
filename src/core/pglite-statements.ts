@@ -338,8 +338,9 @@ function namesReadOnlySetting(sql: string, nonstandard: boolean, inBody = false,
   const body = inBody || nameOf(tokens.find(token => token.text !== ';')) === 'do';
   // A plain, dollar-quoted or E'' string (whose escapes are decoded); a U&'' string keeps its escapes, so it is no constant.
   const constant = (at: number) => tokens[at]?.kind === 'string' && (tokens[at]!.plain === true || (tokens[at]!.escape === true && !tokens[at]!.unicode));
-  // A dotted name after it (SET LOCAL transaction.note) is a custom setting.
-  if (inBody && tokens.some((token, at) => token.kind === 'word' && tokens[at + 1]?.text !== '.'
+  // A dotted name after it (SET LOCAL transaction.note) is a custom setting, and `transaction =` or `transaction[` is a
+  // column an UPDATE assigns (UPDATE t SET transaction = 'x'), never SET TRANSACTION.
+  if (inBody && tokens.some((token, at) => token.kind === 'word' && !['.', '=', '['].includes(tokens[at + 1]?.text ?? '')
     && modeKeyword(token.text.toLowerCase(), nameOf(tokens[at - 1])))) return true;
   // A U&'' string or U&"..." name in a DO body can spell either setting in escapes, so any one there counts.
   if (body && tokens.some((token, at) => token.unicode === true || (token.kind === 'quoted' && tokens[at - 1]?.text === '&'))) return true;
@@ -359,9 +360,9 @@ function namesReadOnlySetting(sql: string, nonstandard: boolean, inBody = false,
       if (tokens[at + 3]?.text === ',' && constant(at + 4)) skipped.add(at + 4);
     }
   });
-  // A name followed by a dot (transaction_read_only.note) is a qualifier or a custom setting, and a name after AS is an
-  // alias or type name, not either setting.
-  const alias = (at: number) => tokens[at - 1]?.kind === 'word' && tokens[at - 1]!.text.toLowerCase() === 'as';
+  // A name followed by a dot (transaction_read_only.note) is a qualifier or a custom setting, and a name after AS or right
+  // after a closing parenthesis (current_setting('...') transaction_read_only) is an alias or type name, not either setting.
+  const alias = (at: number) => tokens[at - 1]?.text === ')' || (tokens[at - 1]?.kind === 'word' && tokens[at - 1]!.text.toLowerCase() === 'as');
   return tokens.some((token, at) => token.kind !== 'other' && !skipped.has(at) && (token.kind === 'string' || (tokens[at + 1]?.text !== '.' && !alias(at)))
     && (body && token.kind === 'string' && !token.unicode ? namesReadOnlySetting(token.text, nonstandard, true, depth + 1) : /transaction_read_only/i.test(token.text)));
 }
