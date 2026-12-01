@@ -20,6 +20,8 @@ import { PERSISTENCE_CLOSING_MESSAGE } from '../../persistence/service.ts';
 import { snapshotStatus, snapshotStore, type SnapshotStoreOptions } from '../store-snapshot.ts';
 import type { OwnerWholeOperation } from './server.ts';
 import { IMPORT_CLIENT_FILE, importClientFile } from '../served/client-files.ts';
+import { brainWithCallDeadline } from '../optimistic-transaction.ts';
+import type { StoreBrain } from '../store.ts';
 import { SERVED_BRAIN_CALL, SERVED_STORE_CALL, SERVED_STORE_KEYS, STORE_RETURNING_MEMBERS, servedBrainMethod } from '../served/store-returning.ts';
 import {
   forwardsWhole, OWNER_RUN_OPERATION, type ForwardedOperationContext, type ForwardedOperationResult,
@@ -95,10 +97,13 @@ export function ownerWholeOperations(opts: { config?: GBrainConfig } = {}): Read
     // Protocol v3 only: one store method of the shared-skill publication path (served/store-returning.ts).
     [SERVED_BRAIN_CALL]: async (engine: BrainEngine, method: unknown, args: unknown) => {
       if (!servedBrainMethod(method)) throw ownerIpcRefusal(String(method), 'it is not a store method a client may call');
-      const rust = engine as unknown as { _admit?(m: string): Promise<void>; storeFor?(m: string): Promise<{ brain: Record<string, unknown> }> };
+      const rust = engine as unknown as { multiuser?: boolean; _admit?(m: string): Promise<void>; storeFor?(m: string): Promise<{ brain: Record<string, unknown> }> };
       if (typeof rust.storeFor !== 'function') throw ownerIpcRefusal(method, 'the brain server has no store');
       await rust._admit?.(method);
-      const brain = (await rust.storeFor(method)).brain;
+      const base = (await rust.storeFor(method)).brain;
+      // In multi-user mode the store write runs under the frame's deadline_at, so a write waiting for a held key ends
+      // at the caller's deadline instead of committing after the client was told it timed out.
+      const brain = rust.multiuser === true ? brainWithCallDeadline(base as unknown as StoreBrain) as unknown as Record<string, unknown> : base;
       return (brain[method] as (...a: unknown[]) => Promise<unknown>).apply(brain, Array.isArray(args) ? args : []);
     },
     // Protocol v3 only: the method names of a store a member returns (served/engine.ts servedStore).

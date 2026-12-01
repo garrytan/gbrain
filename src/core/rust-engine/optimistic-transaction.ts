@@ -27,6 +27,8 @@ import { opError } from '../ops/contract.ts';
 import { transactionAborted } from '../postgres-engine/transaction-abort.ts';
 import type { RustEngine, RustTransactionScope } from '../rust-engine.ts';
 import { callDeadline } from './owner-ipc/client.ts';
+import { setDeadlineTimer } from './owner-ipc/timer.ts';
+import { nativeCallDeadline, nativeDeadlineAt } from './native-call-deadline.ts';
 import { mapStoreError, storeErrorCode } from './store-errors.ts';
 import { carryFoldersUnseeded, type StoreBrain } from './store.ts';
 
@@ -116,12 +118,18 @@ async function settle(step: Promise<unknown>): Promise<void> {
 /** How long an attempt's executor waits for its last call when the attempt ends (milliseconds). */
 const EXECUTOR_SHUTDOWN_WAIT_MS = 5_000;
 
-/** The absolute deadline of a transaction that starts now, or undefined for none. */
+/**
+ * The absolute deadline of a transaction that starts now, or undefined for none: the caller's own deadline, else the
+ * configured budget (`GBRAIN_RUST_TXN_DEADLINE_MS`), and then the earlier of that and the deadline the client sent with
+ * the call the owner runs it for (native-call-deadline.ts), so a rerun's retry-key wait ends at it too. The client's
+ * deadline only ever shortens the budget. Capped at the native binding's horizon (`nativeDeadlineAt`).
+ */
 export function transactionDeadlineAt(): number | undefined {
-  const own = callDeadline().deadlineAt;
-  if (own !== undefined) return own;
-  const ms = rustTransactionDeadlineMs();
-  return ms === undefined ? undefined : Date.now() + ms;
+  const local = callDeadline().deadlineAt;
+  const ms = local === undefined ? rustTransactionDeadlineMs() : undefined;
+  const own = local ?? (ms === undefined ? undefined : Date.now() + ms);
+  const sent = nativeCallDeadline();
+  return nativeDeadlineAt(own === undefined ? sent : sent === undefined ? own : Math.min(own, sent));
 }
 
 function deadlineError(member: string): Error {
@@ -168,15 +176,16 @@ function raceDeadline<T>(work: Promise<T>, deadlineAt: number | undefined, onTim
   if (deadlineAt === undefined) return work;
   return new Promise<T>((resolve, reject) => {
     let settled = false;
-    const timer = setTimeout(() => {
+    // setDeadlineTimer, not setTimeout: a deadline more than 2^31 - 1 ms away must not fire at once (owner-ipc/timer.ts).
+    const timer = setDeadlineTimer(() => {
       if (settled) return;
       settled = true;
       onTimeout();
       reject(deadlineError('transaction'));
     }, Math.max(0, deadlineAt - Date.now()));
     work.then(
-      (value) => { if (settled) return; settled = true; clearTimeout(timer); resolve(value); },
-      (error) => { if (settled) return; settled = true; clearTimeout(timer); reject(error); },
+      (value) => { if (settled) return; settled = true; timer.clear(); resolve(value); },
+      (error) => { if (settled) return; settled = true; timer.clear(); reject(error); },
     );
   });
 }
@@ -331,8 +340,14 @@ export async function endOptimisticTransactions(state: OptimisticTransactions, w
   await Promise.all(scopes.map((scope) => settle(scope.brain.close())));
 }
 
-/** A store handle whose calls run under the caller's deadline (multi-user mode; `brain` itself when there is none). */
+/**
+ * A store handle whose calls run under the caller's deadline (multi-user mode; `brain` itself when there is none): the
+ * earlier of this process's own (`callDeadline`) and the `deadline_at` a client sent with the call the owner runs
+ * (native-call-deadline.ts), capped at the native binding's horizon (`nativeDeadlineAt`).
+ */
 export function brainWithCallDeadline(brain: StoreBrain): StoreBrain {
-  const deadlineAt = callDeadline().deadlineAt;
+  const own = callDeadline().deadlineAt;
+  const sent = nativeCallDeadline();
+  const deadlineAt = nativeDeadlineAt(own === undefined ? sent : sent === undefined ? own : Math.min(own, sent));
   return deadlineAt !== undefined && typeof brain.withDeadline === 'function' ? carryFoldersUnseeded(brain, brain.withDeadline(deadlineAt) as StoreBrain) : brain;
 }

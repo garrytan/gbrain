@@ -19,7 +19,10 @@ import { withCallerAccess, withoutCallerAccess, type CallerAccess } from '../../
 import { heldRowHook } from '../owner-ipc/held-row.ts';
 import { runAsOwnerClientCall } from '../fence-dispatch.ts';
 import { SERVED_TXN_CONFLICT_REASON, servedCallbackTimeout, servedProtocol, servedTransactionConflict, servedTransactionDeadline } from './errors.ts';
-import { newTransactionRerun, noteLostConflict, OPTIMISTIC_TRANSACTION_RETRIES, withTransactionDeadline, withTransactionRerun, type TransactionRerun } from '../optimistic-transaction.ts';
+import { brainWithCallDeadline, newTransactionRerun, noteLostConflict, OPTIMISTIC_TRANSACTION_RETRIES, withTransactionDeadline, withTransactionRerun, type TransactionRerun } from '../optimistic-transaction.ts';
+import { mapStoreError, storeErrorCode } from '../store-errors.ts';
+import { withNativeCallDeadline } from '../native-call-deadline.ts';
+import type { StoreBrain } from '../store.ts';
 import { restoreTail } from './framing.ts';
 import type { ServedCall, ServedServerOptions, ServedServerSide } from './session.ts';
 import { STORE_RETURNING_MEMBERS as STORE_MEMBERS_RETURNING, servedBrainMethod } from './store-returning.ts';
@@ -157,6 +160,8 @@ export function sessionCalls(ctx: SessionCallsContext) {
     }
     let method: unknown;
     let self: unknown = open.engine;
+    /** Set for `brain.<method>`: the store method, run on a handle that takes the caller's deadline (multi-user mode). */
+    let storeMethod: string | undefined;
     try {
       // `<member>.<method>`: a method of the store a member returns (served/engine.ts STORE_RETURNING_MEMBERS).
       const dot = member.indexOf('.');
@@ -166,6 +171,7 @@ export function sessionCalls(ctx: SessionCallsContext) {
         if (!servedBrainMethod(name)) throw ownerIpcRefusal(member, 'it is not a store method a client may call');
         self = (await (open.engine as unknown as { storeFor(m: string): Promise<{ brain: Record<string, unknown> }> }).storeFor(name)).brain;
         method = (self as Record<string, unknown>)[name];
+        storeMethod = name;
       } else if (dot > 0 && STORE_MEMBERS_RETURNING.has(member.slice(0, dot))) {
         self = await (open.engine as unknown as Record<string, () => Promise<Record<string, unknown>>>)[member.slice(0, dot)]!();
         const name = member.slice(dot + 1);
@@ -183,7 +189,14 @@ export function sessionCalls(ctx: SessionCallsContext) {
       decoded = decodeValue(args, { onFunction: wire => rebuildFunction(wire, fake), onTxRef: wire => txns.get(String(wire.id))?.engine });
     } catch (error) { replyDirect(id, member, error); return; }
     if (!Array.isArray(decoded)) { replyDirect(id, member, servedProtocol('frame_malformed', 'reason=args')); return; }
-    const invoke = () => runAsOwnerClientCall(() => (method as (...a: unknown[]) => Promise<unknown>).apply(self, decoded as unknown[]));
+    // The call runs under the caller's deadline (native-call-deadline.ts): an engine member takes it through its own store
+    // handle (rust-engine.ts); a store method takes it here, from a handle bound to it (multi-user mode only).
+    const multiuser = (open.engine as { multiuser?: unknown }).multiuser === true;
+    const invoke = () => runAsOwnerClientCall(() => withNativeCallDeadline(frameOpts.deadlineAt, () => {
+      const target = storeMethod !== undefined && multiuser ? brainWithCallDeadline(self as StoreBrain) as unknown as Record<string, unknown> : self;
+      const fn = target === self ? method : (target as Record<string, unknown>)[storeMethod!];
+      return (fn as (...a: unknown[]) => Promise<unknown>).apply(target, decoded as unknown[]);
+    }));
     const call = () => withMemberClaim(frameOpts.claim ?? null, () => access ? withCallerAccess(access, invoke) : withoutCallerAccess(invoke));
     const run = inScope ? () => inScope(call) : call;
     try {
@@ -192,7 +205,9 @@ export function sessionCalls(ctx: SessionCallsContext) {
     } catch (error) {
       // A call the store refused `write_conflict` makes the client run the transaction again: keep the key for that rerun.
       if (open.rerun && noteLostConflict(open.rerun.state, error)) open.rerun.lostInCall = true;
-      writeFrame({ t: 'result', id, ok: false, error: encodeErr(error) }, member);
+      // A store method's native timeout keeps its reason (`key_wait`, `transaction_deadline`), as an engine member's does.
+      const sent = storeMethod !== undefined && storeErrorCode(error) === 'timeout' ? mapStoreError(error, { member }) : error;
+      writeFrame({ t: 'result', id, ok: false, error: encodeErr(sent) }, member);
     }
   };
 
