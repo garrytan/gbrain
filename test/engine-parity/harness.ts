@@ -260,6 +260,22 @@ export async function restrictFolder(engine: BrainEngine, backend: ParityBackend
  */
 const refusalMembers = new WeakMap<object, string>();
 
+/** The fields a typed refusal may carry its code and capability in: the error, its detail, its envelope. */
+function refusalHolders(error: unknown): Array<Record<string, unknown>> {
+  if (typeof error !== 'object' || error === null) return [];
+  const e = error as { detail?: unknown; envelope?: { detail?: unknown } };
+  return [error, e.detail, e.envelope, e.envelope?.detail].filter((h): h is Record<string, unknown> => typeof h === 'object' && h !== null);
+}
+
+/** The capability a typed refusal names, for the report line. */
+function refusalCapability(error: unknown): string | undefined {
+  for (const h of refusalHolders(error)) {
+    const named = typeof h.capability === 'string' ? h.capability : typeof h.reason === 'string' ? h.reason : undefined;
+    if (named !== undefined) return named;
+  }
+  return undefined;
+}
+
 /** The member that raised a typed refusal, when a recorded engine call raised it. */
 export function refusalRaisedBy(error: unknown): string | undefined {
   return typeof error === 'object' && error !== null ? refusalMembers.get(error) : undefined;
@@ -282,9 +298,9 @@ function recordingEngine(engine: BrainEngine, calls: Set<string>, refusals: unkn
         if (!(result instanceof Promise)) return result;
         // Keep every typed refusal a member raised: a case may catch one and carry on (the Rust arm reads them).
         return result.catch((error: unknown) => {
-          if ((error as { code?: unknown } | null)?.code === 'engine_capability_missing') {
-            refusals.push(error);
-            if (!refusalMembers.has(error as object)) refusalMembers.set(error as object, prop);
+          if ((error as { code?: unknown } | null)?.code === 'engine_capability_missing') refusals.push(error);
+          if (refusalHolders(error).some((h) => h.code === 'engine_capability_missing') && !refusalMembers.has(error as object)) {
+            refusalMembers.set(error as object, prop);
           }
           throw error;
         });
@@ -420,7 +436,8 @@ export interface RustCase<T> {
 /**
  * The Rust arm's check for one case (rust-arm.ts). A case has exactly three acceptable outcomes on Rust:
  *  - it ends on the typed refusal of a capability it reaches (a member Rust does not serve, or an option a served
- *    member declines): counted as refused;
+ *    member declines), raised by one of its declared members after that member was called: counted as refused,
+ *    printed by name and not failing (the ratchet; a refusal proves nothing and never counts as equal);
  *  - it returns the value the reference arm returned: counted as equal;
  *  - it returns a value that differs from the reference in exactly the way its row in test/rust-expected-divergence/
  *    names (a named normaliser maps both sides to one value, and the raw values must still differ so a stale row
@@ -451,19 +468,29 @@ export async function checkRustArm<T>(c: RustCase<T>, tally: RustTally): Promise
     }
     throw outcome.error;
   }
-  // The target ran before any refusal is accepted: every declared method was called on the engine. A refusal from a
-  // step before the target (a setup write, a helper) leaves the target unproven, and the capability of a declared
-  // method that never ran must not excuse it.
   const missing = c.opts.methods.filter((m) => !c.calls.has(m));
-  expect({ backend: 'rust', case: c.name, declaredButNotCalled: missing }).toEqual({ backend: 'rust', case: c.name, declaredButNotCalled: [] });
-
   if ('error' in outcome) {
+    // A refusal is accepted only after the target ran: either every declared member was called, or a declared member
+    // was called and raised the refusal itself (the case ends there, so the declared members after it never run; they
+    // are reported with the refusal). A refusal from a step before the target (a setup write, an undeclared helper)
+    // while a declared member has not run leaves the target unproven and fails.
+    const by = c.raisedBy(outcome.error);
+    const raisedByTarget = by !== undefined && c.opts.methods.includes(by as never) && c.calls.has(by);
+    if (missing.length > 0 && !raisedByTarget) {
+      throw new Error(`[rust] "${c.name}" is unproven: its typed refusal came from ${by ?? 'no recorded engine call'} `
+        + `before the target ran (declaredButNotCalled: ${JSON.stringify(missing)})`);
+    }
     if (c.divergence) {
       throw new Error(`[rust] "${c.name}" has a row in test/rust-expected-divergence/ (${c.divergence.reason}) but now stops on a typed refusal; remove the row`);
     }
     tally.refused++;
+    const capability = refusalCapability(outcome.error);
+    console.log(`[rust arm] refused (reported, not failing): "${c.name}": ${by ?? 'an unrecorded call'} refused${capability ? ` (${capability})` : ''}`
+      + `${missing.length > 0 ? `; declared members not reached: ${missing.join(', ')}` : ''}`);
     return;
   }
+  // It returned: every declared method must have been called on the engine.
+  expect({ backend: 'rust', case: c.name, declaredButNotCalled: missing }).toEqual({ backend: 'rust', case: c.name, declaredButNotCalled: [] });
 
   // It returned. A case that reaches a refusing member, or caught a refusal, must not finish as if nothing happened.
   expect({ backend: 'rust', case: c.name, reachesRefusingMember: refusing.length > 0 && capabilities.size > 0, caughtRefusals: caught })

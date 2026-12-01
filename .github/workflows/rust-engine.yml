@@ -11,7 +11,9 @@ name: Rust engine
 #              macOS arm64, then runs the engine tests against the built addon (the store tests and
 #              the Rust arm of the engine parity suite), then the CLI parity test
 #              (test/rust-cli-parity.serial.test.ts: each CLI, markdown and MCP read on a Rust brain must be
-#              byte-equal to PGLite after the named masks; a refused or diverged case fails), checks
+#              byte-equal to PGLite after the named masks; a diverged or unproven case fails, and so does an
+#              equal count below EQUAL_FLOOR, which only goes up; a refused case is listed in the job
+#              summary by name and does not fail; a brain switches to Rust only when every command is equal), checks
 #              that the built addon, installed as a release asset, loads with no override, then uploads the
 #              .node file. Releases build and publish the addon in release.yml, not here.
 #              Speed: the built .node file is cached under the git tree id of rust/, so a run whose rust/
@@ -386,7 +388,8 @@ jobs:
       #     the write comparison pilot replays page and link writes on a real scratch store; a transaction holds the
       #     Rust writer (queued writes wait, reads do not); a transaction waits for writes already admitted; a pending
       #     nested transaction never commits and disconnect always ends; private-page reads on a Rust store match
-      #     PGLite and are compared; CLI parity on a Rust brain against PGLite (no diverged command) and --source
+      #     PGLite and are compared; CLI parity on a Rust brain against PGLite (no diverged or unproven command, at
+      #     least EQUAL_FLOOR equal; refused commands are listed in the job summary and do not fail) and --source
       #     reaches the Rust brain. This job owns these files, so the stress gate does not stress them where no addon
       #     exists; the steps after the pool fail a lane that ran no test.
       # Every lane's log is printed in its own group after the pool ends; any failed lane fails the step.
@@ -470,6 +473,14 @@ jobs:
               echo "::error::$name failed (exit $rc, ${secs}s): $(cat "$pool/$id.cmd")"; cat "$pool/$id.log"; failed=1
             fi
           done < "$pool/order.txt"
+          # The ratchet: refused cases do not fail a lane, so list their counts where a reader sees them.
+          {
+            echo "### Rust parity: refused cases are reported, not failed"
+            echo '```'
+            grep -h -e '^\[rust parity\] [0-9]* equal' -e '^\[rust parity\] refused (reported' -e '^\[rust arm\] .*: [0-9]* equal to PGLite' "$pool"/*.log || echo "no parity summary line found"
+            echo "Rust arm refused cases: $(cat "$pool"/*.log | grep -c '^\[rust arm\] refused (reported' || true)"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
           exit "$failed"
       # A lane that hangs until the step's or the job's timeout never reaches the log printout above, so keep every
       # lane's log (<id>.name names the lane of <id>.log). A job timeout cancels the job, hence cancelled().

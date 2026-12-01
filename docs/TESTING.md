@@ -565,8 +565,10 @@ GBRAIN_TEST_RUST_ARM=1 bun test test/engine-parity/search.test.ts   # one file; 
   `GBRAIN_TEST_RUST_ENGINE_ADDON` at another addon file to use one you built elsewhere (`bunfig.toml` strips
   `GBRAIN_RUST_ENGINE_ADDON` from a test run, so that name does nothing here).
 - A case that reaches a member or an option the Rust engine refuses must end on the typed `engine_capability_missing`
-  refusal, and only after the member the case declares as its target ran: a refusal from an earlier step (a setup
-  write) leaves the target unproven and fails. Every other case must return what PGLite returns.
+  refusal after its target ran: every declared member was called, or a declared member was called and raised the
+  refusal itself. Such a case is counted refused, printed by name with its member and does not fail. A refusal from an
+  earlier step (a setup write, an undeclared helper) while a declared member has not run leaves the target unproven
+  and fails. Every other case must return what PGLite returns, after calling every declared member.
 - A case that differs on purpose gets a row in `test/rust-expected-divergence/<family>.tsv` (parity file, case name,
   normaliser from `DIVERGENCE_NORMALIZERS` in `test/engine-parity/rust-arm.ts`, reason). Rust must still return a value, both
   answers must be equal after the normaliser, and when the case starts to match PGLite the run fails until the row is
@@ -580,11 +582,13 @@ GBRAIN_TEST_RUST_ARM=1 bun test test/engine-parity/search.test.ts   # one file; 
   list in the helper (one reason each, scoped to the JSON fields and cases that carry the value, never a page body; a
   mask that replaces nothing fails). A `<` already in the output is doubled first, so a literal placeholder never
   matches a masked value. A second PGLite brain must give the same bytes, so a missing mask shows as `unproven`. Only
-  `equal` passes: both runs must succeed with the same bytes. A typed `engine_capability_missing` refusal is `refused`
-  and fails; two runs that both fail are `unproven` and fail, since stderr is not compared. An MCP case compares every
+  `equal` proves parity: both runs must succeed with the same bytes. A typed `engine_capability_missing` refusal is
+  `refused`: it is printed by name with its member and counted in the job summary, and it does not fail the run (the
+  ratchet). `diverged` fails, and two runs that both fail are `unproven` and fail, since stderr is not compared. A brain
+  switches to Rust only when every one of its commands is `equal`. An MCP case compares every
   stdout line up to its reply (and the last case what follows it), and a serve that exits nonzero, on a signal or by
   the watchdog fails every case. Every case is judged in one fixed order before the tests assert, and the run fails
-  when fewer cases are `equal` than `EQUAL_FLOOR`.
+  when fewer cases are `equal` than `EQUAL_FLOOR`. `EQUAL_FLOOR` goes up only in the change that adds equal cases.
   The compare rules are unit-tested in `test/rust-parity-proof.test.ts` (helper: `test/helpers/rust-parity-proof.ts`).
   The test needs the addon from `bun run rust:build` and skips without it;
   `GBRAIN_TEST_REQUIRE_RUST_ADDON=1` makes a missing addon an error, which the Rust engine workflow sets for this test,

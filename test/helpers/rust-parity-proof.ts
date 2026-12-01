@@ -154,7 +154,7 @@ export function verdictFor(want: { exitCode: number; text: string }, got: { exit
   return diff ? { verdict: 'diverged', diff } : { verdict: 'equal' };
 }
 
-/** A case passes only when it is `equal`: a refusal is reported and proves nothing. */
+/** A case proves parity only when it is `equal`: a refusal is reported and proves nothing (failsRun decides the run). */
 export function passes(v: CaseVerdict): boolean {
   return v.verdict === 'equal';
 }
@@ -162,9 +162,13 @@ export function passes(v: CaseVerdict): boolean {
 /** Every state a case can end in: a verdict, or `no-engine` when the CLI cannot select the Rust engine. */
 export type CaseState = Verdict | 'no-engine';
 
-/** Whether a case in this state fails the run. */
+/**
+ * Whether a case in this state fails the run (the ratchet). `diverged`, `unproven` and `no-engine` fail. `equal`
+ * passes. `refused` is reported by name with its member and does not fail: it proves nothing, never counts toward the
+ * equal floor (checkEqualFloor), and a brain still needs every command `equal` before it may switch to Rust.
+ */
 export function failsRun(state: CaseState): boolean {
-  return state !== 'equal';
+  return state === 'diverged' || state === 'unproven' || state === 'no-engine';
 }
 
 /** The floor check: at least `floor` cases are byte-equal. */

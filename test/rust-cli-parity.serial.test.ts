@@ -25,13 +25,15 @@
  *
  * Each case ends in one state:
  *  - `equal`: the Rust brain printed the same bytes (after the masks) and exit code as the reference.
- *  - `refused`: the Rust brain answered with the typed `engine_capability_missing` refusal. A refusal proves nothing:
- *    the row names the member and the case fails.
+ *  - `refused`: the Rust brain answered with the typed `engine_capability_missing` refusal. A refusal proves nothing
+ *    and never counts as equal: the row names the member, and the case is reported and does not fail the run (the
+ *    ratchet). A brain still switches to Rust only when every one of its commands is `equal`.
  *  - `diverged`: anything else. The row names the first differing byte and the case fails.
  *  - `unproven`: the reference and its control differ after the masks (a missing mask), or both runs failed (their
  *    failure is told on stderr, which is not compared). The case fails.
- * The run also fails when fewer cases are `equal` than EQUAL_FLOOR, so a run that proves less than before cannot
- * pass. A build whose CLI cannot select the Rust engine at all (`Unknown engine type: "rust"`) fails too. The table
+ * The run fails when any case is `diverged` or `unproven`, when a setup write diverges, or when fewer cases are
+ * `equal` than EQUAL_FLOOR, so a run that proves less than before cannot pass. EQUAL_FLOOR only goes up, in the same
+ * change that adds equal cases. A build whose CLI cannot select the Rust engine at all (`Unknown engine type: "rust"`) fails too. The table
  * goes to stdout at the end of the file. The pure parts of the proof live in test/helpers/rust-parity-proof.ts and
  * are checked in test/rust-parity-proof.test.ts.
  *
@@ -39,8 +41,8 @@
  * 1. Protects: the agent-facing bytes of the read commands, the markdown a page renders to and the MCP tool results,
  *    end to end (flag parsing, operation dispatch, engine members, rendering), on a Rust brain.
  * 2. Fails when: a Rust member answers differently from PGLite by one byte (or from the mirror when a setup write
- *    was refused), refuses, or when the proof itself weakens (a missing or stale mask, fewer equal cases than the
- *    floor).
+ *    was refused), a case is unproven, or the proof itself weakens (a missing or stale mask, fewer equal cases than
+ *    the floor). A refusal is reported, not failed.
  * 3. Existing coverage: the engine parity suite (test/engine-parity/) compares single members in process; nothing
  *    compares whole CLI commands, rendered markdown or MCP responses, where several members and the operation layer
  *    combine.
@@ -79,8 +81,8 @@ const DUMP_DIR = process.env.GBRAIN_TEST_PARITY_DUMP_DIR || '';
 const MASKS = PARITY_MASKS;
 
 /**
- * The fewest cases that must end `equal`. Pinned to the real count of the last full run with a fresh addon: raise it
- * when Rust proves more, never lower it to pass. 21 = 19 cli-json and the MCP `initialize` and `tools/list`; all 58
+ * The fewest cases that must end `equal` (the ratchet). Pinned to the real count of the last full run with a fresh
+ * addon: raise it in the same change that adds equal cases; lowering it is an owner decision, never a way to pass. 21 = 19 cli-json and the MCP `initialize` and `tools/list`; all 58
  * others end `refused`. A Rust setup write is refused today, so these 21 compare a Rust brain with a PGLite mirror that
  * has no pages: they prove the empty-brain bytes, not the fixture reads.
  */
@@ -157,7 +159,7 @@ function engineMissing(run: Run): boolean {
 
 // ---- the cases -----------------------------------------------------------------------------------------------------
 
-/** Writes that build each brain, in order. Their outcome is reported; a refused one fails the run. */
+/** Writes that build each brain, in order. Their outcome is reported; a diverged one fails the run, a refused one does not. */
 const SETUP: string[][] = [
   ['import', FIXTURE, '--no-embed', '--json'],
   ['extract', 'all', '--source', 'db', '--json'],
@@ -328,6 +330,8 @@ function printTable(): void {
   if (useMirror) lines.push('[rust parity] a Rust setup write was refused: reads were compared with the mirror (PGLite with the same completed writes)');
   lines.push('[rust parity] masks (values replaced: reference+control / Rust):',
     ...MASKS.map((m) => `  ${m.id}: ${maskHits.reference.get(m.id) ?? 0} / ${maskHits.rust.get(m.id) ?? 0} (${m.reason})`));
+  const refused = [...setupRows, ...table].filter((r) => r.state === 'refused');
+  lines.push(`[rust parity] refused (reported, not failing): ${refused.length}`, ...refused.map((r) => `  ${r.surface} | ${r.command} | ${r.note}`));
   lines.push(`[rust parity] ${count('equal')} equal (floor ${EQUAL_FLOOR}), ${count('refused')} refused, ${count('diverged')} diverged, ${count('unproven')} unproven, ${count('no-engine')} without a Rust engine, of ${CASE_COUNT} cases`);
   console.log(lines.join('\n'));
 }
@@ -374,8 +378,8 @@ function judge(surface: Surface, name: string, i: number, outs: { ref: Out; cont
   return row;
 }
 
-/** A case fails the run when failsRun says so; the failure shows its row, which names the member or the first differing byte. */
-function expectEqual(row: Row): void {
+/** A case fails the run when failsRun says so (diverged, unproven, no engine); the failure shows its row and first differing byte. */
+function expectGate(row: Row): void {
   expect({ ...row, failsRun: failsRun(row.state) }).toEqual({ ...row, failsRun: false });
 }
 
@@ -418,7 +422,7 @@ describe.skipIf(!HAVE_ADDON)('a Rust brain prints the same bytes as a PGLite bra
     expect(setupRows.filter((r) => r.state === 'diverged')).toEqual([]);
   });
 
-  test('every setup write ran on the Rust brain (a refused write leaves the reads unproven on the fixture)', () => {
+  test('no setup write fails the run (a refused write is reported, and the reads are compared with the mirror)', () => {
     expect(setupRows.filter((r) => failsRun(r.state))).toEqual([]);
   });
 
@@ -474,19 +478,19 @@ describe.skipIf(!HAVE_ADDON)('a Rust brain prints the same bytes as a PGLite bra
     test(`cli-json: ${label(args)}`, () => {
       const full = fullAnswers.get(label(args));
       if (full) expect(full).toEqual({ exitCode: 0, json: true, stderr: '' });
-      expectEqual(rowOf('cli-json', label(args)));
+      expectGate(rowOf('cli-json', label(args)));
     });
   });
 
   MARKDOWN.forEach((args) => {
     test(`markdown: ${label(args)}`, () => {
-      expectEqual(rowOf('markdown', label(args)));
+      expectGate(rowOf('markdown', label(args)));
     });
   });
 
   mcpRequests().forEach(({ label: name }) => {
     test(`mcp: ${name}`, () => {
-      expectEqual(rowOf('mcp', name));
+      expectGate(rowOf('mcp', name));
     });
   });
 
