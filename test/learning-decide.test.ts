@@ -45,6 +45,7 @@ import { ALL_SOURCES } from '../src/core/source-id.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { readsUnscopedOnPurpose } from './helpers/reads-unscoped.ts';
+import { SAME_BUCKET_AS_OF } from './helpers/claim-pair-as-of.ts';
 
 const SRC = 'source-a';
 const OWNER = 'alice-example';
@@ -124,10 +125,10 @@ for (const backend of testBackends()) {
     const items = async () => (await local('learned', { since: '2000-01-01', limit: 100 }) as LearnedView).items;
     const itemOf = async (kind: string) => (await items()).find(i => i.kind === kind)!;
     const state = async (id: string) => (await engine.executeRaw<{ state: string }>('SELECT state FROM learning_items WHERE id = $1', [id]))[0]?.state;
-    const insertFact = async (fact: string, opts: { visibility?: 'private' | 'world'; claim?: [string, number]; entity?: string; ageDays?: number; source?: string } = {}) => {
+    const insertFact = async (fact: string, opts: { visibility?: 'private' | 'world'; claim?: [string, number]; entity?: string; ageDays?: number; source?: string; asOf?: string } = {}) => {
       const [row] = await engine.executeRaw<{ id: number | string }>(`INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, source, created_at, valid_from, claim_metric, claim_value, claim_unit, claim_period)
-        VALUES ($1, $2, $3, 'fact', $4, $5, now() - make_interval(days => $6), now() - make_interval(days => $6), $7, $8, CASE WHEN $7::text IS NULL THEN NULL ELSE 'USD' END, CASE WHEN $7::text IS NULL THEN NULL ELSE 'monthly' END) RETURNING id`,
-        [SRC, opts.entity ?? ENTITY, fact, opts.visibility ?? 'private', opts.source ?? 'mcp:extract_facts', opts.ageDays ?? 0, opts.claim?.[0] ?? null, opts.claim?.[1] ?? null]);
+        VALUES ($1, $2, $3, 'fact', $4, $5, now() - make_interval(days => $6), COALESCE($9::timestamptz, now() - make_interval(days => $6)), $7, $8, CASE WHEN $7::text IS NULL THEN NULL ELSE 'USD' END, CASE WHEN $7::text IS NULL THEN NULL ELSE 'monthly' END) RETURNING id`,
+        [SRC, opts.entity ?? ENTITY, fact, opts.visibility ?? 'private', opts.source ?? 'mcp:extract_facts', opts.ageDays ?? 0, opts.claim?.[0] ?? null, opts.claim?.[1] ?? null, opts.asOf ?? null]);
       return Number(row!.id);
     };
     const enrich = async (slug: string, title: string, body: string) => {
@@ -295,8 +296,8 @@ for (const backend of testBackends()) {
 
     test('a claim conflict: a remote caller gets the owner command, a local undo rejects the newer fact, and an answer through decide marks it answered', async () => {
       const conflict = async (metric: string) => {
-        await insertFact(`Acme ${metric} is 40000`, { entity: 'companies/acme-example', visibility: 'world', source: 'fixture', ageDays: 1, claim: [metric, 40000] });
-        await insertFact(`Acme ${metric} is 45000`, { entity: 'companies/acme-example', visibility: 'world', source: 'fixture', claim: [metric, 45000] });
+        await insertFact(`Acme ${metric} is 40000`, { entity: 'companies/acme-example', visibility: 'world', source: 'fixture', asOf: SAME_BUCKET_AS_OF.older, claim: [metric, 40000] });
+        await insertFact(`Acme ${metric} is 45000`, { entity: 'companies/acme-example', visibility: 'world', source: 'fixture', asOf: SAME_BUCKET_AS_OF.newer, claim: [metric, 45000] });
       };
       await conflict('mrr');
       await conflict('arr');
@@ -346,8 +347,8 @@ for (const backend of testBackends()) {
         VALUES ($1, 'promise-expire', 'commitment_owed_to_me', $2, 'Bob will share the plan', 'llm_extract')`, [SRC, ENTITY]);
       await importFromContent(engine, 'people/lee-example', page('person', 'Lee Example', 'Lee is a stub.'), { sourceId: SRC });
       await enrich('people/lee-example', 'Lee Example', 'Lee builds boats.');
-      await insertFact('Acme churn is 4', { entity: 'companies/acme-example', visibility: 'world', source: 'fixture', ageDays: 1, claim: ['churn', 4] });
-      await insertFact('Acme churn is 6', { entity: 'companies/acme-example', visibility: 'world', source: 'fixture', claim: ['churn', 6] });
+      await insertFact('Acme churn is 4', { entity: 'companies/acme-example', visibility: 'world', source: 'fixture', asOf: SAME_BUCKET_AS_OF.older, claim: ['churn', 4] });
+      await insertFact('Acme churn is 6', { entity: 'companies/acme-example', visibility: 'world', source: 'fixture', asOf: SAME_BUCKET_AS_OF.newer, claim: ['churn', 6] });
       expect(await engine.getConfig('dream.claim_conflicts.mode')).toBeNull();
       await runCycle(engine, { brainDir: null, phases: ['claim_conflicts', 'learning_derive'] });
       const kinds = ['you_wrote', 'promise_found', 'page_filled', 'conflict_found'];

@@ -562,6 +562,7 @@
           "elapsed_ms": "<volatile>",
           "message": "1 skills, all reachable",
           "name": "resolver_health",
+          "priority": "hygiene",
           "status": "ok"
         },
         {
@@ -588,6 +589,7 @@
           },
           "message": "pglite — serve IPC socket not present; enabled but NO resolve path exists right now: the IPC socket is only bound by a running `gbrain serve` (stdio or --http) — until one is up, hooks/reflex degrade to no_serve on this brain (host capability may still supply pointers; policy skill carries otherwise) — policy skill not installed; run `gbrain integrations install retrieval-reflex --target <host-repo>`",
           "name": "retrieval_reflex_health",
+          "priority": "hygiene",
           "readiness_state": "not_applicable",
           "severity": "info",
           "status": "ok"
@@ -597,6 +599,7 @@
           "elapsed_ms": "<volatile>",
           "message": "no verb calls recorded yet (sidecar appears on first remember/recall/entity/synthesize/forget)",
           "name": "memory_verbs_usage",
+          "priority": "hygiene",
           "status": "ok"
         },
         {
@@ -604,6 +607,7 @@
           "elapsed_ms": "<volatile>",
           "message": "1/1 skills pass",
           "name": "skill_conformance",
+          "priority": "hygiene",
           "status": "ok"
         },
         {
@@ -611,6 +615,7 @@
           "elapsed_ms": "<volatile>",
           "message": "1 skill(s) compliant or exempt",
           "name": "skill_brain_first",
+          "priority": "hygiene",
           "status": "ok"
         },
         {
@@ -618,6 +623,7 @@
           "elapsed_ms": "<volatile>",
           "message": "No skills.lock.json in <home>/skills — integrity check not applicable",
           "name": "skills_manifest_integrity",
+          "priority": "hygiene",
           "status": "ok"
         },
         {
@@ -696,6 +702,7 @@
           "fix_unavailable_reason": "unstructured",
           "message": "65 new built-in skill(s) available that this workspace hasn't installed: academic-verify, archive-crawler, article-enrichment, ask-user, blog-ingest, book-mirror, brain-ingest-gate, brain-link-discipline, … +57 more. Add them with `gbrain skillpack sync`.",
           "name": "skill_currency",
+          "priority": "hygiene",
           "status": "warn"
         },
         {
@@ -703,6 +710,7 @@
           "elapsed_ms": "<volatile>",
           "message": "skill preconditions not checked (no connected brain)",
           "name": "skill_preconditions",
+          "priority": "hygiene",
           "status": "ok"
         },
         {
@@ -721,6 +729,7 @@
           "elapsed_ms": "<volatile>",
           "message": "1 skill(s), 0 KB, 0 gbrain invocation(s) (0 with undeclared subcommands, flags checked); no findings",
           "name": "skill_health",
+          "priority": "hygiene",
           "status": "ok"
         },
         {
@@ -733,6 +742,7 @@
           "elapsed_ms": "<volatile>",
           "message": "memorable relay off (default)",
           "name": "memorable_relay_health",
+          "priority": "hygiene",
           "status": "ok"
         },
         {
@@ -747,6 +757,7 @@
           "elapsed_ms": "<volatile>",
           "message": "ambient writeback off (default; file-plane mirror — database unreachable)",
           "name": "memory_writeback",
+          "priority": "hygiene",
           "status": "ok"
         },
         {
@@ -788,6 +799,7 @@
           },
           "message": "5 setup migration(s) not run yet on this new brain (pending_fresh_install: 0.11.0, 0.14.0, 0.22.4, 0.28.0, 0.53.0). Expected after gbrain init, not a failed upgrade.",
           "name": "minions_migration",
+          "priority": "p0",
           "severity": "info",
           "status": "ok"
         },
@@ -796,6 +808,7 @@
           "elapsed_ms": "<volatile>",
           "message": "mode=notify; channel=stable (config)",
           "name": "self_upgrade_health",
+          "priority": "hygiene",
           "status": "ok"
         },
         {
@@ -803,6 +816,7 @@
           "elapsed_ms": "<volatile>",
           "message": "Bun <bun-version> (minimum 1.4.4)",
           "name": "bun_runtime",
+          "priority": "hygiene",
           "status": "ok"
         },
         {
@@ -810,6 +824,7 @@
           "elapsed_ms": "<volatile>",
           "message": "disabled (opt-in). Enable with: gbrain config set autopilot.nightly_quality_probe.enabled true",
           "name": "nightly_quality_probe_health",
+          "priority": "hygiene",
           "status": "ok"
         },
         {
@@ -817,6 +832,7 @@
           "elapsed_ms": "<volatile>",
           "message": "No progressive-batch operations in the last 7 days",
           "name": "progressive_batch_audit_health",
+          "priority": "hygiene",
           "status": "ok"
         },
         {
@@ -824,6 +840,7 @@
           "elapsed_ms": "<volatile>",
           "message": "disabled (opt-in; default-on only for search.mode=tokenmax). Enable with: `gbrain config set autopilot.conversation_parser_probe.enabled true`",
           "name": "conversation_parser_probe_health",
+          "priority": "hygiene",
           "status": "ok"
         },
         {
@@ -831,6 +848,7 @@
           "elapsed_ms": "<volatile>",
           "message": "gbrain home is outside any enclosing git worktree.",
           "name": "home_dir_in_worktree",
+          "priority": "hygiene",
           "status": "ok"
         },
         {
@@ -848,6 +866,7 @@
           "elapsed_ms": "<volatile>",
           "message": "No embedding key is set here (VOYAGE_API_KEY or voyage_api_key). No environment variable overrides a different config-plane provider key. This check sees only the environment `gbrain doctor` runs in; a daemon (gbrain serve, autopilot) has its own, and reports a mismatch in its log with a startup warning or embedding_auth_failed.",
           "name": "embedding_key_source",
+          "priority": "hygiene",
           "status": "ok"
         },
         {
@@ -859,6 +878,7 @@
           "elapsed_ms": "<volatile>",
           "message": "No gbrain setup receipt records a provider-use decision for this install; provider calls follow the configured keys.",
           "name": "provider_consent",
+          "priority": "hygiene",
           "readiness_state": "not_applicable",
           "severity": "info",
           "status": "ok"
@@ -882,6 +902,7 @@
           },
           "message": "No agent harness was detected. Wire one when the user picks an agent app.",
           "name": "harness_wiring",
+          "priority": "hygiene",
           "readiness_state": "missing",
           "severity": "info",
           "status": "ok"
@@ -899,6 +920,7 @@
           "elapsed_ms": "<volatile>",
           "message": "No agent dead ends in the last 7 days (0 non-success event(s) logged).",
           "name": "agent_contract",
+          "priority": "hygiene",
           "status": "ok"
         },
         {
@@ -906,6 +928,7 @@
           "elapsed_ms": "<volatile>",
           "message": "Not applicable: Rust engine shadow mode is off for this brain.",
           "name": "rust_engine_addon",
+          "priority": "hygiene",
           "readiness_state": "not_applicable",
           "severity": "info",
           "status": "ok"
@@ -941,6 +964,7 @@
           },
           "message": "Skipping DB checks (--fast mode, URL present from config-file-path)",
           "name": "connection",
+          "priority": "p0",
           "readiness_state": "unknown",
           "status": "warn"
         }
@@ -949,6 +973,14 @@
       "db_url_source": "config-file-path",
       "elapsed_ms": "<volatile>",
       "health_score": 90,
+      "priority_counts": {
+        "hygiene_failures": 0,
+        "hygiene_unknown": 0,
+        "hygiene_warnings": 1,
+        "p0_failures": 0,
+        "p0_unknown": 1,
+        "p0_warnings": 0
+      },
       "schema_version": 2,
       "status": "warnings",
       "tier": "standard",

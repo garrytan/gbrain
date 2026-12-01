@@ -30,6 +30,7 @@ let template: Awaited<ReturnType<typeof persistencePostgresTemplate>>;
 let engine: PostgresEngine;
 let close: () => Promise<void>;
 let config: EngineConfig;
+let cloneUrl: string;
 let home: string;
 let contentRoot: string;
 const saved: Record<string, string | undefined> = {};
@@ -38,7 +39,16 @@ function run(args: string[]) {
   const out: string[] = [];
   const err: string[] = [];
   const loadAddon = async () => ({ ok: true as const, addon: { target: 'linux-x64-glibc', engineAbi: 1, engineBuild: 'b1' } as never });
-  return runEngineShadow(args, { out: l => out.push(l), err: l => err.push(l), config: () => config, loadAddon, now: () => NOW })
+  // start opens the primary twice: the managed-storage read, then the hooks. Both open this test's clone, never the shared
+  // DATABASE_URL database (loadConfig's fallback). With an unreachable config URL only the first open (the storage read) fails.
+  let opens = 0;
+  const openPrimary = async () => {
+    if (opens++ === 0 && config.database_url !== cloneUrl) {
+      throw Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' });
+    }
+    return new Proxy(engine, { get: (t, p) => (p === 'disconnect' ? async () => undefined : Reflect.get(t, p, t)) }) as never;
+  };
+  return runEngineShadow(args, { out: l => out.push(l), err: l => err.push(l), config: () => config, loadAddon, openPrimary, now: () => NOW })
     // `start --yes` also warns when the Rust store is not seeded; that warning is not what these tests are about.
     .then(code => ({ code, out, err: err.filter(l => !l.startsWith('engine shadow: warning: the Rust store is not seeded')), text: [...out, ...err].join('\n') }));
 }
@@ -51,7 +61,8 @@ d('engine shadow start on a Postgres brain', () => {
     const [{ db }] = await engine.executeRaw<{ db: string }>('SELECT current_database() AS db');
     const url = new URL(process.env.DATABASE_URL!);
     url.pathname = `/${db}`;
-    config = { engine: 'postgres', database_url: url.toString() };
+    cloneUrl = url.toString();
+    config = { engine: 'postgres', database_url: cloneUrl };
     home = mkdtempSync(join(tmpdir(), 'gbrain-shadow-managed-pg-'));
     contentRoot = join(home, 'content-root');
     mkdirSync(join(contentRoot, 'people'), { recursive: true });
@@ -88,6 +99,10 @@ d('engine shadow start on a Postgres brain', () => {
     expect(go.out).toContain(`storage: ${LINE}`);
     expect(go.text).not.toContain('engine_swap_refused');
     expect(readShadowState(dir())?.storage).toEqual({ managed: true, checked_at: NOW.toISOString() });
+    const [hooked] = await engine.executeRaw<{ n: number }>(`SELECT count(*)::int AS n FROM pg_trigger WHERE tgrelid = 'pages'::regclass AND tgname LIKE 'gbrain_shadow_capture%'`);
+    // The Rust store is not seeded here, so start installs no write capture on this brain and says why (a seeded start hooks it).
+    expect(hooked!.n).toBe(0);
+    expect(go.out.join('\n')).toContain('Writes are not captured or compared until the Rust store is seeded');
     const status = JSON.parse((await run(['status', '--json'])).out.join('\n'));
     expect(status.storage).toEqual({ managed: true, checked_at: NOW.toISOString(), note: LINE });
     expect(await snapshotPersistence(engine)).toEqual(before.tables);

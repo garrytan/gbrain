@@ -59,6 +59,7 @@ fi
 # end-of-run hardening append, and a session's temp table named like a ledger hides it from the guard), and every
 # function that pins one is in PINNED_FUNCTION_NAMES (src/core/function-search-path.ts), which the hardening and the
 # doctor check read. The allowlist half runs only when that file exists (fixture trees have none).
+# A path entry may be a template interpolation (`${quotedSchema(schema)}`, a schema chosen at install); the path still has to end in pg_temp.
 ALLOWLIST_FILE="src/core/function-search-path.ts"
 ALLOWED=""
 if [ -f "$ALLOWLIST_FILE" ]; then
@@ -74,7 +75,7 @@ PATH_BAD="$(printf '%s\n' "$FILES" | GBRAIN_ALLOWED="$ALLOWED" xargs perl -0777 
     my ($name, $rest, $start) = ($1, $3, $-[0]);
     next unless $rest =~ /search_path/i;
     my $line = 1 + (substr($_, 0, $start) =~ tr/\n//);
-    my $path = $rest =~ /search_path\s*(?:=|TO)\s*((?:[\w"]+\s*,\s*)*[\w"]+)/i ? $1 : "(not a fixed list)";
+    my $path = $rest =~ /search_path\s*(?:=|TO)\s*((?:(?:[\w"]+|\$\{[^}]*\})\s*,\s*)*(?:[\w"]+|\$\{[^}]*\}))/i ? $1 : "(not a fixed list)";
     (my $bare = $name) =~ s/^(?:"?public"?\.)?"?([^"]+)"?$/$1/;
     my $templated = $name =~ /^\$\{/;
     print "$ARGV:$line: $bare (search_path = $path does not end in pg_temp)\n" unless $path =~ /(?:^|,)\s*pg_temp$/i;
