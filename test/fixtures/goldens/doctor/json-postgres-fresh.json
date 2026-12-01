@@ -4621,7 +4621,8 @@
             "prefixes": [
               "test/",
               "attachments/",
-              ".raw/"
+              ".raw/",
+              "atoms/_"
             ]
           },
           "elapsed_ms": "<volatile>",
