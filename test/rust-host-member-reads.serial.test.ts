@@ -346,6 +346,33 @@ describeAddon('the brain host\'s own serve --http on a multi-user Rust brain: me
       const next = await callMcp('secret-alice', 'get_page', { slug: 'notes/open' });
       expect({ isError: next.isError, read: next.text.includes(OPEN) }).toEqual({ isError: false, read: true });
     }, 120_000);
+
+    // Each call revalidates the session, then asks the store for the caller record: two store calls. A rebind that lands
+    // between them must refuse the call, not build the record for the member the key now names.
+    test('over HTTP: a rebind right after the session revalidates a call refuses that call, and reads nothing as that member', async () => {
+      const rebind = async (member: string) => bindCredential(engine as never, { kind: 'token', id: String((await aliceRow()).id) }, { member });
+      const store = (engine as unknown as { openStoreIfOpen(caller: string): { brain: object; readBrain?: object } }).openStoreIfOpen('serveHttp');
+      const brain = (store.readBrain ?? store.brain) as { checkScope(handle: string): Promise<unknown> };
+      const real = brain.checkScope.bind(brain);
+      let armed = true;
+      let fired = false;
+      brain.checkScope = async (handle: string) => {
+        const out = await real(handle);
+        if (armed) { armed = false; fired = true; await rebind('bob-example'); }
+        return out;
+      };
+      try {
+        const raced = await callMcp('secret-alice', 'get_page', { slug: 'notes/bob' });
+        expect(fired).toBe(true);
+        expect({ isError: raced.isError, code: raced.code, read: raced.raw.includes(BOB) })
+          .toEqual({ isError: true, code: 'permission_denied', read: false });
+      } finally {
+        delete (brain as { checkScope?: unknown }).checkScope;
+        await rebind('alice-example');
+      }
+      const next = await callMcp('secret-alice', 'get_page', { slug: 'notes/open' });
+      expect({ isError: next.isError, read: next.text.includes(OPEN) }).toEqual({ isError: false, read: true });
+    }, 120_000);
   });
 
   test('bob-example cannot read the owner\'s private page', async () => {
