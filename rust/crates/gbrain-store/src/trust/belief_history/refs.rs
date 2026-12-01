@@ -5,18 +5,18 @@
 //!   text is the slug whole (it may be empty, may hold a quote, a colon or a backslash, and has no length limit).
 //!
 //! A reference is parsed from the one string that holds it, so it gives exactly one slug, however long the slug is and whatever it
-//! holds. The fields an event carries them in are the fixed list below; a field outside the list holds free text and is not read.
-//! An event that does not parse by this grammar names pages that cannot be checked, so the caller hides it.
+//! holds. Which fields an event may carry, and what each is, is the allowlist table in `table.rs`, by the event's subject kind and
+//! event type: an event of a kind the table does not list, one that carries a field the table does not list for its kind, or one whose
+//! value or cause is not an object, names pages that cannot be checked, so the caller hides it. Free text is never read for a page.
 //!
 //! - subject key (a JSON array, by its first element): `["p", ref]`, `["f", ref, version, fingerprint, visibility]`,
 //!   `["t", ref, claim, ordinal]`, `["h", ref, kind, fingerprint]`, `["o", entity, dimension, value, origin|null, from|null]`,
 //!   `["l", from, to, type, source|null, origin|null]`, `["lt", <an "l" array>, kind, occurred, producer]` and `["coverage"]`.
-//! - value: an object or null; for a fact, `entity` is a reference or null.
-//! - cause: `replaces`, `replaced_by` and `from_key` are subject keys, `inputs` is a list of objects whose `subject_key` is a subject
-//!   key, `from_lifetime` is a uuid (a page lifetime), and `label` names pages by slug: `subject_slug`, `entity_slug` and `slug` in
-//!   the event's own source, `from`, `to` and `origin` as `[source id, slug]`.
+//! - a value or cause field is read by its class in the table: a lifetime (a uuid), a reference, a subject key, a slug in the event's
+//!   own source (a fact label's `entity_slug` also as a bare entity name), a list of slugs, or a `[source id, slug]` pair.
 
-use serde_json::Value;
+use super::table::{self, Class, Field, Fields};
+use serde_json::{Map, Value};
 
 /// A page an event names by reference.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -143,64 +143,75 @@ pub(super) fn key_refs(key: &str) -> Option<Vec<PageRef>> {
     Some(out)
 }
 
-/// A cause field that is absent or null, or else the value.
-fn present<'a>(cause: &'a Value, field: &str) -> Option<&'a Value> {
-    cause.get(field).filter(|v| !v.is_null())
-}
-
-fn cause_refs(cause: &Value, named: &mut Named) -> Option<()> {
-    if !cause.is_object() {
-        return None;
-    }
-    for field in ["replaces", "replaced_by", "from_key"] {
-        if let Some(key) = present(cause, field) {
-            named.refs.extend(key_refs(key.as_str()?)?);
+/// One field of an event's value or cause by its class: `None` when it is not what its class says.
+fn read_field(class: Class, v: &Value, named: &mut Named) -> Option<()> {
+    match class {
+        Class::Own | Class::Agg => {}
+        Class::Ref => named.refs.push(parse_ref(v.as_str()?)?),
+        Class::Lifetime => {
+            let lifetime = v.as_str()?;
+            if !is_uuid(lifetime) {
+                return None;
+            }
+            named
+                .refs
+                .push(PageRef::Lifetime(lifetime.to_ascii_lowercase()));
         }
-    }
-    if let Some(inputs) = present(cause, "inputs") {
-        for input in inputs.as_array()? {
-            let key = input.as_object()?.get("subject_key")?.as_str()?;
-            named.refs.extend(key_refs(key)?);
+        Class::Key => named.refs.extend(key_refs(v.as_str()?)?),
+        Class::Slug | Class::Eslug => {
+            let slug = v.as_str()?.to_owned();
+            if class == Class::Eslug {
+                named.entity_slug = Some(slug.clone());
+            }
+            named.own_slugs.push(slug);
         }
-    }
-    if let Some(lifetime) = present(cause, "from_lifetime") {
-        let lifetime = lifetime.as_str()?;
-        if !is_uuid(lifetime) {
-            return None;
-        }
-        named
-            .refs
-            .push(PageRef::Lifetime(lifetime.to_ascii_lowercase()));
-    }
-    if let Some(label) = present(cause, "label") {
-        let label = label.as_object()?;
-        for field in ["subject_slug", "entity_slug", "slug"] {
-            if let Some(slug) = label.get(field).filter(|v| !v.is_null()) {
-                let slug = slug.as_str()?.to_owned();
-                if field == "entity_slug" {
-                    named.entity_slug = Some(slug.clone());
-                }
-                named.own_slugs.push(slug);
+        Class::Slugs => {
+            for slug in v.as_array()? {
+                named.own_slugs.push(slug.as_str()?.to_owned());
             }
         }
-        for field in ["from", "to", "origin"] {
-            if let Some(pair) = label.get(field).filter(|v| !v.is_null()) {
-                let pair = pair.as_array()?;
-                if pair.len() != 2 {
-                    return None;
+        Class::Pair => {
+            let pair = v.as_array()?;
+            if pair.len() != 2 {
+                return None;
+            }
+            named
+                .label_pages
+                .push((pair[0].as_str()?.to_owned(), pair[1].as_str()?.to_owned()));
+        }
+    }
+    Some(())
+}
+
+/// The fields of one object, each listed in `spec` and read by its class; `None` when one is not listed or not as its class says.
+fn read_fields(object: &Map<String, Value>, spec: &Fields, named: &mut Named) -> Option<()> {
+    for (name, v) in object {
+        let field = spec.get(name)?;
+        if v.is_null() {
+            continue;
+        }
+        match field {
+            Field::Leaf(class) => read_field(*class, v, named)?,
+            Field::Object { list, fields } => {
+                let items = if *list {
+                    v.as_array()?.iter().collect()
+                } else {
+                    vec![v]
+                };
+                for item in items {
+                    read_fields(item.as_object()?, fields, named)?;
                 }
-                named
-                    .label_pages
-                    .push((pair[0].as_str()?.to_owned(), pair[1].as_str()?.to_owned()));
             }
         }
     }
     Some(())
 }
 
-/// Every page the event names, by the grammar; `None` when its key, value or cause does not parse by it.
+/// Every page the event names, by the grammar and the table of its kind; `None` when its kind is not in the table, or its key, value
+/// or cause does not parse by it, or carries a field the table does not list for the kind.
 pub(super) fn named_pages(
     subject_kind: &str,
+    event_type: &str,
     subject_key: &str,
     value: Option<&Value>,
     cause: &Value,
@@ -209,18 +220,13 @@ pub(super) fn named_pages(
         refs: key_refs(subject_key)?,
         ..Named::default()
     };
+    let shape = table::shape(subject_kind, event_type, value)?;
     match value {
         None | Some(Value::Null) => {}
-        Some(Value::Object(fields)) => {
-            if subject_kind == "fact"
-                && let Some(entity) = fields.get("entity").filter(|v| !v.is_null())
-            {
-                named.refs.push(parse_ref(entity.as_str()?)?);
-            }
-        }
+        Some(Value::Object(fields)) => read_fields(fields, &shape.value, &mut named)?,
         Some(_) => return None,
     }
-    cause_refs(cause, &mut named)?;
+    read_fields(cause.as_object()?, &shape.cause, &mut named)?;
     Some(named)
 }
 
@@ -257,12 +263,13 @@ mod tests {
             assert_eq!(key_refs(&key), Some(vec![slug(hostile)]));
             let value = json!({ "entity": text });
             assert_eq!(
-                named_pages("fact", &key, Some(&value), &json!({})).map(|n| n.refs),
+                named_pages("fact", "fact.asserted", &key, Some(&value), &json!({}))
+                    .map(|n| n.refs),
                 Some(vec![slug(hostile), slug(hostile)])
             );
             let cause = json!({ "from_key": key });
             assert_eq!(
-                named_pages("fact", &key, None, &cause).map(|n| n.refs),
+                named_pages("fact", "fact.adopted", &key, None, &cause).map(|n| n.refs),
                 Some(vec![slug(hostile), slug(hostile)])
             );
         }
@@ -288,16 +295,16 @@ mod tests {
 
     #[test]
     fn quotes_and_markers_in_free_text_name_no_page() {
-        // One ref, then many quotes and many marker look-alikes in the text of a fact and a cause note: they are not read.
+        // One ref, then many quotes and many marker look-alikes in the text of a fact and its context: they are not read.
         let text = format!(
             "S:{INC}:notes/a {}{}",
             "\"".repeat(32_768),
             "S:".repeat(1000)
         );
-        let value = json!({ "fact": text, "entity": format!("S:{INC}:notes/a") });
-        let cause = json!({ "op": "put_page", "note": text, "context": text });
+        let value = json!({ "fact": text, "context": text, "entity": format!("S:{INC}:notes/a") });
+        let cause = json!({ "op": "put_page" });
         let key = json!(["f", format!("L:{LT}"), 2, "fp", "world"]).to_string();
-        let named = named_pages("fact", &key, Some(&value), &cause).unwrap();
+        let named = named_pages("fact", "fact.asserted", &key, Some(&value), &cause).unwrap();
         assert_eq!(named.refs.len(), 2);
         assert_eq!(named.refs[1], slug("notes/a"));
     }
@@ -382,58 +389,270 @@ mod tests {
         }
     }
 
+    fn page_key() -> String {
+        json!(["p", format!("L:{LT}")]).to_string()
+    }
+
     #[test]
     fn a_value_and_a_cause_that_do_not_parse_name_nothing_checkable() {
-        let key = json!(["p", format!("L:{LT}")]).to_string();
+        let key = page_key();
         let ok = json!({ "op": "put_page" });
-        assert!(named_pages("fact", &key, Some(&json!("text")), &ok).is_none());
-        assert!(named_pages("fact", &key, Some(&json!({ "entity": 5 })), &ok).is_none());
-        assert!(named_pages("fact", &key, Some(&json!({ "entity": "notes/a" })), &ok).is_none());
-        // Only a fact's `entity` is a reference.
-        assert!(named_pages("take", &key, Some(&json!({ "entity": "free text" })), &ok).is_some());
+        let fact = |value: Value, cause: &Value| {
+            named_pages("fact", "fact.asserted", &key, Some(&value), cause)
+        };
+        assert!(fact(json!("text"), &ok).is_none());
+        assert!(fact(json!({ "entity": 5 }), &ok).is_none());
+        assert!(fact(json!({ "entity": "notes/a" }), &ok).is_none());
+        // Only a field the table says is a reference is read as one.
+        assert!(
+            named_pages(
+                "take",
+                "take.asserted",
+                &key,
+                Some(&json!({ "claim": "free text" })),
+                &ok
+            )
+            .is_some()
+        );
+        assert!(
+            named_pages(
+                "take",
+                "take.asserted",
+                &key,
+                Some(&json!({ "entity": "free text" })),
+                &ok
+            )
+            .is_none()
+        );
         for bad in [
             json!("text"),
-            json!({ "from_key": 5 }),
-            json!({ "from_key": "not a key" }),
+            json!({ "replaces": 5 }),
+            json!({ "replaces": "not a key" }),
             json!({ "replaces": "[\"p\"]" }),
+            json!({ "label": "x" }),
+            json!({ "label": { "from": ["a"] } }),
+            json!({ "label": { "slug": 5 } }),
+            json!({ "label": { "subject_slug": 5 } }),
+        ] {
+            assert!(fact(json!({ "fact": "x" }), &bad).is_none(), "{bad}");
+        }
+        let replaced = |cause: Value| named_pages("fact", "fact.retracted", &key, None, &cause);
+        for bad in [
+            json!({ "replaced_by": "not a key" }),
+            json!({ "outcome": "x", "request_id": 5, "row": 5, "label": [] }),
+        ] {
+            assert!(replaced(bad.clone()).is_none(), "{bad}");
+        }
+        let adopted = |cause: Value| named_pages("fact", "fact.adopted", &key, None, &cause);
+        assert!(adopted(json!({ "from_key": 5 })).is_none());
+        assert!(adopted(json!({ "from_lifetime": "x" })).is_none());
+        let retiered = |cause: Value| {
+            named_pages(
+                "fact",
+                "trust.retiered",
+                &key,
+                Some(&json!({ "from": "a", "to": "b" })),
+                &cause,
+            )
+        };
+        for bad in [
             json!({ "inputs": "x" }),
             json!({ "inputs": [5] }),
             json!({ "inputs": [{ "subject_key": "bad" }] }),
-            json!({ "from_lifetime": "x" }),
-            json!({ "label": "x" }),
-            json!({ "label": { "from": ["a"] } }),
-            json!({ "label": { "from": ["a", 5] } }),
-            json!({ "label": { "slug": 5 } }),
         ] {
-            assert!(named_pages("fact", &key, None, &bad).is_none(), "{bad}");
+            assert!(retiered(bad.clone()).is_none(), "{bad}");
         }
+    }
+
+    #[test]
+    fn each_class_names_its_pages() {
+        let key = json!(["f", format!("L:{LT}"), 2, "fp", "world"]).to_string();
         let cause = json!({
+            "op": "put_page",
             "replaces": json!(["f", format!("S:{INC}:notes/a"), 2, "fp", "world"]).to_string(),
-            "replaced_by": json!(["p", format!("L:{LT}")]).to_string(),
-            "inputs": [{ "subject_key": json!(["p", format!("L:{LT}")]).to_string(), "event_key": null }],
-            "from_lifetime": LT,
-            "label": { "subject_slug": "a", "entity_slug": "b", "slug": "c", "from": ["s1", "x"], "to": ["s2", "y"], "origin": null },
-            "row": "facts:12", "run": "r", "note": format!("S:{INC}:hidden"),
+            "label": { "subject_slug": "a", "entity_slug": "b" },
+            "row": "facts:12",
         });
-        let named = named_pages("fact", &key, None, &cause).unwrap();
+        let named = named_pages("fact", "fact.asserted", &key, None, &cause).unwrap();
         assert_eq!(
             named.refs,
-            vec![
-                PageRef::Lifetime(LT.into()),
-                slug("notes/a"),
-                PageRef::Lifetime(LT.into()),
-                PageRef::Lifetime(LT.into()),
-                PageRef::Lifetime(LT.into()),
-            ]
+            vec![PageRef::Lifetime(LT.into()), slug("notes/a")]
         );
-        assert_eq!(named.own_slugs, vec!["a", "b", "c"]);
+        assert_eq!(named.own_slugs, vec!["a", "b"]);
         assert_eq!(named.entity_slug.as_deref(), Some("b"));
+        let moved = json!({
+            "op": "put_page",
+            "from_key": json!(["p", format!("L:{LT}")]).to_string(),
+            "from_lifetime": LT.to_uppercase(),
+            "label": { "from": ["s1", "x"], "to": ["s2", "y"], "origin": null },
+        });
+        let named = named_pages(
+            "link",
+            "link.transferred",
+            &key,
+            Some(&json!({ "link_kind": "mentions" })),
+            &moved,
+        );
+        // A fact key as the key of a link event still parses by the key grammar; the label of a link names pairs.
+        let named = named.unwrap();
+        assert_eq!(named.refs.len(), 3);
+        assert_eq!(named.refs[2], PageRef::Lifetime(LT.into()));
         assert_eq!(
             named.label_pages,
             vec![
                 ("s1".to_owned(), "x".to_owned()),
                 ("s2".to_owned(), "y".to_owned())
             ]
+        );
+        let propagation = json!({ "op": "trust.propagation", "inputs": [{ "subject_key": page_key(), "event_key": "ab" }] });
+        let named = named_pages(
+            "fact",
+            "trust.retiered",
+            &key,
+            Some(&json!({ "from": "a", "to": "b" })),
+            &propagation,
+        )
+        .unwrap();
+        assert_eq!(
+            named.refs,
+            vec![PageRef::Lifetime(LT.into()), PageRef::Lifetime(LT.into())]
+        );
+        let coverage = json!({ "op": "coverage.complete", "unkeyable_slugs": ["x/y"], "unbaselined_slugs": [], "certified": true });
+        let named = named_pages(
+            "coverage",
+            "coverage.complete",
+            &json!(["coverage"]).to_string(),
+            None,
+            &coverage,
+        )
+        .unwrap();
+        assert_eq!(named.own_slugs, vec!["x/y"]);
+    }
+
+    #[test]
+    fn a_rename_names_its_old_and_new_slug_and_the_absorbed_lifetime() {
+        let key = page_key();
+        let cause = json!({ "op": "sync" });
+        let cheap = json!({ "old_slug": "notes/old", "new_slug": "notes/new" });
+        let named = named_pages("page", "page.renamed", &key, Some(&cheap), &cause).unwrap();
+        assert_eq!(named.own_slugs, vec!["notes/old", "notes/new"]);
+        let absorbed =
+            json!({ "old_slug": "notes/old", "new_slug": "notes/new", "absorbed_lifetime": LT });
+        let named = named_pages("page", "page.renamed", &key, Some(&absorbed), &cause).unwrap();
+        assert_eq!(
+            named.refs,
+            vec![PageRef::Lifetime(LT.into()), PageRef::Lifetime(LT.into())]
+        );
+        for bad in [
+            json!({ "old_slug": 5 }),
+            json!({ "absorbed_lifetime": "x" }),
+            json!({ "old_slug": "a", "extra": 1 }),
+        ] {
+            assert!(
+                named_pages("page", "page.renamed", &key, Some(&bad), &cause).is_none(),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_event_of_an_unlisted_kind_or_with_an_unlisted_field_names_nothing_checkable() {
+        let key = page_key();
+        let ok = json!({ "op": "put_page" });
+        // An unknown kind, a kind under the wrong subject, and a type the writers never emit.
+        assert!(named_pages("fact", "fact.invented", &key, None, &ok).is_none());
+        assert!(named_pages("take", "fact.asserted", &key, None, &ok).is_none());
+        assert!(
+            named_pages(
+                "link_transition",
+                "link_transition.asserted",
+                &key,
+                None,
+                &ok
+            )
+            .is_none()
+        );
+        // A field no table row lists, in a value and in a cause.
+        assert!(
+            named_pages(
+                "fact",
+                "fact.asserted",
+                &key,
+                Some(&json!({ "fact": "x", "invented": 1 })),
+                &ok
+            )
+            .is_none()
+        );
+        assert!(
+            named_pages(
+                "fact",
+                "fact.asserted",
+                &key,
+                None,
+                &json!({ "op": "put_page", "note": "x" })
+            )
+            .is_none()
+        );
+        assert!(
+            named_pages(
+                "fact",
+                "fact.asserted",
+                &key,
+                None,
+                &json!({ "op": "put_page", "label": { "invented": "x" } })
+            )
+            .is_none()
+        );
+        // A field of another kind: a take's weight on a fact.
+        assert!(
+            named_pages(
+                "fact",
+                "fact.asserted",
+                &key,
+                Some(&json!({ "weight": 1 })),
+                &ok
+            )
+            .is_none()
+        );
+        // A null field is absent.
+        assert!(
+            named_pages(
+                "fact",
+                "fact.asserted",
+                &key,
+                Some(&json!({ "fact": null, "entity": null })),
+                &ok
+            )
+            .is_some()
+        );
+    }
+
+    #[test]
+    fn a_bulk_summary_is_read_as_its_own_variant() {
+        let key = page_key();
+        let cause = json!({ "op": "trust_backfill", "manifest": "m" });
+        let summary = json!({ "summary": true, "subjects": 3, "to": "unknown" });
+        assert!(named_pages("page", "trust.retiered", &key, Some(&summary), &cause).is_some());
+        // The same cause with a single-subject value lists `manifest` nowhere.
+        assert!(
+            named_pages(
+                "page",
+                "trust.retiered",
+                &key,
+                Some(&json!({ "from": "a", "to": "b" })),
+                &cause
+            )
+            .is_none()
+        );
+        assert!(
+            named_pages(
+                "page",
+                "trust.retiered",
+                &key,
+                Some(&json!({ "summary": true, "invented": 1 })),
+                &cause
+            )
+            .is_none()
         );
     }
 }

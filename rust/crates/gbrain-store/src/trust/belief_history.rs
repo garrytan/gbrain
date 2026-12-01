@@ -242,6 +242,7 @@ struct Facts {
 }
 
 mod refs;
+mod table;
 use refs::PageRef;
 
 const OP: &str = "readBeliefHistoryRows";
@@ -425,10 +426,15 @@ impl RowFacts<'_> {
         if !stream {
             return Ok(false);
         }
-        // The pages the event names, by the grammar of its writers (refs.rs): an event that does not parse by it is not read.
-        let Some(named) =
-            refs::named_pages(&e.subject_kind, &e.subject_key, e.value.as_ref(), &e.cause)
-        else {
+        // The pages the event names, by the grammar of its writers and the table of its kind (refs.rs, table.rs): an event of a kind the
+        // table does not list, or that does not parse by it, is not read.
+        let Some(named) = refs::named_pages(
+            &e.subject_kind,
+            &e.event_type,
+            &e.subject_key,
+            e.value.as_ref(),
+            &e.cause,
+        ) else {
             return Ok(false);
         };
         if self.label_pages_hidden(e, &named)? {
@@ -817,7 +823,7 @@ mod tests {
         let mut base = json!({
             "event_key": key, "source_id": "default", "source_incarnation": incarnation(store),
             "page_lifetime": null, "slug": "people/a", "subject_kind": "take", "subject_key": "k",
-            "event_type": "asserted", "origin": "live", "trust_tier": "owner", "writer_tier": null,
+            "event_type": null, "origin": "live", "trust_tier": "owner", "writer_tier": null,
             "tier_basis": "row", "visibility": "world", "publication_id": PUB, "ord": 0,
             "source_time": null, "valid_from": null, "valid_until": null,
             "value": null, "value_hash": null, "prior_hash": null, "state_hash": "s",
@@ -825,6 +831,13 @@ mod tests {
         });
         for (k, v) in extra.as_object().unwrap() {
             base[k] = v.clone();
+        }
+        // An event is of a kind the writers append (the table lists it): `<subject kind>.asserted`, or a transition's added event.
+        if base["event_type"].is_null() {
+            base["event_type"] = match base["subject_kind"].as_str().unwrap() {
+                "link_transition" => json!("link.transition_added"),
+                kind => json!(format!("{kind}.asserted")),
+            };
         }
         let row: EventInsert = serde_json::from_value(base).unwrap();
         assert_eq!(store.insert_belief_events(&[row]).unwrap(), 1);
@@ -967,10 +980,11 @@ mod tests {
         );
         let link =
             |key: &str| json!({"subject_kind": "link", "subject_key": key, "page_lifetime": L1});
+        let transition = |key: &str| json!({"subject_kind": "link_transition", "subject_key": key, "page_lifetime": L1});
         event(
             &store,
             "a4",
-            link(&json!(["lt", lkey(L2, L1), "kind", "2026-01-01", "producer"]).to_string()),
+            transition(&json!(["lt", lkey(L2, L1), "kind", "2026-01-01", "producer"]).to_string()),
         );
         event(&store, "a5", link(&lkey(L1, L2).to_string()));
         event(&store, "a6", link("not a list"));
@@ -979,7 +993,7 @@ mod tests {
         event(
             &store,
             "b2",
-            link(&json!(["lt", lkey(L1, L1), "kind", "2026-01-01", "producer"]).to_string()),
+            transition(&json!(["lt", lkey(L1, L1), "kind", "2026-01-01", "producer"]).to_string()),
         );
         event(
             &store,
