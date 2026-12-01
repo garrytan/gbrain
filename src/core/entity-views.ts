@@ -164,17 +164,35 @@ export async function entityTimeline(engine: BrainEngine, slug: string, o: ViewR
   const e = await resolveEntity(engine, slug, o);
   if (!e) return { found: false, entity: null, events: [], truncated: false };
   const limit = Math.min(Math.max(1, Math.trunc(o.limit ?? TIMELINE_DEFAULT_LIMIT)), TIMELINE_MAX_LIMIT);
+  const headingRowLimit = Math.max(limit + 1, VIEWS_MAX_FACTS);
   const pattern = `\\m(${e.names.map(escapeRegex).join('|')})\\M`;
-  const timeline = await engine.executeRaw<{ id: number; date: unknown; summary: string; detail: string | null; slug: string; page_id: number; direct: boolean }>(
-    `SELECT t.id, t.date, t.summary, t.detail, p.slug, p.id AS page_id,
-       (p.slug = $2 OR t.summary ~* $3 OR COALESCE(t.detail, '') ~* $3) AS direct
-     FROM timeline_entries t JOIN pages p ON p.id = t.page_id
-     WHERE p.source_id = $1 AND ${readablePage('p')} ${pageGate('p', o)} AND ${projectionEligibleSql('timeline_entries', 't', undefined)}
-       ${o.excludePrivate ? `AND ${privateTimelineEventFilterForCaller('t')}` : ''}
-       AND (p.slug = $2 OR t.summary ~* $3 OR t.detail ~* $3
-         OR (p.body_storage = 'inline' AND (p.compiled_truth ~* $3 OR COALESCE(p.timeline, '') ~* $3)))
-       AND ($4::date IS NULL OR t.date >= $4::date) AND ($5::date IS NULL OR t.date <= $5::date)
-     ORDER BY t.date DESC, t.id DESC LIMIT ${Math.max(limit + 1, VIEWS_MAX_FACTS)}`, [e.source_id, e.slug, pattern, o.after ?? null, o.before ?? null]);
+  const headingPattern = `(^|\\n)[ \\t]{0,3}#{1,6}[ \\t]+[^\\n]*${pattern}`;
+  const timelineFilter = `${projectionEligibleSql('timeline_entries', 't', undefined)} ${o.excludePrivate ? `AND ${privateTimelineEventFilterForCaller('t')}` : ''} AND ($4::date IS NULL OR t.date >= $4::date) AND ($5::date IS NULL OR t.date <= $5::date)`;
+  const timeline = await engine.executeRaw<{ id: number; date: unknown; summary: string; detail: string | null; slug: string; page_id: number; direct: boolean; hp_capped: boolean }>(
+    `WITH heading_pages AS MATERIALIZED (
+       SELECT p.id FROM pages p
+       WHERE p.source_id = $1 AND p.slug <> $2 AND p.body_storage = 'inline'
+         AND ${readablePage('p')} ${pageGate('p', o)}
+         AND EXISTS (SELECT 1 FROM timeline_entries t WHERE t.page_id = p.id AND ${timelineFilter})
+         AND (p.compiled_truth ~* $6 OR COALESCE(p.timeline, '') ~* $6)
+       ORDER BY p.updated_at DESC, p.id DESC LIMIT ${VIEWS_MAX_PAGES + 1}
+     ),
+     direct_rows AS (
+       SELECT t.id, t.date, t.summary, t.detail, p.slug, p.id AS page_id, true AS direct, false AS hp_capped
+       FROM timeline_entries t JOIN pages p ON p.id = t.page_id
+       WHERE p.source_id = $1 AND ${readablePage('p')} ${pageGate('p', o)} AND ${timelineFilter}
+         AND (p.slug = $2 OR t.summary ~* $3 OR t.detail ~* $3)
+       ORDER BY t.date DESC, t.id DESC LIMIT ${limit + 1}
+     ),
+     heading_rows AS (
+       SELECT t.id, t.date, t.summary, t.detail, p.slug, p.id AS page_id, false AS direct,
+         ((SELECT count(*) FROM heading_pages) > ${VIEWS_MAX_PAGES}) AS hp_capped
+       FROM timeline_entries t JOIN pages p ON p.id = t.page_id
+       WHERE t.page_id IN (SELECT id FROM heading_pages LIMIT ${VIEWS_MAX_PAGES}) AND ${timelineFilter}
+       ORDER BY t.date DESC, t.id DESC LIMIT ${headingRowLimit}
+     )
+     SELECT * FROM direct_rows UNION ALL SELECT * FROM heading_rows`,
+    [e.source_id, e.slug, pattern, o.after ?? null, o.before ?? null, headingPattern]);
   const facts = await engine.executeRaw<{ id: string | number; fact: string; source_markdown_slug: string | null; event_ts: unknown; superseded: boolean; ended: boolean }>(
     `SELECT f.id, f.fact, f.source_markdown_slug, f.valid_from AS event_ts, f.superseded_by IS NOT NULL AS superseded,
        (f.valid_until IS NOT NULL AND f.valid_until <= now()) AS ended
@@ -182,7 +200,16 @@ export async function entityTimeline(engine: BrainEngine, slug: string, o: ViewR
        AND ${quarantinedProvenanceFilterFragment('f')} AND ${projectionEligibleSql('facts', 'f', undefined)} ${factGate('f', o)}
        AND ($3::date IS NULL OR f.valid_from >= $3::date) AND ($4::date IS NULL OR f.valid_from < ($4::date + 1))
      ORDER BY f.valid_from DESC, f.id DESC LIMIT ${limit + 1}`, [e.source_id, e.slug, o.after ?? null, o.before ?? null]);
-  const visible = timeline.filter(t => !o.pageAllowed || o.pageAllowed(t.slug));
+  const directCount = timeline.filter(t => t.direct).length;
+  const headingCount = timeline.length - directCount;
+  const headingPagesCapped = timeline.some(t => t.hp_capped);
+  const seenTimelineIds = new Set<number>();
+  const visible = timeline.filter(t => {
+    const id = Number(t.id);
+    if (seenTimelineIds.has(id) || (o.pageAllowed && !o.pageAllowed(t.slug))) return false;
+    seenTimelineIds.add(id);
+    return true;
+  });
   const pageIds = [...new Set(visible.map(t => Number(t.page_id)))];
   const paragraphsByPage = new Map((pageIds.length === 0 ? [] : await engine.executeRaw<{ id: number; body: string }>(
     `SELECT id, compiled_truth || E'\\n\\n' || COALESCE(timeline, '') AS body FROM pages WHERE id = ANY($1::integer[]) AND body_storage = 'inline'`, [pageIds]))
@@ -201,5 +228,6 @@ export async function entityTimeline(engine: BrainEngine, slug: string, o: ViewR
   const order = (a: TimelineEvent, b: TimelineEvent) => a.event_ts.localeCompare(b.event_ts) || a.kind.localeCompare(b.kind)
     || (a.citation.timeline_id ?? a.citation.fact_id ?? 0) - (b.citation.timeline_id ?? b.citation.fact_id ?? 0);
   const newest = events.sort((a, b) => order(b, a)).slice(0, limit);
-  return { found: true, entity: viewEntity(e), events: newest.sort(order), truncated: events.length > limit };
+  return { found: true, entity: viewEntity(e), events: newest.sort(order),
+    truncated: events.length > limit || directCount > limit || headingCount >= headingRowLimit || headingPagesCapped };
 }

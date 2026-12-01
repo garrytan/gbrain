@@ -50,7 +50,7 @@ export const QUOTE_CHARS = 240;
 const FRONTMATTER = /^---\n[\s\S]*?\n---\n/;
 const MANAGED_BEGIN = /^<!---?\s*gbrain:([\w-]+):begin\s*-->$/;
 const MAX_CLAIM_CHARS = 8000;
-const HEADING = /^\s{0,3}(#{1,6})(?:\s+(.*?))?\s*#*\s*$/;
+const HEADING = /^\s{0,3}(#{1,6})(?=[ \t]|$)(?:[ \t]+(.*?))?[ \t]*$/;
 const FENCE = /^\s{0,3}(```|~~~)/;
 const INLINE_CHANGE_CUE = /\b(?:is|are|was|were)\s+(?:now|currently)\b/i;
 const blankOut = (s: string) => s.replace(/[^\n]/g, ' ');
@@ -118,7 +118,7 @@ export function pageParagraphs(body: string): Paragraph[] {
       if (hm) {
         if (kept.length) flush(i - 1);
         const level = hm[1]!.length;
-        const title = normalizeParagraph(stripMarkdown(hm[2] ?? ''));
+        const title = normalizeParagraph(stripMarkdown((hm[2] ?? '').replace(/(?:^|[ \t])#+[ \t]*$/, '')));
         while (headingStack.length > 0 && headingStack[headingStack.length - 1]!.level >= level) headingStack.pop();
         if (title) headingStack.push({ level, text: title });
         return;

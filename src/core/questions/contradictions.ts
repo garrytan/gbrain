@@ -69,14 +69,14 @@ const escapeRegex = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'
 const iso = (v: unknown): string | null => (v === null || v === undefined ? null : new Date(v as string).toISOString());
 
 /** The text a cited item contributes as a template: the paragraph it names, else the whole current page, else its own row text. */
-interface TemplateChunk { text: string; headings?: string[]; pageSlug?: string | null; isFact?: boolean }
+interface TemplateChunk { text: string; headings?: string[]; pageSlug?: string | null; isFact?: boolean; factEntity?: string | null }
 function templateChunks(item: CitedItem, bodies: Map<number, string>): TemplateChunk[] {
   if (item.kind === 'page' && item.page_id !== null) {
     const paragraphs = pageParagraphs(bodies.get(item.page_id) ?? '');
     const selected = item.paragraph_id ? paragraphs.filter(p => p.id === item.paragraph_id) : paragraphs;
     return selected.map(p => ({ text: p.text, headings: p.headings, pageSlug: item.page_slug }));
   }
-  return item.text ? [{ text: item.text, isFact: item.kind === 'fact' }] : [];
+  return item.text ? [{ text: item.text, isFact: item.kind === 'fact', factEntity: item.kind === 'fact' ? item.fact_entity : null }] : [];
 }
 
 /**
@@ -142,7 +142,7 @@ export async function findContradictions(engine: BrainEngine, pin: Pick<PinRow, 
     for (const e of entities.filter(e => pin.scope_entity || s.cited.some(c => c.page_slug === e.slug || c.fact_entity === e.slug))) {
       const known = new Map<string, Set<string>>();
       for (const t of templates) {
-        const headingEntity = t.isFact ? true : t.headings ? headingMatchesEntity(t.headings, e.names, t.pageSlug === e.slug) : false;
+        const headingEntity = t.isFact ? t.factEntity === e.slug : t.headings ? headingMatchesEntity(t.headings, e.names, t.pageSlug === e.slug) : false;
         for (const claim of textClaims(t.text, e.names, { headingEntity })) {
           const attr = canonicalClaimAttribute(claim.attribute);
           known.set(attr, (known.get(attr) ?? new Set()).add(claim.value));

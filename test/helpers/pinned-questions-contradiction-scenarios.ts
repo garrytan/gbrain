@@ -44,10 +44,10 @@ const said = (r: QuestionReceipt, needle: string) => {
   return s;
 };
 
-async function insertFact(engine: BrainEngine, sourceId: string, fact: string, extra: { dimension?: string; value?: string } = {}): Promise<number> {
+async function insertFact(engine: BrainEngine, sourceId: string, fact: string, extra: { dimension?: string; value?: string; entity?: string } = {}): Promise<number> {
   const [row] = await engine.executeRaw<{ id: string }>(
     `INSERT INTO facts (source_id, entity_slug, fact, kind, source, visibility, confidence, valid_from, dimension, value)
-     VALUES ($1, $2, $3, 'fact', 'test', 'world', 1, now(), $4, $5) RETURNING id`, [sourceId, C_ENTITY, fact, extra.dimension ?? null, extra.value ?? null]);
+     VALUES ($1, $2, $3, 'fact', 'test', 'world', 1, now(), $4, $5) RETURNING id`, [sourceId, extra.entity ?? C_ENTITY, fact, extra.dimension ?? null, extra.value ?? null]);
   return Number(row!.id);
 }
 
@@ -220,6 +220,26 @@ export function registerContradictionSuite(label: string, getEngine: () => Brain
       const lisbon = said(await status(engine, sourceId, first.id), 'builds widgets in Lisbon');
       expect(lisbon).toMatchObject({ stale: true, reasons: ['contradicted'] });
       expect(lisbon.conflicts![0]).toMatchObject({ page_slug: 'notes/acme-example-heading', value: 'Porto' });
+    });
+
+    run('GST-4628: a cited fact belonging to another entity does not seed telegraphic claims for this entity', async (engine) => {
+      const sourceId = await seed(engine);
+      await putPage(engine, sourceId, 'companies/beta-example', page('company', 'Beta example', 'Beta example is a logistics partner of Acme example.'));
+      await insertFact(engine, sourceId, 'Based in Austin.', { entity: 'companies/beta-example' });
+      const receipt = (await pinQuestion(localCtx(engine, sourceId), { question: 'What is the Acme example and Beta example partnership in Austin?' }, {
+        chat: async (req) => {
+          const lines = req.user.split('\n').filter(l => /^E\d+: /.test(l));
+          const acmeLine = lines.find(l => l.includes(C_ENTITY));
+          const betaFact = lines.find(l => l.includes('Based in Austin.'));
+          const refs = [acmeLine, betaFact].filter((l): l is string => Boolean(l)).map(l => l.slice(0, l.indexOf(':')));
+          expect(refs).toHaveLength(2);
+          return { text: JSON.stringify({ sentences: [{ text: 'Acme example partners with Beta example on logistics.', cite: refs }], gaps: [] }), usage: null, model: MODEL };
+        },
+      })).receipt as QuestionReceipt;
+      await putPage(engine, sourceId, 'notes/acme-city', page('note', 'Acme city', 'Acme example is based in Denver.'));
+      const after = await status(engine, sourceId, receipt.id);
+      expect(after.freshness).toBe('fresh');
+      expect(after.sentences).toMatchObject({ contradicted: 0 });
     });
 
     run('a page that contradicts another entity leaves this answer alone', async (engine) => {

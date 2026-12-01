@@ -215,4 +215,12 @@ describe('textClaims', () => {
     expect(tc('Beta Corp is based in Boston.', names, { headingEntity: true })).toEqual([]);
     expect(tc('Alice Example is the CEO of Beta Corp.', names, { headingEntity: true })).toEqual([]);
   });
+
+  test('GST-4628: a line of 7+ hashes is not a heading and keeps its immutable paragraph id', () => {
+    const ps = pageParagraphs('Intro.\n\n##########\nAcme example is based in Austin.');
+    expect(ps.map(p => p.id)).toContain('p-2b1e2a443d2a');
+    expect(ps[1]?.headings).toEqual([]);
+    const csharp = pageParagraphs('### C#\n\nUsed for services.');
+    expect(csharp[0]?.headings).toEqual(['C#']);
+  });
 });

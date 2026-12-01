@@ -178,6 +178,31 @@ export function registerEntityViewSuite(label: string, getEngine: () => BrainEng
       expect(view.events[0].citation.anchor).toMatch(/^notes\/q1-review#p-[0-9a-f]{12}$/);
     });
 
+    run('GST-4628: a busy co-mentioning page cannot starve direct timeline rows or force per-row body regex scans', async (engine) => {
+      const sourceId = await seed(engine);
+      const [entityRow] = await engine.executeRaw<{ id: number }>('SELECT id FROM pages WHERE source_id = $1 AND slug = $2', [sourceId, ENTITY]);
+      await engine.executeRaw(`INSERT INTO timeline_entries (page_id, date, source, summary, detail) VALUES ($1, '2020-01-10', 'test', 'Acme example launched pilot', '')`, [entityRow!.id]);
+      const bigBody = `Mentioned Acme example once in passing.\n\n${'Unrelated update paragraph. '.repeat(200)}`;
+      await putPage(engine, sourceId, 'notes/busy-log', page('note', 'Busy Log', bigBody, 'date: 2026-04-01\n'));
+      const [busy] = await engine.executeRaw<{ id: number }>('SELECT id FROM pages WHERE source_id = $1 AND slug = $2', [sourceId, 'notes/busy-log']);
+      await engine.executeRaw(`INSERT INTO timeline_entries (page_id, date, source, summary, detail)
+        SELECT $1, DATE '2025-01-01' + (g % 365), 'test', 'Routine item ' || g, '' FROM generate_series(1, 520) g`, [busy!.id]);
+      const captured: Array<{ sql: string; params?: unknown[] }> = [];
+      const spyEngine = Object.create(engine) as BrainEngine;
+      spyEngine.executeRaw = (async <T>(sql: string, params?: unknown[]) => {
+        captured.push({ sql, params });
+        return engine.executeRaw<T>(sql, params);
+      }) as typeof engine.executeRaw;
+      const view = await local(spyEngine, sourceId, 'entity_timeline', { slug: ENTITY });
+      expect(view.events.map((e: { text: string }) => e.text)).toContain('Acme example launched pilot');
+      expect(view.truncated).toBe(false);
+      const timelineQuery = captured.find(q => /FROM timeline_entries/i.test(q.sql));
+      expect(timelineQuery).toBeDefined();
+      const planRows = await engine.executeRaw<Record<string, string>>(`EXPLAIN ${timelineQuery!.sql}`, timelineQuery!.params);
+      const planText = planRows.map(r => Object.values(r).join(' ')).join('\n');
+      expect(planText).not.toMatch(/Join Filter:[^\n]*compiled_truth/i);
+    });
+
     run('a remote caller does not see a private fact on the timeline', async (engine) => {
       const sourceId = await seed(engine);
       await fact(engine, sourceId, 'Acme example signed a secret lease.', { visibility: 'private', validFrom: '2026-01-01T00:00:00Z' });
