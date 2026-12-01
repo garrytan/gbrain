@@ -646,6 +646,14 @@ Slice g1 also fixed these (coordinator rulings EMBER-L3:0912-PST and EMBER-L3-g1
     (the identity read lists every source with every slug too, so it takes the same pair bound) is at most 4096 bytes
     (`slug_too_long`), and the number of sources the store reads times the bytes of the distinct slugs is at most 16 MiB
     (`probe_too_large`). A refused list makes no native read.
+  - Every list a remote call sends to a member of the argument scope (slugs, refs, patterns, page types, keys, hashes, ids) is bounded
+    before any scope reads for the call: at most 16384 distinct entries in a list (a repeated entry counts once; an object entry counts
+    each time), no string in a list over 4096 bytes (`slug_too_long`), and the strings of all the lists together at most 16 MiB, each
+    entry of an object list counting one byte too (`probe_too_large`). A prefix read (`readPrefixCandidates`, `readPrefixDirs`,
+    `readPrefixTitleMatches`) takes at most 64 patterns and `readSeedTitleSlugs` at most 64 types (`too_many_patterns`,
+    `too_many_types`), because the read compares every pattern with every page and the resolver names two patterns for each
+    directory; a lone `pattern` of `readPrefixCandidates` is at most 4096 bytes (`pattern_too_long`). A text outside a list (a phrase,
+    a title) is not bounded here, only by the size of the request. A call with no grant reads nothing and is not checked.
   - `readEntityIdentityIdsForPages` sends no stored group id. The id of an automatic group is `dedupe-auto/` plus 16 hex digits of an
     unsalted SHA-256 over every member's source and slug, and `person-` ids hold the same kind of hash, so a caller that saw one next
     to a readable member could hash candidate pairs offline and confirm a member it may not read (a page of a source outside the

@@ -824,7 +824,6 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g3 rules of t
     // 4096 distinct slugs of 4096 bytes are 16 MiB for one source (the budget) and 32 MiB for two.
     const heavy = Array.from({ length: 4096 }, (_, i) => `${String(i).padStart(6, '0')}${'x'.repeat(4090)}`);
     const pairRead = ['readPageAliasRows', 'readTextMentionPages'];
-    const byPair = [...pairRead, 'readEntityIdentityIdsForPages'];
     const members: Array<[string, (slugs: string[]) => unknown[]]> = [
       ['readPageAliasRows', slugs => [['default', 'team'], slugs]],
       ['readTextMentionPages', slugs => [['default', 'team'], slugs]],
@@ -845,11 +844,12 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g3 rules of t
     expect(direct).toEqual(Object.fromEntries(members.map(([member]) => [member, {
       oversized: refused('slug_too_long'), twoByteOversized: refused('slug_too_long'), natives: 0,
       twoByteAllowed: 'answered',
-      // The two pair reads take two sources: their product is over the budget. The others take one: at the budget.
-      overBudget: pairRead.includes(member) ? refused('probe_too_large') : 'answered',
-      // The two pair reads and the identity read (the store reads every listed source with every listed slug) refuse over 16384 pairs.
-      overPairs: byPair.includes(member) ? refused('probe_too_large') : 'answered',
-      nativesAfter: pairRead.includes(member) ? 1 : byPair.includes(member) ? 2 : 3,
+      // The two pair reads take two sources: their product is over the budget. The identity read lists the source id with every slug,
+      // and the call's lists count every string in them, so its list of exactly the budget in slug bytes is over too. The two one-source reads are at it.
+      overBudget: [...pairRead, 'readEntityIdentityIdsForPages'].includes(member) ? refused('probe_too_large') : 'answered',
+      // No list names more than 16384 distinct entries: the one-source reads refuse over that count too, as the pair reads and the identity read do.
+      overPairs: refused('probe_too_large'),
+      nativesAfter: member === 'listLivePageTitles' || member === 'listPageAliasNames' ? 2 : 1,
     }])));
     // Through the served client, on an ordinary frame and inside a transaction.
     const served: Record<string, unknown> = {};
@@ -910,8 +910,9 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g3 rules of t
     } finally { spy.mockRestore(); }
     expect(out).toEqual(Object.fromEntries(lists.map(([member, , small]) => [member, {
       tooLong: refused('slug_too_long'),
-      tooMany: small ? refused(small) : refused('probe_too_large'),
-      overBudget: small ? refused(small) : refused('probe_too_large'),
+      // A prefix list over 16384 entries hits the call's list bound first; one of 65 hits its own.
+      tooMany: refused('probe_too_large'),
+      overBudget: refused('probe_too_large'),
       nativesDuringRefusals: 0,
       atTheLimit: 'answered',
       overSmall: small ? refused(small) : undefined,
