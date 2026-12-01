@@ -151,6 +151,7 @@ const READ_WRITE_FLIPS: Statement[] = [
   [String.raw`DO E'BEGIN -- explanation\nSET LOCAL transaction_read_only = on; END'`],
   [String.raw`DO E'BEGIN -- explanation\012SET LOCAL transaction_read_only = on; END'`],
   [String.raw`DO E'BEGIN -- explanation\x0aSET LOCAL transaction_read_only = on; END'`],
+  [String.raw`DO E'BEGIN -- explanation\412SET LOCAL transaction_read_only = on; END'`],
   [String.raw`DO E'BEGIN -- explanation\u000ASET LOCAL transaction_read_only = on; END'`],
   [String.raw`DO U&'BEGIN -- explanation\000ASET LOCAL transaction_read_only = on; END'`],
   [String.raw`SELECT set_config(E'transaction\x5Fread_only', 'on', true)`],

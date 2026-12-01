@@ -218,13 +218,19 @@ const READ_ONLY_SETTINGS = new Set(['TRANSACTION_READ_ONLY', 'DEFAULT_TRANSACTIO
 const READ_ONLY_SETTING_NAMES = new Set(['transaction_read_only', 'default_transaction_read_only']);
 type SqlToken = { kind: 'word' | 'quoted' | 'string' | 'other'; text: string; end: number; plain?: boolean; unicode?: boolean; escape?: boolean };
 
-/** The value of an E'' string's body as PostgreSQL decodes it: \b \f \n \r \t, octal, \x hex, \u and \U code points, `''`. */
+/** The value of an E'' string's body as PostgreSQL decodes it: \b \f \n \r \t, octal and \x hex bytes, \u and \U code points, `''`. */
 function escapedString(raw: string): string {
   const named: Record<string, string> = { b: '\b', f: '\f', n: '\n', r: '\r', t: '\t' };
   return raw.replace(/''|\\(?:([0-7]{1,3})|x([0-9A-Fa-f]{1,2})|u([0-9A-Fa-f]{4})|U([0-9A-Fa-f]{8})|([\s\S]))/g,
     (whole, octal?: string, hex?: string, u4?: string, u8?: string, other?: string) => {
       if (whole === "''") return "'";
-      const code = octal !== undefined ? parseInt(octal, 8) : hex !== undefined ? parseInt(hex, 16) : u4 ?? u8 ? parseInt((u4 ?? u8)!, 16) : undefined;
+      // Octal and \x give one byte (PostgreSQL keeps an octal escape's low byte, so \412 is a newline); a byte of 0x80
+      // or more is part of a non-ASCII character, which is never part of an ASCII keyword or setting name.
+      if (octal !== undefined || hex !== undefined) {
+        const byte = (octal !== undefined ? parseInt(octal, 8) : parseInt(hex!, 16)) & 0xff;
+        return byte < 0x80 ? String.fromCharCode(byte) : '\ufffd';
+      }
+      const code = u4 ?? u8 ? parseInt((u4 ?? u8)!, 16) : undefined;
       if (code !== undefined) return code <= 0x10ffff ? String.fromCodePoint(code) : '';
       return named[other!] ?? other!;
     });
