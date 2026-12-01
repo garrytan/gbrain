@@ -145,7 +145,7 @@ export async function pageIdRefsInGrant<R extends Ref & { id: number | string }>
   return refs.filter(r => grant.has(r.source_id) || (extra.has(r.source_id) && core.has(Number(r.id))));
 }
 
-/** A plain record: what a decoded frame holds for an object. A view over bytes, a list, a map and an instance of another class are not. */
+/** A plain record (what a decoded frame holds for an object). A view over bytes, a list, a map and an instance of another class are not. */
 const isPlainRecord = (given: unknown): given is Raw => {
   if (typeof given !== 'object' || given === null || Array.isArray(given)) return false;
   const proto = Object.getPrototypeOf(given);
