@@ -24,7 +24,7 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import type { PageReadScope } from '../types.ts';
-import { CHANGE_CUE, deriveSlotEnds, SLOT_DIMENSIONS } from '../facts/slots.ts';
+import { CHANGE_CUE, deriveSlotEnds, SLOT_DIMENSION_ALIASES, SLOT_DIMENSIONS } from '../facts/slots.ts';
 import { factEntitySlugs } from '../mentions/siblings.ts';
 import { BASENAME_DIRS, fallbackSlugify } from '../entities/resolve.ts';
 import { namedEntity } from './entity-anchor.ts';
@@ -68,7 +68,7 @@ const DIMENSION_CUES: ReadonlyArray<readonly [string, RegExp, RegExp | null]> = 
   ['employer', /\b(employers?|compan(?:y|ies)|work(?:s|ed|ing)? (?:at|for))\b/i, /\b(employers|companies)\b/i],
   ['location', /\b(cit(?:y|ies)|locations?|lived|lives?|living|based in|relocat(?:ed|es|ing)|moved)\b/i, /\b(cities|locations)\b/i],
   ['team', /\b(teams|departments?|divisions?|squads?|(?:which|what|every|each|the|his|her|their|'s)\s+team)\b/i, null],
-  ['manager', /\b(managers?|boss(?:es)?|supervisors?|report(?:s|ed|ing)? to)\b/i, /\b(managers|bosses|supervisors)\b/i],
+  ['manager', /\b(managers?|boss(?:es)?|supervisors?|report(?:s|ed|ing)? to)\b/i, null],
   ['compensation', /\b(compensations?|salar(?:y|ies)|wages?|stipends?|paychecks?|pay bands?)\b/i, /\b(compensations|salaries|wages|stipends|paychecks|pay bands)\b/i],
   ['education', /\b(education|schools?|universit(?:y|ies)|colleges?|degrees?|alma maters?)\b/i, null],
   ['advisor', /\b(advisors?|advisers?|mentors?|coaches?)\b/i, null],
@@ -112,6 +112,7 @@ const DIMENSION_FACT_CUES: ReadonlyMap<string, RegExp> = new Map([
 
 /** Sub-attribute dimension aliases for multi-valued dimensions handled on the general dated-fact path. */
 const MULTI_VALUE_DIM_ALIASES: Readonly<Record<string, readonly string[]>> = {
+  pricing: ['pricing', 'price', 'fee', 'rate'],
   address: ['address', 'mailing_address', 'office_address', 'home_address', 'headquarters', 'hq'],
   education: ['education', 'school', 'university', 'college', 'degree', 'alma_mater'],
   advisor: ['advisor', 'adviser', 'mentor', 'coach'],
@@ -123,11 +124,22 @@ const MULTI_VALUE_DIM_ALIASES: Readonly<Record<string, readonly string[]>> = {
   project: ['project', 'initiative', 'program'],
 };
 
+const SLOT_DIM_REVERSE_ALIASES: ReadonlyMap<string, readonly string[]> = (() => {
+  const map = new Map<string, string[]>();
+  for (const [alias, canonical] of Object.entries(SLOT_DIMENSION_ALIASES)) {
+    const list = map.get(canonical);
+    if (list) list.push(alias);
+    else map.set(canonical, [alias]);
+  }
+  return map;
+})();
+
 function expandAllowedDimensions(dims: readonly string[]): string[] {
   const out = new Set<string>();
   for (const d of dims) {
     out.add(d);
     for (const alias of MULTI_VALUE_DIM_ALIASES[d] ?? []) out.add(alias);
+    for (const alias of SLOT_DIM_REVERSE_ALIASES.get(d) ?? []) out.add(alias);
   }
   return [...out];
 }
@@ -209,7 +221,7 @@ function temporalWindowMatch(
   for (let i = 0; i < windows.length; i++) {
     const w = windows[i]!;
     if (from >= w.start && from <= w.end) return { tier: 2, windowIdx: i };
-    if (coverIdx === -1 && from < w.start && (until === null || until >= w.start)) coverIdx = i;
+    if (coverIdx === -1 && from < w.start && (until === null || until > w.start)) coverIdx = i;
   }
   return coverIdx >= 0 ? { tier: 1, windowIdx: coverIdx } : { tier: 0, windowIdx: -1 };
 }
@@ -300,40 +312,48 @@ interface RankedHistoryEntry {
   windowIdx: number;
 }
 
-function orderSlotStints(rows: ReadonlyArray<Omit<FactCandidate, 'entity'>>, windows: readonly DayRange[] = []): RankedHistoryEntry[] {
+function orderSlotStints(
+  rows: ReadonlyArray<Omit<FactCandidate, 'entity'>>,
+  windows: readonly DayRange[] = [],
+  canonicalSlug?: string,
+): RankedHistoryEntry[] {
   const values = rows.map(r => ({ ...r, id: Number(r.id), entity: true }));
   const lastHashByDim = new Map<string, string | null | undefined>();
-  const headsByDim = new Map<string, Array<{ row: FactCandidate; effectiveUntil: Date | string | null }>>();
-  const heads: Array<{ row: FactCandidate; effectiveUntil: Date | string | null }> = [];
+  const heads: FactCandidate[] = [];
   const restatements: FactCandidate[] = [];
   for (const r of values) {
     const dimKey = r.dimension ?? '';
     if (!lastHashByDim.has(dimKey) || lastHashByDim.get(dimKey) !== r.value_hash) {
-      const dimHeads = headsByDim.get(dimKey) ?? [];
-      const prev = dimHeads.at(-1);
-      if (prev && prev.effectiveUntil == null && r.valid_from != null) prev.effectiveUntil = r.valid_from;
-      const entry = { row: r, effectiveUntil: r.valid_until ?? null };
-      dimHeads.push(entry);
-      headsByDim.set(dimKey, dimHeads);
-      heads.push(entry);
+      heads.push(r);
       lastHashByDim.set(dimKey, r.value_hash);
     } else {
       restatements.push(r);
     }
   }
   if (!windows.length) {
-    return [...heads.map(h => h.row).reverse(), ...restatements.reverse()].map(row => ({ row, dateTier: 0, windowIdx: -1 }));
+    return [...heads.reverse(), ...restatements.reverse()].map(row => ({ row, dateTier: 0, windowIdx: -1 }));
   }
-  const scoredHeads: RankedHistoryEntry[] = heads.map(h => {
-    const m = temporalWindowMatch(h.row.valid_from, h.effectiveUntil, windows);
-    return { row: h.row, dateTier: m.tier, windowIdx: m.windowIdx };
-  });
-  scoredHeads.sort((a, b) => b.dateTier - a.dateTier || factRecency(b.row) - factRecency(a.row) || b.row.id - a.row.id);
-  const scoredRestatements: RankedHistoryEntry[] = restatements.map(row => {
-    const m = temporalWindowMatch(row.valid_from, row.valid_until, windows);
+  const derivedEnds = deriveSlotEnds(values.flatMap(r =>
+    r.entity_slug && r.dimension && r.value_hash
+      ? [{
+          id: r.id,
+          source_id: r.source_id,
+          entity_slug: canonicalSlug ?? r.entity_slug,
+          dimension: r.dimension,
+          value_hash: r.value_hash,
+          valid_from: r.valid_from,
+          source_markdown_slug: r.source_markdown_slug ?? null,
+          fact: r.fact,
+        }]
+      : [],
+  ));
+  const scoreRow = (row: FactCandidate): RankedHistoryEntry => {
+    const effectiveUntil = row.valid_until ?? derivedEnds.get(row.id) ?? null;
+    const m = temporalWindowMatch(row.valid_from, effectiveUntil, windows);
     return { row, dateTier: m.tier, windowIdx: m.windowIdx };
-  });
-  scoredRestatements.sort((a, b) => b.dateTier - a.dateTier || factRecency(b.row) - factRecency(a.row) || b.row.id - a.row.id);
+  };
+  const scoredHeads = heads.map(scoreRow).sort((a, b) => b.dateTier - a.dateTier || factRecency(b.row) - factRecency(a.row) || b.row.id - a.row.id);
+  const scoredRestatements = restatements.map(scoreRow).sort((a, b) => b.dateTier - a.dateTier || factRecency(b.row) - factRecency(a.row) || b.row.id - a.row.id);
   return [...interleaveByWindow(scoredHeads, windows.length), ...interleaveByWindow(scoredRestatements, windows.length)];
 }
 
@@ -484,6 +504,16 @@ export interface SlotHistory {
  * unslotted dated facts), or null when the query is not a history question or names zero/several entities.
  * Throws on a read error (the block reports facts_history_unavailable).
  */
+function stripEntityName(query: string, slug: string, pageTitle: string | null): string {
+  const names = [pageTitle, slug.split('/').pop()?.replace(/-/g, ' ')].filter((s): s is string => !!s && s.trim().length > 1);
+  let out = query;
+  for (const name of names) {
+    const escaped = name.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+');
+    out = out.replace(new RegExp('(?<![\\p{L}\\p{N}])' + escaped + '(?![\\p{L}\\p{N}])', 'giu'), ' ');
+  }
+  return out;
+}
+
 export async function readSlotHistory(
   engine: BrainEngine,
   query: string,
@@ -491,15 +521,20 @@ export async function readSlotHistory(
   readScope: PageReadScope,
   asOf?: string,
 ): Promise<SlotHistory | null> {
-  const allDims = matchedHistoryDimensions(query, asOf);
-  const slotDims = allDims.filter(d => SLOT_DIMENSIONS.has(d));
-  const isGeneral = allDims.length === 0 && isTemporalHistoryQuery(query, asOf);
-  if (!allDims.length && !isGeneral) return null;
+  const initialDims = matchedHistoryDimensions(query, asOf);
+  if (!initialDims.length && !isTemporalHistoryQuery(query, asOf)) return null;
 
   const sourceIds = scope.sourceIds?.length ? scope.sourceIds : [scope.sourceId ?? 'default'];
   const page = await namedEntity(engine, query, { ...readScope, sourceId: undefined, sourceIds });
   const named = page ? { source_id: page.source_id, entity_slug: page.slug } : await matchUnbackedKey(engine, query, scope);
   if (!named) return null;
+
+  const attrQuery = stripEntityName(query, named.entity_slug, page?.title ?? null);
+  const allDims = matchedHistoryDimensions(attrQuery, asOf);
+  const slotDims = allDims.filter(d => SLOT_DIMENSIONS.has(d));
+  const isGeneral = allDims.length === 0 && isTemporalHistoryQuery(attrQuery, asOf);
+  if (!allDims.length && !isGeneral) return null;
+
   const keys = await entityKeys(engine, named.source_id, named.entity_slug, readScope);
   const windows = extractTemporalWindows(query, asOf);
   const targetWindows = windows.length ? windows : undefined;
@@ -510,7 +545,7 @@ export async function readSlotHistory(
       readSlotRows(engine, scope, slotTargets),
       readEntityDatedFacts(engine, scope, keys.source_id, keys.slugs, { allowedDimensions: expandAllowedDimensions(allDims), targetWindows }),
     ]);
-    const slotted = orderSlotStints(slotRows, windows);
+    const slotted = orderSlotStints(slotRows, windows, keys.canonical);
     const slottedIds = new Set(slotted.map(e => e.row.id));
     const unslottedPool = datedRows.filter(r => !slottedIds.has(r.id));
     const { tier1, fallback } = selectTemporalFacts(query, allDims, keys, page?.title ?? null, unslottedPool, slotted.length > 0, windows);

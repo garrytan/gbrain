@@ -10,21 +10,22 @@ import { normalizeDimension } from '../chronicle/ontology.ts';
 /**
  * Single-valued dimensions a fact slot may carry after normalizeDimension and slot aliases.
  * Each dimension holds at most one active value per entity at a time so deriveSlotEnds can close prior stints safely.
- * Multi-valued attributes (address, policy, advisor, board, project, owner, education, relation, deadline) stay out of
- * SLOT_DIMENSIONS and are served by the general dated-fact history arm in slot-history.ts without auto-ending peers.
+ * Multi-valued attributes (pricing, address, policy, advisor, board, project, owner, education, relation, deadline)
+ * stay out of SLOT_DIMENSIONS and are served by the general dated-fact history arm in slot-history.ts without
+ * auto-ending concurrent peers.
  */
 export const SLOT_DIMENSIONS: ReadonlySet<string> = new Set([
   'location', 'employer', 'role',
-  'team', 'manager', 'compensation', 'status', 'plan', 'pricing', 'valuation', 'budget',
+  'team', 'manager', 'compensation', 'status', 'plan', 'valuation', 'budget',
 ]);
 
-const SLOT_DIMENSION_ALIASES: Readonly<Record<string, string>> = {
+/** Aliases mapped onto SLOT_DIMENSIONS by normalizeSlot; also expanded on ontology history reads. */
+export const SLOT_DIMENSION_ALIASES: Readonly<Record<string, string>> = {
   department: 'team', division: 'team', squad: 'team', org_unit: 'team',
   boss: 'manager', supervisor: 'manager', reports_to: 'manager',
   salary: 'compensation', pay: 'compensation', comp: 'compensation', wage: 'compensation', stipend: 'compensation',
   stage: 'status', phase: 'status', state: 'status',
   tier: 'plan', subscription: 'plan', package: 'plan',
-  price: 'pricing', fee: 'pricing', rate: 'pricing',
   market_cap: 'valuation',
   spending_limit: 'budget', spend_cap: 'budget', spending_cap: 'budget',
 };

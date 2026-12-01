@@ -3,11 +3,11 @@
  * facts. Keyless, no network, no model call, zero schema migrations.
  *
  * Protects:
- * - Widened single-valued temporal dimensions (team, manager, compensation, status, plan, pricing, valuation, budget,
- *   address) normalize with aliases, derive read-time windows across pages on state-change verbs (preserving G4 when no
+ * - Widened single-valued temporal dimensions (team, manager, compensation, status, plan, valuation, budget)
+ *   normalize with aliases, derive read-time windows across pages on state-change verbs (preserving G4 when no
  *   change cue is present), and expose all stints oldest-first via slotHistoryDimension and applySlotEnds while keeping
- *   multi-valued attributes (policy, advisor, board, project, owner, education, relation, deadline) out of single-valued
- *   slot ending and keeping slot-tagging.ts pinned to TAGGED_SLOT_DIMENSIONS (location, employer, role).
+ *   multi-valued attributes (pricing, address, policy, advisor, board, project, owner, education, relation, deadline)
+ *   out of single-valued slot ending and keeping slot-tagging.ts pinned to TAGGED_SLOT_DIMENSIONS (location, employer, role).
  * - Unslotted dated facts (dimension IS NULL) reach the facts block on history / all-stint queries — including
  *   topic-specific unslotted dimension queries, open-attribute queries beyond any fixed enum (even past the 40-row
  *   entity pool cap), zero-lexical-overlap fallback queries, typed claim_metric co-grouping, multi-dimension queries,
@@ -48,21 +48,21 @@ describe('GST-4534 widened SLOT_DIMENSIONS, normalizeSlot and deriveSlotEnds', (
   test('SLOT_DIMENSIONS includes strictly single-valued temporal dimensions, excludes multi-valued ones, and normalizes aliases', () => {
     for (const d of [
       'location', 'employer', 'role',
-      'team', 'manager', 'compensation', 'status', 'plan', 'pricing', 'valuation', 'budget',
+      'team', 'manager', 'compensation', 'status', 'plan', 'valuation', 'budget',
     ]) {
       expect(SLOT_DIMENSIONS.has(d)).toBe(true);
     }
-    for (const multi of ['address', 'office_address', 'home_address', 'mailing_address', 'policy', 'advisor', 'board', 'project', 'owner', 'education', 'relation', 'deadline']) {
+    for (const multi of ['pricing', 'price', 'address', 'office_address', 'home_address', 'mailing_address', 'policy', 'advisor', 'board', 'project', 'owner', 'education', 'relation', 'deadline']) {
       expect(SLOT_DIMENSIONS.has(multi)).toBe(false);
       expect(normalizeSlot(multi, 'some value', 'companies/acme-example')).toBeNull();
     }
     expect(normalizeSlot('salary', '$180,000', 'people/alice-example')).toEqual({ dimension: 'compensation', value: '$180,000' });
     expect(normalizeSlot('department', 'Platform', 'people/alice-example')).toEqual({ dimension: 'team', value: 'Platform' });
-    expect(normalizeSlot('price', '$49/mo', 'companies/acme-example')).toEqual({ dimension: 'pricing', value: '$49/mo' });
     expect(normalizeSlot('tier', 'Enterprise', 'companies/acme-example')).toEqual({ dimension: 'plan', value: 'Enterprise' });
     expect(normalizeSlot('boss', 'Bob Example', 'people/alice-example')).toEqual({ dimension: 'manager', value: 'Bob Example' });
     expect(normalizeSlot('stage', 'Series B', 'companies/acme-example')).toEqual({ dimension: 'status', value: 'Series B' });
     expect(normalizeSlot('market_cap', '$1B', 'companies/acme-example')).toEqual({ dimension: 'valuation', value: '$1B' });
+    expect(normalizeSlot('spending_cap', '$200k', 'companies/acme-example')).toEqual({ dimension: 'budget', value: '$200k' });
     expect(normalizeSlot('sla', '99.9%', 'companies/acme-example')).toBeNull();
     expect(normalizeSlot('refund_window', '30 days', 'companies/acme-example')).toBeNull();
     expect(normalizeSlot('hobby', 'chess', 'people/alice-example')).toBeNull();
@@ -75,19 +75,22 @@ describe('GST-4534 widened SLOT_DIMENSIONS, normalizeSlot and deriveSlotEnds', (
       valid_from: from + 'T00:00:00Z', source_markdown_slug: slug, fact,
     });
     const ends = deriveSlotEnds([
-      row(1, 'pricing', '$29/mo', '2023-01-01', 'chats/1', 'Acme Example charges $29/mo for Pro.'),
-      row(2, 'pricing', '$49/mo', '2024-01-01', 'chats/2', 'Acme Example raised Pro pricing to $49/mo.'),
-      row(3, 'pricing', '$79/mo', '2025-01-01', 'chats/3', 'Acme Example updated Pro pricing to $79/mo.'),
+      row(1, 'valuation', '$50M', '2023-01-01', 'chats/1', 'Acme Example was valued at $50M.'),
+      row(2, 'valuation', '$120M', '2024-01-01', 'chats/2', 'Acme Example raised valuation to $120M.'),
+      row(3, 'valuation', '$300M', '2025-01-01', 'chats/3', 'Acme Example updated valuation to $300M.'),
       row(4, 'budget', '$100k', '2023-01-01', 'chats/1', 'Acme Example has a $100k Q1 budget.'),
       row(5, 'budget', '$150k', '2024-01-01', 'chats/2', 'Acme Example has a $150k annual budget.'),
       row(6, 'policy', '30-day refund window', '2023-01-01', 'chats/1', 'Acme Example has a 30-day refund window.'),
       row(7, 'policy', '99.9% SLA', '2024-01-01', 'chats/2', 'Acme Example updated its SLA to 99.9%.'),
+      row(8, 'pricing', '$10/mo', '2023-01-01', 'chats/1', 'Acme Example Basic plan costs $10/mo.'),
+      row(9, 'pricing', '$50/mo', '2024-01-01', 'chats/2', 'Acme Example raised Enterprise pricing to $50/mo.'),
     ]);
     expect(ends.get(1)?.toISOString().slice(0, 10)).toBe('2024-01-01');
     expect(ends.get(2)?.toISOString().slice(0, 10)).toBe('2025-01-01');
     expect(ends.has(3)).toBe(false);
     expect(ends.has(4)).toBe(false);
     expect(ends.has(6)).toBe(false);
+    expect(ends.has(8)).toBe(false);
   });
 
   test('hasHistoryCue applies the current-value veto consistently with slotHistoryDimension', () => {
@@ -113,6 +116,13 @@ describe('GST-4534 widened SLOT_DIMENSIONS, normalizeSlot and deriveSlotEnds', (
     expect(hasHistoryCue("What was Acme Example's latest valuation before 2020?", AS_OF)).toBe(true);
     expect(hasHistoryCue('What is her current title?', AS_OF)).toBe(false);
     expect(hasHistoryCue('What is Acme Example 2026 plan?', AS_OF)).toBe(false);
+    // Step-11 regression checks: bare numbers without temporal context & currency amounts are never years
+    expect(extractTemporalWindows('How many customers does Acme Example have, 2000 or more?', AS_OF)).toEqual([]);
+    expect(hasHistoryCue('How many customers does Acme Example have, 2000 or more?', AS_OF)).toBe(false);
+    expect(isTemporalHistoryQuery('How many customers does Acme Example have, 2000 or more?', AS_OF)).toBe(false);
+    expect(extractTemporalWindows('Is $2020 the price of the annual plan?', AS_OF)).toEqual([]);
+    expect(hasHistoryCue('Is $2020 the price of the annual plan?', AS_OF)).toBe(false);
+    expect(isTemporalHistoryQuery('Is $2020 the price of the annual plan?', AS_OF)).toBe(false);
   });
 });
 
@@ -123,12 +133,13 @@ describe('GST-4534 widened slotHistoryDimension', () => {
     expect(slotHistoryDimension("List Alice Example's salaries, oldest first.", AS_OF)).toBe('compensation');
     expect(slotHistoryDimension("List Alice Example's salaries, newest first.", AS_OF)).toBe('compensation');
     expect(slotHistoryDimension('Which teams has Alice Example been on before?', AS_OF)).toBe('team');
-    expect(slotHistoryDimension("How has Acme Example's pricing changed over time?", AS_OF)).toBe('pricing');
     expect(slotHistoryDimension("Show the timeline of Acme Example's valuation.", AS_OF)).toBe('valuation');
     expect(slotHistoryDimension('What subscription plans has Acme Example used previously?', AS_OF)).toBe('plan');
     expect(slotHistoryDimension("List Alice Example's managers over the years.", AS_OF)).toBe('manager');
     expect(slotHistoryDimension("What has Project Apollo's status been over time?", AS_OF)).toBe('status');
-    // Multi-valued attributes stay out of single-valued slotHistoryDimension and ride the general temporal-history arm
+    // Multi-valued attributes (including pricing) stay out of single-valued slotHistoryDimension and ride the general temporal-history arm
+    expect(slotHistoryDimension("How has Acme Example's pricing changed over time?", AS_OF)).toBeNull();
+    expect(isTemporalHistoryQuery("How has Acme Example's pricing changed over time?", AS_OF)).toBe(true);
     expect(slotHistoryDimension("What is the history of Acme Example's refund policy?", AS_OF)).toBeNull();
     expect(isTemporalHistoryQuery("What is the history of Acme Example's refund policy?", AS_OF)).toBe(true);
     expect(slotHistoryDimension('Every deadline Project Apollo has had', AS_OF)).toBeNull();
@@ -145,6 +156,8 @@ describe('GST-4534 widened slotHistoryDimension', () => {
     expect(slotHistoryDimension("What are Acme Example's policies?", AS_OF)).toBeNull();
     expect(slotHistoryDimension("What are Alice Example's projects?", AS_OF)).toBeNull();
     expect(slotHistoryDimension("Who are Acme Example's advisors?", AS_OF)).toBeNull();
+    expect(slotHistoryDimension("Who are Acme Example's managers?", AS_OF)).toBeNull();
+    expect(isTemporalHistoryQuery("Who are Acme Example's managers?", AS_OF)).toBe(false);
     expect(slotHistoryDimension('What does Alice Example do every day?', AS_OF)).toBeNull();
     expect(slotHistoryDimension("After the policy changed, what is Acme Example's refund window now?", AS_OF)).toBeNull();
     expect(slotHistoryDimension("List Alice Example's job titles and employers over time.", AS_OF)).toBeNull();
@@ -267,6 +280,9 @@ for (const backend of testBackends()) {
       await putPage(engine, sourceId, 'conversations/talk-2', page('conversation', 'Talk 2', 'Session 2.', 'date: 2024-01-01\n'));
       await putPage(engine, sourceId, 'conversations/talk-3', page('conversation', 'Talk 3', 'Session 3.', 'date: 2025-01-01\n'));
 
+      await insertFact('acme_v1', 'Acme Example was valued at $50M.', 'companies/acme-example', '2023-01-01', { slot: ['valuation', '$50M'], page: 'conversations/talk-1' });
+      await insertFact('acme_v2', 'Acme Example raised valuation to $120M.', 'companies/acme-example', '2024-01-01', { slot: ['valuation', '$120M'], page: 'conversations/talk-2' });
+      await insertFact('acme_v3', 'Acme Example updated valuation to $300M.', 'companies/acme-example', '2025-01-01', { slot: ['valuation', '$300M'], page: 'conversations/talk-3' });
       await insertFact('acme_p1', 'Acme Example charges $29/mo for the Pro tier.', 'companies/acme-example', '2023-01-01', { slot: ['pricing', '$29/mo'], page: 'conversations/talk-1' });
       await insertFact('acme_p2', 'Acme Example raised Pro pricing to $49/mo.', 'companies/acme-example', '2024-01-01', { slot: ['pricing', '$49/mo'], page: 'conversations/talk-2' });
       await insertFact('acme_p3', 'Acme Example updated Pro pricing to $79/mo.', 'companies/acme-example', '2025-01-01', { slot: ['pricing', '$79/mo'], page: 'conversations/talk-3' });
@@ -339,15 +355,34 @@ for (const backend of testBackends()) {
     afterAll(async () => { await close?.(); await dispose?.(); if (backend === 'pglite') await engine?.disconnect(); }, 60_000);
 
     describe('widened slotted dimensions', () => {
-      test('pricing history surfaces all stints oldest-first with derived windows and excludes other dimensions', async () => {
+      test('valuation history surfaces all stints oldest-first with derived windows and excludes other dimensions', async () => {
+        const rows = await local("Show the timeline of Acme Example's valuation.");
+        const order = ['$50M', '$120M', '$300M'].map(v => rows.findIndex(r => r.includes(v)));
+        expect(order.every(i => i >= 0)).toBe(true);
+        expect([...order].sort((a, b) => a - b)).toEqual(order);
+        expect(headOf(rows, '$50M')).toBe(head('2023-01-01', '2024-01-01', '2023-01-01'));
+        expect(headOf(rows, '$120M')).toBe(head('2024-01-01', '2025-01-01', '2024-01-01'));
+        expect(headOf(rows, '$300M')).toBe(head('2025-01-01', 'unknown', '2025-01-01'));
+        expect(rows.join('\n')).not.toContain('100 Market Street');
+      });
+
+      test('multi-tier pricing history surfaces oldest-first on the general arm without auto-ending concurrent tiers', async () => {
         const rows = await local("How has Acme Example's pricing changed over time?");
         const order = ['$29/mo', '$49/mo', '$79/mo'].map(v => rows.findIndex(r => r.includes(v)));
         expect(order.every(i => i >= 0)).toBe(true);
         expect([...order].sort((a, b) => a - b)).toEqual(order);
-        expect(headOf(rows, '$29/mo')).toBe(head('2023-01-01', '2024-01-01', '2023-01-01'));
-        expect(headOf(rows, '$49/mo')).toBe(head('2024-01-01', '2025-01-01', '2024-01-01'));
-        expect(headOf(rows, '$79/mo')).toBe(head('2025-01-01', 'unknown', '2025-01-01'));
         expect(rows.join('\n')).not.toContain('100 Market Street');
+        const activePricing = await applySlotEnds(
+          engine,
+          { sourceId, worldOnly: false, excludePrivate: false },
+          [
+            { id: ids.acme_p1!, source_id: sourceId, entity_slug: 'companies/acme-example', valid_until: null, dimension: 'pricing' },
+            { id: ids.acme_p2!, source_id: sourceId, entity_slug: 'companies/acme-example', valid_until: null, dimension: 'pricing' },
+            { id: ids.acme_p3!, source_id: sourceId, entity_slug: 'companies/acme-example', valid_until: null, dimension: 'pricing' },
+          ],
+          { activeOnly: true },
+        );
+        expect(activePricing.map(r => r.id)).toEqual([ids.acme_p1!, ids.acme_p2!, ids.acme_p3!]);
       });
 
       test('compensation history works on an unbacked key and applySlotEnds drops ended stints for activeOnly', async () => {
@@ -720,17 +755,17 @@ for (const backend of testBackends()) {
 
       test('multi-year comparison gives each window its #1 applicable row (including carry-forward) ahead of any window #2 under a 2-row cap', async () => {
         const entity = 'companies/carry-compare-co';
-        await putPage(engine, sourceId, entity, page('company', 'Carry Compare Co', 'Pricing history.'));
-        await insertFact('cc_jan19', 'Carry Compare Co charged $10/mo.', entity, '2019-01-01', { slot: ['pricing', '$10/mo'] });
-        await insertFact('cc_aug19', 'Carry Compare Co raised pricing to $20/mo.', entity, '2019-08-01', { slot: ['pricing', '$20/mo'] });
-        await insertFact('cc_jan21', 'Carry Compare Co updated pricing to $30/mo.', entity, '2021-01-01', { slot: ['pricing', '$30/mo'] });
+        await putPage(engine, sourceId, entity, page('company', 'Carry Compare Co', 'Budget history.'));
+        await insertFact('cc_jan19', 'Carry Compare Co budget was $100k.', entity, '2019-01-01', { slot: ['budget', '$100k'] });
+        await insertFact('cc_aug19', 'Carry Compare Co raised budget to $200k.', entity, '2019-08-01', { slot: ['budget', '$200k'] });
+        await insertFact('cc_jan21', 'Carry Compare Co updated budget to $300k.', entity, '2021-01-01', { slot: ['budget', '$300k'] });
         const scope = { sourceIds: [sourceId], worldOnly: false, excludePrivate: false };
         const readScope = { sourceIds: [sourceId], excludePrivate: false };
-        const res = await readSlotHistory(engine, 'Compare Carry Compare Co prices in 2019 and 2023', scope, readScope, '2026-11-17');
+        const res = await readSlotHistory(engine, 'Compare Carry Compare Co budgets in 2019 and 2023', scope, readScope, '2026-11-17');
         expect(res).not.toBeNull();
         const topTwo = res!.rows.slice(0, 2).map(r => r.fact).join('\n');
-        expect(topTwo).toContain('$20/mo');
-        expect(topTwo).toContain('$30/mo');
+        expect(topTwo).toContain('$200k');
+        expect(topTwo).toContain('$300k');
         // Unslotted carry-forward variant through SQL path too
         const unslottedEntity = 'companies/carry-unslotted-co';
         await putPage(engine, sourceId, unslottedEntity, page('company', 'Carry Unslotted Co', 'Tariff archive.'));
@@ -756,6 +791,63 @@ for (const backend of testBackends()) {
         });
         const rendered = (await block('Where did Nora Prior Example work before her current job?', [sourceId])).map(r => r.chunk_text ?? '').join('\n');
         expect(rendered).toContain('OldCorp');
+      });
+
+      test('bare non-temporal numbers (2000 or more, $2020) and plural managers never fire history or leak ended facts', async () => {
+        const entity = 'companies/harbor-count-co';
+        await putPage(engine, sourceId, entity, page('company', 'Harbor Count Co', 'Customer stats and leadership.'));
+        await insertFact('hc_cust_old', 'Harbor Count Co had 500 customers previously.', entity, '2020-01-01', { factSource: 'cli:extract-facts', validUntil: '2022-01-01' });
+        await insertFact('hc_cust_cur', 'Harbor Count Co has 2500 active customers.', entity, '2025-01-01', { factSource: 'cli:extract-facts' });
+        await insertFact('hc_mgr_old', 'Harbor Count Co manager was Sam Prior.', entity, '2020-01-01', { factSource: 'cli:extract-facts', validUntil: '2023-01-01' });
+        await insertFact('hc_mgr_cur', 'Harbor Count Co managers are Pat Current and Lee Current.', entity, '2024-01-01', { factSource: 'cli:extract-facts' });
+        const scope = { sourceIds: [sourceId], worldOnly: false, excludePrivate: false };
+        const readScope = { sourceIds: [sourceId], excludePrivate: false };
+        expect(await readSlotHistory(engine, 'How many customers does Harbor Count Co have, 2000 or more?', scope, readScope, '2026-11-17')).toBeNull();
+        expect(await readSlotHistory(engine, 'Is $2020 the price of the Harbor Count Co annual plan?', scope, readScope, '2026-11-17')).toBeNull();
+        expect(await readSlotHistory(engine, "Who are Harbor Count Co's managers?", scope, readScope, '2026-11-17')).toBeNull();
+        const custRows = (await block('How many customers does Harbor Count Co have, 2000 or more?', [sourceId])).map(r => r.chunk_text ?? '').join('\n');
+        expect(custRows).not.toContain('500 customers');
+        const mgrRows = (await block("Who are Harbor Count Co's managers?", [sourceId])).map(r => r.chunk_text ?? '').join('\n');
+        expect(mgrRows).not.toContain('Sam Prior');
+      });
+
+      test('orderSlotStints delegates end derivation to deriveSlotEnds so restated ended stints do not outrank active carry-forward stints', async () => {
+        const entity = 'people/owen-restate-example';
+        await putPage(engine, sourceId, entity, page('person', 'Owen Restate Example', 'Career profile.'));
+        await insertFact('or_d1', 'Owen Restate Example worked as Designer.', entity, '2018-01-01', { slot: ['role', 'Designer'], page: 'conversations/talk-1' });
+        await insertFact('or_d2', 'Owen Restate Example remained Designer.', entity, '2019-01-01', { slot: ['role', 'Designer'], page: 'conversations/talk-1' });
+        await insertFact('or_eng', 'Owen Restate Example became Engineer.', entity, '2020-01-01', { slot: ['role', 'Engineer'], page: 'conversations/talk-1' });
+        const scope = { sourceIds: [sourceId], worldOnly: false, excludePrivate: false };
+        const readScope = { sourceIds: [sourceId], excludePrivate: false };
+        const res = await readSlotHistory(engine, 'What role did Owen Restate Example have in 2023?', scope, readScope, '2026-11-17');
+        expect(res).not.toBeNull();
+        expect(res!.rows[0]?.fact).toContain('Engineer');
+      });
+
+      test('half-open valid_until boundary excludes a stint ending exactly at window.start (2023-01-01)', async () => {
+        const entity = 'companies/boundary-tariff-co';
+        await putPage(engine, sourceId, entity, page('company', 'Boundary Tariff Co', 'Tariff archive.'));
+        await insertFact('bt_ended', 'Boundary Tariff Co tariff was $15/mo through 2022.', entity, '2021-01-01', { factSource: 'cli:extract-facts', validUntil: '2023-01-01' });
+        await insertFact('bt_active', 'Boundary Tariff Co tariff was $25/mo starting late 2022.', entity, '2022-06-01', { factSource: 'cli:extract-facts' });
+        const scope = { sourceIds: [sourceId], worldOnly: false, excludePrivate: false };
+        const readScope = { sourceIds: [sourceId], excludePrivate: false };
+        const res = await readSlotHistory(engine, 'What was Boundary Tariff Co tariff in 2023?', scope, readScope, '2026-11-17');
+        expect(res).not.toBeNull();
+        expect(res!.rows[0]?.fact).toContain('$25/mo');
+      });
+
+      test('ontology alias dimension (salary) is retained when querying canonical dimension compensation', async () => {
+        const entity = 'people/tessa-alias-example';
+        await putPage(engine, sourceId, entity, page('person', 'Tessa Alias Example', 'Comp archive.'));
+        await insertFact('ta_old', 'Tessa Alias Example earned $105,000.', entity, '2021-01-01', { slot: ['salary', '$105,000'] });
+        await insertFact('ta_new', 'Tessa Alias Example raised compensation to $145,000.', entity, '2024-01-01', { slot: ['compensation', '$145,000'] });
+        const scope = { sourceIds: [sourceId], worldOnly: false, excludePrivate: false };
+        const readScope = { sourceIds: [sourceId], excludePrivate: false };
+        const res = await readSlotHistory(engine, "How has Tessa Alias Example's compensation changed over time?", scope, readScope, '2026-11-17');
+        expect(res).not.toBeNull();
+        const facts = res!.rows.map(r => r.fact).join('\n');
+        expect(facts).toContain('$105,000');
+        expect(facts).toContain('$145,000');
       });
 
       test('a failed general temporal-history read marks rows history_unavailable and reports facts_history_unavailable', async () => {

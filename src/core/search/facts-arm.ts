@@ -81,7 +81,11 @@ const BEFORE_QUALIFIER_RE = /\b(?:before|prior\s+to|earlier\s+than|up\s+until|un
 const AFTER_QUALIFIER_RE = /\b(?:after|following|post-)(?:\s+the)?\s*$/i;
 const SINCE_QUALIFIER_RE = /\bsince(?:\s+the)?\s*$/i;
 const PRESENT_TAIL_RE = /^\s+(?:to|until|till|through)\s+(?:today|now|the\s+present)\b/i;
-const NON_YEAR_PREFIX_RE = /(?:\b(?:port|rfc|iso|error|code|issue|pr|bug|id|no\.?)|#)\s*$/i;
+const NON_YEAR_PREFIX_RE = /(?:\b(?:port|rfc|iso|error|code|issue|pr|bug|id|no\.?)|[#\$€£¥])\s*$/i;
+const BARE_YEAR_PREFIX_RE = /\b(?:as\s+of|since|before|prior\s+to|earlier\s+than|after|following|until|till|up\s+(?:to|until)|from|between|through|throughout|in|during|by|around|circa|for|of|pre-|post-)(?:\s+the)?\s*$/i;
+const BARE_YEAR_PAIR_PREFIX_RE = /\b(?:19|20)\d{2}\s*(?:,|and|&|or|to|through|-|–|vs\.?|versus)\s*$/i;
+const BARE_YEAR_PAIR_SUFFIX_RE = /^\s*(?:to|through|-|–|and|vs\.?|versus)\s+(?:(?:19|20)\d{2}|today|now|the\s+present)\b/i;
+const NON_YEAR_SUFFIX_RE = /^\s*(?:%|kg|km|mi|\$|k\b|m\b|b\b|or\s+(?:more|less|fewer)\b|(?:customers|users|employees|people|dollars|euros|pounds|units|items|seats|orders|points)\b)/i;
 const today = () => new Date().toISOString().slice(0, 10);
 
 interface ParsedTemporalWindow extends DayRange {
@@ -117,12 +121,15 @@ function parseTemporalWindows(query: string, asOf = today()): ParsedTemporalWind
     const adjusted = applyWindowDirection(query, m.index, endIdx, { start: m.start, end: m.end }, asOf);
     if (adjusted) rawEntries.push({ pos: m.index, range: adjusted });
   }
-  for (const m of query.matchAll(/\b((?:19|20)\d{2})\b(?!\s*(?:%|kg|km|mi|\$|k\b|m\b|b\b))/gi)) {
+  const hasOtherHistoryCue = HISTORY_CUE.test(query);
+  for (const m of query.matchAll(/\b((?:19|20)\d{2})\b/gi)) {
     const pos = m.index ?? 0;
     const endIdx = pos + m[0].length;
     if (covered.some(([a, b]) => pos >= a && endIdx <= b)) continue;
-    const prefix = query.slice(Math.max(0, pos - 16), pos);
-    if (NON_YEAR_PREFIX_RE.test(prefix)) continue;
+    const prefix = query.slice(Math.max(0, pos - 28), pos);
+    const suffix = query.slice(endIdx, Math.min(query.length, endIdx + 28));
+    if (NON_YEAR_PREFIX_RE.test(prefix) || NON_YEAR_SUFFIX_RE.test(suffix)) continue;
+    if (!hasOtherHistoryCue && !BARE_YEAR_PREFIX_RE.test(prefix) && !BARE_YEAR_PAIR_PREFIX_RE.test(prefix) && !BARE_YEAR_PAIR_SUFFIX_RE.test(suffix)) continue;
     const y = m[1]!;
     const adjusted = applyWindowDirection(query, pos, endIdx, { start: `${y}-01-01`, end: `${y}-12-31` }, asOf);
     if (adjusted) rawEntries.push({ pos, range: adjusted });
