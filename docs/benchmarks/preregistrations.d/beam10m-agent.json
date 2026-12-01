@@ -1,0 +1,148 @@
+{
+  "schema_version": 1,
+  "experiments": [
+    {
+      "id": "beam10m-agent",
+      "preregistration": "docs/benchmarks/2026-12-01-beam10m-agent-preregistration.md",
+      "results": [
+        "docs/benchmarks/2026-12-01-beam10m-agent/**",
+        "docs/benchmarks/2026-12-01-beam10m-agent.md"
+      ],
+      "results_page": "docs/benchmarks/2026-12-01-beam10m-agent.md",
+      "registered": "2026-12-01",
+      "paid_tier": "over-500",
+      "decision": [
+        {
+          "if": "whole-agent on claude-opus-5-5 overturns frozen S1 baseline-file-agent (final two-sided 95% cluster-bootstrap interval wholly above 0 under gpt-6.2-astra using beam-v1 scoring)",
+          "then": "BEAM-10M leaves README's 'where gbrain loses' section and moves into the main results as a win for gbrain's 40-turn interactive agent at v0.60.793.0, keeping single-shot whole labelled separately as passive retrieval"
+        },
+        {
+          "if": "whole-agent on claude-opus-5-5 proves non-inferiority to baseline-file-agent (final 95% interval includes 0 and its lower bound lies strictly above the prespecified -5.0 pp non-inferiority margin)",
+          "then": "BEAM-10M leaves 'where gbrain loses' as non-inferior within 5 pp (naming the 8.9-10.0 pp MDD and cost per correct answer beside accuracy), while reporting the cross-build single-shot contrast explicitly as a bundled cross-build comparison rather than proof of tool causation alone"
+        },
+        {
+          "if": "the primary 95% interval includes 0 with lower bound <= -5.0 pp (even if whole-agent beats cross-build single-shot bn10-newest whole)",
+          "then": "README keeps BEAM-10M's loss/uncertainty caveat, reports both contrasts and intervals plainly without promoting an unresolved loss to parity, and triggers one R48/R61 diagnostic cycle before any further BEAM-10M agent spend"
+        },
+        {
+          "if": "whole-agent on claude-opus-5-5 stays behind baseline-file-agent (final 95% interval wholly below 0) or stops at the Half-1 futility/completeness bound",
+          "then": "BEAM-10M stays in README's 'where gbrain loses' section with the 40-turn agent numbers, interval and any stop provenance, and one R48/R61 Why-null diagnostic cycle over aggregate tool, turn-cap and per-ability metrics ends in a KEEP, FIX-METHOD or CUT-CANDIDATE verdict"
+        }
+      ],
+      "arms": [
+        "whole-agent",
+        "whole-agent-particle",
+        "baseline-file-agent"
+      ],
+      "models": [
+        {
+          "model": "claude-opus-5-5",
+          "role": "under-test"
+        },
+        {
+          "model": "gpt-6.2-sol",
+          "role": "under-test"
+        },
+        {
+          "model": "gemini-4-neon",
+          "role": "under-test"
+        },
+        {
+          "model": "particle:particle-1",
+          "role": "under-test"
+        },
+        {
+          "model": "gpt-6.2-astra",
+          "role": "judge"
+        },
+        {
+          "model": "claude-opus-5-5",
+          "role": "judge"
+        },
+        {
+          "model": "gemini-4-neon",
+          "role": "judge"
+        },
+        {
+          "model": "gemini-4-carbon",
+          "role": "judge"
+        },
+        {
+          "model": "xai:grok-4.7",
+          "role": "judge"
+        },
+        {
+          "model": "gpt-4.1-mini",
+          "role": "bridge"
+        },
+        {
+          "model": "claude-haiku-5-5",
+          "role": "system-internal",
+          "system": "gbrain-defaults (shipped F6 conversation fact extraction and query expansion)"
+        },
+        {
+          "model": "voyage-4",
+          "role": "embedder"
+        },
+        {
+          "model": "voyage:rerank-3-lite",
+          "role": "system-internal",
+          "system": "gbrain-defaults (shipped reranker)"
+        }
+      ],
+      "pilots": [
+        {
+          "arm": "whole-agent",
+          "max_budget_fraction": 0.1,
+          "part_under_test_ran": "s2b-ingest.gbrain-defaults.bn10-agent on public BEAM-1M dev 1m-16 (10 stratified questions) at v0.60.793.0 with descriptive_view=false completes all expected answers with zero budget stops and emits a clean r139_verdict=PASS receipt from stage0-smoke.ts (f6_build.ok=true, 928/928 pages parsed, facts_inserted>0, >=50% unforced gbrain tool activation for Opus 5.5, GPT-6.2 Sol and Gemini 4 Neon)",
+          "judge_passes": "both primary cross-family judges (gpt-6.2-astra and claude-opus-5-5) pass the amended R138 blind 3-family model-panel check on 3-class BEAM rubric labels {complete 1.0, partial 0.5, none 0.0} (>=100 decided items from 130 drawn public BEAM-1M dev outputs, minPerClass=5, <=15% cant_tell drop, 3-class kappa>=0.60, <=1% failed votes/truncations) read per arm plus event_ordering equivalence audit before any S1 shard runs",
+          "units_supplied_at_rate": "all 10 stratified pilot questions complete across all three frontier readers with zero budget stops, zero unbudgeted retries or rate-limit stops, and the pilot-to-MDD check confirms S1 (8.9-10.0 pp MDD) can resolve the 12.2 pp decision effect"
+        },
+        {
+          "arm": "whole-agent-particle",
+          "max_budget_fraction": 0.1,
+          "part_under_test_ran": "10-question pilot on public BEAM-1M dev 1m-16 at v0.60.793.0 with descriptive_view=false inside an isolated crew-granted paid Particle window completes all expected answers with zero budget stops and passes f6_build.ok=true and >=50% unforced gbrain tool activation on particle-1",
+          "judge_passes": "claude-opus-5-5 passes the amended R138 blind 3-family model-panel 3-class check (>=100 decided items, minPerClass=5, <=15% cant_tell drop, 3-class kappa>=0.60) with error rates read separately on particle-1's own arm outputs",
+          "units_supplied_at_rate": "all 10 pilot questions complete on particle-1 inside the granted window with zero budget stops, zero unbudgeted retries and zero PARTICLE_API_KEY exposure on frontier units"
+        },
+        {
+          "arm": "baseline-file-agent",
+          "max_budget_fraction": 0.1,
+          "part_under_test_ran": "frozen S1 Opus baseline-file-agent receipts (199/199) pass custody hash verification without re-running readers, and s2b-ingest.baseline-file-agent.baseline on public 1m-16 confirms list_dir/grep/read_file parity under AGENT_ARM_PARITY and <75% baseline headroom",
+          "judge_passes": "gpt-6.2-astra passes the amended R138 blind 3-family model-panel 3-class check (>=100 decided items, minPerClass=5, <=15% cant_tell drop, 3-class kappa>=0.60) with error rates read separately on baseline-file-agent outputs before re-judging stored S1 Opus answers in custody",
+          "units_supplied_at_rate": "all 199 stored S1 Opus answers resolve cleanly from custody archives and a small custody re-judge dry check finishes without rate-limit stops or truncation"
+        }
+      ],
+      "judge_check": {
+        "judges": [
+          {
+            "model": "gpt-6.2-astra",
+            "grades": [
+              "claude-opus-5-5",
+              "gemini-4-neon"
+            ],
+            "labelled_outputs": 100,
+            "kappa_min": 0.6
+          },
+          {
+            "model": "claude-opus-5-5",
+            "grades": [
+              "gpt-6.2-sol",
+              "particle:particle-1"
+            ],
+            "labelled_outputs": 100,
+            "kappa_min": 0.6
+          }
+        ],
+        "read_per_arm": true
+      },
+      "interim_look": {
+        "at_units_fraction": 0.5,
+        "bounds": "obrien-fleming",
+        "alpha": 0.05,
+        "early_efficacy_stop": false,
+        "futility_stop": "futility-only look after the first 5 of 10 S1 conversations in fixed sha256 order (10m-9, 10m-1, 10m-5, 10m-10, 10m-7; 99 confirmatory questions); early efficacy stopping is disabled at m=5 clusters (alpha_1=0, preserving full two-sided alpha=0.05 at t=1.0 because 5 clusters have 2/32=6.25% all-same-sign rate and df=4 inflates z_1=2.963); stop remaining 5 shards for futility if primary Opus-paired whole-agent minus baseline-file-agent is <= -10.0 pp with exact df=4 Student-t one-sided 95% upper bound (delta + 2.132*SE_cluster) < 0, OR Opus unforced gbrain tool activation < 50%, OR unrecoverable harness failures (including any 1 failed shard or >9 dropped questions) reduce maximum attainable scored pairs below 190 of 199"
+      }
+    }
+  ]
+}
