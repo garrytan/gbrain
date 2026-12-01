@@ -241,9 +241,10 @@ const DOLLAR_TAG = /\$(?:[A-Za-z_\u0080-\u{10FFFF}][A-Za-z0-9_\u0080-\u{10FFFF}]
 /**
  * The tokens of `sql` with comments dropped: words, quoted names, string literals (`plain` when a standard '...'
  * literal with no prefix), and single other characters. Undefined when a comment, string or name is not closed.
- * Linear in the length of `sql`.
+ * Linear in the length of `sql`. `nonstandard` reads it as PostgreSQL does with standard_conforming_strings off: a plain
+ * '...' string's backslashes are escapes, as in an E'' string.
  */
-function sqlTokens(sql: string): SqlToken[] | undefined {
+function sqlTokens(sql: string, nonstandard = false): SqlToken[] | undefined {
   const tokens: SqlToken[] = [];
   let i = 0;
   const quoted = (quote: string, from: number, backslash: boolean): number => {
@@ -270,7 +271,7 @@ function sqlTokens(sql: string): SqlToken[] | undefined {
       const prefix = tokens.at(-1);
       const adjacent = prefix?.kind === 'word' && prefix.end === i;
       // An E'' string's continuation (a string right after it) is an escape string too, as PostgreSQL reads it.
-      const escape = adjacent ? /^[Ee]$/.test(prefix!.text) : prefix?.kind === 'string' && prefix.escape === true;
+      const escape = (adjacent ? /^[Ee]$/.test(prefix!.text) : prefix?.kind === 'string' && prefix.escape === true) || nonstandard;
       const end = quoted("'", i + 1, escape);
       if (end < 0) return undefined;
       // The string's value, so a DO body is read as the SQL PostgreSQL runs: a doubled quote is one quote, and an E''
@@ -282,7 +283,7 @@ function sqlTokens(sql: string): SqlToken[] | undefined {
       if (prefix?.kind === 'string' && !adjacent) { prefix.text += text; prefix.end = end; prefix.unicode ||= unicode; }
       else {
         // The E of an E'' string is part of the string, so current_setting(E'...') reads a constant.
-        if (adjacent && escape) tokens.pop();
+        if (adjacent && /^[Ee]$/.test(prefix!.text)) tokens.pop();
         tokens.push({ kind: 'string', text, end, plain: !adjacent && !unicode, unicode, escape });
       }
       i = end;
@@ -330,8 +331,8 @@ const nameOf = (token: SqlToken | undefined) => token?.kind === 'word' ? token.t
  * there a mode change that names neither setting counts too: SET [LOCAL | SESSION] TRANSACTION, SESSION CHARACTERISTICS
  * and RESET ALL (`modeKeyword`). An unclosed comment, string or name is read as naming it.
  */
-function namesReadOnlySetting(sql: string, inBody = false, depth = 0): boolean {
-  const tokens = depth > 4 ? undefined : sqlTokens(sql);
+function namesReadOnlySetting(sql: string, nonstandard: boolean, inBody = false, depth = 0): boolean {
+  const tokens = depth > 4 ? undefined : sqlTokens(sql, nonstandard);
   if (!tokens) return /transaction_read_only/i.test(sql);
   const body = inBody || nameOf(tokens.find(token => token.text !== ';')) === 'do';
   // A plain, dollar-quoted or E'' string (whose escapes are decoded); a U&'' string keeps its escapes, so it is no constant.
@@ -359,15 +360,15 @@ function namesReadOnlySetting(sql: string, inBody = false, depth = 0): boolean {
   });
   // A name followed by a dot (transaction_read_only.note) is a qualifier or a custom setting, not either setting.
   return tokens.some((token, at) => token.kind !== 'other' && !skipped.has(at) && (token.kind === 'string' || tokens[at + 1]?.text !== '.')
-    && (body && token.kind === 'string' && !token.unicode ? namesReadOnlySetting(token.text, true, depth + 1) : /transaction_read_only/i.test(token.text)));
+    && (body && token.kind === 'string' && !token.unicode ? namesReadOnlySetting(token.text, nonstandard, true, depth + 1) : /transaction_read_only/i.test(token.text)));
 }
 
 /**
  * Whether `sql` may call set_config outside its comments: a word, quoted name or string holding `set_config`, or a
  * Unicode-escaped name (`U&"..."`), which may spell it. An unclosed comment, string or name is read as a call.
  */
-function callsSetConfig(sql: string): boolean {
-  const tokens = sqlTokens(sql);
+function callsSetConfig(sql: string, nonstandard: boolean): boolean {
+  const tokens = sqlTokens(sql, nonstandard);
   if (!tokens) return /set_config|u&/i.test(sql);
   return tokens.some((token, at) => /set_config/i.test(token.text)
     || (token.text === '&' && tokens[at - 1]?.kind === 'word' && /^u$/i.test(tokens[at - 1]!.text) && tokens[at - 1]!.end === token.end - 1));
@@ -406,8 +407,10 @@ function changesTransactionMode(sql: string): boolean {
   }
   // Any ASCII-folded spelling of either name contains this; PostgreSQL folds only ASCII letters. A comment, or a
   // current_setting read of a constant name, never changes the mode, so set_config of another setting beside it still runs.
-  if (!namesReadOnlySetting(sql)) return false;
-  return first === 'DO' || callsSetConfig(sql);
+  // Read both ways a session can read strings: standard_conforming_strings on, and off (a plain '...' string's
+  // backslashes are escapes there, so '\012' can end a comment that hides a SET, and \' does not end the string).
+  const names = (nonstandard: boolean) => namesReadOnlySetting(sql, nonstandard) && (first === 'DO' || callsSetConfig(sql, nonstandard));
+  return names(false) || names(true);
 }
 
 /**

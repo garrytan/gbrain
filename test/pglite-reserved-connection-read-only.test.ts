@@ -198,6 +198,25 @@ describe('a withReservedConnection callback cannot change the read-only mode of 
     expect({ conn, rows }).toEqual({ conn: ['25001'], rows: [] });
   });
 
+  test('with standard_conforming_strings off, a backslash in a plain string cannot hide a switch to read-only', async () => {
+    const hidden: Statement[] = [
+      [String.raw`DO 'BEGIN -- note\012SET LOCAL transaction_read_only = on; END'`],
+      [String.raw`DO $$ BEGIN EXECUTE 'SET LOCAL transaction\137read_only = on'; END $$`],
+      [String.raw`SELECT set_config('transaction\_read_only', 'on', true)`],
+      [String.raw`SELECT 'a\' -- ', set_config('transaction_read_only', 'on', true) -- '`],
+    ];
+    await engine.executeRaw('SET standard_conforming_strings = off');
+    try {
+      for (const mode of modes.filter(candidate => !candidate.readOnly)) {
+        const { conn, write, rows } = await attempt(mode, hidden);
+        expect({ mode: mode.name, conn, write, rows }).toEqual({ mode: mode.name, conn: hidden.map(() => REFUSED), write: 'resolved', rows: [1, 2] });
+        await engine.executeRaw('DELETE FROM ro_guard');
+      }
+    } finally {
+      await engine.executeRaw('RESET standard_conforming_strings');
+    }
+  });
+
   // Known limit, due with the held-scope design: a name built at run time (set_config($1, ...), a concatenated, E'' or U&'' name,
   // set_config(name, value) FROM unnest(...), EXECUTE in a DO block) can still switch a read-write caller to read-only.
   // The caller's next write then fails with 25006 and aborts the transaction; a caller that catches it and commits loses its earlier writes. A savepoint guard was tried and
@@ -278,6 +297,8 @@ describe('a withReservedConnection callback cannot change the read-only mode of 
         ["DO $$ BEGIN SET LOCAL transaction_read_only.note TO 'kept'; END $$"],
         ["SELECT set_config('application_name', 'review', true), current_setting(E'transaction_read_only') AS mode"],
         ["; DO $$ BEGIN -- transaction_read_only stays as it is\n PERFORM set_config('statement_timeout', '2s', true); END $$"],
+        [String.raw`SELECT set_config('application_name', 'x', true) WHERE 'a' LIKE 'a' ESCAPE '\'`],
+        [String.raw`DO $$ BEGIN PERFORM 'C:\temp\transaction_count'; END $$`],
       ];
       const { conn, write, rows } = await attempt(mode, allowed);
       expect(conn).toEqual(allowed.map(() => 'resolved'));
