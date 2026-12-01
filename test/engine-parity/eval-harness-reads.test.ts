@@ -205,6 +205,12 @@ describe('engine parity: the eval harness reads', () => {
     (await engine.scanTextColumns({ pattern: token, activeOnly: opts.activeOnly ?? false, ...(opts.tables ? { tables: opts.tables } : {}) }))
       .some(h => h.value.toLowerCase().includes(token.toLowerCase()));
 
+  /** A multi-user Rust brain also keeps a commit record of each write, and a scan without activeOnly finds each value's copy
+   * there too (table `unknown/2`; eval_harness_catalog.rs active_only_leaves_out_the_commit_log_copy_of_a_deleted_page keeps
+   * it findable). The SQL engines have no commit log, so the cases below that use this compare the hits outside it. */
+  const outsideCommitLog = (backend: ParityBackend) => (h: { table: string }) =>
+    !(backend === 'rust' && rustArmMultiuser() !== 'off' && h.table === 'unknown/2');
+
   parityTest('scanTextColumns finds a token in a config value that parses as a JSON array, a JSON string or a JSON object key', {
     methods: ['setConfig', 'scanTextColumns'],
   }, async (engine) => {
@@ -408,20 +414,20 @@ describe('engine parity: the eval harness reads', () => {
 
   parityTest('scanTextColumns finds a token in a derived generation\'s completeness stored as a whole jsonb number', {
     methods: ['transaction', 'activateGenerationRows', 'scanTextColumns'],
-  }, async (engine) => {
+  }, async (engine, backend) => {
     await engine.transaction(async tx => {
       await tx.activateGenerationRows({ sourceId: 'default', kind: 'scan-kind', ownerKey: 'owner' }, null, { generation: 1, runId: null,
         operationId: 'op-scan', inputPin: null, inputSize: null, completeness: JSON.stringify(8675309), setHash: 'hash', restoreOf: null,
         activationId: null, locator: null }, []);
     });
-    const hits = (await engine.scanTextColumns({ pattern: '8675309', activeOnly: false })).map(h => h.value);
+    const hits = (await engine.scanTextColumns({ pattern: '8675309', activeOnly: false })).filter(outsideCommitLog(backend)).map(h => h.value);
     expect(hits).toEqual(['8675309']);
     return hits;
   });
 
   parityTest('scanTextColumns gives a derived generation\'s completeness as Postgres keeps it, before and after a fence scrub', {
     methods: ['transaction', 'activateGenerationRows', 'scrubGenerationTextRows', 'scanTextColumns'],
-  }, async (engine) => {
+  }, async (engine, backend) => {
     // Raw JSON text: digits past a double, a numeric scale, and a fence a fact purge drops. The table
     // name is not compared: this store names an unmapped record by its keyspace (eval_harness_catalog.rs).
     const completeness = '{"scale":8675309.00,"fence":{"text":"fencescantoken"},"exact":123456789.12345679}';
@@ -441,7 +447,7 @@ describe('engine parity: the eval harness reads', () => {
       () => 'taken', (e: Error) => (/value overflows numeric format/.test(e.message) ? 'refused' : e.message));
     await activate('scan-zero', '{"zero":0e1000001,"kept":5551212.00}');
     const values = async (pattern: string) =>
-      (await engine.scanTextColumns({ pattern, activeOnly: false })).map(h => [h.column, h.value]);
+      (await engine.scanTextColumns({ pattern, activeOnly: false })).filter(outsideCommitLog(backend)).map(h => [h.column, h.value]);
     const before = await values('123456789.1234567');
     const scale = await values('8675309.00');
     const zero = await values('5551212.00');
@@ -460,12 +466,14 @@ describe('engine parity: the eval harness reads', () => {
 
   parityTest('scanTextColumns does not scan the dates of a link transition or relationship, which are not text columns', {
     methods: ['putPage', 'writeManualLinkTransitions', 'scanTextColumns'],
-  }, async (engine) => {
+  }, async (engine, backend) => {
     await engine.putPage('notes/date-from', { type: 'note', title: 'From', compiled_truth: 'A page.' });
     await engine.putPage('people/date-to', { type: 'person', title: 'To', compiled_truth: 'A person.' });
     await engine.writeManualLinkTransitions({ from: 'notes/date-from', to: 'people/date-to', linkType: 'datetypetoken', sourceId: 'default' },
       [{ kind: 'start', occurred_on: '1986-03-27' }, { kind: 'end', occurred_on: '1987-04-28' }]);
-    const result = { link_type: await found(engine, 'datetypetoken'), start: await found(engine, '1986-03-27'), end: await found(engine, '1987-04-28') };
+    const inTables = async (token: string) => (await engine.scanTextColumns({ pattern: token, activeOnly: false }))
+      .filter(outsideCommitLog(backend)).some(h => h.value.toLowerCase().includes(token.toLowerCase()));
+    const result = { link_type: await inTables('datetypetoken'), start: await inTables('1986-03-27'), end: await inTables('1987-04-28') };
     expect(result).toEqual({ link_type: true, start: false, end: false });
     return result;
   });
