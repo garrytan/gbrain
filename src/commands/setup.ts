@@ -28,6 +28,8 @@ import { removeHermesTurnHook, syncHermesTurnHook } from '../core/setup/hermes-t
 import { hermesMcpStep } from './setup-hermes-mcp.ts';
 import { removeOpenclawTurnPlugin, syncOpenclawTurnPlugin } from '../core/setup/openclaw-turn-plugin.ts';
 import { describeOpenclawSkill, operatorRuleProblem, readOpenclawSkillState, removeOpenclawSkillPlugin, syncOpenclawSkillPlugin, type OpenclawSkillResult, type OpenclawSkillTuning } from '../core/setup/openclaw-skill-plugin.ts';
+import { parseSendGuardFlags } from '../core/setup/openclaw-send-guard.ts';
+import { runOpenclawSendGuardStatus } from './setup-openclaw-status.ts';
 import { describePiSkill, readPiSkillState, removePiSkillExtension, syncPiSkillExtension } from '../core/setup/pi-skill-extension.ts';
 import { hasTurnRuleHook, isTurnRuleHarness, removeTurnRuleHook, syncTurnRuleHook, type TurnHookOutcome, type TurnRuleHarness } from '../core/setup/turn-hook.ts';
 import { inspectTurnHook, TURN_HOOK_NATIVE_INSPECT, turnHookFix, verifyTurnHook, type TurnHookVerdict } from '../core/setup/turn-hook-check.ts';
@@ -164,6 +166,8 @@ interface SetupFlags {
   instructions?: boolean;
   instructionsOnly: boolean;
   skillsIndexOnly: boolean;
+  /** GST-4377: gbrain setup openclaw --status [--json], read-only (setup-openclaw-status.ts). */
+  openclawStatus?: boolean;
   wakeshift: boolean;
   workspace?: string;
   skillLoading?: SkillLoading;
@@ -206,7 +210,7 @@ interface SetupFlags {
   noSuggestion: boolean;
 }
 
-export const VALUE_FLAGS = new Set(['--shape', '--notes', '--docs', '--transcripts', '--surface', '--advertise', '--scope', '--name', '--source', '--gbrain-bin', '--workspace', '--skill-loading', '--agent', '--live-fraction', '--pins-route', '--owner-sender', '--owner-skill', '--no-owner-skill', '--suggest-in', '--operator-rule', '--conversation-operator-rule', '--serves', '--members', '--members-file', '--stdio-member', '--owner', '--household-members', '--receipt', '--resume', '--template', '--groups', ...HISTORY_VALUE_FLAGS]);
+export const VALUE_FLAGS = new Set(['--shape', '--notes', '--docs', '--transcripts', '--surface', '--advertise', '--scope', '--name', '--source', '--gbrain-bin', '--workspace', '--skill-loading', '--agent', '--live-fraction', '--pins-route', '--owner-sender', '--owner-skill', '--no-owner-skill', '--suggest-in', '--operator-rule', '--conversation-operator-rule', '--send-guard', '--send-guard-allow', '--serves', '--members', '--members-file', '--stdio-member', '--owner', '--household-members', '--receipt', '--resume', '--template', '--groups', ...HISTORY_VALUE_FLAGS]);
 
 /** O1 v1: what --template team refuses: guests, call imports, history, conversions and shapes are not part of the first version. */
 export const TEAM_REFUSED_FLAGS = ['--guests', '--transcripts', '--shape', '--serves', '--members-file', '--labelled-only', '--open-history', '--household-members', '--status', '--resume', '--receipt',
@@ -259,7 +263,7 @@ function parseFlags(args: string[]): SetupFlags | string {
   const household = value('--shape') === 'household';
   if (owner !== undefined && !several && !household && !team) return '--owner names the brain owner of --serves several, --shape household or --template team';
   if (household && several) return '--shape household sets up the people of the household itself; drop --serves several and --members';
-  for (const f of ['--household-members', '--status', '--resume', '--receipt']) if (args.includes(f) && !household) return `${f} applies to --shape household`;
+  for (const f of ['--household-members', '--status', '--resume', '--receipt']) if (args.includes(f) && !household && !(f === '--status' && positionals[0] === 'openclaw')) return `${f} applies to --shape household (and --status to openclaw, for the send guard)`;
   if (args.includes('--status') && args.includes('--resume')) return 'pass --status or --resume, not both';
   if (args.includes('--receipt') && !args.includes('--status')) return '--receipt names the receipt --status reads; --resume takes the receipt id itself';
   if (owner !== undefined && !ACCESS_ID_RE.test(owner)) return `invalid --owner '${owner}'; a member id is lower-case letters, digits, '.', '_' and '-' (1-64 characters, starting with a letter or digit)`;
@@ -308,8 +312,9 @@ function parseFlags(args: string[]): SetupFlags | string {
     if (args.includes(f) && (next === undefined || next.startsWith('--'))) return `${f} needs a value: one line in quotes, or '' to clear it`;
   }
   const requireOwner = args.includes('--require-owner-sender') ? true : args.includes('--no-require-owner-sender') ? false : undefined;
+  const guard = parseSendGuardFlags(args); if (typeof guard === 'string') return guard;
   if (args.includes('--require-owner-sender') && args.includes('--no-require-owner-sender')) return 'pass --require-owner-sender or --no-require-owner-sender, not both';
-  if ((liveFraction !== undefined || pinsRoute !== undefined || owners.length || ownerSkillsAdd.length || ownerSkillsRemove.length || suggestIn !== undefined || rule !== undefined || talkRule !== undefined || requireOwner !== undefined) && !openclaw) return '--live-fraction, --pins-route, --owner-sender, --owner-skill, --no-owner-skill, --suggest-in, --operator-rule, --conversation-operator-rule and --require-owner-sender are for openclaw only';
+  if ((liveFraction !== undefined || pinsRoute !== undefined || owners.length || ownerSkillsAdd.length || ownerSkillsRemove.length || suggestIn !== undefined || rule !== undefined || talkRule !== undefined || requireOwner !== undefined || Object.keys(guard).length) && !openclaw) return '--live-fraction, --pins-route, --owner-sender, --owner-skill, --no-owner-skill, --suggest-in, --operator-rule, --conversation-operator-rule, --require-owner-sender, --send-guard and --send-guard-allow are for openclaw only';
   for (const [flag, v] of [['--operator-rule', rule], ['--conversation-operator-rule', talkRule]] as const) {
     const problem = v ? operatorRuleProblem(v) : null;
     if (problem) return `${flag} ${problem} (an empty value clears it)`;
@@ -322,14 +327,16 @@ function parseFlags(args: string[]): SetupFlags | string {
   if ([...ownerSkillsAdd, ...ownerSkillsRemove].some((n) => !/^[\x21-\x7e]{1,128}$/.test(n) || /[<>]/.test(n))) return '--owner-skill and --no-owner-skill need a skill name (1-128 visible characters, no spaces, < or >)';
   const bothWays = ownerSkillsAdd.filter((n) => ownerSkillsRemove.includes(n));
   if (bothWays.length) return `pass --owner-skill or --no-owner-skill for ${bothWays.join(', ')}, not both`;
-  const tuningGiven = liveFraction !== undefined || pinsRoute !== undefined || owners.length > 0 || ownerSkillsAdd.length > 0 || ownerSkillsRemove.length > 0 || suggestIn !== undefined || rule !== undefined || talkRule !== undefined || requireOwner !== undefined;
+  const tuningGiven = liveFraction !== undefined || pinsRoute !== undefined || owners.length > 0 || ownerSkillsAdd.length > 0 || ownerSkillsRemove.length > 0 || suggestIn !== undefined || rule !== undefined || talkRule !== undefined || requireOwner !== undefined || Object.keys(guard).length > 0;
   const openclawTuning = { ...(liveFraction !== undefined ? { live_fraction: Number(liveFraction) } : {}), ...(pinsRoute ? { pins_route: pinsRoute as 'system' | 'first_turn' } : {}), ...(owners.length ? { owner_sender_ids: owners } : {}), ...(suggestClasses ? { suggest_classes: suggestClasses as Array<'owner' | 'conversation'> } : {}),
     ...(rule !== undefined ? { operator_rule: rule } : {}), ...(talkRule !== undefined ? { conversation_operator_rule: talkRule } : {}), ...(requireOwner !== undefined ? { require_owner_sender: requireOwner } : {}),
-    ...(ownerSkillsAdd.length ? { owner_skills_add: [...new Set(ownerSkillsAdd)] } : {}), ...(ownerSkillsRemove.length ? { owner_skills_remove: [...new Set(ownerSkillsRemove)] } : {}) };
+    ...(ownerSkillsAdd.length ? { owner_skills_add: [...new Set(ownerSkillsAdd)] } : {}), ...(ownerSkillsRemove.length ? { owner_skills_remove: [...new Set(ownerSkillsRemove)] } : {}), ...guard };
   const chosenLoading = flagLoading ?? (envLoading || undefined);
-  const tuningFlags = '--live-fraction, --pins-route, --owner-sender, --owner-skill, --no-owner-skill, --suggest-in, --operator-rule, --conversation-operator-rule and --require-owner-sender';
-  if (tuningGiven && (chosenLoading === 'off' || chosenLoading === 'spring' || args.includes('--remove'))) return `${tuningFlags} cannot be set while turning the OpenClaw skill resolver off; nothing was written`;
-  if (tuningGiven && chosenLoading !== 'resolve' && chosenLoading !== 'shadow') {
+  const tuningFlags = '--live-fraction, --pins-route, --owner-sender, --owner-skill, --no-owner-skill, --suggest-in, --operator-rule, --conversation-operator-rule, --require-owner-sender, --send-guard and --send-guard-allow';
+  const dropGuard = (flagLoading === 'off' || flagLoading === 'spring') && !args.includes('--remove') && guard.send_guard === 'off' && !guard.send_guard_allow && Object.keys(openclawTuning).length === 1;
+  if (openclaw && args.includes('--status') && (tuningGiven || flagLoading !== undefined || args.includes('--skills-index-only') || args.includes('--remove'))) return '--status only reads the send guard state, so it takes no --skill-loading, --skills-index-only, --remove or setting flags; nothing was written';
+  if (tuningGiven && !dropGuard && (chosenLoading === 'off' || chosenLoading === 'spring' || args.includes('--remove'))) return `${tuningFlags} cannot be set while turning the OpenClaw skill resolver off (only --send-guard off, which drops the guard with it); nothing was written`;
+  if (tuningGiven && !dropGuard && chosenLoading !== 'resolve' && chosenLoading !== 'shadow') {
     const stateAgents = readOpenclawSkillState(configDir())?.agents ?? {};
     const off = agentFlags.filter((id) => (stateAgents[id]?.mode ?? 'off') === 'off');
     if (args.includes('--all-agents')) return `${tuningFlags} with --all-agents can switch the resolver on for agents that have it off: pass --skill-loading resolve (or shadow) to choose that, or name the agents with --agent; nothing was written`;
@@ -357,6 +364,7 @@ function parseFlags(args: string[]): SetupFlags | string {
     instructions: args.includes('--instructions') ? true : args.includes('--no-instructions') ? false : undefined,
     instructionsOnly: args.includes('--instructions-only'),
     skillsIndexOnly: args.includes('--skills-index-only'),
+    ...(openclaw && args.includes('--status') ? { openclawStatus: true } : {}),
     wakeshift: args.includes('--wakeshift'),
     workspace,
     skillLoading: skillLoading as SkillLoading | undefined,
@@ -495,6 +503,7 @@ export async function runSetup(argv: string[], deps: { openclaw?: { bin?: string
   const mcpWired = flags.harness === 'claude-code' || flags.harness === 'codex';
   if (flags.harness === 'pi') return runPiSetup(flags, out);
   if (flags.skillsIndexOnly) return runSkillsIndexOnly(flags, out);
+  if (flags.openclawStatus) return runOpenclawSendGuardStatus(out.json);
   if (flags.wakeshift) return runWakeshiftOpenclaw(flags, args, out, deps.openclaw ?? {});
   if ((flags.instructionsOnly && (isBrainFirstHarness(flags.harness) || adapter)) || (isBrainFirstHarness(flags.harness) && !mcpWired)) {
     return runInstructionsOnly(flags, out);
@@ -1148,7 +1157,7 @@ async function openclawSkillFor(flags: SetupFlags, refreshOnly = false): Promise
   const home = configDir();
   const agents = flags.agents ?? null;
   if (flags.skillResolver === 'off' || (flags.remove && flags.skillResolver === undefined)) {
-    return removeOpenclawSkillPlugin({ home, agents: Array.isArray(agents) ? agents : null, dryRun: flags.dryRun });
+    return removeOpenclawSkillPlugin({ home, agents: Array.isArray(agents) ? agents : null, dryRun: flags.dryRun, remove: flags.skillResolver !== 'off', dropGuard: flags.openclawTuning?.send_guard === 'off' });
   }
   if (flags.skillResolver === undefined && !readOpenclawSkillState(home)) return null;
   return syncOpenclawSkillPlugin({ mode: flags.skillResolver === 'on' ? 'live' : flags.skillResolver === 'shadow' ? 'shadow' : null, agents, home,
