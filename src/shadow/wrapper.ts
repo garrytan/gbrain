@@ -532,7 +532,7 @@ function buildProxy<E extends BrainEngine>(engine: E, sink: ShadowSink, opts: Sh
     return new Proxy(conn, { get: (target, prop) => (prop !== 'transaction' ? Reflect.get(target, prop, target) : function laneTransaction(callback: unknown, ...rest: unknown[]) {
       if (typeof callback !== 'function') return target.transaction(callback, ...rest);
       // A capture scope on Postgres, as for `transaction` (nothing is added to the transaction); none on PGLite, where its pilot writes are counted uncomparable (`in_transaction`).
-      const scope = opts.writes!.captureScope?.(engine as unknown as BrainEngine, { followed: false });
+      const scope = opts.writes?.captureScope?.(engine as unknown as BrainEngine, { followed: false }); // none before the brain is seeded (no write sampler)
       const writes: TxWrites = { wrote: false, scope, nested: false, path: [] };
       return committed(target.transaction((tx: BrainEngine) => (callback as (tx: BrainEngine) => unknown)(tx && typeof tx === 'object' ? buildProxy(tx, quietSink, quiet, true, null, writes) : tx), ...rest), scope);
     }) });
