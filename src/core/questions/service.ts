@@ -13,7 +13,7 @@ import type { OperationContext } from '../ops/contract.ts';
 import { opError } from '../ops/contract.ts';
 import { hostOnlyError, invalidParam, readFix } from '../ops/op-fix.ts';
 import { assertSourceInCallerScope, assertSourceInCallerWriteScope, enforceClientSlugFence, readHolders, sourceScopeOpts } from '../ops/context.ts';
-import { callerIsOwner, resolveExcludePrivatePages } from '../search/private-visibility.ts';
+import { callerIsOwner, resolveExcludePrivatePages, worldOnlyFacts } from '../search/private-visibility.ts';
 import { readConsentPreapprovals } from '../consent-preapproval.ts';
 import { ALL_SOURCES } from '../source-id.ts';
 import { BudgetMeter, loadAllowUnpriced, loadPricingOverrides, parseBudgetUsd } from '../cycle/budget-meter.ts';
@@ -283,7 +283,7 @@ export async function pinnedAnswersForPack(ctx: OperationContext, entities: Arra
   let withheld = 0;
   const withheldIds: string[] = [];
   for (const pin of pins) {
-    const evaluation = await evaluateAnswer(ctx.engine, pin, { readableSources: access.readableSources });
+    const evaluation = await evaluateAnswer(ctx.engine, pin, { readableSources: access.readableSources, worldFactsOnly: worldOnlyFacts(ctx.remote) });
     const fresh = evaluation.sentences.filter(s => !s.stale && !s.hidden).map(s => s.text);
     const held = evaluation.stale + evaluation.hidden;
     if (held > 0) { withheld += held; withheldIds.push(pinId(pin)); }

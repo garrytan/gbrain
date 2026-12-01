@@ -4,7 +4,7 @@
 <!-- Regenerate: bun run scripts/generate-tool-catalog.ts -->
 <!-- Freshness-guarded by scripts/check-tool-catalog-fresh.sh (bun run verify). -->
 
-Every non-localOnly operation on the MCP surface: 203 tools across 33 areas. **Starter** marks membership in the ~47-op `starter` surface (`src/mcp/surface.ts`); **Gate** names the config key that must be true before remote callers see/call the op (`gbrain config set <key> true`). What a given token actually sees is further filtered per request by scope, bound-client fence, publish gates, and the per-client surface — see `docs/operations/mcp-surface-runbook.md`. Area names are non-contractual groupings.
+Every non-localOnly operation on the MCP surface: 205 tools across 33 areas. **Starter** marks membership in the ~47-op `starter` surface (`src/mcp/surface.ts`); **Gate** names the config key that must be true before remote callers see/call the op (`gbrain config set <key> true`). What a given token actually sees is further filtered per request by scope, bound-client fence, publish gates, and the per-client surface — see `docs/operations/mcp-surface-runbook.md`. Area names are non-contractual groupings.
 
 ## action-ledger
 
@@ -372,5 +372,7 @@ Every non-localOnly operation on the MCP surface: 203 tools across 33 areas. **S
 | Tool | Description | Scope | Starter | Gate |
 |---|---|---|---|---|
 | `add_timeline_entry` | Append a dated entry to a page timeline. | write | yes |  |
+| `entity_timeline` | Timeline view of one entity, zero LLM: its timeline entries, entries on other pages that name it, and its dated facts (superseded and ended marked), oldest first, each with a citation (page#paragraph, fact or timeline id). | read |  |  |
+| `find_conflicts` | Conflict view of one entity, zero LLM: attributes your notes and facts give two or more values for, such as a city, a role or a metric, each value with its citations (page#paragraph or fact id, event time, quote), newest first. | read |  |  |
 | `get_timeline` | Get timeline entries for a page, optionally filtered by date window. | read |  |  |
 

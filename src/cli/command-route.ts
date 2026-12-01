@@ -8,7 +8,7 @@
  *
  * GBRA-377: the skill loop's verbs (SKILLS_LOOP_VERBS: check, draft, activate and the planned ones) go to
  * the engine-free `skills-loop` first; every other `skills <verb> ...` (index, resolve, library, pin, save-dir,
- * saved, saves; an unknown verb is a usage error there) routes to the engine-free skill resolver (`skill-resolver`)
+ * saved, saves, hooks; an unknown verb is a usage error there) routes to the engine-free skill resolver (`skill-resolver`)
  * before help, prewarming or any engine work; plain `skills`, `skills list` and `skills --flags` stay the `list_skills` listing.
  */
 export const SKILLS_LOOP_VERBS = ['check', 'draft', 'activate', 'evolve', 'diff', 'undo', 'versions', 'retire', 'candidates', 'follow-dir', 'personal-source', 'share'] as const;

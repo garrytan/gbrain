@@ -13,6 +13,7 @@ import { chatKeyFix } from '../interop-notices.ts';
 import { evaluateAnswer, newEvidenceSinceWatermark, type EvaluatedSentence } from './freshness.ts';
 import { ANSWER_TOO_LONG_ERROR, MAX_OUTPUT_TOKENS_KEY, answerTooLongCap, chatKeyAvailable, resolveMaxOutputTokens, resolveQuestionModel, type BlockedReason, type RefreshOutcome } from './refresh.ts';
 import { pinId, pinScope, type PinRow } from './store.ts';
+import { worldOnlyFacts } from '../search/private-visibility.ts';
 import type { QuestionScope } from './identity.ts';
 
 export type Freshness = 'fresh' | 'stale' | 'awaiting_refresh' | 'refreshing' | 'archived';
@@ -33,8 +34,9 @@ export interface QuestionReceipt {
   page_materialized: boolean;
   freshness: Freshness;
   answer_revision: number;
-  sentences: { total: number; fresh: number; stale: number; withheld: number };
-  answer?: Array<Pick<EvaluatedSentence, 'id' | 'text' | 'origin' | 'stale' | 'reasons'>>;
+  /** `contradicted`: stale sentences whose evidence is unchanged but newer evidence states another value (counted in `stale` too). */
+  sentences: { total: number; fresh: number; stale: number; withheld: number; contradicted: number };
+  answer?: Array<Pick<EvaluatedSentence, 'id' | 'text' | 'origin' | 'stale' | 'reasons' | 'conflicts'>>;
   evidence_watermark: { page_generation: number; fact_id: number | null; at: string } | null;
   new_evidence_since_watermark: boolean;
   last_refresh_at: string | null;
@@ -127,7 +129,7 @@ export function fixFor(pin: PinRow, blocked: BlockedReason | null, freshness: Fr
 export async function buildReceipt(engine: BrainEngine, pin: PinRow, view: {
   readableSources: string[] | null; includeAnswer: boolean; remote: boolean; refresh?: RefreshOutcome; ownerRead?: { takesHolders: string[] | undefined };
 }): Promise<QuestionReceipt> {
-  const evaluation = await evaluateAnswer(engine, pin, { readableSources: view.readableSources, ...(view.ownerRead ? { ownerRead: view.ownerRead } : {}) });
+  const evaluation = await evaluateAnswer(engine, pin, { readableSources: view.readableSources, worldFactsOnly: worldOnlyFacts(view.remote), ...(view.ownerRead ? { ownerRead: view.ownerRead } : {}) });
   const [page] = await engine.executeRaw<{ id: number }>('SELECT id FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NULL', [pin.source_id, pin.slug]);
   const leaseLive = pin.lease_token !== null && pin.lease_expires_at !== null && pin.lease_expires_at.getTime() > Date.now();
   const freshness: Freshness = pin.state === 'archived' ? 'archived'
@@ -150,8 +152,10 @@ export async function buildReceipt(engine: BrainEngine, pin: PinRow, view: {
     id, source_id: pin.source_id, slug: pin.slug, question: pin.question, scope: pinScope(pin), state: pin.state,
     inactive_reason: pin.inactive_reason, publish_mode: pin.publish_mode, origin: pin.origin, page_materialized: !!page,
     freshness, answer_revision: pin.answer_revision,
-    sentences: { total: pin.answer.length, fresh: evaluation.fresh, stale: evaluation.stale, withheld: evaluation.hidden },
-    ...(view.includeAnswer ? { answer: evaluation.sentences.filter(s => !s.hidden && !(view.ownerRead && s.stale)).map(s => ({ id: s.id, text: s.text, origin: s.origin, stale: s.stale, reasons: s.reasons })) } : {}),
+    sentences: { total: pin.answer.length, fresh: evaluation.fresh, stale: evaluation.stale, withheld: evaluation.hidden,
+      contradicted: evaluation.sentences.filter(s => !s.hidden && s.reasons.includes('contradicted')).length },
+    ...(view.includeAnswer ? { answer: evaluation.sentences.filter(s => !s.hidden && !(view.ownerRead && s.stale))
+      .map(s => ({ id: s.id, text: s.text, origin: s.origin, stale: s.stale, reasons: s.reasons, ...(s.conflicts ? { conflicts: s.conflicts } : {}) })) } : {}),
     evidence_watermark: pin.watermark_generation === null ? null
       : { page_generation: pin.watermark_generation, fact_id: pin.watermark_fact_id, at: pin.watermark_at?.toISOString() ?? '' },
     new_evidence_since_watermark: newEvidence,

@@ -18,7 +18,10 @@
  * hookSpecificOutput.additionalContext with hookEventName SessionStart. With
  * neither set it prints nothing. Both parts have their own caps, so the block
  * is held to LANE_PAYLOAD_CHARS_MAX (Claude Code's hook output cap), not to
- * lane_payload_chars. Compaction still resets the session first.
+ * lane_payload_chars. Compaction still resets the session first. Each such
+ * SessionStart also starts a detached `gbrain skills saves --refresh` for the
+ * harness (at most once a minute), which records skills changed by hand or by
+ * another tool (src/commands/skill-observe.ts).
  *
  * Wire shapes (LANE_IO): Claude Code and Codex send the prompt, session_id
  * and cwd at the top level (read whole, up to LANE_STDIN_CAP_BYTES) and take
@@ -300,7 +303,7 @@ function spawnDetached(argv: string[]): void {
   child.unref();
 }
 
-/** Start a detached build at most once a minute per catalog (stamp under logs/). */
+/** Start a detached gbrain command (a catalog build, or observed capture under observe-<harness>) at most once a minute per key (stamp under logs/). */
 async function scheduleBuild(home: string, catalog: string, args: string[], spawnFn: (argv: string[]) => void): Promise<boolean> {
   const stamp = join(logsDir(home), `spawn-${assertCatalogName(catalog)}.stamp`);
   try { if (Date.now() - (await stat(stamp)).mtimeMs < SPAWN_INTERVAL_MS) return false; } catch { /* none */ }
@@ -414,6 +417,7 @@ async function laneTurn(event: 'user-prompt' | 'session-start', harness: LaneHar
     const reset = hookEvent.source === 'compact' && !!sessionId;
     if (reset) await Promise.all(['on', 'shadow'].map(scope => unlink(join(home, 'skill-index', 'sessions', `${sessionKey(scope as 'on' | 'shadow', harness, sessionId)}.json`)).catch(() => {})));
     if (!SESSION_START_SOURCES.includes(hookEvent.source as string)) return { outcome: reset ? 'reset' : 'off' };
+    await scheduleBuild(home, `observe-${harness}`, ['skills', 'saves', '--refresh', '--harness', harness, '--limit', '0', '--json'], io.spawn ?? spawnDetached);
     if (settings.autoRebuild) await scheduleStaleRebuilds(home, [userCatalogName(harness)], io.spawn ?? spawnDetached, { checkIncompatibleReceipt: true });
     const pins = (settings.section.pins as Record<string, unknown> | null | undefined)?.[userCatalogName(harness)];
     let pinned = '';

@@ -1167,7 +1167,7 @@ describe('skill-resolver lane: pins and session_start at SessionStart', () => {
     const r = await hook(b, wired(b, 'claude-code', 'SessionStart'), { source: 'startup', session_id: 'v1-start' }, WIDE);
     expect(r.exitCode).toBe(0);
     expect(startContext(r)).toContain('id: "deploy-widget"');
-    expect(spawnStamps(b)).toEqual(['spawn-claude-code-user.stamp']);
+    expect(spawnStamps(b)).toContain('spawn-claude-code-user.stamp');
   });
 });
 
