@@ -160,7 +160,7 @@ describe('acceptance: a resident serve on a real PGLite brain', () => {
   const home = mkdtempSync(join(tmpdir(), 'gbrain-serve-drain-'));
   const KEYS = { ANTHROPIC_API_KEY: 'sk-test-drain', OPENAI_API_KEY: 'sk-test-drain' };
   beforeAll(async () => { engine = new PGLiteEngine(); await engine.connect({}); await engine.initSchema(); });
-  afterAll(async () => { __setChatTransportForTests(null); resetGateway(); await engine.disconnect(); rmSync(home, { recursive: true, force: true }); });
+  afterAll(async () => { __setChatTransportForTests(null); resetGateway(); __resetFactsDrainNoticesForTests(); await engine.disconnect(); rmSync(home, { recursive: true, force: true }); });
   beforeEach(async () => {
     await resetPgliteState(engine);
     await engine.setConfig('version', String(LATEST_VERSION));

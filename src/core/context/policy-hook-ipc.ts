@@ -19,6 +19,8 @@ export interface PolicyHookRequest {
   session?: string;
   /** post only: whether the tool call failed, as the harness reported it. */
   failed?: boolean;
+  /** The hook cut long strings out of an input too large to send whole (boundHookInput). */
+  truncated?: boolean;
 }
 
 export interface PolicyHookResponse {
@@ -35,6 +37,26 @@ export interface PolicyHookResponse {
 
 /** Bounds on what the serve accepts, so a hook request never carries more than a tool call. */
 export const POLICY_HOOK_MAX_INPUT_BYTES = 64 * 1024;
+export const POLICY_HOOK_CUT_STRING = 1024;
+const CUT_ITEMS = 64;
+
+/**
+ * The tool input as the hook sends it: whole when it fits POLICY_HOOK_MAX_INPUT_BYTES, otherwise with every string cut to
+ * 1 KB, lists and objects to 64 items and nesting to 8 levels, marked truncated, so a padded input still reaches serve
+ * (which then counts any input matcher as a hit) instead of being refused at both hooks and never counted.
+ */
+export function boundHookInput(input: unknown): { input: unknown; truncated?: true } {
+  let size = Infinity;
+  try { size = JSON.stringify(input ?? {}).length; } catch { /* a cycle or BigInt: cut below */ }
+  if (size <= POLICY_HOOK_MAX_INPUT_BYTES) return { input: input ?? {} };
+  const cut = (v: unknown, depth: number): unknown => typeof v === 'string' ? v.slice(0, POLICY_HOOK_CUT_STRING)
+    : typeof v === 'number' || typeof v === 'boolean' || v === null ? v
+    : depth >= 8 || typeof v !== 'object' ? null
+    : Array.isArray(v) ? v.slice(0, CUT_ITEMS).map(x => cut(x, depth + 1))
+    : Object.fromEntries(Object.entries(v as Record<string, unknown>).slice(0, CUT_ITEMS).map(([k, x]) => [k.slice(0, 64), cut(x, depth + 1)]));
+  const small = cut(input, 0);
+  return { input: JSON.stringify(small ?? {}).length <= POLICY_HOOK_MAX_INPUT_BYTES ? small ?? {} : {}, truncated: true };
+}
 
 export function policyHookRequestProblem(req: Partial<PolicyHookRequest>): string | null {
   if (req.phase !== 'pre' && req.phase !== 'post') return 'invalid_request:phase';
