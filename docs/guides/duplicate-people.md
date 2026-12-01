@@ -28,7 +28,7 @@ pages it pairs with are not copies of each other (different emails, say), every 
 | C3 | an account id both hold, names agree | link |
 | C4 | same full name and company, two or more pages that link both, no other page of that name | wait (counted first) |
 | C5 | the names agree and nothing else is shared | wait, likeliest first |
-| C6 | a contradiction: different account ids, a role mailbox like team@, a value a third page also holds, or an id that a page with another name also holds (ids copied between cofounders' pages) | wait |
+| C6 | a contradiction: different account ids, a role or household mailbox (such as team@, support42@, team-name@, or name.family@), an organization or release GitHub account (such as releases-* or engineering-*) or a LinkedIn organization/company page, a corporate alias shared beside two different work mailboxes on that domain, a value a third page also holds, or an id that a page with another name also holds (ids copied between cofounders' pages) | wait |
 | C7 | two pages in one source with the same name and a shared id | collapse into one with `gbrain dedupe auto` |
 | M1 | a chat handle (phone or email) only one person page holds belongs, in your chats, to someone with the other page's name | link |
 | X1 | a web search for each page, with a different clue, finds the same profile | link |
@@ -111,15 +111,23 @@ pair same, different or unsure; a class with more than 2 wrong in 100 stays manu
 joins only classes that passed a labelled sample, today C2 and C7:
 
 - **C2 is linked.** An email or phone that only these two person pages hold, in two sources, with names that differ only
-  in form (a one-word handle or card label beside a name). Two full names that disagree are held, and so are a title
-  with a digit in it and a one-word title that is a common first name, since those read as a different person as often
-  as a handle.
-- **C7 is collapsed.** Two person pages in one source with the same name and a shared id, email or phone are one page
-  kept twice. The newer page gets `merged_into: <the older page's slug>` and a `dedupe_collapse` record; the older
-  page gets the newer one's title and aliases in `aliases`. Lookups, links, search and mentions follow `merged_into`,
-  and the newer page keeps its body: nothing is deleted or renamed. With a repository, both files change in one commit
-  (its parent is the backup); without one, both pages are edited through the page history (`gbrain revert` works too).
-  A read-only source (a mirror or a URL clone) and a file with edits not committed yet are left out.
+  in form: a one-word handle or card label beside a name, an attested transliteration variant of the same full name
+  (such as Aleksandr/Alexander or Dmitry/Dmitri with the same surname), or the same given name with a recorded
+  maiden or former surname (in explicit frontmatter fields such as `maiden_name`/`former_name`, a full-name `aliases`
+  entry carrying that surname, or explicit prose such as `née`). Two full names that otherwise disagree (such as an
+  executive and assistant sharing one email, or gendered pairs such as Terry/Terri), a title with a digit in it, and a
+  one-word title that is a common first name stay held.
+- **C7 is collapsed.** Two person pages in one source with the same name and a shared personal id, email or phone are
+  one page kept twice. Shared role or household mailboxes, corporate team aliases paired with distinct personal
+  mailboxes on the same domain, organization or release GitHub accounts, and LinkedIn company/organization URLs route
+  to C6 and never collapse. The newer page gets `merged_into: <the older page's slug>` and a `dedupe_collapse` record
+  (recording `store: git` or `store: database` so undo updates the matching store); the older page gets the newer one's
+  title and aliases in `aliases`. Lookups, links, search and mentions follow `merged_into`, and the newer page keeps
+  its body: nothing is deleted or renamed. With an owned git repository (when write-through is enabled), both files
+  change in one commit (its parent is the backup); without an owned git repository, on a `--db-only` brain, or with
+  `sync.write_through` off, both pages are updated in the database through page history (`gbrain revert` works too),
+  never rewriting unbound Markdown files on disk. A read-only or remote-owned source and a file with edits not
+  committed yet are left out.
 
 Auto leaves out a pair with a family, minor or non-person page or a page not every reader may read (private
 visibility, named readers, a privacy label, a folder rule or an owner-only source, with or without a repository), a

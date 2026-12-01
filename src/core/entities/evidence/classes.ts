@@ -14,7 +14,7 @@ import { emailSignals, readEmailIndex } from './email.ts';
 import { messagingSignals, readMessagingIndex } from './messaging.ts';
 import { resolveExa, type ExaMode, type ExaQuery, type ExaReport, type ExaSettings } from './exa.ts';
 import { PAIR_CLASSES, VERDICTS, classesOf, combine, type PairClass, type Signal, type Verdict } from './combine.ts';
-import { isKnownGivenName, nameWords } from '../name-variants.ts';
+import { isKnownGivenName, NAME_TITLE_TOKENS, nameWords, namesAgree, parsePersonName, sameGivenName, sameTransliteration, transliterationNamesMatch } from '../name-variants.ts';
 
 export const DEDUPE_CLASSES_SCHEMA_VERSION = 1 as const;
 
@@ -137,6 +137,21 @@ export async function classifyPairs(engine: BrainEngine, opts: ClassifyOptions =
       segmented_page: { read: messaging.segmented.read, set_aside: messaging.segmented.set_aside.length, pages: messaging.segmented.set_aside }, signal: 'no reader' },
     exa,
   };
+  const formerLeadIds = new Set<number>();
+  for (const { pair } of local.values()) {
+    if (pair.base !== 'C2' || pair.a.hold || pair.b.hold || pair.a.nonPerson || pair.b.nonPerson || pair.a.restricted || pair.b.restricted) continue;
+    if (!namesHold(pair)) continue;
+    const split = sameGivenDifferentSurname(pair.a.title, pair.b.title);
+    if (!split) continue;
+    if (frontmatterMentionsFormerName(pair.a, pair.b.title, split.bSurname) || frontmatterMentionsFormerName(pair.b, pair.a.title, split.aSurname)) continue;
+    formerLeadIds.add(pair.a.page_id);
+    formerLeadIds.add(pair.b.page_id);
+  }
+  const leadByPageId = new Map<number, string>();
+  if (formerLeadIds.size) {
+    const ids = [...formerLeadIds];
+    for (const row of await engine.pageCollapseFacts(ids, ids)) leadByPageId.set(row.id, row.lead ?? '');
+  }
   for (const { pair, signals, emailOff } of local.values()) {
     const evidence = evidenceOf(pair, signals);
     const decided = combine(evidence);
@@ -144,9 +159,19 @@ export async function classifyPairs(engine: BrainEngine, opts: ClassifyOptions =
     report.pairs++;
     report.verdicts[decided.verdict]++;
     for (const c of classes) report.classes[c]++;
-    const hold = pair.a.hold ?? pair.b.hold ?? (evidence.nonPerson ? 'not_a_person' as const : null)
-      ?? (pair.a.restricted || pair.b.restricted ? 'restricted' as const : null)
-      ?? (namesHold(pair) ? 'names_disagree' as const : null);
+    const preHold = pair.a.hold ?? pair.b.hold ?? (evidence.nonPerson ? 'not_a_person' as const : null)
+      ?? (pair.a.restricted || pair.b.restricted ? 'restricted' as const : null);
+    let hold: ClassifiedPair['hold'] = preHold ?? undefined;
+    if (!hold && namesHold(pair)) {
+      const surnameSplit = pair.base === 'C2' ? sameGivenDifferentSurname(pair.a.title, pair.b.title) : null;
+      const marriedMatch = surnameSplit && (
+        frontmatterMentionsFormerName(pair.a, pair.b.title, surnameSplit.bSurname)
+        || frontmatterMentionsFormerName(pair.b, pair.a.title, surnameSplit.aSurname)
+        || bodyMentionsFormerSurname(leadByPageId.get(pair.a.page_id) ?? '', pair.a.title, surnameSplit.bSurname)
+        || bodyMentionsFormerSurname(leadByPageId.get(pair.b.page_id) ?? '', pair.b.title, surnameSplit.aSurname)
+      );
+      if (!marriedMatch) hold = 'names_disagree';
+    }
     pairs.push({ id: pair.id, members: [member(pair.a), member(pair.b)], base: pair.base, signals: [...signals].sort(), classes,
       verdict: decided.verdict, reason: decided.reason, score: decided.score, why: pair.why, ...(emailOff ? { email_off: emailOff } : {}), ...(hold ? { hold } : {}) });
   }
@@ -155,9 +180,11 @@ export async function classifyPairs(engine: BrainEngine, opts: ClassifyOptions =
 }
 
 /**
- * Two names that do not agree never link automatically unless one of them is shaped like a handle: one word of three or
- * more characters, no digit, and not a given name the nickname table knows. So two full names that disagree are held,
- * a title with a digit is held, and a one-word given name (`Sarah` beside `Michael Jones`) is held.
+ * Two names that do not agree never link automatically unless:
+ * - one of them is shaped like a handle (one word of 3+ chars, no digit, not a known given name), OR
+ * - they are transliteration/spelling variants of the same full name (same surname with transliterated given name,
+ *   or vice versa), OR (checked in classifyPairs for C2) same given name with an explicit former/maiden name reference.
+ * Two full names that otherwise disagree, a title with a digit, and a one-word known given name (`Sarah`) stay held.
  */
 function namesHold(pair: CandidatePair): boolean {
   if (pair.names === true) return false;
@@ -165,7 +192,112 @@ function namesHold(pair: CandidatePair): boolean {
   if (titles.some(t => /\d/.test(t))) return true;
   const oneGivenName = (t: string) => { const w = nameWords(t); return w.length === 1 && isKnownGivenName(w[0]!); };
   if (titles.some(oneGivenName)) return true;
-  return !titles.some(t => t.length >= 3 && !/\s/.test(t));
+  if (titles.some(t => t.length >= 3 && !/\s/.test(t))) return false;
+  if (transliterationNamesMatch(titles[0]!, titles[1]!)) return false;
+  return true;
+}
+
+function sameGivenDifferentSurname(a: string, b: string): { aSurname: string; bSurname: string } | null {
+  if (/[@\d]/.test(`${a}${b}`)) return null;
+  const x = parsePersonName(a).core;
+  const y = parsePersonName(b).core;
+  if (x.length < 2 || x.length !== y.length) return null;
+  const last = x.length - 1;
+  if (x[last] === y[last] || x[last]!.length < 2 || y[last]!.length < 2) return null;
+  const givenMatch = x.slice(0, last).every((w, i) => w === y[i] || sameGivenName(w, y[i]!) || sameTransliteration(w, y[i]!));
+  return givenMatch ? { aSurname: x[last]!, bSurname: y[last]! } : null;
+}
+
+function frontmatterMentionsFormerName(page: PersonPage, otherTitle: string, otherSurname: string): boolean {
+  if (page.explicitFormerNames?.some(entry => {
+    const core = parsePersonName(entry).core;
+    if (core.length === 1) return core[0] === otherSurname;
+    return core.length >= 2 && core.at(-1) === otherSurname && namesAgree(entry, otherTitle) === true;
+  })) return true;
+  if (page.aliases?.some(entry => {
+    const core = parsePersonName(entry).core;
+    return core.length >= 2 && core.at(-1) === otherSurname && namesAgree(entry, otherTitle) === true;
+  })) return true;
+  return false;
+}
+
+const RELATIVE_CUE_RE = /\b(?:mother|father|mom|dad|wife|husband|spouse|sister|brother|daughter|son|parent|grandmother|grandfather|aunt|uncle|cousin)\b/i;
+const NEE_CUE_RE = /\b(?:n[eé]e|Née)\b[\s:,-]+([\p{L}'’-]+)(?:\s+([\p{L}'’-]+))?/gu;
+const MAIDEN_CUE_RE = /\bmaiden\s+name\b[\s:,-]+([\p{L}'’-]+)(?:\s+([\p{L}'’-]+))?/giu;
+const FORMERLY_CUE_RE = /\bformerly\b(?:\s+(?:known\s+as|named))?[\s:,-]+([\p{L}'’-]+)(?:\s+([\p{L}'’-]+))?/giu;
+const PAREN_BORN_CUE_RE = /\(\s*born\s+([\p{L}'’-]+)(?:\s+([\p{L}'’-]+))?\s*\)/giu;
+const BORN_PREPOSITIONS = new Set(['in', 'at', 'on', 'to', 'near', 'from', 'around', 'between', 'during', 'before', 'after', 'under', 'into']);
+const SUBJECT_PRONOUN_START_RE = /^(?:she|he|they)(?:\s+(?:was|is|were))?$/i;
+
+function cueAttachedToSubject(body: string, matchIndex: number, subjectGiven: string, subjectSurname: string, opts: { allowSentenceStart?: boolean; allowPronounStart?: boolean } = {}): boolean {
+  const prefix = body.slice(Math.max(0, matchIndex - 80), matchIndex);
+  const sentenceStart = Math.max(prefix.lastIndexOf('.'), prefix.lastIndexOf('!'), prefix.lastIndexOf('?'), prefix.lastIndexOf('\n')) + 1;
+  const sentencePrefix = prefix.slice(sentenceStart);
+  if (RELATIVE_CUE_RE.test(sentencePrefix)) return false;
+  const trimmed = sentencePrefix.replace(/^[\s•*-]+/, '').replace(/[\s(,;:\-—–]+$/, '');
+  if (!trimmed) return opts.allowSentenceStart === true;
+  if (opts.allowPronounStart && SUBJECT_PRONOUN_START_RE.test(trimmed)) return true;
+  const clause = trimmed.slice(Math.max(trimmed.lastIndexOf(','), trimmed.lastIndexOf(';'), trimmed.lastIndexOf(':'), trimmed.lastIndexOf('&'), trimmed.lastIndexOf('/')) + 1);
+  const beforeWords = nameWords(clause);
+  if (!subjectSurname || !subjectGiven || beforeWords.at(-1) !== subjectSurname) return false;
+  const givenWindow = beforeWords.slice(0, -1).filter(w => !NAME_TITLE_TOKENS.has(w)).slice(-2);
+  return givenWindow.some(w => w === subjectGiven
+    || sameGivenName(w, subjectGiven)
+    || sameTransliteration(w, subjectGiven)
+    || (w.length === 1 && subjectGiven.startsWith(w)));
+}
+
+function surnameMatchesCandidate(firstWord: string, secondWord: string | undefined, subjectGiven: string, otherSurname: string): boolean {
+  const w1s = nameWords(firstWord);
+  if (!w1s.length) return false;
+  if (w1s.includes(otherSurname)) return true;
+  const w1 = w1s[0]!;
+  const w2s = secondWord ? nameWords(secondWord) : [];
+  return Boolean(w2s.includes(otherSurname) && (w1 === subjectGiven || sameGivenName(w1, subjectGiven) || sameTransliteration(w1, subjectGiven)));
+}
+
+function bodyMentionsFormerSurname(body: string, subjectTitle: string, otherSurname: string): boolean {
+  if (!body || otherSurname.length < 2) return false;
+  const subjCore = parsePersonName(subjectTitle).core;
+  const subjectGiven = subjCore[0] ?? '';
+  const subjectSurname = subjCore.at(-1) ?? '';
+
+  NEE_CUE_RE.lastIndex = 0;
+  for (let m = NEE_CUE_RE.exec(body); m; m = NEE_CUE_RE.exec(body)) {
+    if (!cueAttachedToSubject(body, m.index, subjectGiven, subjectSurname)) continue;
+    if (surnameMatchesCandidate(m[1]!, m[2], subjectGiven, otherSurname)) return true;
+  }
+
+  MAIDEN_CUE_RE.lastIndex = 0;
+  for (let m = MAIDEN_CUE_RE.exec(body); m; m = MAIDEN_CUE_RE.exec(body)) {
+    if (!cueAttachedToSubject(body, m.index, subjectGiven, subjectSurname, { allowSentenceStart: true })) continue;
+    if (surnameMatchesCandidate(m[1]!, m[2], subjectGiven, otherSurname)) return true;
+  }
+
+  FORMERLY_CUE_RE.lastIndex = 0;
+  for (let m = FORMERLY_CUE_RE.exec(body); m; m = FORMERLY_CUE_RE.exec(body)) {
+    const w1s = nameWords(m[1] ?? '');
+    const w1 = w1s[0] ?? '';
+    const w2s = m[2] ? nameWords(m[2]) : [];
+    // Full name after "formerly [known as|named]" (e.g. "Iris Mabry, formerly known as Iris Yilmaz" or "She was formerly Iris Yilmaz")
+    if (w2s.includes(otherSurname) && (w1 === subjectGiven || sameGivenName(w1, subjectGiven) || sameTransliteration(w1, subjectGiven))
+      && cueAttachedToSubject(body, m.index, subjectGiven, subjectSurname, { allowSentenceStart: true, allowPronounStart: true })) return true;
+    // Parenthetical surname directly after the subject's name (e.g. "Iris Mabry (formerly Yilmaz)")
+    const before = body.slice(Math.max(0, m.index - 40), m.index);
+    const tail = body.slice(m.index + m[0].length, m.index + m[0].length + 4);
+    if (w1s.includes(otherSurname) && /\(\s*$/.test(before) && /^\s*\)/.test(tail)
+      && cueAttachedToSubject(body, m.index, subjectGiven, subjectSurname)) return true;
+  }
+
+  PAREN_BORN_CUE_RE.lastIndex = 0;
+  for (let m = PAREN_BORN_CUE_RE.exec(body); m; m = PAREN_BORN_CUE_RE.exec(body)) {
+    const w1 = nameWords(m[1] ?? '')[0] ?? '';
+    if (!w1 || BORN_PREPOSITIONS.has(w1)) continue;
+    if (!cueAttachedToSubject(body, m.index, subjectGiven, subjectSurname)) continue;
+    if (surnameMatchesCandidate(m[1]!, m[2], subjectGiven, otherSurname)) return true;
+  }
+
+  return false;
 }
 
 const evidenceOf = (pair: CandidatePair, signals: ReadonlySet<Signal>) =>

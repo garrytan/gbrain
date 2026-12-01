@@ -140,16 +140,24 @@ describe('the no-caller page policy PGLite renders, against privacy.rs', () => {
   test('a fact read is hidden by the owner-only rule the way privacy.rs applies it', () => {
     // The fact rule ends the rendering with `AND NOT <owner-only fact form>`: outside an engine scope the closed form (any
     // owner-only source, or the held flag, hides every fact; the store reads a mark as the flag); in a served brain the
-    // lineage form (the fact's own row). owner_only.rs holds the closed form; privacy.rs has the
-    // fact's own source (`fact_hidden`) and the provenance page's owner-only test (`owner_only_hidden`) for the first
-    // two parts, and models no `derivation_inputs` or `owner_only_marks` row.
+    // lineage form (the fact's own row). owner_only.rs holds both forms (`fact_hidden`: the fact's own source, or a mark
+    // of its row); privacy.rs adds the provenance page's owner-only test, and models no `derivation_inputs` row.
     const closed = factsBaseline();
     expect(closed, `the fact policy lost its owner-only term. ${HOW}`).toContain(`AND NOT ${normalizeConceptInputs(ownerOnlyFactSql('facts', 'closed'))}`);
     expect(ownerOnlyFactSql('facts', 'closed')).toStartWith(`(${ANY_OWNER_ONLY_SQL} OR EXISTS (SELECT 1 FROM pg_catalog.pg_description held`);
-    expect(OWNER_ONLY_RUST, 'the closed form in owner_only.rs does not read the marks that stand for the held flag').toContain('OwnerOnlyForm::Closed => self.guarded()');
+    // The closed arm of the fact test is the guard, and the guard reads the marks: a stored mark keeps it on after
+    // every source stops being owner-only, as SQL's held flag does. The behaviour is held by
+    // a_fact_of_an_owner_only_source_or_its_page_is_hidden in facts/privacy.rs.
+    const factTest = OWNER_ONLY_RUST.slice(OWNER_ONLY_RUST.indexOf('pub(crate) fn fact_hidden('));
+    const factArms = factTest.slice(0, factTest.indexOf('\n    }\n'));
+    expect(factArms, 'owner_only.rs has no fact_hidden').toContain('OwnerOnlyForm::Off => Ok(false)');
+    expect(factArms, 'the closed form in owner_only.rs does not read the marks that stand for the held flag').toContain('OwnerOnlyForm::Closed => Ok(self.guarded())');
+    const guard = OWNER_ONLY_RUST.slice(OWNER_ONLY_RUST.indexOf('pub(crate) fn guarded('));
+    expect(guard.slice(0, guard.indexOf('\n    }\n')), 'the owner-only guard does not read the marks').toContain('!self.ids.is_empty() || self.marked');
+    expect(OWNER_ONLY_RUST, 'the owner-only guard does not load the marks').toContain('marked: any_marked(read)?');
     expect(ownerOnlyFactSql('facts', 'fn')).toContain(`gbrain_owner_only_lineage('facts', facts.id)`);
     const body = RUST.slice(RUST.indexOf('pub(crate) fn hidden_by_private_provenance'));
-    expect(body, 'hidden_by_private_provenance does not apply the owner-only fact rule').toContain('owner_only.fact_hidden(policy.owner_only, &row.source_id)');
+    expect(body, 'hidden_by_private_provenance does not apply the owner-only fact rule').toContain('owner_only.fact_hidden(read, policy.owner_only, row.id, &row.source_id)?');
     expect(body, 'hidden_by_private_provenance does not judge the provenance page by the owner-only rule').toContain('hidden_by_provenance_page_with(read, row, policy, true, owner_only)');
     expect(RUST, 'the page policy does not apply the owner-only page rule').toContain('owner_only.page_hidden(read, page, policy.owner_only)');
   });

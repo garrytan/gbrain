@@ -20,15 +20,23 @@
  * removed.
  */
 import { randomUUID } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { dump, JSON_SCHEMA } from 'js-yaml';
 import type { BrainEngine } from '../../engine.ts';
 import type { Page } from '../../types.ts';
 import type { GBrainConfig } from '../../config.ts';
 import type { IdentityMemberRef } from '../../engine-sql/identity-decisions.ts';
 import { isGitWorkTree, sourcePolicyRoot } from '../../access/policy-git.ts';
+import { checkoutRoot } from '../../git/commit-push.ts';
+import { isHostAbsolutePath } from '../../path-confine.ts';
 import { readOnlyCheckout } from '../../persistence/mirror-read-only.ts';
+import { getWorktreeBinding } from '../../persistence/ownership.ts';
+import { hostIdFor } from '../../persistence/identity.ts';
+import { isSourceDbOnlySlug } from '../../persistence/source-storage.ts';
+import { contentSetupKey } from '../../shared-skills/setup.ts';
+import { parseSourceConfig } from '../../sources-load.ts';
+import { readSyncAnchor } from '../../sync-anchor.ts';
 import { loadBoundedYaml } from '../../data-frontmatter.ts';
 import { serializePageToMarkdown } from '../../markdown.ts';
 import { withoutBody } from '../../page-body/page-shape.ts';
@@ -55,7 +63,7 @@ export interface CollapsePlan {
   store: 'git' | 'database';
 }
 
-export interface CollapseRecord { collapse: string; class: CollapseClass; source_id: string; retired: string; canonical: string; at: string; aliases: string[] }
+export interface CollapseRecord { collapse: string; class: CollapseClass; source_id: string; retired: string; canonical: string; at: string; aliases: string[]; store?: 'git' | 'database'; file_written?: boolean }
 
 /**
  * skipped: nothing was written, because a page changed since the plan or the undo (changed), a file's frontmatter cannot
@@ -66,12 +74,67 @@ export interface CollapseRecord { collapse: string; class: CollapseClass; source
 export type CollapseSkip = 'changed' | 'frontmatter_not_editable' | 'uncommitted_changes' | 'read_only_source' | 'failed';
 export interface CollapseOutcome { collapse: string; status: 'collapsed' | 'undone' | 'skipped'; reason?: CollapseSkip; store: 'git' | 'database'; commit?: string | null; outcome?: string; note?: string }
 
-type Store = { kind: 'git'; root: string } | { kind: 'database' } | { kind: 'read_only' };
+type DatabaseOnlyMode = 'no_repo_configured' | 'disabled_by_config' | undefined;
+type Store = { kind: 'git'; root: string } | { kind: 'database'; databaseOnly: DatabaseOnlyMode } | { kind: 'read_only' };
+
+async function contentReceiptKind(engine: BrainEngine, sourceId: string): Promise<string | null> {
+  const inc = await engine.readSourceIncarnation(sourceId);
+  if (!inc?.incarnation) return null;
+  const raw = await engine.getConfig(contentSetupKey(sourceId, inc.incarnation));
+  if (!raw) return null;
+  try { const parsed = JSON.parse(raw) as { repository_kind?: unknown }; return typeof parsed.repository_kind === 'string' ? parsed.repository_kind : null; }
+  catch { return null; }
+}
+
+/**
+ * True when `root` (already inside a git worktree) is an owned git checkout for `sourceId` rather than an
+ * unrelated plain directory sitting inside an enclosing parent repository. Checked independently of the default
+ * source's setup receipt: a `db_only` or `content_directory` receipt is never treated as git, a directory that is
+ * its own git root is git, and a subdirectory inside a git repo counts as git only when the source declares git
+ * sync history or configuration (`last_commit`, `canonical: 'git'`, or `remote_url`).
+ */
+async function isOwnedGitCheckout(engine: BrainEngine, sourceId: string, root: string): Promise<boolean> {
+  if (!isHostAbsolutePath(root)) return false;
+  const kind = await contentReceiptKind(engine, sourceId);
+  if (kind === 'db_only' || kind === 'content_directory') return false;
+  let ownGitRoot = false;
+  try {
+    const top = await checkoutRoot(root);
+    ownGitRoot = Boolean(top && realpathSync(resolve(top)) === realpathSync(resolve(root)));
+  } catch { ownGitRoot = false; }
+  if (ownGitRoot) return true;
+  const target = await engine.getSource(sourceId);
+  if (target?.last_commit) return true;
+  const cfg = parseSourceConfig(target?.config);
+  return cfg.canonical === 'git' || Boolean(cfg.remote_url);
+}
 
 async function storeOf(engine: BrainEngine, sourceId: string): Promise<Store> {
   if (!(await engine.listAllSources()).some(x => x.id === sourceId) || await readOnlyCheckout(engine, sourceId)) return { kind: 'read_only' };
-  const root = await sourcePolicyRoot(engine, sourceId);
-  return root && isGitWorkTree(root) ? { kind: 'git', root } : { kind: 'database' };
+  const writeThrough = await engine.getConfig('sync.write_through');
+  const writeThroughOff = Boolean(writeThrough && /^(false|0|off|no)$/i.test(writeThrough.trim()));
+  const binding = await getWorktreeBinding(engine, sourceId);
+  if (binding) {
+    const localRoot = binding.owner_host_id === hostIdFor(engine) && binding.local_path
+      ? join(binding.local_path, binding.relative_path) : null;
+    if (binding.canonical_git === true) {
+      if (!localRoot || !existsSync(localRoot) || !isGitWorkTree(localRoot)) return { kind: 'read_only' };
+      return writeThroughOff ? { kind: 'database', databaseOnly: 'disabled_by_config' } : { kind: 'git', root: localRoot };
+    }
+    if (!localRoot || !existsSync(localRoot)) return { kind: 'read_only' };
+    if (writeThroughOff) return { kind: 'database', databaseOnly: 'disabled_by_config' };
+    if (isGitWorkTree(localRoot) && await isOwnedGitCheckout(engine, sourceId, localRoot)) return { kind: 'git', root: localRoot };
+    return { kind: 'database', databaseOnly: undefined };
+  }
+  if (writeThroughOff) return { kind: 'database', databaseOnly: 'disabled_by_config' };
+  const configured = await readSyncAnchor(engine, sourceId, 'repo_path');
+  if (configured && configured.trim()) {
+    const kind = await contentReceiptKind(engine, sourceId);
+    if (kind === 'db_only' || kind === 'content_directory') return { kind: 'database', databaseOnly: 'no_repo_configured' };
+    if (!isHostAbsolutePath(configured) || !existsSync(configured)) return { kind: 'read_only' };
+    if (isGitWorkTree(configured) && await isOwnedGitCheckout(engine, sourceId, configured)) return { kind: 'git', root: configured };
+  }
+  return { kind: 'database', databaseOnly: 'no_repo_configured' };
 }
 
 const strings = (v: unknown): string[] => (Array.isArray(v) ? v : [v]).filter((x): x is string => typeof x === 'string').map(x => x.trim()).filter(Boolean);
@@ -163,13 +226,13 @@ const sortKeys = (o: Record<string, unknown>) => Object.fromEntries(Object.entri
 
 // ---- the two changes, shared by both stores.
 
-function collapseDelta(c: { canonical: string; retired: string; at: string }, keptTitle: string, keptFm: Record<string, unknown>, goneTitle: string, goneFm: Record<string, unknown>) {
+function collapseDelta(c: { canonical: string; retired: string; at: string; store: 'git' | 'database'; fileWritten?: boolean }, keptTitle: string, keptFm: Record<string, unknown>, goneTitle: string, goneFm: Record<string, unknown>) {
   if (retiredFm(goneFm) || retiredFm(keptFm)) return null;
   if (strings(goneFm.distinct_from).includes(c.canonical) || strings(keptFm.distinct_from).includes(c.retired)) return null;
   const aliases = aliasesToAdd(keptTitle, keptFm, goneTitle, goneFm);
   return {
     aliases,
-    retired: { merged_into: c.canonical, [COLLAPSE_KEY]: { class: 'C7', at: c.at, ...(aliases.length ? { aliases } : {}) } },
+    retired: { merged_into: c.canonical, [COLLAPSE_KEY]: { class: 'C7', at: c.at, store: c.store, ...(c.fileWritten !== undefined ? { file_written: c.fileWritten } : {}), ...(aliases.length ? { aliases } : {}) } },
     kept: aliases.length ? { aliases: [...strings(keptFm.aliases), ...aliases] } : {},
   };
 }
@@ -217,7 +280,7 @@ async function writeInGit(engine: BrainEngine, root: string, sourceId: string, s
 type HeadEdit = 'edited' | 'unchanged' | 'changed';
 
 async function editPageHead(engine: BrainEngine, config: GBrainConfig | null, sourceId: string, slug: string, reason: string, revision: string | null,
-  change: (fm: Record<string, unknown>) => Record<string, unknown | undefined> | null, guard?: () => Promise<boolean>): Promise<HeadEdit> {
+  change: (fm: Record<string, unknown>) => Record<string, unknown | undefined> | null, databaseOnly: DatabaseOnlyMode, guard?: () => Promise<boolean>): Promise<HeadEdit> {
   const { withPublicationGuard } = await import('../../persistence/publication-guard.ts');
   const { submitPageMutation } = await import('../../persistence/page-mutations.ts');
   return withPublicationGuard(engine, sourceId, async () => {
@@ -235,8 +298,9 @@ async function editPageHead(engine: BrainEngine, config: GBrainConfig | null, so
     const ctx = { engine, config: config ?? ({ engine: engine.kind } as never), remote: false, dryRun: false, sourceId,
       logger: { info() {}, warn() {}, error() {} } } as unknown as Parameters<typeof submitPageMutation>[0];
     try {
-      await submitPageMutation(ctx, { operation: 'edit_page', params: { slug, source_id: sourceId, edits: [{ old_text: head(fm), new_text: head(next) }],
-        expected_revision: snapshot.revision, request_id: randomUUID(), reason } });
+      await submitPageMutation(ctx, { operation: 'edit_page', ...(databaseOnly ? { databaseOnly } : {}),
+        params: { slug, source_id: sourceId, edits: [{ old_text: head(fm), new_text: head(next) }],
+          expected_revision: snapshot.revision, request_id: randomUUID(), reason } });
       return 'edited';
     } catch (error) {
       if (error instanceof OperationError && ['revision_conflict', 'changed_since_preview'].includes(error.code)) return 'changed';
@@ -260,6 +324,37 @@ const gitOutcome = (collapse: string, done: 'collapsed' | 'undone', r: Awaited<R
  * write: under the commit lock, or under the source's publication guard before the first edit) says the pair may no
  * longer be collapsed.
  */
+async function ownedGitRoot(engine: BrainEngine, sourceId: string): Promise<string | null> {
+  const binding = await getWorktreeBinding(engine, sourceId);
+  if (binding) {
+    const localRoot = binding.owner_host_id === hostIdFor(engine) && binding.local_path
+      ? join(binding.local_path, binding.relative_path) : null;
+    if (!localRoot || !existsSync(localRoot) || !isGitWorkTree(localRoot)) return null;
+    return binding.canonical_git === true || await isOwnedGitCheckout(engine, sourceId, localRoot) ? localRoot : null;
+  }
+  const root = await sourcePolicyRoot(engine, sourceId);
+  if (!root || !isGitWorkTree(root)) return null;
+  return (await isOwnedGitCheckout(engine, sourceId, root)) ? root : null;
+}
+
+async function boundPlainRoot(engine: BrainEngine, sourceId: string): Promise<string | null> {
+  const binding = await getWorktreeBinding(engine, sourceId);
+  if (!binding || binding.canonical_git === true) return null;
+  const localRoot = binding.owner_host_id === hostIdFor(engine) && binding.local_path
+    ? join(binding.local_path, binding.relative_path) : null;
+  return localRoot && existsSync(localRoot) ? localRoot : null;
+}
+
+async function fileCollapseMarkerState(engine: BrainEngine, root: string, sourceId: string, slug: string): Promise<'present' | 'absent' | 'unreadable'> {
+  const row = await engine.getPage(slug, { sourceId });
+  const full = join(root, filePath(row ?? { slug }));
+  if (!existsSync(full)) return 'absent';
+  try {
+    const head = headOf(readFileSync(full, 'utf8'));
+    return head.fm[COLLAPSE_KEY] !== undefined ? 'present' : 'absent';
+  } catch { return 'unreadable'; }
+}
+
 export async function applyCollapse(engine: BrainEngine, c: CollapsePlan, config: GBrainConfig | null = null, guard?: () => Promise<boolean>): Promise<CollapseOutcome> {
   const at = new Date().toISOString();
   const store = await storeOf(engine, c.source_id);
@@ -268,7 +363,7 @@ export async function applyCollapse(engine: BrainEngine, c: CollapsePlan, config
   if (store.kind === 'git') {
     const r = await writeInGit(engine, store.root, c.source_id, c, message, (gone, kept) => {
       if (!kept) return null;
-      const d = collapseDelta({ canonical: c.canonical, retired: c.retired, at }, kept.title, kept.fm, gone.title, gone.fm);
+      const d = collapseDelta({ canonical: c.canonical, retired: c.retired, at, store: 'git', fileWritten: true }, kept.title, kept.fm, gone.title, gone.fm);
       return d && { retired: d.retired, kept: d.kept };
     }, guard);
     return gitOutcome(c.collapse, 'collapsed', r);
@@ -277,19 +372,21 @@ export async function applyCollapse(engine: BrainEngine, c: CollapsePlan, config
   const gone = await engine.getPage(c.retired, { sourceId: c.source_id });
   if (!kept || !gone) return { collapse: c.collapse, status: 'skipped', reason: 'changed', store: 'database' };
   const keptFm = (kept.page.frontmatter ?? {}) as Record<string, unknown>;
-  const delta = collapseDelta({ canonical: c.canonical, retired: c.retired, at }, kept.page.title, keptFm, gone.title, (gone.frontmatter ?? {}) as Record<string, unknown>);
+  const plainRoot = store.databaseOnly === undefined ? await boundPlainRoot(engine, c.source_id) : null;
+  const fileWritten = plainRoot !== null && (!isSourceDbOnlySlug(plainRoot, c.retired, 'not_db_only') || !isSourceDbOnlySlug(plainRoot, c.canonical, 'not_db_only'));
+  const delta = collapseDelta({ canonical: c.canonical, retired: c.retired, at, store: 'database', fileWritten }, kept.page.title, keptFm, gone.title, (gone.frontmatter ?? {}) as Record<string, unknown>);
   if (!delta) return { collapse: c.collapse, status: 'skipped', reason: 'changed', store: 'database' };
   const reason = `dedupe collapse ${c.collapse}`;
   const first = await editPageHead(engine, config, c.source_id, c.retired, reason, null,
-    fm => (retiredFm(fm) || strings(fm.distinct_from).includes(c.canonical) ? null : delta.retired), guard);
+    fm => (retiredFm(fm) || strings(fm.distinct_from).includes(c.canonical) ? null : delta.retired), store.databaseOnly, guard);
   if (first !== 'edited') return { collapse: c.collapse, status: 'skipped', reason: 'changed', store: 'database' };
   const takeBack = async (why: string): Promise<string | undefined> => {
     const r = await editPageHead(engine, config, c.source_id, c.retired, `${reason}: ${why}, so the collapse is taken back`, null,
-      fm => (fm[COLLAPSE_KEY] !== undefined ? { merged_into: undefined, [COLLAPSE_KEY]: undefined } : {})).catch(() => 'changed' as const);
+      fm => (fm[COLLAPSE_KEY] !== undefined ? { merged_into: undefined, [COLLAPSE_KEY]: undefined } : {}), store.databaseOnly).catch(() => 'changed' as const);
     return r === 'changed' ? `${c.retired} still points at ${c.canonical}: run gbrain dedupe undo ${c.collapse}` : undefined;
   };
   let second: HeadEdit;
-  try { second = await editPageHead(engine, config, c.source_id, c.canonical, reason, kept.revision, () => delta.kept); }
+  try { second = await editPageHead(engine, config, c.source_id, c.canonical, reason, kept.revision, () => delta.kept, store.databaseOnly); }
   catch (error) {
     if (error instanceof OperationError && error.code === 'write_pending') return { collapse: c.collapse, status: 'collapsed', store: 'database',
       note: `the aliases for ${c.canonical} were accepted and are still being written` };
@@ -306,19 +403,49 @@ export async function applyCollapse(engine: BrainEngine, c: CollapsePlan, config
 /** Removes exactly what a collapse added: the retired page's pointer and record, and the aliases it gave the kept page. */
 export async function undoCollapse(engine: BrainEngine, rec: CollapseRecord, config: GBrainConfig | null = null): Promise<CollapseOutcome> {
   const store = await storeOf(engine, rec.source_id);
-  if (store.kind === 'read_only') return { collapse: rec.collapse, status: 'skipped', reason: 'read_only_source', store: 'database' };
+  if (store.kind === 'read_only') return { collapse: rec.collapse, status: 'skipped', reason: 'read_only_source', store: rec.store ?? 'database' };
+  let dbMode: DatabaseOnlyMode;
   if (store.kind === 'git') {
-    const r = await writeInGit(engine, store.root, rec.source_id, rec,
-      `dedupe: undo the collapse of ${rec.source_id}:${rec.retired} into ${rec.canonical} (C7)\n\nDedupe-Collapse-Undo: ${rec.collapse}`,
-      (gone, kept) => undoDelta(rec, gone.fm, kept?.fm ?? null));
-    return gitOutcome(rec.collapse, 'undone', r);
+    if (rec.store !== 'git' && (await fileCollapseMarkerState(engine, store.root, rec.source_id, rec.retired)) === 'absent') {
+      // Collapsed database-only (e.g. while sync.write_through was off) and git was never touched: undo in the database.
+      dbMode = 'disabled_by_config';
+    } else {
+      const r = await writeInGit(engine, store.root, rec.source_id, rec,
+        `dedupe: undo the collapse of ${rec.source_id}:${rec.retired} into ${rec.canonical} (C7)\n\nDedupe-Collapse-Undo: ${rec.collapse}`,
+        (gone, kept) => undoDelta(rec, gone.fm, kept?.fm ?? null));
+      return gitOutcome(rec.collapse, 'undone', r);
+    }
+  } else {
+    const gitWritten = rec.store === 'git' || (rec.store === undefined && await (async () => {
+      const root = await ownedGitRoot(engine, rec.source_id);
+      return root ? (await fileCollapseMarkerState(engine, root, rec.source_id, rec.retired)) !== 'absent' : false;
+    })());
+    if (gitWritten) {
+      return { collapse: rec.collapse, status: 'skipped', reason: 'read_only_source', store: 'git',
+        note: `${rec.retired} was collapsed in git, so undo will not update only the database while git write-through is unavailable; re-enable sync.write_through or revert the collapse commit` };
+    }
+    const plainFileBlocked = store.databaseOnly !== undefined && (rec.file_written === true || (rec.file_written === undefined && await (async () => {
+      const root = await boundPlainRoot(engine, rec.source_id);
+      return root ? (await fileCollapseMarkerState(engine, root, rec.source_id, rec.retired)) !== 'absent' : false;
+    })()));
+    if (plainFileBlocked) {
+      return { collapse: rec.collapse, status: 'skipped', reason: 'read_only_source', store: 'database',
+        note: `${rec.retired} was collapsed into its file on disk, so undo will not update only the database while write-through is unavailable; re-enable sync.write_through and run undo again` };
+    }
+    if (store.databaseOnly === undefined && rec.file_written !== true) {
+      const root = await boundPlainRoot(engine, rec.source_id);
+      dbMode = root && (await fileCollapseMarkerState(engine, root, rec.source_id, rec.retired)) === 'absent'
+        ? 'disabled_by_config' : undefined;
+    } else {
+      dbMode = store.databaseOnly;
+    }
   }
   const reason = `dedupe undo collapse ${rec.collapse}`;
   const keptRevision = await revisionOf(engine, rec.canonical, rec.source_id);
   const kept = keptRevision ? await engine.getPage(rec.canonical, { sourceId: rec.source_id }) : null;
-  const first = await editPageHead(engine, config, rec.source_id, rec.retired, reason, null, fm => undoDelta(rec, fm, null)?.retired ?? null);
+  const first = await editPageHead(engine, config, rec.source_id, rec.retired, reason, null, fm => undoDelta(rec, fm, null)?.retired ?? null, dbMode);
   if (first !== 'edited') return { collapse: rec.collapse, status: 'skipped', reason: 'changed', store: 'database' };
-  const second = kept ? await editPageHead(engine, config, rec.source_id, rec.canonical, reason, null, fm => undoDelta(rec, { merged_into: rec.canonical, [COLLAPSE_KEY]: {} }, fm)?.kept ?? {}) : 'unchanged';
+  const second = kept ? await editPageHead(engine, config, rec.source_id, rec.canonical, reason, null, fm => undoDelta(rec, { merged_into: rec.canonical, [COLLAPSE_KEY]: {} }, fm)?.kept ?? {}, dbMode) : 'unchanged';
   if (second === 'changed') return { collapse: rec.collapse, status: 'skipped', reason: 'changed', store: 'database',
     note: `${rec.retired} is live again, but ${rec.canonical} changed meanwhile, so the aliases this collapse gave it (${rec.aliases.join(', ') || 'none'}) are still there: remove them by hand` };
   return { collapse: rec.collapse, status: 'undone', store: 'database' };
@@ -334,8 +461,11 @@ export async function listCollapses(engine: BrainEngine): Promise<CollapseRecord
       const rec = row.keys[COLLAPSE_KEY] as Record<string, unknown> | null;
       const canonical = strings(row.keys.merged_into)[0];
       if (!rec || typeof rec !== 'object' || rec.class !== 'C7' || !canonical) continue;
+      const store = rec.store === 'git' || rec.store === 'database' ? rec.store : undefined;
+      const fileWritten = typeof rec.file_written === 'boolean' ? rec.file_written : undefined;
       out.push({ collapse: decisionId([{ source_id: row.source_id, slug: row.slug }, { source_id: row.source_id, slug: canonical }]), class: 'C7',
-        source_id: row.source_id, retired: row.slug, canonical, at: typeof rec.at === 'string' ? rec.at : '', aliases: strings(rec.aliases) });
+        source_id: row.source_id, retired: row.slug, canonical, at: typeof rec.at === 'string' ? rec.at : '', aliases: strings(rec.aliases),
+        ...(store ? { store } : {}), ...(fileWritten !== undefined ? { file_written: fileWritten } : {}) });
     }
     if (rows.length < 2000) break;
     after = { source_id: rows.at(-1)!.source_id, slug: rows.at(-1)!.slug };

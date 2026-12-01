@@ -20,9 +20,9 @@ name: Rust engine
 #              on Cargo.lock and the toolchain, keeps dependencies from rebuilding). The test files run
 #              as a pool of Bun processes (one per file; the four store files share one), as many at once
 #              as the runner has CPUs, on a PGLite schema snapshot (the one `bun run test` uses).
-#   shadow-follow  builds the addon and runs the shadow seed and follow test files that need it, on PGLite and
-#              against a PostgreSQL service container (Linux only; a missing addon, a skipped test or a lane
-#              that ran no test fails the job).
+#   shadow-follow  builds the addon and runs the shadow seed, follow, reseed, store admission and owner-only marks
+#              test files that need it, on PGLite and against a PostgreSQL service container (Linux only; a
+#              missing addon, a skipped test or a run that executed no test fails the job).
 #   without-rust  no Rust on PATH: bun install, bun run build, ./bin/gbrain --version.
 #   keyword-goldens  proves the generated and golden keyword-search files are what PostgreSQL 18.6
 #              says: parser/actions.rs and parser/charclass.rs are regenerated and compared, and the
@@ -79,8 +79,12 @@ on:
       - 'test/fixtures/rust-cli-parity-brain/**'
       - 'test/shadow-seed*.test.ts'
       - 'test/shadow-follow*.test.ts'
+      - 'test/shadow-reseed-process.test.ts'
+      - 'test/shadow-store-admission.test.ts'
       - 'test/e2e/shadow-seed*.test.ts'
       - 'test/e2e/shadow-follow*.test.ts'
+      - 'test/e2e/shadow-reseed.test.ts'
+      - 'test/e2e/shadow-owner-only-marks-lock.test.ts'
       - 'test/e2e/shadow-serve*.test.ts'
       - 'test/e2e/shadow-write*.test.ts'
       - 'test/helpers/shadow-*.ts'
@@ -617,8 +621,8 @@ jobs:
           GBRAIN_TEST_SEED_PG_CONTAINER: ${{ job.services.postgres.id }}
         run: |
           set -euo pipefail
-          bash scripts/run-with-receipt.sh shadow-follow pglite -- bun test --timeout=200000 test/shadow-seed.test.ts test/shadow-seed-managed-gate.test.ts test/shadow-follow.test.ts test/shadow-seed-cli.test.ts test/shadow-seed-command.test.ts test/shadow-seed-safety.test.ts test/shadow-seed-live.test.ts test/shadow-seed-pieces-owner-only.test.ts
-          bash scripts/run-with-receipt.sh shadow-follow-pg postgres -- bun test --timeout=240000 test/e2e/shadow-seed.test.ts test/e2e/shadow-seed-managed-gate.test.ts test/e2e/shadow-follow.test.ts test/e2e/shadow-serve-short-sessions.test.ts test/e2e/shadow-seed-converge.test.ts test/e2e/shadow-seed-pieces.test.ts test/e2e/shadow-seed-pg17.test.ts test/e2e/shadow-write-compare.test.ts
+          bash scripts/run-with-receipt.sh shadow-follow pglite -- bun test --timeout=200000 test/shadow-seed.test.ts test/shadow-seed-managed-gate.test.ts test/shadow-follow.test.ts test/shadow-seed-cli.test.ts test/shadow-seed-command.test.ts test/shadow-seed-safety.test.ts test/shadow-seed-live.test.ts test/shadow-seed-pieces-owner-only.test.ts test/shadow-reseed-process.test.ts test/shadow-store-admission.test.ts test/rust-engine-shadow-reseed-refusal.test.ts test/shadow-follow-seal.test.ts
+          bash scripts/run-with-receipt.sh shadow-follow-pg postgres -- bun test --timeout=240000 test/e2e/shadow-seed.test.ts test/e2e/shadow-seed-managed-gate.test.ts test/e2e/shadow-follow.test.ts test/e2e/shadow-serve-short-sessions.test.ts test/e2e/shadow-seed-converge.test.ts test/e2e/shadow-seed-pieces.test.ts test/e2e/shadow-seed-pg17.test.ts test/e2e/shadow-reseed.test.ts test/e2e/shadow-owner-only-marks-lock.test.ts test/e2e/shadow-write-compare.test.ts test/e2e/shadow-follow-limited-reads.test.ts
       - name: Fail the shadow lanes when no test ran
         shell: bash
         run: |
