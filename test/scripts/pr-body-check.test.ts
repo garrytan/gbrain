@@ -1,0 +1,153 @@
+/**
+ * scripts/pr-body-check.ts: the opt-in check a PR session runs on a body file
+ * before it edits a PR body. It protects four rules: no internal words, at most
+ * three lines before the first fold, approval lines in the dated
+ * "YYYY-MM-DD owner go-ahead" form, and the sandbox-login author line.
+ * A regression that drops any rule, or that scans code or URLs into false hits,
+ * fails one of these cases. No other check reads PR bodies in this repo.
+ */
+import { afterAll, describe, expect, test } from 'bun:test';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { checkPrBody, main } from '../../scripts/pr-body-check.ts';
+
+const roots: string[] = [];
+afterAll(() => { for (const root of roots) rmSync(root, { recursive: true, force: true }); });
+
+function tempFile(name: string, text: string): string {
+  const root = mkdtempSync(join(tmpdir(), 'gbrain-pr-body-check-'));
+  roots.push(root);
+  const path = join(root, name);
+  writeFileSync(path, text);
+  return path;
+}
+
+const AUTHOR = "Ember opened this PR through the sandbox's GitHub login; GitHub shows the repository owner's account as author.";
+
+const GOOD = [
+  'Search now returns the newest page first when two pages tie.',
+  'Nothing to do after upgrading.',
+  '',
+  '<details><summary>What changed</summary>',
+  '',
+  '- The tie-break in `rankResults` reads `updated_at`.',
+  '',
+  '</details>',
+  '',
+  '<details><summary>Agent notes</summary>',
+  '',
+  '## Approvals',
+  '',
+  'Plan: approved (2026-11-29 owner go-ahead for the tie-break fix).',
+  '',
+  AUTHOR,
+  '',
+  'SHIP_RECEIPT: pr=1 head=abc',
+  '',
+  '</details>',
+  '',
+].join('\n');
+
+const rules = (body: string, extra: string[] = []) => checkPrBody(body, { extraWords: extra }).map((f) => f.rule);
+
+describe('pr-body-check', () => {
+  test('a body that follows every rule has no findings', () => {
+    expect(checkPrBody(GOOD)).toEqual([]);
+  });
+
+  test('internal words are found as whole words in any case, plurals and digits included', () => {
+    const body = GOOD.replace('Nothing to do after upgrading.', 'The Lane owner and two crews ruled (EMBER-lane12). Captain said ok.');
+    const found = checkPrBody(body).filter((f) => f.rule === 'internal-word');
+    expect(found.map((f) => f.word)).toEqual(['lane', 'crews', 'lane', 'captain']);
+    expect(found.every((f) => f.line === 2 && f.where === 'visible')).toBe(true);
+  });
+
+  test('words that only contain an internal word, and URLs, are not hits', () => {
+    const body = GOOD.replace('Nothing to do after upgrading.', 'A plane, a trainer and a stamped form; see https://example.com/lane/train.');
+    expect(rules(body)).toEqual([]);
+  });
+
+  test('internal words below the fold and in code are still reported, with where they sit', () => {
+    const body = GOOD.replace('- The tie-break', '- The autobot tie-break').replace('SHIP_RECEIPT: pr=1 head=abc', '```json\n{"note": "the train"}\n```');
+    const found = checkPrBody(body).filter((f) => f.rule === 'internal-word');
+    expect(found.map((f) => [f.word, f.where])).toEqual([['autobot', 'folded'], ['train', 'code']]);
+  });
+
+  test('more than three lines before the first fold is one finding; blank lines and comments do not count', () => {
+    expect(rules(GOOD.replace('Nothing to do', '<!-- note -->\n\nNothing to do'))).toEqual([]);
+    const body = GOOD.replace('Nothing to do after upgrading.', 'Line two.\nLine three.\nLine four.');
+    const found = checkPrBody(body).filter((f) => f.rule === 'visible-lines');
+    expect(found).toHaveLength(1);
+    expect(found[0].line).toBe(4);
+    expect(found[0].message).toContain('4 lines');
+  });
+
+  test('a body with no fold counts every line as visible', () => {
+    const body = ['One.', 'Two.', 'Three.', AUTHOR].join('\n');
+    expect(rules(body)).toEqual(['visible-lines']);
+  });
+
+  test('an approval line without the dated owner go-ahead form is reported', () => {
+    const body = GOOD.replace('(2026-11-29 owner go-ahead for the tie-break fix)', '(Garry said do it)')
+      .replace('## Approvals\n', '## Approvals\n\nApproved: yes (record r-1).\n');
+    const found = checkPrBody(body).filter((f) => f.rule === 'approval-form');
+    expect(found.map((f) => f.text)).toEqual(['Approved: yes (record r-1).', 'Plan: approved (Garry said do it).']);
+  });
+
+  test('an approval keyword outside the Approvals section and not leading a line is not an approval line', () => {
+    const body = GOOD.replace('- The tie-break', '- After the approval record a-1, the tie-break');
+    expect(rules(body)).toEqual([]);
+  });
+
+  test('a collapsed Approvals section is an Approvals section too', () => {
+    const body = GOOD.replace('## Approvals', '</details>\n\n<details><summary>Approvals</summary>').replace('(2026-11-29 owner go-ahead for the tie-break fix)', '(owner said yes)');
+    expect(rules(body)).toEqual(['approval-form']);
+    expect(rules(body.replace('Plan: approved', 'The owner approved it'))).toEqual(['approval-form']);
+    expect(rules(body.replace('Plan: approved (owner said yes)', '- Ruled note: edit:src/a.ts ruled by the owner (approval a-1)'))).toEqual([]);
+  });
+
+  test('the Approvals section ends at the next heading or fold', () => {
+    const body = GOOD.replace('SHIP_RECEIPT: pr=1 head=abc', '## Checks\n\nbun test passed.');
+    expect(rules(body)).toEqual([]);
+  });
+
+  test('a missing or partial sandbox-login author line is reported once', () => {
+    expect(rules(GOOD.replace(AUTHOR, ''))).toEqual(['author-line']);
+    expect(rules(GOOD.replace(AUTHOR, "This PR was opened through the sandbox's GitHub login, so the repository owner shows as author."))).toEqual(['author-line']);
+  });
+
+  test('--opener changes the name the author line must carry', () => {
+    const body = GOOD.replace(AUTHOR, AUTHOR.replace('Ember', 'Nova'));
+    expect(rules(body)).toEqual(['author-line']);
+    expect(checkPrBody(body, { opener: 'Nova' })).toEqual([]);
+  });
+
+  test('extra words from a words file are checked; comments and blank lines in it are skipped', () => {
+    const body = GOOD.replace('Nothing to do after upgrading.', 'Ask Acme Example first.');
+    expect(rules(body, ['acme example'])).toEqual(['internal-word']);
+  });
+
+  test('main prints one line per finding and a summary, and exits 1 on findings', () => {
+    const bad = tempFile('bad.md', GOOD.replace('Nothing to do after upgrading.', 'The lane is clear. Ask widget-co.'));
+    const words = tempFile('words.txt', '# private words\n\nwidget-co\n');
+    const out: string[] = [];
+    const code = main(['--body-file', bad, '--words-file', words], { out: (l) => out.push(l), readStdin: () => '' });
+    expect(code).toBe(1);
+    expect(out).toEqual([
+      `${bad}:2: internal-word: "lane" (visible)`,
+      `${bad}:2: internal-word: "widget-co" (visible)`,
+      'pr-body-check: 2 finding(s)',
+    ]);
+  });
+
+  test('main exits 0 on a clean body, reads stdin for "-", and exits 2 on bad usage', () => {
+    const out: string[] = [];
+    expect(main(['--body-file', '-'], { out: (l) => out.push(l), readStdin: () => GOOD })).toBe(0);
+    expect(out).toEqual(['pr-body-check: ok']);
+    const err: string[] = [];
+    expect(main([], { out: (l) => err.push(l), readStdin: () => '' })).toBe(2);
+    expect(err[0]).toContain('usage:');
+    expect(main(['--body-file', join(tmpdir(), 'gbrain-pr-body-check-missing.md')], { out: (l) => err.push(l), readStdin: () => '' })).toBe(2);
+  });
+});
