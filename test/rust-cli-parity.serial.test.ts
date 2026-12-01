@@ -7,7 +7,9 @@
  * other's says `engine: 'rust'` (the opt-in engine value). Then every read command below runs with `--json` on both
  * brains, and the parsed JSON is compared after what no two runs can share is normalised: time stamps, UUIDs, row ids
  * timings, clock-derived values and each brain's temp path (the rules of test/rust-engine-differential.test.ts),
- * and fractions agree to one part in a million (clock-decayed scores move between runs milliseconds apart).
+ * and, in the named fields of the named commands only (`FRACTION_FIELDS`), fractions agree to one part in a million
+ * (clock-decayed scores move between runs milliseconds apart); every other number compares exactly. A date-time
+ * string is only masked when it lies inside this run's window (a 1970 `updated_at` is compared, not masked).
  * Every one of those is a named entry of `MASKS` with its reason, and the summary says which fired and which hid a
  * real difference (a mask that hid nothing in any command is a candidate to drop).
  *
@@ -23,12 +25,16 @@
  *    NOT PROVEN: nothing was compared, so it is counted apart from `equal` and never as a pass.
  *  - `diverged`: anything else (other JSON, an untyped error, output that is not JSON). The test fails on it: a
  *    wrong answer is never acceptable.
- * A run where most commands are refused or skipped would otherwise stay green, so the file also fails when fewer than
- * `EQUAL_FLOOR` commands are `equal`, and the summary prints refused, `no-engine` and skipped commands as NOT PROVEN.
+ * A run where commands are refused or skipped would otherwise stay green, so the file also fails when a command listed in
+ * `MUST_STAY_EQUAL` (the pinned commands, by name) is not `equal`: coverage cannot move from one command to another
+ * unnoticed, and dropping a command from the list is an explicit edit. The summary prints refused, `no-engine` and
+ * skipped commands as NOT PROVEN.
  *
  * Raw-byte checks (`RAW_CASES`): a fixed set of deterministic outputs (CLI JSON and text, an MCP tool result over a
  * real stdio session, markdown of a page) is compared as the exact bytes the PGLite brain and the Rust brain print, with
- * no mask and no tolerance, and the PGLite bytes are pinned in test/fixtures/rust-cli-parity-bytes/.
+ * no mask and no tolerance (bytes, not decoded text: a byte-order mark or a bad UTF-8 sequence counts), and the PGLite
+ * bytes are pinned in test/fixtures/rust-cli-parity-bytes/. Verification only reads those files; to rewrite them run
+ * once with GBRAIN_TEST_UPDATE_GOLDENS=1 (the run then fails by design, and the next run, without the flag, verifies).
  *
  * A build whose CLI cannot select the Rust engine at all (it reports `Unknown engine type: "rust"`) has no Rust arm:
  * every command is listed as `no-engine` and only the PGLite half runs, so the fixture and the command list stay
@@ -73,7 +79,8 @@ if (!HAVE_ADDON && process.env.GBRAIN_TEST_REQUIRE_RUST_ADDON === '1') {
 type Backend = 'pglite' | 'rust';
 interface Brain { backend: Backend; home: string; db: string; /** Working directory of its commands (default: the shared root). */ cwd?: string }
 type BrainName = Backend | 'mirror';
-interface Run { exitCode: number; stdout: string; stderr: string }
+/** `bytes` is stdout exactly as the child wrote it; `stdout` is the same bytes decoded (a byte-order mark is kept). */
+interface Run { exitCode: number; stdout: string; stderr: string; bytes: Buffer }
 
 let root = '';
 const brains = {} as Record<BrainName, Brain>;
@@ -101,8 +108,9 @@ function childEnv(brain: Brain): Record<string, string> {
 
 async function cli(brain: Brain, args: string[]): Promise<Run> {
   const proc = Bun.spawn(['bun', 'run', CLI, ...args], { cwd: brain.cwd ?? root, env: childEnv(brain), stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
-  const [stdout, stderr, exitCode] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
-  return { stdout, stderr, exitCode };
+  const [out, stderr, exitCode] = await Promise.all([new Response(proc.stdout).arrayBuffer(), new Response(proc.stderr).text(), proc.exited]);
+  const bytes = Buffer.from(out);
+  return { stdout: bytes.toString('utf8'), stderr, exitCode, bytes };
 }
 
 function makeBrain(backend: Backend, name: BrainName | string = backend, base = root): Brain {
@@ -122,12 +130,12 @@ function makeBrain(backend: Backend, name: BrainName | string = backend, base = 
  */
 const MASKS = {
   uuid: 'a UUID is minted at random in every run',
-  'instant-string': 'a full date-time string: the fixture holds calendar days only, so one is always a run clock',
+  'instant-string': 'a full date-time string inside this run\'s window: the fixture holds calendar days only, so one is always a run clock (outside the window it is compared)',
   // Kept unproven here: two PGLite brains agree on ids, but each engine numbers rows itself (test/engine-parity/search-reads.test.ts: "ids are serial and engine-dependent").
   'row-id': 'a serial id follows insert order, and each engine numbers its own rows',
   'clock-value': 'a timing, or a value read off the clock (days since a page changed), moves between two runs',
   'brain-path': 'the temp directory of each brain appears in paths and messages',
-  'fraction-1e-6': 'a score that decays with the clock (salience, whoknows recency) moves between runs milliseconds apart',
+  'fraction-1e-6': 'a score that decays with the clock moves between runs milliseconds apart (only the fields FRACTION_FIELDS names, in the commands it names)',
 } as const;
 type MaskName = keyof typeof MASKS;
 const MASK_NAMES = Object.keys(MASKS) as MaskName[];
@@ -139,6 +147,24 @@ const fire = (use: MaskUse, name: MaskName): boolean => {
   if (use.off.has(name)) return false;
   use.hits.set(name, (use.hits.get(name) ?? 0) + 1);
   return true;
+};
+
+/**
+ * The only numbers that may differ by one part in a million: clock-decayed scores, measured by running the command on
+ * two PGLite brains imported at different times. Every other number of every command compares exactly, and integers
+ * always do. Keyed by the command as `label()` prints it.
+ */
+const FRACTION_FIELDS: Record<string, readonly string[]> = {
+  'salience --json': ['score'],
+  'whoknows search --json': ['score', 'recency_decay', 'recency_factor'],
+};
+
+/** The window a date-time string must lie in to count as this run's clock: from the start of the suite, a little slack either side. */
+const INSTANT_SLACK_MS = 120_000;
+let suiteStart = Date.now();
+const inRunWindow = (text: string): boolean => {
+  const t = Date.parse(/(Z|[+-]\d{2}:?\d{2})$/.test(text) ? text.replace(' ', 'T') : `${text.replace(' ', 'T')}Z`);
+  return Number.isFinite(t) && t >= suiteStart - INSTANT_SLACK_MS && t <= Date.now() + INSTANT_SLACK_MS;
 };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -159,7 +185,7 @@ function normalize(value: unknown, paths: Array<[string, string]>, use: MaskUse,
   if (value === null || value === undefined) return value === null ? null : '<undefined>';
   if (typeof value === 'string') {
     if (UUID.test(value) && fire(use, 'uuid')) return '<uuid>';
-    if (INSTANT.test(value) && fire(use, 'instant-string')) return '<timestamp>';
+    if (INSTANT.test(value) && inRunWindow(value) && fire(use, 'instant-string')) return '<timestamp>';
     if (use.off.has('brain-path')) return value;
     return paths.reduce((text, [path, mark]) => {
       if (!text.includes(path)) return text;
@@ -183,20 +209,19 @@ function normalize(value: unknown, paths: Array<[string, string]>, use: MaskUse,
 const pathsOf = (brain: Brain): Array<[string, string]> => [[brain.db, '<db>'], [brain.home, '<home>'], [root, '<root>']];
 
 /**
- * Same normalised JSON. Fractions may differ by one part in a million (the `fraction-1e-6` mask); integers, strings and
- * order compare exactly.
+ * Same normalised JSON. Only a number under one of the `fractions` keys (`FRACTION_FIELDS` of this command) may differ,
+ * by one part in a million (the `fraction-1e-6` mask); every other number, string and the order compare exactly.
  */
-function same(a: unknown, b: unknown, use: MaskUse): boolean {
+function same(a: unknown, b: unknown, use: MaskUse, fractions: readonly string[] = [], key = ''): boolean {
   if (typeof a === 'number' && typeof b === 'number') {
     if (a === b) return true;
-    if (Number.isInteger(a) && Number.isInteger(b)) return false;
-    if (use.off.has('fraction-1e-6') || Math.abs(a - b) > 1e-6 * Math.max(Math.abs(a), Math.abs(b))) return false;
+    if (!fractions.includes(key) || use.off.has('fraction-1e-6') || Math.abs(a - b) > 1e-6 * Math.max(Math.abs(a), Math.abs(b))) return false;
     return fire(use, 'fraction-1e-6');
   }
-  if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((x, i) => same(x, b[i], use));
+  if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((x, i) => same(x, b[i], use, fractions, key));
   if (a && b && typeof a === 'object' && typeof b === 'object' && !Array.isArray(a) && !Array.isArray(b)) {
     const ka = Object.keys(a), kb = Object.keys(b);
-    return ka.length === kb.length && ka.every((k, i) => k === kb[i] && same((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k], use));
+    return ka.length === kb.length && ka.every((k, i) => k === kb[i] && same((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k], use, fractions, k));
   }
   return a === b;
 }
@@ -283,14 +308,35 @@ const setupRows: Row[] = [];
 let rustArm: 'on' | 'no-engine' = 'on';
 
 /**
- * The least number of commands that must end `equal`. Measured 2026-12-01 on master (d9766bf4fe) with the master addon:
- * 19 equal, 18 refused, 0 diverged, of 37 commands. A run that proves fewer fails: refusing or skipping a command can
- * never turn the run greener. Raise it when the Rust engine serves more commands; lower it only with a reason in the PR.
- * On that build the Rust brain holds NO fixture pages (the fixture import is refused with `readLedgerSource`), so all
- * 19 compare two empty brains: they prove the empty-brain answers and the command plumbing, not page content. The raw-byte
- * cases below run on a brain that holds data.
+ * The commands that must end `equal`, by name (`label()` of each COMMANDS entry). Measured 2026-12-01 on master
+ * (d9766bf4fe) with the master addon: these 19 are equal, 18 other commands are refused, 0 diverged. A pinned command that
+ * is refused, skipped or diverged fails the file, so coverage cannot move from one command to another unnoticed (a count
+ * would let one command turn equal while another starts refusing). Add a command here when the Rust engine serves it; take
+ * one out only with a reason in the PR. On that build the Rust brain holds NO fixture pages (the fixture import is refused
+ * with `readLedgerSource`), so all 19 compare two empty brains: they prove the empty-brain answers and the command
+ * plumbing, not page content. The raw-byte cases below run on a brain that holds data.
  */
-const EQUAL_FLOOR = 19;
+const MUST_STAY_EQUAL: readonly string[] = [
+  'find people/* --json',
+  'find acme --json',
+  'search keyword --match keyword --json',
+  'search "graph memory" --match keyword --json',
+  'query "keyword ranking" --no-expand --json',
+  'tags people/alice-example --json',
+  'link-sources --json',
+  'timeline companies/acme-example --json',
+  'salience --json',
+  'anomalies --json',
+  'day --date 2026-03-02 --json',
+  'on-this-day --date 2026-03-02 --json',
+  'since --date 2026-01-01 --json',
+  'last-seen --entity people/alice-example --json',
+  'stats --json',
+  'stats --by source,type --json',
+  'health --json',
+  'whoami --json',
+  'whoknows search --json',
+];
 
 /** Which masks changed a value (`fired`), and the commands in which switching one off made `equal` fail (`decisive`). */
 const maskFired = new Map<MaskName, number>();
@@ -307,9 +353,11 @@ function printTable(): void {
     '[rust cli parity] commands:', ...table.map((r) => `  ${r.command} | ${r.state}${noteOf(r)}`)];
   if (useMirror) lines.push('[rust cli parity] a Rust setup write was refused: reads were compared with the mirror (PGLite with the same completed writes)');
   const fixtureOnRust = !setupRows.some((r) => r.state !== 'equal');
-  lines.push(`[rust cli parity] RESULT: ${countOf(table, 'equal')} equal (floor ${EQUAL_FLOOR}), ${countOf(table, 'diverged')} diverged, ${notProven.length} NOT PROVEN`
+  lines.push(`[rust cli parity] RESULT: ${countOf(table, 'equal')} equal (${MUST_STAY_EQUAL.length} pinned), ${countOf(table, 'diverged')} diverged, ${notProven.length} NOT PROVEN`
     + ` (${countOf(all, 'refused')} refused, ${countOf(all, 'no-engine')} without a Rust engine; setup writes included)`);
   if (!fixtureOnRust) lines.push('[rust cli parity] the Rust brain does NOT hold the fixture (a setup write was refused), so the equal commands compared two brains without the fixture pages');
+  const unpinned = table.filter((r) => r.state === 'equal' && !MUST_STAY_EQUAL.includes(r.command));
+  if (unpinned.length > 0) lines.push('[rust cli parity] equal but not pinned (add to MUST_STAY_EQUAL to keep them proven):', ...unpinned.map((r) => `  ${r.command}`));
   if (notProven.length > 0) {
     lines.push('[rust cli parity] NOT PROVEN (nothing was compared; these are not passes):', ...notProven.map((r) => `  ${r.command} | ${r.state}${noteOf(r)}`));
   }
@@ -320,6 +368,7 @@ function printTable(): void {
 
 describe.skipIf(!HAVE_ADDON)('the CLI on a Rust brain answers like the CLI on a PGLite brain', () => {
   beforeAll(async () => {
+    suiteStart = Date.now();
     root = mkdtempSync(join(tmpdir(), 'gb-rust-cli-parity-'));
     brains.pglite = makeBrain('pglite');
     brains.rust = makeBrain('rust');
@@ -380,7 +429,7 @@ describe.skipIf(!HAVE_ADDON)('the CLI on a Rust brain answers like the CLI on a 
         const use = maskUse(off);
         const want = { exitCode: ref.exitCode, json: asJson(ref, refBrain, use) };
         const got = { exitCode: rust.exitCode, json: asJson(rust, brains.rust, use) };
-        return { use, want, got, equal: got.exitCode === want.exitCode && same(got.json, want.json, use) };
+        return { use, want, got, equal: got.exitCode === want.exitCode && same(got.json, want.json, use, FRACTION_FIELDS[label(args)] ?? []) };
       };
       const main = compare([]);
       const { want, got, equal } = main;
@@ -398,12 +447,14 @@ describe.skipIf(!HAVE_ADDON)('the CLI on a Rust brain answers like the CLI on a 
     }, 240_000);
   }
 
-  test(`at least ${EQUAL_FLOOR} commands end equal (refused and skipped commands are NOT PROVEN, not passes)`, () => {
-    const equal = countOf(table, 'equal');
+  test('every pinned command ends equal (refused and skipped commands are NOT PROVEN, not passes)', () => {
     // Every command test above ran (a name filter that skipped some would leave a short table).
     expect({ commandsRun: table.length, commandsListed: COMMANDS.length }).toEqual({ commandsRun: COMMANDS.length, commandsListed: COMMANDS.length });
-    if (equal < EQUAL_FLOOR) {
-      throw new Error(`only ${equal} of ${COMMANDS.length} commands were proven equal; the floor is ${EQUAL_FLOOR} (${countOf(table, 'refused')} refused and ${countOf(table, 'no-engine')} without a Rust engine are NOT PROVEN)`);
+    // A pinned name that is no command (a typo, or a command renamed) pins nothing.
+    expect(MUST_STAY_EQUAL.filter((name) => !COMMANDS.some((args) => label(args) === name))).toEqual([]);
+    const notEqual = MUST_STAY_EQUAL.map((name) => ({ name, state: table.find((r) => r.command === name)?.state ?? 'missing' })).filter((r) => r.state !== 'equal');
+    if (notEqual.length > 0) {
+      throw new Error(`${notEqual.length} of ${MUST_STAY_EQUAL.length} pinned commands are not equal any more: ${notEqual.map((r) => `${r.name} (${r.state}${noteOf(table.find((t) => t.command === r.name) ?? { command: '', state: 'equal', note: '' })})`).join('; ')}`);
     }
   });
 });
@@ -450,24 +501,34 @@ const RAW_CASES: RawCase[] = [
 ];
 
 /**
- * The least number of raw cases of each kind that must end `equal`. Measured 2026-12-01 on master (d9766bf4fe) with the
- * master addon. `mcp-stdio` and `markdown` are 0 because that build refuses them on a Rust brain; the pinned PGLite
- * bytes still hold, the cases print as NOT PROVEN, and a build that starts serving them must raise the floor here.
+ * The raw cases that must end `equal`, by id. Measured 2026-12-01 on master (d9766bf4fe) with the master addon. The
+ * `mcp-stdio` and `markdown` cases are not listed because that build refuses them on a Rust brain; their pinned PGLite
+ * bytes still hold, they print as NOT PROVEN, and a build that starts serving them must add them here.
  */
-const RAW_EQUAL_FLOOR: Record<RawKind, number> = { 'cli-json': 4, 'cli-text': 4, 'mcp-call': 2, 'mcp-stdio': 0, markdown: 0 };
+const RAW_MUST_STAY_EQUAL: readonly string[] = [
+  'cli-json-tags', 'cli-json-stats', 'cli-json-stats-by-source-type', 'cli-json-link-sources',
+  'cli-text-tags', 'cli-text-stats-by-source-type', 'cli-text-stats', 'cli-text-whoknows-no-match',
+  'mcp-call-get-stats', 'mcp-call-get-tags',
+];
 
 interface RawRow { id: string; kind: RawKind; state: State; note: string }
 const rawRows: RawRow[] = [];
 const goldenPath = (c: RawCase) => join(BYTES_DIR, `${c.id}.stdout`);
+/**
+ * GBRAIN_TEST_UPDATE_GOLDENS=1 rewrites the pinned files from the PGLite brain and compares nothing else: the run ends
+ * in a failure (`goldensRewritten`) so an inherited flag can never turn a verification green. Run again without it.
+ */
 const updateGoldens = process.env.GBRAIN_TEST_UPDATE_GOLDENS === '1';
+let goldensRewritten = 0;
 
 function printRaw(): void {
   const notProven = rawRows.filter((r) => NOT_PROVEN.includes(r.state));
-  const per = (kind: RawKind) => `${kind} ${rawRows.filter((r) => r.kind === kind && r.state === 'equal').length}/${rawRows.filter((r) => r.kind === kind).length} equal (floor ${RAW_EQUAL_FLOOR[kind]})`;
+  const kinds = [...new Set(RAW_CASES.map((c) => c.kind))];
+  const per = (kind: RawKind) => `${kind} ${rawRows.filter((r) => r.kind === kind && r.state === 'equal').length}/${rawRows.filter((r) => r.kind === kind).length} equal`;
   console.log(['[rust cli parity bytes] raw bytes, no mask, no tolerance (seeded brain, PGLite vs Rust):',
     ...rawRows.map((r) => `  ${r.id} | ${r.state}${r.note ? ` (${r.note})` : ''}`),
     `[rust cli parity bytes] RESULT: ${rawRows.filter((r) => r.state === 'equal').length} equal, ${rawRows.filter((r) => r.state === 'diverged').length} diverged, ${notProven.length} NOT PROVEN`,
-    `[rust cli parity bytes] per kind: ${(Object.keys(RAW_EQUAL_FLOOR) as RawKind[]).map(per).join('; ')}`,
+    `[rust cli parity bytes] per kind: ${kinds.map(per).join('; ')} (${RAW_MUST_STAY_EQUAL.length} cases pinned by id)`,
     ...(notProven.length > 0 ? ['[rust cli parity bytes] NOT PROVEN (the Rust bytes were not compared; the PGLite bytes are still pinned):', ...notProven.map((r) => `  ${r.id} | ${r.state}${r.note ? ` (${r.note})` : ''}`)] : []),
     '[rust cli parity bytes] masks fired: none (this comparison has no mask)'].join('\n'));
 }
@@ -491,7 +552,7 @@ async function mcpStdio(brain: Brain, tool: { name: string; args: Record<string,
     await client.connect(transport);
     const result = (await client.callTool({ name: tool.name, arguments: tool.args })) as { isError?: boolean; content?: Array<{ type: string; text?: string }> };
     const text = (result.content ?? []).map((c) => c.text ?? '').join('');
-    return { exitCode: result.isError ? 1 : 0, stdout: text, stderr: '' };
+    return { exitCode: result.isError ? 1 : 0, stdout: text, stderr: '', bytes: Buffer.from(text, 'utf8') };
   } finally {
     await client.close().catch(() => undefined);
     await transport.close().catch(() => undefined);
@@ -505,6 +566,9 @@ function rawRefusal(run: Run): string | null {
   if (run.exitCode === 0 || !/\[engine_capability_missing\]/.test(run.stderr)) return null;
   return /does not support (\S+)/.exec(run.stderr)?.[1] ?? 'unknown member';
 }
+
+/** Bytes as a string that maps one byte to one character (never decoded, so a BOM or a bad sequence shows in a diff). */
+const asBytes = (b: Buffer): string => b.toString('latin1');
 
 const rawRun = (brain: Brain, c: RawCase): Promise<Run> => (c.tool ? mcpStdio(brain, c.tool) : cli(brain, c.args!));
 
@@ -534,33 +598,36 @@ describe.skipIf(!HAVE_ADDON)('raw bytes: the CLI, MCP and markdown output of a R
   for (const c of RAW_CASES) {
     test(`${c.id} (${c.kind}): ${c.tool ? `${c.tool.name} ${JSON.stringify(c.tool.args)}` : label(c.args!)}`, async () => {
       const [pgRun, rustRun] = await Promise.all([rawRun(pg, c), rawRun(rust, c)]);
-      // The PGLite (TypeScript reference) bytes succeed and match the pinned file exactly.
+      // The PGLite (TypeScript reference) bytes must succeed; they are the only thing the update mode writes.
       expect(pgRun.exitCode).toBe(0);
       if (updateGoldens) {
         mkdirSync(BYTES_DIR, { recursive: true });
-        writeFileSync(goldenPath(c), pgRun.stdout);
+        writeFileSync(goldenPath(c), pgRun.bytes);
+        goldensRewritten++;
+        return;
       }
-      expect({ pinned: existsSync(goldenPath(c)), stdout: existsSync(goldenPath(c)) ? readFileSync(goldenPath(c), 'utf8') : null })
-        .toEqual({ pinned: true, stdout: pgRun.stdout });
+      // Bytes, not text: the pinned file and the PGLite output must be the same bytes (a byte-order mark counts).
+      expect({ pinned: existsSync(goldenPath(c)), stdout: existsSync(goldenPath(c)) ? asBytes(readFileSync(goldenPath(c))) : null })
+        .toEqual({ pinned: true, stdout: asBytes(pgRun.bytes) });
       const member = rawRefusal(rustRun);
       if (member) {
         rawRows.push({ id: c.id, kind: c.kind, state: 'refused', note: member });
         return;
       }
-      const equal = rustRun.exitCode === pgRun.exitCode && rustRun.stdout === pgRun.stdout;
+      const equal = rustRun.exitCode === pgRun.exitCode && rustRun.bytes.equals(pgRun.bytes);
       rawRows.push({ id: c.id, kind: c.kind, state: equal ? 'equal' : 'diverged', note: equal ? '' : `exit ${rustRun.exitCode}` });
       // The exact bytes, no mask: any difference fails, down to one byte.
-      expect({ exitCode: rustRun.exitCode, stdout: rustRun.stdout }).toEqual({ exitCode: pgRun.exitCode, stdout: pgRun.stdout });
+      expect({ exitCode: rustRun.exitCode, stdout: asBytes(rustRun.bytes) }).toEqual({ exitCode: pgRun.exitCode, stdout: asBytes(pgRun.bytes) });
     }, 240_000);
   }
 
-  test('raw-byte floors: each kind keeps its measured number of equal cases (refused cases are NOT PROVEN, not passes)', () => {
+  test('every pinned raw case ends equal (refused cases are NOT PROVEN, not passes)', () => {
+    if (updateGoldens) throw new Error(`${goldensRewritten} pinned files in test/fixtures/rust-cli-parity-bytes were rewritten from the PGLite brain; nothing was verified. Review the diff, then run again WITHOUT GBRAIN_TEST_UPDATE_GOLDENS.`);
     expect({ casesRun: rawRows.length, casesListed: RAW_CASES.length }).toEqual({ casesRun: RAW_CASES.length, casesListed: RAW_CASES.length });
-    const short = (Object.keys(RAW_EQUAL_FLOOR) as RawKind[])
-      .map((kind) => ({ kind, equal: rawRows.filter((r) => r.kind === kind && r.state === 'equal').length, floor: RAW_EQUAL_FLOOR[kind] }))
-      .filter((k) => k.equal < k.floor);
-    if (short.length > 0) {
-      throw new Error(`raw-byte cases proven equal fell below the floor: ${short.map((k) => `${k.kind} ${k.equal} < ${k.floor}`).join(', ')} (NOT PROVEN: ${rawRows.filter((r) => NOT_PROVEN.includes(r.state)).map((r) => r.id).join(', ') || 'none'})`);
+    expect(RAW_MUST_STAY_EQUAL.filter((id) => !RAW_CASES.some((c) => c.id === id))).toEqual([]);
+    const notEqual = RAW_MUST_STAY_EQUAL.map((id) => ({ id, row: rawRows.find((r) => r.id === id) })).filter((r) => r.row?.state !== 'equal');
+    if (notEqual.length > 0) {
+      throw new Error(`${notEqual.length} of ${RAW_MUST_STAY_EQUAL.length} pinned raw cases are not equal any more: ${notEqual.map((r) => `${r.id} (${r.row?.state ?? 'missing'}${r.row?.note ? ` ${r.row.note}` : ''})`).join('; ')}`);
     }
   });
 });
