@@ -8,7 +8,7 @@
  */
 import { describe, expect, test } from 'bun:test';
 import { FACTS_FENCE_BEGIN, FACTS_FENCE_END } from '../src/core/facts-fence.ts';
-import { entityNames, mentionsValue, pageParagraphs, paragraphAnchor, paragraphId, textClaims } from '../src/core/paragraphs.ts';
+import { entityNames, hasCompetingSubject, mentionsValue, pageParagraphs, paragraphAnchor, paragraphId, textClaims } from '../src/core/paragraphs.ts';
 
 const BODY = '# Acme example\n\nAcme example builds widgets in Lisbon.\n\nThe flagship product of Acme example is the Vexo Mark 3.\n';
 
@@ -133,15 +133,15 @@ describe('textClaims', () => {
       const claims = textClaims(sentence, names);
       expect(claims.some(c => c.attribute === 'ceo of @' && c.value === expected), `${sentence} -> ${JSON.stringify(claims)}`).toBe(true);
     }
-    for (const [sentence, expected] of [
-      ['Alice Example is CEO of Acme example.', 'ceo'],
-      ['Alice Example became CTO of Acme example.', 'cto'],
-      ['Alice Example serves as CEO.', 'ceo'],
-      ['Alice Example serves as CTO.', 'cto'],
-      ['Alice Example is now Chief Financial Officer of Acme example.', 'cfo'],
+    for (const [sentence, expectedAttr, expected] of [
+      ['Alice Example is CEO of Acme example.', '@ role at acme', 'ceo'],
+      ['Alice Example became CTO of Acme example.', '@ role at acme', 'cto'],
+      ['Alice Example serves as CEO.', '@ role', 'ceo'],
+      ['Alice Example serves as CTO.', '@ role', 'cto'],
+      ['Alice Example is now Chief Financial Officer of Acme example.', '@ role at acme', 'cfo'],
     ] as const) {
       const claims = textClaims(sentence, alice);
-      expect(claims.some(c => c.attribute === '@ role' && c.value === expected), `${sentence} -> ${JSON.stringify(claims)}`).toBe(true);
+      expect(claims.some(c => c.attribute === expectedAttr && c.value === expected), `${sentence} -> ${JSON.stringify(claims)}`).toBe(true);
     }
   });
 
@@ -222,5 +222,32 @@ describe('textClaims', () => {
     expect(ps[1]?.headings).toEqual([]);
     const csharp = pageParagraphs('### C#\n\nUsed for services.');
     expect(csharp[0]?.headings).toEqual(['C#']);
+  });
+
+  test('GST-4628: NBSP and Unicode-whitespace headings keep exact pre-existing paragraph ids', () => {
+    const nbsp = pageParagraphs('#\u00a0Overview\nAcme Example is based in Paris.');
+    expect(nbsp[0]?.id).toBe('p-5e5fe938cc3d');
+    expect(nbsp[0]?.headings).toEqual(['Overview']);
+  });
+
+  test('GST-4628: Chief Product Officer and Chief People Officer stay distinct, employer-scoped roles do not cross-conflict, compound was-verbs extract, and introductory adverbs do not bypass hasCompetingSubject', () => {
+    const cProd = textClaims('Alice Example is Chief Product Officer of Acme example.', names);
+    const cPpl = textClaims('Bob Example is Chief People Officer of Acme example.', names);
+    expect(cProd.some(c => c.value === 'alice example')).toBe(true);
+    expect(cPpl.some(c => c.value === 'bob example')).toBe(true);
+    expect(cProd.find(c => c.value === 'alice example')!.attribute).not.toBe(cPpl.find(c => c.value === 'bob example')!.attribute);
+
+    const alice = entityNames('people/alice-example', 'Alice Example');
+    const alphaRole = textClaims('Alice Example is CEO of Alpha.', alice).find(c => c.value === 'ceo');
+    const betaRole = textClaims('Alice Example is CTO of Beta.', alice).find(c => c.value === 'cto');
+    expect(alphaRole?.attribute).toBe('@ role at alpha');
+    expect(betaRole?.attribute).toBe('@ role at beta');
+
+    expect(textClaims('Alice Example was appointed CEO of Acme example.', names).some(c => c.attribute === 'ceo of @' && c.value === 'alice example')).toBe(true);
+    expect(textClaims('Alice Example was promoted to CTO of Acme example.', names).some(c => c.attribute === 'cto of @' && c.value === 'alice example')).toBe(true);
+
+    expect(hasCompetingSubject('Today, Beta Corp opened a branch.', names)).toBe(true);
+    expect(hasCompetingSubject('In Q1, Beta Corp opened a branch.', names)).toBe(true);
+    expect(hasCompetingSubject('Today, relocated headquarters to Denver.', names)).toBe(false);
   });
 });

@@ -203,6 +203,42 @@ export function registerEntityViewSuite(label: string, getEngine: () => BrainEng
       expect(planText).not.toMatch(/Join Filter:[^\n]*compiled_truth/i);
     });
 
+    run('GST-4628: slug-fenced timeline never leaks out-of-fence activity via truncated or starves in-fence rows', async (engine) => {
+      const sourceId = await seed(engine);
+      const [entityRow] = await engine.executeRaw<{ id: number }>('SELECT id FROM pages WHERE source_id = $1 AND slug = $2', [sourceId, ENTITY]);
+      for (let d = 1; d <= 5; d++) {
+        await engine.executeRaw(`INSERT INTO timeline_entries (page_id, date, source, summary, detail) VALUES ($1, $2::date, 'test', $3, '')`,
+          [entityRow!.id, `2020-01-0${d}`, `Acme example milestone ${d}`]);
+      }
+      await putPage(engine, sourceId, 'meetings/out-of-fence', page('note', 'Out of fence', '## Acme example\n\nPrivate meeting notes.', 'date: 2026-04-01\n'));
+      const [mtg] = await engine.executeRaw<{ id: number }>('SELECT id FROM pages WHERE source_id = $1 AND slug = $2', [sourceId, 'meetings/out-of-fence']);
+      for (let d = 1; d <= 12; d++) {
+        await engine.executeRaw(`INSERT INTO timeline_entries (page_id, date, source, summary, detail) VALUES ($1, $2::date, 'test', $3, '')`,
+          [mtg!.id, `2026-02-${String(d).padStart(2, '0')}`, `Acme example secret meeting ${d}`]);
+      }
+      const fenced = { ...localCtx(engine, sourceId), auth: { boundSlugPrefixes: ['companies/'] } } as never;
+      const view = await operationsByName.entity_timeline!.handler(fenced, { slug: ENTITY, limit: 5 }) as Record<string, any>;
+      expect(view.events.filter((e: { kind: string }) => e.kind === 'timeline')).toHaveLength(5);
+      expect(view.truncated).toBe(false);
+      // With date filter matching ONLY out-of-fence meetings: must report 0 events AND truncated=false (no side-channel leak)
+      const emptyWindow = await operationsByName.entity_timeline!.handler(fenced, { slug: ENTITY, after: '2026-01-01', limit: 5 }) as Record<string, any>;
+      expect(emptyWindow.events).toHaveLength(0);
+      expect(emptyWindow.truncated).toBe(false);
+    });
+
+    run('GST-4628: compiled_truth headings do not bleed into timeline section and ambiguous duplicate summaries are skipped', async (engine) => {
+      const sourceId = await seed(engine);
+      await putPage(engine, sourceId, 'notes/weekly-sync', page('note', 'Weekly Sync',
+        '# Weekly Sync\n\n## Beta Corp\n\nOpened a branch.\n\n## Acme example\n\nOpened a branch.\n\nDiscussed pricing.', 'date: 2026-05-01\n'));
+      const [sync] = await engine.executeRaw<{ id: number }>('SELECT id FROM pages WHERE source_id = $1 AND slug = $2', [sourceId, 'notes/weekly-sync']);
+      await engine.executeRaw(`UPDATE pages SET timeline = $2 WHERE id = $1`, [sync!.id, '- **2026-05-01** | Raised prices for all customers']);
+      await engine.executeRaw(`INSERT INTO timeline_entries (page_id, date, source, summary, detail) VALUES
+        ($1, '2026-05-01', 'test', 'Raised prices for all customers', ''),
+        ($1, '2026-05-02', 'test', 'Opened a branch.', '')`, [sync!.id]);
+      const view = await local(engine, sourceId, 'entity_timeline', { slug: ENTITY });
+      expect(view.events.map((e: { text: string }) => e.text)).toEqual([]);
+    });
+
     run('a remote caller does not see a private fact on the timeline', async (engine) => {
       const sourceId = await seed(engine);
       await fact(engine, sourceId, 'Acme example signed a secret lease.', { visibility: 'private', validFrom: '2026-01-01T00:00:00Z' });

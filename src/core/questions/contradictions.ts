@@ -164,7 +164,7 @@ export async function findContradictions(engine: BrainEngine, pin: Pick<PinRow, 
         const typedHit = typedOf({ dimension: f.dimension, dimension_value: f.value, claim_key: f.claim_key, claim_value: f.claim_value })
           .find(t => typed.some(k => k.key === t.key && k.value !== t.value) && !mentionsValue(s.text, t.value));
         const textHit = textClaims(f.fact, e.names, { headingEntity: true }).find(disagrees);
-        const hit = typedHit ? { attribute: typedHit.key, value: typedHit.value } : textHit ? { attribute: textHit.attribute, value: textHit.display } : null;
+        const hit = typedHit ? { attribute: typedHit.key, value: typedHit.value } : textHit ? { attribute: canonicalClaimAttribute(textHit.attribute), value: textHit.display } : null;
         if (hit) add({ kind: 'fact', source_id: pin.source_id, page_slug: f.source_markdown_slug, paragraph_id: null, anchor: null, fact_id: Number(f.id),
           event_ts: iso(f.event_ts), entity: e.slug, attribute: hit.attribute, value: hit.value, quote: f.fact.slice(0, 240) });
       }

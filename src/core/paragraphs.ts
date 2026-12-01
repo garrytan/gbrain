@@ -50,7 +50,7 @@ export const QUOTE_CHARS = 240;
 const FRONTMATTER = /^---\n[\s\S]*?\n---\n/;
 const MANAGED_BEGIN = /^<!---?\s*gbrain:([\w-]+):begin\s*-->$/;
 const MAX_CLAIM_CHARS = 8000;
-const HEADING = /^\s{0,3}(#{1,6})(?=[ \t]|$)(?:[ \t]+(.*?))?[ \t]*$/;
+const HEADING = /^\s{0,3}#{1,6}(\s|$)/;
 const FENCE = /^\s{0,3}(```|~~~)/;
 const INLINE_CHANGE_CUE = /\b(?:is|are|was|were)\s+(?:now|currently)\b/i;
 const blankOut = (s: string) => s.replace(/[^\n]/g, ' ');
@@ -114,11 +114,11 @@ export function pageParagraphs(body: string): Paragraph[] {
     if (FENCE.test(line)) inCode = !inCode;
     if (!inCode && line.trim() === '') { flush(i - 1); return; }
     if (!inCode) {
-      const hm = HEADING.exec(line);
-      if (hm) {
+      if (HEADING.test(line)) {
         if (kept.length) flush(i - 1);
+        const hm = /^\s{0,3}(#{1,6})\s*/.exec(line)!;
         const level = hm[1]!.length;
-        const title = normalizeParagraph(stripMarkdown((hm[2] ?? '').replace(/(?:^|[ \t])#+[ \t]*$/, '')));
+        const title = normalizeParagraph(stripMarkdown(line.slice(hm[0].length).replace(/(?:^|\s)#+\s*$/, '')));
         while (headingStack.length > 0 && headingStack[headingStack.length - 1]!.level >= level) headingStack.pop();
         if (title) headingStack.push({ level, text: title });
         return;
@@ -167,13 +167,13 @@ const MULTI_WORD_ROLES: ReadonlyArray<{ seq: readonly string[]; canonical: strin
   { seq: ['chief', 'technical', 'officer'], canonical: 'cto', personPrimary: true, companyUnique: true },
   { seq: ['chief', 'financial', 'officer'], canonical: 'cfo', personPrimary: true, companyUnique: true },
   { seq: ['chief', 'operating', 'officer'], canonical: 'coo', personPrimary: true, companyUnique: true },
-  { seq: ['chief', 'product', 'officer'], canonical: 'cpo', personPrimary: true, companyUnique: true },
+  { seq: ['chief', 'product', 'officer'], canonical: 'chief product officer', personPrimary: true, companyUnique: true },
   { seq: ['chief', 'marketing', 'officer'], canonical: 'cmo', personPrimary: true, companyUnique: true },
   { seq: ['chief', 'revenue', 'officer'], canonical: 'cro', personPrimary: true, companyUnique: true },
   { seq: ['chief', 'information', 'officer'], canonical: 'cio', personPrimary: true, companyUnique: true },
   { seq: ['chief', 'security', 'officer'], canonical: 'cso', personPrimary: true, companyUnique: true },
   { seq: ['chief', 'legal', 'officer'], canonical: 'clo', personPrimary: true, companyUnique: true },
-  { seq: ['chief', 'people', 'officer'], canonical: 'cpo', personPrimary: true, companyUnique: true },
+  { seq: ['chief', 'people', 'officer'], canonical: 'chief people officer', personPrimary: true, companyUnique: true },
   { seq: ['general', 'counsel'], canonical: 'general counsel', personPrimary: true, companyUnique: true },
   { seq: ['vice', 'president'], canonical: 'vp', personPrimary: true, companyUnique: false },
 ];
@@ -363,10 +363,10 @@ function matchRoleVerb(seq: readonly Tok[], idx: number): number | null {
   const w1 = seq[i + 1]?.lower;
   const w2 = seq[i + 2]?.lower;
   if (!w) return null;
-  if (w === 'is' || w === 'was' || w === 'became' || w === 'becomes' || w === 'remains' || w === 'remained') return i + 1;
-  if ((w === 'serves' || w === 'served' || w === 'serving' || w === 'acts' || w === 'acted' || w === 'works' || w === 'worked') && w1 === 'as') return i + 2;
   if (w === 'was' && (w1 === 'named' || w1 === 'appointed')) return i + 2;
   if (w === 'was' && w1 === 'promoted' && w2 === 'to') return i + 3;
+  if (w === 'is' || w === 'was' || w === 'became' || w === 'becomes' || w === 'remains' || w === 'remained') return i + 1;
+  if ((w === 'serves' || w === 'served' || w === 'serving' || w === 'acts' || w === 'acted' || w === 'works' || w === 'worked') && w1 === 'as') return i + 2;
   if (w === 'named' || w === 'appointed') return i + 1;
   if (w === 'promoted' && w1 === 'to') return i + 2;
   if (w === 'took' && w1 === 'over' && w2 === 'as') return i + 3;
@@ -405,7 +405,10 @@ function extractStructuredClaims(
         if (!hasNegation(seq.slice(afterVerb, rStart))) {
           const role = matchRole(seq, rStart);
           if (role?.personPrimary) {
-            emit('@ role', role.canonical, role.display);
+            const prep = seq[role.end + 1]?.lower;
+            const orgStart = prep === 'of' || prep === 'at' || prep === 'for' ? skipModifiers(seq, role.end + 2) : -1;
+            const org = orgStart >= 0 ? readPersonSpan(seq, orgStart) : null;
+            emit(org ? `@ role at ${org.value}` : '@ role', role.canonical, role.display);
             mark(rStart, role.end);
           }
         }
@@ -574,7 +577,19 @@ export function hasCompetingSubject(text: string, names: readonly string[]): boo
   const sentence = stripMarkdown(text.slice(0, MAX_CLAIM_CHARS)).split(SENTENCE_END)[0]?.trim() ?? '';
   if (!sentence) return false;
   if (rewriteHeadingKeyValue(sentence)) return false;
-  const seq = collapseEntity(tokens(sentence, nameSeqs));
+  const rawSeq = collapseEntity(tokens(sentence, nameSeqs));
+  let idx = 0;
+  while (idx < rawSeq.length) {
+    const cur = rawSeq[idx]!;
+    if (TEMPORAL_ADVERBS.has(cur.lower)) { idx++; continue; }
+    if (cur.lower === 'in' || cur.lower === 'on' || cur.lower === 'during' || cur.lower === 'after' || cur.lower === 'before') {
+      let end = idx + 1;
+      while (end < rawSeq.length && !rawSeq[end]!.breakAfter && end - idx <= 3) end++;
+      if (end < rawSeq.length && rawSeq[end]!.breakAfter) { idx = end + 1; continue; }
+    }
+    break;
+  }
+  const seq = rawSeq.slice(idx);
   if (seq.length === 0 || seq[0]!.entity) return false;
   if (PRONOUN_ANAPHORS.has(seq[0]!.lower)) return false;
   if ((seq[0]!.lower === 'the' || seq[0]!.lower === 'this') && seq[1] && ENTITY_NOUNS.has(seq[1]!.lower)) return false;

@@ -242,6 +242,15 @@ export function registerContradictionSuite(label: string, getEngine: () => Brain
       expect(after.sentences).toMatchObject({ contradicted: 0 });
     });
 
+    run('GST-4628: fact contradiction emits canonicalized headcount attribute matching paragraph conflicts', async (engine) => {
+      const sourceId = await seed(engine);
+      const first = await pin(engine, sourceId);
+      const factId = await insertFact(engine, sourceId, 'Acme example has 150 employees.');
+      const staff = said(await status(engine, sourceId, first.id), 'employs 120 people');
+      expect(staff).toMatchObject({ stale: true, reasons: ['contradicted'] });
+      expect(staff.conflicts![0]).toMatchObject({ kind: 'fact', fact_id: factId, attribute: '@ employs _ people', value: '150' });
+    });
+
     run('a page that contradicts another entity leaves this answer alone', async (engine) => {
       const sourceId = await seed(engine);
       const first = await pin(engine, sourceId);

@@ -18,11 +18,23 @@ async function readOpts(ctx: OperationContext, op: string, p: Record<string, unk
   if (scope.sourceIds?.length === 0) return null;
   const { resolveExcludePrivatePages, worldOnlyFacts } = await import('../search/private-visibility.ts');
   const fenced = Boolean(ctx.auth?.boundSlugPrefixes) || ctx.viaSubagent === true;
+  const escLike = (s: string) => s.replace(/[\\%_]/g, '\\$&');
+  let allowedSlugLike: string[] | null = null;
+  if (ctx.auth?.boundSlugPrefixes) {
+    allowedSlugLike = ctx.auth.boundSlugPrefixes.map(p => `${escLike(p)}%`);
+  } else if (ctx.viaSubagent === true) {
+    const allow = ctx.allowedSlugPrefixes;
+    if (allow && allow.length > 0 && allow.every(p => !p.replace(/\/\*$/, '').includes('*'))) {
+      allowedSlugLike = allow.map(p => (p.endsWith('/*') ? `${escLike(p.slice(0, -1))}%` : escLike(p)));
+    } else if (!allow || allow.length === 0) {
+      allowedSlugLike = [`${escLike(`wiki/agents/${ctx.subagentId}/`)}%`];
+    }
+  }
   return {
     sourceIds: scope.sourceIds ?? (scope.sourceId ? [scope.sourceId] : null),
     worldOnlyFacts: worldOnlyFacts(ctx.remote),
     excludePrivate: await resolveExcludePrivatePages(ctx.engine, ctx.remote),
-    ...(fenced ? { pageAllowed: (slug: string) => !slugOutsideCallerFence(ctx, slug) } : {}),
+    ...(fenced ? { pageAllowed: (slug: string) => !slugOutsideCallerFence(ctx, slug), allowedSlugLike } : {}),
   };
 }
 
