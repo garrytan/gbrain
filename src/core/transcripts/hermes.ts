@@ -22,6 +22,7 @@ import { copyFileSync, existsSync, mkdtempSync, rmSync, statSync } from 'node:fs
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { Database } from 'bun:sqlite';
+import { classifyItemFailure } from '../item-failure.ts';
 import type { HostSpecTarget } from '../bootstrap/host-specs.ts';
 import type {
   FileDiagnostics,
@@ -180,6 +181,8 @@ export const hermesAdapter: TranscriptAdapter = {
     const tmp = mkdtempSync(join(tmpdir(), 'gbrain-hermes-'));
     const copyPath = join(tmp, basename(path));
     let sessions = 0;
+    let skippedLines = 0;
+    let partialError: string | undefined;
     try {
       let vacuumed = false;
       if (existsSync(path + '-wal') && existsSync(path + '-shm')) {
@@ -238,46 +241,59 @@ export const hermesAdapter: TranscriptAdapter = {
         );
         for (const row of sessionRows) {
           if (typeof row.id !== 'string' || !row.id) continue;
-          const messages: TranscriptMessage[] = [];
-          const raw: Record<string, unknown> = {
-            session_id: row.id,
-            source: row.source ?? null,
-            cwd: row.cwd ?? null,
-            source_path: path,
-          };
-          let clarified = 0;
-          for (const m of msgQuery.all(row.id)) {
-            if (m.role === 'tool') {
-              for (const answer of clarifyAnswers(m.content)) {
-                // The question the assistant asked comes first, so the answer reads in context; it is never user speech.
-                if (answer.question.trim()) messages.push({ role: 'assistant', timestamp: epochToIso(m.timestamp), text: answer.question });
-                raw[`clarify_${clarified}_tool_call_id`] = m.tool_call_id;
-                raw[`clarify_${clarified}_question`] = answer.question;
-                raw[`clarify_${clarified++}_message_index`] = messages.length;
-                messages.push({ role: 'user', timestamp: epochToIso(m.timestamp), text: answer.text });
+          let built: ParsedSession | null = null;
+          try {
+            const messages: TranscriptMessage[] = [];
+            const raw: Record<string, unknown> = {
+              session_id: row.id,
+              source: row.source ?? null,
+              cwd: row.cwd ?? null,
+              source_path: path,
+            };
+            let clarified = 0;
+            for (const m of msgQuery.all(row.id)) {
+              if (m.role === 'tool') {
+                for (const answer of clarifyAnswers(m.content)) {
+                  // The question the assistant asked comes first, so the answer reads in context; it is never user speech.
+                  if (answer.question.trim()) messages.push({ role: 'assistant', timestamp: epochToIso(m.timestamp), text: answer.question });
+                  raw[`clarify_${clarified}_tool_call_id`] = m.tool_call_id;
+                  raw[`clarify_${clarified}_question`] = answer.question;
+                  raw[`clarify_${clarified++}_message_index`] = messages.length;
+                  messages.push({ role: 'user', timestamp: epochToIso(m.timestamp), text: answer.text });
+                }
+                continue;
               }
-              continue;
+              const role = m.role === 'user' || m.role === 'assistant' ? m.role : null;
+              if (!role) continue;
+              const text = contentToText(m.content);
+              if (!text) continue;
+              messages.push({ role, timestamp: epochToIso(m.timestamp), text });
             }
-            const role = m.role === 'user' || m.role === 'assistant' ? m.role : null;
-            if (!role) continue;
-            const text = contentToText(m.content);
-            if (!text) continue;
-            messages.push({ role, timestamp: epochToIso(m.timestamp), text });
+            if (messages.length) {
+              built = {
+                meta: {
+                  harness: 'hermes',
+                  sessionId: row.id,
+                  title: row.title ?? row.display_name ?? undefined,
+                  cwd: row.cwd ?? undefined,
+                  model: row.model ?? undefined,
+                  startedAt: epochToIso(row.started_at) || messages[0].timestamp || undefined,
+                  raw,
+                },
+                messages,
+              };
+            }
+          } catch (err) {
+            if (classifyItemFailure(err).scope === 'run') throw err;
+            skippedLines++;
+            if (!partialError) {
+              partialError = `malformed hermes session ${row.id}: ${err instanceof Error ? err.message : String(err)}`;
+            }
           }
-          if (!messages.length) continue;
-          sessions++;
-          yield {
-            meta: {
-              harness: 'hermes',
-              sessionId: row.id,
-              title: row.title ?? row.display_name ?? undefined,
-              cwd: row.cwd ?? undefined,
-              model: row.model ?? undefined,
-              startedAt: epochToIso(row.started_at) || messages[0].timestamp || undefined,
-              raw,
-            },
-            messages,
-          };
+          if (built) {
+            sessions++;
+            yield built;
+          }
         }
       } finally {
         db.close();
@@ -288,9 +304,10 @@ export const hermesAdapter: TranscriptAdapter = {
 
     return {
       bytesRead: size,
-      skippedLines: 0,
+      skippedLines,
       truncated: false,
       sessions,
+      ...(partialError ? { partialError } : {}),
       zeroSessionsReason:
         sessions === 0 ? 'no sessions with user/assistant text messages in store' : undefined,
     };

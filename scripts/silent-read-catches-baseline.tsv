@@ -94,7 +94,7 @@ src/commands/doctor/checks/calibration.ts#checkHiddenBySearchPolicy	capability_r
 src/commands/doctor/checks/calibration.ts#checkLinkResolutionOpportunity	capability_refusal_swallowed	2
 src/commands/doctor/checks/calibration.ts#checkLinkResolutionOpportunity	catch_empty	1	audit health-5: link_resolution_opportunity answers ok "Skipped"
 src/commands/doctor/checks/calibration.ts#checkLinkResolutionOpportunity	promise_catch_empty	1
-src/commands/doctor/checks/calibration.ts#checkSubagentHealth	capability_refusal_swallowed	2
+src/commands/doctor/checks/calibration.ts#checkSubagentHealth	capability_refusal_swallowed	1
 src/commands/doctor/checks/calibration.ts#checkVoiceGateHealth	capability_refusal_swallowed	1
 src/commands/doctor/checks/captured-facts.ts#capturedFactsCheck	capability_refusal_swallowed	1
 src/commands/doctor/checks/chat-fallback.ts#checkChatFallbackChain	catch_empty	2
