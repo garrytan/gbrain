@@ -9,9 +9,10 @@
  * 3. Existing coverage: test/e2e/shadow-write-compare.test.ts pins p11-1/3/4/5 and the r3/r4 residual; none drives a late-read option, a column builder, a
  *    Proxy, a subarray, a detached view, a callable options object, statement order across a hold or a held statement's error.
  * 4. No production seam: the real wrapShadowEngine + createWriteSampler at rate 1 on a real Postgres clone; a second session's table lock blocks the preimage read.
- * Under ruling EMBER-lane12:0055-PST C, write sampling is off inside transactions: a write there is booked in_transaction at its call, with no preimage read,
- * so nothing in a transaction is held. The in-transaction tests below now pin that (a statement behind a sampled write is never held, and sampling on saves
- * what sampling off saves); the hold itself remains only at the root (p12-4 here, test/e2e/shadow-root-overtake.test.ts).
+ * Under lane-owner ruling EMBER-pgcapture-plan:2143-PST, a Postgres write is never held: it runs at its call and its sample is made from the write capture
+ * after commit (pg-capture.ts), inside transactions too. The tests below pin that (a statement behind a sampled write is never held, and sampling on saves
+ * what sampling off saves); a write a later statement of its transaction changed is `in_transaction_later_write`, and arguments changed after the call are
+ * `args_changed`.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import type { PostgresEngine } from '../../src/core/postgres-engine.ts';
@@ -20,15 +21,12 @@ import { writeGeneration } from '../../src/shadow/attach.ts';
 import { ShadowFollower } from '../../src/shadow/follower.ts';
 import { newMirrorCounters } from '../../src/shadow/mirror.ts';
 import { wrapShadowEngine } from '../../src/shadow/wrapper.ts';
-import { samplePostgresWritesForTests, createWriteSampler } from '../../src/shadow/write-capture.ts';
+import { createWriteSampler } from '../../src/shadow/write-capture.ts';
 import type { WriteEvent } from '../../src/shadow/write-compare.ts';
 import { fillSeedFixture } from '../helpers/shadow-seed-fixture.ts';
 import { page, until } from '../helpers/shadow-write-compare-scenarios.ts';
 import { persistencePostgresTemplate } from '../helpers/persistence-postgres.ts';
 import { hasDatabase } from './helpers.ts';
-// These cases test the Postgres write comparison itself, which ships off (POSTGRES_SAMPLING_OFF); the switch is put back after this file.
-beforeAll(() => samplePostgresWritesForTests(true));
-afterAll(() => samplePostgresWritesForTests(false));
 
 const ALICE = 'people/alice-example';
 const ACME = 'companies/acme-example';
@@ -77,7 +75,7 @@ async function untilAsync(check: () => Promise<boolean>, ms = 30_000): Promise<v
     const strip = (r: unknown) => { const o = (typeof r === 'string' ? JSON.parse(r) : r) as Record<string, unknown>; for (const k of Object.keys(o)) if (/_at$|uuid|revision/.test(k)) delete o[k]; return o; };
     return { pages: pages.map((x) => strip(x.r)), links: links.map((x) => strip(x.r)) };
   };
-  /** A sampled write in the transaction: on master it closed the transaction's hold; now it is booked in_transaction at its call and holds nothing. */
+  /** A sampled write in the transaction: it holds nothing: it runs at its call and its sample is made after commit. */
   const closeGate = (tx: BrainEngine) => tx.setPageEmbeddingSignature(ACME, { sourceId: 'default', signature: 'gate:1' } as never);
   /** Another session's ACCESS EXCLUSIVE lock on links (sampling on only): the preimage read waits on it until `release`. */
   const lockLinks = async (e: BrainEngine, on: boolean) => {
@@ -120,7 +118,7 @@ async function untilAsync(check: () => Promise<boolean>, ms = 30_000): Promise<v
   };
 
   // p12-1: putPage reads opts.sourceId again after its awaits (engine-sql/pages.ts), so a change made after the call reaches the upsert with sampling off.
-  test('(p12-1) an inline tx.putPage whose sourceId its caller changes after the call writes the page where sampling off writes it, and is booked in_transaction (master: args_changed)', async () => {
+  test('(p12-1) an inline tx.putPage whose sourceId its caller changes after the call writes the page where sampling off writes it, and is booked args_changed', async () => {
     const run = async (rate: 0 | 1) => {
       const f = await fresh();
       try {
@@ -139,7 +137,7 @@ async function untilAsync(check: () => Promise<boolean>, ms = 30_000): Promise<v
     const off = await run(0); const on = await run(1);
     expect(off.rows).toEqual([['default', false], ['src-b', true]]);
     expect(on.rows).toEqual(off.rows);
-    expect(on.samples).toEqual([['uncomparable', 'in_transaction']]);
+    expect(on.samples).toEqual([['uncomparable', 'args_changed']]);
   }, 120_000);
 
   const inlineVariants: Record<string, () => { opts: unknown; after?: () => void }> = {
@@ -354,7 +352,7 @@ async function untilAsync(check: () => Promise<boolean>, ms = 30_000): Promise<v
       expect(sentAfter).toBeGreaterThanOrEqual(0);
       expect(sentAfter).toBeLessThan(300); // within the 300 ms preimage limit master waited for
       expect((await weightsOf(f.e))[ALICE]).toBe('0.25');
-      expect(ofOp(inbox, 'setPageEmbeddingSignature').map((e) => [e.outcome, e.reason])).toEqual([['uncomparable', 'in_transaction']]);
+      expect(ofOp(inbox, 'setPageEmbeddingSignature').map((e) => [e.outcome, e.reason])).toEqual([['uncomparable', 'in_transaction_later_write']]);
     } finally { await f.close(); }
   }, 120_000);
 

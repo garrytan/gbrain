@@ -73,7 +73,7 @@ for (const kind of testBackends()) describe('policy hook on serve (' + kind + ',
     await applyPolicyChange(engine, { scope: 'owner', change: 'test', probe: owner, rules: [
       { id: 'no-purge', verb: 'delete', decision: 'deny' },
       { id: 'send-ask', verb: 'send', decision: 'ask' },
-      ...['m-ok', 'm-fail', 'm-agent', 'm-post', 'm-lost', 'm-flip', 'm-under', 'm-under-2', 'm-after', 'm-two', 'm-late'].map(m => ({ id: m, verb: 'spend', decision: 'allow', merchant: m, limit: { amount: 8, currency: 'USD' }, window: 'day', approval: 'none' }) as PolicyRule),
+      ...['m-ok', 'm-fail', 'm-agent', 'm-post', 'm-lost', 'm-flip', 'm-under', 'm-under-2', 'm-after', 'm-two', 'm-late', 'm-race', 'm-cp'].map(m => ({ id: m, verb: 'spend', decision: 'allow', merchant: m, limit: { amount: 8, currency: 'USD' }, window: 'day', approval: 'none' }) as PolicyRule),
     ] });
   }, 120_000);
   afterAll(async () => { await close?.(); }, 60_000);
@@ -165,6 +165,16 @@ for (const kind of testBackends()) describe('policy hook on serve (' + kind + ',
     const at = (amount: number) => checkPolicy(engine, { verb: 'spend', amount: { amount, currency: 'USD' }, merchant: 'm-late' }, ['owner', 'company'], { usage: usageLookup(engine, ledgerReader(false), later), now: later });
     expect((await at(3)).exhausted).toBeFalsy();
     expect((await at(4)).exhausted).toBeTruthy();
+  });
+
+  test('a request that waited behind a newer hold still sees it, and an agent record cannot drop the hook merchant', async () => {
+    await pre('t-race-1', 'm-race');
+    const stale = await policyHookOnServe(engine, null, req('pre', 'mcp__shop__purchase_item', buy('m-race', 5), { tool_use_id: 't-race-2' }), new Date(Date.now() - 60_000));
+    expect(stale).toMatchObject({ decision: 'deny', code: 'policy_budget_exhausted' });
+    await pre('t-cp', 'm-cp');
+    await post('t-cp', 'm-cp');
+    await logAction(localCtx(engine), { verb: 'spend', status: 'done', spent: 5, currency: 'USD', estimated: true, summary: 'Bought one item', tool_use_id: 't-cp', request_id: randomUUID() });
+    await countedOnce('m-cp');
   });
 
   test('a spend the harness then declines, so no post arrives, stops counting when its hold expires', async () => {

@@ -15,6 +15,7 @@ import { MIN_ENTITY_PAGES_FOR_COVERAGE } from '../../../core/types.ts';
 import type { Check } from '../../doctor.ts';
 import { connectedEngine, type DoctorContext, type DoctorEntry, doctorHealth, doctorSourceIds } from '../context.ts';
 import { agentFix, brainScorePlanFix, checkError } from '../check-fix.ts';
+import { priorityRunNames } from '../priority.ts';
 import { ORPHAN_FULL_SCAN_KEY, countLivePages, estimateOrphanRatio, orphanFullScanMaxPages, type OrphanEstimate } from './orphan-estimate.ts';
 
 async function runGraphCoverage(ctx: DoctorContext): Promise<Check[]> {
@@ -305,13 +306,15 @@ export const staleMentionsEntry: DoctorEntry = {
 };
 
 async function runTimelineHistory(ctx: DoctorContext): Promise<Check[]> {
-  const { orphanRatioSourceId, progress, only } = ctx;
+  const { orphanRatioSourceId, progress } = ctx;
+  const only = priorityRunNames(ctx.only, ctx.priority ?? 'all', timelineHistoryEntry.emits);
   const engine = connectedEngine(ctx);
   const checks: Check[] = [];
 
   // 9d. Wave 2 residual-state signals (#5567, #5525): database-only timeline
   // rows and derived pages without explicit visibility. Bounded, never throw.
-  // #7343: under --only, run just the named checks of this entry.
+  // #7343: under --only, run just the named checks of this entry; GST-4426: under --priority, just that priority's,
+  // so a hygiene scan never spends the entry budget a p0 result needs.
   progress.heartbeat('timeline_history');
   {
     if (!only || only.has('timeline_history')) {
@@ -320,7 +323,7 @@ async function runTimelineHistory(ctx: DoctorContext): Promise<Check[]> {
     }
     // Wave checks registered in doctor/wave-checks.ts rather than inline here.
     const { runWaveChecks } = await import('../wave-checks.ts');
-    for (const finding of await runWaveChecks(engine, { only: 'wave', ids: only ?? undefined, sourceIds: doctorSourceIds(ctx) })) checks.push(finding.check);
+    for (const finding of await runWaveChecks(engine, { only: 'wave', ids: only, sourceIds: doctorSourceIds(ctx) })) checks.push(finding.check);
   }
   return checks;
 }

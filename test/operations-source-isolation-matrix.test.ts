@@ -136,6 +136,7 @@ const MATRIX: Row[] = [
   { name: 'whoami', mode: 'brainwide', args: {}, rationale: 'caller identity/transport echo, no page data' },
   { name: 'policy_check', mode: 'brainwide', args: { verb: 'send' }, rationale: 'derived decision from the owner-approved agent policy (rule id, revision, state); no page data from any source' },
   { name: 'agent_policy', mode: 'brainwide', args: {}, rationale: 'the owner-approved agent policy rules (brain-wide by design, company-only for member credentials); no page data from any source' },
+  { name: 'policy_snapshot', mode: 'brainwide', args: {}, rationale: 'the served policy snapshot (brain-wide by design, company-only for member credentials); no page data from any source' },
   { name: 'capabilities', mode: 'brainwide', args: {}, rationale: 'per-op served/listed/callable flags for this connection; no page data' },
   { name: 'ledger', mode: 'brainwide', args: {}, rationale: 'derived totals over the agent_action pages the caller can read (default source; a member reads its own, a guest none); no page text' },
   { name: 'ledger_entries', mode: 'brainwide', args: {}, rationale: 'derived fields of the agent_action pages the caller can read (default source; a member reads its own, a guest none); no page body' },
