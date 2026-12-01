@@ -61,8 +61,8 @@ const ANTHROPIC_ADAPTIVE = /^claude-(opus|fable)-5/;
 const ANTHROPIC_BETWEEN_TOOLS = /^claude-sonnet-5-5/;
 /** OpenAI models that refuse reasoning effort 'none' (the 6.x Astra models and every Sol after gpt-6-sol) get 'low'; checked live on 2026-11-22. */
 const OPENAI_EFFORT_LOW = /^gpt-6(\.\d+)?-astra$|^gpt-6\.\d+-sol$/;
-/** Google models whose lowest thinkingLevel is 'low' ('minimal' returns HTTP 400; matches src/core/ai/thinking-off.ts). */
-const GOOGLE_THINKING_LOW = /^gemini-(?:3\.[78]-flash|3(?:\.\d+)?-pro|4(?:\.\d+)?-(?:hydrogen|carbon|argon|neon))(?:-|$)/i;
+/** Google models whose lowest thinkingLevel is 'low' ('minimal' returns HTTP 400; matches GEMINI_THINKING_LEVEL_FLOOR in src/core/ai/thinking-off.ts). */
+const GOOGLE_THINKING_LOW = /^gemini-(?:3\.[78]-flash(?!-lite)|3(?:\.1)?-pro|4-(?:hydrogen|carbon|argon|neon))(?:-|$)/i;
 
 /** True when `model` (provider:id) reasons before it answers, so its reasoning tokens count against the output cap. */
 export function pickerReasons(model: string): boolean {
@@ -137,6 +137,6 @@ export async function pickerChat(req: PickerRequest, key: string, env: NodeJS.Pr
   const u = j.usageMetadata;
   const cand = j.candidates?.[0];
   const cached = u?.cachedContentTokenCount ?? 0;
-  return { text: (cand?.content?.parts ?? []).map((p: any) => p?.text ?? '').join(''), refused: cand?.finishReason === 'SAFETY' || Boolean(j.promptFeedback?.blockReason),
+  return { text: (cand?.content?.parts ?? []).filter((p: any) => !p?.thought).map((p: any) => p?.text ?? '').join(''), refused: cand?.finishReason === 'SAFETY' || Boolean(j.promptFeedback?.blockReason),
     usage: counts(u?.promptTokenCount - cached, u?.candidatesTokenCount + (u?.thoughtsTokenCount ?? 0), cached) };
 }

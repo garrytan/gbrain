@@ -30,6 +30,22 @@ export function googleSupportsPromptCache(modelId: string): boolean {
   return normalized.endsWith('-latest');
 }
 
+const GOOGLE_NON_CHAT_RE = /-(?:image|tts|audio|live|transcribe|computer-use)(?:-|$)/;
+const GOOGLE_THINKING_BY_DEFAULT_RE = /^gemini-(?:2\.5-pro|3(?:\.\d+)?-pro|3\.[78]-flash(?!-lite)|4(?:\.\d+)?-(?:hydrogen|carbon|argon|neon|flash(?!-lite)|pro))(?:-|$)/;
+
+/**
+ * Per-model mandatory-thinking capability for native Google chat models.
+ * Returns true for models whose lowest accepted thinking level keeps reasoning
+ * enabled (2.5 Pro, 3.x Pro, 3.7/3.8 Flash, Gemini 4 tiers) while excluding
+ * non-chat variants and flash-lite models (`gemini-2.5-flash-lite`,
+ * `gemini-3.5-flash-lite`) so default output caps stay unchanged.
+ */
+export function googleThinkingByDefault(modelId: string): boolean {
+  const normalized = modelId.trim().toLowerCase();
+  if (GOOGLE_NON_CHAT_RE.test(normalized)) return false;
+  return GOOGLE_THINKING_BY_DEFAULT_RE.test(normalized);
+}
+
 export const google: Recipe = {
   id: 'google',
   name: 'Google Gemini',
@@ -93,6 +109,7 @@ export const google: Recipe = {
       ],
       supports_tools: true,
       supports_subagent_loop: true,
+      thinking_by_default: googleThinkingByDefault,
       // Per-model: implicit caching is a 2.5+ capability, and this recipe
       // accepts off-list ids (the config plane does not pin model ids to the
       // list above), so a recipe-wide boolean mislabels whichever side it

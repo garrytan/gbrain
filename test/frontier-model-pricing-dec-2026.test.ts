@@ -25,9 +25,17 @@ import { google } from '../src/core/ai/recipes/google.ts';
 import { anthropic } from '../src/core/ai/recipes/anthropic.ts';
 import { claudeCli } from '../src/core/ai/recipes/claude-cli.ts';
 import { thinkingOffControl } from '../src/core/ai/thinking-off.ts';
-import { THINKING_MODEL_MAX_OUTPUT_TOKENS, thinkingOffOutputCap } from '../src/core/ai/gateway.ts';
+import {
+  DEFAULT_MAX_OUTPUT_TOKENS,
+  THINKING_MODEL_MAX_OUTPUT_TOKENS,
+  defaultMaxOutputTokens,
+  isThinkingModel,
+  thinkingOffOutputCap,
+} from '../src/core/ai/gateway.ts';
+import { getProviderCapabilities } from '../src/core/ai/capabilities.ts';
 import { rankOpenAIChatModels } from '../src/core/ai/openai-latest.ts';
 import { pickerChat, pickerReasons } from '../src/core/skills/resolver/router-http.ts';
+import { ANTHROPIC_OUTPUT_CAPS } from '../src/core/brainstorm/judges.ts';
 
 interface ExpectedFrontierRow {
   provider: string;
@@ -40,8 +48,8 @@ interface ExpectedFrontierRow {
 const DEC_1_FRONTIER_MODELS: readonly ExpectedFrontierRow[] = [
   // Google
   { provider: 'google', model: 'gemini-4-neon', input: 3.00, output: 15.00, cache_read: 0.15 },
-  { provider: 'google', model: 'gemini-4-carbon', input: 2.00, output: 10.00, cache_read: 0.10 },
-  { provider: 'google', model: 'gemini-4-argon', input: 2.00, output: 10.00, cache_read: 0.10 },
+  { provider: 'google', model: 'gemini-4-carbon', input: 4.00, output: 20.00, cache_read: 0.20 },
+  { provider: 'google', model: 'gemini-4-argon', input: 4.00, output: 20.00, cache_read: 0.20 },
   { provider: 'google', model: 'gemini-4-hydrogen', input: 1.50, output: 7.50, cache_read: 0.075 },
   { provider: 'google', model: 'gemini-3.8-flash', input: 0.75, output: 3.75, cache_read: 0.075 },
   // Anthropic
@@ -55,7 +63,7 @@ const DEC_1_FRONTIER_MODELS: readonly ExpectedFrontierRow[] = [
   { provider: 'openai', model: 'gpt-6-luna', input: 0.10, output: 0.50, cache_read: 0.01 },
   { provider: 'openai', model: 'gpt-6.1-terra', input: 1.00, output: 5.00, cache_read: 0.05 },
   // DeepSeek / xAI / Meta
-  { provider: 'deepseek', model: 'deepseek-v4-pro', input: 1.74, output: 3.48, cache_read: 0.145 },
+  { provider: 'deepseek', model: 'deepseek-v4-pro', input: 1.32, output: 3.96, cache_read: 0.044 },
   { provider: 'deepseek', model: 'deepseek-v4.1-flash-1017', input: 0.30, output: 1.20, cache_read: 0.006 },
   { provider: 'xai', model: 'grok-4.7', input: 2.00, output: 6.00, cache_read: 0.50 },
   { provider: 'meta', model: 'muse-spark-1.3', input: 1.25, output: 4.25, cache_read: 0.15 },
@@ -237,7 +245,7 @@ describe('GST-4681 — pinned-questions mode:full refresh on Gemini 4 models', (
 
     for (const { model, responseModel, inputRate, outputRate } of [
       { model: 'google:gemini-4-neon', responseModel: 'gemini-4-neon', inputRate: 3.00, outputRate: 15.00 },
-      { model: 'google:gemini-4-carbon', responseModel: 'google:gemini-4-carbon', inputRate: 2.00, outputRate: 10.00 },
+      { model: 'google:gemini-4-carbon', responseModel: 'google:gemini-4-carbon', inputRate: 4.00, outputRate: 20.00 },
     ]) {
       await engine.setConfig('models.standing_questions', model);
       _resetBudgetMeterWarningsForTest();
@@ -309,6 +317,9 @@ describe('GST-4681 — Gemini 4 thinking-off floor, skill-resolver Google thinki
       expect(pickerReasons(lowModel)).toBe(true);
     }
     expect(pickerReasons('google:gemini-3.5-flash-lite')).toBe(false);
+    expect(pickerReasons('google:gemini-3.7-flash-lite')).toBe(false);
+    expect(pickerReasons('google:gemini-3.8-flash-lite')).toBe(false);
+    expect(pickerReasons('google:gemini-4.1-neon')).toBe(false);
 
     const captured: Array<{ path: string; body: any }> = [];
     const srv = Bun.serve({
@@ -317,7 +328,15 @@ describe('GST-4681 — Gemini 4 thinking-off floor, skill-resolver Google thinki
       async fetch(req) {
         captured.push({ path: new URL(req.url).pathname, body: await req.json() });
         return Response.json({
-          candidates: [{ content: { parts: [{ text: '{"needed":false,"skills":[]}' }] }, finishReason: 'STOP' }],
+          candidates: [{
+            content: {
+              parts: [
+                { thought: true, text: 'considering {not json} internally' },
+                { text: '{"needed":false,"skills":[]}' },
+              ],
+            },
+            finishReason: 'STOP',
+          }],
           usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 5, thoughtsTokenCount: 2 },
         });
       },
@@ -329,13 +348,14 @@ describe('GST-4681 — Gemini 4 thinking-off floor, skill-resolver Google thinki
         ['google:gemini-3.8-flash', 'low'],
         ['google:gemini-3.5-flash-lite', 'minimal'],
       ] as const) {
-        await pickerChat(
+        const reply = await pickerChat(
           { model, system: 'sys', message: 'hi', maxTokens: 1024, signal: new AbortController().signal },
           'stub-key',
           env,
         );
         const last = captured[captured.length - 1]!;
         expect(last.body.generationConfig.thinkingConfig).toEqual({ thinkingLevel: expectedLevel });
+        expect(reply.text).toBe('{"needed":false,"skills":[]}');
       }
     } finally {
       srv.stop(true);
@@ -382,5 +402,38 @@ describe('GST-4681 — Gemini 4 thinking-off floor, skill-resolver Google thinki
     expect(CANONICAL_PRICING['deepseek:deepseek-flash']).toEqual(expected);
     expect(CANONICAL_PRICING['deepseek:deepseek-v4-flash']).toEqual(expected);
     expect(CANONICAL_PRICING['deepseek:deepseek-v4.1-flash-1017']).toEqual(expected);
+  });
+
+  test('google.touchpoints.chat declares thinking_by_default for mandatory-thinking Gemini models while keeping flash-lite defaults false', () => {
+    for (const model of [
+      'google:gemini-4-neon',
+      'google:gemini-4-carbon',
+      'google:gemini-4-argon',
+      'google:gemini-4-hydrogen',
+      'google:gemini-3.8-flash',
+      'google:gemini-3.7-flash',
+      'google:gemini-3.1-pro',
+      'google:gemini-2.5-pro',
+    ]) {
+      expect(getProviderCapabilities(model).supportsThinking).toBe(true);
+      expect(isThinkingModel(model)).toBe(true);
+      expect(defaultMaxOutputTokens(model)).toBe(THINKING_MODEL_MAX_OUTPUT_TOKENS);
+    }
+
+    for (const nonThinking of [
+      'google:gemini-3.5-flash-lite',
+      'google:gemini-2.5-flash-lite',
+      'google:gemini-3.8-flash-lite',
+      'google:gemini-2.5-flash',
+      'google:gemini-4-neon-image',
+    ]) {
+      expect(getProviderCapabilities(nonThinking).supportsThinking).toBe(false);
+      expect(isThinkingModel(nonThinking)).toBe(false);
+      expect(defaultMaxOutputTokens(nonThinking)).toBe(DEFAULT_MAX_OUTPUT_TOKENS);
+    }
+  });
+
+  test('brainstorm judges ANTHROPIC_OUTPUT_CAPS includes claude-fable-5-2 at 64,000', () => {
+    expect(ANTHROPIC_OUTPUT_CAPS['claude-fable-5-2']).toBe(64_000);
   });
 });

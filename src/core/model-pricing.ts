@@ -273,12 +273,13 @@ export const CANONICAL_PRICING: Record<string, ModelPricing> = {
   // recipe's chat default. Standard paid tier, checked 2026-11-19 at
   // https://ai.google.dev/gemini-api/docs/pricing.
   'google:gemini-3.5-flash-lite':         { input:  0.30, output:  2.50 },
-  // Gemini 3.8 Flash + Gemini 4 family (checked 2026-12-01; standard tier +
-  // implicit cache-read rates).
+  // Gemini 3.8 Flash + Gemini 4 family: Paid Tier + implicit context-caching
+  // rates verified 2026-12-01 at https://ai.google.dev/gemini-api/docs/pricing
+  // (gemini-3.8-flash promo rates through 2026-12-31; $1.50/$7.50/$0.15 from 2027-01-01).
   'google:gemini-3.8-flash':              { input:  0.75, output:  3.75, cache_read: 0.075 },
   'google:gemini-4-hydrogen':             { input:  1.50, output:  7.50, cache_read: 0.075 },
-  'google:gemini-4-carbon':               { input:  2.00, output: 10.00, cache_read: 0.10 },
-  'google:gemini-4-argon':                { input:  2.00, output: 10.00, cache_read: 0.10 },
+  'google:gemini-4-carbon':               { input:  4.00, output: 20.00, cache_read: 0.20 },
+  'google:gemini-4-argon':                { input:  4.00, output: 20.00, cache_read: 0.20 },
   'google:gemini-4-neon':                 { input:  3.00, output: 15.00, cache_read: 0.15 },
 
   // ── Together / DeepSeek / xAI / Meta (cross-modal-eval panel) ──────────
@@ -296,8 +297,9 @@ export const CANONICAL_PRICING: Record<string, ModelPricing> = {
   'deepseek:deepseek-flash':              { input:  0.30, output:  1.20, cache_read: 0.006 },
   'deepseek:deepseek-v4-flash':           { input:  0.30, output:  1.20, cache_read: 0.006 },
   'deepseek:deepseek-v4.1-flash-1017':    { input:  0.30, output:  1.20, cache_read: 0.006 },
-  'deepseek:deepseek-v4-pro':             { input:  1.74, output:  3.48, cache_read: 0.145 },
-  // xAI / Meta frontier models (checked 2026-12-01; standard tier + cache read).
+  'deepseek:deepseek-v4-pro':             { input:  1.32, output:  3.96, cache_read: 0.044 },
+  // xAI (https://docs.x.ai/developers/models) / Meta (Muse Spark 1.3 list rate),
+  // verified 2026-12-01 (standard tier + cache read).
   'xai:grok-4.7':                         { input:  2.00, output:  6.00, cache_read: 0.50 },
   'meta:muse-spark-1.3':                  { input:  1.25, output:  4.25, cache_read: 0.15 },
   // Particle (read 2026-10-31 at https://platform.particle.ai): reasoning

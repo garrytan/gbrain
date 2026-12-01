@@ -239,7 +239,7 @@ describe('DRIFT GUARD — derived views stay equal to canonical (re-hardcode tri
   test('A-N1: DeepSeek rows carry the vendor PEAK rates; legacy flash id stays in lockstep with deepseek-flash', () => {
     expect(CANONICAL_PRICING['deepseek:deepseek-flash']).toEqual({ input: 0.30, output: 1.20, cache_read: 0.006 });
     expect(CANONICAL_PRICING['deepseek:deepseek-v4-flash']).toEqual(CANONICAL_PRICING['deepseek:deepseek-flash']);
-    expect(CANONICAL_PRICING['deepseek:deepseek-v4-pro']).toEqual({ input: 1.74, output: 3.48, cache_read: 0.145 });
+    expect(CANONICAL_PRICING['deepseek:deepseek-v4-pro']).toEqual({ input: 1.32, output: 3.96, cache_read: 0.044 });
   });
 
   test('A-N1: every deepseek recipe chat/expansion model is priced and the touchpoint costs equal canonical deepseek-flash', async () => {
