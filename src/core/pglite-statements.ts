@@ -216,7 +216,7 @@ function settingNameAt(sql: string, from: number): [string, number] {
 const READ_ONLY_SETTINGS = new Set(['TRANSACTION_READ_ONLY', 'DEFAULT_TRANSACTION_READ_ONLY']);
 /** The same names as set_config compares a constant one (case ignored). */
 const READ_ONLY_SETTING_NAMES = new Set(['transaction_read_only', 'default_transaction_read_only']);
-type SqlToken = { kind: 'word' | 'quoted' | 'string' | 'other'; text: string; end: number; plain?: boolean; unicode?: boolean };
+type SqlToken = { kind: 'word' | 'quoted' | 'string' | 'other'; text: string; end: number; plain?: boolean; unicode?: boolean; escape?: boolean };
 
 /** The value of an E'' string's body as PostgreSQL decodes it: \b \f \n \r \t, octal, \x hex, \u and \U code points, `''`. */
 function escapedString(raw: string): string {
@@ -263,7 +263,8 @@ function sqlTokens(sql: string): SqlToken[] | undefined {
     if (c === "'") {
       const prefix = tokens.at(-1);
       const adjacent = prefix?.kind === 'word' && prefix.end === i;
-      const escape = adjacent && /^[Ee]$/.test(prefix!.text);
+      // An E'' string's continuation (a string right after it) is an escape string too, as PostgreSQL reads it.
+      const escape = adjacent ? /^[Ee]$/.test(prefix!.text) : prefix?.kind === 'string' && prefix.escape === true;
       const end = quoted("'", i + 1, escape);
       if (end < 0) return undefined;
       // The string's value, so a DO body is read as the SQL PostgreSQL runs: a doubled quote is one quote, and an E''
@@ -273,7 +274,7 @@ function sqlTokens(sql: string): SqlToken[] | undefined {
       const unicode = !adjacent && sql[i - 1] === '&';
       // PostgreSQL joins string constants separated only by whitespace that holds a newline; join any two in a row.
       if (prefix?.kind === 'string' && !adjacent) { prefix.text += text; prefix.end = end; prefix.unicode ||= unicode; }
-      else tokens.push({ kind: 'string', text, end, plain: !adjacent && !unicode, unicode });
+      else tokens.push({ kind: 'string', text, end, plain: !adjacent && !unicode, unicode, escape });
       i = end;
       continue;
     }
@@ -304,6 +305,10 @@ function sqlTokens(sql: string): SqlToken[] | undefined {
   return tokens;
 }
 
+/** A body word that changes the transaction's mode after the word before it (plain words only, not quoted names). */
+const modeKeyword = (word: string, before: string) => (word === 'transaction' && ['set', 'local', 'session'].includes(before))
+  || (word === 'characteristics' && before === 'session') || (word === 'all' && before === 'reset');
+
 /** A word or quoted name as PostgreSQL compares it here (words folded to lower case); '' for any other token. */
 const nameOf = (token: SqlToken | undefined) => token?.kind === 'word' ? token.text.toLowerCase() : token?.kind === 'quoted' ? token.text : '';
 
@@ -311,14 +316,16 @@ const nameOf = (token: SqlToken | undefined) => token?.kind === 'word' ? token.t
  * Whether `sql` names `transaction_read_only` (or `default_transaction_read_only`) outside comments, other than as the
  * constant argument of a current_setting read or the constant value (second argument) of a set_config call whose
  * setting name is a constant (each call unqualified or `pg_catalog.`, the function name plain or quoted). In a DO block
- * the body is read the same way (its comments dropped), as is each string inside it, which the body can run as SQL.
- * An unclosed comment, string or name is read as naming it.
+ * the body is read the same way (its comments dropped), as is each string inside it, which the body can run as SQL;
+ * there a mode change that names neither setting counts too: SET [LOCAL | SESSION] TRANSACTION, SESSION CHARACTERISTICS
+ * and RESET ALL (`modeKeyword`). An unclosed comment, string or name is read as naming it.
  */
 function namesReadOnlySetting(sql: string, inBody = false, depth = 0): boolean {
   const tokens = depth > 4 ? undefined : sqlTokens(sql);
   if (!tokens) return /transaction_read_only/i.test(sql);
   const body = inBody || nameOf(tokens.find(token => token.text !== ';')) === 'do';
   const constant = (at: number) => tokens[at]?.kind === 'string' && tokens[at]!.plain === true;
+  if (inBody && tokens.some((token, at) => token.kind === 'word' && modeKeyword(token.text.toLowerCase(), nameOf(tokens[at - 1])))) return true;
   const skipped = new Set<number>();
   tokens.forEach((token, at) => {
     const name = nameOf(token);

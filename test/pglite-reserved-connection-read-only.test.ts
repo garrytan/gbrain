@@ -119,6 +119,7 @@ const READ_ONLY_FLIPS: Statement[] = [
   ['SET U&"transaction!005Fread_only" UESCAPE \'!\' = off'],
   ['RESET U&"default_transaction_read_only"'],
   ['RESET ALL'],
+  ['DO $$ BEGIN SET TRANSACTION READ WRITE; END $$'],
   ["SELECT set_config( -- check with current_setting(\n 'transaction_read_only', 'off', true)"],
   ["SELECT set_config(/* current_setting( */ 'transaction_read_only', 'off', true)"],
   ["SELECT set_config('transaction_'\n'read_only', 'off', true)"],
@@ -153,6 +154,12 @@ const READ_WRITE_FLIPS: Statement[] = [
   [String.raw`DO E'BEGIN -- explanation\u000ASET LOCAL transaction_read_only = on; END'`],
   [String.raw`DO U&'BEGIN -- explanation\000ASET LOCAL transaction_read_only = on; END'`],
   [String.raw`SELECT set_config(E'transaction\x5Fread_only', 'on', true)`],
+  ['DO $$ BEGIN SET TRANSACTION READ ONLY; END $$'],
+  ["DO $$ BEGIN EXECUTE 'SET LOCAL TRANSACTION READ ONLY'; END $$"],
+  ['DO $$ BEGIN SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY; END $$'],
+  ['DO $$ BEGIN RESET ALL; END $$'],
+  [String.raw`DO E'BEGIN -- comment'` + '\n' + String.raw`'\nSET LOCAL transaction_read_only = on; END'`],
+  [String.raw`DO E'BEGIN -- it\'s'` + '\n' + String.raw`'\'\nSET LOCAL transaction_read_only = on; END'`],
   ['SET LOCAL TRANSACTION READ ONLY'],
   ['SET SESSION TRANSACTION READ ONLY'],
   ['SET LOCAL SESSION CHARACTERISTICS AS TRANSACTION READ ONLY'],
@@ -262,6 +269,7 @@ describe('a withReservedConnection callback cannot change the read-only mode of 
         ["SET SESSION \"characteristics\".note TO 'keep'"],
         ["SET SESSION characteristics.note TO 'keep'"],
         ['RESET "all".note'],
+        ['DO $$ DECLARE transaction_count int; BEGIN transaction_count := 1; END $$'],
         ["; DO $$ BEGIN -- transaction_read_only stays as it is\n PERFORM set_config('statement_timeout', '2s', true); END $$"],
       ];
       const { conn, write, rows } = await attempt(mode, allowed);
